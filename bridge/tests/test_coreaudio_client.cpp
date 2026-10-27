@@ -37,6 +37,26 @@ TEST_CASE("finding by substring is case-insensitive and reports absence") {
   CHECK_FALSE(findDevice({}, "anything").has_value());
 }
 
+TEST_CASE("an exact name beats an earlier substring match") {
+  DeviceInfo usb, plain, other;
+  usb.id = 11;
+  usb.name = "X USB";
+  plain.id = 12;
+  plain.name = "X";
+  other.id = 13;
+  other.name = "Y";
+  const std::vector<DeviceInfo> devs{usb, plain, other};
+  REQUIRE(findDevice(devs, "X").has_value());
+  CHECK(findDevice(devs, "X")->id == 12);        // exact, although "X USB" comes first
+  CHECK(findDevice(devs, "x")->id == 12);        // exact ignores case too
+  CHECK(findDevice(devs, "X USB")->id == 11);
+  CHECK(findDevice(devs, "usb")->id == 11);      // no exact match: first substring
+  const std::vector<DeviceInfo> reversed{plain, usb};
+  CHECK(findDevice(reversed, "X")->id == 12);
+  CHECK(findDevice(reversed, "X US")->id == 11);
+  CHECK_FALSE(findDevice(devs, "Z").has_value());
+}
+
 TEST_CASE("a client that was never started reports Stopped, no valid timing, and stop() is harmless") {
   CoreAudioClient c;
   CHECK(c.state() == ClientState::Stopped);

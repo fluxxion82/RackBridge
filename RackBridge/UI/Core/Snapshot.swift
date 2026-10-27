@@ -1,8 +1,11 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 1), which `RackBridge::SnapshotJson()` in
-/// RackBridge/RackBridge.mm writes and pushes as `kMsgTagSnapshot` while the editor is open: every 250 ms, after
-/// every command, soon after a device generation change, and once on open.
+/// Codable mirror of the plug-in's snapshot JSON (schema 1), which `rackbridge::plugin::snapshotJson()`
+/// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
+/// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
+/// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
+/// (pinned byte for byte by tests/snapshot_golden.cpp); the tests decode them and require every key in each
+/// `CodingKeys` below to be present there, and every key there to be read here.
 ///
 /// Decoding is lenient below the top level: a missing or wrong-typed key falls back to the plug-in's own
 /// default, and unknown keys are ignored, so an editor built against this file still reads a snapshot from a
@@ -21,6 +24,8 @@ struct Snapshot: Codable, Equatable {
   var hostBlockSize: Int = 0
   /// `nFrames` of the last `ProcessBlock`; 0 before the first.
   var lastBlockFrames: Int = 0
+  /// The offset within Live's IO cycle the last block was stamped with (the IO cycle identity rule).
+  var lastCycleOffset: Int = 0
   /// Why the last command was refused; nil after a valid one.
   var commandError: String? = nil
   var instance = InstanceState()
@@ -31,9 +36,9 @@ struct Snapshot: Codable, Equatable {
   var ports: [PortStatus] = []
   var devices: [String] = []
 
-  private enum CodingKeys: String, CodingKey {
-    case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, commandError, instance, portErrors
-    case bridge, config, ports, devices
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, commandError, instance
+    case portErrors, bridge, config, ports, devices
   }
 
   /// Decodes one `kMsgTagSnapshot` payload.
@@ -75,6 +80,10 @@ struct InstanceState: Codable, Equatable {
   /// The label follows the host's track name (VST3) until a label is typed; an empty `setLabel` sets it again.
   var labelFollowsTrack: Bool = true
   var clock = ClockSettings()
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case version, role, label, labelFollowsTrack, clock
+  }
 }
 
 /// The ports chosen for the Clock role's three signals. A chosen port stays here when its claim failed; the
@@ -83,6 +92,10 @@ struct ClockSettings: Codable, Equatable {
   var clockPort: String? = nil
   var runPort: String? = nil
   var resetPort: String? = nil
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case clockPort, runPort, resetPort
+  }
 
   subscript(signal: ClockSignal) -> String? {
     switch signal {
@@ -146,6 +159,12 @@ struct BridgeStatus: Codable, Equatable {
 
   static let afterHost = "after-host"
   static let beforeHost = "before-host"
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clockOwner, renderOrder
+    case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, evicted
+    case lastEviction, restartRequested, rewinds
+  }
 }
 
 /// The last claim a reservation released (ES-5 enabled or disabled while an instance held the port).
@@ -154,14 +173,22 @@ struct Eviction: Codable, Equatable {
   var instanceId: Int = 0
   var label: String = ""
   var reason: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case port, instanceId, label, reason
+  }
 }
 
 /// The studio config file's user-facing fields.
 struct StudioConfig: Codable, Equatable {
-  /// A case-insensitive substring of the CoreAudio device name ("Clarett").
+  /// The CoreAudio device: an exact name (case-insensitive), else the first device containing it ("Clarett").
   var deviceName: String = "Clarett"
   var es5Enabled: Bool = true
   var trimMs: Double = 0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case deviceName, es5Enabled, trimMs
+  }
 }
 
 /// One logical port of the registry: who holds it, or why nobody can.
@@ -169,6 +196,10 @@ struct PortStatus: Codable, Equatable {
   var id: String = ""
   var owner: PortOwner? = nil
   var reserved: String? = nil
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case id, owner, reserved
+  }
 }
 
 struct PortOwner: Codable, Equatable {
@@ -176,6 +207,10 @@ struct PortOwner: Codable, Equatable {
   var label: String = ""
   var role: String = ""
   var signal: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case instanceId, label, role, signal
+  }
 }
 
 // MARK: - Lenient decoding
@@ -257,6 +292,7 @@ extension Snapshot {
     hostSampleRate = c.lenientDouble(.hostSampleRate)
     hostBlockSize = c.lenientInt(.hostBlockSize)
     lastBlockFrames = c.lenientInt(.lastBlockFrames)
+    lastCycleOffset = c.lenientInt(.lastCycleOffset)
     commandError = c.lenientOptionalString(.commandError)
     instance = c.lenient(.instance, InstanceState())
     portErrors = c.lenient(.portErrors, LenientStringMap.empty).values

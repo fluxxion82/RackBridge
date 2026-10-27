@@ -20,7 +20,9 @@ let package = Package(
     .testTarget(
       name: "RackBridgeUICoreTests",
       dependencies: ["RackBridgeUICore"],
-      path: "tests/RackBridgeUICoreTests"   // lower case: RackBridge/tests/ also holds the VST3 smoke test
+      path: "tests/RackBridgeUICoreTests",   // lower case: RackBridge/tests/ also holds the VST3 smoke test
+      // The plug-in's snapshotJson() output, byte for byte (tests/snapshot_golden.cpp pins it).
+      resources: [.copy("Fixtures")]
     ),
   ]
 )

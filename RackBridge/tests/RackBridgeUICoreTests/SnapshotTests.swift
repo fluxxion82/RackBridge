@@ -1,122 +1,161 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// A full schema-1 snapshot as `RackBridge::SnapshotJson()` writes it (nlohmann: sorted keys, doubles with a
-/// fraction), with the device running.
-let runningSnapshotJSON = """
-{"bridge":{"badCycles":0,"bufferFrames":512,"clockOwner":7,"cycles":123456,"device":"Clarett 8Pre","dropped":0,\
-"error":"","evicted":1,"generation":3,"instances":2,"late":0,"lateAnchors":0,\
-"lastEviction":{"instanceId":9,"label":"Bass","port":"es8.out7","reason":"ES-5 data"},\
-"overloads":2,"pushFailures":0,"rejected":0,"renderOrder":"after-host","restartRequested":false,"rewinds":0,\
-"sampleRate":44100.0,"state":"running","warning":"","zombies":0},\
-"commandError":null,\
-"config":{"deviceName":"Clarett","es5Enabled":true,"trimMs":-0.4},\
-"devices":["Clarett 8Pre","MacBook Pro Speakers"],\
-"hostBlockSize":512,"hostSampleRate":44100.0,\
-"instance":{"clock":{"clockPort":"es5.gate1","resetPort":"es5.gate3","runPort":null},"label":"Clock",\
-"labelFollowsTrack":true,"role":"clock","version":1},\
-"instanceId":7,"lastBlockFrames":512,\
-"portErrors":{"reset":"taken by Drums (gate 1)"},\
-"ports":[{"id":"es8.out1","owner":null,"reserved":null},{"id":"es8.out7","owner":null,"reserved":"ES-5 data"},\
-{"id":"es5.gate1","owner":{"instanceId":7,"label":"Clock","role":"clock","signal":"clock"},"reserved":null},\
-{"id":"es5.gate3","owner":{"instanceId":2,"label":"Drums","role":"triggers","signal":"gate 1"},"reserved":null}],\
-"schema":1}
-"""
+/// The plug-in's own output: `rackbridge::plugin::snapshotJson()` (RackBridge/snapshot_json.cpp) wrote these
+/// files, and tests/snapshot_golden.cpp (run by tests/run_snapshot_golden.sh from `check.sh --plugin`) fails as
+/// soon as that function's output differs from them by a byte. Decoding them here ties the Swift decoder to the
+/// bytes the plug-in sends.
+enum Fixture {
+  static let running = "snapshot-running"
+  static let noDevice = "snapshot-no-device"
 
-/// What the plug-in sends under RACKBRIDGE_NO_DEVICE before any audio ran (the device never opens).
-let noDeviceSnapshotJSON = """
-{"bridge":{"badCycles":0,"bufferFrames":0,"clockOwner":0,"cycles":0,"device":"Clarett",\
-"dropped":0,"error":"device disabled by RACKBRIDGE_NO_DEVICE","evicted":0,"generation":0,"instances":1,"late":0,\
-"lastEviction":null,"lateAnchors":0,"overloads":0,"pushFailures":0,"rejected":0,"renderOrder":"unknown",\
-"restartRequested":false,"rewinds":0,"sampleRate":0.0,"state":"error","warning":"","zombies":0},\
-"commandError":null,"config":{"deviceName":"Clarett","es5Enabled":true,"trimMs":0.0},"devices":[],\
-"hostBlockSize":512,"hostSampleRate":44100.0,"instance":{"clock":{"clockPort":null,"resetPort":null,"runPort":null},\
-"label":"Clock","labelFollowsTrack":true,"role":"clock","version":1},"instanceId":1,"lastBlockFrames":0,\
-"portErrors":{},"ports":[{"id":"es8.out1","owner":null,"reserved":null}],"schema":1}
-"""
+  static func data(_ name: String) throws -> Data {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"),
+                            "fixture \(name).json is not bundled")
+    return try Data(contentsOf: url)
+  }
 
-/// Logged (RACKBRIDGE_LOG=1) by the standalone app under RACKBRIDGE_NO_DEVICE before any real-time block: the
-/// bridge has not tried to start yet, so it reads "stopped" without an error (the "error" state above comes with
-/// the first start attempt).
-let appBeforeAudioSnapshotJSON = """
-{"bridge":{"badCycles":0,"bufferFrames":0,"clockOwner":0,"cycles":0,"device":"Clarett","dropped":0,"error":"",\
-"evicted":0,"generation":0,"instances":1,"lastEviction":null,"late":0,"lateAnchors":0,"overloads":0,"pushFailures":0,\
-"rejected":0,"renderOrder":"unknown","restartRequested":false,"rewinds":0,"sampleRate":0.0,"state":"stopped",\
-"warning":"","zombies":0},"commandError":null,"config":{"deviceName":"Clarett","es5Enabled":true,"trimMs":0.0},\
-"devices":[],"hostBlockSize":512,"hostSampleRate":48000.0,"instance":{"clock":{"clockPort":null,"resetPort":null,\
-"runPort":null},"label":"Clock","labelFollowsTrack":true,"role":"clock","version":1},"instanceId":16,\
-"lastBlockFrames":0,"portErrors":{},"ports":[{"id":"es8.out1","owner":null,"reserved":null},\
-{"id":"es8.out2","owner":null,"reserved":null},{"id":"es8.out3","owner":null,"reserved":null},\
-{"id":"es8.out4","owner":null,"reserved":null},{"id":"es8.out5","owner":null,"reserved":null},\
-{"id":"es8.out6","owner":null,"reserved":null},{"id":"es8.out7","owner":null,"reserved":"ES-5 data"},\
-{"id":"es8.out8","owner":null,"reserved":null},{"id":"es5.gate1","owner":null,"reserved":null},\
-{"id":"es5.gate2","owner":null,"reserved":null},{"id":"es5.gate3","owner":null,"reserved":null},\
-{"id":"es5.gate4","owner":null,"reserved":null},{"id":"es5.gate5","owner":null,"reserved":null},\
-{"id":"es5.gate6","owner":null,"reserved":null},{"id":"es5.gate7","owner":null,"reserved":null},\
-{"id":"es5.gate8","owner":null,"reserved":null}],"schema":1}
-"""
+  static func snapshot(_ name: String) throws -> Snapshot { try Snapshot.decode(data(name)) }
+
+  /// The fixture as a JSON object tree (JSONSerialization), for the key checks.
+  static func object(_ name: String) throws -> [String: Any] {
+    try XCTUnwrap(try JSONSerialization.jsonObject(with: data(name)) as? [String: Any])
+  }
+}
 
 final class SnapshotTests: XCTestCase {
-  func testDecodesAFullRunningSnapshot() throws {
-    let s = try Snapshot.decode(Data(runningSnapshotJSON.utf8))
+  func testDecodesThePlugInsRunningSnapshot() throws {
+    let s = try Fixture.snapshot(Fixture.running)
     XCTAssertEqual(s.schema, 1)
     XCTAssertEqual(s.instanceId, 7)
-    XCTAssertEqual(s.hostSampleRate, 44100)
+    XCTAssertEqual(s.hostSampleRate, 48000)
     XCTAssertEqual(s.hostBlockSize, 512)
-    XCTAssertEqual(s.lastBlockFrames, 512)
-    XCTAssertNil(s.commandError)
+    XCTAssertEqual(s.lastBlockFrames, 256)
+    XCTAssertEqual(s.lastCycleOffset, 256)
+    XCTAssertEqual(s.commandError, "setPort: unknown port \"es9.out1\"")
     XCTAssertEqual(s.instance.version, 1)
     XCTAssertEqual(s.instance.role, "clock")
-    XCTAssertEqual(s.instance.label, "Clock")
-    XCTAssertTrue(s.instance.labelFollowsTrack)
-    XCTAssertEqual(s.instance.clock.clockPort, "es5.gate1")
-    XCTAssertNil(s.instance.clock.runPort)
-    XCTAssertEqual(s.instance.clock[.reset], "es5.gate3")
-    XCTAssertEqual(s.portErrors, ["reset": "taken by Drums (gate 1)"])
-    XCTAssertEqual(s.bridge.state, .running)
-    XCTAssertEqual(s.bridge.device, "Clarett 8Pre")
-    XCTAssertEqual(s.bridge.sampleRate, 44100)
-    XCTAssertEqual(s.bridge.bufferFrames, 512)
-    XCTAssertEqual(s.bridge.generation, 3)
-    XCTAssertEqual(s.bridge.instances, 2)
-    XCTAssertEqual(s.bridge.clockOwner, 7)
-    XCTAssertEqual(s.bridge.renderOrder, "after-host")
-    XCTAssertEqual(s.bridge.overloads, 2)
-    XCTAssertEqual(s.bridge.cycles, 123456)
-    XCTAssertEqual(s.bridge.evicted, 1)
-    XCTAssertEqual(s.bridge.lastEviction, Eviction(port: "es8.out7", instanceId: 9, label: "Bass", reason: "ES-5 data"))
-    XCTAssertFalse(s.bridge.restartRequested)
+    XCTAssertEqual(s.instance.label, "Clock A")
+    XCTAssertFalse(s.instance.labelFollowsTrack)
+    XCTAssertEqual(s.instance.clock, ClockSettings(clockPort: "es5.gate1", runPort: "es5.gate2", resetPort: "es8.out7"))
+    XCTAssertEqual(s.portErrors, ["reset": "ES-5 data"])
+    let b = s.bridge
+    XCTAssertEqual(b.state, .running)
+    XCTAssertEqual(b.device, "Clarett 8Pre")
+    XCTAssertEqual(b.error, "")
+    XCTAssertEqual(b.warning, "silence not confirmed before stop")
+    XCTAssertEqual(b.sampleRate, 48000)
+    XCTAssertEqual(b.bufferFrames, 512)
+    XCTAssertEqual(b.generation, 3)
+    XCTAssertEqual(b.instances, 2)
+    XCTAssertEqual(b.clockOwner, 7)
+    XCTAssertEqual(b.renderOrder, BridgeStatus.afterHost)
+    XCTAssertEqual([b.late, b.lateAnchors, b.dropped, b.overloads, b.badCycles, b.pushFailures, b.zombies],
+                   [1, 2, 3, 4, 5, 6, 7])
+    XCTAssertEqual(b.cycles, 123_456_789)
+    XCTAssertEqual(b.rejected, 8)
+    XCTAssertEqual(b.evicted, 9)
+    XCTAssertEqual(b.lastEviction, Eviction(port: "es8.out7", instanceId: 2, label: "Drums é", reason: "ES-5 data"))
+    XCTAssertTrue(b.restartRequested)
+    XCTAssertEqual(b.rewinds, 10)
     XCTAssertEqual(s.config, StudioConfig(deviceName: "Clarett", es5Enabled: true, trimMs: -0.4))
-    XCTAssertEqual(s.ports.count, 4)
-    XCTAssertEqual(s.ports[1].reserved, "ES-5 data")
-    XCTAssertEqual(s.ports[2].owner, PortOwner(instanceId: 7, label: "Clock", role: "clock", signal: "clock"))
+    XCTAssertEqual(s.ports.map(\.id), PortRef.all.map(\.id))
+    XCTAssertEqual(s.ports[0].owner, PortOwner(instanceId: 2, label: "Drums é", role: "clock", signal: "clock"))
+    XCTAssertEqual(s.ports[6].reserved, "ES-5 data")
+    XCTAssertEqual(s.ports[8].owner, PortOwner(instanceId: 7, label: "Clock A", role: "clock", signal: "clock"))
+    XCTAssertEqual(s.ports[9].owner?.signal, "run")
+    XCTAssertEqual(s.ports.filter { $0.owner == nil && $0.reserved == nil }.count, 12)
     XCTAssertEqual(s.devices, ["Clarett 8Pre", "MacBook Pro Speakers"])
+
+    // What the editor makes of it.
+    XCTAssertEqual(StatusText.statusLine(b), "Running · Clarett 8Pre · 48 kHz · 512 frames")
+    XCTAssertEqual(StatusText.blockLine(s), "Live block 512 · device buffer 512 · last block 256 · offset 256")
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["command", "rewind", "bridgeWarning"])
+    let rows = PortTable.rows(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled, signal: .reset)
+    XCTAssertEqual(rows.first { $0.id == "es8.out1" }?.selectable, false)
+    XCTAssertEqual(rows.first { $0.id == "es5.gate1" }?.selectable, true)
   }
 
-  func testDecodesTheNoDeviceSnapshot() throws {
-    let s = try Snapshot.decode(Data(noDeviceSnapshotJSON.utf8))
-    XCTAssertEqual(s.bridge.state, .error)
-    XCTAssertEqual(s.bridge.error, "device disabled by RACKBRIDGE_NO_DEVICE")
+  func testDecodesThePlugInsNoDeviceSnapshot() throws {
+    let s = try Fixture.snapshot(Fixture.noDevice)
+    XCTAssertEqual(s.instanceId, 1)
+    XCTAssertEqual(s.hostSampleRate, 44100)
+    XCTAssertEqual(s.hostBlockSize, 512)
+    XCTAssertEqual(s.lastBlockFrames, 0)
+    XCTAssertEqual(s.lastCycleOffset, 0)
+    XCTAssertNil(s.commandError)
+    XCTAssertEqual(s.instance, InstanceState())
+    XCTAssertTrue(s.portErrors.isEmpty)
+    XCTAssertEqual(s.bridge.state, .stopped)
+    XCTAssertEqual(s.bridge.device, "Clarett")
+    XCTAssertEqual(s.bridge.error, "")
+    XCTAssertEqual(s.bridge.sampleRate, 0)
+    XCTAssertEqual(s.bridge.bufferFrames, 0)
+    XCTAssertEqual(s.bridge.generation, 0)
+    XCTAssertEqual(s.bridge.instances, 1)
     XCTAssertEqual(s.bridge.renderOrder, "unknown")
     XCTAssertNil(s.bridge.lastEviction)
-    XCTAssertEqual(s.bridge.sampleRate, 0)
+    XCTAssertFalse(s.bridge.restartRequested)
+    XCTAssertEqual(s.config, StudioConfig())
     XCTAssertTrue(s.devices.isEmpty)
-    XCTAssertEqual(s.instance.clock, ClockSettings())
-    XCTAssertTrue(s.portErrors.isEmpty)
-    XCTAssertEqual(StatusText.statusLine(s.bridge), "Error · device disabled by RACKBRIDGE_NO_DEVICE")
-    XCTAssertTrue(Notices.list(for: s).isEmpty)
-  }
+    XCTAssertEqual(s.ports.map(\.id), PortRef.all.map(\.id))
+    XCTAssertTrue(s.ports.allSatisfy { $0.owner == nil })
+    XCTAssertEqual(s.ports.compactMap(\.reserved), ["ES-5 data"])
 
-  func testDecodesTheAppSnapshotBeforeAnyAudio() throws {
-    let s = try Snapshot.decode(Data(appBeforeAudioSnapshotJSON.utf8))
-    XCTAssertEqual(s.instanceId, 16)
-    XCTAssertEqual(s.bridge.state, .stopped)
     XCTAssertEqual(StatusText.statusLine(s.bridge), "Stopped · Clarett")
-    XCTAssertEqual(s.ports.count, 16)
+    XCTAssertEqual(StatusText.blockLine(s), "Live block 512 · device buffer – · last block – · offset 0")
+    XCTAssertTrue(Notices.list(for: s).isEmpty)
     let rows = PortTable.rows(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled)
     XCTAssertEqual(rows.filter(\.selectable).count, 15)
     XCTAssertEqual(rows.first { !$0.selectable }?.title, "ES-8 out 7 — ES-5 data")
-    XCTAssertTrue(Notices.list(for: s).isEmpty)
+  }
+
+  /// Every key the decoder reads (each struct's `CodingKeys`) is in the plug-in's output, and every key the
+  /// plug-in writes is read: a key renamed or dropped on either side fails here.
+  func testTheDecoderReadsExactlyThePlugInsKeys() throws {
+    for name in [Fixture.running, Fixture.noDevice] {
+      let top = try Fixture.object(name)
+      assertKeys(top, Snapshot.CodingKeys.self, "\(name)")
+      let instance = top["instance"]
+      assertKeys(instance, InstanceState.CodingKeys.self, "\(name).instance")
+      assertKeys((instance as? [String: Any])?["clock"], ClockSettings.CodingKeys.self, "\(name).instance.clock")
+      let bridge = top["bridge"]
+      assertKeys(bridge, BridgeStatus.CodingKeys.self, "\(name).bridge")
+      let eviction = (bridge as? [String: Any])?["lastEviction"]
+      if name == Fixture.running {
+        assertKeys(eviction, Eviction.CodingKeys.self, "\(name).bridge.lastEviction")
+      } else {
+        XCTAssertTrue(eviction is NSNull, "\(name).bridge.lastEviction should be null")
+      }
+      assertKeys(top["config"], StudioConfig.CodingKeys.self, "\(name).config")
+      XCTAssertTrue(top["portErrors"] is [String: Any], "\(name).portErrors is not an object")
+      XCTAssertTrue(top["devices"] is [Any], "\(name).devices is not an array")
+      let ports = try XCTUnwrap(top["ports"] as? [[String: Any]], "\(name).ports")
+      XCTAssertEqual(ports.count, 16)
+      var owners = 0
+      for (i, port) in ports.enumerated() {
+        assertKeys(port, PortStatus.CodingKeys.self, "\(name).ports[\(i)]")
+        if let owner = port["owner"], !(owner is NSNull) {
+          assertKeys(owner, PortOwner.CodingKeys.self, "\(name).ports[\(i)].owner")
+          owners += 1
+        }
+      }
+      XCTAssertEqual(owners, name == Fixture.running ? 3 : 0)
+    }
+  }
+
+  private func assertKeys<K: CodingKey & CaseIterable>(_ object: Any?, _ keys: K.Type, _ path: String,
+                                                       file: StaticString = #filePath, line: UInt = #line) {
+    guard let o = object as? [String: Any] else {
+      XCTFail("\(path) is not an object in the plug-in's snapshot", file: file, line: line)
+      return
+    }
+    let read = Set(K.allCases.map(\.stringValue))
+    let written = Set(o.keys)
+    XCTAssertEqual(read.subtracting(written).sorted(), [],
+                   "\(path): keys the Swift decoder reads that the plug-in does not write", file: file, line: line)
+    XCTAssertEqual(written.subtracting(read).sorted(), [],
+                   "\(path): keys the plug-in writes that the Swift decoder does not read", file: file, line: line)
   }
 
   func testMissingOptionalKeysFallBackToThePlugInDefaults() throws {
@@ -190,7 +229,7 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testEncodingRoundTrips() throws {
-    let s = try Snapshot.decode(Data(runningSnapshotJSON.utf8))
+    let s = try Fixture.snapshot(Fixture.running)
     let again = try Snapshot.decode(try JSONEncoder().encode(s))
     XCTAssertEqual(again, s)
   }

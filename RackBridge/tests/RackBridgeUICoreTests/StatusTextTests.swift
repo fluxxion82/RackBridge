@@ -68,21 +68,23 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(Notices.list(for: running()), [])
   }
 
-  func testBlockSizeWarningRule() {
+  /// The IO cycle identity handles a host block above or below the device buffer: the sizes are shown on the
+  /// Device page, never raised as a notice.
+  func testHostBlockSizeIsInformationOnly() {
     var s = running()
-    s.hostBlockSize = 1024
-    XCTAssertTrue(Notices.blockSizeMismatch(s))
-    XCTAssertEqual(Notices.list(for: s).map(\.id), ["block"])
-    XCTAssertEqual(Notices.list(for: s).first?.level, .warning)
-    s.hostBlockSize = 256
-    XCTAssertTrue(Notices.blockSizeMismatch(s))
-    s.hostBlockSize = 0   // the host has not said
-    XCTAssertFalse(Notices.blockSizeMismatch(s))
-    s.hostBlockSize = 1024
+    s.lastBlockFrames = 512
+    XCTAssertEqual(StatusText.blockLine(s), "Live block 512 · device buffer 512 · last block 512 · offset 0")
+    for block in [1024, 256, 0] {
+      s.hostBlockSize = block
+      XCTAssertEqual(Notices.list(for: s), [], "host block \(block)")
+    }
+    s.hostBlockSize = 2048
+    s.lastBlockFrames = 256
+    s.lastCycleOffset = 256
+    XCTAssertEqual(StatusText.blockLine(s), "Live block 2048 · device buffer 512 · last block 256 · offset 256")
+    s.hostBlockSize = 0
     s.bridge.state = .stopped
-    XCTAssertFalse(Notices.blockSizeMismatch(s))
-    s.bridge.state = .error
-    XCTAssertFalse(Notices.blockSizeMismatch(s))
+    XCTAssertEqual(StatusText.blockLine(s), "Live block – · device buffer – · last block 256 · offset 256")
   }
 
   func testSampleRateWarningRule() {
@@ -91,7 +93,7 @@ final class StatusTextTests: XCTestCase {
     let n = Notices.list(for: s)
     XCTAssertEqual(n.map(\.id), ["rate"])
     XCTAssertEqual(n.first?.text,
-                   "Live runs at 48000 Hz, Clarett 8Pre at 44100 Hz: Live is not on Clarett 8Pre. Set Live's audio device to Clarett 8Pre; the clock is not aligned otherwise.")
+                   "Live runs at 48000 Hz, Clarett 8Pre at 44100 Hz, so Live is probably on another device. Sample-exact alignment needs Live on Clarett 8Pre.")
     s.bridge.state = .stopped
     XCTAssertFalse(Notices.sampleRateMismatch(s))
   }
@@ -112,6 +114,11 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(Notices.otherClockOwner(s), "Drums")
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["owner"])
     XCTAssertEqual(Notices.list(for: s).first?.level, .info)
+    // Nothing chosen: nothing to take over with.
+    XCTAssertEqual(Notices.list(for: s).first?.text, "Clock is owned by Drums.")
+    s.instance.clock.resetPort = "es5.gate3"
+    XCTAssertEqual(Notices.list(for: s).first?.text,
+                   "Clock is owned by Drums. This instance takes over when it goes away.")
     s.ports = []
     XCTAssertEqual(Notices.otherClockOwner(s), "instance 4")
     s.bridge.clockOwner = 0

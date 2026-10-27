@@ -2,67 +2,67 @@ import SwiftUI
 
 /// UI-side state. The plug-in owns everything; this object mirrors what it pushes (the snapshot, the two
 /// parameters) and forwards the user's intent back (commands, parameter gestures). Main thread only: iPlug2 calls
-/// the view controller's `onMessage` / `onParamChangeUI` there, and the views call the methods below.
+/// the view controller's `onMessage` / `onParamChangeUI` there, and the views call the methods below. The rules
+/// (busy state, label commit, no-op commands) live in `EditorCore` (UI/Core, unit-tested); this object feeds it
+/// events with the current time and carries out the effects it returns.
+@MainActor
 final class RackBridgeState: ObservableObject {
-  /// The last snapshot that decoded; nil until the first one arrives.
-  @Published private(set) var snapshot: Snapshot?
-  /// Why the last payload could not be read (unknown schema, not JSON); nil after a good one.
-  @Published private(set) var decodeError: String?
+  /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
+  /// identical snapshot every 250 ms).
+  @Published private(set) var core = EditorCore()
   /// kParamRate's choice index.
   @Published private(set) var rateIndex = 4
   /// kParamPulseWidthMs in ms.
   @Published private(set) var pulseWidthMs = 5.0
-  /// What the plug-in is doing while a command that restarts the audio device blocks its main thread; nil
-  /// otherwise. Cleared by the first snapshot after the command ran (or after `busyTimeout`).
-  @Published private(set) var busy: String?
-  /// The label being typed, not yet sent; nil while the field shows the snapshot's label.
-  @Published var labelDraft: String?
-  /// The trim being dialled in, not yet applied (each apply restarts the audio device); nil = the config's value.
-  @Published var trimDraft: Double?
 
   /// The rate parameter's display texts (from the plug-in, falling back to `ClockRateNames.fallback`).
   var rateNames = ClockRateNames.fallback
   var rateScale = ParamScale.rate
   var pulseWidthScale = ParamScale.pulseWidthMs
 
-  private let beginEdit: (Int) -> Void
-  private let doEdit: (Int, Double) -> Void
-  private let endEdit: (Int) -> Void
-  private let sendCommand: (Data) -> Void
+  private let beginEdit: @MainActor (Int) -> Void
+  private let doEdit: @MainActor (Int, Double) -> Void
+  private let endEdit: @MainActor (Int) -> Void
+  private let sendCommand: @MainActor (Data) -> Void
   /// Asks the plug-in for a snapshot (kMsgTagRequestSnapshot).
-  let requestSnapshot: () -> Void
+  let requestSnapshot: @MainActor () -> Void
+  private let now: () -> Date
   private var pulseWidthGesture = false
-  private var busySerial = 0
-  private var busyCommandSent = false
-  /// How long the editor waits after a restarting command before giving up on the busy state.
-  static let busyTimeout: TimeInterval = 3
 
-  init(beginEdit: @escaping (Int) -> Void = { _ in },
-       doEdit: @escaping (Int, Double) -> Void = { _, _ in },
-       endEdit: @escaping (Int) -> Void = { _ in },
-       sendCommand: @escaping (Data) -> Void = { _ in },
-       requestSnapshot: @escaping () -> Void = {}) {
+  init(beginEdit: @escaping @MainActor (Int) -> Void = { _ in },
+       doEdit: @escaping @MainActor (Int, Double) -> Void = { _, _ in },
+       endEdit: @escaping @MainActor (Int) -> Void = { _ in },
+       sendCommand: @escaping @MainActor (Data) -> Void = { _ in },
+       requestSnapshot: @escaping @MainActor () -> Void = {},
+       now: @escaping () -> Date = Date.init) {
     self.beginEdit = beginEdit
     self.doEdit = doEdit
     self.endEdit = endEdit
     self.sendCommand = sendCommand
     self.requestSnapshot = requestSnapshot
+    self.now = now
   }
+
+  var snapshot: Snapshot? { core.snapshot }
+  var decodeError: String? { core.decodeError }
+  /// What the plug-in is doing while a restarting command blocks its main thread; nil otherwise.
+  var busy: String? { core.busy?.text }
+  /// The header and the pages take input (a current snapshot, no restart running).
+  var editable: Bool { core.editable }
+  var labelDraft: String? {
+    get { core.labelDraft }
+    set { update { $0.labelDraft = newValue; return [] } }
+  }
+  var trimDraft: Double? {
+    get { core.trimDraft }
+    set { update { $0.trimDraft = newValue; return [] } }
+  }
+  var trimShown: Double { core.trimShown }
 
   // MARK: - From the plug-in
 
   func applySnapshot(_ data: Data) {
-    do {
-      let s = try Snapshot.decode(data)
-      if s != snapshot { snapshot = s }
-      if decodeError != nil { decodeError = nil }
-      if busy != nil && busyCommandSent {   // a periodic snapshot before the deferred send does not count
-        busy = nil
-        busyCommandSent = false
-      }
-    } catch {
-      decodeError = (error as? SnapshotError)?.description ?? "the snapshot could not be read: \(error)"
-    }
+    update { $0.receive(data) }
   }
 
   /// iPlug2 reports parameters normalised (`CocoaEditorDelegate::OnParamChangeUI`).
@@ -120,64 +120,37 @@ final class RackBridgeState: ObservableObject {
 
   // MARK: - Commands
 
-  /// Sends `command`. A command that restarts the audio device blocks the plug-in's main thread (and with it this
-  /// editor) for up to about 600 ms, and the snapshot it answers with arrives inside that call: the busy state is
-  /// raised first and the command goes out on the next run-loop pass, so the busy state is drawn before the wait.
-  func send(_ command: EditorCommand) {
-    guard busy == nil else { return }
-    guard command.restartsAudio else {
-      sendCommand(command.payload)
-      return
-    }
-    busySerial += 1
-    let serial = busySerial
-    busy = command.busyText
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-      guard let self else { return }
-      self.busyCommandSent = true
-      self.sendCommand(command.payload)
-      // Normally the answering snapshot cleared it already; this covers an editor that got none.
-      DispatchQueue.main.asyncAfter(deadline: .now() + RackBridgeState.busyTimeout) { [weak self] in
-        guard let self, self.busySerial == serial, self.busy != nil else { return }
-        self.busy = nil
-        self.busyCommandSent = false
-        self.requestSnapshot()
+  func send(_ command: EditorCommand) { update { $0.send(command, now: now()) } }
+  func commitLabel() { update { $0.commitLabel() } }
+  func followTrackName() { update { $0.followTrackName(now: now()) } }
+  func setPort(_ signal: ClockSignal, _ port: String?) { update { $0.setPort(signal, port, now: now()) } }
+  func applyTrim() { update { $0.applyTrim(now: now()) } }
+
+  /// Runs one event on a copy of the core, stores it (only when it changed), then carries out the effects in
+  /// order. Storing first matters: a sent command's answering snapshot re-enters `applySnapshot` inside `perform`.
+  private func update(_ event: (inout EditorCore) -> [EditorCore.Effect]) {
+    var next = core
+    let effects = event(&next)
+    if next != core { core = next }
+    perform(effects)
+  }
+
+  private func perform(_ effects: [EditorCore.Effect]) {
+    for effect in effects {
+      switch effect {
+      case .send(let command):
+        sendCommand(command.payload)
+      case .schedule(let serial, let delay):
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .seconds(delay))
+          guard let self else { return }
+          self.update { $0.tick(serial: serial, now: self.now()) }
+        }
+      case .requestSnapshot:
+        requestSnapshot()
+      case .log(let text):
+        NSLog("%@", text)
       }
     }
   }
-
-  /// Sends the typed label when it differs from the current one: a non-empty label pins it, an empty one hands
-  /// the label back to the track name. Called on Return and when the field loses focus.
-  func commitLabel() {
-    guard let draft = labelDraft else { return }
-    labelDraft = nil
-    let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let s = snapshot else { return }
-    if typed.isEmpty {
-      if !s.instance.labelFollowsTrack { send(.setLabel("")) }
-    } else if typed != s.instance.label {
-      send(.setLabel(typed))
-    }
-  }
-
-  func followTrackName() {
-    labelDraft = nil
-    send(.setLabel(""))
-  }
-
-  func setPort(_ signal: ClockSignal, _ port: String?) {
-    guard let s = snapshot, s.instance.clock[signal] != port else { return }
-    send(.setPort(signal, port))
-  }
-
-  func applyTrim() {
-    guard let t = trimDraft else { return }
-    trimDraft = nil
-    let v = TrimMs.clamped(t)
-    if let s = snapshot, TrimMs.clamped(s.config.trimMs) == v { return }
-    send(.setTrimMs(v))
-  }
-
-  /// The trim the stepper shows: the draft, else the config's.
-  var trimShown: Double { trimDraft ?? snapshot?.config.trimMs ?? 0 }
 }

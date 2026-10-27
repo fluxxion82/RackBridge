@@ -72,4 +72,15 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(none.map(\.title), ["Clarett (not found)"])
     XCTAssertEqual(nsel, "Clarett")
   }
+
+  /// Like `findDevice`: a whole-name match wins over an earlier substring match.
+  func testDeviceChoicePrefersAnExactName() {
+    let devices = ["X USB", "X", "Y"]
+    XCTAssertEqual(DeviceChoice.match("X", in: devices), "X")
+    XCTAssertEqual(DeviceChoice.match("x", in: devices), "X")
+    XCTAssertEqual(DeviceChoice.match("X USB", in: devices), "X USB")
+    XCTAssertEqual(DeviceChoice.match("usb", in: devices), "X USB")
+    XCTAssertEqual(DeviceChoice.options(devices: devices, configured: "X").selected, "X")
+    XCTAssertNil(DeviceChoice.match("Z", in: devices))
+  }
 }

@@ -129,7 +129,12 @@ std::vector<DeviceInfo> listOutputDevices() {
 }
 
 std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const std::string& nameSubstring) {
+  // An exact name wins over a substring: the editor's device picker sends the full name it lists, and with "X"
+  // and "X USB" both present, picking "X" must not open whichever of the two enumerates first. A partial name
+  // (the config's default "Clarett") still finds the first device that contains it.
   const std::string want = lowered(nameSubstring);
+  for (const auto& d : devs)
+    if (lowered(d.name) == want) return d;
   for (const auto& d : devs)
     if (lowered(d.name).find(want) != std::string::npos) return d;
   return std::nullopt;

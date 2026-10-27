@@ -91,7 +91,10 @@ std::string truncateLabel(std::string s, size_t maxBytes = kMaxLabelBytes)
   return s;
 }
 
-json portJson(const std::optional<PortId>& p) { return p ? json(portName(*p)) : json(nullptr); }
+std::optional<std::string> portString(const std::optional<PortId>& p)
+{
+  return p ? std::optional<std::string>(portName(*p)) : std::nullopt;
+}
 
 const char* claimError(ClaimResult r)
 {
@@ -405,91 +408,75 @@ bool RackBridge::PushClockPorts()
   return true;
 }
 
-std::string RackBridge::SnapshotJson()
+plugin::SnapshotData RackBridge::BuildSnapshot()
 {
   Bridge& b = Bridge::shared();
-  const uint32_t id = mInstanceId.load();
-  json j;
-  j["schema"] = 1;
-  j["instanceId"] = id;
-  j["hostSampleRate"] = GetSampleRate();
-  j["hostBlockSize"] = GetBlockSize();                                       // VST3 maxSamplesPerBlock
-  j["lastBlockFrames"] = mLastBlockFrames.load(std::memory_order_relaxed);   // nFrames of the last ProcessBlock (0 before the first)
-  j["lastCycleOffset"] = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
-  j["commandError"] = mCommandError.empty() ? json(nullptr) : json(mCommandError);
+  plugin::SnapshotData d;
+  d.instanceId = mInstanceId.load();
+  d.hostSampleRate = GetSampleRate();
+  d.hostBlockSize = GetBlockSize();                                       // VST3 maxSamplesPerBlock
+  d.lastBlockFrames = mLastBlockFrames.load(std::memory_order_relaxed);   // nFrames of the last ProcessBlock (0 before the first)
+  d.lastCycleOffset = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
+  d.commandError = mCommandError;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    json inst;
-    inst["version"] = mState.version;
-    inst["role"] = roleName(mState.role);
-    inst["label"] = mState.label;
-    inst["labelFollowsTrack"] = mLabelFollowsTrack;
-    inst["clock"] = {{"clockPort", portJson(mState.clock.clockPort)},
-                     {"runPort", portJson(mState.clock.runPort)},
-                     {"resetPort", portJson(mState.clock.resetPort)}};
-    j["instance"] = std::move(inst);
-    json errors = json::object();
-    for (const auto& [signal, reason] : mPortErrors)
-      errors[signal] = reason;
-    j["portErrors"] = std::move(errors);
+    d.instance.version = mState.version;
+    d.instance.role = roleName(mState.role);
+    d.instance.label = mState.label;
+    d.instance.labelFollowsTrack = mLabelFollowsTrack;
+    d.instance.clockPort = portString(mState.clock.clockPort);
+    d.instance.runPort = portString(mState.clock.runPort);
+    d.instance.resetPort = portString(mState.clock.resetPort);
+    d.portErrors = mPortErrors;
   }
 
   const bridge::BridgeStatus st = b.status();
-  json bj;
-  bj["state"] = bridge::clientStateName(st.state);
-  bj["device"] = st.deviceName;
-  bj["error"] = st.error;
-  bj["warning"] = st.warning;
-  bj["sampleRate"] = st.sampleRate;
-  bj["bufferFrames"] = st.bufferFrames;
-  bj["generation"] = st.generation;
-  bj["instances"] = st.instances;
-  bj["clockOwner"] = st.clockOwner;
-  bj["renderOrder"] = bridge::renderOrderName(st.renderOrder);
-  bj["late"] = st.late;
-  bj["lateAnchors"] = st.lateAnchors;
-  bj["dropped"] = st.dropped;
-  bj["overloads"] = st.overloads;
-  bj["badCycles"] = st.badCycles;
-  bj["pushFailures"] = st.pushFailures;
-  bj["zombies"] = st.zombies;
-  bj["cycles"] = st.cycles;
-  bj["rejected"] = st.rejected;
-  bj["evicted"] = st.evicted;
-  bj["restartRequested"] = st.restartRequested;
-  bj["rewinds"] = st.rewinds;
+  plugin::SnapshotData::Bridge& bd = d.bridge;
+  bd.state = bridge::clientStateName(st.state);
+  bd.device = st.deviceName;
+  bd.error = st.error;
+  bd.warning = st.warning;
+  bd.sampleRate = st.sampleRate;
+  bd.bufferFrames = st.bufferFrames;
+  bd.generation = st.generation;
+  bd.instances = st.instances;
+  bd.clockOwner = st.clockOwner;
+  bd.renderOrder = bridge::renderOrderName(st.renderOrder);
+  bd.late = st.late;
+  bd.lateAnchors = st.lateAnchors;
+  bd.dropped = st.dropped;
+  bd.overloads = st.overloads;
+  bd.badCycles = st.badCycles;
+  bd.pushFailures = st.pushFailures;
+  bd.zombies = st.zombies;
+  bd.cycles = st.cycles;
+  bd.rejected = st.rejected;
+  bd.evicted = st.evicted;
+  bd.restartRequested = st.restartRequested;
+  bd.rewinds = st.rewinds;
   if (st.lastEviction)
-    bj["lastEviction"] = {{"port", portName(st.lastEviction->port)},
-                          {"instanceId", st.lastEviction->instanceId},
-                          {"label", st.lastEviction->label},
-                          {"reason", st.lastEviction->reason}};
-  else
-    bj["lastEviction"] = nullptr;
-  j["bridge"] = std::move(bj);
+    bd.lastEviction = plugin::SnapshotData::Eviction{portName(st.lastEviction->port), st.lastEviction->instanceId,
+                                                     st.lastEviction->label, st.lastEviction->reason};
 
   const StudioConfig cfg = b.config();
-  j["config"] = {{"deviceName", cfg.deviceName}, {"es5Enabled", cfg.es5Enabled}, {"trimMs", cfg.trimMs}};
+  d.config = {cfg.deviceName, cfg.es5Enabled, cfg.trimMs};
 
-  json ports = json::array();
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
   {
-    json e;
-    e["id"] = portName(p.id);
+    plugin::SnapshotData::Port e;
+    e.id = portName(p.id);
     if (p.owner)
-      e["owner"] = {{"instanceId", p.owner->instanceId}, {"label", p.owner->label}, {"role", p.owner->role}, {"signal", p.owner->signal}};
-    else
-      e["owner"] = nullptr;
-    e["reserved"] = p.reserved ? json(*p.reserved) : json(nullptr);
-    ports.push_back(std::move(e));
+      e.owner = plugin::SnapshotData::Owner{p.owner->instanceId, p.owner->label, p.owner->role, p.owner->signal};
+    e.reserved = p.reserved;
+    d.ports.push_back(std::move(e));
   }
-  j["ports"] = std::move(ports);
 
-  json devices = json::array();
-  for (const auto& d : b.devices())
-    devices.push_back(d.name);
-  j["devices"] = std::move(devices);
-  return j.dump(-1, ' ', false, json::error_handler_t::replace);
+  for (const auto& dev : b.devices())
+    d.devices.push_back(dev.name);
+  return d;
 }
+
+std::string RackBridge::SnapshotJson() { return plugin::snapshotJson(BuildSnapshot()); }
 
 void RackBridge::OnMain(std::function<void()> fn)
 {

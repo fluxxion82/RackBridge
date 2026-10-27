@@ -39,8 +39,9 @@ enum ClockRateNames {
   static let fallback = ["1/4", "1/8", "1/16", "1/32", "24 PPQN", "48 PPQN"]
 }
 
-/// The device picker: the bridge selects the first output device whose name contains `config.deviceName`,
-/// ignoring case (`findDevice`). The picker lists the enumerated devices; when none matches, the configured name
+/// The device picker: the bridge selects the output device whose whole name equals `config.deviceName`, else the
+/// first whose name contains it, ignoring case (`findDevice` in bridge/src/coreaudio_client.mm), so picking "X"
+/// selects "X" even when "X USB" is listed first. The picker lists the enumerated devices; when none matches, the configured name
 /// gets an entry of its own so the picker can show it.
 enum DeviceChoice {
   struct Option: Equatable, Identifiable {
@@ -54,6 +55,7 @@ enum DeviceChoice {
   /// The option the bridge would pick for `configured`, or nil when no device matches.
   static func match(_ configured: String, in devices: [String]) -> String? {
     let want = configured.lowercased()
+    if let exact = devices.first(where: { $0.lowercased() == want }) { return exact }
     return devices.first { want.isEmpty || $0.lowercased().contains(want) }
   }
 

@@ -53,6 +53,16 @@ enum StatusText {
     return "\(t) · \(b.bufferFrames) frames at \(sampleRate(b.sampleRate))"
   }
 
+  /// The Device page's block line: "Live block 512 · device buffer 512 · last block 256 · offset 256". Information
+  /// only: the plug-in stamps each block's offset from the IO cycle identity, so a host block above or below the
+  /// device buffer is handled. "–" for a size not known yet (the host has not said, the device is not running, no
+  /// block yet).
+  static func blockLine(_ s: Snapshot) -> String {
+    func n(_ v: Int) -> String { v > 0 ? "\(v)" : "–" }
+    let buffer = s.bridge.state == .running ? n(s.bridge.bufferFrames) : "–"
+    return "Live block \(n(s.hostBlockSize)) · device buffer \(buffer) · last block \(n(s.lastBlockFrames)) · offset \(s.lastCycleOffset)"
+  }
+
   struct Counter: Equatable, Identifiable {
     let name: String
     let value: String
@@ -123,31 +133,24 @@ enum Notices {
     }
     if sampleRateMismatch(s) {
       out.append(Notice(level: .warning,
-                        text: "Live runs at \(hz(s.hostSampleRate)), \(device) at \(hz(b.sampleRate)): Live is not on \(device). Set Live's audio device to \(device); the clock is not aligned otherwise.",
+                        text: "Live runs at \(hz(s.hostSampleRate)), \(device) at \(hz(b.sampleRate)), so Live is probably on another device. Sample-exact alignment needs Live on \(device).",
                         action: nil, id: "rate"))
-    }
-    if blockSizeMismatch(s) {
-      out.append(Notice(level: .warning,
-                        text: "Live's block size is \(s.hostBlockSize) frames, \(device)'s buffer \(b.bufferFrames): set Live's buffer size to \(b.bufferFrames) on \(device). Otherwise the clock may be off by up to one Live block.",
-                        action: nil, id: "block"))
     }
     if !b.warning.isEmpty {
       out.append(Notice(level: .warning, text: b.warning, action: nil, id: "bridgeWarning"))
     }
     if let owner = otherClockOwner(s) {
+      // The takeover needs a port to drive: an instance with nothing chosen has nothing to take over with.
+      let chosen = ClockSignal.allCases.contains { s.instance.clock[$0] != nil }
       out.append(Notice(level: .info,
-                        text: "Clock is owned by \(owner). This instance takes over when it goes away.",
+                        text: "Clock is owned by \(owner)." + (chosen ? " This instance takes over when it goes away." : ""),
                         action: nil, id: "owner"))
     }
     return out
   }
 
-  /// The host block differs from the device buffer while the bridge runs (the plug-in then counts its cycle
-  /// offset against the smaller of the two). Not raised while the host has not said its block size (0).
-  static func blockSizeMismatch(_ s: Snapshot) -> Bool {
-    s.bridge.state == .running && s.hostBlockSize > 0 && s.hostBlockSize != s.bridge.bufferFrames
-  }
-
+  /// A heuristic for "Live is on another device": the host's rate differs from the device's while the bridge runs.
+  /// It misses another device at the same rate (nothing in the plug-in API names the host's device).
   static func sampleRateMismatch(_ s: Snapshot) -> Bool {
     s.bridge.state == .running && s.hostSampleRate > 0 && s.bridge.sampleRate > 0
       && s.hostSampleRate != s.bridge.sampleRate

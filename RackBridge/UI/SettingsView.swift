@@ -44,7 +44,8 @@ struct SettingsView: View {
 
       Section("Status") {
         LabeledContent("Bridge", value: StatusText.statusLine(s.bridge))
-        LabeledContent("Live", value: hostLine(s))
+        LabeledContent("Live", value: StatusText.sampleRate(s.hostSampleRate))
+        LabeledContent("Blocks", value: StatusText.blockLine(s))
         if s.bridge.restartRequested || s.bridge.rewinds > 0 {
           LabeledContent("Rewinds", value: "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
         }
@@ -66,9 +67,5 @@ struct SettingsView: View {
       }
     }
     .formStyle(.grouped)
-  }
-
-  private func hostLine(_ s: Snapshot) -> String {
-    "\(StatusText.sampleRate(s.hostSampleRate)) · block \(s.hostBlockSize) · last \(s.lastBlockFrames) frames"
   }
 }

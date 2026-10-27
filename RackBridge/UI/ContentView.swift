@@ -34,7 +34,7 @@ struct ContentView: View {
         case .device: SettingsView()
         }
       }
-      .disabled(state.snapshot == nil || state.busy != nil)
+      .disabled(!state.editable)
     }
     .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, minHeight: 320, idealHeight: 420, maxHeight: .infinity)
     .background(.windowBackground)   // the plug-in view is transparent; hosts differ in what shows through

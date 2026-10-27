@@ -18,6 +18,7 @@
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
+#include "snapshot_json.h"
 
 using namespace iplug;
 
@@ -58,7 +59,8 @@ private:
   // re-sends. false only when the push failed.
   bool PushClockPorts();
   void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
-  std::string SnapshotJson();           // main
+  rackbridge::plugin::SnapshotData BuildSnapshot();   // main: the instance, bridge status, config, registry and devices
+  std::string SnapshotJson();           // main: snapshotJson(BuildSnapshot()) (snapshot_json.h)
   std::string HostTrackName() const;    // main; VST3: the channel name Live gives us, else ""
   // main: a kMsgTagCommand payload. Returns "" when it was a valid command, else why not (commandError).
   std::string HandleCommand(const std::string& json);

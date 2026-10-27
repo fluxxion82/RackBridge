@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Label (with the follow-track indicator), role, page switch, the bridge's status pill and the notices that
-/// apply (`Notices.list`).
+/// apply (`Notices.list`). A snapshot that cannot be read replaces the status with the decode error, hides the
+/// (stale) notices and disables the editor until a readable one arrives.
 struct HeaderView: View {
   @EnvironmentObject var state: RackBridgeState
   @Binding var page: EditorPage
@@ -24,7 +25,7 @@ struct HeaderView: View {
         .fixedSize()
         .help("M1 has only the Clock role")
       }
-      .disabled(state.snapshot == nil || state.busy != nil)
+      .disabled(!state.editable)
       HStack(spacing: 8) {
         StatusPill()
         Spacer(minLength: 4)
@@ -76,14 +77,16 @@ struct StatusPill: View {
 
   var body: some View {
     let b = state.snapshot?.bridge
-    let color: Color = switch b?.state {
-    case .running: .green
-    case .error, .lost: .red
+    let decodeError = state.decodeError
+    let color: Color = switch (decodeError != nil, b?.state) {
+    case (true, _): .red
+    case (false, .running): .green
+    case (false, .error), (false, .lost): .red
     default: .gray
     }
     HStack(spacing: 6) {
       Circle().fill(color).frame(width: 8, height: 8)
-      Text(b.map(StatusText.statusLine) ?? "Waiting for the plug-in…")
+      Text(decodeError.map { "Cannot read the plug-in: \($0)" } ?? b.map(StatusText.statusLine) ?? "Waiting for the plug-in…")
         .font(.callout)
         .lineLimit(2)
         .truncationMode(.middle)
@@ -95,20 +98,28 @@ struct StatusPill: View {
   }
 }
 
-/// One line per notice; a notice that asks for a restart carries the button.
+/// One line per notice; a notice that asks for a restart carries the button. At most `maxHeight` tall: more
+/// notices scroll, so the page below keeps its room down to the minimum editor size (420 x 320).
 struct NoticeList: View {
   @EnvironmentObject var state: RackBridgeState
+  static let maxHeight: CGFloat = 72
 
   var body: some View {
-    let notices = state.snapshot.map(Notices.list) ?? []
-    if !notices.isEmpty || state.decodeError != nil {
-      VStack(alignment: .leading, spacing: 4) {
-        if let e = state.decodeError {
-          NoticeRow(notice: Notice(level: .error, text: "Editor: \(e)", action: nil, id: "decode"))
-        }
-        ForEach(notices) { NoticeRow(notice: $0) }
+    let notices = state.decodeError == nil ? (state.snapshot.map(Notices.list) ?? []) : []
+    if !notices.isEmpty {
+      ViewThatFits(in: .vertical) {
+        rows(notices)
+        ScrollView(.vertical) { rows(notices) }
       }
+      .frame(maxHeight: Self.maxHeight)
     }
+  }
+
+  private func rows(_ notices: [Notice]) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      ForEach(notices) { NoticeRow(notice: $0) }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

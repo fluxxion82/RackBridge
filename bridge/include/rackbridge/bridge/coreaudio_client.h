@@ -23,7 +23,8 @@ struct DeviceInfo {
 // Any non-real-time thread (allocates, makes HAL calls): the main thread and the bridge's device-list listener
 // queue call it. Devices with at least one output channel, in HAL order.
 std::vector<DeviceInfo> listOutputDevices();
-// Case-insensitive substring match on DeviceInfo::name; the first match wins.
+// Case-insensitive match on DeviceInfo::name: the first device whose whole name equals nameSubstring, else the first
+// whose name contains it.
 std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const std::string& nameSubstring);
 
 enum class ClientState { Stopped, Running, DeviceLost, Error };

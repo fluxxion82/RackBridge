@@ -55,6 +55,7 @@
 		4F2A099F267A6E3100098867 /* RtAudio.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F10D3D3203A6711003EF82A /* RtAudio.cpp */; settings = {COMPILER_FLAGS = "-Wno-shorten-64-to-32"; }; };
 		4F2A09A0267A6E3100098867 /* IPlugAPP_main.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F690C9A203A345100A4A13E /* IPlugAPP_main.cpp */; };
 		4F2A09A1267A6E3100098867 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		49179E58855059239763E6A8 /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F2A09A2267A6E3100098867 /* IPlugAPIBase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F78D8ED13B63BA40032E0F3 /* IPlugAPIBase.cpp */; };
 		4F2A09A4267A6E3100098867 /* IPlugPluginBase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F35DEAB207E5C5A00867D8F /* IPlugPluginBase.cpp */; };
 		4F2A09A6267A6E3100098867 /* swell-gdi.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FD16D0B13B634BF001D0217 /* swell-gdi.mm */; settings = {COMPILER_FLAGS = "-Wno-unreachable-code -Wno-shorten-64-to-32 -Wno-deprecated-implementations"; }; };
@@ -72,9 +73,13 @@
 		4F35DEB0207E5C5A00867D8F /* IPlugPluginBase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F35DEAB207E5C5A00867D8F /* IPlugPluginBase.cpp */; };
 		4F35DEB1207E5C5A00867D8F /* IPlugPluginBase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F35DEAB207E5C5A00867D8F /* IPlugPluginBase.cpp */; };
 		4F3862EF2014BBEC0009F402 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		FE412CBE2F014CDCE5CE99BD /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F3862F12014BBEC0009F402 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		CA863A59EF12A4E7AC6BF1FC /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F3862F22014BBEC0009F402 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		D3E52B7CEF3DCD2878FD1006 /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F3862F32014BBEC0009F402 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		E468D4885E785A7EBE2746C8 /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F5C5F6921BED05B00E024A7 /* swellappmain.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FD16D4613B635C8001D0217 /* swellappmain.mm */; };
 		4F5C5F6B21BED08700E024A7 /* swell-appstub.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F5C5F6A21BED08700E024A7 /* swell-appstub.mm */; };
 		4F5F344120C0226200487201 /* IPlugPaths.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F5F344020C0226200487201 /* IPlugPaths.mm */; };
@@ -87,6 +92,7 @@
 		4F722020225C1EB100FF0E7C /* commoniids.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F72201E225C1EB100FF0E7C /* commoniids.cpp */; };
 		4F78BE1222E73DD900AD537E /* AUv3Framework.h in Headers */ = {isa = PBXBuildFile; fileRef = 4F78BE1022E73DD900AD537E /* AUv3Framework.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4F78BE1522E7406D00AD537E /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		97E23803E9C64E796BABAE28 /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F78BE2222E7406D00AD537E /* IPlugAUAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F39077A2013EC0400DDA490 /* IPlugAUAudioUnit.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
 		4F78BE2322E7406D00AD537E /* IPlugAUv3.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F1A5286205D915B00CF2908 /* IPlugAUv3.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
 		4F78BE2422E7406D00AD537E /* IPlugAUViewController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3907772013EC0400DDA490 /* IPlugAUViewController.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
@@ -135,6 +141,7 @@
 		4F815996205D51F000393585 /* vstrepresentation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F815894205D50EB00393585 /* vstrepresentation.cpp */; };
 		4F815999205D525A00393585 /* libAAXLibrary_libcpp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 4F8157D9205D4FEE00393585 /* libAAXLibrary_libcpp.a */; };
 		4F8D9707209EF5AC006E2A11 /* RackBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4F3862ED2014BBEC0009F402 /* RackBridge.mm */; };
+		8960AFE039ACB08945C7D861 /* snapshot_json.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */; };
 		4F9828B8140A9EB700F3FCC1 /* IPlugAPIBase.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F78D8ED13B63BA40032E0F3 /* IPlugAPIBase.cpp */; };
 		4F9828C1140A9EB700F3FCC1 /* IPlugParameter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F78D90413B63BA50032E0F3 /* IPlugParameter.cpp */; };
 		4F993F7223055C96000313AF /* IPlugProcessor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F8F61A8202807B9003F2573 /* IPlugProcessor.cpp */; };
@@ -298,6 +305,8 @@
 		4F35DEAB207E5C5A00867D8F /* IPlugPluginBase.cpp */ = {isa = PBXFileReference; fileEncoding = 4; indentWidth = 2; lastKnownFileType = sourcecode.cpp.cpp; name = IPlugPluginBase.cpp; path = ../../../iPlug2/IPlug/IPlugPluginBase.cpp; sourceTree = "<group>"; tabWidth = 2; };
 		4F35DEAC207E5C5A00867D8F /* IPlugPluginBase.h */ = {isa = PBXFileReference; fileEncoding = 4; indentWidth = 2; lastKnownFileType = sourcecode.c.h; name = IPlugPluginBase.h; path = ../../../iPlug2/IPlug/IPlugPluginBase.h; sourceTree = "<group>"; tabWidth = 2; };
 		4F3862ED2014BBEC0009F402 /* RackBridge.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; name = RackBridge.mm; path = ../RackBridge.mm; sourceTree = "<group>"; };
+		980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = snapshot_json.cpp; path = ../snapshot_json.cpp; sourceTree = "<group>"; };
+		6A3824E926DCF8B0AC085FB6 /* snapshot_json.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = snapshot_json.h; path = ../snapshot_json.h; sourceTree = "<group>"; };
 		4F3862EE2014BBEC0009F402 /* RackBridge.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = RackBridge.h; path = ../RackBridge.h; sourceTree = "<group>"; };
 		4F3862FF2014BCC70009F402 /* scripts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = scripts; path = ../scripts; sourceTree = "<group>"; };
 		4F3907602013EBA300DDA490 /* RackBridge.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RackBridge.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -703,6 +712,8 @@
 				4FC145FA26A60B1B00DA8929 /* RackBridge-Shared.h */,
 				4F3862EE2014BBEC0009F402 /* RackBridge.h */,
 				4F3862ED2014BBEC0009F402 /* RackBridge.mm */,
+				980BAB099ACC8BFF6453E541 /* snapshot_json.cpp */,
+				6A3824E926DCF8B0AC085FB6 /* snapshot_json.h */,
 				4F9313232315CA1100DB2383 /* README.md */,
 				089C167CFE841241C02AAC07 /* Resources */,
 				32C88E010371C26100C91783 /* Other Sources */,
@@ -1877,6 +1888,7 @@
 				6F7CCF1D267A334C00EBB12A /* IPlugCocoaViewController.mm in Sources */,
 				4F1A527B205D910000CF2908 /* IPlugVST2.cpp in Sources */,
 				4F8D9707209EF5AC006E2A11 /* RackBridge.mm in Sources */,
+				8960AFE039ACB08945C7D861 /* snapshot_json.cpp in Sources */,
 				4F78D9BB13B63BA50032E0F3 /* IPlugAPIBase.cpp in Sources */,
 				4F993F7223055C96000313AF /* IPlugProcessor.cpp in Sources */,
 				6F7CCF1E267A334C00EBB12A /* IPlugCocoaEditorDelegate.mm in Sources */,
@@ -1908,6 +1920,7 @@
 				4F2A099F267A6E3100098867 /* RtAudio.cpp in Sources */,
 				4F2A09A0267A6E3100098867 /* IPlugAPP_main.cpp in Sources */,
 				4F2A09A1267A6E3100098867 /* RackBridge.mm in Sources */,
+				49179E58855059239763E6A8 /* snapshot_json.cpp in Sources */,
 				4F2A09A2267A6E3100098867 /* IPlugAPIBase.cpp in Sources */,
 				4F2A09A4267A6E3100098867 /* IPlugPluginBase.cpp in Sources */,
 				4F2A09A6267A6E3100098867 /* swell-gdi.mm in Sources */,
@@ -1940,6 +1953,7 @@
 				4F35DEB0207E5C5A00867D8F /* IPlugPluginBase.cpp in Sources */,
 				4F78D95C13B63BA50032E0F3 /* IPlugParameter.cpp in Sources */,
 				4F3862F22014BBEC0009F402 /* RackBridge.mm in Sources */,
+				D3E52B7CEF3DCD2878FD1006 /* snapshot_json.cpp in Sources */,
 				6F7CCF22267A334E00EBB12A /* IPlugCocoaEditorDelegate.mm in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1950,6 +1964,7 @@
 			files = (
 				4F0D965C23099F6900BFDED0 /* IPlugProcessor.cpp in Sources */,
 				4F78BE1522E7406D00AD537E /* RackBridge.mm in Sources */,
+				97E23803E9C64E796BABAE28 /* snapshot_json.cpp in Sources */,
 				4F78BE2222E7406D00AD537E /* IPlugAUAudioUnit.mm in Sources */,
 				4F78BE2322E7406D00AD537E /* IPlugAUv3.mm in Sources */,
 				4F78BE2422E7406D00AD537E /* IPlugAUViewController.mm in Sources */,
@@ -1971,6 +1986,7 @@
 				4FDAC0EC207D76C600299363 /* IPlugTimer.cpp in Sources */,
 				B8E22A0C220268C4007CBF4C /* IPlugVST3_ProcessorBase.cpp in Sources */,
 				4F3862F12014BBEC0009F402 /* RackBridge.mm in Sources */,
+				CA863A59EF12A4E7AC6BF1FC /* snapshot_json.cpp in Sources */,
 				4F81591F205D50EB00393585 /* pluginfactory.cpp in Sources */,
 				4F815973205D50EB00393585 /* vstinitiids.cpp in Sources */,
 				4F81597E205D50EB00393585 /* fdebug.cpp in Sources */,
@@ -2023,6 +2039,7 @@
 				4F1A5285205D914A00CF2908 /* IPlugAAX.cpp in Sources */,
 				4F0848292015129A00F9E881 /* IPlugAAX_Parameters.cpp in Sources */,
 				4F3862F32014BBEC0009F402 /* RackBridge.mm in Sources */,
+				E468D4885E785A7EBE2746C8 /* snapshot_json.cpp in Sources */,
 				6F7CCF23267A334F00EBB12A /* IPlugCocoaViewController.mm in Sources */,
 				4FB600231567CB0A0020189A /* IPlugParameter.cpp in Sources */,
 				6F7CCF24267A334F00EBB12A /* IPlugCocoaEditorDelegate.mm in Sources */,
@@ -2054,6 +2071,7 @@
 				4FAFFE5821495A4800A6E72D /* RtAudio.cpp in Sources */,
 				4F690C9B203A345100A4A13E /* IPlugAPP_main.cpp in Sources */,
 				4F3862EF2014BBEC0009F402 /* RackBridge.mm in Sources */,
+				FE412CBE2F014CDCE5CE99BD /* snapshot_json.cpp in Sources */,
 				4F78D90B13B63BA50032E0F3 /* IPlugAPIBase.cpp in Sources */,
 				4F35DEAD207E5C5A00867D8F /* IPlugPluginBase.cpp in Sources */,
 				6F7CCF1B267A334C00EBB12A /* IPlugCocoaViewController.mm in Sources */,

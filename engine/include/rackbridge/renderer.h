@@ -1,0 +1,61 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include "rackbridge/clock_generator.h"
+#include "rackbridge/command.h"
+#include "rackbridge/hardware_map.h"
+
+namespace rackbridge {
+
+// io-thread object. queueCommand(), applyNow(), dropInstance() and render() are called from the
+// IOProc only; setHardwareMap(), setSampleRate(), setLivenessFrames() and reset() only while the
+// device is stopped; setSilenced(), stats() and clockOwner() from any thread.
+class Renderer {
+public:
+  static constexpr int kMaxPending = 256;
+  struct Stats { uint32_t late{0}; uint32_t dropped{0}; };
+
+  void setHardwareMap(const HardwareMap& m);
+  void setSampleRate(double sr);               // the device's rate: beats and pulse widths are counted in its frames
+  void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
+  bool queueCommand(const Command& c);         // held until dueSample; false (and dropped++) when full
+  void applyNow(const Command& c) { apply(c); } // control commands: take effect from the next rendered frame
+  void dropInstance(uint32_t id);              // forget its queued commands and levels; free the clock if it owns it
+  void holdTransports(uint32_t id);            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
+  // chans[i] points to nFrames floats for device output channel i. Every channel is written for
+  // every frame: mapped ones with their level, unmapped ones with zero.
+  bool render(int64_t startSample, int nFrames, float* const* chans, int nChans);   // true: this buffer is all zeros (silenced)
+  void setSilenced(bool on) { silenced_.store(on, std::memory_order_release); }
+  void reset();                                // forget owner, ports, pending commands and levels
+  Stats stats() const { return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed)}; }
+  uint32_t clockOwner() const { return ownerPublished_.load(std::memory_order_relaxed); }
+
+private:
+  void apply(const Command& c);
+  void setGate(PortId p, bool on);
+  void dropClockPorts();
+  void freeClock();
+  void writeFrame(int f, float* const* chans, int nChans);
+  int32_t pulseFrames(double ms) const;
+
+  HardwareMap map_{};
+  double sampleRate_{48000.0};
+  std::array<float, 8> cv_{};         // ES-8 outs 1..8 as fraction of full scale
+  uint8_t es5Gates_{0};               // the ES-5's own eight gates, bit i = gate i+1
+  std::array<uint32_t, 16> levelOwner_{};   // per port ordinal (Task 2): the instance that last set it by command
+  std::array<Command, kMaxPending> pending_{};
+  int nPending_{0};
+  ClockGenerator clock_;
+  uint32_t owner_{0};
+  PortId clockPort_{}, runPort_{}, resetPort_{};
+  uint8_t clockPortFlags_{0};
+  ClockOutputs lastClock_{};
+  TransportState lastTransport_{};
+  int64_t lastTransportSample_{-1};
+  int64_t livenessFrames_{12000};
+  std::atomic<bool> silenced_{false};
+  std::atomic<uint32_t> late_{0}, dropped_{0}, ownerPublished_{0};
+};
+
+}  // namespace rackbridge

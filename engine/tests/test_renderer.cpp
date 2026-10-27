@@ -1,0 +1,287 @@
+#include "doctest/doctest.h"
+#include "rackbridge/renderer.h"
+#include "rackbridge/es5.h"
+#include <vector>
+using namespace rackbridge;
+
+namespace {
+constexpr int kChans = 20;   // Clarett 8Pre
+HardwareMap clarett(bool es5 = true) {
+  HardwareMap m;
+  for (int i = 0; i < 8; ++i) m.es8OutChannel[i] = 10 + i;   // outs 11..18, 0-based 10..17
+  m.es5Enabled = es5;
+  return m;
+}
+void setup(Renderer& r, bool es5 = true) { r.setSampleRate(48000.0); r.setHardwareMap(clarett(es5)); }
+struct Buf {
+  std::vector<std::vector<float>> data; std::vector<float*> ptrs;
+  explicit Buf(int frames) : data(kChans, std::vector<float>(frames, 42.f)) { for (auto& v : data) ptrs.push_back(v.data()); }
+};
+Command cv(PortId p, float v, int64_t due) { Command c; c.type = CommandType::SetCv; c.port = p; c.value = v; c.dueSample = due; c.instanceId = 1; return c; }
+Command gate(PortId p, bool on, int64_t due) { Command c; c.type = CommandType::SetGate; c.port = p; c.value = on ? 1.f : 0.f; c.dueSample = due; c.instanceId = 1; return c; }
+Command transport(uint32_t id, double ppq, bool running, int64_t due) {
+  Command c; c.type = CommandType::Transport; c.instanceId = id; c.ppq = ppq; c.tempo = 120; c.running = running; c.dueSample = due; return c;
+}
+Command clockPorts(uint32_t id, uint8_t flags, ClockRate rate = ClockRate::Ppqn24,
+                   PortId clk = {PortKind::Es5Gate, 1}, PortId run = {PortKind::Es5Gate, 2}, PortId rst = {PortKind::Es5Gate, 3}) {
+  Command c; c.type = CommandType::ClockPorts; c.instanceId = id; c.flags = flags; c.rate = rate; c.pulseWidthMs = 5.0;
+  c.port = clk; c.port2 = run; c.port3 = rst; return c;
+}
+Command clockConfig(uint32_t id, ClockRate rate, double pulseWidthMs) {
+  Command c; c.type = CommandType::ClockConfig; c.instanceId = id; c.rate = rate; c.pulseWidthMs = pulseWidthMs; return c;
+}
+float word(uint8_t gates) { return es5::leftWord(gates, 0, 0); }
+}  // namespace
+
+TEST_CASE("unmapped channels are zeroed, mapped CV holds its value from the due frame") {
+  Renderer r; setup(r);
+  Buf b(64);
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 1016)));   // frame 16 of a buffer at 1000
+  r.render(1000, 64, b.ptrs.data(), kChans);
+  CHECK(b.data[0][0] == 0.f);          // analogue 1: not ours -> 0
+  CHECK(b.data[10][15] == 0.f);
+  CHECK(b.data[10][16] == 0.5f);
+  CHECK(b.data[10][63] == 0.5f);
+  CHECK(r.stats().late == 0);          // on time
+  Buf b2(64);
+  r.render(1064, 64, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == 0.5f);       // held across buffers
+}
+
+TEST_CASE("a late deadline applies at frame 0 and is counted; control commands are never late") {
+  Renderer r; setup(r);
+  Buf b(16);
+  r.queueCommand(cv({PortKind::Es8Out, 2}, -0.25f, 900));
+  r.queueCommand(clockPorts(1, 0b001));                      // dueSample 0: applies at frame 0, not "late"
+  r.render(1000, 16, b.ptrs.data(), kChans);
+  CHECK(b.data[11][0] == -0.25f);
+  CHECK(r.stats().late == 1);
+}
+
+TEST_CASE("ES-5 gates encode into out 7, ES-8 gates are 5 V, out 8 stays CV") {
+  Renderer r; setup(r);
+  Buf b(8);
+  r.queueCommand(gate({PortKind::Es5Gate, 1}, true, 0));
+  r.queueCommand(gate({PortKind::Es5Gate, 8}, true, 4));
+  r.queueCommand(gate({PortKind::Es8Out, 3}, true, 2));
+  r.queueCommand(cv({PortKind::Es8Out, 8}, 0.3f, 0));
+  r.render(0, 8, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] == word(0x01));
+  CHECK(b.data[16][4] == word(0x81));
+  CHECK(b.data[17][0] == 0.3f);
+  CHECK(b.data[12][1] == 0.f);
+  CHECK(b.data[12][2] == 0.5f);
+}
+
+TEST_CASE("with the ES-5 disabled, out 7 is plain CV") {
+  Renderer r; setup(r, false);
+  Buf b(4);
+  r.queueCommand(cv({PortKind::Es8Out, 7}, 0.1f, 0));
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] == 0.1f);
+}
+
+TEST_CASE("the clock owner drives its ports from transport commands") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b111));
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(1200);
+  r.render(0, 1200, b.ptrs.data(), kChans);
+  // 120 BPM, 24 PPQN, 48 kHz: a tick every 1000 frames, 5 ms = 240 frames wide.
+  // frame 0: clock + run + reset = gates 1,2,3 = 0x07; frame 500: run only = 0x02; frame 1000: clock + run = 0x03
+  CHECK(b.data[16][0] == word(0x07));
+  CHECK(b.data[16][500] == word(0x02));
+  CHECK(b.data[16][1000] == word(0x03));
+  CHECK(r.clockOwner() == 1);
+}
+
+TEST_CASE("the owner's config changes the pulse width in device frames") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b001));
+  r.queueCommand(clockConfig(1, ClockRate::Ppqn24, 1.0));   // 48 frames
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(100);
+  r.render(0, 100, b.ptrs.data(), kChans);
+  CHECK(b.data[16][47] == word(0x01));
+  CHECK(b.data[16][48] == 0.f);
+}
+
+TEST_CASE("pulse width and beats are counted at the device rate, not 48 kHz") {
+  Renderer r; r.setSampleRate(44100.0); r.setHardwareMap(clarett());
+  r.queueCommand(clockPorts(1, 0b001));                     // 5 ms = 221 frames at 44.1 kHz
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(1000);
+  r.render(0, 1000, b.ptrs.data(), kChans);
+  CHECK(b.data[16][220] == word(0x01));
+  CHECK(b.data[16][221] == 0.f);
+  CHECK(b.data[16][919] == word(0x01));    // a 24 PPQN tick is 918.75 frames at 44.1 kHz: tick 1 at frame 919
+  CHECK(b.data[16][918] == 0.f);
+}
+
+TEST_CASE("a non-owner's config and drop leave the owner's clock alone") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b001));
+  r.queueCommand(clockConfig(2, ClockRate::Quarter, 5.0));  // instance 2 does not own the clock
+  r.queueCommand(transport(1, 0.0, true, 0));
+  r.dropInstance(2);
+  Buf b(1001);
+  r.render(0, 1001, b.ptrs.data(), kChans);
+  CHECK(b.data[16][1000] == word(0x01));   // still 24 PPQN
+  CHECK(r.clockOwner() == 1);
+}
+
+TEST_CASE("a claim with no ports frees the clock and drops its gates") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b010));
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[16][3] == word(0x02));
+  r.queueCommand(clockPorts(1, 0));
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][0] == 0.f);
+  CHECK(r.clockOwner() == 0);
+}
+
+TEST_CASE("only the owner's transport and config are honoured; dropping the owner hands the clock on") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b010));                 // instance 1 owns: run on gate 2
+  r.queueCommand(clockPorts(2, 0b001, ClockRate::Ppqn24, {PortKind::Es5Gate, 4}));   // instance 2: ignored, 1 owns
+  r.queueCommand(transport(2, 0.0, true, 0));           // ignored
+  r.queueCommand(clockConfig(2, ClockRate::Quarter, 5.0));   // ignored
+  Buf b(8);
+  r.render(0, 8, b.ptrs.data(), kChans);
+  CHECK(b.data[16][7] == 0.f);
+  CHECK(r.clockOwner() == 1);
+  r.queueCommand(transport(1, 0.0, true, 8));
+  Buf b2(8);
+  r.render(8, 8, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][0] == word(0x02));
+  r.dropInstance(1);                                    // run drops, owner free
+  r.queueCommand(clockPorts(2, 0b001, ClockRate::Ppqn24, {PortKind::Es5Gate, 4}));
+  r.queueCommand(transport(2, 0.0, true, 16));
+  Buf b3(8);
+  r.render(16, 8, b3.ptrs.data(), kChans);
+  CHECK(b3.data[16][0] == word(0x08));   // instance 2's clock on gate 4, gate 2 low
+  CHECK(r.clockOwner() == 2);
+}
+
+TEST_CASE("held transports cannot start the clock, however far ahead they are due") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b010));                     // run on gate 2, claimed from the control ring
+  r.queueCommand(transport(1, 0.0, true, 1024));        // running, due two buffers ahead (positive trim)
+  r.holdTransports(1);                                  // the host suspended the instance
+  r.applyNow(transport(1, 0.0, false, 0));
+  Buf b(512);
+  r.render(0, 512, b.ptrs.data(), kChans);
+  r.render(512, 512, b.ptrs.data(), kChans);
+  r.render(1024, 512, b.ptrs.data(), kChans);           // the held transport applies at frame 0 of this buffer
+  CHECK(b.data[16][0] == 0.f);                          // run stays low
+  CHECK(b.data[16][511] == 0.f);
+  CHECK(r.clockOwner() == 1);                           // ownership and ports survive the suspension
+  r.queueCommand(transport(1, 0.0, true, 1536));        // host active again: its next transport runs
+  Buf b2(512);
+  r.render(1536, 512, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][0] == word(0x02));
+}
+
+TEST_CASE("a claim carries its clock configuration") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(48000);                               // one transport must cover the whole sweep
+  r.queueCommand(clockPorts(1, 0b001, ClockRate::Quarter));
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(24001);
+  r.render(0, 24001, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] == word(0x01));
+  CHECK(b.data[16][1000] == 0.f);                           // no 24 PPQN tick
+  CHECK(b.data[16][24000] == word(0x01));  // the quarter-note tick
+}
+
+TEST_CASE("a transport anchored one buffer in the past applies at frame 0 and is not late") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b011));                 // clock on gate 1, run on gate 2
+  r.queueCommand(transport(1, 0.0, true, 0));           // Live's block played at sample 0; we render from 512
+  Buf b(512);
+  r.render(512, 512, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] == word(0x02));    // run from frame 0; tick 0 (sample 0) is in the past
+  CHECK(b.data[16][488] == word(0x03));  // tick 1 at sample 1000 = frame 488
+  CHECK(r.stats().late == 0);
+}
+
+TEST_CASE("a silent owner is stopped after the liveness window") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(1000);
+  r.queueCommand(clockPorts(1, 0b010));                 // run only
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(600);
+  r.render(0, 600, b.ptrs.data(), kChans);
+  CHECK(b.data[16][599] == word(0x02));
+  Buf b2(600);
+  r.render(600, 600, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][400] == word(0x02));   // sample 1000: still within the window
+  CHECK(b2.data[16][401] == 0.f);                          // sample 1001: forced stop
+}
+
+TEST_CASE("commands are applied in due order even if queued out of order") {
+  Renderer r; setup(r);
+  Buf b(16);
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.2f, 8));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.1f, 4));
+  r.render(0, 16, b.ptrs.data(), kChans);
+  CHECK(b.data[10][5] == 0.1f);
+  CHECK(b.data[10][9] == 0.2f);
+}
+
+TEST_CASE("commands with out-of-range ports are ignored") {
+  Renderer r; setup(r);
+  Buf b(4);
+  r.queueCommand(cv({PortKind::Es8Out, 9}, 0.9f, 0));
+  r.queueCommand(gate({PortKind::Es5Gate, 0}, true, 0));
+  r.render(0, 4, b.ptrs.data(), kChans);
+  for (int ch = 10; ch < 18; ++ch) CHECK(b.data[ch][3] == 0.f);
+}
+
+TEST_CASE("dropping an instance discards its queued commands") {
+  Renderer r; setup(r);
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 100));   // instanceId 1, due in the future
+  r.dropInstance(1);
+  Buf b(200);
+  r.render(0, 200, b.ptrs.data(), kChans);
+  CHECK(b.data[10][199] == 0.f);
+}
+
+TEST_CASE("dropping an instance releases the CV and gates it last set, nobody else's") {
+  Renderer r; setup(r);
+  r.queueCommand(gate({PortKind::Es8Out, 3}, true, 0));    // instanceId 1
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 0));      // instanceId 1
+  Command other = gate({PortKind::Es5Gate, 2}, true, 0); other.instanceId = 2;
+  r.queueCommand(other);
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[12][3] == 0.5f);
+  r.dropInstance(1);
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[12][0] == 0.f);
+  CHECK(b2.data[10][0] == 0.f);
+  CHECK(b2.data[16][0] == word(0x02));   // instance 2's gate survives
+}
+
+TEST_CASE("a silenced renderer writes zeros and forgets its levels and owner") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b010));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 0));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][3] == 0.5f);
+  r.setSilenced(true);
+  Buf b2(4);
+  CHECK(r.render(4, 4, b2.ptrs.data(), kChans));          // reports the silent buffer
+  CHECK(b2.data[10][0] == 0.f);
+  CHECK(r.clockOwner() == 0);
+  r.setSilenced(false);
+  Buf b3(4);
+  CHECK_FALSE(r.render(8, 4, b3.ptrs.data(), kChans));
+  CHECK(b3.data[10][0] == 0.f);
+}

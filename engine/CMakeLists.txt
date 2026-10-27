@@ -18,5 +18,6 @@ if(PROJECT_IS_TOP_LEVEL)   # the bridge adds this directory as a subproject and 
   add_executable(engine_rt_alloc_test tests/rt_alloc/test_rt_alloc.cpp)
   target_include_directories(engine_rt_alloc_test PRIVATE third_party)
   target_link_libraries(engine_rt_alloc_test PRIVATE rackbridge_engine)
+  target_compile_options(engine_rt_alloc_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME engine_rt_alloc_test COMMAND engine_rt_alloc_test)
 endif()

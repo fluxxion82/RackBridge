@@ -1,0 +1,75 @@
+import XCTest
+@testable import RackBridgeUICore
+
+final class CommandTests: XCTestCase {
+  private func text(_ c: EditorCommand) -> String { String(decoding: c.payload, as: UTF8.self) }
+
+  /// The shapes `RackBridge::HandleCommand` reads.
+  func testPayloads() throws {
+    XCTAssertEqual(text(.setLabel("Bass")), #"{"cmd":"setLabel","label":"Bass","schema":1}"#)
+    XCTAssertEqual(text(.setLabel("")), #"{"cmd":"setLabel","label":"","schema":1}"#)
+    XCTAssertEqual(text(.setPort(.run, "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
+    XCTAssertEqual(text(.setPort(.reset, nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"reset"}"#)
+    XCTAssertEqual(text(.setDevice("Clarett 8Pre")), #"{"cmd":"setDevice","name":"Clarett 8Pre","schema":1}"#)
+    // JSONSerialization prints 17 significant digits; the plug-in parses the same double back.
+    let trim = try JSONSerialization.jsonObject(with: EditorCommand.setTrimMs(-0.3).payload) as? [String: Any]
+    XCTAssertEqual(trim?["cmd"] as? String, "setTrimMs")
+    XCTAssertEqual(trim?["value"] as? Double, -0.3)
+    XCTAssertEqual(trim?.count, 3)
+    XCTAssertEqual(text(.setTrimMs(.nan)), #"{"cmd":"setTrimMs","schema":1,"value":0}"#)
+    XCTAssertEqual(text(.setEs5(false)), #"{"cmd":"setEs5","enabled":false,"schema":1}"#)
+    XCTAssertEqual(text(.restart), #"{"cmd":"restart","schema":1}"#)
+  }
+
+  func testWhichCommandsRestartAudio() {
+    XCTAssertTrue(EditorCommand.setDevice("x").restartsAudio)
+    XCTAssertTrue(EditorCommand.setTrimMs(0).restartsAudio)
+    XCTAssertTrue(EditorCommand.setEs5(true).restartsAudio)
+    XCTAssertTrue(EditorCommand.restart.restartsAudio)
+    XCTAssertFalse(EditorCommand.setLabel("x").restartsAudio)
+    XCTAssertFalse(EditorCommand.setPort(.clock, nil).restartsAudio)
+    XCTAssertEqual(EditorCommand.restart.busyText, "Restarting audio…")
+  }
+
+  func testTrimSteps() {
+    XCTAssertEqual(TrimMs.clamped(0.04), 0)
+    XCTAssertEqual(TrimMs.clamped(0.26), 0.3)
+    XCTAssertEqual(TrimMs.clamped(-0.3), -0.3)
+    XCTAssertEqual(TrimMs.clamped(80), 50)
+    XCTAssertEqual(TrimMs.clamped(-80), -50)
+    XCTAssertEqual(TrimMs.clamped(.infinity), 0)
+  }
+
+  func testParamScales() {
+    let rate = ParamScale.rate
+    XCTAssertEqual(rate.value(fromNormalized: 0), 0)
+    XCTAssertEqual(rate.value(fromNormalized: 0.8), 4)
+    XCTAssertEqual(rate.value(fromNormalized: 0.79), 4)
+    XCTAssertEqual(rate.value(fromNormalized: 1), 5)
+    XCTAssertEqual(rate.normalized(4), 0.8, accuracy: 1e-12)
+    XCTAssertEqual(rate.normalized(9), 1)
+    let pw = ParamScale.pulseWidthMs
+    XCTAssertEqual(pw.value(fromNormalized: 0), 1)
+    XCTAssertEqual(pw.value(fromNormalized: 1), 50)
+    XCTAssertEqual(pw.value(fromNormalized: 4.0 / 49.0), 5, accuracy: 1e-9)
+    XCTAssertEqual(pw.normalized(5), 4.0 / 49.0, accuracy: 1e-12)
+    XCTAssertEqual(pw.constrain(5.04), 5.0, accuracy: 1e-9)
+    XCTAssertEqual(pw.constrain(0), 1)
+    XCTAssertEqual(pw.value(fromNormalized: .nan), 1)
+    XCTAssertEqual(ClockRateNames.fallback.count, 6)
+  }
+
+  func testDeviceChoiceMatchesLikeTheBridge() {
+    let devices = ["MacBook Pro Speakers", "Clarett 8Pre"]
+    let (opts, sel) = DeviceChoice.options(devices: devices, configured: "clarett")
+    XCTAssertEqual(sel, "Clarett 8Pre")
+    XCTAssertEqual(opts.map(\.name), devices)
+    let (missing, msel) = DeviceChoice.options(devices: devices, configured: "ES-8")
+    XCTAssertEqual(msel, "ES-8")
+    XCTAssertEqual(missing.first, DeviceChoice.Option(name: "ES-8", title: "ES-8 (not found)", found: false))
+    XCTAssertEqual(missing.count, 3)
+    let (none, nsel) = DeviceChoice.options(devices: [], configured: "Clarett")
+    XCTAssertEqual(none.map(\.title), ["Clarett (not found)"])
+    XCTAssertEqual(nsel, "Clarett")
+  }
+}

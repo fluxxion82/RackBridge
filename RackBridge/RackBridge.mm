@@ -50,11 +50,6 @@
 #import "RackBridge-Shared.h"
 #endif
 
-// Task 14 only (Task 15 deletes it with the editor that sets ports): an instance whose state names no port claims
-// es5.gate1/2/3 (clock, run, reset), so the Live check works without an editor. The defaults are not written into
-// the instance state.
-#define RACKBRIDGE_DEFAULT_PORTS 1
-
 using namespace rackbridge;
 using rackbridge::bridge::Bridge;
 using json = nlohmann::json;
@@ -333,13 +328,9 @@ bool RackBridge::ApplyPorts()
     std::lock_guard<std::mutex> lock(mStateMutex);
     mPortErrors.clear();
     Ports want = {mState.clock.clockPort, mState.clock.runPort, mState.clock.resetPort};
-#if RACKBRIDGE_DEFAULT_PORTS
-    if (!want[0] && !want[1] && !want[2])
-      want = Ports{PortId{PortKind::Es5Gate, 1}, PortId{PortKind::Es5Gate, 2}, PortId{PortKind::Es5Gate, 3}};
-#endif
-    // A failed port stays in the instance state (and defaults are never written there): it is not claimed and not
-    // sent, its error is shown, and the next ApplyPorts tries it again (a change of status().instances or
-    // evictions, a new generation, a state load or a command marks the ports dirty).
+    // A failed port stays in the instance state: it is not claimed and not sent, its error is shown, and the next
+    // ApplyPorts tries it again (a change of status().instances or evictions, a new generation, a state load or a
+    // command marks the ports dirty).
     auto fail = [&](int i, std::string reason) {
       mPortErrors.emplace_back(kSignals[i], std::move(reason));
       want[size_t(i)].reset();

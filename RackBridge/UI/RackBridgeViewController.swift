@@ -1,9 +1,22 @@
 import SwiftUI
 
-// Placeholder controller (Task 14): hosts ContentView and asks for one snapshot. Task 15 adds the state
-// object, the snapshot decoding and the parameter views.
+/// Hosts the SwiftUI editor. iPlug2 calls `onMessage` and `onParamChangeUI` on the main thread: snapshots
+/// (`kMsgTagSnapshot`) go into `state`, parameter changes too; commands go back as `kMsgTagCommand`, parameter
+/// gestures through iPlug2's begin/send/end calls.
 @objc class RackBridgeViewController: IPlugCocoaViewController {
-  private var hostingController: PlatformHostingController<ContentView>?
+  // The callbacks capture `self` weakly: the controller owns the state, and the state owns the closures.
+  lazy var state = RackBridgeState(
+    beginEdit: { [weak self] idx in self?.beginInformHostOfParamChangeFromUI(paramIdx: idx) },
+    doEdit: { [weak self] idx, value in self?.sendParameterValueFromUI(paramIdx: idx, normalizedValue: value) },
+    endEdit: { [weak self] idx in self?.endInformHostOfParamChangeFromUI(paramIdx: idx) },
+    sendCommand: { [weak self] data in
+      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagCommand, ctrlTag: kNoCtrlTag, msg: data)
+    },
+    requestSnapshot: { [weak self] in
+      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagRequestSnapshot, ctrlTag: kNoCtrlTag, msg: nil)
+    })
+
+  private var hostingController: PlatformHostingController<RackBridgeRootView>?
 
   override init(nibName nibNameOrNil: PlatformNibName?, bundle nibBundleOrNil: Bundle?) {
     super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
@@ -27,15 +40,39 @@ import SwiftUI
     super.viewDidLoad()
     BundleLocator.shared.initialize(with: getBundleID())
 
-    let hosting = PlatformHostingController(rootView: ContentView())
+    // The rate's choices as the plug-in names them (InitEnum's display texts), else the built-in list.
+    let rate = Int(kParamRate)
+    let n = getParameterNumDisplayTexts(rate)
+    if n == ClockRateNames.fallback.count {
+      state.rateNames = (0..<n).map { getParameterDisplayText(rate, index: $0) }
+    }
+    state.rateScale = ParamScale(min: getParameterMin(rate), max: getParameterMax(rate), step: getParameterStep(rate))
+    let width = Int(kParamPulseWidthMs)
+    state.pulseWidthScale = ParamScale(min: getParameterMin(width), max: getParameterMax(width),
+                                       step: getParameterStep(width))
+
+    let hosting = PlatformHostingController(rootView: RackBridgeRootView(state: state))
+    #if os(macOS)
+    // The host sizes the editor (GetEditorWidth/Height, OnParentWindowResize); the SwiftUI content must not push
+    // its own size onto the plug-in view.
+    hosting.sizingOptions = []
+    #endif
     hostingController = hosting
     view.addSubview(hosting.view)
     hosting.view.pinToSuperviewEdges()
 
-    sendArbitraryMsgFromUI(msgTag: kMsgTagRequestSnapshot, ctrlTag: kNoCtrlTag, msg: nil)
+    // OpenWindow marks the editor open before the view loads, so this request is answered; OnUIOpen then sends
+    // the parameter values and another snapshot.
+    state.requestSnapshot()
   }
 
   override func onMessage(_ msgTag: Int, _ ctrlTag: Int, _ msg: Data!) -> Bool {
-    return false
+    guard msgTag == kMsgTagSnapshot else { return false }
+    if let msg { state.applySnapshot(msg) }
+    return true
+  }
+
+  override func onParamChangeUI(_ paramIdx: Int, _ value: Double) {
+    state.paramChanged(paramIdx, normalized: value)
   }
 }

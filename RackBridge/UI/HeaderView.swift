@@ -1,0 +1,150 @@
+import SwiftUI
+
+/// Label (with the follow-track indicator), role, page switch, the bridge's status pill and the notices that
+/// apply (`Notices.list`).
+struct HeaderView: View {
+  @EnvironmentObject var state: RackBridgeState
+  @Binding var page: EditorPage
+  @FocusState private var labelFocused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        TextField("Label", text: labelText, prompt: Text("Track name"))
+          .textFieldStyle(.roundedBorder)
+          .focused($labelFocused)
+          .onSubmit { state.commitLabel() }
+          .frame(minWidth: 120, maxWidth: 200)
+          .help("Shown to other instances next to the ports this one holds. Empty: follow the track name.")
+        followIndicator
+        Spacer(minLength: 4)
+        Picker("Role", selection: .constant("clock")) {
+          Text("Clock").tag("clock")
+        }
+        .fixedSize()
+        .help("M1 has only the Clock role")
+      }
+      .disabled(state.snapshot == nil || state.busy != nil)
+      HStack(spacing: 8) {
+        StatusPill()
+        Spacer(minLength: 4)
+        Picker("Page", selection: $page) {
+          ForEach(EditorPage.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .layoutPriority(1)
+      }
+      NoticeList()
+    }
+    .padding(12)
+    .onChange(of: labelFocused) { _, focused in
+      if !focused { state.commitLabel() }
+    }
+  }
+
+  private var labelText: Binding<String> {
+    Binding(get: { state.labelDraft ?? state.snapshot?.instance.label ?? "" },
+            set: { state.labelDraft = $0 })
+  }
+
+  @ViewBuilder private var followIndicator: some View {
+    if let s = state.snapshot {
+      if s.instance.labelFollowsTrack {
+        Label("follows track", systemImage: "link")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .help("The label follows the track name. Type a label to pin it.")
+      } else {
+        Button {
+          state.followTrackName()
+        } label: {
+          Label("Follow track", systemImage: "link")
+        }
+        .buttonStyle(.borderless)
+        .font(.caption)
+        .help("Hand the label back to the track name")
+      }
+    }
+  }
+}
+
+/// The bridge's state on one line: green while running, red for an error or a lost device, grey otherwise.
+struct StatusPill: View {
+  @EnvironmentObject var state: RackBridgeState
+
+  var body: some View {
+    let b = state.snapshot?.bridge
+    let color: Color = switch b?.state {
+    case .running: .green
+    case .error, .lost: .red
+    default: .gray
+    }
+    HStack(spacing: 6) {
+      Circle().fill(color).frame(width: 8, height: 8)
+      Text(b.map(StatusText.statusLine) ?? "Waiting for the plug-in…")
+        .font(.callout)
+        .lineLimit(2)
+        .truncationMode(.middle)
+        .textSelection(.enabled)
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 4)
+    .background(color.opacity(0.12), in: Capsule())
+  }
+}
+
+/// One line per notice; a notice that asks for a restart carries the button.
+struct NoticeList: View {
+  @EnvironmentObject var state: RackBridgeState
+
+  var body: some View {
+    let notices = state.snapshot.map(Notices.list) ?? []
+    if !notices.isEmpty || state.decodeError != nil {
+      VStack(alignment: .leading, spacing: 4) {
+        if let e = state.decodeError {
+          NoticeRow(notice: Notice(level: .error, text: "Editor: \(e)", action: nil, id: "decode"))
+        }
+        ForEach(notices) { NoticeRow(notice: $0) }
+      }
+    }
+  }
+}
+
+struct NoticeRow: View {
+  @EnvironmentObject var state: RackBridgeState
+  let notice: Notice
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Image(systemName: icon).foregroundStyle(color)
+      Text(notice.text)
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+      if notice.action == .restartAudio {
+        Spacer(minLength: 4)
+        Button("Restart audio") { state.send(.restart) }
+          .controlSize(.small)
+          .disabled(state.busy != nil)
+      }
+    }
+  }
+
+  private var icon: String {
+    switch notice.level {
+    case .error: return "xmark.octagon.fill"
+    case .warning: return "exclamationmark.triangle.fill"
+    case .info: return "info.circle"
+    }
+  }
+
+  private var color: Color {
+    switch notice.level {
+    case .error: return .red
+    case .warning: return .orange
+    case .info: return .secondary
+    }
+  }
+}

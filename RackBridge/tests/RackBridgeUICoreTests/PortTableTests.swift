@@ -1,0 +1,93 @@
+import XCTest
+@testable import RackBridgeUICore
+
+final class PortTableTests: XCTestCase {
+  func testPortIdsParseLikeTheEngine() {
+    XCTAssertEqual(PortRef(id: "es8.out1"), PortRef(kind: .es8Out, index: 1))
+    XCTAssertEqual(PortRef(id: "es5.gate8"), PortRef(kind: .es5Gate, index: 8))
+    for bad in ["es8.out0", "es8.out9", "es5.gate01", "es5.gate", "es5.gate10", "es8.out+1", "ES8.out1", "", "es5.gate١"] {
+      XCTAssertNil(PortRef(id: bad), bad)
+    }
+    XCTAssertEqual(PortRef.all.count, 16)
+    XCTAssertEqual(PortRef.all.first?.id, "es8.out1")
+    XCTAssertEqual(PortRef.all.last?.id, "es5.gate8")
+    XCTAssertEqual(PortTable.displayName("es8.out7"), "ES-8 out 7")
+    XCTAssertEqual(PortTable.displayName("es5.gate3"), "ES-5 gate 3")
+    XCTAssertEqual(PortTable.displayName("weird"), "weird")
+  }
+
+  func testAvailabilityForThisInstance() {
+    let ports = [
+      PortStatus(id: "es5.gate1", owner: PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "clock")),
+      PortStatus(id: "es5.gate2", owner: PortOwner(instanceId: 2, label: "Drums", role: "triggers", signal: "gate 1")),
+      PortStatus(id: "es8.out7", reserved: "ES-5 data"),
+      PortStatus(id: "es8.out1"),
+    ]
+    let rows = PortTable.rows(ports: ports, thisInstance: 1)
+    XCTAssertEqual(rows.count, 16)
+    let byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    XCTAssertEqual(byId["es5.gate1"]?.title, "ES-5 gate 1 — clock")
+    XCTAssertEqual(byId["es5.gate1"]?.selectable, true)
+    XCTAssertEqual(byId["es5.gate2"]?.title, "ES-5 gate 2 — taken by Drums (gate 1)")
+    XCTAssertEqual(byId["es5.gate2"]?.selectable, false)
+    XCTAssertEqual(byId["es8.out7"]?.title, "ES-8 out 7 — ES-5 data")
+    XCTAssertEqual(byId["es8.out7"]?.selectable, false)
+    XCTAssertEqual(byId["es8.out1"]?.title, "ES-8 out 1")
+    XCTAssertEqual(byId["es8.out1"]?.note, nil)
+    XCTAssertEqual(byId["es8.out1"]?.selectable, true)
+    // Missing from the table: free.
+    XCTAssertEqual(byId["es8.out2"]?.selectable, true)
+    XCTAssertTrue(rows.allSatisfy { !$0.hidden })
+  }
+
+  func testOwnPortReadsItsSignalOnlyInOtherPickers() {
+    let ports = [PortStatus(id: "es5.gate1", owner: PortOwner(instanceId: 5, label: "Clock", role: "clock", signal: "clock"))]
+    let clockRows = PortTable.rows(ports: ports, thisInstance: 5, signal: .clock)
+    XCTAssertEqual(clockRows.first { $0.id == "es5.gate1" }?.title, "ES-5 gate 1")
+    let runRows = PortTable.rows(ports: ports, thisInstance: 5, signal: .run)
+    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.title, "ES-5 gate 1 — clock")
+    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.selectable, true)
+  }
+
+  func testEs5OnReservesOut7EvenWhenTheTableDoesNotSaySo() {
+    let rows = PortTable.rows(ports: [], thisInstance: 1, es5Enabled: true)
+    let out7 = rows.first { $0.id == "es8.out7" }!
+    XCTAssertFalse(out7.selectable)
+    XCTAssertEqual(out7.note, "ES-5 data")
+    XCTAssertTrue(rows.filter { $0.kind == .es5Gate }.allSatisfy { $0.selectable && !$0.hidden })
+  }
+
+  func testEs5OffHidesAndDisablesTheGatesAndFreesOut7() {
+    let ports = PortRef.all.map { ref in
+      PortStatus(id: ref.id, reserved: ref.kind == .es5Gate ? "ES-5 disabled" : nil)
+    }
+    let rows = PortTable.rows(ports: ports, thisInstance: 1, es5Enabled: false)
+    let gates = rows.filter { $0.kind == .es5Gate }
+    XCTAssertEqual(gates.count, 8)
+    XCTAssertTrue(gates.allSatisfy { $0.hidden && !$0.selectable && $0.note == "ES-5 disabled" })
+    XCTAssertEqual(rows.first { $0.id == "es8.out7" }?.selectable, true)
+    // Derived from the config alone too.
+    let derived = PortTable.rows(ports: [], thisInstance: 1, es5Enabled: false)
+    XCTAssertTrue(derived.filter { $0.kind == .es5Gate }.allSatisfy { $0.hidden && !$0.selectable })
+  }
+
+  func testNoSlotMakesNothingSelectable() {
+    let rows = PortTable.rows(ports: [], thisInstance: 0)
+    XCTAssertTrue(rows.allSatisfy { !$0.selectable })
+    // An owner with id 0 is never "this instance".
+    let owned = PortTable.rows(ports: [PortStatus(id: "es8.out1", owner: PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock"))],
+                               thisInstance: 0)
+    XCTAssertEqual(owned.first?.title, "ES-8 out 1 — taken by ? (clock)")
+  }
+
+  func testPickerRowsKeepTheCurrentChoiceVisible() {
+    let rows = PortTable.rows(ports: [], thisInstance: 1, es5Enabled: false)
+    XCTAssertEqual(PortTable.pickerRows(rows, selected: nil).count, 8)
+    let withGate = PortTable.pickerRows(rows, selected: "es5.gate2")
+    XCTAssertEqual(withGate.count, 9)
+    XCTAssertEqual(withGate.first { $0.id == "es5.gate2" }?.selectable, false)
+    let unknown = PortTable.pickerRows(rows, selected: "es9.out1")
+    XCTAssertEqual(unknown.last?.id, "es9.out1")
+    XCTAssertEqual(unknown.last?.selectable, false)
+  }
+}

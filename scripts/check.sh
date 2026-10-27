@@ -4,8 +4,8 @@
 # from this script's location).
 #
 #   scripts/check.sh            engine Debug build + ctest (section 1) only
-#   scripts/check.sh --ubsan    ... plus the engine under UndefinedBehaviorSanitizer
-#   scripts/check.sh --asan     ... plus the engine under AddressSanitizer
+#   scripts/check.sh --ubsan    ... plus the engine (2) and the bridge (4b, when bridge/CMakeLists.txt exists) under UndefinedBehaviorSanitizer
+#   scripts/check.sh --asan     ... plus the engine (2a) and the bridge (4c, when bridge/CMakeLists.txt exists) under AddressSanitizer
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
@@ -145,6 +145,25 @@ bridge_tsan() {
     step "$UBSAN_TIMEOUT" cmake -S bridge -B "$dir" -DCMAKE_BUILD_TYPE=Debug \
         -DCMAKE_CXX_FLAGS="-fsanitize=thread" \
         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" || return 1
+    step "$UBSAN_TIMEOUT" cmake --build "$dir" --config Debug -j8 || return 1
+    (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
+}
+
+# The bridge under UndefinedBehaviorSanitizer and AddressSanitizer, built like bridge_tsan.
+bridge_ubsan() {
+    local dir=bridge/build-ubsan
+    step "$UBSAN_TIMEOUT" cmake -S bridge -B "$dir" -DCMAKE_BUILD_TYPE=Debug \
+        -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=undefined" || return 1
+    step "$UBSAN_TIMEOUT" cmake --build "$dir" --config Debug -j8 || return 1
+    (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
+}
+
+bridge_asan() {
+    local dir=bridge/build-asan
+    step "$UBSAN_TIMEOUT" cmake -S bridge -B "$dir" -DCMAKE_BUILD_TYPE=Debug \
+        -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address" || return 1
     step "$UBSAN_TIMEOUT" cmake --build "$dir" --config Debug -j8 || return 1
     (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
 }
@@ -315,6 +334,22 @@ if [ "$FAILED" -eq 0 ] && [ "$want_tsan" -eq 1 ]; then
         section "4a bridge TSan" bridge_tsan
     else
         skip "4a bridge TSan" "no bridge/CMakeLists.txt"
+    fi
+fi
+
+if [ "$FAILED" -eq 0 ] && [ "$want_ubsan" -eq 1 ]; then
+    if [ -f bridge/CMakeLists.txt ]; then
+        section "4b bridge UBSan" bridge_ubsan
+    else
+        skip "4b bridge UBSan" "no bridge/CMakeLists.txt"
+    fi
+fi
+
+if [ "$FAILED" -eq 0 ] && [ "$want_asan" -eq 1 ]; then
+    if [ -f bridge/CMakeLists.txt ]; then
+        section "4c bridge ASan" bridge_asan
+    else
+        skip "4c bridge ASan" "no bridge/CMakeLists.txt"
     fi
 fi
 

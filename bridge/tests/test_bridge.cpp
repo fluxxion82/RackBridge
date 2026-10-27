@@ -25,6 +25,11 @@ static Bridge& noDeviceBridge() {
     REQUIRE(mkdtemp(tmpl.data()) != nullptr);
     return std::filesystem::path(tmpl);
   }();
+  // Removed at process exit; the leaked Bridge singleton may still hold the lock file open, which is fine on POSIX.
+  static const struct DirCleanup {
+    std::filesystem::path p;
+    ~DirCleanup() { std::error_code ec; std::filesystem::remove_all(p, ec); }
+  } cleanup{dir};
   setenv("RACKBRIDGE_NO_DEVICE", "1", 1);
   setenv("RACKBRIDGE_CONFIG_DIR", dir.c_str(), 1);
   setenv("RACKBRIDGE_LOCK_DIR", dir.c_str(), 1);

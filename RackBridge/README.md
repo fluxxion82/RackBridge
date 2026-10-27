@@ -1,5 +1,6 @@
-# RackBridge
+# RackBridge (plug-in shell)
 
-A macOS and iOS only plug-in using [SwiftUI](https://developer.apple.com/xcode/swiftui/) in order to implement the GUI
-
-This example requires macOS 15 / iOS18 or higher in order to use modern SwiftUI features.
+The iPlug2 plug-in shell and the SwiftUI editor for RackBridge; it builds the VST3, the AU and the standalone macOS app.
+The design and the plans live in `docs/plans/` at the repo root.
+Build it with `scripts/check.sh --plugin` from the repo root, or with the macOS Xcode project `projects/RackBridge-macOS.xcodeproj` (schemes `macOS-VST3`, `macOS-AUv2`, `macOS-APP`).
+`Package.swift` holds the editor's host-independent core (`UI/Core`) and its tests (`swift test` in this directory).

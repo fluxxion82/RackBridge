@@ -13,3 +13,4 @@ RackBridge/.build/
 engine/build*/
 bridge/build*/
 *.xcuserdatad/
+.claude/

@@ -17,7 +17,7 @@ namespace rackbridge {
 // Per-studio settings, stored in ~/Library/Application Support/RackBridge/config.json.
 struct StudioConfig {
   int version{1};
-  std::string deviceName{"Clarett"};                      // substring match on the CoreAudio device name
+  std::string deviceName{"Clarett"};                      // CoreAudio device name: exact (case-insensitive) match first, then case-insensitive substring
   std::array<int, 8> es8OutDeviceChannels{{11, 12, 13, 14, 15, 16, 17, 18}};   // 1-based device outputs
   bool es5Enabled{true};
   double trimMs{0.0};                                     // shifts everything RackBridge outputs relative to Live; may be negative.

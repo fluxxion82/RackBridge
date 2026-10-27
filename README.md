@@ -27,7 +27,7 @@ Expect `AU VALIDATION SUCCEEDED` (the one warning, "Preset name is not retained 
 scripts/check.sh --all
 ```
 
-runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test, then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
+runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under UBSan, ASan, TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test, then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
 
 The VST3 smoke test loads the built bundle without a host or UI, checks the parameters, renders 200 blocks with a playing transport, switches to an offline render and back twice the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
 

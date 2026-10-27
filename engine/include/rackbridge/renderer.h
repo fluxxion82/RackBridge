@@ -20,10 +20,12 @@ public:
   struct Stats { uint32_t late{0}; uint32_t dropped{0}; };
 
   void setHardwareMap(const HardwareMap& m);
-  void setSampleRate(double sr);               // the device's rate: beats and pulse widths are counted in its frames
+  void setSampleRate(double sr);               // the device's rate: beats and pulse widths are counted in its frames.
+                                               // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
-  bool queueCommand(const Command& c);         // held until dueSample; false (and dropped++) when full
-  void applyNow(const Command& c) { apply(c); } // control commands: take effect from the next rendered frame
+  // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53).
+  bool queueCommand(const Command& c);         // held until dueSample; false (and dropped++) when full or out of range
+  void applyNow(const Command& c);             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id);              // forget its queued commands and levels; free the clock if it owns it
   void holdTransports(uint32_t id);            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
@@ -58,8 +60,8 @@ private:
   PortId clockPort_{}, runPort_{}, resetPort_{};
   uint8_t clockPortFlags_{0};
   ClockOutputs lastClock_{};
-  TransportState lastTransport_{};
-  int64_t lastTransportSample_{-1};
+  bool transportLive_{false};         // the clock runs on an accepted transport that the liveness window times out
+  int64_t lastTransportSample_{0};    // that transport's due sample; negative with a negative trim near sample 0
   int64_t livenessFrames_{12000};
   std::atomic<bool> silenced_{false};
   std::atomic<uint32_t> late_{0}, dropped_{0}, ownerPublished_{0};

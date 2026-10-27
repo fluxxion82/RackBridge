@@ -6,6 +6,22 @@
 #include <type_traits>
 using namespace rackbridge;
 
+namespace {
+// A producer thread joined on every exit path: a failing REQUIRE throws out of the consumer loop, and
+// destroying a joinable std::thread aborts the whole run. `stop` lets a producer blocked on a full ring
+// (its consumer gone) finish.
+class Producer {
+public:
+  template <typename F> explicit Producer(F body) : thread_([this, body] { body(stop_); }) {}
+  ~Producer() { stop_.store(true, std::memory_order_relaxed); thread_.join(); }
+  Producer(const Producer&) = delete;
+  Producer& operator=(const Producer&) = delete;
+private:
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+}  // namespace
+
 TEST_CASE("ring is FIFO and reports full/empty") {
   SpscRing<int, 4> r;   // capacity 4 means 3 usable slots
   CHECK(r.empty());
@@ -21,10 +37,11 @@ TEST_CASE("ring is FIFO and reports full/empty") {
 TEST_CASE("ring survives a producer and a consumer on two threads") {
   SpscRing<uint32_t, 1024> r;
   constexpr uint32_t N = 200000;
-  std::thread producer([&] { for (uint32_t i = 0; i < N;) if (r.push(i)) ++i; });
+  Producer producer([&](const std::atomic<bool>& stop) {
+    for (uint32_t i = 0; i < N && !stop.load(std::memory_order_relaxed);) if (r.push(i)) ++i;
+  });
   uint32_t expect = 0, v;
   while (expect < N) if (r.pop(v)) { REQUIRE(v == expect); ++expect; }
-  producer.join();
 }
 
 TEST_CASE("clear from the consumer side empties the ring") {
@@ -43,8 +60,8 @@ TEST_CASE("clear while the producer runs keeps order and never blocks") {
   SpscRing<int, 64> r;
   constexpr int N = 20000;
   std::atomic<bool> done{false};
-  std::thread producer([&] {
-    for (int i = 1; i <= N;) if (r.push(i)) ++i;
+  Producer producer([&](const std::atomic<bool>& stop) {
+    for (int i = 1; i <= N && !stop.load(std::memory_order_relaxed);) if (r.push(i)) ++i;
     done.store(true, std::memory_order_release);
   });
   int last = 0, v = 0, pops = 0;
@@ -56,7 +73,6 @@ TEST_CASE("clear while the producer runs keeps order and never blocks") {
       if (++pops % 64 == 0) r.clear();
     }
   }
-  producer.join();
 }
 
 TEST_CASE("Command is a trivially copyable POD small enough for the ring") {

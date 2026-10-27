@@ -383,3 +383,84 @@ TEST_CASE("a silent owner restarts on its next transport") {
   CHECK(b2.data[16][300] == word(0x06));
   CHECK(b2.data[16][399] == word(0x06));
 }
+
+TEST_CASE("a transport anchored before sample 0 (negative trim) still times out") {
+  Renderer r; setup(r);                                 // liveness: the default 12000 frames
+  r.applyNow(clockPorts(1, 0b011));                     // clock on gate 1, run on gate 2 (claimed first, from the control ring)
+  r.queueCommand(transport(1, 0.0, true, -2400));       // device sample 0 with a -50 ms trim at 48 kHz
+  Buf b(10000);
+  r.render(0, 10000, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] != 0.f);                          // running from frame 0
+  CHECK(b.data[16][9600] == word(0x03));                // sample 9600: tick 12 rises, 12000 frames after the anchor
+  CHECK(b.data[16][9601] == 0.f);                       // past the window: clock and run low
+  CHECK(b.data[16][9999] == 0.f);
+}
+
+TEST_CASE("a rejected transport neither refreshes nor poisons the liveness stop") {
+  Command bad = transport(1, 0.25, true, 500);
+  SUBCASE("NaN tempo") { bad.tempo = std::nan(""); }
+  SUBCASE("zero tempo") { bad.tempo = 0.0; }
+  SUBCASE("absurd ppq") { bad.ppq = 2e12; }
+  Renderer r; setup(r);
+  r.setLivenessFrames(1000);
+  r.queueCommand(clockPorts(1, 0b010));                 // run only
+  r.queueCommand(transport(1, 0.0, true, 0));
+  r.queueCommand(bad);
+  Buf b(3000);
+  r.render(0, 3000, b.ptrs.data(), kChans);
+  CHECK(b.data[16][1000] == word(0x02));                // the good transport's window
+  CHECK(b.data[16][1001] == 0.f);                       // ... ends on time: the rejected one did not refresh it
+  CHECK(b.data[16][2999] == 0.f);                       // and the stop holds
+}
+
+TEST_CASE("a sample rate outside [8000, 384000] is clamped") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b001));                     // 5 ms
+  r.setSampleRate(1e-300);                              // clamped to 8000 Hz: 5 ms = 40 frames
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(100);
+  r.render(0, 100, b.ptrs.data(), kChans);
+  CHECK(b.data[16][39] == word(0x01));
+  CHECK(b.data[16][40] == 0.f);
+  Renderer r2; setup(r2);
+  r2.applyNow(clockPorts(1, 0b001));
+  r2.setSampleRate(1e9);                                // clamped to 384 kHz: 5 ms = 1920 frames
+  r2.queueCommand(transport(1, 0.0, true, 0));
+  Buf b2(2000);
+  r2.render(0, 2000, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][1919] == word(0x01));
+  CHECK(b2.data[16][1920] == 0.f);
+  Renderer r3; setup(r3);
+  r3.applyNow(clockPorts(1, 0b001));
+  r3.setSampleRate(0.0);                                // not a rate: 48 kHz stays, 5 ms = 240 frames
+  r3.setSampleRate(-HUGE_VAL);
+  r3.setSampleRate(std::nan(""));
+  r3.queueCommand(transport(1, 0.0, true, 0));
+  Buf b3(300);
+  r3.render(0, 300, b3.ptrs.data(), kChans);
+  CHECK(b3.data[16][239] == word(0x01));
+  CHECK(b3.data[16][240] == 0.f);
+}
+
+TEST_CASE("a command due beyond 2^53 samples is dropped") {
+  Renderer r; setup(r);
+  CHECK_FALSE(r.queueCommand(transport(1, 0.0, true, int64_t(1) << 60)));
+  CHECK_FALSE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, -(int64_t(1) << 60))));
+  CHECK(r.stats().dropped == 2);
+  CHECK(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, int64_t(1) << 53)));   // the bound itself is accepted
+  CHECK(r.stats().dropped == 2);
+}
+
+TEST_CASE("SetCv drops non-finite values and clamps finite ones to full scale") {
+  Renderer r; setup(r);
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.25f, 0));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, std::nanf(""), 1));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, HUGE_VALF, 2));
+  r.queueCommand(cv({PortKind::Es8Out, 2}, 3.0f, 0));
+  r.queueCommand(cv({PortKind::Es8Out, 3}, -7.5f, 0));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][3] == 0.25f);                        // NaN and inf left the level alone
+  CHECK(b.data[11][3] == 1.f);
+  CHECK(b.data[12][3] == -1.f);
+}

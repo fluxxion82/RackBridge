@@ -16,10 +16,10 @@ struct Edges {
 };
 
 // `at()` must be called with non-decreasing samples, so every assertion reads edges from one
-// forward sweep; never call at() again for an earlier sample. `clockHigh` carries the clock level
-// in from a previous sweep so a fall on the first sample is seen.
-Edges collect(ClockGenerator& g, int64_t from, int64_t to, bool clockHigh = false) {
-  Edges e; bool c = clockHigh, r = false;
+// forward sweep; never call at() again for an earlier sample. `clockHigh` and `resetHigh` carry the
+// levels in from a previous sweep so a fall on the first sample is seen.
+Edges collect(ClockGenerator& g, int64_t from, int64_t to, bool clockHigh = false, bool resetHigh = false) {
+  Edges e; bool c = clockHigh, r = resetHigh;
   for (int64_t s = from; s < to; ++s) {
     const ClockOutputs o = g.at(s);
     if (o.clock && !c) e.clockRise.push_back(s);
@@ -314,4 +314,136 @@ TEST_CASE("a finite but absurd ppq is ignored") {
   const auto e = collect(g, 0, 2001);
   CHECK(e.clockRise == std::vector<int64_t>{0, 1000, 2000});
   CHECK(e.resetRise == std::vector<int64_t>{0});
+}
+
+TEST_CASE("a start that owes more than the cap fires one pulse and a reset, not a queued burst") {
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 240});
+  g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});        // anchored at sample 0
+  const auto e = collect(g, 40500, 42001);                          // first render at 40500: ticks 0..40 owed
+  CHECK(e.clockRise == std::vector<int64_t>{40500, 41000, 42000});  // tick 40 late, then on time
+  CHECK(e.clockFall == std::vector<int64_t>{40740, 41240});
+  CHECK(e.resetRise == std::vector<int64_t>{40500});
+}
+
+TEST_CASE("forward corrections at the half-tick width cap never silently lose ticks") {
+  // A pulse and its gap fill the whole tick, so owed ticks never drain: every 0.1-beat correction (below
+  // kJumpBeats, 2.4 ticks) adds to the debt until it would pass the cap.
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 20000});              // capped at 500 frames: half a tick
+  g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});
+  int64_t s = 0;
+  size_t rises = 0; int resets = 0; bool c = false, r = false;
+  auto sweep = [&](int64_t to) {
+    for (; s < to; ++s) {
+      const ClockOutputs o = g.at(s);
+      if (o.clock && !c) ++rises;
+      if (o.reset && !r) ++resets;
+      c = o.clock; r = o.reset;
+    }
+  };
+  double ppq = 0.0;
+  for (int k = 0; k < 10; ++k) {
+    sweep(s + 2000);
+    ppq += 2000.0 / 24000.0 + 0.1;                                   // Live is 0.1 beat ahead of the extrapolation
+    g.onTransport(TransportState{ppq, 120.0, true, s, kSr});
+  }
+  const int64_t lastAnchor = s;
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 10});                 // narrow pulses: any debt left drains at once
+  sweep(s + 5500);
+  const double lastBeat = ppq + double(s - 1 - lastAnchor) / 24000.0;
+  const size_t crossed = size_t(std::floor(lastBeat * 24.0 + 1e-9)) + 1;   // ticks 0..n
+  INFO("rises " << rises << ", ticks crossed " << crossed << ", resets " << resets);
+  CHECK((resets > 1 || rises == crossed));
+  CHECK(resets > 1);                                                 // this debt does pass the cap
+}
+
+TEST_CASE("two jumps before the next sample still cut the pulse in flight") {
+  auto g = running();
+  collect(g, 0, 48100);                                              // the tick at 48000 is 100 frames into its pulse
+  g.onTransport(TransportState{0.0, 120.0, true, 48100, kSr});      // jump 1: loop to beat 0
+  g.onTransport(TransportState{3.0, 120.0, true, 48100, kSr});      // jump 2: seek to beat 3 (tick 72), same sample
+  const auto e = collect(g, 48100, 49101, /*clockHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{48100, 48580});
+  CHECK(e.clockRise == std::vector<int64_t>{48340, 49100});          // tick 72 a full width after the cut
+  CHECK(e.resetRise == std::vector<int64_t>{48100});
+}
+
+TEST_CASE("a stop and a start in one frame while the clock is high cut the pulse") {
+  auto g = running();
+  collect(g, 0, 48100);
+  g.onTransport(TransportState{2.004, 120.0, false, 48100, kSr});
+  g.onTransport(TransportState{0.0, 120.0, true, 48100, kSr});
+  const auto e = collect(g, 48100, 49101, /*clockHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{48100, 48580});
+  CHECK(e.clockRise == std::vector<int64_t>{48340, 49100});          // tick 0 late after a full gap, tick 1 on time
+  CHECK(e.resetRise == std::vector<int64_t>{48100});
+}
+
+TEST_CASE("a start after at least one width of low output fires on its downbeat") {
+  auto g = running();
+  collect(g, 0, 100);                                                // inside the tick-0 pulse
+  g.onTransport(TransportState{0.004, 120.0, false, 100, kSr});
+  const auto stopped = collect(g, 100, 340, /*clockHigh=*/true, /*resetHigh=*/true);
+  CHECK(stopped.clockFall == std::vector<int64_t>{100});
+  CHECK(stopped.resetFall == std::vector<int64_t>{100});
+  g.onTransport(TransportState{0.0, 120.0, true, 340, kSr});        // low for exactly one width
+  const auto e = collect(g, 340, 1341);
+  CHECK(e.clockRise == std::vector<int64_t>{340, 1340});
+  CHECK(e.resetRise == std::vector<int64_t>{340});
+}
+
+TEST_CASE("a discrepancy of exactly a 1/32 note is a jump; slightly less is not") {
+  SUBCASE("forward 0.125 beat resets") {
+    auto g = running();
+    collect(g, 0, 24000);                                            // the extrapolation says beat 1.0 at 24000
+    g.onTransport(TransportState{1.125, 120.0, true, 24000, kSr});
+    CHECK(collect(g, 24000, 24500).resetRise == std::vector<int64_t>{24000});
+  }
+  SUBCASE("backward 0.125 beat resets") {
+    auto g = running();
+    collect(g, 0, 24000);
+    g.onTransport(TransportState{0.875, 120.0, true, 24000, kSr});
+    CHECK(collect(g, 24000, 24500).resetRise == std::vector<int64_t>{24000});
+  }
+  SUBCASE("0.124 beat either way does not") {
+    auto g = running();
+    collect(g, 0, 24000);
+    g.onTransport(TransportState{1.124, 120.0, true, 24000, kSr});
+    CHECK(collect(g, 24000, 26000).resetRise.empty());
+    auto h = running();
+    collect(h, 0, 24000);
+    h.onTransport(TransportState{0.876, 120.0, true, 24000, kSr});
+    CHECK(collect(h, 24000, 26000).resetRise.empty());
+  }
+}
+
+TEST_CASE("transports outside the operating domain are rejected") {
+  auto g = running();
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 1e300, true, 100, kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 2000.5, true, 100, kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 0.5, true, 100, kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 120.0, true, 100, 1e-300}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 120.0, true, 100, 7999.0}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 120.0, true, 100, 384001.0}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 120.0, true, int64_t(1) << 60, kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 120.0, true, -(int64_t(1) << 60), kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{0.5, 0.0, true, 100, kSr}));
+  CHECK_FALSE(g.onTransport(TransportState{2e12, 120.0, true, 100, kSr}));
+  const auto e = collect(g, 0, 2001);
+  CHECK(e.clockRise == std::vector<int64_t>{0, 1000, 2000});
+  CHECK(e.resetRise == std::vector<int64_t>{0});
+  CHECK(g.onTransport(TransportState{1.0 / 12.0, 2000.0, true, 2001, 8000.0}));   // the domain's edges are accepted
+  CHECK(g.onTransport(TransportState{0.1, 1.0, true, 2002, 384000.0}));
+}
+
+TEST_CASE("stop() stops unconditionally") {
+  auto g = running();
+  collect(g, 0, 100);
+  g.stop();
+  const auto e = collect(g, 100, 3000, /*clockHigh=*/true, /*resetHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{100});
+  CHECK(e.resetFall == std::vector<int64_t>{100});
+  CHECK(e.clockRise.empty());
+  CHECK_FALSE(e.run[0]);
 }

@@ -18,6 +18,7 @@ inline constexpr size_t kCacheLine = 128;
 // element pushed concurrently may remain. empty() is a snapshot, callable from either side.
 template <typename T, size_t N>
 class SpscRing {
+  static_assert(N >= 2, "N must be at least 2: usable capacity is N - 1");
   static_assert((N & (N - 1)) == 0, "N must be a power of two");
   static_assert(std::is_trivially_copyable_v<T>, "SpscRing items are copied on real-time threads");
   static_assert(std::atomic<size_t>::is_always_lock_free, "SpscRing needs lock-free indices");

@@ -7,8 +7,8 @@ namespace rackbridge {
 
 void Renderer::setHardwareMap(const HardwareMap& m) { map_ = m; }
 void Renderer::setSampleRate(double sr) {
-  if (!(sr > 0.0) || !std::isfinite(sr)) return;
-  sampleRate_ = sr;
+  if (!(sr > 0.0) || !std::isfinite(sr)) return;                          // not a rate: keep the current one
+  sampleRate_ = std::min(kMaxSampleRate, std::max(kMinSampleRate, sr));   // the clock's operating domain
   if (owner_ != 0) clock_.setConfig(ClockConfig{clockRate_, pulseFrames(pulseWidthMs_)});
 }
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
@@ -21,10 +21,19 @@ void Renderer::setPulseWidthMs(double ms) {
   pulseWidthMs_ = std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0;
 }
 
+static bool dueInRange(const Command& c) {
+  return c.dueSample <= kMaxSampleMagnitude && c.dueSample >= -kMaxSampleMagnitude;
+}
+
 bool Renderer::queueCommand(const Command& c) {
-  if (nPending_ >= kMaxPending) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
+  if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
   pending_[nPending_++] = c;
   return true;
+}
+
+void Renderer::applyNow(const Command& c) {
+  if (!dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return; }
+  apply(c);
 }
 
 void Renderer::reset() {
@@ -37,7 +46,7 @@ void Renderer::reset() {
   ownerPublished_.store(0, std::memory_order_relaxed);
   clockPortFlags_ = 0;
   lastClock_ = {};
-  lastTransportSample_ = -1;
+  transportLive_ = false;
 }
 
 void Renderer::setGate(PortId p, bool on) {
@@ -62,7 +71,7 @@ void Renderer::freeClock() {
   dropClockPorts();
   owner_ = 0;
   clock_ = ClockGenerator{};
-  lastTransportSample_ = -1;
+  transportLive_ = false;
   ownerPublished_.store(0, std::memory_order_relaxed);
 }
 
@@ -88,16 +97,24 @@ void Renderer::holdTransports(uint32_t id) {
 void Renderer::apply(const Command& c) {
   switch (c.type) {
     case CommandType::SetCv:
-      if (c.port.kind == PortKind::Es8Out && portOrdinal(c.port) >= 0) { cv_[c.port.index - 1] = c.value; levelOwner_[portOrdinal(c.port)] = c.instanceId; }
+      // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one
+      // is clamped to full scale, [-1, 1]. Device samples are never NaN, inf or beyond full scale.
+      if (c.port.kind == PortKind::Es8Out && portOrdinal(c.port) >= 0 && std::isfinite(c.value)) {
+        cv_[c.port.index - 1] = std::min(1.f, std::max(-1.f, c.value));
+        levelOwner_[portOrdinal(c.port)] = c.instanceId;
+      }
       break;
     case CommandType::SetGate:
       if (portOrdinal(c.port) >= 0) { setGate(c.port, c.value >= 0.5f); levelOwner_[portOrdinal(c.port)] = c.instanceId; }
       break;
     case CommandType::Transport:
       if (c.instanceId != owner_) break;
-      lastTransport_ = TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_};
-      clock_.onTransport(lastTransport_);
-      lastTransportSample_ = c.dueSample;
+      // Only an accepted transport refreshes the liveness window; a rejected one changes nothing. A stopped
+      // clock has nothing to time out.
+      if (clock_.onTransport(TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_})) {
+        transportLive_ = c.running != 0;
+        lastTransportSample_ = c.dueSample;
+      }
       break;
     case CommandType::ClockConfig:
       // A non-owner's configuration is ignored: its claim carries the configuration it wants.
@@ -107,7 +124,7 @@ void Renderer::apply(const Command& c) {
       if (c.flags == 0) { if (c.instanceId == owner_) freeClock(); break; }
       if (owner_ != 0 && owner_ != c.instanceId) break;   // somebody else owns the clock
       dropClockPorts();
-      if (owner_ != c.instanceId) { clock_ = ClockGenerator{}; lastTransportSample_ = -1; }
+      if (owner_ != c.instanceId) { clock_ = ClockGenerator{}; transportLive_ = false; }
       setPulseWidthMs(c.pulseWidthMs); clockRate_ = c.rate;
       clock_.setConfig(ClockConfig{c.rate, pulseFrames(pulseWidthMs_)});
       owner_ = c.instanceId;
@@ -154,10 +171,9 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       apply(pending_[next]);
       ++next;
     }
-    if (owner_ != 0 && lastTransportSample_ >= 0 && s - lastTransportSample_ > livenessFrames_) {
-      lastTransport_.running = false; lastTransport_.atSample = s;   // the host stopped calling us: stop the clock
-      clock_.onTransport(lastTransport_);
-      lastTransportSample_ = -1;
+    if (owner_ != 0 && transportLive_ && s - lastTransportSample_ > livenessFrames_) {
+      clock_.stop();   // the host stopped calling us: stop the clock, whatever its last transport said
+      transportLive_ = false;
     }
     const ClockOutputs o = clock_.at(s);
     if ((clockPortFlags_ & 1) && o.clock != lastClock_.clock) setGate(clockPort_, o.clock);

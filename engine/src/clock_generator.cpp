@@ -25,36 +25,46 @@ int32_t ClockGenerator::effectivePulseWidth() const {
   return int32_t(std::max(1.0, std::min(double(cfg_.pulseWidthFrames), half)));
 }
 
+// Drops the owed pulses and the pulse in flight. lastFall_ stays: at() turns a pulse that was high into a
+// fall (and a full gap) when it finds no pulse in flight, and an old fall only lets the next rise come sooner.
 void ClockGenerator::clearPulses() {
   pending_ = 0;
-  cutPulse_ = false;
   pulseStart_ = kNever;
-  lastFall_ = kNever;
 }
 
-void ClockGenerator::onTransport(const TransportState& t) {
-  // A bad producer must not poison the divisions and the beat extrapolation below.
-  if (!(t.sampleRate > 0.0) || !(t.tempo > 0.0) || !std::isfinite(t.sampleRate) || !std::isfinite(t.tempo) ||
-      !std::isfinite(t.ppq) || std::fabs(t.ppq) > 1e12)
-    return;
+void ClockGenerator::stop() {
+  t_.running = false;
+  wasRunning_ = false;
+  resetPending_ = false;
+  clearPulses();
+  resetStart_ = kNever;
+}
+
+bool ClockGenerator::onTransport(const TransportState& t) {
+  // A bad producer must not poison the divisions, the beat extrapolation or its int64 conversions (see
+  // the operating domain in the header). Written so that NaN fails every check.
+  if (!(t.tempo >= kMinTempo && t.tempo <= kMaxTempo) ||
+      !(t.sampleRate >= kMinSampleRate && t.sampleRate <= kMaxSampleRate) ||
+      !(std::fabs(t.ppq) <= 1e12) ||
+      t.atSample > kMaxSampleMagnitude || t.atSample < -kMaxSampleMagnitude)
+    return false;
   const double ppqn = double(cfg_.rate);
   if (haveTransport_ && t_.running && t.running) {
-    // Jitter tolerance: only a real jump (loop, seek) re-anchors the tick counter, drops the pulse in
-    // flight and resets. A discrepancy within kJumpBeats just moves the phase; the monotonic counter
-    // keeps a tick from firing twice, and every skipped tick is owed a pulse.
+    // Jitter tolerance: only a real jump (loop, seek: 1/32 note or more) re-anchors the tick counter,
+    // drops the pulse in flight and resets. A smaller discrepancy just moves the phase; the monotonic
+    // counter keeps a tick from firing twice, and every skipped tick is owed a pulse.
     const double expected = beatAt(t.atSample);
-    if (std::fabs(t.ppq - expected) > kJumpBeats) {
+    if (std::fabs(t.ppq - expected) >= kJumpBeats - 1e-9) {
       lastTick_ = int64_t(std::ceil(t.ppq * ppqn - 1e-9)) - 1;
-      const bool cut = pulseStart_ != kNever;
-      clearPulses();
-      cutPulse_ = cut;   // the cut pulse falls at the next at(), which starts a full gap
+      clearPulses();   // a pulse in flight is cut: the next at() makes it fall and starts a full gap
       resetPending_ = true;
     }
   }
   t_ = t;
   haveTransport_ = true;
   // A stop takes effect here, not in at(): a stop and a start applied in the same frame must still restart.
-  if (!t.running) { wasRunning_ = false; resetPending_ = false; clearPulses(); resetStart_ = kNever; }
+  if (!t.running) stop();
+  return true;
 }
 
 ClockOutputs ClockGenerator::at(int64_t s) {
@@ -76,20 +86,31 @@ ClockOutputs ClockGenerator::at(int64_t s) {
   if (t_.running) {
     const int64_t tick = int64_t(std::floor(beatAt(s) * ppqn + 1e-9));
     if (tick > lastTick_) {
-      pending_ = int32_t(std::min<int64_t>(int64_t(pending_) + std::min<int64_t>(tick - lastTick_, kMaxPending),
-                                           kMaxPending));
+      if (tick - lastTick_ > kMaxPending - pending_) {
+        // More owed pulses than the cap: a jump (an anchor far in the past, or corrections the pulse train
+        // cannot drain). Drop the debt and the pulse in flight, fire this tick once, reset.
+        clearPulses();
+        lastTick_ = tick - 1;
+        resetStart_ = s;
+      }
+      pending_ += int32_t(tick - lastTick_);
       lastTick_ = tick;
     }
     const int32_t width = effectivePulseWidth();
-    if (cutPulse_) { cutPulse_ = false; lastFall_ = s; }
+    // High at the last sample but no pulse in flight: a jump, an overflow or a stop and start cut it. It
+    // falls here, and the next rise waits a full width.
+    if (pulseStart_ == kNever && lastClockHigh_) lastFall_ = s;
     if (pulseStart_ != kNever && s >= pulseStart_ + width) { pulseStart_ = kNever; lastFall_ = s; }
     if (pulseStart_ == kNever && pending_ > 0 && (lastFall_ == kNever || s >= lastFall_ + width)) {
       pulseStart_ = s;
       --pending_;
     }
     o.clock = pulseStart_ != kNever;
+  } else if (lastClockHigh_) {
+    lastFall_ = s;   // a stop cut the pulse
   }
   o.reset = high(s, resetStart_, effectivePulseWidth());
+  lastClockHigh_ = o.clock;
   return o;
 }
 

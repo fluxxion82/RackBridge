@@ -180,16 +180,16 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   else
   {
     mSawRealtime.store(true, std::memory_order_relaxed);
-    // A real-time block right after an offline one is active processing resumed: lift the suspension, once.
-    // VST3 changes the process mode only while inactive, so OnActivate(true) has lifted it already (harmless
-    // twice). AU toggles kAudioUnitProperty_OfflineRender without an uninitialize, and its bypass property calls
-    // OnActivate(!bypassed), so for AU this first real-time block is what lifts it. setSuspended is one atomic
-    // store, callable from any thread. A deactivation in between (OnActivate(false)) renders nothing until
-    // OnActivate(true), which lifts it too.
+    // A real-time block right after an offline one is active processing resumed, but the render thread must not
+    // lift the suspension itself: a lift here and a concurrent OnActivate(false) would be two unordered stores to
+    // the same flag. It only raises mLiftPending; OnIdle (main thread, serialized with OnActivate) applies the lift
+    // if the instance is still active. VST3 changes the process mode only while inactive, so OnActivate(true) has
+    // lifted it already; AU toggles kAudioUnitProperty_OfflineRender without an uninitialize, so for AU this is
+    // what resumes the clock: within one idle tick (iPlug2's timer, tens of ms) plus a block.
     if (mLastBlockOffline)
     {
       mLastBlockOffline = false;
-      b.setSuspended(id, false);
+      mLiftPending.store(true, std::memory_order_relaxed);
     }
   }
 
@@ -248,8 +248,10 @@ void RackBridge::OnActivate(bool active)
   if (id == 0)
     return;   // a failed attach is inert: no slot, no ring, no flag
   // Suspension is a flag the io thread honours every cycle, not a queued command: a running Transport pushed just
-  // before the deactivation cannot restart the clock. Lifted here and by the first real-time block after an offline
-  // one (ProcessBlock: AU leaves the offline render without an activation).
+  // just before the deactivation cannot restart the clock. Lifted here (OnActivate(true)) and, after an offline run that left the instance
+  // active (AU: no activation), by OnIdle through mLiftPending; a deactivation clears that pending lift.
+  if (!active)
+    mLiftPending.store(false, std::memory_order_relaxed);
   Bridge::shared().setSuspended(id, !active);
 }
 
@@ -266,6 +268,11 @@ void RackBridge::OnIdle()
     // A sample-time rewind closed the epoch on the io thread and asked for a restart: do it here (main thread),
     // before reading the generation, so the new generation is handled below in this same tick.
     b.serviceRestart();
+    // The render thread only raises mLiftPending after an offline run; the lift itself happens here, serialized
+    // with OnActivate, so a deactivation after the flag was raised wins (the exchange comes after it and mActive
+    // refuses the lift). The clock resumes within one idle tick plus a block after the export ends.
+    if (mLiftPending.exchange(false, std::memory_order_relaxed) && mActive.load(std::memory_order_relaxed))
+      b.setSuspended(id, false);
     // The device opens only for an instance that really renders in real time: auval, the smoke test and an
     // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
     if (!mHardwareRequested && mSawRealtime.load(std::memory_order_relaxed))

@@ -81,6 +81,7 @@ private:
   std::atomic<bool> mPortsDirty{true};
   std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
   std::atomic<bool> mActive{true};
+  std::atomic<bool> mLiftPending{false};  // render -> OnIdle: first real-time block after an offline run; OnIdle lifts the suspension if active
   std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, clear the cycle offset and identity
   std::atomic<bool> mEditorOpen{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
@@ -103,7 +104,7 @@ private:
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
-  bool mLastBlockOffline{false};                 // the previous ProcessBlock was offline: the next real-time one lifts the suspension
+  bool mLastBlockOffline{false};                 // the previous ProcessBlock was offline: the next real-time one raises mLiftPending
 
   // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
   // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).

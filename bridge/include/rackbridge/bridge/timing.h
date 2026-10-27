@@ -1,0 +1,48 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace rackbridge::bridge {
+
+struct TimingSnapshot {
+  bool valid{false};          // false until the IOProc has published once since the last (re)start
+  uint32_t generation{0};     // bumped by every invalidate(); a device restart changes the sample timeline
+  int64_t sampleTime{0};      // inOutputTime.mSampleTime of the latest IOProc cycle
+  uint64_t hostNanos{0};      // its mHostTime converted to nanoseconds
+  double sampleRate{48000.0};
+  double rateScalar{1.0};     // AudioTimeStamp.mRateScalar (1.0 when not valid)
+};
+
+struct DeviceTiming {
+  double sampleRate{48000.0};
+  uint32_t bufferFrames{512};
+  uint32_t safetyOffset{0};
+  uint32_t outputLatency{0};   // device latency (output scope) + stream latency; used with the safety offset to wait for silence (Task 13)
+};
+
+int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos);
+int trimFrames(double trimMs, double sampleRate);   // the single calibrated constant (Task 16), in device frames
+uint64_t hostNanosNow();   // mach_absolute_time converted with AudioConvertHostTimeToNanos
+
+// Writer: the io thread (write) or the control thread while the device is stopped (invalidate).
+// Readers: any thread. No locks; a reader retries a bounded number of times while a write is in
+// flight and reports failure instead of spinning. Fields live in relaxed atomics (TSan-clean).
+class TimingSeqLock {
+public:
+  TimingSeqLock();
+  void write(const TimingSnapshot& s);
+  void invalidate();                                      // valid = false, generation + 1
+  bool tryRead(TimingSnapshot& out, int maxSpins = 64) const;
+private:
+  void store(const TimingSnapshot& s);
+  std::atomic<uint32_t> seq_{0};
+  std::atomic<uint32_t> valid_{0};
+  std::atomic<uint32_t> generation_{0};
+  std::atomic<int64_t> sampleTime_{0};
+  std::atomic<uint64_t> hostNanos_{0};
+  std::atomic<uint64_t> sampleRateBits_{0};   // double bits
+  std::atomic<uint64_t> rateScalarBits_{0};   // double bits
+};
+static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free);
+
+}  // namespace rackbridge::bridge

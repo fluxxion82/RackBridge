@@ -1,0 +1,66 @@
+#include "doctest/doctest.h"
+#include "rackbridge/bridge/timing.h"
+#include <atomic>
+#include <thread>
+using namespace rackbridge::bridge;
+
+TEST_CASE("sample time extrapolates from the latest snapshot using host nanoseconds") {
+  TimingSnapshot s; s.valid = true; s.sampleTime = 100000; s.hostNanos = 5'000'000'000ull; s.sampleRate = 48000; s.rateScalar = 1.0;
+  CHECK(sampleAtHostNanos(s, 5'000'000'000ull) == 100000);
+  CHECK(sampleAtHostNanos(s, 5'010'000'000ull) == 100480);     // +10 ms = 480 frames
+  CHECK(sampleAtHostNanos(s, 4'990'000'000ull) == 99520);      // before the snapshot is fine too
+}
+
+TEST_CASE("rate scalar slows or speeds the mapping") {
+  TimingSnapshot s; s.valid = true; s.sampleTime = 0; s.hostNanos = 0; s.sampleRate = 48000; s.rateScalar = 2.0;   // host ticks per frame doubled
+  CHECK(sampleAtHostNanos(s, 1'000'000'000ull) == 24000);
+}
+
+TEST_CASE("a fresh seqlock is invalid with sane defaults; write, read, invalidate") {
+  TimingSeqLock lock;
+  TimingSnapshot r;
+  REQUIRE(lock.tryRead(r));
+  CHECK_FALSE(r.valid); CHECK(r.generation == 0); CHECK(r.sampleRate == 48000.0); CHECK(r.rateScalar == 1.0);
+  TimingSnapshot w; w.valid = true; w.generation = 1; w.sampleTime = 7; w.hostNanos = 9; w.sampleRate = 44100; w.rateScalar = 1.0;
+  lock.write(w);
+  REQUIRE(lock.tryRead(r));
+  CHECK(r.valid); CHECK(r.generation == 1); CHECK(r.sampleTime == 7); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);
+  lock.invalidate();
+  REQUIRE(lock.tryRead(r));
+  CHECK_FALSE(r.valid); CHECK(r.generation == 2);
+}
+
+TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
+  TimingSeqLock lock;
+  std::atomic<bool> stop{false};
+  std::thread writer([&] {
+    TimingSnapshot w;
+    for (int64_t i = 1; !stop.load(); ++i) {
+      w.valid = (i % 3) != 0; w.sampleTime = i; w.hostNanos = uint64_t(i) * 1000; w.generation = uint32_t(i);
+      w.sampleRate = (i % 2) ? 44100.0 : 48000.0; w.rateScalar = 1.0 + double(i % 7) / 100.0;
+      lock.write(w);
+    }
+  });
+  int good = 0;
+  for (int n = 0; n < 500000; ++n) {
+    TimingSnapshot r;
+    if (!lock.tryRead(r, 1024)) continue;
+    if (r.sampleTime == 0) continue;   // the initial snapshot
+    const int64_t i = r.sampleTime;
+    REQUIRE(r.valid == ((i % 3) != 0));
+    REQUIRE(r.hostNanos == uint64_t(i) * 1000);
+    REQUIRE(r.generation == uint32_t(i));
+    REQUIRE(r.sampleRate == ((i % 2) ? 44100.0 : 48000.0));
+    REQUIRE(r.rateScalar == 1.0 + double(i % 7) / 100.0);
+    ++good;
+  }
+  stop = true; writer.join();
+  CHECK(good > 1000);
+}
+
+TEST_CASE("trim converts milliseconds to device frames, either sign") {
+  CHECK(trimFrames(0.0, 48000.0) == 0);
+  CHECK(trimFrames(1.0, 48000.0) == 48);
+  CHECK(trimFrames(-1.0, 44100.0) == -44);
+  CHECK(trimFrames(0.01, 48000.0) == 0);    // rounds to the nearest frame
+}

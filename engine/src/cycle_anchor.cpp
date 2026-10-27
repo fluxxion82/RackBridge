@@ -3,14 +3,16 @@
 namespace rackbridge {
 
 void CycleAnchor::onCycle(const CycleStamp& c) {
-  newest_ = (newest_ + 1) % kHistory;
-  hist_[newest_] = c;
+  if (count_ > 0 && c.outputSample < hist_[(next_ + kHistory - 1) % kHistory].outputSample)
+    count_ = 0;   // the sample timeline restarted: older stamps no longer map onto it
+  hist_[next_] = c;
+  next_ = (next_ + 1) % kHistory;
   if (count_ < kHistory) ++count_;
 }
 
 const CycleStamp* CycleAnchor::find(uint64_t hostNanos) const {
-  for (int i = 0; i < count_; ++i) {
-    const CycleStamp& c = hist_[(newest_ - i + kHistory) % kHistory];
+  for (size_t i = 0; i < count_; ++i) {
+    const CycleStamp& c = hist_[(next_ + kHistory - 1 - i) % kHistory];
     if (c.startNanos <= hostNanos) return &c;
   }
   return nullptr;   // no cycle yet, or older than everything remembered
@@ -27,6 +29,6 @@ bool CycleAnchor::hostRenderedBeforeUs(uint64_t hostNanos) const {
   return c != nullptr && hostNanos < c->entryNanos;
 }
 
-void CycleAnchor::reset() { count_ = 0; newest_ = -1; }
+void CycleAnchor::reset() { count_ = 0; next_ = 0; }
 
 }  // namespace rackbridge

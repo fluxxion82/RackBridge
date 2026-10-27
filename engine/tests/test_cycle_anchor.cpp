@@ -46,3 +46,62 @@ TEST_CASE("reset forgets every cycle") {
   a.reset();
   CHECK_FALSE(a.sampleFor(kCycle).has_value());
 }
+
+TEST_CASE("a backwards sample timeline clears the history") {
+  CycleAnchor a;
+  cycles(a, 0, 4);
+  a.onCycle({4 * kCycle, 4 * kCycle + 2'000'000, 0, 512});   // the device restarted its sample timeline
+  CHECK_FALSE(a.sampleFor(3 * kCycle + 5'000'000).has_value());
+  CHECK(a.sampleFor(4 * kCycle) == 0);
+}
+
+TEST_CASE("a partly filled history answers from its oldest cycle") {
+  CycleAnchor a;
+  cycles(a, 5, 7);
+  CHECK_FALSE(a.sampleFor(5 * kCycle - 1).has_value());
+  CHECK(a.sampleFor(5 * kCycle) == 3560);
+  CHECK_FALSE(a.hostRenderedBeforeUs(5 * kCycle - 1));
+}
+
+TEST_CASE("the first overwrite drops exactly the oldest cycle") {
+  CycleAnchor a;
+  cycles(a, 0, 8);
+  CHECK(a.sampleFor(0) == 1000);
+  cycles(a, 8, 9);
+  CHECK_FALSE(a.sampleFor(kCycle - 1).has_value());
+  CHECK(a.sampleFor(kCycle) == 1512);
+  CHECK(a.sampleFor(8 * kCycle) == 5096);
+}
+
+TEST_CASE("lookups are right across the ring's wrap seam") {
+  CycleAnchor a;
+  cycles(a, 0, 20);
+  CHECK(a.sampleFor(16 * kCycle) == 9192);
+  CHECK(a.sampleFor(16 * kCycle - 1) == 8680);
+  CHECK(a.sampleFor(19 * kCycle + 1) == 10728);
+}
+
+TEST_CASE("call order: before our entry yes, at or after it no, nothing to compare no") {
+  CycleAnchor a;
+  CHECK_FALSE(a.hostRenderedBeforeUs(5));
+  cycles(a, 0, 3);
+  CHECK(a.hostRenderedBeforeUs(kCycle + 1'999'999));
+  CHECK_FALSE(a.hostRenderedBeforeUs(kCycle + 2'000'000));
+  CHECK_FALSE(a.hostRenderedBeforeUs(kCycle + 5'000'000));
+}
+
+TEST_CASE("call order is false for a block beyond the history") {
+  CycleAnchor a;
+  cycles(a, 0, 20);
+  CHECK_FALSE(a.hostRenderedBeforeUs(12 * kCycle - 1));
+}
+
+TEST_CASE("after a reset the anchor is reusable and forgets the old cycles") {
+  CycleAnchor a;
+  cycles(a, 0, 8);
+  a.reset();
+  cycles(a, 100, 101);
+  CHECK_FALSE(a.sampleFor(5 * kCycle).has_value());
+  CHECK(a.sampleFor(100 * kCycle) == 52200);
+  CHECK_FALSE(a.hostRenderedBeforeUs(5 * kCycle + 1));
+}

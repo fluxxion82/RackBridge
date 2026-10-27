@@ -15,7 +15,11 @@
 // buffer + safety offset) and the bridge's current generation. On exit the instance detaches: the io thread
 // retires it (its clock and gates drop), and the bridge presents silence before it stops the device.
 // --list and --probe-buffer-size stay standalone (their own CoreAudioClient, no bridge, no lock). Ctrl-C
-// (SIGINT, SIGTERM, SIGHUP) stops cleanly and, for the probe, restores the buffer size.
+// (SIGINT, SIGTERM, SIGHUP) stops cleanly and, for the probe, restores the buffer size. Every producer wait goes
+// through one StopWait (stop_wait.h), which the main loop stops before the join: the main loop sees the signal
+// flag within 10 ms, so Ctrl-C or --seconds expiry never waits out a long square half period. The main loop also
+// calls Bridge::serviceRestart() once per status period (the restart the io thread requests after a sample-time
+// rewind), as the plug-in does from OnIdle.
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <atomic>
@@ -31,6 +35,7 @@
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
+#include "rackbridge/bridge/stop_wait.h"
 #include "rackbridge/bridge/timing.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -58,6 +63,7 @@ struct Options {
   int squareOut{1};
   double hz{1.0};
   float amp{0.5f};
+  Clock::duration halfPeriod{};   // --square: 0.5 / hz, checked representable at parse time
   double bpm{120.0};
   ClockRate rate{ClockRate::Ppqn24};
   PortId clockPort{PortKind::Es5Gate, 1}, runPort{PortKind::Es5Gate, 2}, resetPort{PortKind::Es5Gate, 3};
@@ -80,6 +86,7 @@ void usage() {
                "usage:\n"
                "  bridge_cli --list\n"
                "  bridge_cli --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8\n"
+               "             HZ in [0.1, 50] (default 1), AMP in [0, 1] (default 0.5)\n"
                "  bridge_cli --es5-chase [--seconds N]\n"
                "  bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]\n"
                "             [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]\n"
@@ -140,8 +147,19 @@ bool parse(int argc, char** argv, Options& o) {
       if (i + 1 < argc && isNumber(argv[i + 1])) o.hz = std::atof(argv[++i]);
       if (i + 1 < argc && isNumber(argv[i + 1])) o.amp = float(std::atof(argv[++i]));
       if (o.squareOut < 1 || o.squareOut > 8) { std::fprintf(stderr, "--square OUT must be 1..8\n"); return false; }
-      if (!(o.hz > 0.0 && o.hz <= 50.0)) { std::fprintf(stderr, "--square HZ must be in (0, 50]\n"); return false; }
-      if (!(o.amp >= -1.f && o.amp <= 1.f)) { std::fprintf(stderr, "--square AMP must be in [-1, 1]\n"); return false; }
+      // At most 50 Hz: one command per half period, stamped at the write head, so faster edges would pile onto one
+      // due sample. At least 0.1 Hz: a 5 s half period is the longest wait worth having (the wait is interruptible
+      // anyway, see StopWait).
+      if (!(o.hz >= 0.1 && o.hz <= 50.0)) { std::fprintf(stderr, "--square HZ must be in [0.1, 50]\n"); return false; }
+      if (!(o.amp >= 0.f && o.amp <= 1.f)) { std::fprintf(stderr, "--square AMP must be in [0, 1]\n"); return false; }
+      const double halfSeconds = 0.5 / o.hz;
+      const double maxSeconds = std::chrono::duration<double>(Clock::duration::max()).count();
+      if (!(std::isfinite(halfSeconds) && halfSeconds > 0.0 && halfSeconds < maxSeconds)) {
+        std::fprintf(stderr, "--square HZ gives a period that is not representable\n");
+        return false;
+      }
+      o.halfPeriod = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(halfSeconds));
+      if (o.halfPeriod <= Clock::duration::zero()) { std::fprintf(stderr, "--square HZ gives a period that is not representable\n"); return false; }
     }
     else if (a == "--es5-chase") o.mode = Mode::Es5Chase;
     else if (a == "--clock") {
@@ -290,15 +308,16 @@ std::optional<Command> stamped(const Bridge& b, uint32_t id, CommandType type) {
   return c;
 }
 
-// Producer thread body for --square / --es5-chase / --clock: the only pusher on this instance's render ring.
-void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
+// Producer thread body for --square / --es5-chase / --clock: the only pusher on this instance's render ring. Every
+// wait is stop.waitUntil(), so stop.stop() ends it within a wake-up whatever the period.
+void produce(Bridge& b, uint32_t id, const Options& o, StopWait& stop) {
   RenderRing& ring = b.renderRing(id);
   auto push = [&](const Command& c) { if (!ring.push(c)) b.countPushFailure(id); };
   auto next = Clock::now();
   if (o.mode == Mode::Square) {
-    const auto half = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.5 / o.hz));
+    const Clock::duration half = o.halfPeriod;
     bool high = false;
-    while (run.load()) {
+    while (!stop.stopped()) {
       if (auto c = stamped(b, id, CommandType::SetCv)) {
         high = !high;
         c->port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
@@ -306,11 +325,11 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
         push(*c);
       }
       next += half;
-      std::this_thread::sleep_until(next);
+      if (!stop.waitUntil(next)) return;
     }
   } else if (o.mode == Mode::Es5Chase) {
     int step = 0;
-    while (run.load()) {
+    while (!stop.stopped()) {
       if (auto off = stamped(b, id, CommandType::SetGate)) {
         off->port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
         off->value = 0.f;
@@ -322,12 +341,12 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
         ++step;
       }
       next += std::chrono::milliseconds(250);   // 4 steps per second, as the spike
-      std::this_thread::sleep_until(next);
+      if (!stop.waitUntil(next)) return;
     }
   } else if (o.mode == Mode::ClockRun) {
     uint32_t rateGen = 0;
     double sampleRate = 0;
-    while (run.load()) {
+    while (!stop.stopped()) {
       if (auto t = stamped(b, id, CommandType::Transport)) {
         // A restart may change the rate. status() takes the bridge's mutex: fine on this (non-real-time) thread.
         if (t->generation != rateGen) { sampleRate = b.status().sampleRate; rateGen = t->generation; }
@@ -339,7 +358,7 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
         }
       }
       next += std::chrono::milliseconds(10);
-      std::this_thread::sleep_until(next);
+      if (!stop.waitUntil(next)) return;
     }
   }
 }
@@ -425,14 +444,16 @@ int runOnBridge(const Options& o) {
   uint32_t portsGen = 0;
   if (o.mode == Mode::ClockRun && pushClockPorts(b, id, o)) portsGen = b.generation();
 
-  std::atomic<bool> run{true};
-  std::thread producer([&] { produce(b, id, o, run); });
+  StopWait producerStop;
+  std::thread producer([&] { produce(b, id, o, producerStop); });
   const auto t0 = Clock::now();
   uint64_t lastCycles = 0;
   int ret = 0;
   int notRunning = 0;   // consecutive status periods without a running bridge
   for (int sec = 1; o.seconds <= 0 || sec <= int(o.seconds + 0.5); ++sec) {
     if (!sleepUnless(t0 + std::chrono::seconds(sec))) break;
+    // The io thread saw the sample time rewind and closed the epoch: restart here, on the main thread.
+    if (b.serviceRestart()) std::printf("bridge: sample time went backwards; restarted (generation %u)\n", b.generation());
     // A restart (sample-rate change) publishes a new generation: re-send the ports, as a plug-in instance does.
     if (o.mode == Mode::ClockRun && b.generation() != 0 && b.generation() != portsGen && pushClockPorts(b, id, o)) portsGen = b.generation();
     printBridgeStatus(b, sec, lastCycles);
@@ -446,7 +467,7 @@ int runOnBridge(const Options& o) {
       break;
     }
   }
-  run.store(false);
+  producerStop.stop();   // wakes the producer from any wait at once
   producer.join();
   b.detach(id);   // retire on the io thread (clock and gates drop), present silence, stop the device, release the lock
   printBridgeStatus(b, std::chrono::duration<double>(Clock::now() - t0).count(), lastCycles);

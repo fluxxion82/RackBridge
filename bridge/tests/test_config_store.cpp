@@ -7,14 +7,17 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <unistd.h>   // mkdtemp
 #include <vector>
 using namespace rackbridge;
 using namespace rackbridge::bridge;
 
+// A new, empty directory unique to this call (mkdtemp), so concurrent runs (Debug and TSan builds, ctest -j) never
+// share or delete each other's files. Tests that want a directory that does not exist yet use a child of it.
 static std::filesystem::path fresh(const char* name) {
-  const auto dir = std::filesystem::temp_directory_path() / name;
-  std::filesystem::remove_all(dir);
-  return dir;
+  std::string tmpl = (std::filesystem::temp_directory_path() / (std::string(name) + ".XXXXXX")).string();
+  REQUIRE(mkdtemp(tmpl.data()) != nullptr);
+  return std::filesystem::path(tmpl);
 }
 
 static std::string slurp(const std::filesystem::path& p) {
@@ -40,7 +43,8 @@ static std::vector<std::string> leftovers(const std::filesystem::path& dir) {
 }
 
 TEST_CASE("config store writes defaults when the file is missing and reads them back") {
-  const auto dir = fresh("rackbridge-test-config");
+  const auto root = fresh("rackbridge-test-config");
+  const auto dir = root / "RackBridge";          // does not exist yet
   ConfigStore store(dir);
   const StudioConfig c = store.load();           // creates dir + config.json with defaults
   CHECK(std::filesystem::exists(dir / "config.json"));
@@ -49,7 +53,7 @@ TEST_CASE("config store writes defaults when the file is missing and reads them 
   REQUIRE(store.save(c2));
   CHECK(store.load().trimMs == 2.5);
   CHECK(leftovers(dir).empty());                                   // the temporary was renamed into place
-  std::filesystem::remove_all(dir);
+  std::filesystem::remove_all(root);
 }
 
 TEST_CASE("a corrupt file is kept aside and defaults are used") {

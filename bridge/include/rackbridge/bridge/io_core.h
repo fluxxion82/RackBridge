@@ -9,13 +9,25 @@
 //  - producers: renderRing(id) from that instance's render thread, controlRing(id) from the main thread;
 //    setSuspended() from any thread.
 //  - main thread (the caller serialises these; Bridge holds its mutex): allocate(), isLive(), retire(), release(),
-//    prepare(), reclaim(), setOutputTiming(), publishEpoch(), setSilenced().
+//    prepare(), reclaim(), setOutputTiming(), publishEpoch(), republishBufferFrames(), setSilenced().
 //  - any thread: the read-only accessors (epoch(), clockOwner(), renderOrder(), silencePresentedNanos(),
-//    counters(), liveInstances()).
+//    counters(), liveInstances(), restartRequested()).
 // While render() may run (between the device start and its stop), the main thread calls only retire(),
-// setOutputTiming(), publishEpoch(), setSilenced() and the accessors. prepare(), release() and reclaim() touch the
+// setOutputTiming(), publishEpoch(), republishBufferFrames(), setSilenced() and the accessors. prepare(), release() and reclaim() touch the
 // renderer and the anchor, so they run only while no render() can run: before the device starts, after it stopped
 // (the device stop is the happens-before edge that hands the consumer role back to main).
+//
+// The epoch word: main publishes it (publishEpoch() at a start and a stop, republishBufferFrames() on a buffer-size
+// change), with one documented exception: the io thread closes it (stores generation 0) when it sees an unexpected
+// sample-time rewind (render(), step 1). It never opens one. republishBufferFrames() changes the word only while
+// its generation is still the one main read, so a buffer-size republish cannot reopen an epoch the io thread closed.
+//
+// Sample-time rewind (an IO restart we did not trigger: a valid cycle whose outputSample is below the last valid
+// cycle's; the ordinary buffer-size change does not rewind, measured in Task 12): the old timeline's levels,
+// deadlines, clock and liveness window are meaningless on the new one, so the io thread drops all of it at once,
+// closes the epoch (producers stop pushing) and raises restartRequested(). Main (Bridge::serviceRestart(), polled
+// from the plug-in's OnIdle and the CLI's status loop) then restarts: stop, new generation, instances re-send their
+// configuration. reclaim() and prepare() clear the request.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -69,6 +81,10 @@ public:
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t mismatched{0};   // commands whose instanceId is not the id of the slot they were pushed to (a stale or wrong id)
     uint32_t zombies{0};      // slots detached without the io thread's acknowledgement, until the next reclaim()
+    uint32_t rewinds{0};      // valid cycles whose outputSample went below the last valid one (timeline resets; cumulative)
+    // Commands a rewind cycle popped and discarded (the epoch is closed for its drain). Commands already queued in
+    // the renderer are dropped by its reset() too, but the renderer does not report how many.
+    uint32_t rewindDropped{0};
     uint64_t drained{0};      // commands popped from every ring since construction (diagnostics, tests)
   };
 
@@ -87,6 +103,10 @@ public:
   IoCore& operator=(const IoCore&) = delete;
 
   // ---- io thread ----
+  // 0. Rewind: a valid cycle whose outputSample is below the last valid cycle's (lastValidOutputSample, kept here;
+  //    invalid cycles neither trigger nor update it) resets the renderer (every level low, every pending command
+  //    dropped: this cycle renders zeros), resets the anchor, closes the epoch (generation 0: this cycle's drain and
+  //    every later one drops what it pops), sets restartRequested() and counts rewinds (rewindDropped for the drain).
   // 1. The anchor: a cycle with valid timestamps feeds it; one with synthesised timestamps resets it, so a block
   //    rendered in that cycle is never mapped onto an older cycle.
   // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
@@ -113,6 +133,9 @@ public:
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
   Counters counters() const noexcept;
   int liveInstances() const noexcept;   // slots whose phase is Live
+  // The io thread saw a rewind and closed the epoch: main must restart (Bridge::serviceRestart()). Cleared by
+  // prepare() and reclaim(), so any stop satisfies it.
+  bool restartRequested() const noexcept { return restartRequested_.load(std::memory_order_acquire); }
 
   // ---- main thread ----
   uint32_t allocate();                   // a free slot: unique id ((sequence << 4) | slot), Live; 0 when none is free
@@ -126,6 +149,9 @@ public:
   void reclaim();                        // no render() runs (after a stop or a failed start): epoch 0, everything io-owned reset, zombies freed
   void setOutputTiming(uint32_t safetyOffset, uint32_t outputLatency);   // for the silence timestamp
   void publishEpoch(uint32_t generation, uint32_t bufferFrames);         // (0, 0) = stopped: producers stop pushing
+  // A buffer-size change: sets bufferFrames only while the epoch's generation is still `generation` (!= 0); false
+  // (nothing changes) when it is not, e.g. the io thread closed the epoch after a rewind.
+  bool republishBufferFrames(uint32_t generation, uint32_t bufferFrames);
   void setSilenced(bool on) noexcept { renderer_.setSilenced(on); }
 
 private:
@@ -146,6 +172,8 @@ private:
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
   CycleAnchor anchor_;                   // io thread while running; main thread only while stopped
+  int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
+  bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
   std::array<Slot, kMaxInstances> slots_;
   RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
   ControlRing inertControl_;
@@ -158,6 +186,8 @@ private:
   std::atomic<uint64_t> silencePresentedNanos_{0};   // set by the first cycle that took the silence branch with valid timestamps
   std::atomic<uint8_t> renderOrder_{0};
   std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0};
+  std::atomic<uint32_t> rewinds_{0}, rewindDropped_{0};
+  std::atomic<bool> restartRequested_{false};   // set by the io thread on a rewind; cleared by prepare() and reclaim()
   std::atomic<uint64_t> drained_{0};
 };
 

@@ -6,6 +6,7 @@
 #include <Block.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -66,7 +67,37 @@ struct ClientEvent {
   std::string error;
 };
 
+// An address inside this image, for dladdr.
+void imageAnchor() {}
+
+ImagePin& imagePinStorage() {
+  static ImagePin pin;   // written once, by the Bridge constructor (inside shared()'s static initialisation)
+  return pin;
+}
+
+// Pins the image that holds this code for the life of the process: RTLD_NODELETE, and the handle is never closed.
+// Our own image is already loaded, so RTLD_NOLOAD finds it (and only marks it); the plain open is a fallback.
+void pinOwnImage(ImagePin& pin) {
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void*>(&imageAnchor), &info) == 0 || info.dli_fname == nullptr) {
+    pin.error = "dladdr found no image for the bridge's code";
+    return;
+  }
+  pin.path = info.dli_fname;
+  dlerror();   // clear
+  void* h = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+  if (h == nullptr) h = dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
+  if (h == nullptr) {
+    const char* e = dlerror();
+    pin.error = e ? e : "dlopen failed";
+    return;
+  }
+  pin.pinned = true;   // never dlclose(h): the reference keeps the image mapped even if the host unloads the bundle
+}
+
 }  // namespace
+
+const ImagePin& bridgeImagePin() { return imagePinStorage(); }
 
 const char* clientStateName(ClientState s) {
   switch (s) {
@@ -102,12 +133,17 @@ int startTrimFrames(double trimMs, double sampleRate) {
 
 Bridge& Bridge::shared() {
   // Leaked on purpose: a static Bridge would be destroyed at exit or unload, and HAL calls from a static
-  // destructor can hang the host on quit.
+  // destructor can hang the host on quit. Leaking keeps the storage, not the code: the devices listener block,
+  // the client's property listeners and any main-queue ClientEvent continuation still queued all jump into this
+  // image. Hosts normally never unload a plug-in bundle, but if one did, its executable mapping would go and those
+  // callbacks would crash; the constructor therefore pins the image (RTLD_NODELETE, never dlclosed), which makes
+  // an unload a no-op for our code either way.
   static Bridge* const instance = new Bridge();
   return *instance;
 }
 
 Bridge::Bridge() {
+  pinOwnImage(imagePinStorage());   // unconditional (also with RACKBRIDGE_NO_DEVICE, where it is merely harmless)
   noDevice_ = envFlag("RACKBRIDGE_NO_DEVICE");
   std::lock_guard<std::mutex> g(mutex_);
   config_ = store_.load();
@@ -210,6 +246,14 @@ void Bridge::restart() {
   if (wantHardware_ > 0) startLocked();
 }
 
+bool Bridge::serviceRestart() {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (!io_.restartRequested()) return false;
+  stopLocked();   // its reclaim() clears the request
+  if (wantHardware_ > 0) startLocked();
+  return true;
+}
+
 std::vector<DeviceInfo> Bridge::devices() const {
   std::lock_guard<std::mutex> g(mutex_);
   return devices_;
@@ -247,7 +291,7 @@ BridgeStatus Bridge::status() const {
   s.renderOrder = io_.renderOrder();
   s.late = io.late;
   s.lateAnchors = io.lateAnchors;
-  s.dropped = io.dropped + io.unanchored + io.mismatched;
+  s.dropped = io.dropped + io.unanchored + io.mismatched + io.rewindDropped;
   s.overloads = client_.overloads();
   s.badCycles = client_.badCycles();
   s.cycles = client_.cycles();
@@ -256,6 +300,8 @@ BridgeStatus Bridge::status() const {
   s.rejected = io.rejected;
   s.evicted = evicted_;
   s.lastEviction = lastEviction_;
+  s.restartRequested = io_.restartRequested();
+  s.rewinds = io.rewinds;
   return s;
 }
 
@@ -339,7 +385,8 @@ void Bridge::startLocked() {
 // wrong once nobody wants the hardware. onClientEvent sets them again after its stop. With RACKBRIDGE_NO_DEVICE
 // the error stays: status keeps saying why there is no hardware.
 void Bridge::stopLocked() {
-  if (client_.state() == ClientState::Running && io_.epoch().generation != 0) {
+  // A rewind closed the epoch but the device still runs (zeros since the rewind cycle): confirm them too.
+  if (client_.state() == ClientState::Running && (io_.epoch().generation != 0 || io_.restartRequested())) {
     // The ES-8 holds the last sample it received, so zeros must be presented, not just rendered, before the stop.
     io_.setSilenced(true);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
@@ -379,9 +426,10 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
   if (st == ClientState::Running) {
     // Buffer-size change: the IO buffer size is per process and the change does not restart mSampleTime (probe,
     // errata Task 12), so only the buffer size is republished: no anchor or renderer reset, no new generation.
+    // Only while the epoch is still this generation: one the io thread closed after a rewind stays closed.
     const Epoch e = epoch();
     if (e.generation == 0 || client_.state() != ClientState::Running) return;
-    io_.publishEpoch(e.generation, client_.deviceTiming().bufferFrames);
+    io_.republishBufferFrames(e.generation, client_.deviceTiming().bufferFrames);
     return;
   }
   // DeviceLost or Error: the client already tore itself down. Clean up (idempotent), then say why.

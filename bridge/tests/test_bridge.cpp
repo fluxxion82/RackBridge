@@ -8,6 +8,7 @@
 // doctest runs them (the first case is the one that sees the bridge fresh).
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/bridge.h"
+#include <dlfcn.h>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -240,6 +241,36 @@ TEST_CASE("a failed config save keeps the new settings for the session") {
 
 TEST_CASE("the status carries no warning when nothing was stopped") {
   CHECK(noDeviceBridge().status().warning.empty());
+}
+
+TEST_CASE("without a device nothing rewinds, and serviceRestart() does nothing") {
+  Bridge& b = noDeviceBridge();
+  const BridgeStatus s = b.status();
+  CHECK_FALSE(s.restartRequested);
+  CHECK(s.rewinds == 0);
+  const uint32_t gen = b.generation();
+  CHECK_FALSE(b.serviceRestart());   // no request: no stop, no start
+  CHECK(b.generation() == gen);
+  CHECK_FALSE(b.status().restartRequested);
+}
+
+// The constructor pins the image that holds the bridge's code (RTLD_NODELETE, never closed), also with
+// RACKBRIDGE_NO_DEVICE. Here the bridge is linked statically, so that image is this test executable, which stays
+// mapped anyway: the test proves the pin itself works (dladdr found the image, dlopen accepted RTLD_NODELETE, no
+// error) and that the image is resident under the recorded path. In the plug-in the path is the bundle's executable,
+// and the same calls keep it mapped if the host ever unloads the bundle.
+TEST_CASE("the bridge pins its own image for the life of the process") {
+  noDeviceBridge();
+  const ImagePin& pin = bridgeImagePin();
+  CHECK(pin.error.empty());
+  REQUIRE(pin.pinned);
+  REQUIRE_FALSE(pin.path.empty());
+  Dl_info info{};
+  REQUIRE(dladdr(reinterpret_cast<const void*>(&bridgeImagePin), &info) != 0);
+  CHECK(std::string(info.dli_fname) == pin.path);   // the image of the bridge's code
+  void* h = dlopen(pin.path.c_str(), RTLD_NOW | RTLD_NOLOAD);
+  CHECK(h != nullptr);                               // still mapped
+  if (h) dlclose(h);                                 // balances this probe's reference only; the pin's is never closed
 }
 
 TEST_SUITE_END();

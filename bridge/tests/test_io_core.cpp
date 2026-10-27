@@ -392,3 +392,137 @@ TEST_CASE("io core: the retire wait is three cycles, at least 100 ms") {
   CHECK(IoCore::retireTimeout(0, 0.0) == std::chrono::nanoseconds(100ms));
   CHECK(IoCore::retireTimeout(1u << 31, 1.0) == std::chrono::nanoseconds(60s));
 }
+
+// ---- Unexpected sample-time rewind (an IO restart we did not trigger) ----
+
+static bool allChannelsZero(const Rig& r) {
+  for (int ch = 0; ch < kChans; ++ch) if (!r.allZero(ch)) return false;
+  return true;
+}
+
+TEST_CASE("io core: a rewind drops the whole old timeline: zeros, clock low, epoch closed, restart requested") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample + 400)));   // tick 0 at 10 400: high across the buffer end
+  Command gateOn = cmd(id, CommandType::SetGate);
+  gateOn.port = out(5);
+  gateOn.value = 1.f;
+  gateOn.dueSample = r.sample;
+  Command gateOff = gateOn;                                                  // pending in the renderer across the rewind
+  gateOff.value = 0.f;
+  gateOff.dueSample = r.sample + 2 * kFrames + 100;
+  Command later = gateOn;                                                    // pending; due inside the new timeline's first 25 buffers
+  later.port = out(6);
+  later.dueSample = r.sample + 2000;
+  REQUIRE(r.io->renderRing(id).push(gateOn));
+  REQUIRE(r.io->renderRing(id).push(gateOff));
+  REQUIRE(r.io->renderRing(id).push(later));
+  r.run();   // [10 000, 10 512)
+  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.at(0, kFrames - 1) == 0.5f);   // the clock pulse is high at the buffer end
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // run
+  REQUIRE(r.at(4, kFrames - 1) == 0.5f);   // gate on, its gate-off still pending
+  REQUIRE(r.io->counters().rewinds == 0);
+  REQUIRE_FALSE(r.io->restartRequested());
+
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 8, 0.5f)));      // queued for the rewind cycle: discarded and counted
+  REQUIRE(r.io->controlRing(id).push(setCv(id, 7, 0.5f)));
+  r.sample = 0;                                                 // the device's sample time restarted
+  r.run();
+  CHECK(allChannelsZero(r));                                    // this very cycle renders zeros
+  CHECK(r.io->epoch().generation == 0);
+  CHECK(r.io->epoch().bufferFrames == 0);
+  CHECK(r.io->restartRequested());
+  CHECK(r.io->clockOwner() == 0);
+  IoCore::Counters n = r.io->counters();
+  CHECK(n.rewinds == 1);
+  CHECK(n.rewindDropped == 2);
+  for (int i = 0; i < 25; ++i) {                                // passes 2000 on the new timeline: nothing old fires
+    r.run();
+    CHECK(allChannelsZero(r));
+  }
+  CHECK(r.io->counters().rewinds == 1);                         // a forward timeline again: counted once
+  CHECK(r.io->epoch().generation == 0);                         // the io thread never reopens it
+
+  // Main restarts (here: a new epoch, as Bridge::serviceRestart's start publishes) and the instance re-sends its
+  // configuration for the new generation: the clock runs on the new timeline.
+  constexpr uint32_t kNewGen = kGen + 1;
+  r.io->publishEpoch(kNewGen, kFrames);
+  Command stale = setCv(id, 8, 0.5f);                           // still stamped with the old generation: dropped
+  REQUIRE(r.io->renderRing(id).push(stale));
+  Command ports = clockPorts(id);
+  ports.generation = kNewGen;
+  Command t = transport(id, true, r.sample);
+  t.generation = kNewGen;
+  REQUIRE(r.io->controlRing(id).push(ports));
+  REQUIRE(r.io->renderRing(id).push(t));
+  r.run();
+  CHECK(r.io->clockOwner() == id);
+  CHECK(r.at(0, 0) == 0.5f);   // tick 0 at once
+  CHECK(r.at(1, 0) == 0.5f);   // run
+  CHECK(r.allZero(7));
+  n = r.io->counters();
+  CHECK(n.rewinds == 1);
+  CHECK(n.rewindDropped == 2);   // only the rewind cycle's drain counts there
+  r.io->reclaim();               // the stop side clears the request
+  CHECK_FALSE(r.io->restartRequested());
+}
+
+TEST_CASE("io core: forward cycles, a forward jump and a repeated sample are not rewinds") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  r.run();
+  r.run();
+  r.sample += 1'000'000;   // a forward discontinuity: the anchor and renderer cope (late deadlines), no restart
+  r.run();
+  r.sample -= kFrames;     // the same outputSample again: not below the last one
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.5f);
+  CHECK(r.io->counters().rewinds == 0);
+  CHECK_FALSE(r.io->restartRequested());
+  CHECK(r.io->epoch().generation == kGen);
+}
+
+TEST_CASE("io core: a backward cycle with invalid timestamps only resets the anchor") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  const CycleInfo c1 = r.run();
+  r.run();
+  const int64_t resume = r.sample;
+  Command a = setCv(id, 2, 0.5f);
+  a.hostNanos = c1.cycleStartNanos + 10;   // inside the history, had the anchor not been reset
+  REQUIRE(r.io->renderRing(id).push(a));
+  r.sample = 0;
+  r.run(false);                            // synthesised and backwards: neither triggers nor moves the rewind check
+  CHECK(r.io->counters().unanchored == 1);
+  CHECK(r.io->counters().rewinds == 0);
+  CHECK_FALSE(r.io->restartRequested());
+  CHECK(r.io->epoch().generation == kGen);
+  CHECK(r.at(0, 0) == 0.5f);               // the levels stay
+  r.sample = resume;                       // the valid timeline continues where it was
+  r.run();
+  CHECK(r.io->counters().rewinds == 0);
+  CHECK(r.at(0, 0) == 0.5f);
+}
+
+TEST_CASE("io core: a buffer-size republish never reopens an epoch the io thread closed") {
+  Rig r;
+  CHECK(r.io->republishBufferFrames(kGen, 256));
+  CHECK(r.io->epoch().generation == kGen);
+  CHECK(r.io->epoch().bufferFrames == 256);
+  CHECK_FALSE(r.io->republishBufferFrames(kGen + 1, 128));   // another generation: unchanged
+  CHECK(r.io->epoch().bufferFrames == 256);
+  r.run();
+  r.sample = 0;
+  r.run();                                                   // rewind: closed
+  REQUIRE(r.io->epoch().generation == 0);
+  CHECK_FALSE(r.io->republishBufferFrames(kGen, 512));
+  CHECK(r.io->epoch().generation == 0);
+  CHECK(r.io->epoch().bufferFrames == 0);
+  CHECK_FALSE(r.io->republishBufferFrames(0, 512));
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a new start clears the request
+  CHECK_FALSE(r.io->restartRequested());
+}

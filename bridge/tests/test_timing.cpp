@@ -35,33 +35,44 @@ TEST_CASE("a fresh seqlock is invalid with sane defaults; write, read, invalidat
   CHECK(r.sampleTime == 7); CHECK(r.frames == 512); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);   // the rest is kept
 }
 
+// Joins the writer on every path out of the test, including a failing REQUIRE (doctest unwinds with an exception),
+// like the engine's Producer guard: a joinable std::thread destroyed unjoined would std::terminate.
+struct WriterGuard {
+  std::atomic<bool>& stop;
+  std::thread& t;
+  ~WriterGuard() { stop.store(true); if (t.joinable()) t.join(); }
+};
+
 TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
   TimingSeqLock lock;
   std::atomic<bool> stop{false};
+  std::atomic<bool> started{false};
   std::thread writer([&] {
     TimingSnapshot w;
     for (int64_t i = 1; !stop.load(); ++i) {
       w.valid = (i % 3) != 0; w.sampleTime = i; w.hostNanos = uint64_t(i) * 1000; w.generation = uint32_t(i); w.frames = uint32_t(i * 7);
       w.sampleRate = (i % 2) ? 44100.0 : 48000.0; w.rateScalar = 1.0 + double(i % 7) / 100.0;
       lock.write(w);
+      if (i == 1) started.store(true, std::memory_order_release);   // the first write is out: count from here
     }
   });
-  int good = 0;
-  for (int n = 0; n < 500000; ++n) {
+  WriterGuard guard{stop, writer};
+  while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+  // Correctness, not scheduling: every snapshot a read returns is one whole write. How many reads overlap a write
+  // depends on the scheduler, so the count is only required to be positive (the writer has written by now, so
+  // the first successful read already sees a write).
+  int good = 0, torn = 0;
+  for (int n = 0; n < 200000; ++n) {
     TimingSnapshot r;
     if (!lock.tryRead(r, 1024)) continue;
-    if (r.sampleTime == 0) continue;   // the initial snapshot
     const int64_t i = r.sampleTime;
-    REQUIRE(r.valid == ((i % 3) != 0));
-    REQUIRE(r.hostNanos == uint64_t(i) * 1000);
-    REQUIRE(r.generation == uint32_t(i));
-    REQUIRE(r.frames == uint32_t(i * 7));
-    REQUIRE(r.sampleRate == ((i % 2) ? 44100.0 : 48000.0));
-    REQUIRE(r.rateScalar == 1.0 + double(i % 7) / 100.0);
-    ++good;
+    const bool whole = i > 0 && r.valid == ((i % 3) != 0) && r.hostNanos == uint64_t(i) * 1000 && r.generation == uint32_t(i) &&
+                       r.frames == uint32_t(i * 7) && r.sampleRate == ((i % 2) ? 44100.0 : 48000.0) &&
+                       r.rateScalar == 1.0 + double(i % 7) / 100.0;
+    if (whole) ++good; else ++torn;
   }
-  stop = true; writer.join();
-  CHECK(good > 1000);
+  CHECK(torn == 0);
+  CHECK(good > 0);
 }
 
 TEST_CASE("trim converts milliseconds to device frames, either sign") {

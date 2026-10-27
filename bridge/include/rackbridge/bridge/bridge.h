@@ -43,13 +43,28 @@ struct BridgeStatus {
   uint32_t clockOwner{0};
   RenderOrder renderOrder{RenderOrder::Unknown};
   // dropped: the renderer's (queue full, due sample out of range) + hostNanos commands that could not be anchored
-  // + commands whose instanceId did not match their ring's instance (IoCore::Counters::mismatched).
+  // + commands whose instanceId did not match their ring's instance (IoCore::Counters::mismatched) + commands a
+  // rewind cycle discarded (IoCore::Counters::rewindDropped).
   uint32_t late{0}, lateAnchors{0}, dropped{0}, overloads{0}, badCycles{0}, pushFailures{0}, zombies{0};
   uint64_t cycles{0};                        // IOProc cycles of the client (cumulative)
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t evicted{0};                       // claims released by a reservation since the process started
   std::optional<Eviction> lastEviction;
+  // The io thread saw the device's sample time go backwards (an IO restart we did not trigger), dropped the old
+  // timeline and closed the epoch (generation 0 while state is still Running); serviceRestart() restarts.
+  bool restartRequested{false};
+  uint32_t rewinds{0};                       // such rewinds since the process started
 };
+
+// The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the
+// bridge's code, as the Bridge constructor pinned it: dlopen(RTLD_NODELETE), never dlclosed. Valid after the first
+// Bridge::shared(); pinned is false (and error says why) if dladdr or dlopen failed.
+struct ImagePin {
+  bool pinned{false};
+  std::string path;
+  std::string error;
+};
+const ImagePin& bridgeImagePin();
 
 // Rule for a device map built from the config: every mapped ES-8 output on its own channel inside the device's
 // output count, and ES-8 out 7 mapped when the ES-5 is enabled. Empty when valid, else the reason.
@@ -65,7 +80,9 @@ public:
   static constexpr size_t kRenderRingCapacity = IoCore::kRenderDrainPerCycle;   // usable capacity: the io thread drains at most this per cycle
   static constexpr size_t kControlRingCapacity = IoCore::kControlDrainPerCycle;
   // A reference to a Bridge that is never destroyed: no HAL call may run from a static destructor (it can hang
-  // the host on quit). Reads RACKBRIDGE_NO_DEVICE, RACKBRIDGE_CONFIG_DIR and RACKBRIDGE_LOCK_DIR once, at the first
+  // the host on quit). Its image is pinned too (bridgeImagePin()): the leaked storage survives an unload, but the
+  // devices listener, the client's listeners and queued main-queue continuations point into this image's code, so
+  // it must never be unmapped. Reads RACKBRIDGE_NO_DEVICE, RACKBRIDGE_CONFIG_DIR and RACKBRIDGE_LOCK_DIR once, at the first
   // call. The hardware lock lives in the user's default config directory whatever RACKBRIDGE_CONFIG_DIR says
   // (HardwareLock::defaultDir()), so a custom config directory never bypasses it.
   static Bridge& shared();
@@ -84,6 +101,14 @@ public:
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
   void setConfig(const StudioConfig& c);    // save (a failed save keeps the new settings for this session); stop; remap; start
   void restart();                           // stop; start on the configured device
+  // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
+  // requested a restart (status().restartRequested, after a sample-time rewind) it does what restart() does and
+  // returns true; otherwise nothing (false). The sequence: io thread: renderer and anchor reset, epoch closed
+  // (producers stop pushing, writeHead() is nullopt), flag raised -> main, here: stop (silence, client stop,
+  // reclaim clears the flag), start with a new generation -> instances see the generation change and re-send their
+  // configuration (ports, clock config), as after any restart. restart() itself is never called from the io or
+  // control thread.
+  bool serviceRestart();
 
   // Any non-real-time thread (they take the bridge's mutex: never from the io thread or a host render thread).
   StudioConfig config() const;

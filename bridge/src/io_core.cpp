@@ -83,6 +83,8 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
   c.zombies = zombies_.load(std::memory_order_relaxed);
+  c.rewinds = rewinds_.load(std::memory_order_relaxed);
+  c.rewindDropped = rewindDropped_.load(std::memory_order_relaxed);
   c.drained = drained_.load(std::memory_order_relaxed);
   return c;
 }
@@ -154,6 +156,8 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.setHardwareMap(p.map);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
   anchor_.reset();
+  haveLastValid_ = false;
+  restartRequested_.store(false, std::memory_order_release);
   for (Slot& s : slots_) { s.render.clear(); s.control.clear(); }   // nothing from before this start is applied
   trimFrames_.store(p.trimFrames, std::memory_order_relaxed);
   rateBits_.store(doubleBits(p.sampleRate), std::memory_order_relaxed);
@@ -168,6 +172,8 @@ void IoCore::reclaim() {
   renderer_.setSilenced(false);
   renderer_.reset();
   anchor_.reset();
+  haveLastValid_ = false;
+  restartRequested_.store(false, std::memory_order_release);   // the stop satisfies it: the next start is a new timeline
   silencePresentedNanos_.store(0, std::memory_order_relaxed);
   renderOrder_.store(uint8_t(RenderOrder::Unknown), std::memory_order_relaxed);
   for (Slot& s : slots_) {
@@ -192,7 +198,33 @@ void IoCore::publishEpoch(uint32_t generation, uint32_t bufferFrames) {
   epoch_.store((uint64_t(generation) << 32) | uint64_t(bufferFrames), std::memory_order_release);
 }
 
+bool IoCore::republishBufferFrames(uint32_t generation, uint32_t bufferFrames) {
+  if (generation == 0) return false;
+  uint64_t e = epoch_.load(std::memory_order_acquire);
+  for (;;) {
+    if (uint32_t(e >> 32) != generation) return false;   // stopped, restarted, or closed by the io thread
+    if (epoch_.compare_exchange_weak(e, (uint64_t(generation) << 32) | uint64_t(bufferFrames), std::memory_order_acq_rel,
+                                     std::memory_order_acquire))
+      return true;
+  }
+}
+
 void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
+  // 0. An unexpected sample-time rewind: nothing of the old timeline survives this cycle.
+  bool rewound = false;
+  if (cycle.timestampValid) {
+    rewound = haveLastValid_ && cycle.outputSample < lastValidSample_;
+    lastValidSample_ = cycle.outputSample;
+    haveLastValid_ = true;
+  }
+  if (rewound) {
+    renderer_.reset();   // levels low, owner and ports, pending deadlines and the clock forgotten: this cycle renders zeros
+    anchor_.reset();     // (onCycle() below would clear it too; explicit, so the rule does not hang on the anchor's guard)
+    epoch_.store(0, std::memory_order_release);   // the io-side exception to "main publishes the epoch": producers stop
+    rewinds_.fetch_add(1, std::memory_order_relaxed);
+    restartRequested_.store(true, std::memory_order_release);
+  }
+
   // 1. The anchor.
   if (cycle.timestampValid)
     anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames});
@@ -200,7 +232,8 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     anchor_.reset();
 
   // 2. Drain every slot.
-  const Epoch ep = epoch();
+  const Epoch ep = rewound ? Epoch{0, 0} : epoch();
+  uint32_t discarded = 0;   // popped in a rewind cycle and dropped
   const int64_t trim = trimFrames_.load(std::memory_order_relaxed);
   uint64_t drained = 0;
   for (Slot& slot : slots_) {
@@ -224,7 +257,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       // Producers stamp their own id; a mismatch is a stale id (an instance that detached, whose slot was reused)
       // or a wrong one. Counted apart from the renderer's dropped; status() folds it into dropped.
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
-      if (ep.generation == 0 || c.generation != ep.generation) continue;   // another timeline
+      if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }   // another timeline
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
       c.dueSample = cycle.outputSample;
       renderer_.applyNow(c);
@@ -232,7 +265,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     drained += n;
     for (n = 0; n < kRenderDrainPerCycle && slot.render.pop(c); ++n) {
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
-      if (ep.generation == 0 || c.generation != ep.generation) continue;
+      if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
       int64_t due = c.dueSample;
       if (c.hostNanos != 0) {
@@ -260,6 +293,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     }
   }
   if (drained != 0) drained_.fetch_add(drained, std::memory_order_relaxed);
+  if (discarded != 0) rewindDropped_.fetch_add(discarded, std::memory_order_relaxed);
 
   // 3. Render.
   const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans);

@@ -122,6 +122,8 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
     r.io->setSuspended(a, b % 60 >= 50);
     if (b == 200) r.io->retire(z, std::chrono::nanoseconds(0));    // no wait: a zombie that the next cycle acknowledges
     if (b == 350) r.io->setSilenced(true);
+    if (b == 300) r.sample -= 100 * kFrames;                       // a sample-time rewind: everything dropped, epoch closed
+    if (b == 302) r.io->publishEpoch(kGen, kFrames);               // main's restart (outside render(); the rest runs on)
     r.run(b % 9 != 4);                                             // some cycles with synthesised timestamps
   }
   const std::size_t allocations = gNewCalls - start;
@@ -135,6 +137,9 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
   CHECK(n.mismatched > 0);
   CHECK(n.dropped > 0);
   CHECK(n.zombies == 1);
+  CHECK(n.rewinds == 1);
+  CHECK(n.rewindDropped > 0);
+  CHECK(r.io->restartRequested());
   CHECK(r.io->renderOrder() != RenderOrder::Unknown);
   CHECK(r.io->silencePresentedNanos() != 0);
 }

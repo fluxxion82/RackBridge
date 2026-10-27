@@ -21,3 +21,11 @@ TEST_CASE("all ports enumerate in panel order") {
   CHECK(all[8] == PortId{PortKind::Es5Gate, 1});
   CHECK(all.back() == PortId{PortKind::Es5Gate, 8});
 }
+
+TEST_CASE("port ordinals follow panel order and reject invalid ids") {
+  const auto all = allPorts();
+  for (size_t i = 0; i < all.size(); ++i) CHECK(portOrdinal(all[i]) == int(i));
+  CHECK(portOrdinal(PortId{PortKind::Es8Out, 0}) == -1);
+  CHECK(portOrdinal(PortId{PortKind::Es5Gate, 9}) == -1);
+  CHECK(portOrdinal(PortId{PortKind(7), 1}) == -1);
+}

@@ -6,6 +6,7 @@
 IPLUG2_ROOT = ../../../iPlug2
 
 #include "../../../iPlug2/common-mac.xcconfig"
+DEVELOPMENT_TEAM =
 
 //------------------------------
 // Global build settings

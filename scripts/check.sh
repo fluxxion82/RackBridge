@@ -140,8 +140,7 @@ bridge_tests() {
 # One Xcode scheme, built unsigned. Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
 # holds any error or warning that points into RackBridge/, engine/ or bridge/ of this repo (third-party and SDK
 # noise is ignored). The Swift driver's "Could not read priors" warning names a .priors file under
-# RackBridge/build-mac/; it only
-# means the incremental-build cache was stale (first build after an Xcode update), so it is ignored too.
+# RackBridge/build-mac/; it only means the incremental-build cache was stale (first build after an Xcode update), so it is ignored too.
 plugin_scheme() {
     local scheme="$1"
     local log="$LOG_DIR/rackbridge-xcodebuild-$scheme.log"

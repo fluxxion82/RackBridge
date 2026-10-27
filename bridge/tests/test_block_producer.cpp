@@ -14,24 +14,29 @@ namespace {
 constexpr uint32_t kId = 0x11;
 constexpr uint32_t kGeneration = 3;
 
-// The identity of an IO cycle as Bridge::cycleStamp() reads it. Cycle n of a test is sample 1000 + 512 n.
+// The identity of an IO cycle and the device maximum as Bridge::cycleStamp() reads them (one read). Cycle n of a
+// test is sample 1000 + 512 n; the device maximum is the fixtures' 4096 unless a test says otherwise.
 struct Stamp {
   bool valid{true};
   uint32_t generation{kGeneration};
   int64_t sample{0};
+  uint32_t maxFrames{kMaxFrames};
+  bool readOk{true};
 };
-Stamp cycleN(int n) { return Stamp{true, kGeneration, 1000 + 512 * int64_t(n)}; }
-const Stamp kNoStamp{false, 0, 0};   // a failed read, or no valid snapshot
+Stamp cycleN(int n, uint32_t maxFrames = kMaxFrames) { return Stamp{true, kGeneration, 1000 + 512 * int64_t(n), maxFrames}; }
+const Stamp kNoStamp{false, 0, 0, 0, false};     // a failed (torn) seqlock read: same cycle
+const Stamp kInvalidStamp{false, 0, 0, 0, true};  // read ok, no valid snapshot (stopped, not cycled yet): no cycle
 
-BlockInput block(int nFrames, Stamp s, int hostBlockSize = 512, uint32_t bufferFrames = 512) {
+BlockInput block(int nFrames, Stamp s, int hostBlockSize = 512) {
   BlockInput in;
   in.instanceId = kId;
   in.generation = kGeneration;
-  in.bufferFrames = bufferFrames;
   in.hostBlockSize = hostBlockSize;
+  in.cycleReadOk = s.readOk;
   in.cycleValid = s.valid;
   in.cycleGeneration = s.generation;
   in.cycleSample = s.sample;
+  in.deviceMaxFrames = s.maxFrames;
   in.nFrames = nFrames;
   in.playing = true;
   in.ppq = 4.0;
@@ -62,13 +67,18 @@ const Command* find(const BlockOutput& out, CommandType t) {
 
 }  // namespace
 
-TEST_CASE("block producer: the guard's cap is max(host block, device buffer), this block when the host size is unknown") {
-  CHECK(BlockProducer::capFrames(512, 512, 512) == 512);    // Live's matching case
-  CHECK(BlockProducer::capFrames(2048, 512, 512) == 2048);  // VST3 maxSamplesPerBlock above the device buffer
-  CHECK(BlockProducer::capFrames(256, 256, 512) == 512);    // host block below the device buffer
-  CHECK(BlockProducer::capFrames(512, 300, 0) == 512);      // device not running: the host block
-  CHECK(BlockProducer::capFrames(0, 300, 512) == 512);
-  CHECK(BlockProducer::capFrames(0, 300, 0) == 300);        // nothing known: this block
+TEST_CASE("block producer: the guard's cap is max(host block, device maximum), the fallback when the maximum is unknown") {
+  CHECK(BlockProducer::capFrames(512, 512, 4096) == 4096);    // Live's case: the device maximum bounds the cycle
+  CHECK(BlockProducer::capFrames(8192, 512, 4096) == 8192);   // a host maximum above the device maximum
+  CHECK(BlockProducer::capFrames(256, 256, 512) == 512);      // host block below the device maximum
+  CHECK(BlockProducer::capFrames(0, 300, 1024) == 1024);      // host size unknown: this block, then the device maximum
+  CHECK(BlockProducer::capFrames(0, 2048, 1024) == 2048);
+  // Unknown device maximum (no valid snapshot, a failed read or a failed HAL query): kFallbackMaxFrames.
+  CHECK(BlockProducer::kFallbackMaxFrames == 16384);
+  CHECK(BlockProducer::capFrames(512, 300, 0) == BlockProducer::kFallbackMaxFrames);
+  CHECK(BlockProducer::capFrames(0, 300, 0) == BlockProducer::kFallbackMaxFrames);
+  CHECK(BlockProducer::capFrames(32768, 300, 0) == 32768);
+  CHECK(BlockProducer::capFrames(0, 0x7fffffff, 0xffffffffu) == 0x7fffffff);   // clamped, no overflow
 }
 
 TEST_CASE("block producer: whole blocks, each in a new cycle, start at offset 0") {
@@ -84,21 +94,35 @@ TEST_CASE("block producer: a loop split (300 + 212) in one cycle stamps 0 and 30
         std::vector<int>{0, 300, 0, 0, 100, 300, 0});
 }
 
-TEST_CASE("block producer: the identity decides, not the buffer sizes the epoch reports") {
-  // Growth (device 256 -> 512, host maximum 512, the epoch still says 256): the split is still 0, 300.
+TEST_CASE("block producer: the identity decides, not buffer sizes") {
+  // Growth (device 256 -> 512, host maximum 512): the split is 0, 300 whatever the epoch reports (no input any more).
   BlockProducer grow;
-  CHECK(offsets(grow, {block(256, cycleN(0), 512, 256), block(300, cycleN(1), 512, 256), block(212, cycleN(1), 512, 256),
-                       block(512, cycleN(2), 512, 256)}) == std::vector<int>{0, 0, 300, 0});
-  // Shrink (device 512 -> 256, host maximum 2048, the epoch still says 512): every 256-frame cycle starts at 0.
+  CHECK(offsets(grow, {block(256, cycleN(0), 512), block(300, cycleN(1), 512), block(212, cycleN(1), 512),
+                       block(512, cycleN(2), 512)}) == std::vector<int>{0, 0, 300, 0});
+  // Shrink (device 512 -> 256, host maximum 2048): every 256-frame cycle starts at 0.
   BlockProducer shrink;
-  CHECK(offsets(shrink, {block(256, cycleN(0), 2048, 512), block(256, cycleN(1), 2048, 512), block(256, cycleN(2), 2048, 512)}) ==
+  CHECK(offsets(shrink, {block(256, cycleN(0), 2048), block(256, cycleN(1), 2048), block(256, cycleN(2), 2048)}) ==
         std::vector<int>{0, 0, 0});
+}
+
+TEST_CASE("block producer: growth 256 -> 512 with a host maximum of 256: a two-block cycle stamps 0, 256") {
+  // The device grows from 256 to 512 frames while the host maximum stays 256, so Live renders the 512-frame cycle
+  // as two 256-frame blocks reading the same identity. A guard bounded by max(host maximum, the epoch's 256) would
+  // reset both to 0; the device maximum (4096) cannot lag and leaves the split alone.
+  BlockProducer p;
+  CHECK(offsets(p, {block(256, cycleN(0), 256), block(256, cycleN(1), 256), block(256, cycleN(2), 256),
+                    block(256, cycleN(2), 256), block(256, cycleN(3), 256), block(256, cycleN(3), 256)}) ==
+        std::vector<int>{0, 0, 0, 256, 0, 256});
 }
 
 TEST_CASE("block producer: a host block below the device buffer (256-frame blocks, 512-frame cycles) stamps 0, 256") {
   BlockProducer p;
-  CHECK(offsets(p, {block(256, cycleN(0), 256, 512), block(256, cycleN(0), 256, 512), block(256, cycleN(1), 256, 512),
-                    block(256, cycleN(1), 256, 512)}) == std::vector<int>{0, 256, 0, 256});
+  CHECK(offsets(p, {block(256, cycleN(0), 256), block(256, cycleN(0), 256), block(256, cycleN(1), 256),
+                    block(256, cycleN(1), 256)}) == std::vector<int>{0, 256, 0, 256});
+  // Even on a device whose maximum is its buffer (512): two blocks of 256 fill the cycle exactly.
+  BlockProducer q;
+  CHECK(offsets(q, {block(256, cycleN(0, 512), 256), block(256, cycleN(0, 512), 256), block(256, cycleN(1, 512), 256)}) ==
+        std::vector<int>{0, 256, 0});
 }
 
 TEST_CASE("block producer: a host block size above the device buffer (2048 vs 512)") {
@@ -107,27 +131,81 @@ TEST_CASE("block producer: a host block size above the device buffer (2048 vs 51
                     block(212, cycleN(2), 2048), block(512, cycleN(3), 2048)}) == std::vector<int>{0, 0, 0, 300, 0});
 }
 
-TEST_CASE("block producer: failed reads count as the same cycle; the guard restarts the count at the cap") {
+TEST_CASE("block producer: failed reads count as the same cycle; with no device maximum the guard uses the fallback") {
+  // A failed read carries no device maximum (deviceMaxFrames 0): cap = max(512, kFallbackMaxFrames) = 16384.
+  // 512-frame blocks: 0, 512, ..., 15872, then 16384 + 512 > 16384 restarts at 0.
+  constexpr int kBlocks = BlockProducer::kFallbackMaxFrames / 512;
   BlockProducer p;
-  // 128-frame blocks, cap 512: 0, 128, 256, 384, then 512 + 128 > 512 restarts at 0.
-  CHECK(offsets(p, {block(128, kNoStamp), block(128, kNoStamp), block(128, kNoStamp), block(128, kNoStamp),
-                    block(128, kNoStamp)}) == std::vector<int>{0, 128, 256, 384, 0});
+  std::vector<BlockInput> blocks;
+  std::vector<int> want;
+  for (int k = 0; k <= kBlocks; ++k) {
+    blocks.push_back(block(512, kNoStamp));
+    want.push_back(k < kBlocks ? 512 * k : 0);
+  }
+  CHECK(offsets(p, blocks) == want);
+  // The same with a valid identity whose device maximum is unknown (the HAL query failed at start).
+  BlockProducer u;
+  blocks.clear();
+  for (int k = 0; k <= kBlocks; ++k) blocks.push_back(block(512, cycleN(0, 0)));
+  CHECK(offsets(u, blocks) == want);
   // A failed read in the middle of a split keeps the stored identity: the following block of the same cycle
   // continues the count, the next cycle's identity starts at 0.
   BlockProducer q;
   CHECK(offsets(q, {block(200, cycleN(0)), block(100, kNoStamp), block(212, cycleN(0)), block(300, cycleN(1))}) ==
         std::vector<int>{0, 200, 300, 0});
-  // Whole blocks with failed reads are each stamped 0 (nFrames >= cap).
-  BlockProducer w;
-  CHECK(offsets(w, {block(512, kNoStamp), block(512, kNoStamp)}) == std::vector<int>{0, 0});
 }
 
-TEST_CASE("block producer: a missed cycle (identity unchanged across two whole blocks) stamps 0, 0") {
+TEST_CASE("block producer: an invalid snapshot is no cycle: it stamps 0 and clears the identity and the count") {
+  // The device is stopped (generation 0, invalid snapshot), then starts: the epoch opens before our first IOProc
+  // publish (after-host order), so one block sees the new generation with an invalid snapshot. Nothing builds up.
   BlockProducer p;
-  CHECK(offsets(p, {block(512, cycleN(0)), block(512, cycleN(0))}) == std::vector<int>{0, 0});
-  // The same for a block that would end past the cap: 300 + 300 > 512.
+  std::vector<BlockInput> blocks;
+  for (int k = 0; k < 40; ++k) {   // more than kFallbackMaxFrames frames while stopped
+    BlockInput in = block(512, kInvalidStamp);
+    in.generation = 0;
+    blocks.push_back(in);
+  }
+  blocks.push_back(block(512, kInvalidStamp));   // the epoch is open, our IOProc has not published yet
+  CHECK(offsets(p, blocks) == std::vector<int>(blocks.size(), 0));
+  CHECK_FALSE(p.hasCycle());
+  // Then valid identities: the first starts at 0, splits are counted as usual.
+  CHECK(offsets(p, {block(512, cycleN(0)), block(300, cycleN(1)), block(212, cycleN(1)), block(512, cycleN(2))}) ==
+        std::vector<int>{0, 0, 300, 0});
+  CHECK(p.hasCycle());
+  // A stop invalidates the snapshot: the stored identity is forgotten, so even the old identity starts a new cycle.
   BlockProducer q;
-  CHECK(offsets(q, {block(300, cycleN(0)), block(300, cycleN(0)), block(212, cycleN(0))}) == std::vector<int>{0, 0, 300});
+  CHECK(offsets(q, {block(300, cycleN(0)), block(100, kInvalidStamp), block(100, kInvalidStamp)}) == std::vector<int>{0, 0, 0});
+  CHECK_FALSE(q.hasCycle());
+  CHECK(offsets(q, {block(212, cycleN(0))}) == std::vector<int>{0});
+}
+
+TEST_CASE("block producer: an invalid snapshot between the two halves of a split clears the count") {
+  BlockProducer p;
+  CHECK(offsets(p, {block(300, cycleN(0)), block(100, kInvalidStamp), block(112, cycleN(0)), block(512, cycleN(1))}) ==
+        std::vector<int>{0, 0, 0, 0});
+  // Contrast: a torn read in the same place keeps the identity and the count (0, 300, 400).
+  BlockProducer q;
+  CHECK(offsets(q, {block(300, cycleN(0)), block(100, kNoStamp), block(112, cycleN(0))}) == std::vector<int>{0, 300, 400});
+}
+
+TEST_CASE("block producer: the guard restarts the count at the device maximum (identity unchanged past maxFrames)") {
+  // Device maximum 1024, identity stuck (IOProc calls that published nothing): 0, 512, then 1024 + 512 > 1024.
+  BlockProducer p;
+  CHECK(offsets(p, {block(512, cycleN(0, 1024)), block(512, cycleN(0, 1024)), block(512, cycleN(0, 1024)),
+                    block(512, cycleN(0, 1024))}) == std::vector<int>{0, 512, 0, 512});
+  BlockProducer q;   // 300-frame blocks: 0, 300, 600, then 900 + 300 > 1024
+  CHECK(offsets(q, {block(300, cycleN(0, 1024), 300), block(300, cycleN(0, 1024), 300), block(300, cycleN(0, 1024), 300),
+                    block(300, cycleN(0, 1024), 300)}) == std::vector<int>{0, 300, 600, 0});
+  // A device whose maximum is its buffer (512): a missed cycle (identity unchanged across two whole blocks) stamps
+  // 0, 0, and a block that would end past the maximum (300 + 300 > 512) restarts the count.
+  BlockProducer m;
+  CHECK(offsets(m, {block(512, cycleN(0, 512)), block(512, cycleN(0, 512))}) == std::vector<int>{0, 0});
+  BlockProducer n;
+  CHECK(offsets(n, {block(300, cycleN(0, 512)), block(300, cycleN(0, 512)), block(212, cycleN(0, 512))}) ==
+        std::vector<int>{0, 0, 300});
+  // A block of at least the cap is always stamped 0 (a host maximum above the device maximum, identity stuck).
+  BlockProducer w;
+  CHECK(offsets(w, {block(2048, cycleN(0, 1024), 2048), block(2048, cycleN(0, 1024), 2048)}) == std::vector<int>{0, 0});
 }
 
 TEST_CASE("block producer: a generation change is a new cycle even at the same sample time") {
@@ -159,8 +237,7 @@ TEST_CASE("block producer: a reset stamps 0, clears the identity and re-sends th
 TEST_CASE("block producer: generation 0 pushes nothing but tracks the identity and advances the offset") {
   BlockProducer p;
   BlockInput first = block(300, cycleN(0));
-  first.generation = 0;
-  first.bufferFrames = 0;   // device not running
+  first.generation = 0;   // the epoch is not open yet (our IOProc already publishes)
   const BlockOutput a = p.process(first);
   CHECK(a.count == 0);
   CHECK(a.configIndex == -1);
@@ -304,21 +381,27 @@ TEST_CASE("block producer: one hostNanos per block, carried into both commands")
 
 namespace {
 
-// What Bridge::cycleStamp() reads after our IOProc ran cycle c.
-Stamp stampOf(const CycleInfo& c) { return Stamp{c.timestampValid, kGen, c.outputSample}; }
+// What Bridge::cycleStamp() reads after our IOProc ran cycle c (the fake device's maximum, kMaxFrames, rides along).
+// Only for valid cycles: an invalid one publishes nothing, so the read would still show the previous cycle.
+Stamp stampOf(const CycleInfo& c) {
+  REQUIRE(c.timestampValid);
+  return Stamp{true, kGen, c.outputSample, kMaxFrames};
+}
 
-// A block as ProcessBlock builds it: generation and buffer from one epoch load, the identity from one stamp read.
+// A block as ProcessBlock builds it: the generation from one epoch load, identity and device maximum from one
+// stamp read.
 BlockInput hostBlock(const Rig& r, uint32_t id, int nFrames, bool playing, uint64_t hostNanos, Stamp s,
                      int hostBlockSize = kFrames) {
   const IoCore::Epoch ep = r.io->epoch();
   BlockInput in;
   in.instanceId = id;
   in.generation = ep.generation;
-  in.bufferFrames = ep.bufferFrames;
   in.hostBlockSize = hostBlockSize;
+  in.cycleReadOk = s.readOk;
   in.cycleValid = s.valid;
   in.cycleGeneration = s.generation;
   in.cycleSample = s.sample;
+  in.deviceMaxFrames = s.maxFrames;
   in.nFrames = nFrames;
   in.playing = playing;
   in.ppq = 0.0;
@@ -413,6 +496,38 @@ TEST_CASE("block producer end to end: buffer growth 256 -> 512 while the epoch s
   }
 }
 
+TEST_CASE("block producer end to end: growth 256 -> 512 with a host maximum of 256: two blocks land at 0 and 256") {
+  // The review's composed case: 256-frame cycles with the epoch republished to 256 and a host maximum of 256; the
+  // device grows to 512 and Live renders that cycle as two 256-frame blocks reading the same identity, a start in
+  // the first and a stop in the second. Bounded by max(host maximum, the epoch's 256) the guard stamped both 0 and
+  // the start and stop cancelled at one sample; bounded by the device maximum they land at 0 and 256.
+  for (const int trim : {0, 37}) {
+    CAPTURE(trim);
+    Rig r(trim);
+    r.io->republishBufferFrames(kGen, 256);   // the device ran at 256 frames
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+    CycleInfo prev = r.run(true, 256);
+    BlockProducer p;
+    RenderRing& ring = r.io->renderRing(id);
+    CHECK(push(p, ring, hostBlock(r, id, 256, false, r.nanos + 10, stampOf(prev), 256)) == 0);   // a stopped 256 cycle
+    prev = r.run(true, 256);
+    CHECK(r.allZero(1));
+    REQUIRE(r.io->epoch().bufferFrames == 256);
+    // The buffer grows: the next cycle is 512 frames, rendered as two host blocks of 256.
+    CHECK(push(p, ring, hostBlock(r, id, 256, true, r.nanos + 10, stampOf(prev), 256)) == 0);
+    CHECK(push(p, ring, hostBlock(r, id, 256, false, r.nanos + 20, stampOf(prev), 256)) == 256);
+    r.run(true, 512);
+    CHECK(r.firstFrameNot(1, 0.f) == trim);   // the run gate rises at the start ...
+    for (int f = trim; f < 256 + trim; ++f) REQUIRE(r.at(1, f) == 0.5f);
+    CHECK(r.at(1, 256 + trim) == 0.f);        // ... and falls at the stop, 256 frames later
+    for (int f = 256 + trim; f < kFrames; ++f) REQUIRE(r.at(1, f) == 0.f);
+    CHECK(r.io->counters().dropped == 0);
+    CHECK(r.io->counters().unanchored == 0);
+    CHECK(r.io->counters().lateAnchors == 0);
+  }
+}
+
 TEST_CASE("block producer end to end: buffer shrink 512 -> 256 (host maximum 2048, epoch still 512): a stop applies at frame 0") {
   // Sizes would count 256-frame cycles against 512 (0, 256) and land the stop one buffer late; every new cycle's
   // identity stamps 0.
@@ -440,7 +555,8 @@ TEST_CASE("block producer end to end: buffer shrink 512 -> 256 (host maximum 204
     CHECK(r.at(1, 255) == 0.f);
     offs.push_back(push(p, ring, hostBlock(r, id, 256, false, r.nanos + 10, stampOf(prev), 2048)));
     r.run(true, 256);
-    for (int f = 0; f < 256; ++f)   // (the buffer's tail beyond 256 frames is stale: check the cycle only) REQUIRE(r.at(1, f) == 0.f);
+    // The buffer's tail beyond 256 frames is stale: check the cycle only.
+    for (int f = 0; f < 256; ++f) REQUIRE(r.at(1, f) == 0.f);
     CHECK(offs == std::vector<int>{0, 0, 0});
     CHECK(r.io->counters().dropped == 0);
     CHECK(r.io->counters().unanchored == 0);

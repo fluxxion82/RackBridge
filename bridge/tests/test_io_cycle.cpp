@@ -32,6 +32,7 @@ TEST_CASE("io cycle: a valid cycle publishes, renders and interleaves in buffer 
   CHECK(s.hostNanos == r.cycle.outputHostNanos);
   CHECK(s.sampleRate == 48000.0);
   CHECK(s.rateScalar == 1.0);   // the flag is absent: 1.0
+  CHECK(s.maxFrames == 4096);   // the device maximum the client read at start, in every snapshot
   CHECK(c.renders == 1);
   for (UInt32 f = 0; f < 16; ++f) {
     CHECK(hal.at(0, f, 0) == marker(0, int(f)));
@@ -216,6 +217,7 @@ TEST_CASE("io cycle: the published frame count is the HAL's, not the clamped one
   const TimingSnapshot s = read(c);
   CHECK(s.sampleTime == 1016);
   CHECK(s.frames == 100);
+  CHECK(s.maxFrames == 4096);   // constant for a start: a buffer-size change never touches it
 }
 
 TEST_CASE("io cycle: an invalid cycle after a clamped cycle synthesises from the HAL's frame count") {

@@ -37,6 +37,7 @@ void TimingSeqLock::store(const TimingSnapshot& s) noexcept RB_NONBLOCKING {
   hostNanos_.store(s.hostNanos, std::memory_order_relaxed);
   sampleRateBits_.store(bits(s.sampleRate), std::memory_order_relaxed);
   rateScalarBits_.store(bits(s.rateScalar), std::memory_order_relaxed);
+  maxFrames_.store(s.maxFrames, std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_release);
   seq_.store(v + 2, std::memory_order_relaxed);     // even: stable
 }
@@ -51,6 +52,7 @@ void TimingSeqLock::invalidate(uint32_t generation) {
   s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
   s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
   s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));
+  s.maxFrames = maxFrames_.load(std::memory_order_relaxed);
   s.valid = false;
   s.generation = generation;
   store(s);
@@ -68,6 +70,7 @@ bool TimingSeqLock::tryRead(TimingSnapshot& out, int maxSpins) const noexcept RB
     s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
     s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
     s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));
+    s.maxFrames = maxFrames_.load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (seq_.load(std::memory_order_relaxed) == a) { out = s; return true; }
   }

@@ -16,6 +16,7 @@ struct IoCycleState {
   int nChans{0};
   int capacity{0};                  // scratch frames per channel
   double sampleRate{48000.0};       // the nominal rate the client started with; published in every snapshot
+  uint32_t maxFrames{0};            // the device's maximum buffer size (0: unknown); published in every snapshot
   int64_t lastSample{0};            // the previous cycle's outputSample (real or synthesised)
   int64_t lastFrames{0};            // the previous cycle's HAL frame count (unclamped: what the device advanced by)
 };
@@ -30,7 +31,7 @@ struct IoCycleResult {
 // One IO cycle, in the plan's order:
 //  1. Timestamps. Valid when inOutputTime has sample and host time, a finite mSampleTime with |x| < 4e18,
 //     inNow has host time, and (when kAudioTimeStampRateScalarValid is set) a finite positive mRateScalar
-//     (1.0 when the flag is absent). Valid: publish {generation, mSampleTime, frames, host nanos, sampleRate, scalar}
+//     (1.0 when the flag is absent). Valid: publish {generation, mSampleTime, frames, host nanos, sampleRate, scalar, maxFrames}
 //     in one seqlock write once step 2 has counted the frames (the HAL's count, unclamped; 0 without a buffer with
 //     channels), before rendering. Invalid: bad, nothing published, outputSample synthesised as lastSample + lastFrames.
 //  2. Buffers. A null or empty buffer list renders nothing and is bad. Frames come from the first buffer with

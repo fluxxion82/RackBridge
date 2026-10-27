@@ -13,6 +13,7 @@ using namespace rackbridge::bridge;
 constexpr uint32_t kGen = 7;
 constexpr int kChans = 8;      // ES-8 out N on channel N - 1, no ES-5
 constexpr int kFrames = 512;
+constexpr uint32_t kMaxFrames = 4096;           // the fake device's maximum buffer size, as the client's snapshot publishes it
 constexpr double kRate = 48000.0;
 constexpr uint64_t kCycleNanos = 10'666'667;   // 512 frames at 48 kHz
 constexpr uint64_t kEntryDelay = 100'000;      // our IOProc runs 100 us into each cycle

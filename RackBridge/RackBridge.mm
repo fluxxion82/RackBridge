@@ -185,14 +185,16 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
   // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
   // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
-  // sizes (host maximum, epoch buffer) only bound the count. Generation-0 blocks push nothing but track the cycle.
-  const Bridge::Epoch ep = b.epoch();   // one load per block: generation and buffer size belong together
+  // sizes (host maximum, the device's maximum buffer from the stamp) only bound the count. Generation-0 blocks push
+  // nothing but track the cycle.
+  const Bridge::Epoch ep = b.epoch();   // one load per block
   const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
   in.generation = ep.generation;
-  in.bufferFrames = ep.bufferFrames;
+  in.cycleReadOk = cs.readOk;   // false: torn read (same cycle); ok but invalid: no cycle (stamp 0, count cleared)
   in.cycleValid = cs.valid;
   in.cycleGeneration = cs.generation;
   in.cycleSample = cs.sampleTime;
+  in.deviceMaxFrames = cs.maxFrames;
   in.hostBlockSize = GetBlockSize();
   in.nFrames = nFrames;
   in.playing = GetTransportIsRunning();

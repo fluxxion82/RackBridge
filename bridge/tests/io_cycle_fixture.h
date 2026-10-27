@@ -68,12 +68,15 @@ struct Client {
   int renders{0};
   rackbridge::bridge::CycleInfo lastCycle;
   rackbridge::bridge::RenderFn render;
-  Client(int nChans, int capacity, double sampleRate = 48000.0) : scratch(size_t(nChans), std::vector<float>(size_t(capacity), 0.f)) {
+  // maxFrames: the device's maximum buffer size the client read at start (4096 unless a test says otherwise).
+  Client(int nChans, int capacity, double sampleRate = 48000.0, uint32_t maxFrames = 4096)
+      : scratch(size_t(nChans), std::vector<float>(size_t(capacity), 0.f)) {
     for (auto& v : scratch) ptrs.push_back(v.data());
     st.scratch = ptrs.data();
     st.nChans = nChans;
     st.capacity = capacity;
     st.sampleRate = sampleRate;
+    st.maxFrames = maxFrames;
     render = [this](const rackbridge::bridge::CycleInfo& c, float* const* chans, int n) {
       ++renders;
       lastCycle = c;

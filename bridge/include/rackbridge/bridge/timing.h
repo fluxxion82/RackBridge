@@ -15,6 +15,10 @@ struct TimingSnapshot {
   uint64_t hostNanos{0};      // its mHostTime converted to nanoseconds
   double sampleRate{48000.0};
   double rateScalar{1.0};     // AudioTimeStamp.mRateScalar (1.0 when not valid)
+  uint32_t maxFrames{0};      // the device's maximum buffer size (kAudioDevicePropertyBufferFrameSizeRange.mMaximum,
+                              // output scope), read once by CoreAudioClient::start and constant for that start; 0 when
+                              // the query failed. Unlike a buffer size republished by a listener it cannot lag a
+                              // buffer-size change: it bounds the plug-in's cycle-offset guard (block_producer.h).
 };
 
 struct DeviceTiming {
@@ -54,6 +58,7 @@ private:
   std::atomic<uint64_t> hostNanos_{0};
   std::atomic<uint64_t> sampleRateBits_{0};   // double bits
   std::atomic<uint64_t> rateScalarBits_{0};   // double bits
+  std::atomic<uint32_t> maxFrames_{0};
 };
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free);
 

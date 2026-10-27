@@ -251,6 +251,7 @@ void CoreAudioClient::Impl::teardownLocked(ClientState next) {
   io.scratch = nullptr;
   io.nChans = 0;
   io.capacity = 0;
+  io.maxFrames = 0;
   dev = kAudioObjectUnknown;
   newGeneration();
   self->state_.store(next, std::memory_order_release);
@@ -325,6 +326,17 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   st = readTiming(dev, t, &maxFrames);
   if (st != noErr) return fail(error, statusText("could not read device timing", st));
   { std::lock_guard<std::mutex> l(timingMutex); timing = t; }
+  // The device's maximum buffer size, published in every timing snapshot (TimingSnapshot::maxFrames): it bounds
+  // the plug-in's cycle-offset guard and, unlike bufferFrames, cannot lag a buffer-size change. Output scope, the
+  // side we render; unclamped (the scratch clamp above is ours, not the device's). A failed query does not fail the
+  // start: 0 publishes "unknown" and the guard falls back to its own bound.
+  uint32_t deviceMaxFrames = 0;
+  {
+    AudioValueRange range{0, 0};
+    if (getProp(dev, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeOutput, range) == noErr &&
+        std::isfinite(range.mMaximum) && range.mMaximum >= 1.0)
+      deviceMaxFrames = uint32_t(std::min<double>(range.mMaximum, double(INT32_MAX)));
+  }
 
   // 5. Scratch, sized once for the largest buffer the device allows.
   scratch.assign(size_t(chans), std::vector<float>(maxFrames, 0.f));
@@ -334,6 +346,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   io.nChans = chans;
   io.capacity = int(maxFrames);
   io.sampleRate = sr;
+  io.maxFrames = deviceMaxFrames;
   io.lastSample = 0;
   io.lastFrames = 0;
   render = std::move(fn);

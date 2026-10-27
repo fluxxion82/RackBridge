@@ -42,6 +42,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioTimeStamp* inOu
     snap.hostNanos = cycle.outputHostNanos;
     snap.sampleRate = st.sampleRate;
     snap.rateScalar = rateScalar;
+    snap.maxFrames = st.maxFrames;
   } else {
     r.bad = true;
     cycle.outputSample = st.lastSample + st.lastFrames;

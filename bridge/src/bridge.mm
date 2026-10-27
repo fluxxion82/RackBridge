@@ -269,8 +269,9 @@ std::optional<Bridge::WriteHead> Bridge::writeHead() const {
 
 Bridge::CycleStamp Bridge::cycleStamp() const noexcept RB_NONBLOCKING {
   TimingSnapshot s;
-  if (!client_.tryTiming(s) || !s.valid) return CycleStamp{false, 0, 0};
-  return CycleStamp{true, s.generation, s.sampleTime};
+  if (!client_.tryTiming(s)) return CycleStamp{false, false, 0, 0, 0};   // torn: the writer was in flight throughout
+  if (!s.valid) return CycleStamp{true, false, 0, 0, 0};                  // stopped, not cycled yet, or invalidated
+  return CycleStamp{true, true, s.generation, s.sampleTime, s.maxFrames};
 }
 
 BridgeStatus Bridge::status() const {

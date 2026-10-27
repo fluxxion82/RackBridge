@@ -128,8 +128,10 @@ public:
   struct WriteHead { int64_t sampleTime; uint32_t frames; };
   std::optional<WriteHead> writeHead() const;
   // The identity of the latest IO cycle our IOProc published: generation and sampleTime from one bounded read of
-  // the client's timing snapshot (no locks, no allocation; valid = false when the read gave up or no valid
-  // snapshot exists: stopped, or before the first cycle). Unlike writeHead() it does not require the snapshot's
+  // the client's timing snapshot (no locks, no allocation). Two failure kinds, kept apart: readOk = false when the
+  // seqlock read gave up (a write was in flight for every bounded spin; valid is false too); readOk && !valid when
+  // the read succeeded but the snapshot is invalid (device stopped, no IOProc cycle yet since the start, or the
+  // snapshot invalidated at a stop). Unlike writeHead() it does not require the snapshot's
   // generation to match the epoch: identity is identity. Any thread, including a host render thread; the
   // plug-in reads it ONCE per block, right after its epoch() load (block_producer.h).
   // Why it identifies Live's cycle: Live's plug-in call and our IOProc are two IOProcs of one device in one
@@ -138,7 +140,10 @@ public:
   // cycle in after-host order and the current one in before-host order: either way it changes exactly once per IO
   // cycle, so blocks with the same stamp belong to the same cycle. (Not the engine's rackbridge::CycleStamp, the
   // io thread's per-cycle record for the anchor.)
-  struct CycleStamp { bool valid; uint32_t generation; int64_t sampleTime; };
+  // maxFrames comes from the same read: the device's maximum buffer size (TimingSnapshot::maxFrames, constant for a
+  // start), the bound of the plug-in's cycle-offset guard; 0 when unknown (the read failed, no valid snapshot, or the
+  // client could not query it).
+  struct CycleStamp { bool readOk; bool valid; uint32_t generation; int64_t sampleTime; uint32_t maxFrames; };
   CycleStamp cycleStamp() const noexcept RB_NONBLOCKING;
   std::optional<int64_t> deviceSampleNow() const { return client_.deviceSampleNow(); }   // diagnostics only: lags the write head
 

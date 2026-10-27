@@ -24,15 +24,26 @@
 //    the previous block's is the first block of a new cycle: offset 0. A block with the same identity is a later
 //    block of the same cycle: the frames accumulated since the cycle started. After stamping, the offset advances
 //    by nFrames.
-//  - A failed read (cycleValid false: the seqlock read gave up, or no valid snapshot: device stopped or not yet
-//    cycled) counts as "same cycle" and keeps the stored identity; the guard bounds the damage.
-//  - Overflow guard: cap = max(hostBlock, bufferFrames), hostBlock = hostBlockSize > 0 ? hostBlockSize : nFrames.
-//    In a supported configuration a cycle's blocks never sum past cap (the host's maximum is at least every block,
-//    the device buffer is the cycle), so a block with nFrames >= cap, or one that would end past cap, cannot
-//    continue the counted cycle (an IOProc call that did not publish, a streak of failed reads): it is stamped 0
-//    and the count restarts from it. The sizes serve this bound only; the lag of bufferFrames never moves an offset.
-//  - Generation-0 blocks (device not running) push nothing but track the identity and advance the offset, so the
-//    second half of a loop-split cycle is stamped correctly when the epoch opens between the halves. Offline
+//  - A failed read (cycleReadOk false: the seqlock read gave up while a write was in flight) counts as "same
+//    cycle" and keeps the stored identity; the guard bounds the damage.
+//  - An invalid snapshot (cycleReadOk && !cycleValid: device stopped, no IOProc cycle yet since the start, or the
+//    snapshot invalidated at a stop) is "no cycle": the block is stamped 0 and the stored identity and the count
+//    are cleared, so nothing builds up while the device is stopped. Generation-0 blocks before our first IOProc
+//    cycle, and a block that sees a new generation before our first publish (after-host order), are stamped 0.
+//  - Overflow guard: approximate fault recovery, nothing more. It catches a count that has run on because the
+//    identity did not change when it should have (an IOProc call that published nothing: invalid timestamps, a
+//    stalled or missed cycle) or could not be read (a streak of failed reads). It must never override a split the
+//    identity proves (blocks with equal identities belong to one cycle), so its bound is one no cycle can exceed:
+//      cap = max(hostBlock, deviceMax), hostBlock = hostBlockSize > 0 ? hostBlockSize : nFrames,
+//      deviceMax = deviceMaxFrames > 0 ? deviceMaxFrames : kFallbackMaxFrames.
+//    deviceMaxFrames is the device's maximum buffer size (kAudioDevicePropertyBufferFrameSizeRange, read by the
+//    client at start and carried in the same cycleStamp() read as the identity): the device buffer never exceeds
+//    it, so, unlike the epoch's bufferFrames (republished a few cycles after a buffer-size change), it cannot lag
+//    the device. A block with nFrames >= cap, or one that would end past cap, cannot continue the counted cycle: it
+//    is stamped 0 and the count restarts from it. Neither size ever moves an offset inside the bound.
+//  - Generation-0 blocks (epoch not open) push nothing but follow the same rules (a valid identity is tracked and
+//    the offset advances), so the second half of a loop-split cycle is stamped correctly when the epoch opens
+//    between the halves (our IOProc already publishes then). Offline
 //    blocks push nothing; they and a reset (resetPending) clear the stored identity and the offset, so the next
 //    real-time block starts at 0 whatever it reads.
 // This also makes a host block smaller than the device buffer exact (256-frame blocks inside 512-frame cycles get
@@ -46,13 +57,14 @@ namespace rackbridge::bridge {
 // Everything one block needs, read by the caller.
 struct BlockInput {
   uint32_t instanceId{0};      // 0 (no slot) pushes nothing
-  uint32_t generation{0};      // generation and bufferFrames come from ONE epoch() load
-  uint32_t bufferFrames{0};    // the device buffer per the epoch; 0 while not running. For the overflow guard only
+  uint32_t generation{0};      // from ONE epoch() load per block
   int hostBlockSize{0};        // GetBlockSize(): the host's maximum block, 0 when unknown. For the overflow guard only
-  // The IO cycle's identity: ONE Bridge::cycleStamp() read per block, taken right after the epoch() load.
-  bool cycleValid{false};      // false: the read failed or there is no valid snapshot (counts as "same cycle")
+  // The IO cycle's identity and the device maximum: ONE Bridge::cycleStamp() read per block, right after the epoch() load.
+  bool cycleReadOk{false};     // false: the seqlock read gave up (counts as "same cycle")
+  bool cycleValid{false};      // read ok but false: no valid snapshot ("no cycle": stamp 0, identity and count cleared)
   uint32_t cycleGeneration{0};
   int64_t cycleSample{0};
+  uint32_t deviceMaxFrames{0}; // the device's maximum buffer size, 0 when unknown (kFallbackMaxFrames). For the guard only
   int nFrames{0};              // this block's length
   bool offline{false};         // GetRenderingOffline()
   bool resetPending{false};    // OnReset/OnActivate(true) since the last block: re-send ClockConfig, offset and identity cleared
@@ -76,6 +88,9 @@ struct BlockOutput {
 class BlockProducer {
 public:
   static constexpr uint32_t kNoGeneration = 0xffffffffu;   // "no ClockConfig sent yet"
+  // The guard's device bound when the device maximum is unknown (deviceMaxFrames == 0): larger than any CoreAudio
+  // buffer size this bridge supports (the --probe-buffer-size CLI refuses larger).
+  static constexpr int kFallbackMaxFrames = 16384;
 
   // One call per block, nFrames > 0. The ClockConfig (when the generation, rate or pulse width differs from the
   // last one sent) and the Transport (every block that is not offline) are stamped with instanceId, generation,
@@ -85,8 +100,8 @@ public:
   // generation, rate and pulse width. Not called after a failed push, so the next block sends it again.
   void configSent(const Command& config) noexcept RB_NONBLOCKING;
 
-  // The overflow guard's bound (see the header comment): max(hostBlock, bufferFrames); >= 1 when nFrames >= 1.
-  static int capFrames(int hostBlockSize, int nFrames, uint32_t bufferFrames) noexcept RB_NONBLOCKING;
+  // The overflow guard's bound (see the header comment): max(hostBlock, deviceMaxFrames or kFallbackMaxFrames).
+  static int capFrames(int hostBlockSize, int nFrames, uint32_t deviceMaxFrames) noexcept RB_NONBLOCKING;
   int nextOffset() const noexcept RB_NONBLOCKING { return offset_; }   // frames counted in the current cycle so far
   bool hasCycle() const noexcept RB_NONBLOCKING { return haveCycle_; } // an identity is stored
 

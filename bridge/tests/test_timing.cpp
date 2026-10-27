@@ -24,15 +24,18 @@ TEST_CASE("a fresh seqlock is invalid with sane defaults; write, read, invalidat
   TimingSnapshot r;
   REQUIRE(lock.tryRead(r));
   CHECK_FALSE(r.valid); CHECK(r.generation == 0); CHECK(r.sampleRate == 48000.0); CHECK(r.rateScalar == 1.0);
-  CHECK(r.frames == 0);
+  CHECK(r.frames == 0); CHECK(r.maxFrames == 0);
   TimingSnapshot w; w.valid = true; w.generation = 1; w.sampleTime = 7; w.frames = 512; w.hostNanos = 9; w.sampleRate = 44100; w.rateScalar = 1.0;
+  w.maxFrames = 4096;
   lock.write(w);
   REQUIRE(lock.tryRead(r));
   CHECK(r.valid); CHECK(r.generation == 1); CHECK(r.sampleTime == 7); CHECK(r.frames == 512); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);
+  CHECK(r.maxFrames == 4096);
   lock.invalidate(5);
   REQUIRE(lock.tryRead(r));
   CHECK_FALSE(r.valid); CHECK(r.generation == 5);   // the caller's generation, not an internal counter
   CHECK(r.sampleTime == 7); CHECK(r.frames == 512); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);   // the rest is kept
+  CHECK(r.maxFrames == 4096);
 }
 
 // Joins the writer on every path out of the test, including a failing REQUIRE (doctest unwinds with an exception),
@@ -51,6 +54,7 @@ TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
     TimingSnapshot w;
     for (int64_t i = 1; !stop.load(); ++i) {
       w.valid = (i % 3) != 0; w.sampleTime = i; w.hostNanos = uint64_t(i) * 1000; w.generation = uint32_t(i); w.frames = uint32_t(i * 7);
+      w.maxFrames = uint32_t(i * 3);
       w.sampleRate = (i % 2) ? 44100.0 : 48000.0; w.rateScalar = 1.0 + double(i % 7) / 100.0;
       lock.write(w);
       if (i == 1) started.store(true, std::memory_order_release);   // the first write is out: count from here
@@ -67,7 +71,7 @@ TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
     if (!lock.tryRead(r, 1024)) continue;
     const int64_t i = r.sampleTime;
     const bool whole = i > 0 && r.valid == ((i % 3) != 0) && r.hostNanos == uint64_t(i) * 1000 && r.generation == uint32_t(i) &&
-                       r.frames == uint32_t(i * 7) && r.sampleRate == ((i % 2) ? 44100.0 : 48000.0) &&
+                       r.frames == uint32_t(i * 7) && r.maxFrames == uint32_t(i * 3) && r.sampleRate == ((i % 2) ? 44100.0 : 48000.0) &&
                        r.rateScalar == 1.0 + double(i % 7) / 100.0;
     if (whole) ++good; else ++torn;
   }

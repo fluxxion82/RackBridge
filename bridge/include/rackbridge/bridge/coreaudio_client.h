@@ -51,7 +51,9 @@ public:
   // non-float32 output format, and a device whose input streams cannot be switched off for our
   // IOProc. A failed start leaves nothing behind (no IOProc, no listeners) and reports Error with
   // lastError() set. Starting while Running fails with "already running" and leaves the running client
-  // (and lastError()) alone.
+  // (and lastError()) alone. Reads the device's maximum buffer size once (kAudioDevicePropertyBufferFrameSizeRange,
+  // output scope) and publishes it in every timing snapshot as maxFrames (0 when that query failed; the start
+  // does not fail for it).
   bool start(AudioDeviceID dev, RenderFn render, std::string& error);
   void stop();                               // main thread; idempotent in every state; state becomes Stopped
 

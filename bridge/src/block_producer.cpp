@@ -3,10 +3,11 @@
 
 namespace rackbridge::bridge {
 
-int BlockProducer::capFrames(int hostBlockSize, int nFrames, uint32_t bufferFrames) noexcept RB_NONBLOCKING {
+int BlockProducer::capFrames(int hostBlockSize, int nFrames, uint32_t deviceMaxFrames) noexcept RB_NONBLOCKING {
   const int hostBlock = hostBlockSize > 0 ? hostBlockSize : nFrames;
-  const int buffer = bufferFrames > uint32_t(INT_MAX) ? INT_MAX : int(bufferFrames);
-  return hostBlock > buffer ? hostBlock : buffer;
+  const int device = deviceMaxFrames == 0 ? kFallbackMaxFrames
+                     : deviceMaxFrames > uint32_t(INT_MAX) ? INT_MAX : int(deviceMaxFrames);
+  return hostBlock > device ? hostBlock : device;
 }
 
 BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING {
@@ -25,8 +26,12 @@ BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING
 
   // The IO cycle's identity changes exactly once per cycle (our IOProc publishes it once, at its entry, and runs
   // before or after Live's render call in the same cycle): a new identity is a new cycle. A failed read keeps the
-  // stored identity and counts as the same cycle.
-  if (in.cycleValid) {
+  // stored identity and counts as the same cycle. A successful read of an invalid snapshot (stopped, not cycled
+  // yet) is no cycle at all: stamp 0 and forget the identity and the count.
+  if (in.cycleReadOk && !in.cycleValid) {
+    offset_ = 0;
+    haveCycle_ = false;
+  } else if (in.cycleReadOk) {
     const bool sameCycle = haveCycle_ && in.cycleGeneration == cycleGeneration_ && in.cycleSample == cycleSample_;
     if (!sameCycle) {
       offset_ = 0;
@@ -35,8 +40,9 @@ BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING
       cycleSample_ = in.cycleSample;
     }
   }
-  // Overflow guard: a cycle's blocks never sum past the cap, so an offset that would cannot be this cycle's.
-  const int cap = capFrames(in.hostBlockSize, in.nFrames, in.bufferFrames);
+  // Overflow guard: no cycle is longer than the device's maximum buffer (nor a block than the host's maximum), so an
+  // offset that would end past the cap cannot be this cycle's. A bound that cannot lag: it never splits a cycle.
+  const int cap = capFrames(in.hostBlockSize, in.nFrames, in.deviceMaxFrames);
   if (in.nFrames >= cap || int64_t(offset_) + in.nFrames > int64_t(cap)) offset_ = 0;
   out.cycleOffset = offset_;
 

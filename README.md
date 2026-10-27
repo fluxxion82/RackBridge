@@ -40,6 +40,14 @@ The SwiftUI editor (`RackBridge/UI/`) shows what the plug-in pushes as a JSON sn
 
 Its pure logic (snapshot decoding, the port table, status text, commands, and `EditorCore`: the busy state, label commits and no-op commands) lives in `RackBridge/UI/Core` and is unit-tested with `swift test` in `RackBridge/` (section 3 of `scripts/check.sh`); the views are built by the Xcode project only. The snapshot JSON comes from a pure function, `rackbridge::plugin::snapshotJson()` (`RackBridge/snapshot_json.h`), that `RackBridge::BuildSnapshot()` feeds. Its output for a running and a no-device instance is committed as fixtures in `RackBridge/tests/RackBridgeUICoreTests/Fixtures/`: the golden test (`RackBridge/tests/run_snapshot_golden.sh`, part of `check.sh --plugin`) fails when the function's output differs from them by a byte, and the Swift tests decode them and fail when the decoder reads a key the plug-in does not write, or the plug-in writes one the decoder does not read. After a deliberate schema change, rewrite them with `RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh` and update the Swift tests.
 
+## Testing
+
+`scripts/check.sh --all` is the automated part (see Check above): unit and sanitizer tests, the Swift tests, the snapshot golden test, the plug-in builds and the VST3 smoke test, none of which touch audio hardware or run inside Live. What needs the rack, Live or the oscilloscope is verified by hand and recorded in:
+
+- [docs/testing/m1-hardware-checklist.md](docs/testing/m1-hardware-checklist.md): `bridge_cli --clock` against the Clarett, ES-8 and ES-5 (counters, the hardware lock, the LEDs).
+- [docs/testing/m1-live-checklist.md](docs/testing/m1-live-checklist.md): the plug-in inside Live 12 (loading, the editor, transport and clock on the LEDs, ownership, device loss, export, set reload, the microphone-permission prompt).
+- [docs/testing/m1-trim-measurement.md](docs/testing/m1-trim-measurement.md): the scope procedure and record table for the timing trim and the jitter.
+
 ## Design
 
-See [docs/plans/2026-10-26-rackbridge-design.md](docs/plans/2026-10-26-rackbridge-design.md); the M1 implementation plan is [docs/plans/2026-10-26-m1-walking-skeleton.md](docs/plans/2026-10-26-m1-walking-skeleton.md). Manual checks in Live are in [docs/testing/m1-live-checklist.md](docs/testing/m1-live-checklist.md).
+See [docs/plans/2026-10-26-rackbridge-design.md](docs/plans/2026-10-26-rackbridge-design.md); the M1 implementation plan is [docs/plans/2026-10-26-m1-walking-skeleton.md](docs/plans/2026-10-26-m1-walking-skeleton.md).

@@ -508,6 +508,22 @@ TEST_CASE("io core: a backward cycle with invalid timestamps only resets the anc
   CHECK(r.at(0, 0) == 0.5f);
 }
 
+TEST_CASE("io core: after a rewind the stop path still gets its silence acknowledgement") {
+  Rig r;
+  r.io->setOutputTiming(74, 100);
+  r.io->allocate();
+  r.run();                                    // a valid cycle
+  REQUIRE_FALSE(r.io->restartRequested());
+  r.sample = 0;
+  r.run();                                    // the rewound cycle
+  CHECK(r.io->restartRequested());            // raised in the very cycle that closes the epoch
+  CHECK(r.io->epoch().generation == 0);
+  r.io->setSilenced(true);                    // what Bridge::stopLocked() does while the device still runs
+  r.run();
+  CHECK(r.io->silencePresentedNanos() != 0);  // the reset did not lose the silence request
+  for (int ch = 0; ch < kChans; ++ch) CHECK(r.allZero(ch));
+}
+
 TEST_CASE("io core: a buffer-size republish never reopens an epoch the io thread closed") {
   Rig r;
   CHECK(r.io->republishBufferFrames(kGen, 256));

@@ -385,8 +385,9 @@ void Bridge::startLocked() {
 // wrong once nobody wants the hardware. onClientEvent sets them again after its stop. With RACKBRIDGE_NO_DEVICE
 // the error stays: status keeps saying why there is no hardware.
 void Bridge::stopLocked() {
-  // A rewind closed the epoch but the device still runs (zeros since the rewind cycle): confirm them too.
-  if (client_.state() == ClientState::Running && (io_.epoch().generation != 0 || io_.restartRequested())) {
+  // Unconditional while the device runs: a rewind closes the epoch from the io thread before it raises the restart
+  // request, and the device keeps running either way, so zeros must be presented before any stop.
+  if (client_.state() == ClientState::Running) {
     // The ES-8 holds the last sample it received, so zeros must be presented, not just rendered, before the stop.
     io_.setSilenced(true);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);

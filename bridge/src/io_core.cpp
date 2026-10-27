@@ -220,9 +220,9 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
   if (rewound) {
     renderer_.reset();   // levels low, owner and ports, pending deadlines and the clock forgotten: this cycle renders zeros
     anchor_.reset();     // (onCycle() below would clear it too; explicit, so the rule does not hang on the anchor's guard)
+    restartRequested_.store(true, std::memory_order_release);   // before the epoch closes: whoever sees the closed epoch sees the request
     epoch_.store(0, std::memory_order_release);   // the io-side exception to "main publishes the epoch": producers stop
     rewinds_.fetch_add(1, std::memory_order_relaxed);
-    restartRequested_.store(true, std::memory_order_release);
   }
 
   // 1. The anchor.

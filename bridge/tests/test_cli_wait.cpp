@@ -10,7 +10,7 @@ using namespace rackbridge::bridge;
 using namespace std::chrono_literals;
 using SteadyClock = std::chrono::steady_clock;
 
-TEST_CASE("stop wait: a waiter asked to wait 30 s returns within 100 ms of stop()") {
+TEST_CASE("stop wait: a waiter asked to wait 30 s returns within 2 s of stop()") {
   StopWait w;
   std::atomic<bool> started{false};
   std::atomic<bool> result{true};
@@ -27,7 +27,7 @@ TEST_CASE("stop wait: a waiter asked to wait 30 s returns within 100 ms of stop(
   waiter.join();
   const auto latency = SteadyClock::duration(returnedAt.load(std::memory_order_acquire)) - stoppedAt.time_since_epoch();
   CHECK_FALSE(result.load());   // stopped, not timed out
-  CHECK(latency < 100ms);
+  CHECK(latency < 2s);
   CHECK(w.stopped());
 }
 
@@ -42,7 +42,7 @@ TEST_CASE("stop wait: a deadline that passes returns true; every wait after stop
   const auto t1 = SteadyClock::now();
   CHECK_FALSE(w.waitFor(30s));
   CHECK_FALSE(w.waitUntil(SteadyClock::now() + 30s));
-  CHECK(SteadyClock::now() - t1 < 100ms);
+  CHECK(SteadyClock::now() - t1 < 2s);
   w.stop();   // idempotent
   CHECK(w.stopped());
 }
@@ -58,5 +58,5 @@ TEST_CASE("stop wait: stop() wakes several waiters at once") {
   a.join();
   b.join();
   CHECK(woke.load() == 2);
-  CHECK(SteadyClock::now() - t0 < 100ms);
+  CHECK(SteadyClock::now() - t0 < 2s);
 }

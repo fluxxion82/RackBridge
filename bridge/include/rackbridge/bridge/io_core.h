@@ -25,7 +25,7 @@
 // Sample-time rewind (an IO restart we did not trigger: a valid cycle whose outputSample is below the last valid
 // cycle's; the ordinary buffer-size change does not rewind, measured in Task 12): the old timeline's levels,
 // deadlines, clock and liveness window are meaningless on the new one, so the io thread drops all of it at once,
-// closes the epoch (producers stop pushing) and raises restartRequested(). Main (Bridge::serviceRestart(), polled
+// raises restartRequested() and then closes the epoch (producers stop pushing; an observer of the closed epoch sees the request). Main (Bridge::serviceRestart(), polled
 // from the plug-in's OnIdle and the CLI's status loop) then restarts: stop, new generation, instances re-send their
 // configuration. reclaim() and prepare() clear the request.
 #include <array>

@@ -20,11 +20,13 @@ int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos) {
 
 int trimFrames(double trimMs, double sampleRate) { return int(std::llround(trimMs * sampleRate / 1000.0)); }
 
-uint64_t hostNanosNow() { return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()); }
+uint64_t hostNanosNow() noexcept RB_NONBLOCKING {
+  return RB_NONBLOCKING_UNSAFE(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()));   // a timebase multiply, no lock
+}
 
 TimingSeqLock::TimingSeqLock() : sampleRateBits_(bits(48000.0)), rateScalarBits_(bits(1.0)) {}
 
-void TimingSeqLock::store(const TimingSnapshot& s) {
+void TimingSeqLock::store(const TimingSnapshot& s) noexcept RB_NONBLOCKING {
   const uint32_t v = seq_.load(std::memory_order_relaxed);
   seq_.store(v + 1, std::memory_order_relaxed);     // odd: write in progress
   std::atomic_thread_fence(std::memory_order_release);
@@ -38,18 +40,17 @@ void TimingSeqLock::store(const TimingSnapshot& s) {
   seq_.store(v + 2, std::memory_order_relaxed);     // even: stable
 }
 
-void TimingSeqLock::write(const TimingSnapshot& s) { store(s); }
+void TimingSeqLock::write(const TimingSnapshot& s) noexcept RB_NONBLOCKING { store(s); }
 
-void TimingSeqLock::invalidate() {
+void TimingSeqLock::invalidate(uint32_t generation) {
   // The caller owns the writer role, so nothing can be mid-write: plain relaxed loads give a consistent snapshot.
   TimingSnapshot s;
-  s.generation = generation_.load(std::memory_order_relaxed);
   s.sampleTime = sampleTime_.load(std::memory_order_relaxed);
   s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
   s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
   s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));
   s.valid = false;
-  s.generation += 1;
+  s.generation = generation;
   store(s);
 }
 

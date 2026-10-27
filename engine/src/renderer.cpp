@@ -167,7 +167,12 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   for (int f = 0; f < nFrames; ++f) {
     const int64_t s = start + f;
     while (next < nPending_ && pending_[next].dueSample <= s) {
-      if (isDeadline(pending_[next].type) && pending_[next].dueSample < start) late_.fetch_add(1, std::memory_order_relaxed);
+      const Command& c = pending_[next];
+      if (c.dueSample < start) {
+        if (isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
+        else if (c.type == CommandType::Transport && c.instanceId == owner_ && owner_ != 0)
+          lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // applied after its anchor: ticks shift
+      }
       apply(pending_[next]);
       ++next;
     }

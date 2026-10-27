@@ -211,6 +211,7 @@ TEST_CASE("a transport anchored one buffer in the past applies at frame 0 and is
   CHECK(b.data[16][241] == word(0x02));
   CHECK(b.data[16][488] == word(0x03));  // tick 1 at sample 1000 = frame 488
   CHECK(r.stats().late == 0);
+  CHECK(r.stats().lateAnchors == 1);      // but it is an anchor applied after its sample
 }
 
 TEST_CASE("a silent owner is stopped after the liveness window") {
@@ -489,4 +490,29 @@ TEST_CASE("an accepted stop followed by host silence stays low well past the liv
   Buf b2(5000);
   r.render(600, 5000, b2.ptrs.data(), kChans);
   for (int f = 0; f < 5000; ++f) CHECK(b2.data[16][f] == 0.f);
+}
+
+TEST_CASE("a transport applied after its anchor sample counts a late anchor; one on time and control commands do not") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b011));
+  Buf b(64);
+  r.queueCommand(transport(1, 0.0, true, 990));         // anchored 10 frames before the buffer start
+  r.render(1000, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 1);
+  CHECK(r.stats().late == 0);                           // an anchor is never a late deadline
+  r.queueCommand(transport(1, 0.0, true, 1064));        // due exactly at the next buffer start
+  r.render(1064, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 1);
+  r.queueCommand(clockPorts(1, 0b011));                 // a control command at dueSample 0 is not a transport
+  r.queueCommand(clockConfig(1, ClockRate::Ppqn24, 5.0));
+  r.render(1128, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 1);
+}
+
+TEST_CASE("a transport the renderer ignores (not the clock owner) is not a late anchor") {
+  Renderer r; setup(r);
+  Buf b(64);
+  r.queueCommand(transport(1, 0.0, false, 0));          // nobody owns the clock: ignored, shifts nothing
+  r.render(1000, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 0);
 }

@@ -189,7 +189,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   int sentinelArrived = 0;       // ... and then appeared on time
   int ownerAfterSteal = -1, ownerAfterRelease = -1, ownerAfterNonOwnerRelease = -1, ownerAfterReclaim = -1;
   int ringPeekOk = 0, ringEmptyFalse = 0, ringEmptyTrue = 0;
-  uint32_t lastLate = 0, lastDropped = 0, ownerReads = 0;
+  uint32_t lastLate = 0, lastDropped = 0, lastLateAnchors = 0, ownerReads = 0;
   unsigned packedSum = 0;
   int es5Off = 0;                // frames of the ES-5-disabled renderer that carry plain CV on channel 16
   int es5OffBuffers = 0;
@@ -329,7 +329,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
         }
       }
       const Renderer::Stats st = r.stats();
-      lastLate = st.late; lastDropped = st.dropped;
+      lastLate = st.late; lastDropped = st.dropped; lastLateAnchors = st.lateAnchors;
       ownerReads += r.clockOwner();
     }
   }
@@ -351,6 +351,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(r.stats().late > 0);
   CHECK(lastDropped == r.stats().dropped);
   CHECK(lastLate == r.stats().late);
+  CHECK(lastLateAnchors == r.stats().lateAnchors);
   CHECK(sentinelHeld == 3);
   CHECK(sentinelArrived == 1);
   CHECK(ownerAfterSteal == 1);

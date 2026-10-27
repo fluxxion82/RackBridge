@@ -17,7 +17,13 @@ namespace rackbridge {
 class Renderer {
 public:
   static constexpr int kMaxPending = 256;
-  struct Stats { uint32_t late{0}; uint32_t dropped{0}; };
+  // late:        deadlines (SetCv/SetGate) whose due sample was already rendered; applied at the next buffer start.
+  // dropped:     commands refused (queue full, due sample out of range).
+  // lateAnchors: a Transport applied after its anchor sample (dueSample < the buffer start), counted only when the
+  //              clock owner's transport is actually applied: ticks derived from it are shifted. In the plug-in
+  //              this means our IOProc ran before the host's. Control commands (dueSample 0) are not Transports
+  //              and never count.
+  struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; };
 
   void setHardwareMap(const HardwareMap& m);
   void setSampleRate(double sr);               // the device's rate: beats and pulse widths are counted in its frames.
@@ -34,7 +40,9 @@ public:
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans);   // true: this buffer is all zeros (silenced)
   void setSilenced(bool on) { silenced_.store(on, std::memory_order_release); }
   void reset();                                // forget owner, ports, pending commands and levels
-  Stats stats() const { return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed)}; }
+  Stats stats() const {
+    return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed)};
+  }
   uint32_t clockOwner() const { return ownerPublished_.load(std::memory_order_relaxed); }
 
 private:
@@ -64,7 +72,7 @@ private:
   int64_t lastTransportSample_{0};    // that transport's due sample; negative with a negative trim near sample 0
   int64_t livenessFrames_{12000};
   std::atomic<bool> silenced_{false};
-  std::atomic<uint32_t> late_{0}, dropped_{0}, ownerPublished_{0};
+  std::atomic<uint32_t> late_{0}, dropped_{0}, lateAnchors_{0}, ownerPublished_{0};
 };
 
 }  // namespace rackbridge

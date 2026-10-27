@@ -28,9 +28,10 @@ TEST_CASE("a fresh seqlock is invalid with sane defaults; write, read, invalidat
   lock.write(w);
   REQUIRE(lock.tryRead(r));
   CHECK(r.valid); CHECK(r.generation == 1); CHECK(r.sampleTime == 7); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);
-  lock.invalidate();
+  lock.invalidate(5);
   REQUIRE(lock.tryRead(r));
-  CHECK_FALSE(r.valid); CHECK(r.generation == 2);
+  CHECK_FALSE(r.valid); CHECK(r.generation == 5);   // the caller's generation, not an internal counter
+  CHECK(r.sampleTime == 7); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);   // the rest is kept
 }
 
 TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {

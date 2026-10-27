@@ -1,12 +1,13 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include "rackbridge/bridge/nonblocking.h"
 
 namespace rackbridge::bridge {
 
 struct TimingSnapshot {
   bool valid{false};          // false until the IOProc has published once since the last (re)start
-  uint32_t generation{0};     // bumped by every invalidate(); a device restart changes the sample timeline
+  uint32_t generation{0};     // set by every invalidate(); a device restart changes the sample timeline
   int64_t sampleTime{0};      // inOutputTime.mSampleTime of the latest IOProc cycle
   uint64_t hostNanos{0};      // its mHostTime converted to nanoseconds
   double sampleRate{48000.0};
@@ -22,7 +23,7 @@ struct DeviceTiming {
 
 int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos);
 int trimFrames(double trimMs, double sampleRate);   // the single calibrated constant (Task 16), in device frames
-uint64_t hostNanosNow();   // mach_absolute_time converted with AudioConvertHostTimeToNanos
+uint64_t hostNanosNow() noexcept RB_NONBLOCKING;   // mach_absolute_time converted with AudioConvertHostTimeToNanos
 
 // Writer: the io thread (write) or the control thread while the device is stopped (invalidate).
 // Readers: any thread. No locks; a reader retries a bounded number of times while a write is in
@@ -34,11 +35,13 @@ uint64_t hostNanosNow();   // mach_absolute_time converted with AudioConvertHost
 class TimingSeqLock {
 public:
   TimingSeqLock();
-  void write(const TimingSnapshot& s);
-  void invalidate();                                      // valid = false, generation + 1
+  void write(const TimingSnapshot& s) noexcept RB_NONBLOCKING;
+  // valid = false, generation = the caller's new generation (the client passes its own counter + 1, so the
+  // snapshot's generation and CoreAudioClient::generation() are one number and cannot drift).
+  void invalidate(uint32_t generation);
   bool tryRead(TimingSnapshot& out, int maxSpins = 64) const;
 private:
-  void store(const TimingSnapshot& s);
+  void store(const TimingSnapshot& s) noexcept RB_NONBLOCKING;
   std::atomic<uint32_t> seq_{0};
   std::atomic<uint32_t> valid_{0};
   std::atomic<uint32_t> generation_{0};

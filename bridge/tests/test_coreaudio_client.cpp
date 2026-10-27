@@ -1,10 +1,18 @@
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/coreaudio_client.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
 using namespace rackbridge::bridge;
 
-TEST_CASE("device enumeration lists at least one output device with channel names") {
+TEST_CASE("device enumeration lists output devices with channel names") {
   const auto devs = listOutputDevices();
-  REQUIRE_FALSE(devs.empty());
+  if (devs.empty()) { MESSAGE("skipped: no output devices (headless machine)"); return; }
   for (const auto& d : devs) {
     CHECK(d.id != kAudioObjectUnknown);
     CHECK_FALSE(d.name.empty());
@@ -15,8 +23,9 @@ TEST_CASE("device enumeration lists at least one output device with channel name
 }
 
 TEST_CASE("finding by substring is case-insensitive and reports absence") {
+  CHECK_FALSE(findDevice({}, "anything").has_value());
   const auto devs = listOutputDevices();
-  REQUIRE_FALSE(devs.empty());
+  if (devs.empty()) { MESSAGE("skipped: no output devices (headless machine)"); return; }
   const std::string prefix = devs.front().name.substr(0, 3);
   std::string upper = prefix, lower = prefix;
   for (auto& ch : upper) ch = char(std::toupper(static_cast<unsigned char>(ch)));
@@ -73,4 +82,71 @@ TEST_CASE("destroying a client in any non-running state is safe") {
   { CoreAudioClient c; }
   { CoreAudioClient c; c.stop(); }
   { CoreAudioClient c; std::string e; c.start(0x7ffffff0, [](const CycleInfo&, float* const*, int) {}, e); }
+}
+
+namespace {
+std::optional<AudioDeviceID> builtInOutput() {
+  for (const auto& d : listOutputDevices()) {
+    const AudioObjectPropertyAddress a{kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 transport = 0, size = sizeof transport;
+    if (AudioObjectGetPropertyData(d.id, &a, 0, nullptr, &size, &transport) == noErr && transport == kAudioDeviceTransportTypeBuiltIn)
+      return d.id;
+  }
+  return std::nullopt;
+}
+void silent(const CycleInfo& c, float* const* chans, int n) {
+  for (int ch = 0; ch < n; ++ch) std::fill(chans[ch], chans[ch] + c.frames, 0.f);
+}
+bool waitForCycles(const CoreAudioClient& c, std::chrono::milliseconds limit) {
+  const auto until = std::chrono::steady_clock::now() + limit;
+  while (c.cycles() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  return c.cycles() > 0;
+}
+}  // namespace
+
+TEST_CASE("hardware: the client runs on the built-in output (RACKBRIDGE_HW_TESTS=1)") {
+  const char* env = std::getenv("RACKBRIDGE_HW_TESTS");
+  if (!env || std::string(env) != "1") { MESSAGE("skipped: set RACKBRIDGE_HW_TESTS=1 to run against the built-in output"); return; }
+  const auto dev = builtInOutput();
+  REQUIRE_MESSAGE(dev.has_value(), "no built-in output device");
+  auto c = std::make_unique<CoreAudioClient>();
+  std::string error;
+  REQUIRE_MESSAGE(c->start(*dev, silent, error), error);
+  CHECK(c->state() == ClientState::Running);
+  CHECK(waitForCycles(*c, std::chrono::milliseconds(500)));
+
+  TimingSnapshot s;
+  REQUIRE(c->tryTiming(s));
+  CHECK(s.valid);
+  CHECK(s.generation == c->generation());
+
+  int64_t prev = 0;
+  for (int i = 0; i < 10; ++i) {
+    const auto now = c->deviceSampleNow();
+    REQUIRE(now.has_value());
+    if (i > 0) CHECK(*now >= prev);
+    prev = *now;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+
+  const std::string errBefore = c->lastError();
+  std::string error2;
+  CHECK_FALSE(c->start(*dev, silent, error2));
+  CHECK(error2 == "already running");
+  CHECK(c->lastError() == errBefore);
+  CHECK(c->state() == ClientState::Running);
+
+  const uint32_t g = c->generation();
+  c->stop();
+  CHECK(c->state() == ClientState::Stopped);
+  CHECK(c->generation() == g + 1);
+  REQUIRE(c->tryTiming(s));
+  CHECK_FALSE(s.valid);
+  CHECK(s.generation == c->generation());
+  CHECK_FALSE(c->deviceSampleNow().has_value());
+
+  REQUIRE_MESSAGE(c->start(*dev, silent, error), error);
+  CHECK(waitForCycles(*c, std::chrono::milliseconds(500)));
+  c.reset();   // destroying a running client stops it and cuts its listeners off
+  CHECK(c == nullptr);
 }

@@ -8,9 +8,11 @@
 //   bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]
 //
 // The CLI drives a private Renderer straight from the client's render callback. Commands are made on
-// a timer thread, stamped with device samples (dueSample = now + 2 buffers, hostNanos = 0) and handed
-// to the io thread through an SpscRing. Default device: the first whose name contains "Clarett".
-// Ctrl-C stops (and, for the probe, restores the buffer size).
+// a timer thread, stamped with device samples from the published write head (dueSample = the latest
+// snapshot's sampleTime + 2 buffers, hostNanos = 0; never deviceSampleNow(), which lags the write head by
+// about buffer + safety offset) and handed to the io thread through an SpscRing. Default device: the first
+// whose name contains "Clarett". Ctrl-C (SIGINT, SIGTERM, SIGHUP) stops and, for the probe, restores the
+// buffer size.
 #include <CoreAudio/CoreAudio.h>
 #include <atomic>
 #include <chrono>
@@ -74,7 +76,8 @@ void usage() {
                "             [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]\n"
                "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
                "             changes the device buffer size for 3 s (or N), logs mSampleTime, restores it;\n"
-               "             refuses while another process runs the device unless --force\n");
+               "             refuses while another process runs the device unless --force\n"
+               "  --seconds N: N >= 0.5; without it, runs until Ctrl-C (the probe: 3 s after the change)\n");
 }
 
 std::optional<ClockRate> parseRate(const std::string& s) {
@@ -110,7 +113,12 @@ bool parse(int argc, char** argv, Options& o) {
     if (a == "--list") o.mode = Mode::List;
     else if (a == "--help" || a == "-h") return false;
     else if (a == "--device") { if (!need(1)) return false; o.device = argv[++i]; }
-    else if (a == "--seconds") { if (!need(1)) return false; o.seconds = std::atof(argv[++i]); }
+    else if (a == "--seconds") {
+      if (!need(1)) return false;
+      ++i;
+      if (!isNumber(argv[i]) || !(std::atof(argv[i]) >= 0.5)) { std::fprintf(stderr, "--seconds needs a number >= 0.5\n"); return false; }
+      o.seconds = std::atof(argv[i]);
+    }
     else if (a == "--force") o.force = true;
     else if (a == "--square") {
       if (!need(1)) return false;
@@ -149,21 +157,25 @@ bool parse(int argc, char** argv, Options& o) {
   return o.mode != Mode::None;
 }
 
-int listDevices() {
-  const auto devs = listOutputDevices();
-  if (devs.empty()) { std::printf("no output devices\n"); return 1; }
-  for (const auto& d : devs) {
-    std::printf("[%u] %s  outs=%u ins=%u  uid=%s\n", d.id, d.name.c_str(), d.outputChannels, d.inputChannels, d.uid.c_str());
-    for (size_t c = 0; c < d.channelNames.size(); ++c) std::printf("    out %2zu: %s\n", c + 1, d.channelNames[c].c_str());
-  }
-  return 0;
-}
-
 template <typename T>
 OSStatus getDeviceProp(AudioDeviceID dev, AudioObjectPropertySelector sel, T& out) {
   const AudioObjectPropertyAddress a{sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
   UInt32 size = sizeof(T);
   return AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, &out);
+}
+
+int listDevices() {
+  const auto devs = listOutputDevices();
+  if (devs.empty()) { std::printf("no output devices\n"); return 1; }
+  for (const auto& d : devs) {
+    UInt32 buffer = 0;   // this process's view of the IO buffer size
+    const OSStatus st = getDeviceProp(d.id, kAudioDevicePropertyBufferFrameSize, buffer);
+    std::printf("[%u] %s  outs=%u ins=%u  buffer=", d.id, d.name.c_str(), d.outputChannels, d.inputChannels);
+    if (st == noErr) std::printf("%u", buffer); else std::printf("? (status %d)", int(st));
+    std::printf("  uid=%s\n", d.uid.c_str());
+    for (size_t c = 0; c < d.channelNames.size(); ++c) std::printf("    out %2zu: %s\n", c + 1, d.channelNames[c].c_str());
+  }
+  return 0;
 }
 
 OSStatus setBufferFrames(AudioDeviceID dev, UInt32 frames) {
@@ -205,9 +217,9 @@ struct Session {
 void printStatus(Session& s, double t, uint64_t& lastCycles) {
   const uint64_t cyc = s.client.cycles();
   const auto st = s.renderer.stats();
-  std::printf("t=%5.1fs cycles=%llu (+%llu) bad=%u late=%u dropped=%u overloads=%u pushFail=%u jumps=%u state=%s\n", t,
-              (unsigned long long)cyc, (unsigned long long)(cyc - lastCycles), s.client.badCycles(), st.late, st.dropped,
-              s.client.overloads(), s.pushFailures.load(), s.jumps.load(), stateName(s.client.state()));
+  std::printf("t=%5.1fs cycles=%llu (+%llu) bad=%u late=%u lateAnchors=%u dropped=%u overloads=%u pushFail=%u jumps=%u state=%s\n", t,
+              (unsigned long long)cyc, (unsigned long long)(cyc - lastCycles), s.client.badCycles(), st.late, st.lateAnchors,
+              st.dropped, s.client.overloads(), s.pushFailures.load(), s.jumps.load(), stateName(s.client.state()));
   std::fflush(stdout);
   lastCycles = cyc;
 }
@@ -236,20 +248,29 @@ Command baseCommand(CommandType type, const Session& s) {
   return c;
 }
 
+// The due sample for a command made now: two buffers past the write head the IOProc published last. The
+// snapshot's sampleTime is frame 0 of the buffer already written, so the next cycle covers
+// [sampleTime + B, sampleTime + 2B) and sampleTime + 2B is at least one whole buffer ahead of anything
+// rendered: never late unless this thread stalls for over a buffer. nullopt until the IOProc has published.
+std::optional<int64_t> dueFromWriteHead(const Session& s) {
+  TimingSnapshot snap;
+  if (!s.client.tryTiming(snap) || !snap.valid) return std::nullopt;
+  return snap.sampleTime + 2 * int64_t(s.client.deviceTiming().bufferFrames);
+}
+
 // Producer thread body for --square / --es5-chase / --clock.
 void produce(Session& s, const Options& o, std::atomic<bool>& run, double sampleRate) {
-  const auto due = [&](int64_t now) { return now + 2 * int64_t(s.client.deviceTiming().bufferFrames); };
   auto next = Clock::now();
   if (o.mode == Mode::Square) {
     const auto half = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.5 / o.hz));
     bool high = false;
     while (run.load()) {
-      if (const auto now = s.client.deviceSampleNow()) {
+      if (const auto due = dueFromWriteHead(s)) {
         high = !high;
         Command c = baseCommand(CommandType::SetCv, s);
         c.port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
         c.value = high ? o.amp : -o.amp;
-        c.dueSample = due(*now);
+        c.dueSample = *due;
         s.push(c);
       }
       next += half;
@@ -258,12 +279,11 @@ void produce(Session& s, const Options& o, std::atomic<bool>& run, double sample
   } else if (o.mode == Mode::Es5Chase) {
     int step = 0;
     while (run.load()) {
-      if (const auto now = s.client.deviceSampleNow()) {
-        const int64_t d = due(*now);
+      if (const auto due = dueFromWriteHead(s)) {
         Command off = baseCommand(CommandType::SetGate, s);
         off.port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
         off.value = 0.f;
-        off.dueSample = d;
+        off.dueSample = *due;
         Command on = off;
         on.port = PortId{PortKind::Es5Gate, uint8_t(step % 8 + 1)};
         on.value = 1.f;
@@ -284,11 +304,11 @@ void produce(Session& s, const Options& o, std::atomic<bool>& run, double sample
     ports.pulseWidthMs = 5.0;
     s.push(ports);
     while (run.load()) {
-      if (const auto now = s.client.deviceSampleNow()) {
+      if (const auto due = dueFromWriteHead(s)) {
         Command t = baseCommand(CommandType::Transport, s);
         t.running = 1;
         t.tempo = o.bpm;
-        t.dueSample = due(*now);
+        t.dueSample = *due;
         t.ppq = double(t.dueSample) / sampleRate * o.bpm / 60.0;
         s.push(t);
       }
@@ -300,14 +320,16 @@ void produce(Session& s, const Options& o, std::atomic<bool>& run, double sample
 
 // Leave the outputs low before the IOProc goes away.
 void quiesce(Session& s, const Options& o) {
-  const auto now = s.client.deviceSampleNow();
-  if (!now) return;
-  const int64_t due = *now + 2 * int64_t(s.client.deviceTiming().bufferFrames);   // deadlines: stamped like the rest, never late
+  const auto due = dueFromWriteHead(s);   // deadlines: stamped like the rest, never late
+  if (!due) return;
   if (o.mode == Mode::ClockRun) {
+    // The io thread applies ClockPorts at once (applyNow) but queues the Transport, so the release below
+    // frees the clock and drops its gates first; the stop Transport then comes from a non-owner and is
+    // ignored (no late anchor either). Outcome: clock, run and reset low from the next buffer.
     Command t = baseCommand(CommandType::Transport, s);
     t.running = 0;
     t.tempo = o.bpm;
-    t.dueSample = 0;   // anchor in the past: stops at the next buffer
+    t.dueSample = 0;
     s.push(t);
     Command free = baseCommand(CommandType::ClockPorts, s);
     free.flags = 0;    // releases the clock and drops its gates
@@ -316,14 +338,14 @@ void quiesce(Session& s, const Options& o) {
     Command c = baseCommand(CommandType::SetCv, s);
     c.port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
     c.value = 0.f;
-    c.dueSample = due;
+    c.dueSample = *due;
     s.push(c);
   } else if (o.mode == Mode::Es5Chase) {
     for (uint8_t g = 1; g <= 8; ++g) {
       Command c = baseCommand(CommandType::SetGate, s);
       c.port = PortId{PortKind::Es5Gate, g};
       c.value = 0.f;
-      c.dueSample = due;
+      c.dueSample = *due;
       s.push(c);
     }
   }
@@ -414,8 +436,11 @@ int probeBufferSize(const DeviceInfo& dev, const Options& o) {
     std::fprintf(stderr, "%u frames is outside the device range %.0f..%.0f\n", o.probeFrames, range.mMinimum, range.mMaximum);
     return 1;
   }
-  UInt32 elsewhere = 0;
-  getDeviceProp(dev.id, kAudioDevicePropertyDeviceIsRunningSomewhere, elsewhere);
+  UInt32 elsewhere = 1;   // fail safe: an unreadable answer counts as "running somewhere"
+  if (OSStatus st = getDeviceProp(dev.id, kAudioDevicePropertyDeviceIsRunningSomewhere, elsewhere); st != noErr) {
+    std::fprintf(stderr, "could not read whether the device runs elsewhere (status %d); assuming it does\n", int(st));
+    elsewhere = 1;
+  }
   if (elsewhere && !o.force) {
     std::fprintf(stderr, "the device is running in another process; refusing to change its buffer size (use --force)\n");
     return 1;
@@ -486,6 +511,7 @@ int main(int argc, char** argv) {
   if (o.mode == Mode::List) return listDevices();
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
+  std::signal(SIGHUP, onSignal);   // a closed terminal: still stop cleanly and restore the buffer size
   const auto devs = listOutputDevices();
   const auto dev = findDevice(devs, o.device);
   if (!dev) { std::fprintf(stderr, "no output device matching '%s' (see --list)\n", o.device.c_str()); return 1; }

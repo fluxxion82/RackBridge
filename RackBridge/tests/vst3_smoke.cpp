@@ -174,11 +174,11 @@ int main(int argc, char** argv) {
   // Offline -> real time, Live's export sequence. setActive(false) suspends; setActive(true) never lifts (the
   // offline blocks have not come yet: a lift there would run the clock on the last transport until the first
   // offline block); every offline block re-asserts the suspension; the first real-time block of an activation (or
-  // after an offline block) only raises the suspension gate's pending lift, and the plug-in's OnIdle applies it
-  // while the instance is active (bridge/include/rackbridge/bridge/suspension_gate.h, unit-tested in
-  // bridge/tests/test_suspension_gate.cpp with these sequences). Nothing here pumps OnIdle or can read the bridge's
-  // suspension flag, so the lift itself is the Live checklist's (VST3 and AU export items); this runs the render-
-  // and main-thread halves of the gate through the real wrapper, and the outputs stay silent throughout.
+  // after an offline block) lifts it on the render thread and rechecks that the instance is still active
+  // (bridge/include/rackbridge/bridge/suspension_gate.h, unit-tested in bridge/tests/test_suspension_gate.cpp with
+  // these sequences). Nothing here can read the bridge's suspension flag, so the lift itself is the Live
+  // checklist's (VST3 and AU export items); this runs the render- and main-thread halves of the gate through the
+  // real wrapper, and the outputs stay silent throughout.
   switchMode(kOffline);                                           // an export (or Freeze): the instance suspends itself
   for (int block = 0; block < 8; ++block) runBlock();
   switchMode(kRealtime);                                          // and resumes: activation, then the first real-time block

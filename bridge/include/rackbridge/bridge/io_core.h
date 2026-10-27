@@ -125,7 +125,8 @@ public:
   //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
   //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
   //    ClockPorts is rejected. Control commands apply at the cycle's first sample. Render commands stamped with
-  //    hostNanos map to anchor + cycleOffset (unanchored when there is no cycle to map onto); every render command
+  //    hostNanos map to anchor + cycleOffset (unanchored when there is no cycle to map onto, except a ClockConfig,
+  //    which then applies at the cycle's first sample: configuration is not timing-critical); every render command
   //    then gets + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport
   //    with hostNanos publishes renderOrder. A suspended slot: its pending Transports become stops, then a stop now.
   // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
@@ -136,7 +137,7 @@ public:
   // assert; release builds return an inert ring that is permanently full (every push fails, nothing is consumed).
   RenderRing& renderRing(uint32_t id) noexcept;
   ControlRing& controlRing(uint32_t id) noexcept;
-  void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert
+  void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert; a seq_cst store (suspension_gate.h)
 
   // ---- any thread ----
   Epoch epoch() const noexcept { const uint64_t e = epoch_.load(std::memory_order_acquire); return Epoch{uint32_t(e >> 32), uint32_t(e)}; }
@@ -165,6 +166,10 @@ public:
   // (nothing changes) when it is not, e.g. the io thread closed the epoch after a rewind.
   bool republishBufferFrames(uint32_t generation, uint32_t bufferFrames);
   void setSilenced(bool on) noexcept { renderer_.setSilenced(on); }
+  // Tests and diagnostics: whether the slot of `id` (its low bits; that id may already be gone) holds a cached
+  // ClockConfig. The cache is consumer-owned: call only while no render() runs, or once the io thread acknowledged
+  // the slot's retirement (the acknowledgement's acq_rel CAS publishes its clear).
+  bool configCached(uint32_t id) const noexcept { return slots_[slotIndex(id)].configCached; }
 
 private:
   enum class Phase : uint32_t { Live = 0, Retiring, Retired };

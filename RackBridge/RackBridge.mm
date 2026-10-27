@@ -173,15 +173,27 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.resetPending = mResetPending.exchange(false, std::memory_order_acq_rel);
   in.offline = GetRenderingOffline();
   // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
-  // the suspension (one atomic store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
+  // the suspension (one seq_cst store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
   // not a queued stop: a queued stop alone would not cancel running Transports still pending on the io thread.
-  // A real-time block never lifts it here (a lift and a concurrent OnActivate(false) would be two unordered stores
-  // to the same flag): the first real-time block of an activation, or after an offline block, only raises the
-  // gate's pending lift, which OnIdle applies while the instance is active. So the clock resumes after a
-  // deactivation or an export (VST3: activation; AU: kAudioUnitProperty_OfflineRender, no activation) within one
-  // block plus one idle tick (iPlug2's timer, tens of ms).
-  if (mGate.onBlock(in.offline) == bridge::SuspensionGate::Action::Suspend)
-    b.setSuspended(id, true);
+  // The first real-time block of an activation, or after an offline block, lifts it here and then rechecks that the
+  // instance is still active: a concurrent OnActivate(false) stores "inactive" before it suspends, and with both
+  // flags seq_cst the deactivation always wins (the ordering argument is in suspension_gate.h). So the clock resumes
+  // on the first real-time block after an activation, a bypass or an export (VST3: activation; AU:
+  // kAudioUnitProperty_OfflineRender, no activation), before the producer builds this block's commands: a
+  // re-activation while Live keeps playing (buffer size, sample rate) holds no Transport.
+  switch (mGate.onBlock(in.offline))
+  {
+    case bridge::SuspensionGate::Action::Suspend:
+      b.setSuspended(id, true);
+      break;
+    case bridge::SuspensionGate::Action::Lift:
+      b.setSuspended(id, false);
+      if (!mGate.active())
+        b.setSuspended(id, true);
+      break;
+    case bridge::SuspensionGate::Action::None:
+      break;
+  }
   if (!in.offline)
     mSawRealtime.store(true, std::memory_order_relaxed);
 
@@ -233,10 +245,12 @@ void RackBridge::OnReset()
 
 void RackBridge::OnActivate(bool active)
 {
-  // The gate records the state; a deactivation suspends at once and cancels a pending lift. An activation never
-  // lifts: Live's export is setActive(false) -> setupProcessing(kOffline) -> setActive(true), so a lift here would
-  // run the clock on the last transport until the first offline block. The first real-time block of the
-  // activation raises the pending lift and OnIdle applies it (suspension_gate.h).
+  // The gate records the state; a deactivation suspends at once. An activation never lifts: Live's export is
+  // setActive(false) -> setupProcessing(kOffline) -> setActive(true), so a lift here would run the clock on the
+  // last transport until the first offline block. The first real-time block of the activation lifts on the render
+  // thread (suspension_gate.h). Order matters: onActivate(false) stores "inactive" (seq_cst) before setSuspended
+  // stores the suspension (seq_cst), so a lift racing this deactivation sees "inactive" and re-suspends, or its
+  // store is overwritten by ours.
   const bridge::SuspensionGate::Action act = mGate.onActivate(active);
   if (active)
     mResetPending.store(true, std::memory_order_release);
@@ -262,12 +276,6 @@ void RackBridge::OnIdle()
     // A sample-time rewind closed the epoch on the io thread and asked for a restart: do it here (main thread),
     // before reading the generation, so the new generation is handled below in this same tick.
     b.serviceRestart();
-    // The render thread only raises the gate's pending lift (first real-time block of an activation or after an
-    // offline block); the lift itself happens here, serialized with OnActivate, so a deactivation after the flag
-    // was raised wins (it clears the flag, and the gate refuses a lift while inactive). The clock resumes within
-    // one idle tick plus a block after a deactivation or an export ends.
-    if (mGate.onIdle() == bridge::SuspensionGate::Action::Lift)
-      b.setSuspended(id, false);
     // The device opens only for an instance that really renders in real time: auval, the smoke test and an
     // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
     if (!mHardwareRequested && mSawRealtime.load(std::memory_order_relaxed))

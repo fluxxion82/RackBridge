@@ -9,105 +9,98 @@ using Action = SuspensionGate::Action;
 
 static std::string name(Action a) { return suspensionActionName(a); }
 
-TEST_CASE("suspension gate: the VST3 export sequence lifts only after the first real-time block and an idle tick") {
+TEST_CASE("suspension gate: the VST3 export sequence lifts only on the first real-time block after it") {
   SuspensionGate g;
   // setProcessing(false), setActive(false), setupProcessing(kOffline), setActive(true), setProcessing(true)
   CHECK(name(g.onActivate(false)) == "suspend");
-  CHECK(name(g.onIdle()) == "none");
   CHECK(name(g.onActivate(true)) == "none");   // activation never lifts: the first offline block has not come yet
-  CHECK(name(g.onIdle()) == "none");            // an idle tick between the activation and the first offline block
   CHECK(name(g.onBlock(true)) == "suspend");
-  CHECK(name(g.onIdle()) == "none");
+  CHECK(name(g.onBlock(true)) == "suspend");
   CHECK(name(g.onBlock(true)) == "suspend");
   // ... and back: setActive(false), setupProcessing(kRealtime), setActive(true)
   CHECK(name(g.onActivate(false)) == "suspend");
   CHECK(name(g.onActivate(true)) == "none");
-  CHECK(name(g.onIdle()) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");      // the first real-time block
+  CHECK(name(g.onBlock(false)) == "none");      // once
   CHECK(name(g.onBlock(false)) == "none");
-  CHECK(g.liftPending());
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "lift");
-  CHECK_FALSE(g.liftPending());
-  CHECK(name(g.onIdle()) == "none");             // once
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "none");             // later real-time blocks raise nothing
-}
-
-TEST_CASE("suspension gate: the export sequence as given (offline blocks directly after the activation)") {
-  SuspensionGate g;
-  CHECK(name(g.onActivate(false)) == "suspend");
-  CHECK(name(g.onActivate(true)) == "none");
-  CHECK(name(g.onBlock(true)) == "suspend");
-  CHECK(name(g.onBlock(true)) == "suspend");
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(g.liftPending());
-  CHECK(name(g.onIdle()) == "lift");
-}
-
-TEST_CASE("suspension gate: a deactivation between the pending lift and the idle tick wins") {
-  SuspensionGate g;
-  CHECK(name(g.onActivate(false)) == "suspend");
-  CHECK(name(g.onActivate(true)) == "none");
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(g.liftPending());
-  CHECK(name(g.onActivate(false)) == "suspend");
-  CHECK(name(g.onIdle()) == "none");
-  // A real-time block that races in after the deactivation raises a lift the inactive gate refuses.
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "none");
-  CHECK_FALSE(g.active());
-  // The next activation resumes as usual.
-  CHECK(name(g.onActivate(true)) == "none");
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "lift");
 }
 
 TEST_CASE("suspension gate: a plain start is unsuspended and never lifts") {
   SuspensionGate g;
   CHECK(g.active());
-  CHECK_FALSE(g.liftPending());
   for (int i = 0; i < 4; ++i) CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "none");
 }
 
-TEST_CASE("suspension gate: an activation at start lifts harmlessly on the first block and idle tick") {
+TEST_CASE("suspension gate: an activation at start lifts (harmlessly) on the first real-time block") {
   SuspensionGate g;
   CHECK(name(g.onActivate(true)) == "none");
-  CHECK(name(g.onIdle()) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "lift");
 }
 
-TEST_CASE("suspension gate: bypass (AU) suspends, and un-bypassing resumes on the first real-time block and idle tick") {
+TEST_CASE("suspension gate: a re-activation while playing (buffer-size or rate change) lifts on its first block") {
   SuspensionGate g;
-  CHECK(name(g.onActivate(false)) == "suspend");   // bypass on: IPlugAU calls OnActivate(false)
-  CHECK(name(g.onIdle()) == "none");
-  CHECK(name(g.onActivate(true)) == "none");       // bypass off
-  CHECK(name(g.onIdle()) == "none");
+  for (int i = 0; i < 4; ++i) CHECK(name(g.onBlock(false)) == "none");
+  CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "lift");
 }
 
 TEST_CASE("suspension gate: the AU offline toggle without an activation") {
   SuspensionGate g;
   CHECK(name(g.onBlock(false)) == "none");
   CHECK(name(g.onBlock(true)) == "suspend");
-  CHECK(name(g.onIdle()) == "none");
   CHECK(name(g.onBlock(true)) == "suspend");
+  CHECK(name(g.onBlock(true)) == "suspend");
+  CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
-  CHECK(g.liftPending());
-  CHECK(name(g.onIdle()) == "lift");
-  CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "none");
 }
 
-TEST_CASE("suspension gate: an offline block cancels a lift that is still pending") {
+TEST_CASE("suspension gate: the AU export seen from the render thread (activate, real time, offline, real time)") {
+  SuspensionGate g;
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");
+  CHECK(name(g.onBlock(true)) == "suspend");
+  CHECK(name(g.onBlock(true)) == "suspend");
+  CHECK(name(g.onBlock(false)) == "lift");
+  CHECK(name(g.onBlock(false)) == "none");
+}
+
+TEST_CASE("suspension gate: a real-time block while deactivated lifts nothing; the next activation's first block does") {
+  SuspensionGate g;
+  CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK(name(g.onBlock(false)) == "none");   // races in after the deactivation
+  CHECK(name(g.onBlock(false)) == "none");
+  CHECK_FALSE(g.active());
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(g.active());
+  CHECK(name(g.onBlock(false)) == "lift");
+  CHECK(name(g.onBlock(false)) == "none");
+}
+
+TEST_CASE("suspension gate: an offline block while deactivated keeps the next activation's first block armed") {
   SuspensionGate g;
   CHECK(name(g.onBlock(true)) == "suspend");
-  CHECK(name(g.onBlock(false)) == "none");   // pending
-  CHECK(name(g.onBlock(true)) == "suspend"); // offline again before the idle tick
-  CHECK_FALSE(g.liftPending());
-  CHECK(name(g.onIdle()) == "none");
+  CHECK(name(g.onActivate(false)) == "suspend");
   CHECK(name(g.onBlock(false)) == "none");
-  CHECK(name(g.onIdle()) == "lift");
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");
+}
+
+TEST_CASE("suspension gate: bypass (AU) suspends, and un-bypassing resumes on the first real-time block") {
+  SuspensionGate g;
+  CHECK(name(g.onActivate(false)) == "suspend");   // bypass on: IPlugAU calls OnActivate(false)
+  CHECK(name(g.onActivate(true)) == "none");       // bypass off
+  CHECK(name(g.onBlock(false)) == "lift");
+  CHECK(name(g.onBlock(false)) == "none");
+}
+
+TEST_CASE("suspension gate: two activations in a row, then one block: one lift only") {
+  SuspensionGate g;
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onBlock(false)) == "lift");
+  CHECK(name(g.onBlock(false)) == "none");
+  CHECK(name(g.onBlock(false)) == "none");
 }

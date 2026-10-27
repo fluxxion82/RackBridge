@@ -605,7 +605,7 @@ TEST_CASE("io core: a claim several cycles after the ClockConfig still takes the
   REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
   for (int i = 0; i < 5; ++i) r.run();
   Command claim = clockPorts16(id, 5.0);
-  claim.rate = ClockRate::Quarter;   // stale rate too: the cached Ppqn24 wins
+  claim.rate = ClockRate::Quarter;   // stale rate too: the cached Sixteenth wins
   REQUIRE(r.io->controlRing(id).push(claim));
   REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
   const std::vector<int> pulses = clockPulses(r, 14);
@@ -669,29 +669,29 @@ TEST_CASE("io core: a port change after a ClockConfig keeps the ClockConfig's wi
   CHECK(pulses[1] == 480);
 }
 
+// Each path that clears the cache is tested alone, so removing its clear fails exactly its own subcase: prepare()
+// (no reclaim before it), reclaim() on a live slot, the io thread's retirement acknowledgement (observed before
+// main frees the slot) and freeSlot() (through release(), which no io cycle and no prepare touch). The retirement
+// acknowledged while running goes through both the acknowledgement and freeSlot(): end to end, either clear covers it.
 TEST_CASE("io core: the cached ClockConfig is cleared by a retirement, a release, prepare and reclaim") {
   auto claimAfterCachedConfig = [](Rig& r, uint32_t id) {
     REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
     REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
     return clockPulses(r, 14);
   };
-  SUBCASE("retire") {
+  SUBCASE("the io thread's retirement acknowledgement (zombie, before main frees the slot)") {
     Rig r;
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
     r.run();
-    // A late io cycle acknowledges the retirement (as in the zombie case); main then frees the slot.
-    CHECK_FALSE(r.io->retire(id, 1ms));
-    r.run();
-    r.io->reclaim();
-    r.io->publishEpoch(kGen, kFrames);
-    const uint32_t fresh = r.io->allocate();
-    REQUIRE((fresh & 15u) == (id & 15u));
-    const std::vector<int> pulses = claimAfterCachedConfig(r, fresh);
-    REQUIRE(!pulses.empty());
-    CHECK(pulses[0] == 240);
+    REQUIRE(r.io->configCached(id));
+    CHECK_FALSE(r.io->retire(id, 1ms));   // no io cycle within the timeout: a zombie, still Retiring
+    REQUIRE(r.io->configCached(id));
+    r.run();                               // a late io cycle acknowledges; main has not freed the slot
+    CHECK_FALSE(r.io->isLive(id));
+    CHECK_FALSE(r.io->configCached(id));
   }
-  SUBCASE("retire acknowledged while running") {
+  SUBCASE("retire acknowledged while running (acknowledgement and freeSlot, end to end)") {
     Rig r;
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
@@ -723,19 +723,19 @@ TEST_CASE("io core: the cached ClockConfig is cleared by a retirement, a release
     REQUIRE(!pulses.empty());
     CHECK(pulses[0] == 240);
   }
-  SUBCASE("prepare") {
+  SUBCASE("prepare alone") {
     Rig r;
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
     r.run();
-    r.io->reclaim();
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    REQUIRE(r.io->configCached(id));
+    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // no reclaim first: only prepare's clear
     r.io->publishEpoch(kGen, kFrames);
     const std::vector<int> pulses = claimAfterCachedConfig(r, id);
     REQUIRE(!pulses.empty());
     CHECK(pulses[0] == 240);
   }
-  SUBCASE("release") {
+  SUBCASE("freeSlot, through release") {
     Rig r;
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
@@ -747,4 +747,45 @@ TEST_CASE("io core: the cached ClockConfig is cleared by a retirement, a release
     REQUIRE(!pulses.empty());
     CHECK(pulses[0] == 240);
   }
+}
+
+TEST_CASE("io core: a ClockConfig the anchor cannot map is applied at once, not dropped (host time too old)") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  const CycleInfo c0 = r.run();
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  std::vector<int> pulses = clockPulses(r, 10);   // the tick at 0, 5 ms
+  REQUIRE(pulses.size() == 1);
+  CHECK(pulses[0] == 240);
+  REQUIRE(r.io->clockOwner() == id);
+  // The producer recorded this 10 ms config as sent; its host time is older than the anchor's 8-cycle history.
+  Command cfg = clockConfig(id, 10.0, 0);
+  cfg.hostNanos = c0.cycleStartNanos + 10;
+  REQUIRE(r.io->renderRing(id).push(cfg));
+  pulses = clockPulses(r, 4);   // the tick at 6000 frames
+  REQUIRE(pulses.size() == 1);
+  CHECK(pulses[0] == 480);
+  CHECK(r.io->counters().unanchored == 0);
+}
+
+TEST_CASE("io core: a stale claim and a newer ClockConfig in one cycle with invalid timestamps: the ClockConfig wins") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  // Same cycle: main's claim built from the old 5 ms, the render thread's 20 ms config (recorded as sent). The
+  // cycle's timestamps are synthesised, so the anchor forgets every cycle and cannot map the config's hostNanos.
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  Command cfg = clockConfig(id, 20.0, 0);
+  cfg.hostNanos = r.nanos;
+  REQUIRE(r.io->renderRing(id).push(cfg));
+  r.run(false);
+  REQUIRE(r.io->clockOwner() == id);
+  // Later cycles are valid and carry only Transports.
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14);
+  REQUIRE(pulses.size() >= 2);
+  CHECK(pulses[0] == 960);   // 20 ms at 48 kHz, not the claim's bootstrap 5 ms (240)
+  CHECK(pulses[1] == 960);
+  CHECK(r.io->counters().unanchored == 0);
 }

@@ -1,35 +1,43 @@
 #pragma once
 // When a plug-in instance suspends its clock on the bridge and when it lifts that suspension: the decision logic of
-// ProcessBlock / OnActivate / OnIdle, host-independent so it can be unit-tested (bridge/tests/test_suspension_gate.cpp).
+// ProcessBlock and OnActivate, host-independent so it can be unit-tested (bridge/tests/test_suspension_gate.cpp).
 // The gate only decides; the caller performs the returned Action with Bridge::setSuspended(id, ...).
 //
 // Rules:
-//  - An offline block suspends (re-asserted on every offline block) and cancels a pending lift.
-//  - A deactivation suspends and cancels a pending lift.
-//  - An activation never lifts. It only records that the instance is active and that the next real-time block
-//    starts a new run. Live's export sequence is setActive(false) -> setupProcessing(kOffline) -> setActive(true):
-//    a lift at the activation would let the io thread run the clock on the last transport until the first offline
-//    block re-suspends.
-//  - The first real-time block of an activation, and the first real-time block after an offline block, raise a
-//    pending lift. The render thread never lifts by itself (a lift there and a concurrent deactivation would be two
-//    unordered stores to the same flag).
-//  - The idle tick (main thread, serialized with onActivate) lifts when a lift is pending and the instance is
-//    active. So the clock resumes after a deactivation or an export on the first real-time block plus one idle tick.
+//  - An offline block suspends (re-asserted on every offline block) and arms the next real-time block.
+//  - A deactivation suspends.
+//  - An activation never lifts. It only records that the instance is active and arms the next real-time block.
+//    Live's export sequence is setActive(false) -> setupProcessing(kOffline) -> setActive(true): a lift at the
+//    activation would let the io thread run the clock on the last transport until the first offline block
+//    re-suspends.
+//  - The first real-time block of an activation, and the first real-time block after an offline block, lift on the
+//    render thread, while the instance is active. A real-time block that arrives while the instance is inactive
+//    lifts nothing and leaves the next block armed. So the clock resumes on the first real-time block after an
+//    activation, a bypass or an export (VST3 and AU's offline toggle without an activation alike), with no idle
+//    tick: a re-activation while Live keeps playing (a buffer-size or sample-rate change) holds no Transport.
 //
-// Transition table (A = active, W = awaiting the first real-time block, P = lift pending; a new gate is A, !W, !P,
-// matching a bridge slot, which starts unsuspended):
-//   onActivate(true)    A = true,  W = true                    -> None
-//   onActivate(false)   A = false, P = false                   -> Suspend
-//   onBlock(offline)    W = true,  P = false                   -> Suspend
-//   onBlock(real time)  if W: W = false, P = true              -> None
-//   onIdle()            P' = P, P = false; P' && A             -> Lift, otherwise None
+// Transition table (A = active, W = awaiting the first real-time block; a new gate is A, !W, matching a bridge slot,
+// which starts unsuspended):
+//   onActivate(true)    A = true (seq_cst), W = true                       -> None
+//   onActivate(false)   A = false (seq_cst)                                -> Suspend
+//   onBlock(offline)    W = true                                           -> Suspend
+//   onBlock(real time)  if A (seq_cst load) and W exchanged true -> false  -> Lift, otherwise None
 //
-// Residual window, accepted: an idle tick that consumed the pending lift may store the lift just after a
-// concurrent offline block re-asserted the suspension (AU toggles offline rendering without a deactivation); the
-// next offline block re-asserts it again, so the clock may run for at most one block of an export in that race.
+// Performing a Lift (caller, render thread): setSuspended(id, false), then if (!active()) setSuspended(id, true).
+// Performing a deactivation (caller, main thread): onActivate(false) (stores A = false), then setSuspended(id, true),
+// in that order.
 //
-// Threads: onActivate() and onIdle() on the main thread (the caller serialises them); onBlock() on the render thread
-// (noexcept RB_NONBLOCKING: atomics only, no allocation); active() from any thread.
+// Ordering: IoCore::setSuspended stores with std::memory_order_seq_cst and A is seq_cst, so the render thread does
+// "store S=false; load A" and the main thread does "store A=false; store S=true". In the single total order of
+// seq_cst operations: if the render load reads A=true, it precedes the main store of A, which precedes the main
+// store S=true, which therefore follows the render store S=false in the modification order of S: final S=true. If
+// it reads A=false, the render thread stores S=true itself. Either way a deactivation concurrent with a lift leaves
+// the slot suspended. (The io thread's load of S may stay relaxed: it only needs eventual visibility.) The suspend
+// of an offline block and the lift of a real-time block both run on the render thread, one after the other, so
+// they never race; the only concurrent writer of S is the deactivation.
+//
+// Threads: onActivate() on the main thread; onBlock() on the render thread (noexcept RB_NONBLOCKING: atomics only,
+// no allocation); active() from any thread.
 #include <atomic>
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"
@@ -41,39 +49,31 @@ public:
   enum class Action : uint8_t { None = 0, Suspend, Lift };
 
   Action onActivate(bool active) noexcept {
-    active_.store(active, std::memory_order_relaxed);
+    active_.store(active, std::memory_order_seq_cst);
     if (active) {
       awaitingRealtime_.store(true, std::memory_order_relaxed);
-      return Action::None;   // never lifts: the first real-time block and the next idle tick do
+      return Action::None;   // never lifts: the first real-time block does
     }
-    liftPending_.store(false, std::memory_order_relaxed);
     return Action::Suspend;
   }
 
   Action onBlock(bool offline) noexcept RB_NONBLOCKING {
     if (offline) {
       awaitingRealtime_.store(true, std::memory_order_relaxed);
-      liftPending_.store(false, std::memory_order_relaxed);
       return Action::Suspend;
     }
-    if (awaitingRealtime_.load(std::memory_order_relaxed) && awaitingRealtime_.exchange(false, std::memory_order_relaxed))
-      liftPending_.store(true, std::memory_order_relaxed);
-    return Action::None;
-  }
-
-  Action onIdle() noexcept {
-    if (liftPending_.exchange(false, std::memory_order_relaxed) && active_.load(std::memory_order_relaxed))
+    // W stays set while inactive, so a block arriving while deactivated does not consume it.
+    if (awaitingRealtime_.load(std::memory_order_relaxed) && active_.load(std::memory_order_seq_cst) &&
+        awaitingRealtime_.exchange(false, std::memory_order_relaxed))
       return Action::Lift;
     return Action::None;
   }
 
-  bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_relaxed); }
-  bool liftPending() const noexcept RB_NONBLOCKING { return liftPending_.load(std::memory_order_relaxed); }   // diagnostics, tests
+  bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_seq_cst); }
 
 private:
   std::atomic<bool> active_{true};
   std::atomic<bool> awaitingRealtime_{false};   // the next real-time block starts a run (after an activation or an offline block)
-  std::atomic<bool> liftPending_{false};        // render -> idle
 };
 
 const char* suspensionActionName(SuspensionGate::Action a) noexcept;   // "none", "suspend", "lift" (logs, tests)

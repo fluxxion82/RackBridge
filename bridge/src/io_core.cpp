@@ -70,7 +70,9 @@ ControlRing& IoCore::controlRing(uint32_t id) noexcept {
 }
 
 void IoCore::setSuspended(uint32_t id, bool on) noexcept {
-  if (id != 0) slots_[slotIndex(id)].suspended.store(on, std::memory_order_relaxed);
+  // seq_cst: the plug-in's lift-then-recheck against a concurrent deactivation relies on it (suspension_gate.h).
+  // The io thread's load stays relaxed: it only needs eventual visibility.
+  if (id != 0) slots_[slotIndex(id)].suspended.store(on, std::memory_order_seq_cst);
 }
 
 IoCore::Counters IoCore::counters() const noexcept {
@@ -284,7 +286,18 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       int64_t due = c.dueSample;
       if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
-        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
+        if (!s) {
+          if (c.type == CommandType::ClockConfig) {
+            // Configuration is not timing-critical, and the producer already recorded it as sent: apply it now
+            // rather than leave the renderer on the old rate and width until a ClockPorts (not re-sent while the
+            // ports are clean) arrives.
+            c.dueSample = cycle.outputSample;
+            renderer_.applyNow(c);
+            continue;
+          }
+          unanchored_.fetch_add(1, std::memory_order_relaxed);   // no cycle yet, or too old to anchor honestly
+          continue;
+        }
         if (c.type == CommandType::Transport)
           renderOrder_.store(uint8_t(anchor_.hostRenderedBeforeUs(c.hostNanos) ? RenderOrder::AfterHost : RenderOrder::BeforeHost),
                              std::memory_order_relaxed);

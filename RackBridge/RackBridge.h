@@ -81,8 +81,8 @@ private:
   std::vector<std::pair<std::string, std::string>> mPortErrors;
   std::atomic<bool> mPortsDirty{true};
   std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
-  // When to suspend and lift this instance's clock (suspension_gate.h): OnActivate and OnIdle (main), ProcessBlock
-  // (render). An activation never lifts; the first real-time block raises a pending lift that OnIdle applies.
+  // When to suspend and lift this instance's clock (suspension_gate.h): OnActivate (main), ProcessBlock (render).
+  // An activation never lifts; the first real-time block lifts on the render thread and rechecks that it is active.
   rackbridge::bridge::SuspensionGate mGate;
   std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, clear the cycle offset and identity
   std::atomic<bool> mEditorOpen{false};

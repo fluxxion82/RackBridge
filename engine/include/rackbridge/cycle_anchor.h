@@ -15,8 +15,9 @@ struct CycleStamp {
 
 // No allocation.
 // Threads: onCycle(), sampleFor() and hostRenderedBeforeUs() are io-thread only (onCycle() once per
-// IOProc call, before draining the rings). reset() is main-thread only, and only while no IOProc
-// runs: before AudioDeviceStart or after AudioDeviceStop.
+// IOProc call, before draining the rings). reset() runs either on the io thread inside the render
+// callback (the bridge resets on a cycle with invalid timestamps, so a later block is never mapped to a
+// stale cycle) or on the main thread while no IOProc runs: before AudioDeviceStart or after AudioDeviceStop.
 class CycleAnchor {
 public:
   static constexpr size_t kHistory = 8;

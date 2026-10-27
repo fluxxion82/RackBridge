@@ -1,19 +1,23 @@
-// bridge_cli: hardware-in-the-loop checks for the CoreAudio client, against the real device.
+// bridge_cli: hardware-in-the-loop checks against the real device.
 //
 //   bridge_cli --list
-//   bridge_cli [--device NAME] --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8
-//   bridge_cli [--device NAME] --es5-chase [--seconds N]
-//   bridge_cli [--device NAME] --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]
+//   bridge_cli --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8
+//   bridge_cli --es5-chase [--seconds N]
+//   bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]
 //              [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]
 //   bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]
 //
-// The CLI drives a private Renderer straight from the client's render callback. Commands are made on
-// a timer thread, stamped with device samples from the published write head (dueSample = the latest
-// snapshot's sampleTime + 2 buffers, hostNanos = 0; never deviceSampleNow(), which lags the write head by
-// about buffer + safety offset) and handed to the io thread through an SpscRing. Default device: the first
-// whose name contains "Clarett". Ctrl-C (SIGINT, SIGTERM, SIGHUP) stops and, for the probe, restores the
-// buffer size.
+// --square, --es5-chase and --clock go through Bridge::shared(), exactly like a plug-in instance: attach, claim
+// the ports in the registry, requestHardware (device, channel map and trim from the studio config file, the
+// process-wide hardware lock), ClockPorts on the control ring (main thread), then commands on the render ring
+// from a producer thread. Commands are stamped with device samples from the write head (dueSample =
+// sampleTime + 2 * frames of one write-head read, hostNanos = 0; never deviceSampleNow(), which lags the write head by about
+// buffer + safety offset) and the bridge's current generation. On exit the instance detaches: the io thread
+// retires it (its clock and gates drop), and the bridge presents silence before it stops the device.
+// --list and --probe-buffer-size stay standalone (their own CoreAudioClient, no bridge, no lock). Ctrl-C
+// (SIGINT, SIGTERM, SIGHUP) stops cleanly and, for the probe, restores the buffer size.
 #include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -23,10 +27,13 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/timing.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
+#include "rackbridge/port_registry.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/renderer.h"
 #include "rackbridge/spsc_ring.h"
@@ -44,7 +51,8 @@ enum class Mode { None, List, Square, Es5Chase, ClockRun, ProbeBuffer };
 
 struct Options {
   Mode mode{Mode::None};
-  std::string device{"Clarett"};
+  std::string device{"Clarett"};   // --probe-buffer-size only; the bridge modes use the config's deviceName
+  bool deviceGiven{false};
   double seconds{0};             // 0 = until Ctrl-C (probe: 3 s after the change)
   int squareOut{1};
   double hz{1.0};
@@ -70,14 +78,16 @@ void usage() {
   std::fprintf(stderr,
                "usage:\n"
                "  bridge_cli --list\n"
-               "  bridge_cli [--device NAME] --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8\n"
-               "  bridge_cli [--device NAME] --es5-chase [--seconds N]\n"
-               "  bridge_cli [--device NAME] --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]\n"
+               "  bridge_cli --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8\n"
+               "  bridge_cli --es5-chase [--seconds N]\n"
+               "  bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]\n"
                "             [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]\n"
                "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
                "             changes the device buffer size for 3 s (or N), logs mSampleTime, restores it;\n"
                "             refuses while another process runs the device unless --force\n"
-               "  --seconds N: N >= 0.5; without it, runs until Ctrl-C (the probe: 3 s after the change)\n");
+               "  --seconds N: N >= 0.5; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
+               "  --square, --es5-chase and --clock run on the bridge: device, channel map and trim come from\n"
+               "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR)\n");
 }
 
 std::optional<ClockRate> parseRate(const std::string& s) {
@@ -112,7 +122,7 @@ bool parse(int argc, char** argv, Options& o) {
     };
     if (a == "--list") o.mode = Mode::List;
     else if (a == "--help" || a == "-h") return false;
-    else if (a == "--device") { if (!need(1)) return false; o.device = argv[++i]; }
+    else if (a == "--device") { if (!need(1)) return false; o.device = argv[++i]; o.deviceGiven = true; }
     else if (a == "--seconds") {
       if (!need(1)) return false;
       ++i;
@@ -153,6 +163,10 @@ bool parse(int argc, char** argv, Options& o) {
       if (o.probeFrames == 0) { std::fprintf(stderr, "--probe-buffer-size needs a frame count\n"); return false; }
     }
     else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return false; }
+  }
+  if (o.mode == Mode::ClockRun && (o.clockPort == o.runPort || o.clockPort == o.resetPort || o.runPort == o.resetPort)) {
+    std::fprintf(stderr, "--clock-port, --run-port and --reset-port must be three different ports\n");
+    return false;
   }
   return o.mode != Mode::None;
 }
@@ -214,16 +228,6 @@ struct Session {
   }
 };
 
-void printStatus(Session& s, double t, uint64_t& lastCycles) {
-  const uint64_t cyc = s.client.cycles();
-  const auto st = s.renderer.stats();
-  std::printf("t=%5.1fs cycles=%llu (+%llu) bad=%u late=%u lateAnchors=%u dropped=%u overloads=%u pushFail=%u jumps=%u state=%s\n", t,
-              (unsigned long long)cyc, (unsigned long long)(cyc - lastCycles), s.client.badCycles(), st.late, st.lateAnchors,
-              st.dropped, s.client.overloads(), s.pushFailures.load(), s.jumps.load(), stateName(s.client.state()));
-  std::fflush(stdout);
-  lastCycles = cyc;
-}
-
 void printTiming(const CoreAudioClient& c) {
   const DeviceTiming t = c.deviceTiming();
   std::printf("timing: rate=%.0f buffer=%u safetyOffset=%u outputLatency=%u generation=%u\n", t.sampleRate, t.bufferFrames,
@@ -231,47 +235,70 @@ void printTiming(const CoreAudioClient& c) {
   std::fflush(stdout);
 }
 
+// Waits on the main thread's run loop, so blocks the bridge posts to the main queue (client state changes) run here.
 bool sleepUnless(Clock::time_point until) {
   while (!gStop.load()) {
     const auto now = Clock::now();
     if (now >= until) return true;
-    std::this_thread::sleep_for(std::min<Clock::duration>(until - now, std::chrono::milliseconds(10)));
+    const double left = std::chrono::duration<double>(std::min<Clock::duration>(until - now, std::chrono::milliseconds(10))).count();
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, true);
   }
   return false;
 }
 
-Command baseCommand(CommandType type, const Session& s) {
+const char* claimResultName(ClaimResult r) {
+  switch (r) {
+    case ClaimResult::Ok: return "ok";
+    case ClaimResult::Taken: return "taken";
+    case ClaimResult::Reserved: return "reserved";
+    case ClaimResult::Invalid: return "invalid";
+  }
+  return "?";
+}
+
+void printBridgeStatus(Bridge& b, double t, uint64_t& lastCycles) {
+  const BridgeStatus st = b.status();
+  const auto now = b.deviceSampleNow();   // diagnostics only
+  std::printf("t=%5.1fs cycles=%llu (+%llu) bad=%u late=%u lateAnchors=%u dropped=%u overloads=%u pushFailures=%u zombies=%u "
+              "rejected=%u order=%s owner=%u gen=%u buffer=%u now=%lld state=%s%s%s\n",
+              t, (unsigned long long)st.cycles, (unsigned long long)(st.cycles - lastCycles), st.badCycles, st.late, st.lateAnchors,
+              st.dropped, st.overloads, st.pushFailures, st.zombies, st.rejected, renderOrderName(st.renderOrder), st.clockOwner,
+              st.generation, st.bufferFrames, now ? (long long)*now : -1LL, clientStateName(st.state), st.error.empty() ? "" : " error: ",
+              st.error.c_str());
+  std::fflush(stdout);
+  lastCycles = st.cycles;
+}
+
+// A command for the render ring, stamped two buffers past the write head of the bridge's current timeline, from one
+// snapshot read (sampleTime and that cycle's frames, never epoch().bufferFrames, which a buffer-size listener updates
+// later than the IOProc sees the change). The next cycle covers [head + B, head + 2B), so head + 2B is at least one
+// whole buffer ahead of anything rendered: never late unless this thread stalls for over a buffer. nullopt (skip this
+// step) while the bridge is not running, before its first cycle, or with an empty cycle.
+std::optional<Command> stamped(const Bridge& b, CommandType type) {
+  const uint32_t gen = b.generation();
+  const auto head = b.writeHead();
+  if (gen == 0 || !head) return std::nullopt;
   Command c;
   c.type = type;
-  c.instanceId = 1;
-  c.generation = s.client.generation();
+  c.generation = gen;   // a restart between the two reads only gets the command dropped on the io thread
+  c.dueSample = head->sampleTime + 2 * int64_t(head->frames);
   return c;
 }
 
-// The due sample for a command made now: two buffers past the write head the IOProc published last. The
-// snapshot's sampleTime is frame 0 of the buffer already written, so the next cycle covers
-// [sampleTime + B, sampleTime + 2B) and sampleTime + 2B is at least one whole buffer ahead of anything
-// rendered: never late unless this thread stalls for over a buffer. nullopt until the IOProc has published.
-std::optional<int64_t> dueFromWriteHead(const Session& s) {
-  TimingSnapshot snap;
-  if (!s.client.tryTiming(snap) || !snap.valid) return std::nullopt;
-  return snap.sampleTime + 2 * int64_t(s.client.deviceTiming().bufferFrames);
-}
-
-// Producer thread body for --square / --es5-chase / --clock.
-void produce(Session& s, const Options& o, std::atomic<bool>& run, double sampleRate) {
+// Producer thread body for --square / --es5-chase / --clock: the only pusher on this instance's render ring.
+void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
+  RenderRing& ring = b.renderRing(id);
+  auto push = [&](const Command& c) { if (!ring.push(c)) b.countPushFailure(id); };
   auto next = Clock::now();
   if (o.mode == Mode::Square) {
     const auto half = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.5 / o.hz));
     bool high = false;
     while (run.load()) {
-      if (const auto due = dueFromWriteHead(s)) {
+      if (auto c = stamped(b, CommandType::SetCv)) {
         high = !high;
-        Command c = baseCommand(CommandType::SetCv, s);
-        c.port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
-        c.value = high ? o.amp : -o.amp;
-        c.dueSample = *due;
-        s.push(c);
+        c->port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
+        c->value = high ? o.amp : -o.amp;
+        push(*c);
       }
       next += half;
       std::this_thread::sleep_until(next);
@@ -279,38 +306,31 @@ void produce(Session& s, const Options& o, std::atomic<bool>& run, double sample
   } else if (o.mode == Mode::Es5Chase) {
     int step = 0;
     while (run.load()) {
-      if (const auto due = dueFromWriteHead(s)) {
-        Command off = baseCommand(CommandType::SetGate, s);
-        off.port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
-        off.value = 0.f;
-        off.dueSample = *due;
-        Command on = off;
+      if (auto off = stamped(b, CommandType::SetGate)) {
+        off->port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
+        off->value = 0.f;
+        Command on = *off;
         on.port = PortId{PortKind::Es5Gate, uint8_t(step % 8 + 1)};
         on.value = 1.f;
-        s.push(off);
-        s.push(on);
+        push(*off);
+        push(on);
         ++step;
       }
       next += std::chrono::milliseconds(250);   // 4 steps per second, as the spike
       std::this_thread::sleep_until(next);
     }
   } else if (o.mode == Mode::ClockRun) {
-    Command ports = baseCommand(CommandType::ClockPorts, s);
-    ports.flags = 7;
-    ports.rate = o.rate;
-    ports.port = o.clockPort;
-    ports.port2 = o.runPort;
-    ports.port3 = o.resetPort;
-    ports.pulseWidthMs = 5.0;
-    s.push(ports);
+    uint32_t rateGen = 0;
+    double sampleRate = 0;
     while (run.load()) {
-      if (const auto due = dueFromWriteHead(s)) {
-        Command t = baseCommand(CommandType::Transport, s);
-        t.running = 1;
-        t.tempo = o.bpm;
-        t.dueSample = *due;
-        t.ppq = double(t.dueSample) / sampleRate * o.bpm / 60.0;
-        s.push(t);
+      if (auto t = stamped(b, CommandType::Transport)) {
+        if (t->generation != rateGen) { sampleRate = b.status().sampleRate; rateGen = t->generation; }   // a restart may change the rate
+        if (sampleRate > 0) {
+          t->running = 1;
+          t->tempo = o.bpm;
+          t->ppq = double(t->dueSample) / sampleRate * o.bpm / 60.0;   // synthetic: the beat follows the device timeline
+          push(*t);
+        }
       }
       next += std::chrono::milliseconds(10);
       std::this_thread::sleep_until(next);
@@ -318,49 +338,120 @@ void produce(Session& s, const Options& o, std::atomic<bool>& run, double sample
   }
 }
 
-// Leave the outputs low before the IOProc goes away.
-void quiesce(Session& s, const Options& o) {
-  const auto due = dueFromWriteHead(s);   // deadlines: stamped like the rest, never late
-  if (!due) return;
-  if (o.mode == Mode::ClockRun) {
-    // The io thread applies ClockPorts at once (applyNow) but queues the Transport, so the release below
-    // frees the clock and drops its gates first; the stop Transport then comes from a non-owner and is
-    // ignored (no late anchor either). Outcome: clock, run and reset low from the next buffer.
-    Command t = baseCommand(CommandType::Transport, s);
-    t.running = 0;
-    t.tempo = o.bpm;
-    t.dueSample = 0;
-    s.push(t);
-    Command free = baseCommand(CommandType::ClockPorts, s);
-    free.flags = 0;    // releases the clock and drops its gates
-    s.push(free);
-  } else if (o.mode == Mode::Square) {
-    Command c = baseCommand(CommandType::SetCv, s);
-    c.port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
-    c.value = 0.f;
-    c.dueSample = *due;
-    s.push(c);
-  } else if (o.mode == Mode::Es5Chase) {
-    for (uint8_t g = 1; g <= 8; ++g) {
-      Command c = baseCommand(CommandType::SetGate, s);
-      c.port = PortId{PortKind::Es5Gate, g};
-      c.value = 0.f;
-      c.dueSample = *due;
-      s.push(c);
-    }
-  }
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+// Main thread: the clock's ports on the control ring, for the bridge's current generation.
+bool pushClockPorts(Bridge& b, uint32_t id, const Options& o) {
+  Command ports;
+  ports.type = CommandType::ClockPorts;
+  ports.generation = b.generation();
+  ports.flags = 7;
+  ports.rate = o.rate;
+  ports.port = o.clockPort;
+  ports.port2 = o.runPort;
+  ports.port3 = o.resetPort;
+  ports.pulseWidthMs = 5.0;
+  if (ports.generation == 0) return false;
+  if (!b.controlRing(id).push(ports)) { b.countPushFailure(id); return false; }
+  return true;
 }
 
-bool startSession(Session& s, const DeviceInfo& dev, const Options& o, double& sampleRate) {
+int runOnBridge(const Options& o) {
+  const auto configDir = ConfigStore::defaultDir();
+  Bridge& b = Bridge::shared();
+  const StudioConfig cfg = b.config();
+  if (o.deviceGiven && o.device != cfg.deviceName) {
+    std::fprintf(stderr, "--device applies to --probe-buffer-size only; the bridge uses deviceName '%s' from %s\n", cfg.deviceName.c_str(),
+                 (configDir / "config.json").c_str());
+    return 2;
+  }
+  std::printf("config: %s  device='%s' es5Enabled=%d trimMs=%.2f\n", (configDir / "config.json").c_str(), cfg.deviceName.c_str(),
+              int(cfg.es5Enabled), cfg.trimMs);
+  std::fflush(stdout);
+
+  const uint32_t id = b.attach();
+  if (id == 0) { std::fprintf(stderr, "attach failed: %s\n", b.status().error.c_str()); return 1; }
+
+  struct Want { PortId port; const char* signal; };
+  std::vector<Want> wants;
+  const char* role = "cv";
+  if (o.mode == Mode::ClockRun) {
+    role = "clock";
+    wants = {{o.clockPort, "clock"}, {o.runPort, "run"}, {o.resetPort, "reset"}};
+  } else if (o.mode == Mode::Square) {
+    wants = {{PortId{PortKind::Es8Out, uint8_t(o.squareOut)}, "square"}};
+  } else {
+    role = "gates";
+    for (uint8_t g = 1; g <= 8; ++g) wants.push_back({PortId{PortKind::Es5Gate, g}, "chase"});
+  }
+  for (const Want& w : wants) {
+    std::string why;
+    const ClaimResult r = b.withRegistry([&](PortRegistry& reg) {
+      const ClaimResult res = reg.claim(w.port, Claim{id, "bridge_cli", role, w.signal});
+      if (res == ClaimResult::Reserved) why = reg.reservedReason(w.port).value_or("");
+      if (res == ClaimResult::Taken) why = reg.owner(w.port) ? reg.owner(w.port)->label : "";
+      return res;
+    });
+    if (r != ClaimResult::Ok) {
+      std::fprintf(stderr, "claim %s failed: %s%s%s\n", portName(w.port).c_str(), claimResultName(r), why.empty() ? "" : ": ", why.c_str());
+      b.detach(id);
+      return 1;
+    }
+  }
+
+  b.requestHardware(id);
+  const BridgeStatus st0 = b.status();
+  if (st0.state != ClientState::Running) {
+    std::fprintf(stderr, "bridge: %s: %s\n", clientStateName(st0.state), st0.error.c_str());
+    b.detach(id);
+    std::printf("stopped (nothing driven)\n");
+    return 1;
+  }
+  std::printf("bridge: device '%s' rate=%.0f buffer=%u generation=%u instance=%u\n", st0.deviceName.c_str(), st0.sampleRate,
+              st0.bufferFrames, st0.generation, id);
+  if (o.mode == Mode::ClockRun)
+    std::printf("clock: %.1f BPM, ports %s/%s/%s\n", o.bpm, portName(o.clockPort).c_str(), portName(o.runPort).c_str(), portName(o.resetPort).c_str());
+  else if (o.mode == Mode::Square)
+    std::printf("square: es8.out%d %.2f Hz amp %.2f\n", o.squareOut, o.hz, double(o.amp));
+  else
+    std::printf("es5-chase: es5.gate1..8 at 4 steps/s\n");
+  std::fflush(stdout);
+
+  uint32_t portsGen = 0;
+  if (o.mode == Mode::ClockRun && pushClockPorts(b, id, o)) portsGen = b.generation();
+
+  std::atomic<bool> run{true};
+  std::thread producer([&] { produce(b, id, o, run); });
+  const auto t0 = Clock::now();
+  uint64_t lastCycles = 0;
+  int ret = 0;
+  for (int sec = 1; o.seconds <= 0 || sec <= int(o.seconds + 0.5); ++sec) {
+    if (!sleepUnless(t0 + std::chrono::seconds(sec))) break;
+    // A restart (sample-rate change) publishes a new generation: re-send the ports, as a plug-in instance does.
+    if (o.mode == Mode::ClockRun && b.generation() != 0 && b.generation() != portsGen && pushClockPorts(b, id, o)) portsGen = b.generation();
+    printBridgeStatus(b, sec, lastCycles);
+    const BridgeStatus st = b.status();
+    if (st.state != ClientState::Running) {
+      std::fprintf(stderr, "bridge left running: %s\n", st.error.c_str());
+      ret = 1;
+      break;
+    }
+  }
+  run.store(false);
+  producer.join();
+  b.detach(id);   // retire on the io thread (clock and gates drop), present silence, stop the device, release the lock
+  printBridgeStatus(b, std::chrono::duration<double>(Clock::now() - t0).count(), lastCycles);
+  std::printf("stopped\n");
+  return ret;
+}
+
+// The probe's own client and renderer (no bridge, no lock).
+bool startSession(Session& s, const DeviceInfo& dev, double& sampleRate) {
   Float64 sr = 0;
   if (OSStatus st = getDeviceProp(dev.id, kAudioDevicePropertyNominalSampleRate, sr); st != noErr) {
     std::fprintf(stderr, "could not read the sample rate (status %d)\n", int(st));
     return false;
   }
   StudioConfig cfg;   // the default studio map: ES-8 outs 1..8 on device outs 11..18, ES-5 on ES-8 out 7
-  HardwareMap map = cfg.hardwareMap();
-  if (o.mode == Mode::Square && o.squareOut == 7) map.es5Enabled = false;   // out 7 carries the square, not ES-5 data
+  const HardwareMap map = cfg.hardwareMap();
   for (int ch : map.es8OutChannel)
     if (ch >= int(dev.outputChannels)) std::fprintf(stderr, "warning: device has %u outputs; mapped channel %d is missing\n", dev.outputChannels, ch + 1);
   s.renderer.setHardwareMap(map);
@@ -386,41 +477,6 @@ bool startSession(Session& s, const DeviceInfo& dev, const Options& o, double& s
   std::printf("device: [%u] %s  outs=%u\n", dev.id, dev.name.c_str(), dev.outputChannels);
   printTiming(s.client);
   return true;
-}
-
-int runOutputs(const DeviceInfo& dev, const Options& o) {
-  Session s;
-  double sr = 0;
-  if (!startSession(s, dev, o, sr)) return 1;
-  if (o.mode == Mode::ClockRun)
-    std::printf("clock: %.1f BPM, ports %s/%s/%s\n", o.bpm, portName(o.clockPort).c_str(), portName(o.runPort).c_str(), portName(o.resetPort).c_str());
-  else if (o.mode == Mode::Square)
-    std::printf("square: es8.out%d %.2f Hz amp %.2f\n", o.squareOut, o.hz, double(o.amp));
-  else
-    std::printf("es5-chase: es5.gate1..8 at 4 steps/s\n");
-  std::fflush(stdout);
-
-  std::atomic<bool> run{true};
-  std::thread producer([&] { produce(s, o, run, sr); });
-  const auto t0 = Clock::now();
-  uint64_t lastCycles = 0;
-  int ret = 0;
-  for (int sec = 1; o.seconds <= 0 || sec <= int(o.seconds + 0.5); ++sec) {
-    if (!sleepUnless(t0 + std::chrono::seconds(sec))) break;
-    printStatus(s, sec, lastCycles);
-    if (s.client.state() != ClientState::Running) {
-      std::fprintf(stderr, "client left Running: %s\n", s.client.lastError().c_str());
-      ret = 1;
-      break;
-    }
-  }
-  run.store(false);
-  producer.join();
-  if (s.client.state() == ClientState::Running) quiesce(s, o);
-  s.client.stop();
-  printStatus(s, std::chrono::duration<double>(Clock::now() - t0).count(), lastCycles);
-  std::printf("stopped\n");
-  return ret;
 }
 
 // Does a buffer-size change restart the device's sample timeline? Logs mSampleTime around the change.
@@ -463,7 +519,7 @@ int probeBufferSize(const DeviceInfo& dev, const Options& o) {
 
   Session s;
   double sr = 0;
-  if (!startSession(s, dev, o, sr)) return 1;
+  if (!startSession(s, dev, sr)) return 1;
   const auto t0 = Clock::now();
   auto log = [&](const char* phase) {
     TimingSnapshot snap;
@@ -512,9 +568,9 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
   std::signal(SIGHUP, onSignal);   // a closed terminal: still stop cleanly and restore the buffer size
+  if (o.mode != Mode::ProbeBuffer) return runOnBridge(o);
   const auto devs = listOutputDevices();
   const auto dev = findDevice(devs, o.device);
   if (!dev) { std::fprintf(stderr, "no output device matching '%s' (see --list)\n", o.device.c_str()); return 1; }
-  if (o.mode == Mode::ProbeBuffer) return probeBufferSize(*dev, o);
-  return runOutputs(*dev, o);
+  return probeBufferSize(*dev, o);
 }

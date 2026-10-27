@@ -30,8 +30,9 @@ struct IoCycleResult {
 // One IO cycle, in the plan's order:
 //  1. Timestamps. Valid when inOutputTime has sample and host time, a finite mSampleTime with |x| < 4e18,
 //     inNow has host time, and (when kAudioTimeStampRateScalarValid is set) a finite positive mRateScalar
-//     (1.0 when the flag is absent). Valid: publish {generation, mSampleTime, host nanos, sampleRate, scalar}.
-//     Invalid: bad, nothing published, outputSample synthesised as lastSample + lastFrames.
+//     (1.0 when the flag is absent). Valid: publish {generation, mSampleTime, frames, host nanos, sampleRate, scalar}
+//     in one seqlock write once step 2 has counted the frames (the HAL's count, unclamped; 0 without a buffer with
+//     channels), before rendering. Invalid: bad, nothing published, outputSample synthesised as lastSample + lastFrames.
 //  2. Buffers. A null or empty buffer list renders nothing and is bad. Frames come from the first buffer with
 //     channels (floor on a byte size that is not a whole number of frames: bad), clamped to the capacity (bad).
 //     Zero frames: bad, no render.

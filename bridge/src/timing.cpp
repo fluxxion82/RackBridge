@@ -33,6 +33,7 @@ void TimingSeqLock::store(const TimingSnapshot& s) noexcept RB_NONBLOCKING {
   valid_.store(s.valid ? 1u : 0u, std::memory_order_relaxed);
   generation_.store(s.generation, std::memory_order_relaxed);
   sampleTime_.store(s.sampleTime, std::memory_order_relaxed);
+  frames_.store(s.frames, std::memory_order_relaxed);
   hostNanos_.store(s.hostNanos, std::memory_order_relaxed);
   sampleRateBits_.store(bits(s.sampleRate), std::memory_order_relaxed);
   rateScalarBits_.store(bits(s.rateScalar), std::memory_order_relaxed);
@@ -46,6 +47,7 @@ void TimingSeqLock::invalidate(uint32_t generation) {
   // The caller owns the writer role, so nothing can be mid-write: plain relaxed loads give a consistent snapshot.
   TimingSnapshot s;
   s.sampleTime = sampleTime_.load(std::memory_order_relaxed);
+  s.frames = frames_.load(std::memory_order_relaxed);
   s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
   s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
   s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));
@@ -62,6 +64,7 @@ bool TimingSeqLock::tryRead(TimingSnapshot& out, int maxSpins) const {
     s.valid = valid_.load(std::memory_order_relaxed) != 0;
     s.generation = generation_.load(std::memory_order_relaxed);
     s.sampleTime = sampleTime_.load(std::memory_order_relaxed);
+    s.frames = frames_.load(std::memory_order_relaxed);
     s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
     s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
     s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));

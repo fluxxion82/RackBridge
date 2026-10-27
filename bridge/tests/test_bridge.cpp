@@ -1,0 +1,209 @@
+// The bridge singleton without hardware: RACKBRIDGE_NO_DEVICE=1 is set before the first Bridge::shared() in this
+// binary (every test here goes through noDeviceBridge(); no other test file touches the singleton), and its
+// config lives in a temporary directory, so these tests never open a device and never touch the user's config.
+#include "doctest/doctest.h"
+#include "rackbridge/bridge/bridge.h"
+#include <cstdlib>
+#include <filesystem>
+#include <set>
+#include <vector>
+using namespace rackbridge;
+using namespace rackbridge::bridge;
+
+static Bridge& noDeviceBridge() {
+  static const std::filesystem::path dir = [] {
+    const auto d = std::filesystem::temp_directory_path() / "rackbridge-test-bridge";
+    std::filesystem::remove_all(d);
+    return d;
+  }();
+  setenv("RACKBRIDGE_NO_DEVICE", "1", 1);
+  setenv("RACKBRIDGE_CONFIG_DIR", dir.c_str(), 1);
+  return Bridge::shared();
+}
+
+TEST_CASE("RACKBRIDGE_NO_DEVICE: attach, requestHardware and detach work and no hardware is opened") {
+  Bridge& b = noDeviceBridge();
+  CHECK(b.devices().empty());   // not even enumerated
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  CHECK(b.status().instances >= 1);
+  b.requestHardware(id);
+  const BridgeStatus s = b.status();
+  CHECK(s.state == ClientState::Error);
+  CHECK(s.error == "device disabled by RACKBRIDGE_NO_DEVICE");
+  CHECK(s.generation == 0);
+  CHECK(s.bufferFrames == 0);
+  CHECK(b.epoch().generation == 0);
+  CHECK(b.epoch().bufferFrames == 0);
+  CHECK_FALSE(b.writeHead().has_value());
+  CHECK_FALSE(b.deviceSampleNow().has_value());
+  b.detach(id);
+  CHECK(b.status().state == ClientState::Error);   // still says why there is no hardware
+  b.restart();                                       // stop + start on the configured device: still refused
+  CHECK(b.status().error == "device disabled by RACKBRIDGE_NO_DEVICE");
+}
+
+TEST_CASE("id 0 is inert everywhere") {
+  Bridge& b = noDeviceBridge();
+  const int before = b.status().instances;
+  b.requestHardware(0);
+  b.setSuspended(0, true);
+  b.detach(0);
+  CHECK(b.status().instances == before);
+}
+
+TEST_CASE("ids are unique and never reused across attach and detach") {
+  Bridge& b = noDeviceBridge();
+  std::set<uint32_t> seen;
+  for (int i = 0; i < 100; ++i) {
+    const uint32_t id = b.attach();
+    REQUIRE(id != 0);
+    CHECK(seen.insert(id).second);
+    b.detach(id);
+    b.detach(id);   // a second detach of the same id is ignored
+  }
+  // Interleaved: two live at once.
+  const uint32_t a = b.attach(), c = b.attach();
+  CHECK(a != c);
+  CHECK((a & 15u) != (c & 15u));   // different slots
+  CHECK(seen.count(a) == 0);
+  CHECK(seen.count(c) == 0);
+  b.detach(a);
+  const uint32_t d = b.attach();   // reuses a's slot, never a's id
+  CHECK((d & 15u) == (a & 15u));
+  CHECK(d != a);
+  b.detach(c);
+  b.detach(d);
+}
+
+TEST_CASE("sixteen instances at most; the seventeenth gets 0 and a reason") {
+  Bridge& b = noDeviceBridge();
+  std::vector<uint32_t> ids;
+  for (int i = 0; i < Bridge::kMaxInstances; ++i) {
+    const uint32_t id = b.attach();
+    REQUIRE(id != 0);
+    ids.push_back(id);
+  }
+  CHECK(b.attach() == 0);
+  CHECK(b.status().error == "no free instance slot (16 at most)");
+  CHECK(b.status().instances == Bridge::kMaxInstances);
+  for (uint32_t id : ids) b.detach(id);
+  CHECK(b.status().instances == 0);
+  const uint32_t id = b.attach();
+  CHECK(id != 0);
+  CHECK(b.status().error != "no free instance slot (16 at most)");   // a successful attach clears that reason
+  b.detach(id);
+}
+
+TEST_CASE("detaching while stopped drops what the instance queued") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  Command c;
+  c.type = CommandType::SetGate;
+  REQUIRE(b.renderRing(id).push(c));
+  REQUIRE(b.controlRing(id).push(c));
+  b.detach(id);
+  const uint32_t next = b.attach();
+  REQUIRE((next & 15u) == (id & 15u));
+  CHECK(b.renderRing(next).empty());
+  CHECK(b.controlRing(next).empty());
+  b.detach(next);
+}
+
+TEST_CASE("status is a copy, and detach releases the instance's claims") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  const PortId gate4{PortKind::Es5Gate, 4};
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(gate4, Claim{id, "test", "clock", "clock"}); }) == ClaimResult::Ok);
+  BridgeStatus s = b.status();
+  s.instances = 99;
+  s.error = "scribbled";
+  CHECK(b.status().instances != 99);
+  CHECK(b.status().error != "scribbled");
+  b.detach(id);
+  CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.owner(gate4); }).has_value());
+}
+
+TEST_CASE("reservations follow es5Enabled and evictions are reported") {
+  Bridge& b = noDeviceBridge();
+  const PortId out7{PortKind::Es8Out, 7}, gate1{PortKind::Es5Gate, 1};
+  StudioConfig cfg = b.config();
+  REQUIRE(cfg.es5Enabled);
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }) == std::optional<std::string>("ES-5 data"));
+  CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }).has_value());
+
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(gate1, Claim{id, "Clock 1", "clock", "clock"}); }) == ClaimResult::Ok);
+  const uint32_t evictedBefore = b.status().evicted;
+
+  cfg.es5Enabled = false;
+  b.setConfig(cfg);
+  BridgeStatus s = b.status();
+  CHECK(s.evicted == evictedBefore + 1);
+  REQUIRE(s.lastEviction.has_value());
+  CHECK(s.lastEviction->port == gate1);
+  CHECK(s.lastEviction->instanceId == id);
+  CHECK(s.lastEviction->label == "Clock 1");
+  CHECK(s.lastEviction->reason == "ES-5 disabled");
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }) == std::optional<std::string>("ES-5 disabled"));
+  CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }).has_value());
+  CHECK_FALSE(b.config().es5Enabled);
+  CHECK(ConfigStore(ConfigStore::defaultDir()).load().es5Enabled == false);   // saved
+
+  cfg.es5Enabled = true;
+  b.setConfig(cfg);
+  CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }).has_value());
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }) == std::optional<std::string>("ES-5 data"));
+  CHECK(b.status().evicted == evictedBefore + 1);   // nothing was claimed on out 7
+  b.detach(id);
+}
+
+TEST_CASE("hardware map validation rejects aliases, missing channels and an unmapped ES-5 output") {
+  StudioConfig c;
+  CHECK(hardwareMapError(c.hardwareMap(), 18).empty());
+  CHECK_FALSE(hardwareMapError(c.hardwareMap(), 10).empty());        // default 11..18 on a 10-output device
+  c.es8OutDeviceChannels = {{1, 2, 3, 4, 5, 6, 7, 1}};
+  CHECK(hardwareMapError(c.hardwareMap(), 18).find("twice") != std::string::npos);
+  HardwareMap m;                                                      // nothing mapped
+  m.es5Enabled = false;
+  CHECK(hardwareMapError(m, 2).empty());
+  m.es8OutChannel[0] = 0;
+  CHECK(hardwareMapError(m, 2).empty());
+  m.es5Enabled = true;                                                // ES-5 data needs ES-8 out 7
+  CHECK_FALSE(hardwareMapError(m, 2).empty());
+  m.es8OutChannel[6] = 1;
+  CHECK(hardwareMapError(m, 2).empty());
+  m.es8OutChannel[6] = -5;
+  CHECK_FALSE(hardwareMapError(m, 2).empty());
+}
+
+TEST_CASE("clock ports must be distinct where flagged; PortId{} is es8.out1, not 'no port'") {
+  Command c;
+  c.type = CommandType::ClockPorts;
+  c.flags = 7;
+  c.port = PortId{PortKind::Es5Gate, 1};
+  c.port2 = PortId{PortKind::Es5Gate, 2};
+  c.port3 = PortId{PortKind::Es5Gate, 3};
+  CHECK(clockPortsValid(c));
+  c.port2 = c.port;
+  CHECK_FALSE(clockPortsValid(c));
+  c.flags = 5;                       // run not used: its value does not matter
+  CHECK(clockPortsValid(c));
+  c.port3 = c.port;
+  CHECK_FALSE(clockPortsValid(c));
+  Command d;
+  d.type = CommandType::ClockPorts;
+  d.flags = 3;                       // clock = PortId{} = es8.out1, run = es8.out1 too: an alias
+  CHECK_FALSE(clockPortsValid(d));
+  d.port2 = PortId{PortKind::Es8Out, 2};
+  CHECK(clockPortsValid(d));
+  d.port2 = PortId{PortKind::Es8Out, 9};   // not a port
+  CHECK_FALSE(clockPortsValid(d));
+  d.flags = 0;                       // a release carries no ports
+  CHECK(clockPortsValid(d));
+  d.flags = 8;                       // unknown bits
+  CHECK_FALSE(clockPortsValid(d));
+}

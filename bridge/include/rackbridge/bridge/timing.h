@@ -9,6 +9,9 @@ struct TimingSnapshot {
   bool valid{false};          // false until the IOProc has published once since the last (re)start
   uint32_t generation{0};     // set by every invalidate(); a device restart changes the sample timeline
   int64_t sampleTime{0};      // inOutputTime.mSampleTime of the latest IOProc cycle
+  uint32_t frames{0};         // that cycle's frame count as the HAL gave it (unclamped; 0 when the buffer list had none).
+                              // Published with sampleTime in one write, so sampleTime + 2 * frames is one consistent read:
+                              // deadlines never mix it with a buffer size a listener republishes later.
   uint64_t hostNanos{0};      // its mHostTime converted to nanoseconds
   double sampleRate{48000.0};
   double rateScalar{1.0};     // AudioTimeStamp.mRateScalar (1.0 when not valid)
@@ -46,6 +49,7 @@ private:
   std::atomic<uint32_t> valid_{0};
   std::atomic<uint32_t> generation_{0};
   std::atomic<int64_t> sampleTime_{0};
+  std::atomic<uint32_t> frames_{0};
   std::atomic<uint64_t> hostNanos_{0};
   std::atomic<uint64_t> sampleRateBits_{0};   // double bits
   std::atomic<uint64_t> rateScalarBits_{0};   // double bits

@@ -28,6 +28,7 @@ TEST_CASE("io cycle: a valid cycle publishes, renders and interleaves in buffer 
   CHECK(s.valid);
   CHECK(s.generation == 7);
   CHECK(s.sampleTime == 1000);
+  CHECK(s.frames == 16);        // published in the same write as sampleTime
   CHECK(s.hostNanos == r.cycle.outputHostNanos);
   CHECK(s.sampleRate == 48000.0);
   CHECK(s.rateScalar == 1.0);   // the flag is absent: 1.0
@@ -92,6 +93,7 @@ TEST_CASE("io cycle: invalid timestamps publish nothing, count bad and synthesis
     const TimingSnapshot s = read(c);   // the previous snapshot stands
     CHECK(s.valid);
     CHECK(s.sampleTime == 1000);
+    CHECK(s.frames == 32);
     CHECK(c.st.lastSample == 1032);
   }
 }
@@ -180,6 +182,7 @@ TEST_CASE("io cycle: a null or empty buffer list still publishes valid timestamp
     CHECK(c.renders == 0);
     CHECK(r.cycle.frames == 0);
     CHECK(read(c).sampleTime == 4096);
+    CHECK(read(c).frames == 0);   // no buffer with channels: a write head without a step
     CHECK(read(c).generation == 9);
     CHECK(c.st.lastSample == 4096);
     CHECK(c.st.lastFrames == 0);
@@ -195,4 +198,22 @@ TEST_CASE("io cycle: an empty render callback is not called") {
   CHECK(r.bad);
   CHECK_FALSE(r.rendered);
   CHECK(hal.at(0, 0, 0) == kUntouched);
+}
+
+TEST_CASE("io cycle: the published frame count is the HAL's, not the clamped one, and follows a buffer-size change") {
+  Client c(2, 64);
+  const AudioTimeStamp now = nowTs();
+  HalBuffers small({{2, 16}});
+  AudioTimeStamp out = outTs(1000.0);
+  REQUIRE(c.run(&now, &out, small.abl).published);
+  CHECK(read(c).frames == 16);
+  HalBuffers big({{2, 100}});   // beyond the 64-frame scratch: rendered clamped, published as the HAL gave it
+  out = outTs(1016.0);
+  const IoCycleResult r = c.run(&now, &out, big.abl);
+  CHECK(r.published);
+  CHECK(r.bad);
+  CHECK(r.cycle.frames == 64);
+  const TimingSnapshot s = read(c);
+  CHECK(s.sampleTime == 1016);
+  CHECK(s.frames == 100);
 }

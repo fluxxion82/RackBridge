@@ -24,14 +24,15 @@ TEST_CASE("a fresh seqlock is invalid with sane defaults; write, read, invalidat
   TimingSnapshot r;
   REQUIRE(lock.tryRead(r));
   CHECK_FALSE(r.valid); CHECK(r.generation == 0); CHECK(r.sampleRate == 48000.0); CHECK(r.rateScalar == 1.0);
-  TimingSnapshot w; w.valid = true; w.generation = 1; w.sampleTime = 7; w.hostNanos = 9; w.sampleRate = 44100; w.rateScalar = 1.0;
+  CHECK(r.frames == 0);
+  TimingSnapshot w; w.valid = true; w.generation = 1; w.sampleTime = 7; w.frames = 512; w.hostNanos = 9; w.sampleRate = 44100; w.rateScalar = 1.0;
   lock.write(w);
   REQUIRE(lock.tryRead(r));
-  CHECK(r.valid); CHECK(r.generation == 1); CHECK(r.sampleTime == 7); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);
+  CHECK(r.valid); CHECK(r.generation == 1); CHECK(r.sampleTime == 7); CHECK(r.frames == 512); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);
   lock.invalidate(5);
   REQUIRE(lock.tryRead(r));
   CHECK_FALSE(r.valid); CHECK(r.generation == 5);   // the caller's generation, not an internal counter
-  CHECK(r.sampleTime == 7); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);   // the rest is kept
+  CHECK(r.sampleTime == 7); CHECK(r.frames == 512); CHECK(r.hostNanos == 9); CHECK(r.sampleRate == 44100.0);   // the rest is kept
 }
 
 TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
@@ -40,7 +41,7 @@ TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
   std::thread writer([&] {
     TimingSnapshot w;
     for (int64_t i = 1; !stop.load(); ++i) {
-      w.valid = (i % 3) != 0; w.sampleTime = i; w.hostNanos = uint64_t(i) * 1000; w.generation = uint32_t(i);
+      w.valid = (i % 3) != 0; w.sampleTime = i; w.hostNanos = uint64_t(i) * 1000; w.generation = uint32_t(i); w.frames = uint32_t(i * 7);
       w.sampleRate = (i % 2) ? 44100.0 : 48000.0; w.rateScalar = 1.0 + double(i % 7) / 100.0;
       lock.write(w);
     }
@@ -54,6 +55,7 @@ TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
     REQUIRE(r.valid == ((i % 3) != 0));
     REQUIRE(r.hostNanos == uint64_t(i) * 1000);
     REQUIRE(r.generation == uint32_t(i));
+    REQUIRE(r.frames == uint32_t(i * 7));
     REQUIRE(r.sampleRate == ((i % 2) ? 44100.0 : 48000.0));
     REQUIRE(r.rateScalar == 1.0 + double(i % 7) / 100.0);
     ++good;

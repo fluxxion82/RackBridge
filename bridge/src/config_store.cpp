@@ -1,0 +1,120 @@
+#include "rackbridge/bridge/config_store.h"
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <system_error>
+#include <utility>
+
+namespace rackbridge::bridge {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+bool readFile(const fs::path& p, std::string& out) {
+  FILE* f = std::fopen(p.c_str(), "rb");
+  if (!f) return false;
+  out.clear();
+  char buf[4096];
+  size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+  const bool ok = std::ferror(f) == 0;
+  std::fclose(f);
+  return ok;
+}
+
+bool writeFile(const fs::path& p, const std::string& text) {
+  FILE* f = std::fopen(p.c_str(), "wb");
+  if (!f) return false;
+  bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+  ok = std::fflush(f) == 0 && ok;
+  ok = ::fsync(::fileno(f)) == 0 && ok;
+  ok = std::fclose(f) == 0 && ok;
+  return ok;
+}
+
+}  // namespace
+
+ConfigStore::ConfigStore(fs::path dir) : dir_(std::move(dir)) {}
+
+fs::path ConfigStore::defaultDir() {
+  if (const char* o = std::getenv("RACKBRIDGE_CONFIG_DIR"); o && *o) return fs::path(o);
+  const char* home = std::getenv("HOME");
+  if (!home || !*home) {
+    const passwd* pw = ::getpwuid(::getuid());
+    home = pw ? pw->pw_dir : "/tmp";
+  }
+  return fs::path(home) / "Library" / "Application Support" / "RackBridge";
+}
+
+StudioConfig ConfigStore::load() {
+  try {
+    const fs::path file = dir_ / "config.json";
+    std::error_code ec;
+    if (!fs::exists(file, ec)) {
+      if (ec) return StudioConfig{};
+      StudioConfig d;
+      save(d);
+      return d;
+    }
+    std::string text;
+    if (!readFile(file, text)) return StudioConfig{};
+    std::string error;
+    if (auto c = studioConfigFromJson(text, error)) return *c;
+    fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
+    StudioConfig d;
+    if (!ec) save(d);
+    return d;
+  } catch (...) {   // bad_alloc and friends: the contract is "never throws"
+    return StudioConfig{};
+  }
+}
+
+bool ConfigStore::save(const StudioConfig& c) {
+  try {
+    std::error_code ec;
+    fs::create_directories(dir_, ec);
+    if (ec) return false;
+    const fs::path tmp = dir_ / "config.json.tmp";
+    if (!writeFile(tmp, toJson(c))) {
+      fs::remove(tmp, ec);
+      return false;
+    }
+    fs::rename(tmp, dir_ / "config.json", ec);
+    if (ec) { std::error_code ignored; fs::remove(tmp, ignored); return false; }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+HardwareLock::HardwareLock(fs::path dir) : path_(std::move(dir) / "bridge.lock") {}
+
+HardwareLock::~HardwareLock() { unlock(); }
+
+bool HardwareLock::tryLock() {
+  if (fd_ >= 0) return false;
+  std::error_code ec;
+  fs::create_directories(path_.parent_path(), ec);
+  const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  if (fd < 0) return false;
+  if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    ::close(fd);
+    return false;
+  }
+  fd_ = fd;
+  return true;
+}
+
+void HardwareLock::unlock() {
+  if (fd_ < 0) return;
+  ::flock(fd_, LOCK_UN);
+  ::close(fd_);
+  fd_ = -1;
+}
+
+}  // namespace rackbridge::bridge

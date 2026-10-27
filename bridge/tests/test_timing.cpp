@@ -1,7 +1,10 @@
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/timing.h"
 #include <atomic>
+#include <cmath>
+#include <limits>
 #include <thread>
+#include <time.h>
 using namespace rackbridge::bridge;
 
 TEST_CASE("sample time extrapolates from the latest snapshot using host nanoseconds") {
@@ -63,4 +66,47 @@ TEST_CASE("trim converts milliseconds to device frames, either sign") {
   CHECK(trimFrames(1.0, 48000.0) == 48);
   CHECK(trimFrames(-1.0, 44100.0) == -44);
   CHECK(trimFrames(0.01, 48000.0) == 0);    // rounds to the nearest frame
+}
+
+TEST_CASE("trim rounds half away from zero and scales with the sample rate") {
+  CHECK(trimFrames(0.5, 1000.0) == 1);
+  CHECK(trimFrames(-0.5, 1000.0) == -1);
+  CHECK(trimFrames(50.0, 48000.0) == 2400);
+  CHECK(trimFrames(-50.0, 48000.0) == -2400);
+}
+
+TEST_CASE("sampleAtHostNanos handles fractional frames") {
+  TimingSnapshot s; s.valid = true; s.sampleTime = 1000; s.hostNanos = 1'000'000'000ull; s.sampleRate = 48000; s.rateScalar = 1.0;
+  CHECK(sampleAtHostNanos(s, s.hostNanos + 1) == 1000);   // 1 ns is 0.000048 frames
+  s.rateScalar = 1.0001;
+  CHECK(sampleAtHostNanos(s, s.hostNanos + 1'000'000'000ull) == 1000 + std::llround(48000.0 / 1.0001));
+}
+
+TEST_CASE("sampleAtHostNanos guards a bad rate scalar or sample rate") {
+  TimingSnapshot s; s.valid = true; s.sampleTime = 500; s.hostNanos = 0; s.sampleRate = 48000; s.rateScalar = 1.0;
+  const uint64_t oneSec = 1'000'000'000ull;
+  for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+    s.rateScalar = bad;
+    CHECK(sampleAtHostNanos(s, oneSec) == 500 + 48000);   // treated as 1.0
+  }
+  s.rateScalar = 1.0;
+  for (double bad : {0.0, -48000.0, std::numeric_limits<double>::quiet_NaN()}) {
+    s.sampleRate = bad;
+    CHECK(sampleAtHostNanos(s, oneSec) == 500);           // no extrapolation
+  }
+}
+
+TEST_CASE("hostNanosNow is monotonic and in nanoseconds") {
+  uint64_t prev = hostNanosNow();
+  for (int i = 0; i < 1000; ++i) { const uint64_t t = hostNanosNow(); REQUIRE(t >= prev); prev = t; }
+  const uint64_t a = hostNanosNow(), ref = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), b = hostNanosNow();
+  CHECK(ref + 5'000'000ull >= a);
+  CHECK(ref <= b + 5'000'000ull);
+}
+
+TEST_CASE("tryRead with zero spins fails and leaves the output untouched") {
+  TimingSeqLock lock;
+  TimingSnapshot r; r.valid = true; r.generation = 42; r.sampleTime = 77; r.sampleRate = 96000;
+  CHECK_FALSE(lock.tryRead(r, 0));
+  CHECK(r.valid); CHECK(r.generation == 42); CHECK(r.sampleTime == 77); CHECK(r.sampleRate == 96000.0);
 }

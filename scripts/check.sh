@@ -6,7 +6,7 @@
 #   scripts/check.sh            engine Debug build + ctest (section 1) only
 #   scripts/check.sh --ubsan    ... plus the engine under UndefinedBehaviorSanitizer
 #   scripts/check.sh --asan     ... plus the engine under AddressSanitizer
-#   scripts/check.sh --tsan     ... plus the engine under ThreadSanitizer
+#   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
 #   scripts/check.sh --plugin   ... plus both Xcode schemes (macOS-VST3, macOS-APP), no signing
@@ -132,9 +132,19 @@ swift_tests() {
 }
 
 bridge_tests() {
-    step "$DEFAULT_TIMEOUT" cmake -S bridge -B bridge/build || return 1
+    step "$DEFAULT_TIMEOUT" cmake -S bridge -B bridge/build -DCMAKE_BUILD_TYPE=Debug || return 1
     step "$DEFAULT_TIMEOUT" cmake --build bridge/build -j8 || return 1
     (cd bridge/build && step "$DEFAULT_TIMEOUT" ctest --output-on-failure) || return 1
+}
+
+# The bridge under ThreadSanitizer, built like engine_sanitized (own build directory, hard timeouts).
+bridge_tsan() {
+    local dir=bridge/build-tsan
+    step "$UBSAN_TIMEOUT" cmake -S bridge -B "$dir" -DCMAKE_BUILD_TYPE=Debug \
+        -DCMAKE_CXX_FLAGS="-fsanitize=thread" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" || return 1
+    step "$UBSAN_TIMEOUT" cmake --build "$dir" --config Debug -j8 || return 1
+    (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
 }
 
 # One Xcode scheme, built unsigned. Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
@@ -237,6 +247,14 @@ if [ "$FAILED" -eq 0 ] && [ "$want_bridge" -eq 1 ]; then
         section "4 bridge tests" bridge_tests
     else
         skip "4 bridge tests" "no bridge/CMakeLists.txt"
+    fi
+fi
+
+if [ "$FAILED" -eq 0 ] && [ "$want_tsan" -eq 1 ]; then
+    if [ -f bridge/CMakeLists.txt ]; then
+        section "4a bridge TSan" bridge_tsan
+    else
+        skip "4a bridge TSan" "no bridge/CMakeLists.txt"
     fi
 fi
 

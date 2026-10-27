@@ -1,6 +1,5 @@
 #include "rackbridge/bridge/timing.h"
 #include <CoreAudio/HostTime.h>
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -12,8 +11,10 @@ double unbits(uint64_t u) { double d; std::memcpy(&d, &u, sizeof d); return d; }
 }  // namespace
 
 int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos) {
+  if (!(std::isfinite(s.sampleRate) && s.sampleRate > 0.0)) return s.sampleTime;
+  const double scalar = (std::isfinite(s.rateScalar) && s.rateScalar > 0.0) ? s.rateScalar : 1.0;
   const double dNanos = double(int64_t(hostNanos) - int64_t(s.hostNanos));
-  const double frames = dNanos * s.sampleRate / (1e9 * s.rateScalar);
+  const double frames = dNanos * s.sampleRate / (1e9 * scalar);
   return s.sampleTime + int64_t(std::llround(frames));
 }
 
@@ -40,8 +41,13 @@ void TimingSeqLock::store(const TimingSnapshot& s) {
 void TimingSeqLock::write(const TimingSnapshot& s) { store(s); }
 
 void TimingSeqLock::invalidate() {
+  // The caller owns the writer role, so nothing can be mid-write: plain relaxed loads give a consistent snapshot.
   TimingSnapshot s;
-  tryRead(s, 1 << 20);   // single writer at this point: always succeeds
+  s.generation = generation_.load(std::memory_order_relaxed);
+  s.sampleTime = sampleTime_.load(std::memory_order_relaxed);
+  s.hostNanos = hostNanos_.load(std::memory_order_relaxed);
+  s.sampleRate = unbits(sampleRateBits_.load(std::memory_order_relaxed));
+  s.rateScalar = unbits(rateScalarBits_.load(std::memory_order_relaxed));
   s.valid = false;
   s.generation += 1;
   store(s);

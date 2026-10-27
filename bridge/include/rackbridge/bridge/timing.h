@@ -27,6 +27,10 @@ uint64_t hostNanosNow();   // mach_absolute_time converted with AudioConvertHost
 // Writer: the io thread (write) or the control thread while the device is stopped (invalidate).
 // Readers: any thread. No locks; a reader retries a bounded number of times while a write is in
 // flight and reports failure instead of spinning. Fields live in relaxed atomics (TSan-clean).
+// Pattern: Boehm's seqlock (odd/even sequence, release fences around the payload stores, acquire fence
+// before the re-check of the sequence).
+// Thread contract: there is exactly one writer at a time; the writer role moves between the io thread and
+// the control thread only across a happens-before edge (AudioDeviceStop / AudioDeviceDestroyIOProcID in the client).
 class TimingSeqLock {
 public:
   TimingSeqLock();

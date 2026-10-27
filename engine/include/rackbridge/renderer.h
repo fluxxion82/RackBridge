@@ -8,9 +8,12 @@
 
 namespace rackbridge {
 
-// io-thread object. queueCommand(), applyNow(), dropInstance() and render() are called from the
-// IOProc only; setHardwareMap(), setSampleRate(), setLivenessFrames() and reset() only while the
-// device is stopped; setSilenced(), stats() and clockOwner() from any thread.
+// io-thread object. Threads, per public function:
+//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render()
+//   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
+//                                 dropInstance()
+//   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset()
+//   any thread:                   setSilenced(), stats(), clockOwner()
 class Renderer {
 public:
   static constexpr int kMaxPending = 256;
@@ -23,6 +26,7 @@ public:
   void applyNow(const Command& c) { apply(c); } // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id);              // forget its queued commands and levels; free the clock if it owns it
   void holdTransports(uint32_t id);            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
+  // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans);   // true: this buffer is all zeros (silenced)
@@ -38,9 +42,12 @@ private:
   void freeClock();
   void writeFrame(int f, float* const* chans, int nChans);
   int32_t pulseFrames(double ms) const;
+  void setPulseWidthMs(double ms);
 
   HardwareMap map_{};
   double sampleRate_{48000.0};
+  ClockRate clockRate_{};             // the owner's current rate, to rebuild its config on a sample-rate change
+  double pulseWidthMs_{5.0};          // kept in ms so a rate change after a claim keeps the width
   std::array<float, 8> cv_{};         // ES-8 outs 1..8 as fraction of full scale
   uint8_t es5Gates_{0};               // the ES-5's own eight gates, bit i = gate i+1
   std::array<uint32_t, 16> levelOwner_{};   // per port ordinal (Task 2): the instance that last set it by command

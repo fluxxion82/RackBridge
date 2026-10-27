@@ -307,3 +307,11 @@ TEST_CASE("non-finite transport values are ignored") {
     CHECK(e.resetRise == std::vector<int64_t>{0});
   }
 }
+
+TEST_CASE("a finite but absurd ppq is ignored") {
+  auto g = running();
+  g.onTransport(TransportState{1e300, 120.0, true, 100, kSr});
+  const auto e = collect(g, 0, 2001);
+  CHECK(e.clockRise == std::vector<int64_t>{0, 1000, 2000});
+  CHECK(e.resetRise == std::vector<int64_t>{0});
+}

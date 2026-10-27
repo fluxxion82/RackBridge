@@ -1,6 +1,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/renderer.h"
 #include "rackbridge/es5.h"
+#include <cmath>
 #include <vector>
 using namespace rackbridge;
 
@@ -287,4 +288,98 @@ TEST_CASE("a silenced renderer writes zeros and forgets its levels and owner") {
   Buf b3(4);
   CHECK_FALSE(r.render(8, 4, b3.ptrs.data(), kChans));
   CHECK(b3.data[10][0] == 0.f);
+}
+
+TEST_CASE("an empty or negative render is harmless") {
+  Renderer r; setup(r);
+  Buf b(4);
+  CHECK_FALSE(r.render(0, 0, b.ptrs.data(), kChans));
+  CHECK_FALSE(r.render(0, -5, b.ptrs.data(), kChans));
+  CHECK(b.data[10][0] == 42.f);   // nothing was written
+}
+
+TEST_CASE("the pulse width follows a sample-rate change") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b001));                     // 5 ms claimed at 48 kHz
+  r.setSampleRate(96000.0);                             // the width stays 5 ms: 480 frames
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(600);
+  r.render(0, 600, b.ptrs.data(), kChans);
+  CHECK(b.data[16][479] == word(0x01));
+  CHECK(b.data[16][480] == 0.f);
+}
+
+TEST_CASE("a non-finite or absurd pulse width is clamped") {
+  SUBCASE("NaN behaves as 5 ms") {
+    Renderer r; setup(r);
+    Command c = clockPorts(1, 0b001); c.pulseWidthMs = std::nan("");
+    r.applyNow(c);
+    r.queueCommand(transport(1, 0.0, true, 0));
+    Buf b(300);
+    r.render(0, 300, b.ptrs.data(), kChans);
+    CHECK(b.data[16][239] == word(0x01));
+    CHECK(b.data[16][240] == 0.f);
+  }
+  SUBCASE("1e9 ms is capped at 1000 ms, then at half a tick") {
+    Renderer r; setup(r);
+    Command c = clockPorts(1, 0b001); c.pulseWidthMs = 1e9;
+    r.applyNow(c);
+    r.queueCommand(transport(1, 0.0, true, 0));
+    Buf b(600);
+    r.render(0, 600, b.ptrs.data(), kChans);
+    CHECK(b.data[16][499] == word(0x01));
+    CHECK(b.data[16][500] == 0.f);
+  }
+}
+
+TEST_CASE("equal due samples keep queue order") {
+  Renderer r; setup(r);
+  Buf b(16);
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.1f, 8));
+  r.queueCommand(cv({PortKind::Es8Out, 2}, 0.7f, 4));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.2f, 8));
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.3f, 8));
+  r.render(0, 16, b.ptrs.data(), kChans);
+  CHECK(b.data[10][7] == 0.f);
+  CHECK(b.data[10][8] == 0.3f);
+  CHECK(b.data[11][4] == 0.7f);
+}
+
+TEST_CASE("levelOwner tracks the last setter per port") {
+  Renderer r; setup(r);
+  r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 0));                       // instance 1
+  r.queueCommand(gate({PortKind::Es5Gate, 5}, true, 0));                    // instance 1
+  Command c2 = cv({PortKind::Es8Out, 1}, 0.3f, 1); c2.instanceId = 2;       // instance 2 takes out1
+  r.queueCommand(c2);
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][3] == 0.3f);
+  CHECK(b.data[16][3] == word(0x10));
+  r.dropInstance(1);
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == 0.3f);          // out1 now belongs to instance 2
+  CHECK(b2.data[16][0] == 0.f);           // gate 5 released
+  r.dropInstance(2);
+  Buf b3(4);
+  r.render(8, 4, b3.ptrs.data(), kChans);
+  CHECK(b3.data[10][0] == 0.f);
+}
+
+TEST_CASE("a silent owner restarts on its next transport") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(1000);
+  r.queueCommand(clockPorts(1, 0b110));                 // run on gate 2, reset on gate 3
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Buf b(1100);
+  r.render(0, 1100, b.ptrs.data(), kChans);
+  CHECK(b.data[16][1000] == word(0x02));
+  CHECK(b.data[16][1001] == 0.f);
+  CHECK(r.clockOwner() == 1);
+  r.queueCommand(transport(1, 4.0, true, 1500));
+  Buf b2(512);
+  r.render(1200, 512, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][299] == 0.f);
+  CHECK(b2.data[16][300] == word(0x06));
+  CHECK(b2.data[16][399] == word(0x06));
 }

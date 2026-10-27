@@ -6,11 +6,19 @@
 namespace rackbridge {
 
 void Renderer::setHardwareMap(const HardwareMap& m) { map_ = m; }
-void Renderer::setSampleRate(double sr) { if (sr > 0.0) sampleRate_ = sr; }
+void Renderer::setSampleRate(double sr) {
+  if (!(sr > 0.0) || !std::isfinite(sr)) return;
+  sampleRate_ = sr;
+  if (owner_ != 0) clock_.setConfig(ClockConfig{clockRate_, pulseFrames(pulseWidthMs_)});
+}
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
 
 int32_t Renderer::pulseFrames(double ms) const {
   return int32_t(std::max<long>(1, std::lround(ms * sampleRate_ / 1000.0)));
+}
+
+void Renderer::setPulseWidthMs(double ms) {
+  pulseWidthMs_ = std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0;
 }
 
 bool Renderer::queueCommand(const Command& c) {
@@ -93,14 +101,15 @@ void Renderer::apply(const Command& c) {
       break;
     case CommandType::ClockConfig:
       // A non-owner's configuration is ignored: its claim carries the configuration it wants.
-      if (c.instanceId == owner_) clock_.setConfig(ClockConfig{c.rate, pulseFrames(c.pulseWidthMs)});
+      if (c.instanceId == owner_) { setPulseWidthMs(c.pulseWidthMs); clockRate_ = c.rate; clock_.setConfig(ClockConfig{c.rate, pulseFrames(pulseWidthMs_)}); }
       break;
     case CommandType::ClockPorts:
       if (c.flags == 0) { if (c.instanceId == owner_) freeClock(); break; }
       if (owner_ != 0 && owner_ != c.instanceId) break;   // somebody else owns the clock
       dropClockPorts();
       if (owner_ != c.instanceId) { clock_ = ClockGenerator{}; lastTransportSample_ = -1; }
-      clock_.setConfig(ClockConfig{c.rate, pulseFrames(c.pulseWidthMs)});
+      setPulseWidthMs(c.pulseWidthMs); clockRate_ = c.rate;
+      clock_.setConfig(ClockConfig{c.rate, pulseFrames(pulseWidthMs_)});
       owner_ = c.instanceId;
       clockPort_ = c.port; runPort_ = c.port2; resetPort_ = c.port3; clockPortFlags_ = c.flags;
       break;
@@ -118,6 +127,7 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) {
 }
 
 bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans) {
+  if (nFrames <= 0) return false;   // the HAL caller guarantees nFrames > 0; this only makes a broken call harmless
   // Channels we do not own are always zero (the HAL sums IOProc outputs; ours must add nothing there).
   for (int ch = 0; ch < nChans; ++ch) {
     bool mapped = false;

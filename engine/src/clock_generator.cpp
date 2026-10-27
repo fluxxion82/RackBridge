@@ -35,7 +35,7 @@ void ClockGenerator::clearPulses() {
 void ClockGenerator::onTransport(const TransportState& t) {
   // A bad producer must not poison the divisions and the beat extrapolation below.
   if (!(t.sampleRate > 0.0) || !(t.tempo > 0.0) || !std::isfinite(t.sampleRate) || !std::isfinite(t.tempo) ||
-      !std::isfinite(t.ppq))
+      !std::isfinite(t.ppq) || std::fabs(t.ppq) > 1e12)
     return;
   const double ppqn = double(cfg_.rate);
   if (haveTransport_ && t_.running && t.running) {

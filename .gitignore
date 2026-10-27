@@ -8,3 +8,8 @@ spikes/
 build/
 .build/
 DerivedData/
+RackBridge/build-mac/
+RackBridge/.build/
+engine/build*/
+bridge/build*/
+*.xcuserdatad/

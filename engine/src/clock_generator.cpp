@@ -8,7 +8,7 @@ void ClockGenerator::setConfig(const ClockConfig& c) {
   const bool rateChanged = c.rate != cfg_.rate;
   cfg_ = c;
   // Re-express the tick counter in the new rate, so a rate change mid-run neither stalls nor bursts.
-  if (rateChanged && haveTransport_ && wasRunning_ && lastSample_ >= 0)
+  if (rateChanged && haveTransport_ && wasRunning_ && haveSample_)
     lastTick_ = int64_t(std::floor(beatAt(lastSample_) * double(cfg_.rate) + 1e-9));
 }
 
@@ -21,8 +21,10 @@ double ClockGenerator::framesPerTick() const {
 }
 
 int32_t ClockGenerator::effectivePulseWidth() const {
-  const double half = std::floor(framesPerTick() / 2.0);
-  return int32_t(std::max(1.0, std::min(double(cfg_.pulseWidthFrames), half)));
+  // A pulse and its gap must fit inside one tick with a frame to spare, or owed pulses never drain: at
+  // exactly half a tick, pulse + gap equals the tick period and every forward correction piles up.
+  const double cap = std::floor((framesPerTick() - 1.0) / 2.0);
+  return int32_t(std::max(1.0, std::min(double(cfg_.pulseWidthFrames), cap)));
 }
 
 // Drops the owed pulses and the pulse in flight. lastFall_ stays: at() turns a pulse that was high into a
@@ -30,6 +32,13 @@ int32_t ClockGenerator::effectivePulseWidth() const {
 void ClockGenerator::clearPulses() {
   pending_ = 0;
   pulseStart_ = kNever;
+}
+
+// A reset due at s. If the reset was high at the previous sample it is cut: it falls at s and rises one
+// width later, like a cut clock pulse. A rise already scheduled in the future is kept.
+void ClockGenerator::fireReset(int64_t s) {
+  if (lastResetHigh_) resetStart_ = s + effectivePulseWidth();
+  else if (resetStart_ == kNever || resetStart_ <= s) resetStart_ = s;
 }
 
 void ClockGenerator::stop() {
@@ -40,14 +49,24 @@ void ClockGenerator::stop() {
   resetStart_ = kNever;
 }
 
+bool ClockGenerator::domainOk(const TransportState& t) {
+  return t.tempo >= kMinTempo && t.tempo <= kMaxTempo &&
+         t.sampleRate >= kMinSampleRate && t.sampleRate <= kMaxSampleRate &&
+         std::fabs(t.ppq) <= 1e12 &&
+         t.atSample <= kMaxSampleMagnitude && t.atSample >= -kMaxSampleMagnitude;
+}
+
 bool ClockGenerator::onTransport(const TransportState& t) {
+  // A stop is accepted whatever its numeric fields say: it needs none of them, and refusing it would
+  // leave the clock running on a producer that is telling us to stop. The previous numbers are kept.
+  if (!t.running) {
+    if (domainOk(t)) { t_ = t; haveTransport_ = true; }
+    stop();   // a stop takes effect here, not in at(): a stop and a start in the same frame must still restart
+    return true;
+  }
   // A bad producer must not poison the divisions, the beat extrapolation or its int64 conversions (see
   // the operating domain in the header). Written so that NaN fails every check.
-  if (!(t.tempo >= kMinTempo && t.tempo <= kMaxTempo) ||
-      !(t.sampleRate >= kMinSampleRate && t.sampleRate <= kMaxSampleRate) ||
-      !(std::fabs(t.ppq) <= 1e12) ||
-      t.atSample > kMaxSampleMagnitude || t.atSample < -kMaxSampleMagnitude)
-    return false;
+  if (!domainOk(t)) return false;
   const double ppqn = double(cfg_.rate);
   if (haveTransport_ && t_.running && t.running) {
     // Jitter tolerance: only a real jump (loop, seek: 1/32 note or more) re-anchors the tick counter,
@@ -62,8 +81,6 @@ bool ClockGenerator::onTransport(const TransportState& t) {
   }
   t_ = t;
   haveTransport_ = true;
-  // A stop takes effect here, not in at(): a stop and a start applied in the same frame must still restart.
-  if (!t.running) stop();
   return true;
 }
 
@@ -71,15 +88,16 @@ ClockOutputs ClockGenerator::at(int64_t s) {
   ClockOutputs o;
   if (!haveTransport_) return o;
   lastSample_ = s;
+  haveSample_ = true;
   const double ppqn = double(cfg_.rate);
   if (t_.running && !wasRunning_) {
     wasRunning_ = true;
-    resetStart_ = s;
+    fireReset(s);
     // Same rule as a jump: the tick at or after the anchor fires, late if the anchor is in the past.
     lastTick_ = int64_t(std::ceil(t_.ppq * ppqn - 1e-9)) - 1;
     clearPulses();
   } else if (t_.running && resetPending_) {
-    resetStart_ = s;
+    fireReset(s);
   }
   resetPending_ = false;
   o.run = t_.running;
@@ -91,7 +109,7 @@ ClockOutputs ClockGenerator::at(int64_t s) {
         // cannot drain). Drop the debt and the pulse in flight, fire this tick once, reset.
         clearPulses();
         lastTick_ = tick - 1;
-        resetStart_ = s;
+        fireReset(s);
       }
       pending_ += int32_t(tick - lastTick_);
       lastTick_ = tick;
@@ -111,6 +129,7 @@ ClockOutputs ClockGenerator::at(int64_t s) {
   }
   o.reset = high(s, resetStart_, effectivePulseWidth());
   lastClockHigh_ = o.clock;
+  lastResetHigh_ = o.reset;
   return o;
 }
 

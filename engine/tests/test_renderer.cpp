@@ -320,15 +320,15 @@ TEST_CASE("a non-finite or absurd pulse width is clamped") {
     CHECK(b.data[16][239] == word(0x01));
     CHECK(b.data[16][240] == 0.f);
   }
-  SUBCASE("1e9 ms is capped at 1000 ms, then at half a tick") {
+  SUBCASE("1e9 ms is capped at 1000 ms, then at (tick - 1) / 2") {
     Renderer r; setup(r);
     Command c = clockPorts(1, 0b001); c.pulseWidthMs = 1e9;
     r.applyNow(c);
     r.queueCommand(transport(1, 0.0, true, 0));
     Buf b(600);
     r.render(0, 600, b.ptrs.data(), kChans);
-    CHECK(b.data[16][499] == word(0x01));
-    CHECK(b.data[16][500] == 0.f);
+    CHECK(b.data[16][498] == word(0x01));   // tick 1000: (1000 - 1) / 2 = 499 frames
+    CHECK(b.data[16][499] == 0.f);
   }
 }
 
@@ -463,4 +463,30 @@ TEST_CASE("SetCv drops non-finite values and clamps finite ones to full scale") 
   CHECK(b.data[10][3] == 0.25f);                        // NaN and inf left the level alone
   CHECK(b.data[11][3] == 1.f);
   CHECK(b.data[12][3] == -1.f);
+}
+
+TEST_CASE("a stop with rejected numeric fields still stops the clock from its due sample") {
+  Renderer r; setup(r);
+  r.queueCommand(clockPorts(1, 0b111));                 // clock, run, reset
+  r.queueCommand(transport(1, 0.0, true, 0));
+  Command stop = transport(1, 0.0, false, 1500);
+  stop.tempo = std::nan("");
+  r.queueCommand(stop);
+  Buf b(3000);
+  r.render(0, 3000, b.ptrs.data(), kChans);
+  CHECK(b.data[16][1499] != 0.f);                       // running (run is high) up to the stop
+  for (int f = 1500; f < 3000; ++f) CHECK(b.data[16][f] == 0.f);
+}
+
+TEST_CASE("an accepted stop followed by host silence stays low well past the liveness window") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(1000);
+  r.queueCommand(clockPorts(1, 0b111));
+  r.queueCommand(transport(1, 0.0, true, 0));
+  r.queueCommand(transport(1, 0.1, false, 600));
+  Buf b(600);
+  r.render(0, 600, b.ptrs.data(), kChans);
+  Buf b2(5000);
+  r.render(600, 5000, b2.ptrs.data(), kChans);
+  for (int f = 0; f < 5000; ++f) CHECK(b2.data[16][f] == 0.f);
 }

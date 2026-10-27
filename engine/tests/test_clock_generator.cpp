@@ -157,7 +157,7 @@ TEST_CASE("quarter-note rate and pulse width capped at half a tick") {
   g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});
   const auto e = collect(g, 0, 48001);
   CHECK(e.clockRise == std::vector<int64_t>{0, 24000, 48000});
-  CHECK(e.clockFall == std::vector<int64_t>{12000, 36000});
+  CHECK(e.clockFall == std::vector<int64_t>{11999, 35999});   // (24000 - 1) / 2
 }
 
 TEST_CASE("a rate change mid-run re-expresses the tick counter, both directions") {
@@ -266,9 +266,9 @@ TEST_CASE("a rate change while a pulse is in flight falls at the new cap") {
   g.setConfig(ClockConfig{ClockRate::Quarter, 20000});            // capped at 12000: half a beat
   g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});
   collect(g, 0, 100);                                               // the beat-0 pulse is high
-  g.setConfig(ClockConfig{ClockRate::Ppqn48, 20000});             // a tick is 500 frames: cap 250
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 20000});             // a tick is 500 frames: cap 249
   const auto e = collect(g, 100, 501, /*clockHigh=*/true);
-  CHECK(e.clockFall == std::vector<int64_t>{250});
+  CHECK(e.clockFall == std::vector<int64_t>{249});
   CHECK(e.clockRise == std::vector<int64_t>{500});
 }
 
@@ -326,11 +326,11 @@ TEST_CASE("a start that owes more than the cap fires one pulse and a reset, not 
   CHECK(e.resetRise == std::vector<int64_t>{40500});
 }
 
-TEST_CASE("forward corrections at the half-tick width cap never silently lose ticks") {
-  // A pulse and its gap fill the whole tick, so owed ticks never drain: every 0.1-beat correction (below
-  // kJumpBeats, 2.4 ticks) adds to the debt until it would pass the cap.
+TEST_CASE("forward corrections at the width cap never silently lose ticks") {
+  // The cap leaves a pulse and its gap one frame short of a tick, so owed ticks drain, slowly: a
+  // correction adds to the debt until it is paid or would pass the cap (then it is a jump).
   ClockGenerator g;
-  g.setConfig(ClockConfig{ClockRate::Ppqn24, 20000});              // capped at 500 frames: half a tick
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 20000});              // capped at 499 frames: just under half a tick
   g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});
   int64_t s = 0;
   size_t rises = 0; int resets = 0; bool c = false, r = false;
@@ -343,19 +343,49 @@ TEST_CASE("forward corrections at the half-tick width cap never silently lose ti
     }
   };
   double ppq = 0.0;
-  for (int k = 0; k < 10; ++k) {
-    sweep(s + 2000);
-    ppq += 2000.0 / 24000.0 + 0.1;                                   // Live is 0.1 beat ahead of the extrapolation
-    g.onTransport(TransportState{ppq, 120.0, true, s, kSr});
+  int64_t lastAnchor = 0;
+  auto correct = [&](int n, double ahead) {
+    for (int k = 0; k < n; ++k) {
+      sweep(s + 2000);
+      ppq += 2000.0 / 24000.0 + ahead;                               // Live is `ahead` beats ahead of the extrapolation
+      g.onTransport(TransportState{ppq, 120.0, true, s, kSr});
+      lastAnchor = s;
+    }
+  };
+  SUBCASE("a debt within the cap is paid in full: every tick fires, one reset at the start") {
+    correct(3, 0.05);                                                // 1.2 ticks each: about 3.6 owed
+    g.setConfig(ClockConfig{ClockRate::Ppqn24, 10});               // narrow pulses: any debt left drains at once
+    sweep(s + 5500);
+    const double lastBeat = ppq + double(s - 1 - lastAnchor) / 24000.0;
+    const size_t crossed = size_t(std::floor(lastBeat * 24.0 + 1e-9)) + 1;   // ticks 0..n
+    CHECK(rises == crossed);
+    CHECK(resets == 1);
   }
-  const int64_t lastAnchor = s;
-  g.setConfig(ClockConfig{ClockRate::Ppqn24, 10});                 // narrow pulses: any debt left drains at once
-  sweep(s + 5500);
-  const double lastBeat = ppq + double(s - 1 - lastAnchor) / 24000.0;
-  const size_t crossed = size_t(std::floor(lastBeat * 24.0 + 1e-9)) + 1;   // ticks 0..n
-  INFO("rises " << rises << ", ticks crossed " << crossed << ", resets " << resets);
-  CHECK((resets > 1 || rises == crossed));
-  CHECK(resets > 1);                                                 // this debt does pass the cap
+  SUBCASE("a debt past the cap is a jump with a reset, not a silent loss") {
+    correct(10, 0.1);                                                // 2.4 ticks each: well over 16 owed
+    CHECK(resets > 1);
+  }
+}
+
+TEST_CASE("a debt of a few ticks at the width cap drains within a bounded number of ticks") {
+  // 125 BPM, 48 PPQN, 48 kHz: a tick is 480 frames, 5 ms is 240, the cap 239. Pulse + gap is 478 frames, so
+  // owed pulses catch up 2 frames per tick: a debt of 3 is paid after at most 3 * 239 ticks.
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 240});
+  g.onTransport(TransportState{0.0, 125.0, true, 0, kSr});
+  collect(g, 0, 2400);                                               // ticks up to 4 fired; tick 5 is due at 2400
+  g.onTransport(TransportState{2400.0 / 23040.0 + 3.0 / 48.0, 125.0, true, 2400, kSr});   // 3 ticks ahead, below kJumpBeats
+  const int64_t end = 2400 + 900 * 480;
+  const auto e = collect(g, 2400, end, /*clockHigh=*/false, /*resetHigh=*/false);
+  CHECK(e.resetRise.empty());                                        // never an overflow reset
+  const double lastBeat = 2400.0 / 23040.0 + 3.0 / 48.0 + double(end - 1 - 2400) / 23040.0;
+  const size_t crossed = size_t(std::floor(lastBeat * 48.0 + 1e-9)) - 4;     // ticks 5..n are new after sample 2399
+  CHECK(e.clockRise.size() == crossed);
+  REQUIRE(e.clockRise.size() > 3);
+  const size_t n = e.clockRise.size();
+  CHECK(e.clockRise[n - 1] % 480 == 0);                              // back on the tick grid: nothing owed any more
+  CHECK(e.clockRise[n - 1] - e.clockRise[n - 2] == 480);
+  CHECK(e.clockRise[n - 2] - e.clockRise[n - 3] == 480);
 }
 
 TEST_CASE("two jumps before the next sample still cut the pulse in flight") {
@@ -446,4 +476,76 @@ TEST_CASE("stop() stops unconditionally") {
   CHECK(e.resetFall == std::vector<int64_t>{100});
   CHECK(e.clockRise.empty());
   CHECK_FALSE(e.run[0]);
+}
+
+TEST_CASE("a second jump within one width extends the reset instead of cutting it") {
+  auto g = running();
+  collect(g, 0, 48100);
+  g.onTransport(TransportState{0.0, 120.0, true, 48100, kSr});      // jump 1 at 48100: reset rises
+  const auto first = collect(g, 48100, 48220);                       // 120 frames in, w/2
+  CHECK(first.resetRise == std::vector<int64_t>{48100});
+  g.onTransport(TransportState{3.0, 120.0, true, 48220, kSr});      // jump 2 while the reset is high
+  const auto e = collect(g, 48220, 48700, /*clockHigh=*/false, /*resetHigh=*/true);
+  CHECK(e.resetFall == std::vector<int64_t>{48220});
+  CHECK(e.resetRise == std::vector<int64_t>{48220 + 240});
+  CHECK(e.resetFall.size() == 1);
+}
+
+TEST_CASE("a single reset is a plain width-wide pulse") {
+  auto g = running();
+  collect(g, 0, 48100);
+  g.onTransport(TransportState{0.0, 120.0, true, 48100, kSr});
+  const auto e = collect(g, 48100, 48700);
+  CHECK(e.resetRise == std::vector<int64_t>{48100});
+  CHECK(e.resetFall == std::vector<int64_t>{48340});
+}
+
+TEST_CASE("a stop is accepted whatever its numeric fields") {
+  const double nan = std::nan("");
+  SUBCASE("a running clock stops at the stop sample") {
+    auto g = running();
+    collect(g, 0, 100);
+    CHECK(g.onTransport(TransportState{nan, nan, false, 100, nan}));
+    const auto e = collect(g, 100, 3000, /*clockHigh=*/true, /*resetHigh=*/true);
+    CHECK(e.clockFall == std::vector<int64_t>{100});
+    CHECK(e.resetFall == std::vector<int64_t>{100});
+    CHECK(e.clockRise.empty());
+    CHECK_FALSE(e.run[0]);
+    CHECK(g.onTransport(TransportState{0.0, 120.0, true, 3000, kSr}));   // and starts again
+    CHECK(collect(g, 3000, 3001).clockRise == std::vector<int64_t>{3000});
+  }
+  SUBCASE("a first-ever stop leaves everything low") {
+    ClockGenerator g;
+    g.setConfig(ClockConfig{ClockRate::Ppqn24, 240});
+    CHECK(g.onTransport(TransportState{0.0, 0.0, false, int64_t(1) << 60, kSr}));
+    const auto e = collect(g, 0, 2000);
+    CHECK(e.clockRise.empty()); CHECK(e.resetRise.empty());
+    CHECK_FALSE(e.run[0]); CHECK_FALSE(e.run.back());
+  }
+  SUBCASE("a running transport keeps the full validation") {
+    auto g = running();
+    CHECK_FALSE(g.onTransport(TransportState{0.0, nan, true, 100, kSr}));
+  }
+}
+
+TEST_CASE("a rate change after at() ran only at negative samples keeps the tick counter") {
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 50});
+  g.onTransport(TransportState{10.0, 120.0, true, -100, kSr});      // beat 10: tick 240 at -100
+  const auto before = collect(g, -100, 0);
+  CHECK(before.clockRise == std::vector<int64_t>{-100});
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 50});                 // beat is 10.004: tick 480 is passed, not owed
+  const auto e = collect(g, 0, 500);
+  CHECK(e.resetRise.empty());                                        // no overflow reset
+  CHECK(e.clockRise.size() == 1);                                    // tick 481, 500 frames per tick
+}
+
+TEST_CASE("an overflow while a pulse is in flight cuts it and restarts after one width") {
+  auto g = running();
+  collect(g, 0, 1100);                                               // the tick-1 pulse (1000..1240) is high
+  // The next render is far ahead: ticks 2..21 are owed, more than the cap.
+  const auto e = collect(g, 21100, 21500, /*clockHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{21100});
+  CHECK(e.resetRise == std::vector<int64_t>{21100});
+  CHECK(e.clockRise == std::vector<int64_t>{21100 + 240});
 }

@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.21)
+project(rackbridge_engine CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+file(GLOB ENGINE_SRC CONFIGURE_DEPENDS src/*.cpp)
+add_library(rackbridge_engine STATIC ${ENGINE_SRC})
+target_include_directories(rackbridge_engine PUBLIC include PRIVATE third_party)
+target_compile_options(rackbridge_engine PRIVATE -Wall -Wextra -Wpedantic)
+
+if(PROJECT_IS_TOP_LEVEL)   # the bridge adds this directory as a subproject and runs its own tests
+  enable_testing()
+  find_package(Threads REQUIRED)
+  file(GLOB TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)
+  add_executable(engine_tests ${TEST_SRC})
+  target_include_directories(engine_tests PRIVATE third_party)
+  target_link_libraries(engine_tests PRIVATE rackbridge_engine Threads::Threads)
+  add_test(NAME engine_tests COMMAND engine_tests)
+endif()

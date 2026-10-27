@@ -25,24 +25,36 @@ int32_t ClockGenerator::effectivePulseWidth() const {
   return int32_t(std::max(1.0, std::min(double(cfg_.pulseWidthFrames), half)));
 }
 
+void ClockGenerator::clearPulses() {
+  pending_ = 0;
+  cutPulse_ = false;
+  pulseStart_ = kNever;
+  lastFall_ = kNever;
+}
+
 void ClockGenerator::onTransport(const TransportState& t) {
-  if (t.sampleRate <= 0.0 || t.tempo <= 0.0) return;   // a bad producer must not poison the divisions below
+  // A bad producer must not poison the divisions and the beat extrapolation below.
+  if (!(t.sampleRate > 0.0) || !(t.tempo > 0.0) || !std::isfinite(t.sampleRate) || !std::isfinite(t.tempo) ||
+      !std::isfinite(t.ppq))
+    return;
   const double ppqn = double(cfg_.rate);
   if (haveTransport_ && t_.running && t.running) {
     // Jitter tolerance: only a real jump (loop, seek) re-anchors the tick counter, drops the pulse in
     // flight and resets. A discrepancy within kJumpBeats just moves the phase; the monotonic counter
-    // keeps a tick from firing twice, and a skipped tick fires once at the next sample.
+    // keeps a tick from firing twice, and every skipped tick is owed a pulse.
     const double expected = beatAt(t.atSample);
     if (std::fabs(t.ppq - expected) > kJumpBeats) {
       lastTick_ = int64_t(std::ceil(t.ppq * ppqn - 1e-9)) - 1;
-      pulseStart_ = kNever;
+      const bool cut = pulseStart_ != kNever;
+      clearPulses();
+      cutPulse_ = cut;   // the cut pulse falls at the next at(), which starts a full gap
       resetPending_ = true;
     }
   }
   t_ = t;
   haveTransport_ = true;
   // A stop takes effect here, not in at(): a stop and a start applied in the same frame must still restart.
-  if (!t.running) { wasRunning_ = false; resetPending_ = false; pulseStart_ = kNever; resetStart_ = kNever; }
+  if (!t.running) { wasRunning_ = false; resetPending_ = false; clearPulses(); resetStart_ = kNever; }
 }
 
 ClockOutputs ClockGenerator::at(int64_t s) {
@@ -53,7 +65,9 @@ ClockOutputs ClockGenerator::at(int64_t s) {
   if (t_.running && !wasRunning_) {
     wasRunning_ = true;
     resetStart_ = s;
-    lastTick_ = int64_t(std::ceil(beatAt(s) * ppqn - 1e-9)) - 1;
+    // Same rule as a jump: the tick at or after the anchor fires, late if the anchor is in the past.
+    lastTick_ = int64_t(std::ceil(t_.ppq * ppqn - 1e-9)) - 1;
+    clearPulses();
   } else if (t_.running && resetPending_) {
     resetStart_ = s;
   }
@@ -61,8 +75,19 @@ ClockOutputs ClockGenerator::at(int64_t s) {
   o.run = t_.running;
   if (t_.running) {
     const int64_t tick = int64_t(std::floor(beatAt(s) * ppqn + 1e-9));
-    if (tick > lastTick_) { lastTick_ = tick; pulseStart_ = s; }
-    o.clock = high(s, pulseStart_, effectivePulseWidth());
+    if (tick > lastTick_) {
+      pending_ = int32_t(std::min<int64_t>(int64_t(pending_) + std::min<int64_t>(tick - lastTick_, kMaxPending),
+                                           kMaxPending));
+      lastTick_ = tick;
+    }
+    const int32_t width = effectivePulseWidth();
+    if (cutPulse_) { cutPulse_ = false; lastFall_ = s; }
+    if (pulseStart_ != kNever && s >= pulseStart_ + width) { pulseStart_ = kNever; lastFall_ = s; }
+    if (pulseStart_ == kNever && pending_ > 0 && (lastFall_ == kNever || s >= lastFall_ + width)) {
+      pulseStart_ = s;
+      --pending_;
+    }
+    o.clock = pulseStart_ != kNever;
   }
   o.reset = high(s, resetStart_, effectivePulseWidth());
   return o;

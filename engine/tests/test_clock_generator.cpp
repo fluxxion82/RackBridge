@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 #include "rackbridge/clock_generator.h"
+#include <algorithm>
 #include <cmath>
 #include <vector>
 using namespace rackbridge;
@@ -179,4 +180,130 @@ TEST_CASE("a transport update with a zero tempo or sample rate is ignored") {
   g.onTransport(TransportState{0.5, 120.0, true, 100, 0.0});
   const auto e = collect(g, 0, 2001);
   CHECK(e.clockRise == std::vector<int64_t>{0, 1000, 2000});
+}
+
+TEST_CASE("owed ticks are all emitted after a sub-threshold forward correction") {
+  auto g = running();
+  const auto before = collect(g, 0, 2500);                         // ticks 0, 1, 2 fired
+  CHECK(before.clockRise == std::vector<int64_t>{0, 1000, 2000});
+  // Live places tick 5 exactly at sample 2500; the extrapolation expected tick 2.5. The 2.5-tick
+  // discrepancy (0.104 beat) is below kJumpBeats: no reset, but ticks 3, 4 and 5 are owed.
+  g.onTransport(TransportState{5.0 / 24.0, 120.0, true, 2500, kSr});
+  const auto e = collect(g, 2500, 24000);
+  constexpr int64_t w = 240;                                       // effective width: 5 ms, below half a tick
+  REQUIRE(e.clockRise.size() >= 3);
+  CHECK(e.clockRise[0] == 2500);
+  CHECK(e.clockRise[1] == 2500 + 2 * w);
+  CHECK(e.clockRise[2] == 2500 + 4 * w);
+  CHECK(before.clockRise.size() + e.clockRise.size() == 27);       // ticks 0..26: tick 26 is at 23500
+  CHECK(e.resetRise.empty());
+}
+
+TEST_CASE("a start anchored in the past fires its first tick late") {
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn24, 240});
+  g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});        // Live's block played at sample 0
+  const auto e = collect(g, 512, 2001);                             // the first render is at 512
+  CHECK(e.clockRise == std::vector<int64_t>{512, 1000, 2000});
+  CHECK(e.resetRise == std::vector<int64_t>{512});
+}
+
+TEST_CASE("the other clock rates tick on their boundaries") {
+  auto a = running(ClockRate::Ppqn48);
+  CHECK(collect(a, 0, 1501).clockRise == std::vector<int64_t>{0, 500, 1000, 1500});
+  auto b = running(ClockRate::Eighth);
+  CHECK(collect(b, 0, 24001).clockRise == std::vector<int64_t>{0, 12000, 24000});
+  auto c = running(ClockRate::ThirtySecond);
+  CHECK(collect(c, 0, 6001).clockRise == std::vector<int64_t>{0, 3000, 6000});
+}
+
+TEST_CASE("the cap holds at speed") {
+  // 300 BPM, 48 PPQN, 44.1 kHz: a tick is 183.75 frames, so a 220-frame pulse is capped at 91.
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 220});
+  g.onTransport(TransportState{0.0, 300.0, true, 0, 44100.0});
+  const auto e = collect(g, 0, 736);
+  CHECK(e.clockRise == std::vector<int64_t>{0, 184, 368, 552, 735});
+  REQUIRE_FALSE(e.clockFall.empty());
+  CHECK(e.clockFall[0] == 91);
+}
+
+TEST_CASE("no drift over a long run") {
+  // 10 minutes at 137 BPM, 44.1 kHz, 48 PPQN, re-anchored every 512 frames from the exact beat.
+  // A tick is 60 * 44100 / (137 * 48) = 55125 / 137 frames; tick n is due at ceil(n * 55125 / 137).
+  constexpr int64_t kN = 10 * 60 * 44100;
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 240});
+  std::vector<int64_t> rises;
+  int resets = 0;
+  bool c = false, r = false;
+  for (int64_t a = 0; a < kN; a += 512) {
+    g.onTransport(TransportState{double(a) * 137.0 / (60.0 * 44100.0), 137.0, true, a, 44100.0});
+    for (int64_t s = a; s < a + 512 && s < kN; ++s) {
+      const ClockOutputs o = g.at(s);
+      if (o.clock && !c) rises.push_back(s);
+      if (o.reset && !r) ++resets;
+      c = o.clock; r = o.reset;
+    }
+  }
+  std::vector<int64_t> expected;
+  for (int64_t n = 0;; ++n) {
+    const int64_t due = (n * 55125 + 136) / 137;
+    if (due >= kN) break;
+    expected.push_back(due);
+  }
+  CHECK(rises.size() == expected.size());
+  int64_t firstMismatch = -1;
+  for (size_t i = 0; i < std::min(rises.size(), expected.size()); ++i)
+    if (rises[i] != expected[i]) { firstMismatch = int64_t(i); break; }
+  INFO("first mismatching tick: " << firstMismatch);
+  CHECK(firstMismatch == -1);
+  CHECK(resets == 1);
+}
+
+TEST_CASE("a rate change while a pulse is in flight falls at the new cap") {
+  ClockGenerator g;
+  g.setConfig(ClockConfig{ClockRate::Quarter, 20000});            // capped at 12000: half a beat
+  g.onTransport(TransportState{0.0, 120.0, true, 0, kSr});
+  collect(g, 0, 100);                                               // the beat-0 pulse is high
+  g.setConfig(ClockConfig{ClockRate::Ppqn48, 20000});             // a tick is 500 frames: cap 250
+  const auto e = collect(g, 100, 501, /*clockHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{250});
+  CHECK(e.clockRise == std::vector<int64_t>{500});
+}
+
+TEST_CASE("a jump that cuts a pulse and lands on a tick keeps the edges apart") {
+  auto g = running();
+  collect(g, 0, 48100);                                             // the tick at 48000 is 100 frames into its pulse
+  // A loop back to beat 0, anchored at 48000 but applied one buffer late, at 48100: tick 0 is owed.
+  g.onTransport(TransportState{0.0, 120.0, true, 48000, kSr});
+  const auto e = collect(g, 48100, 49001, /*clockHigh=*/true);
+  CHECK(e.clockFall == std::vector<int64_t>{48100, 48580});        // the cut pulse falls, then tick 0's
+  CHECK(e.clockRise == std::vector<int64_t>{48340, 49000});        // tick 0 late after a full gap, tick 1 on time
+  CHECK(e.resetRise == std::vector<int64_t>{48100});
+}
+
+TEST_CASE("non-finite transport values are ignored") {
+  const double nan = std::nan("");
+  const double inf = HUGE_VAL;
+  SUBCASE("a stopped generator stays stopped") {
+    ClockGenerator g;
+    g.setConfig(ClockConfig{ClockRate::Ppqn24, 240});
+    g.onTransport(TransportState{0.0, nan, true, 0, kSr});
+    g.onTransport(TransportState{0.0, 120.0, true, 0, inf});
+    g.onTransport(TransportState{nan, 120.0, true, 0, kSr});
+    const auto e = collect(g, 0, 2001);
+    CHECK(e.clockRise.empty());
+    CHECK(e.resetRise.empty());
+    CHECK_FALSE(e.run[0]); CHECK_FALSE(e.run.back());
+  }
+  SUBCASE("a running generator keeps its timeline") {
+    auto g = running();
+    g.onTransport(TransportState{0.5, nan, true, 100, kSr});
+    g.onTransport(TransportState{0.5, 120.0, true, 100, inf});
+    g.onTransport(TransportState{nan, 120.0, true, 100, kSr});
+    const auto e = collect(g, 0, 2001);
+    CHECK(e.clockRise == std::vector<int64_t>{0, 1000, 2000});
+    CHECK(e.resetRise == std::vector<int64_t>{0});
+  }
 }

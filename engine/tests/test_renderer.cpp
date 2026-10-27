@@ -204,7 +204,10 @@ TEST_CASE("a transport anchored one buffer in the past applies at frame 0 and is
   r.queueCommand(transport(1, 0.0, true, 0));           // Live's block played at sample 0; we render from 512
   Buf b(512);
   r.render(512, 512, b.ptrs.data(), kChans);
-  CHECK(b.data[16][0] == word(0x02));    // run from frame 0; tick 0 (sample 0) is in the past
+  CHECK(b.data[16][0] == word(0x03));    // run from frame 0; tick 0 (sample 0) is in the past and fires late
+  CHECK(b.data[16][239] == word(0x03));
+  CHECK(b.data[16][240] == word(0x02));  // the late tick-0 pulse (5 ms = 240 frames) has fallen
+  CHECK(b.data[16][241] == word(0x02));
   CHECK(b.data[16][488] == word(0x03));  // tick 1 at sample 1000 = frame 488
   CHECK(r.stats().late == 0);
 }

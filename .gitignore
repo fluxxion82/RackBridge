@@ -1,0 +1,10 @@
+# not tracked by request
+SilentWay_calibration/
+spikes/
+
+# build products
+*.log
+.DS_Store
+build/
+.build/
+DerivedData/

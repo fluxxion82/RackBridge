@@ -39,20 +39,22 @@ struct Rig {
     io->publishEpoch(kGen, kFrames);
   }
   // The next cycle: contiguous samples, one cycle of host time later. valid = false is a cycle with synthesised timestamps.
-  CycleInfo next(bool valid = true) {
+  // frames (1..kFrames) is the device buffer of this cycle; host time advances in proportion.
+  CycleInfo next(bool valid = true, int frames = kFrames) {
+    const uint64_t cycleNanos = kCycleNanos * uint64_t(frames) / uint64_t(kFrames);
     CycleInfo c;
     c.outputSample = sample;
-    c.frames = kFrames;
+    c.frames = frames;
     c.cycleStartNanos = nanos;
     c.entryNanos = nanos + kEntryDelay;
-    c.outputHostNanos = nanos + 2 * kCycleNanos;
+    c.outputHostNanos = nanos + 2 * cycleNanos;
     c.timestampValid = valid;
-    sample += kFrames;
-    nanos += kCycleNanos;
+    sample += frames;
+    nanos += cycleNanos;
     return c;
   }
-  CycleInfo run(bool valid = true) {
-    const CycleInfo c = next(valid);
+  CycleInfo run(bool valid = true, int frames = kFrames) {
+    const CycleInfo c = next(valid, frames);
     io->render(c, ptrs.data(), kChans);
     return c;
   }

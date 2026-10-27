@@ -127,6 +127,19 @@ public:
   // than the IOProc sees the new size. nullopt while stopped, before the first cycle, or when frames == 0.
   struct WriteHead { int64_t sampleTime; uint32_t frames; };
   std::optional<WriteHead> writeHead() const;
+  // The identity of the latest IO cycle our IOProc published: generation and sampleTime from one bounded read of
+  // the client's timing snapshot (no locks, no allocation; valid = false when the read gave up or no valid
+  // snapshot exists: stopped, or before the first cycle). Unlike writeHead() it does not require the snapshot's
+  // generation to match the epoch: identity is identity. Any thread, including a host render thread; the
+  // plug-in reads it ONCE per block, right after its epoch() load (block_producer.h).
+  // Why it identifies Live's cycle: Live's plug-in call and our IOProc are two IOProcs of one device in one
+  // process; the HAL runs them one after the other in each cycle (creation order, renderOrder), and our IOProc
+  // writes the snapshot exactly once per cycle, at its entry. Read from Live's render call, it shows the previous
+  // cycle in after-host order and the current one in before-host order: either way it changes exactly once per IO
+  // cycle, so blocks with the same stamp belong to the same cycle. (Not the engine's rackbridge::CycleStamp, the
+  // io thread's per-cycle record for the anchor.)
+  struct CycleStamp { bool valid; uint32_t generation; int64_t sampleTime; };
+  CycleStamp cycleStamp() const noexcept RB_NONBLOCKING;
   std::optional<int64_t> deviceSampleNow() const { return client_.deviceSampleNow(); }   // diagnostics only: lags the write head
 
 private:

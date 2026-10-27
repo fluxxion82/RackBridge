@@ -42,7 +42,8 @@ public:
   // valid = false, generation = the caller's new generation (the client passes its own counter + 1, so the
   // snapshot's generation and CoreAudioClient::generation() are one number and cannot drift).
   void invalidate(uint32_t generation);
-  bool tryRead(TimingSnapshot& out, int maxSpins = 64) const;
+  // Bounded: at most maxSpins attempts, then false (never waits for the writer). Real-time safe (render threads).
+  bool tryRead(TimingSnapshot& out, int maxSpins = 64) const noexcept RB_NONBLOCKING;
 private:
   void store(const TimingSnapshot& s) noexcept RB_NONBLOCKING;
   std::atomic<uint32_t> seq_{0};

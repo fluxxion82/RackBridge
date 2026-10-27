@@ -60,7 +60,8 @@ public:
   // The latest IOProc cycle: sampleTime is the device sample of frame 0 of the buffer the IOProc wrote last,
   // so the next cycle writes from sampleTime + bufferFrames. Deadlines must be stamped from this (e.g.
   // sampleTime + 2 * bufferFrames), never from deviceSampleNow().
-  bool tryTiming(TimingSnapshot& out) const { return seq_.tryRead(out); }
+  // Lock-free and bounded (TimingSeqLock::tryRead): callable from real-time threads.
+  bool tryTiming(TimingSnapshot& out) const noexcept RB_NONBLOCKING { return seq_.tryRead(out); }
   // Presentation-side "now": the snapshot extrapolated to the current host time, i.e. roughly the sample
   // leaving the converter. It lags the write head (the next sample our IOProc will write) by about
   // buffer + safety offset (measured: 586 frames at 512 frames, safety offset 74), so a deadline computed as

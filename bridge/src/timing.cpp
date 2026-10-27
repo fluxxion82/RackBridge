@@ -56,7 +56,7 @@ void TimingSeqLock::invalidate(uint32_t generation) {
   store(s);
 }
 
-bool TimingSeqLock::tryRead(TimingSnapshot& out, int maxSpins) const {
+bool TimingSeqLock::tryRead(TimingSnapshot& out, int maxSpins) const noexcept RB_NONBLOCKING {
   for (int spin = 0; spin < maxSpins; ++spin) {
     const uint32_t a = seq_.load(std::memory_order_acquire);
     if (a & 1u) continue;

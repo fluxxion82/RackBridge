@@ -78,9 +78,10 @@ private:
   std::atomic<bool> mPortsDirty{true};
   std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
   std::atomic<bool> mActive{true};
-  std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, re-lock the cycle offset
+  std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, clear the cycle offset and identity
   std::atomic<bool> mEditorOpen{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
+  std::atomic<int> mLastCycleOffset{0};   // render writes (relaxed) the last block's cycle offset; the snapshot reads it
 
   // ---- main thread ----
   using SteadyClock = std::chrono::steady_clock;
@@ -98,7 +99,7 @@ private:
   SteadyClock::time_point mLastLog{};
 
   // ---- render thread only ----
-  rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and the ClockConfig last sent (block_producer.h)
+  rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
 
   // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
   // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).

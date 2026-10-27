@@ -267,6 +267,12 @@ std::optional<Bridge::WriteHead> Bridge::writeHead() const {
   return WriteHead{s.sampleTime, s.frames};
 }
 
+Bridge::CycleStamp Bridge::cycleStamp() const noexcept RB_NONBLOCKING {
+  TimingSnapshot s;
+  if (!client_.tryTiming(s) || !s.valid) return CycleStamp{false, 0, 0};
+  return CycleStamp{true, s.generation, s.sampleTime};
+}
+
 BridgeStatus Bridge::status() const {
   BridgeStatus s;
   const IoCore::Counters io = io_.counters();

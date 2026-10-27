@@ -5,13 +5,14 @@
 //         call in the constructor: file I/O, HAL enumeration), attach, requestHardware, detach, withRegistry,
 //         setConfig, restart, serviceRestart (polled every OnIdle); status()/config()/devices() take the bridge's
 //         mutex. Some block up to ~600 ms.
-// render: ProcessBlock only. It touches the bridge through lock-free calls alone: epoch(), renderRing(id).push,
-//         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads. The
-//         per-block logic (cycle offset, which commands) is bridge::BlockProducer, a pure unit tested in bridge/.
+// render: ProcessBlock only. It touches the bridge through lock-free calls alone: epoch(), cycleStamp() (a
+//         bounded seqlock read), renderRing(id).push, countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's
+//         parameter and transport reads. The per-block logic (cycle offset, which commands) is
+//         bridge::BlockProducer, a pure unit tested in bridge/.
 // state:  SerializeState / UnserializeState may run on a host state thread (AU); they take mStateMutex only and
 //         leave the bridge work to OnIdle through mPortsDirty.
 // OnReset may run on any thread (VST3 setupProcessing, setProcessing(false), possibly the audio thread): it only
-// raises mResetPending, which ProcessBlock consumes first thing (cycle offset to 0, ClockConfig resent), so the
+// raises mResetPending, which ProcessBlock consumes first thing (cycle offset and identity cleared, ClockConfig resent), so the
 // render-only fields have a single writer.
 //
 // Commands
@@ -19,7 +20,8 @@
 // Render ring (ProcessBlock): Transport every block, ClockConfig when the rate or pulse width changed or a new
 // device generation started. Each carries instanceId = our id, the generation of the block's single epoch() load,
 // hostNanos = one hostNanosNow() per block and cycleOffset = this block's first frame within Live's IO cycle
-// (counted against min(GetBlockSize(), epoch().bufferFrames), see block_producer.h); the bridge maps hostNanos +
+// (blocks with the same IO cycle identity, one Bridge::cycleStamp() read per block, share a cycle and accumulate;
+// see block_producer.h); the bridge maps hostNanos +
 // cycleOffset onto the device timeline once. Nothing is pushed while the generation is 0. A configuration counts as
 // sent for a generation only after a successful push; a failed push is counted (countPushFailure) and retried
 // (next block / next OnIdle).
@@ -176,14 +178,18 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   else
     mSawRealtime.store(true, std::memory_order_relaxed);
 
-  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record; the cycle length is
-  // min(GetBlockSize(), epoch().bufferFrames): VST3 maxSamplesPerBlock may exceed the device buffer and a host need
-  // not call setupProcessing when its buffer shrinks, so min() is right for both and for either buffer-size
-  // direction while the epoch lags; in Live's matching case it is the host block size. Generation-0 blocks push
-  // nothing but advance the offset.
+  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
+  // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
+  // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
+  // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
+  // sizes (host maximum, epoch buffer) only bound the count. Generation-0 blocks push nothing but track the cycle.
   const Bridge::Epoch ep = b.epoch();   // one load per block: generation and buffer size belong together
+  const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
   in.generation = ep.generation;
   in.bufferFrames = ep.bufferFrames;
+  in.cycleValid = cs.valid;
+  in.cycleGeneration = cs.generation;
+  in.cycleSample = cs.sampleTime;
   in.hostBlockSize = GetBlockSize();
   in.nFrames = nFrames;
   in.playing = GetTransportIsRunning();
@@ -195,6 +201,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.hostNanos = bridge::hostNanosNow();   // one per block; the bridge maps it + cycleOffset onto the cycle's output sample
 
   const bridge::BlockOutput out = mProducer.process(in);
+  mLastCycleOffset.store(out.cycleOffset, std::memory_order_relaxed);
   if (out.count == 0)
     return;   // offline or generation 0: the io thread would drop anything we push
   bridge::RenderRing& ring = b.renderRing(id);
@@ -408,6 +415,7 @@ std::string RackBridge::SnapshotJson()
   j["hostSampleRate"] = GetSampleRate();
   j["hostBlockSize"] = GetBlockSize();                                       // VST3 maxSamplesPerBlock
   j["lastBlockFrames"] = mLastBlockFrames.load(std::memory_order_relaxed);   // nFrames of the last ProcessBlock (0 before the first)
+  j["lastCycleOffset"] = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
   j["commandError"] = mCommandError.empty() ? json(nullptr) : json(mCommandError);
   {
     std::lock_guard<std::mutex> lock(mStateMutex);

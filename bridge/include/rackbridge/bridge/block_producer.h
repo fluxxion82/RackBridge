@@ -1,29 +1,42 @@
 #pragma once
 // The plug-in's per-block producer logic (the render-ring half of ProcessBlock), host-independent so it can be
-// unit-tested. It owns the cycle offset and the record of the ClockConfig last sent, nothing else: the caller reads
-// the host (parameters, transport, the bridge's epoch, hostNanosNow()), calls process() once per block, pushes the
-// returned commands in order on its render ring and reports a successful ClockConfig push with configSent().
+// unit-tested. It owns the cycle offset (with the identity of the IO cycle it counts in) and the record of the
+// ClockConfig last sent, nothing else: the caller reads the host (parameters, transport, the bridge's epoch, the
+// bridge's cycle stamp, hostNanosNow()), calls process() once per block, pushes the returned commands in order on
+// its render ring and reports a successful ClockConfig push with configSent().
 // No callbacks, no allocation, no locks: every method is noexcept RB_NONBLOCKING and verified with
 // -Werror=function-effects (bridge/CMakeLists.txt).
 //
 // Thread: one instance belongs to one plug-in instance's render thread (ProcessBlock); nothing here is shared.
 //
-// The cycle offset. Live renders one device buffer per IO cycle, split into sub-blocks only at a loop point or an
-// automation boundary; cycleOffset is a block's first frame within its IO cycle, so the bridge maps
-// hostNanos + cycleOffset onto the device timeline. The cycle length:
-//     hostBlock   = hostBlockSize > 0 ? hostBlockSize : nFrames
-//     cycleFrames = bufferFrames > 0 ? min(hostBlock, bufferFrames) : hostBlock
-// hostBlockSize is the host's maximum block (VST3 maxSamplesPerBlock, AU MaxFramesPerSlice), which may exceed the
-// device buffer, and a host need not call setupProcessing when its buffer shrinks; bufferFrames is the bridge's
-// epoch, which a buffer-size change republishes a few cycles late. min() is right when the maximum exceeds the
-// buffer and for both directions of a buffer-size change even while the epoch lags, and is the host block size in
-// Live's matching case. A block of at least cycleFrames, or one that would overrun the cycle, starts a new cycle
-// (offset 0, which re-locks the offset after any confusion); otherwise it gets the accumulated offset, and the
-// offset advances by nFrames, wrapping to 0 when the cycle is full. Generation-0 blocks (device not running) push
-// nothing but still advance the offset, so the second half of a loop-split cycle is stamped correctly when the
-// device starts between the halves. Offline blocks push nothing and zero the offset; a reset zeroes it too.
-// Out of M1 scope: a host block smaller than the device buffer (two host blocks per IO cycle) stamps both with
-// offset 0: the clock is correct to within one host block, not sample-exact.
+// The cycle offset. cycleOffset is a block's first frame within its IO cycle, so the bridge maps
+// hostNanos + cycleOffset onto the device timeline. Live renders one device buffer per IO cycle and splits it into
+// sub-blocks at a loop point; the offset is the number of frames the earlier blocks of the same cycle rendered.
+// Which blocks share a cycle is read from the IO cycle itself, never from buffer sizes (the epoch's bufferFrames is
+// republished by the main thread after the HAL's buffer-size listener, so it lags the device for a few cycles, and
+// the host's maximum block need not equal the device buffer):
+//  - Live's plug-in call and our IOProc are two IOProcs of one device in one process. The HAL runs them one after
+//    the other in the same cycle, with the same inOutputTime, in creation order (Bridge::status().renderOrder).
+//    Our IOProc writes the client's timing snapshot (sampleTime, generation, ...) exactly once per cycle, at its
+//    own entry. Read from Live's render call, the snapshot shows the previous cycle in after-host order and this
+//    cycle in before-host order; in either order it changes exactly once per IO cycle, between two cycles' blocks.
+//  - So a block whose cycle identity (cycleGeneration, cycleSample: one Bridge::cycleStamp() read) differs from
+//    the previous block's is the first block of a new cycle: offset 0. A block with the same identity is a later
+//    block of the same cycle: the frames accumulated since the cycle started. After stamping, the offset advances
+//    by nFrames.
+//  - A failed read (cycleValid false: the seqlock read gave up, or no valid snapshot: device stopped or not yet
+//    cycled) counts as "same cycle" and keeps the stored identity; the guard bounds the damage.
+//  - Overflow guard: cap = max(hostBlock, bufferFrames), hostBlock = hostBlockSize > 0 ? hostBlockSize : nFrames.
+//    In a supported configuration a cycle's blocks never sum past cap (the host's maximum is at least every block,
+//    the device buffer is the cycle), so a block with nFrames >= cap, or one that would end past cap, cannot
+//    continue the counted cycle (an IOProc call that did not publish, a streak of failed reads): it is stamped 0
+//    and the count restarts from it. The sizes serve this bound only; the lag of bufferFrames never moves an offset.
+//  - Generation-0 blocks (device not running) push nothing but track the identity and advance the offset, so the
+//    second half of a loop-split cycle is stamped correctly when the epoch opens between the halves. Offline
+//    blocks push nothing; they and a reset (resetPending) clear the stored identity and the offset, so the next
+//    real-time block starts at 0 whatever it reads.
+// This also makes a host block smaller than the device buffer exact (256-frame blocks inside 512-frame cycles get
+// 0, 256).
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/command.h"
@@ -34,11 +47,15 @@ namespace rackbridge::bridge {
 struct BlockInput {
   uint32_t instanceId{0};      // 0 (no slot) pushes nothing
   uint32_t generation{0};      // generation and bufferFrames come from ONE epoch() load
-  uint32_t bufferFrames{0};    // the device buffer per the epoch; 0 while not running
-  int hostBlockSize{0};        // GetBlockSize(): the host's maximum block, 0 when unknown
+  uint32_t bufferFrames{0};    // the device buffer per the epoch; 0 while not running. For the overflow guard only
+  int hostBlockSize{0};        // GetBlockSize(): the host's maximum block, 0 when unknown. For the overflow guard only
+  // The IO cycle's identity: ONE Bridge::cycleStamp() read per block, taken right after the epoch() load.
+  bool cycleValid{false};      // false: the read failed or there is no valid snapshot (counts as "same cycle")
+  uint32_t cycleGeneration{0};
+  int64_t cycleSample{0};
   int nFrames{0};              // this block's length
   bool offline{false};         // GetRenderingOffline()
-  bool resetPending{false};    // OnReset/OnActivate(true) since the last block: re-send ClockConfig, offset to 0
+  bool resetPending{false};    // OnReset/OnActivate(true) since the last block: re-send ClockConfig, offset and identity cleared
   bool playing{false};         // the host's transport runs
   bool active{true};           // the host has the plug-in activated (a deactivated plug-in sends a stopped Transport)
   double ppq{0.0};
@@ -68,12 +85,16 @@ public:
   // generation, rate and pulse width. Not called after a failed push, so the next block sends it again.
   void configSent(const Command& config) noexcept RB_NONBLOCKING;
 
-  // The cycle length for a block (see the header comment); >= 1 when nFrames >= 1.
-  static int cycleFrames(int hostBlockSize, int nFrames, uint32_t bufferFrames) noexcept RB_NONBLOCKING;
-  int nextOffset() const noexcept RB_NONBLOCKING { return offset_; }
+  // The overflow guard's bound (see the header comment): max(hostBlock, bufferFrames); >= 1 when nFrames >= 1.
+  static int capFrames(int hostBlockSize, int nFrames, uint32_t bufferFrames) noexcept RB_NONBLOCKING;
+  int nextOffset() const noexcept RB_NONBLOCKING { return offset_; }   // frames counted in the current cycle so far
+  bool hasCycle() const noexcept RB_NONBLOCKING { return haveCycle_; } // an identity is stored
 
 private:
   int offset_{0};
+  bool haveCycle_{false};
+  uint32_t cycleGeneration_{0};
+  int64_t cycleSample_{0};
   uint32_t sentGeneration_{kNoGeneration};
   ClockRate sentRate_{ClockRate::Ppqn24};
   double sentPulseWidthMs_{-1.0};

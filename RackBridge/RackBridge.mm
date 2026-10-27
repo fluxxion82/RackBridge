@@ -3,9 +3,11 @@
 // main:   constructor, destructor, OnActivate, OnIdle (iPlug2's 20 ms timer), OnMessage (the Swift editor),
 //         OpenWindow/CloseWindow, PushSnapshot. Every blocking bridge call lives here: Bridge::shared() (first
 //         call in the constructor: file I/O, HAL enumeration), attach, requestHardware, detach, withRegistry,
-//         setConfig, restart; status()/config()/devices() take the bridge's mutex. Some block up to ~600 ms.
+//         setConfig, restart, serviceRestart (polled every OnIdle); status()/config()/devices() take the bridge's
+//         mutex. Some block up to ~600 ms.
 // render: ProcessBlock only. It touches the bridge through lock-free calls alone: epoch(), renderRing(id).push,
-//         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads.
+//         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads. The
+//         per-block logic (cycle offset, which commands) is bridge::BlockProducer, a pure unit tested in bridge/.
 // state:  SerializeState / UnserializeState may run on a host state thread (AU); they take mStateMutex only and
 //         leave the bridge work to OnIdle through mPortsDirty.
 // OnReset may run on any thread (VST3 setupProcessing, setProcessing(false), possibly the audio thread): it only
@@ -17,9 +19,10 @@
 // Render ring (ProcessBlock): Transport every block, ClockConfig when the rate or pulse width changed or a new
 // device generation started. Each carries instanceId = our id, the generation of the block's single epoch() load,
 // hostNanos = one hostNanosNow() per block and cycleOffset = this block's first frame within Live's IO cycle
-// (counted against the host's block size, GetBlockSize()); the bridge maps hostNanos + cycleOffset onto the device
-// timeline once. Nothing is pushed while the generation is 0. A configuration counts as sent for a generation only
-// after a successful push; a failed push is counted (countPushFailure) and retried (next block / next OnIdle).
+// (counted against min(GetBlockSize(), epoch().bufferFrames), see block_producer.h); the bridge maps hostNanos +
+// cycleOffset onto the device timeline once. Nothing is pushed while the generation is 0. A configuration counts as
+// sent for a generation only after a successful push; a failed push is counted (countPushFailure) and retried
+// (next block / next OnIdle).
 // Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.
 // Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry and
 // the current rate/pulse width (a claim carries its configuration, so the order between the rings is irrelevant).
@@ -77,6 +80,18 @@ bool envFlagSet(const char* name)
 {
   const char* v = std::getenv(name);
   return v && *v && std::string(v) != "0";
+}
+
+// At most maxBytes bytes, cut at a UTF-8 code-point boundary (never inside a multi-byte sequence).
+std::string truncateLabel(std::string s, size_t maxBytes = kMaxLabelBytes)
+{
+  if (s.size() <= maxBytes)
+    return s;
+  size_t cut = maxBytes;
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80)   // s[cut] continues the code point before it
+    --cut;
+  s.resize(cut);
+  return s;
 }
 
 json portJson(const std::optional<PortId>& p) { return p ? json(portName(*p)) : json(nullptr); }
@@ -137,6 +152,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     std::fill(outputs[c], outputs[c] + nFrames, 0.0);
   if (nFrames <= 0)
     return;
+  mLastBlockFrames.store(nFrames, std::memory_order_relaxed);
 
   struct InFlight
   {
@@ -149,12 +165,11 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     return;   // not attached (failed attach, or the destructor began): inert, never touches a ring
 
   Bridge& b = Bridge::shared();   // constructed by our constructor: no initialisation work here
-  if (mResetPending.exchange(false, std::memory_order_acq_rel))
-  {
-    mSentConfigGeneration = 0xffffffffu;
-    mCycleOffset = 0;
-  }
-  if (GetRenderingOffline())
+  bridge::BlockInput in;
+  in.instanceId = id;
+  in.resetPending = mResetPending.exchange(false, std::memory_order_acq_rel);
+  in.offline = GetRenderingOffline();
+  if (in.offline)
   {
     // An export must never touch the rack: the io thread holds a suspended slot's clock stopped. Re-asserted every
     // block (one atomic store). Only OnActivate(true) lifts it: VST3 changes the process mode in setupProcessing,
@@ -162,67 +177,42 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     // activation. ProcessBlock never clears the suspension: a queued stop alone would not cancel running
     // Transports still pending on the io thread.
     b.setSuspended(id, true);
-    mCycleOffset = 0;
-    return;
   }
-  mSawRealtime.store(true, std::memory_order_relaxed);
+  else
+    mSawRealtime.store(true, std::memory_order_relaxed);
 
-  const uint32_t gen = b.epoch().generation;   // one load per block; epoch().bufferFrames is a status value only
-  if (gen == 0)                                // device not running: the io thread would drop anything we push
-  {
-    mCycleOffset = 0;
-    return;
-  }
-  // The frame offset within Live's IO cycle. Live renders one device buffer per IO cycle, split into sub-blocks
-  // only at a loop point or an automation boundary. The cycle length is the host's own block size (GetBlockSize(),
-  // the maximum block, equal to Live's device buffer when Live runs on the bridge's device), never
-  // epoch().bufferFrames, which a main-thread event republishes a few cycles after a buffer-size change. OnReset
-  // (block size or sample rate changed) zeroes the offset. A block of at least the block size is a whole cycle
-  // (offset 0); split blocks accumulate until their sum reaches the block size, then the offset wraps to 0. A block
-  // that would overrun the cycle starts a new one, which re-locks the offset after any confusion.
-  const int cycleFrames = GetBlockSize();
-  if (cycleFrames <= 0 || nFrames >= cycleFrames || mCycleOffset + nFrames > cycleFrames)
-    mCycleOffset = 0;
-  const uint64_t now = bridge::hostNanosNow();   // the bridge maps this + cycleOffset onto the cycle's output sample
+  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record; the cycle length is
+  // min(GetBlockSize(), epoch().bufferFrames): VST3 maxSamplesPerBlock may exceed the device buffer and a host need
+  // not call setupProcessing when its buffer shrinks, so min() is right for both and for either buffer-size
+  // direction while the epoch lags; in Live's matching case it is the host block size. Generation-0 blocks push
+  // nothing but advance the offset.
+  const Bridge::Epoch ep = b.epoch();   // one load per block: generation and buffer size belong together
+  in.generation = ep.generation;
+  in.bufferFrames = ep.bufferFrames;
+  in.hostBlockSize = GetBlockSize();
+  in.nFrames = nFrames;
+  in.playing = GetTransportIsRunning();
+  in.active = mActive.load(std::memory_order_relaxed);
+  in.ppq = GetPPQPos();
+  in.tempo = GetTempo();
+  in.rate = rateFromIndex(GetParam(kParamRate)->Int());
+  in.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
+  in.hostNanos = bridge::hostNanosNow();   // one per block; the bridge maps it + cycleOffset onto the cycle's output sample
+
+  const bridge::BlockOutput out = mProducer.process(in);
+  if (out.count == 0)
+    return;   // offline or generation 0: the io thread would drop anything we push
   bridge::RenderRing& ring = b.renderRing(id);
-
-  const ClockRate rate = rateFromIndex(GetParam(kParamRate)->Int());
-  const double pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
-  if (gen != mSentConfigGeneration || rate != mSentRate || pulseWidthMs != mSentPulseWidthMs)
+  for (int i = 0; i < out.count; ++i)
   {
-    Command c{};
-    c.type = CommandType::ClockConfig;
-    c.instanceId = id;
-    c.generation = gen;
-    c.hostNanos = now;
-    c.cycleOffset = mCycleOffset;
-    c.rate = rate;
-    c.pulseWidthMs = pulseWidthMs;
-    if (ring.push(c))   // "sent for generation gen" only after a successful push; a failure retries next block
+    if (ring.push(out.commands[i]))
     {
-      mSentRate = rate;
-      mSentPulseWidthMs = pulseWidthMs;
-      mSentConfigGeneration = gen;
+      if (i == out.configIndex)   // "sent for generation g" only after a successful push; a failure retries next block
+        mProducer.configSent(out.commands[i]);
     }
     else
       b.countPushFailure(id);
   }
-
-  Command t{};
-  t.type = CommandType::Transport;
-  t.instanceId = id;
-  t.generation = gen;
-  t.hostNanos = now;
-  t.cycleOffset = mCycleOffset;
-  t.ppq = GetPPQPos();
-  t.tempo = GetTempo();
-  t.running = (GetTransportIsRunning() && mActive.load(std::memory_order_relaxed)) ? 1 : 0;
-  if (!ring.push(t))
-    b.countPushFailure(id);
-
-  mCycleOffset += nFrames;
-  if (cycleFrames <= 0 || mCycleOffset >= cycleFrames)
-    mCycleOffset = 0;
 }
 
 void RackBridge::OnReset()
@@ -254,6 +244,9 @@ void RackBridge::OnIdle()
   if (id != 0)
   {
     Bridge& b = Bridge::shared();
+    // A sample-time rewind closed the epoch on the io thread and asked for a restart: do it here (main thread),
+    // before reading the generation, so the new generation is handled below in this same tick.
+    b.serviceRestart();
     // The device opens only for an instance that really renders in real time: auval, the smoke test and an
     // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
     if (!mHardwareRequested && mSawRealtime.load(std::memory_order_relaxed))
@@ -271,25 +264,28 @@ void RackBridge::OnIdle()
       mPortsDirty.store(true);
       mLastSnapshotPush = {};
     }
-    // A reservation can also evict a claim while the device is stopped (setConfig with no generation change).
+    // A reservation can also evict a claim while the device is stopped (setConfig with no generation change), and
+    // another instance arriving or leaving may take or free a port this one wants: both re-try the claims.
     if (now - mLastStatusPoll >= kStatusPollInterval)
     {
       mLastStatusPoll = now;
-      const uint32_t evicted = b.status().evicted;
-      if (evicted != mSeenEvicted)
+      const bridge::BridgeStatus st = b.status();
+      if (st.evicted != mSeenEvicted || st.instances != mSeenInstances)
       {
-        mSeenEvicted = evicted;
+        mSeenEvicted = st.evicted;
+        mSeenInstances = st.instances;
         mPortsDirty.store(true);
       }
     }
-    // Live names the track through the VST3 channel context: adopt it while the label is still the default.
-    const std::string track = HostTrackName();
+    // Live names the track through the VST3 channel context: the label follows every rename while
+    // mLabelFollowsTrack is set (until the user types a label).
+    const std::string track = truncateLabel(HostTrackName());
     if (!track.empty())
     {
       std::lock_guard<std::mutex> lock(mStateMutex);
-      if (mState.label == kDefaultLabel && track != mState.label)
+      if (mLabelFollowsTrack && track != mState.label)
       {
-        mState.label = track.substr(0, kMaxLabelBytes);
+        mState.label = track;
         mPortsDirty.store(true);   // the registry shows the label
       }
     }
@@ -336,22 +332,17 @@ bool RackBridge::ApplyPorts()
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     mPortErrors.clear();
-    std::array<std::optional<PortId>*, 3> chosen = {&mState.clock.clockPort, &mState.clock.runPort, &mState.clock.resetPort};
-    Ports want = {*chosen[0], *chosen[1], *chosen[2]};
-    bool fromDefaults = false;
+    Ports want = {mState.clock.clockPort, mState.clock.runPort, mState.clock.resetPort};
 #if RACKBRIDGE_DEFAULT_PORTS
     if (!want[0] && !want[1] && !want[2])
-    {
       want = Ports{PortId{PortKind::Es5Gate, 1}, PortId{PortKind::Es5Gate, 2}, PortId{PortKind::Es5Gate, 3}};
-      fromDefaults = true;
-    }
 #endif
-    // A failed port is dropped from the instance state (the UI shows why); defaults are never written there.
+    // A failed port stays in the instance state (and defaults are never written there): it is not claimed and not
+    // sent, its error is shown, and the next ApplyPorts tries it again (a change of status().instances or
+    // evictions, a new generation, a state load or a command marks the ports dirty).
     auto fail = [&](int i, std::string reason) {
       mPortErrors.emplace_back(kSignals[i], std::move(reason));
       want[size_t(i)].reset();
-      if (!fromDefaults)
-        chosen[size_t(i)]->reset();
     };
     for (int i = 1; i < 3; ++i)
       for (int j = 0; j < i; ++j)
@@ -424,12 +415,16 @@ std::string RackBridge::SnapshotJson()
   j["schema"] = 1;
   j["instanceId"] = id;
   j["hostSampleRate"] = GetSampleRate();
+  j["hostBlockSize"] = GetBlockSize();                                       // VST3 maxSamplesPerBlock
+  j["lastBlockFrames"] = mLastBlockFrames.load(std::memory_order_relaxed);   // nFrames of the last ProcessBlock (0 before the first)
+  j["commandError"] = mCommandError.empty() ? json(nullptr) : json(mCommandError);
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     json inst;
     inst["version"] = mState.version;
     inst["role"] = roleName(mState.role);
     inst["label"] = mState.label;
+    inst["labelFollowsTrack"] = mLabelFollowsTrack;
     inst["clock"] = {{"clockPort", portJson(mState.clock.clockPort)},
                      {"runPort", portJson(mState.clock.runPort)},
                      {"resetPort", portJson(mState.clock.resetPort)}};
@@ -462,6 +457,8 @@ std::string RackBridge::SnapshotJson()
   bj["cycles"] = st.cycles;
   bj["rejected"] = st.rejected;
   bj["evicted"] = st.evicted;
+  bj["restartRequested"] = st.restartRequested;
+  bj["rewinds"] = st.rewinds;
   if (st.lastEviction)
     bj["lastEviction"] = {{"port", portName(st.lastEviction->port)},
                           {"instanceId", st.lastEviction->instanceId},
@@ -529,38 +526,48 @@ std::string RackBridge::HostTrackName() const
 #endif
 }
 
-void RackBridge::HandleCommand(const std::string& text)
+std::string RackBridge::HandleCommand(const std::string& text)
 {
   const json j = json::parse(text, nullptr, false);
+  if (j.is_discarded())
+    return "malformed command: not JSON";
   if (!j.is_object() || !j.contains("cmd") || !j["cmd"].is_string())
-    return;
+    return "malformed command: no \"cmd\" string";
   const std::string cmd = j["cmd"].get<std::string>();
   Bridge& b = Bridge::shared();
   if (cmd == "setLabel")
   {
     if (!j.contains("label") || !j["label"].is_string())
-      return;
-    std::string label = j["label"].get<std::string>().substr(0, kMaxLabelBytes);
-    if (label.empty())
-      label = kDefaultLabel;
+      return "setLabel: \"label\" must be a string";
+    std::string label = truncateLabel(j["label"].get<std::string>());
     std::lock_guard<std::mutex> lock(mStateMutex);
+    if (label.empty())
+    {
+      // An empty label hands the label back to the track: the current track name, or "Clock" without one.
+      mLabelFollowsTrack = true;
+      label = truncateLabel(HostTrackName());
+      if (label.empty())
+        label = kDefaultLabel;
+    }
+    else
+      mLabelFollowsTrack = false;
     mState.label = std::move(label);
     mPortsDirty.store(true);
   }
   else if (cmd == "setPort")
   {
     if (!j.contains("signal") || !j["signal"].is_string() || !j.contains("port"))
-      return;
+      return "setPort: needs \"signal\" (string) and \"port\" (string or null)";
     const std::string signal = j["signal"].get<std::string>();
     std::optional<PortId> port;
     if (j["port"].is_string())
     {
       port = parsePort(j["port"].get<std::string>());
       if (!port)
-        return;
+        return "setPort: unknown port \"" + j["port"].get<std::string>() + "\"";
     }
     else if (!j["port"].is_null())
-      return;
+      return "setPort: \"port\" must be a string or null";
     std::lock_guard<std::mutex> lock(mStateMutex);
     if (signal == "clock")
       mState.clock.clockPort = port;
@@ -569,7 +576,7 @@ void RackBridge::HandleCommand(const std::string& text)
     else if (signal == "reset")
       mState.clock.resetPort = port;
     else
-      return;
+      return "setPort: unknown signal \"" + signal + "\"";
     mPortsDirty.store(true);
   }
   else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5")
@@ -578,36 +585,40 @@ void RackBridge::HandleCommand(const std::string& text)
     if (cmd == "setDevice")
     {
       if (!j.contains("name") || !j["name"].is_string())
-        return;
+        return "setDevice: \"name\" must be a string";
       c.deviceName = j["name"].get<std::string>();
     }
     else if (cmd == "setTrimMs")
     {
       if (!j.contains("value") || !j["value"].is_number())
-        return;
+        return "setTrimMs: \"value\" must be a number";
       const double v = j["value"].get<double>();
       if (!std::isfinite(v))
-        return;
+        return "setTrimMs: \"value\" must be finite";
       c.trimMs = std::clamp(v, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs);
     }
     else
     {
       if (!j.contains("enabled") || !j["enabled"].is_boolean())
-        return;
+        return "setEs5: \"enabled\" must be a boolean";
       c.es5Enabled = j["enabled"].get<bool>();
     }
     b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
   }
   else if (cmd == "restart")
     b.restart();
+  else
+    return "unknown command \"" + cmd + "\"";
+  return {};
 }
 
 bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
 {
   if (msgTag == kMsgTagCommand)
   {
-    if (pData && dataSize > 0)
-      HandleCommand(std::string(static_cast<const char*>(pData), size_t(dataSize)));
+    // A refused command sets commandError for the snapshots that follow; the next valid command clears it.
+    mCommandError = (pData && dataSize > 0) ? HandleCommand(std::string(static_cast<const char*>(pData), size_t(dataSize)))
+                                            : std::string("malformed command: empty payload");
     PushSnapshot();
     return true;
   }
@@ -630,6 +641,13 @@ bool RackBridge::SerializeState(IByteChunk& chunk) const
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     payload = toJson(mState);
+    // labelFollowsTrack rides in the same JSON object (the engine's InstanceState parser ignores unknown keys).
+    json j = json::parse(payload, nullptr, false);
+    if (j.is_object())
+    {
+      j["labelFollowsTrack"] = mLabelFollowsTrack;
+      payload = j.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
   }
   const int32_t len = (int32_t) payload.size();
   chunk.Put(&len);
@@ -656,10 +674,17 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     std::string error;
     if (std::optional<InstanceState> s = instanceStateFromJson(payload, error))
     {
+      s->label = truncateLabel(std::move(s->label));
       if (s->label.empty())
         s->label = kDefaultLabel;
+      // A state saved before labelFollowsTrack existed follows the track only while its label is the default.
+      bool follows = s->label == kDefaultLabel;
+      const json j = json::parse(payload, nullptr, false);
+      if (j.is_object() && j.contains("labelFollowsTrack") && j["labelFollowsTrack"].is_boolean())
+        follows = j["labelFollowsTrack"].get<bool>();
       std::lock_guard<std::mutex> lock(mStateMutex);
       mState = std::move(*s);
+      mLabelFollowsTrack = follows;
       mPortErrors.clear();
     }
     else
@@ -683,10 +708,12 @@ void* RackBridge::OpenWindow(void* pParent)
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];
   mViewController = vc;
+  // Open before the first vc.view access: that loads the view, and viewDidLoad sends kMsgTagRequestSnapshot, which
+  // PushSnapshot would drop while mEditorOpen is false.
+  mEditorOpen.store(true);
   vc.view.frame = MAKERECT(0.f, 0.f, (float) GetEditorWidth(), (float) GetEditorHeight());
   [platformParent addSubview:vc.view];
 
-  mEditorOpen.store(true);
   OnUIOpen();
 
   return vc.view;

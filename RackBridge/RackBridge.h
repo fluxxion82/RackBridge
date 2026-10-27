@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "rackbridge/bridge/block_producer.h"
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -59,20 +60,27 @@ private:
   void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
   std::string SnapshotJson();           // main
   std::string HostTrackName() const;    // main; VST3: the channel name Live gives us, else ""
-  void HandleCommand(const std::string& json);   // main: a kMsgTagCommand payload
+  // main: a kMsgTagCommand payload. Returns "" when it was a valid command, else why not (commandError).
+  std::string HandleCommand(const std::string& json);
   void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
 
   // ---- shared between threads ----
   std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
   std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
-  mutable std::mutex mStateMutex;         // guards mState and mPortErrors (main + the host's state threads)
+  mutable std::mutex mStateMutex;         // guards mState, mLabelFollowsTrack and mPortErrors (main + the host's state threads)
   rackbridge::InstanceState mState;
-  std::vector<std::pair<std::string, std::string>> mPortErrors;   // {signal, reason}
+  // The label follows the host's track name (VST3) while true; persisted next to mState in the state payload.
+  // An explicit non-empty setLabel clears it, an empty setLabel sets it again.
+  bool mLabelFollowsTrack{true};
+  // {signal, reason}; recomputed by every ApplyPorts (which retries the claims), so an error lasts exactly as long
+  // as the port stays unavailable. Failed ports stay in mState.
+  std::vector<std::pair<std::string, std::string>> mPortErrors;
   std::atomic<bool> mPortsDirty{true};
   std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
   std::atomic<bool> mActive{true};
   std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, re-lock the cycle offset
   std::atomic<bool> mEditorOpen{false};
+  std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
 
   // ---- main thread ----
   using SteadyClock = std::chrono::steady_clock;
@@ -81,6 +89,8 @@ private:
   uint32_t mSeenGeneration{0};
   uint32_t mPortsSentGeneration{0};        // generation of the last successful ClockPorts push
   uint32_t mSeenEvicted{0};
+  int mSeenInstances{-1};                  // status().instances at the last poll: a change re-tries the claims
+  std::string mCommandError;               // why the last command was refused; "" after a valid one (snapshot: null)
   Ports mClaimed{};                        // the ports this instance holds in the registry (sent with ClockPorts)
   SteadyClock::time_point mLastPortsPush{};
   SteadyClock::time_point mLastSnapshotPush{};
@@ -88,10 +98,7 @@ private:
   SteadyClock::time_point mLastLog{};
 
   // ---- render thread only ----
-  int mCycleOffset{0};                     // frames into the host's IO cycle (GetBlockSize() long)
-  rackbridge::ClockRate mSentRate{rackbridge::ClockRate::Ppqn24};
-  double mSentPulseWidthMs{-1.0};
-  uint32_t mSentConfigGeneration{0xffffffffu};
+  rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and the ClockConfig last sent (block_producer.h)
 
   // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
   // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).

@@ -19,7 +19,7 @@ scripts/check.sh --all
 
 runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under TSan), the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped.
 
-The VST3 smoke test loads the built bundle without a host or UI, checks the parameters, renders 200 blocks with a playing transport, expects silence and round-trips the state:
+The VST3 smoke test loads the built bundle without a host or UI, checks the parameters, renders 200 blocks with a playing transport, switches to an offline render and back the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
 
 ```bash
 RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
@@ -27,12 +27,12 @@ RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
 
 ### Environment variables
 
-The bridge reads these once, when the first instance in a process starts:
+The bridge reads the first three once, when the first instance in a process starts (the first `Bridge::shared()`):
 
 - `RACKBRIDGE_NO_DEVICE=1`: open and enumerate no audio hardware; the bridge reports the error "device disabled by RACKBRIDGE_NO_DEVICE". The smoke test always sets it.
 - `RACKBRIDGE_CONFIG_DIR=<dir>`: where `config.json` lives instead of `~/Library/Application Support/RackBridge` (a default file is written there at startup). Tests point it at a temporary directory.
 - `RACKBRIDGE_LOCK_DIR=<dir>`: **test only.** Where the process-wide hardware lock (`bridge.lock`) lives instead of `~/Library/Application Support/RackBridge`. Never set it outside tests: two bridges could then drive one device. The smoke test points it at a temporary directory so it never collides with a running Live.
-- `RACKBRIDGE_LOG=1`: each plug-in instance logs its status snapshot (JSON) once a second with `NSLog`; read it in Console.app (filter "RackBridge"). For Live, run `launchctl setenv RACKBRIDGE_LOG 1` before launching it, and `launchctl unsetenv RACKBRIDGE_LOG` afterwards.
+- `RACKBRIDGE_LOG=1`: read by every plug-in instance in its constructor (so it applies to instances created after it is set, not to ones already loaded); such an instance logs its status snapshot (JSON) once a second with `NSLog`; read it in Console.app (filter "RackBridge snapshot"). For Live, run `launchctl setenv RACKBRIDGE_LOG 1` before launching it, and `launchctl unsetenv RACKBRIDGE_LOG` afterwards.
 
 ## Design
 

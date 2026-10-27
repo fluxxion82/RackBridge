@@ -1,7 +1,10 @@
 // VST3 host-interface smoke test for RackBridge (pattern: iPlug2/Examples/SynthLedRemote/tests/vst3_smoke.cpp).
 // Loads the built bundle without opening its UI, checks the parameter contract (2 parameters: no MIDI CC
-// parameters, no bypass), drives 200 real-time blocks with a playing transport at 120 BPM plus a few offline
-// blocks, asserts silent outputs, and round-trips the state. Run through run_vst3_smoke.sh, which sets
+// parameters, no bypass), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
+// entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
+// process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
+// not from ProcessData::processMode), asserts silent outputs, round-trips the state and loads edge-case states
+// (an unknown envelope version, legacy payloads without labelFollowsTrack, a template-format state, random bytes). Run through run_vst3_smoke.sh, which sets
 // RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
 // enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
 // Nothing here pumps the main run loop, so the plug-in's OnIdle (which would request the hardware) never runs.
@@ -123,9 +126,21 @@ int main(int argc, char** argv) {
 
   constexpr int32 kBlock = 512;
   constexpr double kRate = 48000.0;
+  int32 processMode = kRealtime;
   ProcessSetup setup{kRealtime, kSample32, kBlock, kRate};
   CHECK_HOST(processor->setupProcessing(setup) == kResultOk);
   CHECK_HOST(component->setActive(true) == kResultOk && processor->setProcessing(true) == kResultOk);
+  // A host changes the process mode only while the plug-in is inactive: stop processing, deactivate, set up,
+  // activate, process.
+  auto switchMode = [&](int32 mode) {
+    CHECK_HOST(processor->setProcessing(false) == kResultOk);
+    CHECK_HOST(component->setActive(false) == kResultOk);
+    ProcessSetup s{mode, kSample32, kBlock, kRate};
+    CHECK_HOST(processor->setupProcessing(s) == kResultOk);
+    CHECK_HOST(component->setActive(true) == kResultOk);
+    CHECK_HOST(processor->setProcessing(true) == kResultOk);
+    processMode = mode;
+  };
 
   std::array<float, kBlock> outLeft{}, outRight{};
   float* outputs[] = {outLeft.data(), outRight.data()};
@@ -136,11 +151,11 @@ int main(int argc, char** argv) {
   ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid;
   ctx.sampleRate = kRate;
   ctx.tempo = 120.0;
-  auto runBlock = [&](int32 mode) {
+  auto runBlock = [&]() {
     outLeft.fill(1.f);   // the plug-in must overwrite the outputs with silence
     outRight.fill(-1.f);
     ProcessData data{};
-    data.processMode = mode;
+    data.processMode = processMode;   // informational: iPlug2 reads the mode from the stored ProcessSetup
     data.symbolicSampleSize = kSample32;
     data.numSamples = kBlock;
     data.numInputs = 0;
@@ -154,17 +169,20 @@ int main(int argc, char** argv) {
     ctx.projectTimeSamples += kBlock;
     ctx.projectTimeMusic += kBlock / kRate * 2.0;   // 120 BPM = 2 beats per second
   };
-  for (int block = 0; block < 200; ++block) runBlock(kRealtime);
-  for (int block = 0; block < 8; ++block) runBlock(kOffline);   // an export: the instance suspends itself
-  for (int block = 0; block < 8; ++block) runBlock(kRealtime);  // and resumes
+  for (int block = 0; block < 200; ++block) runBlock();
+  switchMode(kOffline);                                           // an export (or Freeze): the instance suspends itself
+  for (int block = 0; block < 8; ++block) runBlock();
+  switchMode(kRealtime);                                          // and resumes through the activation
+  for (int block = 0; block < 8; ++block) runBlock();
   ctx.state &= ~ProcessContext::kPlaying;                         // transport stopped
-  for (int block = 0; block < 8; ++block) runBlock(kRealtime);
+  for (int block = 0; block < 8; ++block) runBlock();
 
   // State: u8 version, i32 length, the instance JSON, the parameters, then the wrapper's bypass word.
   Stream a = stateOf(component);
   CHECK_HOST(a.bytes.size() > 6 && a.bytes[0] == 1);
   CHECK_HOST(contains(a.bytes, "\"role\":\"clock\""));
   CHECK_HOST(contains(a.bytes, "\"label\":\"Clock\""));
+  CHECK_HOST(contains(a.bytes, "\"labelFollowsTrack\":true"));
   CHECK_HOST(component->setState(&a) == kResultOk);
   Stream b = stateOf(component);
   CHECK_HOST(a.bytes == b.bytes);
@@ -196,7 +214,82 @@ int main(int argc, char** argv) {
   Stream restored = stateOf(component);
   CHECK_HOST(restored.bytes == a.bytes);
 
-  runBlock(kRealtime);   // still renders silence after the state loads
+  // An envelope of an unknown version (2) with a valid length: the payload is skipped, the parameters still load.
+  {
+    Stream v2;
+    v2.bytes = changed.bytes;   // pulse width 12.5
+    v2.bytes[0] = 2;
+    CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, defaults[1])) == kResultOk);
+    CHECK_HOST(component->setState(&v2) == kResultOk);
+    CHECK_HOST(std::abs(controller->normalizedParamToPlain(1, controller->getParamNormalized(1)) - width) < 1e-6);
+    Stream after = stateOf(component);
+    CHECK_HOST(contains(after.bytes, "\"label\":\"Clock\""));   // the instance state was kept, not replaced
+  }
+
+  // Legacy payloads (saved before labelFollowsTrack): true when the label is the default "Clock", false otherwise;
+  // an explicit field wins.
+  auto envelope = [&](const std::string& payload) {
+    Stream s;
+    const uint8 version = 1;
+    const int32 len = (int32)payload.size();
+    s.write((void*)&version, 1);
+    s.write((void*)&len, 4);
+    s.write((void*)payload.data(), len);
+    const double params[] = {4.0, 5.0};
+    s.write((void*)params, (int32)sizeof params);
+    const int32 bypass = 0;
+    s.write((void*)&bypass, 4);
+    s.pos = 0;
+    return s;
+  };
+  {
+    Stream drums = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":null,\"runPort\":null,\"resetPort\":null}}");
+    CHECK_HOST(component->setState(&drums) == kResultOk);
+    Stream s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"label\":\"Drums\""));
+    CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
+    Stream clock = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Clock\"}");
+    CHECK_HOST(component->setState(&clock) == kResultOk);
+    s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":true"));
+    Stream pinned = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Clock\",\"labelFollowsTrack\":false}");
+    CHECK_HOST(component->setState(&pinned) == kResultOk);
+    s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
+  }
+
+  // Not a RackBridge state: the template's format (iPlug2's plain parameter doubles, here one, plus the bypass
+  // word) and random bytes. Neither may crash, and both leave the current (default) state and parameters alone.
+  auto expectDefaults = [&]() {
+    Stream s = stateOf(component);
+    CHECK_HOST(s.bytes == a.bytes);
+  };
+  a.pos = 0;
+  CHECK_HOST(component->setState(&a) == kResultOk);
+  {
+    Stream tmpl;
+    const double gain = 50.0;
+    const int32 bypass = 0;
+    tmpl.write((void*)&gain, 8);
+    tmpl.write((void*)&bypass, 4);
+    tmpl.pos = 0;
+    component->setState(&tmpl);
+    expectDefaults();
+    uint32 seed = 0x2545F491u;
+    for (int round = 0; round < 16; ++round) {
+      Stream noise;
+      for (int i = 0; i < 64 + 13 * round; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint8 byte = uint8(seed >> 24);
+        noise.write((void*)&byte, 1);
+      }
+      noise.pos = 0;
+      component->setState(&noise);
+      expectDefaults();
+    }
+  }
+
+  runBlock();   // still renders silence after the state loads
 
   CHECK_HOST(processor->setProcessing(false) == kResultOk);
   CHECK_HOST(component->setActive(false) == kResultOk);

@@ -13,7 +13,7 @@ target_link_libraries(rackbridge_bridge PUBLIC rackbridge_engine "-framework Cor
 include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-Wfunction-effects RB_HAVE_WFUNCTION_EFFECTS)
 if(RB_HAVE_WFUNCTION_EFFECTS)
-  set_source_files_properties(src/io_cycle.cpp src/io_core.cpp src/coreaudio_client.mm src/timing.cpp PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
+  set_source_files_properties(src/io_cycle.cpp src/io_core.cpp src/block_producer.cpp src/coreaudio_client.mm src/timing.cpp PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()
 enable_testing()
 file(GLOB TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)

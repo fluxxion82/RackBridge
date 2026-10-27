@@ -1,9 +1,10 @@
-// Allocation check for the IOProc core (runIoCycle), as a process of its own: like the engine's
+// Allocation check for the IOProc core (runIoCycle) and the bridge's io core (IoCore::render), as a process of its own: like the engine's
 // engine/tests/rt_alloc/test_rt_alloc.cpp, this translation unit replaces the global operator new / delete with
 // counting versions and measures the calls made inside the counted region. Only the operator new family is
 // counted; nothing in the region uses doctest's assertion macros (they may allocate).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
+#include "../io_core_fixture.h"
 #include "../io_cycle_fixture.h"
 #include <algorithm>
 #include <cstdlib>
@@ -82,4 +83,58 @@ TEST_CASE("rt alloc (bridge): the IOProc core allocates nothing on any path") {
   CHECK(bad > 0);
   CHECK(rendered > 0);
   CHECK(c.renders == int(rendered));
+}
+
+TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
+  using namespace iocorefix;
+  // Everything that allocates is built first: the core (its rings), the scratch buffers, the instances.
+  Rig r(64);
+  r.io->setOutputTiming(74, 100);
+  uint32_t ids[3];
+  for (uint32_t& id : ids) id = r.io->allocate();
+  Command ports = clockPorts(ids[0]);
+  Command alias = clockPorts(ids[1]);
+  alias.port2 = alias.port;
+  std::size_t pushes = 0;
+
+  const std::size_t start = gNewCalls;
+  for (int b = 0; b < 400; ++b) {
+    const uint32_t a = ids[0], o = ids[1], z = ids[2];
+    if (b == 0) pushes += r.io->controlRing(a).push(ports);
+    if (b % 50 == 7) pushes += r.io->controlRing(o).push(alias);   // rejected
+    Command t = transport(a, b % 40 < 30, r.sample + 100);
+    if (b % 3 == 0) { t.hostNanos = r.nanos - kCycleNanos + 10; t.cycleOffset = 128; }   // anchored on the previous cycle
+    pushes += r.io->renderRing(a).push(t);
+    pushes += r.io->renderRing(o).push(setCv(o, 4, float(b % 5) / 5.f));
+    Command gate = cmd(o, CommandType::SetGate);
+    gate.port = out(5);
+    gate.value = float(b & 1);
+    gate.dueSample = r.sample + (b % 7) * 64;
+    pushes += r.io->renderRing(o).push(gate);
+    pushes += r.io->renderRing(o).push(setCv(a, 6, 0.5f));          // mismatched
+    Command stale = setCv(o, 4, 0.1f);
+    stale.generation = kGen + 1;
+    pushes += r.io->renderRing(o).push(stale);
+    Command huge = setCv(o, 4, 0.1f);
+    huge.dueSample = std::numeric_limits<int64_t>::max();          // saturates with the trim, dropped
+    pushes += r.io->renderRing(o).push(huge);
+    if (b % 25 == 0) for (int i = 0; i < 300; ++i) pushes += r.io->renderRing(o).push(setCv(o, 4, 0.2f));   // pending list overflows
+    r.io->setSuspended(a, b % 60 >= 50);
+    if (b == 200) r.io->retire(z, std::chrono::nanoseconds(0));    // no wait: a zombie that the next cycle acknowledges
+    if (b == 350) r.io->setSilenced(true);
+    r.run(b % 9 != 4);                                             // some cycles with synthesised timestamps
+  }
+  const std::size_t allocations = gNewCalls - start;
+
+  CHECK(allocations == 0);
+  const IoCore::Counters n = r.io->counters();   // guards: every path was reached
+  CHECK(pushes > 0);
+  CHECK(n.drained > 0);
+  CHECK(n.unanchored > 0);
+  CHECK(n.rejected > 0);
+  CHECK(n.mismatched > 0);
+  CHECK(n.dropped > 0);
+  CHECK(n.zombies == 1);
+  CHECK(r.io->renderOrder() != RenderOrder::Unknown);
+  CHECK(r.io->silencePresentedNanos() != 0);
 }

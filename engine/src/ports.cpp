@@ -30,11 +30,4 @@ std::vector<PortId> allPorts() {
   return v;
 }
 
-int portOrdinal(PortId id) {
-  if (id.kind != PortKind::Es8Out && id.kind != PortKind::Es5Gate) return -1;
-  if (id.index < 1) return -1;
-  if (id.kind == PortKind::Es8Out) return id.index <= kEs8Outs ? id.index - 1 : -1;
-  return id.index <= kEs5Gates ? kEs8Outs + id.index - 1 : -1;
-}
-
 }  // namespace rackbridge

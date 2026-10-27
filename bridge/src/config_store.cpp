@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
@@ -27,14 +28,21 @@ bool readFile(const fs::path& p, std::string& out) {
   return ok;
 }
 
-bool writeFile(const fs::path& p, const std::string& text) {
-  FILE* f = std::fopen(p.c_str(), "wb");
-  if (!f) return false;
+// Writes text to a new, uniquely named file next to `target` (mkstemp); returns its path, or empty on failure
+// (nothing left behind).
+fs::path writeTemp(const fs::path& target, const std::string& text) {
+  std::string tmpl = target.string() + ".XXXXXX";
+  const int fd = ::mkstemp(tmpl.data());
+  if (fd < 0) return {};
+  ::fchmod(fd, 0644);   // mkstemp creates 0600; the config is an ordinary user file
+  FILE* f = ::fdopen(fd, "wb");
+  if (!f) { ::close(fd); ::unlink(tmpl.c_str()); return {}; }
   bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
   ok = std::fflush(f) == 0 && ok;
   ok = ::fsync(::fileno(f)) == 0 && ok;
   ok = std::fclose(f) == 0 && ok;
-  return ok;
+  if (!ok) { ::unlink(tmpl.c_str()); return {}; }
+  return fs::path(tmpl);
 }
 
 }  // namespace
@@ -43,6 +51,10 @@ ConfigStore::ConfigStore(fs::path dir) : dir_(std::move(dir)) {}
 
 fs::path ConfigStore::defaultDir() {
   if (const char* o = std::getenv("RACKBRIDGE_CONFIG_DIR"); o && *o) return fs::path(o);
+  return userDir();
+}
+
+fs::path ConfigStore::userDir() {
   const char* home = std::getenv("HOME");
   if (!home || !*home) {
     const passwd* pw = ::getpwuid(::getuid());
@@ -79,17 +91,20 @@ bool ConfigStore::save(const StudioConfig& c) {
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) return false;
-    const fs::path tmp = dir_ / "config.json.tmp";
-    if (!writeFile(tmp, toJson(c))) {
-      fs::remove(tmp, ec);
-      return false;
-    }
-    fs::rename(tmp, dir_ / "config.json", ec);
+    const fs::path file = dir_ / "config.json";
+    const fs::path tmp = writeTemp(file, toJson(c));
+    if (tmp.empty()) return false;
+    fs::rename(tmp, file, ec);
     if (ec) { std::error_code ignored; fs::remove(tmp, ignored); return false; }
     return true;
   } catch (...) {
     return false;
   }
+}
+
+fs::path HardwareLock::defaultDir() {
+  if (const char* o = std::getenv("RACKBRIDGE_LOCK_DIR"); o && *o) return fs::path(o);   // tests only
+  return ConfigStore::userDir();
 }
 
 HardwareLock::HardwareLock(fs::path dir) : path_(std::move(dir) / "bridge.lock") {}

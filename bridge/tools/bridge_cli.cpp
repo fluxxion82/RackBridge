@@ -88,7 +88,8 @@ void usage() {
                "             refuses while another process runs the device unless --force\n"
                "  --seconds N: 0.5 <= N <= 86400; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
                "  --square, --es5-chase and --clock run on the bridge: device, channel map and trim come from\n"
-               "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR)\n");
+               "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR); the hardware\n"
+               "  lock always lives in ~/Library/Application Support/RackBridge\n");
 }
 
 std::optional<ClockRate> parseRate(const std::string& s) {
@@ -267,6 +268,7 @@ void printBridgeStatus(Bridge& b, double t, uint64_t& lastCycles) {
               st.dropped, st.overloads, st.pushFailures, st.zombies, st.rejected, renderOrderName(st.renderOrder), st.clockOwner,
               st.generation, st.bufferFrames, now ? (long long)*now : -1LL, clientStateName(st.state), st.error.empty() ? "" : " error: ",
               st.error.c_str());
+  if (!st.warning.empty()) std::printf("  warning: %s\n", st.warning.c_str());
   std::fflush(stdout);
   lastCycles = st.cycles;
 }
@@ -276,12 +278,13 @@ void printBridgeStatus(Bridge& b, double t, uint64_t& lastCycles) {
 // later than the IOProc sees the change). The next cycle covers [head + B, head + 2B), so head + 2B is at least one
 // whole buffer ahead of anything rendered: never late unless this thread stalls for over a buffer. nullopt (skip this
 // step) while the bridge is not running, before its first cycle, or with an empty cycle.
-std::optional<Command> stamped(const Bridge& b, CommandType type) {
+std::optional<Command> stamped(const Bridge& b, uint32_t id, CommandType type) {
   const uint32_t gen = b.generation();
   const auto head = b.writeHead();
   if (gen == 0 || !head) return std::nullopt;
   Command c;
   c.type = type;
+  c.instanceId = id;    // producers stamp their own id; the io thread drops a mismatch
   c.generation = gen;   // a restart between the two reads only gets the command dropped on the io thread
   c.dueSample = head->sampleTime + 2 * int64_t(head->frames);
   return c;
@@ -296,7 +299,7 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
     const auto half = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.5 / o.hz));
     bool high = false;
     while (run.load()) {
-      if (auto c = stamped(b, CommandType::SetCv)) {
+      if (auto c = stamped(b, id, CommandType::SetCv)) {
         high = !high;
         c->port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
         c->value = high ? o.amp : -o.amp;
@@ -308,7 +311,7 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
   } else if (o.mode == Mode::Es5Chase) {
     int step = 0;
     while (run.load()) {
-      if (auto off = stamped(b, CommandType::SetGate)) {
+      if (auto off = stamped(b, id, CommandType::SetGate)) {
         off->port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
         off->value = 0.f;
         Command on = *off;
@@ -325,8 +328,9 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
     uint32_t rateGen = 0;
     double sampleRate = 0;
     while (run.load()) {
-      if (auto t = stamped(b, CommandType::Transport)) {
-        if (t->generation != rateGen) { sampleRate = b.status().sampleRate; rateGen = t->generation; }   // a restart may change the rate
+      if (auto t = stamped(b, id, CommandType::Transport)) {
+        // A restart may change the rate. status() takes the bridge's mutex: fine on this (non-real-time) thread.
+        if (t->generation != rateGen) { sampleRate = b.status().sampleRate; rateGen = t->generation; }
         if (sampleRate > 0) {
           t->running = 1;
           t->tempo = o.bpm;
@@ -344,6 +348,7 @@ void produce(Bridge& b, uint32_t id, const Options& o, std::atomic<bool>& run) {
 bool pushClockPorts(Bridge& b, uint32_t id, const Options& o) {
   Command ports;
   ports.type = CommandType::ClockPorts;
+  ports.instanceId = id;
   ports.generation = b.generation();
   ports.flags = 7;
   ports.rate = o.rate;
@@ -425,14 +430,18 @@ int runOnBridge(const Options& o) {
   const auto t0 = Clock::now();
   uint64_t lastCycles = 0;
   int ret = 0;
+  int notRunning = 0;   // consecutive status periods without a running bridge
   for (int sec = 1; o.seconds <= 0 || sec <= int(o.seconds + 0.5); ++sec) {
     if (!sleepUnless(t0 + std::chrono::seconds(sec))) break;
     // A restart (sample-rate change) publishes a new generation: re-send the ports, as a plug-in instance does.
     if (o.mode == Mode::ClockRun && b.generation() != 0 && b.generation() != portsGen && pushClockPorts(b, id, o)) portsGen = b.generation();
     printBridgeStatus(b, sec, lastCycles);
     const BridgeStatus st = b.status();
-    if (st.state != ClientState::Running) {
-      std::fprintf(stderr, "bridge left running: %s\n", st.error.c_str());
+    if (st.state == ClientState::Running) { notRunning = 0; continue; }
+    // The client tears itself down on its control queue before the main-thread event runs (and a sample-rate change
+    // then restarts by itself): give it two more status periods before giving up.
+    if (++notRunning > 2) {
+      std::fprintf(stderr, "bridge left running: %s: %s\n", clientStateName(st.state), st.error.c_str());
       ret = 1;
       break;
     }

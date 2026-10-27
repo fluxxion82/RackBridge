@@ -1,0 +1,164 @@
+#pragma once
+// The bridge's io-thread core: the instance slots (state words, rings, suspended flags), the renderer, the cycle
+// anchor, the epoch word and the io-side counters, with render() as the IOProc body. Plain C++ (no CoreAudio type
+// beyond CycleInfo), so it runs under test and TSan with fake cycles; Bridge owns one and keeps the device, the
+// config, the registry and the lock.
+//
+// Threads:
+//  - io thread (the consumer role while a device runs): render() only.
+//  - producers: renderRing(id) from that instance's render thread, controlRing(id) from the main thread;
+//    setSuspended() from any thread.
+//  - main thread (the caller serialises these; Bridge holds its mutex): allocate(), isLive(), retire(), release(),
+//    prepare(), reclaim(), setOutputTiming(), publishEpoch(), setSilenced().
+//  - any thread: the read-only accessors (epoch(), clockOwner(), renderOrder(), silencePresentedNanos(),
+//    counters(), liveInstances()).
+// While render() may run (between the device start and its stop), the main thread calls only retire(),
+// setOutputTiming(), publishEpoch(), setSilenced() and the accessors. prepare(), release() and reclaim() touch the
+// renderer and the anchor, so they run only while no render() can run: before the device starts, after it stopped
+// (the device stop is the happens-before edge that hands the consumer role back to main).
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include "rackbridge/bridge/cycle_info.h"
+#include "rackbridge/bridge/nonblocking.h"
+#include "rackbridge/command.h"
+#include "rackbridge/cycle_anchor.h"
+#include "rackbridge/hardware_map.h"
+#include "rackbridge/renderer.h"
+#include "rackbridge/spsc_ring.h"
+
+namespace rackbridge::bridge {
+
+enum class RenderOrder : uint8_t { Unknown = 0, AfterHost, BeforeHost };   // where our IOProc runs in the cycle relative to Live's
+const char* renderOrderName(RenderOrder o);   // "unknown", "after-host", "before-host"
+
+// A ClockPorts command is valid when it has no unknown flag bits, every flagged port is a real port and the
+// flagged ports are pairwise distinct. Ports whose flag is clear are ignored: PortId{} is es8.out1, never
+// "no port". flags == 0 (release) is always valid. io-thread safe.
+bool clockPortsValid(const Command& c) noexcept RB_NONBLOCKING;
+
+using RenderRing = SpscRing<Command, 1024>;
+using ControlRing = SpscRing<Command, 256>;
+
+// The instance-id sequence: 28 bits (the slot index rides in the low 4 bits of an id), starting at 1. Past
+// 2^28 - 1 it wraps to 1, never to 0, so an id is never 0 (ids repeat only after 2^28 attaches).
+constexpr uint32_t kInstanceSequenceMask = 0x0FFFFFFFu;
+constexpr uint32_t nextInstanceSequence(uint32_t seq) noexcept {
+  const uint32_t n = (seq + 1) & kInstanceSequenceMask;
+  return n == 0 ? 1 : n;
+}
+
+class IoCore {
+public:
+  static constexpr int kMaxInstances = 16;
+  // Per slot and cycle, the io thread pops at most this many commands from each ring, so a producer that
+  // refills continuously cannot hold the cycle: the bound is the ring's usable capacity (one full ring).
+  static constexpr size_t kControlDrainPerCycle = ControlRing::kCapacity;
+  static constexpr size_t kRenderDrainPerCycle = RenderRing::kCapacity;
+  static_assert(kControlDrainPerCycle >= 1 && kControlDrainPerCycle <= ControlRing::kCapacity, "control drain bound vs ring");
+  static_assert(kRenderDrainPerCycle >= 1 && kRenderDrainPerCycle <= RenderRing::kCapacity, "render drain bound vs ring");
+  static_assert((kMaxInstances & (kMaxInstances - 1)) == 0 && kMaxInstances <= 16, "the slot index rides in the id's low 4 bits");
+
+  struct Epoch { uint32_t generation; uint32_t bufferFrames; };   // both 0 while not running
+
+  struct Counters {
+    uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
+    uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle)
+    uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
+    uint32_t mismatched{0};   // commands whose instanceId is not the id of the slot they were pushed to (a stale or wrong id)
+    uint32_t zombies{0};      // slots detached without the io thread's acknowledgement, until the next reclaim()
+    uint64_t drained{0};      // commands popped from every ring since construction (diagnostics, tests)
+  };
+
+  struct StartParams {
+    double sampleRate{48000.0};   // the device's nominal rate
+    HardwareMap map{};
+    int trimFrames{0};            // device frames added to every render-ring command's due sample
+  };
+
+  // How long main waits for the io thread to acknowledge a retirement: three IO cycles, at least 100 ms
+  // (a 4096-frame buffer at 44.1 kHz is a 93 ms cycle).
+  static std::chrono::nanoseconds retireTimeout(uint32_t bufferFrames, double sampleRate);
+
+  IoCore();
+  IoCore(const IoCore&) = delete;
+  IoCore& operator=(const IoCore&) = delete;
+
+  // ---- io thread ----
+  // 1. The anchor: a cycle with valid timestamps feeds it; one with synthesised timestamps resets it, so a block
+  //    rendered in that cycle is never mapped onto an older cycle.
+  // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
+  //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
+  //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
+  //    ClockPorts is rejected. Control commands apply at the cycle's first sample. Render commands stamped with
+  //    hostNanos map to anchor + cycleOffset (unanchored when there is no cycle to map onto); every render command
+  //    then gets + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport
+  //    with hostNanos publishes renderOrder. A suspended slot: its pending Transports become stops, then a stop now.
+  // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
+  void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
+
+  // ---- producers ----
+  // Producers stamp Command::instanceId with their own id. Id 0 (a failed attach) is never valid: debug builds
+  // assert; release builds return an inert ring that is permanently full (every push fails, nothing is consumed).
+  RenderRing& renderRing(uint32_t id) noexcept;
+  ControlRing& controlRing(uint32_t id) noexcept;
+  void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert
+
+  // ---- any thread ----
+  Epoch epoch() const noexcept { const uint64_t e = epoch_.load(std::memory_order_acquire); return Epoch{uint32_t(e >> 32), uint32_t(e)}; }
+  uint32_t clockOwner() const noexcept { return renderer_.clockOwner(); }
+  RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
+  uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
+  Counters counters() const noexcept;
+  int liveInstances() const noexcept;   // slots whose phase is Live
+
+  // ---- main thread ----
+  uint32_t allocate();                   // a free slot: unique id ((sequence << 4) | slot), Live; 0 when none is free
+  bool isLive(uint32_t id) const;        // id != 0 and its slot is Live under exactly this id
+  // While render() runs: mark the slot Retiring and wait up to `timeout` (1 ms polls) for the io thread to
+  // acknowledge; then clear its rings and free it (true). No acknowledgement: the slot stays a zombie, never
+  // reused until reclaim() (false, zombies + 1). Ignores an id that is not live.
+  bool retire(uint32_t id, std::chrono::nanoseconds timeout);
+  void release(uint32_t id);             // no render() runs: main is the consumer; drops the instance and frees the slot at once
+  void prepare(const StartParams& p);    // no render() runs: fresh renderer, anchor, rings, trim, rate; silence and order reset
+  void reclaim();                        // no render() runs (after a stop or a failed start): epoch 0, everything io-owned reset, zombies freed
+  void setOutputTiming(uint32_t safetyOffset, uint32_t outputLatency);   // for the silence timestamp
+  void publishEpoch(uint32_t generation, uint32_t bufferFrames);         // (0, 0) = stopped: producers stop pushing
+  void setSilenced(bool on) noexcept { renderer_.setSilenced(on); }
+
+private:
+  enum class Phase : uint32_t { Live = 0, Retiring, Retired };
+  // id and phase live in one 64-bit word ((phase << 32) | id) so that the io thread observes both with a single
+  // load and main changes both with a single store.
+  struct Slot {
+    std::atomic<uint64_t> state{0};       // id 0 = free. The io thread touches a slot only while id != 0 and phase is Live or Retiring.
+    std::atomic<bool> suspended{false};   // host deactivated the instance or renders offline: the io thread keeps its clock stopped
+    RenderRing render;
+    ControlRing control;
+  };
+  static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
+  static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }
+  static constexpr Phase phaseOf(uint64_t st) noexcept { return Phase(st >> 32); }
+  static constexpr size_t slotIndex(uint32_t id) noexcept { return size_t(id) & size_t(kMaxInstances - 1); }
+  void freeSlot(Slot& s);                // main, once no consumer touches the slot
+
+  Renderer renderer_;                    // io thread while running; main thread only while stopped
+  CycleAnchor anchor_;                   // io thread while running; main thread only while stopped
+  std::array<Slot, kMaxInstances> slots_;
+  RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
+  ControlRing inertControl_;
+  uint32_t nextSeq_{1};                  // main
+  std::atomic<uint64_t> epoch_{0};       // (generation << 32) | bufferFrames: one load is coherent
+  // Copied at start so the io thread reads no mutex.
+  std::atomic<int> trimFrames_{0};
+  std::atomic<uint64_t> rateBits_{0};    // the device's nominal rate (double bits)
+  std::atomic<uint32_t> safetyOffset_{0}, outputLatency_{0};
+  std::atomic<uint64_t> silencePresentedNanos_{0};   // set by the first cycle that took the silence branch with valid timestamps
+  std::atomic<uint8_t> renderOrder_{0};
+  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0};
+  std::atomic<uint64_t> drained_{0};
+};
+
+}  // namespace rackbridge::bridge

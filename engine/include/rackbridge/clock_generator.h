@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <limits>
 #include "rackbridge/command.h"
+#include "rackbridge/nonblocking.h"
 
 namespace rackbridge {
 
@@ -53,25 +54,25 @@ inline constexpr int64_t kMaxSampleMagnitude = int64_t(1) << 53;             // 
 // - A one-buffer anchor error fires no reset for buffers of up to 1024 frames below 320 BPM.
 class ClockGenerator {
 public:
-  void setConfig(const ClockConfig& c);
+  void setConfig(const ClockConfig& c) noexcept RB_NONBLOCKING;
   // false, and nothing changes, for a state outside the operating domain: tempo outside [kMinTempo,
   // kMaxTempo], sample rate outside [kMinSampleRate, kMaxSampleRate], non-finite ppq or |ppq| > 1e12,
   // |atSample| > kMaxSampleMagnitude. NaN fails every range check. A transport with running == false
   // is always accepted (true): it stops the clock and keeps the previous numeric fields if these are out of domain.
-  bool onTransport(const TransportState& t);
-  void stop();   // unconditional stop, whatever the last transport said (the renderer's liveness timeout)
-  ClockOutputs at(int64_t sample);
+  bool onTransport(const TransportState& t) noexcept RB_NONBLOCKING;
+  void stop() noexcept RB_NONBLOCKING;   // unconditional stop, whatever the last transport said (the renderer's liveness timeout)
+  ClockOutputs at(int64_t sample) noexcept RB_NONBLOCKING;
 private:
-  double beatAt(int64_t s) const;
-  double framesPerTick() const;
-  int32_t effectivePulseWidth() const;
+  double beatAt(int64_t s) const noexcept RB_NONBLOCKING;
+  double framesPerTick() const noexcept RB_NONBLOCKING;
+  int32_t effectivePulseWidth() const noexcept RB_NONBLOCKING;
   static constexpr int64_t kNever = std::numeric_limits<int64_t>::min();   // no pulse in flight / no fall yet
   static constexpr double kJumpBeats = 0.125;   // 1/32 note: smaller discrepancies are reporting jitter
   static constexpr int32_t kMaxPending = 16;    // owed pulses; more would have been a jump
-  static bool high(int64_t s, int64_t start, int32_t width) { return start != kNever && s >= start && s - start < width; }
-  void clearPulses();
-  void fireReset(int64_t s);
-  static bool domainOk(const TransportState& t);
+  static bool high(int64_t s, int64_t start, int32_t width) noexcept { return start != kNever && s >= start && s - start < width; }
+  void clearPulses() noexcept RB_NONBLOCKING;
+  void fireReset(int64_t s) noexcept RB_NONBLOCKING;
+  static bool domainOk(const TransportState& t) noexcept RB_NONBLOCKING;
   ClockConfig cfg_{};
   TransportState t_{};
   bool haveTransport_{false};

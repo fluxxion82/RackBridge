@@ -4,7 +4,7 @@
 
 namespace rackbridge {
 
-void ClockGenerator::setConfig(const ClockConfig& c) {
+void ClockGenerator::setConfig(const ClockConfig& c) noexcept RB_NONBLOCKING {
   const bool rateChanged = c.rate != cfg_.rate;
   cfg_ = c;
   // Re-express the tick counter in the new rate, so a rate change mid-run neither stalls nor bursts.
@@ -12,15 +12,15 @@ void ClockGenerator::setConfig(const ClockConfig& c) {
     lastTick_ = int64_t(std::floor(beatAt(lastSample_) * double(cfg_.rate) + 1e-9));
 }
 
-double ClockGenerator::beatAt(int64_t s) const {
+double ClockGenerator::beatAt(int64_t s) const noexcept RB_NONBLOCKING {
   return t_.ppq + double(s - t_.atSample) * t_.tempo / (60.0 * t_.sampleRate);
 }
 
-double ClockGenerator::framesPerTick() const {
+double ClockGenerator::framesPerTick() const noexcept RB_NONBLOCKING {
   return 60.0 * t_.sampleRate / (t_.tempo * double(cfg_.rate));
 }
 
-int32_t ClockGenerator::effectivePulseWidth() const {
+int32_t ClockGenerator::effectivePulseWidth() const noexcept RB_NONBLOCKING {
   // A pulse and its gap must fit inside one tick with a frame to spare, or owed pulses never drain: at
   // exactly half a tick, pulse + gap equals the tick period and every forward correction piles up.
   const double cap = std::floor((framesPerTick() - 1.0) / 2.0);
@@ -29,19 +29,19 @@ int32_t ClockGenerator::effectivePulseWidth() const {
 
 // Drops the owed pulses and the pulse in flight. lastFall_ stays: at() turns a pulse that was high into a
 // fall (and a full gap) when it finds no pulse in flight, and an old fall only lets the next rise come sooner.
-void ClockGenerator::clearPulses() {
+void ClockGenerator::clearPulses() noexcept RB_NONBLOCKING {
   pending_ = 0;
   pulseStart_ = kNever;
 }
 
 // A reset due at s. If the reset was high at the previous sample it is cut: it falls at s and rises one
 // width later, like a cut clock pulse. A rise already scheduled in the future is kept.
-void ClockGenerator::fireReset(int64_t s) {
+void ClockGenerator::fireReset(int64_t s) noexcept RB_NONBLOCKING {
   if (lastResetHigh_) resetStart_ = s + effectivePulseWidth();
   else if (resetStart_ == kNever || resetStart_ <= s) resetStart_ = s;
 }
 
-void ClockGenerator::stop() {
+void ClockGenerator::stop() noexcept RB_NONBLOCKING {
   t_.running = false;
   wasRunning_ = false;
   resetPending_ = false;
@@ -49,14 +49,14 @@ void ClockGenerator::stop() {
   resetStart_ = kNever;
 }
 
-bool ClockGenerator::domainOk(const TransportState& t) {
+bool ClockGenerator::domainOk(const TransportState& t) noexcept RB_NONBLOCKING {
   return t.tempo >= kMinTempo && t.tempo <= kMaxTempo &&
          t.sampleRate >= kMinSampleRate && t.sampleRate <= kMaxSampleRate &&
          std::fabs(t.ppq) <= 1e12 &&
          t.atSample <= kMaxSampleMagnitude && t.atSample >= -kMaxSampleMagnitude;
 }
 
-bool ClockGenerator::onTransport(const TransportState& t) {
+bool ClockGenerator::onTransport(const TransportState& t) noexcept RB_NONBLOCKING {
   // A stop is accepted whatever its numeric fields say: it needs none of them, and refusing it would
   // leave the clock running on a producer that is telling us to stop. The previous numbers are kept.
   if (!t.running) {
@@ -84,7 +84,7 @@ bool ClockGenerator::onTransport(const TransportState& t) {
   return true;
 }
 
-ClockOutputs ClockGenerator::at(int64_t s) {
+ClockOutputs ClockGenerator::at(int64_t s) noexcept RB_NONBLOCKING {
   ClockOutputs o;
   if (!haveTransport_) return o;
   lastSample_ = s;

@@ -5,6 +5,7 @@
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
+#include "rackbridge/nonblocking.h"
 
 namespace rackbridge {
 
@@ -31,29 +32,29 @@ public:
                                                // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53).
-  bool queueCommand(const Command& c);         // held until dueSample; false (and dropped++) when full or out of range
-  void applyNow(const Command& c);             // control commands: take effect from the next rendered frame
-  void dropInstance(uint32_t id);              // forget its queued commands and levels; free the clock if it owns it
-  void holdTransports(uint32_t id);            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
+  bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
+  void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
+  void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands and levels; free the clock if it owns it
+  void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
-  bool render(int64_t startSample, int nFrames, float* const* chans, int nChans);   // true: this buffer is all zeros (silenced)
-  void setSilenced(bool on) { silenced_.store(on, std::memory_order_release); }
-  void reset();                                // forget owner, ports, pending commands and levels
-  Stats stats() const {
+  bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
+  void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
+  void reset() noexcept RB_NONBLOCKING;           // forget owner, ports, pending commands and levels
+  Stats stats() const noexcept {
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed)};
   }
-  uint32_t clockOwner() const { return ownerPublished_.load(std::memory_order_relaxed); }
+  uint32_t clockOwner() const noexcept { return ownerPublished_.load(std::memory_order_relaxed); }
 
 private:
-  bool apply(const Command& c);   // false: a Transport that is not the owner's or that the clock refused
-  void setGate(PortId p, bool on);
-  void dropClockPorts();
-  void freeClock();
-  void writeFrame(int f, float* const* chans, int nChans);
-  int32_t pulseFrames(double ms) const;
-  void setPulseWidthMs(double ms);
+  bool apply(const Command& c) noexcept RB_NONBLOCKING;   // false: a Transport that is not the owner's or that the clock refused
+  void setGate(PortId p, bool on) noexcept RB_NONBLOCKING;
+  void dropClockPorts() noexcept RB_NONBLOCKING;
+  void freeClock() noexcept RB_NONBLOCKING;
+  void writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
+  int32_t pulseFrames(double ms) const noexcept RB_NONBLOCKING;
+  void setPulseWidthMs(double ms) noexcept RB_NONBLOCKING;
 
   HardwareMap map_{};
   double sampleRate_{48000.0};

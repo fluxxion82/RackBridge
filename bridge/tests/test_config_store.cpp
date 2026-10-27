@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
+#include <vector>
 using namespace rackbridge;
 using namespace rackbridge::bridge;
 
@@ -20,6 +22,23 @@ static std::string slurp(const std::filesystem::path& p) {
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+static void spit(const std::filesystem::path& p, const char* text) {
+  FILE* f = fopen(p.c_str(), "w");
+  REQUIRE(f != nullptr);
+  fputs(text, f);
+  fclose(f);
+}
+
+// Names in dir other than config.json (and its .broken): what a save may have left behind.
+static std::vector<std::string> leftovers(const std::filesystem::path& dir) {
+  std::vector<std::string> out;
+  for (const auto& e : std::filesystem::directory_iterator(dir)) {
+    const std::string n = e.path().filename().string();
+    if (n != "config.json" && n != "config.json.broken") out.push_back(n);
+  }
+  return out;
+}
+
 TEST_CASE("config store writes defaults when the file is missing and reads them back") {
   const auto dir = fresh("rackbridge-test-config");
   ConfigStore store(dir);
@@ -29,7 +48,7 @@ TEST_CASE("config store writes defaults when the file is missing and reads them 
   StudioConfig c2 = c; c2.trimMs = 2.5;
   REQUIRE(store.save(c2));
   CHECK(store.load().trimMs == 2.5);
-  CHECK_FALSE(std::filesystem::exists(dir / "config.json.tmp"));   // the temporary was renamed into place
+  CHECK(leftovers(dir).empty());                                   // the temporary was renamed into place
   std::filesystem::remove_all(dir);
 }
 
@@ -42,6 +61,43 @@ TEST_CASE("a corrupt file is kept aside and defaults are used") {
   CHECK(std::filesystem::exists(dir / "config.json.broken"));
   CHECK(slurp(dir / "config.json.broken") == "{broken");          // the user's text is kept verbatim
   CHECK(std::filesystem::exists(dir / "config.json"));             // and the defaults are written in its place
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a corrupt file replaces an older config.json.broken") {
+  const auto dir = fresh("rackbridge-test-config-broken2");
+  std::filesystem::create_directories(dir);
+  spit(dir / "config.json.broken", "older broken text");
+  spit(dir / "config.json", "[1, 2");
+  ConfigStore store(dir);
+  CHECK(store.load().deviceName == "Clarett");
+  CHECK(slurp(dir / "config.json.broken") == "[1, 2");             // the newer text wins
+  CHECK(store.load().deviceName == "Clarett");                    // and the defaults written in its place parse
+  CHECK(slurp(dir / "config.json.broken") == "[1, 2");             // a good file leaves .broken alone
+  CHECK(leftovers(dir).empty());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("concurrent saves through two stores never interleave: every result is one whole config") {
+  const auto dir = fresh("rackbridge-test-config-race");
+  ConfigStore a(dir), b(dir);
+  REQUIRE(a.save(StudioConfig{}));
+  auto writer = [](ConfigStore& st, const char* name, double trim) {
+    StudioConfig c;
+    c.deviceName = name;
+    c.trimMs = trim;
+    for (int i = 0; i < 100; ++i) CHECK(st.save(c));
+  };
+  std::thread ta([&] { writer(a, "Device A with a fairly long name to make the file bigger", 1.0); });
+  std::thread tb([&] { writer(b, "B", -1.0); });
+  ta.join();
+  tb.join();
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK_FALSE(std::filesystem::exists(dir / "config.json.broken"));
+  const bool isA = back.deviceName.rfind("Device A", 0) == 0 && back.trimMs == 1.0;
+  const bool isB = back.deviceName == "B" && back.trimMs == -1.0;
+  CHECK((isA || isB));
+  CHECK(leftovers(dir).empty());
   std::filesystem::remove_all(dir);
 }
 
@@ -103,4 +159,20 @@ TEST_CASE("the default directory is Application Support/RackBridge unless RACKBR
   setenv("RACKBRIDGE_CONFIG_DIR", "/tmp/rackbridge-override", 1);
   CHECK(ConfigStore::defaultDir() == std::filesystem::path("/tmp/rackbridge-override"));
   if (prev) setenv("RACKBRIDGE_CONFIG_DIR", saved.c_str(), 1); else unsetenv("RACKBRIDGE_CONFIG_DIR");
+}
+
+TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only RACKBRIDGE_LOCK_DIR moves it") {
+  const char* prevConfig = std::getenv("RACKBRIDGE_CONFIG_DIR");
+  const char* prevLock = std::getenv("RACKBRIDGE_LOCK_DIR");
+  const std::string savedConfig = prevConfig ? prevConfig : "", savedLock = prevLock ? prevLock : "";
+  setenv("RACKBRIDGE_CONFIG_DIR", "/tmp/rackbridge-custom-config", 1);
+  unsetenv("RACKBRIDGE_LOCK_DIR");
+  CHECK(HardwareLock::defaultDir() == ConfigStore::userDir());
+  CHECK(HardwareLock::defaultDir().filename() == "RackBridge");
+  CHECK(HardwareLock::defaultDir().parent_path().filename() == "Application Support");
+  CHECK(ConfigStore::defaultDir() != HardwareLock::defaultDir());
+  setenv("RACKBRIDGE_LOCK_DIR", "/tmp/rackbridge-test-lock-dir", 1);
+  CHECK(HardwareLock::defaultDir() == std::filesystem::path("/tmp/rackbridge-test-lock-dir"));
+  if (prevConfig) setenv("RACKBRIDGE_CONFIG_DIR", savedConfig.c_str(), 1); else unsetenv("RACKBRIDGE_CONFIG_DIR");
+  if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }

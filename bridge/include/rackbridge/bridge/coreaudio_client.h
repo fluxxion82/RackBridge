@@ -20,7 +20,8 @@ struct DeviceInfo {
   std::vector<std::string> channelNames;   // per output channel, may be generic ("Out N")
 };
 
-// Main thread (allocates). Devices with at least one output channel, in HAL order.
+// Any non-real-time thread (allocates, makes HAL calls): the main thread and the bridge's device-list listener
+// queue call it. Devices with at least one output channel, in HAL order.
 std::vector<DeviceInfo> listOutputDevices();
 // Case-insensitive substring match on DeviceInfo::name; the first match wins.
 std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const std::string& nameSubstring);

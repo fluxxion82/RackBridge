@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include "rackbridge/nonblocking.h"
 
 namespace rackbridge {
 
@@ -24,18 +25,18 @@ public:
   // A cycle whose outputSample is below the newest remembered one means the device's sample
   // timeline restarted (an IO restart we did not trigger): the history is cleared first, since
   // stamps from before the restart must not be mapped onto the new timeline.
-  void onCycle(const CycleStamp& c);
+  void onCycle(const CycleStamp& c) noexcept RB_NONBLOCKING;
   // Output sample of the cycle during which the host rendered a block at hostNanos: the newest
   // remembered cycle that started at or before hostNanos. nullopt before the first cycle and for a
   // block older than the history (kHistory cycles): such a command is dropped, never guessed.
-  std::optional<int64_t> sampleFor(uint64_t hostNanos) const;
+  std::optional<int64_t> sampleFor(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
   // True when that block was rendered before our IOProc ran in its cycle (the usual order: Live's
   // IOProc was created first). False means ours runs first and a discontinuity lands one buffer late.
   // Also false whenever sampleFor() would be nullopt. A stamp equal to our entry counts as after us.
-  bool hostRenderedBeforeUs(uint64_t hostNanos) const;
-  void reset();
+  bool hostRenderedBeforeUs(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
+  void reset() noexcept RB_NONBLOCKING;
 private:
-  const CycleStamp* find(uint64_t hostNanos) const;
+  const CycleStamp* find(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
   std::array<CycleStamp, kHistory> hist_{};
   size_t count_{0};   // remembered cycles, at most kHistory
   size_t next_{0};    // slot the next cycle is written to; the newest is at next_ - 1

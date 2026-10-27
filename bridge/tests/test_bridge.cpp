@@ -1,25 +1,36 @@
 // The bridge singleton without hardware: RACKBRIDGE_NO_DEVICE=1 is set before the first Bridge::shared() in this
 // binary (every test here goes through noDeviceBridge(); no other test file touches the singleton), and its
-// config lives in a temporary directory, so these tests never open a device and never touch the user's config.
+// config and lock live in a fresh temporary directory (mkdtemp, unique per run), so these tests never open a
+// device and never touch the user's config.
+//
+// Every case of the suite below shares that one leaked singleton, so they depend on each other's leftovers: each
+// case detaches what it attaches and restores the config it changes, and the order in the file is the order
+// doctest runs them (the first case is the one that sees the bridge fresh).
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/bridge.h"
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <set>
+#include <string>
 #include <vector>
 using namespace rackbridge;
 using namespace rackbridge::bridge;
 
 static Bridge& noDeviceBridge() {
   static const std::filesystem::path dir = [] {
-    const auto d = std::filesystem::temp_directory_path() / "rackbridge-test-bridge";
-    std::filesystem::remove_all(d);
-    return d;
+    std::string tmpl = (std::filesystem::temp_directory_path() / "rackbridge-test-bridge.XXXXXX").string();
+    REQUIRE(mkdtemp(tmpl.data()) != nullptr);
+    return std::filesystem::path(tmpl);
   }();
   setenv("RACKBRIDGE_NO_DEVICE", "1", 1);
   setenv("RACKBRIDGE_CONFIG_DIR", dir.c_str(), 1);
+  setenv("RACKBRIDGE_LOCK_DIR", dir.c_str(), 1);
   return Bridge::shared();
 }
+
+TEST_SUITE_BEGIN("bridge singleton (shared state, order-dependent)");
 
 TEST_CASE("RACKBRIDGE_NO_DEVICE: attach, requestHardware and detach work and no hardware is opened") {
   Bridge& b = noDeviceBridge();
@@ -206,4 +217,41 @@ TEST_CASE("clock ports must be distinct where flagged; PortId{} is es8.out1, not
   CHECK(clockPortsValid(d));
   d.flags = 8;                       // unknown bits
   CHECK_FALSE(clockPortsValid(d));
+}
+
+TEST_CASE("a failed config save keeps the new settings for the session") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const auto dir = ConfigStore::defaultDir();
+  const auto file = dir / "config.json";
+  std::filesystem::remove(file);
+  std::filesystem::create_directories(file / "blocker");   // config.json is a non-empty directory: the rename fails
+  StudioConfig c = before;
+  c.trimMs = 7.5;
+  b.setConfig(c);
+  CHECK(b.config().trimMs == 7.5);
+  for (const auto& e : std::filesystem::directory_iterator(dir))   // no temporary left behind
+    CHECK(e.path().filename().string().rfind("config.json.", 0) != 0);
+  std::filesystem::remove_all(file);
+  b.setConfig(before);   // restore, and this time it is saved
+  CHECK(b.config().trimMs == before.trimMs);
+  CHECK(ConfigStore(dir).load().trimMs == before.trimMs);
+}
+
+TEST_CASE("the status carries no warning when nothing was stopped") {
+  CHECK(noDeviceBridge().status().warning.empty());
+}
+
+TEST_SUITE_END();
+
+TEST_CASE("the trim a start applies: NaN and inf are 0, anything else is clamped to +-kMaxTrimMs") {
+  CHECK(startTrimFrames(0.0, 48000.0) == 0);
+  CHECK(startTrimFrames(2.0, 48000.0) == 96);
+  CHECK(startTrimFrames(-2.0, 44100.0) == -88);
+  CHECK(startTrimFrames(std::numeric_limits<double>::quiet_NaN(), 48000.0) == 0);
+  CHECK(startTrimFrames(std::numeric_limits<double>::infinity(), 48000.0) == 0);
+  CHECK(startTrimFrames(-std::numeric_limits<double>::infinity(), 48000.0) == 0);
+  CHECK(startTrimFrames(1000.0, 48000.0) == 2400);     // 50 ms
+  CHECK(startTrimFrames(-1000.0, 48000.0) == -2400);
+  CHECK(startTrimFrames(StudioConfig::kMaxTrimMs, 44100.0) == 2205);
 }

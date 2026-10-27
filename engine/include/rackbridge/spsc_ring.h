@@ -23,6 +23,7 @@ class SpscRing {
   static_assert(std::is_trivially_copyable_v<T>, "SpscRing items are copied on real-time threads");
   static_assert(std::atomic<size_t>::is_always_lock_free, "SpscRing needs lock-free indices");
 public:
+  static constexpr size_t kCapacity = N - 1;   // usable capacity
   bool push(const T& v) {
     const size_t h = head_.load(std::memory_order_relaxed);
     const size_t next = (h + 1) & (N - 1);

@@ -10,11 +10,15 @@ public:
   explicit ConfigStore(std::filesystem::path dir);
   // ~/Library/Application Support/RackBridge, or $RACKBRIDGE_CONFIG_DIR when it is set and not empty (tests).
   static std::filesystem::path defaultDir();
+  // ~/Library/Application Support/RackBridge, whatever the environment says ($HOME, else the passwd entry).
+  static std::filesystem::path userDir();
   // Creates the directory and writes defaults when config.json is missing; a file that is not a JSON object
   // is renamed to config.json.broken (replacing an older one) and defaults are written in its place. An
   // unreadable file or an unwritable directory yields the defaults without touching anything.
   StudioConfig load();
-  bool save(const StudioConfig& c);   // atomic: write config.json.tmp, then rename over config.json
+  // Atomic: writes a unique temporary (mkstemp, config.json.XXXXXX in the same directory), then renames it over
+  // config.json, so two processes saving at once never interleave their bytes (the last rename wins).
+  bool save(const StudioConfig& c);
   const std::filesystem::path& dir() const { return dir_; }
 private:
   std::filesystem::path dir_;
@@ -26,6 +30,11 @@ private:
 // Main thread.
 class HardwareLock {
 public:
+  // Where every bridge looks for the lock: ConfigStore::userDir(), a fixed per-user path that ignores
+  // RACKBRIDGE_CONFIG_DIR (a custom config directory must not bypass the lock). TEST-ONLY override:
+  // $RACKBRIDGE_LOCK_DIR when it is set and not empty; never set it outside tests, or two bridges can drive one
+  // device.
+  static std::filesystem::path defaultDir();
   explicit HardwareLock(std::filesystem::path dir);
   ~HardwareLock();   // unlock()
   HardwareLock(const HardwareLock&) = delete;

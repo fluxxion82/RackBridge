@@ -13,30 +13,30 @@ void Renderer::setSampleRate(double sr) {
 }
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
 
-int32_t Renderer::pulseFrames(double ms) const {
+int32_t Renderer::pulseFrames(double ms) const noexcept RB_NONBLOCKING {
   return int32_t(std::max<long>(1, std::lround(ms * sampleRate_ / 1000.0)));
 }
 
-void Renderer::setPulseWidthMs(double ms) {
+void Renderer::setPulseWidthMs(double ms) noexcept RB_NONBLOCKING {
   pulseWidthMs_ = std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0;
 }
 
-static bool dueInRange(const Command& c) {
+static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
   return c.dueSample <= kMaxSampleMagnitude && c.dueSample >= -kMaxSampleMagnitude;
 }
 
-bool Renderer::queueCommand(const Command& c) {
+bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
   if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
   pending_[nPending_++] = c;
   return true;
 }
 
-void Renderer::applyNow(const Command& c) {
+void Renderer::applyNow(const Command& c) noexcept RB_NONBLOCKING {
   if (!dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return; }
   apply(c);
 }
 
-void Renderer::reset() {
+void Renderer::reset() noexcept RB_NONBLOCKING {
   cv_.fill(0.f);
   es5Gates_ = 0;
   levelOwner_.fill(0);
@@ -49,7 +49,7 @@ void Renderer::reset() {
   transportLive_ = false;
 }
 
-void Renderer::setGate(PortId p, bool on) {
+void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
   if (portOrdinal(p) < 0) return;   // commands come from a queue; never trust the index
   if (p.kind == PortKind::Es5Gate) {
     const uint8_t bit = uint8_t(1u << (p.index - 1));
@@ -59,7 +59,7 @@ void Renderer::setGate(PortId p, bool on) {
   }
 }
 
-void Renderer::dropClockPorts() {
+void Renderer::dropClockPorts() noexcept RB_NONBLOCKING {
   if (clockPortFlags_ & 1) setGate(clockPort_, false);
   if (clockPortFlags_ & 2) setGate(runPort_, false);
   if (clockPortFlags_ & 4) setGate(resetPort_, false);
@@ -67,7 +67,7 @@ void Renderer::dropClockPorts() {
   lastClock_ = {};
 }
 
-void Renderer::freeClock() {
+void Renderer::freeClock() noexcept RB_NONBLOCKING {
   dropClockPorts();
   owner_ = 0;
   clock_ = ClockGenerator{};
@@ -75,7 +75,7 @@ void Renderer::freeClock() {
   ownerPublished_.store(0, std::memory_order_relaxed);
 }
 
-void Renderer::dropInstance(uint32_t id) {
+void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   int keep = 0;
   for (int i = 0; i < nPending_; ++i) if (pending_[i].instanceId != id) pending_[keep++] = pending_[i];
@@ -88,13 +88,13 @@ void Renderer::dropInstance(uint32_t id) {
   if (id == owner_) freeClock();
 }
 
-void Renderer::holdTransports(uint32_t id) {
+void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   for (int i = 0; i < nPending_; ++i)
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport) pending_[i].running = 0;
 }
 
-bool Renderer::apply(const Command& c) {
+bool Renderer::apply(const Command& c) noexcept RB_NONBLOCKING {
   bool accepted = true;   // false only for an owner Transport the clock refused
   switch (c.type) {
     case CommandType::SetCv:
@@ -139,7 +139,7 @@ bool Renderer::apply(const Command& c) {
   return accepted;
 }
 
-void Renderer::writeFrame(int f, float* const* chans, int nChans) {
+void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   for (int i = 0; i < 8; ++i) {
     const int ch = map_.es8OutChannel[i];
     if (ch < 0 || ch >= nChans) continue;
@@ -147,7 +147,7 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) {
   }
 }
 
-bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans) {
+bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   if (nFrames <= 0) return false;   // the HAL caller guarantees nFrames > 0; this only makes a broken call harmless
   // Channels we do not own are always zero (the HAL sums IOProc outputs; ours must add nothing there).
   for (int ch = 0; ch < nChans; ++ch) {

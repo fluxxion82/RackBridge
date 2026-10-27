@@ -11,7 +11,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <thread>
 #include <utility>
 
@@ -38,16 +37,6 @@ constexpr const char* kRateChanged = "sample rate changed";   // CoreAudioClient
 bool envFlag(const char* name) {
   const char* v = std::getenv(name);
   return v && *v && std::strcmp(v, "0") != 0;
-}
-
-uint64_t doubleBits(double d) noexcept { uint64_t u; std::memcpy(&u, &d, sizeof u); return u; }
-double bitsDouble(uint64_t u) noexcept { double d; std::memcpy(&d, &u, sizeof d); return d; }
-
-// Saturating add: an overflow lands beyond 2^53, which the renderer drops (and counts) instead of wrapping.
-int64_t addClamped(int64_t a, int64_t b) noexcept {
-  int64_t r = 0;
-  if (__builtin_add_overflow(a, b, &r)) return a > 0 ? std::numeric_limits<int64_t>::max() : std::numeric_limits<int64_t>::min();
-  return r;
 }
 
 bool readNominalRate(AudioDeviceID dev, double& rate) {
@@ -79,15 +68,6 @@ struct ClientEvent {
 
 }  // namespace
 
-const char* renderOrderName(RenderOrder o) {
-  switch (o) {
-    case RenderOrder::Unknown: return "unknown";
-    case RenderOrder::AfterHost: return "after-host";
-    case RenderOrder::BeforeHost: return "before-host";
-  }
-  return "unknown";
-}
-
 const char* clientStateName(ClientState s) {
   switch (s) {
     case ClientState::Stopped: return "stopped";
@@ -115,16 +95,9 @@ std::string hardwareMapError(const HardwareMap& m, uint32_t deviceOutputs) {
   return {};
 }
 
-bool clockPortsValid(const Command& c) noexcept {
-  if (c.flags & ~7u) return false;
-  const PortId ports[3] = {c.port, c.port2, c.port3};
-  for (int i = 0; i < 3; ++i) {
-    if (!(c.flags & (1u << i))) continue;
-    if (portOrdinal(ports[i]) < 0) return false;
-    for (int j = 0; j < i; ++j)
-      if ((c.flags & (1u << j)) && ports[j] == ports[i]) return false;
-  }
-  return true;
+int startTrimFrames(double trimMs, double sampleRate) {
+  const double ms = std::isfinite(trimMs) ? std::clamp(trimMs, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs) : 0.0;
+  return trimFrames(ms, sampleRate);
 }
 
 Bridge& Bridge::shared() {
@@ -180,70 +153,39 @@ Bridge::~Bridge() {
   }
 }
 
-Bridge::Slot* Bridge::liveSlotLocked(uint32_t id) {
-  if (id == 0) return nullptr;
-  Slot& s = slots_[id & 15];
-  const uint64_t st = s.state.load(std::memory_order_acquire);
-  return Slot::idOf(st) == id && Slot::phaseOf(st) == Phase::Live ? &s : nullptr;
-}
-
 uint32_t Bridge::attach() {
   std::lock_guard<std::mutex> g(mutex_);
-  for (uint32_t i = 0; i < uint32_t(kMaxInstances); ++i) {
-    Slot& s = slots_[i];
-    if (Slot::idOf(s.state.load(std::memory_order_acquire)) != 0) continue;
-    // Unique for the life of the process (2^28 attaches); the slot index rides in the low bits.
-    const uint32_t id = (nextSeq_++ << 4) | i;
-    s.suspended.store(false, std::memory_order_relaxed);
-    s.wantsHardware = false;
-    s.state.store(Slot::pack(Phase::Live, id), std::memory_order_release);   // the rings were cleared when the slot was freed
-    if (error_ == kNoSlot) error_.clear();
-    return id;
-  }
-  error_ = kNoSlot;
-  return 0;
+  const uint32_t id = io_.allocate();
+  if (id == 0) { error_ = kNoSlot; return 0; }
+  wantsHardware_[id & uint32_t(kMaxInstances - 1)] = false;
+  if (error_ == kNoSlot) error_.clear();
+  return id;
 }
 
 void Bridge::requestHardware(uint32_t id) {
   std::lock_guard<std::mutex> g(mutex_);
-  Slot* s = liveSlotLocked(id);
-  if (!s || s->wantsHardware) return;
-  s->wantsHardware = true;
+  if (!io_.isLive(id)) return;
+  bool& wants = wantsHardware_[id & uint32_t(kMaxInstances - 1)];
+  if (wants) return;
+  wants = true;
   if (wantHardware_++ == 0) startLocked();
 }
 
 void Bridge::detach(uint32_t id) {
   std::lock_guard<std::mutex> g(mutex_);
-  Slot* s = liveSlotLocked(id);
-  if (!s) return;
+  if (!io_.isLive(id)) return;
   registry_.releaseAll(id);
-  if (s->wantsHardware) {
-    s->wantsHardware = false;
+  bool& wants = wantsHardware_[id & uint32_t(kMaxInstances - 1)];
+  if (wants) {
+    wants = false;
     --wantHardware_;
   }
   if (client_.state() == ClientState::Running) {
-    // The io thread is the consumer: it drains both rings, drops the instance from the renderer and acknowledges.
-    s->state.store(Slot::pack(Phase::Retiring, id), std::memory_order_release);
-    bool acked = false;
-    for (int waited = 0; waited <= 100; ++waited) {
-      if (Slot::phaseOf(s->state.load(std::memory_order_acquire)) == Phase::Retired) { acked = true; break; }
-      if (waited < 100) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    if (acked) {   // the consumer role came back with the acknowledgement (release CAS, acquire load)
-      s->render.clear();
-      s->control.clear();
-      s->suspended.store(false, std::memory_order_relaxed);
-      s->state.store(0, std::memory_order_release);
-    } else {
-      zombies_.fetch_add(1, std::memory_order_relaxed);   // device stalled: never reused while the client runs; stopLocked() reclaims it
-    }
+    // The io thread retires the slot; a stalled device leaves a zombie that stopLocked() reclaims.
+    const DeviceTiming t = client_.deviceTiming();
+    io_.retire(id, IoCore::retireTimeout(t.bufferFrames, t.sampleRate));
   } else {
-    // No IOProc runs: the main thread is the consumer.
-    renderer_.dropInstance(id);
-    s->render.clear();
-    s->control.clear();
-    s->suspended.store(false, std::memory_order_relaxed);
-    s->state.store(0, std::memory_order_release);
+    io_.release(id);   // no IOProc runs: the main thread is the consumer
   }
   if (wantHardware_ == 0) stopLocked();
 }
@@ -283,31 +225,35 @@ std::optional<Bridge::WriteHead> Bridge::writeHead() const {
 
 BridgeStatus Bridge::status() const {
   BridgeStatus s;
-  const Renderer::Stats rs = renderer_.stats();
+  const IoCore::Counters io = io_.counters();
   std::lock_guard<std::mutex> g(mutex_);
   const ClientState cs = client_.state();
   s.state = effectiveState_ ? *effectiveState_ : (!error_.empty() && cs != ClientState::Running) ? ClientState::Error : cs;
-  s.deviceName = deviceName_.empty() ? config_.deviceName : deviceName_;
   s.error = error_;
+  if (!effectiveState_ && error_.empty() && (cs == ClientState::DeviceLost || cs == ClientState::Error)) {
+    // The client tore itself down on its control queue and the main-thread event has not run yet: say why now
+    // (a sample-rate change restarts by itself once that event runs).
+    s.error = client_.lastError();
+    if (s.error.empty()) s.error = cs == ClientState::DeviceLost ? "device lost" : "audio error";
+  }
+  s.warning = warning_;
+  s.deviceName = deviceName_.empty() ? config_.deviceName : deviceName_;
   const Epoch e = epoch();
   s.generation = e.generation;
   s.bufferFrames = e.bufferFrames;
-  s.sampleRate = e.generation != 0 ? bitsDouble(ioRateBits_.load(std::memory_order_relaxed)) : 0.0;
-  for (const Slot& slot : slots_) {
-    const uint64_t st = slot.state.load(std::memory_order_acquire);
-    if (Slot::idOf(st) != 0 && Slot::phaseOf(st) == Phase::Live) ++s.instances;
-  }
-  s.clockOwner = renderer_.clockOwner();
-  s.renderOrder = RenderOrder(renderOrder_.load(std::memory_order_relaxed));
-  s.late = rs.late;
-  s.lateAnchors = rs.lateAnchors;
-  s.dropped = rs.dropped + unanchored_.load(std::memory_order_relaxed);
+  s.sampleRate = e.generation != 0 ? sampleRate_ : 0.0;
+  s.instances = io_.liveInstances();
+  s.clockOwner = io_.clockOwner();
+  s.renderOrder = io_.renderOrder();
+  s.late = io.late;
+  s.lateAnchors = io.lateAnchors;
+  s.dropped = io.dropped + io.unanchored + io.mismatched;
   s.overloads = client_.overloads();
   s.badCycles = client_.badCycles();
   s.cycles = client_.cycles();
   s.pushFailures = pushFailures_.load(std::memory_order_relaxed);
-  s.zombies = zombies_.load(std::memory_order_relaxed);
-  s.rejected = rejected_.load(std::memory_order_relaxed);
+  s.zombies = io.zombies;
+  s.rejected = io.rejected;
   s.evicted = evicted_;
   s.lastEviction = lastEviction_;
   return s;
@@ -330,6 +276,7 @@ void Bridge::applyReservationsLocked() {
 
 void Bridge::startLocked() {
   if (client_.state() == ClientState::Running) return;
+  effectiveState_.reset();   // every start attempt replaces the last device event's state; a failure sets error_
   if (noDevice_) { error_ = kNoDevice; return; }
   std::optional<DeviceInfo> dev = findDevice(devices_, config_.deviceName);
   if (!dev) {   // the listener may not have caught up (or failed to install): look again
@@ -351,18 +298,8 @@ void Bridge::startLocked() {
   // executing the onStateChange we replace below. Harmless when stopped (it only bumps the client's generation).
   client_.stop();
   // No IOProc runs: the io-owned objects are ours. Fresh timeline.
-  renderer_.setSilenced(false);
-  renderer_.reset();
-  renderer_.setSampleRate(rate);
-  renderer_.setHardwareMap(map);
-  renderer_.setLivenessFrames(int64_t(0.25 * rate));
-  anchor_.reset();
-  for (Slot& s : slots_) { s.render.clear(); s.control.clear(); }   // nothing from before this start is applied
-  const double trimMs = std::isfinite(config_.trimMs) ? std::clamp(config_.trimMs, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs) : 0.0;
-  trimFrames_.store(trimFrames(trimMs, rate), std::memory_order_relaxed);
-  ioRateBits_.store(doubleBits(rate), std::memory_order_relaxed);
-  silencePresentedNanos_.store(0, std::memory_order_relaxed);
-  renderOrder_.store(uint8_t(RenderOrder::Unknown), std::memory_order_relaxed);
+  io_.prepare(IoCore::StartParams{rate, map, startTrimFrames(config_.trimMs, rate)});
+  sampleRate_ = rate;
   applyReservationsLocked();
 
   // The token is fixed before the start, so an event from this very start carries it; the callback is installed
@@ -374,7 +311,7 @@ void Bridge::startLocked() {
     dispatch_async_f(dispatch_get_main_queue(), ev, &Bridge::handleClientEvent);
   };
   std::string err;
-  if (!client_.start(dev->id, [this](const CycleInfo& c, float* const* chans, int n) { render(c, chans, n); }, err)) {
+  if (!client_.start(dev->id, [this](const CycleInfo& c, float* const* chans, int n) { io_.render(c, chans, n); }, err)) {
     error_ = err.empty() ? client_.lastError() : err;
     startToken_.fetch_add(1, std::memory_order_acq_rel);
     client_.stop();
@@ -389,54 +326,43 @@ void Bridge::startLocked() {
     cleanupStoppedLocked();
     return;
   }
-  ioSafetyOffset_.store(t.safetyOffset, std::memory_order_relaxed);
-  ioOutputLatency_.store(t.outputLatency, std::memory_order_relaxed);
+  io_.setOutputTiming(t.safetyOffset, t.outputLatency);
   error_.clear();
-  effectiveState_.reset();
+  warning_.clear();   // the outputs are driven again: the last stop's warning no longer applies
   deviceName_ = dev->name;
   // Last: an instance that sees the new epoch may push at once. Every start (and every teardown) gives the client
   // a new generation, so commands stamped before this start are dropped on the io thread.
-  epoch_.store((uint64_t(client_.generation()) << 32) | uint64_t(t.bufferFrames), std::memory_order_release);
+  io_.publishEpoch(client_.generation(), t.bufferFrames);
 }
 
+// A clean stop (the last instance detached, restart, setConfig) clears error_ and effectiveState_: nothing is
+// wrong once nobody wants the hardware. onClientEvent sets them again after its stop. With RACKBRIDGE_NO_DEVICE
+// the error stays: status keeps saying why there is no hardware.
 void Bridge::stopLocked() {
-  if (client_.state() == ClientState::Running && epoch_.load(std::memory_order_acquire) != 0) {
+  if (client_.state() == ClientState::Running && io_.epoch().generation != 0) {
     // The ES-8 holds the last sample it received, so zeros must be presented, not just rendered, before the stop.
-    renderer_.setSilenced(true);
+    io_.setSilenced(true);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     bool presented = false;
     for (;;) {
-      const uint64_t at = silencePresentedNanos_.load(std::memory_order_acquire);
+      const uint64_t at = io_.silencePresentedNanos();
       if (at != 0 && hostNanosNow() >= at) { presented = true; break; }
       if (std::chrono::steady_clock::now() >= deadline) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!presented) error_ = "silence not confirmed before stop";   // do not claim the guarantee
+    if (!presented) warning_ = "silence not confirmed before stop";   // do not claim the guarantee; not an error
   }
-  epoch_.store(0, std::memory_order_release);              // instances stop pushing
+  io_.publishEpoch(0, 0);                                  // instances stop pushing
   startToken_.fetch_add(1, std::memory_order_acq_rel);    // events from the client being stopped are now stale
   client_.stop();
   cleanupStoppedLocked();
+  effectiveState_.reset();
+  if (!noDevice_) error_.clear();
 }
 
 void Bridge::cleanupStoppedLocked() {
-  epoch_.store(0, std::memory_order_release);
-  renderer_.setSilenced(false);
-  renderer_.reset();
-  anchor_.reset();
-  silencePresentedNanos_.store(0, std::memory_order_relaxed);
-  renderOrder_.store(uint8_t(RenderOrder::Unknown), std::memory_order_relaxed);
-  for (Slot& s : slots_) {
-    const uint64_t st = s.state.load(std::memory_order_acquire);
-    if (Slot::idOf(st) == 0) continue;
-    s.render.clear();
-    s.control.clear();
-    if (Slot::phaseOf(st) != Phase::Live) {   // a zombie (detached, never acknowledged): no consumer runs now
-      s.suspended.store(false, std::memory_order_relaxed);
-      s.state.store(0, std::memory_order_release);
-    }
-  }
-  zombies_.store(0, std::memory_order_relaxed);
+  io_.reclaim();   // epoch 0, renderer and anchor reset, rings cleared, zombies freed
+  sampleRate_ = 0.0;
   deviceName_.clear();
   lock_.unlock();
 }
@@ -455,7 +381,7 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
     // errata Task 12), so only the buffer size is republished: no anchor or renderer reset, no new generation.
     const Epoch e = epoch();
     if (e.generation == 0 || client_.state() != ClientState::Running) return;
-    epoch_.store((uint64_t(e.generation) << 32) | uint64_t(client_.deviceTiming().bufferFrames), std::memory_order_release);
+    io_.publishEpoch(e.generation, client_.deviceTiming().bufferFrames);
     return;
   }
   // DeviceLost or Error: the client already tore itself down. Clean up (idempotent), then say why.
@@ -464,88 +390,6 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
   effectiveState_ = st;
   error_ = !err.empty() ? err : st == ClientState::DeviceLost ? "device lost" : "audio error";
   if (rateChange && wantHardware_ > 0) startLocked();   // once; the new rate is validated there
-}
-
-// io thread: no allocation, locks, logging or Objective-C.
-void Bridge::render(const CycleInfo& cycle, float* const* chans, int nChans) {
-  // 1. The anchor. A cycle with synthesised timestamps resets it: a block rendered in that cycle must not be
-  //    mapped onto an older cycle.
-  if (cycle.timestampValid)
-    anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames});
-  else
-    anchor_.reset();
-
-  // 2. Drain every slot: control ring first, then the render ring, each bounded by its capacity so a producer
-  //    that refills continuously cannot starve the cycle.
-  const Epoch ep = epoch();
-  const int64_t trim = trimFrames_.load(std::memory_order_relaxed);
-  for (Slot& slot : slots_) {
-    const uint64_t st = slot.state.load(std::memory_order_acquire);
-    const uint32_t id = Slot::idOf(st);
-    if (id == 0) continue;
-    const Phase phase = Slot::phaseOf(st);
-    if (phase == Phase::Retired) continue;   // main owns it now
-    if (phase == Phase::Retiring) {
-      slot.control.clear();
-      slot.render.clear();
-      renderer_.dropInstance(id);
-      uint64_t expected = Slot::pack(Phase::Retiring, id);
-      slot.state.compare_exchange_strong(expected, Slot::pack(Phase::Retired, id), std::memory_order_acq_rel);
-      continue;
-    }
-    const bool suspended = slot.suspended.load(std::memory_order_relaxed);
-    Command c;
-    for (size_t n = 0; n < kControlRingCapacity && slot.control.pop(c); ++n) {
-      c.instanceId = id;
-      if (ep.generation == 0 || c.generation != ep.generation) continue;   // another timeline
-      if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
-      c.dueSample = cycle.outputSample;
-      renderer_.applyNow(c);
-    }
-    for (size_t n = 0; n < kRenderRingCapacity && slot.render.pop(c); ++n) {
-      c.instanceId = id;
-      if (ep.generation == 0 || c.generation != ep.generation) continue;
-      if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
-      int64_t due = c.dueSample;
-      if (c.hostNanos != 0) {
-        const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
-        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
-        if (c.type == CommandType::Transport)
-          renderOrder_.store(uint8_t(anchor_.hostRenderedBeforeUs(c.hostNanos) ? RenderOrder::AfterHost : RenderOrder::BeforeHost),
-                             std::memory_order_relaxed);
-        due = addClamped(*s, c.cycleOffset);
-      }
-      c.dueSample = addClamped(due, trim);   // device frames, converted exactly once
-      renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
-    }
-    if (suspended) {
-      // Every pending Transport of this instance becomes a stop (with a positive trim one can stay pending across
-      // cycles), then a stop now. Ownership and ports stay: the next Transport after reactivation runs the clock.
-      renderer_.holdTransports(id);
-      Command stop;
-      stop.type = CommandType::Transport;
-      stop.instanceId = id;
-      stop.running = 0;
-      stop.dueSample = cycle.outputSample;
-      renderer_.applyNow(stop);
-    }
-  }
-
-  // 3. Render.
-  const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans);
-
-  // 4. The first buffer that really took the silence branch: when its last frame has left the converter.
-  //    inOutputTime (outputHostNanos) already includes the safety offset on this Mac (measured), so adding it
-  //    again makes the wait about one safety offset conservative; kept on purpose (the plan's formula).
-  if (silent && cycle.timestampValid && silencePresentedNanos_.load(std::memory_order_relaxed) == 0) {
-    const double rate = bitsDouble(ioRateBits_.load(std::memory_order_relaxed));
-    if (rate > 0.0) {
-      const double frames = double(cycle.frames) + double(ioSafetyOffset_.load(std::memory_order_relaxed)) +
-                            double(ioOutputLatency_.load(std::memory_order_relaxed));
-      const uint64_t at = cycle.outputHostNanos + uint64_t(frames / rate * 1e9);
-      silencePresentedNanos_.store(at != 0 ? at : 1, std::memory_order_release);
-    }
-  }
 }
 
 }  // namespace rackbridge::bridge

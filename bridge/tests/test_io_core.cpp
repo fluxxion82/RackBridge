@@ -1,0 +1,394 @@
+// IoCore, the bridge's io-thread core, driven with fake cycles and scratch buffers; a second thread plays the io
+// (or the producer) role where a handshake is under test, so these run under TSan too.
+#include "doctest/doctest.h"
+#include "io_core_fixture.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace rackbridge;
+using namespace rackbridge::bridge;
+using namespace iocorefix;
+using namespace std::chrono_literals;
+
+TEST_CASE("io core: an invalid cycle resets the anchor, so a hostNanos command after it is dropped and counted") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(id != 0);
+  const CycleInfo c1 = r.run();
+  Command a = setCv(id, 1, 0.25f);
+  a.hostNanos = c1.cycleStartNanos + 10;   // rendered by the host during cycle 1
+  REQUIRE(r.io->renderRing(id).push(a));
+  const CycleInfo c2 = r.run();
+  CHECK(r.io->counters().unanchored == 0);
+  CHECK(r.at(0, 0) == 0.25f);   // mapped onto cycle 1: already rendered, applied at the next buffer start
+
+  Command b = setCv(id, 1, 0.5f);
+  b.hostNanos = c2.cycleStartNanos + 10;
+  REQUIRE(r.io->renderRing(id).push(b));
+  r.run(false);                                 // synthesised timestamps: the anchor forgets every cycle first
+  CHECK(r.io->counters().unanchored == 1);
+  CHECK(r.at(0, kFrames - 1) == 0.25f);
+
+  Command c = setCv(id, 1, 0.75f);
+  c.hostNanos = c1.cycleStartNanos + 10;        // still inside the 8-cycle history, had it not been reset
+  REQUIRE(r.io->renderRing(id).push(c));
+  r.run();
+  CHECK(r.io->counters().unanchored == 2);
+  CHECK(r.at(0, kFrames - 1) == 0.25f);
+}
+
+TEST_CASE("io core: commands of another generation, and any while the epoch is 0, are dropped") {
+  Rig r;
+  r.io->publishEpoch(0, 0);
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  CHECK(r.allZero(0));
+  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->counters().drained == 2);   // popped, not applied
+
+  r.io->publishEpoch(kGen, kFrames);
+  Command stale = setCv(id, 1, 0.5f);
+  stale.generation = kGen - 1;
+  Command staleControl = clockPorts(id);
+  staleControl.generation = kGen + 1;
+  REQUIRE(r.io->renderRing(id).push(stale));
+  REQUIRE(r.io->controlRing(id).push(staleControl));
+  r.run();
+  CHECK(r.allZero(0));
+  CHECK(r.io->clockOwner() == 0);
+
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+  CHECK(r.io->clockOwner() == id);
+  const IoCore::Counters n = r.io->counters();
+  CHECK(n.unanchored == 0);
+  CHECK(n.rejected == 0);
+  CHECK(n.mismatched == 0);
+}
+
+TEST_CASE("io core: aliased or invalid ClockPorts are rejected on either ring") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command alias = clockPorts(id);
+  alias.port2 = alias.port;
+  REQUIRE(r.io->controlRing(id).push(alias));
+  Command bad = clockPorts(id);
+  bad.port3 = PortId{PortKind::Es8Out, 9};
+  REQUIRE(r.io->renderRing(id).push(bad));
+  r.run();
+  r.run();
+  CHECK(r.io->counters().rejected == 2);
+  CHECK(r.io->clockOwner() == 0);
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  CHECK(r.io->clockOwner() == id);
+  CHECK(r.io->counters().rejected == 2);
+}
+
+TEST_CASE("io core: a command stamped with another instance's id is dropped and counted (mismatched)") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  const uint32_t b = r.io->allocate();
+  REQUIRE((a & 15u) != (b & 15u));
+  REQUIRE(r.io->renderRing(a).push(setCv(b, 1, 0.5f)));          // b's command in a's ring
+  REQUIRE(r.io->controlRing(a).push(clockPorts(a + 16)));        // a stale id that used a's slot
+  REQUIRE(r.io->renderRing(a).push(setCv(0, 2, 0.5f)));          // never stamped
+  r.run();
+  CHECK(r.io->counters().mismatched == 3);
+  CHECK(r.allZero(0));
+  CHECK(r.allZero(1));
+  CHECK(r.io->clockOwner() == 0);
+  REQUIRE(r.io->renderRing(a).push(setCv(a, 1, 0.5f)));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+  CHECK(r.io->counters().mismatched == 3);
+}
+
+TEST_CASE("io core: the control ring takes effect before the render ring's commands of the same cycle") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  const uint32_t b = r.io->allocate();
+  r.run();
+  // One cycle: a claims the clock on the control ring; b's claim and a's running Transport come on the render
+  // rings, due at the cycle's first sample. a's claim wins (b's is ignored: a already owns the clock), and a's
+  // Transport, applied after the claim, runs the clock from frame 0 of this very cycle.
+  Command claimB = clockPorts(b);
+  claimB.port = out(4);
+  claimB.port2 = out(5);
+  claimB.port3 = out(6);
+  claimB.dueSample = r.sample;
+  REQUIRE(r.io->renderRing(b).push(claimB));
+  REQUIRE(r.io->renderRing(a).push(transport(a, true, r.sample)));
+  REQUIRE(r.io->controlRing(a).push(clockPorts(a)));
+  r.run();
+  CHECK(r.io->clockOwner() == a);
+  CHECK(r.at(1, 0) == 0.5f);    // run high from the first frame
+  CHECK(r.at(0, 0) == 0.5f);    // tick 0 fires at once
+  CHECK(r.allZero(4));          // b's run port never rose
+  CHECK(r.io->counters().lateAnchors == 0);
+}
+
+TEST_CASE("io core: each ring drains at most its capacity per cycle, and a refilling producer cannot starve a cycle") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  size_t pushed = 0;
+  while (r.io->renderRing(id).push(setCv(id, 1, 0.1f))) ++pushed;
+  CHECK(pushed == IoCore::kRenderDrainPerCycle);
+  size_t pushedControl = 0;
+  while (r.io->controlRing(id).push(setCv(id, 2, 0.1f))) ++pushedControl;
+  CHECK(pushedControl == IoCore::kControlDrainPerCycle);
+  r.run();
+  CHECK(r.io->counters().drained == IoCore::kRenderDrainPerCycle + IoCore::kControlDrainPerCycle);
+  CHECK(r.io->renderRing(id).empty());
+  CHECK(r.io->controlRing(id).empty());
+
+  // Concurrent: a producer keeps the render ring as full as it can while this thread plays the io role.
+  constexpr size_t kTotal = 20000;
+  std::atomic<bool> done{false};
+  std::thread producer([&] {
+    RenderRing& ring = r.io->renderRing(id);
+    for (size_t i = 0; i < kTotal;) {
+      if (ring.push(setCv(id, 1, float(i % 7) / 8.f))) ++i;
+      else std::this_thread::yield();
+    }
+    done.store(true, std::memory_order_release);
+  });
+  const uint64_t base = r.io->counters().drained;
+  uint64_t last = base, maxPerCycle = 0;
+  int cycles = 0;
+  for (;;) {
+    const bool finished = done.load(std::memory_order_acquire);
+    r.run();
+    ++cycles;
+    const uint64_t now = r.io->counters().drained;
+    maxPerCycle = std::max(maxPerCycle, now - last);
+    last = now;
+    if (finished && r.io->renderRing(id).empty()) break;
+    REQUIRE(cycles < 1'000'000);
+  }
+  producer.join();
+  CHECK(maxPerCycle <= IoCore::kRenderDrainPerCycle);
+  CHECK(last - base == kTotal);   // nothing lost, nothing left: every command was consumed
+}
+
+TEST_CASE("io core: hostNanos converts to anchor + cycleOffset + trim exactly once; dueSample gets the trim") {
+  for (const int trim : {100, -50}) {
+    CAPTURE(trim);
+    Rig r(trim);
+    const uint32_t id = r.io->allocate();
+    const CycleInfo c1 = r.run();
+    Command a = setCv(id, 1, 0.5f);
+    a.hostNanos = c1.cycleStartNanos + 10;   // host rendered during cycle 1: anchor = c1.outputSample
+    a.cycleOffset = 600;
+    REQUIRE(r.io->renderRing(id).push(a));
+    const CycleInfo c2 = r.run();
+    const int64_t due = c1.outputSample + 600 + trim;
+    const int frame = int(due - c2.outputSample);
+    REQUIRE(frame > 0);
+    REQUIRE(frame < kFrames);
+    CHECK(r.at(0, frame - 1) == 0.f);
+    CHECK(r.at(0, frame) == 0.5f);
+    CHECK(r.io->counters().late == 0);
+
+    Command d = setCv(id, 2, 0.5f);           // device-sample stamp: only the trim is added
+    d.dueSample = r.sample + 300;
+    REQUIRE(r.io->renderRing(id).push(d));
+    r.run();
+    CHECK(r.firstFrameNot(1, 0.f) == 300 + trim);
+  }
+}
+
+TEST_CASE("io core: a due sample that overflows with the trim saturates and is dropped, never wrapped") {
+  for (const int trim : {100, -100}) {
+    CAPTURE(trim);
+    Rig r(trim);
+    const uint32_t id = r.io->allocate();
+    Command c = setCv(id, 1, 0.5f);
+    c.dueSample = trim > 0 ? std::numeric_limits<int64_t>::max() - 10 : std::numeric_limits<int64_t>::min() + 10;
+    REQUIRE(r.io->renderRing(id).push(c));
+    r.run();
+    CHECK(r.io->counters().dropped == 1);
+    CHECK(r.allZero(0));
+  }
+}
+
+TEST_CASE("io core: a Transport stamped with hostNanos publishes the render order") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  const CycleInfo c1 = r.run();
+  CHECK(r.io->renderOrder() == RenderOrder::Unknown);
+  Command cv = setCv(id, 1, 0.5f);
+  cv.hostNanos = c1.cycleStartNanos + 10;    // not a Transport: says nothing about the order
+  REQUIRE(r.io->renderRing(id).push(cv));
+  r.run();
+  CHECK(r.io->renderOrder() == RenderOrder::Unknown);
+
+  Command t = transport(id, true, 0);
+  t.hostNanos = c1.cycleStartNanos + 10;     // before our entry in cycle 1: the host rendered first
+  REQUIRE(r.io->renderRing(id).push(t));
+  r.run();
+  CHECK(r.io->renderOrder() == RenderOrder::AfterHost);
+
+  t.hostNanos = c1.entryNanos + 10;          // after our entry: we rendered first
+  REQUIRE(r.io->renderRing(id).push(t));
+  r.run();
+  CHECK(r.io->renderOrder() == RenderOrder::BeforeHost);
+  CHECK(std::string(renderOrderName(r.io->renderOrder())) == "before-host");
+}
+
+// The clock owner pushes a running Transport that a positive trim keeps pending for two cycles.
+static void startPendingClock(Rig& r, uint32_t id) {
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));   // + 1024 trim: due two cycles later
+  r.run();
+  CHECK(r.allZero(1));
+}
+
+TEST_CASE("io core: without suspension, the pending running Transport starts the clock (control for the next case)") {
+  Rig r(1024);
+  const uint32_t id = r.io->allocate();
+  startPendingClock(r, id);
+  r.run();
+  CHECK(r.allZero(1));
+  r.run();
+  CHECK(r.at(1, 0) == 0.5f);   // due exactly at this cycle's first sample
+}
+
+TEST_CASE("io core: a suspended instance's pending running Transport becomes a stop; unsuspending and a new Transport restart") {
+  Rig r(1024);
+  const uint32_t id = r.io->allocate();
+  startPendingClock(r, id);
+  r.io->setSuspended(id, true);
+  for (int i = 0; i < 4; ++i) {
+    r.run();
+    CHECK(r.allZero(0));   // clock low
+    CHECK(r.allZero(1));   // run low
+  }
+  CHECK(r.io->clockOwner() == id);   // ownership and ports stay
+  r.io->setSuspended(id, false);
+  r.run();
+  CHECK(r.allZero(1));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample - 1024)));   // due at the next cycle's start
+  r.run();
+  CHECK(r.at(1, 0) == 0.5f);
+  CHECK(r.at(0, 0) == 0.5f);
+}
+
+TEST_CASE("io core: the silence timestamp comes only from a silenced cycle with valid timestamps, once") {
+  Rig r;
+  r.io->setOutputTiming(74, 100);
+  r.io->allocate();
+  r.run();
+  CHECK(r.io->silencePresentedNanos() == 0);   // not silenced
+  r.io->setSilenced(true);
+  r.run(false);
+  CHECK(r.io->silencePresentedNanos() == 0);   // silenced, but its host time was synthesised
+  const CycleInfo c = r.run();
+  const uint64_t expected = c.outputHostNanos + uint64_t(double(kFrames + 74 + 100) / kRate * 1e9);
+  CHECK(r.io->silencePresentedNanos() == expected);
+  for (int ch = 0; ch < kChans; ++ch) CHECK(r.allZero(ch));
+  r.run();
+  CHECK(r.io->silencePresentedNanos() == expected);   // set once
+  r.io->reclaim();
+  CHECK(r.io->silencePresentedNanos() == 0);
+}
+
+TEST_CASE("io core: retire handshake with a running io thread: Retiring, acknowledged, Retired, freed") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  const uint32_t other = r.io->allocate();
+  std::atomic<bool> stop{false};
+  std::thread io([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      r.run();
+      std::this_thread::sleep_for(200us);
+    }
+  });
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));   // main is the control producer
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (r.io->clockOwner() != id && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->controlRing(id).push(setCv(id, 4, 0.5f)));   // still queued, or applied: either way dropped with the instance
+
+  CHECK(r.io->retire(id, IoCore::retireTimeout(kFrames, kRate)));
+  CHECK_FALSE(r.io->isLive(id));
+  CHECK(r.io->isLive(other));
+  CHECK(r.io->clockOwner() == 0);   // dropInstance freed the clock on the io thread
+  CHECK(r.io->liveInstances() == 1);
+  CHECK(r.io->counters().zombies == 0);
+  CHECK(r.io->retire(id, 0ns));     // not live any more: nothing to do
+  const uint32_t again = r.io->allocate();   // the freed slot is reusable at once, under a new id
+  CHECK(again != 0);
+  CHECK(again != id);
+  stop.store(true, std::memory_order_release);
+  io.join();
+}
+
+TEST_CASE("io core: no acknowledgement leaves a zombie that is never reused until the stop-side reclaim") {
+  Rig r;
+  std::vector<uint32_t> ids;
+  for (int i = 0; i < IoCore::kMaxInstances; ++i) ids.push_back(r.io->allocate());
+  REQUIRE(ids.back() != 0);
+  CHECK(r.io->allocate() == 0);
+  const uint32_t victim = ids[3];
+  REQUIRE(r.io->renderRing(victim).push(setCv(victim, 1, 0.5f)));
+  CHECK_FALSE(r.io->retire(victim, 5ms));   // the io thread never runs: no acknowledgement
+  CHECK(r.io->counters().zombies == 1);
+  CHECK(r.io->liveInstances() == IoCore::kMaxInstances - 1);
+  CHECK_FALSE(r.io->isLive(victim));
+  CHECK(r.io->allocate() == 0);             // a zombie is never reused while the device runs
+  r.run();                                  // a late io cycle acknowledges (Retired) and drops the queued command
+  CHECK(r.allZero(0));
+  CHECK(r.io->allocate() == 0);             // still main's to free: only reclaim() does it
+  r.io->reclaim();
+  CHECK(r.io->counters().zombies == 0);
+  const uint32_t fresh = r.io->allocate();
+  CHECK(fresh != 0);
+  CHECK((fresh & 15u) == (victim & 15u));
+  CHECK(fresh != victim);
+  CHECK(r.io->renderRing(fresh).empty());
+}
+
+TEST_CASE("io core: release while stopped drops the instance on the main thread and frees the slot") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  r.io->release(id);
+  CHECK(r.io->clockOwner() == 0);
+  CHECK_FALSE(r.io->isLive(id));
+  CHECK(r.io->liveInstances() == 0);
+  r.io->release(id);   // a second release is ignored
+  const uint32_t next = r.io->allocate();
+  CHECK(r.io->renderRing(next).empty());
+}
+
+TEST_CASE("io core: the instance sequence wraps past 2^28 - 1 to 1, never 0") {
+  CHECK(nextInstanceSequence(1) == 2);
+  CHECK(nextInstanceSequence(kInstanceSequenceMask - 1) == kInstanceSequenceMask);
+  CHECK(nextInstanceSequence(kInstanceSequenceMask) == 1);
+  CHECK(nextInstanceSequence(0) == 1);
+  CHECK(((kInstanceSequenceMask << 4) | 15u) == 0xFFFFFFFFu);   // the largest sequence still fits with any slot
+}
+
+TEST_CASE("io core: the retire wait is three cycles, at least 100 ms") {
+  CHECK(IoCore::retireTimeout(512, 48000.0) == std::chrono::nanoseconds(100ms));
+  CHECK(IoCore::retireTimeout(4096, 44100.0) > std::chrono::nanoseconds(278ms));
+  CHECK(IoCore::retireTimeout(4096, 44100.0) < std::chrono::nanoseconds(279ms));
+  CHECK(IoCore::retireTimeout(0, 0.0) == std::chrono::nanoseconds(100ms));
+  CHECK(IoCore::retireTimeout(1u << 31, 1.0) == std::chrono::nanoseconds(60s));
+}

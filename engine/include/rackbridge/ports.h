@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "rackbridge/nonblocking.h"
 
 namespace rackbridge {
 
@@ -23,6 +24,12 @@ struct PortId {
 std::string portName(PortId id);
 std::optional<PortId> parsePort(std::string_view text);
 std::vector<PortId> allPorts();   // es8.out1..8 then es5.gate1..8
-int portOrdinal(PortId id);       // 0..15 in allPorts() order, -1 if invalid
+// 0..15 in allPorts() order, -1 if invalid. io-thread safe.
+constexpr int portOrdinal(PortId id) noexcept RB_NONBLOCKING {
+  if (id.kind != PortKind::Es8Out && id.kind != PortKind::Es5Gate) return -1;
+  if (id.index < 1) return -1;
+  if (id.kind == PortKind::Es8Out) return id.index <= kEs8Outs ? id.index - 1 : -1;
+  return id.index <= kEs5Gates ? kEs8Outs + id.index - 1 : -1;
+}
 
 }  // namespace rackbridge

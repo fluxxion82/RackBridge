@@ -20,6 +20,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -85,7 +86,7 @@ void usage() {
                "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
                "             changes the device buffer size for 3 s (or N), logs mSampleTime, restores it;\n"
                "             refuses while another process runs the device unless --force\n"
-               "  --seconds N: N >= 0.5; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
+               "  --seconds N: 0.5 <= N <= 86400; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
                "  --square, --es5-chase and --clock run on the bridge: device, channel map and trim come from\n"
                "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR)\n");
 }
@@ -126,8 +127,9 @@ bool parse(int argc, char** argv, Options& o) {
     else if (a == "--seconds") {
       if (!need(1)) return false;
       ++i;
-      if (!isNumber(argv[i]) || !(std::atof(argv[i]) >= 0.5)) { std::fprintf(stderr, "--seconds needs a number >= 0.5\n"); return false; }
-      o.seconds = std::atof(argv[i]);
+      const double secs = isNumber(argv[i]) ? std::atof(argv[i]) : 0.0;
+      if (!(std::isfinite(secs) && secs >= 0.5 && secs <= 86400.0)) { std::fprintf(stderr, "--seconds needs a number in [0.5, 86400]\n"); return false; }
+      o.seconds = secs;
     }
     else if (a == "--force") o.force = true;
     else if (a == "--square") {
@@ -568,6 +570,7 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
   std::signal(SIGHUP, onSignal);   // a closed terminal: still stop cleanly and restore the buffer size
+  std::signal(SIGPIPE, SIG_IGN);   // `| head` closing stdout must not kill us before the buffer size is restored
   if (o.mode != Mode::ProbeBuffer) return runOnBridge(o);
   const auto devs = listOutputDevices();
   const auto dev = findDevice(devs, o.device);

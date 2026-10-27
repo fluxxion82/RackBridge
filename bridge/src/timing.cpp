@@ -21,7 +21,7 @@ int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos) {
 int trimFrames(double trimMs, double sampleRate) { return int(std::llround(trimMs * sampleRate / 1000.0)); }
 
 uint64_t hostNanosNow() noexcept RB_NONBLOCKING {
-  return RB_NONBLOCKING_UNSAFE(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()));   // a timebase multiply, no lock
+  return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime());   // both CA_REALTIME_API
 }
 
 TimingSeqLock::TimingSeqLock() : sampleRateBits_(bits(48000.0)), rateScalarBits_(bits(1.0)) {}

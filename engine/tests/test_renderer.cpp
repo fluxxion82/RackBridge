@@ -1,3 +1,4 @@
+#include <limits>
 #include "doctest/doctest.h"
 #include "rackbridge/renderer.h"
 #include "rackbridge/es5.h"
@@ -515,4 +516,18 @@ TEST_CASE("a transport the renderer ignores (not the clock owner) is not a late 
   r.queueCommand(transport(1, 0.0, false, 0));          // nobody owns the clock: ignored, shifts nothing
   r.render(1000, 64, b.ptrs.data(), kChans);
   CHECK(r.stats().lateAnchors == 0);
+}
+
+TEST_CASE("a late owner transport the clock refuses (NaN tempo) is not a late anchor; a late valid one is") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b011));
+  Buf b(64);
+  Command bad = transport(1, 0.0, true, 990);
+  bad.tempo = std::numeric_limits<double>::quiet_NaN();
+  r.queueCommand(bad);
+  r.render(1000, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 0);
+  r.queueCommand(transport(1, 0.0, true, 1050));
+  r.render(1064, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().lateAnchors == 1);
 }

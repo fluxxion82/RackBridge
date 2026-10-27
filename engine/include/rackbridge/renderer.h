@@ -19,10 +19,11 @@ public:
   static constexpr int kMaxPending = 256;
   // late:        deadlines (SetCv/SetGate) whose due sample was already rendered; applied at the next buffer start.
   // dropped:     commands refused (queue full, due sample out of range).
-  // lateAnchors: a Transport applied after its anchor sample (dueSample < the buffer start), counted only when the
-  //              clock owner's transport is actually applied: ticks derived from it are shifted. In the plug-in
-  //              this means our IOProc ran before the host's. Control commands (dueSample 0) are not Transports
-  //              and never count.
+  // lateAnchors: the clock owner's Transport applied after its anchor sample (dueSample < the buffer start) and
+  //              accepted by the clock (one outside its operating domain is refused and not counted). Ticks in
+  //              [dueSample, start) fire late at frame 0; later ticks land correctly. In the plug-in a late
+  //              anchor means our IOProc ran before the host's: a diagnostic, not an error. Control commands
+  //              (dueSample 0) are not Transports and never count.
   struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; };
 
   void setHardwareMap(const HardwareMap& m);
@@ -46,7 +47,7 @@ public:
   uint32_t clockOwner() const { return ownerPublished_.load(std::memory_order_relaxed); }
 
 private:
-  void apply(const Command& c);
+  bool apply(const Command& c);   // false: a Transport that is not the owner's or that the clock refused
   void setGate(PortId p, bool on);
   void dropClockPorts();
   void freeClock();

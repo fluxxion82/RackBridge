@@ -3,7 +3,7 @@
 // lists. The real IOProc is a thin wrapper: it takes the entry time, calls runIoCycle() and counts the result.
 #include <CoreAudio/CoreAudioTypes.h>
 #include <cstdint>
-#include "rackbridge/bridge/coreaudio_client.h"
+#include "rackbridge/bridge/cycle_info.h"
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/bridge/timing.h"
 
@@ -17,7 +17,7 @@ struct IoCycleState {
   int capacity{0};                  // scratch frames per channel
   double sampleRate{48000.0};       // the nominal rate the client started with; published in every snapshot
   int64_t lastSample{0};            // the previous cycle's outputSample (real or synthesised)
-  int lastFrames{0};
+  int64_t lastFrames{0};            // the previous cycle's HAL frame count (unclamped: what the device advanced by)
 };
 
 struct IoCycleResult {

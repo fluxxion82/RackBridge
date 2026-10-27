@@ -97,10 +97,14 @@ std::optional<AudioDeviceID> builtInOutput() {
 void silent(const CycleInfo& c, float* const* chans, int n) {
   for (int ch = 0; ch < n; ++ch) std::fill(chans[ch], chans[ch] + c.frames, 0.f);
 }
-bool waitForCycles(const CoreAudioClient& c, std::chrono::milliseconds limit) {
+// Waits until the cycle counter exceeds `before` and a valid snapshot is published; true on success (snapshot in `out`).
+bool waitForValidSnapshot(const CoreAudioClient& c, uint64_t before, TimingSnapshot& out, std::chrono::milliseconds limit) {
   const auto until = std::chrono::steady_clock::now() + limit;
-  while (c.cycles() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  return c.cycles() > 0;
+  while (std::chrono::steady_clock::now() < until) {
+    if (c.cycles() > before && c.tryTiming(out) && out.valid) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return false;
 }
 }  // namespace
 
@@ -113,11 +117,8 @@ TEST_CASE("hardware: the client runs on the built-in output (RACKBRIDGE_HW_TESTS
   std::string error;
   REQUIRE_MESSAGE(c->start(*dev, silent, error), error);
   CHECK(c->state() == ClientState::Running);
-  CHECK(waitForCycles(*c, std::chrono::milliseconds(500)));
-
   TimingSnapshot s;
-  REQUIRE(c->tryTiming(s));
-  CHECK(s.valid);
+  REQUIRE(waitForValidSnapshot(*c, 0, s, std::chrono::milliseconds(1000)));
   CHECK(s.generation == c->generation());
 
   int64_t prev = 0;
@@ -145,8 +146,10 @@ TEST_CASE("hardware: the client runs on the built-in output (RACKBRIDGE_HW_TESTS
   CHECK(s.generation == c->generation());
   CHECK_FALSE(c->deviceSampleNow().has_value());
 
+  const uint64_t cyclesBefore = c->cycles();   // cumulative across restarts
   REQUIRE_MESSAGE(c->start(*dev, silent, error), error);
-  CHECK(waitForCycles(*c, std::chrono::milliseconds(500)));
+  REQUIRE(waitForValidSnapshot(*c, cyclesBefore, s, std::chrono::milliseconds(1000)));
+  CHECK(s.generation == c->generation());
   c.reset();   // destroying a running client stops it and cuts its listeners off
   CHECK(c == nullptr);
 }

@@ -370,10 +370,10 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
     // Captures into locals first: teardownLocked() releases our copy of this block.
     Impl* const impl = g->impl.load(std::memory_order_acquire);
     const uint64_t tok = token;
-    const AudioDeviceID d = device;
+    const AudioDeviceID devId = device;
     if (!impl || impl->startToken != tok) return;
     UInt32 alive = 1;
-    if (getProp(d, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, alive) == noErr && alive) return;
+    if (getProp(devId, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, alive) == noErr && alive) return;
     impl->setError("device lost");
     impl->teardownLocked(ClientState::DeviceLost);
     impl->notify(ClientState::DeviceLost);
@@ -382,10 +382,10 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
     st = addBlock(kAudioDevicePropertyNominalSampleRate, rateBlock, ^(UInt32, const AudioObjectPropertyAddress*) {
       Impl* const impl = g->impl.load(std::memory_order_acquire);
       const uint64_t tok = token;
-      const AudioDeviceID d = device;
+      const AudioDeviceID devId = device;
       if (!impl || impl->startToken != tok) return;
       Float64 now = 0;
-      if (getProp(d, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == impl->io.sampleRate)
+      if (getProp(devId, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == impl->io.sampleRate)
         return;   // a notification without a change (a host re-applying the same rate)
       impl->setError("sample rate changed");
       impl->teardownLocked(ClientState::Error);
@@ -395,10 +395,10 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
     st = addBlock(kAudioDevicePropertyBufferFrameSize, bufferBlock, ^(UInt32, const AudioObjectPropertyAddress*) {
       Impl* const impl = g->impl.load(std::memory_order_acquire);
       const uint64_t tok = token;
-      const AudioDeviceID d = device;
+      const AudioDeviceID devId = device;
       if (!impl || impl->startToken != tok) return;
       DeviceTiming nt;
-      if (impl->readTiming(d, nt, nullptr) != noErr) return;   // nothing we can report; the old timing stands
+      if (impl->readTiming(devId, nt, nullptr) != noErr) return;   // nothing we can report; the old timing stands
       {
         std::lock_guard<std::mutex> l(impl->timingMutex);
         nt.sampleRate = impl->timing.sampleRate;   // rate changes belong to the rate listener (it tears down)

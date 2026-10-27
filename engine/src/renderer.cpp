@@ -94,7 +94,8 @@ void Renderer::holdTransports(uint32_t id) {
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport) pending_[i].running = 0;
 }
 
-void Renderer::apply(const Command& c) {
+bool Renderer::apply(const Command& c) {
+  bool accepted = true;   // false only for an owner Transport the clock refused
   switch (c.type) {
     case CommandType::SetCv:
       // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one
@@ -108,12 +109,14 @@ void Renderer::apply(const Command& c) {
       if (portOrdinal(c.port) >= 0) { setGate(c.port, c.value >= 0.5f); levelOwner_[portOrdinal(c.port)] = c.instanceId; }
       break;
     case CommandType::Transport:
-      if (c.instanceId != owner_) break;
+      if (c.instanceId != owner_) { accepted = false; break; }
       // Only an accepted transport refreshes the liveness window; a rejected one changes nothing. A stopped
       // clock has nothing to time out.
       if (clock_.onTransport(TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_})) {
         transportLive_ = c.running != 0;
         lastTransportSample_ = c.dueSample;
+      } else {
+        accepted = false;
       }
       break;
     case CommandType::ClockConfig:
@@ -133,6 +136,7 @@ void Renderer::apply(const Command& c) {
     case CommandType::None: break;
   }
   ownerPublished_.store(owner_, std::memory_order_relaxed);
+  return accepted;
 }
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) {
@@ -168,12 +172,11 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     const int64_t s = start + f;
     while (next < nPending_ && pending_[next].dueSample <= s) {
       const Command& c = pending_[next];
-      if (c.dueSample < start) {
-        if (isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
-        else if (c.type == CommandType::Transport && c.instanceId == owner_ && owner_ != 0)
-          lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // applied after its anchor: ticks shift
-      }
-      apply(pending_[next]);
+      const bool late = c.dueSample < start;
+      if (late && isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
+      const bool accepted = apply(c);
+      if (late && accepted && c.type == CommandType::Transport && owner_ != 0)
+        lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // an owner transport applied after its anchor
       ++next;
     }
     if (owner_ != 0 && transportLive_ && s - lastTransportSample_ > livenessFrames_) {

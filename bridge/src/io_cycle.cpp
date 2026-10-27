@@ -9,7 +9,7 @@ namespace rackbridge::bridge {
 namespace {
 constexpr bool has(UInt32 flags, UInt32 bit) noexcept RB_NONBLOCKING { return (flags & bit) != 0; }
 uint64_t toNanos(UInt64 hostTime) noexcept RB_NONBLOCKING {
-  return RB_NONBLOCKING_UNSAFE(AudioConvertHostTimeToNanos(hostTime));   // a timebase multiply, no lock
+  return AudioConvertHostTimeToNanos(hostTime);   // CA_REALTIME_API
 }
 }  // namespace
 
@@ -76,7 +76,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioTimeStamp* inOu
   }
   cycle.frames = frames;
   st.lastSample = cycle.outputSample;
-  st.lastFrames = frames;
+  st.lastFrames = halFrames;   // the device advanced by the HAL's count, whatever was clamped or skipped
   if (frames <= 0 || !render) {
     r.bad = true;
     return r;

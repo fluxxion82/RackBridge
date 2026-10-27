@@ -1,6 +1,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/spsc_ring.h"
 #include "rackbridge/command.h"
+#include <atomic>
 #include <thread>
 #include <type_traits>
 using namespace rackbridge;
@@ -31,6 +32,31 @@ TEST_CASE("clear from the consumer side empties the ring") {
   r.push(1); r.push(2);
   r.clear();
   CHECK(r.empty());
+  int v = 0;
+  CHECK_FALSE(r.peek(v));
+  r.push(3);
+  CHECK(r.pop(v));
+  CHECK(v == 3);
+}
+
+TEST_CASE("clear while the producer runs keeps order and never blocks") {
+  SpscRing<int, 64> r;
+  constexpr int N = 20000;
+  std::atomic<bool> done{false};
+  std::thread producer([&] {
+    for (int i = 1; i <= N;) if (r.push(i)) ++i;
+    done.store(true, std::memory_order_release);
+  });
+  int last = 0, v = 0, pops = 0;
+  // clear() may drop the final values, so stop when the producer is done and the ring is drained.
+  while (!(done.load(std::memory_order_acquire) && r.empty())) {
+    if (r.pop(v)) {
+      REQUIRE(v > last);
+      last = v;
+      if (++pops % 64 == 0) r.clear();
+    }
+  }
+  producer.join();
 }
 
 TEST_CASE("Command is a trivially copyable POD small enough for the ring") {

@@ -1,11 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <type_traits>
 #include "rackbridge/ports.h"
 
 namespace rackbridge {
 
 // Render-ring commands (producer: the host's audio thread) are stamped either with a device sample
-// (dueSample, when hostNanos == 0) or with the wall-clock time at which the host rendered the block
+// (dueSample, when hostNanos == 0) or with the host (mach) time at which the host rendered the block
 // (hostNanos + cycleOffset); the bridge turns the latter into a device sample on the io thread
 // (Task 7). Transport is an anchor: applied in due order, never "late". SetCv/SetGate are deadlines:
 // a due sample already rendered applies at the next buffer start and counts as late. Control-ring
@@ -17,7 +18,8 @@ enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtyS
 
 constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t == CommandType::SetGate; }
 
-// POD. The bridge fills instanceId when it moves a command from an instance's ring to the renderer
+// Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
+// for the ring). The bridge fills instanceId when it moves a command from an instance's ring to the renderer
 // and drops a command whose generation is not the device's current one (a restart changed the timeline).
 struct Command {
   CommandType type{CommandType::None};
@@ -37,5 +39,8 @@ struct Command {
   double pulseWidthMs{5.0};  // ClockConfig, ClockPorts; the renderer converts to frames at the device rate
   float value{0.f};          // SetCv: fraction of full scale; SetGate: 0 or 1
 };
+
+static_assert(std::is_trivially_copyable_v<Command>);
+static_assert(std::is_standard_layout_v<Command>);
 
 }  // namespace rackbridge

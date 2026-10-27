@@ -20,8 +20,14 @@
 
 #define PLUG_LATENCY 0
 #define PLUG_TYPE 1
-// MIDI in stays off in M1: with it on, the VST3 wrapper adds 130 MIDI CC parameters.
+// MIDI in stays off for VST3 in M1: with it on, the VST3 wrapper adds 130 MIDI CC parameters. The AU is a music
+// device ('aumu'), which must accept MusicDeviceMIDIEvent (auval's "Test MIDI" fails with -4 otherwise), so the AU
+// build takes MIDI in and ignores it (RackBridge::ProcessMidiMsg). M1 reads only the host transport.
+#if defined(AU_API)
+#define PLUG_DOES_MIDI_IN 1
+#else
 #define PLUG_DOES_MIDI_IN 0
+#endif
 #define PLUG_DOES_MIDI_OUT 0
 #define PLUG_DOES_MPE 0
 #define PLUG_DOES_STATE_CHUNKS 1

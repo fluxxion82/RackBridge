@@ -33,6 +33,7 @@ public:
   void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;   // render
   void OnReset() override;                 // any thread (VST3: setupProcessing, setProcessing(false)): flags a config resend
   void OnActivate(bool active) override;   // main: host (de)activated us -> bridge suspension
+  void ProcessMidiMsg(const IMidiMsg&) override {}   // render; AU only (PLUG_DOES_MIDI_IN): MIDI is accepted and dropped
 
   void* OpenWindow(void* pParent) override;
   void CloseWindow() override;
@@ -102,6 +103,7 @@ private:
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
+  bool mLastBlockOffline{false};                 // the previous ProcessBlock was offline: the next real-time one lifts the suspension
 
   // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
   // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).

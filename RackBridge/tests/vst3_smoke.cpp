@@ -3,7 +3,7 @@
 // parameters, no bypass), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
 // entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
 // process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
-// not from ProcessData::processMode), asserts silent outputs, round-trips the state and loads edge-case states
+// not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state and loads edge-case states
 // (an unknown envelope version, legacy payloads without labelFollowsTrack, a template-format state, random bytes). Run through run_vst3_smoke.sh, which sets
 // RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
 // enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
@@ -170,11 +170,25 @@ int main(int argc, char** argv) {
     ctx.projectTimeMusic += kBlock / kRate * 2.0;   // 120 BPM = 2 beats per second
   };
   for (int block = 0; block < 200; ++block) runBlock();
+  // Offline -> real time. The suspension is lifted twice on this path: by the activation (OnActivate(true)) and by
+  // the first real-time block after an offline one (ProcessBlock). VST3 always resumes through an activation; AU
+  // toggles kAudioUnitProperty_OfflineRender without one, so for AU the lift happens on the first real-time block
+  // (the Live checklist's AU export item covers that host path). Nothing here can read the bridge's suspension
+  // flag; the sequence runs both lift paths, on the render and the main thread, and the outputs stay silent.
   switchMode(kOffline);                                           // an export (or Freeze): the instance suspends itself
   for (int block = 0; block < 8; ++block) runBlock();
-  switchMode(kRealtime);                                          // and resumes through the activation
+  switchMode(kRealtime);                                          // and resumes: activation, then the first real-time block
   for (int block = 0; block < 8; ++block) runBlock();
   ctx.state &= ~ProcessContext::kPlaying;                         // transport stopped
+  for (int block = 0; block < 8; ++block) runBlock();
+  switchMode(kOffline);                                           // a second export, from a stopped transport
+  for (int block = 0; block < 4; ++block) runBlock();
+  ctx.state |= ProcessContext::kPlaying;                          // playing inside the render
+  for (int block = 0; block < 4; ++block) runBlock();
+  switchMode(kRealtime);                                          // back to real time while playing
+  runBlock();                                                     // the block that lifts the suspension
+  for (int block = 0; block < 8; ++block) runBlock();
+  ctx.state &= ~ProcessContext::kPlaying;
   for (int block = 0; block < 8; ++block) runBlock();
 
   // State: u8 version, i32 length, the instance JSON, the parameters, then the wrapper's bypass word.

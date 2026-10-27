@@ -11,15 +11,25 @@ xcodebuild -project RackBridge/projects/RackBridge-macOS.xcodeproj -scheme macOS
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS= build
 ```
 
+The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. The AU accepts MIDI (a music device must) and ignores it; the VST3 takes none. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
+
+```bash
+S="$(mktemp -d)"; mkdir -p "$S/config" "$S/lock" "$S/tmp"
+RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$S/config" RACKBRIDGE_LOCK_DIR="$S/lock" TMPDIR="$S/tmp" \
+  auval -v aumu ERJC Ster
+```
+
+Expect `AU VALIDATION SUCCEEDED` (the one warning, "Preset name is not retained in retrieved class data", comes from iPlug2's preset handling). If auval does not find a freshly built component, `killall -9 AudioComponentRegistrar` and retry.
+
 ## Check
 
 ```bash
 scripts/check.sh --all
 ```
 
-runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped.
+runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test, then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
 
-The VST3 smoke test loads the built bundle without a host or UI, checks the parameters, renders 200 blocks with a playing transport, switches to an offline render and back the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
+The VST3 smoke test loads the built bundle without a host or UI, checks the parameters, renders 200 blocks with a playing transport, switches to an offline render and back twice the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
 
 ```bash
 RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
@@ -29,7 +39,7 @@ RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
 
 The bridge reads the first three once, when the first instance in a process starts (the first `Bridge::shared()`):
 
-- `RACKBRIDGE_NO_DEVICE=1`: open and enumerate no audio hardware; once an instance asks for the hardware (after its first real-time block) the bridge reports the error "device disabled by RACKBRIDGE_NO_DEVICE" (before that it reads "stopped"), and the editor's device list is empty. The smoke test always sets it.
+- `RACKBRIDGE_NO_DEVICE=1`: open and enumerate no audio hardware; once an instance asks for the hardware (after its first real-time block) the bridge reports the error "device disabled by RACKBRIDGE_NO_DEVICE" (before that it reads "stopped"), and the editor's device list is empty. The smoke test and `check.sh`'s auval step always set it (with `RACKBRIDGE_CONFIG_DIR`, `RACKBRIDGE_LOCK_DIR` and `TMPDIR` in a temporary directory).
 - `RACKBRIDGE_CONFIG_DIR=<dir>`: where `config.json` lives instead of `~/Library/Application Support/RackBridge` (a default file is written there at startup). Tests point it at a temporary directory.
 - `RACKBRIDGE_LOCK_DIR=<dir>`: **test only.** Where the process-wide hardware lock (`bridge.lock`) lives instead of `~/Library/Application Support/RackBridge`. Never set it outside tests: two bridges could then drive one device. The smoke test points it at a temporary directory so it never collides with a running Live.
 - `RACKBRIDGE_LOG=1`: read by every plug-in instance in its constructor (so it applies to instances created after it is set, not to ones already loaded); such an instance logs its status snapshot (JSON) once a second with `NSLog`; read it in Console.app (filter "RackBridge snapshot"). For Live, run `launchctl setenv RACKBRIDGE_LOG 1` before launching it, and `launchctl unsetenv RACKBRIDGE_LOG` afterwards.
@@ -42,10 +52,10 @@ Its pure logic (snapshot decoding, the port table, status text, commands, and `E
 
 ## Testing
 
-`scripts/check.sh --all` is the automated part (see Check above): unit and sanitizer tests, the Swift tests, the snapshot golden test, the plug-in builds and the VST3 smoke test, none of which touch audio hardware or run inside Live. What needs the rack, Live or the oscilloscope is verified by hand and recorded in:
+`scripts/check.sh --all` is the automated part (see Check above): unit and sanitizer tests, the Swift tests, the snapshot golden test, the plug-in builds (VST3, APP, AU), the VST3 smoke test and `auval`, none of which touch audio hardware or run inside Live. What needs the rack, Live or the oscilloscope is verified by hand and recorded in:
 
 - [docs/testing/m1-hardware-checklist.md](docs/testing/m1-hardware-checklist.md): `bridge_cli --clock` against the Clarett, ES-8 and ES-5 (counters, the hardware lock, the LEDs).
-- [docs/testing/m1-live-checklist.md](docs/testing/m1-live-checklist.md): the plug-in inside Live 12 (loading, the editor, transport and clock on the LEDs, ownership, device loss, export, set reload, the microphone-permission prompt).
+- [docs/testing/m1-live-checklist.md](docs/testing/m1-live-checklist.md): the plug-in inside Live 12 (loading, the editor, transport and clock on the LEDs, ownership, device loss, export, the AU and both formats in one set, set reload, the microphone-permission prompt).
 - [docs/testing/m1-trim-measurement.md](docs/testing/m1-trim-measurement.md): the scope procedure and record table for the timing trim and the jitter.
 
 ## Design

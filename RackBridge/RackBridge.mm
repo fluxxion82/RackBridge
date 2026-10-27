@@ -172,14 +172,26 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   if (in.offline)
   {
     // An export must never touch the rack: the io thread holds a suspended slot's clock stopped. Re-asserted every
-    // block (one atomic store). Only OnActivate(true) lifts it: VST3 changes the process mode in setupProcessing,
-    // which a host calls only while the plug-in is inactive, so real-time processing always resumes through an
-    // activation. ProcessBlock never clears the suspension: a queued stop alone would not cancel running
+    // block (one atomic store). A suspension flag, not a queued stop: a queued stop alone would not cancel running
     // Transports still pending on the io thread.
     b.setSuspended(id, true);
+    mLastBlockOffline = true;
   }
   else
+  {
     mSawRealtime.store(true, std::memory_order_relaxed);
+    // A real-time block right after an offline one is active processing resumed: lift the suspension, once.
+    // VST3 changes the process mode only while inactive, so OnActivate(true) has lifted it already (harmless
+    // twice). AU toggles kAudioUnitProperty_OfflineRender without an uninitialize, and its bypass property calls
+    // OnActivate(!bypassed), so for AU this first real-time block is what lifts it. setSuspended is one atomic
+    // store, callable from any thread. A deactivation in between (OnActivate(false)) renders nothing until
+    // OnActivate(true), which lifts it too.
+    if (mLastBlockOffline)
+    {
+      mLastBlockOffline = false;
+      b.setSuspended(id, false);
+    }
+  }
 
   // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
   // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
@@ -236,8 +248,8 @@ void RackBridge::OnActivate(bool active)
   if (id == 0)
     return;   // a failed attach is inert: no slot, no ring, no flag
   // Suspension is a flag the io thread honours every cycle, not a queued command: a running Transport pushed just
-  // before the deactivation cannot restart the clock. This is the only place that lifts it (also after an offline
-  // render, see ProcessBlock).
+  // before the deactivation cannot restart the clock. Lifted here and by the first real-time block after an offline
+  // one (ProcessBlock: AU leaves the offline render without an activation).
   Bridge::shared().setSuspended(id, !active);
 }
 

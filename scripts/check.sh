@@ -9,8 +9,9 @@
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
-#   scripts/check.sh --plugin   ... plus the snapshot golden test, both Xcode schemes (macOS-VST3, macOS-APP), no
-#                               signing, then the VST3 smoke test
+#   scripts/check.sh --plugin   ... plus the snapshot golden test, the Xcode schemes macOS-VST3, macOS-APP and
+#                               macOS-AUv2 (no signing), the VST3 smoke test, then auval on the installed AU
+#                               (section 5a; skipped only when auval is missing)
 #   scripts/check.sh --all      everything
 # Flags combine; section 1 always runs first. Sections whose sources do not exist yet (engine/CMakeLists.txt,
 # bridge/CMakeLists.txt, RackBridge/Package.swift) are reported as skipped, not failed.
@@ -38,7 +39,7 @@ for arg in "$@"; do
         --bridge) want_bridge=1 ;;
         --plugin) want_plugin=1 ;;
         --all) want_ubsan=1 want_asan=1 want_tsan=1 want_swift=1 want_bridge=1 want_plugin=1 ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "check.sh: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -194,6 +195,7 @@ plugin_builds() {
     snapshot_golden || return 1
     plugin_scheme macOS-VST3 || return 1
     plugin_scheme macOS-APP || return 1
+    plugin_scheme macOS-AUv2 || return 1
     vst3_smoke || return 1
 }
 
@@ -213,6 +215,43 @@ vst3_smoke() {
         return 0
     fi
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_vst3_smoke.sh "$VST3_BUNDLE" || return 1
+}
+
+# auval on the AU the macOS-AUv2 scheme just installed (~/Library/Audio/Plug-Ins/Components/RackBridge.component;
+# 'aumu' = PLUG_TYPE 1, 'ERJC' = PLUG_UNIQUE_ID, 'Ster' = PLUG_MFR_ID in RackBridge/config.h). auval loads the AU
+# into its own process (the environment carries over), so the bridge runs with RACKBRIDGE_NO_DEVICE=1 and a temporary RACKBRIDGE_CONFIG_DIR,
+# RACKBRIDGE_LOCK_DIR and TMPDIR: it never opens hardware (it would only do so from OnIdle after a real-time block,
+# and auval pumps no idle timer) and writes nothing to the user's Application Support folder. Fails on anything but
+# "AU VALIDATION SUCCEEDED", and when the bridge took the lock or wrote no config.json to the temporary directory.
+AU_TYPE=aumu AU_SUBTYPE=ERJC AU_MFR=Ster
+au_validation() {
+    local scratch log
+    scratch="$(mktemp -d "$LOG_DIR/rackbridge-auval.XXXXXX")" || return 1
+    mkdir -p "$scratch/config" "$scratch/lock" "$scratch/tmp" || return 1
+    log="$LOG_DIR/rackbridge-auval.log"
+    echo "+ auval -v $AU_TYPE $AU_SUBTYPE $AU_MFR (RACKBRIDGE_NO_DEVICE=1, scratch $scratch, log: $log)"
+    RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$scratch/config" RACKBRIDGE_LOCK_DIR="$scratch/lock" \
+        TMPDIR="$scratch/tmp" "$TIMEOUT_CMD" "$DEFAULT_TIMEOUT" auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MFR" >"$log" 2>&1
+    local rc=$?
+    local ok=1
+    if [ "$rc" -ne 0 ] || ! grep -q "AU VALIDATION SUCCEEDED" "$log"; then
+        echo "check.sh: auval failed (status $rc, see $log); tail:" >&2
+        tail -n 25 "$log" >&2
+        echo "check.sh: if auval cannot find the component, 'killall -9 AudioComponentRegistrar' and retry" >&2
+        ok=0
+    fi
+    if [ -e "$scratch/lock/bridge.lock" ]; then
+        echo "check.sh: the bridge took the hardware lock under auval" >&2
+        ok=0
+    fi
+    if [ "$ok" -eq 1 ] && [ ! -f "$scratch/config/config.json" ]; then
+        echo "check.sh: the bridge wrote no config.json to RACKBRIDGE_CONFIG_DIR under auval" >&2
+        ok=0
+    fi
+    rm -rf "$scratch"
+    [ "$ok" -eq 1 ] || return 1
+    grep -E "^WARNING" "$log" | sed 's/^/auval: /'
+    echo "auval: AU VALIDATION SUCCEEDED"
 }
 
 # ---------------------------------------------------------------------------------------------------------
@@ -281,6 +320,14 @@ fi
 
 if [ "$FAILED" -eq 0 ] && [ "$want_plugin" -eq 1 ]; then
     section "5 plugin (xcodebuild)" plugin_builds
+fi
+
+if [ "$FAILED" -eq 0 ] && [ "$want_plugin" -eq 1 ]; then
+    if command -v auval >/dev/null 2>&1; then
+        section "5a AU validation (auval)" au_validation
+    else
+        skip "5a AU validation (auval)" "auval not found"
+    fi
 fi
 
 print_summary

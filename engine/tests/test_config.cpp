@@ -1,5 +1,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/config.h"
+#include <cmath>
+#include <limits>
 using namespace rackbridge;
 
 TEST_CASE("studio config defaults describe the Clarett + ES-8 + ES-5 rig") {
@@ -52,4 +54,143 @@ TEST_CASE("instance state round-trips, defaults to the clock role, and reads nul
   auto unknown = instanceStateFromJson(R"({"version":1,"role":"clock","label":"x","clock":{"clockPort":"es9.out1"}})", err);
   REQUIRE(unknown.has_value());
   CHECK_FALSE(unknown->clock.clockPort.has_value());
+}
+
+// ---- Per-field parsing, ranges, trim, and never-throwing serialisation ----
+
+TEST_CASE("studio config: wrongly typed fields fall back individually") {
+  std::string err;
+  const StudioConfig d;
+  auto a = studioConfigFromJson(R"({"trimMs":"abc","es5Enabled":false})", err);
+  REQUIRE(a.has_value());
+  CHECK(a->trimMs == d.trimMs); CHECK_FALSE(a->es5Enabled);
+  auto b = studioConfigFromJson(R"({"trimMs":null,"deviceName":"X"})", err);
+  REQUIRE(b.has_value());
+  CHECK(b->trimMs == d.trimMs); CHECK(b->deviceName == "X");
+  auto c = studioConfigFromJson(R"({"es5Enabled":1,"trimMs":2.5})", err);
+  REQUIRE(c.has_value());
+  CHECK(c->es5Enabled == d.es5Enabled); CHECK(c->trimMs == 2.5);
+  auto e = studioConfigFromJson(R"({"deviceName":42,"es5Enabled":false})", err);
+  REQUIRE(e.has_value());
+  CHECK(e->deviceName == d.deviceName); CHECK_FALSE(e->es5Enabled);
+  auto f = studioConfigFromJson(R"({"version":"2","deviceName":"Y"})", err);
+  REQUIRE(f.has_value());
+  CHECK(f->version == d.version); CHECK(f->deviceName == "Y");
+  auto g = studioConfigFromJson(R"({"deviceName":"","trimMs":1})", err);
+  REQUIRE(g.has_value());
+  CHECK(g->deviceName == d.deviceName); CHECK(g->trimMs == 1.0);
+}
+
+TEST_CASE("studio config: integer ranges") {
+  std::string err;
+  const StudioConfig d;
+  auto a = studioConfigFromJson(R"({"es8OutDeviceChannels":[1e10,2,3,4,5,6,7,8]})", err);
+  REQUIRE(a.has_value());
+  CHECK(a->es8OutDeviceChannels[0] == d.es8OutDeviceChannels[0]);
+  CHECK(a->es8OutDeviceChannels[1] == 2); CHECK(a->es8OutDeviceChannels[7] == 8);
+  auto b = studioConfigFromJson(R"({"es8OutDeviceChannels":[0,65,-3,"x",null,1.5,64,1]})", err);
+  REQUIRE(b.has_value());
+  CHECK(b->es8OutDeviceChannels[0] == d.es8OutDeviceChannels[0]);
+  CHECK(b->es8OutDeviceChannels[1] == d.es8OutDeviceChannels[1]);
+  CHECK(b->es8OutDeviceChannels[2] == d.es8OutDeviceChannels[2]);
+  CHECK(b->es8OutDeviceChannels[3] == d.es8OutDeviceChannels[3]);
+  CHECK(b->es8OutDeviceChannels[4] == d.es8OutDeviceChannels[4]);
+  CHECK(b->es8OutDeviceChannels[5] == d.es8OutDeviceChannels[5]);
+  CHECK(b->es8OutDeviceChannels[6] == 64); CHECK(b->es8OutDeviceChannels[7] == 1);
+  auto c = studioConfigFromJson(R"({"es8OutDeviceChannels":[1,2,3,4,5,6,7]})", err);
+  REQUIRE(c.has_value());
+  CHECK(c->es8OutDeviceChannels == d.es8OutDeviceChannels);
+  auto e = studioConfigFromJson(R"({"version":1e10})", err);
+  REQUIRE(e.has_value());
+  CHECK(e->version == d.version);
+  auto f = studioConfigFromJson(R"({"version":1001})", err);
+  REQUIRE(f.has_value());
+  CHECK(f->version == d.version);
+  auto g = studioConfigFromJson(R"({"version":7})", err);  // newer versions are accepted
+  REQUIRE(g.has_value());
+  CHECK(g->version == 7);
+}
+
+TEST_CASE("studio config: trimMs is clamped to +-50 ms") {
+  std::string err;
+  auto hi = studioConfigFromJson(R"({"trimMs":1e300})", err);
+  REQUIRE(hi.has_value()); CHECK(hi->trimMs == 50.0);
+  auto lo = studioConfigFromJson(R"({"trimMs":-1e300})", err);
+  REQUIRE(lo.has_value()); CHECK(lo->trimMs == -50.0);
+  StudioConfig c; c.trimMs = std::nan("");
+  auto nan = studioConfigFromJson(toJson(c), err);
+  REQUIRE(nan.has_value()); CHECK(nan->trimMs == 0.0);
+  CHECK(toJson(c).find("null") == std::string::npos);
+  c.trimMs = 1e9;
+  CHECK(studioConfigFromJson(toJson(c), err)->trimMs == 50.0);
+  c.trimMs = -std::numeric_limits<double>::infinity();
+  CHECK(toJson(c).find("null") == std::string::npos);
+  c.trimMs = -0.35;
+  CHECK(studioConfigFromJson(toJson(c), err)->trimMs == -0.35);
+}
+
+TEST_CASE("studio config: empty object gives defaults, non-object roots are rejected") {
+  std::string err;
+  const StudioConfig d;
+  auto e = studioConfigFromJson("{}", err);
+  REQUIRE(e.has_value());
+  CHECK(e->version == d.version); CHECK(e->deviceName == d.deviceName);
+  CHECK(e->es8OutDeviceChannels == d.es8OutDeviceChannels);
+  CHECK(e->es5Enabled == d.es5Enabled); CHECK(e->trimMs == d.trimMs);
+  for (const char* t : {"[]", "\"x\"", "null", "42", "", "{not json"}) {
+    err.clear();
+    CHECK_FALSE(studioConfigFromJson(t, err).has_value());
+    CHECK_FALSE(err.empty());
+  }
+}
+
+TEST_CASE("studio config: non-default fields round-trip") {
+  StudioConfig c; c.version = 3; c.es8OutDeviceChannels = {{1, 2, 3, 4, 5, 6, 7, 64}};
+  std::string err;
+  auto back = studioConfigFromJson(toJson(c), err);
+  REQUIRE(back.has_value());
+  CHECK(back->version == 3);
+  CHECK(back->es8OutDeviceChannels == c.es8OutDeviceChannels);
+}
+
+TEST_CASE("toJson never throws on invalid UTF-8") {
+  InstanceState s; s.label = "Kl\xC3";
+  std::string text;
+  CHECK_NOTHROW(text = toJson(s));
+  std::string err;
+  auto back = instanceStateFromJson(text, err);
+  REQUIRE(back.has_value());
+  StudioConfig c; c.deviceName = "Kl\xC3";
+  CHECK_NOTHROW(text = toJson(c));
+  auto b2 = studioConfigFromJson(text, err);
+  REQUIRE(b2.has_value());
+}
+
+TEST_CASE("instance state: per-field defaults and edge cases") {
+  std::string err;
+  auto e = instanceStateFromJson("{}", err);
+  REQUIRE(e.has_value());
+  CHECK(e->version == 1); CHECK(e->role == Role::Clock); CHECK(e->label.empty());
+  CHECK_FALSE(e->clock.clockPort.has_value()); CHECK_FALSE(e->clock.runPort.has_value());
+  CHECK_FALSE(e->clock.resetPort.has_value());
+  for (const char* t : {"{not json", "", "[]", "\"x\"", "null"}) {
+    err.clear();
+    CHECK_FALSE(instanceStateFromJson(t, err).has_value());
+    CHECK_FALSE(err.empty());
+  }
+  auto l = instanceStateFromJson(R"({"label":null,"clock":{"clockPort":"es5.gate1"}})", err);
+  REQUIRE(l.has_value());
+  CHECK(l->label.empty());
+  CHECK(l->clock.clockPort == PortId{PortKind::Es5Gate, 1});
+  auto r = instanceStateFromJson(R"({"role":"theremin","version":2})", err);
+  REQUIRE(r.has_value());
+  CHECK(r->role == Role::Clock); CHECK(r->version == 2);
+  auto n = instanceStateFromJson(R"({"clock":{"clockPort":null}})", err);
+  auto m = instanceStateFromJson(R"({"clock":{}})", err);
+  REQUIRE(n.has_value()); REQUIRE(m.has_value());
+  CHECK_FALSE(n->clock.clockPort.has_value()); CHECK_FALSE(m->clock.clockPort.has_value());
+  InstanceState s; s.version = 5; s.role = Role::Clock;
+  auto back = instanceStateFromJson(toJson(s), err);
+  REQUIRE(back.has_value());
+  CHECK(back->version == 5); CHECK(back->role == Role::Clock);
 }

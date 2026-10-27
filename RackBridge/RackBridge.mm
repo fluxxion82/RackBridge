@@ -1,41 +1,703 @@
+// Threads
+// -------
+// main:   constructor, destructor, OnActivate, OnIdle (iPlug2's 20 ms timer), OnMessage (the Swift editor),
+//         OpenWindow/CloseWindow, PushSnapshot. Every blocking bridge call lives here: Bridge::shared() (first
+//         call in the constructor: file I/O, HAL enumeration), attach, requestHardware, detach, withRegistry,
+//         setConfig, restart; status()/config()/devices() take the bridge's mutex. Some block up to ~600 ms.
+// render: ProcessBlock only. It touches the bridge through lock-free calls alone: epoch(), renderRing(id).push,
+//         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads.
+// state:  SerializeState / UnserializeState may run on a host state thread (AU); they take mStateMutex only and
+//         leave the bridge work to OnIdle through mPortsDirty.
+// OnReset may run on any thread (VST3 setupProcessing, setProcessing(false), possibly the audio thread): it only
+// raises mResetPending, which ProcessBlock consumes first thing (cycle offset to 0, ClockConfig resent), so the
+// render-only fields have a single writer.
+//
+// Commands
+// --------
+// Render ring (ProcessBlock): Transport every block, ClockConfig when the rate or pulse width changed or a new
+// device generation started. Each carries instanceId = our id, the generation of the block's single epoch() load,
+// hostNanos = one hostNanosNow() per block and cycleOffset = this block's first frame within Live's IO cycle
+// (counted against the host's block size, GetBlockSize()); the bridge maps hostNanos + cycleOffset onto the device
+// timeline once. Nothing is pushed while the generation is 0. A configuration counts as sent for a generation only
+// after a successful push; a failed push is counted (countPushFailure) and retried (next block / next OnIdle).
+// Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.
+// Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry and
+// the current rate/pulse width (a claim carries its configuration, so the order between the rings is irrelevant).
+//
+// The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
+// CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it.
+
 #include "RackBridge.h"
 #include "IPlug_include_in_plug_src.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <thread>
+
+#include "nlohmann/json.hpp"
+#include "rackbridge/bridge/timing.h"
+#include "rackbridge/port_registry.h"
 
 #ifdef FRAMEWORK_BUILD
 #import <AUv3Framework/RackBridge-Swift.h>
 #import <AUv3Framework/RackBridge-Shared.h>
 #else
 #import <RackBridge-Swift.h>
+#import "RackBridge-Shared.h"
 #endif
 
-const NSInteger kScopeBufferSize = SCOPE_BUFFER_SIZE;
+// Task 14 only (Task 15 deletes it with the editor that sets ports): an instance whose state names no port claims
+// es5.gate1/2/3 (clock, run, reset), so the Live check works without an editor. The defaults are not written into
+// the instance state.
+#define RACKBRIDGE_DEFAULT_PORTS 1
+
+using namespace rackbridge;
+using rackbridge::bridge::Bridge;
+using json = nlohmann::json;
+
+namespace {
+
+constexpr const char* kDefaultLabel = "Clock";
+constexpr const char* kSignals[3] = {"clock", "run", "reset"};
+constexpr auto kSnapshotInterval = std::chrono::milliseconds(250);
+constexpr auto kStatusPollInterval = std::chrono::milliseconds(250);
+constexpr auto kOwnerRetryInterval = std::chrono::milliseconds(500);
+constexpr auto kLogInterval = std::chrono::seconds(1);
+constexpr size_t kMaxLabelBytes = 64;
+
+ClockRate rateFromIndex(int i)
+{
+  static const ClockRate k[] = {ClockRate::Quarter, ClockRate::Eighth, ClockRate::Sixteenth,
+                                ClockRate::ThirtySecond, ClockRate::Ppqn24, ClockRate::Ppqn48};
+  return k[std::clamp(i, 0, 5)];
+}
+
+bool envFlagSet(const char* name)
+{
+  const char* v = std::getenv(name);
+  return v && *v && std::string(v) != "0";
+}
+
+json portJson(const std::optional<PortId>& p) { return p ? json(portName(*p)) : json(nullptr); }
+
+const char* claimError(ClaimResult r)
+{
+  switch (r)
+  {
+    case ClaimResult::Ok: return "";
+    case ClaimResult::Taken: return "taken";
+    case ClaimResult::Reserved: return "reserved";
+    case ClaimResult::Invalid: return "invalid port";
+  }
+  return "?";
+}
+
+}  // namespace
 
 RackBridge::RackBridge(const InstanceInfo& info)
 : Plugin(info, MakeConfig(kNumParams, kNumPresets))
 {
-  GetParam(kParamGain)->InitDouble("Gain", 100., 0., 100.0, 0.01, "%");
-  
+  GetParam(kParamRate)->InitEnum("Rate", 4, {"1/4", "1/8", "1/16", "1/32", "24 PPQN", "48 PPQN"});
+  GetParam(kParamPulseWidthMs)->InitDouble("Pulse width", 5.0, 1.0, 50.0, 0.1, "ms");
   MakeDefaultPreset();
+
+  mState.label = kDefaultLabel;
+  mLogSnapshots = envFlagSet("RACKBRIDGE_LOG");
+  // First touch of the process-wide bridge: reads the studio config, enumerates devices (main thread). attach()
+  // only registers the instance; the device opens once OnIdle sees a real-time block. 0 = no free slot: this
+  // instance renders silence, claims nothing and shows the bridge's error.
+  mInstanceId.store(Bridge::shared().attach());
 }
+
+RackBridge::~RackBridge()
+{
+  {
+    std::lock_guard<std::mutex> guard(mLifeline->mutex);   // waits for a hop in flight; later hops do nothing
+    mLifeline->alive = false;
+  }
+  // seq_cst pairs with ProcessBlock's increment-then-load: a block that loaded the old id is counted in
+  // mInFlight before this exchange is visible, so the wait below covers it; a later block reads 0.
+  const uint32_t id = mInstanceId.exchange(0);
+  if (id == 0)
+    return;
+  // No timeout: a block in flight finishes within microseconds, and a host never destroys a processor while it
+  // renders. After this no command of ours can reach the slot, so detach() can retire it and free it for reuse.
+  while (mInFlight.load() != 0)
+    std::this_thread::yield();
+  Bridge::shared().detach(id);   // main thread (VST3 destroys the plug-in there); may block until the io thread acknowledges
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Render thread
+
+void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
+{
+  for (int c = 0; c < NOutChansConnected(); ++c)
+    std::fill(outputs[c], outputs[c] + nFrames, 0.0);
+  if (nFrames <= 0)
+    return;
+
+  struct InFlight
+  {
+    std::atomic<int>& n;
+    explicit InFlight(std::atomic<int>& a) : n(a) { n.fetch_add(1); }   // seq_cst: see the destructor
+    ~InFlight() { n.fetch_sub(1, std::memory_order_release); }
+  } guard(mInFlight);
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return;   // not attached (failed attach, or the destructor began): inert, never touches a ring
+
+  Bridge& b = Bridge::shared();   // constructed by our constructor: no initialisation work here
+  if (mResetPending.exchange(false, std::memory_order_acq_rel))
+  {
+    mSentConfigGeneration = 0xffffffffu;
+    mCycleOffset = 0;
+  }
+  if (GetRenderingOffline())
+  {
+    // An export must never touch the rack: the io thread holds a suspended slot's clock stopped. Re-asserted every
+    // block (one atomic store). Only OnActivate(true) lifts it: VST3 changes the process mode in setupProcessing,
+    // which a host calls only while the plug-in is inactive, so real-time processing always resumes through an
+    // activation. ProcessBlock never clears the suspension: a queued stop alone would not cancel running
+    // Transports still pending on the io thread.
+    b.setSuspended(id, true);
+    mCycleOffset = 0;
+    return;
+  }
+  mSawRealtime.store(true, std::memory_order_relaxed);
+
+  const uint32_t gen = b.epoch().generation;   // one load per block; epoch().bufferFrames is a status value only
+  if (gen == 0)                                // device not running: the io thread would drop anything we push
+  {
+    mCycleOffset = 0;
+    return;
+  }
+  // The frame offset within Live's IO cycle. Live renders one device buffer per IO cycle, split into sub-blocks
+  // only at a loop point or an automation boundary. The cycle length is the host's own block size (GetBlockSize(),
+  // the maximum block, equal to Live's device buffer when Live runs on the bridge's device), never
+  // epoch().bufferFrames, which a main-thread event republishes a few cycles after a buffer-size change. OnReset
+  // (block size or sample rate changed) zeroes the offset. A block of at least the block size is a whole cycle
+  // (offset 0); split blocks accumulate until their sum reaches the block size, then the offset wraps to 0. A block
+  // that would overrun the cycle starts a new one, which re-locks the offset after any confusion.
+  const int cycleFrames = GetBlockSize();
+  if (cycleFrames <= 0 || nFrames >= cycleFrames || mCycleOffset + nFrames > cycleFrames)
+    mCycleOffset = 0;
+  const uint64_t now = bridge::hostNanosNow();   // the bridge maps this + cycleOffset onto the cycle's output sample
+  bridge::RenderRing& ring = b.renderRing(id);
+
+  const ClockRate rate = rateFromIndex(GetParam(kParamRate)->Int());
+  const double pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
+  if (gen != mSentConfigGeneration || rate != mSentRate || pulseWidthMs != mSentPulseWidthMs)
+  {
+    Command c{};
+    c.type = CommandType::ClockConfig;
+    c.instanceId = id;
+    c.generation = gen;
+    c.hostNanos = now;
+    c.cycleOffset = mCycleOffset;
+    c.rate = rate;
+    c.pulseWidthMs = pulseWidthMs;
+    if (ring.push(c))   // "sent for generation gen" only after a successful push; a failure retries next block
+    {
+      mSentRate = rate;
+      mSentPulseWidthMs = pulseWidthMs;
+      mSentConfigGeneration = gen;
+    }
+    else
+      b.countPushFailure(id);
+  }
+
+  Command t{};
+  t.type = CommandType::Transport;
+  t.instanceId = id;
+  t.generation = gen;
+  t.hostNanos = now;
+  t.cycleOffset = mCycleOffset;
+  t.ppq = GetPPQPos();
+  t.tempo = GetTempo();
+  t.running = (GetTransportIsRunning() && mActive.load(std::memory_order_relaxed)) ? 1 : 0;
+  if (!ring.push(t))
+    b.countPushFailure(id);
+
+  mCycleOffset += nFrames;
+  if (cycleFrames <= 0 || mCycleOffset >= cycleFrames)
+    mCycleOffset = 0;
+}
+
+void RackBridge::OnReset()
+{
+  mResetPending.store(true, std::memory_order_release);
+}
+
+void RackBridge::OnActivate(bool active)
+{
+  mActive.store(active, std::memory_order_relaxed);
+  if (active)
+    mResetPending.store(true, std::memory_order_release);
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return;   // a failed attach is inert: no slot, no ring, no flag
+  // Suspension is a flag the io thread honours every cycle, not a queued command: a running Transport pushed just
+  // before the deactivation cannot restart the clock. This is the only place that lifts it (also after an offline
+  // render, see ProcessBlock).
+  Bridge::shared().setSuspended(id, !active);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Main thread: idle work, ports, snapshot
 
 void RackBridge::OnIdle()
 {
-  mScopeSender.TransmitData(*this);
+  const auto now = SteadyClock::now();
+  const uint32_t id = mInstanceId.load();
+  if (id != 0)
+  {
+    Bridge& b = Bridge::shared();
+    // The device opens only for an instance that really renders in real time: auval, the smoke test and an
+    // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
+    if (!mHardwareRequested && mSawRealtime.load(std::memory_order_relaxed))
+    {
+      mHardwareRequested = true;
+      b.requestHardware(id);
+    }
+    // A new generation (start, restart, config change, automatic rate restart) began with a fresh renderer: the
+    // claims are checked again (a reservation may have evicted them) and ClockPorts is re-sent. ProcessBlock
+    // resends ClockConfig on its own when it sees the new generation.
+    const uint32_t gen = b.generation();
+    if (gen != mSeenGeneration)
+    {
+      mSeenGeneration = gen;
+      mPortsDirty.store(true);
+      mLastSnapshotPush = {};
+    }
+    // A reservation can also evict a claim while the device is stopped (setConfig with no generation change).
+    if (now - mLastStatusPoll >= kStatusPollInterval)
+    {
+      mLastStatusPoll = now;
+      const uint32_t evicted = b.status().evicted;
+      if (evicted != mSeenEvicted)
+      {
+        mSeenEvicted = evicted;
+        mPortsDirty.store(true);
+      }
+    }
+    // Live names the track through the VST3 channel context: adopt it while the label is still the default.
+    const std::string track = HostTrackName();
+    if (!track.empty())
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      if (mState.label == kDefaultLabel && track != mState.label)
+      {
+        mState.label = track.substr(0, kMaxLabelBytes);
+        mPortsDirty.store(true);   // the registry shows the label
+      }
+    }
+    if (mPortsDirty.exchange(false))
+    {
+      if (!ApplyPorts())
+        mPortsDirty.store(true);
+    }
+    else if (gen != 0 && mPortsSentGeneration != gen)
+    {
+      PushClockPorts();   // the last push for this generation failed (ring full): retry; counted in pushFailures
+    }
+    else
+    {
+      // Ownership retry: another instance may own the clock; once it releases, this one takes over within half a
+      // second. While it does not, the io thread ignores our ClockPorts and the snapshot shows the owner.
+      const bool holds = std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
+      if (holds && gen != 0 && b.clockOwner() != id && now - mLastPortsPush >= kOwnerRetryInterval)
+        PushClockPorts();
+    }
+  }
+  if (mEditorOpen.load() && now - mLastSnapshotPush >= kSnapshotInterval)
+  {
+    mLastSnapshotPush = now;
+    PushSnapshot();
+  }
+  if (mLogSnapshots && now - mLastLog >= kLogInterval)
+  {
+    mLastLog = now;
+    const std::string s = SnapshotJson();
+    @autoreleasepool
+    {
+      NSLog(@"RackBridge snapshot %@", [NSString stringWithUTF8String:s.c_str()]);
+    }
+  }
 }
+
+bool RackBridge::ApplyPorts()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return true;
+  Bridge& b = Bridge::shared();
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mPortErrors.clear();
+    std::array<std::optional<PortId>*, 3> chosen = {&mState.clock.clockPort, &mState.clock.runPort, &mState.clock.resetPort};
+    Ports want = {*chosen[0], *chosen[1], *chosen[2]};
+    bool fromDefaults = false;
+#if RACKBRIDGE_DEFAULT_PORTS
+    if (!want[0] && !want[1] && !want[2])
+    {
+      want = Ports{PortId{PortKind::Es5Gate, 1}, PortId{PortKind::Es5Gate, 2}, PortId{PortKind::Es5Gate, 3}};
+      fromDefaults = true;
+    }
+#endif
+    // A failed port is dropped from the instance state (the UI shows why); defaults are never written there.
+    auto fail = [&](int i, std::string reason) {
+      mPortErrors.emplace_back(kSignals[i], std::move(reason));
+      want[size_t(i)].reset();
+      if (!fromDefaults)
+        chosen[size_t(i)]->reset();
+    };
+    for (int i = 1; i < 3; ++i)
+      for (int j = 0; j < i; ++j)
+        if (want[size_t(i)] && want[size_t(j)] && *want[size_t(i)] == *want[size_t(j)])
+        {
+          fail(i, std::string("same port as ") + kSignals[j]);
+          break;
+        }
+    const std::string label = mState.label;
+    b.withRegistry([&](PortRegistry& reg) {
+      reg.releaseAll(id);
+      for (int i = 0; i < 3; ++i)
+      {
+        if (!want[size_t(i)])
+          continue;
+        const PortId p = *want[size_t(i)];
+        const ClaimResult r = reg.claim(p, Claim{id, label, "clock", kSignals[i]});
+        if (r == ClaimResult::Ok)
+          continue;
+        std::string reason = claimError(r);
+        if (r == ClaimResult::Taken)
+          if (const auto o = reg.owner(p))
+            reason = "taken by " + o->label + " (" + o->signal + ")";
+        if (r == ClaimResult::Reserved)
+          reason = reg.reservedReason(p).value_or("reserved");
+        fail(i, reason);
+      }
+    });
+    mClaimed = want;
+  }
+  return PushClockPorts();
+}
+
+bool RackBridge::PushClockPorts()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return true;   // a failed attach is inert: never touch a ring
+  Bridge& b = Bridge::shared();
+  Command c{};
+  c.type = CommandType::ClockPorts;
+  c.instanceId = id;
+  c.generation = b.generation();
+  if (c.generation == 0)
+    return true;   // the io thread drops everything while stopped; the next generation re-sends
+  PortId* slots[3] = {&c.port, &c.port2, &c.port3};
+  for (int i = 0; i < 3; ++i)
+    if (mClaimed[size_t(i)])
+    {
+      *slots[i] = *mClaimed[size_t(i)];
+      c.flags |= uint8_t(1u << i);
+    }
+  c.rate = rateFromIndex(GetParam(kParamRate)->Int());
+  c.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
+  if (!b.controlRing(id).push(c))
+  {
+    b.countPushFailure(id);
+    return false;
+  }
+  mLastPortsPush = SteadyClock::now();
+  mPortsSentGeneration = c.generation;   // "sent for generation g" only after a successful push
+  return true;
+}
+
+std::string RackBridge::SnapshotJson()
+{
+  Bridge& b = Bridge::shared();
+  const uint32_t id = mInstanceId.load();
+  json j;
+  j["schema"] = 1;
+  j["instanceId"] = id;
+  j["hostSampleRate"] = GetSampleRate();
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    json inst;
+    inst["version"] = mState.version;
+    inst["role"] = roleName(mState.role);
+    inst["label"] = mState.label;
+    inst["clock"] = {{"clockPort", portJson(mState.clock.clockPort)},
+                     {"runPort", portJson(mState.clock.runPort)},
+                     {"resetPort", portJson(mState.clock.resetPort)}};
+    j["instance"] = std::move(inst);
+    json errors = json::object();
+    for (const auto& [signal, reason] : mPortErrors)
+      errors[signal] = reason;
+    j["portErrors"] = std::move(errors);
+  }
+
+  const bridge::BridgeStatus st = b.status();
+  json bj;
+  bj["state"] = bridge::clientStateName(st.state);
+  bj["device"] = st.deviceName;
+  bj["error"] = st.error;
+  bj["warning"] = st.warning;
+  bj["sampleRate"] = st.sampleRate;
+  bj["bufferFrames"] = st.bufferFrames;
+  bj["generation"] = st.generation;
+  bj["instances"] = st.instances;
+  bj["clockOwner"] = st.clockOwner;
+  bj["renderOrder"] = bridge::renderOrderName(st.renderOrder);
+  bj["late"] = st.late;
+  bj["lateAnchors"] = st.lateAnchors;
+  bj["dropped"] = st.dropped;
+  bj["overloads"] = st.overloads;
+  bj["badCycles"] = st.badCycles;
+  bj["pushFailures"] = st.pushFailures;
+  bj["zombies"] = st.zombies;
+  bj["cycles"] = st.cycles;
+  bj["rejected"] = st.rejected;
+  bj["evicted"] = st.evicted;
+  if (st.lastEviction)
+    bj["lastEviction"] = {{"port", portName(st.lastEviction->port)},
+                          {"instanceId", st.lastEviction->instanceId},
+                          {"label", st.lastEviction->label},
+                          {"reason", st.lastEviction->reason}};
+  else
+    bj["lastEviction"] = nullptr;
+  j["bridge"] = std::move(bj);
+
+  const StudioConfig cfg = b.config();
+  j["config"] = {{"deviceName", cfg.deviceName}, {"es5Enabled", cfg.es5Enabled}, {"trimMs", cfg.trimMs}};
+
+  json ports = json::array();
+  for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
+  {
+    json e;
+    e["id"] = portName(p.id);
+    if (p.owner)
+      e["owner"] = {{"instanceId", p.owner->instanceId}, {"label", p.owner->label}, {"role", p.owner->role}, {"signal", p.owner->signal}};
+    else
+      e["owner"] = nullptr;
+    e["reserved"] = p.reserved ? json(*p.reserved) : json(nullptr);
+    ports.push_back(std::move(e));
+  }
+  j["ports"] = std::move(ports);
+
+  json devices = json::array();
+  for (const auto& d : b.devices())
+    devices.push_back(d.name);
+  j["devices"] = std::move(devices);
+  return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+void RackBridge::OnMain(std::function<void()> fn)
+{
+  if ([NSThread isMainThread])
+  {
+    fn();
+    return;
+  }
+  const std::shared_ptr<Lifeline> lifeline = mLifeline;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    std::lock_guard<std::mutex> guard(lifeline->mutex);
+    if (lifeline->alive)
+      fn();
+  });
+}
+
+void RackBridge::PushSnapshot()
+{
+  OnMain([this] {
+    if (!mEditorOpen.load())   // no listener: nothing to serialise
+      return;
+    const std::string s = SnapshotJson();
+    SendArbitraryMsgFromDelegate((int) kMsgTagSnapshot, (int) s.size(), s.data());
+  });
+}
+
+std::string RackBridge::HostTrackName() const
+{
+#if defined(VST3_API)
+  return std::string(mChannelName.Get());
+#else
+  return {};
+#endif
+}
+
+void RackBridge::HandleCommand(const std::string& text)
+{
+  const json j = json::parse(text, nullptr, false);
+  if (!j.is_object() || !j.contains("cmd") || !j["cmd"].is_string())
+    return;
+  const std::string cmd = j["cmd"].get<std::string>();
+  Bridge& b = Bridge::shared();
+  if (cmd == "setLabel")
+  {
+    if (!j.contains("label") || !j["label"].is_string())
+      return;
+    std::string label = j["label"].get<std::string>().substr(0, kMaxLabelBytes);
+    if (label.empty())
+      label = kDefaultLabel;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mState.label = std::move(label);
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "setPort")
+  {
+    if (!j.contains("signal") || !j["signal"].is_string() || !j.contains("port"))
+      return;
+    const std::string signal = j["signal"].get<std::string>();
+    std::optional<PortId> port;
+    if (j["port"].is_string())
+    {
+      port = parsePort(j["port"].get<std::string>());
+      if (!port)
+        return;
+    }
+    else if (!j["port"].is_null())
+      return;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (signal == "clock")
+      mState.clock.clockPort = port;
+    else if (signal == "run")
+      mState.clock.runPort = port;
+    else if (signal == "reset")
+      mState.clock.resetPort = port;
+    else
+      return;
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5")
+  {
+    StudioConfig c = b.config();
+    if (cmd == "setDevice")
+    {
+      if (!j.contains("name") || !j["name"].is_string())
+        return;
+      c.deviceName = j["name"].get<std::string>();
+    }
+    else if (cmd == "setTrimMs")
+    {
+      if (!j.contains("value") || !j["value"].is_number())
+        return;
+      const double v = j["value"].get<double>();
+      if (!std::isfinite(v))
+        return;
+      c.trimMs = std::clamp(v, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs);
+    }
+    else
+    {
+      if (!j.contains("enabled") || !j["enabled"].is_boolean())
+        return;
+      c.es5Enabled = j["enabled"].get<bool>();
+    }
+    b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
+  }
+  else if (cmd == "restart")
+    b.restart();
+}
+
+bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
+{
+  if (msgTag == kMsgTagCommand)
+  {
+    if (pData && dataSize > 0)
+      HandleCommand(std::string(static_cast<const char*>(pData), size_t(dataSize)));
+    PushSnapshot();
+    return true;
+  }
+  if (msgTag == kMsgTagRequestSnapshot)
+  {
+    PushSnapshot();
+    return true;
+  }
+  return CocoaEditorDelegate::OnMessage(msgTag, ctrlTag, dataSize, pData);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// State
+
+bool RackBridge::SerializeState(IByteChunk& chunk) const
+{
+  // Envelope: u8 version, i32 payload length, payload, then iPlug2's params.
+  chunk.Put(&kStateVersion);
+  std::string payload;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    payload = toJson(mState);
+  }
+  const int32_t len = (int32_t) payload.size();
+  chunk.Put(&len);
+  chunk.PutBytes(payload.data(), len);
+  return SerializeParams(chunk);
+}
+
+int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
+{
+  // On malformed input return chunk.Size(), never -1: iPlug2's VST3 SetState seeks to the returned position
+  // unchecked, and a negative seek reads out of bounds.
+  const int fail = chunk.Size();
+  uint8_t version = 0;
+  int pos = chunk.Get(&version, startPos);
+  if (pos < 0)
+    return fail;
+  int32_t len = 0;
+  pos = chunk.Get(&len, pos);
+  if (pos < 0 || len < 0 || len > chunk.Size() - pos)
+    return fail;
+  if (version == kStateVersion)
+  {
+    const std::string payload((const char*) chunk.GetData() + pos, (size_t) len);
+    std::string error;
+    if (std::optional<InstanceState> s = instanceStateFromJson(payload, error))
+    {
+      if (s->label.empty())
+        s->label = kDefaultLabel;
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mState = std::move(*s);
+      mPortErrors.clear();
+    }
+    else
+      DBGMSG("RackBridge: state payload rejected, keeping the current state: %s\n", error.c_str());
+  }
+  else
+    DBGMSG("RackBridge: state version %d is not %d, keeping the current state\n", (int) version, (int) kStateVersion);
+  pos += len;   // a rejected or unknown payload is skipped so the parameter trailer still lines up
+  pos = UnserializeParams(chunk, pos);
+  if (pos < 0)
+    return fail;
+  mPortsDirty.store(true);   // OnIdle claims the loaded ports and re-sends ClockPorts
+  return pos;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Editor
 
 void* RackBridge::OpenWindow(void* pParent)
 {
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];
   mViewController = vc;
-  vc.view.frame = MAKERECT(0.f, 0.f, (float) PLUG_WIDTH, (float) PLUG_HEIGHT);
+  vc.view.frame = MAKERECT(0.f, 0.f, (float) GetEditorWidth(), (float) GetEditorHeight());
   [platformParent addSubview:vc.view];
-  
+
+  mEditorOpen.store(true);
   OnUIOpen();
-  
+
   return vc.view;
+}
+
+void RackBridge::CloseWindow()
+{
+  id controller = (id) mViewController;   // +1 from OpenWindow's alloc/init
+  CocoaEditorDelegate::CloseWindow();      // forgets mViewController
+  mEditorOpen.store(false);
+  [controller release];
 }
 
 void RackBridge::OnParentWindowResize(int width, int height)
@@ -55,22 +717,8 @@ bool RackBridge::OnHostRequestingSupportedViewConfiguration(int width, int heigh
 #endif
 }
 
-void RackBridge::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
+void RackBridge::OnUIOpen()
 {
-  for (int c = 0; c < NOutChansConnected(); ++c) std::fill(outputs[c], outputs[c] + nFrames, 0.0);
-}
-
-bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
-{
-  if (msgTag == kMsgTagHello)
-  {
-    DBGMSG("MsgTagHello received on C++ side\n");
-    return true;
-  }
-  else if(msgTag == kMsgTagRestorePreset)
-  {
-    RestorePreset(ctrlTag);
-  }
-  
-  return CocoaEditorDelegate::OnMessage(msgTag, ctrlTag, dataSize, pData);
+  Plugin::OnUIOpen();   // sends the parameter values (onParamChangeUI)
+  PushSnapshot();
 }

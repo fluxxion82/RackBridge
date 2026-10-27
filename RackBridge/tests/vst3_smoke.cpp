@@ -1,0 +1,212 @@
+// VST3 host-interface smoke test for RackBridge (pattern: iPlug2/Examples/SynthLedRemote/tests/vst3_smoke.cpp).
+// Loads the built bundle without opening its UI, checks the parameter contract (2 parameters: no MIDI CC
+// parameters, no bypass), drives 200 real-time blocks with a playing transport at 120 BPM plus a few offline
+// blocks, asserts silent outputs, and round-trips the state. Run through run_vst3_smoke.sh, which sets
+// RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
+// enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
+// Nothing here pumps the main run loop, so the plug-in's OnIdle (which would request the hardware) never runs.
+#include <CoreFoundation/CoreFoundation.h>
+#include "pluginterfaces/base/ibstream.h"
+#include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/ivstcomponent.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+#define CHECK_HOST(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } ++checks; } while (0)
+static int checks = 0;
+
+// Stack-owned host objects: the plug-in may retain interfaces during this test.
+#define HOST_UNKNOWN \
+  tresult PLUGIN_API queryInterface(const TUID, void** p) override { *p = nullptr; return kNoInterface; } \
+  uint32 PLUGIN_API addRef() override { return 1; } \
+  uint32 PLUGIN_API release() override { return 1; }
+
+struct Stream : IBStream {
+  HOST_UNKNOWN
+  std::vector<uint8> bytes;
+  int64 pos = 0;
+  tresult PLUGIN_API read(void* dst, int32 n, int32* count = nullptr) override {
+    const int32 available = (int32)std::max<int64>(0, std::min<int64>(n, (int64)bytes.size() - pos));
+    if (available > 0) std::memcpy(dst, bytes.data() + pos, available);
+    pos += available;
+    if (count) *count = available;
+    return available > 0 ? kResultOk : kResultFalse;
+  }
+  tresult PLUGIN_API write(void* src, int32 n, int32* count = nullptr) override {
+    bytes.resize((size_t)pos + n);
+    std::memcpy(bytes.data() + pos, src, n);
+    pos += n;
+    if (count) *count = n;
+    return kResultOk;
+  }
+  tresult PLUGIN_API seek(int64 offset, int32 mode, int64* result = nullptr) override {
+    const int64 next = offset + (mode == kIBSeekCur ? pos : mode == kIBSeekEnd ? (int64)bytes.size() : 0);
+    if (next < 0 || next > (int64)bytes.size()) return kResultFalse;
+    pos = next;
+    if (result) *result = pos;
+    return kResultOk;
+  }
+  tresult PLUGIN_API tell(int64* result) override { *result = pos; return kResultOk; }
+};
+
+static Stream stateOf(IComponent* c) {
+  Stream s;
+  if (c->getState(&s) != kResultOk) { std::fprintf(stderr, "FAIL: getState\n"); std::exit(1); }
+  s.pos = 0;
+  return s;
+}
+
+static bool contains(const std::vector<uint8>& bytes, const char* needle) {
+  const std::string hay(bytes.begin(), bytes.end());
+  return hay.find(needle) != std::string::npos;
+}
+
+int main(int argc, char** argv) {
+  CHECK_HOST(argc == 2);
+  const char* noDevice = std::getenv("RACKBRIDGE_NO_DEVICE");
+  CHECK_HOST(noDevice && std::strcmp(noDevice, "1") == 0);   // never open the rack from a test
+  CHECK_HOST(std::getenv("RACKBRIDGE_CONFIG_DIR") && std::getenv("RACKBRIDGE_LOCK_DIR"));
+
+  CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, (const UInt8*)argv[1], (CFIndex)std::strlen(argv[1]), true);
+  CFBundleRef bundle = CFBundleCreate(nullptr, url);
+  CFRelease(url);
+  CHECK_HOST(bundle && CFBundleLoadExecutable(bundle));
+  auto entry = (bool (*)(CFBundleRef))CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleEntry"));
+  auto leave = (bool (*)())CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleExit"));
+  auto getFactory = (IPluginFactory * (*)())CFBundleGetFunctionPointerForName(bundle, CFSTR("GetPluginFactory"));
+  CHECK_HOST(entry && leave && getFactory && entry(bundle));
+  IPluginFactory* factory = getFactory();
+  IComponent* component = nullptr;
+  for (int32 i = 0; i < factory->countClasses(); ++i) {
+    PClassInfo info{};
+    factory->getClassInfo(i, &info);
+    if (!std::strcmp(info.category, kVstAudioEffectClass))
+      factory->createInstance(info.cid, IComponent::iid, (void**)&component);
+  }
+  CHECK_HOST(component && component->initialize(nullptr) == kResultOk);
+  IEditController* controller = nullptr;
+  IAudioProcessor* processor = nullptr;
+  CHECK_HOST(component->queryInterface(IEditController::iid, (void**)&controller) == kResultOk);
+  CHECK_HOST(component->queryInterface(IAudioProcessor::iid, (void**)&processor) == kResultOk);
+
+  // Parameters: Rate (enum, default 24 PPQN = index 4) and Pulse width (ms, default 5). 132 would mean
+  // PLUG_DOES_MIDI_IN is on and the wrapper added 130 MIDI CC parameters.
+  const int32 paramCount = controller->getParameterCount();
+  if (paramCount != 2) std::fprintf(stderr, "parameter count %d (132: PLUG_DOES_MIDI_IN did not take)\n", paramCount);
+  CHECK_HOST(paramCount == 2);
+  const double defaults[] = {4.0, 5.0};
+  for (int32 i = 0; i < paramCount; ++i) {
+    ParameterInfo info{};
+    CHECK_HOST(controller->getParameterInfo(i, info) == kResultOk);
+    CHECK_HOST(info.id == (ParamID)i);
+    CHECK_HOST(!(info.flags & ParameterInfo::kIsBypass));
+    CHECK_HOST(std::abs(controller->normalizedParamToPlain(info.id, info.defaultNormalizedValue) - defaults[i]) < 1e-6);
+  }
+
+  // Buses: no audio input, one stereo output.
+  CHECK_HOST(component->getBusCount(kAudio, kInput) == 0);
+  CHECK_HOST(component->getBusCount(kAudio, kOutput) == 1);
+  SpeakerArrangement stereo = SpeakerArr::kStereo;
+  CHECK_HOST(processor->setBusArrangements(nullptr, 0, &stereo, 1) == kResultOk);
+  CHECK_HOST(component->activateBus(kAudio, kOutput, 0, true) == kResultOk);
+
+  constexpr int32 kBlock = 512;
+  constexpr double kRate = 48000.0;
+  ProcessSetup setup{kRealtime, kSample32, kBlock, kRate};
+  CHECK_HOST(processor->setupProcessing(setup) == kResultOk);
+  CHECK_HOST(component->setActive(true) == kResultOk && processor->setProcessing(true) == kResultOk);
+
+  std::array<float, kBlock> outLeft{}, outRight{};
+  float* outputs[] = {outLeft.data(), outRight.data()};
+  AudioBusBuffers out{};
+  out.numChannels = 2;
+  out.channelBuffers32 = outputs;
+  ProcessContext ctx{};
+  ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid;
+  ctx.sampleRate = kRate;
+  ctx.tempo = 120.0;
+  auto runBlock = [&](int32 mode) {
+    outLeft.fill(1.f);   // the plug-in must overwrite the outputs with silence
+    outRight.fill(-1.f);
+    ProcessData data{};
+    data.processMode = mode;
+    data.symbolicSampleSize = kSample32;
+    data.numSamples = kBlock;
+    data.numInputs = 0;
+    data.inputs = nullptr;
+    data.numOutputs = 1;
+    data.outputs = &out;
+    data.processContext = &ctx;
+    CHECK_HOST(processor->process(data) == kResultOk);
+    CHECK_HOST(std::all_of(outLeft.begin(), outLeft.end(), [](float v) { return v == 0.f; }));
+    CHECK_HOST(std::all_of(outRight.begin(), outRight.end(), [](float v) { return v == 0.f; }));
+    ctx.projectTimeSamples += kBlock;
+    ctx.projectTimeMusic += kBlock / kRate * 2.0;   // 120 BPM = 2 beats per second
+  };
+  for (int block = 0; block < 200; ++block) runBlock(kRealtime);
+  for (int block = 0; block < 8; ++block) runBlock(kOffline);   // an export: the instance suspends itself
+  for (int block = 0; block < 8; ++block) runBlock(kRealtime);  // and resumes
+  ctx.state &= ~ProcessContext::kPlaying;                         // transport stopped
+  for (int block = 0; block < 8; ++block) runBlock(kRealtime);
+
+  // State: u8 version, i32 length, the instance JSON, the parameters, then the wrapper's bypass word.
+  Stream a = stateOf(component);
+  CHECK_HOST(a.bytes.size() > 6 && a.bytes[0] == 1);
+  CHECK_HOST(contains(a.bytes, "\"role\":\"clock\""));
+  CHECK_HOST(contains(a.bytes, "\"label\":\"Clock\""));
+  CHECK_HOST(component->setState(&a) == kResultOk);
+  Stream b = stateOf(component);
+  CHECK_HOST(a.bytes == b.bytes);
+
+  // A changed parameter survives the round trip.
+  const double width = 12.5;
+  CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, width)) == kResultOk);
+  Stream changed = stateOf(component);
+  CHECK_HOST(changed.bytes != a.bytes);
+  CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, defaults[1])) == kResultOk);
+  CHECK_HOST(component->setState(&changed) == kResultOk);
+  CHECK_HOST(std::abs(controller->normalizedParamToPlain(1, controller->getParamNormalized(1)) - width) < 1e-6);
+  Stream again = stateOf(component);
+  CHECK_HOST(again.bytes == changed.bytes);
+
+  // Garbage and truncated state must not crash (iPlug2 then fails to read the bypass word: kResultFalse is fine),
+  // and a good state still loads afterwards.
+  Stream garbage;
+  const char junk[] = "\x07\xff\xff\xff\x7fnot a RackBridge state";
+  garbage.write((void*)junk, (int32)sizeof junk);
+  garbage.pos = 0;
+  component->setState(&garbage);
+  Stream truncated;
+  truncated.write(a.bytes.data(), 3);
+  truncated.pos = 0;
+  component->setState(&truncated);
+  a.pos = 0;
+  CHECK_HOST(component->setState(&a) == kResultOk);
+  Stream restored = stateOf(component);
+  CHECK_HOST(restored.bytes == a.bytes);
+
+  runBlock(kRealtime);   // still renders silence after the state loads
+
+  CHECK_HOST(processor->setProcessing(false) == kResultOk);
+  CHECK_HOST(component->setActive(false) == kResultOk);
+  processor->release();
+  controller->release();
+  CHECK_HOST(component->terminate() == kResultOk);
+  component->release();
+  factory->release();
+  CHECK_HOST(leave());
+  CFRelease(bundle);
+  std::printf("RackBridge VST3 smoke: %d checks passed\nOK\n", checks);
+  return 0;
+}

@@ -9,7 +9,7 @@
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
-#   scripts/check.sh --plugin   ... plus both Xcode schemes (macOS-VST3, macOS-APP), no signing
+#   scripts/check.sh --plugin   ... plus both Xcode schemes (macOS-VST3, macOS-APP), no signing, then the VST3 smoke test
 #   scripts/check.sh --all      everything
 # Flags combine; section 1 always runs first. Sections whose sources do not exist yet (engine/CMakeLists.txt,
 # bridge/CMakeLists.txt, RackBridge/Package.swift) are reported as skipped, not failed.
@@ -192,6 +192,19 @@ plugin_builds() {
     fi
     plugin_scheme macOS-VST3 || return 1
     plugin_scheme macOS-APP || return 1
+    vst3_smoke || return 1
+}
+
+# The VST3 smoke test (RackBridge/tests/run_vst3_smoke.sh) against the bundle the macOS-VST3 scheme just installed
+# (VST3_PATH in iPlug2's common-mac.xcconfig). The script runs it with RACKBRIDGE_NO_DEVICE=1 and a temporary
+# RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR. Skipped (not failed) when iPlug2's VST3 SDK is missing.
+VST3_BUNDLE="$HOME/Library/Audio/Plug-Ins/VST3/RackBridge.vst3"
+vst3_smoke() {
+    if [ ! -d ../iPlug2/Dependencies/IPlug/VST3_SDK/pluginterfaces ]; then
+        echo "check.sh: VST3 smoke skipped: no VST3 SDK at ../iPlug2/Dependencies/IPlug/VST3_SDK"
+        return 0
+    fi
+    step "$DEFAULT_TIMEOUT" RackBridge/tests/run_vst3_smoke.sh "$VST3_BUNDLE" || return 1
 }
 
 # ---------------------------------------------------------------------------------------------------------

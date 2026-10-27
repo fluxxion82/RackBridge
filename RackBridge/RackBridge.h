@@ -1,27 +1,104 @@
 #pragma once
 
 #include "IPlug_include_in_plug_hdr.h"
-#include "ISender.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "rackbridge/bridge/bridge.h"
+#include "rackbridge/command.h"
+#include "rackbridge/config.h"
+#include "rackbridge/ports.h"
 
 using namespace iplug;
 
-constexpr int SCOPE_BUFFER_SIZE = 512;
-
+// The Clock role: Live's transport, tempo and position go to the bridge's clock generator, which drives the
+// chosen ES-5 gates / ES-8 outputs on the io thread. Threads and the rules each method follows: RackBridge.mm.
 class RackBridge final : public Plugin
 {
 public:
-  RackBridge(const InstanceInfo& info);
+  explicit RackBridge(const InstanceInfo& info);
+  ~RackBridge() override;
+
+  void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;   // render
+  void OnReset() override;                 // any thread (VST3: setupProcessing, setProcessing(false)): flags a config resend
+  void OnActivate(bool active) override;   // main: host (de)activated us -> bridge suspension
 
   void* OpenWindow(void* pParent) override;
-  
+  void CloseWindow() override;
   void OnParentWindowResize(int width, int height) override;
   bool OnHostRequestingSupportedViewConfiguration(int width, int height) override;
+  void OnUIOpen() override;
 
   void OnIdle() override;
-  void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
 
-  using OscilloscopeSender = IBufferSender<1, 1, SCOPE_BUFFER_SIZE>;
+  // Versioned state chunk: u8 version, i32 payload length, instance-state JSON, then iPlug2's params.
+  bool SerializeState(IByteChunk& chunk) const override;
+  int UnserializeState(const IByteChunk& chunk, int startPos) override;
 
-  OscilloscopeSender mScopeSender {-100.0};
+private:
+  using Ports = std::array<std::optional<rackbridge::PortId>, 3>;   // clock, run, reset
+  static constexpr uint8_t kStateVersion = 1;
+
+  // Main thread. Dedupe the chosen ports (clock, run, reset), claim them in the registry, push ClockPorts.
+  // false when the push failed (ring full): OnIdle retries.
+  bool ApplyPorts();
+  // Main thread. ClockPorts for mClaimed on this instance's control ring (flags 0 frees the clock). Nothing is
+  // pushed while the device is stopped (generation 0): the io thread would drop it, and the next generation
+  // re-sends. false only when the push failed.
+  bool PushClockPorts();
+  void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
+  std::string SnapshotJson();           // main
+  std::string HostTrackName() const;    // main; VST3: the channel name Live gives us, else ""
+  void HandleCommand(const std::string& json);   // main: a kMsgTagCommand payload
+  void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
+
+  // ---- shared between threads ----
+  std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
+  std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
+  mutable std::mutex mStateMutex;         // guards mState and mPortErrors (main + the host's state threads)
+  rackbridge::InstanceState mState;
+  std::vector<std::pair<std::string, std::string>> mPortErrors;   // {signal, reason}
+  std::atomic<bool> mPortsDirty{true};
+  std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
+  std::atomic<bool> mActive{true};
+  std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, re-lock the cycle offset
+  std::atomic<bool> mEditorOpen{false};
+
+  // ---- main thread ----
+  using SteadyClock = std::chrono::steady_clock;
+  bool mHardwareRequested{false};
+  bool mLogSnapshots{false};               // $RACKBRIDGE_LOG set at construction
+  uint32_t mSeenGeneration{0};
+  uint32_t mPortsSentGeneration{0};        // generation of the last successful ClockPorts push
+  uint32_t mSeenEvicted{0};
+  Ports mClaimed{};                        // the ports this instance holds in the registry (sent with ClockPorts)
+  SteadyClock::time_point mLastPortsPush{};
+  SteadyClock::time_point mLastSnapshotPush{};
+  SteadyClock::time_point mLastStatusPoll{};
+  SteadyClock::time_point mLastLog{};
+
+  // ---- render thread only ----
+  int mCycleOffset{0};                     // frames into the host's IO cycle (GetBlockSize() long)
+  rackbridge::ClockRate mSentRate{rackbridge::ClockRate::Ppqn24};
+  double mSentPulseWidthMs{-1.0};
+  uint32_t mSentConfigGeneration{0xffffffffu};
+
+  // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
+  // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).
+  struct Lifeline
+  {
+    std::mutex mutex;
+    bool alive = true;
+  };
+  std::shared_ptr<Lifeline> mLifeline = std::make_shared<Lifeline>();
 };

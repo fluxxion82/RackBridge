@@ -54,6 +54,10 @@ struct BridgeStatus {
   // timeline and closed the epoch (generation 0 while state is still Running); serviceRestart() restarts.
   bool restartRequested{false};
   uint32_t rewinds{0};                       // such rewinds since the process started
+  // PortRegistry::revision(): counts every claim, release or reservation that changed the registry. An instance
+  // waiting for a taken port re-tries its claims when this moves (the holder may have changed its port without
+  // leaving: no generation, instance or eviction change).
+  uint64_t registryRevision{0};
 };
 
 // The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the

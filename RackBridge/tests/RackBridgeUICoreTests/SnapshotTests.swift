@@ -58,6 +58,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(b.lastEviction, Eviction(port: "es8.out7", instanceId: 2, label: "Drums é", reason: "ES-5 data"))
     XCTAssertTrue(b.restartRequested)
     XCTAssertEqual(b.rewinds, 10)
+    XCTAssertEqual(b.registryRevision, 11)
     XCTAssertEqual(s.config, StudioConfig(deviceName: "Clarett", es5Enabled: true, trimMs: -0.4))
     XCTAssertEqual(s.ports.map(\.id), PortRef.all.map(\.id))
     XCTAssertEqual(s.ports[0].owner, PortOwner(instanceId: 2, label: "Drums é", role: "clock", signal: "clock"))
@@ -96,6 +97,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.bridge.renderOrder, "unknown")
     XCTAssertNil(s.bridge.lastEviction)
     XCTAssertFalse(s.bridge.restartRequested)
+    XCTAssertEqual(s.bridge.registryRevision, 0)
     XCTAssertEqual(s.config, StudioConfig())
     XCTAssertTrue(s.devices.isEmpty)
     XCTAssertEqual(s.ports.map(\.id), PortRef.all.map(\.id))
@@ -178,7 +180,7 @@ final class SnapshotTests: XCTestCase {
      "commandError":"setPort: unknown port \\"es9.out1\\"",
      "instance":{"label":42,"labelFollowsTrack":"yes","clock":{"clockPort":"es8.out2","runPort":7}},
      "portErrors":{"clock":"taken by X (clock)","run":3},
-     "bridge":{"state":"warming","late":"many","sampleRate":48000,"lastEviction":"none","restartRequested":true,"rewinds":2},
+     "bridge":{"state":"warming","late":"many","sampleRate":48000,"lastEviction":"none","restartRequested":true,"rewinds":2,"registryRevision":"many"},
      "config":{"es5Enabled":false},
      "ports":[{"id":"es5.gate2","owner":{"instanceId":4.0,"label":"Hats"}}, 17, {"id":"es8.out3","reserved":"x"}],
      "devices":["A", 5, "B"]}
@@ -199,6 +201,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertNil(s.bridge.lastEviction)
     XCTAssertTrue(s.bridge.restartRequested)
     XCTAssertEqual(s.bridge.rewinds, 2)
+    XCTAssertEqual(s.bridge.registryRevision, 0)
     XCTAssertFalse(s.config.es5Enabled)
     XCTAssertEqual(s.config.deviceName, "Clarett")
     XCTAssertEqual(s.ports.map(\.id), ["es5.gate2", "es8.out3"])
@@ -218,6 +221,13 @@ final class SnapshotTests: XCTestCase {
     XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":"1"}"#.utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1))
     }
+    // A fractional schema is not truncated to 1.
+    for bad in [#"{"schema":1.9}"#, #"{"schema":1.5,"instanceId":1}"#, #"{"schema":0.9}"#, #"{"schema":null}"#] {
+      XCTAssertThrowsError(try Snapshot.decode(Data(bad.utf8)), bad) {
+        XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1), bad)
+      }
+    }
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":1}"#.utf8)).schema, 1)
     XCTAssertThrowsError(try Snapshot.decode(Data("not json".utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .notJSON)
     }

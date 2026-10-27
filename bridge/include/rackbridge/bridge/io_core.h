@@ -28,6 +28,18 @@
 // raises restartRequested() and then closes the epoch (producers stop pushing; an observer of the closed epoch sees the request). Main (Bridge::serviceRestart(), polled
 // from the plug-in's OnIdle and the CLI's status loop) then restarts: stop, new generation, instances re-send their
 // configuration. reclaim() and prepare() clear the request.
+//
+// The render ring's ClockConfig is authoritative; ClockPorts only bootstraps. The two rings of a slot are not
+// ordered against each other across cycles: main builds a ClockPorts (the claim) with the rate and pulse width it
+// read from the parameters at that moment, while the render thread sends a ClockConfig whenever they change and
+// records it as sent (BlockProducer::configSent()). A ClockPorts drained after a newer ClockConfig would restore the
+// old values, and nothing would resend the newer ones. So every slot caches the rate and pulse width of the latest
+// ClockConfig drained from its render ring (of the current epoch's generation, owner or not, whether or not it
+// could be anchored), and a ClockPorts drained from the control ring while that cache is valid takes the cached
+// values in place of its own. Without a cached ClockConfig (the bootstrap: the claim arrives before the first
+// block's ClockConfig) the ClockPorts keeps its own values. The cache belongs to the consumer (the io thread while
+// running, main while stopped) and is cleared by prepare(), reclaim(), release() and a retirement (the io thread's
+// acknowledgement, and freeSlot()).
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -163,12 +175,17 @@ private:
     std::atomic<bool> suspended{false};   // host deactivated the instance or renders offline: the io thread keeps its clock stopped
     RenderRing render;
     ControlRing control;
+    // The latest ClockConfig drained from `render` (see the header comment). Consumer-owned, like the rings' tails.
+    bool configCached{false};
+    ClockRate cachedRate{ClockRate::Ppqn24};
+    double cachedPulseWidthMs{5.0};
   };
   static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
   static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }
   static constexpr Phase phaseOf(uint64_t st) noexcept { return Phase(st >> 32); }
   static constexpr size_t slotIndex(uint32_t id) noexcept { return size_t(id) & size_t(kMaxInstances - 1); }
   void freeSlot(Slot& s);                // main, once no consumer touches the slot
+  static void clearConfigCache(Slot& s) noexcept RB_NONBLOCKING { s.configCached = false; }
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
   CycleAnchor anchor_;                   // io thread while running; main thread only while stopped

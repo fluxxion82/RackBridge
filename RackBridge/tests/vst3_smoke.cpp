@@ -4,7 +4,8 @@
 // entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
 // process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
 // not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state and loads edge-case states
-// (an unknown envelope version, legacy payloads without labelFollowsTrack, a template-format state, random bytes). Run through run_vst3_smoke.sh, which sets
+// (an unknown envelope version, legacy payloads without labelFollowsTrack, a valid envelope with a truncated
+// parameter trailer, a template-format state, random bytes). Run through run_vst3_smoke.sh, which sets
 // RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
 // enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
 // Nothing here pumps the main run loop, so the plug-in's OnIdle (which would request the hardware) never runs.
@@ -170,11 +171,14 @@ int main(int argc, char** argv) {
     ctx.projectTimeMusic += kBlock / kRate * 2.0;   // 120 BPM = 2 beats per second
   };
   for (int block = 0; block < 200; ++block) runBlock();
-  // Offline -> real time. The suspension is lifted twice on this path: by the activation (OnActivate(true)) and by
-  // the first real-time block after an offline one (ProcessBlock). VST3 always resumes through an activation; AU
-  // toggles kAudioUnitProperty_OfflineRender without one, so for AU the lift happens on the first real-time block
-  // (the Live checklist's AU export item covers that host path). Nothing here can read the bridge's suspension
-  // flag; the sequence runs both lift paths, on the render and the main thread, and the outputs stay silent.
+  // Offline -> real time, Live's export sequence. setActive(false) suspends; setActive(true) never lifts (the
+  // offline blocks have not come yet: a lift there would run the clock on the last transport until the first
+  // offline block); every offline block re-asserts the suspension; the first real-time block of an activation (or
+  // after an offline block) only raises the suspension gate's pending lift, and the plug-in's OnIdle applies it
+  // while the instance is active (bridge/include/rackbridge/bridge/suspension_gate.h, unit-tested in
+  // bridge/tests/test_suspension_gate.cpp with these sequences). Nothing here pumps OnIdle or can read the bridge's
+  // suspension flag, so the lift itself is the Live checklist's (VST3 and AU export items); this runs the render-
+  // and main-thread halves of the gate through the real wrapper, and the outputs stay silent throughout.
   switchMode(kOffline);                                           // an export (or Freeze): the instance suspends itself
   for (int block = 0; block < 8; ++block) runBlock();
   switchMode(kRealtime);                                          // and resumes: activation, then the first real-time block
@@ -270,6 +274,33 @@ int main(int argc, char** argv) {
     CHECK_HOST(component->setState(&pinned) == kResultOk);
     s = stateOf(component);
     CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
+  }
+
+  // A valid envelope followed by a truncated parameter trailer: nothing is committed. The instance state (label,
+  // ports, labelFollowsTrack) and the parameters stay as they were, byte for byte.
+  {
+    a.pos = 0;
+    CHECK_HOST(component->setState(&a) == kResultOk);
+    const Stream before = stateOf(component);
+    const std::string payload =
+        "{\"version\":1,\"role\":\"clock\",\"label\":\"Truncated\",\"labelFollowsTrack\":false,"
+        "\"clock\":{\"clockPort\":\"es5.gate3\",\"runPort\":\"es5.gate4\",\"resetPort\":null}}";
+    for (int keep : {0, 4, 8, 12}) {   // no trailer, half a double, one of two doubles, one and a half
+      Stream cut;
+      const uint8 version = 1;
+      const int32 len = (int32)payload.size();
+      cut.write((void*)&version, 1);
+      cut.write((void*)&len, 4);
+      cut.write((void*)payload.data(), len);
+      const double params[] = {0.0, 49.0};
+      cut.write((void*)params, keep);
+      cut.pos = 0;
+      component->setState(&cut);   // kResultFalse or kResultOk: either way nothing may change
+      const Stream after = stateOf(component);
+      CHECK_HOST(after.bytes == before.bytes);
+      CHECK_HOST(!contains(after.bytes, "Truncated"));
+      CHECK_HOST(!contains(after.bytes, "es5.gate3"));
+    }
   }
 
   // Not a RackBridge state: the template's format (iPlug2's plain parameter doubles, here one, plus the bypass

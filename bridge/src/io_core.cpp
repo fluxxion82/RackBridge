@@ -121,6 +121,7 @@ bool IoCore::isLive(uint32_t id) const {
 void IoCore::freeSlot(Slot& s) {
   s.render.clear();
   s.control.clear();
+  clearConfigCache(s);
   s.suspended.store(false, std::memory_order_relaxed);
   s.state.store(0, std::memory_order_release);
 }
@@ -158,7 +159,7 @@ void IoCore::prepare(const StartParams& p) {
   anchor_.reset();
   haveLastValid_ = false;
   restartRequested_.store(false, std::memory_order_release);
-  for (Slot& s : slots_) { s.render.clear(); s.control.clear(); }   // nothing from before this start is applied
+  for (Slot& s : slots_) { s.render.clear(); s.control.clear(); clearConfigCache(s); }   // nothing from before this start is applied
   trimFrames_.store(p.trimFrames, std::memory_order_relaxed);
   rateBits_.store(doubleBits(p.sampleRate), std::memory_order_relaxed);
   safetyOffset_.store(0, std::memory_order_relaxed);
@@ -184,6 +185,7 @@ void IoCore::reclaim() {
     } else {
       s.render.clear();
       s.control.clear();
+      clearConfigCache(s);
     }
   }
   zombies_.store(0, std::memory_order_relaxed);
@@ -245,6 +247,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     if (phase == Phase::Retiring) {
       slot.control.clear();
       slot.render.clear();
+      clearConfigCache(slot);
       renderer_.dropInstance(id);
       uint64_t expected = pack(Phase::Retiring, id);
       slot.state.compare_exchange_strong(expected, pack(Phase::Retired, id), std::memory_order_acq_rel);
@@ -259,6 +262,12 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }   // another timeline
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
+      if (c.type == CommandType::ClockPorts && slot.configCached) {
+        // The render ring's ClockConfig is authoritative (header comment): a claim built before it was sent must
+        // not restore the older rate and width.
+        c.rate = slot.cachedRate;
+        c.pulseWidthMs = slot.cachedPulseWidthMs;
+      }
       c.dueSample = cycle.outputSample;
       renderer_.applyNow(c);
     }
@@ -267,6 +276,11 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
+      if (c.type == CommandType::ClockConfig) {   // the instance's latest intent, owner or not, anchored or not
+        slot.configCached = true;
+        slot.cachedRate = c.rate;
+        slot.cachedPulseWidthMs = c.pulseWidthMs;
+      }
       int64_t due = c.dueSample;
       if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);

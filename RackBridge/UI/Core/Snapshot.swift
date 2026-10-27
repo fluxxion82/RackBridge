@@ -156,6 +156,8 @@ struct BridgeStatus: Codable, Equatable {
   var lastEviction: Eviction? = nil
   var restartRequested: Bool = false
   var rewinds: Int = 0
+  /// The port registry's mutation revision (the plug-in re-tries failed claims when it moves); not displayed.
+  var registryRevision: Int = 0
 
   static let afterHost = "after-host"
   static let beforeHost = "before-host"
@@ -163,7 +165,7 @@ struct BridgeStatus: Codable, Equatable {
   enum CodingKeys: String, CodingKey, CaseIterable {
     case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clockOwner, renderOrder
     case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, evicted
-    case lastEviction, restartRequested, rewinds
+    case lastEviction, restartRequested, rewinds, registryRevision
   }
 }
 
@@ -221,6 +223,12 @@ extension KeyedDecodingContainer {
     if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
     if let d = try? decodeIfPresent(Double.self, forKey: key), d.isFinite, abs(d) < 9.0e18 { return Int(d) }
     return fallback
+  }
+
+  /// The value only when the JSON number is an integer (no fraction); nil otherwise, also for a missing key.
+  func strictInt(_ key: Key) -> Int? {
+    guard let d = try? decodeIfPresent(Double.self, forKey: key), d.isFinite, d == d.rounded(.towardZero) else { return nil }
+    return try? decodeIfPresent(Int.self, forKey: key)
   }
 
   func lenientDouble(_ key: Key, _ fallback: Double = 0) -> Double {
@@ -284,7 +292,8 @@ extension Snapshot {
   init(from decoder: Decoder) throws {
     guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { throw SnapshotError.notAnObject }
     guard c.contains(.schema) else { throw SnapshotError.missingSchema }
-    let schema = c.lenientInt(.schema, -1)
+    // Strict, unlike every other key: an integer or nothing (1.9 is not schema 1, "1" is not a number).
+    let schema = c.strictInt(.schema) ?? -1
     guard schema == Snapshot.supportedSchema else { throw SnapshotError.unsupportedSchema(schema) }
     self.init()
     self.schema = schema
@@ -362,6 +371,7 @@ extension BridgeStatus {
     lastEviction = (try? c.decodeIfPresent(Eviction.self, forKey: .lastEviction)) ?? nil
     restartRequested = c.lenientBool(.restartRequested, false)
     rewinds = c.lenientInt(.rewinds)
+    registryRevision = c.lenientInt(.registryRevision)
   }
 }
 

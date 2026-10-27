@@ -36,11 +36,18 @@ public:
   std::optional<Claim> owner(PortId id) const;
   std::optional<std::string> reservedReason(PortId id) const;
   std::vector<PortStatus> snapshot() const;
+  // Mutation revision: starts at 0 and increments by one on every claim, release, releaseAll,
+  // reserve or unreserve that changes the registry (an owner or a reservation). A call that
+  // leaves everything as it was (re-claiming your own port with the same claim, releasing a
+  // port you do not hold, a failed claim) does not count. Lets a waiting instance notice that
+  // another instance changed its ports without leaving.
+  uint64_t revision() const { return revision_; }
 private:
   static constexpr size_t kPorts = size_t(kEs8Outs) + size_t(kEs5Gates);
   static std::optional<size_t> index(PortId id);
   std::array<std::optional<Claim>, kPorts> owners_{};
   std::array<std::optional<std::string>, kPorts> reserved_{};
+  uint64_t revision_{0};
 };
 
 }  // namespace rackbridge

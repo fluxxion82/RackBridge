@@ -286,3 +286,32 @@ TEST_CASE("the trim a start applies: NaN and inf are 0, anything else is clamped
   CHECK(startTrimFrames(-1000.0, 48000.0) == -2400);
   CHECK(startTrimFrames(StudioConfig::kMaxTrimMs, 44100.0) == 2205);
 }
+
+TEST_CASE("status().registryRevision moves when another instance changes its ports without leaving") {
+  Bridge& b = noDeviceBridge();
+  const PortId gate2{PortKind::Es5Gate, 2}, gate3{PortKind::Es5Gate, 3};
+  const uint32_t a = b.attach();
+  const uint32_t w = b.attach();
+  REQUIRE(a != 0);
+  REQUIRE(w != 0);
+  REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(gate2, Claim{a, "A", "clock", "clock"}); }) == ClaimResult::Ok);
+  // The waiting instance's claim fails; it records the revision its ApplyPorts left behind.
+  const uint64_t seen = b.withRegistry([&](PortRegistry& r) {
+    CHECK(r.claim(gate2, Claim{w, "W", "clock", "clock"}) == ClaimResult::Taken);
+    return r.revision();
+  });
+  const BridgeStatus before = b.status();
+  CHECK(before.registryRevision == seen);
+  // The holder moves to another port and stays attached: instances and evictions do not change, the revision does.
+  b.withRegistry([&](PortRegistry& r) {
+    r.release(gate2, a);
+    return r.claim(gate3, Claim{a, "A", "clock", "clock"});
+  });
+  const BridgeStatus after = b.status();
+  CHECK(after.instances == before.instances);
+  CHECK(after.evicted == before.evicted);
+  CHECK(after.registryRevision != seen);
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(gate2, Claim{w, "W", "clock", "clock"}); }) == ClaimResult::Ok);
+  b.detach(w);
+  b.detach(a);
+}

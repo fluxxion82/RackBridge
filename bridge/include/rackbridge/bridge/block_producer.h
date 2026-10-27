@@ -98,6 +98,11 @@ public:
   BlockOutput process(const BlockInput& in) noexcept RB_NONBLOCKING;
   // The caller pushed `config` (BlockOutput::commands[configIndex]) successfully: it counts as sent for its
   // generation, rate and pulse width. Not called after a failed push, so the next block sends it again.
+  // Once sent it is never re-sent for the same values, so the render ring's ClockConfig is authoritative and a
+  // ClockPorts (the claim, built on the main thread from the parameters it read then) only bootstraps: the io core
+  // replaces a ClockPorts' rate and pulse width with the latest ClockConfig drained from this instance's render
+  // ring, whichever ring the io thread drained first (io_core.h). Without that, a claim drained after a newer
+  // ClockConfig would restore stale values for good.
   void configSent(const Command& config) noexcept RB_NONBLOCKING;
 
   // The overflow guard's bound (see the header comment): max(hostBlock, deviceMaxFrames or kFallbackMaxFrames).

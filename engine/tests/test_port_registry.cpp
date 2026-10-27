@@ -110,3 +110,66 @@ TEST_CASE("snapshot shows the reservation reason") {
   reg.reserve(kOut7, "ES-5 data");
   CHECK(reg.snapshot()[6].reserved == "ES-5 data");
 }
+
+TEST_CASE("revision counts every claim and release that changes the registry") {
+  PortRegistry reg;
+  CHECK(reg.revision() == 0);
+  CHECK(reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Ok);
+  CHECK(reg.revision() == 1);
+  CHECK(reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"}) == ClaimResult::Ok);  // same claim again
+  CHECK(reg.revision() == 1);
+  CHECK(reg.claim(kOut1, Claim{1, "Renamed", "cv", "cv 1"}) == ClaimResult::Ok);  // relabel
+  CHECK(reg.revision() == 2);
+  CHECK(reg.claim(kOut1, Claim{2, "B", "cv", "cv 1"}) == ClaimResult::Taken);
+  CHECK(reg.claim(PortId{PortKind::Es8Out, 9}, Claim{1, "A", "cv", "x"}) == ClaimResult::Invalid);
+  CHECK(reg.revision() == 2);
+  reg.release(kOut1, 2);  // not the holder
+  reg.release(kGate1, 1);  // not held
+  CHECK(reg.revision() == 2);
+  reg.release(kOut1, 1);
+  CHECK(reg.revision() == 3);
+  reg.release(kOut1, 1);
+  CHECK(reg.revision() == 3);
+}
+
+TEST_CASE("revision counts releaseAll only when it drops something") {
+  PortRegistry reg;
+  reg.claim(kOut1, Claim{1, "A", "cv", "cv 1"});
+  reg.claim(kGate1, Claim{1, "A", "cv", "gate"});
+  CHECK(reg.revision() == 2);
+  reg.releaseAll(99);
+  CHECK(reg.revision() == 2);
+  reg.releaseAll(1);
+  CHECK(reg.revision() == 3);
+  reg.releaseAll(1);
+  CHECK(reg.revision() == 3);
+}
+
+TEST_CASE("revision counts reserve and unreserve that change the registry") {
+  PortRegistry reg;
+  reg.reserve(kOut7, "ES-5 data");
+  CHECK(reg.revision() == 1);
+  reg.reserve(kOut7, "ES-5 data");  // same reservation again
+  CHECK(reg.revision() == 1);
+  reg.reserve(kOut7, "other");
+  CHECK(reg.revision() == 2);
+  reg.unreserve(kOut7);
+  CHECK(reg.revision() == 3);
+  reg.unreserve(kOut7);
+  CHECK(reg.revision() == 3);
+  reg.claim(kOut7, Claim{3, "Lead", "voice", "pitch 1"});
+  CHECK(reg.revision() == 4);
+  reg.reserve(PortId{PortKind::Es8Out, 9}, "x");
+  CHECK(reg.revision() == 4);
+}
+
+TEST_CASE("a holder moving to another port bumps the revision a waiting instance sees") {
+  PortRegistry reg;
+  CHECK(reg.claim(kGate1, Claim{1, "A", "clock", "clock"}) == ClaimResult::Ok);
+  CHECK(reg.claim(kGate1, Claim{2, "B", "clock", "clock"}) == ClaimResult::Taken);
+  const uint64_t seenByB = reg.revision();
+  reg.release(kGate1, 1);
+  CHECK(reg.claim(kOut1, Claim{1, "A", "clock", "clock"}) == ClaimResult::Ok);
+  CHECK(reg.revision() != seenByB);
+  CHECK(reg.claim(kGate1, Claim{2, "B", "clock", "clock"}) == ClaimResult::Ok);
+}

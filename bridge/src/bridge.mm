@@ -309,6 +309,7 @@ BridgeStatus Bridge::status() const {
   s.lastEviction = lastEviction_;
   s.restartRequested = io_.restartRequested();
   s.rewinds = io.rewinds;
+  s.registryRevision = registry_.revision();
   return s;
 }
 

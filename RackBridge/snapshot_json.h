@@ -58,6 +58,7 @@ struct SnapshotData {
     std::optional<Eviction> lastEviction;  // null when none
     bool restartRequested{false};
     uint32_t rewinds{0};
+    uint64_t registryRevision{0};          // PortRegistry::revision(): the plug-in re-tries failed claims when it moves
   };
   struct Config {     // "config": the studio config's user-facing fields
     std::string deviceName;

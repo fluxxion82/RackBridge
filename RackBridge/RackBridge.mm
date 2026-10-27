@@ -27,7 +27,10 @@
 // (next block / next OnIdle).
 // Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.
 // Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry and
-// the current rate/pulse width (a claim carries its configuration, so the order between the rings is irrelevant).
+// the current rate/pulse width. The rings are not ordered against each other across IO cycles, so the render
+// ring's ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with the latest
+// ClockConfig it drained from our render ring, and a ClockPorts only bootstraps them before the first ClockConfig
+// (io_core.h).
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it.
@@ -169,29 +172,18 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.instanceId = id;
   in.resetPending = mResetPending.exchange(false, std::memory_order_acq_rel);
   in.offline = GetRenderingOffline();
-  if (in.offline)
-  {
-    // An export must never touch the rack: the io thread holds a suspended slot's clock stopped. Re-asserted every
-    // block (one atomic store). A suspension flag, not a queued stop: a queued stop alone would not cancel running
-    // Transports still pending on the io thread.
+  // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
+  // the suspension (one atomic store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
+  // not a queued stop: a queued stop alone would not cancel running Transports still pending on the io thread.
+  // A real-time block never lifts it here (a lift and a concurrent OnActivate(false) would be two unordered stores
+  // to the same flag): the first real-time block of an activation, or after an offline block, only raises the
+  // gate's pending lift, which OnIdle applies while the instance is active. So the clock resumes after a
+  // deactivation or an export (VST3: activation; AU: kAudioUnitProperty_OfflineRender, no activation) within one
+  // block plus one idle tick (iPlug2's timer, tens of ms).
+  if (mGate.onBlock(in.offline) == bridge::SuspensionGate::Action::Suspend)
     b.setSuspended(id, true);
-    mLastBlockOffline = true;
-  }
-  else
-  {
+  if (!in.offline)
     mSawRealtime.store(true, std::memory_order_relaxed);
-    // A real-time block right after an offline one is active processing resumed, but the render thread must not
-    // lift the suspension itself: a lift here and a concurrent OnActivate(false) would be two unordered stores to
-    // the same flag. It only raises mLiftPending; OnIdle (main thread, serialized with OnActivate) applies the lift
-    // if the instance is still active. VST3 changes the process mode only while inactive, so OnActivate(true) has
-    // lifted it already; AU toggles kAudioUnitProperty_OfflineRender without an uninitialize, so for AU this is
-    // what resumes the clock: within one idle tick (iPlug2's timer, tens of ms) plus a block.
-    if (mLastBlockOffline)
-    {
-      mLastBlockOffline = false;
-      mLiftPending.store(true, std::memory_order_relaxed);
-    }
-  }
 
   // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
   // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
@@ -210,7 +202,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.hostBlockSize = GetBlockSize();
   in.nFrames = nFrames;
   in.playing = GetTransportIsRunning();
-  in.active = mActive.load(std::memory_order_relaxed);
+  in.active = mGate.active();
   in.ppq = GetPPQPos();
   in.tempo = GetTempo();
   in.rate = rateFromIndex(GetParam(kParamRate)->Int());
@@ -241,18 +233,20 @@ void RackBridge::OnReset()
 
 void RackBridge::OnActivate(bool active)
 {
-  mActive.store(active, std::memory_order_relaxed);
+  // The gate records the state; a deactivation suspends at once and cancels a pending lift. An activation never
+  // lifts: Live's export is setActive(false) -> setupProcessing(kOffline) -> setActive(true), so a lift here would
+  // run the clock on the last transport until the first offline block. The first real-time block of the
+  // activation raises the pending lift and OnIdle applies it (suspension_gate.h).
+  const bridge::SuspensionGate::Action act = mGate.onActivate(active);
   if (active)
     mResetPending.store(true, std::memory_order_release);
   const uint32_t id = mInstanceId.load();
   if (id == 0)
     return;   // a failed attach is inert: no slot, no ring, no flag
   // Suspension is a flag the io thread honours every cycle, not a queued command: a running Transport pushed just
-  // just before the deactivation cannot restart the clock. Lifted here (OnActivate(true)) and, after an offline run that left the instance
-  // active (AU: no activation), by OnIdle through mLiftPending; a deactivation clears that pending lift.
-  if (!active)
-    mLiftPending.store(false, std::memory_order_relaxed);
-  Bridge::shared().setSuspended(id, !active);
+  // before the deactivation cannot restart the clock.
+  if (act == bridge::SuspensionGate::Action::Suspend)
+    Bridge::shared().setSuspended(id, true);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -268,10 +262,11 @@ void RackBridge::OnIdle()
     // A sample-time rewind closed the epoch on the io thread and asked for a restart: do it here (main thread),
     // before reading the generation, so the new generation is handled below in this same tick.
     b.serviceRestart();
-    // The render thread only raises mLiftPending after an offline run; the lift itself happens here, serialized
-    // with OnActivate, so a deactivation after the flag was raised wins (the exchange comes after it and mActive
-    // refuses the lift). The clock resumes within one idle tick plus a block after the export ends.
-    if (mLiftPending.exchange(false, std::memory_order_relaxed) && mActive.load(std::memory_order_relaxed))
+    // The render thread only raises the gate's pending lift (first real-time block of an activation or after an
+    // offline block); the lift itself happens here, serialized with OnActivate, so a deactivation after the flag
+    // was raised wins (it clears the flag, and the gate refuses a lift while inactive). The clock resumes within
+    // one idle tick plus a block after a deactivation or an export ends.
+    if (mGate.onIdle() == bridge::SuspensionGate::Action::Lift)
       b.setSuspended(id, false);
     // The device opens only for an instance that really renders in real time: auval, the smoke test and an
     // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
@@ -291,7 +286,10 @@ void RackBridge::OnIdle()
       mLastSnapshotPush = {};
     }
     // A reservation can also evict a claim while the device is stopped (setConfig with no generation change), and
-    // another instance arriving or leaving may take or free a port this one wants: both re-try the claims.
+    // another instance arriving or leaving may take or free a port this one wants: both re-try the claims. While a
+    // claim of ours failed, any other registry change does too (the holder may have picked another port, or None,
+    // without leaving: no generation, instance or eviction change). An instance whose claims all succeeded never
+    // re-applies on others' changes, and our own ApplyPorts records the revision it leaves, so nobody loops.
     if (now - mLastStatusPoll >= kStatusPollInterval)
     {
       mLastStatusPoll = now;
@@ -301,6 +299,12 @@ void RackBridge::OnIdle()
         mSeenEvicted = st.evicted;
         mSeenInstances = st.instances;
         mPortsDirty.store(true);
+      }
+      if (st.registryRevision != mAppliedRegistryRevision)
+      {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        if (!mPortErrors.empty())
+          mPortsDirty.store(true);
       }
     }
     // Live names the track through the VST3 channel context: the label follows every rename while
@@ -375,7 +379,18 @@ bool RackBridge::ApplyPorts()
         }
     const std::string label = mState.label;
     b.withRegistry([&](PortRegistry& reg) {
-      reg.releaseAll(id);
+      // Release only the ports this instance holds and no longer wants, then claim the wanted ones (a re-claim of
+      // an unchanged port changes nothing). So an ApplyPorts that changes nothing leaves the registry revision
+      // alone, and two waiting instances cannot wake each other for ever.
+      for (const PortId p : allPorts())
+      {
+        const auto o = reg.owner(p);
+        if (!o || o->instanceId != id)
+          continue;
+        const bool wanted = std::any_of(want.begin(), want.end(), [&](const auto& w) { return w && *w == p; });
+        if (!wanted)
+          reg.release(p, id);
+      }
       for (int i = 0; i < 3; ++i)
       {
         if (!want[size_t(i)])
@@ -392,6 +407,7 @@ bool RackBridge::ApplyPorts()
           reason = reg.reservedReason(p).value_or("reserved");
         fail(i, reason);
       }
+      mAppliedRegistryRevision = reg.revision();   // under the bridge mutex: includes our own changes above
     });
     mClaimed = want;
   }
@@ -475,6 +491,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.evicted = st.evicted;
   bd.restartRequested = st.restartRequested;
   bd.rewinds = st.rewinds;
+  bd.registryRevision = st.registryRevision;
   if (st.lastEviction)
     bd.lastEviction = plugin::SnapshotData::Eviction{portName(st.lastEviction->port), st.lastEviction->instanceId,
                                                      st.lastEviction->label, st.lastEviction->reason};
@@ -666,6 +683,9 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 {
   // On malformed input return chunk.Size(), never -1: iPlug2's VST3 SetState seeks to the returned position
   // unchecked, and a negative seek reads out of bounds.
+  // The whole payload (envelope and parameter trailer) is validated before anything is committed: a valid JSON
+  // envelope followed by a truncated trailer changes neither the instance state, the parameters nor the ports
+  // (UnserializeParams would set the parameters it can read and stop half way).
   const int fail = chunk.Size();
   uint8_t version = 0;
   int pos = chunk.Get(&version, startPos);
@@ -675,34 +695,49 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   pos = chunk.Get(&len, pos);
   if (pos < 0 || len < 0 || len > chunk.Size() - pos)
     return fail;
+  const int trailer = pos + len;   // a rejected or unknown payload is skipped so the parameter trailer still lines up
+  if (int64_t(chunk.Size()) - int64_t(trailer) < int64_t(NParams()) * int64_t(sizeof(double)))
+  {
+    DBGMSG("RackBridge: state trailer truncated, keeping the current state\n");
+    return fail;
+  }
+
+  // Parse without committing.
+  std::optional<InstanceState> loaded;
+  bool follows = true;
   if (version == kStateVersion)
   {
     const std::string payload((const char*) chunk.GetData() + pos, (size_t) len);
     std::string error;
-    if (std::optional<InstanceState> s = instanceStateFromJson(payload, error))
+    loaded = instanceStateFromJson(payload, error);
+    if (loaded)
     {
-      s->label = truncateLabel(std::move(s->label));
-      if (s->label.empty())
-        s->label = kDefaultLabel;
+      loaded->label = truncateLabel(std::move(loaded->label));
+      if (loaded->label.empty())
+        loaded->label = kDefaultLabel;
       // A state saved before labelFollowsTrack existed follows the track only while its label is the default.
-      bool follows = s->label == kDefaultLabel;
+      follows = loaded->label == kDefaultLabel;
       const json j = json::parse(payload, nullptr, false);
       if (j.is_object() && j.contains("labelFollowsTrack") && j["labelFollowsTrack"].is_boolean())
         follows = j["labelFollowsTrack"].get<bool>();
-      std::lock_guard<std::mutex> lock(mStateMutex);
-      mState = std::move(*s);
-      mLabelFollowsTrack = follows;
-      mPortErrors.clear();
     }
     else
       DBGMSG("RackBridge: state payload rejected, keeping the current state: %s\n", error.c_str());
   }
   else
     DBGMSG("RackBridge: state version %d is not %d, keeping the current state\n", (int) version, (int) kStateVersion);
-  pos += len;   // a rejected or unknown payload is skipped so the parameter trailer still lines up
-  pos = UnserializeParams(chunk, pos);
+
+  // Commit: the trailer holds every parameter (checked above), so UnserializeParams cannot stop half way.
+  pos = UnserializeParams(chunk, trailer);
   if (pos < 0)
-    return fail;
+    return fail;   // unreachable after the length check; nothing of the instance state was committed
+  if (loaded)
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mState = std::move(*loaded);
+    mLabelFollowsTrack = follows;
+    mPortErrors.clear();
+  }
   mPortsDirty.store(true);   // OnIdle claims the loaded ports and re-sends ClockPorts
   return pos;
 }

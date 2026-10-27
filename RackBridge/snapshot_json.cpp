@@ -61,6 +61,7 @@ std::string snapshotJson(const SnapshotData& s)
   bj["evicted"] = b.evicted;
   bj["restartRequested"] = b.restartRequested;
   bj["rewinds"] = b.rewinds;
+  bj["registryRevision"] = b.registryRevision;
   if (b.lastEviction)
     bj["lastEviction"] = {{"port", b.lastEviction->port},
                           {"instanceId", b.lastEviction->instanceId},

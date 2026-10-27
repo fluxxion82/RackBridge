@@ -15,6 +15,7 @@
 
 #include "rackbridge/bridge/block_producer.h"
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/suspension_gate.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
@@ -80,8 +81,9 @@ private:
   std::vector<std::pair<std::string, std::string>> mPortErrors;
   std::atomic<bool> mPortsDirty{true};
   std::atomic<bool> mSawRealtime{false};  // set by every real-time ProcessBlock; OnIdle then asks for the hardware
-  std::atomic<bool> mActive{true};
-  std::atomic<bool> mLiftPending{false};  // render -> OnIdle: first real-time block after an offline run; OnIdle lifts the suspension if active
+  // When to suspend and lift this instance's clock (suspension_gate.h): OnActivate and OnIdle (main), ProcessBlock
+  // (render). An activation never lifts; the first real-time block raises a pending lift that OnIdle applies.
+  rackbridge::bridge::SuspensionGate mGate;
   std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, clear the cycle offset and identity
   std::atomic<bool> mEditorOpen{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
@@ -95,6 +97,10 @@ private:
   uint32_t mPortsSentGeneration{0};        // generation of the last successful ClockPorts push
   uint32_t mSeenEvicted{0};
   int mSeenInstances{-1};                  // status().instances at the last poll: a change re-tries the claims
+  // The registry revision right after this instance's last ApplyPorts (read under the bridge mutex there). While a
+  // claim failed (mPortErrors not empty), a poll that sees another revision re-tries the claims: the holder may have
+  // moved to another port without leaving. Our own ApplyPorts never changes it after this record.
+  uint64_t mAppliedRegistryRevision{0};
   std::string mCommandError;               // why the last command was refused; "" after a valid one (snapshot: null)
   Ports mClaimed{};                        // the ports this instance holds in the registry (sent with ClockPorts)
   SteadyClock::time_point mLastPortsPush{};
@@ -104,7 +110,6 @@ private:
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
-  bool mLastBlockOffline{false};                 // the previous ProcessBlock was offline: the next real-time one raises mLiftPending
 
   // Shared with the main-thread hops OnMain queues: a hop runs under `mutex` and skips its work once `alive`
   // is false; the destructor flips `alive` under the same mutex (ChordLab's pattern).

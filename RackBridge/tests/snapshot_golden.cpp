@@ -66,6 +66,7 @@ SnapshotData running()
   b.lastEviction = SnapshotData::Eviction{"es8.out7", 2, "Drums é", "ES-5 data"};
   b.restartRequested = true;
   b.rewinds = 10;
+  b.registryRevision = 11;
 
   s.config = {"Clarett", true, -0.4};
 

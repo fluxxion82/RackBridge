@@ -542,3 +542,209 @@ TEST_CASE("io core: a buffer-size republish never reopens an epoch the io thread
   r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a new start clears the request
   CHECK_FALSE(r.io->restartRequested());
 }
+
+// ---- The render ring's ClockConfig is authoritative; ClockPorts only bootstraps (io_core.h) ----
+
+static Command clockConfig(uint32_t id, double widthMs, int64_t dueSample) {
+  Command c = cmd(id, CommandType::ClockConfig);
+  c.rate = ClockRate::Sixteenth;
+  c.pulseWidthMs = widthMs;
+  c.dueSample = dueSample;
+  return c;
+}
+
+static Command clockPorts16(uint32_t id, double widthMs) {
+  Command c = clockPorts(id);
+  c.rate = ClockRate::Sixteenth;
+  c.pulseWidthMs = widthMs;
+  return c;
+}
+
+// Runs `cycles` cycles and returns the lengths of `ch`'s high runs across them, in order (channel 0 = ES-8 out 1,
+// the clock port). At 120 BPM a sixteenth is 6000 frames (the width cap is 2999), so 14 cycles (7168 frames) hold
+// two whole pulses of up to 20 ms (960 frames), well inside the renderer's 12000-frame liveness window.
+static std::vector<int> clockPulses(Rig& r, int cycles, int ch = 0) {
+  std::vector<float> all;
+  for (int i = 0; i < cycles; ++i) {
+    r.run();
+    all.insert(all.end(), r.buf[size_t(ch)].begin(), r.buf[size_t(ch)].end());
+  }
+  std::vector<int> runs;
+  int len = 0;
+  for (float v : all) {
+    if (v != 0.f) { ++len; continue; }
+    if (len > 0) runs.push_back(len);
+    len = 0;
+  }
+  if (len > 0) runs.push_back(len);
+  return runs;
+}
+
+TEST_CASE("io core: a claim drained a cycle after a newer ClockConfig keeps the ClockConfig's width (delayed claim)") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  // The render thread sends 20 ms (the user changed the width) and records it as sent; the io thread drains it
+  // while the instance does not own the clock yet, so the renderer ignores it.
+  REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+  r.run();
+  CHECK(r.io->clockOwner() == 0);
+  // Main's claim, built from the parameters before the change, arrives one cycle later.
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14);
+  CHECK(r.io->clockOwner() == id);
+  REQUIRE(pulses.size() >= 2);
+  CHECK(pulses[0] == 960);   // 20 ms at 48 kHz, not 5 ms (240)
+  CHECK(pulses[1] == 960);
+}
+
+TEST_CASE("io core: a claim several cycles after the ClockConfig still takes the cached width and rate") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+  for (int i = 0; i < 5; ++i) r.run();
+  Command claim = clockPorts16(id, 5.0);
+  claim.rate = ClockRate::Quarter;   // stale rate too: the cached Ppqn24 wins
+  REQUIRE(r.io->controlRing(id).push(claim));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14);
+  REQUIRE(pulses.size() >= 2);   // a quarter-note clock would give one pulse in 7168 frames
+  CHECK(pulses[0] == 960);
+}
+
+TEST_CASE("io core: a ClockConfig and a claim in the same cycle: the ClockConfig wins either way") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14);
+  REQUIRE(pulses.size() >= 2);
+  CHECK(pulses[0] == 960);
+}
+
+TEST_CASE("io core: a claim with no ClockConfig drained before keeps its own width (bootstrap)") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14);
+  REQUIRE(pulses.size() >= 2);
+  CHECK(pulses[0] == 240);
+}
+
+TEST_CASE("io core: a ClockConfig after the claim applies as before") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  std::vector<int> pulses = clockPulses(r, 2);
+  REQUIRE(pulses.size() == 1);
+  CHECK(pulses[0] == 240);
+  REQUIRE(r.io->renderRing(id).push(clockConfig(id, 10.0, r.sample)));
+  pulses = clockPulses(r, 12);   // the tick at 6000 frames
+  REQUIRE(pulses.size() == 1);
+  CHECK(pulses[0] == 480);
+}
+
+TEST_CASE("io core: a port change after a ClockConfig keeps the ClockConfig's width") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.run();
+  REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+  r.run();
+  REQUIRE(r.io->renderRing(id).push(clockConfig(id, 10.0, r.sample)));
+  r.run();
+  Command move = clockPorts16(id, 5.0);   // built from the parameters before the 10 ms change
+  move.port = out(4);
+  REQUIRE(r.io->controlRing(id).push(move));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  const std::vector<int> pulses = clockPulses(r, 14, 3);
+  REQUIRE(pulses.size() >= 2);
+  CHECK(pulses[0] == 480);
+  CHECK(pulses[1] == 480);
+}
+
+TEST_CASE("io core: the cached ClockConfig is cleared by a retirement, a release, prepare and reclaim") {
+  auto claimAfterCachedConfig = [](Rig& r, uint32_t id) {
+    REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+    REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+    return clockPulses(r, 14);
+  };
+  SUBCASE("retire") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+    r.run();
+    // A late io cycle acknowledges the retirement (as in the zombie case); main then frees the slot.
+    CHECK_FALSE(r.io->retire(id, 1ms));
+    r.run();
+    r.io->reclaim();
+    r.io->publishEpoch(kGen, kFrames);
+    const uint32_t fresh = r.io->allocate();
+    REQUIRE((fresh & 15u) == (id & 15u));
+    const std::vector<int> pulses = claimAfterCachedConfig(r, fresh);
+    REQUIRE(!pulses.empty());
+    CHECK(pulses[0] == 240);
+  }
+  SUBCASE("retire acknowledged while running") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+    r.run();
+    std::atomic<bool> stop{false};
+    std::thread io([&] {
+      while (!stop.load(std::memory_order_acquire)) {
+        r.run();
+        std::this_thread::sleep_for(200us);
+      }
+    });
+    CHECK(r.io->retire(id, IoCore::retireTimeout(kFrames, kRate)));
+    stop.store(true, std::memory_order_release);
+    io.join();
+    const uint32_t fresh = r.io->allocate();
+    REQUIRE((fresh & 15u) == (id & 15u));
+    const std::vector<int> pulses = claimAfterCachedConfig(r, fresh);
+    REQUIRE(!pulses.empty());
+    CHECK(pulses[0] == 240);
+  }
+  SUBCASE("reclaim keeps the slot live but forgets the cache") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+    r.run();
+    r.io->reclaim();
+    r.io->publishEpoch(kGen, kFrames);
+    const std::vector<int> pulses = claimAfterCachedConfig(r, id);
+    REQUIRE(!pulses.empty());
+    CHECK(pulses[0] == 240);
+  }
+  SUBCASE("prepare") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+    r.run();
+    r.io->reclaim();
+    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->publishEpoch(kGen, kFrames);
+    const std::vector<int> pulses = claimAfterCachedConfig(r, id);
+    REQUIRE(!pulses.empty());
+    CHECK(pulses[0] == 240);
+  }
+  SUBCASE("release") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
+    r.run();
+    r.io->release(id);
+    const uint32_t fresh = r.io->allocate();
+    REQUIRE((fresh & 15u) == (id & 15u));
+    const std::vector<int> pulses = claimAfterCachedConfig(r, fresh);
+    REQUIRE(!pulses.empty());
+    CHECK(pulses[0] == 240);
+  }
+}

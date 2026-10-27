@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,14 +30,17 @@ public:
   ClaimResult claim(PortId id, const Claim& c);
   void release(PortId id, uint32_t instanceId);
   void releaseAll(uint32_t instanceId);
-  void reserve(PortId id, std::string reason);
+  // A reservation wins over a claim: the evicted claim is returned so the bridge can report it.
+  std::optional<Claim> reserve(PortId id, std::string reason);
   void unreserve(PortId id);
   std::optional<Claim> owner(PortId id) const;
   std::optional<std::string> reservedReason(PortId id) const;
   std::vector<PortStatus> snapshot() const;
 private:
-  std::array<std::optional<Claim>, 16> owners_{};
-  std::array<std::optional<std::string>, 16> reserved_{};
+  static constexpr size_t kPorts = size_t(kEs8Outs) + size_t(kEs5Gates);
+  static std::optional<size_t> index(PortId id);
+  std::array<std::optional<Claim>, kPorts> owners_{};
+  std::array<std::optional<std::string>, kPorts> reserved_{};
 };
 
 }  // namespace rackbridge

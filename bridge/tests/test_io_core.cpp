@@ -789,3 +789,34 @@ TEST_CASE("io core: a stale claim and a newer ClockConfig in one cycle with inva
   CHECK(pulses[1] == 960);
   CHECK(r.io->counters().unanchored == 0);
 }
+
+// An older ClockConfig anchored into the next cycle (split offset 500 plus the trim) must not land after a newer
+// one that a cycle with invalid timestamps applied at once: every ClockConfig applies at drain time, never queued.
+TEST_CASE("io core: an older ClockConfig anchored into the next cycle never overrides a newer one applied at once") {
+  for (const int trim : {37, 0}) {
+    CAPTURE(trim);
+    Rig r(trim);
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
+    r.run();
+    REQUIRE(r.io->clockOwner() == id);
+    // Cycle S (valid): the older 5 ms config, rendered by the host in S at split offset 500. Anchored it would be
+    // due at S + 500 + trim: with trim +37 that is 25 frames into the next cycle.
+    Command older = clockConfig(id, 5.0, 0);
+    older.hostNanos = r.nanos + 10;
+    older.cycleOffset = 500;
+    REQUIRE(r.io->renderRing(id).push(older));
+    r.run();
+    // Cycle S + 512 (synthesised timestamps): the newer 20 ms config, which the producer records as sent.
+    Command newer = clockConfig(id, 20.0, 0);
+    newer.hostNanos = r.nanos + 10;
+    REQUIRE(r.io->renderRing(id).push(newer));
+    r.run(false);
+    // Later cycles are valid and carry only Transports.
+    REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+    const std::vector<int> pulses = clockPulses(r, 14);
+    REQUIRE(pulses.size() >= 2);
+    CHECK(pulses[0] == 960);   // 20 ms at 48 kHz, not the older 5 ms (240)
+    CHECK(pulses[1] == 960);
+  }
+}

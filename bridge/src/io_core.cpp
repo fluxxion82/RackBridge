@@ -255,7 +255,6 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       slot.state.compare_exchange_strong(expected, pack(Phase::Retired, id), std::memory_order_acq_rel);
       continue;
     }
-    const bool suspended = slot.suspended.load(std::memory_order_relaxed);
     Command c;
     size_t n = 0;
     for (; n < kControlDrainPerCycle && slot.control.pop(c); ++n) {
@@ -278,26 +277,23 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
-      if (c.type == CommandType::ClockConfig) {   // the instance's latest intent, owner or not, anchored or not
-        slot.configCached = true;
+      if (c.type == CommandType::ClockConfig) {
+        slot.configCached = true;   // the instance's latest intent, owner or not
         slot.cachedRate = c.rate;
         slot.cachedPulseWidthMs = c.pulseWidthMs;
+        // Every ClockConfig applies at drain time, anchored or not, and is never queued: a queued older one (due
+        // later through its cycle offset and the trim) could otherwise land after a newer one applied at once, and
+        // the producer, which recorded the newer one as sent, would never correct it. Configuration is not
+        // timing-critical: a rate or width change may land up to a buffer (plus the trim) early. The drain order
+        // (control ring first) already lets a same-cycle ClockConfig win over a ClockPorts.
+        c.dueSample = cycle.outputSample;
+        renderer_.applyNow(c);
+        continue;
       }
       int64_t due = c.dueSample;
       if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
-        if (!s) {
-          if (c.type == CommandType::ClockConfig) {
-            // Configuration is not timing-critical, and the producer already recorded it as sent: apply it now
-            // rather than leave the renderer on the old rate and width until a ClockPorts (not re-sent while the
-            // ports are clean) arrives.
-            c.dueSample = cycle.outputSample;
-            renderer_.applyNow(c);
-            continue;
-          }
-          unanchored_.fetch_add(1, std::memory_order_relaxed);   // no cycle yet, or too old to anchor honestly
-          continue;
-        }
+        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
         if (c.type == CommandType::Transport)
           renderOrder_.store(uint8_t(anchor_.hostRenderedBeforeUs(c.hostNanos) ? RenderOrder::AfterHost : RenderOrder::BeforeHost),
                              std::memory_order_relaxed);
@@ -307,6 +303,11 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
+    // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst
+    // store sequenced before the push), and the pop's acquire makes that store visible here, so this load, which
+    // may stay relaxed, cannot return the suspension the lift replaced and turn that Transport into a stop. Read
+    // before the drains, a stale true would hold a Transport pushed after the lift until the next Transport.
+    const bool suspended = slot.suspended.load(std::memory_order_relaxed);
     if (suspended) {
       // Every pending Transport of this instance becomes a stop (with a positive trim one can stay pending across
       // cycles), then a stop now. Ownership and ports stay: the next Transport after reactivation runs the clock.

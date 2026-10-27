@@ -21,8 +21,8 @@
 // device generation started. Each carries instanceId = our id, the generation of the block's single epoch() load,
 // hostNanos = one hostNanosNow() per block and cycleOffset = this block's first frame within Live's IO cycle
 // (blocks with the same IO cycle identity, one Bridge::cycleStamp() read per block, share a cycle and accumulate;
-// see block_producer.h); the bridge maps hostNanos +
-// cycleOffset onto the device timeline once. Nothing is pushed while the generation is 0. A configuration counts as
+// see block_producer.h); the bridge maps a Transport's hostNanos + cycleOffset onto the device timeline once and
+// applies a ClockConfig when it drains it (io_core.h). Nothing is pushed while the generation is 0. A configuration counts as
 // sent for a generation only after a successful push; a failed push is counted (countPushFailure) and retried
 // (next block / next OnIdle).
 // Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.

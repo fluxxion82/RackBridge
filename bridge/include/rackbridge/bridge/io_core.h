@@ -124,11 +124,13 @@ public:
   // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
   //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
   //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
-  //    ClockPorts is rejected. Control commands apply at the cycle's first sample. Render commands stamped with
-  //    hostNanos map to anchor + cycleOffset (unanchored when there is no cycle to map onto, except a ClockConfig,
-  //    which then applies at the cycle's first sample: configuration is not timing-critical); every render command
-  //    then gets + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport
-  //    with hostNanos publishes renderOrder. A suspended slot: its pending Transports become stops, then a stop now.
+  //    ClockPorts is rejected. Control commands apply at the cycle's first sample, and so does every
+  //    ClockConfig (anchored or not, never queued: an older queued one could otherwise land after a newer one;
+  //    configuration is not timing-critical). Other render commands stamped with hostNanos map to anchor +
+  //    cycleOffset (unanchored when there is no cycle to map onto); every other render command then gets
+  //    + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport with
+  //    hostNanos publishes renderOrder. A suspended slot (its flag read after both drains, so a Transport
+  //    pushed after a lift is never held): its pending Transports become stops, then a stop now.
   // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
   void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
 

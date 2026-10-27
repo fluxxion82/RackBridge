@@ -94,7 +94,8 @@ public:
 
   // One call per block, nFrames > 0. The ClockConfig (when the generation, rate or pulse width differs from the
   // last one sent) and the Transport (every block that is not offline) are stamped with instanceId, generation,
-  // hostNanos and the cycle offset. Nothing while the generation or the instance id is 0, or offline.
+  // hostNanos and the cycle offset (the io core anchors the Transport; it applies a ClockConfig when it drains it,
+  // io_core.h). Nothing while the generation or the instance id is 0, or offline.
   BlockOutput process(const BlockInput& in) noexcept RB_NONBLOCKING;
   // The caller pushed `config` (BlockOutput::commands[configIndex]) successfully: it counts as sent for its
   // generation, rate and pulse width. Not called after a failed push, so the next block sends it again.

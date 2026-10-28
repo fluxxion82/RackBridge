@@ -8,8 +8,8 @@ final class CommandTests: XCTestCase {
   func testPayloads() throws {
     XCTAssertEqual(text(.setLabel("Bass")), #"{"cmd":"setLabel","label":"Bass","schema":1}"#)
     XCTAssertEqual(text(.setLabel("")), #"{"cmd":"setLabel","label":"","schema":1}"#)
-    XCTAssertEqual(text(.setPort(.run, "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
-    XCTAssertEqual(text(.setPort(.reset, nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"reset"}"#)
+    XCTAssertEqual(text(.setPort("run", "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
+    XCTAssertEqual(text(.setPort("reset", nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"reset"}"#)
     XCTAssertEqual(text(.setDevice("Clarett 8Pre")), #"{"cmd":"setDevice","name":"Clarett 8Pre","schema":1}"#)
     // JSONSerialization prints 17 significant digits; the plug-in parses the same double back.
     let trim = try JSONSerialization.jsonObject(with: EditorCommand.setTrimMs(-0.3).payload) as? [String: Any]
@@ -19,6 +19,25 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.setTrimMs(.nan)), #"{"cmd":"setTrimMs","schema":1,"value":0}"#)
     XCTAssertEqual(text(.setEs5(false)), #"{"cmd":"setEs5","enabled":false,"schema":1}"#)
     XCTAssertEqual(text(.restart), #"{"cmd":"restart","schema":1}"#)
+    XCTAssertEqual(text(.setPort("run", "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
+    XCTAssertEqual(text(.setPort("cv3", nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"cv3"}"#)
+    XCTAssertEqual(text(.setRole("voice")), #"{"cmd":"setRole","role":"voice","schema":1}"#)
+    XCTAssertEqual(text(.setVoice(mode: "poly", legato: nil, voices: 3, velocityRange: nil, modSource: nil)),
+                   #"{"cmd":"setVoice","mode":"poly","schema":1,"voices":3}"#)
+    XCTAssertEqual(text(.setVoice(mode: nil, legato: true, voices: nil, velocityRange: "8v", modSource: "aftertouch")),
+                   #"{"cmd":"setVoice","legato":true,"modSource":"aftertouch","schema":1,"velocityRange":"8v"}"#)
+    XCTAssertEqual(text(.setTable(voice: 2, name: "")), #"{"cmd":"setTable","name":"","schema":1,"voice":2}"#)
+    XCTAssertEqual(text(.setCvSlot(slot: 8, range: "pm10", slewMs: nil)), #"{"cmd":"setCvSlot","range":"pm10","schema":1,"slot":8}"#)
+    XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: 250)), #"{"cmd":"setCvSlot","schema":1,"slewMs":250,"slot":1}"#)
+    XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: .nan)), #"{"cmd":"setCvSlot","schema":1,"slewMs":0,"slot":1}"#)
+    XCTAssertEqual(text(.setOutputTrim(out: 2, scale: 1.02, offset: -0.001)),
+                   #"{"cmd":"setOutputTrim","offset":-0.001,"out":2,"scale":1.02,"schema":1}"#)
+    XCTAssertEqual(text(.testLevel(out: 3, volts: 5)), #"{"cmd":"testLevel","out":3,"schema":1,"volts":5}"#)
+    XCTAssertEqual(text(.testLevel(out: 3, volts: nil)), #"{"cmd":"testLevel","out":3,"schema":1,"volts":null}"#)
+    XCTAssertEqual(text(.importCalibration(path: "/tmp/a.txt", name: "A")),
+                   #"{"cmd":"importCalibration","name":"A","path":"\/tmp\/a.txt","schema":1}"#)
+    XCTAssertEqual(text(.deleteCalibration("A")), #"{"cmd":"deleteCalibration","name":"A","schema":1}"#)
+    XCTAssertEqual(text(.rescanCalibrations), #"{"cmd":"rescanCalibrations","schema":1}"#)
   }
 
   func testWhichCommandsRestartAudio() {
@@ -27,8 +46,19 @@ final class CommandTests: XCTestCase {
     XCTAssertTrue(EditorCommand.setEs5(true).restartsAudio)
     XCTAssertTrue(EditorCommand.restart.restartsAudio)
     XCTAssertFalse(EditorCommand.setLabel("x").restartsAudio)
-    XCTAssertFalse(EditorCommand.setPort(.clock, nil).restartsAudio)
+    XCTAssertFalse(EditorCommand.setPort("clock", nil).restartsAudio)
     XCTAssertEqual(EditorCommand.restart.busyText, "Restarting audio…")
+    XCTAssertTrue(EditorCommand.setOutputTrim(out: 1, scale: 1, offset: 0).restartsAudio)
+    XCTAssertEqual(EditorCommand.setOutputTrim(out: 1, scale: 1, offset: 0).busyText, "Applying the output trim…")
+    let plain: [EditorCommand] = [
+      .setRole("voice"), .setVoice(mode: "poly", legato: nil, voices: nil, velocityRange: nil, modSource: nil),
+      .setTable(voice: 1, name: ""), .setCvSlot(slot: 1, range: "pm5", slewMs: nil), .testLevel(out: 1, volts: 5),
+      .importCalibration(path: "/tmp/a.txt", name: "A"), .deleteCalibration("A"), .rescanCalibrations,
+    ]
+    for cmd in plain {
+      XCTAssertFalse(cmd.restartsAudio, cmd.name)
+      XCTAssertEqual(cmd.busyText, "", cmd.name)
+    }
   }
 
   func testTrimSteps() {

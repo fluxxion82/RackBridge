@@ -98,7 +98,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(StatusText.statusLine(b), "Running · Clarett 8Pre · 48 kHz · 512 frames")
     XCTAssertEqual(StatusText.blockLine(s), "Live block 512 · device buffer 512 · last block 256 · offset 256")
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["command", "rewind", "bridgeWarning"])
-    let rows = PortTable.rows(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled, signal: .reset)
+    let rows = PortTable.rows(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled, signal: "reset")
     XCTAssertEqual(rows.first { $0.id == "es8.out1" }?.selectable, false)
     // This instance holds es5.gate1 for another signal than reset.
     XCTAssertEqual(rows.first { $0.id == "es5.gate1" }?.selectable, false)

@@ -67,9 +67,9 @@ enum PortTable {
     PortRef(id: id)?.name ?? id
   }
 
-  /// A signal's display title ("Clock"); a signal that is not a `ClockSignal` ("gate 1") stays as is.
+  /// A signal's display title ("Clock", "Pitch 1", "CV 3"); an id the editor does not know ("gate 1") stays as is.
   static func signalTitle(_ raw: String) -> String {
-    ClockSignal(rawValue: raw)?.title ?? raw
+    Signal.title(raw)
   }
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
@@ -105,7 +105,7 @@ enum PortTable {
   /// - A port missing from `ports` counts as free.
   /// - `thisInstance` 0 (no slot) makes nothing selectable.
   static func rows(ports: [PortStatus], thisInstance: Int, es5Enabled: Bool? = nil,
-                   signal: ClockSignal? = nil) -> [PortRow] {
+                   signal: String? = nil) -> [PortRow] {
     var byId: [String: PortStatus] = [:]
     for p in ports where byId[p.id] == nil { byId[p.id] = p }
     return PortRef.all.map { ref in
@@ -123,7 +123,7 @@ enum PortTable {
         selectable = false
       } else if let owner = status.owner {
         if owner.instanceId == thisInstance && thisInstance != 0 {
-          if let s = signal, owner.signal == s.rawValue {
+          if let s = signal, owner.signal == s {
             note = nil
           } else {
             note = signalTitle(owner.signal)

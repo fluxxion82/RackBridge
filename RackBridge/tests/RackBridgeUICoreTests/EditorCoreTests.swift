@@ -7,9 +7,14 @@ final class EditorCoreTests: XCTestCase {
   private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
 
   private func payload(label: String = "Clock", follows: Bool = true, clockPort: String? = "es5.gate1",
-                       trimMs: Double = -0.4) -> Data {
+                       trimMs: Double = -0.4, role: String = "clock", voice: VoiceSettings = VoiceSettings(),
+                       cv: CvSettings = CvSettings(), test: TestLevel? = nil) -> Data {
     var s = Snapshot()
     s.instanceId = 1
+    s.instance.role = role
+    s.instance.voice = voice
+    s.instance.cv = cv
+    s.test = test
     s.instance.label = label
     s.instance.labelFollowsTrack = follows
     s.instance.clock.clockPort = clockPort
@@ -105,10 +110,10 @@ final class EditorCoreTests: XCTestCase {
 
   func testCommandsAreRefusedWhileBusyAndPlainOnesGoOutAtOnce() {
     var c = ready()
-    XCTAssertEqual(c.send(.setPort(.run, "es5.gate2"), now: t0), [.send(.setPort(.run, "es5.gate2"))])
+    XCTAssertEqual(c.send(.setPort("run", "es5.gate2"), now: t0), [.send(.setPort("run", "es5.gate2"))])
     XCTAssertNil(c.busy)
     _ = c.send(.restart, now: t0)
-    XCTAssertEqual(c.send(.setPort(.run, "es5.gate3"), now: t0), [])
+    XCTAssertEqual(c.send(.setPort("run", "es5.gate3"), now: t0), [])
     XCTAssertEqual(c.send(.restart, now: t0), [])
     XCTAssertEqual(c.busy?.serial, 1)
   }
@@ -196,12 +201,87 @@ final class EditorCoreTests: XCTestCase {
 
   func testSetPortIsANoOpForTheChosenPort() {
     var none = EditorCore()
-    XCTAssertEqual(none.setPort(.clock, "es5.gate1", now: t0), [], "no snapshot yet")
+    XCTAssertEqual(none.setPort("clock", "es5.gate1", now: t0), [], "no snapshot yet")
     var c = ready()
-    XCTAssertEqual(c.setPort(.clock, "es5.gate1", now: t0), [])
-    XCTAssertEqual(c.setPort(.run, nil, now: t0), [])
-    XCTAssertEqual(c.setPort(.clock, nil, now: t0), [.send(.setPort(.clock, nil))])
-    XCTAssertEqual(c.setPort(.run, "es5.gate2", now: t0), [.send(.setPort(.run, "es5.gate2"))])
+    XCTAssertEqual(c.setPort("clock", "es5.gate1", now: t0), [])
+    XCTAssertEqual(c.setPort("run", nil, now: t0), [])
+    XCTAssertEqual(c.setPort("clock", nil, now: t0), [.send(.setPort("clock", nil))])
+    XCTAssertEqual(c.setPort("run", "es5.gate2", now: t0), [.send(.setPort("run", "es5.gate2"))])
+  }
+
+  func testSetPortKnowsEveryRolesPorts() {
+    var v = VoiceSettings()
+    v.slots[1].gatePort = "es5.gate4"
+    var cv = CvSettings()
+    cv.slots[7].port = "es8.out8"
+    var c = EditorCore()
+    _ = c.receive(payload(voice: v, cv: cv))
+    XCTAssertEqual(c.setPort("gate2", "es5.gate4", now: t0), [], "already chosen")
+    XCTAssertEqual(c.setPort("cv8", "es8.out8", now: t0), [])
+    XCTAssertEqual(c.setPort("cv8", nil, now: t0), [.send(.setPort("cv8", nil))])
+    XCTAssertEqual(c.setPort("pitch1", "es8.out1", now: t0), [.send(.setPort("pitch1", "es8.out1"))])
+    XCTAssertEqual(c.setPort("bogus", "es8.out1", now: t0), [], "an unknown signal sends nothing")
+  }
+
+  func testSetRoleIsANoOpForTheActiveRole() {
+    var c = ready()
+    XCTAssertEqual(c.setRole("clock", now: t0), [])
+    XCTAssertEqual(c.setRole("voice", now: t0), [.send(.setRole("voice"))])
+    XCTAssertEqual(c.setRole("bogus", now: t0), [])
+  }
+
+  func testSetVoiceSendsOnlyWhatChanges() {
+    var v = VoiceSettings()
+    v.mode = "poly"
+    v.voices = 2
+    var c = EditorCore()
+    _ = c.receive(payload(voice: v))
+    XCTAssertEqual(c.setVoice(mode: "poly", legato: false, voices: 2, velocityRange: "5v", modSource: "modwheel", now: t0), [])
+    XCTAssertEqual(c.setVoice(mode: "mono", legato: nil, voices: 2, velocityRange: nil, modSource: nil, now: t0),
+                   [.send(.setVoice(mode: "mono", legato: nil, voices: nil, velocityRange: nil, modSource: nil))])
+    XCTAssertEqual(c.setVoice(mode: nil, legato: true, voices: 4, velocityRange: "8v", modSource: "aftertouch", now: t0),
+                   [.send(.setVoice(mode: nil, legato: true, voices: 4, velocityRange: "8v", modSource: "aftertouch"))])
+    XCTAssertEqual(c.setVoice(mode: nil, legato: nil, voices: 7, velocityRange: nil, modSource: nil, now: t0), [], "out of 1...4")
+  }
+
+  func testSetTableAndCvSlotRules() {
+    var v = VoiceSettings()
+    v.slots[0].table = "A"
+    var cv = CvSettings()
+    cv.slots[2].range = "pm10"
+    cv.slots[2].slewMs = 250
+    var c = EditorCore()
+    _ = c.receive(payload(voice: v, cv: cv))
+    XCTAssertEqual(c.setTable(voice: 1, name: "A", now: t0), [])
+    XCTAssertEqual(c.setTable(voice: 1, name: "", now: t0), [.send(.setTable(voice: 1, name: ""))])
+    XCTAssertEqual(c.setTable(voice: 5, name: "", now: t0), [])
+    XCTAssertEqual(c.setCvSlot(slot: 3, range: "pm10", slewMs: 250, now: t0), [])
+    XCTAssertEqual(c.setCvSlot(slot: 3, range: "pm10", slewMs: 10, now: t0), [.send(.setCvSlot(slot: 3, range: nil, slewMs: 10))])
+    XCTAssertEqual(c.setCvSlot(slot: 3, range: "0to5", slewMs: nil, now: t0), [.send(.setCvSlot(slot: 3, range: "0to5", slewMs: nil))])
+    XCTAssertEqual(c.setCvSlot(slot: 9, range: "0to5", slewMs: nil, now: t0), [])
+  }
+
+  func testTestLevelRules() {
+    var c = ready()
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [.send(.testLevel(out: 2, volts: 5))])
+    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5)))
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "already armed")
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: -5, now: t0), [.send(.testLevel(out: 2, volts: -5))])
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: 5, now: t0), [.send(.testLevel(out: 3, volts: 5))], "another output re-arms")
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))])
+    _ = c.receive(payload())
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [], "already off")
+    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5, pending: true)))
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))], "a pending level is armed: leaving the page releases it")
+    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "the plug-in retries a pending level itself")
+  }
+
+  func testApplyOutputTrimIsRestartingAndSkipsTheConfigsValues() {
+    var c = ready()
+    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1, offset: 0, now: t0), [], "the config's values")
+    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1.02, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertEqual(c.busy?.text, "Applying the output trim…")
+    XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.02, offset: 0)))
   }
 
   func testApplyTrimRules() {

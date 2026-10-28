@@ -70,12 +70,12 @@ struct PortPicker: View {
     let chosen = snapshot.instance.clock[signal]
     let rows = PortTable.pickerRows(
       PortTable.rows(ports: snapshot.ports, thisInstance: snapshot.instanceId,
-                     es5Enabled: snapshot.config.es5Enabled, signal: signal),
+                     es5Enabled: snapshot.config.es5Enabled, signal: signal.rawValue),
       selected: chosen)
     let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id) } ?? "None"
     LabeledContent(signal.title) {
       Menu(current) {
-        Button { state.setPort(signal, nil) } label: { choiceLabel("None", marked: chosen == nil) }
+        Button { state.setPort(signal.rawValue, nil) } label: { choiceLabel("None", marked: chosen == nil) }
         let gates = rows.filter { $0.kind == .es5Gate }
         if !gates.isEmpty {
           Section("ES-5 gates") { items(gates, chosen: chosen) }
@@ -90,7 +90,7 @@ struct PortPicker: View {
 
   private func items(_ rows: [PortRow], chosen: String?) -> some View {
     ForEach(rows) { row in
-      Button { state.setPort(signal, row.id) } label: { choiceLabel(row.title, marked: row.id == chosen) }
+      Button { state.setPort(signal.rawValue, row.id) } label: { choiceLabel(row.title, marked: row.id == chosen) }
         .disabled(!row.selectable && row.id != chosen)
     }
   }

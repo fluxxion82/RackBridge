@@ -118,10 +118,77 @@ struct EditorCore: Equatable {
     return takeLabelDraft()
   }
 
-  /// Picks `port` for `signal`; nothing when it is already chosen or no snapshot arrived yet.
-  mutating func setPort(_ signal: ClockSignal, _ port: String?, now: Date) -> [Effect] {
-    guard let s = snapshot, s.instance.clock[signal] != port else { return [] }
+  /// Every signal id `setPort` takes (`Signal`): the Clock role's three, the Voice role's pitch and gate per voice
+  /// plus velocity and mod, the CV role's eight slots. Not `test` (the test level has its own command).
+  static let knownSignals: Set<String> = Set(
+    [Signal.clock, Signal.run, Signal.reset, Signal.velocity, Signal.mod]
+      + (1...VoiceSettings.maxVoices).flatMap { [Signal.pitch($0), Signal.gate($0)] }
+      + (1...CvSettings.slotCount).map { Signal.cv($0) })
+
+  /// Picks `port` for `signal` (a `Signal` id); nothing when it is already chosen, the signal is not one the
+  /// plug-in knows, or no snapshot arrived yet.
+  mutating func setPort(_ signal: String, _ port: String?, now: Date) -> [Effect] {
+    // `port(for:)` is nil both for "none chosen" and for an unknown id: the known set tells them apart.
+    guard let s = snapshot, Self.knownSignals.contains(signal), s.instance.port(for: signal) != port else { return [] }
     return send(.setPort(signal, port), now: now)
+  }
+
+  /// Switches the instance's role (`Choices.roles`); nothing for the active role or an unknown id.
+  mutating func setRole(_ role: String, now: Date) -> [Effect] {
+    guard let s = snapshot, Choices.roles.contains(where: { $0.id == role }), s.instance.role != role else { return [] }
+    return send(.setRole(role), now: now)
+  }
+
+  /// Sends the keys that differ from the snapshot's voice settings; nothing when none do or `voices` is out of 1...4.
+  mutating func setVoice(mode: String?, legato: Bool?, voices: Int?, velocityRange: String?, modSource: String?,
+                         now: Date) -> [Effect] {
+    guard let s = snapshot else { return [] }
+    if let v = voices, !(1...4).contains(v) { return [] }
+    let v = s.instance.voice
+    let cmd = EditorCommand.setVoice(mode: mode != v.mode ? mode : nil,
+                                     legato: legato != v.legato ? legato : nil,
+                                     voices: voices != v.voices ? voices : nil,
+                                     velocityRange: velocityRange != v.velocityRange ? velocityRange : nil,
+                                     modSource: modSource != v.modSource ? modSource : nil)
+    if case .setVoice(nil, nil, nil, nil, nil) = cmd { return [] }
+    return send(cmd, now: now)
+  }
+
+  /// Picks voice `voice`'s (1...4) calibration table ("" = Linear); nothing when it already holds `name`. The
+  /// plug-in refuses an invalid name and stores a valid one the library does not list.
+  mutating func setTable(voice: Int, name: String, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...4).contains(voice), s.instance.voice.slots[voice - 1].table != name else { return [] }
+    return send(.setTable(voice: voice, name: name), now: now)
+  }
+
+  /// Sends the range and slew of CV slot `slot` (1...8) that differ from the snapshot's (a non-finite slew is 0);
+  /// nothing when neither does.
+  mutating func setCvSlot(slot: Int, range: String?, slewMs: Double?, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...8).contains(slot) else { return [] }
+    let c = s.instance.cv.slots[slot - 1]
+    let r = range != c.range ? range : nil
+    let m = slewMs.map { $0.isFinite ? $0 : 0 }
+    let sl = m != c.slewMs ? m : nil
+    if r == nil && sl == nil { return [] }
+    return send(.setCvSlot(slot: slot, range: r, slewMs: sl), now: now)
+  }
+
+  /// Arms (or re-aims) the test level, or turns it off; nothing when the snapshot already shows that.
+  mutating func setTestLevel(out: Int, volts: Double?, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...8).contains(out) else { return [] }
+    if let v = volts {
+      if let t = s.test, t.out == out, t.volts == v { return [] }
+    } else if s.test == nil {
+      return []
+    }
+    return send(.testLevel(out: out, volts: volts), now: now)
+  }
+
+  /// A restarting command; nothing when the config already holds these values.
+  mutating func applyOutputTrim(out: Int, scale: Double, offset: Double, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...8).contains(out), scale.isFinite, offset.isFinite else { return [] }
+    if s.config.es8OutScale[out - 1] == scale && s.config.es8OutOffset[out - 1] == offset { return [] }
+    return send(.setOutputTrim(out: out, scale: scale, offset: offset), now: now)
   }
 
   /// Applies the trim draft; nothing when there is none or it equals the config's trim (the draft is dropped),

@@ -59,6 +59,56 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(ClockRateNames.fallback.count, 6)
   }
 
+  func testOctaveScale() {
+    let s = ParamScale.octave
+    XCTAssertEqual(s.value(fromNormalized: 0), -4)
+    XCTAssertEqual(s.value(fromNormalized: 1), 4)
+    XCTAssertEqual(s.value(fromNormalized: 0.5), 0)   // the default
+    XCTAssertEqual(s.normalized(-4), 0)
+    XCTAssertEqual(s.normalized(4), 1)
+    XCTAssertEqual(s.normalized(0), 0.5, accuracy: 1e-12)
+    XCTAssertEqual(s.value(fromNormalized: s.normalized(3)), 3)
+    XCTAssertEqual(s.constrain(2.4), 2)
+    XCTAssertEqual(s.constrain(9), 4)
+  }
+
+  func testFineScale() {
+    let s = ParamScale.fine
+    XCTAssertEqual(s.value(fromNormalized: 0), -100)
+    XCTAssertEqual(s.value(fromNormalized: 1), 100)
+    XCTAssertEqual(s.value(fromNormalized: 0.5), 0)   // the default
+    XCTAssertEqual(s.normalized(-100), 0)
+    XCTAssertEqual(s.normalized(100), 1)
+    XCTAssertEqual(s.normalized(0), 0.5, accuracy: 1e-12)
+    XCTAssertEqual(s.value(fromNormalized: s.normalized(-37)), -37, accuracy: 1e-9)
+    XCTAssertEqual(s.constrain(12.6), 13)
+  }
+
+  func testBendRangeScale() {
+    let s = ParamScale.bendRange
+    XCTAssertEqual(s.value(fromNormalized: 0), 0)
+    XCTAssertEqual(s.value(fromNormalized: 1), 24)
+    XCTAssertEqual(s.value(fromNormalized: 2.0 / 24.0), 2, accuracy: 1e-9)   // the default
+    XCTAssertEqual(s.normalized(0), 0)
+    XCTAssertEqual(s.normalized(24), 1)
+    XCTAssertEqual(s.normalized(2), 2.0 / 24.0, accuracy: 1e-12)
+    XCTAssertEqual(s.value(fromNormalized: s.normalized(12)), 12, accuracy: 1e-9)
+    XCTAssertEqual(s.constrain(-3), 0)
+  }
+
+  func testCvPercentScale() {
+    let s = ParamScale.cvPercent
+    XCTAssertEqual(s.value(fromNormalized: 0), 0)   // the default
+    XCTAssertEqual(s.value(fromNormalized: 1), 100)
+    XCTAssertEqual(s.normalized(0), 0)
+    XCTAssertEqual(s.normalized(100), 1)
+    XCTAssertEqual(s.value(fromNormalized: s.normalized(37.5)), 37.5, accuracy: 1e-9)
+    XCTAssertEqual(s.value(fromNormalized: 0.375), 37.5, accuracy: 1e-9)
+    XCTAssertEqual(s.constrain(37.54), 37.5, accuracy: 1e-9)
+    XCTAssertEqual(s.constrain(101), 100)
+    XCTAssertEqual(s.value(fromNormalized: .nan), 0)
+  }
+
   func testDeviceChoiceMatchesLikeTheBridge() {
     let devices = ["MacBook Pro Speakers", "Clarett 8Pre"]
     let (opts, sel) = DeviceChoice.options(devices: devices, configured: "clarett")

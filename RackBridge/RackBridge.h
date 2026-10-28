@@ -46,13 +46,17 @@ public:
   void OnIdle() override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
 
-  // Versioned state chunk: u8 version, i32 payload length, instance-state JSON, then iPlug2's params.
+  // Versioned state chunk: u8 version, i32 payload length, instance-state JSON, then iPlug2's params (as many
+  // doubles as the version implies: ParamsInChunk).
   bool SerializeState(IByteChunk& chunk) const override;
   int UnserializeState(const IByteChunk& chunk, int startPos) override;
 
 private:
   using Ports = std::array<std::optional<rackbridge::PortId>, 3>;   // clock, run, reset
-  static constexpr uint8_t kStateVersion = 1;
+  // Version 1 (M1): two parameter doubles (rate, pulse width). Version 2: all kNumParams.
+  static constexpr uint8_t kStateVersion = 2;
+  // The parameter doubles a chunk of this version carries: 2 for version 1, kNumParams for 2, -1 for an unknown one.
+  static int ParamsInChunk(uint8_t version);
 
   // Main thread. Dedupe the chosen ports (clock, run, reset), claim them in the registry, push ClockPorts.
   // false when the push failed (ring full): OnIdle retries.

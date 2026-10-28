@@ -154,8 +154,14 @@ const char* claimError(ClaimResult r)
 RackBridge::RackBridge(const InstanceInfo& info)
 : Plugin(info, MakeConfig(kNumParams, kNumPresets))
 {
-  GetParam(kParamRate)->InitEnum("Rate", 4, {"1/4", "1/8", "1/16", "1/32", "24 PPQN", "48 PPQN"});
-  GetParam(kParamPulseWidthMs)->InitDouble("Pulse width", 5.0, 1.0, 50.0, 0.1, "ms");
+  // The union of every role's parameters (iPlug2 fixes them at load), prefixed so Live's chooser reads well.
+  GetParam(kParamRate)->InitEnum("Clock: Rate", 4, {"1/4", "1/8", "1/16", "1/32", "24 PPQN", "48 PPQN"});
+  GetParam(kParamPulseWidthMs)->InitDouble("Clock: Pulse width", 5.0, 1.0, 50.0, 0.1, "ms");
+  GetParam(kParamOctave)->InitInt("Voice: Octave", 0, -4, 4);
+  GetParam(kParamFine)->InitDouble("Voice: Fine", 0.0, -100.0, 100.0, 1.0, "cents");
+  GetParam(kParamBendRange)->InitDouble("Voice: Bend range", 2.0, 0.0, 24.0, 1.0, "st");
+  for (int i = 0; i < 8; ++i)
+    GetParam(kParamCv1 + i)->InitDouble(("CV " + std::to_string(i + 1)).c_str(), 0.0, 0.0, 100.0, 0.1, "%");
   MakeDefaultPreset();
 
   mState.label = kDefaultLabel;
@@ -795,6 +801,16 @@ bool RackBridge::SerializeState(IByteChunk& chunk) const
   return SerializeParams(chunk);
 }
 
+int RackBridge::ParamsInChunk(uint8_t version)
+{
+  switch (version)
+  {
+    case 1: return 2;   // M1: rate, pulse width
+    case 2: return kNumParams;
+    default: return -1;
+  }
+}
+
 int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 {
   // On malformed input return chunk.Size(), never -1: iPlug2's VST3 SetState seeks to the returned position
@@ -812,7 +828,10 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   if (pos < 0 || len < 0 || len > chunk.Size() - pos)
     return fail;
   const int trailer = pos + len;   // a rejected or unknown payload is skipped so the parameter trailer still lines up
-  if (int64_t(chunk.Size()) - int64_t(trailer) < int64_t(NParams()) * int64_t(sizeof(double)))
+  // A known version carries the doubles it implies; an unknown one is read as M1 did: as many as there are now.
+  const int known = ParamsInChunk(version);
+  const int nTrailer = known >= 0 ? known : NParams();
+  if (int64_t(chunk.Size()) - int64_t(trailer) < int64_t(nTrailer) * int64_t(sizeof(double)))
   {
     DBGMSG("RackBridge: state trailer truncated, keeping the current state\n");
     return fail;
@@ -821,7 +840,9 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   // Parse without committing.
   std::optional<InstanceState> loaded;
   bool follows = true;
-  if (version == kStateVersion)
+  // Versions 1 and 2 both carry an InstanceState JSON: instanceStateFromJson accepts both and normalises the
+  // version, so a v1 set keeps its ports and label and the next save writes v2.
+  if (known >= 0)
   {
     const std::string payload((const char*) chunk.GetData() + pos, (size_t) len);
     std::string error;
@@ -841,12 +862,31 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
       DBGMSG("RackBridge: state payload rejected, keeping the current state: %s\n", error.c_str());
   }
   else
-    DBGMSG("RackBridge: state version %d is not %d, keeping the current state\n", (int) version, (int) kStateVersion);
+    DBGMSG("RackBridge: state version %d is unknown (this build writes %d), keeping the current state\n", (int) version,
+           (int) kStateVersion);
 
-  // Commit: the trailer holds every parameter (checked above), so UnserializeParams cannot stop half way.
-  pos = UnserializeParams(chunk, trailer);
-  if (pos < 0)
-    return fail;   // unreachable after the length check; nothing of the instance state was committed
+  // Commit: the trailer holds the doubles the version implies (checked above), so UnserializeParams cannot stop half
+  // way. A version-1 trailer has two: they are read from a copy padded with the defaults of the parameters added
+  // since, which therefore reset, and the returned position is just past the chunk's own two.
+  if (known >= 0 && known < NParams())
+  {
+    IByteChunk padded;
+    padded.PutBytes(chunk.GetData() + trailer, known * (int) sizeof(double));
+    for (int i = known; i < NParams(); ++i)
+    {
+      const double v = GetParam(i)->GetDefault();
+      padded.Put(&v);
+    }
+    if (UnserializeParams(padded, 0) < 0)
+      return fail;   // unreachable: the copy holds every parameter
+    pos = trailer + known * (int) sizeof(double);
+  }
+  else
+  {
+    pos = UnserializeParams(chunk, trailer);
+    if (pos < 0)
+      return fail;   // unreachable after the length check; nothing of the instance state was committed
+  }
   if (loaded)
   {
     std::lock_guard<std::mutex> lock(mStateMutex);

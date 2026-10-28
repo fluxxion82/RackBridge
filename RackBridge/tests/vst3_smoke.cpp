@@ -1,11 +1,12 @@
 // VST3 host-interface smoke test for RackBridge (pattern: iPlug2/Examples/SynthLedRemote/tests/vst3_smoke.cpp).
-// Loads the built bundle without opening its UI, checks the parameter contract (2 own parameters plus the wrapper's 130 MIDI CC
-// parameters, no bypass) and the buses (an event input bus, which Live requires of an instrument), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
+// Loads the built bundle without opening its UI, checks the parameter contract (13 own parameters, the union of every role's, plus the wrapper's
+// 130 MIDI CC parameters, no bypass) and the buses (an event input bus, which Live requires of an instrument), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
 // entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
 // process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
-// not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state and loads edge-case states
-// (an unknown envelope version, legacy payloads without labelFollowsTrack, a valid envelope with a truncated
-// parameter trailer, a template-format state, random bytes). Run through run_vst3_smoke.sh, which sets
+// not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state (envelope version 2) and loads
+// edge-case states (an unknown envelope version, version-1 M1 chunks with two parameter doubles, legacy payloads
+// without labelFollowsTrack, a valid envelope with a truncated parameter trailer, a template-format state, random
+// bytes). Run through run_vst3_smoke.sh, which sets
 // RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
 // enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
 // Nothing here pumps the main run loop, so the plug-in's OnIdle (which would request the hardware) never runs.
@@ -71,6 +72,13 @@ static Stream stateOf(IComponent* c) {
   return s;
 }
 
+// A VST3 String128 (UTF-16) narrowed to ASCII: the parameter names are plain ASCII.
+static std::string narrow(const String128 s) {
+  std::string out;
+  for (int i = 0; i < 128 && s[i]; ++i) out += (char)s[i];
+  return out;
+}
+
 static bool contains(const std::vector<uint8>& bytes, const char* needle) {
   const std::string hay(bytes.begin(), bytes.end());
   return hay.find(needle) != std::string::npos;
@@ -104,19 +112,22 @@ int main(int argc, char** argv) {
   CHECK_HOST(component->queryInterface(IEditController::iid, (void**)&controller) == kResultOk);
   CHECK_HOST(component->queryInterface(IAudioProcessor::iid, (void**)&processor) == kResultOk);
 
-  // Parameters: Rate (enum, default 24 PPQN = index 4) and Pulse width (ms, default 5), then the 130 MIDI CC
+  // Parameters, the union of every role's (RackBridge-Shared.h): Clock: Rate (enum, default 24 PPQN = index 4),
+  // Clock: Pulse width (ms, default 5), Voice: Octave (0), Voice: Fine (0 cents), Voice: Bend range (2 st), CV 1 to
+  // CV 8 (0 %), then the 130 MIDI CC
   // parameters the iPlug2 VST3 wrapper adds with PLUG_DOES_MIDI_IN (128 CCs, channel aftertouch, pitch bend; one
   // channel). MIDI in is on because Live refuses an instrument VST3 without an event input bus.
   // kMIDICCParamStartIdx: iPlug2/IPlug/IPlugConstants.h, enum EVST3ParamIDs: kBypassParam = 65536,
   // kPresetParam = 65537, kMIDICCParamStartIdx = 65538.
   constexpr ParamID kMidiCCParamStartIdx = 65538;
-  constexpr int32 kOwnParams = 2;
+  constexpr int32 kOwnParams = 13;
   constexpr int32 kMidiCCParams = 130;
   const int32 paramCount = controller->getParameterCount();
   if (paramCount != kOwnParams + kMidiCCParams)
-    std::fprintf(stderr, "parameter count %d (expected %d: 2 own + %d MIDI CC)\n", paramCount, kOwnParams + kMidiCCParams, kMidiCCParams);
+    std::fprintf(stderr, "parameter count %d (expected %d: 13 own + %d MIDI CC)\n", paramCount, kOwnParams + kMidiCCParams, kMidiCCParams);
   CHECK_HOST(paramCount == kOwnParams + kMidiCCParams);
-  const double defaults[] = {4.0, 5.0};
+  const double defaults[] = {4.0, 5.0, 0.0, 0.0, 2.0, 0, 0, 0, 0, 0, 0, 0, 0};
+  static_assert(sizeof defaults / sizeof defaults[0] == kOwnParams);
   for (int32 i = 0; i < paramCount; ++i) {
     ParameterInfo info{};
     CHECK_HOST(controller->getParameterInfo(i, info) == kResultOk);
@@ -126,6 +137,19 @@ int main(int argc, char** argv) {
       CHECK_HOST(std::abs(controller->normalizedParamToPlain(info.id, info.defaultNormalizedValue) - defaults[i]) < 1e-6);
     } else {
       CHECK_HOST(info.id >= kMidiCCParamStartIdx);
+    }
+  }
+  // Names, prefixed by role so Live's parameter chooser reads well.
+  {
+    const char* names[] = {"Clock: Rate", "Clock: Pulse width", "Voice: Octave", "Voice: Fine", "Voice: Bend range",
+                           "CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8"};
+    static_assert(sizeof names / sizeof names[0] == kOwnParams);
+    for (int32 i = 0; i < kOwnParams; ++i) {
+      ParameterInfo info{};
+      CHECK_HOST(controller->getParameterInfo(i, info) == kResultOk);
+      if (narrow(info.title) != names[i])
+        std::fprintf(stderr, "parameter %d is named \"%s\" (expected \"%s\")\n", i, narrow(info.title).c_str(), names[i]);
+      CHECK_HOST(narrow(info.title) == names[i]);
     }
   }
 
@@ -208,9 +232,9 @@ int main(int argc, char** argv) {
   ctx.state &= ~ProcessContext::kPlaying;
   for (int block = 0; block < 8; ++block) runBlock();
 
-  // State: u8 version, i32 length, the instance JSON, the parameters, then the wrapper's bypass word.
+  // State: u8 version (2), i32 length, the instance JSON, the 13 parameters, then the wrapper's bypass word.
   Stream a = stateOf(component);
-  CHECK_HOST(a.bytes.size() > 6 && a.bytes[0] == 1);
+  CHECK_HOST(a.bytes.size() > 6 && a.bytes[0] == 2);
   CHECK_HOST(contains(a.bytes, "\"role\":\"clock\""));
   CHECK_HOST(contains(a.bytes, "\"label\":\"Clock\""));
   CHECK_HOST(contains(a.bytes, "\"labelFollowsTrack\":true"));
@@ -218,14 +242,23 @@ int main(int argc, char** argv) {
   Stream b = stateOf(component);
   CHECK_HOST(a.bytes == b.bytes);
 
-  // A changed parameter survives the round trip.
+  auto plainOf = [&](ParamID id) { return controller->normalizedParamToPlain(id, controller->getParamNormalized(id)); };
+  auto setPlain = [&](ParamID id, double v) {
+    CHECK_HOST(controller->setParamNormalized(id, controller->plainParamToNormalized(id, v)) == kResultOk);
+  };
+
+  // Changed parameters survive the round trip: one of M1's (Clock: Pulse width) and one added in v2 (CV 3).
   const double width = 12.5;
-  CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, width)) == kResultOk);
+  const double cv3 = 37.5;
+  setPlain(1, width);
+  setPlain(7, cv3);
   Stream changed = stateOf(component);
-  CHECK_HOST(changed.bytes != a.bytes);
-  CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, defaults[1])) == kResultOk);
+  CHECK_HOST(changed.bytes != a.bytes && changed.bytes[0] == 2);
+  setPlain(1, defaults[1]);
+  setPlain(7, defaults[7]);
   CHECK_HOST(component->setState(&changed) == kResultOk);
-  CHECK_HOST(std::abs(controller->normalizedParamToPlain(1, controller->getParamNormalized(1)) - width) < 1e-6);
+  CHECK_HOST(std::abs(plainOf(1) - width) < 1e-6);
+  CHECK_HOST(std::abs(plainOf(7) - cv3) < 1e-6);
   Stream again = stateOf(component);
   CHECK_HOST(again.bytes == changed.bytes);
 
@@ -245,28 +278,32 @@ int main(int argc, char** argv) {
   Stream restored = stateOf(component);
   CHECK_HOST(restored.bytes == a.bytes);
 
-  // An envelope of an unknown version (2) with a valid length: the payload is skipped, the parameters still load.
+  // An envelope of an unknown version (3) with a valid length: the payload is skipped, the parameters that are
+  // there (all 13) still load.
   {
-    Stream v2;
-    v2.bytes = changed.bytes;   // pulse width 12.5
-    v2.bytes[0] = 2;
-    CHECK_HOST(controller->setParamNormalized(1, controller->plainParamToNormalized(1, defaults[1])) == kResultOk);
-    CHECK_HOST(component->setState(&v2) == kResultOk);
-    CHECK_HOST(std::abs(controller->normalizedParamToPlain(1, controller->getParamNormalized(1)) - width) < 1e-6);
+    Stream v3;
+    v3.bytes = changed.bytes;   // pulse width 12.5, CV 3 37.5
+    v3.bytes[0] = 3;
+    setPlain(1, defaults[1]);
+    setPlain(7, defaults[7]);
+    CHECK_HOST(component->setState(&v3) == kResultOk);
+    CHECK_HOST(std::abs(plainOf(1) - width) < 1e-6);
+    CHECK_HOST(std::abs(plainOf(7) - cv3) < 1e-6);
     Stream after = stateOf(component);
     CHECK_HOST(contains(after.bytes, "\"label\":\"Clock\""));   // the instance state was kept, not replaced
   }
 
-  // Legacy payloads (saved before labelFollowsTrack): true when the label is the default "Clock", false otherwise;
-  // an explicit field wins.
-  auto envelope = [&](const std::string& payload) {
+  // Version-1 chunks (M1 sets): the JSON, then two parameter doubles (rate, pulse width). They load with their
+  // payload; the parameters added in v2 take their defaults. Legacy payloads (saved before labelFollowsTrack): true
+  // when the label is the default "Clock", false otherwise; an explicit field wins.
+  auto envelope = [&](const std::string& payload, double pulseWidth = 5.0) {
     Stream s;
     const uint8 version = 1;
     const int32 len = (int32)payload.size();
     s.write((void*)&version, 1);
     s.write((void*)&len, 4);
     s.write((void*)payload.data(), len);
-    const double params[] = {4.0, 5.0};
+    const double params[] = {4.0, pulseWidth};
     s.write((void*)params, (int32)sizeof params);
     const int32 bypass = 0;
     s.write((void*)&bypass, 4);
@@ -274,11 +311,22 @@ int main(int argc, char** argv) {
     return s;
   };
   {
+    setPlain(2, 3.0);    // Voice: Octave away from its default
+    setPlain(1, 20.0);   // and the pulse width away from the chunk's
     Stream drums = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":null,\"runPort\":null,\"resetPort\":null}}");
     CHECK_HOST(component->setState(&drums) == kResultOk);
+    CHECK_HOST(std::abs(plainOf(2) - defaults[2]) < 1e-6);   // not in a v1 chunk: back to its default
+    CHECK_HOST(std::abs(plainOf(1) - 5.0) < 1e-6);           // the chunk's
     Stream s = stateOf(component);
+    CHECK_HOST(s.bytes[0] == 2);                             // the next save writes v2
     CHECK_HOST(contains(s.bytes, "\"label\":\"Drums\""));
     CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
+    // A v1 set keeps its ports and its pulse width (M1 loaded the JSON of its own version only).
+    Stream v1Width = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":\"es5.gate1\",\"runPort\":null,\"resetPort\":null}}", 12.5);
+    CHECK_HOST(component->setState(&v1Width) == kResultOk);
+    CHECK_HOST(std::abs(plainOf(1) - 12.5) < 1e-6);
+    s = stateOf(component);
+    CHECK_HOST(s.bytes[0] == 2 && contains(s.bytes, "\"clockPort\":\"es5.gate1\""));
     Stream clock = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Clock\"}");
     CHECK_HOST(component->setState(&clock) == kResultOk);
     s = stateOf(component);
@@ -296,16 +344,17 @@ int main(int argc, char** argv) {
     CHECK_HOST(component->setState(&a) == kResultOk);
     const Stream before = stateOf(component);
     const std::string payload =
-        "{\"version\":1,\"role\":\"clock\",\"label\":\"Truncated\",\"labelFollowsTrack\":false,"
+        "{\"version\":2,\"role\":\"clock\",\"label\":\"Truncated\",\"labelFollowsTrack\":false,"
         "\"clock\":{\"clockPort\":\"es5.gate3\",\"runPort\":\"es5.gate4\",\"resetPort\":null}}";
-    for (int keep : {0, 4, 8, 12}) {   // no trailer, half a double, one of two doubles, one and a half
+    // no trailer, half a double, one of 13 doubles, one and a half, 12 of 13, twelve and a half
+    for (int keep : {0, 4, 8, 12, 96, 100}) {
       Stream cut;
-      const uint8 version = 1;
+      const uint8 version = 2;
       const int32 len = (int32)payload.size();
       cut.write((void*)&version, 1);
       cut.write((void*)&len, 4);
       cut.write((void*)payload.data(), len);
-      const double params[] = {0.0, 49.0};
+      const double params[13] = {0.0, 49.0, 4.0, 100.0, 24.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0};
       cut.write((void*)params, keep);
       cut.pos = 0;
       component->setState(&cut);   // kResultFalse or kResultOk: either way nothing may change

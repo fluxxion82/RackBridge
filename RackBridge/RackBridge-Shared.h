@@ -8,10 +8,15 @@
 
 static const int kNumPresets = 1;
 
-// Host parameters (the Clock role's; the VST3 wrapper adds nothing else while PLUG_DOES_MIDI_IN is 0).
-static const NSInteger kParamRate = 0;          // enum: 1/4, 1/8, 1/16, 1/32, 24 PPQN, 48 PPQN (default 24 PPQN)
-static const NSInteger kParamPulseWidthMs = 1;  // 1..50 ms (default 5)
-static const NSInteger kNumParams = 2;
+// Host parameters, the union of every role's (iPlug2 fixes them at load; names prefixed so Live's chooser reads well).
+// The VST3 wrapper adds its 130 MIDI CC parameters after these (PLUG_DOES_MIDI_IN).
+static const NSInteger kParamRate = 0;          // Clock: Rate (enum: 1/4, 1/8, 1/16, 1/32, 24 PPQN, 48 PPQN; default 24 PPQN)
+static const NSInteger kParamPulseWidthMs = 1;  // Clock: Pulse width 1..50 ms (default 5)
+static const NSInteger kParamOctave = 2;        // Voice: Octave -4..4 (default 0)
+static const NSInteger kParamFine = 3;          // Voice: Fine -100..100 cents (default 0)
+static const NSInteger kParamBendRange = 4;     // Voice: Bend range 0..24 semitones (default 2)
+static const NSInteger kParamCv1 = 5;           // CV 1 .. CV 8: 0..100 % (default 0); kParamCv1 + slot
+static const NSInteger kNumParams = 13;
 
 static const NSInteger kNoCtrlTag = -1;
 

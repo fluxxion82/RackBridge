@@ -1,8 +1,8 @@
 import Foundation
 
 /// A linear iPlug2 parameter as the editor sees it: iPlug2's Cocoa shim reports and accepts normalised values
-/// (`onParamChangeUI`, `sendParameterValueFromUI`), the views show plain ones. Both Clock-role parameters are
-/// linear (an enum and a double), so no shape is needed.
+/// (`onParamChangeUI`, `sendParameterValueFromUI`), the views show plain ones. Every parameter (RackBridge-Shared.h,
+/// the union of the roles') is linear (an enum, an int or a double), so no shape is needed.
 struct ParamScale: Equatable {
   var min: Double
   var max: Double
@@ -13,6 +13,14 @@ struct ParamScale: Equatable {
   static let rate = ParamScale(min: 0, max: 5, step: 1)
   /// kParamPulseWidthMs: 1..50 ms in 0.1 ms steps.
   static let pulseWidthMs = ParamScale(min: 1, max: 50, step: 0.1)
+  /// kParamOctave: InitInt -4..4.
+  static let octave = ParamScale(min: -4, max: 4, step: 1)
+  /// kParamFine: -100..100 cents in 1 cent steps.
+  static let fine = ParamScale(min: -100, max: 100, step: 1)
+  /// kParamBendRange: 0..24 semitones in 1 semitone steps.
+  static let bendRange = ParamScale(min: 0, max: 24, step: 1)
+  /// kParamCv1 ... kParamCv1 + 7: 0..100 % in 0.1 % steps.
+  static let cvPercent = ParamScale(min: 0, max: 100, step: 0.1)
 
   /// The plain value of a normalised one, snapped to `step` and clamped.
   func value(fromNormalized n: Double) -> Double {

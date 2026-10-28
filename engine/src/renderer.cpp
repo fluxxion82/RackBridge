@@ -33,7 +33,8 @@ static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
 
 bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
   if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
-  if (fenced(c)) { refused_.fetch_add(1, std::memory_order_relaxed); return false; }   // never enters the list, so never counted twice
+  if (c.type == CommandType::Silence) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }   // applied at the drain by the io thread, never queued
+  if (fenced(c)) { fenced_.fetch_add(1, std::memory_order_relaxed); return false; }   // never enters the list, so never counted twice
   pending_[nPending_++] = c;
   return true;
 }
@@ -68,6 +69,7 @@ void Renderer::dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLO
     if (o < 0 || !(mask & (1u << o))) continue;
     if (levelOwner_[size_t(o)] == e.id) { setGate(ports[i], false); levelOwner_[size_t(o)] = 0; }
     e.portFlags = uint8_t(e.portFlags & ~(1u << i));
+    e.revision = 0;   // the entry now drives fewer ports than that ClockPorts named: clockRevision() must not read as current
   }
   if (e.portFlags == 0) e.last = {};
 }
@@ -217,7 +219,7 @@ void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
 }
 
 bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
-  if (fenced(c)) { refused_.fetch_add(1, std::memory_order_relaxed); return false; }
+  if (fenced(c)) { fenced_.fetch_add(1, std::memory_order_relaxed); return false; }
   bool accepted = true;   // false: a Transport without a clock entry, or one the clock refused
   switch (c.type) {
     case CommandType::SetCv:
@@ -353,7 +355,8 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     for (int ch = 0; ch < nChans; ++ch) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
     return true;
   }
-  // Sort this buffer's commands by due time (n is small; insertion sort, no allocation). Control
+  // Sort this buffer's commands by due time: insertion sort, no allocation. The list holds up to kMaxPending (1024)
+  // commands: ~8 us when already sorted, up to ~0.9 ms at -O2 for a fully unsorted 1024 burst. Control
   // commands carry dueSample 0, so they always apply at frame 0 and never count as late.
   for (int i = 1; i < nPending_; ++i) {
     Command key = pending_[i]; int j = i - 1;
@@ -366,8 +369,8 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     while (next < nPending_ && pending_[next].dueSample <= s) {
       const Command& c = pending_[next];
       const bool late = c.dueSample < start;
-      if (late && isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
       const bool accepted = apply(c, s);
+      if (late && accepted && isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);   // a fenced command is not also late
       if (late && accepted && c.type == CommandType::Transport)
         lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // accepted implies a clock entry
       ++next;

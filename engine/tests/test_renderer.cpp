@@ -935,7 +935,8 @@ TEST_CASE("SetLease zeroes only the levels this instance still owns on the ports
   REQUIRE(r.queueCommand(stamped(cv({PortKind::Es8Out, 2}, 0.1f, 0), 1)));          // ours first ...
   Command takeover = cv({PortKind::Es8Out, 2}, 0.7f, 4); takeover.instanceId = 2;   // due at the second render's start: the successful push below is not late
   CHECK_FALSE(r.queueCommand(takeover));                                             // ... instance 2 cannot: out 2 is leased to us
-  CHECK(r.stats().refused == 1);
+  CHECK(r.stats().fenced == 1);
+  CHECK(r.stats().refused == 0);
   r.render(0, 4, b.ptrs.data(), kChans);
   CHECK(b.data[11][3] == 0.1f);
   lease.revision = 2; lease.portMask = 0;                                            // we give everything up
@@ -961,11 +962,11 @@ TEST_CASE("a command from an older grant is refused; SetLease drops the sender's
   CHECK(b.data[10][3] == 0.4f);
   CHECK_FALSE(r.queueCommand(stamped(cv({PortKind::Es8Out, 3}, 0.5f, 4), 1)));      // outside the lease
   CHECK_FALSE(r.queueCommand(stamped(cv({PortKind::Es8Out, 1}, 0.5f, 4), 7)));      // not the lease's revision
-  CHECK(r.stats().refused == 2);
+  CHECK(r.stats().fenced == 2);
   lease.revision = 2;                                                               // the same ports, a new grant (a signal moved)
   r.applyNow(lease);
   CHECK_FALSE(r.queueCommand(stamped(cv({PortKind::Es8Out, 1}, 0.5f, 4), 1)));      // a straggler of grant 1
-  CHECK(r.stats().refused == 3);
+  CHECK(r.stats().fenced == 3);
   REQUIRE(r.queueCommand(stamped(cv({PortKind::Es8Out, 1}, 0.6f, 4), 2)));
   Buf b2(60);
   r.render(4, 60, b2.ptrs.data(), kChans);
@@ -976,7 +977,8 @@ TEST_CASE("a command from an older grant is refused; SetLease drops the sender's
   r.dropInstance(1);                      // dropInstance (and reset()) frees the lease
   CHECK(r.leaseRevision(1) == 0);
   REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.3f, 64)));   // no lease, no fence (the M1 default)
-  CHECK(r.stats().refused == 3);
+  CHECK(r.stats().fenced == 3);
+  CHECK(r.stats().refused == 0);
 }
 
 TEST_CASE("a leased port is fenced against every other instance, leased or not; a clock port inside a lease needs the lease's revision") {
@@ -988,7 +990,8 @@ TEST_CASE("a leased port is fenced against every other instance, leased or not; 
   REQUIRE(r.queueCommand(gate({PortKind::Es5Gate, 2}, true, 0)));                   // a free port
   r.applyNow(clockPorts(1, 0b001, ClockRate::Ppqn24, {PortKind::Es5Gate, 1}));      // 2's port as a clock port: refused
   CHECK(r.clockCount() == 0);
-  CHECK(r.stats().refused == 2);
+  CHECK(r.stats().fenced == 2);
+  CHECK(r.stats().refused == 0);
   Command cp = clockPorts(2, 0b001, ClockRate::Ppqn24, {PortKind::Es5Gate, 1});
   r.applyNow(cp);                                                                   // revision 0 is not grant 5
   CHECK(r.clockCount() == 0);
@@ -1004,7 +1007,9 @@ TEST_CASE("a leased port is fenced against every other instance, leased or not; 
   REQUIRE(r.queueCommand(transport(2, 0.0, true, 0)));
   r.render(0, 10, b.ptrs.data(), kChans);
   CHECK((gatesOf(b.data[16][9]) & 0x01) == 0);
-  CHECK(r.stats().refused == 3);
+  CHECK(r.clockRevision(2) == 0);         // the entry drives fewer ports now: its revision no longer reads as current
+  CHECK(r.stats().fenced == 3);
+  CHECK(r.stats().refused == 0);
 }
 
 TEST_CASE("a flags-0 ClockPorts needs the sender's current grant too: a stale release does not free a newer entry") {
@@ -1018,7 +1023,8 @@ TEST_CASE("a flags-0 ClockPorts needs the sender's current grant too: a stale re
   Command stale = clockPorts(1, 0); stale.revision = 2;   // a release built from the previous grant (the render ring may hold one across a grant change)
   r.applyNow(stale);
   CHECK(r.clockCount() == 1);
-  CHECK(r.stats().refused == 1);
+  CHECK(r.stats().fenced == 1);
+  CHECK(r.stats().refused == 0);
   stale.revision = 3;
   r.applyNow(stale);
   CHECK(r.clockCount() == 0);
@@ -1046,4 +1052,70 @@ TEST_CASE("the pending list holds 1024 commands") {
   for (int i = 0; i < 1100; ++i) if (r.queueCommand(cv({PortKind::Es8Out, 1}, 0.1f, 10000))) ++accepted;
   CHECK(accepted == 1024);
   CHECK(r.stats().dropped == 76);
+}
+
+TEST_CASE("a late command the leases fence at apply time is counted as fenced only, not as late") {
+  Renderer r; setup(r);
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.4f, 0)));              // instance 1, unleased: accepted, due before the buffer
+  Command lease; lease.type = CommandType::SetLease; lease.instanceId = 2; lease.revision = 1;
+  lease.portMask = uint16_t(1u << portOrdinal({PortKind::Es8Out, 1}));
+  r.applyNow(lease);                                                        // now out 1 is leased to instance 2
+  Buf b(4);
+  r.render(100, 4, b.ptrs.data(), kChans);
+  CHECK(r.stats().fenced == 1);
+  CHECK(r.stats().late == 0);
+  CHECK(b.data[10][3] == 0.f);
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 2}, 0.4f, 0)));              // a free port: late and accepted
+  r.render(104, 4, b.ptrs.data(), kChans);
+  CHECK(r.stats().late == 1);
+  CHECK(r.stats().fenced == 1);
+}
+
+TEST_CASE("queueCommand refuses a Silence and counts it dropped") {
+  Renderer r; setup(r);
+  Command s; s.type = CommandType::Silence; s.instanceId = 1;
+  CHECK_FALSE(r.queueCommand(s));
+  CHECK(r.stats().dropped == 1);
+  CHECK(r.stats().refused == 0);
+  CHECK(r.stats().fenced == 0);
+}
+
+TEST_CASE("reset() forgets leases and clock entries: an old revision on an unleased port is accepted again") {
+  Renderer r; setup(r);
+  Command lease; lease.type = CommandType::SetLease; lease.instanceId = 1; lease.revision = 4;
+  lease.portMask = uint16_t((1u << portOrdinal({PortKind::Es8Out, 1})) | (1u << portOrdinal({PortKind::Es5Gate, 1})));
+  r.applyNow(lease);
+  Command cp = clockPorts(1, 0b001, ClockRate::Ppqn24, {PortKind::Es5Gate, 1}); cp.revision = 4;
+  r.applyNow(cp);
+  CHECK(r.leaseRevision(1) == 4);
+  CHECK(r.clockCount() == 1);
+  CHECK_FALSE(r.queueCommand(stamped(cv({PortKind::Es8Out, 3}, 0.2f, 0), 4)));   // outside the lease
+  CHECK(r.stats().fenced == 1);
+  r.reset();
+  CHECK(r.leaseRevision(1) == 0);
+  CHECK(r.clockCount() == 0);
+  CHECK(r.clockRevision(1) == 0);
+  REQUIRE(r.queueCommand(stamped(cv({PortKind::Es8Out, 3}, 0.2f, 0), 4)));       // no lease any more: the M1 behaviour
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[12][3] == 0.2f);
+}
+
+TEST_CASE("a partial shrink of a lease keeps the level on the port that stays and zeroes the one that leaves") {
+  Renderer r; setup(r);
+  Command lease; lease.type = CommandType::SetLease; lease.instanceId = 1; lease.revision = 1;
+  lease.portMask = uint16_t((1u << portOrdinal({PortKind::Es8Out, 1})) | (1u << portOrdinal({PortKind::Es8Out, 2})));
+  r.applyNow(lease);
+  REQUIRE(r.queueCommand(stamped(cv({PortKind::Es8Out, 1}, 0.4f, 0), 1)));
+  REQUIRE(r.queueCommand(stamped(cv({PortKind::Es8Out, 2}, 0.6f, 0), 1)));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][3] == 0.4f);
+  CHECK(b.data[11][3] == 0.6f);
+  lease.revision = 2; lease.portMask = uint16_t(1u << portOrdinal({PortKind::Es8Out, 1}));
+  r.applyNow(lease);
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == 0.4f);          // stays
+  CHECK(b2.data[11][0] == 0.f);           // left the lease: zeroed
 }

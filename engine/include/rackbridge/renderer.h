@@ -21,8 +21,9 @@ namespace rackbridge {
 //   any thread:                   setSilenced(), stats(), clockCount()
 //
 // Levels (design §3.2). Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
-// and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps),
-// (in double: a float accumulator drifts over a long slew) and every rendered frame moves the level toward the target by at most one step. SetGate on an ES-8 output sets
+// and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps).
+// Level and step are doubles, because a float accumulator drifts over a long slew. Every rendered frame moves the
+// level toward the target by at most one step. SetGate on an ES-8 output sets
 // the level to 0.5 or 0 at once, no slew. writeFrame() writes clamp(level * scale[i] + offset[i], -1, 1)
 // (HardwareMap::es8OutScale/Offset) unless the level is raw (SetCv with kSetCvRaw: a calibration fraction, written
 // as is); ES-8 out 7 carries the ES-5 word untrimmed while the ES-5 is enabled. A SetGate with kSetGateRetrigger
@@ -40,26 +41,27 @@ public:
   //              [dueSample, start) fire late at frame 0; later ticks land correctly. In the plug-in a late
   //              anchor means our IOProc ran before the host's: a diagnostic, not an error. Control commands
   //              (dueSample 0) are not Transports and never count.
-  // refused:     ClockPorts commands refused because a flagged port is already a port of another instance's live clock
-  //              entry (the registry prevents this between well-behaved instances; a stale claim can still race it),
-  //              and SetCv/SetGate/ClockPorts refused by a lease (command.h): the port is leased to another instance,
-  //              or the sender's own grant is not the one the command was built from (a straggler of older settings).
-  struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; uint32_t refused{0}; };
+  // refused:     ClockPorts refused because a flagged port already drives another instance's live clock (the registry
+  //              prevents this between well-behaved instances; a stale claim can still race it). A problem.
+  // fenced:      SetCv/SetGate/ClockPorts the leases refuse (command.h): the port is leased to another instance, or the
+  //              sender's own grant is not the one the command was built from. Routine: after every new grant the
+  //              commands built from the previous settings are fenced until main pushes new settings.
+  struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; uint32_t refused{0}; uint32_t fenced{0}; };
 
   Renderer();
   void setHardwareMap(const HardwareMap& m);
   void setSampleRate(double sr);               // the device's rate: beats, pulse widths, slews and the retrigger gap are counted in its frames.
                                                // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
-  // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53).
+  // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53). queueCommand also drops
+  // a Silence (the io thread applies it at the drain, through silenceInstance).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock entry
   // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
   // its CV levels hold (a slew in flight freezes where it is), its clock entry (ports, config) stays, and it keeps
-  // owning its ports. IoCore calls it every
-  // cycle for a suspended slot, next to holdTransports(): an export never leaves a gate stuck high and never
-  // changes a CV level. Any single thread that may call dropInstance().
+  // owning its ports. IoCore calls it every cycle for a suspended slot, next to holdTransports(): an export never
+  // leaves a gate stuck high and never changes a CV level. Any single thread that may call dropInstance().
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
@@ -74,14 +76,17 @@ public:
     dropped_.store(0, std::memory_order_relaxed);
     lateAnchors_.store(0, std::memory_order_relaxed);
     refused_.store(0, std::memory_order_relaxed);
+    fenced_.store(0, std::memory_order_relaxed);
   }
   Stats stats() const noexcept {
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed),
-                 refused_.load(std::memory_order_relaxed)};
+                 refused_.load(std::memory_order_relaxed), fenced_.load(std::memory_order_relaxed)};
   }
   int clockCount() const noexcept { return int(clockCountPublished_.load(std::memory_order_relaxed)); }   // live clock entries
   // io thread only (IoCore publishes both per slot after each drain): the revision of the instance's lease, 0 without
-  // one; the revision of the last ClockPorts its clock entry accepted, 0 without an entry.
+  // one; the revision of the last ClockPorts its clock entry accepted, 0 without an entry. Revision 0 means "no grant":
+  // the plug-in's first grant is 2 (mClaimRevision starts at 1), so a real grant is never 0 (a SetLease with revision 0
+  // is not refused, by convention only).
   uint32_t leaseRevision(uint32_t id) const noexcept RB_NONBLOCKING;
   uint32_t clockRevision(uint32_t id) const noexcept RB_NONBLOCKING;
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
@@ -141,7 +146,7 @@ private:
   std::array<Lease, kMaxClocks> leases_{};
   int64_t livenessFrames_{12000};     // per clock entry
   std::atomic<bool> silenced_{false};
-  std::atomic<uint32_t> late_{0}, dropped_{0}, lateAnchors_{0}, refused_{0};
+  std::atomic<uint32_t> late_{0}, dropped_{0}, lateAnchors_{0}, refused_{0}, fenced_{0};
   std::atomic<uint32_t> clockCountPublished_{0};
 };
 

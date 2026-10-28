@@ -358,7 +358,9 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(sentinelHeld == 3);
   CHECK(sentinelArrived == 1);
   CHECK(countAfterSteal == 1);
-  CHECK(refusedAfterSteal == refusedBeforeSteal + 1);
+  CHECK(refusedAfterSteal == refusedBeforeSteal + 1);   // no leases here: the steal is a clock-port collision
+  CHECK(r.stats().refused == 1);
+  CHECK(r.stats().fenced == 0);
   CHECK(countAfterNonOwnerRelease == 1);
   CHECK(countAfterRelease == 0);
   CHECK(countAfterReclaim == 1);

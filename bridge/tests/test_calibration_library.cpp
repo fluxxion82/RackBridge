@@ -1,12 +1,15 @@
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/calibration_library.h"
+#include "rackbridge/bridge/config_store.h"
 #include "rackbridge/calibration_format.h"
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
-#include <unistd.h>   // mkdtemp
+#include <sys/stat.h>
+#include <unistd.h>   // mkdtemp, truncate
 #include <vector>
 using namespace rackbridge;
 using namespace rackbridge::bridge;
@@ -70,6 +73,13 @@ TEST_CASE("calibration library: names are validated, an existing name is refused
   CHECK(!CalibrationLibrary::validName(std::string("a\0b", 3)));
   CHECK(!CalibrationLibrary::validName("\tlead"));
   CHECK(!CalibrationLibrary::validName("cr\r"));
+  for (const char* ctl : {"a\tb", "a\x1b" "b", "a\x7f" "b", "a\x01", "a\x1f" "b"}) {
+    CAPTURE(ctl);
+    CHECK(!CalibrationLibrary::validName(ctl));
+    CHECK(!lib.import(src, ctl, err));
+  }
+  CHECK(CalibrationLibrary::validName("a b"));
+  CHECK(CalibrationLibrary::validName("caf\xc3\xa9"));   // UTF-8 bytes are above 0x7F: allowed
   CHECK(!CalibrationLibrary::validName(std::string(65, 'a')));
   CHECK(CalibrationLibrary::validName(std::string(64, 'a')));
   CHECK(CalibrationLibrary::validName("Cwejman VCO-6 (green)"));
@@ -108,6 +118,21 @@ TEST_CASE("calibration library: import refuses a file with fewer than two calibr
   std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("calibration library: load and remove validate the name before touching a path") {
+  const auto dir = fresh("rb-cal");
+  std::filesystem::create_directories(dir / "lib");
+  spit(dir / "victim.txt", kSw);   // "../victim" from lib/ would reach it
+  CalibrationLibrary lib(dir / "lib");
+  std::string err;
+  CHECK(!lib.remove("../victim", err));
+  CHECK(err.find("invalid table name") != std::string::npos);
+  CHECK(std::filesystem::exists(dir / "victim.txt"));
+  err.clear();
+  CHECK(!lib.load("../victim", err));
+  CHECK(err.find("invalid table name") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("calibration library: rescan lists files copied by hand, sorted; load reports a missing or unparsable table") {
   const auto dir = fresh("rb-cal");
   CalibrationLibrary lib(dir);
@@ -125,6 +150,84 @@ TEST_CASE("calibration library: rescan lists files copied by hand, sorted; load 
   CHECK(lib.names().size() == 3);
   CHECK(!lib.load("broken", err));
   CHECK(err.find("header") != std::string::npos);
+  // A hand-copied one-note file is listed, but load refuses it exactly as import does.
+  spit(dir / "one.txt", "Silent Way Calibration Data\nversion: 1\n60 0.00000000\n");
+  lib.rescan();
+  const auto names = lib.names();
+  CHECK(std::find(names.begin(), names.end(), "one") != names.end());
+  err.clear();
+  CHECK(!lib.load("one", err));
+  CHECK(err.find("1 calibrated note") != std::string::npos);
+  CHECK(err.find("at least 2") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: rescan matches .txt without case; remove takes only files; load clears error; size cap") {
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir);
+  spit(dir / "Up.TXT", kSw);
+  spit(dir / "ok.txt", kSw);
+  std::filesystem::create_directory(dir / "dirt.txt");
+  lib.rescan();
+  CHECK(lib.names() == std::vector<std::string>{"Up", "ok"});   // the directory is not listed
+  std::string err = "stale";
+  CHECK(lib.load("ok", err));
+  CHECK(err.empty());
+  CHECK(!lib.remove("dirt", err));
+  CHECK(err.find("no such table") != std::string::npos);
+  CHECK(std::filesystem::is_directory(dir / "dirt.txt"));
+  CHECK(lib.remove("ok", err));
+  CHECK(err.empty());
+  // A file one byte over 1 MiB (sparse, so cheap) is refused before it is read, by load and by import.
+  const auto big = dir / "big.txt";
+  spit(big, kSw);
+  REQUIRE(truncate(big.c_str(), (1 << 20) + 1) == 0);
+  CHECK(!lib.load("big", err));
+  CHECK(err.find("big.txt: too large") != std::string::npos);
+  CalibrationLibrary other(dir / "other");
+  CHECK(!other.import(big, "big", err));
+  CHECK(err.find("big.txt: too large") != std::string::npos);
+  REQUIRE(truncate(big.c_str(), 1 << 20) == 0);   // exactly 1 MiB passes the cap (then fails to parse: NULs after the table)
+  CHECK(!lib.load("big", err));
+  CHECK(err.find("too large") == std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: rescan keeps the last listing when the directory cannot be read") {
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir);
+  spit(dir / "a.txt", kSw);
+  std::string err;
+  REQUIRE(lib.rescan(err));
+  CHECK(err.empty());
+  REQUIRE(lib.names() == std::vector<std::string>{"a"});
+  REQUIRE(chmod(dir.c_str(), 0000) == 0);   // opendir fails with EACCES, not ENOENT
+  const bool ok = lib.rescan(err);
+  chmod(dir.c_str(), 0755);
+  CHECK(!ok);
+  CHECK(err.find("cannot read") != std::string::npos);
+  CHECK(lib.names() == std::vector<std::string>{"a"});
+  CalibrationLibrary missing(dir / "absent");
+  CHECK(missing.rescan(err));   // ENOENT is not a failure
+  CHECK(err.empty());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: import into an unwritable directory fails and leaves it empty") {
+  const auto dir = fresh("rb-cal");
+  const auto src = dir / "source.txt";
+  spit(src, kSw);
+  const auto lib = dir / "lib";
+  std::filesystem::create_directories(lib);
+  CalibrationLibrary cl(lib);
+  std::string err;
+  REQUIRE(chmod(lib.c_str(), 0555) == 0);
+  const bool ok = cl.import(src, "x", err);
+  chmod(lib.c_str(), 0755);
+  CHECK(!ok);
+  CHECK(err.find("cannot write") != std::string::npos);
+  CHECK(cl.names().empty());
+  CHECK(std::filesystem::is_empty(lib));
   std::filesystem::remove_all(dir);
 }
 
@@ -157,5 +260,5 @@ TEST_CASE("calibration library: import keeps the source's bytes") {
 }
 
 TEST_CASE("calibration library: the default directory is the config directory's calibrations folder") {
-  CHECK(CalibrationLibrary::defaultDir().filename() == "calibrations");
+  CHECK(CalibrationLibrary::defaultDir() == ConfigStore::defaultDir() / "calibrations");
 }

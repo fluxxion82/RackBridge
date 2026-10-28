@@ -107,4 +107,19 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(unknown.last?.id, "es9.out1")
     XCTAssertEqual(unknown.last?.selectable, false)
   }
+
+  func testErrorLineSaysWhoHoldsThePort() {
+    XCTAssertEqual(PortTable.errorLine(port: "es5.gate1", reason: "taken by Main Clock (clock)"),
+                   "ES-5 gate 1 is taken by Main Clock (Clock)")
+    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "taken by Clock (A) (reset)"),
+                   "ES-8 out 2 is taken by Clock (A) (Reset)")
+    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "same port as run"),
+                   "ES-8 out 2 is already used for Run")
+    XCTAssertEqual(PortTable.errorLine(port: "es5.gate3", reason: "ES-5 disabled"),
+                   "ES-5 gate 3 needs the ES-5, which is off (Device page)")
+    XCTAssertEqual(PortTable.errorLine(port: "es8.out7", reason: "ES-5 data"),
+                   "ES-8 out 7 carries the ES-5's data")
+    XCTAssertEqual(PortTable.errorLine(port: nil, reason: "boom"), "Port: boom")
+    XCTAssertEqual(PortTable.errorLine(port: nil, reason: "same port as clock"), "Port is already used for Clock")
+  }
 }

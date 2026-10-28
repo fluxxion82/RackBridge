@@ -68,8 +68,30 @@ enum PortTable {
   }
 
   /// A signal's display title ("Clock"); a signal that is not a `ClockSignal` ("gate 1") stays as is.
-  private static func signalTitle(_ raw: String) -> String {
+  static func signalTitle(_ raw: String) -> String {
     ClockSignal(rawValue: raw)?.title ?? raw
+  }
+
+  /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
+  static func errorLine(port: String?, reason: String) -> String {
+    let name = port.map(displayName) ?? "Port"
+    let takenBy = "taken by "
+    let samePort = "same port as "
+    if reason.hasPrefix(takenBy) {
+      let rest = String(reason.dropFirst(takenBy.count))
+      if rest.hasSuffix(")"), let open = rest.lastIndex(of: "(") {
+        let label = rest[..<open].trimmingCharacters(in: .whitespaces)
+        let signal = String(rest[rest.index(after: open)..<rest.index(before: rest.endIndex)])
+        return "\(name) is taken by \(label) (\(signalTitle(signal)))"
+      }
+      return "\(name) is taken by \(rest)"
+    }
+    if reason.hasPrefix(samePort) {
+      return "\(name) is already used for \(signalTitle(String(reason.dropFirst(samePort.count))))"
+    }
+    if reason == "ES-5 disabled" { return "\(name) needs the ES-5, which is off (Device page)" }
+    if reason == "ES-5 data" { return "\(name) carries the ES-5's data" }
+    return "\(name): \(reason)"
   }
 
   /// The 16 ports for this instance's pickers, in registry order, built from the snapshot's `ports` table.

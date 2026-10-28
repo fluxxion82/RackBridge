@@ -12,8 +12,7 @@ struct ClockView: View {
         ForEach(ClockSignal.allCases) { signal in
           PortPicker(signal: signal, snapshot: s)
           if let error = s.portErrors[signal.rawValue] {
-            let chosen = s.instance.clock[signal].map(PortTable.displayName) ?? "Port"
-            Label("\(chosen) not claimed: \(error)", systemImage: "exclamationmark.circle")
+            Label(PortTable.errorLine(port: s.instance.clock[signal], reason: error), systemImage: "exclamationmark.circle")
               .font(.caption)
               .foregroundStyle(.red)
           }

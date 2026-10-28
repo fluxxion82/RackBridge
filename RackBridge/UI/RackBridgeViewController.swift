@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Hosts the SwiftUI editor. iPlug2 calls `onMessage` and `onParamChangeUI` on the main thread: snapshots
-/// (`kMsgTagSnapshot`) go into `state`, parameter changes too; commands go back as `kMsgTagCommand`, parameter
-/// gestures through iPlug2's begin/send/end calls.
+/// Hosts the SwiftUI editor. iPlug2 calls `onMessage` and `onParamChangeUI` on the main thread, except AU state
+/// restores, which `onParamChangeUI` hops to main: snapshots (`kMsgTagSnapshot`) go into `state`, parameter changes
+/// too; commands go back as `kMsgTagCommand`, parameter gestures through iPlug2's begin/send/end calls.
 @objc class RackBridgeViewController: IPlugCocoaViewController {
   // The callbacks capture `self` weakly: the controller owns the state, and the state owns the closures.
   lazy var state = RackBridgeState(
@@ -74,9 +74,24 @@ import SwiftUI
     return true
   }
 
+  // Main, except an AU state restore: IPlugAU::SetState runs on the host's state thread and its OnRestoreState
+  // (SendCurrentParamValuesFromDelegate) reaches here there (IPlugAU.cpp:1510, IPlugEditorDelegate.h:152,167-172,
+  // IPlugCocoaEditorDelegate.mm:48-54). `state` is main-actor state, so that case hops.
   override func onParamChangeUI(_ paramIdx: Int, _ value: Double) {
-    state.paramChanged(paramIdx, normalized: value)
+    if Thread.isMainThread {
+      state.paramChanged(paramIdx, normalized: value)
+    } else {
+      DispatchQueue.main.async { [weak self] in self?.state.paramChanged(paramIdx, normalized: value) }
+    }
   }
+
+  // Deliberately empty. The base forwards `value` to onParamChangeUI as if normalised, but on the AU an automation
+  // step arrives plain (SetParamProc -> SendParameterValueFromAPI(plain, false), IPlugAU.cpp:1577; OnTimer ->
+  // SendParameterValueFromDelegate(idx, plain, false), IPlugAPIBase.cpp:175). CocoaEditorDelegate always follows
+  // this call with IEditorDelegate::SendParameterValueFromDelegate -> OnParamChangeUI(GetNormalized())
+  // (IPlugCocoaEditorDelegate.mm:80-84, IPlugEditorDelegate.h:226), on every path (AU timer, state restore,
+  // OnUIOpen, IPlugVST3_ControllerBase.h:225-226), so onParamChangeUI still gets the right value.
+  override func sendParameterValueFromDelegate(paramIdx: Int, value: Double, isNormalized: Bool) {}
 
   #if os(macOS)
   /// One line of `key=value` pairs describing the editor's view hierarchy and window, for the diagnostic log.

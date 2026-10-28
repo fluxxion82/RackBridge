@@ -22,5 +22,7 @@ struct ParamSlider: View {
           .frame(width: 64, alignment: .trailing)
       }
     }
+    // A slider torn down mid-drag (a role switch by undo, the editor closing) never reports the drag's end.
+    .onDisappear { state.endGesture(param) }
   }
 }

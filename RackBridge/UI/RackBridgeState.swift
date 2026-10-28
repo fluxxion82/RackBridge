@@ -2,9 +2,10 @@ import SwiftUI
 
 /// UI-side state. The plug-in owns everything; this object mirrors what it pushes (the snapshot, the host
 /// parameters) and forwards the user's intent back (commands, parameter gestures). Main thread only: iPlug2 calls
-/// the view controller's `onMessage` / `onParamChangeUI` there, and the views call the methods below. The rules
-/// (busy state, label commit, no-op commands) live in `EditorCore` (UI/Core, unit-tested); this object feeds it
-/// events with the current time and carries out the effects it returns.
+/// the view controller's `onMessage` / `onParamChangeUI` there, except AU state restores, which the controller
+/// hops to main, and the views call the methods below. The rules (busy state, label commit, no-op commands) live
+/// in `EditorCore` (UI/Core, unit-tested); this object feeds it events with the current time and carries out the
+/// effects it returns.
 @MainActor
 final class RackBridgeState: ObservableObject {
   /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
@@ -76,7 +77,7 @@ final class RackBridgeState: ObservableObject {
 
   // MARK: - Parameters
 
-  /// The defaults of RackBridge.mm's Init calls, shown until the plug-in reports the values (OnUIOpen).
+  /// Restates the plug-in's Init defaults (RackBridge.mm:193-199); shown only until OnUIOpen delivers the real ones.
   static let defaults: [Int: Double] = {
     var d: [Int: Double] = [Int(kParamRate): 4, Int(kParamPulseWidthMs): 5, Int(kParamOctave): 0, Int(kParamFine): 0,
                             Int(kParamBendRange): 2]

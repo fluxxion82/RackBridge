@@ -1321,3 +1321,42 @@ TEST_CASE("the pending sort is stable over a reversed 1024 burst and a burst of 
     CHECK(wrong == 0);
   }
 }
+
+TEST_CASE("an empty 0/0 lease entry is no lease at all; a mask-0 grant with a real revision refuses everything") {
+  Renderer r; setup(r);
+  const PortId p{PortKind::Es8Out, 3};
+  const PortId g{PortKind::Es5Gate, 1};
+  auto setLease = [&](uint16_t mask, uint32_t rev) {
+    Command l; l.type = CommandType::SetLease; l.instanceId = 1; l.portMask = mask; l.revision = rev;
+    r.applyNow(l);
+  };
+  auto flaggedClock = [&](uint32_t rev) {
+    Command cp = clockPorts(1, 0b001, ClockRate::Ppqn24, g); cp.revision = rev;
+    r.applyNow(cp);
+  };
+  SUBCASE("no entry") {
+    CHECK(r.queueCommand(stamped(cv(p, 0.2f, 0), 7)));
+    CHECK(r.stats().fenced == 0);
+    flaggedClock(7);
+    CHECK(r.clockCount() == 1);
+    CHECK(r.stats().fenced == 0);
+  }
+  SUBCASE("after SetLease(A, 0, 0)") {
+    setLease(0, 0);
+    CHECK(r.leaseRevision(1) == 0);
+    CHECK(r.queueCommand(stamped(cv(p, 0.2f, 0), 7)));
+    CHECK(r.stats().fenced == 0);
+    flaggedClock(7);
+    CHECK(r.clockCount() == 1);
+    CHECK(r.stats().fenced == 0);
+  }
+  SUBCASE("after SetLease(A, 0, 5)") {
+    setLease(0, 5);
+    CHECK(r.leaseRevision(1) == 5);
+    CHECK_FALSE(r.queueCommand(stamped(cv(p, 0.2f, 0), 5)));
+    CHECK(r.stats().fenced == 1);
+    flaggedClock(5);
+    CHECK(r.clockCount() == 0);
+    CHECK(r.stats().fenced == 2);
+  }
+}

@@ -113,30 +113,34 @@ Renderer::Lease* Renderer::leaseOf(uint32_t id) noexcept RB_NONBLOCKING {
   return nullptr;
 }
 
-bool Renderer::unleased(uint32_t id) const noexcept RB_NONBLOCKING {
+const Renderer::Lease* Renderer::effectiveLease(uint32_t id) const noexcept RB_NONBLOCKING {
+  if (id == 0) return nullptr;
   for (const Lease& L : leases_)
-    if (L.id != 0 && L.id == id) return L.mask == 0 && L.revision == 0;
-  return true;
+    if (L.id == id) return (L.mask == 0 && L.revision == 0) ? nullptr : &L;   // the empty 0/0 entry is no lease
+  return nullptr;
+}
+
+bool Renderer::unleased(uint32_t id) const noexcept RB_NONBLOCKING {
+  return effectiveLease(id) == nullptr;
 }
 
 bool Renderer::portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING {
   const int o = portOrdinal(p);
   if (o < 0) return false;
-  const Lease* mine = nullptr;
   for (const Lease& L : leases_) {
-    if (L.id == 0) continue;
-    if (L.id == sender) { mine = &L; continue; }
+    if (L.id == 0 || L.id == sender) continue;
     if (L.mask & (1u << o)) return true;              // leased to another instance
   }
-  if (!mine) return false;                            // no lease at all: any unleased port (M1, and the tests' default)
+  const Lease* mine = effectiveLease(sender);
+  if (!mine) return false;                            // no lease (or the empty one): any unleased port (M1, and the tests' default)
   return revision != mine->revision || !(mine->mask & (1u << o));   // not the grant this command was built from
 }
 
 bool Renderer::fenced(const Command& c) const noexcept RB_NONBLOCKING {
   if (c.instanceId == 0) return false;
   if (c.type == CommandType::ClockPorts) {
-    for (const Lease& L : leases_)   // a sender with a lease names its grant, flags 0 included: a stale release frees nothing
-      if (L.id == c.instanceId && c.revision != L.revision) return true;
+    const Lease* mine = effectiveLease(c.instanceId);   // a sender with a lease names its grant, flags 0 included: a stale release frees nothing
+    if (mine && c.revision != mine->revision) return true;
     const PortId ports[3] = {c.port, c.port2, c.port3};
     for (int i = 0; i < 3; ++i)
       if ((c.flags & (1u << i)) && portFenced(c.instanceId, c.revision, ports[i])) return true;
@@ -310,9 +314,9 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
     case CommandType::SetLease: {
       if (c.instanceId == 0) break;
       Lease* L = leaseOf(c.instanceId);
-      // A new lease shrinks from every port (unleased(): no entry, or the empty 0/0 one): what the sender drove
+      // A new lease shrinks from every port (an unleased sender has no effectiveLease(): no entry, or the empty 0/0 one): what the sender drove
       // unleased outside the grant goes too.
-      const uint16_t previous = (L && !unleased(c.instanceId)) ? L->mask : uint16_t(0xffff);
+      const uint16_t previous = effectiveLease(c.instanceId) ? L->mask : uint16_t(0xffff);
       if (!L) {
         for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
         if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }   // cannot happen: one lease per slot

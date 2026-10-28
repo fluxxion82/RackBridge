@@ -31,8 +31,9 @@ namespace rackbridge {
 // a plain gate on or a SetCv on that port meanwhile cancels the rise.
 //
 // Leases (command.h, design §9, §14): a leased port has one driver. An instance is unleased when it has no lease
-// entry, or only the empty one (mask 0 and revision 0, from a SetLease(id, 0, 0)); otherwise it is leased, a mask of
-// 0 with a real revision included. A SetLease(id, mask, revision) replaces the sender's lease. The ports that leave
+// entry, or only the empty one (mask 0 and revision 0, from a SetLease(id, 0, 0)), and the two behave
+// identically: its commands carry any revision and are refused only on ports another instance leases; otherwise it
+// is leased, a mask of 0 with a real revision included. A SetLease(id, mask, revision) replaces the sender's lease. The ports that leave
 // it (all ports outside mask when the sender was unleased: its unleased state is treated as a lease over everything)
 // lose what the sender drove there: a level it still owns goes to 0 with its slew and pending rise, and its clock
 // entry's flags there drop (the entry's revision reads 0). Every pending SetCv/SetGate of the sender from another
@@ -146,7 +147,8 @@ private:
   // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
   struct Lease { uint32_t id{0}; uint32_t revision{0}; uint16_t mask{0}; };
   Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
-  bool unleased(uint32_t id) const noexcept RB_NONBLOCKING;   // no lease entry, or the empty one (mask 0, revision 0)
+  const Lease* effectiveLease(uint32_t id) const noexcept RB_NONBLOCKING;   // nullptr for no entry or the empty 0/0 one: both are "no lease" to every check
+  bool unleased(uint32_t id) const noexcept RB_NONBLOCKING;   // no effective lease: no lease entry, or the empty one (mask 0, revision 0)
   bool portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING;
   bool fenced(const Command& c) const noexcept RB_NONBLOCKING;   // a SetCv/SetGate/ClockPorts the leases refuse (a ClockPorts from a leased sender names its grant, flags 0 included)
   void dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING;   // the flags (and owned gates) on these ports go

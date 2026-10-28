@@ -57,6 +57,48 @@ void readTrim(const json& j, const char* key, double& out) {
   if (std::isfinite(v)) out = clampTrim(v);
 }
 
+// A finite number is clamped to [lo, hi]; anything else leaves `out` untouched.
+void readDouble(const json& j, const char* key, double lo, double hi, double& out) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_number()) return;
+  const double v = it->get<double>();
+  if (std::isfinite(v)) out = std::clamp(v, lo, hi);
+}
+
+// The file's "version" (1 when absent or not a number in range); below 2 is normalised to 2.
+void readVersion(const json& j, int& version, int* fileVersion) {
+  int fv = 1;
+  readInt(j, "version", 0, 1000, fv);
+  if (fileVersion) *fileVersion = fv;
+  version = fv < 2 ? 2 : fv;
+}
+
+template <size_t N>
+void readTrimArray(const json& j, const char* key, double lo, double hi, std::array<double, N>& out) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_array()) return;
+  for (size_t i = 0; i < N && i < it->size(); ++i) {
+    const json& v = (*it)[i];
+    if (!v.is_number()) continue;
+    const double d = v.get<double>();
+    if (std::isfinite(d)) out[i] = std::clamp(d, lo, hi);
+  }
+}
+
+template <size_t N>
+json trimArrayJson(const std::array<double, N>& a, double lo, double hi, double def) {
+  json r = json::array();
+  for (double v : a) r.push_back(std::isfinite(v) ? std::clamp(v, lo, hi) : def);
+  return r;
+}
+
+template <typename E>
+void readEnum(const json& j, const char* key, std::optional<E> (*fromName)(const std::string&), E& out) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_string()) return;
+  if (auto e = fromName(it->get<std::string>())) out = *e;
+}
+
 std::string dumpSafe(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
 json portJson(const std::optional<PortId>& p) { return p ? json(portName(*p)) : json(nullptr); }
@@ -75,6 +117,10 @@ HardwareMap StudioConfig::hardwareMap() const {
   HardwareMap m;
   for (size_t i = 0; i < es8OutDeviceChannels.size(); ++i)
     m.es8OutChannel[i] = es8OutDeviceChannels[i] >= 1 ? es8OutDeviceChannels[i] - 1 : -1;
+  for (size_t i = 0; i < 8; ++i) {
+    m.es8OutScale[i] = static_cast<float>(es8OutScale[i]);
+    m.es8OutOffset[i] = static_cast<float>(es8OutOffset[i]);
+  }
   m.es5Enabled = es5Enabled;
   return m;
 }
@@ -86,15 +132,17 @@ std::string toJson(const StudioConfig& c) {
   j["es8OutDeviceChannels"] = c.es8OutDeviceChannels;
   j["es5Enabled"] = c.es5Enabled;
   j["trimMs"] = clampTrim(c.trimMs);
+  j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
+  j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
   return dumpSafe(j);
 }
 
-std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error) {
+std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion) {
   try {
     const json j = json::parse(text);
     if (!j.is_object()) { error = "root is not a JSON object"; return std::nullopt; }
     StudioConfig c;
-    readInt(j, "version", 0, 1000, c.version);
+    readVersion(j, c.version, fileVersion);
     readString(j, "deviceName", c.deviceName, false);
     auto it = j.find("es8OutDeviceChannels");
     if (it != j.end() && it->is_array() && it->size() == c.es8OutDeviceChannels.size())
@@ -104,6 +152,8 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       }
     readBool(j, "es5Enabled", c.es5Enabled);
     readTrim(j, "trimMs", c.trimMs);
+    readTrimArray(j, "es8OutScale", StudioConfig::kMinScale, StudioConfig::kMaxScale, c.es8OutScale);
+    readTrimArray(j, "es8OutOffset", -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, c.es8OutOffset);
     return c;
   } catch (const std::exception& e) {
     error = e.what();
@@ -112,12 +162,48 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
 }
 
 const char* roleName(Role r) {
-  switch (r) { case Role::Clock: return "clock"; }
+  switch (r) { case Role::Clock: return "clock"; case Role::Voice: return "voice"; case Role::Cv: return "cv"; }
   return "clock";
 }
+std::optional<Role> roleFromName(const std::string& n) {
+  if (n == "clock") return Role::Clock;
+  if (n == "voice") return Role::Voice;
+  if (n == "cv") return Role::Cv;
+  return std::nullopt;
+}
 
-std::optional<Role> roleFromName(const std::string& name) {
-  if (name == "clock") return Role::Clock;
+const char* voiceModeName(VoiceMode m) { return m == VoiceMode::Poly ? "poly" : "mono"; }
+std::optional<VoiceMode> voiceModeFromName(const std::string& n) {
+  if (n == "mono") return VoiceMode::Mono;
+  if (n == "poly") return VoiceMode::Poly;
+  return std::nullopt;
+}
+const char* velocityRangeName(VelocityRange r) { return r == VelocityRange::V8 ? "8v" : "5v"; }
+std::optional<VelocityRange> velocityRangeFromName(const std::string& n) {
+  if (n == "5v") return VelocityRange::V5;
+  if (n == "8v") return VelocityRange::V8;
+  return std::nullopt;
+}
+const char* modSourceName(ModSource s) { return s == ModSource::Aftertouch ? "aftertouch" : "modwheel"; }
+std::optional<ModSource> modSourceFromName(const std::string& n) {
+  if (n == "modwheel") return ModSource::ModWheel;
+  if (n == "aftertouch") return ModSource::Aftertouch;
+  return std::nullopt;
+}
+const char* cvRangeName(CvRangeMode m) {
+  switch (m) {
+    case CvRangeMode::Pm5: return "pm5";
+    case CvRangeMode::Zero5: return "0to5";
+    case CvRangeMode::Zero10: return "0to10";
+    case CvRangeMode::Pm10: return "pm10";
+  }
+  return "0to5";
+}
+std::optional<CvRangeMode> cvRangeFromName(const std::string& n) {
+  if (n == "pm5") return CvRangeMode::Pm5;
+  if (n == "0to5") return CvRangeMode::Zero5;
+  if (n == "0to10") return CvRangeMode::Zero10;
+  if (n == "pm10") return CvRangeMode::Pm10;
   return std::nullopt;
 }
 
@@ -126,22 +212,53 @@ std::string toJson(const InstanceState& s) {
   c["clockPort"] = portJson(s.clock.clockPort);
   c["runPort"] = portJson(s.clock.runPort);
   c["resetPort"] = portJson(s.clock.resetPort);
+
+  json vslots = json::array();
+  for (const VoiceSlot& sl : s.voice.slots) {
+    json o;
+    o["pitchPort"] = portJson(sl.pitchPort);
+    o["gatePort"] = portJson(sl.gatePort);
+    o["table"] = sl.table;
+    vslots.push_back(o);
+  }
+  json v;
+  v["voices"] = std::clamp(s.voice.voices, 1, VoiceSettings::kMaxVoices);
+  v["mode"] = voiceModeName(s.voice.mode);
+  v["legato"] = s.voice.legato;
+  v["slots"] = vslots;
+  v["velocityPort"] = portJson(s.voice.velocityPort);
+  v["velocityRange"] = velocityRangeName(s.voice.velocityRange);
+  v["modPort"] = portJson(s.voice.modPort);
+  v["modSource"] = modSourceName(s.voice.modSource);
+
+  json cslots = json::array();
+  for (const CvSlot& sl : s.cv.slots) {
+    json o;
+    o["port"] = portJson(sl.port);
+    o["range"] = cvRangeName(sl.range);
+    o["slewMs"] = std::isfinite(sl.slewMs) ? std::clamp(sl.slewMs, 0.0, CvSettings::kMaxSlewMs) : 0.0;
+    cslots.push_back(o);
+  }
+  json cv;
+  cv["slots"] = cslots;
+
   json j;
   j["version"] = s.version;
   j["role"] = roleName(s.role);
   j["label"] = s.label;
   j["clock"] = c;
+  j["voice"] = v;
+  j["cv"] = cv;
   return dumpSafe(j);
 }
 
-std::optional<InstanceState> instanceStateFromJson(const std::string& text, std::string& error) {
+std::optional<InstanceState> instanceStateFromJson(const std::string& text, std::string& error, int* fileVersion) {
   try {
     const json j = json::parse(text);
     if (!j.is_object()) { error = "root is not a JSON object"; return std::nullopt; }
     InstanceState s;
-    readInt(j, "version", 0, 1000, s.version);
-    if (j.contains("role") && j["role"].is_string())
-      if (auto r = roleFromName(j["role"].get<std::string>())) s.role = *r;
+    readVersion(j, s.version, fileVersion);
+    readEnum(j, "role", roleFromName, s.role);
     readString(j, "label", s.label, true);
     if (j.contains("clock") && j["clock"].is_object()) {
       const json& c = j["clock"];
@@ -149,6 +266,40 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
       s.clock.runPort = portFrom(c, "runPort", s.clock.runPort);
       s.clock.resetPort = portFrom(c, "resetPort", s.clock.resetPort);
     }
+    if (j.contains("voice") && j["voice"].is_object()) {
+      const json& v = j["voice"];
+      VoiceSettings& vs = s.voice;
+      readInt(v, "voices", 1, VoiceSettings::kMaxVoices, vs.voices);
+      // An out-of-range integer count is clamped rather than ignored.
+      if (auto it = v.find("voices"); it != v.end() && it->is_number_integer()) {
+        const auto n = it->is_number_unsigned() ? static_cast<std::int64_t>(std::min<std::uint64_t>(it->get<std::uint64_t>(), 1000))
+                                                : it->get<std::int64_t>();
+        vs.voices = static_cast<int>(std::clamp<std::int64_t>(n, 1, VoiceSettings::kMaxVoices));
+      }
+      readEnum(v, "mode", voiceModeFromName, vs.mode);
+      readBool(v, "legato", vs.legato);
+      vs.velocityPort = portFrom(v, "velocityPort", vs.velocityPort);
+      readEnum(v, "velocityRange", velocityRangeFromName, vs.velocityRange);
+      vs.modPort = portFrom(v, "modPort", vs.modPort);
+      readEnum(v, "modSource", modSourceFromName, vs.modSource);
+      if (auto it = v.find("slots"); it != v.end() && it->is_array())
+        for (size_t i = 0; i < vs.slots.size() && i < it->size(); ++i) {
+          const json& o = (*it)[i];
+          if (!o.is_object()) continue;
+          vs.slots[i].pitchPort = portFrom(o, "pitchPort", vs.slots[i].pitchPort);
+          vs.slots[i].gatePort = portFrom(o, "gatePort", vs.slots[i].gatePort);
+          readString(o, "table", vs.slots[i].table, true);
+        }
+    }
+    if (j.contains("cv") && j["cv"].is_object())
+      if (auto it = j["cv"].find("slots"); it != j["cv"].end() && it->is_array())
+        for (size_t i = 0; i < s.cv.slots.size() && i < it->size(); ++i) {
+          const json& o = (*it)[i];
+          if (!o.is_object()) continue;
+          s.cv.slots[i].port = portFrom(o, "port", s.cv.slots[i].port);
+          readEnum(o, "range", cvRangeFromName, s.cv.slots[i].range);
+          readDouble(o, "slewMs", 0.0, CvSettings::kMaxSlewMs, s.cv.slots[i].slewMs);
+        }
     return s;
   } catch (const std::exception& e) {
     error = e.what();

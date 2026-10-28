@@ -109,6 +109,12 @@ TEST_CASE("studio config: integer ranges") {
   auto g = studioConfigFromJson(R"({"version":7})", err);  // newer versions are accepted
   REQUIRE(g.has_value());
   CHECK(g->version == 7);
+  int fv = 0;
+  auto g2 = studioConfigFromJson(R"({"version":7})", err, &fv);
+  REQUIRE(g2.has_value()); CHECK(fv == 7);
+  const auto s1 = studioConfigFromJson(R"({"version":1,"deviceName":"Clarett","es5Enabled":true})", err, &fv);
+  REQUIRE(s1); CHECK(fv == 1); CHECK(s1->version == 2);
+  for (int i = 0; i < 8; ++i) { CHECK(s1->es8OutScale[i] == 1.0); CHECK(s1->es8OutOffset[i] == 0.0); }
 }
 
 TEST_CASE("studio config: trimMs is clamped to +-50 ms") {
@@ -150,6 +156,8 @@ TEST_CASE("studio config: non-default fields round-trip") {
   auto back = studioConfigFromJson(toJson(c), err);
   REQUIRE(back.has_value());
   CHECK(back->version == 3);
+  int fv = 0;
+  REQUIRE(studioConfigFromJson(toJson(c), err, &fv)); CHECK(fv == 3);
   CHECK(back->es8OutDeviceChannels == c.es8OutDeviceChannels);
 }
 
@@ -170,7 +178,7 @@ TEST_CASE("instance state: per-field defaults and edge cases") {
   std::string err;
   auto e = instanceStateFromJson("{}", err);
   REQUIRE(e.has_value());
-  CHECK(e->version == 1); CHECK(e->role == Role::Clock); CHECK(e->label.empty());
+  CHECK(e->version == 2); CHECK(e->role == Role::Clock); CHECK(e->label.empty());
   CHECK_FALSE(e->clock.clockPort.has_value()); CHECK_FALSE(e->clock.runPort.has_value());
   CHECK_FALSE(e->clock.resetPort.has_value());
   for (const char* t : {"{not json", "", "[]", "\"x\"", "null"}) {
@@ -193,4 +201,96 @@ TEST_CASE("instance state: per-field defaults and edge cases") {
   auto back = instanceStateFromJson(toJson(s), err);
   REQUIRE(back.has_value());
   CHECK(back->version == 5); CHECK(back->role == Role::Clock);
+  int fv = 0;
+  REQUIRE(instanceStateFromJson(toJson(s), err, &fv)); CHECK(fv == 5);
+}
+
+TEST_CASE("studio config v2 carries a scale and offset per ES-8 output, bounded") {
+  StudioConfig c;
+  CHECK(c.version == 2);
+  for (int i = 0; i < 8; ++i) { CHECK(c.es8OutScale[i] == 1.0); CHECK(c.es8OutOffset[i] == 0.0); }
+  c.es8OutScale[2] = 1.02; c.es8OutOffset[2] = -0.001;
+  std::string err;
+  const auto back = studioConfigFromJson(toJson(c), err);
+  REQUIRE(back);
+  CHECK(back->es8OutScale[2] == doctest::Approx(1.02));
+  CHECK(back->es8OutOffset[2] == doctest::Approx(-0.001));
+  const HardwareMap m = back->hardwareMap();
+  CHECK(m.es8OutScale[2] == doctest::Approx(1.02f));
+  CHECK(m.es8OutOffset[2] == doctest::Approx(-0.001f));
+  // Out of range values are clamped, non-finite ones ignored, a v1 file (no keys) loads the defaults.
+  const auto clamped = studioConfigFromJson(R"({"version":2,"es8OutScale":[2.0,0.5,1,1,1,1,1,1],"es8OutOffset":[0.5,-0.5,0,0,0,0,0,0]})", err);
+  REQUIRE(clamped);
+  CHECK(clamped->es8OutScale[0] == StudioConfig::kMaxScale);
+  CHECK(clamped->es8OutScale[1] == StudioConfig::kMinScale);
+  CHECK(clamped->es8OutOffset[0] == StudioConfig::kMaxOffset);
+  CHECK(clamped->es8OutOffset[1] == -StudioConfig::kMaxOffset);
+  const auto v1 = studioConfigFromJson(R"({"version":1,"deviceName":"Clarett","trimMs":0.5})", err);
+  REQUIRE(v1);
+  CHECK(v1->es8OutScale[7] == 1.0);
+  CHECK(v1->trimMs == 0.5);
+}
+
+TEST_CASE("instance state v2 keeps every role's settings and names the role") {
+  InstanceState s;
+  CHECK(s.version == 2);
+  CHECK(s.role == Role::Clock);
+  CHECK(s.voice.voices == 1);
+  CHECK(s.voice.mode == VoiceMode::Mono);
+  CHECK(s.cv.slots[0].range == CvRangeMode::Zero5);
+  CHECK(s.cv.slots[0].slewMs == 5.0);
+  s.role = Role::Voice;
+  s.voice.voices = 3; s.voice.mode = VoiceMode::Poly; s.voice.legato = true;
+  s.voice.slots[1].pitchPort = PortId{PortKind::Es8Out, 2};
+  s.voice.slots[1].gatePort = PortId{PortKind::Es5Gate, 2};
+  s.voice.slots[1].table = "out2 Cwejman VCO-6 green";
+  s.voice.velocityPort = PortId{PortKind::Es8Out, 5};
+  s.voice.velocityRange = VelocityRange::V8;
+  s.voice.modPort = PortId{PortKind::Es8Out, 6};
+  s.voice.modSource = ModSource::Aftertouch;
+  s.cv.slots[7].port = PortId{PortKind::Es8Out, 8};
+  s.cv.slots[7].range = CvRangeMode::Pm10;
+  s.cv.slots[7].slewMs = 250.0;
+  std::string err;
+  const auto back = instanceStateFromJson(toJson(s), err);
+  REQUIRE(back);
+  CHECK(back->role == Role::Voice);
+  CHECK(back->voice.voices == 3);
+  CHECK(back->voice.mode == VoiceMode::Poly);
+  CHECK(back->voice.legato);
+  CHECK(back->voice.slots[1].pitchPort == PortId{PortKind::Es8Out, 2});
+  CHECK(back->voice.slots[1].gatePort == PortId{PortKind::Es5Gate, 2});
+  CHECK(back->voice.slots[1].table == "out2 Cwejman VCO-6 green");
+  CHECK(!back->voice.slots[0].pitchPort);
+  CHECK(back->voice.velocityRange == VelocityRange::V8);
+  CHECK(back->voice.modSource == ModSource::Aftertouch);
+  CHECK(back->cv.slots[7].port == PortId{PortKind::Es8Out, 8});
+  CHECK(back->cv.slots[7].range == CvRangeMode::Pm10);
+  CHECK(back->cv.slots[7].slewMs == 250.0);
+  CHECK(roleName(Role::Cv) == std::string("cv"));
+  CHECK(roleFromName("voice") == Role::Voice);
+  CHECK(!roleFromName("triggers"));
+}
+
+TEST_CASE("instance state v2 tolerates a v1 payload and bad values") {
+  std::string err;
+  int fileVersion = 0;
+  const auto v1 = instanceStateFromJson(R"({"version":1,"role":"clock","label":"Clock A","clock":{"clockPort":"es5.gate1","runPort":null,"resetPort":null}})", err, &fileVersion);
+  REQUIRE(v1);
+  CHECK(fileVersion == 1);
+  CHECK(v1->version == 2);   // a version below 2 is normalised on read: the next save writes v2; the caller sees the file's version
+  const auto v9 = instanceStateFromJson(R"({"version":9,"role":"cv"})", err, &fileVersion);
+  REQUIRE(v9);
+  CHECK(fileVersion == 9);
+  CHECK(v9->version == 9);   // 2 and above are kept as read
+  CHECK(v1->clock.clockPort == PortId{PortKind::Es5Gate, 1});
+  CHECK(v1->voice.voices == 1);
+  CHECK(v1->cv.slots[3].slewMs == 5.0);
+  const auto bad = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":9,"mode":"duo","slots":[{"table":7}]},"cv":{"slots":[{"range":"pm99","slewMs":-3}]}})", err);
+  REQUIRE(bad);
+  CHECK(bad->voice.voices == 4);                 // clamped to 1..4
+  CHECK(bad->voice.mode == VoiceMode::Mono);     // unknown name: default
+  CHECK(bad->voice.slots[0].table.empty());      // wrong type: default
+  CHECK(bad->cv.slots[0].range == CvRangeMode::Zero5);
+  CHECK(bad->cv.slots[0].slewMs == 0.0);         // clamped to 0..kMaxSlewMs
 }

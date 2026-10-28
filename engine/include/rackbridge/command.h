@@ -12,31 +12,49 @@ namespace rackbridge {
 // a due sample already rendered applies at the next buffer start and counts as late. Control-ring
 // commands (producer: the main thread; ClockPorts, and a stop Transport on deactivation) have no
 // due time: they apply at the start of the next IO buffer.
-enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate };
+// SetLease (control ring, no due time): the ports the sender may drive from now on (portMask, bit i = port ordinal
+// i, portOrdinal()) and the revision of that grant. The renderer zeroes the levels the sender still owns on the
+// ports that leave its lease (never another owner's level), drops the sender's clock flags there, drops every
+// pending SetCv/SetGate of the sender whose revision is not the new one, and records the lease. A SetCv, SetGate or
+// ClockPorts is refused and counted (Stats::refused) when its port is leased to another instance, or when the sender
+// holds a lease and the command's revision is not the lease's or its port is outside it. The plug-in stamps every
+// command with the revision of the settings it was built from and pushes new settings only once the renderer reports
+// the lease (IoCore::leaseRevision), so a command built from older settings never lands on a port after the port
+// changed hands or meaning, whichever ring the io thread drains first (Task 5, design §9, §14).
+// Silence (render ring): applied when drained, never queued; the io thread calls silenceInstance(sender) for it. The
+// render thread pushes it on the first block after a suspension (an export, a bypass), so a gate command that was
+// pushed before the suspension and is still pending is dropped, in ring order, before the new block's commands.
+enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate, SetLease, Silence };
 
 enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtySecond = 8, Ppqn24 = 24, Ppqn48 = 48 };
 
 constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t == CommandType::SetGate; }
 
-// Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
-// for the ring). The bridge fills instanceId when it moves a command from an instance's ring to the renderer
-// and drops a command whose generation is not the device's current one (a restart changed the timeline).
+// Command::flags, per type. ClockPorts: bit0 clock valid, bit1 run valid, bit2 reset valid. SetCv: bit0 raw (the
+// value is a calibration-table fraction; the renderer skips the per-output trim). SetGate: bit0 retrigger (the gate
+// goes low at dueSample and high again 1 ms later, counted at the device rate by the renderer).
+inline constexpr uint8_t kSetCvRaw = 1;
+inline constexpr uint8_t kSetGateRetrigger = 1;
+
 struct Command {
   CommandType type{CommandType::None};
-  uint8_t flags{0};          // ClockPorts: bit0 clock valid, bit1 run valid, bit2 reset valid
+  uint8_t flags{0};
   uint8_t running{0};        // Transport
   ClockRate rate{ClockRate::Ppqn24};   // ClockConfig, ClockPorts
-  int32_t cycleOffset{0};    // frames from the IO cycle's first sample to this block's first sample (with hostNanos)
+  uint16_t portMask{0};      // SetLease: bit i = port ordinal i (0..15)
+  int32_t cycleOffset{0};
   uint32_t instanceId{0};
-  uint32_t generation{0};    // bridge generation the producer saw
-  PortId port{};             // SetCv / SetGate target; ClockPorts: clock port
-  PortId port2{};            // ClockPorts: run port
-  PortId port3{};            // ClockPorts: reset port
-  int64_t dueSample{0};      // device sample (used when hostNanos == 0)
-  uint64_t hostNanos{0};     // AudioConvertHostTimeToNanos(mach time) when the host rendered the block; 0 = use dueSample
-  double ppq{0};             // Transport
-  double tempo{120.0};       // Transport
-  double pulseWidthMs{5.0};  // ClockConfig, ClockPorts; the renderer converts to frames at the device rate
+  uint32_t generation{0};
+  uint32_t revision{0};      // SetLease: the grant's revision; SetCv, SetGate, ClockPorts: the revision of the settings they were built from
+  PortId port{};
+  PortId port2{};
+  PortId port3{};
+  int64_t dueSample{0};
+  uint64_t hostNanos{0};
+  double ppq{0};
+  double tempo{120.0};
+  double pulseWidthMs{5.0};
+  double slewMs{0.0};        // SetCv: milliseconds for a full-scale change; 0 = step
   float value{0.f};          // SetCv: fraction of full scale; SetGate: 0 or 1
 };
 

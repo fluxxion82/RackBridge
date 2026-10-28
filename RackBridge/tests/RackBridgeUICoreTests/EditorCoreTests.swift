@@ -177,8 +177,8 @@ final class EditorCoreTests: XCTestCase {
   }
 
   func testEmptyFieldWhileFollowingSendsNothing() {
-    // The field of a following label is empty (the track name is its placeholder): clicking in and out, or
-    // typing and deleting again, re-claims nothing.
+    // The field of a following label shows the track name as its text; selecting all and deleting it, or
+    // clicking in and out, re-claims nothing.
     var c = ready(label: "Bass", follows: true)
     XCTAssertEqual(c.commitLabel(), [], "clicked in and out: no draft")
     c.labelDraft = "B"

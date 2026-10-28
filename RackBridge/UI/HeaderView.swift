@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Label (empty with the track name as placeholder while it follows the track), role, page switch, the bridge's status pill and the notices that
+/// Label (the field shows the effective label: the track name while it follows the track), role, page switch, the bridge's status pill and the notices that
 /// apply (`Notices.list`). A snapshot that cannot be read replaces the status with the decode error, hides the
 /// (stale) notices and disables the editor until a readable one arrives.
 struct HeaderView: View {
@@ -11,12 +11,12 @@ struct HeaderView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        TextField("Label", text: labelText, prompt: Text(labelPrompt))
+        TextField("Label", text: labelText, prompt: Text("Track name"))
           .textFieldStyle(.roundedBorder)
           .focused($labelFocused)
           .onSubmit { state.commitLabel() }
           .frame(minWidth: 120, maxWidth: 200)
-          .help("Shown to other instances next to the ports this one holds. Empty: the track name.")
+          .help("Shown to other instances next to the ports this one holds. The track name until you type one; clear the field to follow the track name again.")
         Spacer(minLength: 4)
         Picker("Role", selection: .constant("clock")) {
           Text("Clock").tag("clock")
@@ -44,18 +44,12 @@ struct HeaderView: View {
     }
   }
 
-  private var followsTrack: Bool { state.snapshot?.instance.labelFollowsTrack ?? false }
-
-  /// While the label follows the track the field is empty (the track name is its placeholder); a pinned label
-  /// is shown as typed. A draft being typed always wins.
+  /// The field shows the effective label: the track name while the label follows the track, the pinned text
+  /// otherwise. A draft being typed always wins; typed text pins a label, and clearing the field and committing
+  /// hands it back to the track name.
   private var labelText: Binding<String> {
-    Binding(get: { state.labelDraft ?? (followsTrack ? "" : state.snapshot?.instance.label ?? "") },
+    Binding(get: { state.labelDraft ?? (state.snapshot?.instance.label ?? "") },
             set: { state.labelDraft = $0 })
-  }
-
-  /// The effective label is the track name while following; a pinned label has no track name to show.
-  private var labelPrompt: String {
-    followsTrack ? state.snapshot?.instance.label ?? "Track name" : "Track name"
   }
 }
 

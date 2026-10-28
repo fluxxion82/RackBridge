@@ -10,7 +10,7 @@ struct HardwareMap {
   std::array<int, 8> es8OutChannel{{-1, -1, -1, -1, -1, -1, -1, -1}};
   std::array<float, 8> es8OutScale{{1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f}};
   std::array<float, 8> es8OutOffset{{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}};
-  bool es5Enabled{true};
+  bool es5Enabled{true};         // ES-5 data on es8OutChannel[6] (ES-8 out 7); out 8 is always CV
   int es5Channel() const { return es8OutChannel[6]; }
 };
 

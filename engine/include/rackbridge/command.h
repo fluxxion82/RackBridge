@@ -36,24 +36,27 @@ constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t =
 inline constexpr uint8_t kSetCvRaw = 1;
 inline constexpr uint8_t kSetGateRetrigger = 1;
 
+// Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
+// for the ring). The bridge fills instanceId when it moves a command from an instance's ring to the renderer
+// and drops a command whose generation is not the device's current one (a restart changed the timeline).
 struct Command {
   CommandType type{CommandType::None};
   uint8_t flags{0};
   uint8_t running{0};        // Transport
   ClockRate rate{ClockRate::Ppqn24};   // ClockConfig, ClockPorts
   uint16_t portMask{0};      // SetLease: bit i = port ordinal i (0..15)
-  int32_t cycleOffset{0};
+  int32_t cycleOffset{0};    // frames from the IO cycle's first sample to this block's first sample (with hostNanos)
   uint32_t instanceId{0};
-  uint32_t generation{0};
+  uint32_t generation{0};    // bridge generation the producer saw
   uint32_t revision{0};      // SetLease: the grant's revision; SetCv, SetGate, ClockPorts: the revision of the settings they were built from
-  PortId port{};
-  PortId port2{};
-  PortId port3{};
-  int64_t dueSample{0};
-  uint64_t hostNanos{0};
-  double ppq{0};
-  double tempo{120.0};
-  double pulseWidthMs{5.0};
+  PortId port{};             // SetCv / SetGate target; ClockPorts: clock port
+  PortId port2{};            // ClockPorts: run port
+  PortId port3{};            // ClockPorts: reset port
+  int64_t dueSample{0};      // device sample (used when hostNanos == 0)
+  uint64_t hostNanos{0};     // AudioConvertHostTimeToNanos(mach time) when the host rendered the block; 0 = use dueSample
+  double ppq{0};             // Transport
+  double tempo{120.0};       // Transport
+  double pulseWidthMs{5.0};  // ClockConfig, ClockPorts; the renderer converts to frames at the device rate
   double slewMs{0.0};        // SetCv: milliseconds for a full-scale change; 0 = step
   float value{0.f};          // SetCv: fraction of full scale; SetGate: 0 or 1
 };

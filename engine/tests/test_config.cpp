@@ -294,3 +294,39 @@ TEST_CASE("instance state v2 tolerates a v1 payload and bad values") {
   CHECK(bad->cv.slots[0].range == CvRangeMode::Zero5);
   CHECK(bad->cv.slots[0].slewMs == 0.0);         // clamped to 0..kMaxSlewMs
 }
+
+TEST_CASE("hardwareMap guards non-finite and out-of-range trims") {
+  StudioConfig c;
+  const double inf = std::numeric_limits<double>::infinity();
+  c.es8OutScale[0] = std::numeric_limits<double>::quiet_NaN();
+  c.es8OutOffset[0] = inf;
+  c.es8OutScale[1] = 5.0;
+  const HardwareMap m = c.hardwareMap();
+  CHECK(m.es8OutScale[0] == 1.0f);
+  CHECK(m.es8OutOffset[0] == 0.0f);
+  CHECK(m.es8OutScale[1] == doctest::Approx(StudioConfig::kMaxScale));
+}
+
+TEST_CASE("toJson clamps non-finite and out-of-range values on write") {
+  InstanceState s;
+  s.cv.slots[0].slewMs = std::numeric_limits<double>::quiet_NaN();
+  std::string err;
+  {
+    s.voice.voices = 0;
+    const auto b = instanceStateFromJson(toJson(s), err);
+    REQUIRE(b);
+    CHECK(b->cv.slots[0].slewMs == 0.0);
+    CHECK(b->voice.voices == 1);
+  }
+  s.voice.voices = 9;
+  const auto b9 = instanceStateFromJson(toJson(s), err);
+  REQUIRE(b9);
+  CHECK(b9->voice.voices == 4);
+  StudioConfig c;
+  c.es8OutScale[3] = std::numeric_limits<double>::quiet_NaN();
+  c.es8OutOffset[3] = std::numeric_limits<double>::infinity();
+  const auto bc = studioConfigFromJson(toJson(c), err);
+  REQUIRE(bc);
+  CHECK(bc->es8OutScale[3] == 1.0);
+  CHECK(bc->es8OutOffset[3] == 0.0);
+}

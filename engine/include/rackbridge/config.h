@@ -18,10 +18,11 @@ namespace rackbridge {
 // Per-studio settings, stored in ~/Library/Application Support/RackBridge/config.json.
 struct StudioConfig {
   int version{2};
-  std::string deviceName{"Clarett"};
-  std::array<int, 8> es8OutDeviceChannels{{11, 12, 13, 14, 15, 16, 17, 18}};
+  std::string deviceName{"Clarett"};                      // CoreAudio device name: exact (case-insensitive) match first, then case-insensitive substring
+  std::array<int, 8> es8OutDeviceChannels{{11, 12, 13, 14, 15, 16, 17, 18}};   // 1-based device outputs
   bool es5Enabled{true};
-  double trimMs{0.0};
+  double trimMs{0.0};                                     // shifts everything RackBridge outputs relative to Live; may be negative.
+                                                          // Bounded to [-kMaxTrimMs, kMaxTrimMs] on read and write; non-finite -> 0.
   // Per-output trim (design §6): applied by the renderer to every level that is not raw. Bounded on read and write.
   std::array<double, 8> es8OutScale{{1, 1, 1, 1, 1, 1, 1, 1}};
   std::array<double, 8> es8OutOffset{{0, 0, 0, 0, 0, 0, 0, 0}};   // fractions of full scale: 0.01 = 100 mV
@@ -76,7 +77,7 @@ std::string toJson(const StudioConfig& c);
 std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 
 std::string toJson(const InstanceState& s);
-// fileVersion (optional) receives the "version" the text carried (1 when absent or not a number). A version below
+// fileVersion (optional) receives the "version" the text carried (1 when absent, not an integer, or outside 0..1000). A version below
 // 2 is normalised to 2 in the returned struct, so the next save writes v2; 2 and above are kept as read (newer
 // versions are accepted, as M1). studioConfigFromJson gains the same parameter and the same rule (ConfigStore::load()
 // uses it to rewrite a v1 file, Task 7).

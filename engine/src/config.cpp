@@ -45,6 +45,15 @@ void readInt(const json& j, const char* key, int lo, int hi, int& out) {
   if (intInRange(*it, lo, hi, v)) out = v;
 }
 
+// An integer is clamped into [lo, hi]; a missing or non-integer value leaves `out` untouched.
+void readClampedInt(const json& j, const char* key, int lo, int hi, int& out) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_number_integer()) return;
+  const auto n = it->is_number_unsigned() ? static_cast<std::int64_t>(std::min<std::uint64_t>(it->get<std::uint64_t>(), 1000000))
+                                          : it->get<std::int64_t>();
+  out = static_cast<int>(std::clamp<std::int64_t>(n, lo, hi));
+}
+
 double clampTrim(double v) {
   if (!std::isfinite(v)) return 0.0;
   return std::clamp(v, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs);
@@ -65,7 +74,7 @@ void readDouble(const json& j, const char* key, double lo, double hi, double& ou
   if (std::isfinite(v)) out = std::clamp(v, lo, hi);
 }
 
-// The file's "version" (1 when absent or not a number in range); below 2 is normalised to 2.
+// The file's "version" (1 when absent, not an integer, or outside 0..1000); below 2 is normalised to 2.
 void readVersion(const json& j, int& version, int* fileVersion) {
   int fv = 1;
   readInt(j, "version", 0, 1000, fv);
@@ -85,10 +94,13 @@ void readTrimArray(const json& j, const char* key, double lo, double hi, std::ar
   }
 }
 
+// A finite value clamped to [lo, hi]; NaN and infinities give `def`.
+double boundedOr(double v, double lo, double hi, double def) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; }
+
 template <size_t N>
 json trimArrayJson(const std::array<double, N>& a, double lo, double hi, double def) {
   json r = json::array();
-  for (double v : a) r.push_back(std::isfinite(v) ? std::clamp(v, lo, hi) : def);
+  for (double v : a) r.push_back(boundedOr(v, lo, hi, def));
   return r;
 }
 
@@ -118,8 +130,8 @@ HardwareMap StudioConfig::hardwareMap() const {
   for (size_t i = 0; i < es8OutDeviceChannels.size(); ++i)
     m.es8OutChannel[i] = es8OutDeviceChannels[i] >= 1 ? es8OutDeviceChannels[i] - 1 : -1;
   for (size_t i = 0; i < 8; ++i) {
-    m.es8OutScale[i] = static_cast<float>(es8OutScale[i]);
-    m.es8OutOffset[i] = static_cast<float>(es8OutOffset[i]);
+    m.es8OutScale[i] = static_cast<float>(boundedOr(es8OutScale[i], kMinScale, kMaxScale, 1.0));
+    m.es8OutOffset[i] = static_cast<float>(boundedOr(es8OutOffset[i], -kMaxOffset, kMaxOffset, 0.0));
   }
   m.es5Enabled = es5Enabled;
   return m;
@@ -269,13 +281,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
     if (j.contains("voice") && j["voice"].is_object()) {
       const json& v = j["voice"];
       VoiceSettings& vs = s.voice;
-      readInt(v, "voices", 1, VoiceSettings::kMaxVoices, vs.voices);
-      // An out-of-range integer count is clamped rather than ignored.
-      if (auto it = v.find("voices"); it != v.end() && it->is_number_integer()) {
-        const auto n = it->is_number_unsigned() ? static_cast<std::int64_t>(std::min<std::uint64_t>(it->get<std::uint64_t>(), 1000))
-                                                : it->get<std::int64_t>();
-        vs.voices = static_cast<int>(std::clamp<std::int64_t>(n, 1, VoiceSettings::kMaxVoices));
-      }
+      readClampedInt(v, "voices", 1, VoiceSettings::kMaxVoices, vs.voices);
       readEnum(v, "mode", voiceModeFromName, vs.mode);
       readBool(v, "legato", vs.legato);
       vs.velocityPort = portFrom(v, "velocityPort", vs.velocityPort);

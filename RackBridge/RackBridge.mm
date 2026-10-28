@@ -45,7 +45,8 @@
 // Test level (main, PushTestLevel from OnIdle): the Calibrate page's armed output as a raw SetCv (kSetCvRaw: no
 // per-output trim) on the control ring, revision = mClaimRevision, once the "test" claim is that output and the lease
 // is current (LeaseCurrent); re-sent under every new grant. Disarming (testLevel null, setRole, a state load that
-// changes the role, CloseWindow, a new generation) drops "test" from the wants: the pass's shrink zeroes the output.
+// changes the role, CloseWindow, a new generation) drops "test" from the wants: the pass's shrink zeroes the output, or on a new generation the
+// reset renderer does (shrinkFor returns nullopt there and the renderer starts at 0 V).
 // Settings ring (main -> render, PushRoleSettings): RoleSettings with the claimed ports, the filled tables, the
 // generation and mClaimRevision, pushed only on change and only once Bridge::leaseRevision reports the grant
 // (LeaseCurrent), so a command built from them never meets an older or an intermediate lease.
@@ -805,10 +806,10 @@ bool RackBridge::PushTestLevel()
     out = mTestOut;
     volts = mTestVolts;
     dirty = mTestDirty;
+    if (!dirty || out == 0)
+      return true;   // nothing owed: no allocation on an idle tick
     wanted = WantedPorts().ports;
   }
-  if (!dirty || out == 0)
-    return true;
   // Published only once the claimed test port is the armed output and the lease in force is current for these
   // wants: a push against an intermediate grant would go into the ring, be fenced by the renderer and clear the flag
   // for good, and a push before a refused shrink's retry would reach the output armed before. Until then the flag
@@ -823,7 +824,7 @@ bool RackBridge::PushTestLevel()
   c.generation = b.generation();
   c.revision = mClaimRevision;
   c.port = *port;
-  c.value = float(volts / 10.0);   // a fraction of the ±10 V full scale
+  c.value = float(volts * kFsPerVolt);   // a fraction of the ±10 V full scale
   c.slewMs = 0.0;                  // a step
   if (!b.controlRing(id).push(c))
   {
@@ -1201,6 +1202,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // "" = Linear. A name the library does not list is stored all the same: the voice row shows PushRoleSettings'
     // load error and the voice plays Linear until the table appears or another is chosen.
     std::string name = j["name"].get<std::string>();
+    if (!name.empty() && !rackbridge::bridge::CalibrationLibrary::validName(name))
+      return "setTable: invalid table name";
     std::lock_guard<std::mutex> lock(mStateMutex);
     mState.voice.slots[size_t(*voice - 1)].table = std::move(name);
     mPortsDirty.store(true);
@@ -1249,7 +1252,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
       const double v = j["volts"].get<double>();
       if (!std::isfinite(v))
         return "testLevel: \"volts\" must be finite";
-      volts = std::clamp(v, -10.0, 10.0);
+      volts = std::clamp(v, -1.0 / kFsPerVolt, 1.0 / kFsPerVolt);
     }
     // null disarms; a number arms that output (another output re-arms). The pass that follows claims the output as
     // "test" (role "calibrate") or, disarmed, shrinks the lease, which zeroes it; PushTestLevel (OnIdle) sends the
@@ -1275,6 +1278,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
     {
       if (!j.contains("path") || !j["path"].is_string() || !j.contains("name") || !j["name"].is_string())
         return "importCalibration: needs \"path\" and \"name\" (strings)";
+      if (!std::filesystem::path(j["path"].get<std::string>()).is_absolute())
+        return "importCalibration: \"path\" must be absolute";
       if (!mCalibrations.import(j["path"].get<std::string>(), j["name"].get<std::string>(), err))
         return "importCalibration: " + err;
     }

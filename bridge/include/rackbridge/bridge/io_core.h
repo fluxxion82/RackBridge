@@ -87,17 +87,19 @@ public:
 
   struct Epoch { uint32_t generation; uint32_t bufferFrames; };   // both 0 while not running
 
+  // Every counter counts since the last prepare() (the last device start), except rewinds (lifetime) and zombies
+  // (cleared by reclaim()).
   struct Counters {
     uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
     uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle)
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t mismatched{0};   // commands whose instanceId is not the id of the slot they were pushed to (a stale or wrong id)
     uint32_t zombies{0};      // slots detached without the io thread's acknowledgement, until the next reclaim()
-    uint32_t rewinds{0};      // valid cycles whose outputSample went below the last valid one (timeline resets; cumulative)
+    uint32_t rewinds{0};      // valid cycles whose outputSample went below the last valid one (timeline resets; lifetime, never reset)
     // Commands a rewind cycle popped and discarded (the epoch is closed for its drain). Commands already queued in
     // the renderer are dropped by its reset() too, but the renderer does not report how many.
     uint32_t rewindDropped{0};
-    uint64_t drained{0};      // commands popped from every ring since construction (diagnostics, tests)
+    uint64_t drained{0};      // commands popped from every ring since the last prepare() (diagnostics, tests)
   };
 
   struct StartParams {

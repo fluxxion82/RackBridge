@@ -73,11 +73,14 @@ public:
   std::optional<int64_t> deviceSampleNow() const;
   uint32_t generation() const { return generation_.load(std::memory_order_acquire); }   // bumped by every invalidate
   // Every kAudioDeviceProcessorOverload the HAL reports for the device in this process, whoever's IOProc
-  // overran: in the plug-in that includes Live's own. Cumulative over the client's lifetime.
+  // overran: in the plug-in that includes Live's own. Since the last resetCounters().
   uint32_t overloads() const;
-  // Cumulative across restarts (never reset by start() or stop()).
+  // Since the last resetCounters(); start() and stop() leave them.
   uint32_t badCycles() const { return badCycles_.load(std::memory_order_relaxed); }     // invalid timestamps, odd buffers, clamps
   uint64_t cycles() const { return cycles_.load(std::memory_order_relaxed); }
+  // Zero overloads, badCycles and cycles. Main thread, with no IOProc and no overload listener installed (after stop(),
+  // before start()): the bridge calls it at every device start.
+  void resetCounters();
 
   // Called on the control queue after the client tore itself down because of a device event
   // (DeviceLost, or Error with lastError() explaining), or after a buffer-size change (Running, only when

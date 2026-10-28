@@ -510,6 +510,26 @@ TEST_CASE("a transport applied after its anchor sample counts a late anchor; one
   CHECK(r.stats().lateAnchors == 1);
 }
 
+TEST_CASE("resetStats() zeroes late, dropped and lateAnchors; reset() leaves them") {
+  Renderer r; setup(r);
+  r.applyNow(clockPorts(1, 0b011));
+  Buf b(64);
+  r.queueCommand(cv({PortKind::Es8Out, 2}, -0.25f, 900));
+  r.queueCommand(transport(1, 0.0, true, 990));
+  CHECK_FALSE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, int64_t(1) << 60)));
+  r.render(1000, 64, b.ptrs.data(), kChans);
+  CHECK(r.stats().late == 1);
+  CHECK(r.stats().lateAnchors == 1);
+  CHECK(r.stats().dropped == 1);
+  r.reset();
+  CHECK(r.stats().late == 1);
+  CHECK(r.stats().dropped == 1);
+  r.resetStats();
+  CHECK(r.stats().late == 0);
+  CHECK(r.stats().dropped == 0);
+  CHECK(r.stats().lateAnchors == 0);
+}
+
 TEST_CASE("a transport the renderer ignores (not the clock owner) is not a late anchor") {
   Renderer r; setup(r);
   Buf b(64);

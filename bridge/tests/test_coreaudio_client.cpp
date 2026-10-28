@@ -71,6 +71,10 @@ TEST_CASE("a client that was never started reports Stopped, no valid timing, and
   CHECK(c.cycles() == 0);
   CHECK(c.badCycles() == 0);
   CHECK(c.overloads() == 0);
+  c.resetCounters();
+  CHECK(c.cycles() == 0);
+  CHECK(c.badCycles() == 0);
+  CHECK(c.overloads() == 0);
   CHECK(c.lastError().empty());
 }
 

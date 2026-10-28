@@ -482,6 +482,12 @@ uint32_t CoreAudioClient::overloads() const {
   return c ? c->count.load(std::memory_order_relaxed) : 0;
 }
 
+void CoreAudioClient::resetCounters() {
+  if (Impl::OverloadCell* c = impl_->overloadCell.load(std::memory_order_acquire)) c->count.store(0, std::memory_order_relaxed);
+  badCycles_.store(0, std::memory_order_relaxed);
+  cycles_.store(0, std::memory_order_relaxed);
+}
+
 std::string CoreAudioClient::lastError() const {
   std::lock_guard<std::mutex> l(impl_->errMutex);
   return impl_->lastError;

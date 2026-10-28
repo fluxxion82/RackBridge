@@ -95,6 +95,56 @@ TEST_CASE("io core: aliased or invalid ClockPorts are rejected on either ring") 
   CHECK(r.io->counters().rejected == 2);
 }
 
+TEST_CASE("io core: prepare() restarts the per-start counters; rewinds stay") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  const CycleInfo c1 = r.run();
+  Command bad = clockPorts(id);
+  bad.port3 = PortId{PortKind::Es8Out, 9};
+  REQUIRE(r.io->controlRing(id).push(bad));                              // rejected
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
+  r.run();
+  REQUIRE(r.io->clockOwner() == id);
+  Command late = setCv(id, 2, 0.5f);
+  late.dueSample = r.sample - 100;                                       // already rendered
+  REQUIRE(r.io->renderRing(id).push(late));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample - 10)));   // owner transport after its anchor
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 3, 0.5f)));
+  Command far = setCv(id, 3, 0.5f);
+  far.dueSample = int64_t(1) << 60;                                      // out of range: dropped
+  REQUIRE(r.io->renderRing(id).push(far));
+  Command un = setCv(id, 4, 0.5f);
+  un.hostNanos = c1.cycleStartNanos + 10;
+  REQUIRE(r.io->renderRing(id).push(un));
+  r.run();
+  r.run(false);                                                          // invalid cycle forgets the anchor
+  REQUIRE(r.io->renderRing(id).push(un));
+  r.run();
+  r.sample = 0;
+  r.run();                                                               // rewind
+  const IoCore::Counters before = r.io->counters();
+  REQUIRE(before.rewinds == 1);
+  CHECK(before.late > 0);
+  CHECK(before.lateAnchors > 0);
+  CHECK(before.dropped > 0);
+  CHECK(before.unanchored > 0);
+  CHECK(before.rejected > 0);
+  CHECK(before.drained > 0);
+
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  const IoCore::Counters after = r.io->counters();
+  CHECK(after.late == 0);
+  CHECK(after.lateAnchors == 0);
+  CHECK(after.dropped == 0);
+  CHECK(after.unanchored == 0);
+  CHECK(after.rejected == 0);
+  CHECK(after.mismatched == 0);
+  CHECK(after.rewindDropped == 0);
+  CHECK(after.drained == 0);
+  CHECK(after.rewinds == 1);
+}
+
 TEST_CASE("io core: a command stamped with another instance's id is dropped and counted (mismatched)") {
   Rig r;
   const uint32_t a = r.io->allocate();

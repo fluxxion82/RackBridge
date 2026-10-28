@@ -353,6 +353,9 @@ void Bridge::startLocked() {
   client_.stop();
   // No IOProc runs: the io-owned objects are ours. Fresh timeline.
   io_.prepare(IoCore::StartParams{rate, map, startTrimFrames(config_.trimMs, rate)});
+  client_.resetCounters();   // stopped just above: no IOProc, no overload listener
+  // A render thread may still push: a failure landing between this store and the next read is simply counted in the new run.
+  pushFailures_.store(0, std::memory_order_relaxed);
   sampleRate_ = rate;
   applyReservationsLocked();
 

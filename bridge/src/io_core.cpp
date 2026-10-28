@@ -155,6 +155,12 @@ void IoCore::release(uint32_t id) {
 void IoCore::prepare(const StartParams& p) {
   renderer_.setSilenced(false);
   renderer_.reset();
+  renderer_.resetStats();   // the statistics count since this start
+  unanchored_.store(0, std::memory_order_relaxed);
+  rejected_.store(0, std::memory_order_relaxed);
+  mismatched_.store(0, std::memory_order_relaxed);
+  rewindDropped_.store(0, std::memory_order_relaxed);
+  drained_.store(0, std::memory_order_relaxed);   // rewinds_ stays: a lifetime diagnostic
   renderer_.setSampleRate(p.sampleRate);
   renderer_.setHardwareMap(p.map);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));

@@ -45,8 +45,9 @@ struct BridgeStatus {
   // dropped: the renderer's (queue full, due sample out of range) + hostNanos commands that could not be anchored
   // + commands whose instanceId did not match their ring's instance (IoCore::Counters::mismatched) + commands a
   // rewind cycle discarded (IoCore::Counters::rewindDropped).
+  // The counters below, with cycles and rejected, count since the last device start; rewinds is lifetime.
   uint32_t late{0}, lateAnchors{0}, dropped{0}, overloads{0}, badCycles{0}, pushFailures{0}, zombies{0};
-  uint64_t cycles{0};                        // IOProc cycles of the client (cumulative)
+  uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t evicted{0};                       // claims released by a reservation since the process started
   std::optional<Eviction> lastEviction;

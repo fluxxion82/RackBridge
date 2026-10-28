@@ -13,11 +13,12 @@ namespace rackbridge {
 //   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render()
 //   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
 //                                 dropInstance()
-//   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset()
+//   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset(), resetStats()
 //   any thread:                   setSilenced(), stats(), clockOwner()
 class Renderer {
 public:
   static constexpr int kMaxPending = 256;
+  // Counted since the last resetStats() (the bridge calls it at every device start), not since construction.
   // late:        deadlines (SetCv/SetGate) whose due sample was already rendered; applied at the next buffer start.
   // dropped:     commands refused (queue full, due sample out of range).
   // lateAnchors: the clock owner's Transport applied after its anchor sample (dueSample < the buffer start) and
@@ -42,6 +43,12 @@ public:
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
   void reset() noexcept RB_NONBLOCKING;           // forget owner, ports, pending commands and levels
+  // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
+  void resetStats() noexcept {
+    late_.store(0, std::memory_order_relaxed);
+    dropped_.store(0, std::memory_order_relaxed);
+    lateAnchors_.store(0, std::memory_order_relaxed);
+  }
   Stats stats() const noexcept {
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed)};
   }

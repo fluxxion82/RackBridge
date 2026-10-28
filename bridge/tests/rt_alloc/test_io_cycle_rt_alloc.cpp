@@ -207,6 +207,38 @@ TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any p
     pushed += res.pushed;
     failed += res.failed;
   }
+  // A full render ring (the CV role is current after the loop): the CV slots refused and marked unsent; then the Voice
+  // role's commands refused (a Silence and a resync owed); then the CV role again with the Silence refused (the block's
+  // outputs discarded, its slots marked unsent); then the ring drained and the owed Silence landing.
+  RenderRing& ring = r.io->renderRing(id);
+  int fullPushed = 0, fullFailed = 0;
+  auto block = [&](const CycleInfo& c, double cv0) {
+    BlockAssembler::Input in;
+    in.instanceId = id;
+    in.generation = kGen;
+    in.hostNanos = c.cycleStartNanos + 10;
+    in.cycleOffset = 512;
+    in.cvValues[0] = cv0;
+    in.cvValues[1] = 0.3;
+    const BlockAssembler::Result res = a->process(in, *settings, *midi, ring);
+    fullPushed += res.pushed;
+    fullFailed += res.failed;
+  };
+  CycleInfo c = r.run();
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}
+  block(c, 0.15);
+  voice->serial = ++serial;
+  settings->push(*voice);
+  for (const MidiEvent& e : events) midi->push(e);
+  block(c, 0.15);
+  cv->serial = ++serial;
+  settings->push(*cv);
+  block(c, 0.35);
+  c = r.run();
+  block(c, 0.35);
+  const uint32_t overflowBefore = a->midiOverflow();
+  for (int i = 0; i < MidiBlock::kMaxEvents + 8; ++i) midi->push(MidiEvent{i % 512, 0xb0, 1, uint8_t(i & 0x7f)});
+  block(r.run(), 0.35);   // more events than a block holds
   const std::size_t allocations = gNewCalls - start;
 
   CHECK(allocations == 0);
@@ -214,5 +246,8 @@ TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any p
   CHECK(failed == 0);
   CHECK(gateFrames > 0);
   CHECK(cvFrames > 0);
-  CHECK(a->midiOverflow() == 0);
+  CHECK(overflowBefore == 0);
+  CHECK(fullFailed > 0);   // the full-ring blocks reached the refused branches
+  CHECK(fullPushed > 0);   // and the owed Silence landed
+  CHECK(a->midiOverflow() == 8);
 }

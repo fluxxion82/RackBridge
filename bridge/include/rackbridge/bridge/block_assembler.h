@@ -1,8 +1,9 @@
 #pragma once
 // The render thread's per-block pipeline after BlockProducer (design §4, §5, §9): pops the newest RoleSettings from
 // the settings ring (main → render), drains this block's MIDI from the MIDI ring (ProcessMidiMsg → render), sorts it
-// by offset, runs the VoiceProducer and the CvProducer, and pushes their commands on the render ring. Pure over its
-// inputs: no allocation, no locks; noexcept RB_NONBLOCKING, verified with -Werror=function-effects. Owned by the
+// by offset, runs the VoiceProducer and the CvProducer, and pushes their commands on the render ring. It holds state
+// across blocks (the producers, the latest settings, an owed Silence and resync); no allocation, no locks; noexcept
+// RB_NONBLOCKING, verified with -Werror=function-effects. Owned by the
 // plug-in, render thread only; the counters are atomics main reads for the snapshot. Bounded per block: at most
 // kMaxSettingsPops settings and kMaxMidiPops events are popped, so a producer that never stops pushing cannot
 // hold the render thread.
@@ -52,7 +53,8 @@ private:
   CvProducer cv_;
   RoleSettings settings_{};
   bool haveSettings_{false};
-  bool silencePending_{false};   // a Silence owed since a lift (a full ring refused it): pushed first, before anything else
+  bool silencePending_{false};   // a Silence owed since a lift or a refused voice command: pushed first, before anything else
+  bool resyncOwed_{false};       // the producers resync (resetPending) in the block whose Silence lands
   MidiBlock midi_{};
   std::atomic<uint32_t> midiOverflow_{0}, overflow_{0};
   std::atomic<int> activeVoices_{0};

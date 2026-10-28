@@ -141,14 +141,103 @@ TEST_CASE("block assembler: a Silence the full ring refused stays owed: it goes 
   REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));                    // a second note arrives with the lift
   BlockAssembler::Result res = a.process(lift, settings, midi, ring);
   CHECK(res.pushed == 0);
-  CHECK(res.failed >= 2);                                             // the Silence and the note's commands: nothing goes behind an owed Silence
+  CHECK(res.failed == 4);                                             // the Silence, the lift's gate-off of 60, 64's pitch and gate: nothing goes behind an owed Silence
   BlockAssembler::Input next = input(id, r.run());                    // the io thread drained the ring
   res = a.process(next, settings, midi, ring);
   Command first; REQUIRE(ring.peek(first));
   CHECK(first.type == CommandType::Silence);
-  CHECK(res.pushed == 1);                                             // the owed Silence alone; the lost note is the counted limitation
+  CHECK(res.pushed == 2);                                             // the owed Silence, then the resync's gate-off of 64 (redundant behind it)
+  CHECK(a.activeVoices() == 0);                                       // the lost note is the counted limitation, and the producer forgot it
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);                                 // the first note's gate went low with it
+}
+
+TEST_CASE("block assembler: a voice command the full ring refused owes a Silence and a resync: the gate does not stay high") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);                              // the gate is high
+  BlockAssembler::Input in = input(id, r.run());
+  RenderRing& ring = r.io->renderRing(id);
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}             // full
+  REQUIRE(midi.push(MidiEvent{0, 0x80, 60, 0}));
+  BlockAssembler::Result res = a.process(in, settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed == 1);                                             // the note-off's SetGate 0, refused
+  res = a.process(input(id, r.run()), settings, midi, ring);          // the io thread drained the ring
+  Command first;
+  CHECK(ring.peek(first));
+  CHECK(first.type == CommandType::Silence);
+  CHECK(res.pushed == 1);                                             // the owed Silence; the resync has no gate left to lower
+  CHECK(res.failed == 0);
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);                                 // lowered by the Silence
+  CHECK(a.activeVoices() == 0);
+  CHECK(a.process(input(id, r.run()), settings, midi, ring).pushed == 0);   // nothing owed any more
+}
+
+TEST_CASE("block assembler: the notes of a block a refused Silence discarded are forgotten when the Silence lands") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceSettings(kGen);
+  s.legato = true;                                                    // Mono legato: a second held key is PitchOnly
+  REQUIRE(settings.push(s));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  REQUIRE(midi.push(MidiEvent{0, 0x80, 60, 0}));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.f);
+  BlockAssembler::Input lift = input(id, r.run());
+  lift.lifted = true;
+  lift.resetPending = true;                                           // an activation
+  RenderRing& ring = r.io->renderRing(id);
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}             // full
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));                    // pressed and held during the refused block
+  BlockAssembler::Result res = a.process(lift, settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed == 3);                                             // the Silence, 64's pitch and gate
+  res = a.process(input(id, r.run()), settings, midi, ring);          // the Silence lands
+  Command first; REQUIRE(ring.peek(first));
+  CHECK(first.type == CommandType::Silence);
+  CHECK(res.failed == 0);
+  CHECK(a.activeVoices() == 0);                                       // 64 never reached the device: forgotten
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 67, 100}));                    // a second key while 64 is still held
+  res = a.process(input(id, r.run()), settings, midi, ring);
+  CHECK(res.pushed == 2);                                             // pitch and gate on: a new note, not PitchOnly
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  CHECK(a.activeVoices() == 1);
+}
+
+TEST_CASE("block assembler: a note in the lift's block goes behind the Silence and sounds") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  BlockAssembler::Input lift = input(id, r.run());
+  lift.lifted = true;
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  const BlockAssembler::Result res = a.process(lift, settings, midi, r.io->renderRing(id));
+  Command first; REQUIRE(r.io->renderRing(id).peek(first));
+  CHECK(first.type == CommandType::Silence);
+  CHECK(res.pushed == 3);                                             // the Silence, then pitch and gate
+  CHECK(res.failed == 0);
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);                                // a Silence behind the gate would have lowered it
 }
 
 TEST_CASE("block assembler: a role change gates the sounding voice off; settings of another generation are silence") {
@@ -175,7 +264,7 @@ TEST_CASE("block assembler: a role change gates the sounding voice off; settings
   CHECK(res.pushed == 0);
 }
 
-TEST_CASE("block assembler: more MIDI than a block holds is counted; the pops are bounded") {
+TEST_CASE("block assembler: more MIDI than a block holds is counted; the whole ring is popped in one block") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;

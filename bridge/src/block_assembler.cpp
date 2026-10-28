@@ -3,10 +3,7 @@
 namespace rackbridge::bridge {
 
 BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& settings, MidiRing& midi, RenderRing& ring) noexcept RB_NONBLOCKING {
-  {
-    RoleSettings s;
-    for (int n = 0; n < kMaxSettingsPops && settings.pop(s); ++n) { settings_ = s; haveSettings_ = true; }
-  }
+  for (int n = 0; n < kMaxSettingsPops && settings.pop(settings_); ++n) haveSettings_ = true;   // pop writes only on success
   midi_.count = 0;
   {
     MidiEvent e;
@@ -16,9 +13,29 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
     }
   }
   sortByOffset(midi_);
+  Result res;
+  if (in.lifted) silencePending_ = true;
+  // The producers re-state everything behind the Silence: the gate-offs are redundant after it, the CV re-sends replace
+  // the pending SetCv deadlines it dropped, and the allocator forgets notes the device never heard.
+  const bool resync = in.resetPending || in.lifted || resyncOwed_;
+  bool silenceRefused = false;
+  if (silencePending_ && in.instanceId != 0 && in.generation != 0 && !in.offline) {
+    // Before anything of this block: a gate pushed before the suspension (or before a refused command) and still
+    // pending is dropped in ring order (the io thread may never have seen a suspension shorter than a cycle). A full
+    // ring keeps the Silence and the resync owed: nothing of this block goes behind it (a command that landed before
+    // the retried Silence would be lowered by it), the block's commands are counted as failed and its CV slots marked
+    // unsent, and the next block tries the Silence first again. The io thread's own silencing of a suspended slot,
+    // when it saw one, stands.
+    Command s;
+    s.type = CommandType::Silence;
+    s.instanceId = in.instanceId;
+    s.generation = in.generation;
+    if (ring.push(s)) { ++res.pushed; silencePending_ = false; resyncOwed_ = false; }   // this block's resync settles it
+    else { silenceRefused = true; resyncOwed_ = true; }   // both stay owed: the next block retries them
+  }
   VoiceBlockInput vin;
   vin.instanceId = in.instanceId; vin.generation = in.generation; vin.hostNanos = in.hostNanos; vin.cycleOffset = in.cycleOffset;
-  vin.offline = in.offline; vin.resetPending = in.resetPending;
+  vin.offline = in.offline; vin.resetPending = resync;
   vin.settings = haveSettings_ ? &settings_ : nullptr; vin.midi = &midi_;
   vin.octave = in.octave; vin.fineCents = in.fineCents; vin.bendRange = in.bendRange;
   const VoiceBlockOutput vout = voice_.process(vin);
@@ -26,31 +43,23 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   activeVoices_.store(voice_.activeVoices(), std::memory_order_relaxed);
   CvBlockInput cin;
   cin.instanceId = in.instanceId; cin.generation = in.generation; cin.hostNanos = in.hostNanos; cin.cycleOffset = in.cycleOffset;
-  cin.offline = in.offline; cin.resetPending = in.resetPending; cin.settings = haveSettings_ ? &settings_ : nullptr;
+  cin.offline = in.offline; cin.resetPending = resync; cin.settings = haveSettings_ ? &settings_ : nullptr;
   cin.values = in.cvValues;
   const CvBlockOutput cout = cv_.process(cin);
-  Result res;
-  if (in.lifted) silencePending_ = true;
-  if (silencePending_ && in.instanceId != 0 && in.generation != 0 && !in.offline) {
-    // Before anything of this block: a gate pushed before the suspension and still pending is dropped in ring order
-    // (the io thread may never have seen the suspension when it lasted less than a cycle). A full ring keeps the
-    // Silence owed: nothing of this block goes behind it (a command that landed before the retried Silence would be
-    // lowered by it), the block's commands are counted as failed and its CV slots marked unsent, and the next block
-    // tries the Silence first again. The io thread's own silencing of a suspended slot, when it saw one, stands.
-    Command s;
-    s.type = CommandType::Silence;
-    s.instanceId = in.instanceId;
-    s.generation = in.generation;
-    if (ring.push(s)) { ++res.pushed; silencePending_ = false; }
-    else {
-      res.failed += 1 + vout.count + cout.count;
-      for (int i = 0; i < cout.count; ++i) cv_.markUnsent(cout.slotOf[size_t(i)]);
-      return res;
-    }
+  if (silenceRefused) {
+    res.failed += 1 + vout.count + cout.count;
+    for (int i = 0; i < cout.count; ++i) cv_.markUnsent(cout.slotOf[size_t(i)]);
+    return res;
   }
   for (int i = 0; i < vout.count; ++i) {
     if (ring.push(vout.commands[size_t(i)])) ++res.pushed;
-    else ++res.failed;   // a lost voice command is counted; the next resync (settings change, reset) re-states the gates
+    else {
+      // The producer already believes the command landed (a gate it recorded low, a note it holds): owe a Silence,
+      // which lowers the instance's gates in ring order, and a resync behind it, which makes the producer forget.
+      ++res.failed;
+      silencePending_ = true;
+      resyncOwed_ = true;
+    }
   }
   for (int i = 0; i < cout.count; ++i) {
     if (ring.push(cout.commands[size_t(i)])) ++res.pushed;

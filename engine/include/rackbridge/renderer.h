@@ -30,15 +30,20 @@ namespace rackbridge {
 // takes the gate low at its due sample and high again retriggerFrames later (1 ms at the device rate); a gate off,
 // a plain gate on or a SetCv on that port meanwhile cancels the rise.
 //
-// Leases (command.h, design §9, §14): a leased port has one driver. A SetLease(id, mask, revision) replaces the
-// sender's lease. The ports that leave it (all ports outside mask for a first lease: an instance's unleased state is
-// treated as a lease over everything) lose what the sender drove there: a level it still owns goes to 0 with its slew
-// and pending rise, and its clock entry's flags there drop (the entry's revision reads 0). Every pending SetCv/SetGate
-// of the sender from another revision is dropped. Every port in mask is taken from every other instance: it leaves
-// their leases (a port is in at most one lease; their commands on it are fenced from then on, and it does not return
-// to them when this lease shrinks), it leaves their clock entries' flags (revision 0), and a level or pending rise they
-// own on it is cleared. Owner guard throughout: only what the instance in question still owns is cleared; the
-// sender's levels on the ports it keeps or gains stay.
+// Leases (command.h, design §9, §14): a leased port has one driver. An instance is unleased when it has no lease
+// entry, or only the empty one (mask 0 and revision 0, from a SetLease(id, 0, 0)); otherwise it is leased, a mask of
+// 0 with a real revision included. A SetLease(id, mask, revision) replaces the sender's lease. The ports that leave
+// it (all ports outside mask when the sender was unleased: its unleased state is treated as a lease over everything)
+// lose what the sender drove there: a level it still owns goes to 0 with its slew and pending rise, and its clock
+// entry's flags there drop (the entry's revision reads 0). Every pending SetCv/SetGate of the sender from another
+// revision is dropped. Every port in mask is taken from every unleased other instance: it leaves their clock entries'
+// flags (revision 0), and a level or pending rise they own on it is cleared (a clock entry taking a port cancels a
+// pending rise there too, setClockGate). A SetLease never modifies another leased instance's lease, clock flags or
+// levels: two leases may overlap on a port, and then both are fenced there (a port leased to another instance is
+// refused) until the earlier holder's own shrink removes it. The plug-in's registry order guarantees that shrink was
+// pushed before the newer grant, so whichever ring the io thread drains first the overlap ends with the newer holder
+// alone. Owner guard throughout: only what the instance in question still owns is cleared; the sender's levels on
+// the ports it keeps or gains stay.
 class Renderer {
 public:
   static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
@@ -137,9 +142,11 @@ private:
   void freeClock(ClockEntry& e) noexcept RB_NONBLOCKING;
   void publishClockCount() noexcept RB_NONBLOCKING;
   static double clampWidth(double ms) noexcept RB_NONBLOCKING { return std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0; }
-  // Leases (the rules are above the class): one per instance, like the clock entries; masks never overlap.
+  // Leases (the rules are above the class): one per instance, like the clock entries; two masks overlap only until
+  // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
   struct Lease { uint32_t id{0}; uint32_t revision{0}; uint16_t mask{0}; };
   Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
+  bool unleased(uint32_t id) const noexcept RB_NONBLOCKING;   // no lease entry, or the empty one (mask 0, revision 0)
   bool portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING;
   bool fenced(const Command& c) const noexcept RB_NONBLOCKING;   // a SetCv/SetGate/ClockPorts the leases refuse (a ClockPorts from a leased sender names its grant, flags 0 included)
   void dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING;   // the flags (and owned gates) on these ports go

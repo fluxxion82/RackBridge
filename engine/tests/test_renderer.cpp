@@ -1226,7 +1226,7 @@ TEST_CASE("a clock entry taking a port cancels another instance's pending retrig
   CHECK(lateHigh == 0);        // A's rise at 48 never lands
 }
 
-TEST_CASE("overlapping leases: a port is in at most one lease, the later grant takes it") {
+TEST_CASE("overlapping leases fence both on the overlap until the earlier holder's own shrink removes it") {
   Renderer r; setup(r);
   const PortId out1{PortKind::Es8Out, 1}, out2{PortKind::Es8Out, 2};
   r.applyNow(setLease(1, 3, uint16_t(bitOf(out1) | bitOf(out2))));
@@ -1236,18 +1236,61 @@ TEST_CASE("overlapping leases: a port is in at most one lease, the later grant t
   r.render(0, 4, b.ptrs.data(), kChans);
   CHECK(b.data[11][3] == 0.5f);
   r.applyNow(setLease(2, 7, bitOf(out2)));
-  CHECK(r.leaseRevision(1) == 3);         // A keeps its grant, on fewer ports
+  CHECK(r.leaseRevision(1) == 3);         // A's lease is untouched: out 2 is in both
   CHECK(r.leaseRevision(2) == 7);
   CHECK_FALSE(r.queueCommand(stamped(cv(out2, 0.6f, 4), 3)));           // A on out 2: fenced
   REQUIRE(r.queueCommand(stamped(cv(out1, 0.7f, 4), 3)));               // A on out 1: accepted
-  REQUIRE(r.queueCommand(from(2, stamped(cv(out2, 0.2f, 4), 7))));      // B on out 2: accepted
+  CHECK_FALSE(r.queueCommand(from(2, stamped(cv(out2, 0.2f, 4), 7))));  // B on out 2: fenced too
   Buf b2(4);
   r.render(4, 4, b2.ptrs.data(), kChans);
   CHECK(b2.data[10][0] == 0.7f);
-  CHECK(b2.data[11][0] == 0.2f);
-  r.applyNow(setLease(2, 8, 0));          // B gives out 2 up: it does not return to A
-  CHECK_FALSE(r.queueCommand(stamped(cv(out2, 0.6f, 8), 3)));           // outside A's own mask now
-  CHECK(r.stats().fenced == 2);
+  CHECK(b2.data[11][0] == 0.5f);          // A's level on out 2 stays: B's grant does not clear a leased instance's state
+  r.applyNow(setLease(1, 4, bitOf(out1)));   // A's own shrink: out 2 is B's alone
+  CHECK(r.leaseRevision(1) == 4);
+  CHECK(r.leaseRevision(2) == 7);
+  REQUIRE(r.queueCommand(from(2, stamped(cv(out2, 0.2f, 8), 7))));      // B on out 2: accepted
+  REQUIRE(r.queueCommand(stamped(cv(out1, 0.3f, 8), 4)));               // A on out 1, its new grant: accepted
+  CHECK_FALSE(r.queueCommand(stamped(cv(out2, 0.6f, 8), 4)));           // A on out 2: B's port
+  Buf b3(4);
+  r.render(8, 4, b3.ptrs.data(), kChans);
+  CHECK(b3.data[10][0] == 0.3f);
+  CHECK(b3.data[11][0] == 0.2f);
+  CHECK(r.stats().fenced == 3);
+  CHECK(r.stats().refused == 0);
+}
+
+TEST_CASE("a stale grant and shrink from the old holder never take a port from its new lease, in either drain order") {
+  // A held P under grant 2 and pushed grant 3 {P, Q} then shrink 4 {Q} before the io thread drained its ring; B
+  // claimed P after A released it in the registry and pushed grant 5 {P} on its own ring.
+  const PortId P{PortKind::Es8Out, 3}, Q{PortKind::Es8Out, 4};
+  Renderer r; setup(r);
+  r.applyNow(setLease(1, 2, bitOf(P)));
+  REQUIRE(r.queueCommand(stamped(cv(P, 0.4f, 0), 2)));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[12][3] == 0.4f);
+  auto aDrains = [&] {
+    r.applyNow(setLease(1, 3, uint16_t(bitOf(P) | bitOf(Q))));
+    r.applyNow(setLease(1, 4, bitOf(Q)));
+  };
+  SUBCASE("B's ring drains first") {
+    r.applyNow(setLease(2, 5, bitOf(P)));
+    aDrains();
+  }
+  SUBCASE("A's ring drains first") {
+    aDrains();
+    r.applyNow(setLease(2, 5, bitOf(P)));
+  }
+  CHECK(r.leaseRevision(1) == 4);
+  CHECK(r.leaseRevision(2) == 5);
+  REQUIRE(r.queueCommand(from(2, stamped(cv(P, 0.2f, 4), 5))));   // B on P: accepted
+  CHECK_FALSE(r.queueCommand(stamped(cv(P, 0.6f, 4), 4)));        // A on P: fenced
+  REQUIRE(r.queueCommand(stamped(cv(Q, 0.7f, 4), 4)));            // A on Q: accepted
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[12][0] == 0.2f);
+  CHECK(b2.data[13][0] == 0.7f);
+  CHECK(r.stats().fenced == 1);
   CHECK(r.stats().refused == 0);
 }
 

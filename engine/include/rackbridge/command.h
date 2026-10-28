@@ -13,12 +13,14 @@ namespace rackbridge {
 // commands (producer: the main thread; ClockPorts, and a stop Transport on deactivation) have no
 // due time: they apply at the start of the next IO buffer.
 // SetLease (control ring, no due time): the ports the sender may drive from now on (portMask, bit i = port ordinal
-// i, portOrdinal()) and the revision of that grant. A new lease starts from all ports: an instance without one is
-// treated as leasing everything. The renderer zeroes the levels the sender still owns on the ports that leave its
-// lease (never another owner's level) and drops the sender's clock flags and pending rises there; it drops every
-// pending SetCv/SetGate of the sender whose revision is not the new one; and it takes every port in portMask from
-// every other instance: out of their leases (they are fenced there from then on), out of their clock entries'
-// flags, and their level and pending rise on it are cleared. A SetCv, SetGate or ClockPorts the leases refuse (the
+// i, portOrdinal()) and the revision of that grant. A new lease starts from all ports: an unleased instance (no
+// lease, or only the empty one: mask 0 and revision 0) is treated as leasing everything. The renderer zeroes the
+// levels the sender still owns on the ports that leave its lease (never another owner's level) and drops the
+// sender's clock flags and pending rises there; it drops every pending SetCv/SetGate of the sender whose revision is
+// not the new one; and it takes every port in portMask from every unleased other instance: out of their clock
+// entries' flags, and their level and pending rise on it are cleared. Another leased instance's lease is never
+// modified: an overlap fences both on that port until the earlier holder's own shrink removes it (the plug-in's
+// registry order pushes that shrink before the newer grant). A SetCv, SetGate or ClockPorts the leases refuse (the
 // port is leased to another instance, or the sender holds a lease and the command's revision is not the lease's or
 // its port is outside it) counts in Stats::fenced; a ClockPorts naming a port that drives another instance's live
 // clock counts in Stats::refused. The plug-in stamps every

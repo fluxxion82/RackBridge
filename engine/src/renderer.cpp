@@ -113,6 +113,12 @@ Renderer::Lease* Renderer::leaseOf(uint32_t id) noexcept RB_NONBLOCKING {
   return nullptr;
 }
 
+bool Renderer::unleased(uint32_t id) const noexcept RB_NONBLOCKING {
+  for (const Lease& L : leases_)
+    if (L.id != 0 && L.id == id) return L.mask == 0 && L.revision == 0;
+  return true;
+}
+
 bool Renderer::portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING {
   const int o = portOrdinal(p);
   if (o < 0) return false;
@@ -304,10 +310,10 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
     case CommandType::SetLease: {
       if (c.instanceId == 0) break;
       Lease* L = leaseOf(c.instanceId);
-      uint16_t previous = 0xffff;   // a first lease shrinks from every port: what the sender drove unleased outside the grant goes too
-      if (L) {
-        previous = L->mask;
-      } else {
+      // A new lease shrinks from every port (unleased(): no entry, or the empty 0/0 one): what the sender drove
+      // unleased outside the grant goes too.
+      const uint16_t previous = (L && !unleased(c.instanceId)) ? L->mask : uint16_t(0xffff);
+      if (!L) {
         for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
         if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }   // cannot happen: one lease per slot
         L->id = c.instanceId;
@@ -326,19 +332,17 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }
-      // A leased port has one driver (design §14): every other instance loses the granted ports. They leave its lease
-      // (its commands there are fenced from now on, and the port does not return to it when this lease shrinks) and
-      // its clock entry's flags (the entry stays); a level or pending rise it owns there is cleared. Owner guard: only
-      // what the other instance owns goes, the sender's own levels on the granted ports stay. At most 16 x 16 steps,
-      // on the control path only.
-      for (Lease& other : leases_)
-        if (other.id != 0 && other.id != c.instanceId) other.mask = uint16_t(other.mask & ~c.portMask);
+      // A leased port has one driver (design §14): every unleased other instance loses the granted ports. They leave
+      // its clock entry's flags (the entry stays, its revision reads 0); a level or pending rise it owns there is
+      // cleared. Owner guard: only what the other instance owns goes, the sender's own levels on the granted ports
+      // stay. Another leased instance is never touched: its lease is its own to shrink, and an overlap fences both
+      // (portFenced) until it does. At most 16 x 16 steps, on the control path only.
       for (ClockEntry& e : clocks_)
-        if (e.id != 0 && e.id != c.instanceId) dropClockPortsIn(e, c.portMask);
+        if (e.id != 0 && e.id != c.instanceId && unleased(e.id)) dropClockPortsIn(e, c.portMask);
       for (int o = 0; o < 16; ++o) {
         if (!(c.portMask & (1u << o))) continue;
         const uint32_t owner = levelOwner_[size_t(o)];
-        if (owner == 0 || owner == c.instanceId) continue;
+        if (owner == 0 || owner == c.instanceId || !unleased(owner)) continue;
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }

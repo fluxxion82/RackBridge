@@ -12,13 +12,17 @@
 #include "rackbridge/cycle_anchor.h"
 #include "rackbridge/es5.h"
 #include "rackbridge/hardware_map.h"
+#include "rackbridge/pitch.h"
+#include "rackbridge/role_types.h"
 #include "rackbridge/renderer.h"
 #include "rackbridge/spsc_ring.h"
+#include "rackbridge/voice_allocator.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -135,14 +139,15 @@ Command transport(uint32_t id, double ppq, bool running, uint64_t hostNanos) {
   Command c; c.type = CommandType::Transport; c.instanceId = id; c.ppq = ppq; c.tempo = 120; c.running = running;
   c.hostNanos = hostNanos; return c;
 }
-Command cv(uint32_t id, int ch, float v, uint64_t hostNanos) {
+Command cv(uint32_t id, int ch, float v, uint64_t hostNanos, uint32_t revision = 0) {
   Command c; c.type = CommandType::SetCv; c.instanceId = id; c.port = {PortKind::Es8Out, static_cast<uint8_t>(ch)};
-  c.value = v; c.hostNanos = hostNanos; return c;
+  c.value = v; c.hostNanos = hostNanos; c.revision = revision; return c;
 }
-Command gate(uint32_t id, int g, bool on, uint64_t hostNanos) {
+Command gate(uint32_t id, int g, bool on, uint64_t hostNanos, uint32_t revision = 0) {
   Command c; c.type = CommandType::SetGate; c.instanceId = id; c.port = {PortKind::Es5Gate, static_cast<uint8_t>(g)};
-  c.value = on ? 1.f : 0.f; c.hostNanos = hostNanos; return c;
+  c.value = on ? 1.f : 0.f; c.hostNanos = hostNanos; c.revision = revision; return c;
 }
+uint8_t gatesOf(float v) { return uint8_t((int32_t(std::lround(double(v) * es5::kScale)) >> 16) & 0xff); }   // the ES-5 byte of an out-7 sample
 
 }  // namespace
 
@@ -188,12 +193,28 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   int sentinelHeld = 0;          // renders where a CV due 3 buffers ahead had not yet appeared (carried over)
   int sentinelArrived = 0;       // ... and then appeared on time
   int countAfterSteal = -1, countAfterRelease = -1, countAfterNonOwnerRelease = -1, countAfterReclaim = -1;
-  uint32_t refusedBeforeSteal = 0, refusedAfterSteal = 0;
+  uint32_t refusedBeforeSteal = 0, refusedAfterSteal = 0, fencedBeforeSteal = 0, fencedAfterSteal = 0;
   int ringPeekOk = 0, ringEmptyFalse = 0, ringEmptyTrue = 0;
   uint32_t lastLate = 0, lastDropped = 0, lastLateAnchors = 0, ownerReads = 0;
   unsigned packedSum = 0;
   int es5Off = 0;                // frames of the ES-5-disabled renderer that carry plain CV on channel 16
   int es5OffBuffers = 0;
+
+  auto voices = std::make_unique<VoiceAllocator>();
+  auto table = std::make_unique<std::array<float, kTableNotes>>();
+  {
+    CalibrationTable t;
+    t.cv[36] = -0.2f; t.present[36] = true; t.cv[84] = 0.2f; t.present[84] = true;
+    *table = t.filled().cv;
+  }
+  VoiceEvent events[VoiceAllocator::kMaxEvents];
+  int voiceEvents = 0, gateOns = 0, retriggers = 0;
+  float pitchSum = 0.f, cvSum = 0.f;
+  int rises = 0, fenced = 0;
+  uint32_t grant = 0;            // instance 1's lease revision in force (the SetLease block below): every command it builds carries it
+  bool prevGate4 = false;
+  map.es8OutScale[1] = 1.02f; map.es8OutOffset[1] = 0.01f;   // a trim on one output so writeFrame()'s trimmed path runs
+  r.setHardwareMap(map);
 
   AllocationProbe probe;
   {
@@ -210,8 +231,22 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       const int64_t startSample = static_cast<int64_t>(b) * kFrames;
       const uint64_t startNanos = 1000000000ull + static_cast<uint64_t>(b) * kCycleNanos;
 
+      // Instance 1 holds a lease over everything it drives: outs 1..6 and 8, ES-5 gates 1..7 (0x7fbf; out 7 is instance 2's,
+      // gate 8 instance 3's clock port, neither leased). Every 13 buffers the grant changes: outs 1..6 are withdrawn (their
+      // levels zeroed, the pending commands of the old grant dropped), a straggler of the old grant is refused, then they
+      // are granted again. A silenced render resets the renderer, leases included: from b == 210 to the grant at 221
+      // instance 1 has no lease and its commands pass as M1's.
+      if (b % 13 == 0) {
+        Command lease; lease.type = CommandType::SetLease; lease.instanceId = 1;
+        lease.portMask = 0x7f80; lease.revision = grant + 1; r.applyNow(lease);
+        Command straggler = cv(1, 1, 0.9f, 0, grant); straggler.dueSample = startSample + 1;
+        if (!r.queueCommand(straggler)) ++fenced;
+        lease.portMask = 0x7fbf; lease.revision = grant + 2; r.applyNow(lease);
+        grant += 2;
+      }
+
       if (b == 200) {   // a bridge restart: drop what the ring holds and forget the cycle history
-        ring->push(cv(1, 1, 0.9f, startNanos));
+        ring->push(cv(1, 1, 0.9f, startNanos, grant));
         Command seen;
         if (ring->peek(seen) && seen.type == CommandType::SetCv) ++ringPeekOk;
         if (!ring->empty()) ++ringEmptyFalse;
@@ -226,9 +261,9 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       if (b == 0) {
         pushed += ring->push(transport(1, 0.0, true, hostNanos)) ? 1 : 0;
       } else {
-        pushed += ring->push(cv(1, 1 + b % 7, static_cast<float>(b % 10) / 10.f, hostNanos)) ? 1 : 0;   // ports 1..7; port 8 is the sentinel's
-        pushed += ring->push(gate(1, 4 + b % 4, (b & 1) != 0, hostNanos)) ? 1 : 0;
-        pushed += ring->push(cv(2, 2, 0.25f, hostNanos)) ? 1 : 0;   // a second instance, dropped below
+        pushed += ring->push(cv(1, 1 + b % 6, static_cast<float>(b % 10) / 10.f, hostNanos, grant)) ? 1 : 0;   // outs 1..6; out 7 is instance 2's, out 8 the sentinel's
+        pushed += ring->push(gate(1, 4 + b % 4, (b & 1) != 0, hostNanos, grant)) ? 1 : 0;
+        pushed += ring->push(cv(2, 7, 0.25f, hostNanos)) ? 1 : 0;   // a second instance, dropped below
         if (b % 5 == 0) {
           Command cfg; cfg.type = CommandType::ClockConfig; cfg.instanceId = 1;
           cfg.rate = (b % 10 == 0) ? ClockRate::Ppqn48 : ClockRate::Sixteenth; cfg.pulseWidthMs = 2.0 + b % 4;
@@ -259,43 +294,43 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       // Pending cap: 1100 SetCv commands at once overflow the 1024-entry list.
       if (b == 50) {
         for (int i = 0; i < 1100; ++i) {
-          if (r.queueCommand(cv(1, 1 + i % 7, 0.1f, 0))) ++burstAccepted; else ++burstRefused;
+          if (r.queueCommand(cv(1, 1 + i % 6, 0.1f, 0, grant))) ++burstAccepted; else ++burstRefused;
         }
       }
       // Late (one buffer behind) and next-buffer (carried over, out of order so the insertion sort shifts them).
       if (b >= 10 && b % 10 == 3) {
-        Command late = cv(1, 3, 0.4f, 0); late.dueSample = startSample - 100; r.queueCommand(late);
-        Command late2 = cv(1, 4, 0.6f, 0); late2.dueSample = startSample - kFrames; r.queueCommand(late2);
+        Command late = cv(1, 3, 0.4f, 0, grant); late.dueSample = startSample - 100; r.queueCommand(late);
+        Command late2 = cv(1, 4, 0.6f, 0, grant); late2.dueSample = startSample - kFrames; r.queueCommand(late2);
       }
       if (b >= 10 && b % 10 == 4) {
-        Command n1 = cv(1, 5, 0.3f, 0); n1.dueSample = startSample + kFrames + 200; r.queueCommand(n1);
-        Command n2 = cv(1, 6, 0.2f, 0); n2.dueSample = startSample + kFrames + 5; r.queueCommand(n2);
-        Command n3 = gate(1, 5, true, 0); n3.dueSample = startSample + kFrames; r.queueCommand(n3);
+        Command n1 = cv(1, 5, 0.3f, 0, grant); n1.dueSample = startSample + kFrames + 200; r.queueCommand(n1);
+        Command n2 = cv(1, 6, 0.2f, 0, grant); n2.dueSample = startSample + kFrames + 5; r.queueCommand(n2);
+        Command n3 = gate(1, 5, true, 0, grant); n3.dueSample = startSample + kFrames; r.queueCommand(n3);
       }
       // A CV due three buffers ahead stays pending for three renders, and shows up only in the fourth.
-      if (b == 60) { Command s = cv(1, 8, 0.75f, 0); s.dueSample = startSample + 3 * kFrames; r.queueCommand(s); }
+      if (b == 60) { Command s = cv(1, 8, 0.75f, 0, grant); s.dueSample = startSample + 3 * kFrames; r.queueCommand(s); }
 
       // Clock entries: a colliding claim is refused, the entry is freed, and claimed again.
       if (b == 120) {
-        Command steal = claim; steal.instanceId = 2;   // the same gates as instance 1's live entry
-        refusedBeforeSteal = r.stats().refused;
+        Command steal = claim; steal.instanceId = 2; steal.revision = 0;   // the same gates as instance 1's live entry
+        refusedBeforeSteal = r.stats().refused; fencedBeforeSteal = r.stats().fenced;
         r.applyNow(steal);
-        refusedAfterSteal = r.stats().refused;
+        refusedAfterSteal = r.stats().refused; fencedAfterSteal = r.stats().fenced;
         countAfterSteal = r.clockCount();
         Command stealRel = claim; stealRel.instanceId = 2; stealRel.flags = 0;   // instance 2 has no entry: a no-op
         r.applyNow(stealRel);
         countAfterNonOwnerRelease = r.clockCount();
-        Command rel = claim; rel.flags = 0;
+        Command rel = claim; rel.flags = 0; rel.revision = grant;
         r.applyNow(rel);
         countAfterRelease = r.clockCount();
-        r.applyNow(claim);
+        claim.revision = grant; r.applyNow(claim);
         countAfterReclaim = r.clockCount();
       }
 
       if (b == 100) r.dropInstance(2);
       if (b % 50 == 25) r.holdTransports(1);
       r.setSilenced(b >= 200 && b < 210);   // a silenced render resets the renderer (by design)
-      if (b == 210) r.applyNow(claim);        // so the clock is claimed again
+      if (b == 210) { claim.revision = grant; r.applyNow(claim); }       // so the clock is claimed again
       if (b == 150) {
         gen->setConfig(ClockConfig{ClockRate::Ppqn48, 120});   // clock generator rate change
         gen->onTransport(TransportState{static_cast<double>(b), 120.0, true, startSample, 48000.0});
@@ -303,6 +338,36 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       for (int f = 0; f < kFrames; f += 16) {
         const ClockOutputs o = gen->at(startSample + f);
         clockEdges += o.clock ? 1 : 0;
+      }
+
+      // Voice allocator and pitch math, as the VoiceProducer drives them per block.
+      if (b % 3 == 0) {
+        voiceEvents += voices->configure(1 + b % 4, (b % 2) ? VoiceMode::Poly : VoiceMode::Mono, (b % 5) == 0, events);
+      }
+      for (int k = 0; k < 6; ++k) {
+        const int n = voices->noteOn(uint8_t(48 + (b * 7 + k * 5) % 36), uint8_t(60 + k), events);
+        for (int i = 0; i < n; ++i) {
+          gateOns += events[i].kind == VoiceEvent::Kind::GateOn ? 1 : 0;
+          retriggers += events[i].kind == VoiceEvent::Kind::Retrigger ? 1 : 0;
+          const double note = pitchNote(events[i].note, (b % 9) - 4, double(b % 200) - 100.0, double(b % 5) - 2.0);
+          pitchSum += (b & 1) ? tableAt(*table, note) : linearPitch(note);
+        }
+        voiceEvents += n;
+      }
+      for (int k = 0; k < 3; ++k) voiceEvents += voices->noteOff(uint8_t(48 + (b * 7 + k * 5) % 36), events);
+      if (b % 11 == 0) voiceEvents += voices->allOff(events);
+      cvSum += cvFraction(double(b % 100) / 100.0, CvRangeMode(b % 4)) + velocityCv(b % 128, VelocityRange(b % 2)) + modCv(b % 128);
+      // Slew, retrigger, raw, silenceInstance and a second clock through the renderer (the lease is above).
+      // Ports: slews on outs 1..6, the raw level on out 5, retriggers on ES-5 gates 4..6 (instance 1's M1 gates are
+      // 4..7); out 8 stays the sentinel's and gates 1..3 instance 1's clock ports.
+      {
+        Command slew = cv(1, 1 + b % 6, 0.5f, 0, grant); slew.dueSample = startSample; slew.slewMs = 5.0 + b % 20; r.queueCommand(slew);
+        Command raw = cv(1, 5, 0.25f, 0, grant); raw.dueSample = startSample + 3; raw.flags = kSetCvRaw; r.queueCommand(raw);
+        Command rt = gate(1, 4 + b % 3, true, 0, grant); rt.dueSample = startSample + 7; rt.flags = kSetGateRetrigger; r.queueCommand(rt);
+        if (b % 17 == 0) r.silenceInstance(1);
+        Command c2 = claim; c2.instanceId = 3; c2.flags = 0b001; c2.port = {PortKind::Es5Gate, 8}; c2.rate = ClockRate::Eighth;
+        if (b == 30 || b == 210) r.applyNow(c2);   // the second clock, on gate 8 only; claimed again after the silenced renders
+        if (b >= 30 && b % 7 == 1) pushed += ring->push(transport(3, b * 0.5, true, hostNanos)) ? 1 : 0;
       }
 
       // ES-5 packing helper.
@@ -331,6 +396,11 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
           prevRun = run;
         }
       }
+      for (int f = 0; f < kFrames; ++f) {
+        const bool g4 = (gatesOf(chans[16][f]) & 0x08) != 0;
+        if (g4 && !prevGate4) ++rises;
+        prevGate4 = g4;
+      }
       const Renderer::Stats st = r.stats();
       lastLate = st.late; lastDropped = st.dropped; lastLateAnchors = st.lateAnchors;
       ownerReads += uint32_t(r.clockCount());
@@ -343,7 +413,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(unanchored == 0);
   CHECK(refused == 0);
   CHECK(silentBuffers == 10);
-  CHECK(r.clockCount() == 1);
+  CHECK(r.clockCount() == 2);
   CHECK(clockEdges > 0);
   CHECK(clockHigh > 0);
   CHECK(sampleSum > 0);
@@ -357,13 +427,21 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(lastLateAnchors == r.stats().lateAnchors);
   CHECK(sentinelHeld == 3);
   CHECK(sentinelArrived == 1);
-  CHECK(countAfterSteal == 1);
-  CHECK(refusedAfterSteal == refusedBeforeSteal + 1);   // no leases here: the steal is a clock-port collision
-  CHECK(r.stats().refused == 1);
-  CHECK(r.stats().fenced == 0);
-  CHECK(countAfterNonOwnerRelease == 1);
-  CHECK(countAfterRelease == 0);
-  CHECK(countAfterReclaim == 1);
+  CHECK(voiceEvents > 0);
+  CHECK(gateOns > 0);
+  CHECK(retriggers > 0);
+  CHECK(pitchSum != 0.f);
+  CHECK(cvSum > 0.f);
+  CHECK(rises > 0);
+  CHECK(fenced == 24);                       // one straggler per grant change: b == 0, 13, ..., 299
+  CHECK(r.stats().fenced == uint32_t(fenced) + 1);   // the stragglers, plus the steal at b == 120 (a lease fence: gates 1..3 are leased)
+  CHECK(r.stats().refused == 0);
+  CHECK(refusedAfterSteal == refusedBeforeSteal);   // under the lease the steal is fenced, not refused as a collision
+  CHECK(fencedAfterSteal == fencedBeforeSteal + 1);
+  CHECK(countAfterSteal == 2);              // instance 3's entry is live from b == 30 (Task 5 had 1, 1, 0, 1)
+  CHECK(countAfterNonOwnerRelease == 2);
+  CHECK(countAfterRelease == 1);
+  CHECK(countAfterReclaim == 2);
   CHECK(runFalls > 0);
   CHECK(ringPeekOk == 1);
   CHECK(ringEmptyFalse == 1);

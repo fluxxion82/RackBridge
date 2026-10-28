@@ -11,7 +11,7 @@ xcodebuild -project RackBridge/projects/RackBridge-macOS.xcodeproj -scheme macOS
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS= build
 ```
 
-The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. The AU accepts MIDI (a music device must) and ignores it; the VST3 takes none. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
+The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. Both formats accept MIDI (Live needs an event input bus on an instrument VST3, and an AU music device must) and ignore it; the VST3 wrapper therefore lists 130 MIDI CC parameters besides Rate and Pulse width. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
 
 ```bash
 S="$(mktemp -d)"; mkdir -p "$S/config" "$S/lock" "$S/tmp"

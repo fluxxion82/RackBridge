@@ -20,14 +20,13 @@
 
 #define PLUG_LATENCY 0
 #define PLUG_TYPE 1
-// MIDI in stays off for VST3 in M1: with it on, the VST3 wrapper adds 130 MIDI CC parameters. The AU is a music
-// device ('aumu'), which must accept MusicDeviceMIDIEvent (auval's "Test MIDI" fails with -4 otherwise), so the AU
-// build takes MIDI in and ignores it (RackBridge::ProcessMidiMsg). M1 reads only the host transport.
-#if defined(AU_API)
+// MIDI in is on for every format. Live refuses to instantiate an instrument VST3 that has no event input bus
+// ("Vst3: plugin has instrument category, but no valid event input bus"), and iPlug2 creates that bus only with
+// MIDI in. The AU is a music device ('aumu') and must accept MusicDeviceMIDIEvent anyway (auval's "Test MIDI" fails
+// with -4 otherwise). The plug-in drops every message (RackBridge::ProcessMidiMsg); M1 reads only the host
+// transport. The price is the VST3 wrapper's 130 extra MIDI CC parameters (128 CCs, channel aftertouch and pitch
+// bend on one channel), which are accepted.
 #define PLUG_DOES_MIDI_IN 1
-#else
-#define PLUG_DOES_MIDI_IN 0
-#endif
 #define PLUG_DOES_MIDI_OUT 0
 #define PLUG_DOES_MPE 0
 #define PLUG_DOES_STATE_CHUNKS 1

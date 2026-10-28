@@ -1,6 +1,6 @@
 // VST3 host-interface smoke test for RackBridge (pattern: iPlug2/Examples/SynthLedRemote/tests/vst3_smoke.cpp).
-// Loads the built bundle without opening its UI, checks the parameter contract (2 parameters: no MIDI CC
-// parameters, no bypass), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
+// Loads the built bundle without opening its UI, checks the parameter contract (2 own parameters plus the wrapper's 130 MIDI CC
+// parameters, no bypass) and the buses (an event input bus, which Live requires of an instrument), drives 200 real-time blocks with a playing transport at 120 BPM, then an offline render
 // entered and left the way a host does it (setProcessing(false), setActive(false), setupProcessing with the new
 // process mode, setActive(true), setProcessing(true): iPlug2 takes the offline flag from the stored ProcessSetup,
 // not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state and loads edge-case states
@@ -104,23 +104,36 @@ int main(int argc, char** argv) {
   CHECK_HOST(component->queryInterface(IEditController::iid, (void**)&controller) == kResultOk);
   CHECK_HOST(component->queryInterface(IAudioProcessor::iid, (void**)&processor) == kResultOk);
 
-  // Parameters: Rate (enum, default 24 PPQN = index 4) and Pulse width (ms, default 5). 132 would mean
-  // PLUG_DOES_MIDI_IN is on and the wrapper added 130 MIDI CC parameters.
+  // Parameters: Rate (enum, default 24 PPQN = index 4) and Pulse width (ms, default 5), then the 130 MIDI CC
+  // parameters the iPlug2 VST3 wrapper adds with PLUG_DOES_MIDI_IN (128 CCs, channel aftertouch, pitch bend; one
+  // channel). MIDI in is on because Live refuses an instrument VST3 without an event input bus.
+  // kMIDICCParamStartIdx: iPlug2/IPlug/IPlugConstants.h, enum EVST3ParamIDs: kBypassParam = 65536,
+  // kPresetParam = 65537, kMIDICCParamStartIdx = 65538.
+  constexpr ParamID kMidiCCParamStartIdx = 65538;
+  constexpr int32 kOwnParams = 2;
+  constexpr int32 kMidiCCParams = 130;
   const int32 paramCount = controller->getParameterCount();
-  if (paramCount != 2) std::fprintf(stderr, "parameter count %d (132: PLUG_DOES_MIDI_IN did not take)\n", paramCount);
-  CHECK_HOST(paramCount == 2);
+  if (paramCount != kOwnParams + kMidiCCParams)
+    std::fprintf(stderr, "parameter count %d (expected %d: 2 own + %d MIDI CC)\n", paramCount, kOwnParams + kMidiCCParams, kMidiCCParams);
+  CHECK_HOST(paramCount == kOwnParams + kMidiCCParams);
   const double defaults[] = {4.0, 5.0};
   for (int32 i = 0; i < paramCount; ++i) {
     ParameterInfo info{};
     CHECK_HOST(controller->getParameterInfo(i, info) == kResultOk);
-    CHECK_HOST(info.id == (ParamID)i);
     CHECK_HOST(!(info.flags & ParameterInfo::kIsBypass));
-    CHECK_HOST(std::abs(controller->normalizedParamToPlain(info.id, info.defaultNormalizedValue) - defaults[i]) < 1e-6);
+    if (i < kOwnParams) {
+      CHECK_HOST(info.id == (ParamID)i);
+      CHECK_HOST(std::abs(controller->normalizedParamToPlain(info.id, info.defaultNormalizedValue) - defaults[i]) < 1e-6);
+    } else {
+      CHECK_HOST(info.id >= kMidiCCParamStartIdx);
+    }
   }
 
-  // Buses: no audio input, one stereo output.
+  // Buses: no audio input, one stereo output, one event input (Live needs it on an instrument), no event output.
   CHECK_HOST(component->getBusCount(kAudio, kInput) == 0);
   CHECK_HOST(component->getBusCount(kAudio, kOutput) == 1);
+  CHECK_HOST(component->getBusCount(kEvent, kInput) == 1);
+  CHECK_HOST(component->getBusCount(kEvent, kOutput) == 0);
   SpeakerArrangement stereo = SpeakerArr::kStereo;
   CHECK_HOST(processor->setBusArrangements(nullptr, 0, &stereo, 1) == kResultOk);
   CHECK_HOST(component->activateBus(kAudio, kOutput, 0, true) == kResultOk);

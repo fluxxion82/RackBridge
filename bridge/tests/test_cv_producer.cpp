@@ -1,6 +1,8 @@
 #include "doctest/doctest.h"
+#include <cmath>
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/cv_producer.h"
+#include "rackbridge/pitch.h"
 
 using namespace rackbridge;
 using namespace rackbridge::bridge;
@@ -127,4 +129,30 @@ TEST_CASE("cv producer: every command carries the settings' revision; markUnsent
   CHECK(o.slotOf[0] == 3);
   p.markUnsent(99);                  // out of range: ignored
   CHECK(p.process(in).count == 0);
+}
+
+TEST_CASE("cv producer: a NaN host value sends nothing and holds the last level; a resync it hid stays owed") {
+  CvProducer p;
+  const RoleSettings s = cvSettings();   // slot 4 is Pm10
+  CvBlockInput in = input(s);
+  in.values[3] = 0.75;
+  CvBlockOutput o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[1].value == cvFraction(0.75, CvRangeMode::Pm10));
+  in.values[3] = std::nan("");
+  CHECK(p.process(in).count == 0);   // not the range bottom, not a send
+  in.values[3] = 0.75;
+  CHECK(p.process(in).count == 0);   // the held level is still the level
+  in.values[3] = std::nan("");
+  in.resetPending = true;
+  o = p.process(in);                 // the reset re-sends slot 1, but slot 4 has nothing finite to send
+  REQUIRE(o.count == 1);
+  CHECK(o.slotOf[0] == 0);
+  in.resetPending = false;
+  CHECK(p.process(in).count == 0);
+  in.values[3] = 0.25;
+  o = p.process(in);                 // the owed slot goes out with the first finite value
+  REQUIRE(o.count == 1);
+  CHECK(o.slotOf[0] == 3);
+  CHECK(o.commands[0].value == cvFraction(0.25, CvRangeMode::Pm10));
 }

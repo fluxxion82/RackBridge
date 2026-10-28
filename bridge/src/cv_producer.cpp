@@ -1,4 +1,5 @@
 #include "rackbridge/bridge/cv_producer.h"
+#include <cmath>
 #include "rackbridge/pitch.h"
 
 namespace rackbridge::bridge {
@@ -19,7 +20,8 @@ CvBlockOutput CvProducer::process(const CvBlockInput& in) noexcept RB_NONBLOCKIN
     const RoleSettings::Cv& slot = s.cv[size_t(i)];
     if (!slot.port) { sent_[size_t(i)] = false; continue; }
     const double raw = in.values[size_t(i)];
-    const float f = cvFraction(raw == raw ? raw : 0.0, slot.range);   // NaN (a broken host value) would differ from itself every block
+    if (std::isnan(raw)) { if (all) sent_[size_t(i)] = false; continue; }   // a broken host value moves nothing; a resync it hid stays owed
+    const float f = cvFraction(raw, slot.range);
     if (!all && sent_[size_t(i)] && f == last_[size_t(i)]) continue;
     Command c;
     c.type = CommandType::SetCv;

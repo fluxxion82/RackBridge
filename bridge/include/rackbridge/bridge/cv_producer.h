@@ -1,9 +1,10 @@
 #pragma once
 // The CV role's per-block producer (design §5): for every slot with a port whose mapped fraction
 // (cvFraction(value, range)) differs from the last one sent, one SetCv stamped at the block start (hostNanos +
-// cycleOffset), carrying the slot's slew. Everything is re-sent after a new generation, a reset, a new settings
-// serial, or the first real-time block after an offline one or after no settings. Offline, generation 0, instance
-// 0, no settings, or a role other than CV: nothing. Pure, noexcept RB_NONBLOCKING, one per render thread.
+// cycleOffset), carrying the slot's slew. A NaN host value sends nothing and holds the last level; +-inf clamp
+// through cvFraction. Everything is re-sent after a new generation, a reset, a new settings serial, or the first
+// real-time block after an offline one or after no settings. Offline, generation 0, instance 0, no settings, or a
+// role other than CV: nothing. Pure, noexcept RB_NONBLOCKING, one per render thread.
 #include <array>
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"

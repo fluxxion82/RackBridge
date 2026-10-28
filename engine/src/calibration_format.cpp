@@ -24,14 +24,28 @@ std::optional<CalibrationTable> parse(std::string_view text, std::string& error)
     ++lineNo;
     line = trimCr(line);
     if (line.empty()) continue;
-    int note = 0;
-    double cv = 0.0;
-    int consumed = 0;
-    if (std::sscanf(line.c_str(), "%d %lf%n", &note, &cv, &consumed) != 2 || size_t(consumed) != line.size()) {
-      error = "line " + std::to_string(lineNo) + ": expected \"<note> <fraction>\"";
-      return std::nullopt;
+    // <note><space|tab>+<value>: note is unsigned decimal digits fitting 0..127, value is whatever strtod
+    // accepts (as the old %lf did: exponents, hex floats) provided it is finite and within [-1.5, 1.5].
+    const char* p = line.c_str();
+    while (*p == ' ' || *p == '\t') ++p;
+    const std::string badLine = "line " + std::to_string(lineNo) + ": expected \"<note> <fraction>\"";
+    if (*p < '0' || *p > '9') { error = badLine; return std::nullopt; }
+    long note = 0;
+    while (*p >= '0' && *p <= '9') {
+      note = note * 10 + (*p - '0');
+      if (note >= kTableNotes) {
+        while (*p >= '0' && *p <= '9') ++p;
+        if (*p != ' ' && *p != '\t') { error = badLine; return std::nullopt; }
+        error = "line " + std::to_string(lineNo) + ": note out of range";
+        return std::nullopt;
+      }
+      ++p;
     }
-    if (note < 0 || note >= kTableNotes) { error = "line " + std::to_string(lineNo) + ": note out of range"; return std::nullopt; }
+    if (*p != ' ' && *p != '\t') { error = badLine; return std::nullopt; }
+    while (*p == ' ' || *p == '\t') ++p;
+    char* end = nullptr;
+    const double cv = std::strtod(p, &end);
+    if (end == p || *end != '\0') { error = badLine; return std::nullopt; }
     if (!std::isfinite(cv) || cv < -1.5 || cv > 1.5) { error = "line " + std::to_string(lineNo) + ": value is not a fraction of full scale"; return std::nullopt; }
     t.cv[size_t(note)] = float(cv);
     t.present[size_t(note)] = true;

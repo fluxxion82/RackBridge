@@ -12,7 +12,7 @@ const char* kSample =
     "72 0.10500000\n";
 }
 
-TEST_CASE("silent way: parse keeps only the notes present, format writes them back verbatim") {
+TEST_CASE("silent way: parse keeps only the notes present, format writes them back") {
   std::string err;
   const auto t = silentway::parse(kSample, err);
   REQUIRE(t);
@@ -43,4 +43,24 @@ TEST_CASE("silent way: bad files are refused with a reason") {
   CHECK(!silentway::parse("Silent Way Calibration Data\nversion: 1\n60 0.1 extra\n", err));
   CHECK(!silentway::parse("Silent Way Calibration Data\nversion: 1\n60 nan\n", err));
   CHECK(!silentway::parse("Silent Way Calibration Data\nversion: 1\n60 3.0\n", err));   // beyond full scale: not a fraction
+}
+
+TEST_CASE("silent way: notes are parsed strictly") {
+  std::string err;
+  const std::string h = "Silent Way Calibration Data\nversion: 1\n";
+  CHECK(!silentway::parse(h + "4294967356 0.1\n", err));   // would wrap to note 60 through %d
+  CHECK(!silentway::parse(h + "99999999999999999999 0.1\n", err));
+  CHECK(!silentway::parse(h + "60.1\n", err));              // no separator: not note 60 with value 0.1
+  CHECK(!silentway::parse(h + "60,0.1\n", err));
+  CHECK(!silentway::parse(h + "60 0.1 x\n", err));
+  CHECK(!silentway::parse(h + "+60 0.1\n", err));
+  CHECK(!silentway::parse(h + "-1 0.1\n", err));
+  CHECK(!silentway::parse(h + "60\n", err));
+  const auto tab = silentway::parse(h + "60\t0.1\n", err);
+  REQUIRE(tab);
+  CHECK(tab->cv[60] == doctest::Approx(0.1f));
+  const auto exp = silentway::parse(h + "60 1e-3\n127 -1.5   \n", err);
+  REQUIRE(exp);
+  CHECK(exp->cv[60] == doctest::Approx(0.001f));
+  CHECK(exp->present[127]);
 }

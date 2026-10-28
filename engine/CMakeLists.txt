@@ -10,7 +10,7 @@ target_compile_options(rackbridge_engine PRIVATE -Wall -Wextra -Wpedantic)
 include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-Wfunction-effects RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
 if(RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
-  set_source_files_properties(src/renderer.cpp src/clock_generator.cpp src/cycle_anchor.cpp
+  set_source_files_properties(src/renderer.cpp src/clock_generator.cpp src/cycle_anchor.cpp src/pitch.cpp
                               PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()
 

@@ -51,9 +51,11 @@ struct PortRow: Identifiable, Equatable {
   let name: String
   /// `name`, plus " — <note>" when there is one.
   let title: String
-  /// Why the port is unavailable, or which of this instance's signals holds it; nil when it is simply free.
+  /// Why the port is unavailable, or which of this instance's signals holds it ("Clock"); nil when it is simply
+  /// free, or already the picker's own signal.
   let note: String?
-  /// This instance may claim it: not reserved, and free or already its own.
+  /// This instance may claim it: not reserved, and free or already held for the picker's own signal. A port this
+  /// instance holds for another signal is not selectable in a picker (with no picker context it is).
   let selectable: Bool
   /// Not offered at all (an ES-5 gate while the ES-5 is disabled); a picker still shows its current choice.
   let hidden: Bool
@@ -65,11 +67,17 @@ enum PortTable {
     PortRef(id: id)?.name ?? id
   }
 
+  /// A signal's display title ("Clock"); a signal that is not a `ClockSignal` ("gate 1") stays as is.
+  private static func signalTitle(_ raw: String) -> String {
+    ClockSignal(rawValue: raw)?.title ?? raw
+  }
+
   /// The 16 ports for this instance's pickers, in registry order, built from the snapshot's `ports` table.
   ///
   /// - A port another instance holds is not selectable: " — taken by <label> (<signal>)".
   /// - A reserved port is not selectable: " — <reason>" ("ES-5 data", "ES-5 disabled").
-  /// - A port this instance holds stays selectable; for another signal than `signal` it reads " — <its signal>".
+  /// - A port this instance holds for `signal` (or, with no `signal`, for any) is selectable; held for another
+  ///   signal it reads " — <that signal's title>" ("Clock") and, when `signal` is given, is not selectable.
   /// - With `es5Enabled` known: ES-5 gates are hidden while it is false, and ES-8 out 7 is reserved for the ES-5's
   ///   data while it is true, also when the snapshot's table does not say so (yet).
   /// - A port missing from `ports` counts as free.
@@ -93,9 +101,14 @@ enum PortTable {
         selectable = false
       } else if let owner = status.owner {
         if owner.instanceId == thisInstance && thisInstance != 0 {
-          if let s = signal, owner.signal == s.rawValue { note = nil } else { note = owner.signal }
+          if let s = signal, owner.signal == s.rawValue {
+            note = nil
+          } else {
+            note = signalTitle(owner.signal)
+            if signal != nil { selectable = false }
+          }
         } else {
-          note = "taken by \(owner.label) (\(owner.signal))"
+          note = "taken by \(owner.label) (\(signalTitle(owner.signal)))"
           selectable = false
         }
       }

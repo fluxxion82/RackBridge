@@ -26,7 +26,7 @@ final class PortTableTests: XCTestCase {
     let rows = PortTable.rows(ports: ports, thisInstance: 1)
     XCTAssertEqual(rows.count, 16)
     let byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-    XCTAssertEqual(byId["es5.gate1"]?.title, "ES-5 gate 1 — clock")
+    XCTAssertEqual(byId["es5.gate1"]?.title, "ES-5 gate 1 — Clock")
     XCTAssertEqual(byId["es5.gate1"]?.selectable, true)
     XCTAssertEqual(byId["es5.gate2"]?.title, "ES-5 gate 2 — taken by Drums (gate 1)")
     XCTAssertEqual(byId["es5.gate2"]?.selectable, false)
@@ -45,8 +45,25 @@ final class PortTableTests: XCTestCase {
     let clockRows = PortTable.rows(ports: ports, thisInstance: 5, signal: .clock)
     XCTAssertEqual(clockRows.first { $0.id == "es5.gate1" }?.title, "ES-5 gate 1")
     let runRows = PortTable.rows(ports: ports, thisInstance: 5, signal: .run)
-    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.title, "ES-5 gate 1 — clock")
-    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.selectable, true)
+    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.title, "ES-5 gate 1 — Clock")
+    XCTAssertEqual(runRows.first { $0.id == "es5.gate1" }?.selectable, false)
+    XCTAssertEqual(clockRows.first { $0.id == "es5.gate1" }?.selectable, true)
+  }
+
+  func testSignalTitlesInNotes() {
+    let ports = [
+      PortStatus(id: "es5.gate1", owner: PortOwner(instanceId: 5, label: "Me", role: "clock", signal: "reset")),
+      PortStatus(id: "es5.gate2", owner: PortOwner(instanceId: 6, label: "Other", role: "clock", signal: "run")),
+      PortStatus(id: "es5.gate3", owner: PortOwner(instanceId: 5, label: "Me", role: "triggers", signal: "gate 1")),
+    ]
+    let rows = PortTable.rows(ports: ports, thisInstance: 5, signal: .reset)
+    let byId = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    XCTAssertEqual(byId["es5.gate1"]?.title, "ES-5 gate 1")
+    XCTAssertEqual(byId["es5.gate1"]?.selectable, true)
+    XCTAssertEqual(byId["es5.gate2"]?.title, "ES-5 gate 2 — taken by Other (Run)")
+    XCTAssertEqual(byId["es5.gate2"]?.selectable, false)
+    XCTAssertEqual(byId["es5.gate3"]?.title, "ES-5 gate 3 — gate 1")
+    XCTAssertEqual(byId["es5.gate3"]?.selectable, false)
   }
 
   func testEs5OnReservesOut7EvenWhenTheTableDoesNotSaySo() {
@@ -77,7 +94,7 @@ final class PortTableTests: XCTestCase {
     // An owner with id 0 is never "this instance".
     let owned = PortTable.rows(ports: [PortStatus(id: "es8.out1", owner: PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock"))],
                                thisInstance: 0)
-    XCTAssertEqual(owned.first?.title, "ES-8 out 1 — taken by ? (clock)")
+    XCTAssertEqual(owned.first?.title, "ES-8 out 1 — taken by ? (Clock)")
   }
 
   func testPickerRowsKeepTheCurrentChoiceVisible() {

@@ -74,7 +74,8 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["command", "rewind", "bridgeWarning"])
     let rows = PortTable.rows(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled, signal: .reset)
     XCTAssertEqual(rows.first { $0.id == "es8.out1" }?.selectable, false)
-    XCTAssertEqual(rows.first { $0.id == "es5.gate1" }?.selectable, true)
+    // This instance holds es5.gate1 for another signal than reset.
+    XCTAssertEqual(rows.first { $0.id == "es5.gate1" }?.selectable, false)
   }
 
   func testDecodesThePlugInsNoDeviceSnapshot() throws {

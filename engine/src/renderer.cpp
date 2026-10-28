@@ -5,10 +5,13 @@
 
 namespace rackbridge {
 
+Renderer::Renderer() { riseAt_.fill(kNoRise); }
+
 void Renderer::setHardwareMap(const HardwareMap& m) { map_ = m; }
 void Renderer::setSampleRate(double sr) {
   if (!(sr > 0.0) || !std::isfinite(sr)) return;                          // not a rate: keep the current one
   sampleRate_ = std::min(kMaxSampleRate, std::max(kMinSampleRate, sr));   // the clock's operating domain
+  retriggerFrames_ = int32_t(std::max<long>(1, std::lround(0.001 * sampleRate_)));
   if (owner_ != 0) clock_.setConfig(ClockConfig{clockRate_, pulseFrames(pulseWidthMs_)});
 }
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
@@ -33,13 +36,14 @@ bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
 
 void Renderer::applyNow(const Command& c) noexcept RB_NONBLOCKING {
   if (!dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return; }
-  apply(c);
+  apply(c, c.dueSample);
 }
 
 void Renderer::reset() noexcept RB_NONBLOCKING {
-  cv_.fill(0.f);
+  out_.fill(Level{});
   es5Gates_ = 0;
   levelOwner_.fill(0);
+  riseAt_.fill(kNoRise);
   nPending_ = 0;
   clock_ = ClockGenerator{};
   owner_ = 0;
@@ -55,8 +59,18 @@ void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
     const uint8_t bit = uint8_t(1u << (p.index - 1));
     es5Gates_ = on ? uint8_t(es5Gates_ | bit) : uint8_t(es5Gates_ & ~bit);
   } else {
-    cv_[p.index - 1] = on ? 0.5f : 0.f;   // 5 V on a +-10 V output
+    Level& L = out_[size_t(p.index - 1)];
+    L.level = L.target = on ? 0.5f : 0.f;   // 5 V on a +-10 V output, trimmed like any level
+    L.step = 0.f;
+    L.raw = false;
+    L.gate = true;
   }
+}
+
+void Renderer::clearLevel(int o) noexcept RB_NONBLOCKING {
+  if (o < 8) out_[size_t(o)] = Level{};
+  else es5Gates_ = uint8_t(es5Gates_ & ~(1u << (o - 8)));
+  riseAt_[size_t(o)] = kNoRise;
 }
 
 void Renderer::dropClockPorts() noexcept RB_NONBLOCKING {
@@ -80,10 +94,10 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   int keep = 0;
   for (int i = 0; i < nPending_; ++i) if (pending_[i].instanceId != id) pending_[keep++] = pending_[i];
   nPending_ = keep;
-  for (int o = 0; o < 16; ++o) {   // ordinal order (Task 2): es8.out1..8 then es5.gate1..8; no allPorts(): it allocates
-    if (levelOwner_[o] != id) continue;
-    if (o < 8) cv_[o] = 0.f; else setGate(PortId{PortKind::Es5Gate, uint8_t(o - 7)}, false);
-    levelOwner_[o] = 0;
+  for (int o = 0; o < 16; ++o) {   // ordinal order: es8.out1..8 then es5.gate1..8; no allPorts(): it allocates
+    if (levelOwner_[size_t(o)] != id) continue;
+    clearLevel(o);
+    levelOwner_[size_t(o)] = 0;
   }
   if (id == owner_) freeClock();
 }
@@ -94,19 +108,39 @@ void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport) pending_[i].running = 0;
 }
 
-bool Renderer::apply(const Command& c) noexcept RB_NONBLOCKING {
+bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
   bool accepted = true;   // false only for an owner Transport the clock refused
   switch (c.type) {
     case CommandType::SetCv:
-      // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one
-      // is clamped to full scale, [-1, 1]. Device samples are never NaN, inf or beyond full scale.
+      // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one is
+      // clamped to full scale, [-1, 1]. Device samples are never NaN, inf or beyond full scale.
+      // slewMs <= 0, non-finite, or shorter than one frame: the level jumps.
       if (c.port.kind == PortKind::Es8Out && portOrdinal(c.port) >= 0 && std::isfinite(c.value)) {
-        cv_[c.port.index - 1] = std::min(1.f, std::max(-1.f, c.value));
-        levelOwner_[portOrdinal(c.port)] = c.instanceId;
+        const int o = portOrdinal(c.port);
+        Level& L = out_[size_t(o)];
+        L.target = std::min(1.f, std::max(-1.f, c.value));
+        L.raw = (c.flags & kSetCvRaw) != 0;
+        L.gate = false;
+        const double frames = (std::isfinite(c.slewMs) && c.slewMs > 0.0) ? c.slewMs * sampleRate_ / 1000.0 : 0.0;
+        L.step = frames >= 1.0 ? float(1.0 / frames) : 0.f;
+        if (L.step == 0.f) L.level = L.target;
+        riseAt_[size_t(o)] = kNoRise;
+        levelOwner_[size_t(o)] = c.instanceId;
       }
       break;
     case CommandType::SetGate:
-      if (portOrdinal(c.port) >= 0) { setGate(c.port, c.value >= 0.5f); levelOwner_[portOrdinal(c.port)] = c.instanceId; }
+      if (portOrdinal(c.port) >= 0) {
+        const int o = portOrdinal(c.port);
+        const bool on = c.value >= 0.5f;
+        if (on && (c.flags & kSetGateRetrigger)) {
+          setGate(c.port, false);
+          riseAt_[size_t(o)] = now + retriggerFrames_;
+        } else {
+          setGate(c.port, on);
+          riseAt_[size_t(o)] = kNoRise;
+        }
+        levelOwner_[size_t(o)] = c.instanceId;
+      }
       break;
     case CommandType::Transport:
       if (c.instanceId != owner_) { accepted = false; break; }
@@ -141,9 +175,12 @@ bool Renderer::apply(const Command& c) noexcept RB_NONBLOCKING {
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   for (int i = 0; i < 8; ++i) {
-    const int ch = map_.es8OutChannel[i];
+    const int ch = map_.es8OutChannel[size_t(i)];
     if (ch < 0 || ch >= nChans) continue;
-    chans[ch][f] = (map_.es5Enabled && i == 6) ? es5::leftWord(es5Gates_, 0, 0) : cv_[i];
+    if (map_.es5Enabled && i == 6) { chans[ch][f] = es5::leftWord(es5Gates_, 0, 0); continue; }   // the ES-5 word: never trimmed
+    const Level& L = out_[size_t(i)];
+    const float v = L.raw ? L.level : L.level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)];
+    chans[ch][f] = std::min(1.f, std::max(-1.f, v));
   }
 }
 
@@ -174,10 +211,20 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       const Command& c = pending_[next];
       const bool late = c.dueSample < start;
       if (late && isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
-      const bool accepted = apply(c);
+      const bool accepted = apply(c, s);
       if (late && accepted && c.type == CommandType::Transport && owner_ != 0)
         lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // an owner transport applied after its anchor
       ++next;
+    }
+    for (int o = 0; o < 16; ++o) {   // retriggered gates whose gap has passed rise now
+      if (riseAt_[size_t(o)] == kNoRise || riseAt_[size_t(o)] > s) continue;
+      setGate(portOfOrdinal(o), true);
+      riseAt_[size_t(o)] = kNoRise;
+    }
+    for (Level& L : out_) {          // slews: at most one step per frame, snapping onto the target
+      if (L.step <= 0.f || L.level == L.target) continue;
+      const float d = L.target - L.level;
+      L.level = std::fabs(d) <= L.step ? L.target : L.level + (d > 0.f ? L.step : -L.step);
     }
     if (owner_ != 0 && transportLive_ && s - lastTransportSample_ > livenessFrames_) {
       clock_.stop();   // the host stopped calling us: stop the clock, whatever its last transport said

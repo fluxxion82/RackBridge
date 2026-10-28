@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
@@ -15,6 +16,15 @@ namespace rackbridge {
 //                                 dropInstance()
 //   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset(), resetStats()
 //   any thread:                   setSilenced(), stats(), clockOwner()
+//
+// Levels (design §3.2). Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
+// and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps),
+// and every rendered frame moves the level toward the target by at most one step. SetGate on an ES-8 output sets
+// the level to 0.5 or 0 at once, no slew. writeFrame() writes clamp(level * scale[i] + offset[i], -1, 1)
+// (HardwareMap::es8OutScale/Offset) unless the level is raw (SetCv with kSetCvRaw: a calibration fraction, written
+// as is); ES-8 out 7 carries the ES-5 word untrimmed while the ES-5 is enabled. A SetGate with kSetGateRetrigger
+// takes the gate low at its due sample and high again retriggerFrames later (1 ms at the device rate); a gate off,
+// a plain gate on or a SetCv on that port meanwhile cancels the rise.
 class Renderer {
 public:
   static constexpr int kMaxPending = 256;
@@ -28,8 +38,9 @@ public:
   //              (dueSample 0) are not Transports and never count.
   struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; };
 
+  Renderer();
   void setHardwareMap(const HardwareMap& m);
-  void setSampleRate(double sr);               // the device's rate: beats and pulse widths are counted in its frames.
+  void setSampleRate(double sr);               // the device's rate: beats, pulse widths, slews and the retrigger gap are counted in its frames.
                                                // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53).
@@ -42,7 +53,7 @@ public:
   // every frame: mapped ones with their level, unmapped ones with zero.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
-  void reset() noexcept RB_NONBLOCKING;           // forget owner, ports, pending commands and levels
+  void reset() noexcept RB_NONBLOCKING;           // forget owner, ports, pending commands, levels, slews and rises
   // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
   void resetStats() noexcept {
     late_.store(0, std::memory_order_relaxed);
@@ -53,10 +64,17 @@ public:
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed)};
   }
   uint32_t clockOwner() const noexcept { return ownerPublished_.load(std::memory_order_relaxed); }
+  int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
-  bool apply(const Command& c) noexcept RB_NONBLOCKING;   // false: a Transport that is not the owner's or that the clock refused
+  struct Level { float level{0.f}; float target{0.f}; float step{0.f}; bool raw{false}; bool gate{false}; };
+  static constexpr int64_t kNoRise = std::numeric_limits<int64_t>::min();
+  static PortId portOfOrdinal(int o) noexcept RB_NONBLOCKING {
+    return o < 8 ? PortId{PortKind::Es8Out, uint8_t(o + 1)} : PortId{PortKind::Es5Gate, uint8_t(o - 7)};
+  }
+  bool apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING;   // now: the sample being rendered (a retrigger rises now + retriggerFrames_); false: a Transport that is not the owner's or that the clock refused
   void setGate(PortId p, bool on) noexcept RB_NONBLOCKING;
+  void clearLevel(int ordinal) noexcept RB_NONBLOCKING;   // level 0 (ES-5: bit low), no slew, no pending rise
   void dropClockPorts() noexcept RB_NONBLOCKING;
   void freeClock() noexcept RB_NONBLOCKING;
   void writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
@@ -65,11 +83,13 @@ private:
 
   HardwareMap map_{};
   double sampleRate_{48000.0};
+  int32_t retriggerFrames_{48};       // 1 ms at sampleRate_
   ClockRate clockRate_{};             // the owner's current rate, to rebuild its config on a sample-rate change
   double pulseWidthMs_{5.0};          // kept in ms so a rate change after a claim keeps the width
-  std::array<float, 8> cv_{};         // ES-8 outs 1..8 as fraction of full scale
+  std::array<Level, 8> out_{};        // ES-8 outs 1..8, fractions of full scale
   uint8_t es5Gates_{0};               // the ES-5's own eight gates, bit i = gate i+1
-  std::array<uint32_t, 16> levelOwner_{};   // per port ordinal (Task 2): the instance that last set it by command
+  std::array<uint32_t, 16> levelOwner_{};   // per port ordinal: the instance that last set it by command
+  std::array<int64_t, 16> riseAt_{};  // per port ordinal: the sample a retriggered gate rises at; kNoRise when none
   std::array<Command, kMaxPending> pending_{};
   int nPending_{0};
   ClockGenerator clock_;

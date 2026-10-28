@@ -551,3 +551,152 @@ TEST_CASE("a late owner transport the clock refuses (NaN tempo) is not a late an
   r.render(1064, 64, b.ptrs.data(), kChans);
   CHECK(r.stats().lateAnchors == 1);
 }
+
+TEST_CASE("a SetCv with slew ramps linearly at the device rate from its due frame; slew 0 is a step") {
+  Renderer r; setup(r);
+  Buf b(512);
+  Command c = cv({PortKind::Es8Out, 1}, 0.5f, 1016);
+  c.slewMs = 10.0;   // 480 frames for full scale at 48 kHz: 0.5 takes 240 frames
+  REQUIRE(r.queueCommand(c));
+  r.render(1000, 512, b.ptrs.data(), kChans);
+  const float step = 1.f / 480.f;
+  CHECK(b.data[10][15] == 0.f);
+  CHECK(b.data[10][16] == doctest::Approx(step));
+  CHECK(b.data[10][16 + 119] == doctest::Approx(120 * step));
+  CHECK(b.data[10][16 + 239] == doctest::Approx(0.5f));
+  CHECK(b.data[10][511] == doctest::Approx(0.5f));
+  Buf b2(64);
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, -0.25f, 1512)));   // slewMs 0: a step
+  r.render(1512, 64, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == -0.25f);
+}
+
+TEST_CASE("a new target mid-ramp re-aims from the current level; a non-finite or negative slew is a step") {
+  Renderer r; setup(r);
+  Buf b(128);
+  Command up = cv({PortKind::Es8Out, 2}, 1.0f, 0); up.slewMs = 10.0;       // 480 frames to full scale
+  Command down = cv({PortKind::Es8Out, 2}, 0.0f, 48); down.slewMs = 10.0;  // after 48 steps, back down
+  REQUIRE(r.queueCommand(up));
+  REQUIRE(r.queueCommand(down));
+  r.render(0, 128, b.ptrs.data(), kChans);
+  const float step = 1.f / 480.f;
+  CHECK(b.data[11][47] == doctest::Approx(48 * step));
+  CHECK(b.data[11][48] == doctest::Approx(47 * step));
+  CHECK(b.data[11][95] == 0.f);     // snaps onto the target when within one step
+  CHECK(b.data[11][127] == 0.f);
+  Command nan = cv({PortKind::Es8Out, 3}, 0.5f, 128); nan.slewMs = std::numeric_limits<double>::quiet_NaN();
+  Command neg = cv({PortKind::Es8Out, 4}, 0.5f, 128); neg.slewMs = -5.0;
+  REQUIRE(r.queueCommand(nan));
+  REQUIRE(r.queueCommand(neg));
+  Buf b2(4);
+  r.render(128, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[12][0] == 0.5f);
+  CHECK(b2.data[13][0] == 0.5f);
+}
+
+TEST_CASE("scale and offset trim every level that is not raw, ES-8 gates too; raw bypasses; the result is clamped") {
+  Renderer r; r.setSampleRate(48000.0);
+  HardwareMap m = clarett();
+  m.es8OutScale[0] = 1.02f; m.es8OutOffset[0] = 0.01f;
+  m.es8OutScale[1] = 0.95f; m.es8OutOffset[1] = -0.02f;
+  m.es8OutScale[2] = 1.1f;
+  m.es8OutScale[3] = 1.05f;
+  r.setHardwareMap(m);
+  Buf b(4);
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.5f, 0)));
+  REQUIRE(r.queueCommand(gate({PortKind::Es8Out, 2}, true, 0)));
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 3}, 1.0f, 0)));
+  Command raw = cv({PortKind::Es8Out, 4}, 0.5f, 0); raw.flags = kSetCvRaw;
+  REQUIRE(r.queueCommand(raw));
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][0] == doctest::Approx(0.5f * 1.02f + 0.01f));
+  CHECK(b.data[11][0] == doctest::Approx(0.5f * 0.95f - 0.02f));
+  CHECK(b.data[12][0] == 1.f);    // 1.1 clamped to full scale
+  CHECK(b.data[13][0] == 0.5f);   // raw: the trim is skipped
+}
+
+TEST_CASE("the ES-5 word on out 7 is never trimmed") {
+  Renderer r; r.setSampleRate(48000.0);
+  HardwareMap m = clarett();
+  m.es8OutScale[6] = 1.05f; m.es8OutOffset[6] = 0.02f;
+  r.setHardwareMap(m);
+  Buf b(2);
+  REQUIRE(r.queueCommand(gate({PortKind::Es5Gate, 3}, true, 0)));
+  r.render(0, 2, b.ptrs.data(), kChans);
+  CHECK(b.data[16][0] == word(0x04));
+}
+
+TEST_CASE("retrigger: the gate goes low at its due sample and high again 1 ms later, counted at the device rate") {
+  Renderer r; setup(r);   // 48 kHz: 48 frames
+  Buf b(128);
+  REQUIRE(r.queueCommand(gate({PortKind::Es5Gate, 1}, true, 0)));
+  REQUIRE(r.queueCommand(gate({PortKind::Es8Out, 2}, true, 0)));
+  Command rt1 = gate({PortKind::Es5Gate, 1}, true, 10); rt1.flags = kSetGateRetrigger;
+  Command rt2 = gate({PortKind::Es8Out, 2}, true, 10); rt2.flags = kSetGateRetrigger;
+  REQUIRE(r.queueCommand(rt1));
+  REQUIRE(r.queueCommand(rt2));
+  r.render(0, 128, b.ptrs.data(), kChans);
+  CHECK(b.data[16][9] == word(0x01));
+  CHECK(b.data[16][10] == word(0x00));
+  CHECK(b.data[16][57] == word(0x00));
+  CHECK(b.data[16][58] == word(0x01));
+  CHECK(b.data[11][9] == 0.5f);
+  CHECK(b.data[11][10] == 0.f);
+  CHECK(b.data[11][57] == 0.f);
+  CHECK(b.data[11][58] == 0.5f);
+  Renderer r2; r2.setSampleRate(44100.0); r2.setHardwareMap(clarett());   // 44 frames
+  Buf b2(64);
+  Command rt3 = gate({PortKind::Es5Gate, 1}, true, 0); rt3.flags = kSetGateRetrigger;
+  REQUIRE(r2.queueCommand(rt3));
+  r2.render(0, 64, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][43] == word(0x00));
+  CHECK(b2.data[16][44] == word(0x01));
+}
+
+TEST_CASE("a pending rise lands across buffers; a gate off, a new gate or a CV on the port cancels it") {
+  Renderer r; setup(r);
+  Buf b(32);
+  Command rt = gate({PortKind::Es5Gate, 2}, true, 20); rt.flags = kSetGateRetrigger;   // rises at 68
+  REQUIRE(r.queueCommand(rt));
+  r.render(0, 32, b.ptrs.data(), kChans);
+  CHECK(b.data[16][31] == word(0x00));
+  Buf b2(64);
+  r.render(32, 64, b2.ptrs.data(), kChans);
+  CHECK(b2.data[16][35] == word(0x00));
+  CHECK(b2.data[16][36] == word(0x02));
+  Command rt2 = gate({PortKind::Es5Gate, 2}, true, 100); rt2.flags = kSetGateRetrigger;   // would rise at 148
+  REQUIRE(r.queueCommand(rt2));
+  REQUIRE(r.queueCommand(gate({PortKind::Es5Gate, 2}, false, 120)));
+  Buf b3(128);
+  r.render(96, 128, b3.ptrs.data(), kChans);
+  CHECK(b3.data[16][127] == word(0x00));   // the off cancelled the rise
+  Command rt3 = gate({PortKind::Es8Out, 5}, true, 224); rt3.flags = kSetGateRetrigger;
+  REQUIRE(r.queueCommand(rt3));
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 5}, 0.3f, 240)));   // the output becomes a CV: no rise
+  Buf b4(128);
+  r.render(224, 128, b4.ptrs.data(), kChans);
+  CHECK(b4.data[14][127] == 0.3f);
+  Command rt4 = gate({PortKind::Es8Out, 6}, true, 352); rt4.flags = kSetGateRetrigger;
+  REQUIRE(r.queueCommand(rt4));
+  REQUIRE(r.queueCommand(gate({PortKind::Es8Out, 6}, true, 360)));   // a plain gate on: high at 360, no later rise
+  Buf b5(128);
+  r.render(352, 128, b5.ptrs.data(), kChans);
+  CHECK(b5.data[15][7] == 0.f);
+  CHECK(b5.data[15][8] == 0.5f);
+  CHECK(b5.data[15][48] == 0.5f);   // no second rise at 400: the plain gate on cancelled it
+}
+
+TEST_CASE("a silenced render and dropInstance forget slews and pending rises") {
+  Renderer r; setup(r);
+  Command c = cv({PortKind::Es8Out, 1}, 1.0f, 0); c.slewMs = 1000.0;
+  Command rt = gate({PortKind::Es5Gate, 1}, true, 0); rt.flags = kSetGateRetrigger;
+  REQUIRE(r.queueCommand(c));
+  REQUIRE(r.queueCommand(rt));
+  Buf b(8);
+  r.render(0, 8, b.ptrs.data(), kChans);
+  r.dropInstance(1);
+  Buf b2(64);
+  r.render(8, 64, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][63] == 0.f);
+  CHECK(b2.data[16][63] == word(0x00));
+}

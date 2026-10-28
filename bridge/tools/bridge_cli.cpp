@@ -20,10 +20,12 @@
 // flag within 10 ms, so Ctrl-C or --seconds expiry never waits out a long square half period. The main loop also
 // calls Bridge::serviceRestart() once per status period (the restart the io thread requests after a sample-time
 // rewind), as the plug-in does from OnIdle.
+#include "rackbridge/bridge/cli_numbers.h"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -109,12 +111,6 @@ std::optional<ClockRate> parseRate(const std::string& s) {
   return std::nullopt;
 }
 
-bool isNumber(const char* s) {
-  char* end = nullptr;
-  std::strtod(s, &end);
-  return end && end != s && *end == '\0';
-}
-
 bool parse(int argc, char** argv, Options& o) {
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -135,7 +131,9 @@ bool parse(int argc, char** argv, Options& o) {
     else if (a == "--seconds") {
       if (!need(1)) return false;
       ++i;
-      const double secs = isNumber(argv[i]) ? std::atof(argv[i]) : 0.0;
+      const auto parsedSecs = cli::parseDouble(argv[i]);
+      if (!parsedSecs) { std::fprintf(stderr, "--seconds needs a number\n"); return false; }
+      const double secs = *parsedSecs;
       if (!(std::isfinite(secs) && secs >= 0.5 && secs <= 86400.0)) { std::fprintf(stderr, "--seconds needs a number in [0.5, 86400]\n"); return false; }
       o.seconds = secs;
     }
@@ -143,10 +141,11 @@ bool parse(int argc, char** argv, Options& o) {
     else if (a == "--square") {
       if (!need(1)) return false;
       o.mode = Mode::Square;
-      o.squareOut = std::atoi(argv[++i]);
-      if (i + 1 < argc && isNumber(argv[i + 1])) o.hz = std::atof(argv[++i]);
-      if (i + 1 < argc && isNumber(argv[i + 1])) o.amp = float(std::atof(argv[++i]));
-      if (o.squareOut < 1 || o.squareOut > 8) { std::fprintf(stderr, "--square OUT must be 1..8\n"); return false; }
+      const auto out = cli::parseInt(argv[++i], 1, 8);
+      if (!out) { std::fprintf(stderr, "--square OUT needs a number, 1..8\n"); return false; }
+      o.squareOut = *out;
+      if (i + 1 < argc) if (const auto hz = cli::parseDouble(argv[i + 1])) { o.hz = *hz; ++i; }
+      if (i + 1 < argc) if (const auto amp = cli::parseDouble(argv[i + 1])) { o.amp = float(*amp); ++i; }
       // At most 50 Hz: one command per half period, stamped at the write head, so faster edges would pile onto one
       // due sample. At least 0.1 Hz: a 5 s half period is the longest wait worth having (the wait is interruptible
       // anyway, see StopWait).
@@ -165,7 +164,9 @@ bool parse(int argc, char** argv, Options& o) {
     else if (a == "--clock") {
       if (!need(1)) return false;
       o.mode = Mode::ClockRun;
-      o.bpm = std::atof(argv[++i]);
+      const auto bpm = cli::parseDouble(argv[++i]);
+      if (!bpm) { std::fprintf(stderr, "--clock needs a number (BPM)\n"); return false; }
+      o.bpm = *bpm;
       if (!(o.bpm >= 20.0 && o.bpm <= 400.0)) { std::fprintf(stderr, "--clock BPM must be 20..400\n"); return false; }
     }
     else if (a == "--rate") {
@@ -180,8 +181,9 @@ bool parse(int argc, char** argv, Options& o) {
     else if (a == "--probe-buffer-size") {
       if (!need(1)) return false;
       o.mode = Mode::ProbeBuffer;
-      o.probeFrames = uint32_t(std::strtoul(argv[++i], nullptr, 10));
-      if (o.probeFrames == 0) { std::fprintf(stderr, "--probe-buffer-size needs a frame count\n"); return false; }
+      const auto frames = cli::parseInt(argv[++i], 1, INT_MAX);
+      if (!frames) { std::fprintf(stderr, "--probe-buffer-size needs a number (frame count)\n"); return false; }
+      o.probeFrames = uint32_t(*frames);
     }
     else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return false; }
   }

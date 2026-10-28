@@ -397,6 +397,29 @@ private struct LenientArray<T: Decodable>: Decodable {
   private struct Skip: Decodable {}
 }
 
+/// Decodes an array by position: an element that is not `T` is nil (it keeps its index).
+private struct LenientSlots<T: Decodable>: Decodable {
+  var values: [T?] = []
+  init(from decoder: Decoder) throws {
+    var c = try decoder.unkeyedContainer()
+    while !c.isAtEnd {
+      if let v = try? c.decode(T.self) {
+        values.append(v)
+      } else {
+        values.append(nil)
+        _ = try? c.decode(Skip.self)
+      }
+    }
+  }
+  init() {}
+  private struct Skip: Decodable {}
+
+  /// Exactly `count` values: each element, or `fill` where it failed to decode, cut or padded with `fill`.
+  func fitted(_ count: Int, _ fill: T) -> [T] {
+    (0..<count).map { $0 < values.count ? (values[$0] ?? fill) : fill }
+  }
+}
+
 /// A string → string object whose non-string values are dropped.
 private struct LenientStringMap: Decodable {
   var values: [String: String] = [:]
@@ -501,8 +524,8 @@ extension VoiceSettings {
     self.init()
     mode = c.lenientString(.mode, mode)
     legato = c.lenientBool(.legato, legato)
-    voices = c.lenientInt(.voices, voices)
-    slots = c.lenient(.slots, LenientArray<VoiceSlot>.empty).fitted(VoiceSettings.maxVoices, VoiceSlot())
+    voices = min(max(c.lenientInt(.voices, voices), 1), VoiceSettings.maxVoices)
+    slots = c.lenient(.slots, LenientSlots<VoiceSlot>()).fitted(VoiceSettings.maxVoices, VoiceSlot())
     velocityPort = c.lenientOptionalString(.velocityPort)
     velocityRange = c.lenientString(.velocityRange, velocityRange)
     modPort = c.lenientOptionalString(.modPort)
@@ -524,7 +547,7 @@ extension CvSettings {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
-    slots = c.lenient(.slots, LenientArray<CvSlot>.empty).fitted(CvSettings.slotCount, CvSlot())
+    slots = c.lenient(.slots, LenientSlots<CvSlot>()).fitted(CvSettings.slotCount, CvSlot())
   }
 }
 

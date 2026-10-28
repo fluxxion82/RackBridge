@@ -307,13 +307,13 @@ final class SnapshotTests: XCTestCase {
                    "the plug-in sent snapshot schema 3; this editor reads schema 2")
   }
 
-  /// Short, long and wrong-typed arrays: the slots are padded or cut to 4 / 8, a non-object slot is skipped, a
+  /// Short, long and wrong-typed arrays: the slots are padded or cut to 4 / 8, a non-object slot is the default at its index, a
   /// short trim array keeps the identity, a wrong-typed trim element keeps its index's default.
   func testSchema2ArraysAreFitted() throws {
     let json = """
     {"schema":2,
      "instance":{"voice":{"voices":2.0,"slots":[{"pitchPort":"es8.out1","table":7},"x",{"gatePort":"es5.gate1"}]},
-                 "cv":{"slots":[{"port":"es8.out2","range":"pm5","slewMs":"slow"},1,2,3,4,5,6,7,8,{"port":"es8.out3"},{},{},{},{},{},{},{},{},{}]}},
+                 "cv":{"slots":[{"port":"es8.out2","range":"pm5","slewMs":"slow"},1,{"port":"es8.out3"},3,4,5,6,7,{"port":"es8.out4"},{}]}},
      "config":{"es8OutScale":[1.01,1.02],"es8OutOffset":[0.01,"x",0.02,0,0,0,0,0,0.5]},
      "producer":{"overflow":4.0,"activeVoices":"two"},
      "test":{"out":2,"volts":-1.5},
@@ -322,17 +322,32 @@ final class SnapshotTests: XCTestCase {
     let s = try Snapshot.decode(Data(json.utf8))
     let v = s.instance.voice
     XCTAssertEqual(v.voices, 2)
-    XCTAssertEqual(v.slots, [VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: ""),
-                             VoiceSlot(pitchPort: nil, gatePort: "es5.gate1", table: ""), VoiceSlot(), VoiceSlot()])
+    XCTAssertEqual(v.slots, [VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: ""), VoiceSlot(),
+                             VoiceSlot(pitchPort: nil, gatePort: "es5.gate1", table: ""), VoiceSlot()],
+                   "a non-object slot keeps its index as the default")
     let cv = s.instance.cv.slots
     XCTAssertEqual(cv.count, 8)
     XCTAssertEqual(cv[0], CvSlot(port: "es8.out2", range: "pm5", slewMs: 5))
-    XCTAssertEqual(cv[1], CvSlot(port: "es8.out3", range: "0to5", slewMs: 5), "the numbers were skipped")
+    XCTAssertEqual(cv[1], CvSlot(), "a number keeps its index as the default")
+    XCTAssertEqual(cv[2], CvSlot(port: "es8.out3", range: "0to5", slewMs: 5), "a slot stays at its own index")
+    XCTAssertEqual(cv[7], CvSlot(), "a number at the last index is the default; the elements past 8 are cut")
     XCTAssertEqual(s.config.es8OutScale, Array(repeating: 1, count: 8), "a short array keeps the identity")
     XCTAssertEqual(s.config.es8OutOffset, [0.01, 0, 0.02, 0, 0, 0, 0, 0])
     XCTAssertEqual(s.producer, ProducerStatus(overflow: 4, activeVoices: 0, settingsPushFailures: 0))
     XCTAssertEqual(s.test, TestLevel(out: 2, volts: -1.5, pending: false), "a missing pending reads false")
     XCTAssertEqual(s.calibrations, ["A", "B"])
+  }
+
+  func testVoicesAreClamped() throws {
+    for (raw, want) in [("0", 1), ("9", 4), ("-3", 1), ("2", 2), ("4.0", 4)] {
+      let s = try Snapshot.decode(Data(#"{"schema":2,"instance":{"voice":{"voices":\#(raw)}}}"#.utf8))
+      XCTAssertEqual(s.instance.voice.voices, want, raw)
+    }
+  }
+
+  func testPendingTestLevelDecodes() throws {
+    let s = try Snapshot.decode(Data(#"{"schema":2,"test":{"out":1,"volts":2.5,"pending":true}}"#.utf8))
+    XCTAssertEqual(s.test, TestLevel(out: 1, volts: 2.5, pending: true))
   }
 
   func testPortForSignal() throws {

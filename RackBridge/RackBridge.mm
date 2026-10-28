@@ -72,7 +72,7 @@ constexpr const char* kDefaultLabel = "Clock";
 constexpr const char* kSignals[3] = {"clock", "run", "reset"};
 constexpr auto kSnapshotInterval = std::chrono::milliseconds(250);
 constexpr auto kStatusPollInterval = std::chrono::milliseconds(250);
-constexpr auto kOwnerRetryInterval = std::chrono::milliseconds(500);
+constexpr auto kClockRetryInterval = std::chrono::milliseconds(500);
 constexpr auto kLogInterval = std::chrono::seconds(1);
 constexpr size_t kMaxLabelBytes = 64;
 
@@ -385,7 +385,7 @@ void RackBridge::OnIdle()
     {
       PushClockPorts();   // the last push for this generation failed (ring full): retry; counted in pushFailures
     }
-    else if (gen != 0 && now - mLastPortsPush >= kOwnerRetryInterval && ClockWanted()
+    else if (gen != 0 && now - mLastPortsPush >= kClockRetryInterval && ClockWanted()
              && b.clockRevision(id) != mClaimRevision)
     {
       // Clock retry: our ClockPorts was refused (a stale entry still held a port: a collision in the same cycle as
@@ -481,6 +481,10 @@ bool RackBridge::ApplyPorts()
       }
       mAppliedRegistryRevision = reg.revision();   // under the bridge mutex: includes our own changes above
     });
+    // Every port change is a new claim with a new revision: the renderer refuses a colliding ClockPorts and leaves
+    // the sender's entry at its old revision, so clockRevision(id) != mClaimRevision until a retry lands.
+    if (want != mClaimed)
+      ++mClaimRevision;
     mClaimed = want;
   }
   return PushClockPorts();
@@ -526,6 +530,10 @@ bool RackBridge::ClockWanted() const
 
 plugin::SnapshotData RackBridge::BuildSnapshot()
 {
+  static_assert(VoiceSettings::kMaxVoices == std::tuple_size<decltype(plugin::SnapshotData::Instance::Voice::slots)>::value,
+                "the snapshot's voice slots follow VoiceSettings::kMaxVoices");
+  static_assert(CvSettings::kSlots == std::tuple_size<decltype(plugin::SnapshotData::Instance::cv)>::value,
+                "the snapshot's CV slots follow CvSettings::kSlots");
   Bridge& b = Bridge::shared();
   plugin::SnapshotData d;
   d.instanceId = mInstanceId.load();
@@ -534,8 +542,10 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.lastBlockFrames = mLastBlockFrames.load(std::memory_order_relaxed);   // nFrames of the last ProcessBlock (0 before the first)
   d.lastCycleOffset = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
   d.commandError = mCommandError;
+  bool clockWanted = false;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
+    clockWanted = mState.role == Role::Clock && std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
     d.instance.version = mState.version;
     d.instance.role = roleName(mState.role);
     d.instance.label = mState.label;
@@ -586,7 +596,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.refused = st.refused;
   bd.fenced = st.fenced;
   // Active: we want a clock entry and the renderer's entry carries the current claim's revision (0 = no entry).
-  bd.clockActive = ClockWanted() && b.clockRevision(d.instanceId) == mClaimRevision;
+  bd.clockActive = clockWanted && b.clockRevision(d.instanceId) == mClaimRevision;
   bd.evicted = st.evicted;
   bd.restartRequested = st.restartRequested;
   bd.rewinds = st.rewinds;

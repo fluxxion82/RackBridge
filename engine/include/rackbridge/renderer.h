@@ -1,6 +1,8 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include "rackbridge/clock_generator.h"
@@ -11,11 +13,12 @@
 namespace rackbridge {
 
 // io-thread object. Threads, per public function:
-//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render()
+//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(),
+//                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7)
 //   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
-//                                 dropInstance()
+//                                 dropInstance(), silenceInstance()
 //   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset(), resetStats()
-//   any thread:                   setSilenced(), stats(), clockOwner()
+//   any thread:                   setSilenced(), stats(), clockCount()
 //
 // Levels (design §3.2). Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
 // and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps),
@@ -27,16 +30,21 @@ namespace rackbridge {
 // a plain gate on or a SetCv on that port meanwhile cancels the rise.
 class Renderer {
 public:
-  static constexpr int kMaxPending = 256;
+  static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
+  static constexpr int kMaxClocks = 16;      // one entry per bridge slot, so a live instance always finds a free one
   // Counted since the last resetStats() (the bridge calls it at every device start), not since construction.
   // late:        deadlines (SetCv/SetGate) whose due sample was already rendered; applied at the next buffer start.
   // dropped:     commands refused (queue full, due sample out of range).
-  // lateAnchors: the clock owner's Transport applied after its anchor sample (dueSample < the buffer start) and
+  // lateAnchors: a Transport of an instance's clock entry applied after its anchor sample (dueSample < the buffer start) and
   //              accepted by the clock (one outside its operating domain is refused and not counted). Ticks in
   //              [dueSample, start) fire late at frame 0; later ticks land correctly. In the plug-in a late
   //              anchor means our IOProc ran before the host's: a diagnostic, not an error. Control commands
   //              (dueSample 0) are not Transports and never count.
-  struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; };
+  // refused:     ClockPorts commands refused because a flagged port is already a port of another instance's live clock
+  //              entry (the registry prevents this between well-behaved instances; a stale claim can still race it),
+  //              and SetCv/SetGate/ClockPorts refused by a lease (command.h): the port is leased to another instance,
+  //              or the sender's own grant is not the one the command was built from (a straggler of older settings).
+  struct Stats { uint32_t late{0}; uint32_t dropped{0}; uint32_t lateAnchors{0}; uint32_t refused{0}; };
 
   Renderer();
   void setHardwareMap(const HardwareMap& m);
@@ -46,24 +54,36 @@ public:
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
-  void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands and levels; free the clock if it owns it
+  void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock entry
+  // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
+  // its CV levels hold (a slew in flight freezes where it is), its clock entry (ports, config) stays, and it keeps
+  // owning its ports. IoCore calls it every
+  // cycle for a suspended slot, next to holdTransports(): an export never leaves a gate stuck high and never
+  // changes a CV level. Any single thread that may call dropInstance().
+  void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
-  void reset() noexcept RB_NONBLOCKING;           // forget owner, ports, pending commands, levels, slews and rises
+  void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises
   // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
   void resetStats() noexcept {
     late_.store(0, std::memory_order_relaxed);
     dropped_.store(0, std::memory_order_relaxed);
     lateAnchors_.store(0, std::memory_order_relaxed);
+    refused_.store(0, std::memory_order_relaxed);
   }
   Stats stats() const noexcept {
-    return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed)};
+    return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed),
+                 refused_.load(std::memory_order_relaxed)};
   }
-  uint32_t clockOwner() const noexcept { return ownerPublished_.load(std::memory_order_relaxed); }
+  int clockCount() const noexcept { return int(clockCountPublished_.load(std::memory_order_relaxed)); }   // live clock entries
+  // io thread only (IoCore publishes both per slot after each drain): the revision of the instance's lease, 0 without
+  // one; the revision of the last ClockPorts its clock entry accepted, 0 without an entry.
+  uint32_t leaseRevision(uint32_t id) const noexcept RB_NONBLOCKING;
+  uint32_t clockRevision(uint32_t id) const noexcept RB_NONBLOCKING;
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
@@ -72,36 +92,57 @@ private:
   static PortId portOfOrdinal(int o) noexcept RB_NONBLOCKING {
     return o < 8 ? PortId{PortKind::Es8Out, uint8_t(o + 1)} : PortId{PortKind::Es5Gate, uint8_t(o - 7)};
   }
-  bool apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING;   // now: the sample being rendered (a retrigger rises now + retriggerFrames_); false: a Transport that is not the owner's or that the clock refused
+  bool apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING;   // now: the sample being rendered (a retrigger rises now + retriggerFrames_); false: a command the leases fence, a Transport without a clock entry or one the clock refused
   void setGate(PortId p, bool on) noexcept RB_NONBLOCKING;
   void clearLevel(int ordinal) noexcept RB_NONBLOCKING;   // level 0 (ES-5: bit low), no slew, no pending rise
-  void dropClockPorts() noexcept RB_NONBLOCKING;
-  void freeClock() noexcept RB_NONBLOCKING;
   void writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
   int32_t pulseFrames(double ms) const noexcept RB_NONBLOCKING;
-  void setPulseWidthMs(double ms) noexcept RB_NONBLOCKING;
+
+  // One clock per instance (design §3.2). ClockPorts with flags != 0 finds the sender's entry or takes a free one
+  // (refused when a flagged port belongs to another live entry); flags 0 frees it. Transport and ClockConfig act
+  // on the sender's entry and are ignored without one. The liveness timeout runs per entry.
+  struct ClockEntry {
+    uint32_t id{0};                    // 0: free
+    ClockGenerator clock;
+    ClockRate rate{ClockRate::Ppqn24};
+    double pulseWidthMs{5.0};          // kept in ms so a rate change after a claim keeps the width
+    PortId clockPort{}, runPort{}, resetPort{};
+    uint8_t portFlags{0};
+    uint32_t revision{0};              // of the last accepted ClockPorts (clockRevision())
+    ClockOutputs last{};
+    bool transportLive{false};         // runs on an accepted transport that the liveness window times out
+    int64_t lastTransportSample{0};    // that transport's due sample; negative with a negative trim near sample 0
+  };
+  ClockEntry* entryOf(uint32_t id) noexcept RB_NONBLOCKING;
+  bool collides(const Command& c, const ClockEntry& other) const noexcept RB_NONBLOCKING;
+  void dropClockPorts(ClockEntry& e) noexcept RB_NONBLOCKING;   // its gates low, its last outputs forgotten
+  void freeClock(ClockEntry& e) noexcept RB_NONBLOCKING;
+  void publishClockCount() noexcept RB_NONBLOCKING;
+  static double clampWidth(double ms) noexcept RB_NONBLOCKING { return std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0; }
+  // Leases (command.h, design §9/§14): one per instance, like the clock entries.
+  struct Lease { uint32_t id{0}; uint32_t revision{0}; uint16_t mask{0}; };
+  Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
+  bool portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING;
+  bool fenced(const Command& c) const noexcept RB_NONBLOCKING;   // a SetCv/SetGate/ClockPorts the leases refuse (a ClockPorts from a leased sender names its grant, flags 0 included)
+  void dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING;   // the flags (and owned gates) on these ports go
+  void setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLOCKING;   // setGate, and the entry owns the port
+  bool drivenBy(const ClockEntry& e, PortId p) const noexcept RB_NONBLOCKING;    // p is one of the entry's flagged clock/run/reset ports
 
   HardwareMap map_{};
   double sampleRate_{48000.0};
   int32_t retriggerFrames_{48};       // 1 ms at sampleRate_
-  ClockRate clockRate_{};             // the owner's current rate, to rebuild its config on a sample-rate change
-  double pulseWidthMs_{5.0};          // kept in ms so a rate change after a claim keeps the width
   std::array<Level, 8> out_{};        // ES-8 outs 1..8, fractions of full scale
   uint8_t es5Gates_{0};               // the ES-5's own eight gates, bit i = gate i+1
-  std::array<uint32_t, 16> levelOwner_{};   // per port ordinal: the instance that last set it by command
+  std::array<uint32_t, 16> levelOwner_{};   // per port ordinal: the instance that last set it, by command or through its clock entry
   std::array<int64_t, 16> riseAt_{};  // per port ordinal: the sample a retriggered gate rises at; kNoRise when none
   std::array<Command, kMaxPending> pending_{};
   int nPending_{0};
-  ClockGenerator clock_;
-  uint32_t owner_{0};
-  PortId clockPort_{}, runPort_{}, resetPort_{};
-  uint8_t clockPortFlags_{0};
-  ClockOutputs lastClock_{};
-  bool transportLive_{false};         // the clock runs on an accepted transport that the liveness window times out
-  int64_t lastTransportSample_{0};    // that transport's due sample; negative with a negative trim near sample 0
-  int64_t livenessFrames_{12000};
+  std::array<ClockEntry, kMaxClocks> clocks_{};
+  std::array<Lease, kMaxClocks> leases_{};
+  int64_t livenessFrames_{12000};     // per clock entry
   std::atomic<bool> silenced_{false};
-  std::atomic<uint32_t> late_{0}, dropped_{0}, lateAnchors_{0}, ownerPublished_{0};
+  std::atomic<uint32_t> late_{0}, dropped_{0}, lateAnchors_{0}, refused_{0};
+  std::atomic<uint32_t> clockCountPublished_{0};
 };
 
 }  // namespace rackbridge

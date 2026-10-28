@@ -187,7 +187,8 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   int burstAccepted = 0, burstRefused = 0;
   int sentinelHeld = 0;          // renders where a CV due 3 buffers ahead had not yet appeared (carried over)
   int sentinelArrived = 0;       // ... and then appeared on time
-  int ownerAfterSteal = -1, ownerAfterRelease = -1, ownerAfterNonOwnerRelease = -1, ownerAfterReclaim = -1;
+  int countAfterSteal = -1, countAfterRelease = -1, countAfterNonOwnerRelease = -1, countAfterReclaim = -1;
+  uint32_t refusedBeforeSteal = 0, refusedAfterSteal = 0;
   int ringPeekOk = 0, ringEmptyFalse = 0, ringEmptyTrue = 0;
   uint32_t lastLate = 0, lastDropped = 0, lastLateAnchors = 0, ownerReads = 0;
   unsigned packedSum = 0;
@@ -255,9 +256,9 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
         if (!r.queueCommand(c)) ++refused;
       }
 
-      // Pending cap: 300 SetCv commands at once overflow the 256-entry list.
+      // Pending cap: 1100 SetCv commands at once overflow the 1024-entry list.
       if (b == 50) {
-        for (int i = 0; i < 300; ++i) {
+        for (int i = 0; i < 1100; ++i) {
           if (r.queueCommand(cv(1, 1 + i % 7, 0.1f, 0))) ++burstAccepted; else ++burstRefused;
         }
       }
@@ -274,19 +275,21 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       // A CV due three buffers ahead stays pending for three renders, and shows up only in the fourth.
       if (b == 60) { Command s = cv(1, 8, 0.75f, 0); s.dueSample = startSample + 3 * kFrames; r.queueCommand(s); }
 
-      // Clock ownership: a non-owner is refused, the owner frees the clock, and it is claimed again.
+      // Clock entries: a colliding claim is refused, the entry is freed, and claimed again.
       if (b == 120) {
-        Command steal = claim; steal.instanceId = 2;
+        Command steal = claim; steal.instanceId = 2;   // the same gates as instance 1's live entry
+        refusedBeforeSteal = r.stats().refused;
         r.applyNow(steal);
-        ownerAfterSteal = static_cast<int>(r.clockOwner());
-        Command stealRel = claim; stealRel.instanceId = 2; stealRel.flags = 0;   // a non-owner cannot free it either
+        refusedAfterSteal = r.stats().refused;
+        countAfterSteal = r.clockCount();
+        Command stealRel = claim; stealRel.instanceId = 2; stealRel.flags = 0;   // instance 2 has no entry: a no-op
         r.applyNow(stealRel);
-        ownerAfterNonOwnerRelease = static_cast<int>(r.clockOwner());
+        countAfterNonOwnerRelease = r.clockCount();
         Command rel = claim; rel.flags = 0;
         r.applyNow(rel);
-        ownerAfterRelease = static_cast<int>(r.clockOwner());
+        countAfterRelease = r.clockCount();
         r.applyNow(claim);
-        ownerAfterReclaim = static_cast<int>(r.clockOwner());
+        countAfterReclaim = r.clockCount();
       }
 
       if (b == 100) r.dropInstance(2);
@@ -330,7 +333,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       }
       const Renderer::Stats st = r.stats();
       lastLate = st.late; lastDropped = st.dropped; lastLateAnchors = st.lateAnchors;
-      ownerReads += r.clockOwner();
+      ownerReads += uint32_t(r.clockCount());
     }
   }
   const std::size_t allocations = probe.count();
@@ -340,7 +343,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(unanchored == 0);
   CHECK(refused == 0);
   CHECK(silentBuffers == 10);
-  CHECK(r.clockOwner() == 1);
+  CHECK(r.clockCount() == 1);
   CHECK(clockEdges > 0);
   CHECK(clockHigh > 0);
   CHECK(sampleSum > 0);
@@ -354,10 +357,11 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(lastLateAnchors == r.stats().lateAnchors);
   CHECK(sentinelHeld == 3);
   CHECK(sentinelArrived == 1);
-  CHECK(ownerAfterSteal == 1);
-  CHECK(ownerAfterNonOwnerRelease == 1);
-  CHECK(ownerAfterRelease == 0);
-  CHECK(ownerAfterReclaim == 1);
+  CHECK(countAfterSteal == 1);
+  CHECK(refusedAfterSteal == refusedBeforeSteal + 1);
+  CHECK(countAfterNonOwnerRelease == 1);
+  CHECK(countAfterRelease == 0);
+  CHECK(countAfterReclaim == 1);
   CHECK(runFalls > 0);
   CHECK(ringPeekOk == 1);
   CHECK(ringEmptyFalse == 1);

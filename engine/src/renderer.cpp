@@ -19,16 +19,12 @@ void Renderer::setSampleRate(double sr) {
   if (!(sr > 0.0) || !std::isfinite(sr)) return;                          // not a rate: keep the current one
   sampleRate_ = std::min(kMaxSampleRate, std::max(kMinSampleRate, sr));   // the clock's operating domain
   retriggerFrames_ = int32_t(std::max<long>(1, std::lround(0.001 * sampleRate_)));
-  if (owner_ != 0) clock_.setConfig(ClockConfig{clockRate_, pulseFrames(pulseWidthMs_)});
+  for (ClockEntry& e : clocks_) if (e.id != 0) e.clock.setConfig(ClockConfig{e.rate, pulseFrames(e.pulseWidthMs)});
 }
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
 
 int32_t Renderer::pulseFrames(double ms) const noexcept RB_NONBLOCKING {
   return int32_t(std::max<long>(1, std::lround(ms * sampleRate_ / 1000.0)));
-}
-
-void Renderer::setPulseWidthMs(double ms) noexcept RB_NONBLOCKING {
-  pulseWidthMs_ = std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0;
 }
 
 static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
@@ -37,6 +33,7 @@ static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
 
 bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
   if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
+  if (fenced(c)) { refused_.fetch_add(1, std::memory_order_relaxed); return false; }   // never enters the list, so never counted twice
   pending_[nPending_++] = c;
   return true;
 }
@@ -46,18 +43,116 @@ void Renderer::applyNow(const Command& c) noexcept RB_NONBLOCKING {
   apply(c, c.dueSample);
 }
 
+Renderer::ClockEntry* Renderer::entryOf(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return nullptr;
+  for (ClockEntry& e : clocks_) if (e.id == id) return &e;
+  return nullptr;
+}
+
+bool Renderer::collides(const Command& c, const ClockEntry& o) const noexcept RB_NONBLOCKING {
+  const PortId mine[3] = {c.port, c.port2, c.port3};
+  const PortId theirs[3] = {o.clockPort, o.runPort, o.resetPort};
+  for (int i = 0; i < 3; ++i) {
+    if (!(c.flags & (1u << i))) continue;
+    for (int j = 0; j < 3; ++j)
+      if ((o.portFlags & (1u << j)) && theirs[j] == mine[i]) return true;
+  }
+  return false;
+}
+
+void Renderer::dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING {
+  const PortId ports[3] = {e.clockPort, e.runPort, e.resetPort};
+  for (int i = 0; i < 3; ++i) {   // only a gate the entry still owns goes low: a port another instance took stays
+    if (!(e.portFlags & (1u << i))) continue;
+    const int o = portOrdinal(ports[i]);
+    if (o < 0 || !(mask & (1u << o))) continue;
+    if (levelOwner_[size_t(o)] == e.id) { setGate(ports[i], false); levelOwner_[size_t(o)] = 0; }
+    e.portFlags = uint8_t(e.portFlags & ~(1u << i));
+  }
+  if (e.portFlags == 0) e.last = {};
+}
+
+void Renderer::dropClockPorts(ClockEntry& e) noexcept RB_NONBLOCKING {
+  dropClockPortsIn(e, 0xffff);
+  e.last = {};
+}
+
+void Renderer::setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLOCKING {
+  setGate(p, on);
+  const int o = portOrdinal(p);
+  if (o >= 0) levelOwner_[size_t(o)] = e.id;
+}
+
+bool Renderer::drivenBy(const ClockEntry& e, PortId p) const noexcept RB_NONBLOCKING {
+  const PortId ports[3] = {e.clockPort, e.runPort, e.resetPort};
+  for (int i = 0; i < 3; ++i) if ((e.portFlags & (1u << i)) && ports[i] == p) return true;
+  return false;
+}
+
+uint32_t Renderer::leaseRevision(uint32_t id) const noexcept RB_NONBLOCKING {
+  if (id == 0) return 0;
+  for (const Lease& L : leases_) if (L.id == id) return L.revision;
+  return 0;
+}
+
+uint32_t Renderer::clockRevision(uint32_t id) const noexcept RB_NONBLOCKING {
+  if (id == 0) return 0;
+  for (const ClockEntry& e : clocks_) if (e.id == id) return e.revision;
+  return 0;
+}
+
+Renderer::Lease* Renderer::leaseOf(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return nullptr;
+  for (Lease& L : leases_) if (L.id == id) return &L;
+  return nullptr;
+}
+
+bool Renderer::portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING {
+  const int o = portOrdinal(p);
+  if (o < 0) return false;
+  const Lease* mine = nullptr;
+  for (const Lease& L : leases_) {
+    if (L.id == 0) continue;
+    if (L.id == sender) { mine = &L; continue; }
+    if (L.mask & (1u << o)) return true;              // leased to another instance
+  }
+  if (!mine) return false;                            // no lease at all: any unleased port (M1, and the tests' default)
+  return revision != mine->revision || !(mine->mask & (1u << o));   // not the grant this command was built from
+}
+
+bool Renderer::fenced(const Command& c) const noexcept RB_NONBLOCKING {
+  if (c.instanceId == 0) return false;
+  if (c.type == CommandType::ClockPorts) {
+    for (const Lease& L : leases_)   // a sender with a lease names its grant, flags 0 included: a stale release frees nothing
+      if (L.id == c.instanceId && c.revision != L.revision) return true;
+    const PortId ports[3] = {c.port, c.port2, c.port3};
+    for (int i = 0; i < 3; ++i)
+      if ((c.flags & (1u << i)) && portFenced(c.instanceId, c.revision, ports[i])) return true;
+    return false;
+  }
+  return isDeadline(c.type) && portFenced(c.instanceId, c.revision, c.port);
+}
+
+void Renderer::freeClock(ClockEntry& e) noexcept RB_NONBLOCKING {
+  dropClockPorts(e);
+  e = ClockEntry{};
+}
+
+void Renderer::publishClockCount() noexcept RB_NONBLOCKING {
+  uint32_t n = 0;
+  for (const ClockEntry& e : clocks_) n += e.id != 0 ? 1 : 0;
+  clockCountPublished_.store(n, std::memory_order_relaxed);
+}
+
 void Renderer::reset() noexcept RB_NONBLOCKING {
   out_.fill(Level{});
   es5Gates_ = 0;
   levelOwner_.fill(0);
+  leases_.fill(Lease{});
   riseAt_.fill(kNoRise);
   nPending_ = 0;
-  clock_ = ClockGenerator{};
-  owner_ = 0;
-  ownerPublished_.store(0, std::memory_order_relaxed);
-  clockPortFlags_ = 0;
-  lastClock_ = {};
-  transportLive_ = false;
+  for (ClockEntry& e : clocks_) e = ClockEntry{};
+  publishClockCount();
 }
 
 void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
@@ -80,22 +175,6 @@ void Renderer::clearLevel(int o) noexcept RB_NONBLOCKING {
   riseAt_[size_t(o)] = kNoRise;
 }
 
-void Renderer::dropClockPorts() noexcept RB_NONBLOCKING {
-  if (clockPortFlags_ & 1) setGate(clockPort_, false);
-  if (clockPortFlags_ & 2) setGate(runPort_, false);
-  if (clockPortFlags_ & 4) setGate(resetPort_, false);
-  clockPortFlags_ = 0;
-  lastClock_ = {};
-}
-
-void Renderer::freeClock() noexcept RB_NONBLOCKING {
-  dropClockPorts();
-  owner_ = 0;
-  clock_ = ClockGenerator{};
-  transportLive_ = false;
-  ownerPublished_.store(0, std::memory_order_relaxed);
-}
-
 void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   int keep = 0;
@@ -106,7 +185,29 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
     clearLevel(o);
     levelOwner_[size_t(o)] = 0;
   }
-  if (id == owner_) freeClock();
+  if (Lease* L = leaseOf(id)) *L = Lease{};
+  if (ClockEntry* e = entryOf(id)) { freeClock(*e); publishClockCount(); }
+}
+
+void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return;
+  int keep = 0;
+  for (int i = 0; i < nPending_; ++i)
+    if (!(pending_[i].instanceId == id && isDeadline(pending_[i].type))) pending_[keep++] = pending_[i];
+  nPending_ = keep;
+  const ClockEntry* e = entryOf(id);   // the gates its clock loop drives are the loop's: a stop Transport (which the io thread
+                                       // applies before silenceInstance for a suspended slot) lowers them through the clock; a
+                                       // Silence alone leaves a running clock's run line high (lowered here, the loop's cached
+                                       // outputs would still say "high" and the line would stay low until the next stop)
+  for (int o = 0; o < 16; ++o) {
+    if (levelOwner_[size_t(o)] != id) continue;
+    if (e && drivenBy(*e, portOfOrdinal(o))) continue;
+    riseAt_[size_t(o)] = kNoRise;
+    if (o >= 8) { es5Gates_ = uint8_t(es5Gates_ & ~(1u << (o - 8))); continue; }
+    Level& L = out_[size_t(o)];
+    if (L.gate) setGate(portOfOrdinal(o), false);
+    else { L.target = L.level; L.step = 0.0; }   // a slew in flight freezes: nothing moves while suspended
+  }
 }
 
 void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
@@ -116,7 +217,8 @@ void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
 }
 
 bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
-  bool accepted = true;   // false only for an owner Transport the clock refused
+  if (fenced(c)) { refused_.fetch_add(1, std::memory_order_relaxed); return false; }
+  bool accepted = true;   // false: a Transport without a clock entry, or one the clock refused
   switch (c.type) {
     case CommandType::SetCv:
       // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one is
@@ -151,34 +253,78 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         levelOwner_[size_t(o)] = c.instanceId;
       }
       break;
-    case CommandType::Transport:
-      if (c.instanceId != owner_) { accepted = false; break; }
+    case CommandType::Transport: {
+      ClockEntry* e = entryOf(c.instanceId);
+      if (!e) { accepted = false; break; }   // no clock entry: ignored, not counted
       // Only an accepted transport refreshes the liveness window; a rejected one changes nothing. A stopped
       // clock has nothing to time out.
-      if (clock_.onTransport(TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_})) {
-        transportLive_ = c.running != 0;
-        lastTransportSample_ = c.dueSample;
+      if (e->clock.onTransport(TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_})) {
+        e->transportLive = c.running != 0;
+        e->lastTransportSample = c.dueSample;
       } else {
         accepted = false;
       }
       break;
+    }
     case CommandType::ClockConfig:
-      // A non-owner's configuration is ignored: its claim carries the configuration it wants.
-      if (c.instanceId == owner_) { setPulseWidthMs(c.pulseWidthMs); clockRate_ = c.rate; clock_.setConfig(ClockConfig{c.rate, pulseFrames(pulseWidthMs_)}); }
+      // Without a clock entry the configuration is ignored: the claim carries the configuration it wants.
+      if (ClockEntry* e = entryOf(c.instanceId)) {
+        e->pulseWidthMs = clampWidth(c.pulseWidthMs);
+        e->rate = c.rate;
+        e->clock.setConfig(ClockConfig{c.rate, pulseFrames(e->pulseWidthMs)});
+      }
       break;
-    case CommandType::ClockPorts:
-      if (c.flags == 0) { if (c.instanceId == owner_) freeClock(); break; }
-      if (owner_ != 0 && owner_ != c.instanceId) break;   // somebody else owns the clock
-      dropClockPorts();
-      if (owner_ != c.instanceId) { clock_ = ClockGenerator{}; transportLive_ = false; }
-      setPulseWidthMs(c.pulseWidthMs); clockRate_ = c.rate;
-      clock_.setConfig(ClockConfig{c.rate, pulseFrames(pulseWidthMs_)});
-      owner_ = c.instanceId;
-      clockPort_ = c.port; runPort_ = c.port2; resetPort_ = c.port3; clockPortFlags_ = c.flags;
+    case CommandType::ClockPorts: {
+      ClockEntry* e = entryOf(c.instanceId);
+      if (c.flags == 0) { if (e) { freeClock(*e); publishClockCount(); } break; }
+      bool refused = false;
+      for (const ClockEntry& o : clocks_)
+        if (o.id != 0 && o.id != c.instanceId && collides(c, o)) refused = true;
+      if (!refused && !e) {
+        for (ClockEntry& f : clocks_) if (f.id == 0) { e = &f; break; }
+        if (!e) refused = true;   // cannot happen with kMaxClocks == IoCore::kMaxInstances; counted anyway
+        else { *e = ClockEntry{}; e->id = c.instanceId; }
+      }
+      if (refused) { refused_.fetch_add(1, std::memory_order_relaxed); break; }
+      dropClockPorts(*e);
+      e->pulseWidthMs = clampWidth(c.pulseWidthMs);
+      e->rate = c.rate;
+      e->clock.setConfig(ClockConfig{c.rate, pulseFrames(e->pulseWidthMs)});
+      e->clockPort = c.port; e->runPort = c.port2; e->resetPort = c.port3; e->portFlags = c.flags;
+      e->revision = c.revision;
+      publishClockCount();
+      break;
+    }
+    case CommandType::SetLease: {
+      if (c.instanceId == 0) break;
+      Lease* L = leaseOf(c.instanceId);
+      if (!L) {
+        for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
+        if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }   // cannot happen: one lease per slot
+        L->id = c.instanceId;
+      }
+      const uint16_t leaving = uint16_t(L->mask & ~c.portMask);
+      int keep = 0;   // every pending deadline of the sender from another grant goes: it was built from older settings
+      for (int i = 0; i < nPending_; ++i) {
+        const Command& p = pending_[i];
+        const bool drop = p.instanceId == c.instanceId && isDeadline(p.type) && p.revision != c.revision;
+        if (!drop) pending_[keep++] = pending_[i];
+      }
+      nPending_ = keep;
+      if (ClockEntry* e = entryOf(c.instanceId)) dropClockPortsIn(*e, leaving);   // the entry stays; its flags there go
+      for (int o = 0; o < 16; ++o) {
+        if (!(leaving & (1u << o)) || levelOwner_[size_t(o)] != c.instanceId) continue;
+        clearLevel(o);
+        levelOwner_[size_t(o)] = 0;
+      }
+      L->mask = c.portMask;
+      L->revision = c.revision;
+      break;
+    }
+    case CommandType::Silence:   // the io thread applies it itself (IoCore::render, Task 7); here it is a no-op
       break;
     case CommandType::None: break;
   }
-  ownerPublished_.store(owner_, std::memory_order_relaxed);
   return accepted;
 }
 
@@ -222,8 +368,8 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       const bool late = c.dueSample < start;
       if (late && isDeadline(c.type)) late_.fetch_add(1, std::memory_order_relaxed);
       const bool accepted = apply(c, s);
-      if (late && accepted && c.type == CommandType::Transport && owner_ != 0)
-        lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // an owner transport applied after its anchor
+      if (late && accepted && c.type == CommandType::Transport)
+        lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // accepted implies a clock entry
       ++next;
     }
     for (int o = 0; o < 16; ++o) {   // retriggered gates whose gap has passed rise now
@@ -236,15 +382,18 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       const double d = L.target - L.level;
       L.level = std::fabs(d) <= L.step * (1.0 + 1e-9) ? L.target : L.level + (d > 0.0 ? L.step : -L.step);
     }
-    if (owner_ != 0 && transportLive_ && s - lastTransportSample_ > livenessFrames_) {
-      clock_.stop();   // the host stopped calling us: stop the clock, whatever its last transport said
-      transportLive_ = false;
+    for (ClockEntry& e : clocks_) {
+      if (e.id == 0) continue;
+      if (e.transportLive && s - e.lastTransportSample > livenessFrames_) {
+        e.clock.stop();   // the host stopped calling this instance: stop its clock, whatever its last transport said
+        e.transportLive = false;
+      }
+      const ClockOutputs o = e.clock.at(s);
+      if ((e.portFlags & 1) && o.clock != e.last.clock) setClockGate(e, e.clockPort, o.clock);
+      if ((e.portFlags & 2) && o.run != e.last.run) setClockGate(e, e.runPort, o.run);
+      if ((e.portFlags & 4) && o.reset != e.last.reset) setClockGate(e, e.resetPort, o.reset);
+      e.last = o;   // the entry owns the gates it drives: dropClockPorts() lowers only those still its own
     }
-    const ClockOutputs o = clock_.at(s);
-    if ((clockPortFlags_ & 1) && o.clock != lastClock_.clock) setGate(clockPort_, o.clock);
-    if ((clockPortFlags_ & 2) && o.run != lastClock_.run) setGate(runPort_, o.run);
-    if ((clockPortFlags_ & 4) && o.reset != lastClock_.reset) setGate(resetPort_, o.reset);
-    lastClock_ = o;
     writeFrame(f, chans, nChans);
   }
   // Keep not-yet-due commands for the next buffer.

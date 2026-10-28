@@ -33,6 +33,9 @@ final class OutputTrimFitTests: XCTestCase {
     XCTAssertEqual(OutputTrimFit.reading("5.12"), 5.12)
     XCTAssertEqual(OutputTrimFit.reading(" -4.9 "), -4.9)
     XCTAssertEqual(OutputTrimFit.reading("5,1"), 5.1, "a decimal comma is accepted")
+    XCTAssertEqual(OutputTrimFit.reading("5.1\n"), 5.1)
+    XCTAssertEqual(OutputTrimFit.reading("\u{2212}4.9"), -4.9, "the typographic minus")
+    XCTAssertNil(OutputTrimFit.reading("0x5"), "no hexadecimal")
     XCTAssertNil(OutputTrimFit.reading("5 V"))
     XCTAssertNil(OutputTrimFit.reading(""))
   }

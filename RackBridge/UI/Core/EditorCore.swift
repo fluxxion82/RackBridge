@@ -143,7 +143,7 @@ struct EditorCore: Equatable {
   mutating func setVoice(mode: String?, legato: Bool?, voices: Int?, velocityRange: String?, modSource: String?,
                          now: Date) -> [Effect] {
     guard let s = snapshot else { return [] }
-    if let v = voices, !(1...4).contains(v) { return [] }
+    if let v = voices, !(1...VoiceSettings.maxVoices).contains(v) { return [] }
     let v = s.instance.voice
     let cmd = EditorCommand.setVoice(mode: mode != v.mode ? mode : nil,
                                      legato: legato != v.legato ? legato : nil,
@@ -157,18 +157,18 @@ struct EditorCore: Equatable {
   /// Picks voice `voice`'s (1...4) calibration table ("" = Linear); nothing when it already holds `name`. The
   /// plug-in refuses an invalid name and stores a valid one the library does not list.
   mutating func setTable(voice: Int, name: String, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...4).contains(voice), s.instance.voice.slots[voice - 1].table != name else { return [] }
+    guard let s = snapshot, (1...VoiceSettings.maxVoices).contains(voice), s.instance.voice.slots[voice - 1].table != name else { return [] }
     return send(.setTable(voice: voice, name: name), now: now)
   }
 
   /// Sends the range and slew of CV slot `slot` (1...8) that differ from the snapshot's (a non-finite slew is 0);
   /// nothing when neither does.
   mutating func setCvSlot(slot: Int, range: String?, slewMs: Double?, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...8).contains(slot) else { return [] }
+    guard let s = snapshot, (1...CvSettings.slotCount).contains(slot) else { return [] }
     let c = s.instance.cv.slots[slot - 1]
     let r = range != c.range ? range : nil
-    let m = slewMs.map { $0.isFinite ? $0 : 0 }
-    let sl = m != c.slewMs ? m : nil
+    let m = slewMs.map(CvSlew.clamped)
+    let sl = m != CvSlew.clamped(c.slewMs) ? m : nil
     if r == nil && sl == nil { return [] }
     return send(.setCvSlot(slot: slot, range: r, slewMs: sl), now: now)
   }
@@ -187,8 +187,10 @@ struct EditorCore: Equatable {
   /// A restarting command; nothing when the config already holds these values.
   mutating func applyOutputTrim(out: Int, scale: Double, offset: Double, now: Date) -> [Effect] {
     guard let s = snapshot, (1...8).contains(out), scale.isFinite, offset.isFinite else { return [] }
-    if s.config.es8OutScale[out - 1] == scale && s.config.es8OutOffset[out - 1] == offset { return [] }
-    return send(.setOutputTrim(out: out, scale: scale, offset: offset), now: now)
+    let sc = min(max(scale, OutputTrimFit.minScale), OutputTrimFit.maxScale)
+    let of = min(max(offset, -OutputTrimFit.maxOffset), OutputTrimFit.maxOffset)
+    if s.config.es8OutScale[out - 1] == sc && s.config.es8OutOffset[out - 1] == of { return [] }
+    return send(.setOutputTrim(out: out, scale: sc, offset: of), now: now)
   }
 
   /// Applies the trim draft; nothing when there is none or it equals the config's trim (the draft is dropped),

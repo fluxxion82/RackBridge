@@ -26,8 +26,10 @@ enum OutputTrimFit {
   /// A reading typed into the V+ / V− field: a plain number, decimal point or comma, spaces around it; nil
   /// for anything else (units, empty).
   static func reading(_ text: String) -> Double? {
-    let t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-    guard !t.isEmpty, let v = Double(t), v.isFinite else { return nil }
+    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "\u{2212}", with: "-")
+      .replacingOccurrences(of: ",", with: ".")
+    guard !t.isEmpty, !t.contains("x"), !t.contains("X"), let v = Double(t), v.isFinite else { return nil }
     return v
   }
 

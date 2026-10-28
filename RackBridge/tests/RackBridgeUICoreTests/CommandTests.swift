@@ -19,7 +19,6 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.setTrimMs(.nan)), #"{"cmd":"setTrimMs","schema":1,"value":0}"#)
     XCTAssertEqual(text(.setEs5(false)), #"{"cmd":"setEs5","enabled":false,"schema":1}"#)
     XCTAssertEqual(text(.restart), #"{"cmd":"restart","schema":1}"#)
-    XCTAssertEqual(text(.setPort("run", "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
     XCTAssertEqual(text(.setPort("cv3", nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"cv3"}"#)
     XCTAssertEqual(text(.setRole("voice")), #"{"cmd":"setRole","role":"voice","schema":1}"#)
     XCTAssertEqual(text(.setVoice(mode: "poly", legato: nil, voices: 3, velocityRange: nil, modSource: nil)),

@@ -95,7 +95,7 @@ enum EditorCommand: Equatable {
     case .setCvSlot(let slot, let range, let slew):
       o["slot"] = slot
       if let range { o["range"] = range }
-      if let slew { o["slewMs"] = slew.isFinite ? slew : 0 }
+      if let slew { o["slewMs"] = CvSlew.clamped(slew) }
     case .setOutputTrim(let out, let scale, let offset):
       o["out"] = out
       o["scale"] = scale.isFinite ? scale : 1
@@ -116,6 +116,12 @@ enum EditorCommand: Equatable {
   var payload: Data {
     (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
   }
+}
+
+/// The CV slew, in ms: the plug-in clamps `slewMs` to [0, 10000].
+enum CvSlew {
+  static let maxMs = 10_000.0
+  static func clamped(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), maxMs) : 0 }
 }
 
 /// The trim, in 0.1 ms steps within the plug-in's ±50 ms.

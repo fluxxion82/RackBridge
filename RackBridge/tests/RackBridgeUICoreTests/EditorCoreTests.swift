@@ -284,6 +284,25 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.02, offset: 0)))
   }
 
+  func testOutputTrimAndTestLevelBounds() {
+    var c = ready()
+    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1, offset: 0.001, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)], "the offset half differs")
+    XCTAssertEqual(c.applyOutputTrim(out: 9, scale: 1.02, offset: 0, now: t0), [])
+    XCTAssertEqual(c.setTestLevel(out: 9, volts: 5, now: t0), [])
+    var d = ready()
+    XCTAssertEqual(d.applyOutputTrim(out: 1, scale: 1.5, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertEqual(d.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.1, offset: 0)), "clamped to the bounds")
+  }
+
+  func testCvSlewIsClampedToThePlugInsRange() {
+    var cv = CvSettings()
+    cv.slots[0].slewMs = 20_000
+    var c = EditorCore()
+    _ = c.receive(payload(cv: cv))
+    XCTAssertEqual(c.setCvSlot(slot: 1, range: nil, slewMs: 10_000, now: t0), [], "equal to the snapshot's clamped value")
+    XCTAssertEqual(c.setCvSlot(slot: 2, range: nil, slewMs: 20_000, now: t0), [.send(.setCvSlot(slot: 2, range: nil, slewMs: 10_000))])
+  }
+
   func testApplyTrimRules() {
     var c = ready()   // config trim -0.4
     XCTAssertEqual(c.applyTrim(now: t0), [], "no draft")

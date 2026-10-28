@@ -636,6 +636,7 @@ TEST_CASE("retrigger: the gate goes low at its due sample and high again 1 ms la
   REQUIRE(r.queueCommand(rt1));
   REQUIRE(r.queueCommand(rt2));
   r.render(0, 128, b.ptrs.data(), kChans);
+  CHECK(r.retriggerFrames() == 48);
   CHECK(b.data[16][9] == word(0x01));
   CHECK(b.data[16][10] == word(0x00));
   CHECK(b.data[16][57] == word(0x00));
@@ -645,6 +646,7 @@ TEST_CASE("retrigger: the gate goes low at its due sample and high again 1 ms la
   CHECK(b.data[11][57] == 0.f);
   CHECK(b.data[11][58] == 0.5f);
   Renderer r2; r2.setSampleRate(44100.0); r2.setHardwareMap(clarett());   // 44 frames
+  CHECK(r2.retriggerFrames() == 44);   // lround(0.001 * 44100) = lround(44.1) = 44
   Buf b2(64);
   Command rt3 = gate({PortKind::Es5Gate, 1}, true, 0); rt3.flags = kSetGateRetrigger;
   REQUIRE(r2.queueCommand(rt3));
@@ -699,4 +701,39 @@ TEST_CASE("a silenced render and dropInstance forget slews and pending rises") {
   r.render(8, 64, b2.ptrs.data(), kChans);
   CHECK(b2.data[10][63] == 0.f);
   CHECK(b2.data[16][63] == word(0x00));
+}
+
+TEST_CASE("a silenced render forgets a queued slew and a pending rise") {
+  Renderer r; setup(r);
+  Command c = cv({PortKind::Es8Out, 1}, 1.0f, 0); c.slewMs = 1000.0;
+  Command rt = gate({PortKind::Es5Gate, 1}, true, 0); rt.flags = kSetGateRetrigger;
+  REQUIRE(r.queueCommand(c));
+  REQUIRE(r.queueCommand(rt));
+  Buf b(8);
+  r.render(0, 8, b.ptrs.data(), kChans);
+  r.setSilenced(true);
+  Buf b2(8);
+  r.render(8, 8, b2.ptrs.data(), kChans);
+  r.setSilenced(false);
+  Buf b3(64);
+  r.render(16, 64, b3.ptrs.data(), kChans);
+  CHECK(b3.data[10][63] == 0.f);               // no ramp resumes
+  CHECK(b3.data[16][63] == word(0x00));        // no pending rise lands
+}
+
+TEST_CASE("a 10 s slew at 96 kHz takes 960000 frames, to within two, in double precision") {
+  Renderer r; r.setSampleRate(96000.0); r.setHardwareMap(clarett());
+  Command c = cv({PortKind::Es8Out, 1}, 1.0f, 0); c.slewMs = 10000.0;
+  REQUIRE(r.queueCommand(c));
+  constexpr int kBlock = 4096;
+  Buf b(kBlock);
+  int64_t reached = -1;   // the frame count at which the output first equals the target
+  for (int64_t start = 0; start < 1000000 && reached < 0; start += kBlock) {
+    r.render(start, kBlock, b.ptrs.data(), kChans);
+    for (int f = 0; f < kBlock; ++f)
+      if (b.data[10][f] == 1.f) { reached = start + f + 1; break; }
+  }
+  REQUIRE(reached > 0);
+  CHECK(reached >= 960000);
+  CHECK(reached <= 960002);
 }

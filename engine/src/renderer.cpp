@@ -1,9 +1,16 @@
 #include "rackbridge/renderer.h"
 #include <algorithm>
 #include <cmath>
+#include "rackbridge/config.h"
 #include "rackbridge/es5.h"
 
 namespace rackbridge {
+
+// The longest slew the renderer honours, ms: CvSettings::kMaxSlewMs (config.h is not on the io surface's
+// interface, so the value is repeated here and pinned by the static_assert). Beyond ~7e5 ms the per-frame step
+// would fall below half a float ULP near the target and the level could stall short.
+static constexpr double kMaxSlewMs = 10000.0;
+static_assert(kMaxSlewMs == CvSettings::kMaxSlewMs, "keep in step with CvSettings::kMaxSlewMs");
 
 Renderer::Renderer() { riseAt_.fill(kNoRise); }
 
@@ -60,8 +67,8 @@ void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
     es5Gates_ = on ? uint8_t(es5Gates_ | bit) : uint8_t(es5Gates_ & ~bit);
   } else {
     Level& L = out_[size_t(p.index - 1)];
-    L.level = L.target = on ? 0.5f : 0.f;   // 5 V on a +-10 V output, trimmed like any level
-    L.step = 0.f;
+    L.level = L.target = on ? 0.5 : 0.0;   // 5 V on a +-10 V output, trimmed like any level
+    L.step = 0.0;
     L.raw = false;
     L.gate = true;
   }
@@ -118,12 +125,12 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       if (c.port.kind == PortKind::Es8Out && portOrdinal(c.port) >= 0 && std::isfinite(c.value)) {
         const int o = portOrdinal(c.port);
         Level& L = out_[size_t(o)];
-        L.target = std::min(1.f, std::max(-1.f, c.value));
+        L.target = double(std::min(1.f, std::max(-1.f, c.value)));
         L.raw = (c.flags & kSetCvRaw) != 0;
         L.gate = false;
-        const double frames = (std::isfinite(c.slewMs) && c.slewMs > 0.0) ? c.slewMs * sampleRate_ / 1000.0 : 0.0;
-        L.step = frames >= 1.0 ? float(1.0 / frames) : 0.f;
-        if (L.step == 0.f) L.level = L.target;
+        const double frames = (std::isfinite(c.slewMs) && c.slewMs > 0.0) ? std::min(c.slewMs, kMaxSlewMs) * sampleRate_ / 1000.0 : 0.0;
+        L.step = frames >= 1.0 ? 1.0 / frames : 0.0;
+        if (L.step == 0.0) L.level = L.target;
         riseAt_[size_t(o)] = kNoRise;
         levelOwner_[size_t(o)] = c.instanceId;
       }
@@ -133,6 +140,8 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         const int o = portOrdinal(c.port);
         const bool on = c.value >= 0.5f;
         if (on && (c.flags & kSetGateRetrigger)) {
+          // A retrigger on a gate that is already low still waits the 1 ms gap before rising: deliberate, 1 ms of
+          // latency in the rare case the allocator thinks a voice sounds while its gate was lowered elsewhere.
           setGate(c.port, false);
           riseAt_[size_t(o)] = now + retriggerFrames_;
         } else {
@@ -179,7 +188,8 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     if (ch < 0 || ch >= nChans) continue;
     if (map_.es5Enabled && i == 6) { chans[ch][f] = es5::leftWord(es5Gates_, 0, 0); continue; }   // the ES-5 word: never trimmed
     const Level& L = out_[size_t(i)];
-    const float v = L.raw ? L.level : L.level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)];
+    const float level = float(L.level);   // the one cast to float
+    const float v = L.raw ? level : level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)];
     chans[ch][f] = std::min(1.f, std::max(-1.f, v));
   }
 }
@@ -221,10 +231,10 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       setGate(portOfOrdinal(o), true);
       riseAt_[size_t(o)] = kNoRise;
     }
-    for (Level& L : out_) {          // slews: at most one step per frame, snapping onto the target
-      if (L.step <= 0.f || L.level == L.target) continue;
-      const float d = L.target - L.level;
-      L.level = std::fabs(d) <= L.step ? L.target : L.level + (d > 0.f ? L.step : -L.step);
+    for (Level& L : out_) {          // slews: at most one step per frame, snapping onto the target (the tolerance absorbs double rounding from a re-aimed ramp)
+      if (L.step <= 0.0 || L.level == L.target) continue;
+      const double d = L.target - L.level;
+      L.level = std::fabs(d) <= L.step * (1.0 + 1e-9) ? L.target : L.level + (d > 0.0 ? L.step : -L.step);
     }
     if (owner_ != 0 && transportLive_ && s - lastTransportSample_ > livenessFrames_) {
       clock_.stop();   // the host stopped calling us: stop the clock, whatever its last transport said

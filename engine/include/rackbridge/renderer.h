@@ -19,7 +19,7 @@ namespace rackbridge {
 //
 // Levels (design §3.2). Every ES-8 output carries a level, a target and a per-frame step: SetCv sets the target
 // and the step (full scale / (slewMs * sampleRate / 1000) per frame; slewMs <= 0 or non-finite: the level jumps),
-// and every rendered frame moves the level toward the target by at most one step. SetGate on an ES-8 output sets
+// (in double: a float accumulator drifts over a long slew) and every rendered frame moves the level toward the target by at most one step. SetGate on an ES-8 output sets
 // the level to 0.5 or 0 at once, no slew. writeFrame() writes clamp(level * scale[i] + offset[i], -1, 1)
 // (HardwareMap::es8OutScale/Offset) unless the level is raw (SetCv with kSetCvRaw: a calibration fraction, written
 // as is); ES-8 out 7 carries the ES-5 word untrimmed while the ES-5 is enabled. A SetGate with kSetGateRetrigger
@@ -67,7 +67,7 @@ public:
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
-  struct Level { float level{0.f}; float target{0.f}; float step{0.f}; bool raw{false}; bool gate{false}; };
+  struct Level { double level{0.0}; double target{0.0}; double step{0.0}; bool raw{false}; bool gate{false}; };
   static constexpr int64_t kNoRise = std::numeric_limits<int64_t>::min();
   static PortId portOfOrdinal(int o) noexcept RB_NONBLOCKING {
     return o < 8 ? PortId{PortKind::Es8Out, uint8_t(o + 1)} : PortId{PortKind::Es5Gate, uint8_t(o - 7)};

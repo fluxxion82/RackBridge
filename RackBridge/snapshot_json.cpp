@@ -15,7 +15,7 @@ json optionalString(const std::optional<std::string>& s) { return s ? json(*s) :
 std::string snapshotJson(const SnapshotData& s)
 {
   json j;
-  j["schema"] = 1;
+  j["schema"] = 2;
   j["instanceId"] = s.instanceId;
   j["hostSampleRate"] = s.hostSampleRate;
   j["hostBlockSize"] = s.hostBlockSize;
@@ -31,6 +31,23 @@ std::string snapshotJson(const SnapshotData& s)
   inst["clock"] = {{"clockPort", optionalString(s.instance.clockPort)},
                    {"runPort", optionalString(s.instance.runPort)},
                    {"resetPort", optionalString(s.instance.resetPort)}};
+  json voice;
+  voice["mode"] = s.instance.voice.mode;
+  voice["legato"] = s.instance.voice.legato;
+  voice["voices"] = s.instance.voice.voices;
+  json slots = json::array();
+  for (const auto& v : s.instance.voice.slots)
+    slots.push_back({{"pitchPort", optionalString(v.pitchPort)}, {"gatePort", optionalString(v.gatePort)}, {"table", v.table}});
+  voice["slots"] = std::move(slots);
+  voice["velocityPort"] = optionalString(s.instance.voice.velocityPort);
+  voice["velocityRange"] = s.instance.voice.velocityRange;
+  voice["modPort"] = optionalString(s.instance.voice.modPort);
+  voice["modSource"] = s.instance.voice.modSource;
+  inst["voice"] = std::move(voice);
+  json cvSlots = json::array();
+  for (const auto& c : s.instance.cv)
+    cvSlots.push_back({{"port", optionalString(c.port)}, {"range", c.range}, {"slewMs", c.slewMs}});
+  inst["cv"] = {{"slots", std::move(cvSlots)}};
   j["instance"] = std::move(inst);
   json errors = json::object();
   for (const auto& [signal, reason] : s.portErrors)
@@ -47,7 +64,7 @@ std::string snapshotJson(const SnapshotData& s)
   bj["bufferFrames"] = b.bufferFrames;
   bj["generation"] = b.generation;
   bj["instances"] = b.instances;
-  bj["clockOwner"] = b.clockOwner;
+  bj["clocks"] = b.clocks;
   bj["renderOrder"] = b.renderOrder;
   bj["late"] = b.late;
   bj["lateAnchors"] = b.lateAnchors;
@@ -58,6 +75,9 @@ std::string snapshotJson(const SnapshotData& s)
   bj["zombies"] = b.zombies;
   bj["cycles"] = b.cycles;
   bj["rejected"] = b.rejected;
+  bj["refused"] = b.refused;
+  bj["fenced"] = b.fenced;
+  bj["clockActive"] = b.clockActive;
   bj["evicted"] = b.evicted;
   bj["restartRequested"] = b.restartRequested;
   bj["rewinds"] = b.rewinds;
@@ -71,7 +91,12 @@ std::string snapshotJson(const SnapshotData& s)
     bj["lastEviction"] = nullptr;
   j["bridge"] = std::move(bj);
 
-  j["config"] = {{"deviceName", s.config.deviceName}, {"es5Enabled", s.config.es5Enabled}, {"trimMs", s.config.trimMs}};
+  j["config"] = {{"deviceName", s.config.deviceName}, {"es5Enabled", s.config.es5Enabled}, {"trimMs", s.config.trimMs},
+                 {"es8OutScale", s.config.es8OutScale}, {"es8OutOffset", s.config.es8OutOffset}};
+  j["producer"] = {{"overflow", s.producer.overflow}, {"activeVoices", s.producer.activeVoices},
+                   {"settingsPushFailures", s.producer.settingsPushFailures}};
+  j["test"] = s.test ? json{{"out", s.test->out}, {"volts", s.test->volts}, {"pending", s.test->pending}} : json(nullptr);
+  j["calibrations"] = s.calibrations;
 
   json ports = json::array();
   for (const SnapshotData::Port& p : s.ports)

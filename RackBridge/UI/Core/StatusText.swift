@@ -72,11 +72,13 @@ enum StatusText {
   }
 
   /// The statistics table, in a fixed order. Problem counters (late, late anchors, dropped, bad cycles,
-  /// push failures, zombies, rejected, overloads) are alarming when non-zero.
+  /// push failures, zombies, rejected, refused, overloads) are alarming when non-zero; fenced is not (the leases
+  /// refuse a few commands after every new grant, by design).
   static func counters(_ b: BridgeStatus) -> [Counter] {
     func problem(_ name: String, _ v: Int) -> Counter { Counter(name: name, value: count(v), alarming: v != 0) }
     func plain(_ name: String, _ v: String) -> Counter { Counter(name: name, value: v, alarming: false) }
     return [
+      plain("clocks", count(b.clocks)),
       problem("late", b.late),
       problem("late anchors", b.lateAnchors),
       problem("dropped", b.dropped),
@@ -85,6 +87,8 @@ enum StatusText {
       problem("push failures", b.pushFailures),
       problem("zombies", b.zombies),
       problem("rejected", b.rejected),
+      problem("refused", b.refused),
+      plain("fenced", count(b.fenced)),
       plain("evicted", count(b.evicted)),
       plain("rewinds", count(b.rewinds)),
       plain("instances", count(b.instances)),
@@ -139,12 +143,9 @@ enum Notices {
     if !b.warning.isEmpty {
       out.append(Notice(level: .warning, text: b.warning, action: nil, id: "bridgeWarning"))
     }
-    if let owner = otherClockOwner(s) {
-      // The takeover needs a port to drive: an instance with nothing chosen has nothing to take over with.
-      let chosen = ClockSignal.allCases.contains { s.instance.clock[$0] != nil }
-      out.append(Notice(level: .info,
-                        text: "Clock is owned by \(owner)." + (chosen ? " This instance takes over when it goes away." : ""),
-                        action: nil, id: "owner"))
+    if clockPending(s) {
+      out.append(Notice(level: .info, text: "Clock ports chosen; the clock is not running yet (retrying)",
+                        action: nil, id: "clockPending"))
     }
     return out
   }
@@ -156,15 +157,10 @@ enum Notices {
       && s.hostSampleRate != s.bridge.sampleRate
   }
 
-  /// The label of the instance that owns the clock when it is not this one ("instance 3" when no port of it
-  /// shows its label); nil when this instance owns it, nobody does, or this instance has no slot.
-  static func otherClockOwner(_ s: Snapshot) -> String? {
-    let owner = s.bridge.clockOwner
-    guard owner != 0, s.instanceId != 0, owner != s.instanceId else { return nil }
-    if let label = s.ports.lazy.compactMap({ $0.owner }).first(where: { $0.instanceId == owner })?.label {
-      return label
-    }
-    return "instance \(owner)"
+  /// The Clock role has a port chosen but the renderer has not accepted its ClockPorts yet (the plug-in retries
+  /// every half second until it does).
+  static func clockPending(_ s: Snapshot) -> Bool {
+    s.instance.role == "clock" && ClockSignal.allCases.contains { s.instance.clock[$0] != nil } && !s.bridge.clockActive
   }
 
   private static func hz(_ v: Double) -> String {

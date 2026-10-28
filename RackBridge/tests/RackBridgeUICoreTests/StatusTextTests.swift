@@ -11,7 +11,7 @@ final class StatusTextTests: XCTestCase {
     s.bridge.device = "Clarett 8Pre"
     s.bridge.sampleRate = 44100
     s.bridge.bufferFrames = 512
-    s.bridge.clockOwner = 1
+    s.bridge.clocks = 1
     s.bridge.renderOrder = BridgeStatus.afterHost
     return s
   }
@@ -64,6 +64,23 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(Set(c.map(\.name)).count, c.count)
   }
 
+  /// clocks leads the table; refused (a port another clock drives) is a problem, fenced (routine after a grant) is not.
+  func testClocksRefusedAndFencedCounters() {
+    var b = BridgeStatus()
+    b.clocks = 2
+    b.refused = 13
+    b.fenced = 14
+    let c = StatusText.counters(b)
+    XCTAssertEqual(c.first, StatusText.Counter(name: "clocks", value: "2", alarming: false))
+    XCTAssertEqual(c.first { $0.name == "refused" }, StatusText.Counter(name: "refused", value: "13", alarming: true))
+    XCTAssertEqual(c.first { $0.name == "fenced" }, StatusText.Counter(name: "fenced", value: "14", alarming: false))
+    let names = c.map(\.name)
+    XCTAssertEqual(names.firstIndex(of: "refused"), names.firstIndex(of: "rejected")! + 1)
+    XCTAssertEqual(names.firstIndex(of: "fenced"), names.firstIndex(of: "refused")! + 1)
+    b.refused = 0
+    XCTAssertEqual(StatusText.counters(b).first { $0.name == "refused" }?.alarming, false)
+  }
+
   func testAHealthyRunningInstanceHasNoNotices() {
     XCTAssertEqual(Notices.list(for: running()), [])
   }
@@ -107,24 +124,20 @@ final class StatusTextTests: XCTestCase {
     XCTAssertTrue(n.first!.text.contains("Press Restart audio"))
   }
 
-  func testOwnershipNotice() {
+  func testClockPendingNotice() {
     var s = running()
-    s.bridge.clockOwner = 4
-    s.ports = [PortStatus(id: "es5.gate1", owner: PortOwner(instanceId: 4, label: "Drums", role: "clock", signal: "clock"))]
-    XCTAssertEqual(Notices.otherClockOwner(s), "Drums")
-    XCTAssertEqual(Notices.list(for: s).map(\.id), ["owner"])
-    XCTAssertEqual(Notices.list(for: s).first?.level, .info)
-    // Nothing chosen: nothing to take over with.
-    XCTAssertEqual(Notices.list(for: s).first?.text, "Clock is owned by Drums.")
+    // Nothing chosen: nothing pending.
+    XCTAssertEqual(Notices.list(for: s), [])
     s.instance.clock.resetPort = "es5.gate3"
-    XCTAssertEqual(Notices.list(for: s).first?.text,
-                   "Clock is owned by Drums. This instance takes over when it goes away.")
-    s.ports = []
-    XCTAssertEqual(Notices.otherClockOwner(s), "instance 4")
-    s.bridge.clockOwner = 0
-    XCTAssertNil(Notices.otherClockOwner(s))
-    s.bridge.clockOwner = 1
-    XCTAssertNil(Notices.otherClockOwner(s))
+    s.bridge.clockActive = true
+    XCTAssertEqual(Notices.list(for: s), [], "set and active")
+    s.bridge.clockActive = false
+    let n = Notices.list(for: s)
+    XCTAssertEqual(n.map(\.id), ["clockPending"], "set and inactive")
+    XCTAssertEqual(n.first?.level, .info)
+    XCTAssertEqual(n.first?.text, "Clock ports chosen; the clock is not running yet (retrying)")
+    s.instance.role = "voice"
+    XCTAssertEqual(Notices.list(for: s), [], "the Voice role keeps its clock ports but drives no clock")
   }
 
   func testErrorsAndWarningsInOrder() {
@@ -134,7 +147,6 @@ final class StatusTextTests: XCTestCase {
     s.bridge.state = .lost
     s.bridge.restartRequested = true
     s.bridge.warning = "silence not confirmed before stop"
-    s.bridge.clockOwner = 3
     let n = Notices.list(for: s)
     XCTAssertEqual(n.map(\.id), ["slot", "command", "lost", "rewind", "bridgeWarning"])
     XCTAssertEqual(n[0].text, "No free instance slot; reload the plug-in.")

@@ -15,11 +15,12 @@ static const NSInteger kNumParams = 2;
 
 static const NSInteger kNoCtrlTag = -1;
 
-// Message tags of the UI <-> plug-in bridge. Every payload is UTF-8 JSON carrying "schema":1.
+// Message tags of the UI <-> plug-in bridge. Every payload is UTF-8 JSON: a snapshot carries "schema":2, a
+// command "schema":1 (the command set grows without a schema change).
 // UI -> plug-in
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":"setLabel"|"setPort"|"setDevice"|"setTrimMs"|"setEs5"|"restart", ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot
 // plug-in -> UI
-static const NSInteger kMsgTagSnapshot = 20;         // instance state + bridge status + port table (schema in RackBridge.mm, PushSnapshot)
+static const NSInteger kMsgTagSnapshot = 20;         // {"schema":2, ...}: instance state + bridge status + port table (snapshot_json.h)
 
 #endif /* RackBridge_Shared_h */

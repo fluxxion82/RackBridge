@@ -26,11 +26,12 @@
 // sent for a generation only after a successful push; a failed push is counted (countPushFailure) and retried
 // (next block / next OnIdle).
 // Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.
-// Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry and
-// the current rate/pulse width. The rings are not ordered against each other across IO cycles, so the render
-// ring's ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with the latest
-// ClockConfig it drained from our render ring, and a ClockPorts only bootstraps them before the first ClockConfig
-// (io_core.h).
+// Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry,
+// the current rate/pulse width and revision = mClaimRevision; OnIdle re-sends it until the renderer reports that
+// revision for our clock entry (Bridge::clockRevision). The rings are not ordered against each other across IO
+// cycles, so the render ring's ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with
+// the latest ClockConfig it drained from our render ring, and a ClockPorts only bootstraps them before the first
+// ClockConfig (io_core.h).
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it.
@@ -173,6 +174,7 @@ RackBridge::RackBridge(const InstanceInfo& info)
   // only registers the instance; the device opens once OnIdle sees a real-time block. 0 = no free slot: this
   // instance renders silence, claims nothing and shows the bridge's error.
   mInstanceId.store(Bridge::shared().attach());
+  mCalibrations.rescan();   // file I/O, main thread; a failed scan lists nothing (names() stays empty)
 }
 
 RackBridge::~RackBridge()
@@ -383,13 +385,14 @@ void RackBridge::OnIdle()
     {
       PushClockPorts();   // the last push for this generation failed (ring full): retry; counted in pushFailures
     }
-    else
+    else if (gen != 0 && now - mLastPortsPush >= kOwnerRetryInterval && ClockWanted()
+             && b.clockRevision(id) != mClaimRevision)
     {
-      // Ownership retry: another instance may own the clock; once it releases, this one takes over within half a
-      // second. While it does not, the io thread ignores our ClockPorts and the snapshot shows the owner.
-      const bool holds = std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
-      if (holds && gen != 0 && b.clockOwner() != id && now - mLastPortsPush >= kOwnerRetryInterval)
-        PushClockPorts();
+      // Clock retry: our ClockPorts was refused (a stale entry still held a port: a collision in the same cycle as
+      // the previous holder's shrink) or lost to a full control ring, so the renderer's entry does not carry the
+      // current revision, whether or not an older entry exists. Re-send every half second until it does; the
+      // editor shows the state (bridge.clockActive).
+      PushClockPorts();
     }
   }
   if (mEditorOpen.load() && now - mLastSnapshotPush >= kSnapshotInterval)
@@ -504,6 +507,7 @@ bool RackBridge::PushClockPorts()
     }
   c.rate = rateFromIndex(GetParam(kParamRate)->Int());
   c.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
+  c.revision = mClaimRevision;   // clockRevision(id) reports it once the renderer accepted this claim
   if (!b.controlRing(id).push(c))
   {
     b.countPushFailure(id);
@@ -512,6 +516,12 @@ bool RackBridge::PushClockPorts()
   mLastPortsPush = SteadyClock::now();
   mPortsSentGeneration = c.generation;   // "sent for generation g" only after a successful push
   return true;
+}
+
+bool RackBridge::ClockWanted() const
+{
+  std::lock_guard<std::mutex> lock(mStateMutex);
+  return mState.role == Role::Clock && std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
 }
 
 plugin::SnapshotData RackBridge::BuildSnapshot()
@@ -533,6 +543,22 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.instance.clockPort = portString(mState.clock.clockPort);
     d.instance.runPort = portString(mState.clock.runPort);
     d.instance.resetPort = portString(mState.clock.resetPort);
+    plugin::SnapshotData::Instance::Voice& v = d.instance.voice;
+    const VoiceSettings& vs = mState.voice;
+    v.mode = voiceModeName(vs.mode);
+    v.legato = vs.legato;
+    v.voices = vs.voices;
+    for (size_t i = 0; i < v.slots.size(); ++i)
+      v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table};
+    v.velocityPort = portString(vs.velocityPort);
+    v.velocityRange = velocityRangeName(vs.velocityRange);
+    v.modPort = portString(vs.modPort);
+    v.modSource = modSourceName(vs.modSource);
+    for (size_t i = 0; i < d.instance.cv.size(); ++i)
+    {
+      const CvSlot& c = mState.cv.slots[i];
+      d.instance.cv[i] = {portString(c.port), cvRangeName(c.range), c.slewMs};
+    }
     d.portErrors = mPortErrors;
   }
 
@@ -546,7 +572,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.bufferFrames = st.bufferFrames;
   bd.generation = st.generation;
   bd.instances = st.instances;
-  bd.clockOwner = st.clockOwner;
+  bd.clocks = st.clocks;
   bd.renderOrder = bridge::renderOrderName(st.renderOrder);
   bd.late = st.late;
   bd.lateAnchors = st.lateAnchors;
@@ -557,6 +583,10 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.zombies = st.zombies;
   bd.cycles = st.cycles;
   bd.rejected = st.rejected;
+  bd.refused = st.refused;
+  bd.fenced = st.fenced;
+  // Active: we want a clock entry and the renderer's entry carries the current claim's revision (0 = no entry).
+  bd.clockActive = ClockWanted() && b.clockRevision(d.instanceId) == mClaimRevision;
   bd.evicted = st.evicted;
   bd.restartRequested = st.restartRequested;
   bd.rewinds = st.rewinds;
@@ -566,7 +596,14 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
                                                      st.lastEviction->label, st.lastEviction->reason};
 
   const StudioConfig cfg = b.config();
-  d.config = {cfg.deviceName, cfg.es5Enabled, cfg.trimMs};
+  d.config.deviceName = cfg.deviceName;
+  d.config.es5Enabled = cfg.es5Enabled;
+  d.config.trimMs = cfg.trimMs;
+  d.config.es8OutScale = cfg.es8OutScale;
+  d.config.es8OutOffset = cfg.es8OutOffset;
+  // d.producer stays zero until the render thread runs the Voice and CV producers (Task 15); d.test stays null
+  // until the Calibrate page's test level exists (Task 16).
+  d.calibrations = mCalibrations.names();
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
   {
@@ -816,6 +853,9 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 
 void* RackBridge::OpenWindow(void* pParent)
 {
+  // Each instance owns its library: rescan here so a table another instance imported shows up (main thread, before
+  // the first snapshot).
+  mCalibrations.rescan();
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];
   mViewController = vc;

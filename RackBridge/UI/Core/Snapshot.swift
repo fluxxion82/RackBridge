@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 1), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 2), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 1
+  static let supportedSchema = 2
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).
@@ -35,10 +35,15 @@ struct Snapshot: Codable, Equatable {
   var config = StudioConfig()
   var ports: [PortStatus] = []
   var devices: [String] = []
+  var producer = ProducerStatus()
+  /// The Calibrate page's test level; nil when off.
+  var test: TestLevel? = nil
+  /// The calibration library's table names, sorted.
+  var calibrations: [String] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, commandError, instance
-    case portErrors, bridge, config, ports, devices
+    case portErrors, bridge, config, ports, devices, producer, test, calibrations
   }
 
   /// Decodes one `kMsgTagSnapshot` payload.
@@ -72,17 +77,101 @@ enum SnapshotError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// The instance's persisted state as the snapshot shows it.
+/// The instance's persisted state as the snapshot shows it. Every role's settings are there, whichever role is
+/// active (switching roles and back restores them).
 struct InstanceState: Codable, Equatable {
-  var version: Int = 1
+  var version: Int = 2
+  /// "clock", "voice" or "cv".
   var role: String = "clock"
   var label: String = "Clock"
   /// The label follows the host's track name (VST3) until a label is typed; an empty `setLabel` sets it again.
   var labelFollowsTrack: Bool = true
   var clock = ClockSettings()
+  var voice = VoiceSettings()
+  var cv = CvSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case version, role, label, labelFollowsTrack, clock
+    case version, role, label, labelFollowsTrack, clock, voice, cv
+  }
+
+  /// The port chosen for a signal id as the plug-in names it in `setPort` and `portErrors`: `clock`, `run`,
+  /// `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `velocity`, `mod`; `cv1`–`cv8`. nil when none is chosen or
+  /// the id is not one of these.
+  func port(for signal: String) -> String? {
+    switch signal {
+    case "clock": return clock.clockPort
+    case "run": return clock.runPort
+    case "reset": return clock.resetPort
+    case "velocity": return voice.velocityPort
+    case "mod": return voice.modPort
+    default: break
+    }
+    func index(_ prefix: String, _ count: Int) -> Int? {
+      guard signal.hasPrefix(prefix), let n = Int(signal.dropFirst(prefix.count)),
+            String(n) == signal.dropFirst(prefix.count), (1...count).contains(n) else { return nil }
+      return n - 1
+    }
+    if let i = index("pitch", voice.slots.count) { return voice.slots[i].pitchPort }
+    if let i = index("gate", voice.slots.count) { return voice.slots[i].gatePort }
+    if let i = index("cv", cv.slots.count) { return cv.slots[i].port }
+    return nil
+  }
+}
+
+/// The Voice role's settings (`instance.voice`); kept while another role is active.
+struct VoiceSettings: Codable, Equatable {
+  static let maxVoices = 4
+  /// "mono" or "poly".
+  var mode: String = "mono"
+  var legato: Bool = false
+  /// 1...4.
+  var voices: Int = 1
+  /// Always `maxVoices` slots (the decoder pads or cuts).
+  var slots: [VoiceSlot] = Array(repeating: VoiceSlot(), count: VoiceSettings.maxVoices)
+  var velocityPort: String? = nil
+  /// "5v" or "8v".
+  var velocityRange: String = "5v"
+  var modPort: String? = nil
+  /// "modwheel" or "aftertouch".
+  var modSource: String = "modwheel"
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case mode, legato, voices, slots, velocityPort, velocityRange, modPort, modSource
+  }
+}
+
+/// One voice: its pitch and gate ports and its calibration table.
+struct VoiceSlot: Codable, Equatable {
+  var pitchPort: String? = nil
+  var gatePort: String? = nil
+  /// A calibration library name; "" = Linear 1 V/oct.
+  var table: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case pitchPort, gatePort, table
+  }
+}
+
+/// The CV role's settings (`instance.cv`); kept while another role is active.
+struct CvSettings: Codable, Equatable {
+  static let slotCount = 8
+  /// Always `slotCount` slots (the decoder pads or cuts).
+  var slots: [CvSlot] = Array(repeating: CvSlot(), count: CvSettings.slotCount)
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case slots
+  }
+}
+
+struct CvSlot: Codable, Equatable {
+  var port: String? = nil
+  /// "pm5", "0to5", "0to10" or "pm10".
+  var range: String = "0to5"
+  /// 0 = step.
+  var slewMs: Double = 5.0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case port, range, slewMs
   }
 }
 
@@ -140,7 +229,8 @@ struct BridgeStatus: Codable, Equatable {
   var bufferFrames: Int = 0
   var generation: Int = 0
   var instances: Int = 0
-  var clockOwner: Int = 0
+  /// Live clock entries in the renderer (Clock-role instances that hold ports).
+  var clocks: Int = 0
   /// "after-host", "before-host" or "unknown".
   var renderOrder: String = "unknown"
   var late: Int = 0
@@ -152,6 +242,12 @@ struct BridgeStatus: Codable, Equatable {
   var zombies: Int = 0
   var cycles: Int = 0
   var rejected: Int = 0
+  /// ClockPorts the renderer refused: a port already drives another instance's clock.
+  var refused: Int = 0
+  /// SetCv/SetGate/ClockPorts the leases refused; routine after every new grant.
+  var fenced: Int = 0
+  /// This instance is in the Clock role with ports claimed, and the renderer accepted its current ClockPorts.
+  var clockActive: Bool = false
   var evicted: Int = 0
   var lastEviction: Eviction? = nil
   var restartRequested: Bool = false
@@ -163,9 +259,9 @@ struct BridgeStatus: Codable, Equatable {
   static let beforeHost = "before-host"
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clockOwner, renderOrder
-    case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, evicted
-    case lastEviction, restartRequested, rewinds, registryRevision
+    case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clocks, renderOrder
+    case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, refused, fenced
+    case clockActive, evicted, lastEviction, restartRequested, rewinds, registryRevision
   }
 }
 
@@ -187,9 +283,39 @@ struct StudioConfig: Codable, Equatable {
   var deviceName: String = "Clarett"
   var es5Enabled: Bool = true
   var trimMs: Double = 0
+  /// The per-output trim of ES-8 outs 1–8 (always 8 values; a missing or short array decodes as identity).
+  var es8OutScale: [Double] = Array(repeating: 1, count: 8)
+  /// Fractions of full scale (0.01 = 100 mV).
+  var es8OutOffset: [Double] = Array(repeating: 0, count: 8)
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case deviceName, es5Enabled, trimMs
+    case deviceName, es5Enabled, trimMs, es8OutScale, es8OutOffset
+  }
+}
+
+/// The render thread's counters since the plug-in loaded.
+struct ProducerStatus: Codable, Equatable {
+  /// MIDI events or commands a block could not take.
+  var overflow: Int = 0
+  var activeVoices: Int = 0
+  /// Settings pushes the settings ring refused (retried).
+  var settingsPushFailures: Int = 0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case overflow, activeVoices, settingsPushFailures
+  }
+}
+
+/// The Calibrate page's test level: one ES-8 output held at a voltage.
+struct TestLevel: Codable, Equatable {
+  /// ES-8 out 1–8.
+  var out: Int = 1
+  var volts: Double = 0
+  /// The plug-in still owes the push.
+  var pending: Bool = false
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case out, volts, pending
   }
 }
 
@@ -309,6 +435,9 @@ extension Snapshot {
     config = c.lenient(.config, StudioConfig())
     ports = c.lenient(.ports, LenientArray<PortStatus>.empty).values
     devices = c.lenient(.devices, LenientArray<String>.empty).values
+    producer = c.lenient(.producer, ProducerStatus())
+    test = (try? c.decodeIfPresent(TestLevel.self, forKey: .test)) ?? nil
+    calibrations = c.lenient(.calibrations, LenientArray<String>.empty).values
   }
 }
 
@@ -320,6 +449,36 @@ private extension LenientStringMap {
 private extension LenientArray {
   static var empty: LenientArray { LenientArray() }
   init() { values = [] }
+
+  /// Exactly `count` values: the decoded ones, cut or padded with `fill`.
+  func fitted(_ count: Int, _ fill: T) -> [T] {
+    Array(values.prefix(count)) + Array(repeating: fill, count: max(0, count - values.count))
+  }
+}
+
+/// An array of numbers by position: an element that is not a finite number is nil (it keeps its index).
+private struct LenientDoubles: Decodable {
+  var values: [Double?] = []
+  init(from decoder: Decoder) throws {
+    var c = try decoder.unkeyedContainer()
+    while !c.isAtEnd {
+      if let d = try? c.decode(Double.self) {
+        values.append(d.isFinite ? d : nil)
+      } else {
+        values.append(nil)
+        _ = try? c.decode(Skip.self)
+      }
+    }
+  }
+  init() {}
+  private struct Skip: Decodable {}
+
+  /// `fallback` unless the array holds at least `fallback.count` elements; then each element, or the fallback's
+  /// value at its index where the element is not a number.
+  func fitted(_ fallback: [Double]) -> [Double] {
+    guard values.count >= fallback.count else { return fallback }
+    return fallback.indices.map { values[$0] ?? fallback[$0] }
+  }
 }
 
 extension InstanceState {
@@ -331,6 +490,51 @@ extension InstanceState {
     label = c.lenientString(.label, label)
     labelFollowsTrack = c.lenientBool(.labelFollowsTrack, labelFollowsTrack)
     clock = c.lenient(.clock, ClockSettings())
+    voice = c.lenient(.voice, VoiceSettings())
+    cv = c.lenient(.cv, CvSettings())
+  }
+}
+
+extension VoiceSettings {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    mode = c.lenientString(.mode, mode)
+    legato = c.lenientBool(.legato, legato)
+    voices = c.lenientInt(.voices, voices)
+    slots = c.lenient(.slots, LenientArray<VoiceSlot>.empty).fitted(VoiceSettings.maxVoices, VoiceSlot())
+    velocityPort = c.lenientOptionalString(.velocityPort)
+    velocityRange = c.lenientString(.velocityRange, velocityRange)
+    modPort = c.lenientOptionalString(.modPort)
+    modSource = c.lenientString(.modSource, modSource)
+  }
+}
+
+extension VoiceSlot {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    pitchPort = c.lenientOptionalString(.pitchPort)
+    gatePort = c.lenientOptionalString(.gatePort)
+    table = c.lenientString(.table, table)
+  }
+}
+
+extension CvSettings {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    slots = c.lenient(.slots, LenientArray<CvSlot>.empty).fitted(CvSettings.slotCount, CvSlot())
+  }
+}
+
+extension CvSlot {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    port = c.lenientOptionalString(.port)
+    range = c.lenientString(.range, range)
+    slewMs = c.lenientDouble(.slewMs, slewMs)
   }
 }
 
@@ -356,7 +560,7 @@ extension BridgeStatus {
     bufferFrames = c.lenientInt(.bufferFrames)
     generation = c.lenientInt(.generation)
     instances = c.lenientInt(.instances)
-    clockOwner = c.lenientInt(.clockOwner)
+    clocks = c.lenientInt(.clocks)
     renderOrder = c.lenientString(.renderOrder, renderOrder)
     late = c.lenientInt(.late)
     lateAnchors = c.lenientInt(.lateAnchors)
@@ -367,6 +571,9 @@ extension BridgeStatus {
     zombies = c.lenientInt(.zombies)
     cycles = c.lenientInt(.cycles)
     rejected = c.lenientInt(.rejected)
+    refused = c.lenientInt(.refused)
+    fenced = c.lenientInt(.fenced)
+    clockActive = c.lenientBool(.clockActive, false)
     evicted = c.lenientInt(.evicted)
     lastEviction = (try? c.decodeIfPresent(Eviction.self, forKey: .lastEviction)) ?? nil
     restartRequested = c.lenientBool(.restartRequested, false)
@@ -393,6 +600,28 @@ extension StudioConfig {
     deviceName = c.lenientString(.deviceName, deviceName)
     es5Enabled = c.lenientBool(.es5Enabled, es5Enabled)
     trimMs = c.lenientDouble(.trimMs, trimMs)
+    es8OutScale = c.lenient(.es8OutScale, LenientDoubles()).fitted(es8OutScale)
+    es8OutOffset = c.lenient(.es8OutOffset, LenientDoubles()).fitted(es8OutOffset)
+  }
+}
+
+extension ProducerStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    overflow = c.lenientInt(.overflow)
+    activeVoices = c.lenientInt(.activeVoices)
+    settingsPushFailures = c.lenientInt(.settingsPushFailures)
+  }
+}
+
+extension TestLevel {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    out = c.lenientInt(.out, out)
+    volts = c.lenientDouble(.volts, volts)
+    pending = c.lenientBool(.pending, false)
   }
 }
 

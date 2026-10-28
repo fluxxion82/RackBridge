@@ -15,6 +15,7 @@
 
 #include "rackbridge/bridge/block_producer.h"
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/calibration_library.h"
 #include "rackbridge/bridge/suspension_gate.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -60,6 +61,10 @@ private:
   // pushed while the device is stopped (generation 0): the io thread would drop it, and the next generation
   // re-sends. false only when the push failed.
   bool PushClockPorts();
+  // Main thread. The Clock role with at least one of clock, run and reset claimed (mStateMutex for the role):
+  // this instance wants a clock entry in the renderer, so OnIdle retries ClockPorts until clockRevision(id)
+  // reports mClaimRevision, and the snapshot's bridge.clockActive says whether it does.
+  bool ClockWanted() const;
   void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
   rackbridge::plugin::SnapshotData BuildSnapshot();   // main: the instance, bridge status, config, registry and devices
   std::string SnapshotJson();           // main: snapshotJson(BuildSnapshot()) (snapshot_json.h)
@@ -103,6 +108,13 @@ private:
   uint64_t mAppliedRegistryRevision{0};
   std::string mCommandError;               // why the last command was refused; "" after a valid one (snapshot: null)
   Ports mClaimed{};                        // the ports this instance holds in the registry (sent with ClockPorts)
+  // The revision every ClockPorts carries (Command::revision); clockRevision(id) reports it once the renderer
+  // accepted one. Task 15 advances it on every lease grant. It starts at 1: the bridge reads 0 for "no entry" and
+  // "no grant", so a refused or lost claim never reads as current by accident.
+  uint32_t mClaimRevision{1};
+  // The calibration library (names for the snapshot; tables for the Voice role). Each instance owns its own and
+  // rescans it when the editor opens, so another instance's import shows up.
+  rackbridge::bridge::CalibrationLibrary mCalibrations{rackbridge::bridge::CalibrationLibrary::defaultDir()};
   SteadyClock::time_point mLastPortsPush{};
   SteadyClock::time_point mLastSnapshotPush{};
   SteadyClock::time_point mLastStatusPoll{};

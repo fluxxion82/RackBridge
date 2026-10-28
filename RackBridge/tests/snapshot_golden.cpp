@@ -23,7 +23,9 @@ namespace {
 
 // Instance 7, running on a Clarett at 48 kHz: clock and run claimed, reset chosen on ES-8 out 7 (reserved for the
 // ES-5 data, so it is in portErrors), a second instance (2, "Drums é") holding ES-8 out 1, an eviction, a refused
-// command. Every counter differs from the others so a swapped field shows.
+// command. The clock is active (the renderer accepted its ClockPorts). The Voice and CV settings, kept while the role
+// is Clock, are filled so every schema-2 key carries a non-default value somewhere; a test level is on and the
+// library holds two tables. Every counter differs from the others so a swapped field shows.
 SnapshotData running()
 {
   SnapshotData s;
@@ -33,13 +35,26 @@ SnapshotData running()
   s.lastBlockFrames = 256;
   s.lastCycleOffset = 256;
   s.commandError = "setPort: unknown port \"es9.out1\"";
-  s.instance.version = 1;
+  s.instance.version = 2;
   s.instance.role = "clock";
   s.instance.label = "Clock A";
   s.instance.labelFollowsTrack = false;
   s.instance.clockPort = "es5.gate1";
   s.instance.runPort = "es5.gate2";
   s.instance.resetPort = "es8.out7";
+  SnapshotData::Instance::Voice& v = s.instance.voice;
+  v.mode = "poly";
+  v.legato = true;
+  v.voices = 3;
+  v.slots[0].pitchPort = "es8.out3";
+  v.slots[1] = {"es8.out2", "es5.gate2", "out2 Cwejman VCO-6 green"};
+  v.slots[2].pitchPort = "es8.out4";
+  v.velocityPort = "es8.out5";
+  v.velocityRange = "8v";
+  v.modPort = std::nullopt;
+  v.modSource = "aftertouch";
+  s.instance.cv[0] = {std::nullopt, "0to5", 5.0};
+  s.instance.cv[7] = {"es8.out8", "pm10", 250.0};
   s.portErrors = {{"reset", "ES-5 data"}};
 
   SnapshotData::Bridge& b = s.bridge;
@@ -51,7 +66,7 @@ SnapshotData running()
   b.bufferFrames = 512;
   b.generation = 3;
   b.instances = 2;
-  b.clockOwner = 7;
+  b.clocks = 2;
   b.renderOrder = "after-host";
   b.late = 1;
   b.lateAnchors = 2;
@@ -62,13 +77,20 @@ SnapshotData running()
   b.zombies = 7;
   b.cycles = 123456789;
   b.rejected = 8;
+  b.refused = 13;
+  b.fenced = 14;
+  b.clockActive = true;
   b.evicted = 9;
   b.lastEviction = SnapshotData::Eviction{"es8.out7", 2, "Drums é", "ES-5 data"};
   b.restartRequested = true;
   b.rewinds = 10;
   b.registryRevision = 11;
 
-  s.config = {"Clarett", true, -0.4};
+  s.config.deviceName = "Clarett";
+  s.config.es5Enabled = true;
+  s.config.trimMs = -0.4;
+  s.config.es8OutScale[1] = 1.02;
+  s.config.es8OutOffset[1] = -0.001;
 
   for (int i = 1; i <= 8; ++i)
   {
@@ -91,11 +113,15 @@ SnapshotData running()
     s.ports.push_back(p);
   }
   s.devices = {"Clarett 8Pre", "MacBook Pro Speakers"};
+  s.producer = {12, 2, 1};
+  s.test = SnapshotData::Test{3, 5.0, false};
+  s.calibrations = {"Linear check", "out2 Cwejman VCO-6 green"};
   return s;
 }
 
 // RACKBRIDGE_NO_DEVICE before the first real-time block (errata, Task 15 (6)): the bridge has not tried to start,
 // so it reads "stopped" with no error; nothing is enumerated, nothing claimed, ES-8 out 7 reserved for the ES-5.
+// Everything else at its default: no clock entry, no test level, an empty calibration library.
 SnapshotData noDevice()
 {
   SnapshotData s;
@@ -106,7 +132,9 @@ SnapshotData noDevice()
   s.bridge.state = "stopped";
   s.bridge.device = "Clarett";
   s.bridge.instances = 1;
-  s.config = {"Clarett", true, 0.0};
+  s.config.deviceName = "Clarett";
+  s.config.es5Enabled = true;
+  s.config.trimMs = 0.0;
   for (int i = 1; i <= 8; ++i)
   {
     SnapshotData::Port p;

@@ -1119,3 +1119,140 @@ TEST_CASE("a partial shrink of a lease keeps the level on the port that stays an
   CHECK(b2.data[10][0] == 0.4f);          // stays
   CHECK(b2.data[11][0] == 0.f);           // left the lease: zeroed
 }
+
+namespace {
+Command setLease(uint32_t id, uint32_t revision, uint16_t mask) {
+  Command c; c.type = CommandType::SetLease; c.instanceId = id; c.revision = revision; c.portMask = mask; return c;
+}
+uint16_t bitOf(PortId p) { return uint16_t(1u << portOrdinal(p)); }
+Command from(uint32_t id, Command c) { c.instanceId = id; return c; }
+}  // namespace
+
+TEST_CASE("a first lease clears what the sender drove unleased outside the grant and keeps what it drove inside") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(1 << 30);
+  Command cp = clockPorts(1, 0b010, ClockRate::Quarter, {PortKind::Es5Gate, 3}, {PortKind::Es5Gate, 4}); cp.revision = 9;   // unleased: any revision passes
+  r.applyNow(cp);
+  REQUIRE(r.queueCommand(transport(1, 0.0, true, 0)));
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, 0.8f, 0)));                     // outside the grant below
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 2}, 0.3f, 0)));                     // inside
+  REQUIRE(r.queueCommand(gate({PortKind::Es5Gate, 1}, true, 0)));                  // outside
+  Command rt = gate({PortKind::Es5Gate, 2}, true, 0); rt.flags = kSetGateRetrigger;   // outside, its rise pending at 48
+  REQUIRE(r.queueCommand(rt));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[10][3] == 0.8f);
+  CHECK(gatesOf(b.data[16][3]) == 0x09);   // gate 1 and the run line (gate 4) high
+  CHECK(r.clockRevision(1) == 9);
+  r.applyNow(setLease(1, 2, bitOf({PortKind::Es8Out, 2})));
+  Buf b2(100);
+  r.render(4, 100, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == 0.f);            // the unleased level outside the grant is gone
+  CHECK(b2.data[11][99] == 0.3f);          // the one inside stays
+  bool anyGate = false;
+  for (int f = 0; f < 100; ++f) anyGate = anyGate || gatesOf(b2.data[16][f]) != 0;
+  CHECK_FALSE(anyGate);                    // gate 1 low, the rise cancelled, the run line no longer driven
+  CHECK(r.clockRevision(1) == 0);          // the entry lost its flagged port: its revision no longer reads as current
+  CHECK(r.clockCount() == 1);
+  CHECK(r.leaseRevision(1) == 2);
+}
+
+TEST_CASE("a lease takes its ports from another instance's clock entry and levels: the old driver never overwrites the new one") {
+  Renderer r; setup(r);
+  r.setLivenessFrames(1 << 30);
+  Command cp = clockPorts(1, 0b011, ClockRate::Quarter, {PortKind::Es5Gate, 2}, {PortKind::Es5Gate, 1}); cp.revision = 9;   // A: clock on gate 2, run on gate 1
+  r.applyNow(cp);
+  REQUIRE(r.queueCommand(transport(1, 0.0, true, 0)));
+  REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 2}, 0.6f, 0)));                     // A, unleased, on out 2
+  Buf b(10);
+  r.render(0, 10, b.ptrs.data(), kChans);
+  CHECK((gatesOf(b.data[16][9]) & 0x01) != 0);   // the run line high
+  CHECK(b.data[11][9] == 0.6f);
+  CHECK(r.clockRevision(1) == 9);
+  r.applyNow(setLease(2, 4, uint16_t(bitOf({PortKind::Es5Gate, 1}) | bitOf({PortKind::Es8Out, 2}))));   // B
+  CHECK(r.clockRevision(1) == 0);          // A's entry no longer drives gate 1
+  CHECK(r.clockCount() == 1);
+  Buf b2(10);
+  r.render(10, 10, b2.ptrs.data(), kChans);
+  CHECK((gatesOf(b2.data[16][0]) & 0x01) == 0);   // A's run line went low with the lease
+  CHECK(b2.data[11][0] == 0.f);                   // A's CV on out 2 is gone
+  REQUIRE(r.queueCommand(from(2, stamped(gate({PortKind::Es5Gate, 1}, true, 20), 4))));
+  REQUIRE(r.queueCommand(from(2, stamped(cv({PortKind::Es8Out, 2}, 0.25f, 20), 4))));
+  CHECK_FALSE(r.queueCommand(cv({PortKind::Es8Out, 2}, 0.9f, 20)));                 // A on B's port: fenced
+  REQUIRE(r.queueCommand(transport(1, 0.0, false, 30)));                            // A's clock stops mid-buffer
+  Buf b3(20);
+  r.render(20, 20, b3.ptrs.data(), kChans);
+  CHECK((gatesOf(b3.data[16][0]) & 0x01) != 0);   // B's gate landed ...
+  CHECK((gatesOf(b3.data[16][19]) & 0x01) != 0);  // ... and A's stop did not lower it
+  CHECK((gatesOf(b3.data[16][19]) & 0x02) == 0);  // the stop did run: A's clock gate (still its own) is low
+  CHECK(b3.data[11][19] == 0.25f);
+  CHECK(r.stats().fenced == 1);
+  CHECK(r.stats().refused == 0);
+}
+
+TEST_CASE("a retrigger rise another instance scheduled on a port does not land after the port is leased") {
+  Renderer r; setup(r);
+  Command rt = gate({PortKind::Es5Gate, 5}, true, 0); rt.flags = kSetGateRetrigger;   // A, unleased: low now, high at 48
+  REQUIRE(r.queueCommand(rt));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  r.applyNow(setLease(2, 1, bitOf({PortKind::Es5Gate, 5})));
+  Buf b2(100);
+  r.render(4, 100, b2.ptrs.data(), kChans);
+  bool high = false;
+  for (int f = 0; f < 100; ++f) high = high || (gatesOf(b2.data[16][f]) & 0x10) != 0;
+  CHECK_FALSE(high);
+}
+
+TEST_CASE("overlapping leases: a port is in at most one lease, the later grant takes it") {
+  Renderer r; setup(r);
+  const PortId out1{PortKind::Es8Out, 1}, out2{PortKind::Es8Out, 2};
+  r.applyNow(setLease(1, 3, uint16_t(bitOf(out1) | bitOf(out2))));
+  REQUIRE(r.queueCommand(stamped(cv(out1, 0.4f, 0), 3)));
+  REQUIRE(r.queueCommand(stamped(cv(out2, 0.5f, 0), 3)));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  CHECK(b.data[11][3] == 0.5f);
+  r.applyNow(setLease(2, 7, bitOf(out2)));
+  CHECK(r.leaseRevision(1) == 3);         // A keeps its grant, on fewer ports
+  CHECK(r.leaseRevision(2) == 7);
+  CHECK_FALSE(r.queueCommand(stamped(cv(out2, 0.6f, 4), 3)));           // A on out 2: fenced
+  REQUIRE(r.queueCommand(stamped(cv(out1, 0.7f, 4), 3)));               // A on out 1: accepted
+  REQUIRE(r.queueCommand(from(2, stamped(cv(out2, 0.2f, 4), 7))));      // B on out 2: accepted
+  Buf b2(4);
+  r.render(4, 4, b2.ptrs.data(), kChans);
+  CHECK(b2.data[10][0] == 0.7f);
+  CHECK(b2.data[11][0] == 0.2f);
+  r.applyNow(setLease(2, 8, 0));          // B gives out 2 up: it does not return to A
+  CHECK_FALSE(r.queueCommand(stamped(cv(out2, 0.6f, 8), 3)));           // outside A's own mask now
+  CHECK(r.stats().fenced == 2);
+  CHECK(r.stats().refused == 0);
+}
+
+TEST_CASE("the pending sort is stable over a reversed 1024 burst and a burst of sixteen interleaved runs") {
+  // Every command sets out 1 to its queue index / 1024, so each frame shows which command applied last there.
+  // Commands come in pairs with equal due samples: the later one in queue order must win.
+  SUBCASE("reversed") {
+    Renderer r; setup(r);
+    for (int i = 0; i < 1024; ++i) REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, float(i) / 1024.f, 1000 + (1023 - i) / 2)));
+    Buf b(512);
+    r.render(1000, 512, b.ptrs.data(), kChans);
+    int wrong = 0;
+    for (int f = 0; f < 512; ++f) wrong += b.data[10][f] == float(1023 - 2 * f) / 1024.f ? 0 : 1;
+    CHECK(wrong == 0);
+    CHECK(r.stats().late == 0);
+  }
+  SUBCASE("sixteen runs") {
+    Renderer r; setup(r);
+    for (int k = 0; k < 16; ++k)          // run k: 64 commands in due order, at 8j + k/2; runs 2q and 2q+1 tie
+      for (int j = 0; j < 64; ++j) REQUIRE(r.queueCommand(cv({PortKind::Es8Out, 1}, float(k * 64 + j) / 1024.f, 1000 + 8 * j + k / 2)));
+    Buf b(512);
+    r.render(1000, 512, b.ptrs.data(), kChans);
+    int wrong = 0;
+    for (int f = 0; f < 512; ++f) {
+      const int j = f / 8, q = f % 8;
+      wrong += b.data[10][f] == float((2 * q + 1) * 64 + j) / 1024.f ? 0 : 1;
+    }
+    CHECK(wrong == 0);
+  }
+}

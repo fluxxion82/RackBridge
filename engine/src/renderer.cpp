@@ -300,12 +300,15 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
     case CommandType::SetLease: {
       if (c.instanceId == 0) break;
       Lease* L = leaseOf(c.instanceId);
-      if (!L) {
+      uint16_t previous = 0xffff;   // a first lease shrinks from every port: what the sender drove unleased outside the grant goes too
+      if (L) {
+        previous = L->mask;
+      } else {
         for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
         if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }   // cannot happen: one lease per slot
         L->id = c.instanceId;
       }
-      const uint16_t leaving = uint16_t(L->mask & ~c.portMask);
+      const uint16_t leaving = uint16_t(previous & ~c.portMask);
       int keep = 0;   // every pending deadline of the sender from another grant goes: it was built from older settings
       for (int i = 0; i < nPending_; ++i) {
         const Command& p = pending_[i];
@@ -316,6 +319,22 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       if (ClockEntry* e = entryOf(c.instanceId)) dropClockPortsIn(*e, leaving);   // the entry stays; its flags there go
       for (int o = 0; o < 16; ++o) {
         if (!(leaving & (1u << o)) || levelOwner_[size_t(o)] != c.instanceId) continue;
+        clearLevel(o);
+        levelOwner_[size_t(o)] = 0;
+      }
+      // A leased port has one driver (design §14): every other instance loses the granted ports. They leave its lease
+      // (its commands there are fenced from now on, and the port does not return to it when this lease shrinks) and
+      // its clock entry's flags (the entry stays); a level or pending rise it owns there is cleared. Owner guard: only
+      // what the other instance owns goes, the sender's own levels on the granted ports stay. At most 16 x 16 steps,
+      // on the control path only.
+      for (Lease& other : leases_)
+        if (other.id != 0 && other.id != c.instanceId) other.mask = uint16_t(other.mask & ~c.portMask);
+      for (ClockEntry& e : clocks_)
+        if (e.id != 0 && e.id != c.instanceId) dropClockPortsIn(e, c.portMask);
+      for (int o = 0; o < 16; ++o) {
+        if (!(c.portMask & (1u << o))) continue;
+        const uint32_t owner = levelOwner_[size_t(o)];
+        if (owner == 0 || owner == c.instanceId) continue;
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }
@@ -342,6 +361,43 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
   }
 }
 
+void Renderer::sortPending() noexcept RB_NONBLOCKING {
+  const int n = nPending_;
+  bool sorted = true;   // the common case (one buffer's commands, pushed in time order): one pass, nothing moves
+  for (int i = 1; i < n && sorted; ++i) sorted = pending_[i - 1].dueSample <= pending_[i].dueSample;
+  if (sorted) return;
+  // Bottom-up merge sort of indices by due sample: log2(1024) = 10 passes, no recursion. A tie takes the left run
+  // first, so equal due samples keep queue order.
+  uint16_t* src = order_.data();
+  uint16_t* dst = orderScratch_.data();
+  for (int i = 0; i < n; ++i) src[i] = uint16_t(i);
+  for (int width = 1; width < n; width *= 2) {
+    for (int lo = 0; lo < n; lo += 2 * width) {
+      const int mid = std::min(lo + width, n), hi = std::min(lo + 2 * width, n);
+      int a = lo, b = mid, k = lo;
+      while (a < mid && b < hi) dst[k++] = pending_[src[b]].dueSample < pending_[src[a]].dueSample ? src[b++] : src[a++];
+      while (a < mid) dst[k++] = src[a++];
+      while (b < hi) dst[k++] = src[b++];
+    }
+    uint16_t* t = src; src = dst; dst = t;
+  }
+  // Position k takes pending_[src[k]]: apply the permutation in place, one cycle at a time (each command moves once,
+  // plus one copy per cycle). A settled position is marked src[k] == k.
+  for (int k = 0; k < n; ++k) {
+    if (src[k] == k) continue;
+    const Command first = pending_[size_t(k)];
+    int j = k;
+    while (src[j] != k) {
+      const int from = src[j];
+      pending_[size_t(j)] = pending_[size_t(from)];
+      src[j] = uint16_t(j);
+      j = from;
+    }
+    pending_[size_t(j)] = first;
+    src[j] = uint16_t(j);
+  }
+}
+
 bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   if (nFrames <= 0) return false;   // the HAL caller guarantees nFrames > 0; this only makes a broken call harmless
   // Channels we do not own are always zero (the HAL sums IOProc outputs; ours must add nothing there).
@@ -355,14 +411,8 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     for (int ch = 0; ch < nChans; ++ch) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
     return true;
   }
-  // Sort this buffer's commands by due time: insertion sort, no allocation. The list holds up to kMaxPending (1024)
-  // commands: ~8 us when already sorted, up to ~0.9 ms at -O2 for a fully unsorted 1024 burst. Control
-  // commands carry dueSample 0, so they always apply at frame 0 and never count as late.
-  for (int i = 1; i < nPending_; ++i) {
-    Command key = pending_[i]; int j = i - 1;
-    while (j >= 0 && pending_[j].dueSample > key.dueSample) { pending_[j + 1] = pending_[j]; --j; }
-    pending_[j + 1] = key;
-  }
+  // Control commands carry dueSample 0, so they always apply at frame 0 and never count as late.
+  sortPending();
   int next = 0;
   for (int f = 0; f < nFrames; ++f) {
     const int64_t s = start + f;

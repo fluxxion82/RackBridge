@@ -29,6 +29,16 @@ namespace rackbridge {
 // as is); ES-8 out 7 carries the ES-5 word untrimmed while the ES-5 is enabled. A SetGate with kSetGateRetrigger
 // takes the gate low at its due sample and high again retriggerFrames later (1 ms at the device rate); a gate off,
 // a plain gate on or a SetCv on that port meanwhile cancels the rise.
+//
+// Leases (command.h, design §9, §14): a leased port has one driver. A SetLease(id, mask, revision) replaces the
+// sender's lease. The ports that leave it (all ports outside mask for a first lease: an instance's unleased state is
+// treated as a lease over everything) lose what the sender drove there: a level it still owns goes to 0 with its slew
+// and pending rise, and its clock entry's flags there drop (the entry's revision reads 0). Every pending SetCv/SetGate
+// of the sender from another revision is dropped. Every port in mask is taken from every other instance: it leaves
+// their leases (a port is in at most one lease; their commands on it are fenced from then on, and it does not return
+// to them when this lease shrinks), it leaves their clock entries' flags (revision 0), and a level or pending rise they
+// own on it is cleared. Owner guard throughout: only what the instance in question still owns is cleared; the
+// sender's levels on the ports it keeps or gains stay.
 class Renderer {
 public:
   static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
@@ -102,6 +112,9 @@ private:
   void clearLevel(int ordinal) noexcept RB_NONBLOCKING;   // level 0 (ES-5: bit low), no slew, no pending rise
   void writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
   int32_t pulseFrames(double ms) const noexcept RB_NONBLOCKING;
+  // Orders pending_ by due sample, stable (equal due samples keep queue order): a bottom-up merge sort over indices
+  // (order_, orderScratch_), then the commands permuted in place. O(n log n), no allocation; skipped when already sorted.
+  void sortPending() noexcept RB_NONBLOCKING;
 
   // One clock per instance (design §3.2). ClockPorts with flags != 0 finds the sender's entry or takes a free one
   // (refused when a flagged port belongs to another live entry); flags 0 frees it. Transport and ClockConfig act
@@ -124,7 +137,7 @@ private:
   void freeClock(ClockEntry& e) noexcept RB_NONBLOCKING;
   void publishClockCount() noexcept RB_NONBLOCKING;
   static double clampWidth(double ms) noexcept RB_NONBLOCKING { return std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0; }
-  // Leases (command.h, design §9/§14): one per instance, like the clock entries.
+  // Leases (the rules are above the class): one per instance, like the clock entries; masks never overlap.
   struct Lease { uint32_t id{0}; uint32_t revision{0}; uint16_t mask{0}; };
   Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
   bool portFenced(uint32_t sender, uint32_t revision, PortId p) const noexcept RB_NONBLOCKING;
@@ -142,6 +155,7 @@ private:
   std::array<int64_t, 16> riseAt_{};  // per port ordinal: the sample a retriggered gate rises at; kNoRise when none
   std::array<Command, kMaxPending> pending_{};
   int nPending_{0};
+  std::array<uint16_t, kMaxPending> order_{}, orderScratch_{};   // sortPending()'s index arrays: members, so the io thread's stack stays small
   std::array<ClockEntry, kMaxClocks> clocks_{};
   std::array<Lease, kMaxClocks> leases_{};
   int64_t livenessFrames_{12000};     // per clock entry

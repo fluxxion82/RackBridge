@@ -36,10 +36,10 @@ struct ContentView: View {
         case .role:
           switch state.snapshot?.instance.role {
           case "voice": VoiceView()
-          case "cv": PlaceholderPage(text: "CV page: Task 20")
+          case "cv": CvView()
           default: ClockView()
           }
-        case .ports: PlaceholderPage(text: "Ports page: Task 20")
+        case .ports: PortsView()
         case .device: SettingsView()
         case .calibrate: PlaceholderPage(text: "Calibrate page: Task 21")
         }
@@ -54,7 +54,7 @@ struct ContentView: View {
   }
 }
 
-/// A page that has not landed yet (Tasks 20 and 21 replace these).
+/// A page that has not landed yet (Task 21 replaces it).
 struct PlaceholderPage: View {
   let text: String
 

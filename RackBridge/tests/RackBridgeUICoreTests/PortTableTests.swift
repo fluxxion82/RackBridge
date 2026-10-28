@@ -133,4 +133,22 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "boom"), "Port: boom")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "same port as clock"), "Port is already used for Clock")
   }
+
+  /// The Ports page: one line per port, whoever holds it, in registry order.
+  func testListing() {
+    let ports = [
+      PortStatus(id: "es8.out1", owner: PortOwner(instanceId: 2, label: "Bass", role: "voice", signal: "pitch1")),
+      PortStatus(id: "es8.out7", reserved: "ES-5 data"),
+      PortStatus(id: "es5.gate3", owner: PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "reset")),
+    ]
+    let rows = PortTable.listing(ports: ports, thisInstance: 1, es5Enabled: true)
+    XCTAssertEqual(rows.count, 16)
+    XCTAssertEqual(rows[0], PortTable.Listing(id: "es8.out1", name: "ES-8 out 1", holder: "Bass", role: "voice", signal: "Pitch 1", note: nil, mine: false))
+    XCTAssertEqual(rows[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7", holder: "", role: "", signal: "", note: "ES-5 data", mine: false))
+    XCTAssertEqual(rows[10], PortTable.Listing(id: "es5.gate3", name: "ES-5 gate 3", holder: "Clock", role: "clock", signal: "Reset", note: nil, mine: true))
+    XCTAssertEqual(rows[1], PortTable.Listing(id: "es8.out2", name: "ES-8 out 2", holder: "", role: "", signal: "", note: nil, mine: false))
+    let off = PortTable.listing(ports: [], thisInstance: 1, es5Enabled: false)
+    XCTAssertEqual(off[8].note, "ES-5 disabled")
+    XCTAssertEqual(off[6].note, nil)
+  }
 }

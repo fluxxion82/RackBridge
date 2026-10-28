@@ -110,11 +110,7 @@ enum PortTable {
     for p in ports where byId[p.id] == nil { byId[p.id] = p }
     return PortRef.all.map { ref in
       let status = byId[ref.id] ?? PortStatus(id: ref.id)
-      var reserved = status.reserved
-      if reserved == nil, let enabled = es5Enabled {
-        if enabled && ref == PortRef.es5DataPort { reserved = "ES-5 data" }
-        if !enabled && ref.kind == .es5Gate { reserved = "ES-5 disabled" }
-      }
+      let reserved = reservation(for: ref, status: status, es5Enabled: es5Enabled)
       let hidden = es5Enabled == false && ref.kind == .es5Gate
       var note: String?
       var selectable = thisInstance != 0
@@ -138,6 +134,49 @@ enum PortTable {
       return PortRow(id: ref.id, kind: ref.kind, name: ref.name, title: title, note: note,
                      selectable: selectable, hidden: hidden)
     }
+  }
+
+  /// One line of the Ports page.
+  struct Listing: Equatable, Identifiable {
+    let id: String
+    /// "ES-8 out 1".
+    let name: String
+    /// The holder's label; "" when free or reserved.
+    let holder: String
+    /// The holder's role ("clock", "voice", "cv"; "calibrate" for a test level held on the Calibrate page); "".
+    let role: String
+    /// The holder's signal, titled ("Pitch 1", "Test"); "".
+    let signal: String
+    /// Why nobody can hold it ("ES-5 data", "ES-5 disabled"); nil otherwise.
+    let note: String?
+    /// Held by this instance.
+    let mine: Bool
+  }
+
+  /// The 16 ports in registry order with their holders, for the Ports page. The ES-5 rules are applied as in
+  /// `rows` (out 7 reserved while the ES-5 is on, whoever the table names as its owner; the gates marked disabled
+  /// while it is off). A port missing from `ports` is free; `thisInstance` 0 (no slot) holds nothing.
+  static func listing(ports: [PortStatus], thisInstance: Int, es5Enabled: Bool?) -> [Listing] {
+    var byId: [String: PortStatus] = [:]
+    for p in ports where byId[p.id] == nil { byId[p.id] = p }
+    return PortRef.all.map { ref in
+      let status = byId[ref.id] ?? PortStatus(id: ref.id)
+      let reserved = reservation(for: ref, status: status, es5Enabled: es5Enabled)
+      let owner = reserved == nil ? status.owner : nil
+      return Listing(id: ref.id, name: ref.name, holder: owner?.label ?? "", role: owner?.role ?? "",
+                     signal: owner.map { signalTitle($0.signal) } ?? "", note: reserved,
+                     mine: owner.map { $0.instanceId == thisInstance && thisInstance != 0 } ?? false)
+    }
+  }
+
+  /// Why `ref` cannot be held: the table's reason, else, with `es5Enabled` known, "ES-5 data" for ES-8 out 7
+  /// while the ES-5 is on and "ES-5 disabled" for a gate while it is off; nil when it can.
+  private static func reservation(for ref: PortRef, status: PortStatus, es5Enabled: Bool?) -> String? {
+    if let reason = status.reserved { return reason }
+    guard let enabled = es5Enabled else { return nil }
+    if enabled && ref == PortRef.es5DataPort { return "ES-5 data" }
+    if !enabled && ref.kind == .es5Gate { return "ES-5 disabled" }
+    return nil
   }
 
   /// The rows a picker lists: every row that is not hidden, plus the current choice even when it is hidden (an

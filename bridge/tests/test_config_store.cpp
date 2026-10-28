@@ -182,14 +182,18 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
 
-TEST_CASE("load rewrites a version-1 file as version 2 with identity trims") {
+TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 2") {
   const auto dir = fresh("rb-config-v1");
-  spit(dir / "config.json", R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})");
+  const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
+  spit(dir / "config.json", v1);
   ConfigStore store(dir);
   const StudioConfig cfg = store.load();
   CHECK(cfg.version == 2);
   CHECK(cfg.es8OutScale[3] == 1.0f);
   CHECK(cfg.trimMs == 0.5);
+  CHECK(slurp(dir / "config.json") == v1);   // no read-modify-write: another process's newer save would be lost
+  CHECK(leftovers(dir).empty());
+  REQUIRE(store.save(cfg));
   const std::string text = slurp(dir / "config.json");
   CHECK(text.find("\"version\":2") != std::string::npos);
   CHECK(text.find("\"es8OutScale\"") != std::string::npos);
@@ -209,12 +213,12 @@ TEST_CASE("load leaves a version-2 file untouched") {
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("a version-1 migration whose save-back fails still returns the normalised version 2 config") {
+TEST_CASE("load of a version-1 file in a read-only directory returns the normalised version 2 config") {
   const auto dir = fresh("rb-config-v1-ro");
   const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
   spit(dir / "config.json", v1);
   ConfigStore store(dir);
-  REQUIRE(chmod(dir.c_str(), 0555) == 0);   // the temp file of the save-back cannot be created
+  REQUIRE(chmod(dir.c_str(), 0555) == 0);
   const StudioConfig cfg = store.load();
   chmod(dir.c_str(), 0755);
   CHECK(cfg.version == 2);

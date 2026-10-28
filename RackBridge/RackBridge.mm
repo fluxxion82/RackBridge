@@ -459,7 +459,7 @@ void RackBridge::OnIdle()
           mPortsDirty.store(true);
       }
     }
-    // Live names the track through the VST3 channel context: the label follows every rename while
+    // The host names the track through the VST3 channel context or the AU context name (HostTrackName): the label follows every rename while
     // mLabelFollowsTrack is set (until the user types a label).
     const std::string track = truncateLabel(HostTrackName());
     if (!track.empty())
@@ -1030,11 +1030,11 @@ void RackBridge::PushSnapshot()
 
 std::string RackBridge::HostTrackName() const
 {
-#if defined(VST3_API)
-  return std::string(mChannelName.Get());
-#else
-  return {};
-#endif
+  // VST3: the channel context name; AU: mTrackName, which kAudioUnitProperty_ContextName sets (IPlugAU.cpp:1260).
+  // A host that never sets it leaves this empty and the label stays as typed (or "Clock").
+  WDL_String s;
+  const_cast<RackBridge*>(this)->GetTrackName(s);
+  return std::string(s.Get());
 }
 
 std::optional<PortId>* RackBridge::PortSlot(const std::string& signal)

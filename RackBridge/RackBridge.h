@@ -83,7 +83,7 @@ private:
   void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
   rackbridge::plugin::SnapshotData BuildSnapshot();   // main: the instance, bridge status, config, registry and devices
   std::string SnapshotJson();           // main: snapshotJson(BuildSnapshot()) (snapshot_json.h)
-  std::string HostTrackName() const;    // main; VST3: the channel name Live gives us, else ""
+  std::string HostTrackName() const;    // main; the host's track name (VST3 channel name, AU context name), else ""
   // main: a kMsgTagCommand payload. Returns "" when it was a valid command, else why not (commandError).
   std::string HandleCommand(const std::string& json);
   // Under mStateMutex: the mState field a setPort signal id names (clock, run, reset, pitch1-4, gate1-4, velocity,
@@ -96,7 +96,7 @@ private:
   std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
   mutable std::mutex mStateMutex;         // guards mState, mLabelFollowsTrack, mPortErrors and mTest* (main + the host's state threads)
   rackbridge::InstanceState mState;
-  // The label follows the host's track name (VST3) while true; persisted next to mState in the state payload.
+  // The label follows the host's track name (VST3 and AU) while true; persisted next to mState in the state payload.
   // An explicit non-empty setLabel clears it, an empty setLabel sets it again.
   bool mLabelFollowsTrack{true};
   // {signal, reason}; recomputed by every ApplyPorts (which retries the claims), so an error lasts exactly as long

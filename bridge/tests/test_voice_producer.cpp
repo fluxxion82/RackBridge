@@ -89,26 +89,45 @@ TEST_CASE("voice producer: a note on sends pitch, gate and velocity at the event
 
 TEST_CASE("voice producer: a table voice sends the raw fraction at the fractional note; octave, fine and bend range move every voice") {
   VoiceProducer p;
-  RoleSettings s = voiceSettings();
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
   CalibrationTable t;
   t.cv[60] = 0.0f; t.present[60] = true;
   t.cv[72] = 0.12f; t.present[72] = true;
-  s.voice[0].useTable = true;
-  s.voice[0].table = t.filled().cv;
-  const MidiBlock m = block({noteOn(0, 66, 100)});
+  for (int v = 0; v < 2; ++v) {
+    s.voice[size_t(v)].useTable = true;
+    s.voice[size_t(v)].table = t.filled().cv;
+  }
+  const MidiBlock m = block({noteOn(0, 66, 100), noteOn(0, 72, 100)});
   const MidiBlock none;
   VoiceBlockInput in = input(s, m);
   VoiceBlockOutput o = p.process(in);
-  REQUIRE(o.count == 3);
+  REQUIRE(o.count == 6);   // two voices: pitch, gate, velocity each
   CHECK(o.commands[0].flags == kSetCvRaw);
   CHECK(o.commands[0].value == doctest::Approx(0.06f));
   in.midi = &none;
   in.octave = 1;
-  in.fineCents = 50.0;   // note 78.5: 0.12 + 6.5 * 0.01 (the top segment's slope continues)
+  in.fineCents = 50.0;   // voice 0: note 78.5: 0.12 + 6.5 * 0.01 (the top segment's slope continues); voice 1: 84.5
   o = p.process(in);
-  REQUIRE(o.count == 1);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].port == out(1));
   CHECK(o.commands[0].value == doctest::Approx(0.185f));
   CHECK(o.commands[0].cycleOffset == 256);
+  CHECK(o.commands[1].port == out(2));
+  CHECK(o.commands[1].value == doctest::Approx(0.245f));
+  const MidiBlock bent = block({bend(0, 16383)});
+  in.midi = &bent;
+  o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].port == out(1));
+  CHECK(o.commands[1].port == out(2));
+  in.midi = &none;
+  in.bendRange = 12.0;   // only the bend range changes, after a nonzero bend: both voices move
+  o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].port == out(1));
+  CHECK(o.commands[0].value == doctest::Approx(0.185f + 0.01f * 12.0f * 8191.0f / 8192.0f).epsilon(0.001));
+  CHECK(o.commands[1].port == out(2));
+  CHECK(o.commands[1].value == doctest::Approx(0.245f + 0.01f * 12.0f * 8191.0f / 8192.0f).epsilon(0.001));
 }
 
 TEST_CASE("voice producer: mono retrigger carries the flag; legato sends pitch only; a release returns to the held note") {
@@ -152,12 +171,14 @@ TEST_CASE("voice producer: bend re-sends every voice's pitch; CC1 or aftertouch 
   a.modSource = ModSource::Aftertouch;
   in.settings = &a;
   o = p.process(in);   // the serial change gates voice 0 off first; the note plays again; the bend is unchanged
-  REQUIRE(o.count == 5);   // GateOff; on: 3; aftertouch: mod (CC1 is ignored now)
+  REQUIRE(o.count == 6);   // GateOff; the remembered mod value again; on: 3; aftertouch: mod (CC1 is ignored now)
   CHECK(o.commands[0].type == CommandType::SetGate);
   CHECK(o.commands[0].value == 0.f);
   CHECK(o.commands[0].cycleOffset == 256);
-  CHECK(o.commands[4].port == out(6));
-  CHECK(o.commands[4].value == doctest::Approx(64.f / 127.f * 0.5f));
+  CHECK(o.commands[1].port == out(6));
+  CHECK(o.commands[1].value == doctest::Approx(0.5f));
+  CHECK(o.commands[5].port == out(6));
+  CHECK(o.commands[5].value == doctest::Approx(64.f / 127.f * 0.5f));
 }
 
 TEST_CASE("voice producer: CC123, a reset and a new generation gate the sounding voices off; offline pushes nothing and ends the notes") {
@@ -218,12 +239,33 @@ TEST_CASE("sameSettings compares every field but the serial") {
   RoleSettings b = a;
   b.serial = 99;
   CHECK(sameSettings(a, b));
-  b.revision = 4;
-  CHECK_FALSE(sameSettings(a, b));
-  b = a; b.voice[1].gatePort = out(7);
-  CHECK_FALSE(sameSettings(a, b));
-  b = a; b.cv[7].slewMs = 1.0;
-  CHECK_FALSE(sameSettings(a, b));
+  const auto differs = [&](auto change) {
+    RoleSettings c = a;
+    change(c);
+    return !sameSettings(a, c) && !sameSettings(c, a);
+  };
+  CHECK(differs([](RoleSettings& c) { c.generation += 1; }));
+  CHECK(differs([](RoleSettings& c) { c.revision += 1; }));
+  CHECK(differs([](RoleSettings& c) { c.role = Role::Cv; }));
+  CHECK(differs([](RoleSettings& c) { c.voices = 3; }));
+  CHECK(differs([](RoleSettings& c) { c.mode = VoiceMode::Poly; }));
+  CHECK(differs([](RoleSettings& c) { c.legato = true; }));
+  for (size_t v = 0; v < a.voice.size(); ++v) {
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].gatePort = out(7); }));
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].gatePort.reset(); }));
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort = out(8); }));
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort.reset(); }));
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].useTable = true; }));
+  }
+  CHECK(differs([](RoleSettings& c) { c.velocityPort = out(7); }));
+  CHECK(differs([](RoleSettings& c) { c.velocityRange = VelocityRange::V8; }));
+  CHECK(differs([](RoleSettings& c) { c.modPort = out(7); }));
+  CHECK(differs([](RoleSettings& c) { c.modSource = ModSource::Aftertouch; }));
+  for (size_t i = 0; i < a.cv.size(); ++i) {
+    CHECK(differs([i](RoleSettings& c) { c.cv[i].port = out(7); }));
+    CHECK(differs([i](RoleSettings& c) { c.cv[i].range = CvRangeMode::Pm10; }));
+    CHECK(differs([i](RoleSettings& c) { c.cv[i].slewMs = 1.0; }));
+  }
   b = a; b.voice[0].table[60] = 0.5f;   // useTable false: the table is not compared
   CHECK(sameSettings(a, b));
   a.voice[0].useTable = b.voice[0].useTable = true;
@@ -241,7 +283,7 @@ TEST_CASE("sortByOffset orders a block's events stably; a bend delivered before 
   VoiceProducer p;
   const RoleSettings s = voiceSettings(2, VoiceMode::Poly);
   const VoiceBlockOutput o = p.process(input(s, m));
-  REQUIRE(o.count >= 7);   // on: 3 + 3, off: 1, bend: 2 pitches (voice 1 is released: its pitch still moves)
+  REQUIRE(o.count == 9);   // on: 3 + 3, off: 1 (note 60 sits on voice 0), bend: 2 pitches (the released voice's pitch still moves)
   CHECK(o.commands[0].cycleOffset == 266);          // the note at offset 10 first
   CHECK(o.commands[o.count - 1].cycleOffset == 456);   // the bend at 200 last
 }
@@ -323,4 +365,83 @@ TEST_CASE("voice producer: end to end, a note at offset 100 of the block lands o
   CHECK(r.at(1, 99) == 0.f);
   CHECK(r.at(1, 100) == 0.5f);
   CHECK(r.io->counters().late == 0);
+}
+
+TEST_CASE("voice producer: a role change clears the bend; a settings change of the same role keeps it") {
+  VoiceProducer p;
+  const RoleSettings s = voiceSettings();
+  const MidiBlock none;
+  const MidiBlock bent = block({bend(0, 16383)});
+  const MidiBlock on = block({noteOn(0, 60, 100)});
+  p.process(input(s, bent));
+  RoleSettings cv = s;
+  cv.serial = 2;
+  cv.role = Role::Cv;
+  CHECK(p.process(input(cv, none)).count == 0);
+  RoleSettings back = s;
+  back.serial = 3;
+  const VoiceBlockOutput o = p.process(input(back, on));
+  REQUIRE(o.count == 3);
+  CHECK(o.commands[0].type == CommandType::SetCv);
+  CHECK(o.commands[0].port == out(1));
+  CHECK(o.commands[0].value == 0.f);   // note 60, no bend
+}
+
+TEST_CASE("voice producer: the mod value is sent again when the settings change, only when it is not zero") {
+  VoiceProducer p;
+  const RoleSettings s = voiceSettings();
+  const MidiBlock none;
+  const MidiBlock wheel = block({cc(0, 1, 100)});
+  VoiceBlockOutput o = p.process(input(s, none));
+  CHECK(o.count == 0);
+  RoleSettings a = s;
+  a.serial = 2;
+  o = p.process(input(a, none));   // nothing remembered: no mod command
+  CHECK(o.count == 0);
+  o = p.process(input(a, wheel));
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].port == out(6));
+  const float sent = o.commands[0].value;
+  RoleSettings b = a;
+  b.serial = 3;
+  o = p.process(input(b, none));
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].type == CommandType::SetCv);
+  CHECK(o.commands[0].port == out(6));
+  CHECK(o.commands[0].value == sent);
+  CHECK(o.commands[0].value == doctest::Approx(100.f / 127.f * 0.5f));
+  CHECK(o.commands[0].cycleOffset == 256);
+  RoleSettings noPort = b;
+  noPort.serial = 4;
+  noPort.modPort.reset();
+  CHECK(p.process(input(noPort, none)).count == 0);
+  const MidiBlock zero = block({cc(0, 1, 0)});
+  RoleSettings c = b;
+  c.serial = 5;
+  p.process(input(c, zero));
+  RoleSettings d = b;
+  d.serial = 6;
+  CHECK(p.process(input(d, none)).count == 0);   // the remembered value is 0: nothing to send
+}
+
+TEST_CASE("voice producer: aftertouch is the remembered mod value when it is the source; a role change clears it") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings();
+  s.modSource = ModSource::Aftertouch;
+  const MidiBlock none;
+  const MidiBlock at = block({aftertouch(0, 64)});
+  VoiceBlockOutput o = p.process(input(s, at));
+  REQUIRE(o.count == 1);
+  RoleSettings a = s;
+  a.serial = 2;
+  o = p.process(input(a, none));
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].value == doctest::Approx(64.f / 127.f * 0.5f));
+  RoleSettings cv = s;
+  cv.serial = 3;
+  cv.role = Role::Cv;
+  CHECK(p.process(input(cv, none)).count == 0);
+  RoleSettings back = s;
+  back.serial = 4;
+  CHECK(p.process(input(back, none)).count == 0);   // cleared by the role change
 }

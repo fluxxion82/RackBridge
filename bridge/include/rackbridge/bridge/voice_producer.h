@@ -13,8 +13,10 @@
 //     meanwhile is never touched.
 //  2. A resync (pending, resetPending, a new generation, a new settings serial): every sounding voice gets a SetGate
 //     0 on the port it sounded on (a fresh renderer ignores it harmlessly; one that merely reset needs it), the
-//     held notes are forgotten and the allocator takes the settings' voices, mode and legato. Role != Voice: that,
-//     and nothing else.
+//     held notes are forgotten and the allocator takes the settings' voices, mode and legato. A role other than the
+//     last one's, or a new generation, also clears the remembered bend (centre) and mod value (0); a change within
+//     the same role keeps both. The remembered mod value, when not 0 and the settings have a mod port, is sent again
+//     (a cleared level equals a send of 0, so 0 needs no command). Role != Voice: that, and nothing else.
 //  3. Octave, fine or bend range changed since the last block: every voice's pitch is re-sent at offset 0.
 //  4. Every MIDI event, in order, at cycleOffset + its offset:
 //     - note on (velocity > 0): the allocator's event -> pitch SetCv (kSetCvRaw with a table) then SetGate 1
@@ -99,6 +101,8 @@ private:
   uint32_t serial_{0};
   uint32_t generation_{0};
   int bend14_{8192};
+  int modValue_{0};                        // the last 7-bit CC1 / aftertouch value of the settings' mod source
+  Role role_{Role::Voice};
   double bendSemis_{0.0};
   int octave_{0};
   double fine_{0.0};

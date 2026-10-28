@@ -1,10 +1,13 @@
 #include "rackbridge/bridge/voice_producer.h"
+#include <algorithm>
 #include "rackbridge/pitch.h"
 
 namespace rackbridge::bridge {
 
 namespace {
-constexpr int kReserve = 4;   // the most commands one event may need (a bend on four voices, an all-off)
+// The most commands one event may need (a bend on four voices, an all-off). The commands before the event loop
+// (a resync: 4 gate-offs + 1 mod re-send; or a pitch change: 4 re-sends) do not enter: the guard looks at the count.
+constexpr int kReserve = 4;
 }
 
 Command VoiceProducer::stamped(const VoiceBlockInput& in, int offset, CommandType t, PortId port) const noexcept RB_NONBLOCKING {
@@ -128,6 +131,8 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
   const RoleSettings& s = *in.settings;
   if (pending_ || in.resetPending || in.generation != generation_ || s.serial != serial_) {
     gateOffAll(out, in, 0);
+    if (s.role != role_ || in.generation != generation_) { bend14_ = 8192; modValue_ = 0; }   // not the same musical context
+    role_ = s.role;
     generation_ = in.generation;
     serial_ = s.serial;
     pending_ = false;
@@ -135,16 +140,18 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     alloc_.configure(s.voices, s.mode, s.legato, ev);   // nothing sounds: emits nothing
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
+    if (s.role == Role::Voice && modValue_ != 0) mod(out, in, 0, uint8_t(modValue_));
   }
   if (s.role != Role::Voice) return out;
   if (in.octave != octave_ || in.fineCents != fine_ || in.bendRange != bendRange_) {
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
-    for (int v = 0; v < s.voices; ++v) pitch(out, in, 0, v);
+    for (int v = 0; v < alloc_.voices(); ++v) pitch(out, in, 0, v);
   }
   if (!in.midi) return out;
-  for (int i = 0; i < in.midi->count; ++i) {
-    if (out.count > VoiceBlockOutput::kMaxCommands - kReserve) { out.overflow += in.midi->count - i; break; }
+  const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
+  for (int i = 0; i < count; ++i) {
+    if (out.count > VoiceBlockOutput::kMaxCommands - kReserve) { out.overflow += count - i; break; }
     const MidiEvent& m = in.midi->events[size_t(i)];
     const uint8_t type = uint8_t(m.status & 0xf0);
     const uint8_t d1 = uint8_t(m.data1 & 0x7f), d2 = uint8_t(m.data2 & 0x7f);
@@ -160,11 +167,12 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
       if (v14 == bend14_) continue;
       bend14_ = v14;
       bendSemis_ = double(v14 - 8192) / 8192.0 * bendRange_;
-      for (int v = 0; v < s.voices; ++v) pitch(out, in, m.offset, v);
+      for (int v = 0; v < alloc_.voices(); ++v) pitch(out, in, m.offset, v);
     } else if (type == 0xb0) {
-      if (d1 == 1 && s.modSource == ModSource::ModWheel) mod(out, in, m.offset, d2);
+      if (d1 == 1 && s.modSource == ModSource::ModWheel) { modValue_ = d2; mod(out, in, m.offset, d2); }
       else if (d1 == 120 || d1 == 123) gateOffAll(out, in, m.offset);
     } else if (type == 0xd0 && s.modSource == ModSource::Aftertouch) {
+      modValue_ = d1;
       mod(out, in, m.offset, d1);
     }
   }

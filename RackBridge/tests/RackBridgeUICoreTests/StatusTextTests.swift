@@ -138,6 +138,26 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.first?.text, "Clock ports chosen; the clock is not running yet (retrying)")
     s.instance.role = "voice"
     XCTAssertEqual(Notices.list(for: s), [], "the Voice role keeps its clock ports but drives no clock")
+
+    // Only for a running device whose renderer has not taken the clock's ports yet: not for a stopped or lost
+    // device, nor for a refused port (each has its own line).
+    s = running()
+    s.instance.clock.clockPort = "es5.gate1"
+    s.bridge.clockActive = false
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["clockPending"], "running, set, no error, inactive")
+    for state in [BridgeState.stopped, .lost, .error, .unknown] {
+      var t = s
+      t.bridge.state = state
+      XCTAssertFalse(Notices.list(for: t).map(\.id).contains("clockPending"), "\(state)")
+    }
+    var refused = s
+    refused.portErrors[Signal.clock] = "taken by Main Clock (clock)"
+    XCTAssertFalse(Notices.list(for: refused).map(\.id).contains("clockPending"), "the chosen port is refused")
+    refused.instance.clock.resetPort = "es5.gate3"
+    XCTAssertFalse(Notices.list(for: refused).map(\.id).contains("clockPending"), "one of two set ports is refused")
+    var other = s
+    other.portErrors[Signal.reset] = "ES-5 disabled"   // an error on a signal with no port chosen does not count
+    XCTAssertEqual(Notices.list(for: other).map(\.id), ["clockPending"])
   }
 
   func testErrorsAndWarningsInOrder() {

@@ -157,10 +157,13 @@ enum Notices {
       && s.hostSampleRate != s.bridge.sampleRate
   }
 
-  /// The Clock role has a port chosen but the renderer has not accepted its ClockPorts yet (the plug-in retries
-  /// every half second until it does).
+  /// The Clock role has a port chosen, the device runs, none of the chosen ports is refused, but the renderer has
+  /// not accepted its ClockPorts yet (the plug-in retries every half second until it does). A stopped or lost
+  /// device and a refused port have lines of their own.
   static func clockPending(_ s: Snapshot) -> Bool {
-    s.instance.role == "clock" && ClockSignal.allCases.contains { s.instance.clock[$0] != nil } && !s.bridge.clockActive
+    let chosen = ClockSignal.allCases.filter { s.instance.clock[$0] != nil }
+    return s.instance.role == "clock" && s.bridge.state == .running && !chosen.isEmpty
+      && !chosen.contains { s.portErrors[$0.rawValue] != nil } && !s.bridge.clockActive
   }
 
   private static func hz(_ v: Double) -> String {

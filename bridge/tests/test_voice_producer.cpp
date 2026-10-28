@@ -61,24 +61,28 @@ TEST_CASE("voice producer: a note on sends pitch, gate and velocity at the event
   const RoleSettings s = voiceSettings();
   const MidiBlock m = block({noteOn(10, 72, 100), noteOff(200, 72)});
   const VoiceBlockOutput o = p.process(input(s, m));
-  REQUIRE(o.count == 4);
-  CHECK(o.commands[0].revision == 3);   // every command carries the settings' lease revision
+  REQUIRE(o.count == 5);   // the first block's resync re-sends the mod value (0), then the note
   CHECK(o.commands[0].type == CommandType::SetCv);
-  CHECK(o.commands[0].port == out(1));
-  CHECK(o.commands[0].value == doctest::Approx(0.1f));
-  CHECK(o.commands[0].cycleOffset == 266);
-  CHECK(o.commands[0].flags == 0);
-  CHECK(o.commands[0].slewMs == 0.0);
-  CHECK(o.commands[1].type == CommandType::SetGate);
-  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 1});
-  CHECK(o.commands[1].value == 1.f);
+  CHECK(o.commands[0].port == out(6));
+  CHECK(o.commands[0].value == 0.f);
+  CHECK(o.commands[0].cycleOffset == 256);
+  CHECK(o.commands[1].revision == 3);   // every command carries the settings' lease revision
+  CHECK(o.commands[1].type == CommandType::SetCv);
+  CHECK(o.commands[1].port == out(1));
+  CHECK(o.commands[1].value == doctest::Approx(0.1f));
+  CHECK(o.commands[1].cycleOffset == 266);
   CHECK(o.commands[1].flags == 0);
-  CHECK(o.commands[2].type == CommandType::SetCv);
-  CHECK(o.commands[2].port == out(5));
-  CHECK(o.commands[2].value == doctest::Approx(100.f / 127.f * 0.5f));
-  CHECK(o.commands[3].type == CommandType::SetGate);
-  CHECK(o.commands[3].value == 0.f);
-  CHECK(o.commands[3].cycleOffset == 456);
+  CHECK(o.commands[1].slewMs == 0.0);
+  CHECK(o.commands[2].type == CommandType::SetGate);
+  CHECK(o.commands[2].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[2].value == 1.f);
+  CHECK(o.commands[2].flags == 0);
+  CHECK(o.commands[3].type == CommandType::SetCv);
+  CHECK(o.commands[3].port == out(5));
+  CHECK(o.commands[3].value == doctest::Approx(100.f / 127.f * 0.5f));
+  CHECK(o.commands[4].type == CommandType::SetGate);
+  CHECK(o.commands[4].value == 0.f);
+  CHECK(o.commands[4].cycleOffset == 456);
   for (int i = 0; i < o.count; ++i) {
     CHECK(o.commands[i].instanceId == kId);
     CHECK(o.commands[i].generation == kGeneration);
@@ -101,9 +105,9 @@ TEST_CASE("voice producer: a table voice sends the raw fraction at the fractiona
   const MidiBlock none;
   VoiceBlockInput in = input(s, m);
   VoiceBlockOutput o = p.process(in);
-  REQUIRE(o.count == 6);   // two voices: pitch, gate, velocity each
-  CHECK(o.commands[0].flags == kSetCvRaw);
-  CHECK(o.commands[0].value == doctest::Approx(0.06f));
+  REQUIRE(o.count == 7);   // the resync's mod value; two voices: pitch, gate, velocity each
+  CHECK(o.commands[1].flags == kSetCvRaw);
+  CHECK(o.commands[1].value == doctest::Approx(0.06f));
   in.midi = &none;
   in.octave = 1;
   in.fineCents = 50.0;   // voice 0: note 78.5: 0.12 + 6.5 * 0.01 (the top segment's slope continues); voice 1: 84.5
@@ -135,21 +139,21 @@ TEST_CASE("voice producer: mono retrigger carries the flag; legato sends pitch o
   const RoleSettings s = voiceSettings();
   const MidiBlock m = block({noteOn(0, 60, 100), noteOn(10, 64, 90), noteOff(20, 64)});
   VoiceBlockOutput o = p.process(input(s, m));
-  REQUIRE(o.count == 9);   // on: 3; retrigger: 3; return to 60: 3
-  CHECK(o.commands[4].type == CommandType::SetGate);
-  CHECK(o.commands[4].flags == kSetGateRetrigger);
-  CHECK(o.commands[4].value == 1.f);
-  CHECK(o.commands[6].type == CommandType::SetCv);
-  CHECK(o.commands[6].value == 0.f);   // pitch back to 60
-  CHECK(o.commands[7].flags == kSetGateRetrigger);
-  CHECK(o.commands[8].value == doctest::Approx(90.f / 127.f * 0.5f));   // the sounding note's velocity
+  REQUIRE(o.count == 10);   // the resync's mod value; on: 3; retrigger: 3; return to 60: 3
+  CHECK(o.commands[5].type == CommandType::SetGate);
+  CHECK(o.commands[5].flags == kSetGateRetrigger);
+  CHECK(o.commands[5].value == 1.f);
+  CHECK(o.commands[7].type == CommandType::SetCv);
+  CHECK(o.commands[7].value == 0.f);   // pitch back to 60
+  CHECK(o.commands[8].flags == kSetGateRetrigger);
+  CHECK(o.commands[9].value == doctest::Approx(90.f / 127.f * 0.5f));   // the sounding note's velocity
   VoiceProducer q;
   const RoleSettings l = voiceSettings(1, VoiceMode::Mono, true);
   o = q.process(input(l, m));
-  REQUIRE(o.count == 5);   // on: 3; pitch only; pitch only
-  CHECK(o.commands[3].type == CommandType::SetCv);
-  CHECK(o.commands[3].port == out(1));
-  CHECK(o.commands[4].value == 0.f);
+  REQUIRE(o.count == 6);   // the resync's mod value; on: 3; pitch only; pitch only
+  CHECK(o.commands[4].type == CommandType::SetCv);
+  CHECK(o.commands[4].port == out(1));
+  CHECK(o.commands[5].value == 0.f);
 }
 
 TEST_CASE("voice producer: bend re-sends every voice's pitch; CC1 or aftertouch drives the mod port per source") {
@@ -159,13 +163,13 @@ TEST_CASE("voice producer: bend re-sends every voice's pitch; CC1 or aftertouch 
   VoiceBlockInput in = input(s, m);
   in.bendRange = 2.0;
   VoiceBlockOutput o = p.process(in);
-  REQUIRE(o.count == 6);   // on: 3; bend: two pitches; CC1: mod
-  CHECK(o.commands[3].port == out(1));
-  CHECK(o.commands[3].value == doctest::Approx(linearPitch(60.0 + 2.0 * 8191.0 / 8192.0)));
-  CHECK(o.commands[3].cycleOffset == 261);
-  CHECK(o.commands[4].port == out(2));
-  CHECK(o.commands[5].port == out(6));
-  CHECK(o.commands[5].value == doctest::Approx(0.5f));
+  REQUIRE(o.count == 7);   // the resync's mod value; on: 3; bend: two pitches; CC1: mod
+  CHECK(o.commands[4].port == out(1));
+  CHECK(o.commands[4].value == doctest::Approx(linearPitch(60.0 + 2.0 * 8191.0 / 8192.0)));
+  CHECK(o.commands[4].cycleOffset == 261);
+  CHECK(o.commands[5].port == out(2));
+  CHECK(o.commands[6].port == out(6));
+  CHECK(o.commands[6].value == doctest::Approx(0.5f));
   RoleSettings a = s;
   a.serial = 2;
   a.modSource = ModSource::Aftertouch;
@@ -201,7 +205,7 @@ TEST_CASE("voice producer: CC123, a reset and a new generation gate the sounding
   VoiceBlockInput reset = input(s, none);
   reset.resetPending = true;
   o = p.process(reset);
-  REQUIRE(o.count == 2);
+  REQUIRE(o.count == 3);   // two gate-offs, the mod value
   CHECK(p.activeVoices() == 0);
 
   p.process(input(s, on));
@@ -216,7 +220,9 @@ TEST_CASE("voice producer: CC123, a reset and a new generation gate the sounding
   VoiceBlockInput fresh = input(s2, none);
   fresh.generation = kGeneration + 1;
   o = p.process(fresh);
-  CHECK(o.count == 0);     // nothing is remembered across a generation: the renderer was reset, and a port may have changed hands
+  REQUIRE(o.count == 1);   // nothing is remembered across a generation: the renderer was reset, and a port may have changed hands
+  CHECK(o.commands[0].port == out(6));   // only the mod value, cleared to 0, is stated again
+  CHECK(o.commands[0].value == 0.f);
 
   VoiceBlockInput onFresh = input(s2, on);
   onFresh.generation = kGeneration + 1;
@@ -231,7 +237,8 @@ TEST_CASE("voice producer: CC123, a reset and a new generation gate the sounding
   VoiceBlockInput lift = input(s2, none);
   lift.generation = kGeneration + 1;
   o = p.process(lift);     // the first real-time block after: a resync with nothing sounding (the io thread, or the
-  CHECK(o.count == 0);     // assembler's Silence, lowered what was high)
+  REQUIRE(o.count == 1);   // assembler's Silence, lowered what was high): the mod value only
+  CHECK(o.commands[0].port == out(6));
 }
 
 TEST_CASE("sameSettings compares every field but the serial") {
@@ -283,12 +290,12 @@ TEST_CASE("sortByOffset orders a block's events stably; a bend delivered before 
   VoiceProducer p;
   const RoleSettings s = voiceSettings(2, VoiceMode::Poly);
   const VoiceBlockOutput o = p.process(input(s, m));
-  REQUIRE(o.count == 9);   // on: 3 + 3, off: 1 (note 60 sits on voice 0), bend: 2 pitches (the released voice's pitch still moves)
-  CHECK(o.commands[0].cycleOffset == 266);          // the note at offset 10 first
+  REQUIRE(o.count == 10);   // the resync's mod value; on: 3 + 3, off: 1 (note 60 sits on voice 0), bend: 2 pitches (the released voice's pitch still moves)
+  CHECK(o.commands[1].cycleOffset == 266);          // the note at offset 10 first
   CHECK(o.commands[o.count - 1].cycleOffset == 456);   // the bend at 200 last
 }
 
-TEST_CASE("voice producer: a settings change gates the sounding voices off on their old ports; another role ends everything") {
+TEST_CASE("voice producer: a settings change lowers a sounding gate only on a port it still names; another role names none") {
   VoiceProducer p;
   const RoleSettings s = voiceSettings();
   const MidiBlock on = block({noteOn(0, 60, 100)});
@@ -296,19 +303,30 @@ TEST_CASE("voice producer: a settings change gates the sounding voices off on th
   p.process(input(s, on));
   RoleSettings moved = s;
   moved.serial = 2;
+  moved.revision = 4;
   moved.voice[0].gatePort = PortId{PortKind::Es5Gate, 7};
   VoiceBlockOutput o = p.process(input(moved, none));
-  REQUIRE(o.count == 1);
-  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});   // the old gate port
-  CHECK(o.commands[0].value == 0.f);
+  REQUIRE(o.count == 1);                   // the old gate port left the grant: main's shrink zeroed it
+  CHECK(o.commands[0].port == out(6));     // the mod value only
+  CHECK(p.activeVoices() == 0);
   p.process(input(moved, on));
-  RoleSettings cv = moved;
-  cv.serial = 3;
-  cv.role = Role::Cv;
-  o = p.process(input(cv, on));   // notes while the role is CV are ignored
-  REQUIRE(o.count == 1);
+  RoleSettings velocity = moved;
+  velocity.serial = 3;
+  velocity.revision = 5;
+  velocity.voice[0].gatePort = PortId{PortKind::Es5Gate, 1};
+  velocity.velocityPort = PortId{PortKind::Es5Gate, 7};   // the sounding gate's port is the velocity port now: still ours
+  o = p.process(input(velocity, none));
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].type == CommandType::SetGate);
   CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 7});
   CHECK(o.commands[0].value == 0.f);
+  CHECK(o.commands[0].revision == 5);
+  p.process(input(velocity, on));
+  RoleSettings cv = velocity;
+  cv.serial = 4;
+  cv.role = Role::Cv;                      // the voice fields stay filled: the role says they mean nothing
+  o = p.process(input(cv, on));            // notes while the role is CV are ignored
+  CHECK(o.count == 0);
   CHECK(p.activeVoices() == 0);
 }
 
@@ -323,8 +341,9 @@ TEST_CASE("voice producer: a voice without a port skips that command; no setting
   CHECK(p.process(in).count == 0);
   in.settings = &s;
   const VoiceBlockOutput o = p.process(in);
-  REQUIRE(o.count == 1);
-  CHECK(o.commands[0].type == CommandType::SetCv);
+  REQUIRE(o.count == 2);   // the resync's mod value, the pitch
+  CHECK(o.commands[1].type == CommandType::SetCv);
+  CHECK(o.commands[1].port == out(1));
 }
 
 TEST_CASE("voice producer: a block that needs more than 64 commands drops its remaining events and counts them") {
@@ -333,8 +352,8 @@ TEST_CASE("voice producer: a block that needs more than 64 commands drops its re
   MidiBlock m;
   for (int i = 0; i < 40; ++i) m.events[size_t(m.count++)] = noteOn(i, 40 + i, 100);   // three commands each
   const VoiceBlockOutput o = p.process(input(s, m));
-  CHECK(o.count == 63);      // 21 events; the 22nd would pass 60 + the reserve
-  CHECK(o.overflow == 19);   // the events that were not handled
+  CHECK(o.count == 61);      // the resync's mod value and 20 events; the 21st would pass 60 + the reserve
+  CHECK(o.overflow == 20);   // the events that were not handled
 }
 
 TEST_CASE("voice producer: end to end, a note at offset 100 of the block lands on that frame of the next device buffer") {
@@ -381,23 +400,26 @@ TEST_CASE("voice producer: a role change clears the bend; a settings change of t
   RoleSettings back = s;
   back.serial = 3;
   const VoiceBlockOutput o = p.process(input(back, on));
-  REQUIRE(o.count == 3);
-  CHECK(o.commands[0].type == CommandType::SetCv);
-  CHECK(o.commands[0].port == out(1));
-  CHECK(o.commands[0].value == 0.f);   // note 60, no bend
+  REQUIRE(o.count == 4);   // the resync's mod value (cleared), then the note
+  CHECK(o.commands[1].type == CommandType::SetCv);
+  CHECK(o.commands[1].port == out(1));
+  CHECK(o.commands[1].value == 0.f);   // note 60, no bend
 }
 
-TEST_CASE("voice producer: the mod value is sent again when the settings change, only when it is not zero") {
+TEST_CASE("voice producer: the mod value, zero included, is sent again on every resync with a mod port") {
   VoiceProducer p;
   const RoleSettings s = voiceSettings();
   const MidiBlock none;
   const MidiBlock wheel = block({cc(0, 1, 100)});
   VoiceBlockOutput o = p.process(input(s, none));
-  CHECK(o.count == 0);
+  REQUIRE(o.count == 1);           // nothing remembered: the mod value is 0, and it is stated
+  CHECK(o.commands[0].port == out(6));
+  CHECK(o.commands[0].value == 0.f);
   RoleSettings a = s;
   a.serial = 2;
-  o = p.process(input(a, none));   // nothing remembered: no mod command
-  CHECK(o.count == 0);
+  o = p.process(input(a, none));
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].value == 0.f);
   o = p.process(input(a, wheel));
   REQUIRE(o.count == 1);
   CHECK(o.commands[0].port == out(6));
@@ -418,10 +440,16 @@ TEST_CASE("voice producer: the mod value is sent again when the settings change,
   const MidiBlock zero = block({cc(0, 1, 0)});
   RoleSettings c = b;
   c.serial = 5;
-  p.process(input(c, zero));
+  o = p.process(input(c, zero));
+  REQUIRE(o.count == 2);           // the resync's 100, then the zero
+  CHECK(o.commands[1].value == 0.f);
   RoleSettings d = b;
   d.serial = 6;
-  CHECK(p.process(input(d, none)).count == 0);   // the remembered value is 0: nothing to send
+  o = p.process(input(d, none));   // the remembered value is 0: sent again, in case the ring refused the zero
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].type == CommandType::SetCv);
+  CHECK(o.commands[0].port == out(6));
+  CHECK(o.commands[0].value == 0.f);
 }
 
 TEST_CASE("voice producer: aftertouch is the remembered mod value when it is the source; a role change clears it") {
@@ -431,7 +459,7 @@ TEST_CASE("voice producer: aftertouch is the remembered mod value when it is the
   const MidiBlock none;
   const MidiBlock at = block({aftertouch(0, 64)});
   VoiceBlockOutput o = p.process(input(s, at));
-  REQUIRE(o.count == 1);
+  REQUIRE(o.count == 2);   // the resync's mod value (0), the aftertouch
   RoleSettings a = s;
   a.serial = 2;
   o = p.process(input(a, none));
@@ -443,5 +471,104 @@ TEST_CASE("voice producer: aftertouch is the remembered mod value when it is the
   CHECK(p.process(input(cv, none)).count == 0);
   RoleSettings back = s;
   back.serial = 4;
-  CHECK(p.process(input(back, none)).count == 0);   // cleared by the role change
+  o = p.process(input(back, none));
+  REQUIRE(o.count == 1);
+  CHECK(o.commands[0].value == 0.f);   // cleared by the role change
+}
+
+TEST_CASE("voice producer: the resync after a grant that gave the old gate port to this instance's clock leaves the run line alone") {
+  // The review's sequence: a Voice gate high on out 2; main shrinks the lease (out 2 goes to 0), grants outs 1 and 2
+  // again for the Clock role (clock on out 1, run on out 2) and the clock runs; then the settings of the new grant
+  // arrive. The voice fields of the Clock settings are left as they were: only the role says what the ports mean.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  const auto lease = [&](uint32_t revision, uint16_t mask) {
+    Command c = cmd(id, CommandType::SetLease);
+    c.revision = revision;
+    c.portMask = mask;
+    REQUIRE(r.io->controlRing(id).push(c));
+  };
+  lease(2, 0x3);
+  CycleInfo c = r.run();
+  RoleSettings v;
+  v.serial = 1;
+  v.generation = kGen;
+  v.revision = 2;
+  v.role = Role::Voice;
+  v.voice[0].pitchPort = out(1);
+  v.voice[0].gatePort = out(2);
+  VoiceProducer p;
+  const MidiBlock on = block({noteOn(0, 72, 100)});
+  const MidiBlock none;
+  VoiceBlockInput in;
+  in.instanceId = id;
+  in.generation = kGen;
+  in.hostNanos = c.cycleStartNanos + 10;
+  in.cycleOffset = 512;
+  in.settings = &v;
+  in.midi = &on;
+  VoiceBlockOutput o = p.process(in);
+  for (int i = 0; i < o.count; ++i) REQUIRE(r.io->renderRing(id).push(o.commands[i]));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // the gate is high
+  lease(3, 0);                             // the shrink: out 2 goes to 0
+  lease(4, 0x3);                           // the Clock grant
+  Command cp = clockPorts(id);
+  cp.flags = 3;                            // clock on out 1, run on out 2
+  cp.revision = 4;
+  REQUIRE(r.io->controlRing(id).push(cp));
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+  c = r.run();
+  REQUIRE(r.io->leaseRevision(id) == 4);
+  REQUIRE(r.io->clockRevision(id) == 4);
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // the run line is high
+  RoleSettings clock = v;
+  clock.serial = 2;
+  clock.revision = 4;
+  clock.role = Role::Clock;
+  in.settings = &clock;
+  in.midi = &none;
+  in.hostNanos = c.cycleStartNanos + 10;
+  o = p.process(in);
+  CHECK(o.count == 0);                     // out 2 is the run line now: no gate-off under the new grant
+  for (int i = 0; i < o.count; ++i) REQUIRE(r.io->renderRing(id).push(o.commands[i]));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  CHECK(r.io->counters().fenced == 0);
+}
+
+TEST_CASE("voice producer: a grow that keeps the gate port lowers the gate under the new revision; a shrink that drops it skips it") {
+  const RoleSettings s = [] {
+    RoleSettings x = voiceSettings(2, VoiceMode::Poly);
+    x.voice[1].pitchPort.reset();
+    x.voice[1].gatePort.reset();
+    return x;
+  }();
+  const MidiBlock on = block({noteOn(0, 60, 100)});
+  const MidiBlock none;
+  VoiceProducer p;
+  p.process(input(s, on));
+  RoleSettings grown = s;
+  grown.serial = 2;
+  grown.revision = 4;
+  grown.voice[1].pitchPort = out(2);
+  grown.voice[1].gatePort = PortId{PortKind::Es5Gate, 2};
+  VoiceBlockOutput o = p.process(input(grown, none));
+  REQUIRE(o.count == 2);   // the gate-off of voice 0, the mod value
+  CHECK(o.commands[0].type == CommandType::SetGate);
+  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].value == 0.f);
+  CHECK(o.commands[0].revision == 4);
+  VoiceProducer q;
+  q.process(input(s, on));
+  RoleSettings shrunk = s;
+  shrunk.serial = 2;
+  shrunk.revision = 4;
+  shrunk.voice[0].gatePort.reset();   // main's shrink zeroed it; the port may be another instance's by now
+  o = q.process(input(shrunk, none));
+  REQUIRE(o.count == 1);              // the mod value only
+  CHECK(o.commands[0].port == out(6));
+  CHECK(q.activeVoices() == 0);
 }

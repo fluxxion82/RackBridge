@@ -75,9 +75,17 @@ void VoiceProducer::handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int
   }
 }
 
+// The settings name p as a Voice port: a voice's pitch or gate, the velocity or the mod port. Another role names none.
+bool VoiceProducer::names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING {
+  if (s.role != Role::Voice) return false;
+  for (const RoleSettings::Voice& v : s.voice)
+    if (v.pitchPort == p || v.gatePort == p) return true;
+  return s.velocityPort == p || s.modPort == p;
+}
+
 void VoiceProducer::gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING {
   for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
-    if (gateHigh_[size_t(v)] && gatePortUsed_[size_t(v)]) {
+    if (gateHigh_[size_t(v)] && gatePortUsed_[size_t(v)] && names(*in.settings, *gatePortUsed_[size_t(v)])) {
       Command c = stamped(in, offset, CommandType::SetGate, *gatePortUsed_[size_t(v)]);
       c.value = 0.f;
       emit(out, c);
@@ -140,7 +148,7 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     alloc_.configure(s.voices, s.mode, s.legato, ev);   // nothing sounds: emits nothing
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
-    if (s.role == Role::Voice && modValue_ != 0) mod(out, in, 0, uint8_t(modValue_));
+    if (s.role == Role::Voice) mod(out, in, 0, uint8_t(modValue_));   // 0 too: a refused zero must not stay at the old level
   }
   if (s.role != Role::Voice) return out;
   if (in.octave != octave_ || in.fineCents != fine_ || in.bendRange != bendRange_) {

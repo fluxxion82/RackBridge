@@ -240,24 +240,38 @@ TEST_CASE("block assembler: a note in the lift's block goes behind the Silence a
   CHECK(r.at(1, kFrames - 1) == 0.5f);                                // a Silence behind the gate would have lowered it
 }
 
-TEST_CASE("block assembler: a role change gates the sounding voice off; settings of another generation are silence") {
+TEST_CASE("block assembler: a role change's lease shrink lowers the sounding gate, the resync leaves its port alone; settings of another generation are silence") {
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
   SettingsRing settings;
   MidiRing midi;
-  REQUIRE(settings.push(voiceSettings(kGen)));
+  const auto lease = [&](uint32_t revision, uint16_t mask) {
+    Command l = cmd(id, CommandType::SetLease);
+    l.revision = revision;
+    l.portMask = mask;
+    REQUIRE(r.io->controlRing(id).push(l));
+  };
+  lease(2, 0x3);                         // outs 1 and 2
+  RoleSettings v = voiceSettings(kGen);
+  v.revision = 2;
+  REQUIRE(settings.push(v));
   REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
   CycleInfo c = r.run();
   a.process(input(id, c), settings, midi, r.io->renderRing(id));
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.5f);   // gate high
-  REQUIRE(settings.push(cvSettings(kGen, 2)));
+  lease(3, 0);                           // the role change: the shrink first (out 2 goes to 0), then the CV grant
+  lease(4, 0xc);                         // outs 3 and 4
+  RoleSettings cv = cvSettings(kGen, 2);
+  cv.revision = 4;
+  REQUIRE(settings.push(cv));
   c = r.run();
   BlockAssembler::Result res = a.process(input(id, c), settings, midi, r.io->renderRing(id));
-  CHECK(res.pushed == 3);                // gate off + two CV slots
+  CHECK(res.pushed == 2);                // two CV slots; no gate-off on a port the CV settings do not name
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);
+  CHECK(r.io->counters().fenced == 0);
   BlockAssembler::Input stale = input(id, c);
   stale.generation = kGen + 1;           // the bridge restarted; main has not re-pushed for it
   res = a.process(stale, settings, midi, r.io->renderRing(id));
@@ -279,4 +293,31 @@ TEST_CASE("block assembler: more MIDI than a block holds is counted; the whole r
   CHECK(a.midiOverflow() == uint32_t(511 - MidiBlock::kMaxEvents));
   MidiEvent e;
   CHECK_FALSE(midi.pop(e));   // everything was popped this block
+}
+
+TEST_CASE("block assembler: a mod zero the full ring refused is restored by the resync behind the owed Silence") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceSettings(kGen);
+  s.modPort = out(3);
+  REQUIRE(settings.push(s));
+  REQUIRE(midi.push(MidiEvent{0, 0xb0, 1, 100}));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  r.run();
+  REQUIRE(r.at(2, kFrames - 1) == doctest::Approx(100.f / 127.f * 0.5f));   // the mod output is up
+  BlockAssembler::Input in = input(id, r.run());
+  RenderRing& ring = r.io->renderRing(id);
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}             // full
+  REQUIRE(midi.push(MidiEvent{0, 0xb0, 1, 0}));
+  BlockAssembler::Result res = a.process(in, settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed == 1);                                             // the zero, refused
+  res = a.process(input(id, r.run()), settings, midi, ring);          // the io thread drained the ring
+  CHECK(res.pushed == 2);                                             // the owed Silence (CV levels hold), the mod value again
+  CHECK(res.failed == 0);
+  r.run(); r.run();
+  CHECK(r.at(2, kFrames - 1) == 0.f);
 }

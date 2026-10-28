@@ -12,11 +12,16 @@
 //     generation starts from a reset renderer; nothing from before is remembered, so a port that changed hands
 //     meanwhile is never touched.
 //  2. A resync (pending, resetPending, a new generation, a new settings serial): every sounding voice gets a SetGate
-//     0 on the port it sounded on (a fresh renderer ignores it harmlessly; one that merely reset needs it), the
+//     0 on the port it sounded on (a fresh renderer ignores it harmlessly; one that merely reset needs it), stamped
+//     with the new settings' revision, but only when the new settings still name that port as a Voice port (any
+//     voice's pitch or gate, the velocity or the mod port; a role other than Voice names none). A port they no
+//     longer name is skipped: main's lease shrink already zeroed what left the grant, and the port may now be
+//     another instance's, or this instance's clock run line, which a gate-off under the new grant would lower. The
 //     held notes are forgotten and the allocator takes the settings' voices, mode and legato. A role other than the
 //     last one's, or a new generation, also clears the remembered bend (centre) and mod value (0); a change within
-//     the same role keeps both. The remembered mod value, when not 0 and the settings have a mod port, is sent again
-//     (a cleared level equals a send of 0, so 0 needs no command). Role != Voice: that, and nothing else.
+//     the same role keeps both. The remembered mod value, 0 included, is sent again when the settings have a mod
+//     port (one command): a zero the render ring refused leaves the old level standing (the owed Silence holds CV
+//     levels), so a cleared value still needs its command. Role != Voice: that, and nothing else.
 //  3. Octave, fine or bend range changed since the last block: every voice's pitch is re-sent at offset 0.
 //  4. Every MIDI event, in order, at cycleOffset + its offset:
 //     - note on (velocity > 0): the allocator's event -> pitch SetCv (kSetCvRaw with a table) then SetGate 1
@@ -24,7 +29,8 @@
 //     - note off, or note on with velocity 0: GateOff -> SetGate 0; a mono return to a held note: as its kind says;
 //     - pitch bend: bendSemitones = (value - 8192) / 8192 * bendRange; the pitch of every voice is re-sent;
 //     - CC1 (modSource ModWheel) or channel aftertouch (modSource Aftertouch): SetCv modCv() on the mod port;
-//     - CC120, CC123: SetGate 0 for every sounding voice, the allocator forgets everything;
+//     - CC120, CC123: SetGate 0 for every sounding voice (on ports the settings name, as in 2.), the allocator
+//       forgets everything;
 //     - anything else is ignored (the channel too).
 //  5. Before each event, a block that already holds more than kMaxCommands - 4 commands stops: the remaining events
 //     are dropped and counted in overflow (the notes they carried are lost; the editor shows the count).
@@ -94,6 +100,7 @@ private:
   void mod(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t value) noexcept RB_NONBLOCKING;
   void handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent& e) noexcept RB_NONBLOCKING;
   void gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING;
+  static bool names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING;   // a Voice port of these settings
   void forget() noexcept RB_NONBLOCKING;   // no commands: nothing is remembered (see 1. above)
 
   VoiceAllocator alloc_;

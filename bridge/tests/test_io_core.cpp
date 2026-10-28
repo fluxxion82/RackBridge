@@ -892,6 +892,11 @@ TEST_CASE("io core: a suspended slot is silenced every cycle: its gates go low, 
   r.run();
   r.run();
   CHECK(r.at(0, kFrames - 1) == 0.4f);   // the 0.9 never landed
+  Command again = setCv(id, 1, 0.8f);
+  again.dueSample = r.sample + kFrames;   // a second deadline pushed during a later suspended cycle: silenced as well
+  REQUIRE(r.io->renderRing(id).push(again));
+  r.run(); r.run(); r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.4f);   // the 0.8 never landed: silenceInstance runs every cycle
   r.io->setSuspended(id, false);
   Command g2 = cmd(id, CommandType::SetGate); g2.port = out(2); g2.value = 1.f;
   REQUIRE(r.io->renderRing(id).push(g2));
@@ -941,6 +946,57 @@ TEST_CASE("io core: a Silence on the render ring lowers what the commands before
   CHECK(r.at(1, kFrames - 1) == 0.f);                     // out 2 went low with the Silence
   CHECK(r.at(2, kFrames - 1) == 0.f);                     // out 3 never rose: the Silence dropped it
   CHECK(r.io->counters().dropped == 0);                   // applied at the drain, never queued (the renderer refuses a queued Silence)
+}
+
+TEST_CASE("io core: a Silence is applied in ring order within one drain: a gate before it is dropped, a gate after it lands") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command a = cmd(id, CommandType::SetGate); a.port = out(2); a.value = 1.f;
+  a.dueSample = r.sample + 2 * kFrames;                    // port A, due two cycles out: still pending at the Silence
+  Command b = cmd(id, CommandType::SetGate); b.port = out(3); b.value = 1.f;   // port B, due now
+  REQUIRE(r.io->renderRing(id).push(a));
+  REQUIRE(r.io->renderRing(id).push(cmd(id, CommandType::Silence)));
+  REQUIRE(r.io->renderRing(id).push(b));
+  for (int i = 0; i < 4; ++i) {
+    r.run();
+    CHECK(r.allZero(1));                                   // A never rises
+    CHECK(r.at(2, kFrames - 1) == 0.5f);                   // B is high: the Silence did not drop what followed it
+  }
+  CHECK(r.io->counters().dropped == 0);
+}
+
+TEST_CASE("io core: leaseRevision and clockRevision read 0 for id 0 and for a stale id whose slot was reused") {
+  Rig r;
+  const uint32_t old = r.io->allocate();
+  Command lease = cmd(old, CommandType::SetLease); lease.revision = 3; lease.portMask = 0x0007;
+  REQUIRE(r.io->controlRing(old).push(lease));
+  Command cp = clockPorts(old); cp.revision = 3;
+  REQUIRE(r.io->controlRing(old).push(cp));
+  r.run();
+  REQUIRE(r.io->leaseRevision(old) == 3);
+  REQUIRE(r.io->clockRevision(old) == 3);
+  CHECK(r.io->leaseRevision(0) == 0);
+  CHECK(r.io->clockRevision(0) == 0);
+  r.io->release(old);
+  const uint32_t fresh = r.io->allocate();
+  REQUIRE(fresh != 0);
+  REQUIRE(fresh != old);
+  REQUIRE((fresh & 15u) == (old & 15u));                   // the same slot under a new id
+  CHECK(r.io->leaseRevision(old) == 0);
+  CHECK(r.io->clockRevision(old) == 0);
+  CHECK(r.io->leaseRevision(0) == 0);
+  CHECK(r.io->clockRevision(0) == 0);
+  CHECK(r.io->leaseRevision(fresh) == 0);                  // its own values: none until granted
+  CHECK(r.io->clockRevision(fresh) == 0);
+  Command lease2 = cmd(fresh, CommandType::SetLease); lease2.revision = 5; lease2.portMask = 0x0007;
+  REQUIRE(r.io->controlRing(fresh).push(lease2));
+  Command cp2 = clockPorts(fresh); cp2.revision = 5;
+  REQUIRE(r.io->controlRing(fresh).push(cp2));
+  r.run();
+  CHECK(r.io->leaseRevision(fresh) == 5);
+  CHECK(r.io->clockRevision(fresh) == 5);
+  CHECK(r.io->leaseRevision(old) == 0);
+  CHECK(r.io->clockRevision(old) == 0);
 }
 
 TEST_CASE("io core: two instances run clocks; a claim that collides with another's ports is refused and counted") {

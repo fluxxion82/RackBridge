@@ -34,7 +34,7 @@
 // read from the parameters at that moment, while the render thread sends a ClockConfig whenever they change and
 // records it as sent (BlockProducer::configSent()). A ClockPorts drained after a newer ClockConfig would restore the
 // old values, and nothing would resend the newer ones. So every slot caches the rate and pulse width of the latest
-// ClockConfig drained from its render ring (of the current epoch's generation, owner or not, whether or not it
+// ClockConfig drained from its render ring (of the current epoch's generation, whether or not its clock entry exists, whether or not it
 // could be anchored), and a ClockPorts drained from the control ring while that cache is valid takes the cached
 // values in place of its own. Without a cached ClockConfig (the bootstrap: the claim arrives before the first
 // block's ClockConfig) the ClockPorts keeps its own values. The cache belongs to the consumer (the io thread while
@@ -161,8 +161,17 @@ public:
   // For the plug-in's main thread: the renderer's lease for this instance (Renderer::leaseRevision), published after
   // each drain; 0 without one. Likewise the revision of the last ClockPorts its clock entry accepted
   // (Renderer::clockRevision); 0 without an entry.
-  uint32_t leaseRevision(uint32_t id) const noexcept { return slots_[slotIndex(id)].leaseRevision.load(std::memory_order_relaxed); }
-  uint32_t clockRevision(uint32_t id) const noexcept { return slots_[slotIndex(id)].clockRevision.load(std::memory_order_relaxed); }
+  // Id 0 (a failed attach) and a stale id (its slot was freed or reused under another id) read 0.
+  uint32_t leaseRevision(uint32_t id) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
+    return s.leaseRevision.load(std::memory_order_relaxed);
+  }
+  uint32_t clockRevision(uint32_t id) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
+    return s.clockRevision.load(std::memory_order_relaxed);
+  }
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
   Counters counters() const noexcept;

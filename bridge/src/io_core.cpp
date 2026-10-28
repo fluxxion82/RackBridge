@@ -301,7 +301,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       // still pending is dropped before that block's commands.
       if (c.type == CommandType::Silence) { renderer_.silenceInstance(id); continue; }
       if (c.type == CommandType::ClockConfig) {
-        slot.configCached = true;   // the instance's latest intent, owner or not
+        slot.configCached = true;   // the instance's latest intent, with or without a clock entry
         slot.cachedRate = c.rate;
         slot.cachedPulseWidthMs = c.pulseWidthMs;
         // Every ClockConfig applies at drain time, anchored or not, and is never queued: a queued older one (due
@@ -326,7 +326,9 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
-    // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current here.
+    // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current as of
+    // this drain. A later slot's SetLease drained in this same cycle can still zero this slot's clock entry
+    // revision, so the published clockRevision can lag by one cycle (harmless: main re-polls).
     slot.leaseRevision.store(renderer_.leaseRevision(id), std::memory_order_relaxed);
     slot.clockRevision.store(renderer_.clockRevision(id), std::memory_order_relaxed);
     // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst

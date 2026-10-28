@@ -7,6 +7,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <sys/stat.h>   // chmod
 #include <unistd.h>   // mkdtemp
 #include <vector>
 using namespace rackbridge;
@@ -193,5 +194,32 @@ TEST_CASE("load rewrites a version-1 file as version 2 with identity trims") {
   CHECK(text.find("\"version\":2") != std::string::npos);
   CHECK(text.find("\"es8OutScale\"") != std::string::npos);
   CHECK(text.find("\"deviceName\":\"Clarett\"") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("load leaves a version-2 file untouched") {
+  const auto dir = fresh("rb-config-v2");
+  ConfigStore store(dir);
+  REQUIRE(store.save(StudioConfig{}));
+  const std::string before = slurp(dir / "config.json");
+  REQUIRE(before.find("\"version\":2") != std::string::npos);
+  const StudioConfig cfg = store.load();
+  CHECK(cfg.version == 2);
+  CHECK(slurp(dir / "config.json") == before);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a version-1 migration whose save-back fails still returns the normalised version 2 config") {
+  const auto dir = fresh("rb-config-v1-ro");
+  const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
+  spit(dir / "config.json", v1);
+  ConfigStore store(dir);
+  REQUIRE(chmod(dir.c_str(), 0555) == 0);   // the temp file of the save-back cannot be created
+  const StudioConfig cfg = store.load();
+  chmod(dir.c_str(), 0755);
+  CHECK(cfg.version == 2);
+  CHECK(cfg.trimMs == 0.5);
+  for (float s : cfg.es8OutScale) CHECK(s == 1.0f);
+  CHECK(slurp(dir / "config.json") == v1);   // the file stays as it was
   std::filesystem::remove_all(dir);
 }

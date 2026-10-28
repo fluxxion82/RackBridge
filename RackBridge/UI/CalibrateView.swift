@@ -124,7 +124,14 @@ struct OutputTrimRow: View {
         }
         .disabled(plus == nil || minus == nil)
         Button("Apply") {
-          if let f = fit {
+          guard let f = fit else { return }
+          // A fit equal to the config (exact, as `EditorCore.applyOutputTrim` compares; a fit is within the bounds,
+          // so its clamping changes nothing) sends nothing and restarts nothing, and the `onChange` handlers below
+          // never see a change: settle the fit here and switch Test off as an applied trim does.
+          if f.scale == scale && f.offset == offset {
+            fit = nil
+            if let t = snapshot.test { state.setTestLevel(out: t.out, volts: nil) }
+          } else {
             state.applyOutputTrim(out: out, scale: f.scale, offset: f.offset)
           }
         }

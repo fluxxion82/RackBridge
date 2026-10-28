@@ -124,6 +124,12 @@ enum CvSlew {
   static func clamped(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), maxMs) : 0 }
 }
 
+/// The test level, in volts: the plug-in clamps `volts` to the ES-8's ±10 V full scale (`1 / kFsPerVolt`) and
+/// refuses a non-finite one.
+enum TestVolts {
+  static let maxVolts = 10.0
+}
+
 /// The trim, in 0.1 ms steps within the plug-in's ±50 ms.
 enum TrimMs {
   static let limit = 50.0

@@ -284,11 +284,29 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.02, offset: 0)))
   }
 
+  func testTestLevelIsClampedToTenVoltsAndNonFiniteIsRefused() {
+    var c = ready()
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: 20, now: t0), [.send(.testLevel(out: 3, volts: 10))], "clamped as the plug-in does")
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: -20, now: t0), [.send(.testLevel(out: 3, volts: -10))])
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "the plug-in refuses a non-finite level")
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: .infinity, now: t0), [])
+    _ = c.receive(payload(test: TestLevel(out: 3, volts: 10)))
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: 20, now: t0), [], "20 V is the 10 V already armed")
+    XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "and NaN neither re-arms nor disarms")
+  }
+
   func testOutputTrimAndTestLevelBounds() {
+    // Each on a fresh core: a busy one refuses everything, which would hide a missing bound.
+    for out in [0, 9] {
+      var c = ready()
+      XCTAssertEqual(c.setTestLevel(out: out, volts: 5, now: t0), [], "out \(out)")
+      XCTAssertNil(c.busy)
+      var d = ready()
+      XCTAssertEqual(d.applyOutputTrim(out: out, scale: 1.02, offset: 0, now: t0), [], "out \(out)")
+      XCTAssertNil(d.busy)
+    }
     var c = ready()
     XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1, offset: 0.001, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)], "the offset half differs")
-    XCTAssertEqual(c.applyOutputTrim(out: 9, scale: 1.02, offset: 0, now: t0), [])
-    XCTAssertEqual(c.setTestLevel(out: 9, volts: 5, now: t0), [])
     var d = ready()
     XCTAssertEqual(d.applyOutputTrim(out: 1, scale: 1.5, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
     XCTAssertEqual(d.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.1, offset: 0)), "clamped to the bounds")

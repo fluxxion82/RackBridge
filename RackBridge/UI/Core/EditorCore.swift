@@ -173,15 +173,21 @@ struct EditorCore: Equatable {
     return send(.setCvSlot(slot: slot, range: r, slewMs: sl), now: now)
   }
 
-  /// Arms (or re-aims) the test level, or turns it off; nothing when the snapshot already shows that.
+  /// Arms (or re-aims) the test level, or turns it off; nothing when the snapshot already shows that. A level is
+  /// clamped to ±10 V as the plug-in does (so a request beyond it compares with the level the plug-in holds); a
+  /// non-finite one sends nothing (the plug-in refuses it).
   mutating func setTestLevel(out: Int, volts: Double?, now: Date) -> [Effect] {
     guard let s = snapshot, (1...8).contains(out) else { return [] }
+    var level: Double?
     if let v = volts {
-      if let t = s.test, t.out == out, t.volts == v { return [] }
+      guard v.isFinite else { return [] }
+      let c = min(max(v, -TestVolts.maxVolts), TestVolts.maxVolts)
+      if let t = s.test, t.out == out, t.volts == c { return [] }
+      level = c
     } else if s.test == nil {
       return []
     }
-    return send(.testLevel(out: out, volts: volts), now: now)
+    return send(.testLevel(out: out, volts: level), now: now)
   }
 
   /// A restarting command; nothing when the config already holds these values.

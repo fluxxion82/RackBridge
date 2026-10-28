@@ -29,6 +29,13 @@ final class RackBridgeState: ObservableObject {
   private let now: () -> Date
   /// The parameters under a drag (between `beginGesture` and `endGesture`).
   private var gestures: Set<Int> = []
+  /// Plain values the host reported for a parameter under a drag, after the drag's last write. Ordering decides
+  /// which side wins at the end: a host update during a drag is held here (the drag's value stays on screen); a
+  /// later `setParam` for that index clears it (the UI write went to the host after the host's, so the host now
+  /// holds the UI's value); `endGesture` shows what is left, the host's newer value, without writing it back.
+  /// Without this a dropped host update would leave the UI showing the drag's value while the host holds its own,
+  /// and a later request for the shown value would be suppressed as unchanged.
+  private var hostDuringGesture: [Int: Double] = [:]
 
   init(beginEdit: @escaping @MainActor (Int) -> Void = { _ in },
        doEdit: @escaping @MainActor (Int, Double) -> Void = { _, _ in },
@@ -67,12 +74,16 @@ final class RackBridgeState: ObservableObject {
   }
 
   /// iPlug2 reports parameters normalised (`CocoaEditorDelegate::OnParamChangeUI`). A value for a parameter
-  /// under a drag is ignored (the drag's own value wins until it ends); an index without a scale is not one of
-  /// the plug-in's.
+  /// under a drag is held until the drag ends (`hostDuringGesture`: the drag's own value stays on screen); an index
+  /// without a scale is not one of the plug-in's.
   func paramChanged(_ index: Int, normalized: Double) {
-    guard scales[index] != nil, !gestures.contains(index) else { return }
+    guard scales[index] != nil else { return }
     let v = scale(index).value(fromNormalized: normalized)
-    if v != params[index] { params[index] = v }
+    if gestures.contains(index) {
+      hostDuringGesture[index] = v
+    } else if v != params[index] {
+      params[index] = v
+    }
   }
 
   // MARK: - Parameters
@@ -106,7 +117,9 @@ final class RackBridgeState: ObservableObject {
 
   func setParam(_ index: Int, _ plain: Double) {
     let v = scale(index).constrain(plain)
+    // A write equal to the shown value is suppressed and never reaches the host, so it leaves a held host value.
     guard v != value(index) else { return }
+    hostDuringGesture[index] = nil   // this write reaches the host after the held update: it supersedes it
     params[index] = v
     if gestures.contains(index) {
       doEdit(index, scale(index).normalized(v))
@@ -117,9 +130,12 @@ final class RackBridgeState: ObservableObject {
     }
   }
 
+  /// Ends the drag (also a slider's `.onDisappear`); a host value held since the drag's last write is shown now
+  /// (display only: the host already holds it, so nothing is sent).
   func endGesture(_ index: Int) {
     guard gestures.remove(index) != nil else { return }
     endEdit(index)
+    if let v = hostDuringGesture.removeValue(forKey: index), v != params[index] { params[index] = v }
   }
 
   // MARK: - Commands

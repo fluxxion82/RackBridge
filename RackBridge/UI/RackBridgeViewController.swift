@@ -32,7 +32,13 @@ import SwiftUI
 
   #if os(macOS)
   override func loadView() {
-    self.view = NSView()
+    // The root view reports leaving its superview or window as kMsgTagEditorDetached; the plug-in decides what it
+    // means (the AUv2 closes the editor on it: RackBridge::OnMessage). Weak: a released controller sends nothing.
+    let root = EditorRootView()
+    root.onDetach = { [weak self] in
+      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagEditorDetached, ctrlTag: kNoCtrlTag, msg: nil)
+    }
+    self.view = root
   }
   #endif
 
@@ -138,3 +144,21 @@ import SwiftUI
   }
   #endif
 }
+
+#if os(macOS)
+/// The editor's root view. Calls `onDetach` when it leaves its superview (removeFromSuperview, as iPlug2's views
+/// watch) or its window; the AUv2 host gives no other sign that the editor closed. Main thread (AppKit).
+final class EditorRootView: NSView {
+  var onDetach: (() -> Void)?
+
+  override func viewDidMoveToSuperview() {
+    super.viewDidMoveToSuperview()
+    if superview == nil { onDetach?() }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { onDetach?() }
+  }
+}
+#endif

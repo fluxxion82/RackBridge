@@ -79,8 +79,9 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
 std::string toJson(const InstanceState& s);
 // fileVersion (optional) receives the "version" the text carried (1 when absent, not an integer, or outside 0..1000). A version below
 // 2 is normalised to 2 in the returned struct, so the next save writes v2; 2 and above are kept as read (newer
-// versions are accepted, as M1). studioConfigFromJson gains the same parameter and the same rule (ConfigStore::load()
-// uses it to rewrite a v1 file, Task 7).
+// versions are accepted, as M1). studioConfigFromJson gains the same parameter and the same rule: ConfigStore::load()
+// loads a v1 file as v2 in memory and leaves the file as it is (a rewrite at load would be a read-modify-write that can
+// race another process's save); the next save writes v2.
 std::optional<InstanceState> instanceStateFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 
 const char* roleName(Role r);                               // "clock", "voice", "cv"

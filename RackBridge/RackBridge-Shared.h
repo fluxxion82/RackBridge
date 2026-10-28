@@ -30,6 +30,9 @@ static const NSInteger kNoCtrlTag = -1;
 // setDevice {name}, setTrimMs {value}, setEs5 {enabled}, restart.
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot
+// No payload: the editor's root view left its superview or its window. The AUv2 closes the editor on it (it has no
+// other close call); VST3 and the APP ignore it (RackBridge::OnMessage).
+static const NSInteger kMsgTagEditorDetached = 12;
 // plug-in -> UI
 static const NSInteger kMsgTagSnapshot = 20;         // {"schema":2, ...}: instance state + bridge status + port table (snapshot_json.h)
 

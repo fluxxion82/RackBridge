@@ -52,7 +52,9 @@
 // (LeaseCurrent), so a command built from them never meets an older or an intermediate lease.
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
-// CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it.
+// CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it. CloseWindow is
+// idempotent (mEditorOpen). VST3 closes through removed(), the APP on WM_DESTROY; the AUv2 has no close call, so
+// the root view's detach (kMsgTagEditorDetached, OnMessage) queues one there.
 
 #include "RackBridge.h"
 #include "IPlug_include_in_plug_src.h"
@@ -223,6 +225,10 @@ RackBridge::RackBridge(const InstanceInfo& info)
 
 RackBridge::~RackBridge()
 {
+  // An editor still open (a host that disposes of the AU before it removes the view) closes here: released, the
+  // controller can no longer forward the view's detach (OnMessage) to this plug-in once it is gone.
+  if (mEditorOpen.load() && [NSThread isMainThread])
+    CloseWindow();
   {
     std::lock_guard<std::mutex> guard(mLifeline->mutex);   // waits for a hop in flight; later hops do nothing
     mLifeline->alive = false;
@@ -459,8 +465,8 @@ void RackBridge::OnIdle()
           mPortsDirty.store(true);
       }
     }
-    // The host names the track through the VST3 channel context or the AU context name (HostTrackName): the label follows every rename while
-    // mLabelFollowsTrack is set (until the user types a label).
+    // The host names the track through the VST3 channel context or the AU context name (HostTrackName): the
+    // label follows every rename while mLabelFollowsTrack is set (until the user types a label).
     const std::string track = truncateLabel(HostTrackName());
     if (!track.empty())
     {
@@ -1359,6 +1365,35 @@ bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pD
     PushSnapshot();
     return true;
   }
+  if (msgTag == kMsgTagEditorDetached)
+  {
+#if defined AU_API
+    // The AUv2 never calls CloseWindow (IPlugAU_view_factory.mm:58-62 returns OpenWindow's view, nothing more), so
+    // the editor closes when its root view leaves its superview or window, as iPlug2's own views do under AU_API
+    // (IPlugWebViewEditorDelegate.mm:77-84; IGraphicsMac_view.mm:1057-1067). Not inside that AppKit call, though:
+    // CloseWindow releases the controller whose view is being removed, so the close runs on a later turn of the
+    // main queue, queued once per open (mCloseQueuedFor) and done only for the open that queued it (mEditorSerial).
+    if (mEditorOpen.load() && mCloseQueuedFor != mEditorSerial)
+    {
+      const uint64_t serial = mEditorSerial;
+      mCloseQueuedFor = serial;
+      const std::shared_ptr<Lifeline> lifeline = mLifeline;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        std::lock_guard<std::mutex> guard(lifeline->mutex);
+        if (!lifeline->alive)
+          return;
+        if (mCloseQueuedFor == serial)
+          mCloseQueuedFor = 0;
+        if (serial != mEditorSerial || !mEditorOpen.load())
+          return;   // reopened since (the new editor stays) or closed already
+        if ([[(RackBridgeViewController*) mViewController view] window] != nil)
+          return;   // the host put the view back in a window: still shown; a later detach queues again
+        CloseWindow();
+      });
+    }
+#endif
+    return true;   // VST3 and the APP close through the host (removed()) and the app (WM_DESTROY)
+  }
   return CocoaEditorDelegate::OnMessage(msgTag, ctrlTag, dataSize, pData);
 }
 
@@ -1522,6 +1557,9 @@ void* RackBridge::OpenWindow(void* pParent)
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];
   mViewController = vc;
+#if defined AU_API
+  ++mEditorSerial;   // a close queued for an earlier open no longer matches (OnMessage, kMsgTagEditorDetached)
+#endif
   // Open before the first vc.view access: that loads the view, and viewDidLoad sends kMsgTagRequestSnapshot, which
   // PushSnapshot would drop while mEditorOpen is false.
   mEditorOpen.store(true);
@@ -1535,6 +1573,10 @@ void* RackBridge::OpenWindow(void* pParent)
 
 void RackBridge::CloseWindow()
 {
+  // Idempotent: the paths that close the editor (VST3 removed(), the APP's WM_DESTROY, the AUv2 detach queued in
+  // OnMessage, the destructor) may meet one that already did; the first releases the controller, the others return.
+  if (!mEditorOpen.load())
+    return;
   id controller = (id) mViewController;   // +1 from OpenWindow's alloc/init
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);

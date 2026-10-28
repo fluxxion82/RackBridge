@@ -46,7 +46,7 @@ public:
   void ProcessMidiMsg(const IMidiMsg& msg) override;
 
   void* OpenWindow(void* pParent) override;
-  void CloseWindow() override;
+  void CloseWindow() override;   // main; idempotent (mEditorOpen). AUv2: queued by the view's detach (OnMessage)
   void OnParentWindowResize(int width, int height) override;
   bool OnHostRequestingSupportedViewConfiguration(int width, int height) override;
   void OnUIOpen() override;
@@ -83,7 +83,7 @@ private:
   void PushSnapshot();                  // main (hops there otherwise): sends kMsgTagSnapshot when an editor is open
   rackbridge::plugin::SnapshotData BuildSnapshot();   // main: the instance, bridge status, config, registry and devices
   std::string SnapshotJson();           // main: snapshotJson(BuildSnapshot()) (snapshot_json.h)
-  std::string HostTrackName() const;    // main; the host's track name (VST3 channel name, AU context name), else ""
+  std::string HostTrackName() const;    // main; the host's track name (VST3 channel name, AUv2 context name), else ""
   // main: a kMsgTagCommand payload. Returns "" when it was a valid command, else why not (commandError).
   std::string HandleCommand(const std::string& json);
   // Under mStateMutex: the mState field a setPort signal id names (clock, run, reset, pitch1-4, gate1-4, velocity,
@@ -138,6 +138,13 @@ private:
   SteadyClock::time_point mLastSnapshotPush{};
   SteadyClock::time_point mLastStatusPoll{};
   SteadyClock::time_point mLastLog{};
+#if defined AU_API
+  // The AUv2 editor close (OnMessage, kMsgTagEditorDetached): OpenWindow numbers each open; a queued close carries
+  // the number of the open it is for and does nothing once another open began; mCloseQueuedFor is the open whose
+  // close is queued (0: none), so a second detach of the same open queues nothing.
+  uint64_t mEditorSerial{0};
+  uint64_t mCloseQueuedFor{0};
+#endif
 
   uint32_t mSettingsSerial{0};
   bool mSettingsDirty{false};                   // settings to push: changed, unacknowledged lease, or a failed push (OnIdle retries)

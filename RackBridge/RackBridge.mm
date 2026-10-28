@@ -42,6 +42,10 @@
 // (Bridge::clockRevision). The rings are not ordered against each other across IO cycles, so the render ring's
 // ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with the latest ClockConfig it
 // drained from our render ring, and a ClockPorts only bootstraps them before the first ClockConfig (io_core.h).
+// Test level (main, PushTestLevel from OnIdle): the Calibrate page's armed output as a raw SetCv (kSetCvRaw: no
+// per-output trim) on the control ring, revision = mClaimRevision, once the "test" claim is that output and the lease
+// is current (LeaseCurrent); re-sent under every new grant. Disarming (testLevel null, setRole, a state load that
+// changes the role, CloseWindow, a new generation) drops "test" from the wants: the pass's shrink zeroes the output.
 // Settings ring (main -> render, PushRoleSettings): RoleSettings with the claimed ports, the filled tables, the
 // generation and mClaimRevision, pushed only on change and only once Bridge::leaseRevision reports the grant
 // (LeaseCurrent), so a command built from them never meets an older or an intermediate lease.
@@ -149,6 +153,22 @@ std::string truncateLabel(std::string s, size_t maxBytes = kMaxLabelBytes)
 std::optional<std::string> portString(const std::optional<PortId>& p)
 {
   return p ? std::optional<std::string>(portName(*p)) : std::nullopt;
+}
+
+// An integer JSON number in [lo, hi] (lo >= 0); nullopt for anything else (a float such as 2.5, a bool, a string).
+std::optional<int> intIn(const json& v, int lo, int hi)
+{
+  if (v.is_number_unsigned())
+  {
+    const uint64_t u = v.get<uint64_t>();
+    return u >= uint64_t(lo) && u <= uint64_t(hi) ? std::optional<int>(int(u)) : std::nullopt;
+  }
+  if (v.is_number_integer())
+  {
+    const int64_t i = v.get<int64_t>();
+    return i >= lo && i <= hi ? std::optional<int>(int(i)) : std::nullopt;
+  }
+  return std::nullopt;
 }
 
 const char* claimError(ClaimResult r)
@@ -407,6 +427,12 @@ void RackBridge::OnIdle()
     if (gen != mSeenGeneration)
     {
       mSeenGeneration = gen;
+      {
+        // The rack restarted at 0 V: an armed test level is released, and the user re-arms it.
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        mTestOut = 0;
+        mTestDirty = false;
+      }
       mPortsDirty.store(true);
       mLastSnapshotPush = {};
     }
@@ -468,6 +494,8 @@ void RackBridge::OnIdle()
     // once the lease in force is current, and only a change.
     if (!portsPass && mSettingsDirty)
       PushRoleSettings();
+    // The armed test level, once the lease covers it (it returns at once while nothing is owed).
+    PushTestLevel();
   }
   if (mEditorOpen.load() && now - mLastSnapshotPush >= kSnapshotInterval)
   {
@@ -603,6 +631,13 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
   ++mClaimRevision;
   mLease.granted(covered, gen, mClaimRevision);
   mSettingsDirty = true;   // the settings carry the new revision: PushRoleSettings pushes them once the grant is reported
+  {
+    // An armed test level is pushed again under the new grant (its SetCv carries the revision). PushLease runs
+    // outside mStateMutex (ApplyPorts), so the test fields take it here.
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mTestOut != 0)
+      mTestDirty = true;
+  }
   return true;
 }
 
@@ -753,6 +788,58 @@ bool RackBridge::PushRoleSettings()
   return true;
 }
 
+bool RackBridge::PushTestLevel()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return true;   // a failed attach is inert
+  Bridge& b = Bridge::shared();
+  // One mStateMutex scope for what we publish (out, volts, dirty) and the wants it is validated with: the AU's state
+  // thread may disarm the level or replace mState between two scopes (LeaseCurrent's comment).
+  int out = 0;
+  double volts = 0;
+  bool dirty = false;
+  std::vector<Held> wanted;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    out = mTestOut;
+    volts = mTestVolts;
+    dirty = mTestDirty;
+    wanted = WantedPorts().ports;
+  }
+  if (!dirty || out == 0)
+    return true;
+  // Published only once the claimed test port is the armed output and the lease in force is current for these
+  // wants: a push against an intermediate grant would go into the ring, be fenced by the renderer and clear the flag
+  // for good, and a push before a refused shrink's retry would reach the output armed before. Until then the flag
+  // stays and OnIdle tries again (the snapshot shows the level as pending).
+  const std::optional<PortId> port = Claimed("test");
+  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(out)} || !LeaseCurrent(wanted))
+    return true;
+  Command c{};
+  c.type = CommandType::SetCv;
+  c.flags = kSetCvRaw;   // the per-output trim must not apply to its own measurement
+  c.instanceId = id;
+  c.generation = b.generation();
+  c.revision = mClaimRevision;
+  c.port = *port;
+  c.value = float(volts / 10.0);   // a fraction of the ±10 V full scale
+  c.slewMs = 0.0;                  // a step
+  if (!b.controlRing(id).push(c))
+  {
+    b.countPushFailure(id);   // the flag stays: OnIdle retries
+    return false;
+  }
+  {
+    // Acknowledges the push and publishes nothing: a level re-armed on another output or disarmed meanwhile is a
+    // new request and keeps its flag.
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mTestOut == out)
+      mTestDirty = false;
+  }
+  return true;
+}
+
 bool RackBridge::PushClockPorts()
 {
   const uint32_t id = mInstanceId.load();
@@ -846,6 +933,10 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
       d.instance.cv[i] = {portString(c.port), cvRangeName(c.range), c.slewMs};
     }
     d.portErrors = mPortErrors;
+    // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
+    // current, the claim refused, the ring full), so the page can always switch it off.
+    if (mTestOut != 0)
+      d.test = plugin::SnapshotData::Test{mTestOut, mTestVolts, mTestDirty};
   }
 
   const bridge::BridgeStatus st = b.status();
@@ -888,8 +979,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.config.es8OutScale = cfg.es8OutScale;
   d.config.es8OutOffset = cfg.es8OutOffset;
   // The render thread's counters (atomics): MIDI events ProcessMidiMsg's ring or a block could not hold and
-  // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused. d.test
-  // stays null until the Calibrate page's test level exists (Task 16).
+  // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused.
   d.producer.overflow = mAssembler.midiOverflow() + mMidiOverflow.load(std::memory_order_relaxed) + mAssembler.overflow();
   d.producer.activeVoices = mAssembler.activeVoices();
   d.producer.settingsPushFailures = mSettingsPushFailures.load(std::memory_order_relaxed);
@@ -946,6 +1036,34 @@ std::string RackBridge::HostTrackName() const
 #endif
 }
 
+std::optional<PortId>* RackBridge::PortSlot(const std::string& signal)
+{
+  if (signal == "clock")
+    return &mState.clock.clockPort;
+  if (signal == "run")
+    return &mState.clock.runPort;
+  if (signal == "reset")
+    return &mState.clock.resetPort;
+  if (signal == "velocity")
+    return &mState.voice.velocityPort;
+  if (signal == "mod")
+    return &mState.voice.modPort;
+  // "<prefix><n>" with n a single digit 1..count, else 0.
+  const auto numbered = [&signal](const std::string& prefix, int count) {
+    if (signal.size() != prefix.size() + 1 || signal.compare(0, prefix.size(), prefix) != 0)
+      return 0;
+    const int n = signal.back() - '0';
+    return n >= 1 && n <= count ? n : 0;
+  };
+  if (const int v = numbered("pitch", VoiceSettings::kMaxVoices))
+    return &mState.voice.slots[size_t(v - 1)].pitchPort;
+  if (const int v = numbered("gate", VoiceSettings::kMaxVoices))
+    return &mState.voice.slots[size_t(v - 1)].gatePort;
+  if (const int i = numbered("cv", CvSettings::kSlots))
+    return &mState.cv.slots[size_t(i - 1)].port;
+  return nullptr;
+}
+
 std::string RackBridge::HandleCommand(const std::string& text)
 {
   const json j = json::parse(text, nullptr, false);
@@ -955,6 +1073,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     return "malformed command: no \"cmd\" string";
   const std::string cmd = j["cmd"].get<std::string>();
   Bridge& b = Bridge::shared();
+  // Every branch validates its whole payload before it changes anything: a refused command changes nothing. Instance
+  // state changes (mState, the test level) happen under mStateMutex and end with mPortsDirty: OnIdle's pass claims,
+  // grants the lease and pushes the settings and the test level from there.
   if (cmd == "setLabel")
   {
     if (!j.contains("label") || !j["label"].is_string())
@@ -974,6 +1095,22 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mState.label = std::move(label);
     mPortsDirty.store(true);
   }
+  else if (cmd == "setRole")
+  {
+    if (!j.contains("role") || !j["role"].is_string())
+      return "setRole: \"role\" must be a string";
+    const std::string name = j["role"].get<std::string>();
+    const std::optional<Role> role = roleFromName(name);
+    if (!role)
+      return "setRole: unknown role \"" + name + "\"";
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mState.role = *role;
+    // A role change releases the test level (design §6): the pass that follows drops "test" from the wants, and its
+    // shrink zeroes the output before the registry frees it.
+    mTestOut = 0;
+    mTestDirty = false;
+    mPortsDirty.store(true);
+  }
   else if (cmd == "setPort")
   {
     if (!j.contains("signal") || !j["signal"].is_string() || !j.contains("port"))
@@ -989,17 +1126,173 @@ std::string RackBridge::HandleCommand(const std::string& text)
     else if (!j["port"].is_null())
       return "setPort: \"port\" must be a string or null";
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (signal == "clock")
-      mState.clock.clockPort = port;
-    else if (signal == "run")
-      mState.clock.runPort = port;
-    else if (signal == "reset")
-      mState.clock.resetPort = port;
-    else
+    // Any signal may be set whatever the active role: the state keeps every role's settings.
+    std::optional<PortId>* slot = PortSlot(signal);
+    if (!slot)
       return "setPort: unknown signal \"" + signal + "\"";
+    // A gate carries 0 or 5 V only (wants.h refuses a loaded state's too; the editor hides those rows).
+    if (port && port->kind == PortKind::Es5Gate && plugin::continuousSignal(signal))
+      return "setPort: " + signal + " needs an ES-8 output";
+    *slot = port;
     mPortsDirty.store(true);
   }
-  else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5")
+  else if (cmd == "setVoice")
+  {
+    // Every key optional; a bad value names its key and changes nothing.
+    std::optional<VoiceMode> mode;
+    std::optional<bool> legato;
+    std::optional<int> voices;
+    std::optional<VelocityRange> velocityRange;
+    std::optional<ModSource> modSource;
+    if (j.contains("mode"))
+    {
+      if (j["mode"].is_string())
+        mode = voiceModeFromName(j["mode"].get<std::string>());
+      if (!mode)
+        return "setVoice: \"mode\" must be \"mono\" or \"poly\"";
+    }
+    if (j.contains("legato"))
+    {
+      if (!j["legato"].is_boolean())
+        return "setVoice: \"legato\" must be a boolean";
+      legato = j["legato"].get<bool>();
+    }
+    if (j.contains("voices"))
+    {
+      voices = intIn(j["voices"], 1, VoiceSettings::kMaxVoices);
+      if (!voices)
+        return "setVoice: \"voices\" must be an integer 1-4";
+    }
+    if (j.contains("velocityRange"))
+    {
+      if (j["velocityRange"].is_string())
+        velocityRange = velocityRangeFromName(j["velocityRange"].get<std::string>());
+      if (!velocityRange)
+        return "setVoice: \"velocityRange\" must be \"5v\" or \"8v\"";
+    }
+    if (j.contains("modSource"))
+    {
+      if (j["modSource"].is_string())
+        modSource = modSourceFromName(j["modSource"].get<std::string>());
+      if (!modSource)
+        return "setVoice: \"modSource\" must be \"modwheel\" or \"aftertouch\"";
+    }
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    VoiceSettings& vs = mState.voice;
+    if (mode)
+      vs.mode = *mode;
+    if (legato)
+      vs.legato = *legato;
+    if (voices)
+      vs.voices = *voices;
+    if (velocityRange)
+      vs.velocityRange = *velocityRange;
+    if (modSource)
+      vs.modSource = *modSource;
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "setTable")
+  {
+    const std::optional<int> voice = j.contains("voice") ? intIn(j["voice"], 1, VoiceSettings::kMaxVoices) : std::nullopt;
+    if (!voice)
+      return "setTable: \"voice\" must be an integer 1-4";
+    if (!j.contains("name") || !j["name"].is_string())
+      return "setTable: \"name\" must be a string";
+    // "" = Linear. A name the library does not list is stored all the same: the voice row shows PushRoleSettings'
+    // load error and the voice plays Linear until the table appears or another is chosen.
+    std::string name = j["name"].get<std::string>();
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mState.voice.slots[size_t(*voice - 1)].table = std::move(name);
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "setCvSlot")
+  {
+    const std::optional<int> slot = j.contains("slot") ? intIn(j["slot"], 1, CvSettings::kSlots) : std::nullopt;
+    if (!slot)
+      return "setCvSlot: \"slot\" must be an integer 1-8";
+    std::optional<CvRangeMode> range;
+    std::optional<double> slewMs;
+    if (j.contains("range"))
+    {
+      if (j["range"].is_string())
+        range = cvRangeFromName(j["range"].get<std::string>());
+      if (!range)
+        return "setCvSlot: \"range\" must be \"pm5\", \"0to5\", \"0to10\" or \"pm10\"";
+    }
+    if (j.contains("slewMs"))
+    {
+      if (!j["slewMs"].is_number())
+        return "setCvSlot: \"slewMs\" must be a number";
+      const double v = j["slewMs"].get<double>();
+      if (!std::isfinite(v))
+        return "setCvSlot: \"slewMs\" must be finite";
+      slewMs = std::clamp(v, 0.0, CvSettings::kMaxSlewMs);
+    }
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    CvSlot& cs = mState.cv.slots[size_t(*slot - 1)];
+    if (range)
+      cs.range = *range;
+    if (slewMs)
+      cs.slewMs = *slewMs;
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "testLevel")
+  {
+    const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
+    if (!out)
+      return "testLevel: \"out\" must be an integer 1-8";
+    if (!j.contains("volts") || (!j["volts"].is_null() && !j["volts"].is_number()))
+      return "testLevel: \"volts\" must be a number or null";
+    std::optional<double> volts;
+    if (j["volts"].is_number())
+    {
+      const double v = j["volts"].get<double>();
+      if (!std::isfinite(v))
+        return "testLevel: \"volts\" must be finite";
+      volts = std::clamp(v, -10.0, 10.0);
+    }
+    // null disarms; a number arms that output (another output re-arms). The pass that follows claims the output as
+    // "test" (role "calibrate") or, disarmed, shrinks the lease, which zeroes it; PushTestLevel (OnIdle) sends the
+    // level once the lease covers it.
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (volts)
+    {
+      mTestOut = *out;
+      mTestVolts = *volts;
+    }
+    else
+      mTestOut = 0;
+    mTestDirty = true;
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "importCalibration" || cmd == "deleteCalibration" || cmd == "rescanCalibrations")
+  {
+    // The library (main-only, like mTables) rescans itself on a successful import or remove, so the next snapshot's
+    // calibrations list is current. The filled tables and the remembered load failures go with the old listing, as
+    // in OpenWindow, and the settings are rebuilt: PushRoleSettings reloads by name and pushes only a change.
+    std::string err;
+    if (cmd == "importCalibration")
+    {
+      if (!j.contains("path") || !j["path"].is_string() || !j.contains("name") || !j["name"].is_string())
+        return "importCalibration: needs \"path\" and \"name\" (strings)";
+      if (!mCalibrations.import(j["path"].get<std::string>(), j["name"].get<std::string>(), err))
+        return "importCalibration: " + err;
+    }
+    else if (cmd == "deleteCalibration")
+    {
+      if (!j.contains("name") || !j["name"].is_string())
+        return "deleteCalibration: \"name\" must be a string";
+      if (!mCalibrations.remove(j["name"].get<std::string>(), err))
+        return "deleteCalibration: " + err;
+    }
+    else if (!mCalibrations.rescan(err))
+      return "rescanCalibrations: " + err;   // the previous listing stays (calibration_library.h)
+    mTables.clear();
+    mTableErrors.clear();
+    mSettingsDirty = true;
+    mPortsDirty.store(true);
+  }
+  else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5" || cmd == "setOutputTrim")
   {
     StudioConfig c = b.config();
     if (cmd == "setDevice")
@@ -1016,6 +1309,20 @@ std::string RackBridge::HandleCommand(const std::string& text)
       if (!std::isfinite(v))
         return "setTrimMs: \"value\" must be finite";
       c.trimMs = std::clamp(v, -StudioConfig::kMaxTrimMs, StudioConfig::kMaxTrimMs);
+    }
+    else if (cmd == "setOutputTrim")
+    {
+      const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
+      if (!out)
+        return "setOutputTrim: \"out\" must be an integer 1-8";
+      if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
+        return "setOutputTrim: \"scale\" and \"offset\" must be numbers";
+      const double scale = j["scale"].get<double>();
+      const double offset = j["offset"].get<double>();
+      if (!std::isfinite(scale) || !std::isfinite(offset))
+        return "setOutputTrim: \"scale\" and \"offset\" must be finite";
+      c.es8OutScale[size_t(*out - 1)] = std::clamp(scale, StudioConfig::kMinScale, StudioConfig::kMaxScale);
+      c.es8OutOffset[size_t(*out - 1)] = std::clamp(offset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset);
     }
     else
     {
@@ -1179,6 +1486,14 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   if (loaded)
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
+    // A preset or an undo that changes the role releases the test level, as setRole does; the pass mPortsDirty runs
+    // drops it from the wants and its shrink zeroes the output. A load that keeps the role keeps the level (if the
+    // new ports use that output, wantedPorts() refuses "test" and the same shrink releases it).
+    if (loaded->role != mState.role)
+    {
+      mTestOut = 0;
+      mTestDirty = false;
+    }
     mState = std::move(*loaded);
     mLabelFollowsTrack = follows;
     mPortErrors.clear();
@@ -1219,6 +1534,16 @@ void RackBridge::CloseWindow()
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);
   [controller release];
+  {
+    // Closing the editor releases the test level: nothing would show it is armed.
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mTestOut != 0)
+    {
+      mTestOut = 0;
+      mTestDirty = false;
+      mPortsDirty.store(true);   // the pass drops "test" from the wants; its shrink zeroes the output
+    }
+  }
 }
 
 void RackBridge::OnParentWindowResize(int width, int height)

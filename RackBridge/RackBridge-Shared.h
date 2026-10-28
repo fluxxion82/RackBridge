@@ -23,7 +23,12 @@ static const NSInteger kNoCtrlTag = -1;
 // Message tags of the UI <-> plug-in bridge. Every payload is UTF-8 JSON: a snapshot carries "schema":2, a
 // command "schema":1 (the command set grows without a schema change).
 // UI -> plug-in
-static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":"setLabel"|"setPort"|"setDevice"|"setTrimMs"|"setEs5"|"restart", ...}
+// kMsgTagCommand's "cmd" and its keys (RackBridge.mm HandleCommand; a refused command shows as the snapshot's
+// commandError): setLabel {label}, setRole {role}, setPort {signal, port|null}, setVoice {mode?, legato?, voices?,
+// velocityRange?, modSource?}, setTable {voice, name}, setCvSlot {slot, range?, slewMs?}, setOutputTrim {out, scale,
+// offset}, testLevel {out, volts|null}, importCalibration {path, name}, deleteCalibration {name}, rescanCalibrations,
+// setDevice {name}, setTrimMs {value}, setEs5 {enabled}, restart.
+static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot
 // plug-in -> UI
 static const NSInteger kMsgTagSnapshot = 20;         // {"schema":2, ...}: instance state + bridge status + port table (snapshot_json.h)

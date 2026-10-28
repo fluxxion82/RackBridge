@@ -86,6 +86,9 @@ private:
   std::string HostTrackName() const;    // main; VST3: the channel name Live gives us, else ""
   // main: a kMsgTagCommand payload. Returns "" when it was a valid command, else why not (commandError).
   std::string HandleCommand(const std::string& json);
+  // Under mStateMutex: the mState field a setPort signal id names (clock, run, reset, pitch1-4, gate1-4, velocity,
+  // mod, cv1-8), whatever the active role; nullptr for any other id.
+  std::optional<rackbridge::PortId>* PortSlot(const std::string& signal);
   void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
 
   // ---- shared between threads ----
@@ -150,8 +153,9 @@ private:
   rackbridge::plugin::LeaseBook mLease;
   bool PushLease(const std::vector<Held>& covered, uint32_t gen);   // main: SetLease with mClaimRevision + 1, recorded in mLease; false on a full ring
   bool LeaseCurrent(const std::vector<Held>& wanted);   // main: mLease.current() with the wants the caller captured, under mStateMutex, in the scope that read what it publishes
-  // The Calibrate page's test level (Task 16 drives them; the wants carry mTestOut from here): the armed output (0 off),
-  // its volts, and whether the push is still owed. Under mStateMutex like mState.
+  // The Calibrate page's test level (testLevel, PushTestLevel; the wants carry mTestOut from here): the armed output
+  // (0 off), its volts, and whether the push is still owed. Under mStateMutex like mState: the AU's state thread
+  // disarms it on a role change (UnserializeState).
   int mTestOut{0};
   double mTestVolts{0};
   bool mTestDirty{false};
@@ -160,6 +164,9 @@ private:
   rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, mTestOut); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it
+  // main (OnIdle): the armed test level as a raw SetCv on the control ring, once the claimed test port is the armed
+  // output and the lease is current for the wants captured with it; false only when the ring refused the push.
+  bool PushTestLevel();
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)

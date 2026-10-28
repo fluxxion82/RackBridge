@@ -6,7 +6,7 @@
 //         setConfig, restart, serviceRestart (polled every OnIdle); status()/config()/devices() take the bridge's
 //         mutex. Some block up to ~600 ms. Main also owns the lease bookkeeping (mLease, mClaimRevision), the
 //         settings push (mSettingsSerial, mSettingsDirty, mLastSettings, mHaveLastSettings: the settings ring's
-//         single producer), the filled tables (mTables) and the calibration library (mCalibrations).
+//         single producer), the filled tables (mTables, mTableErrors) and the calibration library (mCalibrations).
 // render: ProcessMidiMsg (VST3; on the AU the host's MIDI thread calls it) and ProcessBlock. It touches the bridge
 //         through lock-free calls alone: epoch(), cycleStamp() (a bounded seqlock read), renderRing(id).push,
 //         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads. The
@@ -339,6 +339,17 @@ void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
 {
   // The MIDI ring's single producer (RackBridge.h): VST3 render thread, AU the host's MIDI thread. No allocation,
   // no lock; a full ring is counted (the snapshot's producer.overflow).
+  // While the host bypasses us the wrappers keep delivering MIDI but skip ProcessBlock: the AU's
+  // kAudioUnitProperty_BypassEffect (IPlugAU::SetProperty calls SetBypassed; DoMIDIEvent still calls us, the render
+  // callback passes through) and the VST3's kIsBypass parameter (ProcessParameterChanges calls SetBypassed before
+  // ProcessMidiIn in the same process(); ProcessAudio then passes through. An instrument's controller declares no
+  // bypass parameter, so Live never sends it). Queued, those events would pile up in the ring and replay in the
+  // first block after the bypass (gate blips, a 64-command block cut, voices stuck once the ring is full): drop them
+  // here. The ring itself is never discarded on the lift: the lift block's own events play. GetBypassed() is the
+  // plain flag iPlug2's own render paths read on the audio thread; an event queued just before the bypass and not
+  // yet consumed still plays in the lift block.
+  if (GetBypassed())
+    return;
   const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2};
   if (!mMidiRing.push(e))
     mMidiOverflow.fetch_add(1, std::memory_order_relaxed);
@@ -452,8 +463,9 @@ void RackBridge::OnIdle()
       // editor shows the state (bridge.clockActive).
       PushClockPorts();
     }
-    // Settings retry (a pass just ran pushes them itself): the lease was not yet reported, the generation was 0, or
-    // the settings ring was full. PushRoleSettings pushes only once the lease in force is current, and only a change.
+    // Settings retry (a pass just ran pushes them itself): the lease was not yet reported or the settings ring was
+    // full (at generation 0 nothing is owed: the next generation's pass pushes them). PushRoleSettings pushes only
+    // once the lease in force is current, and only a change.
     if (!portsPass && mSettingsDirty)
       PushRoleSettings();
   }
@@ -491,9 +503,10 @@ void RackBridge::OnIdle()
 // (before the registry frees the others, so the renderer has zeroed what we set there and fenced our stragglers
 // before anyone can claim them), the registry work, a SetLease over everything we hold now when the (signal, port)
 // set or the generation changed (a signal moving to a port we already held is a new grant too), the ClockPorts,
-// then the settings, which PushRoleSettings holds until the renderer reports the grant. A failed push returns false
-// and OnIdle retries the whole pass; the lease bookkeeping (mLease) advances only on a successful push, so a retry
-// is idempotent, and LeaseCurrent() stays false until a pass completes for the wants in hand (a shrink refused on
+// then the settings, which PushRoleSettings holds until the renderer reports the grant. A failed SetLease or
+// ClockPorts push returns false and OnIdle retries the whole pass (a failed settings push is retried on its own:
+// mSettingsDirty); the lease bookkeeping (mLease) advances only on a successful push, so a retry is idempotent, and
+// LeaseCurrent() stays false until a pass completes for the wants in hand (a shrink refused on
 // the way to new wants records nothing, so a test level requested for a new output can never go to the port still
 // claimed for the old one: tests/lease_book_test.cpp).
 bool RackBridge::ApplyPorts()
@@ -564,9 +577,12 @@ bool RackBridge::ApplyPorts()
   if (mLease.grantDue(gen))
     if (!PushLease(mLease.claimed(), gen))
       return false;
-  const bool clockOk = PushClockPorts();       // Clock role: its claimed clock/run/reset, stamped mClaimRevision; other roles: flags 0 (frees an entry)
-  const bool settingsOk = PushRoleSettings();  // pushed once the renderer reports the lease (OnIdle retries meanwhile)
-  return clockOk && settingsOk;
+  const bool clockOk = PushClockPorts();   // Clock role: its claimed clock/run/reset, stamped mClaimRevision; other roles: flags 0 (frees an entry)
+  // Pushed once the renderer reports the lease. Its result does not fail the pass: a full settings ring (counted in
+  // mSettingsPushFailures) leaves mSettingsDirty set and OnIdle's settings retry pushes them, where a failed pass
+  // would re-run every tick and re-send ClockPorts (for the Clock role, lowering the entry's gates each time).
+  PushRoleSettings();
+  return clockOk;
 }
 
 bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
@@ -659,7 +675,8 @@ bool RackBridge::PushRoleSettings()
   }
   // The tables, by the names captured above: mTables holds the filled ones (main-only); a miss loads the file
   // (outside mStateMutex: file I/O must not hold up the AU's state thread). A load failure shows on the voice's row
-  // ("table<n>") and the voice plays Linear.
+  // ("table<n>") and the voice plays Linear; mTableErrors remembers it by name, so a missing or unparsable table is
+  // read and parsed once, not on every pass while its error shows (cleared with mTables).
   std::vector<std::pair<std::string, std::string>> tableErrors;
   for (int v = 0; v < VoiceSettings::kMaxVoices; ++v)
   {
@@ -669,12 +686,19 @@ bool RackBridge::PushRoleSettings()
     auto it = mTables.find(name);
     if (it == mTables.end())
     {
+      const auto failed = mTableErrors.find(name);
+      if (failed != mTableErrors.end())
+      {
+        tableErrors.emplace_back("table" + std::to_string(v + 1), failed->second);
+        continue;
+      }
       std::string err;
       if (const auto t = mCalibrations.load(name, err))
         it = mTables.emplace(name, t->filled().cv).first;
       else
       {
         tableErrors.emplace_back("table" + std::to_string(v + 1), err);
+        mTableErrors.emplace(name, std::move(err));
         continue;
       }
     }
@@ -682,6 +706,8 @@ bool RackBridge::PushRoleSettings()
     built.voice[size_t(v)].table = it->second;
   }
   {
+    // A second mStateMutex scope: a state load between the capture above and this write can show the old state's
+    // table errors for one tick (the load sets mPortsDirty; the next pass rebuilds the list from the new state).
     std::lock_guard<std::mutex> lock(mStateMutex);
     // The previous table entries go first, so a retry never duplicates them.
     mPortErrors.erase(std::remove_if(mPortErrors.begin(), mPortErrors.end(),
@@ -691,7 +717,10 @@ bool RackBridge::PushRoleSettings()
   }
   if (built.generation == 0)
   {
-    mSettingsDirty = true;   // nothing to say while the bridge is down; OnIdle re-runs ApplyPorts on the generation change
+    // Nothing to say while the device is stopped, and nothing owed: the generation change sets mPortsDirty, that
+    // pass grants a new lease (PushLease sets mSettingsDirty) and pushes the settings itself. Owing them here would
+    // re-run this (and its table loads) on every OnIdle tick of a stopped device.
+    mSettingsDirty = false;
     return true;
   }
   if (!LeaseCurrent(wanted))
@@ -1164,10 +1193,11 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 void* RackBridge::OpenWindow(void* pParent)
 {
   // Each instance owns its library: rescan here so a table another instance imported shows up (main thread, before
-  // the first snapshot). The filled tables go with it, and the settings are rebuilt: a table missing before may be
-  // there now (PushRoleSettings reloads by name and pushes only a change).
+  // the first snapshot). The filled tables and the remembered load failures go with it, and the settings are
+  // rebuilt: a table missing before may be there now (PushRoleSettings reloads by name and pushes only a change).
   mCalibrations.rescan();
   mTables.clear();
+  mTableErrors.clear();
   mSettingsDirty = true;
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];

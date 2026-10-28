@@ -98,6 +98,20 @@ TEST_CASE("lease book: the wants validated are the ones captured with the settin
   CHECK(b.current(stateB, kGen, rev));                  // ... settings built from B are, even if A was loaded after the capture
 }
 
+TEST_CASE("lease book: a shrink compares (signal, port) pairs, not ports: two signals swapping ports both leave") {
+  // The same two ports stay wanted, but each by the other signal: the renderer must stop driving pitch 1 on out 1
+  // and velocity on out 2 before the registry re-labels the claims, so the lease shrinks to nothing first.
+  LeaseBook b;
+  const std::vector<Held> a = {{"pitch1", out(1)}, {"velocity", out(2)}};
+  const uint32_t rev = pass(b, a, a, kGen, 1);
+  REQUIRE(b.current(a, kGen, rev));
+  const std::vector<Held> w = {{"pitch1", out(2)}, {"velocity", out(1)}};
+  const auto keep = b.shrinkFor(w, kGen);
+  REQUIRE(keep.has_value());
+  CHECK(keep->empty());
+  CHECK(LeaseBook::maskOf(w) == LeaseBook::maskOf(a));   // the port masks alone cannot tell the two apart
+}
+
 TEST_CASE("wants: the Voice role's signals in order; a continuous signal on an ES-5 gate is refused, not wanted") {
   InstanceState s;
   s.role = Role::Voice;

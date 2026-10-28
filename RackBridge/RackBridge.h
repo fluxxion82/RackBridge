@@ -42,7 +42,7 @@ public:
   void OnReset() override;                 // any thread (VST3: setupProcessing, setProcessing(false)): flags a config resend
   void OnActivate(bool active) override;   // main: host (de)activated us -> bridge suspension
   // VST3: render thread, inside process(); AU: the host's MIDI thread (IPlugAU::DoMIDIEvent). Pushes the event on
-  // mMidiRing (the ring's single producer) and nothing else.
+  // mMidiRing (the ring's single producer) and nothing else; drops it while the host bypasses us (GetBypassed()).
   void ProcessMidiMsg(const IMidiMsg& msg) override;
 
   void* OpenWindow(void* pParent) override;
@@ -67,7 +67,8 @@ private:
 
   // Main thread. One pass over the active role's (signal, port) wants: shrink the lease to what we keep, release
   // and claim in the registry, grant the lease over what we hold, then ClockPorts and the settings (the order and
-  // why: RackBridge.mm). false when a push failed (ring full): OnIdle retries the whole pass.
+  // why: RackBridge.mm). false when a SetLease or ClockPorts push failed (ring full): OnIdle retries the whole
+  // pass. A failed settings push does not fail it: mSettingsDirty and OnIdle's settings retry cover it.
   bool ApplyPorts();
   // Main thread. ClockPorts on this instance's control ring: the Clock role's claimed clock, run and reset
   // (Claimed()), other roles flags 0 (frees the clock); revision mClaimRevision. Nothing is pushed while the
@@ -155,6 +156,7 @@ private:
   double mTestVolts{0};
   bool mTestDirty{false};
   std::map<std::string, std::array<float, rackbridge::kTableNotes>> mTables;   // filled tables by name; cleared by import/delete/rescan
+  std::map<std::string, std::string> mTableErrors;   // tables that failed to load, by name -> the error; cleared wherever mTables is
   rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, mTestOut); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it

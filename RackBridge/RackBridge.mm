@@ -397,6 +397,8 @@ void RackBridge::OnIdle()
     mLastSnapshotPush = now;
     PushSnapshot();
   }
+  // Once a second with logging on: the status snapshot, then (editor open) one "editor" line with the view frames
+  // and window geometry. Both go to NSLog and ~/Library/Logs/RackBridge/snapshots.log.
   if (mLogSnapshots && now - mLastLog >= kLogInterval)
   {
     mLastLog = now;
@@ -406,6 +408,17 @@ void RackBridge::OnIdle()
       NSLog(@"RackBridge snapshot %@", [NSString stringWithUTF8String:s.c_str()]);
     }
     appendSnapshotLog(s);
+    // Editor line: the view hierarchy and window geometry as the host left them (main thread only, like OnIdle).
+    if (mEditorOpen.load() && mViewController != nullptr)
+    {
+      @autoreleasepool
+      {
+        // layoutReport returns an autoreleased NSString (ARC is off): copy it out before the pool drains.
+        const std::string report = std::string([[(RackBridgeViewController*) mViewController layoutReport] UTF8String]);
+        NSLog(@"RackBridge editor %s", report.c_str());
+        appendSnapshotLog("editor " + report);
+      }
+    }
   }
 }
 

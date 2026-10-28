@@ -75,4 +75,49 @@ import SwiftUI
   override func onParamChangeUI(_ paramIdx: Int, _ value: Double) {
     state.paramChanged(paramIdx, normalized: value)
   }
+
+  #if os(macOS)
+  /// One line of `key=value` pairs describing the editor's view hierarchy and window, for the diagnostic log.
+  /// Read only: no layout is forced. Main thread.
+  @objc func layoutReport() -> String {
+    func rect(_ r: NSRect) -> String {
+      String(format: "%.1f,%.1f,%.1f,%.1f", Double(r.origin.x), Double(r.origin.y), Double(r.size.width), Double(r.size.height))
+    }
+    func size(_ s: NSSize) -> String {
+      String(format: "%.1f,%.1f", Double(s.width), Double(s.height))
+    }
+    var parts: [String] = []
+    parts.append("view=" + rect(view.frame))
+    parts.append("viewBounds=" + rect(view.bounds))
+    parts.append("viewTAMIC=\(view.translatesAutoresizingMaskIntoConstraints)")
+    parts.append("viewMask=\(view.autoresizingMask.rawValue)")
+    if let hosting = hostingController {
+      parts.append("hosting=" + rect(hosting.view.frame))
+      parts.append("hostingFit=" + size(hosting.view.fittingSize))
+      parts.append("hostingIntrinsic=" + size(hosting.view.intrinsicContentSize))
+      parts.append("hostingSizing=\(hosting.sizingOptions.rawValue)")
+    } else {
+      parts.append("hosting=none")
+    }
+    var current = view.superview
+    var depth = 1
+    while let v = current, depth <= 8 {
+      parts.append("super\(depth)=\(String(describing: type(of: v))):" + rect(v.frame))
+      current = v.superview
+      depth += 1
+    }
+    if let w = view.window {
+      parts.append("window=" + rect(w.frame))
+      parts.append("content=" + rect(w.contentView?.frame ?? .zero))
+      parts.append("styleMask=\(w.styleMask.rawValue)")
+      parts.append("resizable=\(w.styleMask.contains(.resizable))")
+      parts.append("minSize=" + size(w.contentMinSize))
+      parts.append("maxSize=" + size(w.contentMaxSize))
+      parts.append(String(format: "backing=%.1f", Double(w.backingScaleFactor)))
+    } else {
+      parts.append("window=none")
+    }
+    return parts.joined(separator: " ")
+  }
+  #endif
 }

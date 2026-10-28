@@ -6,7 +6,8 @@
 // not from ProcessData::processMode) twice, playing and stopped, back to real time each time, asserts silent outputs, round-trips the state (envelope version 2) and loads
 // edge-case states (an unknown envelope version, version-1 M1 chunks with two parameter doubles, legacy payloads
 // without labelFollowsTrack, a valid envelope with a truncated parameter trailer, a template-format state, random
-// bytes). Run through run_vst3_smoke.sh, which sets
+// bytes), then loads a version-1 Clock set and renders the Voice role with note events (a VST3 event list) and the CV role
+// with a parameter set, silent each time. Run through run_vst3_smoke.sh, which sets
 // RACKBRIDGE_NO_DEVICE=1 and temporary RACKBRIDGE_CONFIG_DIR / RACKBRIDGE_LOCK_DIR: the bridge never opens or
 // enumerates hardware, and its config file and lock stay out of the user's Application Support folder.
 // Nothing here pumps the main run loop, so the plug-in's OnIdle (which would request the hardware) never runs.
@@ -16,6 +17,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include <algorithm>
 #include <array>
@@ -190,7 +192,7 @@ int main(int argc, char** argv) {
   ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid;
   ctx.sampleRate = kRate;
   ctx.tempo = 120.0;
-  auto runBlock = [&]() {
+  auto runBlock = [&](IEventList* events = nullptr) {
     outLeft.fill(1.f);   // the plug-in must overwrite the outputs with silence
     outRight.fill(-1.f);
     ProcessData data{};
@@ -202,6 +204,7 @@ int main(int argc, char** argv) {
     data.numOutputs = 1;
     data.outputs = &out;
     data.processContext = &ctx;
+    data.inputEvents = events;
     CHECK_HOST(processor->process(data) == kResultOk);
     CHECK_HOST(std::all_of(outLeft.begin(), outLeft.end(), [](float v) { return v == 0.f; }));
     CHECK_HOST(std::all_of(outRight.begin(), outRight.end(), [](float v) { return v == 0.f; }));
@@ -462,6 +465,88 @@ int main(int argc, char** argv) {
       component->setState(&noise);
       expectDefaults();
     }
+  }
+
+  // The roles' render paths. A version-1 set (M1: the two doubles, the M1 JSON) keeps its label and ports and saves
+  // as version 2; the parameters added in v2 read their defaults.
+  {
+    setPlain(2, -2.0);   // Voice: Octave away from its default
+    Stream v1 = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Clock A\",\"clock\":{\"clockPort\":\"es5.gate1\",\"runPort\":null,\"resetPort\":null}}");
+    CHECK_HOST(component->setState(&v1) == kResultOk);
+    const Stream s = stateOf(component);
+    CHECK_HOST(s.bytes[0] == 2);
+    CHECK_HOST(contains(s.bytes, "\"label\":\"Clock A\""));
+    CHECK_HOST(contains(s.bytes, "\"clockPort\":\"es5.gate1\""));
+    CHECK_HOST(std::abs(plainOf(2) - defaults[2]) < 1e-6);
+  }
+  // Version-2 envelopes: the payload, the 13 defaults, the wrapper's bypass word.
+  auto envelope2 = [&](const std::string& payload) {
+    Stream s;
+    const uint8 version = 2;
+    const int32 len = (int32)payload.size();
+    s.write((void*)&version, 1);
+    s.write((void*)&len, 4);
+    s.write((void*)payload.data(), len);
+    s.write((void*)defaults, (int32)sizeof defaults);
+    const int32 bypass = 0;
+    s.write((void*)&bypass, 4);
+    s.pos = 0;
+    return s;
+  };
+  // The Voice role with MIDI in: a note on (channel 0, note 72, velocity 100) at offset 10 and its note off at 300 in
+  // every block, through the VST3 event list (iPlug2 hands them to ProcessMidiMsg, which feeds the MIDI ring). With
+  // RACKBRIDGE_NO_DEVICE=1 the generation is 0, so the producers push nothing: the outputs stay silent.
+  struct NoteEvents : IEventList {
+    HOST_UNKNOWN
+    int32 PLUGIN_API getEventCount() override { return 2; }
+    tresult PLUGIN_API getEvent(int32 index, Event& e) override {
+      if (index < 0 || index > 1) return kResultFalse;
+      e = Event{};
+      e.busIndex = 0;
+      e.ppqPosition = 0;
+      e.flags = 0;
+      if (index == 0) {
+        e.sampleOffset = 10;
+        e.type = Event::kNoteOnEvent;
+        e.noteOn.channel = 0;
+        e.noteOn.pitch = 72;
+        e.noteOn.velocity = 100.f / 127.f;
+        e.noteOn.noteId = -1;
+      } else {
+        e.sampleOffset = 300;
+        e.type = Event::kNoteOffEvent;
+        e.noteOff.channel = 0;
+        e.noteOff.pitch = 72;
+        e.noteOff.velocity = 0.f;
+        e.noteOff.noteId = -1;
+      }
+      return kResultOk;
+    }
+    tresult PLUGIN_API addEvent(Event&) override { return kResultFalse; }
+  } notes;
+  {
+    Stream voice = envelope2(
+        "{\"version\":2,\"role\":\"voice\",\"label\":\"Keys\",\"voice\":{\"voices\":1,\"mode\":\"mono\",\"slots\":"
+        "[{\"pitchPort\":\"es8.out1\",\"gatePort\":\"es5.gate1\",\"table\":\"\"}],\"velocityPort\":\"es8.out2\"}}");
+    CHECK_HOST(component->setState(&voice) == kResultOk);
+    const Stream s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"role\":\"voice\""));
+    CHECK_HOST(contains(s.bytes, "\"pitchPort\":\"es8.out1\""));
+    ctx.state |= ProcessContext::kPlaying;
+    for (int block = 0; block < 8; ++block) runBlock(&notes);
+  }
+  // The CV role: CV 1 on es8.out3 at 75 %.
+  {
+    Stream cv = envelope2(
+        "{\"version\":2,\"role\":\"cv\",\"label\":\"Mod\",\"cv\":{\"slots\":[{\"port\":\"es8.out3\",\"range\":\"0to5\",\"slewMs\":5}]}}");
+    CHECK_HOST(component->setState(&cv) == kResultOk);
+    const Stream s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"role\":\"cv\""));
+    CHECK_HOST(contains(s.bytes, "\"port\":\"es8.out3\""));
+    setPlain(5, 75.0);   // CV 1
+    CHECK_HOST(std::abs(plainOf(5) - 75.0) < 1e-6);
+    for (int block = 0; block < 8; ++block) runBlock();
+    ctx.state &= ~ProcessContext::kPlaying;
   }
 
   runBlock();   // still renders silence after the state loads

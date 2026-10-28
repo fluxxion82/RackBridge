@@ -9,8 +9,9 @@
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
-#   scripts/check.sh --plugin   ... plus the snapshot golden test, the Xcode schemes macOS-VST3, macOS-APP and
-#                               macOS-AUv2 (no signing), the VST3 smoke test, then auval on the installed AU
+#   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's tests, the Xcode schemes
+#                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
+#                               on the installed AU
 #                               (section 5a; skipped only when auval is missing)
 #   scripts/check.sh --all      everything
 # Flags combine; section 1 always runs first. Sections whose sources do not exist yet (engine/CMakeLists.txt,
@@ -212,6 +213,7 @@ plugin_builds() {
         return 1
     fi
     snapshot_golden || return 1
+    lease_book || return 1
     plugin_scheme macOS-VST3 || return 1
     plugin_scheme macOS-APP || return 1
     plugin_scheme macOS-AUv2 || return 1
@@ -222,6 +224,12 @@ plugin_builds() {
 # write exactly the fixture bytes the Swift decoder's tests read. Plain clang++, no Xcode or bridge needed.
 snapshot_golden() {
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_snapshot_golden.sh || return 1
+}
+
+# The plug-in's lease bookkeeping and wants (RackBridge/tests/run_lease_book.sh): lease_book.h and wants.h are pure,
+# so their doctest compiles with plain clang++, no Xcode or bridge needed.
+lease_book() {
+    step "$DEFAULT_TIMEOUT" RackBridge/tests/run_lease_book.sh || return 1
 }
 
 # The VST3 smoke test (RackBridge/tests/run_vst3_smoke.sh) against the bundle the macOS-VST3 scheme just installed

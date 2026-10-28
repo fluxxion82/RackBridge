@@ -1,0 +1,132 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest/doctest.h"
+#include "lease_book.h"
+#include "wants.h"
+
+using rackbridge::InstanceState;
+using rackbridge::PortId;
+using rackbridge::PortKind;
+using rackbridge::Role;
+using rackbridge::plugin::LeaseBook;
+using rackbridge::plugin::Wants;
+using rackbridge::plugin::wantedPorts;
+using Held = LeaseBook::Held;
+using Errors = std::vector<std::pair<std::string, std::string>>;
+
+namespace {
+PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+PortId gate(int i) { return {PortKind::Es5Gate, uint8_t(i)}; }
+constexpr uint32_t kGen = 3;
+
+// One ApplyPorts pass whose pushes all succeed, as the plug-in drives the book: shrink, registry, grant. Returns the revision.
+uint32_t pass(LeaseBook& b, const std::vector<Held>& wanted, const std::vector<Held>& claimed, uint32_t gen, uint32_t revision) {
+  if (const auto keep = b.shrinkFor(wanted, gen)) b.granted(*keep, gen, ++revision);
+  b.applied(wanted, claimed);
+  if (b.grantDue(gen)) b.granted(claimed, gen, ++revision);
+  return revision;
+}
+}  // namespace
+
+TEST_CASE("lease book: a complete pass is current once the renderer reports its grant") {
+  LeaseBook b;
+  const std::vector<Held> w = {{"pitch1", out(1)}, {"gate1", gate(1)}};
+  CHECK_FALSE(b.current(w, kGen, 0));
+  CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // no lease yet: nothing to shrink
+  b.applied(w, w);
+  CHECK(b.grantDue(kGen));
+  b.granted(w, kGen, 2);                                 // mClaimRevision starts at 1 (Task 13): the first grant is 2
+  CHECK_FALSE(b.current(w, kGen, 1));                    // the renderer still reports the previous revision
+  CHECK(b.current(w, kGen, 2));
+  CHECK(LeaseBook::maskOf(w) == 0x0101);
+  CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // the same wants again: nothing leaves ...
+  CHECK_FALSE(b.grantDue(kGen));                         // ... and no grant is due
+}
+
+TEST_CASE("lease book: a shrink the ring refused leaves the book as it was: the new wants are not current") {
+  LeaseBook b;
+  const std::vector<Held> a = {{"test", out(1)}};
+  const uint32_t rev = pass(b, a, a, kGen, 1);
+  REQUIRE(b.current(a, kGen, rev));
+  const std::vector<Held> t2 = {{"test", out(2)}};       // the user re-arms the test level on out 2
+  const auto keep = b.shrinkFor(t2, kGen);
+  REQUIRE(keep.has_value());
+  CHECK(keep->empty());                                  // out 1 leaves
+  // The SetLease push failed: ApplyPorts returns before applied(); the book records nothing ...
+  CHECK(b.claimed() == a);
+  CHECK_FALSE(b.current(t2, kGen, rev));                 // ... so a level meant for out 2 cannot be sent to out 1, the port still claimed
+  CHECK(b.current(a, kGen, rev));                        // (the plug-in asks with the wants it has now, never the old ones)
+}
+
+TEST_CASE("lease book: the final grant refused leaves claimed and leased apart until the retry lands") {
+  LeaseBook b;
+  const std::vector<Held> a = {{"pitch1", out(1)}, {"gate1", gate(1)}};
+  uint32_t rev = pass(b, a, a, kGen, 1);
+  const std::vector<Held> w = {{"pitch1", out(3)}, {"gate1", gate(1)}};   // pitch 1 moves to out 3
+  const auto keep = b.shrinkFor(w, kGen);
+  REQUIRE(keep.has_value());
+  CHECK(*keep == std::vector<Held>{{"gate1", gate(1)}});
+  b.granted(*keep, kGen, ++rev);                         // the shrink went through and the renderer reports it ...
+  b.applied(w, w);                                       // ... the registry gave us out 3 ...
+  CHECK(b.grantDue(kGen));                               // ... and the final grant's push failed: nothing recorded
+  CHECK_FALSE(b.current(w, kGen, rev));                  // claimed != leased: no settings against the shrunk grant
+  b.granted(w, kGen, ++rev);                             // the retry
+  CHECK_FALSE(b.current(w, kGen, rev - 1));
+  CHECK(b.current(w, kGen, rev));
+}
+
+TEST_CASE("lease book: a refused claim does not block publication; a generation change needs a new grant") {
+  LeaseBook b;
+  const std::vector<Held> w = {{"pitch1", out(1)}, {"gate1", gate(1)}};
+  const std::vector<Held> got = {{"gate1", gate(1)}};    // out 1 was taken: the error shows on the page, the gate plays
+  const uint32_t rev = pass(b, w, got, kGen, 1);
+  CHECK(b.current(w, kGen, rev));                        // the lease covers what we hold
+  CHECK_FALSE(b.current(w, kGen + 1, rev));              // a restart: the renderer forgot the grant
+  CHECK_FALSE(b.shrinkFor(w, kGen + 1).has_value());    // no lease under the new generation: nothing to shrink
+  b.applied(w, w);
+  CHECK(b.grantDue(kGen + 1));
+}
+
+TEST_CASE("lease book: the wants validated are the ones captured with the settings, not the state's wants now") {
+  // PushRoleSettings builds its settings and captures WantedPorts().ports in one mStateMutex scope and hands those
+  // wants to LeaseCurrent(): the AU's state thread may replace mState between two scopes (and restore it), so a
+  // re-read would validate state B's wants for settings built from state A.
+  LeaseBook b;
+  const std::vector<Held> stateB = {{"cv1", out(2)}};   // the pass that completed: CV 1 on out 2
+  const uint32_t rev = pass(b, stateB, stateB, kGen, 1);
+  const std::vector<Held> stateA = {{"cv1", out(1)}};   // a state loaded meanwhile: CV 1 on out 1 with another range
+  CHECK_FALSE(b.current(stateA, kGen, rev));            // settings built from A are not published against B's grant ...
+  CHECK(b.current(stateB, kGen, rev));                  // ... settings built from B are, even if A was loaded after the capture
+}
+
+TEST_CASE("wants: the Voice role's signals in order; a continuous signal on an ES-5 gate is refused, not wanted") {
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.voices = 2;
+  s.voice.slots[0].pitchPort = out(1); s.voice.slots[0].gatePort = gate(1);
+  s.voice.slots[1].pitchPort = gate(2);                    // a loaded state may carry this; setPort refuses it at the source
+  s.voice.slots[1].gatePort = out(4);                      // a gate on an ES-8 output is fine
+  s.voice.slots[2].pitchPort = out(5);                     // voice 3: not active with voices == 2
+  s.voice.velocityPort = out(2);
+  s.voice.modPort = gate(3);
+  const Wants w = wantedPorts(s, 0);
+  CHECK(w.ports == std::vector<Held>{{"pitch1", out(1)}, {"gate1", gate(1)}, {"gate2", out(4)}, {"velocity", out(2)}});
+  CHECK(w.errors == Errors{{"pitch2", "needs an ES-8 output"}, {"mod", "needs an ES-8 output"}});
+}
+
+TEST_CASE("wants: a port wanted twice fails the later signal; the test level is appended; Clock and CV roles; pure") {
+  InstanceState s;
+  s.role = Role::Clock;
+  s.clock.clockPort = gate(1); s.clock.runPort = gate(1); s.clock.resetPort = out(7);
+  Wants w = wantedPorts(s, 6);
+  CHECK(w.ports == std::vector<Held>{{"clock", gate(1)}, {"reset", out(7)}, {"test", out(6)}});
+  CHECK(w.errors == Errors{{"run", "same port as clock"}});
+  s.role = Role::Cv;
+  s.cv.slots[0].port = out(8); s.cv.slots[7].port = out(3);
+  w = wantedPorts(s, 3);                                   // the test level on a port the role uses: the test fails, the role keeps it
+  CHECK(w.ports == std::vector<Held>{{"cv1", out(8)}, {"cv8", out(3)}});
+  CHECK(w.errors == Errors{{"test", "same port as cv8"}});
+  CHECK(wantedPorts(s, 0).ports == std::vector<Held>{{"cv1", out(8)}, {"cv8", out(3)}});
+  CHECK(wantedPorts(s, 0).errors.empty());
+  CHECK(wantedPorts(s, 3).ports == w.ports);              // pure: the same answer every time, nothing accumulates
+  CHECK(wantedPorts(s, 3).errors == w.errors);
+}

@@ -4,13 +4,20 @@
 //         OpenWindow/CloseWindow, PushSnapshot. Every blocking bridge call lives here: Bridge::shared() (first
 //         call in the constructor: file I/O, HAL enumeration), attach, requestHardware, detach, withRegistry,
 //         setConfig, restart, serviceRestart (polled every OnIdle); status()/config()/devices() take the bridge's
-//         mutex. Some block up to ~600 ms.
-// render: ProcessBlock only. It touches the bridge through lock-free calls alone: epoch(), cycleStamp() (a
-//         bounded seqlock read), renderRing(id).push, countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's
-//         parameter and transport reads. The per-block logic (cycle offset, which commands) is
-//         bridge::BlockProducer, a pure unit tested in bridge/.
+//         mutex. Some block up to ~600 ms. Main also owns the lease bookkeeping (mLease, mClaimRevision), the
+//         settings push (mSettingsSerial, mSettingsDirty, mLastSettings, mHaveLastSettings: the settings ring's
+//         single producer), the filled tables (mTables) and the calibration library (mCalibrations).
+// render: ProcessMidiMsg (VST3; on the AU the host's MIDI thread calls it) and ProcessBlock. It touches the bridge
+//         through lock-free calls alone: epoch(), cycleStamp() (a bounded seqlock read), renderRing(id).push,
+//         countPushFailure, setSuspended, hostNanosNow(); plus iPlug2's parameter and transport reads. The
+//         per-block logic is two pure units tested in bridge/: bridge::BlockProducer (cycle offset, Transport and
+//         ClockConfig) and bridge::BlockAssembler (mAssembler: the settings ring's single consumer, the MIDI ring's
+//         single consumer, the Voice and CV producers, the Silence after a lift). ProcessMidiMsg is the MIDI
+//         ring's single producer and touches nothing else (mMidiRing, mMidiOverflow); RackBridge never calls
+//         iPlug2's UI-side MIDI entry points, so the AU's render-thread replay of editor MIDI stays empty.
 // state:  SerializeState / UnserializeState may run on a host state thread (AU); they take mStateMutex only and
-//         leave the bridge work to OnIdle through mPortsDirty.
+//         leave the bridge work to OnIdle through mPortsDirty. mStateMutex guards mState, mLabelFollowsTrack,
+//         mPortErrors and the test level (mTestOut, mTestVolts, mTestDirty); nothing reads or writes them without it.
 // OnReset may run on any thread (VST3 setupProcessing, setProcessing(false), possibly the audio thread): it only
 // raises mResetPending, which ProcessBlock consumes first thing (cycle offset and identity cleared, ClockConfig resent), so the
 // render-only fields have a single writer.
@@ -25,13 +32,19 @@
 // applies a ClockConfig when it drains it (io_core.h). Nothing is pushed while the generation is 0. A configuration counts as
 // sent for a generation only after a successful push; a failed push is counted (countPushFailure) and retried
 // (next block / next OnIdle).
+// After them the assembler (BlockAssembler) adds the Voice and CV roles' SetCv/SetGate, stamped with the revision of
+// the settings they were built from, and the Silence owed after a lift or a refused voice command.
 // Instance id 0 (a failed attach, or a destructor in progress) is inert everywhere: no ring, no flag, no claim.
-// Control ring (main, ApplyPorts/PushClockPorts): ClockPorts with the ports this instance holds in the registry,
-// the current rate/pulse width and revision = mClaimRevision; OnIdle re-sends it until the renderer reports that
-// revision for our clock entry (Bridge::clockRevision). The rings are not ordered against each other across IO
-// cycles, so the render ring's ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with
-// the latest ClockConfig it drained from our render ring, and a ClockPorts only bootstraps them before the first
-// ClockConfig (io_core.h).
+// Control ring (main, ApplyPorts/PushLease/PushClockPorts): SetLease (the (signal, port) pairs this instance may
+// drive, revision mClaimRevision + 1 per grant: a shrink before the registry frees ports, a grant over what we hold
+// after), then ClockPorts with the Clock role's claimed ports, the current rate/pulse width and revision =
+// mClaimRevision; OnIdle re-sends it until the renderer reports that revision for our clock entry
+// (Bridge::clockRevision). The rings are not ordered against each other across IO cycles, so the render ring's
+// ClockConfig is authoritative: the io core replaces a ClockPorts' rate and width with the latest ClockConfig it
+// drained from our render ring, and a ClockPorts only bootstraps them before the first ClockConfig (io_core.h).
+// Settings ring (main -> render, PushRoleSettings): RoleSettings with the claimed ports, the filled tables, the
+// generation and mClaimRevision, pushed only on change and only once Bridge::leaseRevision reports the grant
+// (LeaseCurrent), so a command built from them never meets an older or an intermediate lease.
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it.
@@ -165,7 +178,10 @@ RackBridge::RackBridge(const InstanceInfo& info)
     GetParam(kParamCv1 + i)->InitDouble(("CV " + std::to_string(i + 1)).c_str(), 0.0, 0.0, 100.0, 0.1, "%");
   MakeDefaultPreset();
 
-  mState.label = kDefaultLabel;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);   // no other thread yet; taken anyway: every mState access is under it
+    mState.label = kDefaultLabel;
+  }
   // Snapshot logging (one line a second from OnIdle: NSLog, and ~/Library/Logs/RackBridge/snapshots.log): on with
   // RACKBRIDGE_LOG in the environment, or with an (empty) file <config dir>/log-snapshots. The file works where the
   // host's environment cannot be set (Live launched from the Finder). Both are read once, here: instances loaded
@@ -236,13 +252,17 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // flags seq_cst the deactivation always wins (the ordering argument is in suspension_gate.h). So the clock resumes
   // on the first real-time block after an activation, a bypass or an export (VST3: activation; AU:
   // kAudioUnitProperty_OfflineRender, no activation), before the producer builds this block's commands: a
-  // re-activation while Live keeps playing (buffer size, sample rate) holds no Transport.
+  // re-activation while Live keeps playing (buffer size, sample rate) holds no Transport. A lifted block also has the
+  // assembler push a Silence first (block_assembler.h): a gate pushed before the suspension and still pending is
+  // dropped in ring order before this block's commands.
+  bool lifted = false;
   switch (mGate.onBlock(in.offline))
   {
     case bridge::SuspensionGate::Action::Suspend:
       b.setSuspended(id, true);
       break;
     case bridge::SuspensionGate::Action::Lift:
+      lifted = true;
       b.setSuspended(id, false);
       if (!mGate.active())
         b.setSuspended(id, true);
@@ -279,8 +299,8 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
 
   const bridge::BlockOutput out = mProducer.process(in);
   mLastCycleOffset.store(out.cycleOffset, std::memory_order_relaxed);
-  if (out.count == 0)
-    return;   // offline or generation 0: the io thread would drop anything we push
+  // out.count is 0 offline or at generation 0 (the io thread would drop anything we push). No early return: the
+  // role producers below run every block, so they forget their notes across an export or a stopped device.
   bridge::RenderRing& ring = b.renderRing(id);
   for (int i = 0; i < out.count; ++i)
   {
@@ -292,6 +312,36 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     else
       b.countPushFailure(id);
   }
+
+  // The Voice and CV roles (block_assembler.h, tested in bridge/): the newest RoleSettings from mSettingsRing, this
+  // block's MIDI from mMidiRing (bounded, sorted by offset), both producers, a Silence first when owed, the commands
+  // on the render ring after the BlockProducer's. Octave, fine, bend range and the CV values are this block's
+  // parameter reads (the state loader refuses a non-finite double, so Int() is defined).
+  bridge::BlockAssembler::Input ain;
+  ain.instanceId = id;
+  ain.generation = ep.generation;
+  ain.hostNanos = in.hostNanos;
+  ain.cycleOffset = out.cycleOffset;
+  ain.offline = in.offline;
+  ain.resetPending = in.resetPending;
+  ain.lifted = lifted;
+  ain.octave = GetParam(kParamOctave)->Int();
+  ain.fineCents = GetParam(kParamFine)->Value();
+  ain.bendRange = GetParam(kParamBendRange)->Value();
+  for (int i = 0; i < CvSettings::kSlots; ++i)
+    ain.cvValues[size_t(i)] = GetParam(int(kParamCv1) + i)->Value() / 100.0;
+  const bridge::BlockAssembler::Result ar = mAssembler.process(ain, mSettingsRing, mMidiRing, ring);
+  for (int i = 0; i < ar.failed; ++i)
+    b.countPushFailure(id);
+}
+
+void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
+{
+  // The MIDI ring's single producer (RackBridge.h): VST3 render thread, AU the host's MIDI thread. No allocation,
+  // no lock; a full ring is counted (the snapshot's producer.overflow).
+  const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2};
+  if (!mMidiRing.push(e))
+    mMidiOverflow.fetch_add(1, std::memory_order_relaxed);
 }
 
 void RackBridge::OnReset()
@@ -383,7 +433,8 @@ void RackBridge::OnIdle()
         mPortsDirty.store(true);   // the registry shows the label
       }
     }
-    if (mPortsDirty.exchange(false))
+    const bool portsPass = mPortsDirty.exchange(false);
+    if (portsPass)
     {
       if (!ApplyPorts())
         mPortsDirty.store(true);
@@ -401,6 +452,10 @@ void RackBridge::OnIdle()
       // editor shows the state (bridge.clockActive).
       PushClockPorts();
     }
+    // Settings retry (a pass just ran pushes them itself): the lease was not yet reported, the generation was 0, or
+    // the settings ring was full. PushRoleSettings pushes only once the lease in force is current, and only a change.
+    if (!portsPass && mSettingsDirty)
+      PushRoleSettings();
   }
   if (mEditorOpen.load() && now - mLastSnapshotPush >= kSnapshotInterval)
   {
@@ -432,69 +487,241 @@ void RackBridge::OnIdle()
   }
 }
 
+// The order on the control ring, for one pass: a SetLease that shrinks the lease to the (signal, port) pairs we keep
+// (before the registry frees the others, so the renderer has zeroed what we set there and fenced our stragglers
+// before anyone can claim them), the registry work, a SetLease over everything we hold now when the (signal, port)
+// set or the generation changed (a signal moving to a port we already held is a new grant too), the ClockPorts,
+// then the settings, which PushRoleSettings holds until the renderer reports the grant. A failed push returns false
+// and OnIdle retries the whole pass; the lease bookkeeping (mLease) advances only on a successful push, so a retry
+// is idempotent, and LeaseCurrent() stays false until a pass completes for the wants in hand (a shrink refused on
+// the way to new wants records nothing, so a test level requested for a new output can never go to the port still
+// claimed for the old one: tests/lease_book_test.cpp).
 bool RackBridge::ApplyPorts()
 {
   const uint32_t id = mInstanceId.load();
   if (id == 0)
     return true;
   Bridge& b = Bridge::shared();
+  const uint32_t gen = b.generation();
+  std::vector<Held> want;
+  std::vector<std::pair<std::string, std::string>> errors;   // published under mStateMutex once the pass is through the registry
+  std::string label, role;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mPortErrors.clear();
-    Ports want = {mState.clock.clockPort, mState.clock.runPort, mState.clock.resetPort};
-    // A failed port stays in the instance state: it is not claimed and not sent, its error is shown, and the next
-    // ApplyPorts tries it again (a change of status().instances or evictions, a new generation, a state load or a
-    // command marks the ports dirty).
-    auto fail = [&](int i, std::string reason) {
-      mPortErrors.emplace_back(kSignals[i], std::move(reason));
-      want[size_t(i)].reset();
-    };
-    for (int i = 1; i < 3; ++i)
-      for (int j = 0; j < i; ++j)
-        if (want[size_t(i)] && want[size_t(j)] && *want[size_t(i)] == *want[size_t(j)])
-        {
-          fail(i, std::string("same port as ") + kSignals[j]);
-          break;
-        }
-    const std::string label = mState.label;
-    b.withRegistry([&](PortRegistry& reg) {
-      // Release only the ports this instance holds and no longer wants, then claim the wanted ones (a re-claim of
-      // an unchanged port changes nothing). So an ApplyPorts that changes nothing leaves the registry revision
-      // alone, and two waiting instances cannot wake each other for ever.
-      for (const PortId p : allPorts())
-      {
-        const auto o = reg.owner(p);
-        if (!o || o->instanceId != id)
-          continue;
-        const bool wanted = std::any_of(want.begin(), want.end(), [&](const auto& w) { return w && *w == p; });
-        if (!wanted)
-          reg.release(p, id);
-      }
-      for (int i = 0; i < 3; ++i)
-      {
-        if (!want[size_t(i)])
-          continue;
-        const PortId p = *want[size_t(i)];
-        const ClaimResult r = reg.claim(p, Claim{id, label, "clock", kSignals[i]});
-        if (r == ClaimResult::Ok)
-          continue;
-        std::string reason = claimError(r);
-        if (r == ClaimResult::Taken)
-          if (const auto o = reg.owner(p))
-            reason = "taken by " + o->label + " (" + o->signal + ")";
-        if (r == ClaimResult::Reserved)
-          reason = reg.reservedReason(p).value_or("reserved");
-        fail(i, reason);
-      }
-      mAppliedRegistryRevision = reg.revision();   // under the bridge mutex: includes our own changes above
-    });
-    // Every port change is a new claim with a new revision: the renderer refuses a colliding ClockPorts and leaves
-    // the sender's entry at its old revision, so clockRevision(id) != mClaimRevision until a retry lands.
-    if (want != mClaimed)
-      ++mClaimRevision;
-    mClaimed = want;
+    plugin::Wants w = WantedPorts();   // pure (wants.h): the role's (signal, port) pairs in signal order; duplicates and ES-5 levels already refused
+    want = std::move(w.ports);         // recorded as is in mLease: the publishers compare the WantedPorts().ports they capture against it
+    errors = std::move(w.errors);
+    label = mState.label;
+    role = roleName(mState.role);
   }
-  return PushClockPorts();
+  // 1. Shrink the lease to what we hold and still want (by signal and port), before the registry frees the rest. A
+  //    refused push returns with nothing recorded: the wants in hand differ from the ones mLease applied, so
+  //    LeaseCurrent() is false until the retry completes a pass.
+  if (const auto keep = mLease.shrinkFor(want, gen))
+    if (!PushLease(*keep, gen))
+      return false;   // mPortErrors keeps the previous pass's list until a pass gets through the registry
+  // 2. The registry: release what we hold and no longer want, claim what we want (a re-claim of an unchanged port
+  //    changes nothing, so a pass that changes nothing leaves the registry revision alone and two waiting instances
+  //    cannot wake each other for ever). Outside mStateMutex (M1 held it across the registry): the AU's state thread
+  //    may take the mutex and clear mPortErrors meanwhile, so nothing here touches the member; the errors are
+  //    collected locally and published under the mutex below. A failed port stays in the instance state: it is not
+  //    claimed, its error is shown, and the next pass tries it again.
+  std::vector<Held> claimed;
+  b.withRegistry([&](PortRegistry& reg) {
+    for (const PortId p : allPorts())
+    {
+      const auto o = reg.owner(p);
+      if (!o || o->instanceId != id)
+        continue;
+      const bool wanted = std::any_of(want.begin(), want.end(), [&](const Held& h) { return h.second == p; });
+      if (!wanted)
+        reg.release(p, id);
+    }
+    for (const auto& [signal, p] : want)
+    {
+      const ClaimResult r = reg.claim(p, Claim{id, label, signal == "test" ? std::string("calibrate") : role, signal});
+      if (r == ClaimResult::Ok)
+      {
+        claimed.push_back({signal, p});
+        continue;
+      }
+      std::string reason = claimError(r);
+      if (r == ClaimResult::Taken)
+        if (const auto o = reg.owner(p))
+          reason = "taken by " + o->label + " (" + o->signal + ")";
+      if (r == ClaimResult::Reserved)
+        reason = reg.reservedReason(p).value_or("reserved");
+      errors.emplace_back(signal, reason);
+    }
+    mAppliedRegistryRevision = reg.revision();   // under the bridge mutex: includes our own changes above
+  });
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mPortErrors = std::move(errors);   // the wants' refusals and the registry's, once per pass (PushRoleSettings adds the table errors)
+  }
+  mLease.applied(want, std::move(claimed));
+  // 3. The lease over what we hold now: a new grant when the pairs or the generation changed.
+  if (mLease.grantDue(gen))
+    if (!PushLease(mLease.claimed(), gen))
+      return false;
+  const bool clockOk = PushClockPorts();       // Clock role: its claimed clock/run/reset, stamped mClaimRevision; other roles: flags 0 (frees an entry)
+  const bool settingsOk = PushRoleSettings();  // pushed once the renderer reports the lease (OnIdle retries meanwhile)
+  return clockOk && settingsOk;
+}
+
+bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
+{
+  const uint32_t id = mInstanceId.load();
+  Bridge& b = Bridge::shared();
+  Command c{};
+  c.type = CommandType::SetLease;
+  c.instanceId = id;
+  c.generation = gen;
+  c.portMask = plugin::LeaseBook::maskOf(covered);
+  c.revision = mClaimRevision + 1;
+  if (!b.controlRing(id).push(c))
+  {
+    b.countPushFailure(id);
+    return false;
+  }
+  ++mClaimRevision;
+  mLease.granted(covered, gen, mClaimRevision);
+  mSettingsDirty = true;   // the settings carry the new revision: PushRoleSettings pushes them once the grant is reported
+  return true;
+}
+
+bool RackBridge::LeaseCurrent(const std::vector<Held>& wanted)
+{
+  // The lease in force covers exactly what we hold, the pass that produced it applied `wanted`, and the renderer
+  // reports the grant (lease_book.h). `wanted` is WantedPorts().ports as the caller captured it, under mStateMutex,
+  // in the same scope that read the settings or the test level it is about to publish: the AU's state thread may
+  // replace mState between that scope and this call (twice, even, restoring the old state), and a re-read here
+  // would validate one state's wants for another state's settings (CV 1's range from the loaded state on the port
+  // the completed pass claimed). Until an ApplyPorts pass completes for these wants, neither the settings nor the
+  // test level (Task 16) is published: not against an intermediate grant (the shrink acknowledged, the final grant
+  // refused), and not for wants a refused shrink never applied (a test level re-armed on another output while the
+  // old port is still claimed). Called outside mStateMutex; reads nothing under it.
+  Bridge& b = Bridge::shared();
+  return mLease.current(wanted, b.generation(), b.leaseRevision(mInstanceId.load()));
+}
+
+std::optional<PortId> RackBridge::Claimed(const std::string& signal) const
+{
+  for (const Held& h : mLease.claimed())
+    if (h.first == signal)
+      return h.second;
+  return std::nullopt;
+}
+
+bool RackBridge::PushRoleSettings()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return true;   // a failed attach is inert
+  Bridge& b = Bridge::shared();
+  // One mStateMutex scope for both the settings and the wants they are validated with: the AU's state thread may
+  // replace mState between two scopes (and restore it), so settings built from one state must never be checked
+  // against another state's wants. The ports are the ones this instance HOLDS (Claimed(), main-only like mLease):
+  // a failed claim is "no port".
+  bridge::RoleSettings built{};
+  std::vector<Held> wanted;
+  std::array<std::string, VoiceSettings::kMaxVoices> tableNames{};   // the active voices' tables ("" = Linear)
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    wanted = WantedPorts().ports;
+    built.generation = b.generation();
+    built.revision = mClaimRevision;
+    built.role = mState.role;
+    const VoiceSettings& vs = mState.voice;
+    built.voices = vs.voices;
+    built.mode = vs.mode;
+    built.legato = vs.legato;
+    for (int v = 0; v < VoiceSettings::kMaxVoices; ++v)
+    {
+      bridge::RoleSettings::Voice& bv = built.voice[size_t(v)];
+      bv.pitchPort = Claimed("pitch" + std::to_string(v + 1));
+      bv.gatePort = Claimed("gate" + std::to_string(v + 1));
+      if (mState.role == Role::Voice && v < vs.voices)
+        tableNames[size_t(v)] = vs.slots[size_t(v)].table;
+    }
+    built.velocityPort = Claimed("velocity");
+    built.velocityRange = vs.velocityRange;
+    built.modPort = Claimed("mod");
+    built.modSource = vs.modSource;
+    for (int i = 0; i < CvSettings::kSlots; ++i)
+    {
+      const CvSlot& cs = mState.cv.slots[size_t(i)];
+      bridge::RoleSettings::Cv& bc = built.cv[size_t(i)];
+      bc.port = Claimed("cv" + std::to_string(i + 1));
+      bc.range = cs.range;
+      bc.slewMs = cs.slewMs;
+    }
+  }
+  // The tables, by the names captured above: mTables holds the filled ones (main-only); a miss loads the file
+  // (outside mStateMutex: file I/O must not hold up the AU's state thread). A load failure shows on the voice's row
+  // ("table<n>") and the voice plays Linear.
+  std::vector<std::pair<std::string, std::string>> tableErrors;
+  for (int v = 0; v < VoiceSettings::kMaxVoices; ++v)
+  {
+    const std::string& name = tableNames[size_t(v)];
+    if (name.empty())
+      continue;
+    auto it = mTables.find(name);
+    if (it == mTables.end())
+    {
+      std::string err;
+      if (const auto t = mCalibrations.load(name, err))
+        it = mTables.emplace(name, t->filled().cv).first;
+      else
+      {
+        tableErrors.emplace_back("table" + std::to_string(v + 1), err);
+        continue;
+      }
+    }
+    built.voice[size_t(v)].useTable = true;
+    built.voice[size_t(v)].table = it->second;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    // The previous table entries go first, so a retry never duplicates them.
+    mPortErrors.erase(std::remove_if(mPortErrors.begin(), mPortErrors.end(),
+                                     [](const auto& e) { return e.first.rfind("table", 0) == 0; }),
+                      mPortErrors.end());
+    mPortErrors.insert(mPortErrors.end(), tableErrors.begin(), tableErrors.end());
+  }
+  if (built.generation == 0)
+  {
+    mSettingsDirty = true;   // nothing to say while the bridge is down; OnIdle re-runs ApplyPorts on the generation change
+    return true;
+  }
+  if (!LeaseCurrent(wanted))
+  {
+    // The lease in force does not yet cover exactly what we hold, the pass that produced it applied other wants
+    // than this snapshot's, or the renderer has not reported it: the next OnIdle, within a cycle, retries. A
+    // command built from these settings must never meet a previous or an intermediate grant.
+    mSettingsDirty = true;
+    return true;
+  }
+  if (mHaveLastSettings && bridge::sameSettings(built, mLastSettings))
+  {
+    // Pushed only on change: a label edit, a claim retry or a snapshot-driven pass never resyncs the producers,
+    // which would gate every voice off. sameSettings compares generation and revision too: a restart or a new
+    // grant always pushes.
+    mSettingsDirty = false;
+    return true;
+  }
+  built.serial = mSettingsSerial + 1;
+  if (!mSettingsRing.push(built))
+  {
+    mSettingsPushFailures.fetch_add(1, std::memory_order_relaxed);
+    mSettingsDirty = true;
+    return false;
+  }
+  ++mSettingsSerial;
+  mLastSettings = built;
+  mHaveLastSettings = true;
+  mSettingsDirty = false;
+  return true;
 }
 
 bool RackBridge::PushClockPorts()
@@ -509,13 +736,21 @@ bool RackBridge::PushClockPorts()
   c.generation = b.generation();
   if (c.generation == 0)
     return true;   // the io thread drops everything while stopped; the next generation re-sends
-  PortId* slots[3] = {&c.port, &c.port2, &c.port3};
-  for (int i = 0; i < 3; ++i)
-    if (mClaimed[size_t(i)])
-    {
-      *slots[i] = *mClaimed[size_t(i)];
-      c.flags |= uint8_t(1u << i);
-    }
+  bool clockRole = false;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    clockRole = mState.role == Role::Clock;
+  }
+  if (clockRole)
+  {
+    PortId* slots[3] = {&c.port, &c.port2, &c.port3};
+    for (int i = 0; i < 3; ++i)
+      if (const auto p = Claimed(kSignals[i]))
+      {
+        *slots[i] = *p;
+        c.flags |= uint8_t(1u << i);
+      }
+  }
   c.rate = rateFromIndex(GetParam(kParamRate)->Int());
   c.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
   c.revision = mClaimRevision;   // clockRevision(id) reports it once the renderer accepted this claim
@@ -531,8 +766,12 @@ bool RackBridge::PushClockPorts()
 
 bool RackBridge::ClockWanted() const
 {
-  std::lock_guard<std::mutex> lock(mStateMutex);
-  return mState.role == Role::Clock && std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
+  bool clockRole = false;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    clockRole = mState.role == Role::Clock;
+  }
+  return clockRole && (Claimed("clock") || Claimed("run") || Claimed("reset"));
 }
 
 plugin::SnapshotData RackBridge::BuildSnapshot()
@@ -552,7 +791,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bool clockWanted = false;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    clockWanted = mState.role == Role::Clock && std::any_of(mClaimed.begin(), mClaimed.end(), [](const auto& p) { return p.has_value(); });
+    // ClockWanted() inline: it takes mStateMutex itself. Claimed() reads mLease (main-only, no mutex).
+    clockWanted = mState.role == Role::Clock && (Claimed("clock") || Claimed("run") || Claimed("reset"));
     d.instance.version = mState.version;
     d.instance.role = roleName(mState.role);
     d.instance.label = mState.label;
@@ -618,8 +858,12 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.config.trimMs = cfg.trimMs;
   d.config.es8OutScale = cfg.es8OutScale;
   d.config.es8OutOffset = cfg.es8OutOffset;
-  // d.producer stays zero until the render thread runs the Voice and CV producers (Task 15); d.test stays null
-  // until the Calibrate page's test level exists (Task 16).
+  // The render thread's counters (atomics): MIDI events ProcessMidiMsg's ring or a block could not hold and
+  // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused. d.test
+  // stays null until the Calibrate page's test level exists (Task 16).
+  d.producer.overflow = mAssembler.midiOverflow() + mMidiOverflow.load(std::memory_order_relaxed) + mAssembler.overflow();
+  d.producer.activeVoices = mAssembler.activeVoices();
+  d.producer.settingsPushFailures = mSettingsPushFailures.load(std::memory_order_relaxed);
   d.calibrations = mCalibrations.names();
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
@@ -920,8 +1164,11 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 void* RackBridge::OpenWindow(void* pParent)
 {
   // Each instance owns its library: rescan here so a table another instance imported shows up (main thread, before
-  // the first snapshot).
+  // the first snapshot). The filled tables go with it, and the settings are rebuilt: a table missing before may be
+  // there now (PushRoleSettings reloads by name and pushes only a change).
   mCalibrations.rescan();
+  mTables.clear();
+  mSettingsDirty = true;
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];
   mViewController = vc;

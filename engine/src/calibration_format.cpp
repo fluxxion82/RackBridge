@@ -45,7 +45,7 @@ std::optional<CalibrationTable> parse(std::string_view text, std::string& error)
     while (*p == ' ' || *p == '\t') ++p;
     char* end = nullptr;
     const double cv = std::strtod(p, &end);
-    if (end == p || *end != '\0') { error = badLine; return std::nullopt; }
+    if (end == p || end != line.data() + line.size()) { error = badLine; return std::nullopt; }   // an embedded NUL is not the line's end
     if (!std::isfinite(cv) || cv < -1.5 || cv > 1.5) { error = "line " + std::to_string(lineNo) + ": value is not a fraction of full scale"; return std::nullopt; }
     t.cv[size_t(note)] = float(cv);
     t.present[size_t(note)] = true;

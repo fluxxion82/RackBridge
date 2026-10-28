@@ -64,3 +64,10 @@ TEST_CASE("silent way: notes are parsed strictly") {
   CHECK(exp->cv[60] == doctest::Approx(0.001f));
   CHECK(exp->present[127]);
 }
+
+TEST_CASE("silent way: an embedded NUL in a data line is refused, not taken as the line's end") {
+  std::string err;
+  const std::string text = "Silent Way Calibration Data\nversion: 1\n48 -0.1\n" + std::string("60 0.1\0junk", 11) + "\n72 0.105\n";
+  CHECK(!silentway::parse(text, err));
+  CHECK(err.find("line 4") != std::string::npos);
+}

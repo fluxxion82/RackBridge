@@ -57,6 +57,11 @@ struct ClockView: View {
 /// A port menu for one signal: None, the ES-5 gates, the ES-8 outputs. Ports this instance may not claim are
 /// listed disabled with the reason (taken by another instance, reserved); the ES-5 gates are left out while the
 /// ES-5 is disabled, except a gate that is still chosen.
+///
+/// The rows are `Button`s in a `Menu`, not the options of a menu-style `Picker`: SwiftUI drops `.disabled` on a
+/// menu `Picker`'s options on macOS, so inside Live's plug-in window the reserved rows looked selectable. A `Menu`
+/// button becomes a real NSMenu item, which stays disabled (greyed, no reaction to a click). The chosen row is
+/// marked with a checkmark and stays enabled even when it is no longer claimable, so the current choice is shown.
 struct PortPicker: View {
   @EnvironmentObject var state: RackBridgeState
   let signal: ClockSignal
@@ -68,19 +73,35 @@ struct PortPicker: View {
       PortTable.rows(ports: snapshot.ports, thisInstance: snapshot.instanceId,
                      es5Enabled: snapshot.config.es5Enabled, signal: signal),
       selected: chosen)
-    Picker(signal.title, selection: Binding(get: { chosen }, set: { state.setPort(signal, $0) })) {
-      Text("None").tag(String?.none)
-      let gates = rows.filter { $0.kind == .es5Gate }
-      if !gates.isEmpty {
-        Section("ES-5 gates") { items(gates) }
+    let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id) } ?? "None"
+    LabeledContent(signal.title) {
+      Menu(current) {
+        Button { state.setPort(signal, nil) } label: { choiceLabel("None", marked: chosen == nil) }
+        let gates = rows.filter { $0.kind == .es5Gate }
+        if !gates.isEmpty {
+          Section("ES-5 gates") { items(gates, chosen: chosen) }
+        }
+        Section("ES-8 outputs") { items(rows.filter { $0.kind == .es8Out }, chosen: chosen) }
       }
-      Section("ES-8 outputs") { items(rows.filter { $0.kind == .es8Out }) }
+      .fixedSize()
+      .accessibilityLabel(signal.title)
+      .accessibilityValue(current)
     }
   }
 
-  private func items(_ rows: [PortRow]) -> some View {
+  private func items(_ rows: [PortRow], chosen: String?) -> some View {
     ForEach(rows) { row in
-      Text(row.title).tag(Optional(row.id)).disabled(!row.selectable)
+      Button { state.setPort(signal, row.id) } label: { choiceLabel(row.title, marked: row.id == chosen) }
+        .disabled(!row.selectable && row.id != chosen)
+    }
+  }
+
+  @ViewBuilder
+  private func choiceLabel(_ title: String, marked: Bool) -> some View {
+    if marked {
+      Label(title, systemImage: "checkmark")
+    } else {
+      Text(title)
     }
   }
 }

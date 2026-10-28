@@ -20,7 +20,7 @@ struct PortsView: View {
             GridRow {
               Text(r.name).fontWeight(r.mine ? .semibold : .regular)
               Text(r.note ?? r.holder).foregroundStyle(r.note == nil ? .primary : .secondary)
-              Text(r.role)
+              Text(Choices.title(of: r.role, in: Choices.roles + [Choice(id: "calibrate", title: "Calibrate")]))
               Text(r.signal)
             }
           }

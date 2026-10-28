@@ -49,6 +49,7 @@ struct CvSlotRow: View {
         PortMenu(signal: signal, snapshot: snapshot)
         Picker("Range", selection: Binding(get: { c.range }, set: { state.setCvSlot(slot: slot, range: $0, slewMs: nil) })) {
           ForEach(Choices.cvRanges) { Text($0.title).tag($0.id) }
+          if !Choices.cvRanges.contains(where: { $0.id == c.range }) { Text(c.range).tag(c.range) }
         }
         .labelsHidden()
         .fixedSize()
@@ -58,11 +59,13 @@ struct CvSlotRow: View {
           .textFieldStyle(.roundedBorder)
           .frame(width: 64)
           .multilineTextAlignment(.trailing)
+          .foregroundStyle(slewDraft == nil ? .primary : Color.orange)
           .focused($slewFocused)
           .onSubmit { commitSlew() }
           .onChange(of: slewFocused) { _, focused in
             if !focused { commitSlew() }
           }
+          .onDisappear { commitSlew() }
           .accessibilityLabel("\(Signal.title(signal)) slew")
           .help("Slew in milliseconds, 0–\(Int(CvSlew.maxMs)); 0 steps. Return or leaving the field applies it.")
         Text("ms").foregroundStyle(.secondary)

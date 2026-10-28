@@ -150,5 +150,14 @@ final class PortTableTests: XCTestCase {
     let off = PortTable.listing(ports: [], thisInstance: 1, es5Enabled: false)
     XCTAssertEqual(off[8].note, "ES-5 disabled")
     XCTAssertEqual(off[6].note, nil)
+    // A stale table (out 7 held, no reserved string) still lists the ES-5's data, not the holder.
+    let stale = PortTable.listing(ports: [PortStatus(id: "es8.out7", owner: PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "clock"))],
+                                  thisInstance: 1, es5Enabled: true)
+    XCTAssertEqual(stale[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7", holder: "", role: "", signal: "", note: "ES-5 data", mine: false))
+    // No slot: nothing is this instance's, even a port owned by instance 0.
+    let noSlot = PortTable.listing(ports: [PortStatus(id: "es8.out1", owner: PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock"))],
+                                   thisInstance: 0, es5Enabled: true)
+    XCTAssertEqual(noSlot[0].holder, "?")
+    XCTAssertFalse(noSlot[0].mine)
   }
 }

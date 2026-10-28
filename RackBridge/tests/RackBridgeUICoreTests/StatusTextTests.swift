@@ -155,6 +155,10 @@ final class StatusTextTests: XCTestCase {
     XCTAssertFalse(Notices.list(for: refused).map(\.id).contains("clockPending"), "the chosen port is refused")
     refused.instance.clock.resetPort = "es5.gate3"
     XCTAssertFalse(Notices.list(for: refused).map(\.id).contains("clockPending"), "one of two set ports is refused")
+    var two = s
+    two.instance.clock.resetPort = "es5.gate3"
+    two.portErrors[Signal.reset] = "ES-5 disabled"
+    XCTAssertFalse(Notices.list(for: two).map(\.id).contains("clockPending"), "the second chosen port is refused")
     var other = s
     other.portErrors[Signal.reset] = "ES-5 disabled"   // an error on a signal with no port chosen does not count
     XCTAssertEqual(Notices.list(for: other).map(\.id), ["clockPending"])

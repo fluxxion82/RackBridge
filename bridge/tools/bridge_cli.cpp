@@ -282,7 +282,9 @@ void printBridgeStatus(Bridge& b, double t, uint64_t& lastCycles) {
   const auto now = b.deviceSampleNow();   // diagnostics only
   std::printf("t=%5.1fs cycles=%llu (+%llu) bad=%u late=%u lateAnchors=%u dropped=%u overloads=%u pushFailures=%u zombies=%u "
               "rejected=%u order=%s owner=%u gen=%u buffer=%u now=%lld state=%s%s%s\n",
-              t, (unsigned long long)st.cycles, (unsigned long long)(st.cycles - lastCycles), st.badCycles, st.late, st.lateAnchors,
+              t, (unsigned long long)st.cycles,
+              (unsigned long long)(st.cycles >= lastCycles ? st.cycles - lastCycles : st.cycles),   // cycles restart at 0 with the device
+              st.badCycles, st.late, st.lateAnchors,
               st.dropped, st.overloads, st.pushFailures, st.zombies, st.rejected, renderOrderName(st.renderOrder), st.clockOwner,
               st.generation, st.bufferFrames, now ? (long long)*now : -1LL, clientStateName(st.state), st.error.empty() ? "" : " error: ",
               st.error.c_str());

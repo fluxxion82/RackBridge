@@ -160,7 +160,9 @@ RackBridge::RackBridge(const InstanceInfo& info)
   mState.label = kDefaultLabel;
   // Snapshot logging (one line a second from OnIdle: NSLog, and ~/Library/Logs/RackBridge/snapshots.log): on with
   // RACKBRIDGE_LOG in the environment, or with an (empty) file <config dir>/log-snapshots. The file works where the
-  // host's environment cannot be set (Live launched from the Finder). Main thread, like the other file I/O here.
+  // host's environment cannot be set (Live launched from the Finder). Both are read once, here: instances loaded
+  // before the flag appeared stay quiet. The log has no rotation (about one line a second per instance): delete the
+  // flag file when done. Main thread, like the other file I/O here.
   mLogSnapshots = envFlagSet("RACKBRIDGE_LOG");
   if (!mLogSnapshots)
   {

@@ -1204,6 +1204,28 @@ TEST_CASE("a retrigger rise another instance scheduled on a port does not land a
   CHECK_FALSE(high);
 }
 
+TEST_CASE("a clock entry taking a port cancels another instance's pending retrigger rise there") {
+  Renderer r; setup(r);
+  Command rt = from(1, gate({PortKind::Es5Gate, 1}, true, 0)); rt.flags = kSetGateRetrigger;   // A: low now, high again at 48
+  REQUIRE(r.queueCommand(rt));
+  Buf b(4);
+  r.render(0, 4, b.ptrs.data(), kChans);
+  r.applyNow(clockPorts(3, 0b001));                                        // C's clock line is gate 1
+  r.applyNow(clockConfig(3, ClockRate::Ppqn24, 0.1));                      // a pulse of about 5 frames
+  REQUIRE(r.queueCommand(transport(3, 0.0, true, 10)));
+  Buf b2(100);
+  r.render(4, 100, b2.ptrs.data(), kChans);
+  int highFrames = 0, lateHigh = 0;
+  for (int f = 0; f < 100; ++f) {
+    const bool high = (gatesOf(b2.data[16][f]) & 0x01) != 0;
+    highFrames += high ? 1 : 0;
+    if (high && 4 + f >= 30) ++lateHigh;
+  }
+  CHECK(highFrames > 0);       // C's own pulse
+  CHECK(highFrames < 20);
+  CHECK(lateHigh == 0);        // A's rise at 48 never lands
+}
+
 TEST_CASE("overlapping leases: a port is in at most one lease, the later grant takes it") {
   Renderer r; setup(r);
   const PortId out1{PortKind::Es8Out, 1}, out2{PortKind::Es8Out, 2};

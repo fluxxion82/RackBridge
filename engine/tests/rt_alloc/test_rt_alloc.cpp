@@ -21,8 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -234,8 +234,12 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       // Instance 1 holds a lease over everything it drives: outs 1..6 and 8, ES-5 gates 1..7 (0x7fbf; out 7 is instance 2's,
       // gate 8 instance 3's clock port, neither leased). Every 13 buffers the grant changes: outs 1..6 are withdrawn (their
       // levels zeroed, the pending commands of the old grant dropped), a straggler of the old grant is refused, then they
-      // are granted again. A silenced render resets the renderer, leases included: from b == 210 to the grant at 221
-      // instance 1 has no lease and its commands pass as M1's.
+      // are granted again. A silenced render resets the renderer, leases included: from the silenced renders at b == 200 to the
+      // grant at 221 instance 1 has no lease and its commands pass as M1's.
+      if (b == 1) {   // instance 2 leases its out 7 (ordinal 6), disjoint from instance 1's lease; dropInstance(2) at b == 100 clears it
+        Command lease2; lease2.type = CommandType::SetLease; lease2.instanceId = 2; lease2.portMask = 0x0040; lease2.revision = 7;
+        r.applyNow(lease2);
+      }
       if (b % 13 == 0) {
         Command lease; lease.type = CommandType::SetLease; lease.instanceId = 1;
         lease.portMask = 0x7f80; lease.revision = grant + 1; r.applyNow(lease);
@@ -263,7 +267,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       } else {
         pushed += ring->push(cv(1, 1 + b % 6, static_cast<float>(b % 10) / 10.f, hostNanos, grant)) ? 1 : 0;   // outs 1..6; out 7 is instance 2's, out 8 the sentinel's
         pushed += ring->push(gate(1, 4 + b % 4, (b & 1) != 0, hostNanos, grant)) ? 1 : 0;
-        pushed += ring->push(cv(2, 7, 0.25f, hostNanos)) ? 1 : 0;   // a second instance, dropped below
+        pushed += ring->push(cv(2, 7, 0.25f, hostNanos, 7)) ? 1 : 0;   // a second instance, dropped below
         if (b % 5 == 0) {
           Command cfg; cfg.type = CommandType::ClockConfig; cfg.instanceId = 1;
           cfg.rate = (b % 10 == 0) ? ClockRate::Ppqn48 : ClockRate::Sixteenth; cfg.pulseWidthMs = 2.0 + b % 4;
@@ -297,7 +301,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
           if (r.queueCommand(cv(1, 1 + i % 6, 0.1f, 0, grant))) ++burstAccepted; else ++burstRefused;
         }
       }
-      // Late (one buffer behind) and next-buffer (carried over, out of order so the insertion sort shifts them).
+      // Late (one buffer behind) and next-buffer (carried over, out of order so the merge sort reorders them).
       if (b >= 10 && b % 10 == 3) {
         Command late = cv(1, 3, 0.4f, 0, grant); late.dueSample = startSample - 100; r.queueCommand(late);
         Command late2 = cv(1, 4, 0.6f, 0, grant); late2.dueSample = startSample - kFrames; r.queueCommand(late2);
@@ -403,7 +407,8 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       }
       const Renderer::Stats st = r.stats();
       lastLate = st.late; lastDropped = st.dropped; lastLateAnchors = st.lateAnchors;
-      ownerReads += uint32_t(r.clockCount());
+      ownerReads += uint32_t(r.clockCount()) + r.leaseRevision(1) + r.clockRevision(1) + uint32_t(voices->activeVoices())
+                  + (voices->sounding(0) ? 1u : 0u) + voices->noteOf(0);
     }
   }
   const std::size_t allocations = probe.count();

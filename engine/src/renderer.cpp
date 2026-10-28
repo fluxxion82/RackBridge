@@ -82,7 +82,11 @@ void Renderer::dropClockPorts(ClockEntry& e) noexcept RB_NONBLOCKING {
 void Renderer::setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLOCKING {
   setGate(p, on);
   const int o = portOrdinal(p);
-  if (o >= 0) levelOwner_[size_t(o)] = e.id;
+  if (o >= 0) {
+    // A port changing hands cancels another instance's pending retrigger rise: it must not land inside the clock's gate.
+    if (levelOwner_[size_t(o)] != e.id) riseAt_[size_t(o)] = kNoRise;
+    levelOwner_[size_t(o)] = e.id;
+  }
 }
 
 bool Renderer::drivenBy(const ClockEntry& e, PortId p) const noexcept RB_NONBLOCKING {

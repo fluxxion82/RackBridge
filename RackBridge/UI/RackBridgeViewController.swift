@@ -4,17 +4,32 @@ import SwiftUI
 /// restores, which `onParamChangeUI` hops to main: snapshots (`kMsgTagSnapshot`) go into `state`, parameter changes
 /// too; commands go back as `kMsgTagCommand`, parameter gestures through iPlug2's begin/send/end calls.
 @objc class RackBridgeViewController: IPlugCocoaViewController {
-  // The callbacks capture `self` weakly: the controller owns the state, and the state owns the closures.
+  // The callbacks capture `self` weakly: the controller owns the state, and the state owns the closures. They send
+  // through `delegated`, so neither a released controller nor one whose delegate was dropped sends anything.
   lazy var state = RackBridgeState(
-    beginEdit: { [weak self] idx in self?.beginInformHostOfParamChangeFromUI(paramIdx: idx) },
-    doEdit: { [weak self] idx, value in self?.sendParameterValueFromUI(paramIdx: idx, normalizedValue: value) },
-    endEdit: { [weak self] idx in self?.endInformHostOfParamChangeFromUI(paramIdx: idx) },
+    beginEdit: { [weak self] idx in self?.delegated?.beginInformHostOfParamChangeFromUI(paramIdx: idx) },
+    doEdit: { [weak self] idx, value in
+      self?.delegated?.sendParameterValueFromUI(paramIdx: idx, normalizedValue: value)
+    },
+    endEdit: { [weak self] idx in self?.delegated?.endInformHostOfParamChangeFromUI(paramIdx: idx) },
     sendCommand: { [weak self] data in
-      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagCommand, ctrlTag: kNoCtrlTag, msg: data)
+      self?.delegated?.sendArbitraryMsgFromUI(msgTag: kMsgTagCommand, ctrlTag: kNoCtrlTag, msg: data)
     },
     requestSnapshot: { [weak self] in
-      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagRequestSnapshot, ctrlTag: kNoCtrlTag, msg: nil)
+      self?.delegated?.sendArbitraryMsgFromUI(msgTag: kMsgTagRequestSnapshot, ctrlTag: kNoCtrlTag, msg: nil)
     })
+
+  // Set by dropEditorDelegate. iPlug2's send calls dereference the delegate unchecked, so every send goes through
+  // `delegated`, which is nil once it is set. Main thread.
+  private var delegateGone = false
+  private var delegated: RackBridgeViewController? { delegateGone ? nil : self }
+
+  /// Main thread. The plug-in was deleted off main with this editor open (RackBridge::~RackBridge): forget it, so
+  /// the view's detach and the state's sends reach nothing. The controller is released right after.
+  @objc func dropEditorDelegate() {
+    delegateGone = true
+    setEditorDelegate(nil)
+  }
 
   private var hostingController: PlatformHostingController<RackBridgeRootView>?
 
@@ -33,10 +48,11 @@ import SwiftUI
   #if os(macOS)
   override func loadView() {
     // The root view reports leaving its superview or window as kMsgTagEditorDetached; the plug-in decides what it
-    // means (the AUv2 closes the editor on it: RackBridge::OnMessage). Weak: a released controller sends nothing.
+    // means (the AUv2 closes the editor on it: RackBridge::OnMessage). Weak, and through `delegated`: a released
+    // controller, or one whose delegate was dropped, sends nothing.
     let root = EditorRootView()
     root.onDetach = { [weak self] in
-      self?.sendArbitraryMsgFromUI(msgTag: kMsgTagEditorDetached, ctrlTag: kNoCtrlTag, msg: nil)
+      self?.delegated?.sendArbitraryMsgFromUI(msgTag: kMsgTagEditorDetached, ctrlTag: kNoCtrlTag, msg: nil)
     }
     self.view = root
   }
@@ -148,17 +164,31 @@ import SwiftUI
 #if os(macOS)
 /// The editor's root view. Calls `onDetach` when it leaves its superview (removeFromSuperview, as iPlug2's views
 /// watch) or its window; the AUv2 host gives no other sign that the editor closed. Main thread (AppKit).
+///
+/// A detach is leaving a superview or a window the view actually had: a host that re-parents an off-screen
+/// container before showing it must not close the editor at open, so a nil window or superview before the first
+/// real one is ignored.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
+  private var wasInSuperview = false
+  private var wasInWindow = false
 
   override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
-    if superview == nil { onDetach?() }
+    if superview != nil {
+      wasInSuperview = true
+    } else if wasInSuperview {
+      onDetach?()
+    }
   }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if window == nil { onDetach?() }
+    if window != nil {
+      wasInWindow = true
+    } else if wasInWindow {
+      onDetach?()
+    }
   }
 }
 #endif

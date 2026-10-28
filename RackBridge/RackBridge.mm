@@ -225,13 +225,29 @@ RackBridge::RackBridge(const InstanceInfo& info)
 
 RackBridge::~RackBridge()
 {
-  // An editor still open (a host that disposes of the AU before it removes the view) closes here: released, the
-  // controller can no longer forward the view's detach (OnMessage) to this plug-in once it is gone.
-  if (mEditorOpen.load() && [NSThread isMainThread])
+  // An editor still open (a host that disposes of the AU before it removes the view) must not keep a controller
+  // that points at this plug-in: its view's detach (OnMessage) and its state's sends would reach a deleted object.
+  // On main, CloseWindow releases it. Off main (AUv2 kComponentCloseSelect deletes on the caller's thread,
+  // IPlugAU.cpp:204-208) AppKit objects are not ours to touch here, so the controller is handed to the main queue,
+  // which drops its delegate (dropEditorDelegate: the view and the state send nothing after it) and releases it.
+  // Done under the lifeline mutex, so a hop or a queued close (OnMessage) runs wholly before it or does nothing.
+  // Left open: a detach AppKit delivers on main between this delete and that block still reaches the old pointer.
+  const bool onMain = [NSThread isMainThread];
+  if (mEditorOpen.load() && onMain)
     CloseWindow();
   {
     std::lock_guard<std::mutex> guard(mLifeline->mutex);   // waits for a hop in flight; later hops do nothing
     mLifeline->alive = false;
+    if (!onMain && mEditorOpen.load())
+    {
+      RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
+      mViewController = nullptr;
+      mEditorOpen.store(false);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [controller dropEditorDelegate];
+        [controller release];
+      });
+    }
   }
   // seq_cst pairs with ProcessBlock's increment-then-load: a block that loaded the old id is counted in
   // mInFlight before this exchange is visible, so the wait below covers it; a later block reads 0.
@@ -1373,6 +1389,8 @@ bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pD
     // (IPlugWebViewEditorDelegate.mm:77-84; IGraphicsMac_view.mm:1057-1067). Not inside that AppKit call, though:
     // CloseWindow releases the controller whose view is being removed, so the close runs on a later turn of the
     // main queue, queued once per open (mCloseQueuedFor) and done only for the open that queued it (mEditorSerial).
+    // Known limit, shared with iPlug2's IGraphics and WebView views: a view the host detaches and re-attaches on a
+    // later turn of the main queue (after this close ran) comes back inert until the host asks for a new view.
     if (mEditorOpen.load() && mCloseQueuedFor != mEditorSerial)
     {
       const uint64_t serial = mEditorSerial;
@@ -1547,6 +1565,13 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 
 void* RackBridge::OpenWindow(void* pParent)
 {
+  // A host that asks for a second view while one is open (an AU host may re-query kAudioUnitProperty_CocoaUI, or
+  // close the view and create a new one before the queued close in OnMessage runs) gets the old controller
+  // released first: its weak references turn nil, so the old view can no longer send detaches (or commands) that
+  // would close this new editor. VST3 pairs attached()/removed(), so it never gets here with an editor open. As a
+  // side effect the test level is disarmed on reopen (CloseWindow), as the M2 checklist expects.
+  if (mEditorOpen.load())
+    CloseWindow();
   // Each instance owns its library: rescan here so a table another instance imported shows up (main thread, before
   // the first snapshot). The filled tables and the remembered load failures go with it, and the settings are
   // rebuilt: a table missing before may be there now (PushRoleSettings reloads by name and pushes only a change).

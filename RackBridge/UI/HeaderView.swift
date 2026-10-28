@@ -72,7 +72,12 @@ struct StatusPill: View {
         .font(.callout)
         .lineLimit(2)
         .truncationMode(.middle)
+        .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
+        // Never wider than offered, even if the text reports its one-line width (seen in Live's AU window: the
+        // header grew past the view and was clipped on both sides); whatever does not fit is cut off.
+        .frame(minWidth: 0, alignment: .leading)
+        .clipped()
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 4)

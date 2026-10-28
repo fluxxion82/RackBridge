@@ -40,10 +40,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 
 #include "nlohmann/json.hpp"
+#include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/timing.h"
 #include "rackbridge/port_registry.h"
 
@@ -80,6 +86,37 @@ bool envFlagSet(const char* name)
 {
   const char* v = std::getenv(name);
   return v && *v && std::string(v) != "0";
+}
+
+// Appends "<local time, ms> <json>\n" to ~/Library/Logs/RackBridge/snapshots.log (main thread; failures ignored).
+void appendSnapshotLog(const std::string& json)
+{
+  @autoreleasepool
+  {
+    NSString* home = NSHomeDirectory();
+    if (home == nil)
+      return;
+    NSString* dir = [home stringByAppendingPathComponent:@"Library/Logs/RackBridge"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    const auto nowSys = std::chrono::system_clock::now();
+    const std::time_t t = std::chrono::system_clock::to_time_t(nowSys);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(nowSys.time_since_epoch()).count() % 1000;
+    std::tm tmLocal{};
+    localtime_r(&t, &tmLocal);
+    char stamp[48];
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tmLocal);
+    char tz[16];
+    std::strftime(tz, sizeof tz, "%z", &tmLocal);
+    char line[96];
+    std::snprintf(line, sizeof line, "%s.%03d%s ", stamp, static_cast<int>(ms), tz);
+    const std::string path = std::string([dir UTF8String]) + "/snapshots.log";
+    std::ofstream out(path, std::ios::app);
+    if (out)
+    {
+      out << line << json << '\n';
+      out.close();
+    }
+  }
 }
 
 // At most maxBytes bytes, cut at a UTF-8 code-point boundary (never inside a multi-byte sequence).
@@ -121,7 +158,15 @@ RackBridge::RackBridge(const InstanceInfo& info)
   MakeDefaultPreset();
 
   mState.label = kDefaultLabel;
+  // Snapshot logging (one line a second from OnIdle: NSLog, and ~/Library/Logs/RackBridge/snapshots.log): on with
+  // RACKBRIDGE_LOG in the environment, or with an (empty) file <config dir>/log-snapshots. The file works where the
+  // host's environment cannot be set (Live launched from the Finder). Main thread, like the other file I/O here.
   mLogSnapshots = envFlagSet("RACKBRIDGE_LOG");
+  if (!mLogSnapshots)
+  {
+    std::error_code ec;
+    mLogSnapshots = std::filesystem::exists(rackbridge::bridge::ConfigStore::defaultDir() / "log-snapshots", ec);
+  }
   // First touch of the process-wide bridge: reads the studio config, enumerates devices (main thread). attach()
   // only registers the instance; the device opens once OnIdle sees a real-time block. 0 = no free slot: this
   // instance renders silence, claims nothing and shows the bridge's error.
@@ -358,6 +403,7 @@ void RackBridge::OnIdle()
     {
       NSLog(@"RackBridge snapshot %@", [NSString stringWithUTF8String:s.c_str()]);
     }
+    appendSnapshotLog(s);
   }
 }
 

@@ -51,7 +51,7 @@ TEST_CASE("io core: commands of another generation, and any while the epoch is 0
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   r.run();
   CHECK(r.allZero(0));
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   CHECK(r.io->counters().drained == 2);   // popped, not applied
 
   r.io->publishEpoch(kGen, kFrames);
@@ -63,13 +63,13 @@ TEST_CASE("io core: commands of another generation, and any while the epoch is 0
   REQUIRE(r.io->controlRing(id).push(staleControl));
   r.run();
   CHECK(r.allZero(0));
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
 
   REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   r.run();
   CHECK(r.at(0, 0) == 0.5f);
-  CHECK(r.io->clockOwner() == id);
+  CHECK(r.io->clockCount() == 1);
   const IoCore::Counters n = r.io->counters();
   CHECK(n.unanchored == 0);
   CHECK(n.rejected == 0);
@@ -88,10 +88,10 @@ TEST_CASE("io core: aliased or invalid ClockPorts are rejected on either ring") 
   r.run();
   r.run();
   CHECK(r.io->counters().rejected == 2);
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   r.run();
-  CHECK(r.io->clockOwner() == id);
+  CHECK(r.io->clockCount() == 1);
   CHECK(r.io->counters().rejected == 2);
 }
 
@@ -105,11 +105,11 @@ TEST_CASE("io core: prepare() restarts the per-start counters; rewinds stay") {
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
   r.run();
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   Command late = setCv(id, 2, 0.5f);
   late.dueSample = r.sample - 100;                                       // already rendered
   REQUIRE(r.io->renderRing(id).push(late));
-  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample - 10)));   // owner transport after its anchor
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample - 10)));   // its clock entry's transport after its anchor
   REQUIRE(r.io->renderRing(id).push(setCv(id, 3, 0.5f)));
   Command far = setCv(id, 3, 0.5f);
   far.dueSample = int64_t(1) << 60;                                      // out of range: dropped
@@ -157,7 +157,7 @@ TEST_CASE("io core: a command stamped with another instance's id is dropped and 
   CHECK(r.io->counters().mismatched == 3);
   CHECK(r.allZero(0));
   CHECK(r.allZero(1));
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   REQUIRE(r.io->renderRing(a).push(setCv(a, 1, 0.5f)));
   r.run();
   CHECK(r.at(0, 0) == 0.5f);
@@ -169,9 +169,9 @@ TEST_CASE("io core: the control ring takes effect before the render ring's comma
   const uint32_t a = r.io->allocate();
   const uint32_t b = r.io->allocate();
   r.run();
-  // One cycle: a claims the clock on the control ring; b's claim and a's running Transport come on the render
-  // rings, due at the cycle's first sample. a's claim wins (b's is ignored: a already owns the clock), and a's
-  // Transport, applied after the claim, runs the clock from frame 0 of this very cycle.
+  // One cycle: a claims the clock on the control ring; b's claim (other ports) and a's running Transport come on
+  // the render rings, due at the cycle's first sample. Both entries are live, and a's Transport, applied after its
+  // claim, runs a's clock from frame 0 of this very cycle; b never gets a Transport, so its run line stays low.
   Command claimB = clockPorts(b);
   claimB.port = out(4);
   claimB.port2 = out(5);
@@ -181,7 +181,7 @@ TEST_CASE("io core: the control ring takes effect before the render ring's comma
   REQUIRE(r.io->renderRing(a).push(transport(a, true, r.sample)));
   REQUIRE(r.io->controlRing(a).push(clockPorts(a)));
   r.run();
-  CHECK(r.io->clockOwner() == a);
+  CHECK(r.io->clockCount() == 2);
   CHECK(r.at(1, 0) == 0.5f);    // run high from the first frame
   CHECK(r.at(0, 0) == 0.5f);    // tick 0 fires at once
   CHECK(r.allZero(4));          // b's run port never rose
@@ -296,11 +296,11 @@ TEST_CASE("io core: a Transport stamped with hostNanos publishes the render orde
   CHECK(std::string(renderOrderName(r.io->renderOrder())) == "before-host");
 }
 
-// The clock owner pushes a running Transport that a positive trim keeps pending for two cycles.
+// The clock's instance pushes a running Transport that a positive trim keeps pending for two cycles.
 static void startPendingClock(Rig& r, uint32_t id) {
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   r.run();
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));   // + 1024 trim: due two cycles later
   r.run();
   CHECK(r.allZero(1));
@@ -326,7 +326,7 @@ TEST_CASE("io core: a suspended instance's pending running Transport becomes a s
     CHECK(r.allZero(0));   // clock low
     CHECK(r.allZero(1));   // run low
   }
-  CHECK(r.io->clockOwner() == id);   // ownership and ports stay
+  CHECK(r.io->clockCount() == 1);   // the entry and its ports stay
   r.io->setSuspended(id, false);
   r.run();
   CHECK(r.allZero(1));
@@ -368,14 +368,14 @@ TEST_CASE("io core: retire handshake with a running io thread: Retiring, acknowl
   });
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));   // main is the control producer
   const auto deadline = std::chrono::steady_clock::now() + 5s;
-  while (r.io->clockOwner() != id && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
-  REQUIRE(r.io->clockOwner() == id);
+  while (r.io->clockCount() != 1 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+  REQUIRE(r.io->clockCount() == 1);
   REQUIRE(r.io->controlRing(id).push(setCv(id, 4, 0.5f)));   // still queued, or applied: either way dropped with the instance
 
   CHECK(r.io->retire(id, IoCore::retireTimeout(kFrames, kRate)));
   CHECK_FALSE(r.io->isLive(id));
   CHECK(r.io->isLive(other));
-  CHECK(r.io->clockOwner() == 0);   // dropInstance freed the clock on the io thread
+  CHECK(r.io->clockCount() == 0);   // dropInstance freed the clock entry on the io thread
   CHECK(r.io->liveInstances() == 1);
   CHECK(r.io->counters().zombies == 0);
   CHECK(r.io->retire(id, 0ns));     // not live any more: nothing to do
@@ -416,10 +416,10 @@ TEST_CASE("io core: release while stopped drops the instance on the main thread 
   const uint32_t id = r.io->allocate();
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   r.run();
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
   r.io->release(id);
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   CHECK_FALSE(r.io->isLive(id));
   CHECK(r.io->liveInstances() == 0);
   r.io->release(id);   // a second release is ignored
@@ -469,7 +469,7 @@ TEST_CASE("io core: a rewind drops the whole old timeline: zeros, clock low, epo
   REQUIRE(r.io->renderRing(id).push(gateOff));
   REQUIRE(r.io->renderRing(id).push(later));
   r.run();   // [10 000, 10 512)
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   REQUIRE(r.at(0, kFrames - 1) == 0.5f);   // the clock pulse is high at the buffer end
   REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // run
   REQUIRE(r.at(4, kFrames - 1) == 0.5f);   // gate on, its gate-off still pending
@@ -484,7 +484,7 @@ TEST_CASE("io core: a rewind drops the whole old timeline: zeros, clock low, epo
   CHECK(r.io->epoch().generation == 0);
   CHECK(r.io->epoch().bufferFrames == 0);
   CHECK(r.io->restartRequested());
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   IoCore::Counters n = r.io->counters();
   CHECK(n.rewinds == 1);
   CHECK(n.rewindDropped == 2);
@@ -508,7 +508,7 @@ TEST_CASE("io core: a rewind drops the whole old timeline: zeros, clock low, epo
   REQUIRE(r.io->controlRing(id).push(ports));
   REQUIRE(r.io->renderRing(id).push(t));
   r.run();
-  CHECK(r.io->clockOwner() == id);
+  CHECK(r.io->clockCount() == 1);
   CHECK(r.at(0, 0) == 0.5f);   // tick 0 at once
   CHECK(r.at(1, 0) == 0.5f);   // run
   CHECK(r.allZero(7));
@@ -635,15 +635,15 @@ TEST_CASE("io core: a claim drained a cycle after a newer ClockConfig keeps the 
   const uint32_t id = r.io->allocate();
   r.run();
   // The render thread sends 20 ms (the user changed the width) and records it as sent; the io thread drains it
-  // while the instance does not own the clock yet, so the renderer ignores it.
+  // while the instance has no clock entry yet, so the renderer ignores it.
   REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
   r.run();
-  CHECK(r.io->clockOwner() == 0);
+  CHECK(r.io->clockCount() == 0);
   // Main's claim, built from the parameters before the change, arrives one cycle later.
   REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
   REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
   const std::vector<int> pulses = clockPulses(r, 14);
-  CHECK(r.io->clockOwner() == id);
+  CHECK(r.io->clockCount() == 1);
   REQUIRE(pulses.size() >= 2);
   CHECK(pulses[0] == 960);   // 20 ms at 48 kHz, not 5 ms (240)
   CHECK(pulses[1] == 960);
@@ -808,7 +808,7 @@ TEST_CASE("io core: a ClockConfig the anchor cannot map is applied at once, not 
   std::vector<int> pulses = clockPulses(r, 10);   // the tick at 0, 5 ms
   REQUIRE(pulses.size() == 1);
   CHECK(pulses[0] == 240);
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   // The producer recorded this 10 ms config as sent; its host time is older than the anchor's 8-cycle history.
   Command cfg = clockConfig(id, 10.0, 0);
   cfg.hostNanos = c0.cycleStartNanos + 10;
@@ -830,7 +830,7 @@ TEST_CASE("io core: a stale claim and a newer ClockConfig in one cycle with inva
   cfg.hostNanos = r.nanos;
   REQUIRE(r.io->renderRing(id).push(cfg));
   r.run(false);
-  REQUIRE(r.io->clockOwner() == id);
+  REQUIRE(r.io->clockCount() == 1);
   // Later cycles are valid and carry only Transports.
   REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
   const std::vector<int> pulses = clockPulses(r, 14);
@@ -849,7 +849,7 @@ TEST_CASE("io core: an older ClockConfig anchored into the next cycle never over
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->controlRing(id).push(clockPorts16(id, 5.0)));
     r.run();
-    REQUIRE(r.io->clockOwner() == id);
+    REQUIRE(r.io->clockCount() == 1);
     // Cycle S (valid): the older 5 ms config, rendered by the host in S at split offset 500. Anchored it would be
     // due at S + 500 + trim: with trim +37 that is 25 frames into the next cycle.
     Command older = clockConfig(id, 5.0, 0);
@@ -869,4 +869,130 @@ TEST_CASE("io core: an older ClockConfig anchored into the next cycle never over
     CHECK(pulses[0] == 960);   // 20 ms at 48 kHz, not the older 5 ms (240)
     CHECK(pulses[1] == 960);
   }
+}
+
+// ---- M2: several clock entries, leases, suspension silencing (Task 7) ----
+
+TEST_CASE("io core: a suspended slot is silenced every cycle: its gates go low, its CVs hold, its deadlines drop; a gate pushed after the lift lands") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.4f)));
+  Command g = cmd(id, CommandType::SetGate); g.port = out(2); g.value = 1.f;
+  REQUIRE(r.io->renderRing(id).push(g));
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.4f);
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  r.io->setSuspended(id, true);
+  Command later = setCv(id, 1, 0.9f);
+  later.dueSample = r.sample + 2 * kFrames;   // a deadline two cycles out: dropped by the silencing
+  REQUIRE(r.io->renderRing(id).push(later));
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.4f);   // the CV holds
+  CHECK(r.at(1, 0) == 0.f);              // the gate is low from the first silenced cycle
+  r.run();
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.4f);   // the 0.9 never landed
+  r.io->setSuspended(id, false);
+  Command g2 = cmd(id, CommandType::SetGate); g2.port = out(2); g2.value = 1.f;
+  REQUIRE(r.io->renderRing(id).push(g2));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+}
+
+TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instance still owns on the ports that leave it, before the next render") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  const uint32_t b = r.io->allocate();
+  Command lease = cmd(a, CommandType::SetLease); lease.portMask = 0x0003; lease.revision = 1;   // outs 1, 2
+  REQUIRE(r.io->controlRing(a).push(lease));
+  Command c1 = setCv(a, 1, 0.4f); c1.revision = 1;
+  Command c2 = setCv(a, 2, 0.4f); c2.revision = 1;
+  REQUIRE(r.io->renderRing(a).push(c1));
+  REQUIRE(r.io->renderRing(a).push(c2));
+  REQUIRE(r.io->renderRing(b).push(setCv(b, 2, 0.7f)));   // b's ring drains after a's, but out 2 is leased to a: fenced
+  r.run();
+  CHECK(r.at(0, 0) == 0.4f);
+  CHECK(r.at(1, 0) == 0.4f);
+  CHECK(r.io->counters().fenced == 1);
+  CHECK(r.io->counters().refused == 0);
+  CHECK(r.io->leaseRevision(a) == 1);
+  CHECK(r.io->leaseRevision(b) == 0);
+  lease.portMask = 0; lease.revision = 2;                   // a gives both up
+  REQUIRE(r.io->controlRing(a).push(lease));
+  REQUIRE(r.io->renderRing(b).push(setCv(b, 2, 0.7f)));   // same cycle: the control ring drains first, b's level lands
+  r.run();
+  CHECK(r.at(0, 0) == 0.f);
+  CHECK(r.at(1, 0) == 0.7f);
+  CHECK(r.io->leaseRevision(a) == 2);
+}
+
+TEST_CASE("io core: a Silence on the render ring lowers what the commands before it set and drops a gate due later") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command g = cmd(id, CommandType::SetGate); g.port = out(2); g.value = 1.f;
+  REQUIRE(r.io->renderRing(id).push(g));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  Command later = cmd(id, CommandType::SetGate); later.port = out(3); later.value = 1.f;
+  later.dueSample = r.sample + 2 * kFrames;                // a gate pushed before the suspension, due two cycles out
+  REQUIRE(r.io->renderRing(id).push(later));
+  REQUIRE(r.io->renderRing(id).push(cmd(id, CommandType::Silence)));   // the lift's first block, in ring order after it
+  r.run(); r.run(); r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);                     // out 2 went low with the Silence
+  CHECK(r.at(2, kFrames - 1) == 0.f);                     // out 3 never rose: the Silence dropped it
+  CHECK(r.io->counters().dropped == 0);                   // applied at the drain, never queued (the renderer refuses a queued Silence)
+}
+
+TEST_CASE("io core: two instances run clocks; a claim that collides with another's ports is refused and counted") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  const uint32_t b = r.io->allocate();
+  REQUIRE(r.io->controlRing(a).push(clockPorts(a)));   // outs 1, 2, 3
+  Command cb = clockPorts(b);
+  cb.port = out(4); cb.port2 = out(5); cb.port3 = out(6);
+  REQUIRE(r.io->controlRing(b).push(cb));
+  r.run();
+  CHECK(r.io->clockCount() == 2);
+  REQUIRE(r.io->controlRing(b).push(clockPorts(b)));   // outs 1..3 again: a's ports
+  r.run();
+  CHECK(r.io->clockCount() == 2);
+  CHECK(r.io->counters().refused == 1);
+  REQUIRE(r.io->renderRing(a).push(transport(a, true, r.sample)));
+  REQUIRE(r.io->renderRing(b).push(transport(b, true, r.sample)));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);   // a's run line
+  CHECK(r.at(4, kFrames - 1) == 0.5f);   // b's run line
+}
+
+TEST_CASE("io core: clockRevision reports the revision of the entry's last accepted ClockPorts; freeing the entry resets it") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  Command ca = clockPorts(a); ca.revision = 7;
+  REQUIRE(r.io->controlRing(a).push(ca));
+  r.run();
+  CHECK(r.io->clockRevision(a) == 7);
+  Command cb = clockPorts(r.io->allocate()); cb.port = out(1);   // another instance wants a's out 1: refused, a's revision stands
+  REQUIRE(r.io->controlRing(cb.instanceId).push(cb));
+  r.run();
+  CHECK(r.io->clockRevision(a) == 7);
+  CHECK(r.io->clockRevision(cb.instanceId) == 0);
+  REQUIRE(r.io->controlRing(a).push(cmd(a, CommandType::ClockPorts)));   // flags 0: frees the entry
+  r.run();
+  CHECK(r.io->clockRevision(a) == 0);
+  CHECK(r.io->clockCount() == 0);
+}
+
+TEST_CASE("io core: reclaim clears the published lease and clock revisions of a live slot") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  Command lease = cmd(a, CommandType::SetLease); lease.revision = 4; lease.portMask = 0x0007;   // outs 1, 2, 3
+  REQUIRE(r.io->controlRing(a).push(lease));
+  Command cp = clockPorts(a); cp.revision = 4;   // the fixture's clock ports are outs 1, 2, 3: inside the lease, the grant's revision
+  REQUIRE(r.io->controlRing(a).push(cp));
+  r.run();
+  CHECK(r.io->leaseRevision(a) == 4);
+  CHECK(r.io->clockRevision(a) == 4);
+  r.io->reclaim();                               // the stop side: the renderer is reset, the live slot stays
+  CHECK(r.io->leaseRevision(a) == 0);
+  CHECK(r.io->clockRevision(a) == 0);
 }

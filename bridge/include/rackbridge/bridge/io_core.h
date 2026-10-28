@@ -10,8 +10,8 @@
 //    setSuspended() from any thread.
 //  - main thread (the caller serialises these; Bridge holds its mutex): allocate(), isLive(), retire(), release(),
 //    prepare(), reclaim(), setOutputTiming(), publishEpoch(), republishBufferFrames(), setSilenced().
-//  - any thread: the read-only accessors (epoch(), clockOwner(), renderOrder(), silencePresentedNanos(),
-//    counters(), liveInstances(), restartRequested()).
+//  - any thread: the read-only accessors (epoch(), clockCount(), leaseRevision(), clockRevision(), renderOrder(),
+//    silencePresentedNanos(), counters(), liveInstances(), restartRequested()).
 // While render() may run (between the device start and its stop), the main thread calls only retire(),
 // setOutputTiming(), publishEpoch(), republishBufferFrames(), setSilenced() and the accessors. prepare(), release() and reclaim() touch the
 // renderer and the anchor, so they run only while no render() can run: before the device starts, after it stopped
@@ -40,6 +40,10 @@
 // block's ClockConfig) the ClockPorts keeps its own values. The cache belongs to the consumer (the io thread while
 // running, main while stopped) and is cleared by prepare(), reclaim(), release() and a retirement (the io thread's
 // acknowledgement, and freeSlot()).
+//
+// `SetLease` is a control command like `ClockPorts`: it applies at the cycle's first sample (design §9, §14). The
+// plug-in pushes it before the registry release of the ports that leave the lease and after the claims of the ports
+// that join it, then its `ClockPorts`, and its settings only once `leaseRevision(id)` reports the grant.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -84,6 +88,7 @@ public:
   static_assert(kControlDrainPerCycle >= 1 && kControlDrainPerCycle <= ControlRing::kCapacity, "control drain bound vs ring");
   static_assert(kRenderDrainPerCycle >= 1 && kRenderDrainPerCycle <= RenderRing::kCapacity, "render drain bound vs ring");
   static_assert((kMaxInstances & (kMaxInstances - 1)) == 0 && kMaxInstances <= 16, "the slot index rides in the id's low 4 bits");
+  static_assert(Renderer::kMaxClocks == kMaxInstances, "one clock entry per slot: a live instance always finds a free one");
 
   struct Epoch { uint32_t generation; uint32_t bufferFrames; };   // both 0 while not running
 
@@ -93,6 +98,8 @@ public:
     uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
     uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle)
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
+    uint32_t refused{0};      // ClockPorts the renderer refused: a flagged port already drives another instance's clock (Renderer::Stats::refused)
+    uint32_t fenced{0};       // SetCv/SetGate/ClockPorts the leases refuse; routine after every new grant (Renderer::Stats::fenced)
     uint32_t mismatched{0};   // commands whose instanceId is not the id of the slot they were pushed to (a stale or wrong id)
     uint32_t zombies{0};      // slots detached without the io thread's acknowledgement, until the next reclaim()
     uint32_t rewinds{0};      // valid cycles whose outputSample went below the last valid one (timeline resets; lifetime, never reset)
@@ -131,8 +138,13 @@ public:
   //    configuration is not timing-critical). Other render commands stamped with hostNanos map to anchor +
   //    cycleOffset (unanchored when there is no cycle to map onto); every other render command then gets
   //    + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport with
-  //    hostNanos publishes renderOrder. A suspended slot (its flag read after both drains, so a Transport
-  //    pushed after a lift is never held): its pending Transports become stops, then a stop now.
+  //    hostNanos publishes renderOrder. `Silence` applies at drain time like `ClockConfig`
+  //    (`renderer_.silenceInstance(id)`), never queued: the render thread pushes it on the first block after a
+  //    suspension, so a gate pushed before the suspension and still pending is dropped before that block's
+  //    commands. After both drains the slot publishes its leaseRevision() and clockRevision(). A suspended slot
+  //    (its flag read after both drains, so a Transport or a gate pushed after a lift is never held): its pending
+  //    Transports become stops, a stop now, then `silenceInstance` (its gates low, its deadlines dropped, its CVs
+  //    held).
   // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
   void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
 
@@ -145,7 +157,12 @@ public:
 
   // ---- any thread ----
   Epoch epoch() const noexcept { const uint64_t e = epoch_.load(std::memory_order_acquire); return Epoch{uint32_t(e >> 32), uint32_t(e)}; }
-  uint32_t clockOwner() const noexcept { return renderer_.clockOwner(); }
+  int clockCount() const noexcept { return renderer_.clockCount(); }   // live clock entries
+  // For the plug-in's main thread: the renderer's lease for this instance (Renderer::leaseRevision), published after
+  // each drain; 0 without one. Likewise the revision of the last ClockPorts its clock entry accepted
+  // (Renderer::clockRevision); 0 without an entry.
+  uint32_t leaseRevision(uint32_t id) const noexcept { return slots_[slotIndex(id)].leaseRevision.load(std::memory_order_relaxed); }
+  uint32_t clockRevision(uint32_t id) const noexcept { return slots_[slotIndex(id)].clockRevision.load(std::memory_order_relaxed); }
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
   Counters counters() const noexcept;
@@ -188,6 +205,9 @@ private:
     bool configCached{false};
     ClockRate cachedRate{ClockRate::Ppqn24};
     double cachedPulseWidthMs{5.0};
+    // The renderer's lease and clock revisions for this slot's instance, published by the io thread after each
+    // drain; zeroed by freeSlot(), prepare() and reclaim() (the renderer reset behind them dropped every grant and entry).
+    std::atomic<uint32_t> leaseRevision{0}, clockRevision{0};
   };
   static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
   static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }

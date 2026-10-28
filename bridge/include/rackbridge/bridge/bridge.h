@@ -40,16 +40,18 @@ struct BridgeStatus {
   uint32_t bufferFrames{0};                  // 0 while not running
   uint32_t generation{0};                    // 0 while not running
   int instances{0};                          // attached (live) instances
-  uint32_t clockOwner{0};
+  int clocks{0};                             // live clock entries in the renderer (Clock-role instances that hold ports)
   RenderOrder renderOrder{RenderOrder::Unknown};
   // dropped: the renderer's (queue full, due sample out of range) + hostNanos commands that could not be anchored
   // + commands whose instanceId did not match their ring's instance (IoCore::Counters::mismatched) + commands a
   // rewind cycle discarded (IoCore::Counters::rewindDropped).
-  // The counters below, with cycles and rejected, count since the last device start (a failed restart clears
+  // The counters below, with cycles, rejected, refused and fenced, count since the last device start (a failed restart clears
   // nothing); zombies is cleared by a stop; rewinds is lifetime.
   uint32_t late{0}, lateAnchors{0}, dropped{0}, overloads{0}, badCycles{0}, pushFailures{0}, zombies{0};
   uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
+  uint32_t refused{0};                       // ClockPorts the renderer refused: a port already driven by another instance's clock
+  uint32_t fenced{0};                        // SetCv/SetGate/ClockPorts the leases refused; routine after every new grant
   uint32_t evicted{0};                       // claims released by a reservation since the process started
   std::optional<Eviction> lastEviction;
   // The io thread saw the device's sample time go backwards (an IO restart we did not trigger), dropped the old
@@ -125,7 +127,12 @@ public:
   using Epoch = IoCore::Epoch;   // both 0 while not running; bufferFrames is for the UI and status, not deadlines
   Epoch epoch() const { return io_.epoch(); }
   uint32_t generation() const { return epoch().generation; }
-  uint32_t clockOwner() const { return io_.clockOwner(); }
+  int clockCount() const { return io_.clockCount(); }
+  // The renderer's lease and clock revisions of an instance, as the io thread published them after its last drain
+  // (0: no grant, no entry). The plug-in's OnIdle holds its settings until the first reports its grant and retries
+  // ClockPorts until the second does (Tasks 13 and 15).
+  uint32_t leaseRevision(uint32_t id) const { return io_.leaseRevision(id); }
+  uint32_t clockRevision(uint32_t id) const { return io_.clockRevision(id); }
   // The write head, from one read of the client's latest valid snapshot of the current generation: sampleTime is
   // frame 0 of the buffer our IOProc wrote last and frames that buffer's length (the HAL's count), so the next
   // cycle writes from sampleTime + frames. Device-sample deadlines are stamped from this alone (bridge_cli:

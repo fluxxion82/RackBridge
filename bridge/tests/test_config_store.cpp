@@ -180,3 +180,18 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevConfig) setenv("RACKBRIDGE_CONFIG_DIR", savedConfig.c_str(), 1); else unsetenv("RACKBRIDGE_CONFIG_DIR");
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
+
+TEST_CASE("load rewrites a version-1 file as version 2 with identity trims") {
+  const auto dir = fresh("rb-config-v1");
+  spit(dir / "config.json", R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})");
+  ConfigStore store(dir);
+  const StudioConfig cfg = store.load();
+  CHECK(cfg.version == 2);
+  CHECK(cfg.es8OutScale[3] == 1.0f);
+  CHECK(cfg.trimMs == 0.5);
+  const std::string text = slurp(dir / "config.json");
+  CHECK(text.find("\"version\":2") != std::string::npos);
+  CHECK(text.find("\"es8OutScale\"") != std::string::npos);
+  CHECK(text.find("\"deviceName\":\"Clarett\"") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}

@@ -81,6 +81,8 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.late = rs.late;
   c.lateAnchors = rs.lateAnchors;
   c.dropped = rs.dropped;
+  c.refused = rs.refused;
+  c.fenced = rs.fenced;
   c.unanchored = unanchored_.load(std::memory_order_relaxed);
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
@@ -124,6 +126,8 @@ void IoCore::freeSlot(Slot& s) {
   s.render.clear();
   s.control.clear();
   clearConfigCache(s);
+  s.leaseRevision.store(0, std::memory_order_relaxed);
+  s.clockRevision.store(0, std::memory_order_relaxed);
   s.suspended.store(false, std::memory_order_relaxed);
   s.state.store(0, std::memory_order_release);
 }
@@ -167,7 +171,13 @@ void IoCore::prepare(const StartParams& p) {
   anchor_.reset();
   haveLastValid_ = false;
   restartRequested_.store(false, std::memory_order_release);
-  for (Slot& s : slots_) { s.render.clear(); s.control.clear(); clearConfigCache(s); }   // nothing from before this start is applied
+  for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
+    s.render.clear();
+    s.control.clear();
+    clearConfigCache(s);
+    s.leaseRevision.store(0, std::memory_order_relaxed);
+    s.clockRevision.store(0, std::memory_order_relaxed);
+  }
   trimFrames_.store(p.trimFrames, std::memory_order_relaxed);
   rateBits_.store(doubleBits(p.sampleRate), std::memory_order_relaxed);
   safetyOffset_.store(0, std::memory_order_relaxed);
@@ -194,6 +204,9 @@ void IoCore::reclaim() {
       s.render.clear();
       s.control.clear();
       clearConfigCache(s);
+      // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
+      s.leaseRevision.store(0, std::memory_order_relaxed);
+      s.clockRevision.store(0, std::memory_order_relaxed);
     }
   }
   zombies_.store(0, std::memory_order_relaxed);
@@ -228,7 +241,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     haveLastValid_ = true;
   }
   if (rewound) {
-    renderer_.reset();   // levels low, owner and ports, pending deadlines and the clock forgotten: this cycle renders zeros
+    renderer_.reset();   // levels low, clock entries, leases and pending deadlines forgotten: this cycle renders zeros
     anchor_.reset();     // (onCycle() below would clear it too; explicit, so the rule does not hang on the anchor's guard)
     restartRequested_.store(true, std::memory_order_release);   // before the epoch closes: whoever sees the closed epoch sees the request
     epoch_.store(0, std::memory_order_release);   // the io-side exception to "main publishes the epoch": producers stop
@@ -283,6 +296,10 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
+      // Silence applies at drain time like ClockConfig and is never queued (the renderer refuses a queued one): the
+      // render thread pushes it on the first block after a suspension, so a gate pushed before the suspension and
+      // still pending is dropped before that block's commands.
+      if (c.type == CommandType::Silence) { renderer_.silenceInstance(id); continue; }
       if (c.type == CommandType::ClockConfig) {
         slot.configCached = true;   // the instance's latest intent, owner or not
         slot.cachedRate = c.rate;
@@ -309,6 +326,9 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
+    // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current here.
+    slot.leaseRevision.store(renderer_.leaseRevision(id), std::memory_order_relaxed);
+    slot.clockRevision.store(renderer_.clockRevision(id), std::memory_order_relaxed);
     // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst
     // store sequenced before the push), and the pop's acquire makes that store visible here, so this load, which
     // may stay relaxed, cannot return the suspension the lift replaced and turn that Transport into a stop. Read
@@ -316,7 +336,8 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
     const bool suspended = slot.suspended.load(std::memory_order_relaxed);
     if (suspended) {
       // Every pending Transport of this instance becomes a stop (with a positive trim one can stay pending across
-      // cycles), then a stop now. Ownership and ports stay: the next Transport after reactivation runs the clock.
+      // cycles), then a stop now, then the instance is silenced: its gates low, its pending SetCv/SetGate dropped,
+      // its CVs held. The clock entry and its ports stay: the next Transport after reactivation runs the clock.
       renderer_.holdTransports(id);
       Command stop;
       stop.type = CommandType::Transport;
@@ -324,6 +345,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       stop.running = 0;
       stop.dueSample = cycle.outputSample;
       renderer_.applyNow(stop);
+      renderer_.silenceInstance(id);
     }
   }
   if (drained != 0) drained_.fetch_add(drained, std::memory_order_relaxed);

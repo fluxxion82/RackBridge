@@ -294,7 +294,7 @@ BridgeStatus Bridge::status() const {
   s.bufferFrames = e.bufferFrames;
   s.sampleRate = e.generation != 0 ? sampleRate_ : 0.0;
   s.instances = io_.liveInstances();
-  s.clockOwner = io_.clockOwner();
+  s.clocks = io_.clockCount();
   s.renderOrder = io_.renderOrder();
   s.late = io.late;
   s.lateAnchors = io.lateAnchors;
@@ -305,6 +305,8 @@ BridgeStatus Bridge::status() const {
   s.pushFailures = pushFailures_.load(std::memory_order_relaxed);
   s.zombies = io.zombies;
   s.rejected = io.rejected;
+  s.refused = io.refused;
+  s.fenced = io.fenced;
   s.evicted = evicted_;
   s.lastEviction = lastEviction_;
   s.restartRequested = io_.restartRequested();

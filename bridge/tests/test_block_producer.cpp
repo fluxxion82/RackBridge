@@ -431,7 +431,7 @@ TEST_CASE("block producer end to end: a whole block's anchor lands at the cycle'
     const uint32_t id = r.io->allocate();
     REQUIRE(r.io->controlRing(id).push(clockPorts(id)));   // run on ES-8 out 2 (channel 1)
     const CycleInfo prev = r.run();
-    REQUIRE(r.io->clockOwner() == id);
+    REQUIRE(r.io->clockCount() == 1);
     BlockProducer p;
     // Live renders the block during the next cycle, before our IOProc runs in it (after-host order).
     CHECK(push(p, r.io->renderRing(id), hostBlock(r, id, kFrames, true, r.nanos + 10, stampOf(prev))) == 0);

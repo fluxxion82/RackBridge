@@ -76,7 +76,13 @@ StudioConfig ConfigStore::load() {
     std::string text;
     if (!readFile(file, text)) return StudioConfig{};
     std::string error;
-    if (auto c = studioConfigFromJson(text, error)) return *c;
+    int fileVersion = 0;
+    if (auto c = studioConfigFromJson(text, error, &fileVersion)) {
+      // An older file (M1's version 1) is rewritten at once as the normalised version 2, so it gains the trim keys.
+      // A failed save is not reported: the normalised config is returned all the same and the next save writes v2.
+      if (fileVersion < 2) save(*c);
+      return *c;
+    }
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
     StudioConfig d;
     if (!ec) save(d);

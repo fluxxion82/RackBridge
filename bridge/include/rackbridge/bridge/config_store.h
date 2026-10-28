@@ -14,7 +14,9 @@ public:
   static std::filesystem::path userDir();
   // Creates the directory and writes defaults when config.json is missing; a file that is not a JSON object
   // is renamed to config.json.broken (replacing an older one) and defaults are written in its place. An
-  // unreadable file or an unwritable directory yields the defaults without touching anything.
+  // unreadable file or an unwritable directory yields the defaults without touching anything. A file whose
+  // "version" is below 2 (M1's) is saved back at once as the normalised version 2 (the trim keys added); a failed
+  // save is not reported and the normalised config is returned all the same (the next save writes v2).
   StudioConfig load();
   // Atomic: writes a unique temporary (mkstemp, config.json.XXXXXX in the same directory), then renames it over
   // config.json, so two processes saving at once never interleave their bytes (the last rename wins).

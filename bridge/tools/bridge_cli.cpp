@@ -134,7 +134,7 @@ bool parse(int argc, char** argv, Options& o) {
       const auto parsedSecs = cli::parseDouble(argv[i]);
       if (!parsedSecs) { std::fprintf(stderr, "--seconds needs a number\n"); return false; }
       const double secs = *parsedSecs;
-      if (!(std::isfinite(secs) && secs >= 0.5 && secs <= 86400.0)) { std::fprintf(stderr, "--seconds needs a number in [0.5, 86400]\n"); return false; }
+      if (!(secs >= 0.5 && secs <= 86400.0)) { std::fprintf(stderr, "--seconds needs a number in [0.5, 86400]\n"); return false; }
       o.seconds = secs;
     }
     else if (a == "--force") o.force = true;

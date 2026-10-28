@@ -1,5 +1,6 @@
 #pragma once
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
@@ -18,12 +19,13 @@ inline std::optional<double> parseDouble(const char* s) {
   return v;
 }
 
-// A whole-token decimal integer in [lo, hi].
+// A whole-token decimal integer in [lo, hi]; a value strtol clamps (ERANGE, as on a 32-bit long) is refused.
 inline std::optional<int> parseInt(const char* s, int lo, int hi) {
   if (!s || !*s || std::isspace(static_cast<unsigned char>(*s))) return std::nullopt;
   char* end = nullptr;
+  errno = 0;
   const long v = std::strtol(s, &end, 10);
-  if (end == s || *end != '\0' || v < lo || v > hi) return std::nullopt;
+  if (end == s || *end != '\0' || errno == ERANGE || v < lo || v > hi) return std::nullopt;
   return int(v);
 }
 

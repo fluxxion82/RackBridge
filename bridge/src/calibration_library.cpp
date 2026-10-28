@@ -1,12 +1,10 @@
 #include "rackbridge/bridge/calibration_library.h"
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <system_error>
 #include <utility>
 #include "rackbridge/bridge/config_store.h"
@@ -20,19 +18,38 @@ namespace {
 
 constexpr size_t kMaxNameBytes = 64;
 constexpr int kMinNotes = 2;
-constexpr off_t kMaxFileBytes = 1 << 20;   // a Silent Way table is a few KB; refuse anything above 1 MiB
+constexpr size_t kMaxFileBytes = 1 << 20;   // a Silent Way table is a few KB; refuse anything above 1 MiB
 
-enum class Read { Ok, Unreadable, TooLarge };
+enum class Read { Ok, Unreadable, NotRegular, TooLarge };
 
+// Owns a descriptor for the length of a read.
+struct Fd {
+  int fd;
+  ~Fd() { if (fd >= 0) ::close(fd); }
+};
+
+// Bounded in time and size: O_NONBLOCK so opening a FIFO never waits for a writer, the opened descriptor must be a
+// regular file (a FIFO, device, socket or directory is refused before any read), and at most kMaxFileBytes + 1 bytes
+// are read, the extra byte only to detect a file that is (or grew) too large.
 Read readFile(const fs::path& p, std::string& out) {
+  const Fd f{::open(p.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+  if (f.fd < 0) return Read::Unreadable;
   struct stat st;
-  if (::stat(p.c_str(), &st) != 0) return Read::Unreadable;
-  if (S_ISREG(st.st_mode) && st.st_size > kMaxFileBytes) return Read::TooLarge;
-  std::ifstream in(p, std::ios::binary);
-  if (!in) return Read::Unreadable;
-  out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  if (in.bad()) return Read::Unreadable;
-  return out.size() > static_cast<size_t>(kMaxFileBytes) ? Read::TooLarge : Read::Ok;
+  if (::fstat(f.fd, &st) != 0) return Read::Unreadable;
+  if (!S_ISREG(st.st_mode)) return Read::NotRegular;
+  if (st.st_size > static_cast<off_t>(kMaxFileBytes)) return Read::TooLarge;
+  out.assign(kMaxFileBytes + 1, '\0');
+  size_t got = 0;
+  while (got < out.size()) {
+    const ssize_t n = ::read(f.fd, out.data() + got, out.size() - got);
+    if (n > 0) { got += static_cast<size_t>(n); continue; }
+    if (n == 0) break;                    // end of file
+    if (errno == EINTR) continue;
+    return Read::Unreadable;              // EAGAIN included: a regular file never returns it
+  }
+  if (got > kMaxFileBytes) return Read::TooLarge;
+  out.resize(got);
+  return Read::Ok;
 }
 
 // The refusal shared by load() and import(): a table needs kMinNotes calibrated notes (filled() cannot interpolate
@@ -45,11 +62,8 @@ bool enoughNotes(const CalibrationTable& t, const std::string& file, std::string
   return false;
 }
 
-bool isTxt(const fs::path& p) {
-  std::string ext = p.extension().string();
-  for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return ext == ".txt";
-}
+// Lowercase only: load(), remove() and import() build "<name>.txt", which on a case-sensitive volume is not "x.TXT".
+bool isTxt(const fs::path& p) { return p.extension() == ".txt"; }
 
 // Writes text to a new, uniquely named "<dir>/.import.XXXXXX" (mkstemp; the leading '.' keeps it out of rescan());
 // returns its path, or empty on failure (nothing left behind).
@@ -68,7 +82,20 @@ fs::path writeTemp(const fs::path& dir, const std::string& text) {
   return fs::path(tmpl);
 }
 
+int renameExcl(const char* from, const char* to) { return ::renamex_np(from, to, RENAME_EXCL); }
+
 }  // namespace
+
+int moveExclusive(const char* from, const char* to, RenameExclusive rename) {
+  if (!rename) rename = renameExcl;
+  if (rename(from, to) == 0) return 0;
+  if (errno != ENOTSUP) return errno;
+  // No exclusive rename on this file system: link() refuses an existing `to` (EEXIST) atomically on any POSIX file
+  // system. Never a plain rename, which would replace a table created since the caller's existence check.
+  if (::link(from, to) != 0) return errno;
+  ::unlink(from);   // placed either way; a failed unlink leaves a hidden ".import.*" that rescan() ignores
+  return 0;
+}
 
 CalibrationLibrary::CalibrationLibrary(fs::path dir) : dir_(std::move(dir)) {}
 
@@ -102,10 +129,18 @@ bool CalibrationLibrary::rescan(std::string& error) {
     }
     for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
       const fs::path& p = it->path();
-      std::error_code typeEc;
-      if (!isTxt(p) || !it->is_regular_file(typeEc) || typeEc) continue;
+      if (!isTxt(p)) continue;
       std::string stem = p.stem().string();
-      if (validName(stem)) found.push_back(std::move(stem));
+      if (!validName(stem)) continue;
+      std::error_code typeEc;
+      const bool regular = it->is_regular_file(typeEc);   // follows a symlink
+      // A link to nothing (ENOENT, ENOTDIR) is not a table; any other error (EACCES, EIO...) fails the scan, which
+      // keeps the last listing rather than dropping a table it could not examine.
+      if (typeEc && typeEc != std::errc::no_such_file_or_directory && typeEc != std::errc::not_a_directory) {
+        ec = typeEc;
+        break;
+      }
+      if (regular) found.push_back(std::move(stem));
     }
     if (ec) { error = "cannot read " + dir_.string(); return false; }   // never install a partial list
     std::sort(found.begin(), found.end());
@@ -127,6 +162,7 @@ std::optional<CalibrationTable> CalibrationLibrary::load(const std::string& name
     std::string text;
     switch (readFile(file, text)) {
       case Read::Unreadable: error = "cannot read " + file.string(); return std::nullopt;
+      case Read::NotRegular: error = file.filename().string() + ": not a regular file"; return std::nullopt;
       case Read::TooLarge: error = file.filename().string() + ": too large"; return std::nullopt;
       case Read::Ok: break;
     }
@@ -153,6 +189,7 @@ bool CalibrationLibrary::import(const fs::path& source, const std::string& name,
     std::string text;
     switch (readFile(source, text)) {
       case Read::Unreadable: error = srcName + ": cannot read"; return false;
+      case Read::NotRegular: error = srcName + ": not a regular file"; return false;
       case Read::TooLarge: error = srcName + ": too large"; return false;
       case Read::Ok: break;
     }
@@ -165,14 +202,9 @@ bool CalibrationLibrary::import(const fs::path& source, const std::string& name,
     // The source's own bytes, never silentway::format (which drops blank lines and folds duplicates).
     const fs::path tmp = writeTemp(dir_, text);
     if (tmp.empty()) { error = "cannot write " + target.string(); return false; }
-    // RENAME_EXCL fails with EEXIST rather than replacing a table that appeared since the pre-check above.
-    bool placed = ::renamex_np(tmp.c_str(), target.c_str(), RENAME_EXCL) == 0;
-    const int renameErrno = errno;
-    if (!placed && renameErrno == ENOTSUP) {   // a file system without exclusive rename: the plain rename
-      fs::rename(tmp, target, ec);
-      placed = !ec;
-    }
-    if (!placed) {
+    // Never replaces a table that appeared since the pre-check above: EEXIST instead (moveExclusive).
+    const int renameErrno = moveExclusive(tmp.c_str(), target.c_str());
+    if (renameErrno != 0) {
       std::error_code ignored;
       fs::remove(tmp, ignored);
       error = renameErrno == EEXIST ? "a table named \"" + name + "\" exists" : "cannot write " + target.string();

@@ -3,12 +3,18 @@
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/calibration_format.h"
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iterator>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>   // mkdtemp, truncate
 #include <vector>
 using namespace rackbridge;
@@ -162,14 +168,14 @@ TEST_CASE("calibration library: rescan lists files copied by hand, sorted; load 
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("calibration library: rescan matches .txt without case; remove takes only files; load clears error; size cap") {
+TEST_CASE("calibration library: rescan lists lowercase .txt only; remove takes only files; load clears error; size cap") {
   const auto dir = fresh("rb-cal");
   CalibrationLibrary lib(dir);
   spit(dir / "Up.TXT", kSw);
   spit(dir / "ok.txt", kSw);
   std::filesystem::create_directory(dir / "dirt.txt");
   lib.rescan();
-  CHECK(lib.names() == std::vector<std::string>{"Up", "ok"});   // the directory is not listed
+  CHECK(lib.names() == std::vector<std::string>{"ok"});   // not Up.TXT (load would look for Up.txt), not the directory
   std::string err = "stale";
   CHECK(lib.load("ok", err));
   CHECK(err.empty());
@@ -256,6 +262,89 @@ TEST_CASE("calibration library: import keeps the source's bytes") {
   std::vector<std::string> entries;
   for (const auto& e : std::filesystem::directory_iterator(dir / "lib")) entries.push_back(e.path().filename().string());
   CHECK(entries == std::vector<std::string>{"copy.txt"});
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: a FIFO is refused at once, by load and by import, with no writer ever attached") {
+  const auto dir = fresh("rb-cal");
+  const auto lib = dir / "lib";
+  std::filesystem::create_directories(lib);
+  const auto inLib = lib / "pipe.txt";
+  const auto source = dir / "source.fifo";
+  REQUIRE(mkfifo(inLib.c_str(), 0644) == 0);
+  REQUIRE(mkfifo(source.c_str(), 0644) == 0);
+  CalibrationLibrary cl(lib);
+  // The call runs on a thread: a read that blocks on the FIFO fails the check instead of hanging the suite. Only on
+  // that failure path is a writer opened and closed, so the blocked reader sees end of file and the thread joins.
+  const auto prompt = [](const std::filesystem::path& fifo, const std::function<bool()>& call) {
+    std::promise<bool> done;
+    std::future<bool> result = done.get_future();
+    std::thread t([&] { done.set_value(call()); });
+    const bool ready = result.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+    for (int i = 0; !ready && i < 100 && result.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready; ++i) {
+      const int w = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
+      if (w >= 0) ::close(w);
+    }
+    t.join();
+    CHECK_FALSE(result.get());   // refused
+    return ready;
+  };
+  std::string err;
+  CHECK(prompt(inLib, [&] { return cl.load("pipe", err).has_value(); }));
+  CHECK(err == "pipe.txt: not a regular file");
+  CHECK(prompt(source, [&] { return cl.import(source, "copy", err); }));
+  CHECK(err == "source.fifo: not a regular file");
+  CHECK(!std::filesystem::exists(lib / "copy.txt"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: rescan fails and keeps its listing when a listed link's target cannot be examined") {
+  if (::getuid() == 0) return;   // root reads through mode 0000
+  const auto dir = fresh("rb-cal");
+  const auto lib = dir / "lib";
+  const auto target = dir / "target";
+  std::filesystem::create_directories(lib);
+  std::filesystem::create_directories(target);
+  spit(target / "table.txt", kSw);
+  spit(lib / "plain.txt", kSw);
+  std::filesystem::create_symlink(target / "table.txt", lib / "linked.txt");
+  CalibrationLibrary cl(lib);
+  std::string err;
+  REQUIRE(cl.rescan(err));
+  REQUIRE(cl.names() == std::vector<std::string>{"linked", "plain"});
+  REQUIRE(chmod(target.c_str(), 0000) == 0);   // stat through the link fails with EACCES, not ENOENT
+  const bool ok = cl.rescan(err);
+  chmod(target.c_str(), 0755);
+  CHECK(!ok);
+  CHECK(err == "cannot read " + lib.string());
+  CHECK(cl.names() == std::vector<std::string>{"linked", "plain"});   // not a partial listing
+  std::filesystem::remove(target / "table.txt");   // a dangling link (ENOENT) is simply not a table
+  CHECK(cl.rescan(err));
+  CHECK(cl.names() == std::vector<std::string>{"plain"});
+  std::filesystem::remove_all(dir);
+}
+
+namespace {
+int notSupported(const char*, const char*) { errno = ENOTSUP; return -1; }
+}
+
+TEST_CASE("calibration library: the exclusive move never replaces its target, on the exclusive rename and on the link fallback") {
+  const auto dir = fresh("rb-cal");
+  const auto from = dir / ".import.a";
+  const auto to = dir / "t.txt";
+  for (const RenameExclusive rename : {RenameExclusive{nullptr}, &notSupported}) {
+    CAPTURE(rename == nullptr);
+    spit(from, "new");
+    CHECK(moveExclusive(from.c_str(), to.c_str(), rename) == 0);
+    CHECK(slurp(to) == "new");
+    CHECK(!std::filesystem::exists(from));   // moved, not copied
+    spit(from, "newer");
+    CHECK(moveExclusive(from.c_str(), to.c_str(), rename) == EEXIST);   // a table that appeared meanwhile
+    CHECK(slurp(to) == "new");
+    CHECK(slurp(from) == "newer");          // left for the caller to remove
+    std::filesystem::remove(from);
+    std::filesystem::remove(to);
+  }
   std::filesystem::remove_all(dir);
 }
 

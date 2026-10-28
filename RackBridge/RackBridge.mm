@@ -110,7 +110,8 @@ bool envFlagSet(const char* name)
   return v && *v && std::string(v) != "0";
 }
 
-// Appends "<local time, ms> <json>\n" to ~/Library/Logs/RackBridge/snapshots.log (main thread; failures ignored).
+// Appends "<local time, ms> <json>\n" to ~/Library/Logs/RackBridge/snapshots.log (failures ignored). Any thread: it
+// takes no lock and touches no plug-in state (the destructor calls it off main).
 void appendSnapshotLog(const std::string& json)
 {
   @autoreleasepool
@@ -233,6 +234,10 @@ RackBridge::~RackBridge()
   // Done under the lifeline mutex, so a hop or a queued close (OnMessage) runs wholly before it or does nothing.
   // Left open: a detach AppKit delivers on main between this delete and that block still reaches the old pointer.
   const bool onMain = [NSThread isMainThread];
+  // With logging on, one line saying which thread disposes of the plug-in and whether its editor was still open
+  // (the M2 checklist's AU close item reads it). Before the hand-off below, which clears mEditorOpen.
+  if (mLogSnapshots)
+    appendSnapshotLog(std::string("dispose main=") + (onMain ? "1" : "0") + " editorOpen=" + (mEditorOpen.load() ? "1" : "0"));
   if (mEditorOpen.load() && onMain)
     CloseWindow();
   {
@@ -1602,9 +1607,12 @@ void RackBridge::CloseWindow()
   // OnMessage, the destructor) may meet one that already did; the first releases the controller, the others return.
   if (!mEditorOpen.load())
     return;
-  id controller = (id) mViewController;   // +1 from OpenWindow's alloc/init
+  RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);
+  // Dropped before the release, as the off-main dispose does: a controller something else still holds sends
+  // nothing to this plug-in once it is closed (or freed).
+  [controller dropEditorDelegate];
   [controller release];
   {
     // Closing the editor releases the test level: nothing would show it is armed.

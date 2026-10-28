@@ -24,8 +24,10 @@ import SwiftUI
   private var delegateGone = false
   private var delegated: RackBridgeViewController? { delegateGone ? nil : self }
 
-  /// Main thread. The plug-in was deleted off main with this editor open (RackBridge::~RackBridge): forget it, so
-  /// the view's detach and the state's sends reach nothing. The controller is released right after.
+  /// Main thread. The plug-in is done with this editor: forget it, so the view's detach and the state's sends reach
+  /// nothing. Runs on every close, right before the plug-in releases the controller (RackBridge::CloseWindow), so a
+  /// controller something else keeps alive never sends into a freed plug-in; the plug-in deleted off main with the
+  /// editor open (RackBridge::~RackBridge, which queues it to main) is one of those closes.
   @objc func dropEditorDelegate() {
     delegateGone = true
     setEditorDelegate(nil)
@@ -167,7 +169,9 @@ import SwiftUI
 ///
 /// A detach is leaving a superview or a window the view actually had: a host that re-parents an off-screen
 /// container before showing it must not close the editor at open, so a nil window or superview before the first
-/// real one is ignored.
+/// real one is ignored. That is all the gating does: a host that moves the view between containers after that
+/// still fires a detach, and it is the queued close's `window != nil` check in RackBridge::OnMessage that keeps the
+/// editor open.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
   private var wasInSuperview = false

@@ -1,0 +1,167 @@
+import SwiftUI
+
+/// The calibration library (import, delete, rescan) and the per-output trim: a test level per ES-8 output, the
+/// two DMM readings, Fit, and Apply (which restarts the audio, as every config change). Procedure:
+/// docs/testing/m2-output-trim.md.
+struct CalibrateView: View {
+  @EnvironmentObject var state: RackBridgeState
+  /// The table whose Delete was pressed, while its confirmation is up.
+  @State private var deleting: String?
+
+  var body: some View {
+    let s = state.snapshot ?? Snapshot()
+    Form {
+      Section {
+        if s.calibrations.isEmpty {
+          Text("No tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        ForEach(s.calibrations, id: \.self) { name in
+          LabeledContent(name) {
+            Button("Delete") { deleting = name }
+              .controlSize(.small)
+          }
+        }
+        HStack {
+          // The prompt runs modally on the main thread: never open it while a restart is running.
+          Button("Import…") {
+            if let file = CalibrationImportPrompt.run() { state.send(.importCalibration(path: file.path, name: file.name)) }
+          }
+          .disabled(!state.editable)
+          Button("Rescan") { state.send(.rescanCalibrations) }
+        }
+      } header: {
+        Text("Calibration tables")
+      } footer: {
+        Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      Section {
+        ForEach(1...PortRef.es8Outs, id: \.self) { out in
+          OutputTrimRow(out: out, snapshot: s)
+        }
+      } header: {
+        Text("Output trim")
+      } footer: {
+        Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at +5 V and −5 V, type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot, not Test.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .disabled(s.instanceId == 0)
+    }
+    .formStyle(.grouped)
+    // On the Form, not the Section: a dialog attached to a Section inside a Form may not present in a plug-in window.
+    .confirmationDialog("Delete \"\(deleting ?? "")\"?",
+                        isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+      Button("Delete", role: .destructive) {
+        if let n = deleting { state.send(.deleteCalibration(n)) }
+        deleting = nil
+      }
+    } message: {
+      Text("Voices using it play Linear until another table is chosen.")
+    }
+    .onDisappear {
+      // The current snapshot, not the one this body was built from. `setTestLevel` is refused while busy (an Apply
+      // restart); nothing is lost then: the restart's new generation releases the level plug-in side.
+      if let t = state.snapshot?.test { state.setTestLevel(out: t.out, volts: nil) }
+    }
+  }
+}
+
+/// One ES-8 output: the test level menu, the two readings, Fit and Apply; the trim in force (or the fit, orange,
+/// until it is applied) under the output's name. Out 7 is greyed while the ES-5 is on (it carries the ES-5's data).
+struct OutputTrimRow: View {
+  @EnvironmentObject var state: RackBridgeState
+  let out: Int
+  let snapshot: Snapshot
+  @State private var vPlus = ""
+  @State private var vMinus = ""
+  /// The last Fit's result, until Apply or a reading changes.
+  @State private var fit: OutputTrimFit.Fit?
+  /// Fit was pressed and the readings gave a trim outside the bounds; cleared when a reading changes.
+  @State private var fitFailed = false
+
+  var body: some View {
+    let es5Data = snapshot.config.es5Enabled && out == PortRef.es5DataPort.index
+    let scale = snapshot.config.es8OutScale[out - 1]
+    let offset = snapshot.config.es8OutOffset[out - 1]
+    let mine = snapshot.test?.out == out
+    let armed = mine ? snapshot.test?.volts : nil
+    let pending = mine && snapshot.test?.pending == true   // requested, not yet at the rack (the plug-in retries)
+    let plus = OutputTrimFit.reading(vPlus)
+    let minus = OutputTrimFit.reading(vMinus)
+    LabeledContent {
+      HStack(spacing: 8) {
+        Menu(armed.map { Self.levelText($0) + (pending ? " (pending)" : "") } ?? "Test") {
+          Button("+5 V") { state.setTestLevel(out: out, volts: 5) }
+          Button("0 V") { state.setTestLevel(out: out, volts: 0) }
+          Button("−5 V") { state.setTestLevel(out: out, volts: -5) }
+          Button("Off") { state.setTestLevel(out: out, volts: nil) }
+            .disabled(armed == nil)
+        }
+        .fixedSize()
+        .accessibilityLabel("Out \(out) test level")
+        TextField("V+", text: $vPlus, prompt: Text("V+"))
+          .labelsHidden()
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 60)
+          .accessibilityLabel("Out \(out) reading at +5 V")
+        TextField("V−", text: $vMinus, prompt: Text("V−"))
+          .labelsHidden()
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 60)
+          .accessibilityLabel("Out \(out) reading at −5 V")
+        Button("Fit") {
+          guard let p = plus, let m = minus else { return }
+          fit = OutputTrimFit.fit(vPlus: p, vMinus: m)
+          fitFailed = fit == nil
+        }
+        .disabled(plus == nil || minus == nil)
+        Button("Apply") {
+          if let f = fit {
+            state.applyOutputTrim(out: out, scale: f.scale, offset: f.offset)
+            fit = nil
+          }
+        }
+        .disabled(fit == nil)
+      }
+    } label: {
+      Text("Out \(out)")
+      Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))")
+        .monospacedDigit()
+        .foregroundStyle(fit == nil ? Color.secondary : Color.orange)
+    }
+    .disabled(es5Data)
+    .onChange(of: vPlus) { readingChanged() }
+    .onChange(of: vMinus) { readingChanged() }
+    if es5Data {
+      Text("Out \(out) carries the ES-5's data while the ES-5 is on.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    } else if fitFailed {
+      Text("These readings give a trim outside 0.9–1.1 / ±500 mV; check the DMM and the cable.")
+        .font(.caption)
+        .foregroundStyle(.red)
+    }
+    if mine, let e = snapshot.portErrors[Signal.test] {
+      Label(PortTable.errorLine(port: PortRef(kind: .es8Out, index: out).id, reason: e), systemImage: "exclamationmark.circle")
+        .font(.caption)
+        .foregroundStyle(.red)
+    }
+  }
+
+  /// A fit belongs to the readings it was made from.
+  private func readingChanged() {
+    fit = nil
+    fitFailed = false
+  }
+
+  /// "+5 V", "0 V", "−5 V" (as the menu's items).
+  private static func levelText(_ volts: Double) -> String {
+    if volts == 0 { return "0 V" }
+    return String(format: "%+.0f V", volts).replacingOccurrences(of: "-", with: "\u{2212}")
+  }
+}

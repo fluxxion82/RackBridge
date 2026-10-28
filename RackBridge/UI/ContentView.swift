@@ -41,7 +41,7 @@ struct ContentView: View {
           }
         case .ports: PortsView()
         case .device: SettingsView()
-        case .calibrate: PlaceholderPage(text: "Calibrate page: Task 21")
+        case .calibrate: CalibrateView()
         }
       }
       .disabled(!state.editable)
@@ -51,17 +51,6 @@ struct ContentView: View {
     .overlay {
       if let text = state.busy { BusyOverlay(text: text) }
     }
-  }
-}
-
-/// A page that has not landed yet (Task 21 replaces it).
-struct PlaceholderPage: View {
-  let text: String
-
-  var body: some View {
-    Text(text)
-      .foregroundStyle(.secondary)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 

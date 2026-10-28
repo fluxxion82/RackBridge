@@ -1,0 +1,123 @@
+import SwiftUI
+
+/// The Voice role: mode, voice count and legato; per voice the pitch and gate ports and the calibration table;
+/// the velocity and mod outputs; the three pitch parameters; the producer's counters.
+struct VoiceView: View {
+  @EnvironmentObject var state: RackBridgeState
+
+  var body: some View {
+    let s = state.snapshot ?? Snapshot()
+    let v = s.instance.voice
+    let octave = Int(kParamOctave)
+    let bend = Int(kParamBendRange)
+    Form {
+      Section("Voices") {
+        Picker("Mode", selection: Binding(get: { v.mode }, set: { setVoice(mode: $0) })) {
+          ForEach(Choices.voiceModes) { Text($0.title).tag($0.id) }
+        }
+        .pickerStyle(.segmented)
+        Stepper("Voices: \(v.voices)", value: Binding(get: { v.voices }, set: { setVoice(voices: $0) }),
+                in: 1...VoiceSettings.maxVoices)
+        if v.mode == "mono" {
+          Toggle("Legato", isOn: Binding(get: { v.legato }, set: { setVoice(legato: $0) }))
+            .help("A new note while one is held changes the pitch without a new gate. Off: the gate drops for 1 ms and rises again (retrigger).")
+        }
+      }
+
+      Section {
+        ForEach(1...v.voices, id: \.self) { n in
+          LabeledContent("Voice \(n)") {
+            HStack(spacing: 8) {
+              Text("Pitch").foregroundStyle(.secondary)
+              PortMenu(signal: Signal.pitch(n), snapshot: s)
+              Text("Gate").foregroundStyle(.secondary)
+              PortMenu(signal: Signal.gate(n), snapshot: s)
+              TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
+            }
+          }
+          PortErrorLine(signal: Signal.pitch(n), snapshot: s)
+          PortErrorLine(signal: Signal.gate(n), snapshot: s)
+          if let e = s.portErrors[Signal.table(n)] {
+            Label("Table \(n): \(e); the voice plays Linear", systemImage: "exclamationmark.circle")
+              .font(.caption)
+              .foregroundStyle(.red)
+          }
+        }
+        LabeledContent("Velocity") {
+          HStack(spacing: 8) {
+            PortMenu(signal: Signal.velocity, snapshot: s)
+            Picker("Range", selection: Binding(get: { v.velocityRange }, set: { setVoice(velocityRange: $0) })) {
+              ForEach(Choices.velocityRanges) { Text($0.title).tag($0.id) }
+            }
+            .labelsHidden()
+            .fixedSize()
+          }
+        }
+        PortErrorLine(signal: Signal.velocity, snapshot: s)
+        LabeledContent("Mod") {
+          HStack(spacing: 8) {
+            PortMenu(signal: Signal.mod, snapshot: s)
+            Picker("Source", selection: Binding(get: { v.modSource }, set: { setVoice(modSource: $0) })) {
+              ForEach(Choices.modSources) { Text($0.title).tag($0.id) }
+            }
+            .labelsHidden()
+            .fixedSize()
+          }
+        }
+        PortErrorLine(signal: Signal.mod, snapshot: s)
+      } header: {
+        Text("Outputs")
+      } footer: {
+        if s.instanceId == 0 {
+          Text("This instance has no slot in the bridge and drives nothing.").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .disabled(s.instanceId == 0)
+
+      Section("Pitch") {
+        Stepper("Octave: \(Int(state.value(octave)))",
+                value: Binding(get: { state.value(octave) }, set: { state.setParam(octave, $0) }),
+                in: state.scale(octave).min...state.scale(octave).max, step: 1)
+        ParamSlider(param: Int(kParamFine), title: "Fine") { String(format: "%+.0f ct", $0) }
+        Stepper("Bend range: \(Int(state.value(bend))) st",
+                value: Binding(get: { state.value(bend) }, set: { state.setParam(bend, $0) }),
+                in: state.scale(bend).min...state.scale(bend).max, step: 1)
+        Text("Note 60 = 0 V, 1 V per octave (Linear) · active voices \(s.producer.activeVoices) · dropped events \(StatusText.count(s.producer.overflow))")
+          .font(.caption)
+          .foregroundStyle(s.producer.overflow > 0 ? Color.red : Color.secondary)
+      }
+    }
+    .formStyle(.grouped)
+  }
+
+  /// One `setVoice` key; the core sends only what differs from the snapshot.
+  private func setVoice(mode: String? = nil, legato: Bool? = nil, voices: Int? = nil, velocityRange: String? = nil,
+                        modSource: String? = nil) {
+    state.setVoice(mode: mode, legato: legato, voices: voices, velocityRange: velocityRange, modSource: modSource)
+  }
+}
+
+/// The calibration-table menu of one voice: Linear, the library's names, and a chosen name the library does not
+/// list (marked missing, disabled; the plug-in's table error shows under the row).
+struct TableMenu: View {
+  @EnvironmentObject var state: RackBridgeState
+  let voice: Int
+  let chosen: String
+  let names: [String]
+
+  var body: some View {
+    let choice = TableChoice.options(names: names, chosen: chosen)
+    let current = choice.options.first { $0.id == choice.selected }?.title ?? "Linear"
+    Menu(current) {
+      ForEach(choice.options) { o in
+        Button { state.setTable(voice: voice, name: o.id) } label: {
+          MenuChoiceLabel(title: o.title, marked: o.id == choice.selected)
+        }
+        .disabled(!o.found)
+      }
+    }
+    .fixedSize()
+    .accessibilityLabel("Table \(voice)")
+    .accessibilityValue(current)
+  }
+}

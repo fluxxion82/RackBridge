@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// Label (the field shows the effective label: the track name while it follows the track), role, page switch, the bridge's status pill and the notices that
-/// apply (`Notices.list`). A snapshot that cannot be read replaces the status with the decode error, hides the
-/// (stale) notices and disables the editor until a readable one arrives.
+/// Label (the field shows the effective label: the track name while it follows the track), role (live: sends
+/// `setRole`; the page switch's first entry is the active role's page and carries its name), page switch, the
+/// bridge's status pill and the notices that apply (`Notices.list`). A snapshot that cannot be read replaces the
+/// status with the decode error, hides the (stale) notices and disables the editor until a readable one arrives.
 struct HeaderView: View {
   @EnvironmentObject var state: RackBridgeState
   @Binding var page: EditorPage
   @FocusState private var labelFocused: Bool
 
   var body: some View {
+    let role = state.snapshot?.instance.role ?? "clock"
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         TextField("Label", text: labelText, prompt: Text("Track name"))
@@ -18,18 +20,19 @@ struct HeaderView: View {
           .frame(minWidth: 120, maxWidth: 200)
           .help("Shown to other instances next to the ports this one holds. The track name until you type one; clear the field to follow the track name again.")
         Spacer(minLength: 4)
-        Picker("Role", selection: .constant("clock")) {
-          Text("Clock").tag("clock")
+        Picker("Role", selection: Binding(get: { state.snapshot?.instance.role ?? "clock" },
+                                          set: { state.setRole($0) })) {
+          ForEach(Choices.roles) { Text($0.title).tag($0.id) }
         }
         .fixedSize()
-        .help("M1 has only the Clock role")
+        .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, or eight automatable CV outputs. The other roles' settings are kept.")
       }
       .disabled(!state.editable)
       HStack(spacing: 8) {
         StatusPill()
         Spacer(minLength: 4)
         Picker("Page", selection: $page) {
-          ForEach(EditorPage.allCases) { Text($0.rawValue).tag($0) }
+          ForEach(EditorPage.allCases) { Text($0.title(role: role)).tag($0) }
         }
         .pickerStyle(.segmented)
         .labelsHidden()

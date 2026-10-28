@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// UI-side state. The plug-in owns everything; this object mirrors what it pushes (the snapshot, the two
+/// UI-side state. The plug-in owns everything; this object mirrors what it pushes (the snapshot, the host
 /// parameters) and forwards the user's intent back (commands, parameter gestures). Main thread only: iPlug2 calls
 /// the view controller's `onMessage` / `onParamChangeUI` there, and the views call the methods below. The rules
 /// (busy state, label commit, no-op commands) live in `EditorCore` (UI/Core, unit-tested); this object feeds it
@@ -10,15 +10,14 @@ final class RackBridgeState: ObservableObject {
   /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
   /// identical snapshot every 250 ms).
   @Published private(set) var core = EditorCore()
-  /// kParamRate's choice index.
-  @Published private(set) var rateIndex = 4
-  /// kParamPulseWidthMs in ms.
-  @Published private(set) var pulseWidthMs = 5.0
+  /// Plain values by parameter index (RackBridge-Shared.h), as the plug-in last reported them (or the defaults
+  /// before it did).
+  @Published private(set) var params: [Int: Double] = RackBridgeState.defaults
 
   /// The rate parameter's display texts (from the plug-in, falling back to `ClockRateNames.fallback`).
   var rateNames = ClockRateNames.fallback
-  var rateScale = ParamScale.rate
-  var pulseWidthScale = ParamScale.pulseWidthMs
+  /// Each parameter's range and step; the view controller replaces them with the plug-in's own on load.
+  var scales: [Int: ParamScale] = RackBridgeState.defaultScales
 
   private let beginEdit: @MainActor (Int) -> Void
   private let doEdit: @MainActor (Int, Double) -> Void
@@ -27,7 +26,8 @@ final class RackBridgeState: ObservableObject {
   /// Asks the plug-in for a snapshot (kMsgTagRequestSnapshot).
   let requestSnapshot: @MainActor () -> Void
   private let now: () -> Date
-  private var pulseWidthGesture = false
+  /// The parameters under a drag (between `beginGesture` and `endGesture`).
+  private var gestures: Set<Int> = []
 
   init(beginEdit: @escaping @MainActor (Int) -> Void = { _ in },
        doEdit: @escaping @MainActor (Int, Double) -> Void = { _, _ in },
@@ -65,57 +65,60 @@ final class RackBridgeState: ObservableObject {
     update { $0.receive(data) }
   }
 
-  /// iPlug2 reports parameters normalised (`CocoaEditorDelegate::OnParamChangeUI`).
+  /// iPlug2 reports parameters normalised (`CocoaEditorDelegate::OnParamChangeUI`). A value for a parameter
+  /// under a drag is ignored (the drag's own value wins until it ends); an index without a scale is not one of
+  /// the plug-in's.
   func paramChanged(_ index: Int, normalized: Double) {
-    switch index {
-    case Int(kParamRate):
-      let i = Int(rateScale.value(fromNormalized: normalized))
-      if i != rateIndex { rateIndex = i }
-    case Int(kParamPulseWidthMs):
-      if !pulseWidthGesture { pulseWidthMs = pulseWidthScale.value(fromNormalized: normalized) }
-    default:
-      break
-    }
+    guard scales[index] != nil, !gestures.contains(index) else { return }
+    let v = scale(index).value(fromNormalized: normalized)
+    if v != params[index] { params[index] = v }
   }
 
   // MARK: - Parameters
 
-  func setRate(_ index: Int) {
-    let i = Int(rateScale.constrain(Double(index)))
-    guard i != rateIndex else { return }
-    rateIndex = i
-    let p = Int(kParamRate)
-    beginEdit(p)
-    doEdit(p, rateScale.normalized(Double(i)))
-    endEdit(p)
+  /// The defaults of RackBridge.mm's Init calls, shown until the plug-in reports the values (OnUIOpen).
+  static let defaults: [Int: Double] = {
+    var d: [Int: Double] = [Int(kParamRate): 4, Int(kParamPulseWidthMs): 5, Int(kParamOctave): 0, Int(kParamFine): 0,
+                            Int(kParamBendRange): 2]
+    for i in 0..<CvSettings.slotCount { d[Int(kParamCv1) + i] = 0 }
+    return d
+  }()
+
+  static let defaultScales: [Int: ParamScale] = {
+    var s: [Int: ParamScale] = [Int(kParamRate): .rate, Int(kParamPulseWidthMs): .pulseWidthMs, Int(kParamOctave): .octave,
+                                Int(kParamFine): .fine, Int(kParamBendRange): .bendRange]
+    for i in 0..<CvSettings.slotCount { s[Int(kParamCv1) + i] = .cvPercent }
+    return s
+  }()
+
+  /// The plain value of parameter `index`.
+  func value(_ index: Int) -> Double { params[index] ?? Self.defaults[index] ?? 0 }
+  func scale(_ index: Int) -> ParamScale { scales[index] ?? ParamScale(min: 0, max: 1, step: 0) }
+
+  /// A slider's drag: `beginGesture` when it starts, `setParam` per change, `endGesture` when it ends. A change
+  /// outside a gesture (a picker, a stepper, the keyboard, accessibility) is a gesture of its own.
+  func beginGesture(_ index: Int) {
+    guard !gestures.contains(index) else { return }
+    gestures.insert(index)
+    beginEdit(index)
   }
 
-  /// The slider's drag: `beginPulseWidthGesture` when it starts, `setPulseWidth` per change,
-  /// `endPulseWidthGesture` when it ends. A change outside a drag (keyboard, accessibility) is a gesture of its own.
-  func beginPulseWidthGesture() {
-    guard !pulseWidthGesture else { return }
-    pulseWidthGesture = true
-    beginEdit(Int(kParamPulseWidthMs))
-  }
-
-  func setPulseWidth(_ ms: Double) {
-    let v = pulseWidthScale.constrain(ms)
-    guard v != pulseWidthMs else { return }
-    pulseWidthMs = v
-    let p = Int(kParamPulseWidthMs)
-    if pulseWidthGesture {
-      doEdit(p, pulseWidthScale.normalized(v))
+  func setParam(_ index: Int, _ plain: Double) {
+    let v = scale(index).constrain(plain)
+    guard v != value(index) else { return }
+    params[index] = v
+    if gestures.contains(index) {
+      doEdit(index, scale(index).normalized(v))
     } else {
-      beginEdit(p)
-      doEdit(p, pulseWidthScale.normalized(v))
-      endEdit(p)
+      beginEdit(index)
+      doEdit(index, scale(index).normalized(v))
+      endEdit(index)
     }
   }
 
-  func endPulseWidthGesture() {
-    guard pulseWidthGesture else { return }
-    pulseWidthGesture = false
-    endEdit(Int(kParamPulseWidthMs))
+  func endGesture(_ index: Int) {
+    guard gestures.remove(index) != nil else { return }
+    endEdit(index)
   }
 
   // MARK: - Commands
@@ -123,6 +126,16 @@ final class RackBridgeState: ObservableObject {
   func send(_ command: EditorCommand) { update { $0.send(command, now: now()) } }
   func commitLabel() { update { $0.commitLabel() } }
   func setPort(_ signal: String, _ port: String?) { update { $0.setPort(signal, port, now: now()) } }
+  func setRole(_ role: String) { update { $0.setRole(role, now: now()) } }
+  func setVoice(mode: String?, legato: Bool?, voices: Int?, velocityRange: String?, modSource: String?) {
+    update { $0.setVoice(mode: mode, legato: legato, voices: voices, velocityRange: velocityRange, modSource: modSource, now: now()) }
+  }
+  func setTable(voice: Int, name: String) { update { $0.setTable(voice: voice, name: name, now: now()) } }
+  func setCvSlot(slot: Int, range: String?, slewMs: Double?) { update { $0.setCvSlot(slot: slot, range: range, slewMs: slewMs, now: now()) } }
+  func setTestLevel(out: Int, volts: Double?) { update { $0.setTestLevel(out: out, volts: volts, now: now()) } }
+  func applyOutputTrim(out: Int, scale: Double, offset: Double) {
+    update { $0.applyOutputTrim(out: out, scale: scale, offset: offset, now: now()) }
+  }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
 
   /// Runs one event on a copy of the core, stores it (only when it changed), then carries out the effects in

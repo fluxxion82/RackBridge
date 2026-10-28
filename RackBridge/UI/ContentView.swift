@@ -10,19 +10,22 @@ struct RackBridgeRootView: View {
   }
 }
 
-/// The two pages under the header.
+/// The pages under the header: the active role's page (titled with the role), the port table, the device, the
+/// calibration.
 enum EditorPage: String, CaseIterable, Identifiable {
-  case clock = "Clock"
-  case device = "Device"
+  case role, ports = "Ports", device = "Device", calibrate = "Calibrate"
   var id: String { rawValue }
+  func title(role: String) -> String { self == .role ? Choices.title(of: role, in: Choices.roles) : rawValue }
 }
 
-/// Header (label, role, status, notices) over the Clock page (ports, rate, pulse width) or the Device page
-/// (audio device, ES-5, trim, restart, statistics). Sized for PLUG_WIDTH x PLUG_HEIGHT (520 x 420, config.h); the
-/// pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT (420 x 320) still works.
+/// Header (label, role, status, notices) over one of four pages: the active role's (Clock: ports, rate, pulse
+/// width; Voice: voices, ports, tables, pitch parameters; CV: the eight slots), Ports (who holds what), Device
+/// (audio device, ES-5, trim, restart, statistics) and Calibrate (tables, output trim, test level). Sized for
+/// PLUG_WIDTH x PLUG_HEIGHT (520 x 420, config.h); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
+/// (420 x 320) still works.
 struct ContentView: View {
   @EnvironmentObject var state: RackBridgeState
-  @State private var page: EditorPage = .clock
+  @State private var page: EditorPage = .role
 
   var body: some View {
     VStack(spacing: 0) {
@@ -30,8 +33,15 @@ struct ContentView: View {
       Divider()
       Group {
         switch page {
-        case .clock: ClockView()
+        case .role:
+          switch state.snapshot?.instance.role {
+          case "voice": VoiceView()
+          case "cv": PlaceholderPage(text: "CV page: Task 20")
+          default: ClockView()
+          }
+        case .ports: PlaceholderPage(text: "Ports page: Task 20")
         case .device: SettingsView()
+        case .calibrate: PlaceholderPage(text: "Calibrate page: Task 21")
         }
       }
       .disabled(!state.editable)
@@ -41,6 +51,17 @@ struct ContentView: View {
     .overlay {
       if let text = state.busy { BusyOverlay(text: text) }
     }
+  }
+}
+
+/// A page that has not landed yet (Tasks 20 and 21 replace these).
+struct PlaceholderPage: View {
+  let text: String
+
+  var body: some View {
+    Text(text)
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 

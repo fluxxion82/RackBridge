@@ -46,10 +46,12 @@ import SwiftUI
     if n == ClockRateNames.fallback.count {
       state.rateNames = (0..<n).map { getParameterDisplayText(rate, index: $0) }
     }
-    state.rateScale = ParamScale(min: getParameterMin(rate), max: getParameterMax(rate), step: getParameterStep(rate))
-    let width = Int(kParamPulseWidthMs)
-    state.pulseWidthScale = ParamScale(min: getParameterMin(width), max: getParameterMax(width),
-                                       step: getParameterStep(width))
+    // Every parameter's range and step as the plug-in declares them; a degenerate range keeps the built-in scale
+    // (the views build slider and stepper ranges from min...max).
+    for i in 0..<Int(kNumParams) {
+      let scale = ParamScale(min: getParameterMin(i), max: getParameterMax(i), step: getParameterStep(i))
+      if scale.max > scale.min { state.scales[i] = scale }
+    }
 
     let hosting = PlatformHostingController(rootView: RackBridgeRootView(state: state))
     #if os(macOS)

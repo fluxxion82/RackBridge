@@ -43,6 +43,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -158,8 +159,8 @@ RackBridge::RackBridge(const InstanceInfo& info)
   GetParam(kParamRate)->InitEnum("Clock: Rate", 4, {"1/4", "1/8", "1/16", "1/32", "24 PPQN", "48 PPQN"});
   GetParam(kParamPulseWidthMs)->InitDouble("Clock: Pulse width", 5.0, 1.0, 50.0, 0.1, "ms");
   GetParam(kParamOctave)->InitInt("Voice: Octave", 0, -4, 4);
-  GetParam(kParamFine)->InitDouble("Voice: Fine", 0.0, -100.0, 100.0, 1.0, "cents");
-  GetParam(kParamBendRange)->InitDouble("Voice: Bend range", 2.0, 0.0, 24.0, 1.0, "st");
+  GetParam(kParamFine)->InitDouble("Voice: Fine", 0.0, -100.0, 100.0, 1.0, "cents", IParam::kFlagStepped);
+  GetParam(kParamBendRange)->InitDouble("Voice: Bend range", 2.0, 0.0, 24.0, 1.0, "st", IParam::kFlagStepped);
   for (int i = 0; i < 8; ++i)
     GetParam(kParamCv1 + i)->InitDouble(("CV " + std::to_string(i + 1)).c_str(), 0.0, 0.0, 100.0, 0.1, "%");
   MakeDefaultPreset();
@@ -831,10 +832,25 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   // A known version carries the doubles it implies; an unknown one is read as M1 did: as many as there are now.
   const int known = ParamsInChunk(version);
   const int nTrailer = known >= 0 ? known : NParams();
+  // On the VST3 the chunk handed in includes the wrapper's 4-byte bypass word, so a trailer cut short by up to 4
+  // bytes plus the bypass word passes this size check and the last double is built from the tail plus the bypass
+  // word; the loader cannot distinguish it (iPlug2 limit).
   if (int64_t(chunk.Size()) - int64_t(trailer) < int64_t(nTrailer) * int64_t(sizeof(double)))
   {
     DBGMSG("RackBridge: state trailer truncated, keeping the current state\n");
     return fail;
+  }
+  // Every trailer double must be finite: IParam::Set's clip lets NaN through and GetParam(...)->Int() on NaN is
+  // undefined behaviour (the render thread reads these parameters).
+  for (int i = 0; i < nTrailer; ++i)
+  {
+    double v = 0.0;
+    std::memcpy(&v, chunk.GetData() + trailer + i * (int) sizeof(double), sizeof v);
+    if (!std::isfinite(v))
+    {
+      DBGMSG("RackBridge: state parameter %d is not finite, keeping the current state\n", i);
+      return fail;
+    }
   }
 
   // Parse without committing.

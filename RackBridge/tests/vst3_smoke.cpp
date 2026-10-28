@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -281,9 +282,20 @@ int main(int argc, char** argv) {
   // An envelope of an unknown version (3) with a valid length: the payload is skipped, the parameters that are
   // there (all 13) still load.
   {
+    // A payload whose label and port differ from the current ones, so a loader that parsed it would show.
+    const std::string future =
+        "{\"version\":3,\"role\":\"clock\",\"label\":\"Future\",\"clock\":{\"clockPort\":\"es5.gate2\",\"runPort\":null,\"resetPort\":null}}";
+    int32 oldLen = 0;
+    std::memcpy(&oldLen, changed.bytes.data() + 1, 4);
     Stream v3;
-    v3.bytes = changed.bytes;   // pulse width 12.5, CV 3 37.5
-    v3.bytes[0] = 3;
+    const uint8 version = 3;
+    const int32 len = (int32)future.size();
+    v3.write((void*)&version, 1);
+    v3.write((void*)&len, 4);
+    v3.write((void*)future.data(), len);
+    // the 13 doubles (pulse width 12.5, CV 3 37.5) and the bypass word of the changed state
+    v3.write((void*)(changed.bytes.data() + 5 + oldLen), (int32)(changed.bytes.size() - 5 - oldLen));
+    v3.pos = 0;
     setPlain(1, defaults[1]);
     setPlain(7, defaults[7]);
     CHECK_HOST(component->setState(&v3) == kResultOk);
@@ -291,20 +303,21 @@ int main(int argc, char** argv) {
     CHECK_HOST(std::abs(plainOf(7) - cv3) < 1e-6);
     Stream after = stateOf(component);
     CHECK_HOST(contains(after.bytes, "\"label\":\"Clock\""));   // the instance state was kept, not replaced
+    CHECK_HOST(!contains(after.bytes, "Future"));
+    CHECK_HOST(!contains(after.bytes, "es5.gate2"));
   }
 
   // Version-1 chunks (M1 sets): the JSON, then two parameter doubles (rate, pulse width). They load with their
   // payload; the parameters added in v2 take their defaults. Legacy payloads (saved before labelFollowsTrack): true
   // when the label is the default "Clock", false otherwise; an explicit field wins.
-  auto envelope = [&](const std::string& payload, double pulseWidth = 5.0) {
+  auto envelope = [&](const std::string& payload, std::array<double, 2> rateWidth = {4.0, 5.0}) {
     Stream s;
     const uint8 version = 1;
     const int32 len = (int32)payload.size();
     s.write((void*)&version, 1);
     s.write((void*)&len, 4);
     s.write((void*)payload.data(), len);
-    const double params[] = {4.0, pulseWidth};
-    s.write((void*)params, (int32)sizeof params);
+    s.write((void*)rateWidth.data(), (int32)sizeof(double) * 2);
     const int32 bypass = 0;
     s.write((void*)&bypass, 4);
     s.pos = 0;
@@ -322,8 +335,10 @@ int main(int argc, char** argv) {
     CHECK_HOST(contains(s.bytes, "\"label\":\"Drums\""));
     CHECK_HOST(contains(s.bytes, "\"labelFollowsTrack\":false"));
     // A v1 set keeps its ports and its pulse width (M1 loaded the JSON of its own version only).
-    Stream v1Width = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":\"es5.gate1\",\"runPort\":null,\"resetPort\":null}}", 12.5);
+    setPlain(0, 3.0);   // the rate away from the chunk's
+    Stream v1Width = envelope("{\"version\":1,\"role\":\"clock\",\"label\":\"Drums\",\"clock\":{\"clockPort\":\"es5.gate1\",\"runPort\":null,\"resetPort\":null}}", {1.0, 12.5});
     CHECK_HOST(component->setState(&v1Width) == kResultOk);
+    CHECK_HOST(std::abs(plainOf(0) - 1.0) < 1e-6);
     CHECK_HOST(std::abs(plainOf(1) - 12.5) < 1e-6);
     s = stateOf(component);
     CHECK_HOST(s.bytes[0] == 2 && contains(s.bytes, "\"clockPort\":\"es5.gate1\""));
@@ -362,6 +377,59 @@ int main(int argc, char** argv) {
       CHECK_HOST(after.bytes == before.bytes);
       CHECK_HOST(!contains(after.bytes, "Truncated"));
       CHECK_HOST(!contains(after.bytes, "es5.gate3"));
+    }
+  }
+
+  // The same for a version-1 envelope: its two doubles, cut short (no bypass word), are refused.
+  {
+    a.pos = 0;
+    CHECK_HOST(component->setState(&a) == kResultOk);
+    const Stream before = stateOf(component);
+    const std::string payload =
+        "{\"version\":1,\"role\":\"clock\",\"label\":\"Truncated\",\"clock\":{\"clockPort\":\"es5.gate3\",\"runPort\":null,\"resetPort\":null}}";
+    for (int keep : {0, 8, 12}) {
+      Stream cut;
+      const uint8 version = 1;
+      const int32 len = (int32)payload.size();
+      cut.write((void*)&version, 1);
+      cut.write((void*)&len, 4);
+      cut.write((void*)payload.data(), len);
+      const double params[2] = {1.0, 12.5};
+      cut.write((void*)params, keep);
+      cut.pos = 0;
+      component->setState(&cut);
+      const Stream after = stateOf(component);
+      CHECK_HOST(after.bytes == before.bytes);
+      CHECK_HOST(!contains(after.bytes, "Truncated"));
+      CHECK_HOST(!contains(after.bytes, "es5.gate3"));
+    }
+  }
+
+  // A non-finite parameter double is refused whole: IParam::Set's clip lets NaN through, and the render thread
+  // reads these parameters as integers.
+  {
+    a.pos = 0;
+    CHECK_HOST(component->setState(&a) == kResultOk);
+    const Stream before = stateOf(component);
+    const std::string payload =
+        "{\"version\":2,\"role\":\"clock\",\"label\":\"NonFinite\",\"clock\":{\"clockPort\":\"es5.gate3\",\"runPort\":null,\"resetPort\":null}}";
+    for (double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+      Stream s;
+      const uint8 version = 2;
+      const int32 len = (int32)payload.size();
+      s.write((void*)&version, 1);
+      s.write((void*)&len, 4);
+      s.write((void*)payload.data(), len);
+      double params[13] = {4.0, 5.0, 0.0, 0.0, 2.0, 0, 0, 0, 0, 0, 0, 0, 0};
+      std::memcpy(&params[2], &bad, sizeof bad);   // Voice: Octave
+      s.write((void*)params, (int32)sizeof params);
+      const int32 bypass = 0;
+      s.write((void*)&bypass, 4);
+      s.pos = 0;
+      component->setState(&s);
+      const Stream after = stateOf(component);
+      CHECK_HOST(after.bytes == before.bytes);
+      CHECK_HOST(!contains(after.bytes, "NonFinite"));
     }
   }
 

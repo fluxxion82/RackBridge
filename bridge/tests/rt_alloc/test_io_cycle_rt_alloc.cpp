@@ -1,4 +1,5 @@
-// Allocation check for the IOProc core (runIoCycle) and the bridge's io core (IoCore::render), as a process of its own: like the engine's
+// Allocation check for the IOProc core (runIoCycle), the bridge's io core (IoCore::render) and the render thread's
+// BlockAssembler, as a process of its own: like the engine's
 // engine/tests/rt_alloc/test_rt_alloc.cpp, this translation unit replaces the global operator new / delete with
 // counting versions and measures the calls made inside the counted region. Only the operator new family is
 // counted; nothing in the region uses doctest's assertion macros (they may allocate).
@@ -6,6 +7,7 @@
 #include "doctest/doctest.h"
 #include "../io_core_fixture.h"
 #include "../io_cycle_fixture.h"
+#include "rackbridge/bridge/block_assembler.h"
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -142,4 +144,75 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
   CHECK(r.io->restartRequested());
   CHECK(r.io->renderOrder() != RenderOrder::Unknown);
   CHECK(r.io->silencePresentedNanos() != 0);
+}
+
+TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any path") {
+  using namespace iocorefix;
+  // Everything that allocates is built first: the core, the assembler (its producers and MIDI block), the two rings,
+  // the two settings copies.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  auto a = std::make_unique<BlockAssembler>();
+  auto settings = std::make_unique<SettingsRing>();
+  auto midi = std::make_unique<MidiRing>();
+  auto voice = std::make_unique<RoleSettings>();
+  voice->generation = kGen;
+  voice->role = Role::Voice;
+  voice->voices = 4;
+  voice->mode = VoiceMode::Poly;
+  for (int v = 0; v < 2; ++v) { voice->voice[size_t(v)].pitchPort = out(1 + 2 * v); voice->voice[size_t(v)].gatePort = out(2 + 2 * v); }
+  voice->voice[2].gatePort = out(7);   // a voice without a pitch port
+  voice->modPort = out(5);
+  voice->velocityPort = out(6);
+  auto cv = std::make_unique<RoleSettings>();
+  cv->generation = kGen;
+  cv->role = Role::Cv;
+  cv->cv[0].port = out(8);   // nobody's in the Voice settings: its frames are the CV role's
+  cv->cv[1].port = out(4);
+  cv->cv[1].range = CvRangeMode::Pm5;
+  // 12 events a block, not in offset order (sorted by the assembler): a bend and CC1 first, then the notes.
+  const MidiEvent events[12] = {{400, 0xe0, 0, 80}, {300, 0xb0, 1, 64},  {0, 0x90, 60, 100},  {50, 0x80, 60, 0},
+                                {60, 0x90, 64, 90},  {100, 0x90, 67, 80}, {150, 0x80, 64, 0},  {200, 0x90, 72, 70},
+                                {250, 0x90, 67, 0},  {350, 0x80, 72, 0},  {450, 0x90, 60, 110}, {500, 0x80, 60, 0}};
+  int pushed = 0, failed = 0, gateFrames = 0, cvFrames = 0;
+  uint32_t serial = 0;
+
+  const std::size_t start = gNewCalls;
+  for (int b = 0; b < 300; ++b) {
+    if (b % 50 == 0) {
+      RoleSettings& s = (b / 50) % 2 == 0 ? *voice : *cv;
+      s.serial = ++serial;
+      settings->push(s);
+    }
+    for (const MidiEvent& e : events) midi->push(e);
+    const CycleInfo c = r.run();
+    for (int f = 0; f < kFrames; ++f) {
+      if (r.at(1, f) != 0.f) ++gateFrames;
+      if (r.at(7, f) != 0.f) ++cvFrames;
+    }
+    BlockAssembler::Input in;
+    in.instanceId = id;
+    in.generation = kGen;
+    in.hostNanos = c.cycleStartNanos + 10;
+    in.cycleOffset = 512;
+    in.offline = b % 40 == 39;
+    in.lifted = b % 40 == 0 && b > 0;
+    in.resetPending = b % 70 == 3;
+    in.octave = (b / 30) % 3 - 1;
+    in.bendRange = b % 90 < 45 ? 2.0 : 12.0;
+    in.cvValues[0] = double(b % 10) / 10.0;
+    in.cvValues[1] = double(b % 7) / 7.0;
+    r.io->setSuspended(id, in.offline);
+    const BlockAssembler::Result res = a->process(in, *settings, *midi, r.io->renderRing(id));
+    pushed += res.pushed;
+    failed += res.failed;
+  }
+  const std::size_t allocations = gNewCalls - start;
+
+  CHECK(allocations == 0);
+  CHECK(pushed > 0);       // guards: both roles produced, and the device saw a gate and a CV
+  CHECK(failed == 0);
+  CHECK(gateFrames > 0);
+  CHECK(cvFrames > 0);
+  CHECK(a->midiOverflow() == 0);
 }

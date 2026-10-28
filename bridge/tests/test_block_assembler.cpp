@@ -1,0 +1,193 @@
+#include "doctest/doctest.h"
+#include "io_core_fixture.h"
+#include "rackbridge/bridge/block_assembler.h"
+
+using namespace rackbridge;
+using namespace rackbridge::bridge;
+using namespace iocorefix;
+
+namespace {
+RoleSettings voiceSettings(uint32_t generation, uint32_t serial = 1) {
+  RoleSettings s;
+  s.serial = serial;
+  s.generation = generation;
+  s.role = Role::Voice;
+  s.voice[0].pitchPort = out(1);
+  s.voice[0].gatePort = out(2);
+  return s;
+}
+RoleSettings cvSettings(uint32_t generation, uint32_t serial = 1) {
+  RoleSettings s;
+  s.serial = serial;
+  s.generation = generation;
+  s.role = Role::Cv;
+  s.cv[0].port = out(3);
+  s.cv[1].port = out(4);
+  return s;
+}
+BlockAssembler::Input input(uint32_t id, const CycleInfo& c) {
+  BlockAssembler::Input in;
+  in.instanceId = id;
+  in.generation = kGen;
+  in.hostNanos = c.cycleStartNanos + 10;   // rendered during this cycle ...
+  in.cycleOffset = 512;                     // ... for the device buffer after it (test_voice_producer's end-to-end case)
+  in.cvValues[0] = 0.5; in.cvValues[1] = 1.0;
+  return in;
+}
+}  // namespace
+
+TEST_CASE("block assembler: settings, then a note, reach the device buffer as pitch and gate frames") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{100, 0x90, 72, 100}));
+  REQUIRE(midi.push(MidiEvent{300, 0x80, 72, 0}));
+  const CycleInfo c1 = r.run();
+  const BlockAssembler::Result res = a.process(input(id, c1), settings, midi, r.io->renderRing(id));
+  CHECK(res.pushed == 3);   // pitch, gate on, gate off (no velocity port)
+  CHECK(res.failed == 0);
+  r.run();
+  CHECK(r.at(0, 100) == doctest::Approx(0.1f));
+  CHECK(r.at(1, 99) == 0.f);
+  CHECK(r.at(1, 100) == 0.5f);
+  CHECK(r.at(1, 300) == 0.f);
+  CHECK(a.activeVoices() == 0);
+  CHECK(a.midiOverflow() == 0);
+}
+
+TEST_CASE("block assembler: a bend delivered before the block's notes is sorted after them") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{200, 0xe0, 0, 96}));   // bend up, at offset 200, arrives first (VST3 reconstructs it per block)
+  REQUIRE(midi.push(MidiEvent{10, 0x90, 60, 100}));
+  const CycleInfo c1 = r.run();
+  a.process(input(id, c1), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(0, 10) == 0.f);                                    // note 60 at 10: 0 V
+  CHECK(r.at(0, 200) == doctest::Approx(0.1f * 2.0f * (96.0f * 128.0f - 8192.0f) / 8192.0f / 12.0f).epsilon(0.01));   // then the bend
+}
+
+TEST_CASE("block assembler: a full render ring loses nothing of the CV role; the unsent slots go next block") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(cvSettings(kGen)));
+  const CycleInfo c1 = r.run();                    // a cycle first, so the commands can be anchored
+  RenderRing& ring = r.io->renderRing(id);
+  int filler = 0;
+  while (ring.push(setCv(id, 8, 0.f))) ++filler;   // out 8 is nobody's; the ring is full now
+  BlockAssembler::Result res = a.process(input(id, c1), settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed == 2);                          // both slots refused and marked unsent
+  const CycleInfo c2 = r.run();                    // drains the whole ring (the drain bound is its capacity)
+  res = a.process(input(id, c2), settings, midi, ring);
+  CHECK(res.pushed == 2);                          // re-sent, the values unchanged
+  CHECK(res.failed == 0);
+  r.run(); r.run();
+  CHECK(r.at(2, kFrames - 1) == doctest::Approx(0.25f));   // CV 1 at 50 % of 0..5 V
+  CHECK(r.at(3, kFrames - 1) == doctest::Approx(0.5f));    // CV 2 at 100 %
+  CHECK(filler > 100);
+  CHECK(a.process(input(id, c2), settings, midi, ring).pushed == 0);   // nothing left to send
+}
+
+TEST_CASE("block assembler: the first block after a suspension pushes a Silence before its commands") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  CycleInfo c = r.run();
+  a.process(input(id, c), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);             // the gate is high
+  BlockAssembler::Input off = input(id, c);        // an export shorter than a cycle: the io thread never saw it
+  off.offline = true;
+  CHECK(a.process(off, settings, midi, r.io->renderRing(id)).pushed == 0);
+  BlockAssembler::Input lift = input(id, r.run());
+  lift.lifted = true;
+  const BlockAssembler::Result res = a.process(lift, settings, midi, r.io->renderRing(id));
+  CHECK(res.pushed == 1);                          // the Silence only: the producers remember nothing
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);              // the gate went low with it
+  CHECK(a.activeVoices() == 0);
+}
+
+TEST_CASE("block assembler: a Silence the full ring refused stays owed: it goes first on the next block and nothing of the lift's block overtakes it") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);                                // the gate is high
+  BlockAssembler::Input lift = input(id, r.run());                    // the cycle first: the io thread drains the ring every cycle
+  lift.lifted = true;
+  RenderRing& ring = r.io->renderRing(id);
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}             // full (a ClockConfig without a clock entry is a no-op at the drain)
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));                    // a second note arrives with the lift
+  BlockAssembler::Result res = a.process(lift, settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed >= 2);                                             // the Silence and the note's commands: nothing goes behind an owed Silence
+  BlockAssembler::Input next = input(id, r.run());                    // the io thread drained the ring
+  res = a.process(next, settings, midi, ring);
+  Command first; REQUIRE(ring.peek(first));
+  CHECK(first.type == CommandType::Silence);
+  CHECK(res.pushed == 1);                                             // the owed Silence alone; the lost note is the counted limitation
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);                                 // the first note's gate went low with it
+}
+
+TEST_CASE("block assembler: a role change gates the sounding voice off; settings of another generation are silence") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  CycleInfo c = r.run();
+  a.process(input(id, c), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);   // gate high
+  REQUIRE(settings.push(cvSettings(kGen, 2)));
+  c = r.run();
+  BlockAssembler::Result res = a.process(input(id, c), settings, midi, r.io->renderRing(id));
+  CHECK(res.pushed == 3);                // gate off + two CV slots
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);
+  BlockAssembler::Input stale = input(id, c);
+  stale.generation = kGen + 1;           // the bridge restarted; main has not re-pushed for it
+  res = a.process(stale, settings, midi, r.io->renderRing(id));
+  CHECK(res.pushed == 0);
+}
+
+TEST_CASE("block assembler: more MIDI than a block holds is counted; the pops are bounded") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  int pushed = 0;
+  for (int i = 0; i < 511; ++i) if (midi.push(MidiEvent{i % 512, 0xb0, 1, uint8_t(i & 0x7f)})) ++pushed;   // CC1, no mod port: no commands
+  CHECK(pushed == 511);
+  const CycleInfo c = r.run();
+  a.process(input(id, c), settings, midi, r.io->renderRing(id));
+  CHECK(a.midiOverflow() == uint32_t(511 - MidiBlock::kMaxEvents));
+  MidiEvent e;
+  CHECK_FALSE(midi.pop(e));   // everything was popped this block
+}

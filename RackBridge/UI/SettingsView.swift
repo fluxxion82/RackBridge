@@ -19,6 +19,7 @@ struct SettingsView: View {
         .disabled(s.devices.isEmpty)
         Toggle("ES-5 on ES-8 out 7", isOn: Binding(get: { s.config.es5Enabled },
                                                    set: { state.send(.setEs5($0)) }))
+          .help("Encodes the ES-5's eight gates in the signal on ES-8 out 7. Off: out 7 is a plain CV/gate output, and an ES-5 still cabled to it reacts to whatever is sent there (unplug it, or expect its LEDs to follow the signal).")
         LabeledContent("Trim") {
           HStack(spacing: 8) {
             Text(StatusText.trim(state.trimShown))
@@ -42,7 +43,7 @@ struct SettingsView: View {
           .foregroundStyle(.secondary)
       }
 
-      Section("Status") {
+      Section {
         LabeledContent("Bridge", value: StatusText.statusLine(s.bridge))
         LabeledContent("Live", value: StatusText.sampleRate(s.hostSampleRate))
         LabeledContent("Blocks", value: StatusText.blockLine(s))
@@ -64,6 +65,12 @@ struct SettingsView: View {
             }
           }
         }
+      } header: {
+        Text("Status")
+      } footer: {
+        Text("Counts since the last device start; Restart audio clears them. Rewinds and evictions count since the plug-in loaded.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
       }
     }
     .formStyle(.grouped)

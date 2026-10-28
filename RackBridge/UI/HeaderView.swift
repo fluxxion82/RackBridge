@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Label (with the follow-track indicator), role, page switch, the bridge's status pill and the notices that
+/// Label (empty with the track name as placeholder while it follows the track), role, page switch, the bridge's status pill and the notices that
 /// apply (`Notices.list`). A snapshot that cannot be read replaces the status with the decode error, hides the
 /// (stale) notices and disables the editor until a readable one arrives.
 struct HeaderView: View {
@@ -11,13 +11,12 @@ struct HeaderView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        TextField("Label", text: labelText, prompt: Text("Track name"))
+        TextField("Label", text: labelText, prompt: Text(labelPrompt))
           .textFieldStyle(.roundedBorder)
           .focused($labelFocused)
           .onSubmit { state.commitLabel() }
           .frame(minWidth: 120, maxWidth: 200)
-          .help("Shown to other instances next to the ports this one holds. Empty: follow the track name.")
-        followIndicator
+          .help("Shown to other instances next to the ports this one holds. Empty: the track name.")
         Spacer(minLength: 4)
         Picker("Role", selection: .constant("clock")) {
           Text("Clock").tag("clock")
@@ -45,29 +44,18 @@ struct HeaderView: View {
     }
   }
 
+  private var followsTrack: Bool { state.snapshot?.instance.labelFollowsTrack ?? false }
+
+  /// While the label follows the track the field is empty (the track name is its placeholder); a pinned label
+  /// is shown as typed. A draft being typed always wins.
   private var labelText: Binding<String> {
-    Binding(get: { state.labelDraft ?? state.snapshot?.instance.label ?? "" },
+    Binding(get: { state.labelDraft ?? (followsTrack ? "" : state.snapshot?.instance.label ?? "") },
             set: { state.labelDraft = $0 })
   }
 
-  @ViewBuilder private var followIndicator: some View {
-    if let s = state.snapshot {
-      if s.instance.labelFollowsTrack {
-        Label("follows track", systemImage: "link")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .help("The label follows the track name. Type a label to pin it.")
-      } else {
-        Button {
-          state.followTrackName()
-        } label: {
-          Label("Follow track", systemImage: "link")
-        }
-        .buttonStyle(.borderless)
-        .font(.caption)
-        .help("Hand the label back to the track name")
-      }
-    }
+  /// The effective label is the track name while following; a pinned label has no track name to show.
+  private var labelPrompt: String {
+    followsTrack ? state.snapshot?.instance.label ?? "Track name" : "Track name"
   }
 }
 

@@ -176,11 +176,20 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertNotNil(c.busy)
   }
 
-  func testFollowTrackName() {
-    var c = ready(label: "Bass", follows: false)
-    c.labelDraft = "Typed"
-    XCTAssertEqual(c.followTrackName(now: t0), [.send(.setLabel(""))])
+  func testEmptyFieldWhileFollowingSendsNothing() {
+    // The field of a following label is empty (the track name is its placeholder): clicking in and out, or
+    // typing and deleting again, re-claims nothing.
+    var c = ready(label: "Bass", follows: true)
+    XCTAssertEqual(c.commitLabel(), [], "clicked in and out: no draft")
+    c.labelDraft = "B"
+    c.labelDraft = ""
+    XCTAssertEqual(c.commitLabel(), [], "typed and deleted again")
     XCTAssertNil(c.labelDraft)
+    // Pinned: clearing the field and committing hands the label back to the track name.
+    var pinned = ready(label: "Clock A", follows: false)
+    pinned.labelDraft = ""
+    XCTAssertEqual(pinned.commitLabel(), [.send(.setLabel(""))])
+    XCTAssertNil(pinned.labelDraft)
   }
 
   // MARK: - No-ops

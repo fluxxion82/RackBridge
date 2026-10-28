@@ -122,7 +122,6 @@ final class RackBridgeState: ObservableObject {
 
   func send(_ command: EditorCommand) { update { $0.send(command, now: now()) } }
   func commitLabel() { update { $0.commitLabel() } }
-  func followTrackName() { update { $0.followTrackName(now: now()) } }
   func setPort(_ signal: ClockSignal, _ port: String?) { update { $0.setPort(signal, port, now: now()) } }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
 

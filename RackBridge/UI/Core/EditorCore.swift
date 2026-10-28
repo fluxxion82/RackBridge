@@ -118,13 +118,6 @@ struct EditorCore: Equatable {
     return takeLabelDraft()
   }
 
-  /// "Follow track": hands the label back to the track name.
-  mutating func followTrackName(now: Date) -> [Effect] {
-    guard busy == nil else { return [] }
-    labelDraft = nil
-    return send(.setLabel(""), now: now)
-  }
-
   /// Picks `port` for `signal`; nothing when it is already chosen or no snapshot arrived yet.
   mutating func setPort(_ signal: ClockSignal, _ port: String?, now: Date) -> [Effect] {
     guard let s = snapshot, s.instance.clock[signal] != port else { return [] }

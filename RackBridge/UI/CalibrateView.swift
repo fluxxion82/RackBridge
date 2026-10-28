@@ -7,6 +7,8 @@ struct CalibrateView: View {
   @EnvironmentObject var state: RackBridgeState
   /// The table whose Delete was pressed, while its confirmation is up.
   @State private var deleting: String?
+  /// The name shown in the dialog's title; kept after `deleting` clears so the title never empties while it animates out.
+  @State private var deleteName = ""
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
@@ -19,7 +21,7 @@ struct CalibrateView: View {
         }
         ForEach(s.calibrations, id: \.self) { name in
           LabeledContent(name) {
-            Button("Delete") { deleting = name }
+            Button("Delete") { deleteName = name; deleting = name }
               .controlSize(.small)
           }
         }
@@ -46,15 +48,15 @@ struct CalibrateView: View {
       } header: {
         Text("Output trim")
       } footer: {
-        Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at +5 V and −5 V, type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot, not Test.")
+        Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at +5 V and −5 V, type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot or a voice on Linear, not Test.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
       .disabled(s.instanceId == 0)
     }
     .formStyle(.grouped)
-    // On the Form, not the Section: a dialog attached to a Section inside a Form may not present in a plug-in window.
-    .confirmationDialog("Delete \"\(deleting ?? "")\"?",
+    // On the Form, not the Section: a modifier on a Section inside a Form applies per row, so the dialog sits on the Form.
+    .confirmationDialog("Delete \"\(deleteName)\"?",
                         isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
       Button("Delete", role: .destructive) {
         if let n = deleting { state.send(.deleteCalibration(n)) }
@@ -95,7 +97,7 @@ struct OutputTrimRow: View {
     let minus = OutputTrimFit.reading(vMinus)
     LabeledContent {
       HStack(spacing: 8) {
-        Menu(armed.map { Self.levelText($0) + (pending ? " (pending)" : "") } ?? "Test") {
+        Menu(armed.map { Self.levelText($0) + (pending ? "…" : "") } ?? "Test") {
           Button("+5 V") { state.setTestLevel(out: out, volts: 5) }
           Button("0 V") { state.setTestLevel(out: out, volts: 0) }
           Button("−5 V") { state.setTestLevel(out: out, volts: -5) }
@@ -104,6 +106,7 @@ struct OutputTrimRow: View {
         }
         .fixedSize()
         .accessibilityLabel("Out \(out) test level")
+        .accessibilityValue(armed.map { Self.levelText($0) + (pending ? ", pending" : "") } ?? "Off")
         TextField("V+", text: $vPlus, prompt: Text("V+"))
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
@@ -123,7 +126,6 @@ struct OutputTrimRow: View {
         Button("Apply") {
           if let f = fit {
             state.applyOutputTrim(out: out, scale: f.scale, offset: f.offset)
-            fit = nil
           }
         }
         .disabled(fit == nil)
@@ -132,11 +134,20 @@ struct OutputTrimRow: View {
       Text("Out \(out)")
       Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))")
         .monospacedDigit()
+        .lineLimit(1)
         .foregroundStyle(fit == nil ? Color.secondary : Color.orange)
     }
     .disabled(es5Data)
     .onChange(of: vPlus) { readingChanged() }
     .onChange(of: vMinus) { readingChanged() }
+    // The fit stays (orange) until the config shows it; a refused apply leaves it.
+    .onChange(of: scale) { _, new in if let f = fit, f.scale == new, f.offset == offset { fit = nil } }
+    .onChange(of: offset) { _, new in if let f = fit, f.offset == new, f.scale == scale { fit = nil } }
+    if pending {
+      Text("Out \(out): waiting for the rack")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
     if es5Data {
       Text("Out \(out) carries the ES-5's data while the ES-5 is on.")
         .font(.caption)

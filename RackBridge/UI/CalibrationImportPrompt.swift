@@ -27,10 +27,11 @@ enum CalibrationImportPrompt {
     alert.addButton(withTitle: "Import")
     alert.addButton(withTitle: "Cancel")
     alert.accessoryView = field
+    alert.layout()
     alert.window.initialFirstResponder = field
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
 
-    let name = field.stringValue
+    let name = field.stringValue.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
     guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     return (path: url.path(percentEncoded: false), name: name)
   }

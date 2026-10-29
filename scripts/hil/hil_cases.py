@@ -1,0 +1,370 @@
+"""Case registry for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Tasks 5 and 7-11).
+
+A case is a dict with the keys rb_hil reads (name, envelope, params, transport, timeline, duration_ms) plus the
+orchestrator's (group, needs, fatal, config, tables, scope, checks). Pure Python 3.9, no third-party imports.
+"""
+
+import os
+import re
+
+import hil_measure as hm
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+# ---- Envelope builders ----
+
+def _slot(s):
+    if isinstance(s, dict):
+        return dict(s)
+    pitch, gate = s[0], s[1]
+    table = s[2] if len(s) > 2 else ""
+    return {"pitchPort": pitch, "gatePort": gate, "table": table}
+
+
+def voice_env(slots, voices=1, mode="mono", legato=False, velocity=None, velocity_range="5v", mod=None,
+              mod_source="modwheel"):
+    return {"version": 2, "role": "voice",
+            "voice": {"voices": voices, "mode": mode, "legato": legato, "slots": [_slot(s) for s in slots],
+                      "velocityPort": velocity, "velocityRange": velocity_range, "modPort": mod,
+                      "modSource": mod_source}}
+
+
+def cv_env(slots):
+    """slots: {1-based slot: (port, range, slew_ms)}; the slots before the highest given have no port."""
+    top = max(slots) if slots else 0
+    out = []
+    for i in range(1, top + 1):
+        if i in slots:
+            port, rng, slew = slots[i]
+            out.append({"port": port, "range": rng, "slewMs": slew})
+        else:
+            out.append({"port": None, "range": "0to5", "slewMs": 0})
+    return {"version": 2, "role": "cv", "cv": {"slots": out}}
+
+
+def clock_env(clock=None, run=None, reset=None):
+    return {"version": 2, "role": "clock", "clock": {"clockPort": clock, "runPort": run, "resetPort": reset}}
+
+
+class Timeline:
+    """Timeline entries in timeline time (ms). Entries at one time keep insertion order."""
+
+    def __init__(self):
+        self._e = []
+
+    def _add(self, t, entry):
+        entry = dict(entry)
+        entry["t_ms"] = t
+        self._e.append(entry)
+        return self
+
+    def note(self, t, n, v=100, length_ms=None):
+        self._add(t, {"midi": [0x90, n, v]})
+        if length_ms is not None:
+            self.off(t + length_ms, n)
+        return self
+
+    def off(self, t, n):
+        return self._add(t, {"midi": [0x80, n, 0]})
+
+    def cc(self, t, c, v):
+        return self._add(t, {"midi": [0xB0, c, v]})
+
+    def bend(self, t, b14):
+        return self._add(t, {"midi": [0xE0, b14 & 0x7F, (b14 >> 7) & 0x7F]})
+
+    def at(self, t, p):
+        return self._add(t, {"midi": [0xD0, p]})
+
+    def param(self, t, pid, plain):
+        return self._add(t, {"param": {"id": pid, "value": plain}})
+
+    def transport(self, t, playing, tempo=120, ppq=0):
+        return self._add(t, {"transport": {"playing": playing, "tempo": tempo, "ppq": ppq}})
+
+    def state(self, t, payload):
+        return self._add(t, {"state": payload})
+
+    def mark(self, t, label, wait=True):
+        return self._add(t, {"mark": label, "wait": wait})
+
+    def entries(self):
+        return [e for _, e in sorted(enumerate(self._e), key=lambda p: (p[1]["t_ms"], p[0]))]
+
+    def end(self):
+        return max((e["t_ms"] for e in self._e), default=0)
+
+
+# ---- Check builders ----
+
+def _r(x):
+    return round(x, 6)
+
+
+def dc(cid, at, expect, mode="centred", scale=None, offset=None, ch=1, **kw):
+    if mode == "centred":
+        scale, offset = 1.0, _r(-expect)
+    c = {"kind": "dc", "id": cid, "ch": ch, "at": at, "expect": _r(expect), "mode": mode, "scale": scale,
+         "offset": _r(offset)}
+    c.update(kw)
+    return c
+
+
+def dc_rel(cid, a, b, expect_a, expect_delta, scale, offset=None, ch=1, clip=None):
+    if offset is None:
+        offset = -(expect_a + expect_delta / 2.0)
+    c = {"kind": "dc_rel", "id": cid, "ch": ch, "a": a, "b": b, "expect_a": _r(expect_a),
+         "expect_delta": _r(expect_delta), "scale": scale, "offset": _r(offset)}
+    if clip:
+        c["clip"] = clip
+    return c
+
+
+def fit_check(cid, points, scale, offset, ch=1, slope=1.0):
+    return {"kind": "fit", "id": cid, "ch": ch, "points": [[l, _r(x), _r(e)] for l, x, e in points], "slope": slope,
+            "scale": scale, "offset": _r(offset)}
+
+
+def pos_at_div(tb, div):
+    """Timebase offset that puts the trigger `div` divisions from the left edge of the screen."""
+    return _r((hm.DIVS_H / 2.0 - div) * tb)
+
+
+def capture(cid, arm, read, timebase, trigger, scale, offset, evals, position=0.0, ch=1, channels=None,
+            free_running=False):
+    src, slope, level = trigger
+    return {"kind": "capture", "id": cid, "ch": ch, "arm": arm, "read": read, "free_running": free_running,
+            "timebase": timebase, "position": _r(position),
+            "trigger": {"source": src, "slope": slope, "level": level}, "scale": scale, "offset": _r(offset),
+            "channels": channels or [ch], "eval": evals}
+
+
+def diff(cid, a_check, b_check, ch=1, ch_b=2):
+    return {"kind": "diff", "id": cid, "ch": ch, "ch_b": ch_b, "a_check": a_check, "b_check": b_check}
+
+
+# ---- Config helpers ----
+
+def out1_trim(cfg, case_config=None):
+    """(scale, offset) of ES-8 out 1 after the case's config is merged over cfg."""
+    def pick(key, default):
+        v = default
+        src = cfg.get(key)
+        if isinstance(src, list) and src:
+            v = src[0]
+        cc = (case_config or {}).get(key)
+        if isinstance(cc, dict) and "0" in cc:
+            v = cc["0"]
+        elif isinstance(cc, list) and cc:
+            v = cc[0]
+        return float(v)
+    return pick("es8OutScale", 1.0), pick("es8OutOffset", 0.0)
+
+
+def _case(name, group, envelope, timeline, checks, params=None, duration_ms=None, needs=None, fatal=False,
+          config=None, tables=None, scope=None, transport=None, ch2=False, notes=None):
+    entries = timeline.entries()
+    dur = duration_ms if duration_ms is not None else timeline.end() + 200
+    c = {"name": name, "group": group, "needs": needs or ["ch1"], "fatal": fatal, "config": config or {},
+         "tables": tables or {}, "scope": scope or {"ch1": {"scale": 1.0, "offset": 0.0}},
+         "envelope": envelope, "params": {str(k): v for k, v in (params or {}).items()},
+         "transport": transport or {"playing": False, "tempo": 120, "ppq": 0},
+         "timeline": entries, "duration_ms": dur, "checks": list(checks) + [{"kind": "summary", "id": "summary", "ch": 1}]}
+    if notes:
+        c["notes"] = notes
+    return c
+
+
+# ---- Cases ----
+
+def probe_case(ch2, cfg):
+    """Task 7: probe factor and DC sanity on a CV slot, pm10."""
+    sc, so = out1_trim(cfg)
+    slots = {1: ("es8.out1", "pm10", 0)}
+    params = {5: 50}
+    if ch2:
+        slots[2] = ("es8.out2", "pm10", 0)
+        params[6] = 50
+    tl = Timeline()
+    tl.mark(500, "zero")
+    tl.param(600, 5, 75)
+    if ch2:
+        tl.param(600, 6, 75)
+    tl.mark(1100, "plus5")
+    tl.param(1200, 5, 25)
+    if ch2:
+        tl.param(1200, 6, 25)
+    tl.mark(1700, "minus5")
+    tl.param(1800, 5, 50)
+    if ch2:
+        tl.param(1800, 6, 50)
+    checks = []
+    for ch in ([1, 2] if ch2 else [1]):
+        sfx = "" if ch == 1 else "-ch2"
+        s_, o_ = (sc, so) if ch == 1 else out_trim_n(cfg, ch)
+        checks += [
+            dc("zero" + sfx, "zero", hm.out_volts(hm.cv_fraction(0.5, "pm10"), s_, o_), mode="fixed", scale=1.0,
+               offset=0.0, ch=ch),
+            dc("plus5-wide" + sfx, "plus5", hm.out_volts(hm.cv_fraction(0.75, "pm10"), s_, o_), mode="fixed",
+               scale=5.0, offset=0.0, ch=ch, probe_guard=True),
+            dc("plus5" + sfx, "plus5", hm.out_volts(hm.cv_fraction(0.75, "pm10"), s_, o_), ch=ch),
+            dc("minus5" + sfx, "minus5", hm.out_volts(hm.cv_fraction(0.25, "pm10"), s_, o_), ch=ch),
+        ]
+    scope = {"ch1": {"scale": 1.0, "offset": 0.0}}
+    if ch2:
+        scope["ch2"] = {"scale": 1.0, "offset": 0.0}
+    return _case("probe", "sanity", cv_env(slots), tl, checks, params=params, duration_ms=2300,
+                 fatal=True, scope=scope)
+
+
+def out_trim_n(cfg, ch):
+    """(scale, offset) of ES-8 out `ch` in cfg."""
+    i = ch - 1
+    s = cfg.get("es8OutScale")
+    o = cfg.get("es8OutOffset")
+    return (float(s[i]) if isinstance(s, list) and len(s) > i else 1.0,
+            float(o[i]) if isinstance(o, list) and len(o) > i else 0.0)
+
+
+def all_cases(ch2, cfg):
+    """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
+    cases = [probe_case(ch2, cfg)]
+    return cases
+
+
+GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2"]
+
+
+def select(cases, name):
+    """Cases matching a case or group name (all when name is None)."""
+    if name is None:
+        return list(cases)
+    return [c for c in cases if c["name"] == name or c["group"] == name]
+
+
+# ---- Validation (used by the unit tests and the dry run) ----
+
+ALLOWED_ES8 = {"es8.out1", "es8.out3"}
+PORT_RE = re.compile(r"^(es8\.out[1-8]|es5\.gate[1-8])$")
+LABEL_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def payload_ports(env):
+    out = []
+    v = env.get("voice") or {}
+    for s in v.get("slots") or []:
+        out += [s.get("pitchPort"), s.get("gatePort")]
+    out += [v.get("velocityPort"), v.get("modPort")]
+    for s in (env.get("cv") or {}).get("slots") or []:
+        out.append(s.get("port"))
+    c = env.get("clock") or {}
+    out += [c.get("clockPort"), c.get("runPort"), c.get("resetPort")]
+    return [p for p in out if p is not None]
+
+
+def case_marks(case):
+    return {e["mark"]: bool(e.get("wait", False)) for e in case["timeline"] if "mark" in e}
+
+
+def check_labels(check):
+    k = check["kind"]
+    if k == "dc":
+        return [check["at"]]
+    if k == "dc_rel":
+        return [check["a"], check["b"]]
+    if k == "fit":
+        return [p[0] for p in check["points"]]
+    if k == "capture":
+        return [check["arm"], check["read"]]
+    return []
+
+
+def readings_of(check):
+    """The (label, expect) points of a fixed reading: a `fixed` dc, each dc_rel endpoint."""
+    if check["kind"] == "dc" and check["mode"] == "fixed":
+        return [(check["at"], check["expect"])]
+    if check["kind"] == "dc_rel":
+        return [(check["a"], check["expect_a"]), (check["b"], check["expect_a"] + check["expect_delta"])]
+    return []
+
+
+def validate(cases, ch2):
+    """Problems with a case list, one string each (empty: valid). Also returns the clip-exempt checks."""
+    problems, exempt = [], []
+    names = [c["name"] for c in cases]
+    if len(set(names)) != len(names):
+        problems.append("duplicate case names")
+    by_name = {c["name"]: c for c in cases}
+    allowed = set(ALLOWED_ES8) | ({"es8.out2"} if ch2 else set())
+    for c in cases:
+        n = c["name"]
+        if not re.match(r"^[a-z0-9-]+$", n):
+            problems.append("%s: bad name" % n)
+        ids = [k["id"] for k in c["checks"]]
+        if len(set(ids)) != len(ids):
+            problems.append("%s: duplicate check ids" % n)
+        envs = [c["envelope"]] + [e["state"] for e in c["timeline"] if "state" in e]
+        for env in envs:
+            for p in payload_ports(env):
+                if not PORT_RE.match(p):
+                    problems.append("%s: bad port %s" % (n, p))
+                elif p.startswith("es8.") and p not in allowed:
+                    problems.append("%s: port %s not allowed" % (n, p))
+        marks = case_marks(c)
+        labels = [e["mark"] for e in c["timeline"] if "mark" in e]
+        if len(set(labels)) != len(labels):
+            problems.append("%s: duplicate marks" % n)
+        for l in labels:
+            if not LABEL_RE.match(l):
+                problems.append("%s: bad mark %s" % (n, l))
+        ts = [e["t_ms"] for e in c["timeline"]]
+        if ts != sorted(ts) or (ts and ts[-1] > c["duration_ms"]):
+            problems.append("%s: timeline times" % n)
+        used = set()
+        for k in c["checks"]:
+            for l in check_labels(k):
+                if ":" in l:
+                    other, ol = l.split(":", 1)
+                    if other not in by_name or ol not in case_marks(by_name[other]):
+                        problems.append("%s/%s: %s is not a mark of a known case" % (n, k["id"], l))
+                    elif names.index(other) > names.index(n):
+                        problems.append("%s/%s: %s runs after this case" % (n, k["id"], other))
+                    continue
+                if l not in marks:
+                    problems.append("%s/%s: unknown mark %s" % (n, k["id"], l))
+                elif not marks[l]:
+                    problems.append("%s/%s: mark %s does not wait" % (n, k["id"], l))
+                used.add(l)
+            if k["kind"] in ("dc", "dc_rel", "fit", "capture"):
+                s, o = k["scale"], k["offset"]
+                if s < 0.02:
+                    problems.append("%s/%s: scale %g below 20 mV/div" % (n, k["id"], s))
+                if not hm.offset_in_range(s, o):
+                    problems.append("%s/%s: offset %g out of range at %g V/div" % (n, k["id"], o, s))
+            if k["kind"] == "dc" and k["mode"] == "centred" and k["scale"] != 1.0:
+                problems.append("%s/%s: centred reading not at 1 V/div" % (n, k["id"]))
+            pts = readings_of(k)
+            if pts and k.get("clip") == "invalid":
+                exempt.append("%s/%s" % (n, k["id"]))
+            elif pts:
+                for l, e in pts:
+                    m = hm.window_margin(e, k["scale"], k["offset"])
+                    if m < 0:
+                        problems.append("%s/%s: %s at %g V/div offset %g lacks the window margin by %.4f V"
+                                        % (n, k["id"], l, k["scale"], k["offset"], -m))
+            if k["kind"] == "capture":
+                dt = hm.dt_of(k["timebase"])
+                for ev in k["eval"]:
+                    for key in ("pulse_width", "low_width"):
+                        if key in ev and 2 * dt > ev[key] / 10.0 + 1e-12:
+                            problems.append("%s/%s: %s %g s needs 2 dt <= W/10 (dt %g s)" % (n, k["id"], key, ev[key], dt))
+                if k["trigger"]["source"] not in ("CHAN1", "CHAN2"):
+                    problems.append("%s/%s: trigger source" % (n, k["id"]))
+            chans = [k.get("ch", 1)] + (k.get("channels") or [])
+            if not ch2 and any(x == 2 for x in chans) and "ch2" not in c["needs"]:
+                problems.append("%s/%s: reads CH2 without --ch2" % (n, k["id"]))
+        for l, w in marks.items():
+            if w and l not in used:
+                problems.append("%s: wait mark %s used by no check" % (n, l))
+    return problems, exempt

@@ -1,0 +1,576 @@
+"""Pure measurement helpers for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Tolerances).
+
+No scope, no rb_hil, no third-party imports: everything here runs on Python 3.9 and is unit tested on synthetic data.
+Voltages in volts, times in seconds. `k` is --tol-scale.
+"""
+
+import math
+import struct
+
+# ---- Screen geometry and the tolerance table ----
+
+DIVS_V = 8            # vertical divisions: full scale FS = 8 s
+WINDOW_DIVS = 3.8     # usable half-window: a reading within 0.2 div of the edge is clipped
+DIVS_H = 12           # horizontal divisions
+POINTS = 1200         # NORM waveform points on the DS1000Z-E screen
+ES8_OFFSET_MARGIN = 0.040   # the untrimmed ES-8 output offset the plan allows (V)
+GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
+EDGE_HYSTERESIS = 0.5
+
+
+def dt_of(tb):
+    """Waveform point spacing at timebase tb (s/div)."""
+    return DIVS_H * tb / POINTS
+
+
+def tol_dc_abs(s, o, k=1.0):
+    """DC gain +-3 % of FS, offset +-0.1 div +-2 mV +-1 % of the offset, one LSB (0.04 div)."""
+    return k * (0.03 * DIVS_V * s + 0.1 * s + 0.002 + 0.01 * abs(o) + 0.04 * s)
+
+
+def tol_dc_rel(delta, s, k=1.0):
+    """Two readings at one setting: gain on the difference, 0.15 div of quantisation."""
+    return k * (0.03 * abs(delta) + 0.15 * s)
+
+
+def tol_lin_residual(s, k=1.0):
+    return k * 0.1 * s
+
+
+TOL_LIN_SLOPE = 0.03
+
+
+def tol_t_host(rate, buf, tb, k=1.0):
+    return k * (buf / rate + 2 * dt_of(tb))
+
+
+def tol_t_sample(rate, tb, k=1.0):
+    return k * (1.0 / rate + 2 * dt_of(tb) + 10e-6)
+
+
+def tol_period(p, n, tb, k=1.0):
+    return k * (0.001 * p + 2 * dt_of(tb) / max(1, n))
+
+
+def tol_jitter(rate, tb, k=1.0):
+    return k * (2.0 / rate + 2 * dt_of(tb))
+
+
+def tol_slew(e, tb, k=1.0):
+    return k * (0.05 * e + 2 * dt_of(tb))
+
+
+def window_margin(expect, s, o):
+    """How far the expected displayed value sits inside the usable window, less the margin rule's need.
+
+    >= 0: a clipped `fixed` reading means the error exceeds the margin (a fail); < 0: a clip is `invalid`.
+    """
+    return WINDOW_DIVS * s - abs(expect + o) - (tol_dc_abs(s, o) + ES8_OFFSET_MARGIN)
+
+
+def offset_in_range(s, o):
+    """The DS1000Z-E offset range at 1x, with 0.1 V spare below 500 mV/div."""
+    return abs(o) <= (1.9 if s < 0.5 else 100.0)
+
+
+def clipped(vmax, vmin, s, o):
+    """VMAX/VMIN within 0.2 div of the screen edge (or the scope's invalid marker)."""
+    if vmax is None or vmin is None:
+        return True
+    if abs(vmax) >= 9e37 or abs(vmin) >= 9e37:
+        return True
+    lim = WINDOW_DIVS * s
+    return vmax + o >= lim or vmin + o <= -lim
+
+
+# ---- Levels (engine/include/rackbridge/pitch.h) ----
+
+def f32(x):
+    """Round to a C float, as the engine stores levels and tables."""
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+
+def clamp(x, lo, hi):
+    return lo if x < lo else (hi if x > hi else x)
+
+
+def out_volts(fraction, scale=1.0, offset=0.0):
+    """A trimmed level at the ES-8 output (engine/src/renderer.cpp writeFrame)."""
+    return 10.0 * clamp(fraction * scale + offset, -1.0, 1.0)
+
+
+def raw_volts(fraction):
+    """A raw level (a table voice's pitch): the trim is skipped (renderer.cpp:371)."""
+    return 10.0 * clamp(fraction, -1.0, 1.0)
+
+
+def linear_pitch(note, octave=0, fine=0.0, bend=0.0):
+    """Linear 1 V/oct as a fraction of full scale: pitchNote + linearPitch (pitch.h)."""
+    n = float(note) + 12.0 * octave + fine / 100.0 + bend
+    return f32((n - 60) * 0.1 / 12.0)
+
+
+def bend_st(b14, rng):
+    """Semitones of bend: bridge/src/voice_producer.cpp:189, (v14 - 8192) / 8192 * bendRange."""
+    return float(b14 - 8192) / 8192.0 * rng
+
+
+CV_RANGES = ("pm5", "0to5", "0to10", "pm10")
+
+
+def cv_fraction(v01, rng):
+    """pitch.h cvFraction: value01 clamped to [0, 1]."""
+    v = clamp(v01, 0.0, 1.0)
+    if rng == "pm5":
+        return f32(v - 0.5)
+    if rng == "0to5":
+        return f32(v * 0.5)
+    if rng == "0to10":
+        return f32(v)
+    if rng == "pm10":
+        return f32(v * 2.0 - 1.0)
+    raise ValueError("unknown CV range %r" % rng)
+
+
+def velocity_cv(v, rng="5v"):
+    v = int(clamp(v, 0, 127))
+    return f32(v / 127.0 * (0.8 if rng == "8v" else 0.5))
+
+
+def mod_cv(v):
+    v = int(clamp(v, 0, 127))
+    return f32(v / 127.0 * 0.5)
+
+
+GATE_FRACTION = 0.5   # renderer.cpp setGate: 5 V on a +-10 V output, trimmed
+
+
+# ---- Silent Way tables (engine/src/calibration_format.cpp, engine/src/pitch.cpp) ----
+
+TABLE_NOTES = 128
+
+
+def parse_silentway(text):
+    """silentway::parse: header, "version: 1", then "<note> <fraction>" lines. Returns {note: fraction (float32)}."""
+    lines = text.split("\n")
+
+    def trim(s):
+        return s.rstrip("\r \t")
+
+    if len(lines) < 1 or trim(lines[0]) != "Silent Way Calibration Data":
+        raise ValueError("not a Silent Way calibration file (header)")
+    if len(lines) < 2 or trim(lines[1]) != "version: 1":
+        raise ValueError("unsupported version (only version: 1)")
+    out = {}
+    for i, line in enumerate(lines[2:], start=3):
+        line = trim(line)
+        if not line:
+            continue
+        p = line.lstrip(" \t")
+        j = 0
+        while j < len(p) and p[j].isdigit():
+            j += 1
+        if j == 0 or j >= len(p) or p[j] not in " \t":
+            raise ValueError("line %d: expected \"<note> <fraction>\"" % i)
+        note = int(p[:j])
+        if note >= TABLE_NOTES:
+            raise ValueError("line %d: note out of range" % i)
+        rest = p[j:].lstrip(" \t")
+        try:
+            cv = float(rest)
+        except ValueError:
+            raise ValueError("line %d: expected \"<note> <fraction>\"" % i)
+        if not math.isfinite(cv) or cv < -1.5 or cv > 1.5:
+            raise ValueError("line %d: value is not a fraction of full scale" % i)
+        out[note] = f32(cv)
+    return out
+
+
+def filled(present):
+    """CalibrationTable::filled (engine/src/pitch.cpp:20-46): gaps interpolated between present neighbours, each end
+    extrapolated along its two nearest present notes; one note gives a flat table; none gives Linear."""
+    cv = [0.0] * TABLE_NOTES
+    notes = sorted(n for n in present if 0 <= n < TABLE_NOTES)
+    if not notes:
+        return [linear_pitch(i) for i in range(TABLE_NOTES)]
+    first, last = notes[0], notes[-1]
+    if first == last:
+        return [present[first]] * TABLE_NOTES
+    prev = first
+    for i in notes[1:]:
+        for k in range(prev, i + 1):
+            cv[k] = f32(present[prev] + (present[i] - present[prev]) * f32(k - prev) / f32(i - prev))
+        prev = i
+    second, second_last = notes[1], notes[-2]
+    s0 = f32((present[second] - present[first]) / float(second - first))
+    for k in range(0, first):
+        cv[k] = f32(present[first] - s0 * float(first - k))
+    s1 = f32((present[last] - present[second_last]) / float(last - second_last))
+    for k in range(last + 1, TABLE_NOTES):
+        cv[k] = f32(present[last] + s1 * float(k - last))
+    return cv
+
+
+# ---- Waveform analysis ----
+
+def _interp(t0, v0, t1, v1, level):
+    if v1 == v0:
+        return t1
+    return t0 + (level - v0) * (t1 - t0) / (v1 - v0)
+
+
+def edges(times, volts, level=GATE_LEVEL, hysteresis=EDGE_HYSTERESIS):
+    """[(t, rising)] with a Schmitt trigger at level +- hysteresis/2; each edge interpolated at `level`."""
+    hi, lo = level + hysteresis / 2.0, level - hysteresis / 2.0
+    out = []
+    state = None
+    last_edge_idx = 0
+    for i, v in enumerate(volts):
+        if state is None:
+            if v >= hi:
+                state = True
+            elif v <= lo:
+                state = False
+            continue
+        if (not state and v >= hi) or (state and v <= lo):
+            rising = not state
+            j = i
+            while j > last_edge_idx + 1 and ((volts[j - 1] >= level) if rising else (volts[j - 1] <= level)):
+                j -= 1
+            t = _interp(times[j - 1], volts[j - 1], times[j], volts[j], level) if j >= 1 else times[j]
+            out.append((t, rising))
+            state = rising
+            last_edge_idx = i
+    return out
+
+
+def widths(edge_list, high=True):
+    """Pulse widths: rising -> falling when high, falling -> rising otherwise."""
+    out = []
+    for (t0, r0), (t1, r1) in zip(edge_list, edge_list[1:]):
+        if r0 == high and r1 != high:
+            out.append(t1 - t0)
+    return out
+
+
+def periods(edge_list):
+    rises = [t for t, r in edge_list if r]
+    return [b - a for a, b in zip(rises, rises[1:])]
+
+
+def cross_time(times, volts, level, after=None, direction=None):
+    """The first crossing of `level` at or after `after` (direction +1 rising, -1 falling, None either)."""
+    for i in range(1, len(volts)):
+        if after is not None and times[i] < after:
+            continue
+        a, b = volts[i - 1] - level, volts[i] - level
+        if (a < 0 <= b) and direction in (None, 1):
+            return _interp(times[i - 1], volts[i - 1], times[i], volts[i], level)
+        if (a > 0 >= b) and direction in (None, -1):
+            return _interp(times[i - 1], volts[i - 1], times[i], volts[i], level)
+    return None
+
+
+def plateau(volts, n=50, end=False):
+    seg = volts[-n:] if end else volts[:n]
+    s = sorted(seg)
+    return s[len(s) // 2] if s else None
+
+
+def rise_time(times, volts, v0=None, v1=None):
+    """10-90 % time of a step from v0 to v1 (each defaults to the waveform's end plateaus). The 90 % point is the
+    first time the trace reaches it; the 10 % point is the last crossing before that, so noise near the start does
+    not lengthen the result."""
+    if v0 is None:
+        v0 = plateau(volts)
+    if v1 is None:
+        v1 = plateau(volts, end=True)
+    if v0 is None or v1 is None or v1 == v0:
+        return None
+    up = v1 > v0
+    l10, l90 = v0 + 0.1 * (v1 - v0), v0 + 0.9 * (v1 - v0)
+    i90 = None
+    for i in range(1, len(volts)):
+        if (volts[i] >= l90) if up else (volts[i] <= l90):
+            i90 = i
+            break
+    if i90 is None:
+        return None
+    t90 = _interp(times[i90 - 1], volts[i90 - 1], times[i90], volts[i90], l90)
+    t10 = None
+    for i in range(i90, 0, -1):
+        a, b = volts[i - 1], volts[i]
+        if (a <= l10 <= b) if up else (a >= l10 >= b):
+            t10 = _interp(times[i - 1], a, times[i], b, l10)
+            break
+    if t10 is None:
+        return None
+    return t90 - t10
+
+
+def fit(xs, ys):
+    """Least squares line: (slope, intercept, max |residual|)."""
+    n = len(xs)
+    if n < 2:
+        raise ValueError("fit needs two points")
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    slope = sxy / sxx
+    icpt = my - slope * mx
+    res = max(abs(y - (slope * x + icpt)) for x, y in zip(xs, ys))
+    return slope, icpt, res
+
+
+# ---- Evaluation ----
+
+def _res(ok, measured=None, expected=None, tol=None, note=""):
+    return {"pass": ok, "measured": measured, "expected": expected, "tol": tol, "note": note}
+
+
+def _timing_tol(ev_tol, tb, ctx):
+    k = ctx.get("tol_scale", 1.0)
+    rate = ctx.get("rate") or 44100.0
+    if ev_tol == "sample" or ctx.get("render_order") == "after-host":
+        return tol_t_sample(rate, tb, k), "sample"
+    return tol_t_host(rate, ctx.get("buffer") or 512, tb, k), "host timing to one buffer"
+
+
+def _eval_dc(check, r, ctx):
+    k = ctx.get("tol_scale", 1.0)
+    s, o, e = check["scale"], check["offset"], check["expect"]
+    tol = tol_dc_abs(s, o, k)
+    if r is None:
+        return _res(None, None, e, tol, "no reading")
+    if r.get("invalid"):
+        why = r["invalid"]
+        if why.startswith("clipped"):
+            fb = r.get("fallback")
+            if check.get("mode") == "centred" and fb is not None:
+                if fb.get("invalid"):
+                    return _res(None, None, e, tol, "%s; 5 V/div reading %s" % (why, fb["invalid"]))
+                ftol = tol_dc_abs(5.0, 0.0, k)
+                if abs(fb["value"] - e) > ftol:
+                    return _res(False, fb["value"], e, ftol, "%s; 5 V/div reads %.3f V" % (why, fb["value"]))
+                return _res(None, fb["value"], e, tol, "%s; 5 V/div reads %.3f V (within its tolerance)" % (why, fb["value"]))
+            if check.get("mode") == "fixed" and window_margin(e, s, o) >= 0:
+                return _res(False, r.get("value"), e, tol, "out of window (%s)" % why)
+        return _res(None, r.get("value"), e, tol, why)
+    v = r["value"]
+    return _res(abs(v - e) <= tol, v, e, tol, "")
+
+
+def _endpoint_invalid(check, r, expect):
+    """None when the endpoint is usable, else (pass, note) for the dc_rel check."""
+    if r is None:
+        return None, "no reading"
+    why = r.get("invalid")
+    if not why:
+        return "ok", ""
+    if why.startswith("clipped") and check.get("clip") != "invalid" and window_margin(expect, check["scale"], check["offset"]) >= 0:
+        return False, "out of window (%s)" % why
+    return None, why
+
+
+def _eval_dc_rel(check, data, ctx):
+    k = ctx.get("tol_scale", 1.0)
+    s = check["scale"]
+    d = check["expect_delta"]
+    tol = tol_dc_rel(d, s, k)
+    ra, rb = data.get("a"), data.get("b")
+    for name, r, ex in (("a", ra, check["expect_a"]), ("b", rb, check["expect_a"] + d)):
+        st, note = _endpoint_invalid(check, r, ex)
+        if st != "ok":
+            label = check[name]
+            if r is None and ":" in label:
+                note = "%s did not run or was not read" % label.split(":")[0]
+            return _res(st if st is False else None, None, d, tol, "%s (%s)" % (note, label))
+    delta = rb["value"] - ra["value"]
+    return _res(abs(delta - d) <= tol, delta, d, tol, "")
+
+
+def _eval_fit(check, data, ctx):
+    k = ctx.get("tol_scale", 1.0)
+    s = check["scale"]
+    xs, ys = [], []
+    for label, x, _e in check["points"]:
+        r = data.get(label)
+        if r is None or r.get("invalid"):
+            return _res(None, None, check["slope"], None, "point %s: %s" % (label, "no reading" if r is None else r["invalid"]))
+        xs.append(x)
+        ys.append(r["value"])
+    slope, icpt, res = fit(xs, ys)
+    stol = TOL_LIN_SLOPE * k * check["slope"]
+    rtol = tol_lin_residual(s, k)
+    ok = abs(slope - check["slope"]) <= stol and res <= rtol
+    return _res(ok, {"slope": slope, "intercept": icpt, "residual": res}, check["slope"],
+                {"slope": stol, "residual": rtol}, "")
+
+
+def _wf(data, ch):
+    return (data.get("waveforms") or {}).get("CHAN%d" % ch if isinstance(ch, int) else ch)
+
+
+def _eval_capture_part(check, ev, data, ctx):
+    k = ctx.get("tol_scale", 1.0)
+    tb = check["timebase"]
+    dt = dt_of(tb)
+    rate = ctx.get("rate") or 44100.0
+    wf = _wf(data, check["ch"])
+    if wf is None:
+        return _res(None, None, None, None, "no waveform")
+    t, v = wf["times_s"], wf["voltages_v"]
+    level = ev.get("level", check["trigger"]["level"] if check["trigger"]["source"] == "CHAN%d" % check["ch"] else GATE_LEVEL)
+    es = edges(t, v, level)
+    if "pulse_width" in ev or "low_width" in ev:
+        high = "pulse_width" in ev
+        w = ev["pulse_width"] if high else ev["low_width"]
+        tol, mode = _timing_tol(ev.get("tol", "sample"), tb, ctx)
+        start = [i for i, (te, r) in enumerate(es) if r == high and te >= -dt]
+        if not start or start[0] + 1 >= len(es):
+            return _res(False, None, w, tol, "no complete %s pulse on screen (%d edges)" % ("high" if high else "low", len(es)))
+        i = start[0]
+        m = es[i + 1][0] - es[i][0]
+        note = "" if mode == "sample" else mode
+        part = _res(abs(m - w) <= tol, m, w, tol, note)
+        if not high and "dip_below" in ev:
+            lo = min(vv for tt, vv in zip(t, v) if es[i][0] <= tt <= es[i + 1][0]) if m > 0 else None
+            if lo is None or lo >= ev["dip_below"]:
+                part["pass"] = False
+                part["note"] = (note + "; " if note else "") + "dip minimum %s V not below %.2f V" % (lo, ev["dip_below"])
+        return part
+    if "min_after" in ev:
+        t0, t1 = ev["min_after"]
+        seg = [vv for tt, vv in zip(t, v) if t0 <= tt <= t1]
+        if not seg:
+            return _res(None, None, ev["above"], None, "window not on screen")
+        m = min(seg)
+        return _res(m > ev["above"], m, ev["above"], None, "minimum over [%g, %g] s" % (t0, t1))
+    if "rising_edges" in ev:
+        rises = [te for te, r in es if r]
+        n = ev["rising_edges"]
+        ok = len(rises) == n
+        note = "%d rising edges" % len(rises)
+        tol = None
+        if ok and "interval" in ev and n >= 2:
+            tol, mode = _timing_tol(ev.get("tol", "sample"), tb, ctx)
+            ivs = [b - a for a, b in zip(rises, rises[1:])]
+            worst = max(ivs, key=lambda x: abs(x - ev["interval"]))
+            ok = abs(worst - ev["interval"]) <= tol
+            note += "" if mode == "sample" else "; " + mode
+            return _res(ok, worst, ev["interval"], tol, note)
+        return _res(ok, len(rises), n, None, note)
+    if "period" in ev:
+        p = ev["period"]
+        rises = [te for te, r in es if r]
+        if len(rises) < 3:
+            return _res(False, None, p, None, "%d rising edges" % len(rises))
+        n = len(rises) - 1
+        mean = (rises[-1] - rises[0]) / n
+        tol = tol_period(p, n, tb, k)
+        ok = abs(mean - p) <= tol
+        ivs = [b - a for a, b in zip(rises, rises[1:])]
+        meas = {"mean": mean, "n": n}
+        note = "%d periods" % n
+        if ev.get("jitter"):
+            jit = max(ivs) - min(ivs)
+            jtol = tol_jitter(rate, tb, k)
+            meas["jitter"] = jit
+            ok = ok and jit <= jtol
+            note += "; jitter tol %.6f s; bufferFrames %s" % (jtol, ctx.get("buffer"))
+        return _res(ok, meas, p, tol, note)
+    if "rise_time" in ev or "rise_max" in ev:
+        m = rise_time(t, v, ev.get("v0"), ev.get("v1"))
+        if m is None:
+            return _res(False, None, ev.get("rise_time", ev.get("rise_max")), None, "no 10-90 % rise on screen")
+        if "rise_time" in ev:
+            tol = tol_slew(ev["rise_time"], tb, k)
+            return _res(abs(m - ev["rise_time"]) <= tol, m, ev["rise_time"], tol, "")
+        return _res(m < ev["rise_max"], m, ev["rise_max"], None, "upper bound")
+    if "order" in ev:
+        o = ev["order"]
+        w1, w2 = _wf(data, o["first"]), _wf(data, o["then"])
+        if w1 is None or w2 is None:
+            return _res(None, None, None, None, "missing waveform")
+        t1 = cross_time(w1["times_s"], w1["voltages_v"], o["first_level"])
+        t2 = cross_time(w2["times_s"], w2["voltages_v"], o["then_level"], direction=1)
+        if t1 is None or t2 is None:
+            return _res(False, None, None, None, "no crossing (%s %s, %s %s)" % (o["first"], t1, o["then"], t2))
+        if "lead_s" in o:
+            tol = tol_t_sample(rate, tb, k)
+            lead = t2 - t1
+            return _res(abs(lead - o["lead_s"]) <= tol, lead, o["lead_s"], tol, "%s leads %s" % (o["first"], o["then"]))
+        lag = t1 - t2
+        return _res(lag <= o["max_lag_s"], lag, o["max_lag_s"], None, "%s crossing minus %s crossing, upper bound" % (o["first"], o["then"]))
+    raise ValueError("unknown capture evaluation %r" % ev)
+
+
+def _eval_capture(check, data, ctx):
+    if data is None:
+        return _res(None, None, None, None, "not captured")
+    if data.get("invalid"):
+        return _res(None, None, None, None, data["invalid"])
+    parts = [_eval_capture_part(check, ev, data, ctx) for ev in check["eval"]]
+    if any(p["pass"] is False for p in parts):
+        ok = False
+    elif any(p["pass"] is None for p in parts):
+        ok = None
+    else:
+        ok = True
+    out = _res(ok, [p["measured"] for p in parts], [p["expected"] for p in parts], [p["tol"] for p in parts],
+               "; ".join(p["note"] for p in parts if p["note"]))
+    out["parts"] = parts
+    return out
+
+
+def _eval_summary(check, data, ctx):
+    exit_code = data.get("exit")
+    done = data.get("done") or {}
+    delta = done.get("delta") or {}
+    meas = {"exit": exit_code, "delta": delta, "skips": done.get("skips"), "overruns": done.get("overruns")}
+    fails = []
+    if exit_code != 0:
+        fails.append("rb_hil exit %s" % exit_code)
+    if not delta:
+        fails.append("no done.delta")
+    for key in ("dropped", "overflow", "pushFailures"):
+        if delta.get(key, 0) != 0:
+            fails.append("%s %s" % (key, delta[key]))
+    if done.get("overruns"):
+        fails.append("overruns %s" % done["overruns"])
+    notes = []
+    if ctx.get("render_order") == "after-host":
+        for key in ("late", "lateAnchors"):
+            if delta.get(key, 0) != 0:
+                fails.append("%s %s" % (key, delta[key]))
+    else:
+        notes.append("render order %s: late %s, lateAnchors %s reported only" % (ctx.get("render_order"), delta.get("late"), delta.get("lateAnchors")))
+    if data.get("skips_outside"):
+        notes.append("%d skip(s) outside every capture window" % data["skips_outside"])
+    return _res(not fails, meas, None, None, "; ".join(fails + notes))
+
+
+def _eval_diff(check, data, ctx):
+    a, b = data.get("a"), data.get("b")
+    if a is None or b is None or a.get("invalid") or b.get("invalid"):
+        return _res(True, None, None, None, "reported only: a reading is missing")
+    return _res(True, a["value"] - b["value"], None, None, "reported only (CH%s minus CH%s)" % (check["ch"], check.get("ch_b", 2)))
+
+
+def evaluate(check, data, ctx=None):
+    """A check's result: {"pass": True|False|None (invalid), "measured", "expected", "tol", "note"}."""
+    ctx = ctx or {}
+    kind = check["kind"]
+    if kind == "dc":
+        return _eval_dc(check, data, ctx)
+    if kind == "dc_rel":
+        return _eval_dc_rel(check, data or {}, ctx)
+    if kind == "fit":
+        return _eval_fit(check, data or {}, ctx)
+    if kind == "capture":
+        return _eval_capture(check, data, ctx)
+    if kind == "summary":
+        return _eval_summary(check, data or {}, ctx)
+    if kind == "diff":
+        return _eval_diff(check, data or {}, ctx)
+    raise ValueError("unknown check kind %r" % kind)

@@ -1,0 +1,199 @@
+import math
+import unittest
+
+import hil_measure as hm
+
+RATE = 44100.0
+
+
+def resample(fn, tb, t0=None):
+    """A 44.1 kHz sample-and-hold signal fn(sample) seen on 1200 screen points at timebase tb, screen starting at t0."""
+    if t0 is None:
+        t0 = -6 * tb
+    dt = hm.dt_of(tb)
+    times = [t0 + i * dt for i in range(hm.POINTS)]
+    volts = [fn(int(math.floor(t * RATE))) for t in times]
+    return times, volts
+
+
+class Tolerances(unittest.TestCase):
+    def test_table_values(self):
+        self.assertAlmostEqual(hm.tol_dc_abs(1.0, -5.0), 0.432, places=6)
+        self.assertAlmostEqual(hm.tol_dc_abs(0.05, 0.0), 0.021, places=6)
+        self.assertAlmostEqual(hm.tol_dc_abs(0.05, -1.0), 0.031, places=6)
+        self.assertAlmostEqual(hm.tol_dc_rel(1 / 12.0, 0.05), 0.0025 + 0.0075, places=6)
+        self.assertAlmostEqual(hm.tol_dc_rel(0.04167, 0.02), 0.00125 + 0.003, places=4)
+        self.assertAlmostEqual(hm.tol_t_sample(RATE, 200e-6), 1 / RATE + 4e-6 + 10e-6, places=9)
+        self.assertAlmostEqual(hm.tol_t_host(RATE, 512, 0.02), 512 / RATE + 0.0004, places=9)
+        self.assertAlmostEqual(hm.tol_jitter(RATE, 0.2), 2 / RATE + 0.004, places=9)
+        self.assertAlmostEqual(hm.tol_dc_abs(1.0, 0.0, k=2.0), 2 * hm.tol_dc_abs(1.0, 0.0))
+
+    def test_margin_rule(self):
+        # 20 mV/div offset 0: the window is +-76 mV; -83.3 mV does not fit.
+        self.assertLess(hm.window_margin(-0.0833, 0.02, 0.0), 0)
+        self.assertGreaterEqual(hm.window_margin(0.0, 1.0, 0.0), 0)
+        self.assertTrue(hm.offset_in_range(0.2, -1.9))
+        self.assertFalse(hm.offset_in_range(0.2, -2.0))
+        self.assertTrue(hm.offset_in_range(0.5, -9.0))
+
+    def test_clipped(self):
+        self.assertTrue(hm.clipped(3.9, 0.0, 1.0, 0.0))
+        self.assertTrue(hm.clipped(9.9e37, 0.0, 1.0, 0.0))
+        self.assertFalse(hm.clipped(0.05, 0.04, 0.05, 0.0))
+        self.assertTrue(hm.clipped(5.0, 4.9, 1.0, -1.0))
+        self.assertFalse(hm.clipped(5.0, 4.9, 1.0, -5.0))
+
+
+class Levels(unittest.TestCase):
+    def test_levels(self):
+        self.assertAlmostEqual(hm.out_volts(hm.linear_pitch(0)), -5.0, places=5)
+        self.assertAlmostEqual(hm.out_volts(hm.linear_pitch(120)), 5.0, places=5)
+        self.assertAlmostEqual(hm.out_volts(hm.linear_pitch(60, octave=2)), 2.0, places=5)
+        self.assertAlmostEqual(hm.out_volts(hm.linear_pitch(60, fine=50)), 0.5 / 12, places=5)
+        self.assertAlmostEqual(hm.out_volts(hm.cv_fraction(0.25, "pm10"), 1.05, -0.01), -5.35, places=5)
+        self.assertAlmostEqual(hm.out_volts(2.0), 10.0)
+        self.assertAlmostEqual(hm.raw_volts(-1.2), -10.0)
+        self.assertAlmostEqual(hm.bend_st(16383, 2), 8191 / 8192 * 2)
+        self.assertEqual(hm.bend_st(8192, 12), 0.0)
+        self.assertAlmostEqual(hm.bend_st(0, 2), -2.0)
+        self.assertAlmostEqual(hm.out_volts(hm.velocity_cv(64, "8v")), 64 / 127 * 8, places=5)
+        self.assertAlmostEqual(hm.out_volts(hm.mod_cv(64)), 2.5197, places=4)
+        self.assertEqual([hm.out_volts(hm.cv_fraction(v, "0to5")) for v in (0, 0.5, 1)], [0.0, 2.5, 5.0])
+
+
+class Tables(unittest.TestCase):
+    def test_filled_gaps_and_ends(self):
+        t = hm.filled({2: 0.0, 4: 0.2, 7: 0.5})
+        for n, want in ((0, -0.2), (1, -0.1), (2, 0.0), (3, 0.1), (4, 0.2), (5, 0.3), (6, 0.4), (7, 0.5), (8, 0.6), (9, 0.7)):
+            self.assertAlmostEqual(t[n], want, places=6, msg="note %d" % n)
+        self.assertAlmostEqual(t[127], 0.5 + 0.1 * 120, places=4)
+
+    def test_filled_special(self):
+        self.assertEqual(hm.filled({5: 0.25}), [0.25] * 128)
+        lin = hm.filled({})
+        self.assertAlmostEqual(lin[72], 0.1, places=6)
+
+    def test_parse(self):
+        t = hm.parse_silentway("Silent Way Calibration Data\r\nversion: 1\r\n1 -0.5\n\n2\t0.25\n")
+        self.assertEqual(t, {1: -0.5, 2: 0.25})
+        for bad in ("Silent Way Data\nversion: 1\n", "Silent Way Calibration Data\nversion: 2\n",
+                    "Silent Way Calibration Data\nversion: 1\n128 0.1\n", "Silent Way Calibration Data\nversion: 1\n1 2.0\n",
+                    "Silent Way Calibration Data\nversion: 1\nx 0.1\n"):
+            with self.assertRaises(ValueError):
+                hm.parse_silentway(bad)
+
+
+class Waveforms(unittest.TestCase):
+    def test_dip(self):
+        # A 5 V gate with a 1 ms dip starting at sample 0, at 200 us/div centred on it.
+        gap = int(round(0.001 * RATE))
+        t, v = resample(lambda s: 0.0 if 0 <= s < gap else 5.0, 200e-6)
+        es = hm.edges(t, v)
+        self.assertEqual([r for _, r in es], [False, True])
+        w = hm.widths(es, high=False)[0]
+        self.assertAlmostEqual(w, gap / RATE, delta=hm.tol_t_sample(RATE, 200e-6))
+        chk = {"kind": "capture", "ch": 1, "timebase": 200e-6, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"low_width": 0.001, "tol": "sample", "dip_below": 0.5}]}
+        r = hm.evaluate(chk, {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}, {"rate": RATE, "render_order": "after-host"})
+        self.assertTrue(r["pass"], r)
+
+    def test_pulse_width_host_tolerance(self):
+        n = int(0.1 * RATE)
+        t, v = resample(lambda s: 5.0 if 0 <= s < n + 512 else 0.0, 0.02, t0=-0.02)
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.02, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"pulse_width": 0.1, "tol": "host"}]}
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        # A block-late edge (512 frames) fails after-host and passes with the one-buffer fallback.
+        self.assertFalse(hm.evaluate(chk, data, {"rate": RATE, "render_order": "after-host"})["pass"])
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE, "buffer": 512, "render_order": "before-host"})["pass"])
+
+    def test_ramp_rise_time(self):
+        dur = int(0.125 * RATE)
+        t, v = resample(lambda s: 0.0 if s < -dur // 2 else (5.0 if s >= dur // 2 else 5.0 * (s + dur // 2) / dur), 0.02)
+        r = hm.rise_time(t, v)
+        self.assertAlmostEqual(r, 0.1, delta=hm.tol_slew(0.1, 0.02))
+
+    def test_clock_jitter(self):
+        period = int(round(0.125 * RATE))
+        width = int(0.005 * RATE)
+        jit = [0, 1, -1, 0, 1, 0, -1, 1, 0, 0, -1, 1, 0, 1, -1, 0, 0, 1, -1, 0, 1, 0]
+        rises = [k * period + jit[k] for k in range(len(jit))]
+
+        def fn(s):
+            return 5.0 if any(r <= s < r + width for r in rises) else 0.0
+        t, v = resample(fn, 0.2, t0=-0.001)
+        es = hm.edges(t, v)
+        ps = hm.periods(es)
+        self.assertGreaterEqual(len(ps), 12)
+        mean = sum(ps) / len(ps)
+        self.assertAlmostEqual(mean, period / RATE, delta=hm.tol_period(0.125, len(ps), 0.2))
+        self.assertLessEqual(max(ps) - min(ps), hm.tol_jitter(RATE, 0.2))
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.2, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"period": period / RATE, "jitter": True}]}
+        self.assertTrue(hm.evaluate(chk, {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}, {"rate": RATE})["pass"])
+
+    def test_cross_and_fit(self):
+        t = [0, 1, 2, 3]
+        v = [0, 1, 2, 3]
+        self.assertAlmostEqual(hm.cross_time(t, v, 1.5), 1.5)
+        self.assertIsNone(hm.cross_time(t, v, 1.5, direction=-1))
+        s, i, r = hm.fit([-1, 0, 1], [-1.01, 0.0, 1.01])
+        self.assertAlmostEqual(s, 1.01)
+        self.assertAlmostEqual(r, 0.0)
+
+
+class Evaluate(unittest.TestCase):
+    def rd(self, v, s, o, invalid=None, **kw):
+        r = {"value": v, "vmax": v, "vmin": v, "spread": 0.0, "invalid": invalid, "scale": s, "offset": o}
+        r.update(kw)
+        return r
+
+    def test_dc(self):
+        c = {"kind": "dc", "id": "x", "ch": 1, "at": "a", "expect": 5.0, "mode": "centred", "scale": 1.0, "offset": -5.0}
+        self.assertTrue(hm.evaluate(c, self.rd(5.1, 1.0, -5.0))["pass"])
+        self.assertFalse(hm.evaluate(c, self.rd(5.5, 1.0, -5.0))["pass"])
+        # A clipped centred reading: the 5 V/div fallback decides between fail and invalid.
+        fb_far = self.rd(0.5, 5.0, 0.0)
+        self.assertFalse(hm.evaluate(c, self.rd(None, 1.0, -5.0, "clipped", fallback=fb_far))["pass"])
+        fb_near = self.rd(5.3, 5.0, 0.0)
+        self.assertIsNone(hm.evaluate(c, self.rd(None, 1.0, -5.0, "clipped", fallback=fb_near))["pass"])
+        f = {"kind": "dc", "id": "y", "ch": 1, "at": "a", "expect": 0.0, "mode": "fixed", "scale": 0.05, "offset": 0.0}
+        self.assertFalse(hm.evaluate(f, self.rd(None, 0.05, 0.0, "clipped high"))["pass"])
+        self.assertIsNone(hm.evaluate(f, self.rd(None, 0.05, 0.0, "offset clamped"))["pass"])
+        self.assertIsNone(hm.evaluate(f, None)["pass"])
+
+    def test_dc_rel(self):
+        c = {"kind": "dc_rel", "id": "r", "ch": 1, "a": "x", "b": "y", "expect_a": 0.0, "expect_delta": 0.0833,
+             "scale": 0.05, "offset": -0.04165}
+        ok = hm.evaluate(c, {"a": self.rd(0.01, 0.05, -0.04), "b": self.rd(0.094, 0.05, -0.04)})
+        self.assertTrue(ok["pass"], ok)
+        self.assertFalse(hm.evaluate(c, {"a": self.rd(0.0, 0.05, -0.04), "b": self.rd(0.12, 0.05, -0.04)})["pass"])
+        self.assertIsNone(hm.evaluate(c, {"a": None, "b": self.rd(0.1, 0.05, 0)})["pass"])
+        self.assertFalse(hm.evaluate(c, {"a": self.rd(0.0, 0.05, 0), "b": self.rd(None, 0.05, 0, "clipped high")})["pass"])
+        c2 = dict(c, clip="invalid")
+        self.assertIsNone(hm.evaluate(c2, {"a": self.rd(0.0, 0.05, 0), "b": self.rd(None, 0.05, 0, "clipped high")})["pass"])
+        c3 = dict(c, a="trim-ref:p50")
+        self.assertIn("trim-ref did not run", hm.evaluate(c3, {"a": None, "b": self.rd(0.1, 0.05, 0)})["note"])
+
+    def test_fit(self):
+        pts = [["n%d" % n, (n - 60) / 12.0, (n - 60) / 12.0] for n in range(0, 121, 12)]
+        c = {"kind": "fit", "id": "f", "ch": 1, "points": pts, "slope": 1.0, "scale": 2.0, "offset": 0.0}
+        data = {p[0]: self.rd(p[1] * 1.01 + 0.02, 2.0, 0.0) for p in pts}
+        self.assertTrue(hm.evaluate(c, data)["pass"])
+        data = {p[0]: self.rd(p[1] * 1.05, 2.0, 0.0) for p in pts}
+        self.assertFalse(hm.evaluate(c, data)["pass"])
+        data["n0"] = None
+        self.assertIsNone(hm.evaluate(c, data)["pass"])
+
+    def test_summary(self):
+        c = {"kind": "summary", "id": "summary", "ch": 1}
+        done = {"delta": {"late": 0, "lateAnchors": 0, "dropped": 0, "pushFailures": 0, "overflow": 0, "overloads": 0}, "skips": 0}
+        self.assertTrue(hm.evaluate(c, {"exit": 0, "done": done}, {"render_order": "after-host"})["pass"])
+        late = {"delta": dict(done["delta"], late=3), "skips": 0}
+        self.assertFalse(hm.evaluate(c, {"exit": 0, "done": late}, {"render_order": "after-host"})["pass"])
+        self.assertTrue(hm.evaluate(c, {"exit": 0, "done": late}, {"render_order": "before-host"})["pass"])
+        self.assertFalse(hm.evaluate(c, {"exit": 1, "done": done}, {"render_order": "after-host"})["pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()

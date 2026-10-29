@@ -297,10 +297,17 @@ class Arm(unittest.TestCase):
         r = self.scope(dev).arm(0.05, 0.0, "CHAN1", "POS", 2.5)
         self.assertEqual(r["state"], "invalid")
         self.assertEqual(dev.writes.count(":SING"), 2)
-        dev = FakeDev(["STOP", "WAIT"])
+        dev = FakeDev(["STOP"] * 8 + ["WAIT"])
         r = self.scope(dev).arm(0.05, 0.0, "CHAN1", "POS", 2.5)
         self.assertEqual(r["state"], "armed")
         self.assertEqual(dev.writes.count(":SING"), 2)
+
+    def test_stale_stop_is_not_a_capture(self):
+        # One STOP right after :SING is the previous acquisition's status: the scope then waits.
+        dev = FakeDev(["STOP", "RUN", "WAIT"])
+        r = self.scope(dev).arm(0.05, 0.0, "CHAN1", "POS", 2.5, free_running=True)
+        self.assertEqual(r["state"], "armed")
+        self.assertEqual(dev.writes.count(":SING"), 1)
 
     def test_run_counts_as_armed_after_pretrigger(self):
         dev = FakeDev(["RUN"])

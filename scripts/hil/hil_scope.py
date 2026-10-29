@@ -251,12 +251,16 @@ class Scope:
                 return {"state": "invalid", "why": "timebase position clamped (asked %g, scope %g)" % (position, offs)}
             pre = max(0.0, hm.DIVS_H / 2.0 * timebase - position)
             t0 = self.clock()
+            stops = 0
             while True:
                 st = self._status()
                 el = self.clock() - t0
                 if st in ("WAIT", "TD") or (st == "RUN" and el >= pre + 0.2):
                     return {"state": "armed", "why": None}
-                if st == "STOP":
+                # A capture needs at least a screen's time (pre-trigger fill, then post-trigger): a STOP sooner, or a
+                # single STOP reading, may be the previous acquisition's status, so it must be read twice, late enough.
+                stops = stops + 1 if st == "STOP" else 0
+                if stops >= 2 and el >= 0.9 * hm.DIVS_H * timebase:
                     if free_running:
                         return {"state": "captured", "why": None}
                     break   # triggered before the stimulus: re-arm once

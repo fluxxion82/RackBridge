@@ -376,17 +376,21 @@ class CaseRunner:
         host.start(path, hil_host.host_env(cdir),
                    ["--ready-timeout-s", "15", "--timeout-s", str(case_timeout_s(case))], case_dir=cdir)
         st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "ready": None, "done": None, "error": None}
-        fatal = None
+        fatal = crash = None
         try:
             self._drive(case, host, st)
         except Fatal as e:
             fatal = str(e)
+        except AbortRun:
+            raise
+        except Exception as e:   # a scope or runner fault: this case is an error, the run goes on
+            crash = "%s: %s" % (type(e).__name__, e)
         finally:
             if st["done"] is None:
                 host.stop()
             code = host.finish(30.0)
-        if fatal:
-            res.update(status="error", reason=fatal, durationS=round(time.monotonic() - t_start, 1))
+        if fatal or crash:
+            res.update(status="error", reason=fatal or "orchestrator: " + crash, durationS=round(time.monotonic() - t_start, 1))
             return res
         res["durationS"] = round(time.monotonic() - t_start, 1)
         done = st["done"] or {}

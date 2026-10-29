@@ -12,8 +12,12 @@
 #   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's tests, the Xcode schemes
 #                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
 #                               on the installed AU
-#                               (section 5a; skipped only when auval is missing)
-#   scripts/check.sh --all      everything
+#                               (section 5a; skipped only when auval is missing), and the rb_hil self-test
+#                               (RACKBRIDGE_NO_DEVICE=1; also builds rb_hil)
+#   scripts/check.sh --hil      ... plus a build of rb_hil (the hardware test host), the HIL orchestrator's unit tests and
+#                               its --dry-run (no device, no scope, nothing installed; safe with Live open). Never part of
+#                               --all; the real run is scripts/hil/run.py (docs/testing/hil-rig.md)
+#   scripts/check.sh --all      everything except --hil
 # Flags combine; section 1 always runs first. Sections whose sources do not exist yet (engine/CMakeLists.txt,
 # bridge/CMakeLists.txt, RackBridge/Package.swift) are reported as skipped, not failed.
 #
@@ -30,7 +34,7 @@ DEFAULT_TIMEOUT=300
 UBSAN_TIMEOUT=600
 PLUGIN_TIMEOUT=600   # a cold xcodebuild of the plug-in exceeds the default
 
-want_ubsan=0 want_asan=0 want_tsan=0 want_swift=0 want_bridge=0 want_plugin=0
+want_ubsan=0 want_asan=0 want_tsan=0 want_swift=0 want_bridge=0 want_plugin=0 want_hil=0
 for arg in "$@"; do
     case "$arg" in
         --ubsan) want_ubsan=1 ;;
@@ -39,8 +43,9 @@ for arg in "$@"; do
         --swift) want_swift=1 ;;
         --bridge) want_bridge=1 ;;
         --plugin) want_plugin=1 ;;
+        --hil) want_hil=1 ;;
         --all) want_ubsan=1 want_asan=1 want_tsan=1 want_swift=1 want_bridge=1 want_plugin=1 ;;
-        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "check.sh: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -218,6 +223,7 @@ plugin_builds() {
     plugin_scheme macOS-APP || return 1
     plugin_scheme macOS-AUv2 || return 1
     vst3_smoke || return 1
+    rb_hil_selftest || return 1
 }
 
 # The editor snapshot's golden test (RackBridge/tests/run_snapshot_golden.sh): the plug-in's snapshotJson() must
@@ -242,6 +248,30 @@ vst3_smoke() {
         return 0
     fi
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_vst3_smoke.sh "$VST3_BUNDLE" || return 1
+}
+
+# The hardware test host's self-test (RackBridge/tests/hil/run_rb_hil.sh selftest): builds rb_hil, then loads the same
+# bundle with RACKBRIDGE_NO_DEVICE=1 and a scratch config, lock and TMPDIR. Skipped (not failed) without the VST3 SDK.
+rb_hil_selftest() {
+    if [ ! -d ../iPlug2/Dependencies/IPlug/VST3_SDK/pluginterfaces ]; then
+        echo "check.sh: rb_hil self-test skipped: no VST3 SDK at ../iPlug2/Dependencies/IPlug/VST3_SDK"
+        return 0
+    fi
+    step "$DEFAULT_TIMEOUT" RackBridge/tests/hil/run_rb_hil.sh selftest "$VST3_BUNDLE" || return 1
+}
+
+# The HIL rig without hardware (section 6, --hil only): build rb_hil and its unit tests, the orchestrator's unit
+# tests, and run.py --dry-run (every case file through rb_hil --check-case). No device, no scope, nothing installed.
+hil_dry_run() {
+    if [ -d ../iPlug2/Dependencies/IPlug/VST3_SDK/pluginterfaces ]; then
+        step "$DEFAULT_TIMEOUT" RackBridge/tests/hil/run_rb_hil.sh build || return 1
+    else
+        echo "check.sh: rb_hil build skipped: no VST3 SDK at ../iPlug2/Dependencies/IPlug/VST3_SDK"
+    fi
+    local py=~/Development/tools/rigol-mcp/.venv/bin/python
+    [ -x "$py" ] || py=python3
+    step "$DEFAULT_TIMEOUT" "$py" -m unittest discover -s scripts/hil -p 'test_*.py' || return 1
+    step "$DEFAULT_TIMEOUT" "$py" scripts/hil/run.py --dry-run --out "$LOG_DIR/rackbridge-hil-dry" || return 1
 }
 
 # auval on the AU the macOS-AUv2 scheme just installed (~/Library/Audio/Plug-Ins/Components/RackBridge.component;
@@ -371,6 +401,10 @@ if [ "$FAILED" -eq 0 ] && [ "$want_plugin" -eq 1 ]; then
     else
         skip "5a AU validation (auval)" "auval not found"
     fi
+fi
+
+if [ "$FAILED" -eq 0 ] && [ "$want_hil" -eq 1 ]; then
+    section "6 HIL dry run" hil_dry_run
 fi
 
 print_summary

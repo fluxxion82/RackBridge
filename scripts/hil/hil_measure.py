@@ -94,7 +94,8 @@ def transfer(minus, plus, zero=None, k=1.0):
     um, up, ub = reference_uncertainty(minus), reference_uncertainty(plus), reference_uncertainty(zero)
     tr = {"g": g, "b": b, "spread_minus": minus["spread"], "spread_plus": plus["spread"],
           "spread_zero": zero["spread"], "u_minus": um, "u_plus": up, "u_b": ub,
-          "u_g": (um + up) / (2 * TRANSFER_REF_V), "verified": False}
+          "u_g": (um + up) / (2 * TRANSFER_REF_V),
+          "zero_datasheet_tol": tol_dc_abs(zero["scale"], zero["offset"]), "verified": False}
     residual = (vp + vm) / 2 - b
     budget = (um + up) / 2 + ub
     tr["linearity"] = {"midpoint": (vp + vm) / 2, "residual": residual, "tol": budget}
@@ -112,12 +113,15 @@ def verify_transfer(tr, references):
         expected = transferred(e, tr)
         tol = transfer_uncertainty(e, tr) + 0.04 * r["scale"] + 0.005 * abs(e)
         datasheet = tol_dc_abs(r["scale"], r["offset"])
+        # The residual contains uncertainty from both readings: U(e) propagates the references' repeatability,
+        # while b also carries the fine zero reading's systematic datasheet allowance. All guards are unscaled.
+        abort_tol = datasheet + transfer_uncertainty(e, tr) + tr["zero_datasheet_tol"]
         residual = v - expected
-        if abs(residual) > datasheet:
-            raise ValueError("consistency %s: residual %.6g V exceeds datasheet tolerance %.6g V" % (setting, residual, datasheet))
+        if abs(residual) > abort_tol:
+            raise ValueError("consistency %s: residual %.6g V exceeds fixed abort budget %.6g V" % (setting, residual, abort_tol))
         verified = abs(residual) <= tol
         checks.append({"level": e, "scale": r["scale"], "offset": r["offset"], "measured": v,
-                       "expected": expected, "residual": residual, "tol": tol, "datasheetTol": datasheet,
+                       "expected": expected, "residual": residual, "tol": tol, "datasheetTol": datasheet, "abortTol": abort_tol,
                        "verified": verified, "mode": "verified" if verified else "datasheet"})
     scales = {r["scale"] for r in checks}
     verified = sorted(s for s in scales if all(r["verified"] for r in checks if r["scale"] == s))

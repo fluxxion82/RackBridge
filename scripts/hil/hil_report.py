@@ -68,8 +68,8 @@ def write(out_dir, report):
             _fmt(plan["scales"]), plan["consistencyReadings"], plan["estimatedConsistencySeconds"]), ""]
     for ch, tr in sorted((report.get("transfers") or {}).items()):
         for c in tr.get("consistency", []):
-            lines += ["CH%s %g V/div, offset %g V: %s; residual %+.6g V, repeatability budget %.6g V, datasheet tolerance %.6g V." % (
-                ch, c["scale"], c["offset"], c["mode"], c["residual"], c["tol"], c["datasheetTol"]), ""]
+            lines += ["CH%s %g V/div, offset %g V: %s; residual %+.6g V, repeatability budget %.6g V, datasheet tolerance %.6g V, abort budget %.6g V." % (
+                ch, c["scale"], c["offset"], c["mode"], c["residual"], c["tol"], c["datasheetTol"], c["abortTol"]), ""]
     if report.get("abort"):
         lines += ["**Run stopped:** %s" % report["abort"], ""]
     bad = s["fail"] + s["error"] + s["invalid"]
@@ -149,11 +149,11 @@ def write_survey(out_dir, report, table=None):
         lines += ["Aborted: " + row["abort"], ""]
     for key in ("g", "b", "u_b", "u_g", "u_minus", "u_plus", "spread_zero", "spread_minus", "spread_plus", "clip_levels", "linearity"):
         lines.append("- %s: %s" % (key, _fmt(row.get(key))))
-    lines += ["", "## Cross-setting consistency", "", "| level V | V/div | offset V | residual V | budget V | datasheet V | mode |",
-              "|---|---|---|---|---|---|---|"]
+    lines += ["", "## Cross-setting consistency", "", "| level V | V/div | offset V | residual V | budget V | datasheet V | abort V | mode |",
+              "|---|---|---|---|---|---|---|---|"]
     for c in row.get("consistency", []):
-        lines.append("| %g | %g | %g | %.6g | %.6g | %.6g | %s |" % (
-            c["level"], c["scale"], c["offset"], c["residual"], c["tol"], c["datasheetTol"], c["mode"]))
+        lines.append("| %g | %g | %g | %.6g | %.6g | %.6g | %.6g | %s |" % (
+            c["level"], c["scale"], c["offset"], c["residual"], c["tol"], c["datasheetTol"], c["abortTol"], c["mode"]))
     if mode == "check-trim":
         lines += ["", "## Absolute trim check", "", "Owner trim used: %s" % _fmt(row.get("outputTrim")), "",
                   "Each error is measured voltage minus nominal. No transfer gain or offset is removed.", "",

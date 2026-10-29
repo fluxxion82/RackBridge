@@ -39,8 +39,37 @@ class Settings(unittest.TestCase):
             self.assertIn('0.05', text)
             self.assertIn('datasheet', text)
 
-    def test_outside_datasheet_or_invalid_aborts(self):
-        for r in (reading(0.4495 + 0.05, 0.05, -0.5), dict(reading(0.4495, 0.05, -0.5), invalid='clipped')):
+    def test_consistency_allows_zero_and_reference_errors_together(self):
+        # True chain g=0.955, b=-0.028 V. The fine zero reads 3 mV high, the 20 mV/div reference 10 mV low.
+        zero = reading(-0.028 + 0.003, 0.05, 0)
+        ref = reading(0.955 * 0.2 - 0.028 - 0.010, 0.02, -0.2)
+        self.assertFalse(hm.clipped(zero['value'], zero['value'], zero['scale'], zero['offset']))
+        self.assertFalse(hm.clipped(ref['value'], ref['value'], ref['scale'], ref['offset']))
+        tr = hm.transfer(reading(-4.803, o=5), reading(4.747, o=-5), zero)
+        result = hm.verify_transfer(tr, [(0.2, ref)])
+        check = result['consistency'][0]
+        self.assertAlmostEqual(check['residual'], -0.013)
+        self.assertAlmostEqual(check['datasheetTol'], 0.0116)
+        self.assertAlmostEqual(check['abortTol'], 0.0116 + hm.transfer_uncertainty(0.2, tr) + hm.tol_dc_abs(0.05, 0))
+        self.assertEqual(check['mode'], 'datasheet')
+        self.assertFalse(hm.scale_verified(result, 0.02))
+
+    def test_consistency_abort_budget_is_fixed_and_includes_zero_datasheet(self):
+        for k in (0.1, 1, 10):
+            tr = hm.transfer(reading(-4.803, o=5), reading(4.747, o=-5), reading(-0.025, 0.05, 0), k=k)
+            expected = 0.955 * 0.2 - 0.025
+            budget = hm.tol_dc_abs(0.02, -0.2) + hm.transfer_uncertainty(0.2, tr) + hm.tol_dc_abs(0.05, 0)
+            # This residual requires the zero reading's own datasheet allowance, beyond repeatability U(e).
+            result = hm.verify_transfer(tr, [(0.2, reading(expected - 0.030, 0.02, -0.2))])
+            self.assertEqual(result['consistency'][0]['mode'], 'datasheet')
+            self.assertAlmostEqual(result['consistency'][0]['abortTol'], budget)
+            bad = reading(expected - budget - 0.001, 0.02, -0.2)
+            self.assertFalse(hm.clipped(bad['value'], bad['value'], bad['scale'], bad['offset']))
+            with self.assertRaisesRegex(ValueError, 'abort budget'):
+                hm.verify_transfer(tr, [(0.2, bad)])
+
+    def test_outside_abort_budget_or_invalid_aborts(self):
+        for r in (reading(0.4495 + 0.06, 0.05, -0.5), dict(reading(0.4495, 0.05, -0.5), invalid='clipped')):
             with self.assertRaisesRegex(ValueError, '0.05 V/div'):
                 hm.verify_transfer(base(), [(0.5, r)])
 

@@ -38,7 +38,7 @@ class Verified(unittest.TestCase):
                 hm.transfer(reading(-4.5), reading(4.5), reading(0, 0.05), k=k)
         tr = calibrated()
         with self.assertRaisesRegex(ValueError, "0.05 V/div.*offset -0.5"):
-            hm.verify_transfer(tr, [(0.5, reading(0.955 * 0.5 - 0.028 + 0.03, 0.05, -0.5))])
+            hm.verify_transfer(tr, [(0.5, reading(0.955 * 0.5 - 0.028 + 0.06, 0.05, -0.5))])
 
     def test_verified_faults_fail(self):
         tr = calibrated()

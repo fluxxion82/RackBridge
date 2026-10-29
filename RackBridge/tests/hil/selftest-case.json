@@ -1,0 +1,1 @@
+{"name":"selftest","envelope":{"version":2,"role":"voice","voice":{"voices":1,"mode":"mono","slots":[{"pitchPort":"es8.out1","gatePort":"es5.gate1","table":""}]}},"params":{"2":1},"timeline":[],"duration_ms":500}

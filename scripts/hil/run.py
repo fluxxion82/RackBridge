@@ -345,7 +345,17 @@ class CaseRunner:
                 st["arms"][k["id"]] = arm
 
     def probe_guard(self, check, r):
-        """Overridden in Task 7 (the probe factor)."""
+        """The wide +5 V reading at 5 V/div (the channel is 1x by now): a reading 10x off means the probe switch."""
+        v = r.get("value")
+        e = check["expect"]
+        hi = r.get("invalid") and "high" in r["invalid"]
+        if v is None and not hi:
+            raise Fatal("probe check on CH%d: the wide +%.1f V reading is invalid (%s)" % (check["ch"], e, r.get("invalid")))
+        if hi or v > 15.0 or v < 1.5:
+            m = ("%.2g" % (e / v)) if v else "<= %.2g" % (e / 19.0)
+            raise Fatal("probe factor mismatch on CH%d: the channel says 1x, the reading says the probe switch is at "
+                        "%sx (+%.1f V reads %s V); set the probe switch to 1x"
+                        % (check["ch"], m, e, "%.3f" % v if v is not None else r.get("invalid")))
 
     def run(self, case):
         t_start = time.monotonic()
@@ -366,12 +376,18 @@ class CaseRunner:
         host.start(path, hil_host.host_env(cdir),
                    ["--ready-timeout-s", "15", "--timeout-s", str(case_timeout_s(case))], case_dir=cdir)
         st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "ready": None, "done": None, "error": None}
+        fatal = None
         try:
             self._drive(case, host, st)
+        except Fatal as e:
+            fatal = str(e)
         finally:
             if st["done"] is None:
                 host.stop()
             code = host.finish(30.0)
+        if fatal:
+            res.update(status="error", reason=fatal, durationS=round(time.monotonic() - t_start, 1))
+            return res
         res["durationS"] = round(time.monotonic() - t_start, 1)
         done = st["done"] or {}
         res["rbHil"] = {"exit": code, "overruns": done.get("overruns"), "skips": done.get("skips"),
@@ -513,7 +529,8 @@ def real_run(args, cases, out, scope=None, host_factory=None):
                 report["host"].update({"rate": fr.get("sampleRate"), "block": fr.get("bufferFrames"),
                                        "bufferFrames": fr.get("bufferFrames"), "renderOrder": fr.get("renderOrder")})
             if case["fatal"] and res["status"] != "pass":
-                raise Fatal("fatal case %s: %s" % (case["name"], res["status"] + (" (%s)" % res["reason"] if res["reason"] else "")))
+                raise Fatal(res["reason"] if res["status"] == "error" and res["reason"] else
+                            "fatal case %s: %s" % (case["name"], res["status"] + (" (%s)" % res["reason"] if res["reason"] else "")))
             if args.stop_on_fail and res["status"] in ("fail", "error"):
                 report["abort"] = "--stop-on-fail after %s" % case["name"]
                 break
@@ -543,7 +560,13 @@ def make_runner(scope, host_factory, args, out, foreign):
 
 
 def scope_preflight(scope, args, report):
-    """Task 7 fills this in (the probe settings)."""
+    """Every used channel's probe setting must be 1x (the tolerances assume it); the probe case checks the switch."""
+    for ch in ([1, 2] if args.ch2 else [1]):
+        p = scope.probe(ch)
+        report["scope"]["probe"][str(ch)] = p
+        if abs(p - 1.0) > 1e-9:
+            raise Fatal("CH%d probe is set to %gx: set the probe switch and the channel's probe setting to 1x (the "
+                        "tolerances assume 1x, docs/testing/hil-rig.md)" % (ch, p))
 
 
 def main(argv=None):
@@ -566,6 +589,9 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     if args.dry_run:
         return dry_run(args, sel, out)
+    # The probe case verifies the probe factor and the DC scale every other case relies on: it always runs first.
+    if not any(c["name"] == "probe" for c in sel):
+        sel = [c for c in cases if c["name"] == "probe"] + sel
     try:
         return real_run(args, sel, out)
     except Refused as e:

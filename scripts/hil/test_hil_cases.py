@@ -86,5 +86,75 @@ class SeedConfig(unittest.TestCase):
             hil_host.seed_config({}, os.path.join(hil_host.OWNER_DIR, "x"), owner={})
 
 
+class Probe(unittest.TestCase):
+    """Task 7: the probe setting and the probe switch stop the run."""
+
+    def setUp(self):
+        import test_hil_run as thr
+        self.thr = thr
+        self.tmp = tempfile.TemporaryDirectory()
+        self.log = []
+        self.orig = hil_host.read_owner_config
+        hil_host.read_owner_config = lambda path=None: dict(OWNER_LIKE)
+
+    def tearDown(self):
+        hil_host.read_owner_config = self.orig
+        self.tmp.cleanup()
+
+    def run_probe(self, levels, ch2=False):
+        import run
+        case = hil_cases.all_cases(ch2, OWNER_LIKE)[0]
+        scope = self.thr.FakeScope(self.log, levels)
+        host = self.thr.FakeHost(self.log, self.thr.script_for(case), scope)
+        r = run.CaseRunner(scope, lambda: host, self.thr.args(ch2=ch2), self.tmp.name)
+        return r.run(case)
+
+    def test_probe_case_passes_at_1x(self):
+        res = self.run_probe({"zero": 0.0, "plus5": 5.02, "minus5": -4.98})
+        self.assertEqual(res["status"], "pass", res)
+
+    def test_switch_at_10x_stops(self):
+        res = self.run_probe({"zero": 0.0, "plus5": 0.502, "minus5": -0.498})
+        self.assertEqual(res["status"], "error")
+        self.assertIn("probe factor mismatch", res["reason"])
+        self.assertIn("at 10x", res["reason"])
+        # The run stops at the wide reading: plus5 is never resumed.
+        self.assertNotIn(("resume", "plus5"), self.log)
+
+    def test_ch2_case_reads_both(self):
+        case = hil_cases.all_cases(True, OWNER_LIKE)[0]
+        self.assertEqual(sorted({k["ch"] for k in case["checks"]}), [1, 2])
+        self.assertIn("6", case["params"])
+        self.assertEqual(case["envelope"]["cv"]["slots"][1]["port"], "es8.out2")
+
+    def test_probe_setting_must_be_1x(self):
+        import run
+        rep = {"scope": {"probe": {"1": None, "2": None}}}
+
+        class S:
+            def probe(self, ch):
+                return 10.0
+        with self.assertRaises(run.Fatal) as cm:
+            run.scope_preflight(S(), self.thr.args(), rep)
+        self.assertIn("CH1 probe is set to 10x", str(cm.exception))
+        self.assertEqual(rep["scope"]["probe"]["1"], 10.0)
+
+    def test_real_run_stops_with_exit_4(self):
+        import run
+        case = hil_cases.all_cases(False, OWNER_LIKE)[0]
+        scope = self.thr.FakeScope(self.log, {"zero": 0.0, "plus5": 0.5})
+        orig = run.preflight
+        run.preflight = lambda a: None
+        try:
+            code = run.real_run(self.thr.args(), [case], self.tmp.name, scope=scope,
+                                host_factory=lambda: self.thr.FakeHost(self.log, self.thr.script_for(case), scope))
+        finally:
+            run.preflight = orig
+        self.assertEqual(code, run.EXIT_FATAL)
+        with open(os.path.join(self.tmp.name, "hil-report.json")) as f:
+            rep = json.load(f)
+        self.assertIn("probe factor mismatch", rep["abort"])
+
+
 if __name__ == "__main__":
     unittest.main()

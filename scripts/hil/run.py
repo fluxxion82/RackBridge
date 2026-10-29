@@ -197,6 +197,8 @@ def dry_run(args, cases, out):
             reason = "dry run; needs --ch2"
         report["cases"].append({"name": case["name"], "group": case["group"], "status": status, "reason": reason,
                                 "durationS": 0.0, "rbHil": {}, "checks": []})
+        if case.get("notes"):
+            report["cases"][-1]["notes"] = case["notes"]
     report["finished"] = now_iso()
     jpath, mpath = hil_report.write(out, report)
     print("report: %s" % mpath)
@@ -279,8 +281,11 @@ def case_timeout_s(case):
 class CaseRunner:
     """Runs one case: scope settings, rb_hil, the readings at each wait mark, the evaluation."""
 
-    def __init__(self, scope, host_factory, args, out, readings=None, foreign=None, log=print):
+    def __init__(self, scope, host_factory, args, out, readings=None, foreign=None, log=print, now_ns=None):
         self.scope = scope
+        # rb_hil stamps events with clock_gettime_nsec_np(CLOCK_MONOTONIC): the same clock, so a time taken here
+        # compares with event t_ns.
+        self.now_ns = now_ns or (lambda: time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         self.host_factory = host_factory
         self.args = args
         self.out = out
@@ -318,6 +323,9 @@ class CaseRunner:
                     if arm["state"] != "captured" and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
                         data["invalid"] = "no trigger before the read mark"
                     else:
+                        # The acquisition can outlast the read mark (the host holds there, the IO cycle runs on): the
+                        # skip window ends when the scope stopped, not at the mark.
+                        data["end_ns"] = max(data["read_ns"] or 0, self.now_ns())
                         for ch in k["channels"]:
                             wf = self.scope.waveform(ch, k["timebase"])
                             if wf.get("invalid") and not data["invalid"]:
@@ -361,6 +369,8 @@ class CaseRunner:
         t_start = time.monotonic()
         res = {"name": case["name"], "group": case["group"], "status": "error", "reason": "", "durationS": 0.0,
                "rbHil": {}, "checks": []}
+        if case.get("notes"):
+            res["notes"] = case["notes"]
         if "ch2" in case["needs"] and not self.args.ch2:
             res.update(status="skip", reason="needs --ch2")
             return res
@@ -456,7 +466,7 @@ class CaseRunner:
             if k["kind"] == "capture":
                 cap = st["captures"].get(k["id"])
                 if cap and cap.get("arm_ns") is not None and cap.get("read_ns") is not None:
-                    windows.append((k["id"], cap["arm_ns"], cap["read_ns"]))
+                    windows.append((k["id"], cap["arm_ns"], max(cap["read_ns"], cap.get("end_ns") or 0)))
         inside = set()
         outside = 0
         for sk in st["skips"]:
@@ -544,6 +554,12 @@ def real_run(args, cases, out, scope=None, host_factory=None):
     except Fatal as e:
         report["abort"] = str(e)
         code = EXIT_FATAL
+    except Exception as e:   # a scope or orchestrator fault outside a case (the preflight): the run stops
+        report["abort"] = "orchestrator: %s: %s" % (type(e).__name__, e)
+        code = EXIT_FATAL
+    except KeyboardInterrupt:
+        report["abort"] = "interrupted"
+        raise
     finally:
         try:
             scope.close()
@@ -564,13 +580,22 @@ def make_runner(scope, host_factory, args, out, foreign):
 
 
 def scope_preflight(scope, args, report):
-    """Every used channel's probe setting must be 1x (the tolerances assume it); the probe case checks the switch."""
-    for ch in ([1, 2] if args.ch2 else [1]):
+    """Every used channel's probe setting must be 1x (the tolerances assume it); the probe case checks the switch.
+    Then the channel and trigger settings no case sets (inversion, bandwidth limit, trigger coupling, holdoff, ...)
+    are set and read back, so nothing left from earlier use of the scope carries over."""
+    import hil_scope
+    channels = [1, 2] if args.ch2 else [1]
+    for ch in channels:
         p = scope.probe(ch)
         report["scope"]["probe"][str(ch)] = p
         if abs(p - 1.0) > 1e-9:
             raise Fatal("CH%d probe is set to %gx: set the probe switch and the channel's probe setting to 1x (the "
                         "tolerances assume 1x, docs/testing/hil-rig.md)" % (ch, p))
+    got = scope.baseline(channels)
+    report["scope"]["settings"] = got
+    bad = hil_scope.baseline_mismatches(got, channels)
+    if bad:
+        raise Fatal("the scope did not take its baseline settings: %s" % "; ".join(bad))
 
 
 def main(argv=None):

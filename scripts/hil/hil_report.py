@@ -30,8 +30,16 @@ def _fmt(x):
     return str(x)
 
 
+def verdict(report, s):
+    """ABORTED when the run stopped early (whatever the cases that ran say), else PASS or FAIL."""
+    if report.get("abort"):
+        return "ABORTED"
+    return "PASS" if s["fail"] + s["error"] + s["invalid"] == 0 else "FAIL"
+
+
 def write(out_dir, report):
     report["summary"] = summarise(report["cases"])
+    report["verdict"] = verdict(report, report["summary"])
     jpath = os.path.join(out_dir, "hil-report.json")
     with open(jpath, "w") as f:
         json.dump(report, f, indent=1, sort_keys=False, default=str)
@@ -49,9 +57,13 @@ def write(out_dir, report):
         lines += ["Scope: %s, probe %s" % (scope.get("idn"), scope.get("probe")), ""]
     if report.get("abort"):
         lines += ["**Run stopped:** %s" % report["abort"], ""]
-    bad = s["fail"] + s["error"]
-    lines += [("PASS" if bad == 0 and s["invalid"] == 0 else "FAIL %d of %d" % (bad + s["invalid"], n))
-              + " (pass %d, fail %d, invalid %d, skip %d, error %d)" % (s["pass"], s["fail"], s["invalid"], s["skip"], s["error"]), ""]
+    bad = s["fail"] + s["error"] + s["invalid"]
+    head = {"ABORTED": "ABORTED after %d case%s" % (n, "" if n == 1 else "s"), "PASS": "PASS",
+            "FAIL": "FAIL %d of %d" % (bad, n)}[report["verdict"]]
+    lines += [head + " (pass %d, fail %d, invalid %d, skip %d, error %d)" % (s["pass"], s["fail"], s["invalid"], s["skip"], s["error"]), ""]
+    noted = [c for c in report["cases"] if c.get("notes")]
+    if noted:
+        lines += ["Notes:", ""] + ["- %s: %s" % (c["name"], c["notes"]) for c in noted] + [""]
     lines += ["| case | status | failed checks |", "|---|---|---|"]
     for c in report["cases"]:
         failed = [k["id"] for k in c.get("checks", []) if k.get("pass") is False]

@@ -1,7 +1,10 @@
 import json
 import os
 import tempfile
+import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run as a file too
 
 import hil_cases
 import hil_host

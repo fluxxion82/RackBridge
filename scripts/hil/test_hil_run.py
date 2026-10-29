@@ -1,10 +1,16 @@
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run as a file too
+
 import hil_cases
 import hil_host
+import hil_report
 import hil_scope
 import run
 
@@ -18,8 +24,9 @@ READY = {"ev": "ready", "t_ns": 1, "generation": 2, "sampleRate": 44100.0, "buff
 class FakeScope:
     """Records every call in a shared log; DC readings return the level the fake host set at the current mark."""
 
-    def __init__(self, log, levels=None, arm_state="armed"):
+    def __init__(self, log, levels=None, arm_state="armed", probe_x=1.0):
         self.log = log
+        self.probe_x = probe_x
         self.levels = levels or {}
         self.level = 0.0
         self.chan = {}
@@ -30,7 +37,13 @@ class FakeScope:
         return "RIGOL TECHNOLOGIES,DS1202Z-E,FAKE,00.06"
 
     def probe(self, ch):
-        return 1.0
+        if isinstance(self.probe_x, Exception):
+            raise self.probe_x
+        return self.probe_x
+
+    def baseline(self, channels):
+        self.log.append(("baseline", tuple(channels)))
+        return hil_scope.expected_baseline(channels)
 
     def channel(self, ch, s, o):
         self.chan[ch] = (s, o)
@@ -243,6 +256,85 @@ class Runner(unittest.TestCase):
         self.assertEqual((res["status"], res["reason"]), ("skip", "needs --ch2"))
         self.assertFalse(host.started)
 
+    def test_skip_during_acquisition_after_read_mark_invalidates(self):
+        # A 200 ms/div capture spans 2.4 s; its read mark comes 10 ns after the arm here, and the acquisition ends at
+        # 30 ns (now_ns after wait_stop). A skip at 25 ns, after the read mark but before the acquisition ended, is
+        # inside the capture; one at 35 ns is outside.
+        cap = hil_cases.capture("cap", "a", "b", 0.2, ("CHAN1", "POS", 2.5), 1.0, -2.5, [{"pulse_width": 0.1, "tol": "host"}],
+                                position=hil_cases.pos_at_div(0.2, 1))
+        case = mini_case(extra_checks=[cap])
+        for skip_t, invalid in ((25, True), (35, False)):
+            self.log.clear()
+            script = [{"ev": "hello", "t_ns": 0}, READY, {"ev": "go", "t_ns": 2},
+                      {"ev": "mark", "t_ns": 10, "label": "a", "wait": True},
+                      {"ev": "mark", "t_ns": 20, "label": "b", "wait": True},
+                      {"ev": "skip", "t_ns": skip_t, "frames": 512},
+                      {"ev": "mark", "t_ns": 40, "label": "c", "wait": True},
+                      {"ev": "done", "t_ns": 50, "skips": 1, "delta": DELTA0, "final": {}}]
+            r, _ = self.runner(FakeScope(self.log, {"a": 1.0, "c": 2.0}), script)
+            r.now_ns = lambda: 30
+            res = self.seeded(lambda: r.run(case))
+            by = {c["id"]: c for c in res["checks"]}
+            if invalid:
+                self.assertIsNone(by["cap"]["pass"], by["cap"])
+                self.assertIn("skip", by["cap"]["note"])
+            else:
+                self.assertIs(by["cap"]["pass"], True, by["cap"])
+                self.assertIn("1 skip(s) outside", by["summary"]["note"])
+
+    def test_case_notes_reach_both_reports(self):
+        case = mini_case()
+        case["notes"] = "table x unusable (missing): the synthetic 1.35 V/oct table instead"
+        r, _ = self.runner(FakeScope(self.log, {"a": 1.0, "c": 2.0}), script_for(case))
+        res = self.seeded(lambda: r.run(case))
+        self.assertEqual(res["notes"], case["notes"])
+        report = {"cases": [res], "limitations": []}
+        jpath, mpath = hil_report.write(self.out, report)
+        with open(mpath) as f:
+            self.assertIn(case["notes"], f.read())
+        with open(jpath) as f:
+            self.assertEqual(json.load(f)["cases"][0]["notes"], case["notes"])
+
+    def run_real(self, scope):
+        orig = run.preflight
+        run.preflight = lambda a: None
+        try:
+            code = run.real_run(args(), [mini_case()], self.out, scope=scope,
+                                host_factory=lambda: FakeHost(self.log, script_for(mini_case()), scope))
+        finally:
+            run.preflight = orig
+        with open(os.path.join(self.out, "hil-report.md")) as f:
+            md = f.read()
+        with open(os.path.join(self.out, "hil-report.json")) as f:
+            js = json.load(f)
+        return code, md, js
+
+    def test_aborted_run_is_not_pass(self):
+        # The probe-setting preflight stops the run before any case: the verdict is ABORTED, exit 4.
+        code, md, js = self.run_real(FakeScope(self.log, probe_x=10.0))
+        self.assertEqual(code, run.EXIT_FATAL)
+        self.assertEqual(js["cases"], [])
+        self.assertEqual(js["verdict"], "ABORTED")
+        self.assertNotIn("\nPASS", md)
+        self.assertIn("\nABORTED", md)
+        # An orchestrator fault before the first case is an aborted run too, not a traceback with a PASS report.
+        code, md, js = self.run_real(FakeScope(self.log, probe_x=RuntimeError("scope went away")))
+        self.assertEqual(code, run.EXIT_FATAL)
+        self.assertEqual(js["verdict"], "ABORTED")
+        self.assertIn("scope went away", js["abort"])
+        # A clean run says PASS.
+        self.log.clear()
+        code, md, js = self.run_real(FakeScope(self.log, {"a": 1.0, "c": 2.0}))
+        self.assertEqual((code, js["verdict"]), (run.EXIT_OK, "PASS"), md)
+        self.assertIn(("baseline", (1,)), self.log)
+
+    def test_documented_invocation(self):
+        # python3 -m unittest <file> from the repo root, without PYTHONPATH (here on the small measure suite).
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        r = subprocess.run([sys.executable, "-m", "unittest", "scripts/hil/test_hil_measure.py"], cwd=hil_cases.REPO,
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
 
 class FakeDev:
     def __init__(self, statuses, offs=None):
@@ -313,11 +405,84 @@ class Arm(unittest.TestCase):
         dev = FakeDev(["RUN"])
         self.assertEqual(self.scope(dev).arm(0.02, 0.1, "CHAN1", "POS", 2.5)["state"], "armed")
 
+    def test_triggered_before_stimulus_rearms(self):
+        # TD at arm time, before the stimulus is released: a premature trigger, re-armed once, then invalid.
+        dev = FakeDev(["TD"])
+        r = self.scope(dev).arm(0.2, 0.0, "CHAN1", "POS", 2.5)
+        self.assertEqual(r["state"], "invalid", r)
+        self.assertEqual(dev.writes.count(":SING"), 2)
+        # A single TD (the previous run's status) followed by WAIT is armed.
+        dev = FakeDev(["TD", "WAIT"])
+        self.assertEqual(self.scope(dev).arm(0.2, 0.0, "CHAN1", "POS", 2.5)["state"], "armed")
+        self.assertEqual(dev.writes.count(":SING"), 1)
+        # A premature TD, then a clean re-arm.
+        dev = FakeDev(["TD", "TD", "WAIT"])
+        self.assertEqual(self.scope(dev).arm(0.2, 0.0, "CHAN1", "POS", 2.5)["state"], "armed")
+        self.assertEqual(dev.writes.count(":SING"), 2)
+        # Free running, TD is the capture in progress.
+        dev = FakeDev(["TD"])
+        self.assertEqual(self.scope(dev).arm(0.2, 0.0, "CHAN1", "POS", 2.5, free_running=True)["state"], "armed")
+        self.assertEqual(dev.writes.count(":SING"), 1)
+
     def test_clamped_position(self):
         dev = FakeDev(["WAIT"], offs=0.5)
         r = self.scope(dev).arm(0.02, 0.1, "CHAN1", "POS", 2.5)
         self.assertEqual(r["state"], "invalid")
         self.assertIn("clamped", r["why"])
+
+
+class SettingsDev:
+    """A scope that keeps what it is told (except `stuck` keys) and answers queries from it."""
+
+    def __init__(self, state, stuck=None):
+        self.state = dict(state)
+        self.stuck = stuck or {}
+        self.writes = []
+
+    def write(self, s):
+        self.writes.append(s)
+        k, _, v = s.partition(" ")
+        if k not in self.stuck:
+            self.state[k] = v
+
+    def query(self, q):
+        k = q[:-1]
+        return self.stuck.get(k, self.state.get(k, "1" if k.endswith(":PROB") else "?"))
+
+
+INHERITED = {":CHAN1:INV": "1", ":CHAN1:BWL": "OFF", ":CHAN1:COUP": "AC", ":CHAN1:VERN": "1", ":CHAN1:UNIT": "AMP",
+             ":TRIG:MODE": "PULS", ":TRIG:SWE": "SING", ":TRIG:COUP": "LFR", ":TRIG:HOLD": "5.000000e-01", ":TRIG:NREJ": "1"}
+
+
+class Baseline(unittest.TestCase):
+    def scope(self, dev):
+        c = Clock()
+        s = hil_scope.Scope(sc=fake_sc(dev), sleep=c.sleep, clock=c)
+        s.dev = dev
+        return s
+
+    def test_resets_inherited_settings(self):
+        dev = SettingsDev(INHERITED)
+        got = self.scope(dev).baseline([1])
+        self.assertEqual(got, {"CH1": {"invert": "0", "bwlimit": "20M", "coupling": "DC", "vernier": "0", "units": "VOLT"},
+                               "trigger": {"mode": "EDGE", "sweep": "AUTO", "coupling": "DC", "holdoff": "1.6e-08",
+                                           "noiseReject": "0"}})
+
+    def test_preflight_reads_back_and_stops_on_a_stuck_setting(self):
+        report = {"scope": {"probe": {}}}
+        run.scope_preflight(self.scope(SettingsDev(INHERITED)), args(), report)
+        self.assertEqual(report["scope"]["settings"]["CH1"]["invert"], "0")
+        for key, word in ((":CHAN1:INV", "invert"), (":TRIG:COUP", "coupling"), (":TRIG:HOLD", "holdoff"),
+                          (":CHAN1:BWL", "bwlimit")):
+            dev = SettingsDev(INHERITED, stuck={key: INHERITED[key]})
+            with self.assertRaises(run.Fatal) as cm:
+                run.scope_preflight(self.scope(dev), args(), {"scope": {"probe": {}}})
+            self.assertIn(word, str(cm.exception))
+        # With --ch2 both channels are set and read back.
+        dev = SettingsDev(dict(INHERITED, **{":CHAN2:INV": "1"}))
+        report = {"scope": {"probe": {}}}
+        run.scope_preflight(self.scope(dev), args(ch2=True), report)
+        self.assertEqual(report["scope"]["settings"]["CH2"]["invert"], "0")
 
 
 if __name__ == "__main__":

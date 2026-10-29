@@ -21,6 +21,54 @@ DC_READINGS = 5
 DC_READING_GAP_S = 0.15
 ARM_LIMIT_S = 5.0
 POLL_S = 0.1
+HOLDOFF_MAX_S = 1e-6
+
+# Settings the rig depends on but never changes per case, so a value left from earlier use would carry over: set
+# explicitly once before the first case and read back (baseline()). (report key, SCPI header, value written, value
+# expected back after _norm). Bandwidth limit 20 MHz: less noise in the DC averages and VMAX/VMIN clip checks; the
+# finest capture (50 us/div, 0.5 us per point) is far coarser than its 17.5 ns rise time.
+CHANNEL_BASELINE = [("invert", "INV", "OFF", "0"), ("bwlimit", "BWL", "20M", "20M"), ("coupling", "COUP", "DC", "DC"),
+                    ("vernier", "VERN", "OFF", "0"), ("units", "UNIT", "VOLT", "VOLT")]
+TRIGGER_BASELINE = [("mode", "MODE", "EDGE", "EDGE"), ("sweep", "SWE", "AUTO", "AUTO"), ("coupling", "COUP", "DC", "DC"),
+                    ("holdoff", "HOLD", "1.6e-08", "1.6e-08"), ("noiseReject", "NREJ", "OFF", "0")]
+
+
+def _norm(key, v):
+    v = v.strip().upper()
+    if key == "holdoff":
+        try:
+            return "%g" % float(v)
+        except ValueError:
+            return v
+    if v in ("ON", "1"):
+        return "1"
+    if v in ("OFF", "0"):
+        return "0"
+    return {"VOLTAGE": "VOLT", "LFREJECT": "LFR", "HFREJECT": "HFR", "SINGLE": "SING", "NORMAL": "NORM"}.get(v, v)
+
+
+def expected_baseline(channels):
+    out = {"CH%d" % ch: {k: want for k, _, _, want in CHANNEL_BASELINE} for ch in channels}
+    out["trigger"] = {k: want for k, _, _, want in TRIGGER_BASELINE}
+    return out
+
+
+def baseline_mismatches(got, channels):
+    """What a read-back baseline() differs in, as "CH1 invert 1 (want 0)"; holdoff only has to be at most 1 us."""
+    bad = []
+    for group, want in expected_baseline(channels).items():
+        for key, w in want.items():
+            g = (got.get(group) or {}).get(key)
+            if key == "holdoff":
+                try:
+                    ok = float(g) <= HOLDOFF_MAX_S
+                except (TypeError, ValueError):
+                    ok = False
+            else:
+                ok = g == w
+            if not ok:
+                bad.append("%s %s %s (want %s)" % (group, key, g, w if key != "holdoff" else "<= %g" % HOLDOFF_MAX_S))
+    return bad
 
 
 class ScopeBusy(Exception):
@@ -161,6 +209,26 @@ class Scope:
         self._changed()
         return got
 
+    def baseline(self, channels):
+        """Writes CHANNEL_BASELINE for each channel and TRIGGER_BASELINE, then reads them back (normalised)."""
+        def go(d):
+            for ch in channels:
+                for _, hdr, val, _ in CHANNEL_BASELINE:
+                    d.write(":CHAN%d:%s %s" % (ch, hdr, val))
+            for _, hdr, val, _ in TRIGGER_BASELINE:
+                d.write(":TRIG:%s %s" % (hdr, val))
+            err = self.sc.check_scpi_error(d)
+            if err:
+                raise RuntimeError("SCPI error in baseline: %s" % err)
+            out = {"CH%d" % ch: {k: _norm(k, d.query(":CHAN%d:%s?" % (ch, hdr))) for k, hdr, _, _ in CHANNEL_BASELINE}
+                   for ch in channels}
+            out["trigger"] = {k: _norm(k, d.query(":TRIG:%s?" % hdr)) for k, hdr, _, _ in TRIGGER_BASELINE}
+            return out
+        got = self._op(go)
+        self._mode = None
+        self._changed()
+        return got
+
     def hide(self, ch):
         self._op(lambda d: d.write(":CHAN%d:DISP OFF" % ch))
         self._asked.pop(ch, None)
@@ -251,12 +319,19 @@ class Scope:
                 return {"state": "invalid", "why": "timebase position clamped (asked %g, scope %g)" % (position, offs)}
             pre = max(0.0, hm.DIVS_H / 2.0 * timebase - position)
             t0 = self.clock()
-            stops = 0
+            stops = tds = 0
             while True:
                 st = self._status()
                 el = self.clock() - t0
-                if st in ("WAIT", "TD") or (st == "RUN" and el >= pre + 0.2):
+                if st == "WAIT" or (st == "RUN" and el >= pre + 0.2) or (st == "TD" and free_running):
                     return {"state": "armed", "why": None}
+                # The stimulus is released only after arm() returns, so TD (triggered) here is a trigger before the
+                # stimulus, unless free running (a running clock triggers at once). A single TD may be the previous
+                # acquisition's status, so it must be read twice.
+                tds = tds + 1 if st == "TD" else 0
+                if tds >= 2:
+                    self._op(lambda d: d.write(":STOP"))
+                    break   # triggered before the stimulus: re-arm once
                 # A capture needs at least a screen's time (pre-trigger fill, then post-trigger): a STOP sooner, or a
                 # single STOP reading, may be the previous acquisition's status, so it must be read twice, late enough.
                 stops = stops + 1 if st == "STOP" else 0

@@ -4,6 +4,7 @@ Wraps rigol_mcp.scope (imported inside open(), so the dry run and the unit tests
 goes through _op: 100 ms after the previous one, three attempts with a reconnect on a communication fault.
 """
 
+import math
 import os
 import subprocess
 import sys
@@ -36,7 +37,7 @@ TRIGGER_BASELINE = [("mode", "MODE", "EDGE", "EDGE"), ("sweep", "SWE", "AUTO", "
 
 
 def _norm(key, v):
-    v = v.strip().upper()
+    v = str(v).strip().upper()
     if key == "holdoff":
         try:
             return "%g" % float(v)
@@ -79,6 +80,45 @@ class ScopeBusy(Exception):
 
 class ScopeMissing(Exception):
     pass
+
+
+class ScopeReplyError(RuntimeError):
+    """A query returned malformed data twice; do not replay acquisition writes to recover it."""
+
+
+def _text(reply):
+    text = reply.strip()
+    if not text:
+        raise ValueError("empty reply")
+    return text
+
+
+def _number(reply):
+    value = float(_text(reply))
+    if not math.isfinite(value):
+        raise ValueError("non-finite number")
+    return value
+
+
+def _numbers(reply, count):
+    values = [_number(part) for part in _text(reply).split(",")]
+    if len(values) != count:
+        raise ValueError("expected %d numbers, received %d" % (count, len(values)))
+    return values
+
+
+def _preamble(reply):
+    values = _numbers(reply, 10)
+    if values[4] <= 0 or values[2] <= 0 or not values[2].is_integer():
+        raise ValueError("invalid waveform point count or spacing")
+    return values
+
+
+def _status_reply(reply):
+    status = _text(reply).upper()
+    if status not in ("RUN", "WAIT", "TD", "STOP", "AUTO"):
+        raise ValueError("unknown trigger status")
+    return status
 
 
 def _load_env(path=RIGOL_ENV):
@@ -178,6 +218,19 @@ class Scope:
     def _changed(self):
         self._last_change = self.clock()
 
+    def _reply(self, d, query, parse=_text, read=None):
+        """Retry just the query once on bad contents, not its surrounding RUN/SING/configuration writes."""
+        for attempt in range(2):
+            reply = None
+            try:
+                reply = read() if read else d.query(query)
+                return parse(reply)
+            except (ValueError, TypeError, AttributeError) as e:
+                if attempt:
+                    excerpt = repr(reply)[:160]
+                    raise ScopeReplyError("malformed scope reply to %s after 2 attempts: %s (%s)" % (query, excerpt, e)) from e
+                self.sleep(MIN_GAP_S)
+
     def idn(self):
         return self.idn_str
 
@@ -195,7 +248,7 @@ class Scope:
     # ---- channels ----
 
     def probe(self, ch):
-        return float(self._op(lambda d: d.query(":CHAN%d:PROB?" % ch)).strip())
+        return self._op(lambda d: self._reply(d, ":CHAN%d:PROB?" % ch, _number))
 
     def channel(self, ch, scale, offset):
         """Display on, DC coupling, the given scale and offset (probe untouched). Returns the read-back values."""
@@ -204,7 +257,7 @@ class Scope:
 
         def go(d):
             self.sc.set_channel(d, "CHAN%d" % ch, display=True, scale=scale, offset=offset, coupling="DC")
-            return float(d.query(":CHAN%d:SCAL?" % ch)), float(d.query(":CHAN%d:OFFS?" % ch))
+            return self._reply(d, ":CHAN%d:SCAL?" % ch, _number), self._reply(d, ":CHAN%d:OFFS?" % ch, _number)
         got = self._op(go)
         self._asked[ch] = (scale, offset)
         self._chan[ch] = got
@@ -222,9 +275,10 @@ class Scope:
             err = self.sc.check_scpi_error(d)
             if err:
                 raise RuntimeError("SCPI error in baseline: %s" % err)
-            out = {"CH%d" % ch: {k: _norm(k, d.query(":CHAN%d:%s?" % (ch, hdr))) for k, hdr, _, _ in CHANNEL_BASELINE}
+            out = {"CH%d" % ch: {k: _norm(k, self._reply(d, ":CHAN%d:%s?" % (ch, hdr))) for k, hdr, _, _ in CHANNEL_BASELINE}
                    for ch in channels}
-            out["trigger"] = {k: _norm(k, d.query(":TRIG:%s?" % hdr)) for k, hdr, _, _ in TRIGGER_BASELINE}
+            out["trigger"] = {k: _norm(k, self._reply(d, ":TRIG:%s?" % hdr, _number if k == "holdoff" else _text))
+                              for k, hdr, _, _ in TRIGGER_BASELINE}
             return out
         got = self._op(go)
         self._mode = None
@@ -264,7 +318,7 @@ class Scope:
         # The query alone, without rigol_mcp's ":MEAS:ITEM <item>,<ch>" register write: after that write every later
         # :SYST:ERR? on the DS1202Z-E (00.06.03.SP1) hangs for the whole USB timeout until the session reconnects,
         # which cost about 10 s per channel change and per arm.
-        v = float(self._op(lambda d: d.query(":MEAS:ITEM? %s,CHAN%d" % (item, ch))).strip())
+        v = self._op(lambda d: self._reply(d, ":MEAS:ITEM? %s,CHAN%d" % (item, ch), _number))
         return None if abs(v) >= 9e37 else v
 
     def restart_average(self):
@@ -329,7 +383,7 @@ class Scope:
     # ---- captures ----
 
     def _status(self):
-        return self._op(lambda d: d.query(":TRIG:STAT?")).strip().upper()
+        return self._op(lambda d: self._reply(d, ":TRIG:STAT?", _status_reply))
 
     def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS):
         """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}."""
@@ -342,12 +396,12 @@ class Scope:
                 self.sc.set_timebase(d, timebase, position)
                 if points != hm.POINTS:
                     d.write(":ACQ:MDEP %d" % points)
-                    if int(float(d.query(":ACQ:MDEP?"))) != points:
+                    if self._reply(d, ":ACQ:MDEP?", _number) != points:
                         raise RuntimeError("ES-5 memory depth not accepted; need %d points with CH2 hidden" % points)
                 self.sc.set_trigger(d, source=source, slope=slope, level=level)
                 d.write(":TRIG:SWE SING")
                 d.write(":SING")
-                return float(d.query(":TIM:OFFS?")), float(d.query(":TIM:SCAL?"))
+                return self._reply(d, ":TIM:OFFS?", _number), self._reply(d, ":TIM:SCAL?", _number)
             offs, scal = self._op(go)
             self._changed()
             if abs(scal - timebase) > 1e-6 * timebase:
@@ -398,22 +452,22 @@ class Scope:
         """Screen samples by default, or the ES-5 RAW record. Reject records that do not cover the whole window."""
         def go(d):
             d.write(":WAV:SOUR CHAN%d" % ch)
-            if points != hm.POINTS:
-                # ASCII is already in volts. Use rigol_mcp's backend-aware block reader, which avoids USBTMC
-                # message framing hangs. 12000 points fit the DS1000Z-E's 15625-point ASCII transfer limit.
-                d.write(":WAV:MODE RAW")
-                d.write(":WAV:FORM ASC")
-                d.write(":WAV:STAR 1")
-                d.write(":WAV:STOP %d" % points)
-                pre = [float(x) for x in d.query(":WAV:PRE?").strip().split(",")]
-                volts = [float(x) for x in self.sc.get_driver(d).read_waveform_data(d).split(",")]
-                times = [pre[5] + (i - pre[6]) * pre[4] for i in range(len(volts))]
-                return {"times_s": times, "voltages_v": volts, "mode": "RAW", "preamble": pre}
-            d.write(":WAV:MODE NORM")
+            mode = "RAW" if points != hm.POINTS else "NORM"
+            d.write(":WAV:MODE " + mode)
             d.write(":WAV:FORM ASC")
-            self.sc.send_raw(d, ":WAV:STAR 1")
-            self.sc.send_raw(d, ":WAV:STOP %d" % hm.POINTS)
-            return self.sc.get_waveform(d, "CHAN%d" % ch)
+            d.write(":WAV:STAR 1")
+            d.write(":WAV:STOP %d" % points)
+            # Same ASCII decoding and backend-aware block reader as rigol_mcp.get_waveform, with query-specific
+            # validation/retries. 12000 RAW samples fit the DS1000Z-E's 15625-point ASCII transfer limit.
+            pre = self._reply(d, ":WAV:PRE?", _preamble)
+            volts = self._reply(d, ":WAV:DATA?", lambda v: _numbers(v, points),
+                                read=lambda: self.sc.get_driver(d).read_waveform_data(d))
+            times = [pre[5] + (i - pre[6]) * pre[4] for i in range(len(volts))]
+            s, o = self._chan.get(ch, (None, None))
+            return {"channel": "CHAN%d" % ch, "points": len(volts), "times_s": times, "voltages_v": volts,
+                    "time_increment_s": pre[4], "time_start_s": times[0], "time_end_s": times[-1],
+                    "vmin_v": min(volts), "vmax_v": max(volts), "vmean_v": sum(volts) / len(volts),
+                    "y_scale_v_per_div": s, "y_offset_v": o, "mode": mode, "preamble": pre}
         wf = self._op(go)
         wf["invalid"] = None
         n = len(wf.get("voltages_v") or [])

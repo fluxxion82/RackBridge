@@ -387,34 +387,43 @@ class CaseRunner:
         self.readings[key] = r
         return r
 
+    def _capture(self, k, mark_ev, st):
+        arm = st["arms"].get(k["id"])
+        data = {"invalid": None, "waveforms": {}, "read_ns": mark_ev.get("t_ns"), "arm_ns": arm.get("t_ns") if arm else None}
+        if arm and "force_start_ns" in arm:
+            data.update({k: arm[k] for k in ("force_start_ns", "force_end_ns")})
+        st["captures"][k["id"]] = data
+        try:
+            self._read_capture(k, data, arm, mark_ev)
+        except Exception as e:
+            data["invalid"] = "%s: %s" % (type(e).__name__, e)
+            raise
+
+    def _read_capture(self, k, data, arm, mark_ev):
+        if arm is None:
+            data["invalid"] = "not armed"
+        elif arm["state"] == "invalid":
+            data["invalid"] = arm["why"]
+        else:
+            if arm["state"] != "captured" and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
+                data["invalid"] = "no trigger before the read mark"
+            else:
+                # The acquisition can outlast the read mark (the host holds there, the IO cycle runs on): the
+                # skip window ends when the scope stopped, not at the mark.
+                data["end_ns"] = max(data["read_ns"] or 0, self.now_ns())
+                for ch in k["channels"]:
+                    opts = {"points": k["points"]} if k.get("points") else {}
+                    wf = self.scope.waveform(ch, k["timebase"], **opts)
+                    if wf.get("invalid") and not data["invalid"]:
+                        data["invalid"] = wf["invalid"]
+                    data["waveforms"]["CHAN%d" % ch] = wf
+
     def _on_label(self, case, label, mark_ev, st):
         """Every check that reads at `label`: capture reads, then DC readings, then capture arms."""
         settle = case.get("settle_s", 0.0)
         for k in case["checks"]:
             if k["kind"] == "capture" and k["read"] == label:
-                arm = st["arms"].get(k["id"])
-                data = {"invalid": None, "waveforms": {}, "read_ns": mark_ev.get("t_ns")}
-                if arm is None:
-                    data["invalid"] = "not armed"
-                elif arm["state"] == "invalid":
-                    data["invalid"] = arm["why"]
-                else:
-                    if arm["state"] != "captured" and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
-                        data["invalid"] = "no trigger before the read mark"
-                    else:
-                        # The acquisition can outlast the read mark (the host holds there, the IO cycle runs on): the
-                        # skip window ends when the scope stopped, not at the mark.
-                        data["end_ns"] = max(data["read_ns"] or 0, self.now_ns())
-                        for ch in k["channels"]:
-                            opts = {"points": k["points"]} if k.get("points") else {}
-                            wf = self.scope.waveform(ch, k["timebase"], **opts)
-                            if wf.get("invalid") and not data["invalid"]:
-                                data["invalid"] = wf["invalid"]
-                            data["waveforms"]["CHAN%d" % ch] = wf
-                data["arm_ns"] = arm.get("t_ns") if arm else None
-                if arm and "force_start_ns" in arm:
-                    data.update({k: arm[k] for k in ("force_start_ns", "force_end_ns")})
-                st["captures"][k["id"]] = data
+                self._capture(k, mark_ev, st)
         for k in case["checks"]:
             for l, ch, s, o in reading_points(k):
                 if l == label:
@@ -492,6 +501,7 @@ class CaseRunner:
         except Fatal as e:
             fatal = str(e)
         except AbortRun:
+            self.save_data(case, st, cdir)
             raise
         except Exception as e:   # a scope or runner fault: this case is an error, the run goes on
             crash = "%s: %s" % (type(e).__name__, e)
@@ -500,6 +510,7 @@ class CaseRunner:
                 host.stop()
             code = host.finish(30.0)
         if fatal or crash:
+            self.save_data(case, st, cdir)
             res.update(status="error", reason=fatal or "orchestrator: " + crash, durationS=round(time.monotonic() - t_start, 1))
             return res
         res["durationS"] = round(time.monotonic() - t_start, 1)

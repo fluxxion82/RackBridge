@@ -647,9 +647,16 @@ def _eval_capture_part(check, ev, data, ctx):
                      _timing_tol(ev.get("tol", "sample"), tb, ctx))
         if tol is None:
             return _res(None, None, w, None, mode)
-        # The pulse that triggered the capture starts at 0: our 2.5 V interpolation can put its edge up to a point
-        # early, and the scope's trigger comparator a fraction of a point more (clock-reset read -1.0 dt), so 2 dt.
-        start = [i for i, (te, r) in enumerate(es) if r == high and te >= -2 * dt]
+        if check.get("es5_timing") and not check.get("force_trigger"):
+            # RAW trigger zero and the interpolated crossing can differ by several RAW samples (13-250 us in
+            # es5b). Associate the nearest edge within two SCREEN points. This is not a width error allowance:
+            # the edge-to-edge width still uses the much finer actual RAW dt above.
+            association = 2 * dt_of(tb)
+            start = sorted((i for i, (te, r) in enumerate(es) if r == high and abs(te) <= association),
+                           key=lambda i: abs(es[i][0]))
+        else:
+            # ES-8 keeps its original rule; forced ES-5 windows look for the dip after the stimulus begins.
+            start = [i for i, (te, r) in enumerate(es) if r == high and te >= -2 * dt]
         if not start or start[0] + 1 >= len(es):
             if not high and check.get("es5_timing"):
                 return _res(False, None, w, tol, "required 1 ms retrigger dip absent or incomplete in the forced waveform")

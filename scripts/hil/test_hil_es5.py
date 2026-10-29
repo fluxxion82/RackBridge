@@ -32,8 +32,8 @@ def map_wave(check, observed, extra=False, delay=0):
         if extra:
             start = 0.15 + (spec['slot'] - 1) * spec['period'] + 0.07 + delay
             intervals.append((start, start + 0.02))
-    dt = hm.dt_of(check['timebase'])
-    times = [-0.1 + i * dt for i in range(hm.POINTS)]
+    dt = hm.dt_of(check['timebase'], check.get('points', hm.POINTS))
+    times = [-0.1 + i * dt for i in range(check.get('points', hm.POINTS))]
     volts = [9.0 if any(a <= t < b for a, b in intervals) else 0.0 for t in times]
     return {'waveforms': {'CHAN1': {'times_s': times, 'voltages_v': volts, 'invalid': None}}}
 
@@ -96,19 +96,19 @@ class Map(unittest.TestCase):
         check = map_checks(3)[0]
         data = map_wave(check, set())
         data.update(force_start_ns=1000000000, force_end_ns=1100000000, stimulusWindow=[1200000000, 1900000000])
-        self.assertTrue(hm.evaluate(check, data)['pass'])
+        self.assertTrue(hm.evaluate(check, data, {'render_order': 'after-host'})['pass'])
         data['stimulusWindow'][-1] = 2200000000
-        self.assertIsNone(hm.evaluate(check, data)['pass'])
-        self.assertIn('not fully on screen', hm.evaluate(check, data)['note'])
+        self.assertIsNone(hm.evaluate(check, data, {'render_order': 'after-host'})['pass'])
+        self.assertIn('not fully on screen', hm.evaluate(check, data, {'render_order': 'after-host'})['note'])
 
     def test_wrong_width_or_incomplete_pulse_fails(self):
         check = map_checks(1)[0]
         data = map_wave(check, {1})
         wf = data['waveforms']['CHAN1']
         wf['voltages_v'] = [9 if 0.15 <= t < 0.22 else 0 for t in wf['times_s']]
-        self.assertFalse(hm.evaluate(check, data)['pass'])
+        self.assertFalse(hm.evaluate(check, data, {'render_order': 'after-host'})['pass'])
         wf['voltages_v'][-1] = 9
-        self.assertIn('incomplete pulse', hm.evaluate(check, data)['note'])
+        self.assertIn('incomplete pulse', hm.evaluate(check, data, {'render_order': 'after-host'})['note'])
 
     def test_forced_capture_command_and_full_runner(self):
         dev, clock = FakeDev(['WAIT']), Clock()
@@ -127,7 +127,7 @@ class Map(unittest.TestCase):
                 self.clock_ns += 20000000
                 self.log.append(('force', self.slot))
 
-            def waveform(self, ch, tb=None):
+            def waveform(self, ch, tb=None, points=hm.POINTS):
                 return map_wave(checks[self.slot - 1], {3})['waveforms']['CHAN1']
 
         class MapHost(FakeHost):
@@ -172,7 +172,7 @@ class Map(unittest.TestCase):
         hi = next(k for k in checks if k.get('es5_high'))
         lo = next(k for k in checks if k['id'] == 'low')
         self.assertTrue(hm.evaluate(hi, reading(9.0, 5, 0))['pass'])
-        self.assertFalse(hm.evaluate(hi, reading(2.5, 5, 0))['pass'])
+        self.assertFalse(hm.evaluate(hi, reading(1.9, 5, 0))['pass'])
         self.assertTrue(hm.evaluate(lo, reading(0.002, 0.05, 0))['pass'])
         self.assertFalse(hm.evaluate(lo, reading(0.1, 0.05, 0))['pass'])
 

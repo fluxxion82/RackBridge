@@ -816,12 +816,31 @@ def _es5_metadata(case, jack):
     case["es5_jack"] = jack
     case["timing_policy"] = ES5_TIMING_POLICY
     case["config"] = {}  # Preserve es5Enabled and every ES-8 output trim, including the ES-5 data output 7.
+    for k in case["checks"]:
+        if k["kind"] == "capture":
+            k.update(points=hm.ES5_POINTS, es5_timing=True)
     return case
+
+
+def es5_with_levels(case, levels):
+    """Keep registry/dry-run cases as plans; the saved real case contains its measured timing settings."""
+    c = copy.deepcopy(case)
+    c["es5_levels"] = dict(levels)
+    c["scope"] = {"ch1": {"scale": levels["scale"], "offset": levels["offset"]}}
+    for k in c["checks"]:
+        if k["kind"] != "capture":
+            continue
+        k.update(scale=levels["scale"], offset=levels["offset"], edge_level=levels["threshold"], hysteresis=levels["hysteresis"])
+        k["trigger"]["level"] = levels["triggerLevel"]
+        for ev in k["eval"]:
+            if "min_after" in ev:
+                ev["above"] = levels["threshold"]
+    return c
 
 
 def es5_sanity_case(jack):
     tl = Timeline().note(100, 60).mark(400, "high").off(500, 60).mark(800, "low")
-    checks = [dc("high", "high", hm.GATE_LEVEL, mode="fixed", scale=5.0, offset=0,
+    checks = [dc("high", "high", hm.ES5_MIN_HIGH_V, mode="fixed", scale=5.0, offset=0,
                  es5_high=True, es5_sanity=jack),
               dc("low", "low", 0, mode="fixed", scale=0.05, offset=0)]
     return _es5_metadata(_case("es5-sanity", "es5", voice_env([(None, "es5.gate%d" % jack, "")]),
@@ -888,6 +907,15 @@ def es5_gate_cases(jack):
                 for ev in k["eval"]:
                     if "min_after" in ev:
                         ev["above"] = hm.GATE_LEVEL
+        if c["name"] == "retrigger":
+            # The edge under test may be absent: force a full window before the first note, not on the dip.
+            k = c["checks"][0]
+            for e in c["timeline"]:
+                if e["t_ms"] >= 500:
+                    e["t_ms"] -= 100
+            c["duration_ms"] -= 100
+            k.update(timebase=0.05, position=pos_at_div(0.05, 1), force_trigger=True,
+                     stimulus={"first_ms": 200, "last_ms": 400})
         c["notes"] = "ES-5 decoder latency is not a mark-to-edge verdict. Widths, intervals and windows are capture-relative."
         out.append(_es5_metadata(c, jack))
     return out
@@ -1063,7 +1091,7 @@ def validate(cases, ch2):
                         problems.append("%s/%s: %s at %g V/div offset %g lacks the window margin by %.4f V"
                                         % (n, k["id"], l, k["scale"], k["offset"], -m))
             if k["kind"] == "capture":
-                dt = hm.dt_of(k["timebase"])
+                dt = hm.dt_of(k["timebase"], k.get("points", hm.POINTS))
                 for ev in k["eval"]:
                     if "es5_map" in ev:
                         spec = ev["es5_map"]

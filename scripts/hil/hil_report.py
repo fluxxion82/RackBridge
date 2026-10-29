@@ -3,6 +3,8 @@
 import json
 import os
 
+import hil_measure as hm
+
 LIMITATIONS = [
     "CC, aftertouch and pitch bend reach the VST3 as one parameter value per block (iPlug2): steps are block-stepped.",
     "The Calibrate page's test level, setOutputTrim, setTable and importCalibration are not reachable from a host: not covered.",
@@ -61,6 +63,8 @@ def write(out_dir, report):
     if jack:
         lines += ["CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % jack,
                   "ES-5 widths, dips, intervals and jitter are capture-relative. Mark-relative decoder latency is informational only; no latency verdict.", ""]
+        lines += ["ES-5 timing levels: %s. Minimum measured high %g V. RAW waveform points %d." % (
+            _fmt((report.get("es5") or {}).get("levels") or "derived after sanity; not measured"), hm.ES5_MIN_HIGH_V, hm.ES5_POINTS), ""]
     for ch, tr in sorted((report.get("transfers") or {}).items()):
         lines += ["Transfer CH%s: g %.6g, b %+.6g V, u_minus %.6g V, u_plus %.6g V, "
                   "spread_minus %.6g V, spread_plus %.6g V, u_b %.6g V, u_g %.6g, verified %s, clips %s%s" % (
@@ -209,6 +213,7 @@ def write_es5(out_dir, report, table=None):
            "widthError": None, "widths": [], "widthTolerance": None,
            "timingPolicy": "capture-relative; mark-relative latency informational", "checks": report.get("cases", [])}
     sanity = next((c for c in report.get("cases", []) if c["name"] == "es5-sanity"), {})
+    row["levels"] = (report.get("es5") or {}).get("levels") or sanity.get("es5Levels")
     for c in sanity.get("checks", []):
         if c["id"] in ("high", "low"):
             row[c["id"] + "V"] = c["measured"]
@@ -236,8 +241,10 @@ def write_es5(out_dir, report, table=None):
     lines = ["# ES-5 gate jack %d %s" % (row["jack"], mode), "", "Verdict: %s%s" % (
         row["verdict"], "; dry run, no measurements" if row["dryRun"] else ""), "",
         "CH1 is on this gate jack. ES-8 probe and transfer omitted. Owner ES-5 and output 7 settings retained.", "",
-        "High %s V; must exceed 2.5 V. The ES-5 hardware fixes the high level." % _fmt(row["highV"]),
+        "High %s V; timing minimum %g V. The ES-5 hardware fixes the high level." % (_fmt(row["highV"]), hm.ES5_MIN_HIGH_V),
         "Low %s V; expected 0 V, tolerance %s V." % (_fmt(row["lowV"]), _fmt(row.get("lowTolerance"))), "",
+        "Timing levels: %s. Edge and trigger thresholds use the measured midpoint. Hysteresis is 10 %% of the measured swing." % _fmt(row["levels"]),
+        "12000-point RAW waveforms. Width budget = 1/rate + 2 x actual point spacing + 10 us; must stay below 0.5 ms.", "",
         "Widths, dips, intervals and jitter use edges within a capture. Mark-relative decoder latency is informational only; no latency verdict.", ""]
     if row.get("abort"):
         lines += ["Aborted: " + row["abort"], ""]
@@ -307,11 +314,13 @@ def merge_survey_table(table, row):
             r["output"], r["verdict"], errors, _fmt(r.get("outputTrim")), r.get("started")))
     if es5:
         lines += ["", "## ES-5 gates", "",
-                  "| jack | mode | mapped gate | high V | low V | worst width error s | slot pulse counts | result | measured |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+                  "| jack | mode | mapped gate | high V | low V | threshold V | hysteresis V | worst width error s | slot pulse counts | result | measured |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in es5:
-            lines.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            lev = r.get("levels") or {}
+            lines.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
                 r["jack"], r["mode"], _fmt(r["mapped"]), _fmt(r["highV"]), _fmt(r["lowV"]),
+                _fmt(lev.get("threshold")), _fmt(lev.get("hysteresis")),
                 _fmt(r["widthError"]), _fmt(r["slotCounts"]), r["verdict"], r.get("started")))
     with open(mdpath, "w") as f:
         f.write("\n".join(lines) + "\n")

@@ -142,8 +142,8 @@ def describe(check, ctx):
     if k == "dc":
         s, o = check["scale"], check["offset"]
         if check.get("es5_high"):
-            return ["%s at %s: %s, %s: record high, require > %.3g V gate threshold" % (
-                check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE, hm.GATE_LEVEL)]
+            return ["%s at %s: %s, %s: record high, require >= %.3g V timing minimum" % (
+                check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE, hm.ES5_MIN_HIGH_V)]
         extra = " (probe guard)" if check.get("probe_guard") else ""
         expected = hm.evaluate(check, None, ctx)
         return ["%s at %s: %s, %s: expect %.4f V +- %.4f%s" % (check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE,
@@ -164,6 +164,8 @@ def describe(check, ctx):
             t["level"], ", free running" if check["free_running"] else "", _chan(check["ch"], check["scale"], check["offset"]))]
         if check.get("force_trigger"):
             out.append("    force trigger while gates are low; count the whole slot, including silence")
+        if check.get("es5_timing"):
+            out.append("    12000-point RAW capture; midpoint threshold, 10 % swing hysteresis and vertical window derived after sanity")
         for ev in check["eval"]:
             out.append("    %s" % json.dumps(ev))
         return out
@@ -192,7 +194,8 @@ def base_report(args, out):
             "transfers": {}, "summary": {}, "cases": [], "limitations": []}
     if es5_jack(args):
         report["es5"] = {"jack": es5_jack(args), "channel": 1, "es8Probe": "omitted", "es8Transfer": "omitted",
-                         "timingPolicy": hil_cases.ES5_TIMING_POLICY, "markRelativeLatencyVerdict": False}
+                         "timingPolicy": hil_cases.ES5_TIMING_POLICY, "markRelativeLatencyVerdict": False,
+                         "minimumHighV": hm.ES5_MIN_HIGH_V, "waveformPoints": hm.ES5_POINTS, "levels": None}
     return report
 
 
@@ -365,6 +368,7 @@ class CaseRunner:
         self.log = log
         self.first_ready = None
         self.transfers = {}
+        self.es5_levels = None
 
     def _timeout_s(self, case):
         return case_timeout_s(case, len(self.foreign.get(case["name"], [])))
@@ -402,7 +406,8 @@ class CaseRunner:
                         # skip window ends when the scope stopped, not at the mark.
                         data["end_ns"] = max(data["read_ns"] or 0, self.now_ns())
                         for ch in k["channels"]:
-                            wf = self.scope.waveform(ch, k["timebase"])
+                            opts = {"points": k["points"]} if k.get("points") else {}
+                            wf = self.scope.waveform(ch, k["timebase"], **opts)
                             if wf.get("invalid") and not data["invalid"]:
                                 data["invalid"] = wf["invalid"]
                             data["waveforms"]["CHAN%d" % ch] = wf
@@ -421,10 +426,10 @@ class CaseRunner:
                             v = hm.reference_value(r, "high")
                         except ValueError as e:
                             raise Fatal("ES-5 gate jack %d sanity: %s" % (k["es5_sanity"], e))
-                        if v <= hm.GATE_LEVEL:
-                            raise Fatal("ES-5 gate jack %d sanity: high reads %.4g V, must exceed %.3g V; "
+                        if v < hm.ES5_MIN_HIGH_V:
+                            raise Fatal("ES-5 gate jack %d sanity: high reads %.4g V, timing requires at least %.3g V; "
                                         "probe is not on this jack or the ES-5 is not running" % (
-                                            k["es5_sanity"], v, hm.GATE_LEVEL))
+                                            k["es5_sanity"], v, hm.ES5_MIN_HIGH_V))
         for l, ch, s, o in self.foreign.get(case["name"], []):
             if l == label:
                 self._read(case, l, ch, s, o, settle)
@@ -434,7 +439,8 @@ class CaseRunner:
                     s, o = (k.get("ch_settings") or {}).get(str(ch), (k["scale"], k["offset"]))
                     self.scope.channel(ch, s, o)
                 t = k["trigger"]
-                arm = self.scope.arm(k["timebase"], k["position"], t["source"], t["slope"], t["level"], k["free_running"])
+                opts = {"points": k["points"]} if k.get("points") else {}
+                arm = self.scope.arm(k["timebase"], k["position"], t["source"], t["slope"], t["level"], k["free_running"], **opts)
                 if k.get("force_trigger") and arm["state"] == "armed":
                     arm["force_start_ns"] = self.now_ns()
                     self.scope.force_trigger()
@@ -456,6 +462,10 @@ class CaseRunner:
                         % (check["ch"], m, e, "%.3f" % v if v is not None else r.get("invalid")))
 
     def run(self, case):
+        if case.get("es5_jack") and case["name"] != "es5-sanity":
+            if self.es5_levels is None:
+                raise Fatal("ES-5 gate jack %d: measured sanity levels required before timing" % case["es5_jack"])
+            case = hil_cases.es5_with_levels(case, self.es5_levels)
         t_start = time.monotonic()
         res = {"name": case["name"], "group": case["group"], "status": "error", "reason": "", "durationS": 0.0,
                "rbHil": {}, "checks": []}
@@ -508,6 +518,14 @@ class CaseRunner:
         res["ready"] = {k: st["ready"].get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder")}
         res["checks"] = self.evaluate(case, st, code, ctx)
         self.save_data(case, st, cdir)
+        if case["name"] == "es5-sanity" and case_status(res["checks"]) == "pass":
+            vals = {c["id"]: c["measured"] for c in res["checks"]}
+            try:
+                self.es5_levels = hm.es5_levels(vals["high"], vals["low"])
+                res["es5Levels"] = dict(self.es5_levels)
+            except ValueError as e:
+                res.update(status="error", reason="ES-5 gate jack %d sanity: %s" % (case["es5_jack"], e))
+                return res
         if case["name"] == "check-trim":
             res["outputTrim"] = output_trim(case, cfg)
             for c in res["checks"]:
@@ -624,10 +642,11 @@ class CaseRunner:
             elif kind == "capture":
                 data = st["captures"].get(k["id"])
                 if k.get("force_trigger") and data and not data.get("invalid"):
-                    spec = k["eval"][0]["es5_map"]
+                    spec = k.get("stimulus") or k["eval"][0]["es5_map"]
                     events = [e for e in st["midi"] if spec["first_ms"] <= e["t_ms"] <= spec["last_ms"]]
-                    if not events or "force_start_ns" not in data:
-                        data["invalid"] = "ES-5 slot stimulus timing or force trigger missing"
+                    if (not events or events[0]["t_ms"] != spec["first_ms"] or events[-1]["t_ms"] != spec["last_ms"]
+                            or "force_start_ns" not in data):
+                        data["invalid"] = "ES-5 stimulus timing or force trigger missing"
                     else:
                         data["stimulusWindow"] = [events[0]["t_ns"], events[-1]["t_ns"]]
                 if k["id"] in inside:
@@ -645,6 +664,9 @@ class CaseRunner:
                      "tol": r["tol"], "pass": r["pass"], "note": r["note"]}
             if "scale" in k:
                 entry["scope"] = {"scale": k["scale"], "offset": k["offset"]}
+                if k.get("es5_timing"):
+                    entry["scope"].update(points=k["points"], edgeLevel=k["edge_level"], hysteresis=k["hysteresis"],
+                                          triggerLevel=k["trigger"]["level"])
             if "bounds" in r:
                 entry["bounds"] = r["bounds"]
             if "parts" in r:
@@ -686,6 +708,8 @@ def real_run(args, cases, out, scope=None, host_factory=None):
             res = runner.run(case)
             report["cases"].append(res)
             report["transfers"] = dict(runner.transfers)
+            if es5_jack(args):
+                report["es5"]["levels"] = runner.es5_levels
             print("   %s%s" % (res["status"], (": " + res["reason"]) if res.get("reason") else ""), flush=True)
             if runner.first_ready and report["host"]["rate"] is None:
                 fr = runner.first_ready

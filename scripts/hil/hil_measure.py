@@ -24,11 +24,25 @@ ES8_SWING_V = 7.5
 ES8_SWING_CENTRE_V = 8.5  # 1 V/div spans about 4.7 to 12.3 V, including a healthy full 10 V output
 GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
 EDGE_HYSTERESIS = 0.5
+ES5_MIN_HIGH_V = 2.0   # Fixed sanity minimum. Midpoint timing needs a clear swing above the near-zero low.
+ES5_POINTS = 12000     # RAW memory, not the 1200-point screen decimation
+ES5_MAX_WIDTH_TOL = 0.0005  # Refuse a budget this wide; never pass a 1 ms error by widening --tol-scale.
 
 
-def dt_of(tb):
+def es5_levels(high, low):
+    """Timing levels from the sanity measurements. No ES-8 transfer or nominal high voltage is assumed."""
+    if not all(math.isfinite(v) for v in (high, low)) or high < ES5_MIN_HIGH_V or high <= low:
+        raise ValueError("high %.4g V must be at least %.3g V and above low %.4g V for reliable timing" % (
+            high, ES5_MIN_HIGH_V, low))
+    swing = high - low
+    scale = next((s for s in (0.5, 1.0, 2.0, 5.0) if swing <= 6 * s), 5.0)
+    return {"high": high, "low": low, "minimumHigh": ES5_MIN_HIGH_V, "threshold": (high + low) / 2,
+            "hysteresis": 0.1 * swing, "triggerLevel": (high + low) / 2, "scale": scale, "offset": -(high + low) / 2}
+
+
+def dt_of(tb, points=POINTS):
     """Waveform point spacing at timebase tb (s/div)."""
-    return DIVS_H * tb / POINTS
+    return DIVS_H * tb / points
 
 
 def tol_dc_abs(s, o, k=1.0):
@@ -450,12 +464,12 @@ def _eval_dc(check, r, ctx):
     tr = channel_transfer(ctx, check["ch"])
     if check.get("es5_high"):
         if r is None or r.get("invalid"):
-            return _res(None, None, GATE_LEVEL, None, "no reading" if r is None else r["invalid"])
+            return _res(None, None, ES5_MIN_HIGH_V, None, "no reading" if r is None else r["invalid"])
         v = r.get("value")
         if v is None or not math.isfinite(v) or abs(v) >= 9e37:
-            return _res(None, v, GATE_LEVEL, None, "invalid ES-5 high reading")
-        return _res(v > GATE_LEVEL, v, GATE_LEVEL, None,
-                    "ES-5 hardware high recorded; must exceed %.3g V gate threshold" % GATE_LEVEL)
+            return _res(None, v, ES5_MIN_HIGH_V, None, "invalid ES-5 high reading")
+        return _res(v >= ES5_MIN_HIGH_V, v, ES5_MIN_HIGH_V, None,
+                    "ES-5 hardware high recorded; timing minimum %.3g V" % ES5_MIN_HIGH_V)
     if check.get("absolute_nominal"):
         # Check the trimmed physical voltage against nominal, without subtracting or dividing out its error.
         tol = scope_dc_tolerance(nominal, s, o, k, tr)
@@ -561,22 +575,25 @@ def _wf(data, ch):
     return (data.get("waveforms") or {}).get("CHAN%d" % ch if isinstance(ch, int) else ch)
 
 
-def _eval_es5_map(check, spec, times, volts, es, data, ctx):
+def _es5_width_tol(check, ev_tol, dt, ctx):
+    if ev_tol == "host" and ctx.get("render_order") != "after-host":
+        return None, "ES-5 sub-ms host timing requires after-host render order"
+    tol = ctx.get("tol_scale", 1.0) * (1 / (ctx.get("rate") or 44100) + 2 * dt + 10e-6)
+    if tol >= ES5_MAX_WIDTH_TOL:
+        return None, "ES-5 width budget %.6g s is too wide for 1 ms fault detection" % tol
+    return tol, "sample; actual RAW spacing %.6g s" % dt
+
+
+def _eval_es5_map(check, spec, times, volts, es, data, ctx, dt):
     """Count the complete slot, including silent captures; widths are relative to measured edges."""
-    tol, _ = _timing_tol("host", check["timebase"], ctx)
+    tol, why = _es5_width_tol(check, "host", dt, ctx)
     expected = spec["slot"] if spec["slot"] == spec["jack"] else 0
+    if tol is None:
+        return _res(None, None, expected, None, why)
     if not times:
         return _res(None, None, expected, tol, "empty ES-5 slot capture")
-    # A force command and host MIDI stamps share CLOCK_MONOTONIC. Bound the trigger by the command's start/end,
-    # rather than assuming a USB or decoder latency. Reserve 20 ms at the edges for the decoder/response delay.
-    window = data.get("stimulusWindow")
-    if window:
-        first, last = window
-        start, end = data["force_start_ns"], data["force_end_ns"]
-        if first < end + (times[0] + 0.02) * 1e9 or last > start + (times[-1] - 0.02) * 1e9:
-            return _res(None, None, expected, tol, "ES-5 slot %d stimulus is not fully on screen" % spec["slot"])
     rises = [i for i, (_, up) in enumerate(es) if up]
-    complete = volts[0] < GATE_LEVEL and volts[-1] < GATE_LEVEL
+    complete = volts[0] < check.get("edge_level", GATE_LEVEL) and volts[-1] < check.get("edge_level", GATE_LEVEL)
     widths = []
     for i in rises:
         if i + 1 >= len(es) or es[i + 1][1]:
@@ -603,18 +620,39 @@ def _eval_capture_part(check, ev, data, ctx):
     if wf is None:
         return _res(None, None, None, None, "no waveform")
     t, v = wf["times_s"], wf["voltages_v"]
-    level = ev.get("level", check["trigger"]["level"] if check["trigger"]["source"] == "CHAN%d" % check["ch"] else GATE_LEVEL)
-    es = edges(t, v, level)
+    if check.get("es5_timing"):
+        if len(t) < ES5_POINTS or len(t) != len(v):
+            return _res(None, None, None, None, "ES-5 timing requires a 12000-point RAW waveform")
+        intervals = [b - a for a, b in zip(t, t[1:])]
+        if not all(math.isfinite(x) and x > 0 for x in intervals):
+            return _res(None, None, None, None, "invalid RAW waveform spacing")
+        dt = max(intervals)
+        if dt >= 0.00025:
+            return _res(None, None, None, None, "RAW spacing too coarse to resolve a 1 ms dip")
+        # The host and force command share CLOCK_MONOTONIC. Include USB uncertainty and 20 ms at each boundary
+        # before treating silence as evidence that a pulse/dip is absent. Applies to map AND retrigger windows.
+        if data.get("stimulusWindow"):
+            first, last = data["stimulusWindow"]
+            start, end = data["force_start_ns"], data["force_end_ns"]
+            if first < end + (t[0] + 0.02) * 1e9 or last > start + (t[-1] - 0.02) * 1e9:
+                return _res(None, None, None, None, "ES-5 %s stimulus is not fully on screen" % check["id"])
+    level = ev.get("level", check.get("edge_level", check["trigger"]["level"] if check["trigger"]["source"] == "CHAN%d" % check["ch"] else GATE_LEVEL))
+    es = edges(t, v, level, check.get("hysteresis", EDGE_HYSTERESIS))
     if "es5_map" in ev:
-        return _eval_es5_map(check, ev["es5_map"], t, v, es, data, ctx)
+        return _eval_es5_map(check, ev["es5_map"], t, v, es, data, ctx, dt)
     if "pulse_width" in ev or "low_width" in ev:
         high = "pulse_width" in ev
         w = ev["pulse_width"] if high else ev["low_width"]
-        tol, mode = _timing_tol(ev.get("tol", "sample"), tb, ctx)
+        tol, mode = (_es5_width_tol(check, ev.get("tol", "sample"), dt, ctx) if check.get("es5_timing") else
+                     _timing_tol(ev.get("tol", "sample"), tb, ctx))
+        if tol is None:
+            return _res(None, None, w, None, mode)
         # The pulse that triggered the capture starts at 0: our 2.5 V interpolation can put its edge up to a point
         # early, and the scope's trigger comparator a fraction of a point more (clock-reset read -1.0 dt), so 2 dt.
         start = [i for i, (te, r) in enumerate(es) if r == high and te >= -2 * dt]
         if not start or start[0] + 1 >= len(es):
+            if not high and check.get("es5_timing"):
+                return _res(False, None, w, tol, "required 1 ms retrigger dip absent or incomplete in the forced waveform")
             return _res(False, None, w, tol, "no complete %s pulse on screen (%d edges)" % ("high" if high else "low", len(es)))
         i = start[0]
         m = es[i + 1][0] - es[i][0]

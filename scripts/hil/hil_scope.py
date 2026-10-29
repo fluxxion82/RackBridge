@@ -331,13 +331,19 @@ class Scope:
     def _status(self):
         return self._op(lambda d: d.query(":TRIG:STAT?")).strip().upper()
 
-    def arm(self, timebase, position, source, slope, level, free_running=False):
+    def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS):
         """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}."""
         self._mode = "capture"
         for attempt in range(2):
             def go(d):
                 d.write(":ACQ:TYPE NORM")
+                if points != hm.POINTS:
+                    d.write(":RUN")  # Apply memory depth to a live acquisition before starting the single sweep.
                 self.sc.set_timebase(d, timebase, position)
+                if points != hm.POINTS:
+                    d.write(":ACQ:MDEP %d" % points)
+                    if int(float(d.query(":ACQ:MDEP?"))) != points:
+                        raise RuntimeError("ES-5 memory depth not accepted; need %d points with CH2 hidden" % points)
                 self.sc.set_trigger(d, source=source, slope=slope, level=level)
                 d.write(":TRIG:SWE SING")
                 d.write(":SING")
@@ -388,10 +394,21 @@ class Scope:
                 return False
             self.sleep(POLL_S)
 
-    def waveform(self, ch, timebase=None):
-        """The screen waveform (1200 points); "invalid" set when it does not cover the screen."""
+    def waveform(self, ch, timebase=None, points=hm.POINTS):
+        """Screen samples by default, or the ES-5 RAW record. Reject records that do not cover the whole window."""
         def go(d):
             d.write(":WAV:SOUR CHAN%d" % ch)
+            if points != hm.POINTS:
+                # ASCII is already in volts. Use rigol_mcp's backend-aware block reader, which avoids USBTMC
+                # message framing hangs. 12000 points fit the DS1000Z-E's 15625-point ASCII transfer limit.
+                d.write(":WAV:MODE RAW")
+                d.write(":WAV:FORM ASC")
+                d.write(":WAV:STAR 1")
+                d.write(":WAV:STOP %d" % points)
+                pre = [float(x) for x in d.query(":WAV:PRE?").strip().split(",")]
+                volts = [float(x) for x in self.sc.get_driver(d).read_waveform_data(d).split(",")]
+                times = [pre[5] + (i - pre[6]) * pre[4] for i in range(len(volts))]
+                return {"times_s": times, "voltages_v": volts, "mode": "RAW", "preamble": pre}
             d.write(":WAV:MODE NORM")
             d.write(":WAV:FORM ASC")
             self.sc.send_raw(d, ":WAV:STAR 1")
@@ -400,10 +417,10 @@ class Scope:
         wf = self._op(go)
         wf["invalid"] = None
         n = len(wf.get("voltages_v") or [])
-        if n < hm.POINTS:
+        if n < points:
             wf["invalid"] = "waveform did not cover the screen (%d points)" % n
         elif timebase is not None:
-            dt = hm.dt_of(timebase)
+            dt = hm.dt_of(timebase, points)
             span = wf["times_s"][-1] - wf["times_s"][0]
             if abs(span - (hm.DIVS_H * timebase - dt)) > dt * 1.01:
                 wf["invalid"] = "waveform did not cover the screen (span %g s at %g s/div)" % (span, timebase)

@@ -65,7 +65,7 @@ class FakeScope:
         return {"value": self.level, "vmax": self.level, "vmin": self.level, "spread": 0.0, "invalid": None,
                 "scale": s, "offset": o}
 
-    def arm(self, tb, pos, src, slope, level, free_running=False):
+    def arm(self, tb, pos, src, slope, level, free_running=False, points=1200):
         self.log.append(("arm", tb))
         return {"state": "captured" if free_running else self.arm_state, "why": None}
 
@@ -73,9 +73,9 @@ class FakeScope:
         self.log.append(("wait_stop",))
         return True
 
-    def waveform(self, ch, tb=None):
+    def waveform(self, ch, tb=None, points=1200):
         self.log.append(("waveform", ch))
-        n = 1200
+        n = points
         dt = 12 * tb / n
         t = [-6 * tb + i * dt for i in range(n)]
         v = [5.0 if 0 <= x < 0.1 else 0.0 for x in t]

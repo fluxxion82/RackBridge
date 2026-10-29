@@ -1,4 +1,26 @@
-"""Scope layer for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Task 6). Stub until Task 6."""
+"""Scope layer for the hardware test rig (docs/plans/2026-10-28-hil-rig.md, Task 6).
+
+Wraps rigol_mcp.scope (imported inside open(), so the dry run and the unit tests never need it). Every SCPI operation
+goes through _op: 100 ms after the previous one, three attempts with a reconnect on a communication fault.
+"""
+
+import os
+import subprocess
+import sys
+import time
+
+import hil_measure as hm
+
+RIGOL_SRC = "~/Development/tools/rigol-mcp/src"
+RIGOL_ENV = "~/Development/tools/rigol-mcp/.env"
+MIN_GAP_S = 0.1
+DC_SETTLE_S = 0.3
+DC_AVERAGES = 8
+DC_TIMEBASE = 0.01
+DC_READINGS = 5
+DC_READING_GAP_S = 0.15
+ARM_LIMIT_S = 5.0
+POLL_S = 0.1
 
 
 class ScopeBusy(Exception):
@@ -9,6 +31,266 @@ class ScopeMissing(Exception):
     pass
 
 
+def _load_env(path=RIGOL_ENV):
+    """RIGOL_USB / RIGOL_USB_SERIAL from the rigol-mcp .env, when not already set (never copied anywhere)."""
+    vals = {}
+    try:
+        from dotenv import dotenv_values
+        vals = dotenv_values(path)
+    except ImportError:
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        vals[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+    for k in ("RIGOL_USB", "RIGOL_USB_SERIAL"):
+        if k not in os.environ and vals.get(k):
+            os.environ[k] = vals[k]
+
+
+def _rigol_pids():
+    r = subprocess.run(["pgrep", "-f", "rigol-mcp"], capture_output=True, text=True)
+    return [p for p in r.stdout.split() if p and int(p) != os.getpid()]
+
+
 class Scope:
+    def __init__(self, sc=None, sleep=time.sleep, clock=time.monotonic):
+        self.sc = sc
+        self.dev = None
+        self.sleep = sleep
+        self.clock = clock
+        self._last_op = 0.0
+        self._last_change = 0.0
+        self._chan = {}         # ch -> (scale, offset) as read back
+        self._asked = {}        # ch -> (scale, offset) as requested
+        self._mode = None       # "dc" | "capture"
+        self._retryable = (OSError, UnicodeDecodeError)
+        self.idn_str = None
+        self.warnings = []
+
+    # ---- connection ----
+
     def open(self):
-        raise ScopeMissing("the scope layer is not implemented yet (Task 6)")
+        _load_env()
+        if self.sc is None:
+            try:
+                import rigol_mcp.scope as sc
+            except ImportError:
+                sys.path.insert(0, RIGOL_SRC)
+                import rigol_mcp.scope as sc
+            self.sc = sc
+        try:
+            import pyvisa
+            self._retryable = (pyvisa.errors.VisaIOError, OSError, UnicodeDecodeError)
+        except ImportError:
+            pass
+        try:
+            self.dev = self.sc.get_scope()
+            self.idn_str = self.sc.idn(self.dev)
+        except Exception as e:
+            pids = _rigol_pids()
+            if pids:
+                raise ScopeBusy("the rigol MCP server (pid %s) may hold the scope's USB interface: run this from a Claude "
+                                "session that has not used the rigol tools, or end that server (%s: %s)"
+                                % (", ".join(pids), type(e).__name__, e))
+            raise ScopeMissing("%s: %s" % (type(e).__name__, e))
+        if "DS1202Z-E" not in self.idn_str:
+            if "DS1" in self.idn_str:
+                self.warnings.append("scope is %s, not a DS1202Z-E: tolerances assume the DS1000Z-E" % self.idn_str)
+            else:
+                raise ScopeMissing("not a DS1000Z scope: %s" % self.idn_str)
+        self._op(lambda d: d.write(":TIM:MODE MAIN"))
+        return self
+
+    def _op(self, fn):
+        wait = MIN_GAP_S - (self.clock() - self._last_op)
+        if wait > 0:
+            self.sleep(wait)
+        try:
+            for attempt in range(1, 4):
+                try:
+                    if self.dev is None:
+                        self.dev = self.sc.get_scope()
+                    return fn(self.dev)
+                except self._retryable:
+                    self.sc.invalidate_scope()
+                    self.dev = None
+                    if attempt == 3:
+                        raise
+                    self.sleep(0.2)
+        finally:
+            self._last_op = self.clock()
+
+    def _changed(self):
+        self._last_change = self.clock()
+
+    def idn(self):
+        return self.idn_str
+
+    def close(self):
+        try:
+            self._op(lambda d: d.write(":RUN"))
+        except Exception:
+            pass
+        try:
+            self.sc.invalidate_scope()
+        except Exception:
+            pass
+        self.dev = None
+
+    # ---- channels ----
+
+    def probe(self, ch):
+        return float(self._op(lambda d: d.query(":CHAN%d:PROB?" % ch)).strip())
+
+    def channel(self, ch, scale, offset):
+        """Display on, DC coupling, the given scale and offset (probe untouched). Returns the read-back values."""
+        if self._asked.get(ch) == (scale, offset) and ch in self._chan:
+            return self._chan[ch]
+
+        def go(d):
+            self.sc.set_channel(d, "CHAN%d" % ch, display=True, scale=scale, offset=offset, coupling="DC")
+            return float(d.query(":CHAN%d:SCAL?" % ch)), float(d.query(":CHAN%d:OFFS?" % ch))
+        got = self._op(go)
+        self._asked[ch] = (scale, offset)
+        self._chan[ch] = got
+        self._changed()
+        return got
+
+    def hide(self, ch):
+        self._op(lambda d: d.write(":CHAN%d:DISP OFF" % ch))
+        self._asked.pop(ch, None)
+        self._chan.pop(ch, None)
+        self._changed()
+
+    # ---- DC readings ----
+
+    def dc_mode(self):
+        if self._mode == "dc":
+            return
+
+        def go(d):
+            d.write(":ACQ:TYPE AVER")
+            d.write(":ACQ:AVER %d" % DC_AVERAGES)
+            self.sc.set_timebase(d, DC_TIMEBASE, 0.0)
+            d.write(":TRIG:SWE AUTO")
+            d.write(":RUN")
+            err = self.sc.check_scpi_error(d)
+            if err:
+                raise RuntimeError("SCPI error in dc_mode: %s" % err)
+        self._op(go)
+        self._mode = "dc"
+        self._changed()
+
+    def settle_time(self, settle_s=0.0):
+        """300 ms plus the slew plus nine acquisitions, so the average holds only fresh data."""
+        return DC_SETTLE_S + settle_s + 9 * hm.DIVS_H * DC_TIMEBASE
+
+    def measure(self, ch, item):
+        v = float(self._op(lambda d: self.sc.measure(d, "CHAN%d" % ch, item)))
+        return None if abs(v) >= 9e37 else v
+
+    def dc(self, ch, settle_s=0.0):
+        """Median of five VAVG readings 150 ms apart, after the fresh-average wait counted from the later of the last
+        scope change and this call (the stimulus changed before the mark that asks for the reading)."""
+        start = max(self._last_change, self.clock())
+        wait = start + self.settle_time(settle_s) - self.clock()
+        if wait > 0:
+            self.sleep(wait)
+        vals = []
+        for i in range(DC_READINGS):
+            if i:
+                self.sleep(DC_READING_GAP_S)
+            vals.append(self.measure(ch, "VAVG"))
+        vmax = self.measure(ch, "VMAX")
+        vmin = self.measure(ch, "VMIN")
+        s, o = self._chan.get(ch, (None, None))
+        asked = self._asked.get(ch, (s, o))
+        good = sorted(v for v in vals if v is not None)
+        r = {"value": good[len(good) // 2] if good else None, "vmax": vmax, "vmin": vmin,
+             "spread": (good[-1] - good[0]) if good else None, "readings": vals, "invalid": None,
+             "scale": s, "offset": o}
+        if s is None:
+            r["invalid"] = "channel not set"
+        elif abs(s - asked[0]) > 1e-6 * max(1.0, abs(asked[0])):
+            r["invalid"] = "scale not accepted (asked %g, scope %g)" % (asked[0], s)
+        elif abs(o - asked[1]) > max(0.02 * s, 1e-3):
+            r["invalid"] = "offset clamped (asked %g, scope %g)" % (asked[1], o)
+        elif len(good) < DC_READINGS:
+            r["invalid"] = "clipped (no VAVG)" if good == [] else "clipped (some VAVG invalid)"
+        elif hm.clipped(vmax, vmin, s, o):
+            hi = vmax is None or vmax + o >= hm.WINDOW_DIVS * s
+            r["invalid"] = "clipped %s" % ("high" if hi else "low")
+        return r
+
+    # ---- captures ----
+
+    def _status(self):
+        return self._op(lambda d: d.query(":TRIG:STAT?")).strip().upper()
+
+    def arm(self, timebase, position, source, slope, level, free_running=False):
+        """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}."""
+        self._mode = "capture"
+        for attempt in range(2):
+            def go(d):
+                d.write(":ACQ:TYPE NORM")
+                self.sc.set_timebase(d, timebase, position)
+                self.sc.set_trigger(d, source=source, slope=slope, level=level)
+                d.write(":TRIG:SWE SING")
+                d.write(":SING")
+                return float(d.query(":TIM:OFFS?")), float(d.query(":TIM:SCAL?"))
+            offs, scal = self._op(go)
+            self._changed()
+            if abs(scal - timebase) > 1e-6 * timebase:
+                return {"state": "invalid", "why": "timebase not accepted (asked %g, scope %g)" % (timebase, scal)}
+            if abs(offs - position) > max(1e-9, 0.01 * timebase):
+                return {"state": "invalid", "why": "timebase position clamped (asked %g, scope %g)" % (position, offs)}
+            pre = max(0.0, hm.DIVS_H / 2.0 * timebase - position)
+            t0 = self.clock()
+            while True:
+                st = self._status()
+                el = self.clock() - t0
+                if st in ("WAIT", "TD") or (st == "RUN" and el >= pre + 0.2):
+                    return {"state": "armed", "why": None}
+                if st == "STOP":
+                    if free_running:
+                        return {"state": "captured", "why": None}
+                    break   # triggered before the stimulus: re-arm once
+                if el > ARM_LIMIT_S + pre:
+                    return {"state": "invalid", "why": "did not arm (trigger status %s)" % st}
+                self.sleep(POLL_S)
+        return {"state": "invalid", "why": "triggered before the stimulus (twice)"}
+
+    def wait_stop(self, timeout):
+        t0 = self.clock()
+        while True:
+            if self._status() == "STOP":
+                return True
+            if self.clock() - t0 > timeout:
+                return False
+            self.sleep(POLL_S)
+
+    def waveform(self, ch, timebase=None):
+        """The screen waveform (1200 points); "invalid" set when it does not cover the screen."""
+        def go(d):
+            d.write(":WAV:SOUR CHAN%d" % ch)
+            d.write(":WAV:MODE NORM")
+            d.write(":WAV:FORM ASC")
+            self.sc.send_raw(d, ":WAV:STAR 1")
+            self.sc.send_raw(d, ":WAV:STOP %d" % hm.POINTS)
+            return self.sc.get_waveform(d, "CHAN%d" % ch)
+        wf = self._op(go)
+        wf["invalid"] = None
+        n = len(wf.get("voltages_v") or [])
+        if n < hm.POINTS:
+            wf["invalid"] = "waveform did not cover the screen (%d points)" % n
+        elif timebase is not None:
+            dt = hm.dt_of(timebase)
+            span = wf["times_s"][-1] - wf["times_s"][0]
+            if abs(span - (hm.DIVS_H * timebase - dt)) > dt * 1.01:
+                wf["invalid"] = "waveform did not cover the screen (span %g s at %g s/div)" % (span, timebase)
+        return wf

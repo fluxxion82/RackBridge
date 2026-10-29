@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -237,11 +238,312 @@ def preflight(args):
         raise Refused("no bundle at %s" % args.bundle)
 
 
-def real_run(args, cases, out):
+class AbortRun(Exception):
+    """rb_hil refused the hardware (exit 3): the whole run stops."""
+
+
+def reading_key(case_name, label, ch, scale, offset):
+    if ":" in label:
+        case_name, label = label.split(":", 1)
+    return (case_name, label, int(ch), round(float(scale), 6), round(float(offset), 6))
+
+
+def reading_points(check):
+    """(label, ch, scale, offset, settle) for every reading a check needs (dc and dc_rel; fit uses the dc ones)."""
+    k = check["kind"]
+    if k == "dc":
+        return [(check["at"], check["ch"], check["scale"], check["offset"])]
+    if k == "dc_rel":
+        return [(check["a"], check["ch"], check["scale"], check["offset"]),
+                (check["b"], check["ch"], check["scale"], check["offset"])]
+    return []
+
+
+def foreign_readings(cases):
+    """{case name: [(label, ch, scale, offset)]} that later cases read from an earlier case's marks ("case:label")."""
+    out = {}
+    for c in cases:
+        for k in c["checks"]:
+            for label, ch, s, o in reading_points(k):
+                if ":" in label:
+                    other, l = label.split(":", 1)
+                    out.setdefault(other, []).append((l, ch, s, o))
+    return out
+
+
+def case_timeout_s(case):
+    waits = sum(1 for e in case["timeline"] if e.get("wait"))
+    return int(case["duration_ms"] / 1000.0 + 60 + 30 * waits)
+
+
+class CaseRunner:
+    """Runs one case: scope settings, rb_hil, the readings at each wait mark, the evaluation."""
+
+    def __init__(self, scope, host_factory, args, out, readings=None, foreign=None, log=print):
+        self.scope = scope
+        self.host_factory = host_factory
+        self.args = args
+        self.out = out
+        self.readings = readings if readings is not None else {}
+        self.foreign = foreign or {}
+        self.log = log
+        self.first_ready = None
+
+    def _read(self, case, label, ch, s, o, settle=0.0, centred_expect=None):
+        key = reading_key(case["name"], label, ch, s, o)
+        if key in self.readings:
+            return self.readings[key]
+        self.scope.channel(ch, s, o)
+        self.scope.dc_mode()
+        r = self.scope.dc(ch, settle)
+        if centred_expect is not None and r.get("invalid", "") and r["invalid"].startswith("clipped"):
+            self.scope.channel(ch, 5.0, 0.0)
+            r["fallback"] = self.scope.dc(ch, settle)
+        r["label"] = label
+        self.readings[key] = r
+        return r
+
+    def _on_label(self, case, label, mark_ev, st):
+        """Every check that reads at `label`: capture reads, then DC readings, then capture arms."""
+        settle = case.get("settle_s", 0.0)
+        for k in case["checks"]:
+            if k["kind"] == "capture" and k["read"] == label:
+                arm = st["arms"].get(k["id"])
+                data = {"invalid": None, "waveforms": {}, "read_ns": mark_ev.get("t_ns")}
+                if arm is None:
+                    data["invalid"] = "not armed"
+                elif arm["state"] == "invalid":
+                    data["invalid"] = arm["why"]
+                else:
+                    if arm["state"] != "captured" and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
+                        data["invalid"] = "no trigger before the read mark"
+                    else:
+                        for ch in k["channels"]:
+                            wf = self.scope.waveform(ch, k["timebase"])
+                            if wf.get("invalid") and not data["invalid"]:
+                                data["invalid"] = wf["invalid"]
+                            data["waveforms"]["CHAN%d" % ch] = wf
+                data["arm_ns"] = arm.get("t_ns") if arm else None
+                st["captures"][k["id"]] = data
+        for k in case["checks"]:
+            for l, ch, s, o in reading_points(k):
+                if l == label:
+                    r = self._read(case, l, ch, s, o, settle, k["expect"] if k["kind"] == "dc" and k["mode"] == "centred" else None)
+                    if k.get("probe_guard"):
+                        self.probe_guard(k, r)
+        for l, ch, s, o in self.foreign.get(case["name"], []):
+            if l == label:
+                self._read(case, l, ch, s, o, settle)
+        for k in case["checks"]:
+            if k["kind"] == "capture" and k["arm"] == label:
+                for ch in k["channels"]:
+                    s, o = (k.get("ch_settings") or {}).get(str(ch), (k["scale"], k["offset"]))
+                    self.scope.channel(ch, s, o)
+                t = k["trigger"]
+                arm = self.scope.arm(k["timebase"], k["position"], t["source"], t["slope"], t["level"], k["free_running"])
+                arm["t_ns"] = mark_ev.get("t_ns")
+                st["arms"][k["id"]] = arm
+
+    def probe_guard(self, check, r):
+        """Overridden in Task 7 (the probe factor)."""
+
+    def run(self, case):
+        t_start = time.monotonic()
+        res = {"name": case["name"], "group": case["group"], "status": "error", "reason": "", "durationS": 0.0,
+               "rbHil": {}, "checks": []}
+        if "ch2" in case["needs"] and not self.args.ch2:
+            res.update(status="skip", reason="needs --ch2")
+            return res
+        cdir = os.path.join(self.out, case["name"])
+        os.makedirs(cdir, exist_ok=True)
+        cfg = hil_host.seed_config(case, cdir, repo=REPO, synthetic=case.get("synthetic_tables"))
+        path = write_case_file(case, cdir)
+        for name, stt in sorted(case["scope"].items()):
+            self.scope.channel(int(name[2:]), stt["scale"], stt["offset"])
+        if not self.args.ch2:
+            self.scope.hide(2)
+        host = self.host_factory()
+        host.start(path, hil_host.host_env(cdir),
+                   ["--ready-timeout-s", "15", "--timeout-s", str(case_timeout_s(case))], case_dir=cdir)
+        st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "ready": None, "done": None, "error": None}
+        try:
+            self._drive(case, host, st)
+        finally:
+            if st["done"] is None:
+                host.stop()
+            code = host.finish(30.0)
+        res["durationS"] = round(time.monotonic() - t_start, 1)
+        done = st["done"] or {}
+        res["rbHil"] = {"exit": code, "overruns": done.get("overruns"), "skips": done.get("skips"),
+                        "delta": done.get("delta"), "final": done.get("final")}
+        if st["ready"] is None:
+            msg = (st["error"] or {}).get("message") or "not ready within 20 s"
+            if code == 3:
+                raise AbortRun("rb_hil refused the hardware: %s" % msg)
+            res["reason"] = "rb_hil exit %s: %s" % (code, msg)
+            return res
+        ctx = {"tol_scale": self.args.tol_scale, "rate": st["ready"].get("sampleRate"),
+               "buffer": st["ready"].get("bufferFrames"), "render_order": st["ready"].get("renderOrder"), "cfg": cfg}
+        res["ready"] = {k: st["ready"].get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder")}
+        res["checks"] = self.evaluate(case, st, code, ctx)
+        res["status"] = case_status(res["checks"])
+        if st["error"] and res["status"] == "pass":
+            res["status"] = "error"
+        if st["error"]:
+            res["reason"] = "rb_hil: %s" % st["error"].get("message")
+        elif code != 0:
+            res["reason"] = "rb_hil exit %s%s" % (code, ": " + st["fault"] if st.get("fault") else "")
+        return res
+
+    def _drive(self, case, host, st):
+        deadline = time.monotonic() + case_timeout_s(case) + 30
+        try:
+            ev = host.wait_event("ready", timeout=20.0)
+            if ev is None or ev["ev"] != "ready":
+                st["error"] = ev if ev is not None and ev["ev"] == "error" else None
+                return
+            st["ready"] = ev
+            if self.first_ready is None:
+                self.first_ready = ev
+            host.go()
+            while time.monotonic() < deadline:
+                ev = host.next_event(timeout=max(0.1, deadline - time.monotonic()))
+                if ev is None:
+                    continue
+                kind = ev["ev"]
+                if kind == "mark":
+                    st["marks"][ev["label"]] = ev
+                    if ev.get("wait"):
+                        self._on_label(case, ev["label"], ev, st)
+                        host.resume(ev["label"])
+                elif kind == "skip":
+                    st["skips"].append(ev)
+                elif kind == "fault":
+                    st["fault"] = ev.get("what")
+                elif kind == "error":
+                    st["error"] = ev
+                elif kind == "done":
+                    st["done"] = ev
+                    return
+        except hil_host.HostExited:
+            return
+
+    def evaluate(self, case, st, code, ctx):
+        out = []
+        name = case["name"]
+        windows = []
+        for k in case["checks"]:
+            if k["kind"] == "capture":
+                cap = st["captures"].get(k["id"])
+                if cap and cap.get("arm_ns") is not None and cap.get("read_ns") is not None:
+                    windows.append((k["id"], cap["arm_ns"], cap["read_ns"]))
+        inside = set()
+        outside = 0
+        for sk in st["skips"]:
+            hit = [cid for cid, a, b in windows if a <= sk.get("t_ns", 0) <= b]
+            inside.update(hit)
+            outside += 0 if hit else 1
+        by_id = {k["id"]: k for k in case["checks"]}
+        for k in case["checks"]:
+            kind = k["kind"]
+            if kind == "dc":
+                data = self.readings.get(reading_key(name, k["at"], k["ch"], k["scale"], k["offset"]))
+            elif kind == "dc_rel":
+                data = {"a": self.readings.get(reading_key(name, k["a"], k["ch"], k["scale"], k["offset"])),
+                        "b": self.readings.get(reading_key(name, k["b"], k["ch"], k["scale"], k["offset"]))}
+            elif kind == "fit":
+                data = {p[0]: self.readings.get(reading_key(name, p[0], k["ch"], k["scale"], k["offset"])) for p in k["points"]}
+            elif kind == "capture":
+                data = st["captures"].get(k["id"])
+                if k["id"] in inside:
+                    data = dict(data or {}, invalid="a skip (IO cycle gap) inside the capture window")
+            elif kind == "summary":
+                data = {"exit": code, "done": st["done"], "skips_outside": outside}
+            elif kind == "diff":
+                a, b = by_id[k["a_check"]], by_id[k["b_check"]]
+                data = {"a": self.readings.get(reading_key(name, a["at"], a["ch"], a["scale"], a["offset"])),
+                        "b": self.readings.get(reading_key(name, b["at"], b["ch"], b["scale"], b["offset"]))}
+            else:
+                data = None
+            r = hm.evaluate(k, data, ctx)
+            entry = {"id": k["id"], "kind": kind, "ch": k.get("ch"), "expected": r["expected"], "measured": r["measured"],
+                     "tol": r["tol"], "pass": r["pass"], "note": r["note"]}
+            if "scale" in k:
+                entry["scope"] = {"scale": k["scale"], "offset": k["offset"]}
+            if "parts" in r:
+                entry["parts"] = r["parts"]
+            out.append(entry)
+        return out
+
+
+def case_status(checks):
+    if any(c["pass"] is False for c in checks):
+        return "fail"
+    if any(c["pass"] is None for c in checks):
+        return "invalid"
+    return "pass"
+
+
+def real_run(args, cases, out, scope=None, host_factory=None):
     import hil_scope
     preflight(args)
-    hil_scope.Scope().open()
-    return EXIT_REFUSED
+    report = base_report(args, out)
+    if scope is None:
+        scope = hil_scope.Scope()
+        try:
+            scope.open()
+        except hil_scope.ScopeBusy as e:
+            raise Refused("scope busy: %s" % e)
+        except hil_scope.ScopeMissing as e:
+            raise Refused("no scope: %s" % e)
+    report["scope"]["idn"] = scope.idn()
+    report["limitations"] += getattr(scope, "warnings", [])
+    host_factory = host_factory or (lambda: hil_host.RbHil(args.rb_hil, args.bundle))
+    runner = make_runner(scope, host_factory, args, out, foreign_readings(cases))
+    code = EXIT_OK
+    try:
+        scope_preflight(scope, args, report)
+        for case in cases:
+            print("== %s" % case["name"], flush=True)
+            res = runner.run(case)
+            report["cases"].append(res)
+            print("   %s%s" % (res["status"], (": " + res["reason"]) if res.get("reason") else ""), flush=True)
+            if runner.first_ready and report["host"]["rate"] is None:
+                fr = runner.first_ready
+                report["host"].update({"rate": fr.get("sampleRate"), "block": fr.get("bufferFrames"),
+                                       "bufferFrames": fr.get("bufferFrames"), "renderOrder": fr.get("renderOrder")})
+            if case["fatal"] and res["status"] != "pass":
+                raise Fatal("fatal case %s: %s" % (case["name"], res["status"] + (" (%s)" % res["reason"] if res["reason"] else "")))
+            if args.stop_on_fail and res["status"] in ("fail", "error"):
+                report["abort"] = "--stop-on-fail after %s" % case["name"]
+                break
+    except AbortRun as e:
+        report["abort"] = str(e)
+        code = EXIT_REFUSED
+    except Fatal as e:
+        report["abort"] = str(e)
+        code = EXIT_FATAL
+    finally:
+        try:
+            scope.close()
+        except Exception:
+            pass
+        report["finished"] = now_iso()
+        jpath, mpath = hil_report.write(out, report)
+        print("report: %s\nreport: %s" % (mpath, jpath))
+    if code != EXIT_OK:
+        print("run.py: stopped: %s" % report["abort"], file=sys.stderr)
+        return code
+    s = report["summary"]
+    return EXIT_OK if s["fail"] + s["invalid"] + s["error"] == 0 else EXIT_FAIL
+
+
+def make_runner(scope, host_factory, args, out, foreign):
+    return CaseRunner(scope, host_factory, args, out, foreign=foreign)
+
+
+def scope_preflight(scope, args, report):
+    """Task 7 fills this in (the probe settings)."""
 
 
 def main(argv=None):

@@ -1,6 +1,7 @@
 #!/bin/bash
 # The hardware test host rb_hil (docs/plans/2026-10-28-hil-rig.md, Phase A).
-#   RackBridge/tests/hil/run_rb_hil.sh build             compile and run hil_case_test (ASan, UBSan), then build rb_hil
+#   RackBridge/tests/hil/run_rb_hil.sh build             compile and run hil_case_test (ASan, UBSan), build rb_hil, and
+#                                                         check its Live refusal against a stand-in process
 #   RackBridge/tests/hil/run_rb_hil.sh selftest BUNDLE   build, then rb_hil --self-test with RACKBRIDGE_NO_DEVICE=1 and a
 #                                                         scratch config, lock and TMPDIR (as run_vst3_smoke.sh)
 # Both are safe with Live open: nothing is installed and no device is opened. The self-test appends lines to
@@ -21,6 +22,23 @@ build() {
     tests/hil/rb_hil.mm tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp ../bridge/src/config_store.cpp \
     "$SDK/pluginterfaces/base/funknown.cpp" "$SDK/pluginterfaces/base/coreiids.cpp" "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
     -framework CoreFoundation -framework Foundation -framework CoreAudio -o tests/build/rb_hil
+  refusals
+}
+
+# --hardware refuses while a process named like Live runs (exit 3), before any bundle or device. A stand-in
+# ".../Contents/MacOS/Live" sleeps for the check; RACKBRIDGE_LOCK_DIR makes a missed refusal exit 2, not run.
+refusals() {
+  local dir="tests/build/fake-live/Fake Live.app/Contents/MacOS"
+  mkdir -p "$dir"
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' | clang -x c - -o "$dir/Live"
+  "$dir/Live" & local pid=$!
+  local code=0
+  RACKBRIDGE_HIL=1 RACKBRIDGE_LOCK_DIR="$(pwd)/tests/build/fake-live/lock" \
+    tests/build/rb_hil --hardware --bundle /nonexistent --case tests/hil/hw-cv-zero.json >/dev/null 2>&1 || code=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ "$code" -eq 3 ] || { echo "FAIL: rb_hil --hardware with Live running exited $code, not 3" >&2; exit 1; }
+  echo "rb_hil refuses --hardware while Live runs: OK"
 }
 
 selftest() {

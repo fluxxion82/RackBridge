@@ -7,12 +7,13 @@
 //   rb_hil --hardware --bundle PATH --case FILE [--auto] [--auto-hold-ms 1000] [--ready-timeout-s 10] [--timeout-s 300]
 //
 // Exit codes: 0 ok; 1 a run-time check failed; 2 usage, case file or environment error; 3 hardware refused (lock
-// held, or --hardware without RACKBRIDGE_HIL=1); 4 setup failed (not ready in time); 5 bundle load or plug-in
+// held, Live running, or --hardware without RACKBRIDGE_HIL=1); 4 setup failed (not ready in time); 5 bundle load or plug-in
 // initialisation failed.
 #import <Foundation/Foundation.h>
 #include "hil_case.h"
 #include "hil_host.h"
 #include "rackbridge/bridge/config_store.h"
+#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
@@ -161,6 +162,27 @@ std::string envOf(const char* name) {
   return v ? std::string(v) : std::string();
 }
 
+// Live's executable, as `pgrep -f "Contents/MacOS/Live$"` matches it (not LiveHelper or other bundled tools).
+bool isLiveExecutable(const std::string& path) {
+  static const std::string kTail = "/Contents/MacOS/Live";
+  return path.size() >= kTail.size() && path.compare(path.size() - kTail.size(), kTail.size(), kTail) == 0;
+}
+
+// Every process whose executable path this user can read. false (with err) when the process list itself fails.
+bool processPaths(std::vector<std::pair<pid_t, std::string>>& out, std::string& err) {
+  out.clear();
+  const int n0 = proc_listallpids(nullptr, 0);
+  if (n0 <= 0) { err = "proc_listallpids failed"; return false; }
+  std::vector<pid_t> pids(size_t(n0) + 256);
+  const int n = proc_listallpids(pids.data(), int(pids.size() * sizeof(pid_t)));
+  if (n <= 0) { err = "proc_listallpids failed"; return false; }
+  pids.resize(std::min(size_t(n), pids.size()));
+  char buf[PROC_PIDPATHINFO_MAXSIZE];
+  for (pid_t pid : pids)
+    if (pid > 0 && proc_pidpath(pid, buf, sizeof buf) > 0) out.emplace_back(pid, std::string(buf));
+  return true;
+}
+
 // The environment checks, in the plan's order. Returns -1 when fine.
 int checkEnvironment(const Options& o) {
   using rackbridge::bridge::ConfigStore;
@@ -173,6 +195,14 @@ int checkEnvironment(const Options& o) {
   }
   if (o.mode != Options::Hardware) return -1;
   if (envOf("RACKBRIDGE_HIL") != "1") return fail(kRefused, "rb_hil drives the rack: set RACKBRIDGE_HIL=1");
+  {
+    // Live without a RackBridge instance holds no lock, but its audio engine may be running on the device.
+    std::vector<std::pair<pid_t, std::string>> procs;
+    std::string perr;
+    if (!processPaths(procs, perr)) return fail(kRefused, "cannot list processes to check for Live (" + perr + ")");
+    for (const auto& [pid, path] : procs)
+      if (isLiveExecutable(path)) return fail(kRefused, "Live is running (pid " + std::to_string(pid) + ", " + path + "): close it and retry");
+  }
   const std::string noDevice = envOf("RACKBRIDGE_NO_DEVICE");
   if (!noDevice.empty() && noDevice != "0") return fail(kUsage, "--hardware needs RACKBRIDGE_NO_DEVICE unset or 0");
   if (std::getenv("RACKBRIDGE_LOCK_DIR")) return fail(kUsage, "RACKBRIDGE_LOCK_DIR would bypass the hardware lock");
@@ -272,6 +302,10 @@ struct Host {
   int64_t tl = 0;                  // timeline sample at the start of the next block
   EventList events;
   ParamChanges changes;
+  // A hold entry (state, wait mark) ends the block's assembly; its record is published only after process() has
+  // finished that block, so main never acts on it (setState) while the block's earlier stimulus is still running.
+  bool holdPending = false;
+  Rec holdRec{};
 
   explicit Host(Plugin& plugin) : p(plugin) {}
 
@@ -294,7 +328,7 @@ struct Host {
     ctx.projectTimeMusic = ppq;
   }
 
-  void record(RecType t, int index, int64_t blk, int offset, uint64_t tNs, int64_t sample, int32_t extra = 0) {
+  static Rec makeRec(RecType t, int index, int64_t blk, int offset, uint64_t tNs, int64_t sample, int32_t extra = 0) {
     Rec r;
     r.type = t;
     r.index = index;
@@ -303,7 +337,10 @@ struct Host {
     r.tNs = tNs;
     r.sample = sample;
     r.extra = extra;
-    recs.push(r);
+    return r;
+  }
+  void record(RecType t, int index, int64_t blk, int offset, uint64_t tNs, int64_t sample, int32_t extra = 0) {
+    recs.push(makeRec(t, index, blk, offset, tNs, sample, extra));
   }
 
   // This block's events and parameter changes from the timeline (plan, Task 3 Step 4).
@@ -367,19 +404,23 @@ struct Host {
           break;
         }
         case Kind::Transport:
-          setTransport(e.playing, e.tempo, e.ppq);   // the context is per block: it applies from this block's start
-          record(RecType::Entry, e.index, blk, off, tNs, e.sample);
+          // The context is per block: it applies from this block's start. t_ns is the entry's own time, like every
+          // other entry (so t_ns never decreases); main reports the block start as applied_t_ns.
+          setTransport(e.playing, e.tempo, e.ppq);
+          record(RecType::Entry, e.index, blk, off, at, e.sample);
           break;
         case Kind::State:
         case Kind::Mark:
-          record(RecType::Entry, e.index, blk, off, at, e.sample);
           if (e.kind == Kind::State || e.wait) {
+            holdRec = makeRec(RecType::Entry, e.index, blk, off, at, e.sample);
+            holdPending = true;   // published by processBlock after process()
             holding = true;   // timeline time stops here until main releases it
             holdIndex = e.index;
             tl = e.sample;
             ++next;
             return;
           }
+          record(RecType::Entry, e.index, blk, off, at, e.sample);
           break;
       }
       ++next;
@@ -421,6 +462,10 @@ struct Host {
     lastNs.store(tNs, std::memory_order_relaxed);
     lastFrames.store(frames, std::memory_order_relaxed);
     blocks.fetch_add(1, std::memory_order_release);
+    if (holdPending) {   // after the block count: main sees blocks > the record's block (the completion boundary)
+      recs.push(holdRec);
+      holdPending = false;
+    }
     return took;
   }
 };
@@ -682,7 +727,9 @@ bool subsetOf(const json& want, const json& have) {
 
 // The plug-in's own parameter values as it serialises them: the 13 doubles after the payload of getState. The
 // controller's getParamNormalized reads the VST3 parameter container, which a change through the processor's
-// parameter queue does not update (a host mirrors it with setParamNormalized; rb_hil does too, on main).
+// parameter queue does not update. rb_hil does not mirror into it: in iPlug2's combined component
+// setParamNormalized also writes the processor's IParam, so a mirror applied while main lags would put an older
+// value back under the DSP. rb_hil keeps its own host-side table instead (`mirror` in runCase).
 std::optional<std::array<double, kOwnParams>> currentPlain(IComponent* c) {
   const std::string state = stateText(c);
   if (state.size() < 5) return std::nullopt;
@@ -788,6 +835,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   uint64_t lastEntryNs = 0;
   bool entryOrderOk = true;
   std::vector<std::string> resumed;
+  std::map<int, double> mirror;   // the host's view of each own parameter the timeline set (plain), main only
+  int holdsChecked = 0;           // hold entries that arrived after their block completed
   StdinLines in;
   auto release = [&](int idx) {
     h.released.store(idx, std::memory_order_release);
@@ -904,6 +953,14 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
           break;
         case RecType::Entry: {
           if (!e) break;
+          if (e->kind == Kind::State || (e->kind == Kind::Mark && e->wait)) {
+            // The completion boundary: a hold entry is published after process() finished its block.
+            if (h.blocks.load(std::memory_order_acquire) <= r.block) {
+              result = fail(kCheckFailed, "hold entry " + std::to_string(e->index) + " arrived before block " + std::to_string(r.block) + " completed");
+              break;
+            }
+            ++holdsChecked;
+          }
           printed.push_back(e->index);
           if (r.tNs < lastEntryNs) entryOrderOk = false;
           lastEntryNs = r.tNs;
@@ -912,11 +969,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
             if (e->nbytes > 2) bytes.push_back(e->d2);
             emit(json{{"ev", "midi"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"bytes", bytes}, {"block", r.block}, {"offset", r.offset}});
           } else if (e->kind == Kind::Param) {
-            p.controller->setParamNormalized(ParamID(e->paramId), e->norm);   // the host's mirror of an automated change
+            mirror[e->paramId] = e->plain;   // the host's own table: nothing is written back into the plug-in
             emit(json{{"ev", "param"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"id", e->paramId}, {"plain", e->plain}, {"norm", e->norm},
                       {"block", r.block}, {"offset", r.offset}});
           } else if (e->kind == Kind::Transport) {
-            emit(json{{"ev", "transport"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"playing", e->playing}, {"tempo", e->tempo}, {"ppq", e->ppq}});
+            const uint64_t applied = r.tNs - uint64_t(std::llround(r.offset / h.rate * 1e9));   // the block's start
+            emit(json{{"ev", "transport"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"playing", e->playing}, {"tempo", e->tempo}, {"ppq", e->ppq},
+                      {"block", r.block}, {"offset", r.offset}, {"applied_t_ns", applied}});
           } else if (e->kind == Kind::Mark) {
             emit(json{{"ev", "mark"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"label", e->label}, {"wait", e->wait}});
             if (e->wait) {
@@ -1005,6 +1064,11 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   json done{{"ev", "done"}, {"t_ns", monoNs()}, {"blocks", blocks}, {"maxLateUs", h.maxLateNs.load() / 1000}, {"elapsedMs", elapsedMs},
             {"state", finalState}};
   if (hw) done["skips"] = h.skips.load(); else done["overruns"] = h.overruns.load();
+  {
+    json params = json::object();   // the host's table: the last plain value the timeline set per own parameter
+    for (const auto& [id, v] : mirror) params[std::to_string(id)] = v;
+    done["params"] = params;
+  }
   if (lastSnap.is_object()) done["final"] = json{{"bridge", lastSnap.value("bridge", json::object())}, {"producer", lastSnap.value("producer", json::object())}};
   if (ready && lastSnap.is_object()) {
     done["delta"] = json{{"late", counter(lastSnap, "bridge", "late") - counter(readySnap, "bridge", "late")},
@@ -1037,24 +1101,32 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   ++gChecks;
   if (!entryOrderOk) return fail(kCheckFailed, "entry t_ns decreases");
   ++gChecks;
+  // Every hold entry (state, wait mark) reached main after its block completed.
+  {
+    int holds = 0;
+    for (const auto& e : cs.timeline) holds += (e.kind == Kind::State || (e.kind == Kind::Mark && e.wait)) ? 1 : 0;
+    if (holdsChecked != holds) return fail(kCheckFailed, std::to_string(holdsChecked) + " of " + std::to_string(holds) + " hold entries checked");
+    ++gChecks;
+  }
   // Every wait mark resumed.
   for (const auto& e : cs.timeline)
     if (e.kind == Kind::Mark && e.wait) {
       if (std::find(resumed.begin(), resumed.end(), e.label) == resumed.end()) return fail(kCheckFailed, "wait mark " + e.label + " never resumed");
       ++gChecks;
     }
-  // The last value of every own parameter in the timeline reads back.
+  // The last value of every own parameter in the timeline reads back: in the host's table and in the plug-in's own
+  // serialised values (the processor's IParam, which only the parameter queue changed).
   std::map<int, double> lastParam;
   for (const auto& e : cs.timeline)
     if (e.kind == Kind::Param && e.paramId < kOwnParams) lastParam[e.paramId] = e.plain;
   const auto serialised = currentPlain(p.component);
   if (!serialised) return fail(kCheckFailed, "getState has no parameter trailer");
   for (const auto& [id, v] : lastParam) {
-    const double got = plainOf(p.controller, ParamID(id));
+    const double got = mirror.count(id) ? mirror[id] : std::nan("");
     const double inState = (*serialised)[size_t(id)];
     if (std::fabs(got - v) > 1e-6 || std::fabs(inState - v) > 1e-6)
       return fail(kCheckFailed, "parameter " + std::to_string(id) + " reads " + std::to_string(got) + " (state " + std::to_string(inState) +
-                                    ") after the run, not " + std::to_string(v));
+                                    ") after the run, not " + std::to_string(v) + " (host table / state)");
     ++gChecks;
   }
   // Read-back: ready was reached with the envelope's claims (they need no device), every state entry settled with
@@ -1092,6 +1164,20 @@ int run(const Options& o) {
     if (!loadCase(path, 44100, err)) return fail(kUsage, err);
   }
   if (o.mode == Options::CheckCase) return kOk;
+  if (o.mode == Options::SelfTest) {
+    // The hardware refusals' building blocks, without hardware: Live's path rule, the process list (it sees rb_hil
+    // itself), and a failed stream query reported as a failure rather than "no input streams".
+    CHECK_RUN(isLiveExecutable("/Applications/Ableton Live 12 Suite.app/Contents/MacOS/Live"));
+    CHECK_RUN(!isLiveExecutable("/Applications/Ableton Live 12 Suite.app/Contents/MacOS/LiveHelper"));
+    CHECK_RUN(!isLiveExecutable("/usr/local/bin/Live"));
+    std::vector<std::pair<pid_t, std::string>> procs;
+    std::string perr;
+    CHECK_RUN(processPaths(procs, perr));
+    CHECK_RUN(std::any_of(procs.begin(), procs.end(), [](const auto& pp) { return pp.first == ::getpid(); }));
+    std::vector<AudioObjectID> none{1};
+    CHECK_RUN(objectList(kAudioObjectUnknown, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, none) != noErr && none.empty());
+    CHECK_RUN(disableInputStreams(kAudioObjectUnknown, nullptr) != noErr);
+  }
   // The plug-in reads RACKBRIDGE_LOG at construction; rb_hil reads its state back from the snapshot log.
   ::setenv("RACKBRIDGE_LOG", "1", 1);
   ::signal(SIGINT, onSignal);

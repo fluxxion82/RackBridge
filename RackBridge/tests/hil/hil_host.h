@@ -214,15 +214,20 @@ OSStatus getProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObject
   return AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, &out);
 }
 
-inline std::vector<AudioObjectID> objectList(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope) {
+// An object-list property. noErr with an empty list means none; any other status means the list is unknown (a
+// caller must not read "no input streams" into a failed query).
+inline OSStatus objectList(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope,
+                           std::vector<AudioObjectID>& ids) {
   const AudioObjectPropertyAddress a{sel, scope, kAudioObjectPropertyElementMain};
+  ids.clear();
   UInt32 size = 0;
-  std::vector<AudioObjectID> ids;
-  if (AudioObjectGetPropertyDataSize(obj, &a, 0, nullptr, &size) != noErr || size == 0) return ids;
+  OSStatus st = AudioObjectGetPropertyDataSize(obj, &a, 0, nullptr, &size);
+  if (st != noErr || size == 0) return st;
   ids.resize(size / sizeof(AudioObjectID));
-  if (AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, ids.data()) != noErr) ids.clear();
+  st = AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, ids.data());
+  if (st != noErr) ids.clear();
   else ids.resize(size / sizeof(AudioObjectID));
-  return ids;
+  return st;
 }
 
 inline std::string deviceName(AudioObjectID id) {
@@ -252,7 +257,9 @@ struct Device { AudioDeviceID id = kAudioObjectUnknown; std::string name; };
 // the devices with output channels, in HAL order, an exact (case-insensitive) name wins over a substring.
 inline std::optional<Device> findDevice(const std::string& nameSubstring) {
   std::vector<Device> devs;
-  for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal))
+  std::vector<AudioObjectID> ids;
+  if (objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, ids) != noErr) return std::nullopt;
+  for (AudioDeviceID id : ids)
     if (outputChannels(id) > 0) devs.push_back({id, deviceName(id)});
   auto lowered = [](std::string s) {
     for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -267,9 +274,11 @@ inline std::optional<Device> findDevice(const std::string& nameSubstring) {
 }
 
 // Input streams off for this IOProc, read back and checked: copied from bridge/src/coreaudio_client.mm:354-376. An
-// IOProc with input on would make macOS ask for microphone access. Returns noErr when off (or no input streams).
+// IOProc with input on would make macOS ask for microphone access. Returns noErr when off (or the device reports no
+// input streams); a failed stream query returns its status, so the caller refuses to start.
 inline OSStatus disableInputStreams(AudioDeviceID dev, AudioDeviceIOProcID procId) {
-  const auto inStreams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+  std::vector<AudioObjectID> inStreams;
+  if (const OSStatus st = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, inStreams); st != noErr) return st;
   if (inStreams.empty()) return noErr;
   const AudioObjectPropertyAddress a{kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
   const UInt32 size = UInt32(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + inStreams.size() * sizeof(UInt32));

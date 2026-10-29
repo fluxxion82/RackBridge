@@ -156,5 +156,34 @@ class Probe(unittest.TestCase):
         self.assertIn("probe factor mismatch", rep["abort"])
 
 
+class PitchCases(unittest.TestCase):
+    def case(self, name):
+        return {c["name"]: c for c in hil_cases.all_cases(False, OWNER_LIKE)}[name]
+
+    def test_pitch_linear_settings(self):
+        c = self.case("pitch-linear")
+        rel = {k["id"]: k for k in c["checks"] if k["kind"] == "dc_rel"}
+        inner = ["oct-%d-%d" % (a, a + 12) for a in (36, 48, 60, 72)]
+        self.assertEqual(sorted(k for k, v in rel.items() if v["scale"] == 0.2), sorted(inner))
+        self.assertEqual(len([v for v in rel.values() if v["scale"] == 0.5]), 6)
+        for v in rel.values():
+            self.assertAlmostEqual(v["expect_delta"], 1.0, places=5)
+        by = {k["id"]: k for k in c["checks"]}
+        self.assertEqual((by["anchor-n60"]["scale"], by["anchor-n60"]["offset"], by["anchor-n60"]["expect"]), (0.05, 0.0, 0.0))
+        self.assertEqual((by["anchor-n72"]["offset"], by["anchor-n72"]["expect"]), (-1.0, 1.0))
+        self.assertEqual(len(by["fit"]["points"]), 11)
+
+    def test_step_fine_bend(self):
+        st = {k["id"]: k for k in self.case("pitch-step")["checks"]}
+        self.assertEqual(st["step-60-61"]["scale"], 0.05)
+        self.assertAlmostEqual(st["step-71-72"]["offset"], -0.958333, places=5)
+        fi = {k["id"]: k for k in self.case("fine")["checks"]}
+        self.assertAlmostEqual(fi["f50"]["offset"], -0.020833, places=5)
+        self.assertAlmostEqual(fi["fm100"]["offset"], 0.041667, places=5)
+        be = {k["id"]: k for k in self.case("bend")["checks"]}
+        self.assertAlmostEqual(be["bend-up"]["expect_delta"], 8191 / 8192 * 2 / 12, places=5)
+        self.assertAlmostEqual(be["bend-r12"]["offset"], -0.5, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()

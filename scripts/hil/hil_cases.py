@@ -227,9 +227,120 @@ def out_trim_n(cfg, ch):
             float(o[i]) if isinstance(o, list) and len(o) > i else 0.0)
 
 
+# ---- Task 8: pitch (Voice, Mono, Voices 1, pitch1 es8.out1, gate1 es5.gate1, Linear) ----
+
+PITCH_PARAMS = {2: 0, 3: 0, 4: 2}
+
+
+def _pitch_env():
+    return voice_env([("es8.out1", "es5.gate1", "")])
+
+
+def _pv(cfg, note, octave=0, fine=0.0, bend=0.0):
+    sc, so = out1_trim(cfg)
+    return hm.out_volts(hm.linear_pitch(note, octave, fine, bend), sc, so)
+
+
+def _held_notes(tl, notes, t=100, label="n%d"):
+    """Each note held from its note-on to past its wait mark (300 ms after the note-on), one at a time."""
+    for n in notes:
+        tl.note(t, n)
+        tl.mark(t + 300, label % n)
+        tl.off(t + 400, n)
+        t += 500
+    return t
+
+
+def pitch_cases(cfg):
+    out = []
+    # pitch-linear: notes 0..120 at 2 V/div, a fit, per-octave dc_rel pairs, two zoomed absolute anchors.
+    notes = list(range(0, 121, 12))
+    tl = Timeline()
+    _held_notes(tl, notes)
+    checks = [dc("abs-n%d" % n, "n%d" % n, _pv(cfg, n), mode="fixed", scale=2.0, offset=0.0) for n in notes]
+    checks.append(fit_check("fit", [("n%d" % n, (n - 60) / 12.0, _pv(cfg, n)) for n in notes], 2.0, 0.0))
+    for a in notes[:-1]:
+        b = a + 12
+        va, vb = _pv(cfg, a), _pv(cfg, b)
+        s = 0.2 if hm.offset_in_range(0.2, (va + vb) / 2.0) else 0.5
+        checks.append(dc_rel("oct-%d-%d" % (a, b), "n%d" % a, "n%d" % b, va, vb - va, s))
+    checks.append(dc("anchor-n60", "n60", _pv(cfg, 60), mode="fixed", scale=0.05, offset=0.0))
+    checks.append(dc("anchor-n72", "n72", _pv(cfg, 72), mode="fixed", scale=0.05, offset=-1.0))
+    out.append(_case("pitch-linear", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+
+    # pitch-step: semitone steps at 50 mV/div (half a semitone, 41.7 mV, is the error to catch).
+    tl = Timeline()
+    _held_notes(tl, [60, 61, 71, 72])
+    checks = [dc_rel("step-%d-%d" % (a, a + 1), "n%d" % a, "n%d" % (a + 1), _pv(cfg, a), _pv(cfg, a + 1) - _pv(cfg, a), 0.05)
+              for a in (60, 71)]
+    out.append(_case("pitch-step", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+
+    # octave: note 60 held; the Octave parameter steps through -4..+4.
+    octs = [-4, -2, -1, 0, 1, 2, 4]
+    tl = Timeline()
+    tl.note(100, 60)
+    t = 200
+    for o in octs:
+        tl.param(t, 2, o)
+        tl.mark(t + 300, "oct%d" % o)
+        t += 400
+    tl.off(t, 60)
+    checks = [dc("abs-oct%d" % o, "oct%d" % o, _pv(cfg, 60, octave=o), mode="fixed", scale=2.0, offset=0.0) for o in octs]
+    for a in (-2, -1, 0, 1):
+        va, vb = _pv(cfg, 60, octave=a), _pv(cfg, 60, octave=a + 1)
+        checks.append(dc_rel("step-oct%d-oct%d" % (a, a + 1), "oct%d" % a, "oct%d" % (a + 1), va, vb - va, 0.2))
+    out.append(_case("octave", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+
+    # fine: note 60 held; Fine 0, +50, -100 ct at 20 mV/div.
+    tl = Timeline()
+    tl.note(100, 60)
+    tl.mark(400, "f0")
+    tl.param(500, 3, 50)
+    tl.mark(800, "f50")
+    tl.param(900, 3, -100)
+    tl.mark(1200, "fm100")
+    tl.off(1300, 60)
+    v0 = _pv(cfg, 60)
+    checks = [dc_rel("f50", "f0", "f50", v0, _pv(cfg, 60, fine=50) - v0, 0.02),
+              # Offset 0 would put -83.3 mV outside the +-76 mV window; at +41.67 mV the endpoints have no margin.
+              dc_rel("fm100", "f0", "fm100", v0, _pv(cfg, 60, fine=-100) - v0, 0.02, clip="invalid")]
+    out.append(_case("fine", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+
+    # bend: note 60 held; bend centre, up, down at range 2; range 12, up.
+    tl = Timeline()
+    tl.note(100, 60)
+    tl.bend(150, 8192)
+    tl.mark(400, "b8192")
+    tl.bend(500, 16383)
+    tl.mark(800, "b16383")
+    tl.bend(900, 0)
+    tl.mark(1200, "b0")
+    tl.param(1300, 4, 12)
+    tl.bend(1400, 16383)
+    tl.mark(1700, "r12")
+    tl.off(1800, 60)
+    checks = [dc_rel("bend-up", "b8192", "b16383", v0, _pv(cfg, 60, bend=hm.bend_st(16383, 2)) - v0, 0.05),
+              dc_rel("bend-down", "b8192", "b0", v0, _pv(cfg, 60, bend=hm.bend_st(0, 2)) - v0, 0.05),
+              dc_rel("bend-r12", "b8192", "r12", v0, _pv(cfg, 60, bend=hm.bend_st(16383, 12)) - v0, 0.2)]
+    out.append(_case("bend", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+
+    # pitch-hold: the pitch holds after the note-off.
+    tl = Timeline()
+    tl.note(100, 72)
+    tl.mark(400, "on")
+    tl.off(600, 72)
+    tl.mark(900, "off1")
+    tl.mark(2100, "off2")
+    v72 = _pv(cfg, 72)
+    checks = [dc_rel("hold1", "on", "off1", v72, 0.0, 0.02), dc_rel("hold2", "on", "off2", v72, 0.0, 0.02)]
+    out.append(_case("pitch-hold", "pitch", _pitch_env(), tl, checks, params=PITCH_PARAMS))
+    return out
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg)]
+    cases += pitch_cases(cfg)
     return cases
 
 

@@ -439,16 +439,19 @@ class Arm(unittest.TestCase):
 
 
 class MeasureDev:
-    """Answers :MEAS:ITEM? queries; records every write."""
+    """Answers :MEAS:ITEM? queries (VAVG from `vavg` in turn, the last one repeated); records every write."""
 
-    def __init__(self, value="1.25"):
+    def __init__(self, value="1.25", vavg=None):
         self.writes = []
         self.value = value
+        self.vavg = list(vavg or [value])
 
     def write(self, s):
         self.writes.append(s)
 
     def query(self, q):
+        if q.startswith(":MEAS:ITEM? VAVG"):
+            return self.vavg.pop(0) if len(self.vavg) > 1 else self.vavg[0]
         if q.startswith(":MEAS:ITEM?"):
             return self.value
         raise AssertionError(q)
@@ -480,6 +483,15 @@ class Measure(unittest.TestCase):
         self.assertEqual(r["value"], 1.25)
         # The whole fresh-average wait comes after the restart.
         self.assertGreaterEqual(c.t - t0, s.settle_time())
+
+    def test_dc_waits_for_the_first_valid_average(self):
+        # Leading invalid VAVGs while the restarted average fills are not a clip.
+        r = self.scope(MeasureDev(vavg=["9.9E37", "9.9E37", "1.25"]))[0].dc(1)
+        self.assertIsNone(r["invalid"], r)
+        self.assertEqual(r["readings"], [1.25] * 5)
+        # A VAVG that stays invalid is still a clip.
+        r = self.scope(MeasureDev(vavg=["9.9E37"]))[0].dc(1)
+        self.assertEqual(r["invalid"], "clipped (no VAVG)")
 
 
 class SettingsDev:

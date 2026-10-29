@@ -19,6 +19,7 @@ DC_AVERAGES = 8
 DC_TIMEBASE = 0.01
 DC_READINGS = 5
 DC_READING_GAP_S = 0.15
+DC_FIRST_S = 3.0      # how long the first VAVG may stay invalid after the wait while the restarted average fills
 ARM_LIMIT_S = 5.0
 POLL_S = 0.1
 HOLDOFF_MAX_S = 1e-6
@@ -283,10 +284,17 @@ class Scope:
         wait = start + self.settle_time(settle_s) - self.clock()
         if wait > 0:
             self.sleep(wait)
-        vals = []
-        for i in range(DC_READINGS):
-            if i:
-                self.sleep(DC_READING_GAP_S)
+        # A restarted average can take longer than the wait to become valid (seen after a 200 ms/div capture: one or
+        # two leading 9.9E37 readings, then steady values), so the first reading is polled for; a reading still invalid
+        # after DC_FIRST_S counts as clipped below, as before.
+        first = self.measure(ch, "VAVG")
+        limit = self.clock() + DC_FIRST_S
+        while first is None and self.clock() < limit:
+            self.sleep(DC_READING_GAP_S)
+            first = self.measure(ch, "VAVG")
+        vals = [first]
+        for i in range(1, DC_READINGS):
+            self.sleep(DC_READING_GAP_S)
             vals.append(self.measure(ch, "VAVG"))
         vmax = self.measure(ch, "VMAX")
         vmin = self.measure(ch, "VMIN")

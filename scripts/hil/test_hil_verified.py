@@ -13,7 +13,8 @@ def reading(v, s=0.5, o=0, spread=0.001):
 
 def calibrated():
     tr = hm.transfer(reading(-4.803, o=5), reading(4.747, o=-5), reading(-0.028, 0.05))
-    refs = [(e, reading(0.955 * e - 0.028, s, -e)) for e, s in ((1.5, 0.2), (0.5, 0.05), (-0.5, 0.05))]
+    refs = [(hc.consistency_level(s), reading(0.955 * hc.consistency_level(s) - 0.028, s, -hc.consistency_level(s)))
+            for s in (0.02, 0.05, 0.2, 0.5, 1.0, 2.0)]
     return hm.verify_transfer(tr, refs)
 
 
@@ -42,7 +43,7 @@ class Verified(unittest.TestCase):
     def test_verified_faults_fail(self):
         tr = calibrated()
         self.assertTrue(tr["verified"])
-        self.assertEqual(len(tr["consistency"]), 3)
+        self.assertEqual(len(tr["consistency"]), 6)
         ctx = {"transfers": {"1": tr}}
         c = {"kind": "fit", "ch": 1, "points": [[str(x), x, x] for x in range(-5, 6)],
              "slope": 1, "scale": 2, "offset": 0}
@@ -52,7 +53,7 @@ class Verified(unittest.TestCase):
         for nominal, s, o, measured in ((0, 0.05, 0, -0.008),
                                         (1 / 3, 0.2, -0.2, 0.955 * (1 / 3 + 1 / 12) - 0.028),
                                         (5, 0.5, -5, 0.955 * 5 * 0.95 - 0.028),
-                                        (10, 0.5, -8, 7.0)):
+                                        (10, 1.0, -8.5, 7.0)):
             c = hc.dc("fault", "at", nominal, mode="fixed", scale=s, offset=o)
             self.assertFalse(hm.evaluate(c, reading(measured, s, o), ctx)["pass"], c)
         cv5 = [c for case in hc.cv_cases({}) if case["name"] == "cv-ranges" for c in case["checks"]
@@ -60,12 +61,13 @@ class Verified(unittest.TestCase):
         self.assertTrue(cv5)
         self.assertTrue(all(c["scale"] == 0.5 for c in cv5))
         c = hc.dc("swing", "at", 10)
-        self.assertEqual((c["scale"], c["offset"]), (0.5, -8))
-        self.assertTrue(hm.evaluate(c, reading(8.33, 0.5, -8), ctx)["pass"])
-        self.assertGreater(7.5 - hm.evaluate(c, reading(8.33), ctx)["tol"], 7.2)
+        self.assertEqual((c["scale"], c["offset"]), (1.0, -8.5))
+        self.assertTrue(hm.evaluate(c, reading(8.33, 1.0, -8.5), ctx)["pass"])
+        self.assertGreater(hm.evaluate(c, reading(8.33), ctx)["bounds"]["lower"], 7.19)
 
     def test_unverified_keeps_datasheet_formulas(self):
         tr = calibrated()
+        tr["verified_scales"] = []
         tr["verified"] = False
         tol = hm.tol_dc_abs_level(1, 0.05, -1, tr=tr)
         self.assertAlmostEqual(tol, hm.tol_dc_abs(0.05, -1) + 0.009)

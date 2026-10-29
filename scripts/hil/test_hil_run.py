@@ -348,6 +348,7 @@ class Runner(unittest.TestCase):
         for g, b, want in ((0.953, -0.031, run.EXIT_OK), (0.90, 0, run.EXIT_FATAL), (1, 0.15, run.EXIT_FATAL)):
             scope = FakeScope(self.log, {"minus5": -5 * g + b, "plus5": 5 * g + b, "zero": b,
                                          "check1500": 1.5 * g + b, "checkplus500": 0.5 * g + b, "checkminus500": -0.5 * g + b})
+            scope.levels.update({k["at"]: g * k["expect"] + b for k in case["checks"] if k["kind"] == "dc"})
             with patch.object(run, "preflight"), patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE):
                 code = run.real_run(args(ch2=True), [case], self.out, scope=scope,
                                     host_factory=lambda: FakeHost(self.log, script_for(case), scope))
@@ -379,6 +380,7 @@ class Runner(unittest.TestCase):
         scope = FakeScope(self.log, {"minus5": -4.796, "plus5": 4.734, "zero": -0.031,
                                      "a": 0.922, "c": 1.875,
                                      "check1500": 1.3985, "checkplus500": 0.4455, "checkminus500": -0.5075})
+        scope.levels.update({k["at"]: 0.953 * k["expect"] - 0.031 for k in transfer["checks"] if k["kind"] == "dc"})
         scripts = iter([transfer, later])
         with patch.object(run, "preflight"), patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE):
             code = run.real_run(args(ch2=True), [transfer, later], self.out, scope=scope,

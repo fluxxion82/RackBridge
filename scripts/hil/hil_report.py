@@ -62,6 +62,14 @@ def write(out_dir, report):
                       ch, tr["g"], tr["b"], tr["u_minus"], tr["u_plus"], tr["spread_minus"], tr["spread_plus"],
                       tr["u_b"], tr["u_g"], tr.get("verified", False), _fmt(tr.get("clip_levels", {})),
                       " (identity, no scope)" if (report.get("options") or {}).get("dryRun") else ""), ""]
+    plan = report.get("referencePlan")
+    if plan:
+        lines += ["Transfer consistency references: %s; %d readings, about %g s." % (
+            _fmt(plan["scales"]), plan["consistencyReadings"], plan["estimatedConsistencySeconds"]), ""]
+    for ch, tr in sorted((report.get("transfers") or {}).items()):
+        for c in tr.get("consistency", []):
+            lines += ["CH%s %g V/div, offset %g V: %s; residual %+.6g V, repeatability budget %.6g V, datasheet tolerance %.6g V." % (
+                ch, c["scale"], c["offset"], c["mode"], c["residual"], c["tol"], c["datasheetTol"]), ""]
     if report.get("abort"):
         lines += ["**Run stopped:** %s" % report["abort"], ""]
     bad = s["fail"] + s["error"] + s["invalid"]
@@ -100,10 +108,12 @@ def write(out_dir, report):
 
 
 def suggest_trim(tr):
-    """Renderer applies fraction * scale + offset before clamping; offsetMv is the Calibrate page's units."""
-    scale = 1.0 / tr["g"]
-    offset = -tr["b"] / (10.0 * tr["g"])
-    return {"scale": scale, "offset": offset, "offsetMv": offset * 10000,
+    """Values typed on Calibrate, and the displays from Fit using those values."""
+    # Predict Fit from the exact three-decimal inputs printed for the owner, including their rounding.
+    vp, vm = round(5 * tr["g"] + tr["b"], 3), round(-5 * tr["g"] + tr["b"], 3)
+    scale = 10.0 / (vp - vm)
+    offset = -(vp + vm) / 2 * scale / 10
+    return {"vPlus": vp, "vMinus": vm, "scale": scale, "offset": offset, "offsetMv": offset * 10000,
             "withinBounds": 0.9 <= scale <= 1.1 and abs(offset) <= 0.05}
 
 
@@ -115,62 +125,105 @@ def survey_table_paths(path):
 
 
 def write_survey(out_dir, report, table=None):
-    """Write survey artifacts, and merge only a successful measured row into the cumulative table."""
+    """Survey and trim-check results share artifacts but have independent cumulative rows."""
     options = report.get("options") or {}
     dry = options.get("dryRun", False)
+    mode = "check-trim" if options.get("checkTrim") else "survey"
     tr = (report.get("transfers") or {}).get("1") or {}
-    row = dict(tr, output=options["survey"], started=report.get("started"), dryRun=dry,
+    row = dict(tr, output=options["survey"], mode=mode, started=report.get("started"), dryRun=dry,
                verdict=report.get("verdict"), abort=report.get("abort"))
-    row["suggestedTrim"] = suggest_trim(tr) if tr.get("verified") and report.get("verdict") == "PASS" and not dry else None
+    passed = row["verdict"] == "PASS" and not dry
+    row["suggestedTrim"] = suggest_trim(tr) if mode == "survey" and passed and "g" in tr else None
+    checked = next((c for c in report.get("cases", []) if c["name"] == "check-trim"), {})
+    if mode == "check-trim":
+        row["outputTrim"] = checked.get("outputTrim")
+        row["trimChecks"] = [{"nominal": c["expected"], "measured": c["measured"],
+                              "error": c["measured"] - c["expected"] if c.get("measured") is not None else None,
+                              "tolerance": c["tol"], "pass": c["pass"], "scope": c.get("scope"), "note": c.get("note", "")}
+                             for c in checked.get("checks", []) if c["kind"] == "dc"]
     with open(os.path.join(out_dir, "survey.json"), "w") as f:
         json.dump(row, f, indent=1)
-    lines = ["# ES-8 output %s survey" % row["output"], "", "Verdict: %s%s" % (
+    lines = ["# ES-8 output %s %s" % (row["output"], mode), "", "Verdict: %s%s" % (
         row["verdict"], "; dry run, identity transfer, no measurements" if dry else ""), ""]
     if row.get("abort"):
         lines += ["Aborted: " + row["abort"], ""]
     for key in ("g", "b", "u_b", "u_g", "u_minus", "u_plus", "spread_zero", "spread_minus", "spread_plus", "clip_levels", "linearity"):
         lines.append("- %s: %s" % (key, _fmt(row.get(key))))
-    lines += ["", "## Cross-setting consistency", "", "| level V | V/div | offset V | residual V | budget V |",
-              "|---|---|---|---|---|"]
+    lines += ["", "## Cross-setting consistency", "", "| level V | V/div | offset V | residual V | budget V | datasheet V | mode |",
+              "|---|---|---|---|---|---|---|"]
     for c in row.get("consistency", []):
-        lines.append("| %g | %g | %g | %.6g | %.6g |" % (c["level"], c["scale"], c["offset"], c["residual"], c["tol"]))
-    lines += ["", "## Suggested Calibrate values", "",
-              "scale = 1 / g; offset fraction = -b / (10 * g); offset mV = -1000 * b / g.", "",
-              "The renderer sends fraction * scale + offset. The measured voltage is g * [10 * fraction] + b.", ""]
-    trim = row["suggestedTrim"]
-    if trim:
-        lines += ["ES-8 out %d: Scale %.7f, Offset %+.3f mV." % (row["output"], trim["scale"], trim["offsetMv"]), "",
-                  "Enter these in the Calibrate page's output row. No trim is applied by this survey.", ""]
-        if not trim["withinBounds"]:
-            lines += ["These values are outside the Calibrate page's allowed range. Check the setup.", ""]
+        lines.append("| %g | %g | %g | %.6g | %.6g | %.6g | %s |" % (
+            c["level"], c["scale"], c["offset"], c["residual"], c["tol"], c["datasheetTol"], c["mode"]))
+    if mode == "check-trim":
+        lines += ["", "## Absolute trim check", "", "Owner trim used: %s" % _fmt(row.get("outputTrim")), "",
+                  "Each error is measured voltage minus nominal. No transfer gain or offset is removed.", "",
+                  "| nominal V | measured V | error V | tolerance V | pass |", "|---|---|---|---|---|"]
+        for c in row.get("trimChecks", []):
+            lines.append("| %s | %s | %s | %s | %s |" % tuple(_fmt(c[k]) for k in ("nominal", "measured", "error", "tolerance", "pass")))
     else:
-        lines += ["No measured trim suggestion is available.", ""]
-    lines += ["This calibrates the common plug-in, ES-8, cable and scope gain and offset together.",
+        lines += ["", "## Values to enter on Calibrate", "",
+                  "V+ = 5g + b; V- = -5g + b.", "",
+                  "Fit uses scale = 10 / (V+ - V-) and offset fraction = -(V+ + V-)/2 * scale / 10.",
+                  "Displayed Fit predictions use the printed V+ and V- rounded to three decimals.",
+                  "Equivalently, scale = 1 / g; offset fraction = -b / (10 * g); offset mV = -1000 * b / g.", "",
+                  "b comes from the 0 V reference, so typing these computed values centres the trim at 0 V.", ""]
+        trim = row["suggestedTrim"]
+        if trim:
+            lines += ["ES-8 out %d: type V+ %.3f V and V- %.3f V." % (row["output"], trim["vPlus"], trim["vMinus"]), "",
+                      "Choose Test +5 V / -5 V on the Calibrate row, enter V+ and V-, then press Fit and Apply.",
+                      "Fit will display Scale %.7f and Offset %+.3f mV. These are displays, not editable fields." % (
+                          trim["scale"], trim["offsetMv"]), ""]
+            if not trim["withinBounds"]:
+                lines += ["These values are outside the Calibrate page's 0.9-1.1 / +/-500 mV bounds. Check the setup.", ""]
+        else:
+            lines += ["No measured Calibrate suggestion is available.", ""]
+    lines += ["This measures the common plug-in, ES-8, cable and scope gain and offset together.",
               "A shared software scaling error cannot be distinguished here. Saturation is not corrected by trim.", ""]
     with open(os.path.join(out_dir, "survey.md"), "w") as f:
         f.write("\n".join(lines))
-    if table and trim:
-        mdpath, jpath = survey_table_paths(table)
-        try:
-            with open(jpath) as f:
-                rows = json.load(f)["outputs"]
-        except FileNotFoundError:
-            rows = []
-        merged = {int(r["output"]): r for r in rows}
-        merged[row["output"]] = row
-        rows = [merged[n] for n in sorted(merged)]
-        os.makedirs(os.path.dirname(jpath), exist_ok=True)
-        # JSON is the source of truth. Re-render the Markdown after replacing this output's row.
-        with open(jpath, "w") as f:
-            json.dump({"schema": 1, "outputs": rows}, f, indent=1)
-        lines = ["# ES-8 output survey table", "", "One latest passing measurement per output. No trim has been applied.", "",
-                 "| output | g | b V | u_b V | u_g | clip + V | clip - V | scale | offset mV | measured |",
-                 "|---|---|---|---|---|---|---|---|---|---|"]
-        for r in rows:
-            clips, t = r.get("clip_levels", {}), r["suggestedTrim"]
-            lines.append("| %d | %.7g | %.6g | %.6g | %.6g | %s | %s | %.7f | %+.3f | %s |" % (
-                r["output"], r["g"], r["b"], r["u_b"], r["u_g"], clips.get("positive"), clips.get("negative"),
-                t["scale"], t["offsetMv"], r.get("started")))
-        with open(mdpath, "w") as f:
-            f.write("\n".join(lines) + "\n")
+    # Preserve survey rows on failed setup or dry runs. A completed trim check records PASS or FAIL separately.
+    complete_check = mode == "check-trim" and bool(row.get("trimChecks")) and row["verdict"] in ("PASS", "FAIL") and not dry
+    if table and (row["suggestedTrim"] or complete_check):
+        merge_survey_table(table, row)
     return row
+
+
+def merge_survey_table(table, row):
+    mdpath, jpath = survey_table_paths(table)
+    try:
+        with open(jpath) as f:
+            rows = json.load(f)["outputs"]
+    except FileNotFoundError:
+        rows = []
+    # Older tables had survey rows only. Retain them and populate the Calibrate inputs from their stored g,b.
+    for old in rows:
+        old.setdefault("mode", "survey")
+        if old["mode"] == "survey":
+            old["suggestedTrim"] = suggest_trim(old)
+    merged = {(r["output"], r["mode"]): r for r in rows}
+    merged[(row["output"], row["mode"])] = row
+    rows = [merged[k] for k in sorted(merged)]
+    os.makedirs(os.path.dirname(jpath), exist_ok=True)
+    with open(jpath, "w") as f:
+        json.dump({"schema": 2, "outputs": rows}, f, indent=1)
+    lines = ["# ES-8 survey and trim-check table", "", "## Surveys", "",
+             "| output | g | b V | u_b V | u_g | clip + V | clip - V | V+ V | V- V | Fit scale | Fit offset mV | measured |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r["mode"] != "survey":
+            continue
+        clips, t = r.get("clip_levels", {}), r["suggestedTrim"]
+        lines.append("| %d | %.7g | %.6g | %.6g | %.6g | %s | %s | %.3f | %.3f | %.7f | %+.3f | %s |" % (
+            r["output"], r["g"], r["b"], r["u_b"], r["u_g"], clips.get("positive"), clips.get("negative"),
+            t["vPlus"], t["vMinus"], t["scale"], t["offsetMv"], r.get("started")))
+    lines += ["", "V+ = 5g + b; V- = -5g + b. b is the fine zero reading, so these inputs centre the trim at 0 V.",
+              "Enter V+ and V-, then Fit and Apply. Scale and offset are displays.", "", "## Trim checks", "",
+              "| output | result | nominal V: error V / tolerance V | owner trim | measured |", "|---|---|---|---|---|"]
+    for r in rows:
+        if r["mode"] != "check-trim":
+            continue
+        errors = "; ".join("%+g: %s / %s" % (c["nominal"], _fmt(c["error"]), _fmt(c["tolerance"])) for c in r["trimChecks"])
+        lines.append("| %d | %s | %s | %s | %s |" % (
+            r["output"], r["verdict"], errors, _fmt(r.get("outputTrim")), r.get("started")))
+    with open(mdpath, "w") as f:
+        f.write("\n".join(lines) + "\n")

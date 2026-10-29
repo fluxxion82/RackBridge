@@ -36,11 +36,11 @@ class Survey(unittest.TestCase):
                 if output == 7:
                     self.assertFalse(cfg["es5Enabled"])
             checks = [c for c in cases[1]["checks"] if c.get("consistency_reference")]
-            self.assertEqual([(c["expect"], c["scale"]) for c in checks], [(1.5, 0.2), (0.5, 0.05), (-0.5, 0.05)])
+            self.assertEqual([(c["expect"], c["scale"]) for c in checks], [(0.5, 0.05), (2.5, 0.5), (5.0, 1.0), (5.0, 5.0)])
             for c in cases[2]["checks"]:
                 if c["kind"] == "dc":
-                    self.assertEqual(c["scale"], 0.5)
-                    self.assertEqual(abs(c["offset"]), 8)
+                    self.assertEqual(c["scale"], 1.0)
+                    self.assertEqual(abs(c["offset"]), 8.5)
 
     def test_refusals(self):
         for argv in (("--survey", "0"), ("--survey", "9"), ("--survey", "2", "--ch2"),
@@ -83,14 +83,17 @@ class Survey(unittest.TestCase):
 
     def test_survey_pipeline_and_fixed_consistency_abort(self):
         from test_hil_run import FakeScope, FakeHost, script_for, args
-        for broken in (False, True):
+        for broken in ("pass", "fallback", "abort"):
             with tempfile.TemporaryDirectory() as tmp:
                 cases = hc.survey_cases(2)
                 levels = {"plus5": 4.747, "minus5": -4.803, "zero": -0.028,
                           "check1500": 1.4045, "checkplus500": 0.4495,
                           "checkminus500": -0.5055, "positive": 8.33, "negative": -7.76}
-                if broken:
-                    levels["checkplus500"] += 0.03
+                levels.update({k["at"]: 0.955 * k["expect"] - 0.028 for k in cases[1]["checks"] if k["kind"] == "dc"})
+                if broken == "fallback":
+                    levels["verify-1"] += 0.2
+                if broken == "abort":
+                    levels["verify-1"] += 0.6
                 log = []
                 scope = FakeScope(log, levels)
                 scripted = iter(cases)
@@ -99,15 +102,17 @@ class Survey(unittest.TestCase):
                                         cases, tmp, scope=scope,
                                         host_factory=lambda: FakeHost(log, script_for(next(scripted)), scope))
                 row = read_json(os.path.join(tmp, "survey.json"))
-                if broken:
+                if broken == "abort":
                     self.assertEqual(code, 4)
                     self.assertIn("CH1", row["abort"])
-                    self.assertIn("0.05 V/div offset -0.5", row["abort"])
+                    self.assertIn("1 V/div offset -5", row["abort"])
                     self.assertEqual(row["verdict"], "ABORTED")
                     self.assertFalse(os.path.exists(os.path.join(tmp, "table.json")))
                 else:
                     self.assertEqual(code, 0)
-                    self.assertTrue(row["verified"])
+                    self.assertEqual(row["verified"], broken == "pass")
+                    if broken == "fallback":
+                        self.assertEqual(row["unverified_scales"], [1.0])
                     self.assertEqual(row["clip_levels"], {"positive": 8.33, "negative": -7.76})
                     self.assertAlmostEqual(row["suggestedTrim"]["scale"], 1 / 0.955)
                     self.assertEqual(len(read_json(os.path.join(tmp, "table.json"))["outputs"]), 1)

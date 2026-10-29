@@ -47,6 +47,7 @@ def parse_args(argv):
     p.add_argument("--list", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--survey", type=int, choices=range(1, 9), metavar="OUT", help="survey ES-8 output 1-8 with CH1")
+    p.add_argument("--check-trim", action="store_true", help="with --survey, check the owner trim against nominal -5/0/+5 V")
     p.add_argument("--survey-table", help="merge a successful survey into PATH.md and PATH.json outside the repo")
     p.add_argument("--ch2", action="store_true", help="CH2 is patched to ES-8 out 2")
     p.add_argument("--tol-scale", type=float, default=1.0)
@@ -59,6 +60,8 @@ def parse_args(argv):
     args = p.parse_args(argv)
     if args.survey is not None and (args.ch2 or args.case is not None):
         p.error("--survey cannot be combined with --ch2 or --case")
+    if args.check_trim and args.survey is None:
+        p.error("--check-trim requires --survey")
     if args.survey_table and args.survey is None:
         p.error("--survey-table requires --survey")
     return args
@@ -170,17 +173,32 @@ def base_report(args, out):
             "host": {"rate": None, "block": None, "bufferFrames": None, "renderOrder": None},
             "scope": {"idn": None, "probe": {"1": None, "2": None}},
             "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run),
-                        "survey": getattr(args, "survey", None)},
+                        "survey": getattr(args, "survey", None), "checkTrim": getattr(args, "check_trim", False)},
             "transfers": {}, "summary": {}, "cases": [], "limitations": []}
+
+
+def reference_plan(report, cases):
+    plan = next((c["reference_plan"] for c in cases if "reference_plan" in c), None)
+    if plan:
+        report["referencePlan"] = plan
+        print("transfer consistency: %s; %d readings, about %g s" % (
+            "; ".join("CH%s %s V/div" % (ch, scales) for ch, scales in sorted(plan["scales"].items())),
+            plan["consistencyReadings"], plan["estimatedConsistencySeconds"]))
+
+
+def output_trim(case, cfg):
+    scale, offset = hil_cases.out_trim_n(cfg, case["survey_output"])
+    return {"scale": scale, "offset": offset, "offsetMv": 10000 * offset}
 
 
 def dry_run(args, cases, out):
     owner = hil_host.read_owner_config()
     report = base_report(args, out)
+    reference_plan(report, cases)
     report["host"].update({"rate": args.rate, "block": args.block, "bufferFrames": args.block})
     report["transfers"] = {str(ch): {"g": 1.0, "b": 0.0, "u_minus": 0.0, "u_plus": 0.0,
                                   "spread_minus": 0.0, "spread_plus": 0.0, "spread_zero": 0.0,
-                                  "u_b": 0.0, "u_g": 0.0, "verified": False}
+                                  "u_b": 0.0, "u_g": 0.0, "verified": False, "verified_scales": []}
                            for ch in ([1, 2] if args.ch2 else [1])}
     print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
     ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block, "transfers": report["transfers"]}
@@ -212,6 +230,8 @@ def dry_run(args, cases, out):
             reason = "dry run; needs --ch2"
         report["cases"].append({"name": case["name"], "group": case["group"], "status": status, "reason": reason,
                                 "durationS": 0.0, "rbHil": {}, "checks": []})
+        if case["name"] == "check-trim":
+            report["cases"][-1]["outputTrim"] = output_trim(case, cfg)
         if case.get("notes"):
             report["cases"][-1]["notes"] = case["notes"]
     report["finished"] = now_iso()
@@ -448,6 +468,11 @@ class CaseRunner:
         res["ready"] = {k: st["ready"].get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder")}
         res["checks"] = self.evaluate(case, st, code, ctx)
         self.save_data(case, st, cdir)
+        if case["name"] == "check-trim":
+            res["outputTrim"] = output_trim(case, cfg)
+            for c in res["checks"]:
+                if c["kind"] == "dc":
+                    self.log("trim %+.3f V: %s" % (c["expected"], c["note"]))
         if case["name"] == "transfer":
             for ch in ([1, 2] if self.args.ch2 else [1]):
                 refs, consistency = {}, []
@@ -571,6 +596,8 @@ class CaseRunner:
                      "tol": r["tol"], "pass": r["pass"], "note": r["note"]}
             if "scale" in k:
                 entry["scope"] = {"scale": k["scale"], "offset": k["offset"]}
+            if "bounds" in r:
+                entry["bounds"] = r["bounds"]
             if "parts" in r:
                 entry["parts"] = r["parts"]
             out.append(entry)
@@ -589,6 +616,7 @@ def real_run(args, cases, out, scope=None, host_factory=None):
     import hil_scope
     preflight(args)
     report = base_report(args, out)
+    reference_plan(report, cases)
     if scope is None:
         scope = hil_scope.Scope()
         try:
@@ -678,7 +706,7 @@ def main(argv=None):
         print("run.py: --survey-table must be outside the repo", file=sys.stderr)
         return EXIT_USAGE
     owner = hil_host.read_owner_config()
-    cases = hil_cases.survey_cases(args.survey) if args.survey else hil_cases.all_cases(args.ch2, owner)
+    cases = hil_cases.survey_cases(args.survey, check_trim=args.check_trim) if args.survey else hil_cases.all_cases(args.ch2, owner)
     sel = hil_cases.select(cases, args.case)
     if args.case and not sel:
         print("run.py: no case or group %r (have: %s)" % (args.case, ", ".join(c["name"] for c in cases)), file=sys.stderr)
@@ -696,6 +724,7 @@ def main(argv=None):
     # Every selected suite starts with probe, transfer and swing. Dry-run describes the same order.
     prerequisites = [c for c in cases if c["name"] in ("probe", "transfer", "swing")]
     sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer", "swing")]
+    sel = hil_cases.prepare_transfers(sel, args.ch2)
     if args.dry_run:
         return dry_run(args, sel, out)
     try:

@@ -1,7 +1,7 @@
 """Replay every original run6 check, preserving its actual scope settings and waveform samples.
 
 Run6 predates the new consistency references and narrow swing captures. For the purpose of checking the tighter
-formulas, verified=True is assumed here, never in production. This is not evidence that the new physical reference
+formulas, the original V/div settings are assumed verified here, never in production. This is not evidence that the new physical reference
 settings passed. The originals remain available in the owner's run6 scratch directory.
 """
 import gzip
@@ -22,7 +22,9 @@ class Replay(unittest.TestCase):
         refs = next(c['readings'] for c in fixture['cases'] if c['case']['name'] == 'transfer')
         by_label = {r['label']: r for r in refs}
         tr = hm.transfer(by_label['minus5'], by_label['plus5'], by_label['zero'])
-        tr['verified'] = True  # Replay assumption only; new physical consistency checks are tested separately.
+        tr['verified'] = True  # Replay assumptions only; physical consistency checks are tested separately.
+        tr['verified_scales'] = sorted({k['scale'] for c in fixture['cases'] for k in c['case']['checks']
+                                        if k['kind'] in ('dc', 'dc_rel', 'fit')})
         h = fixture['host']
         ctx = {'rate': h['rate'], 'buffer': h['bufferFrames'], 'render_order': h['renderOrder'], 'transfers': {'1': tr}}
         runner = run.CaseRunner(None, None, types.SimpleNamespace(), '/unused')

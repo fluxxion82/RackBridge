@@ -21,7 +21,7 @@ TRANSFER_REF_V = 5.0
 # The output swing the rig relies on (V). The owner's ES-8 out 1 stops at +8.33 V and -7.76 V (a 10 V level and the
 # -8.7 V table notes read there); a level beyond the swing is checked as a bound: past the swing, not past the level.
 ES8_SWING_V = 7.5
-ES8_SWING_CENTRE_V = 8.0  # 500 mV/div covers the guaranteed swing and the observed +/-8 V clipping levels
+ES8_SWING_CENTRE_V = 8.5  # 1 V/div spans about 4.7 to 12.3 V, including a healthy full 10 V output
 GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
 EDGE_HYSTERESIS = 0.5
 
@@ -104,24 +104,30 @@ def transfer(minus, plus, zero=None, k=1.0):
 
 
 def verify_transfer(tr, references):
-    """Verify fine settings against the transfer before enabling tighter evaluation. No --tol-scale here."""
+    """Verify only the demonstrated V/div settings. A datasheet-sized systematic error selects fallback."""
     checks = []
     for e, r in references:
         setting = "%g V at %g V/div offset %g V" % (e, r["scale"], r["offset"])
         v = reference_value(r, setting)
         expected = transferred(e, tr)
         tol = transfer_uncertainty(e, tr) + 0.04 * r["scale"] + 0.005 * abs(e)
+        datasheet = tol_dc_abs(r["scale"], r["offset"])
         residual = v - expected
+        if abs(residual) > datasheet:
+            raise ValueError("consistency %s: residual %.6g V exceeds datasheet tolerance %.6g V" % (setting, residual, datasheet))
+        verified = abs(residual) <= tol
         checks.append({"level": e, "scale": r["scale"], "offset": r["offset"], "measured": v,
-                       "expected": expected, "residual": residual, "tol": tol})
-        if abs(residual) > tol:
-            raise ValueError("consistency %s: residual %.6g V exceeds %.6g V" % (setting, residual, tol))
-    # All three fine reference settings must have passed on this channel.
-    needed = {(1.5, 0.2, -1.5), (0.5, 0.05, -0.5), (-0.5, 0.05, 0.5)}
-    got = {(r["level"], r["scale"], r["offset"]) for r in checks}
-    if not needed <= got:
-        raise ValueError("consistency references missing a required fine setting")
-    return dict(tr, consistency=checks, verified=True)
+                       "expected": expected, "residual": residual, "tol": tol, "datasheetTol": datasheet,
+                       "verified": verified, "mode": "verified" if verified else "datasheet"})
+    scales = {r["scale"] for r in checks}
+    verified = sorted(s for s in scales if all(r["verified"] for r in checks if r["scale"] == s))
+    return dict(tr, consistency=checks, verified_scales=verified,
+                unverified_scales=sorted(scales - set(verified)), verified=bool(checks) and len(verified) == len(scales))
+
+
+def scale_verified(tr, scale):
+    """A channel-wide flag cannot verify a V/div that was never measured."""
+    return tr is not None and scale in tr.get("verified_scales", [])
 
 
 def channel_transfer(ctx, ch):
@@ -143,11 +149,13 @@ def transfer_gain_uncertainty(tr, k=1.0):
 
 def tol_dc_abs_level(e, s, o, k=1.0, tr=None):
     """Datasheet tolerance until cross-setting verification passes, then use the verified transfer budget."""
-    if tr and tr.get("verified"):
-        scope = k * (0.04 * s + 0.005 * abs(e) + 0.1 * s + 0.002 + 0.01 * abs(o))
-    else:
-        scope = tol_dc_abs(s, o, k)
-    return scope + transfer_uncertainty(e, tr, k)
+    return scope_dc_tolerance(e, s, o, k, tr) + transfer_uncertainty(e, tr, k)
+
+
+def scope_dc_tolerance(e, s, o, k=1.0, tr=None):
+    if scale_verified(tr, s):
+        return k * (0.04 * s + 0.005 * abs(e) + 0.1 * s + 0.002 + 0.01 * abs(o))
+    return tol_dc_abs(s, o, k)
 
 
 def tol_slew(e, tb, k=1.0):
@@ -436,12 +444,22 @@ def _eval_dc(check, r, ctx):
     k = ctx.get("tol_scale", 1.0)
     s, o, nominal = check["scale"], check["offset"], check["expect"]
     tr = channel_transfer(ctx, check["ch"])
+    if check.get("absolute_nominal"):
+        # Check the trimmed physical voltage against nominal, without subtracting or dividing out its error.
+        tol = scope_dc_tolerance(nominal, s, o, k, tr)
+        mode = "verified" if scale_verified(tr, s) else "datasheet"
+        if r is None or r.get("invalid"):
+            return _res(None, None, nominal, tol, "no reading" if r is None else r["invalid"])
+        error = r["value"] - nominal
+        return _res(abs(error) <= tol, r["value"], nominal, tol,
+                    "error %+.6g V; %s tolerance %.6g V" % (error, mode, tol))
     e = transferred(nominal, tr)
     tol = tol_dc_abs_level(nominal, s, o, k, tr)
-    # Transfer references are collected before the line is known. Check against the wide probe range here;
-    # transfer() then enforces gain, offset, validity and the zero residual independently.
-    if check.get("transfer_reference") or check.get("consistency_reference"):
-        tol = tol_dc_abs(5.0, 0.0, k)
+    # Reference collection does not compare against nominal a second time: transfer()/verify_transfer() enforce
+    # fixed gain, offset, linearity and per-setting budgets after all reference readings are available.
+    reference = check.get("transfer_reference") or check.get("consistency_reference")
+    if reference:
+        tol = tol_dc_abs(s, o)
     if r is None:
         return _res(None, None, e, tol, "no reading")
     if r.get("invalid"):
@@ -459,11 +477,17 @@ def _eval_dc(check, r, ctx):
                 return _res(False, r.get("value"), e, tol, "out of window (%s)" % why)
         return _res(None, r.get("value"), e, tol, why)
     v = r["value"]
+    if reference:
+        return _res(True, v, e, tol, "reference collected; evaluated by fixed transfer guards")
     if abs(e) > ES8_SWING_V:
         sv = v if e > 0 else -v
-        ok = ES8_SWING_V - tol <= sv <= abs(e) + tol
-        return _res(ok, v, e, tol, "beyond the ES-8 swing: between %+.2f V and %+.2f V" % (
-            (ES8_SWING_V - tol) * (1 if e > 0 else -1), (abs(e) + tol) * (1 if e > 0 else -1)))
+        # The lower limit's uncertainty belongs to the guaranteed swing, not the larger requested level.
+        lower_tol = tol_dc_abs_level(ES8_SWING_V if e > 0 else -ES8_SWING_V, s, o, k, tr)
+        lower, upper = ES8_SWING_V - lower_tol, abs(e) + tol
+        result = _res(lower <= sv <= upper, v, e, tol,
+                      "beyond the ES-8 swing: magnitude between %.4f V and %.4f V" % (lower, upper))
+        result["bounds"] = {"lower": lower, "upper": upper, "lowerTol": lower_tol}
+        return result
     return _res(abs(v - e) <= tol, v, e, tol, "")
 
 
@@ -504,14 +528,16 @@ def _eval_fit(check, data, ctx):
     tr = channel_transfer(ctx, check["ch"])
     expected = (tr["g"] if tr else 1) * check["slope"]
     xs, ys = [], []
+    verified = scale_verified(tr, s)
     for label, x, _e in check["points"]:
         r = data.get(label)
         if r is None or r.get("invalid"):
             return _res(None, None, expected, None, "point %s: %s" % (label, "no reading" if r is None else r["invalid"]))
+        verified = verified and scale_verified(tr, r.get("scale", s))
         xs.append(x)
         ys.append(r["value"])
     slope, icpt, res = fit(xs, ys)
-    slope_fraction = TOL_LIN_SLOPE_VERIFIED if tr and tr.get("verified") else TOL_LIN_SLOPE
+    slope_fraction = TOL_LIN_SLOPE_VERIFIED if verified else TOL_LIN_SLOPE
     stol = slope_fraction * k * abs(expected) + transfer_gain_uncertainty(tr, k) * abs(check["slope"])
     rtol = tol_lin_residual(s, k)
     ok = abs(slope - expected) <= stol and res <= rtol

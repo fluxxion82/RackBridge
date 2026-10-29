@@ -104,7 +104,7 @@ def _r(x):
 
 def dc(cid, at, expect, mode="centred", scale=None, offset=None, ch=1, **kw):
     if abs(expect) > hm.ES8_SWING_V:
-        mode, scale = "fixed", 0.5
+        mode, scale = "fixed", 1.0
         offset = -hm.ES8_SWING_CENTRE_V if expect > 0 else hm.ES8_SWING_CENTRE_V
     elif mode == "centred":
         scale, offset = (0.5 if abs(expect) >= 2 else 1.0), _r(-expect)
@@ -225,25 +225,61 @@ def probe_case(ch2, cfg):
                  fatal=True, scope=scope)
 
 
-def transfer_case(ch2):
-    """Known CV references, independent of pitch scaling and of the owner's output trim."""
+def consistency_level(scale):
+    """A resolved CV reference with a supported offset at the selected V/div."""
+    return min(1.5, 10 * scale) if scale < 0.5 else (2.5 if scale == 0.5 else 5.0)
+
+
+def transfer_case(ch2, settings=None):
+    """Known CV references plus one consistency reading per required V/div on each channel."""
     channels = [1, 2] if ch2 else [1]
+    settings = settings if settings is not None else {ch: {0.02, 0.05, 0.2, 0.5, 1.0, 2.0} for ch in channels}
     slots = {ch: ("es8.out%d" % ch, "pm10", 0) for ch in channels}
-    tl = Timeline()
-    checks = []
-    points = [("minus5", -5, 0.5), ("zero", 0, 0.05), ("plus5", 5, 0.5),
-              ("check1500", 1.5, 0.2), ("checkplus500", 0.5, 0.05), ("checkminus500", -0.5, 0.05)]
-    for i, (label, volts, scale) in enumerate(points):
+    tl, checks = Timeline(), []
+    points = [("minus5", -5, 0.5, channels, "transfer_reference"),
+              ("zero", 0, 0.05, channels, "transfer_reference"),
+              ("plus5", 5, 0.5, channels, "transfer_reference")]
+    for scale in sorted({s for ss in settings.values() for s in ss}):
+        points.append(("verify-%g" % scale, consistency_level(scale), scale,
+                       [ch for ch in channels if scale in settings.get(ch, set())], "consistency_reference"))
+    for i, (label, volts, scale, used_channels, flag) in enumerate(points):
         t = 500 + 600 * i
-        for ch in channels:
+        for ch in used_channels:
             tl.param(t - 400, 4 + ch, 50 + 5 * volts)
             checks.append(dc("%s-ch%d" % (label, ch), label, volts, mode="fixed", scale=scale,
-                             offset=-volts, ch=ch, **{"transfer_reference" if i < 3 else "consistency_reference": True}))
+                             offset=-volts, ch=ch, **{flag: True}))
         tl.mark(t, label)
     config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
               "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
-    return _case("transfer", "sanity", cv_env(slots), tl, checks, params={4 + ch: 25 for ch in channels},
+    case = _case("transfer", "sanity", cv_env(slots), tl, checks, params={4 + ch: 25 for ch in channels},
                  config=config, fatal=True)
+    counts = {str(ch): len(settings.get(ch, [])) for ch in channels}
+    case["reference_plan"] = {"scales": {str(ch): sorted(settings.get(ch, [])) for ch in channels},
+                              "consistencyReadings": sum(counts.values()),
+                              "estimatedConsistencySeconds": 3 * sum(counts.values())}
+    return case
+
+
+def prepare_transfers(cases, ch2):
+    """Plan one independent reference for every selected DC/fit V/div, including the setup settings."""
+    settings = {ch: set() for ch in ([1, 2] if ch2 else [1])}
+    for case in cases:
+        if "ch2" in case["needs"] and not ch2:
+            continue
+        for check in case["checks"]:
+            if check["kind"] in ("dc", "dc_rel", "fit") and not check.get("consistency_reference"):
+                settings[check["ch"]].add(check["scale"])
+    out = []
+    for case in cases:
+        if case["name"] == "transfer":
+            planned = transfer_case(ch2, settings)
+            for key in ("envelope", "config", "survey_output", "check_trim"):
+                if key in case:
+                    planned[key] = case[key]
+            out.append(planned)
+        else:
+            out.append(case)
+    return out
 
 
 def swing_case(ch2=False):
@@ -260,7 +296,7 @@ def swing_case(ch2=False):
                  tl, checks, params={4 + ch: 50 for ch in channels}, config=config)
 
 
-def survey_cases(output):
+def survey_cases(output, check_trim=False):
     """One probe on one selected physical output. No voice, table, gate or timing cases."""
     if output not in range(1, 9):
         raise ValueError("survey output must be 1-8")
@@ -268,16 +304,27 @@ def survey_cases(output):
     probe = _case("probe", "sanity", cv_env({1: ("es8.out1", "pm10", 0)}), tl,
                   [dc("plus5-wide", "plus5", 5, mode="fixed", scale=5, offset=0, probe_guard=True)],
                   params={5: 75}, fatal=True)
-    cases = [probe, transfer_case(False), swing_case()]
+    if check_trim:
+        tl, checks = Timeline(), []
+        for t, label, percent, nominal in ((500, "trim-minus5", 0, -5), (1100, "trim-zero", 50, 0), (1700, "trim-plus5", 100, 5)):
+            tl.param(t - 400, 5, percent).mark(t, label)
+            checks.append(dc(label, label, nominal, mode="fixed", scale=0.05 if nominal == 0 else 0.5,
+                             offset=-nominal, absolute_nominal=True))
+        final = _case("check-trim", "sanity", cv_env({1: ("es8.out1", "pm5", 0)}), tl, checks,
+                      params={5: 50}, fatal=True)
+    else:
+        final = swing_case()
+    cases = [probe, transfer_case(False), final]
     for c in cases:
         c["envelope"]["cv"]["slots"][0]["port"] = "es8.out%d" % output
-        c["config"] = {"es8OutScale": {str(output - 1): 1.0}, "es8OutOffset": {str(output - 1): 0.0}}
+        c["config"] = {} if check_trim else {"es8OutScale": {str(output - 1): 1.0}, "es8OutOffset": {str(output - 1): 0.0}}
+        c["check_trim"] = check_trim
         # Out 7 carries ES-5 data when enabled. Release it in scratch only for this single-output survey.
         if output == 7:
             c["config"]["es5Enabled"] = False
         c["survey_output"] = output
-        c["fatal"] = True
-    return cases
+        c["fatal"] = c["name"] != "check-trim"
+    return prepare_transfers(cases, False)
 
 
 def out_trim_n(cfg, ch):
@@ -801,7 +848,7 @@ def all_cases(ch2, cfg):
     cases += poly_cases(ch2, cfg)
     cases += clock_cases(cfg)
     cases += ch2_cases(cfg)
-    return cases
+    return prepare_transfers(cases, ch2)
 
 
 GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2"]

@@ -107,9 +107,9 @@ def _numbers(reply, count):
     return values
 
 
-def _preamble(reply):
+def _preamble(reply, allow_empty=False):
     values = _numbers(reply, 10)
-    if values[4] <= 0 or values[2] <= 0 or not values[2].is_integer():
+    if values[4] <= 0 or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
         raise ValueError("invalid waveform point count or spacing")
     return values
 
@@ -459,15 +459,32 @@ class Scope:
             d.write(":WAV:STOP %d" % points)
             # Same ASCII decoding and backend-aware block reader as rigol_mcp.get_waveform, with query-specific
             # validation/retries. 12000 RAW samples fit the DS1000Z-E's 15625-point ASCII transfer limit.
-            pre = self._reply(d, ":WAV:PRE?", _preamble)
+            raw = mode == "RAW"
+            pre = self._reply(d, ":WAV:PRE?", lambda v: _preamble(v, allow_empty=raw))
+            empty_pre = None
+            if raw and pre[2] == 0:
+                # Valid RAW metadata with no samples is acquisition readiness, not malformed CSV. STOP alone
+                # can precede memory availability after RUN/timebase/depth changes. Do not rearm the stimulus.
+                empty_pre = pre
+                span = hm.DIVS_H * timebase if timebase is not None else pre[4] * points
+                if not self.wait_stop(span + 3.0):
+                    raise ScopeReplyError(":TRIG:STAT? did not reach STOP while waiting for zero-point RAW acquisition")
+                self.sleep(max(POLL_S, span))
+                pre = self._reply(d, ":WAV:PRE?", lambda v: _preamble(v, allow_empty=True))
+                if pre[2] == 0:
+                    raise ScopeReplyError(":WAV:PRE? RAW still has 0 points after waiting for STOP and acquisition completion; "
+                                          "need %d samples, no waveform read or coarse fallback; preamble %s" % (points, pre))
             volts = self._reply(d, ":WAV:DATA?", lambda v: _numbers(v, points),
                                 read=lambda: self.sc.get_driver(d).read_waveform_data(d))
             times = [pre[5] + (i - pre[6]) * pre[4] for i in range(len(volts))]
             s, o = self._chan.get(ch, (None, None))
-            return {"channel": "CHAN%d" % ch, "points": len(volts), "times_s": times, "voltages_v": volts,
+            result = {"channel": "CHAN%d" % ch, "points": len(volts), "times_s": times, "voltages_v": volts,
                     "time_increment_s": pre[4], "time_start_s": times[0], "time_end_s": times[-1],
                     "vmin_v": min(volts), "vmax_v": max(volts), "vmean_v": sum(volts) / len(volts),
                     "y_scale_v_per_div": s, "y_offset_v": o, "mode": mode, "preamble": pre}
+            if empty_pre is not None:
+                result.update(rawReadyRetries=1, initialEmptyPreamble=empty_pre)
+            return result
         wf = self._op(go)
         wf["invalid"] = None
         n = len(wf.get("voltages_v") or [])

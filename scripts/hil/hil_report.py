@@ -63,7 +63,7 @@ def write(out_dir, report):
     if jack:
         lines += ["CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % jack,
                   "ES-5 widths, dips, intervals and jitter are capture-relative. Mark-relative decoder latency is informational only; no latency verdict.", ""]
-        lines += ["ES-5 timing levels: %s. Minimum measured high %g V. RAW waveform points %d." % (
+        lines += ["ES-5 timing levels: %s. Minimum measured high %g V. RAW waveform points %d; clock-rate uses 1200-point NORM." % (
             _fmt((report.get("es5") or {}).get("levels") or "derived after sanity; not measured"), hm.ES5_MIN_HIGH_V, hm.ES5_POINTS), ""]
     for ch, tr in sorted((report.get("transfers") or {}).items()):
         lines += ["Transfer CH%s: g %.6g, b %+.6g V, u_minus %.6g V, u_plus %.6g V, "
@@ -244,7 +244,7 @@ def write_es5(out_dir, report, table=None):
         "High %s V; timing minimum %g V. The ES-5 hardware fixes the high level." % (_fmt(row["highV"]), hm.ES5_MIN_HIGH_V),
         "Low %s V; expected 0 V, tolerance %s V." % (_fmt(row["lowV"]), _fmt(row.get("lowTolerance"))), "",
         "Timing levels: %s. Edge and trigger thresholds use the measured midpoint. Hysteresis is 10 %% of the measured swing." % _fmt(row["levels"]),
-        "12000-point RAW waveforms. Width budget = 1/rate + 2 x actual point spacing + 10 us; must stay below 0.5 ms.", "",
+        "12000-point RAW waveforms; clock-rate uses 1200-point NORM. Width budget = 1/rate + 2 x actual point spacing + 10 us; must stay below 0.5 ms.", "",
         "Widths, dips, intervals and jitter use edges within a capture. Mark-relative decoder latency is informational only; no latency verdict.", ""]
     if row.get("abort"):
         lines += ["Aborted: " + row["abort"], ""]

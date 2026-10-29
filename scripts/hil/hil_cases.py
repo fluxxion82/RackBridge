@@ -819,6 +819,10 @@ def _es5_metadata(case, jack):
     for k in case["checks"]:
         if k["kind"] == "capture":
             k.update(points=hm.ES5_POINTS, es5_timing=True)
+            if case["name"] == "clock-rate":
+                # The ES-8 period/jitter path already uses screen samples. At 2 ms/div, screen spacing is 20 us,
+                # so even the 5 ms width check has a sub-0.1 ms budget without switching to RAW memory.
+                k.update(points=hm.POINTS, es5_timing=any("pulse_width" in ev for ev in k["eval"]))
     return case
 
 

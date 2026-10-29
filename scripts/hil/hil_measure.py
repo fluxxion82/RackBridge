@@ -581,7 +581,7 @@ def _es5_width_tol(check, ev_tol, dt, ctx):
     tol = ctx.get("tol_scale", 1.0) * (1 / (ctx.get("rate") or 44100) + 2 * dt + 10e-6)
     if tol >= ES5_MAX_WIDTH_TOL:
         return None, "ES-5 width budget %.6g s is too wide for 1 ms fault detection" % tol
-    return tol, "sample; actual RAW spacing %.6g s" % dt
+    return tol, "sample; actual point spacing %.6g s" % dt
 
 
 def _eval_es5_map(check, spec, times, volts, es, data, ctx, dt):
@@ -621,14 +621,15 @@ def _eval_capture_part(check, ev, data, ctx):
         return _res(None, None, None, None, "no waveform")
     t, v = wf["times_s"], wf["voltages_v"]
     if check.get("es5_timing"):
-        if len(t) < ES5_POINTS or len(t) != len(v):
-            return _res(None, None, None, None, "ES-5 timing requires a 12000-point RAW waveform")
+        required = check.get("points", ES5_POINTS)
+        if len(t) < required or len(t) != len(v):
+            return _res(None, None, None, None, "ES-5 timing requires a %d-point waveform" % required)
         intervals = [b - a for a, b in zip(t, t[1:])]
         if not all(math.isfinite(x) and x > 0 for x in intervals):
-            return _res(None, None, None, None, "invalid RAW waveform spacing")
+            return _res(None, None, None, None, "invalid waveform spacing")
         dt = max(intervals)
         if dt >= 0.00025:
-            return _res(None, None, None, None, "RAW spacing too coarse to resolve a 1 ms dip")
+            return _res(None, None, None, None, "waveform spacing too coarse to resolve a 1 ms dip")
         # The host and force command share CLOCK_MONOTONIC. Include USB uncertainty and 20 ms at each boundary
         # before treating silence as evidence that a pulse/dip is absent. Applies to map AND retrigger windows.
         if data.get("stimulusWindow"):

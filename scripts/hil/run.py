@@ -164,8 +164,9 @@ def describe(check, ctx):
             t["level"], ", free running" if check["free_running"] else "", _chan(check["ch"], check["scale"], check["offset"]))]
         if check.get("force_trigger"):
             out.append("    force trigger while gates are low; count the whole slot, including silence")
-        if check.get("es5_timing"):
-            out.append("    12000-point RAW capture; midpoint threshold, 10 % swing hysteresis and vertical window derived after sanity")
+        if "points" in check:
+            out.append("    %d-point %s capture; midpoint threshold, 10 %% swing hysteresis and vertical window derived after sanity" % (
+                check["points"], "NORM" if check["points"] == hm.POINTS else "RAW"))
         for ev in check["eval"]:
             out.append("    %s" % json.dumps(ev))
         return out
@@ -405,9 +406,12 @@ class CaseRunner:
         elif arm["state"] == "invalid":
             data["invalid"] = arm["why"]
         else:
-            if arm["state"] != "captured" and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
+            # An early STOP in a running-clock arm is not proof that RAW memory is ready at read time.
+            verify_stop = arm["state"] != "captured" or k.get("points", hm.POINTS) != hm.POINTS
+            if verify_stop and not self.scope.wait_stop(hm.DIVS_H * k["timebase"] + 3.0):
                 data["invalid"] = "no trigger before the read mark"
             else:
+                data["stopVerifiedAtRead"] = verify_stop
                 # The acquisition can outlast the read mark (the host holds there, the IO cycle runs on): the
                 # skip window ends when the scope stopped, not at the mark.
                 data["end_ns"] = max(data["read_ns"] or 0, self.now_ns())
@@ -675,7 +679,7 @@ class CaseRunner:
                      "tol": r["tol"], "pass": r["pass"], "note": r["note"]}
             if "scale" in k:
                 entry["scope"] = {"scale": k["scale"], "offset": k["offset"]}
-                if k.get("es5_timing"):
+                if case.get("es5_jack") and k["kind"] == "capture":
                     entry["scope"].update(points=k["points"], edgeLevel=k["edge_level"], hysteresis=k["hysteresis"],
                                           triggerLevel=k["trigger"]["level"])
             if "bounds" in r:

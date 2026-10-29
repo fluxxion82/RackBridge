@@ -50,8 +50,9 @@ class Precision(unittest.TestCase):
         for case in hc.es5_map_cases(1) + hc.es5_gate_cases(1):
             for c in case['checks']:
                 if c['kind'] == 'capture':
-                    self.assertEqual(c.get('points'), 12000)
-                    self.assertTrue(c.get('es5_timing'))
+                    clock = case['name'] == 'clock-rate'
+                    self.assertEqual(c.get('points'), 1200 if clock else 12000)
+                    self.assertEqual(c.get('es5_timing'), not clock or c['id'].startswith('width-'))
         c = hc.es5_map_cases(1)[1]['checks'][0]
         r = hm.evaluate(c, wave(c, [(0.15, 0.199)]), dict(CTX, tol_scale=100))
         self.assertIsNot(r['pass'], True)

@@ -1,6 +1,7 @@
 #pragma once
 // Host-side VST3 objects for rb_hil, copied from tests/vst3_smoke.cpp (HOST_UNKNOWN, Stream) plus bundle loading.
 // Objective-C++ / C++17, VST3 SDK headers only.
+#include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
@@ -11,7 +12,11 @@
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstddef>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -106,6 +111,120 @@ inline void unloadPlugin(Plugin& p) {
   if (p.leave) p.leave();
   if (p.bundle) CFRelease(p.bundle);
   p = Plugin{};
+}
+
+// Single producer (the block path), single consumer (main). Fixed capacity, no allocation after construction; a
+// full queue drops the record and counts it.
+template <typename T, size_t N>
+class Spsc {
+public:
+  bool push(const T& v) {
+    const size_t h = head_.load(std::memory_order_relaxed);
+    if (h - tail_.load(std::memory_order_acquire) >= N) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
+    buf_[h % N] = v;
+    head_.store(h + 1, std::memory_order_release);
+    return true;
+  }
+  bool pop(T& v) {
+    const size_t t = tail_.load(std::memory_order_relaxed);
+    if (t == head_.load(std::memory_order_acquire)) return false;
+    v = buf_[t % N];
+    tail_.store(t + 1, std::memory_order_release);
+    return true;
+  }
+  uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+private:
+  T buf_[N]{};
+  std::atomic<size_t> head_{0}, tail_{0};
+  std::atomic<uint64_t> dropped_{0};
+};
+
+// ---- CoreAudio, read only (rb_hil sets nothing on the device but its own IOProc's input-stream usage) ----
+
+template <typename T>
+OSStatus getProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, T& out,
+                 AudioObjectPropertyElement el = kAudioObjectPropertyElementMain) {
+  const AudioObjectPropertyAddress a{sel, scope, el};
+  UInt32 size = sizeof(T);
+  return AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, &out);
+}
+
+inline std::vector<AudioObjectID> objectList(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope) {
+  const AudioObjectPropertyAddress a{sel, scope, kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  std::vector<AudioObjectID> ids;
+  if (AudioObjectGetPropertyDataSize(obj, &a, 0, nullptr, &size) != noErr || size == 0) return ids;
+  ids.resize(size / sizeof(AudioObjectID));
+  if (AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, ids.data()) != noErr) ids.clear();
+  else ids.resize(size / sizeof(AudioObjectID));
+  return ids;
+}
+
+inline std::string deviceName(AudioObjectID id) {
+  CFStringRef s = nullptr;
+  if (getProp(id, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, s) != noErr || !s) return {};
+  char buf[512];
+  std::string r = CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8) ? std::string(buf) : std::string();
+  CFRelease(s);
+  return r;
+}
+
+inline uint32_t outputChannels(AudioDeviceID dev) {
+  const AudioObjectPropertyAddress a{kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(dev, &a, 0, nullptr, &size) != noErr || size < sizeof(AudioBufferList)) return 0;
+  std::vector<std::max_align_t> raw((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
+  auto* abl = reinterpret_cast<AudioBufferList*>(raw.data());
+  if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, abl) != noErr) return 0;
+  uint32_t n = 0;
+  for (UInt32 i = 0; i < abl->mNumberBuffers; ++i) n += abl->mBuffers[i].mNumberChannels;
+  return n;
+}
+
+struct Device { AudioDeviceID id = kAudioObjectUnknown; std::string name; };
+
+// The bridge's rule, copied from bridge/src/coreaudio_client.mm:131-140 (findDevice over listOutputDevices): among
+// the devices with output channels, in HAL order, an exact (case-insensitive) name wins over a substring.
+inline std::optional<Device> findDevice(const std::string& nameSubstring) {
+  std::vector<Device> devs;
+  for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal))
+    if (outputChannels(id) > 0) devs.push_back({id, deviceName(id)});
+  auto lowered = [](std::string s) {
+    for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  const std::string want = lowered(nameSubstring);
+  for (const auto& d : devs)
+    if (lowered(d.name) == want) return d;
+  for (const auto& d : devs)
+    if (lowered(d.name).find(want) != std::string::npos) return d;
+  return std::nullopt;
+}
+
+// Input streams off for this IOProc, read back and checked: copied from bridge/src/coreaudio_client.mm:354-376. An
+// IOProc with input on would make macOS ask for microphone access. Returns noErr when off (or no input streams).
+inline OSStatus disableInputStreams(AudioDeviceID dev, AudioDeviceIOProcID procId) {
+  const auto inStreams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+  if (inStreams.empty()) return noErr;
+  const AudioObjectPropertyAddress a{kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
+  const UInt32 size = UInt32(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + inStreams.size() * sizeof(UInt32));
+  std::vector<std::max_align_t> raw((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
+  auto* u = reinterpret_cast<AudioHardwareIOProcStreamUsage*>(raw.data());
+  u->mIOProc = reinterpret_cast<void*>(procId);
+  u->mNumberStreams = UInt32(inStreams.size());
+  for (UInt32 k = 0; k < u->mNumberStreams; ++k) u->mStreamIsOn[k] = 0;
+  OSStatus st = AudioObjectSetPropertyData(dev, &a, 0, nullptr, size, u);
+  if (st != noErr) return st;
+  std::vector<std::max_align_t> back(raw.size());
+  auto* r = reinterpret_cast<AudioHardwareIOProcStreamUsage*>(back.data());
+  r->mIOProc = reinterpret_cast<void*>(procId);
+  UInt32 backSize = size;
+  st = AudioObjectGetPropertyData(dev, &a, 0, nullptr, &backSize, r);
+  if (st == noErr && (backSize < offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) || r->mNumberStreams != u->mNumberStreams))
+    st = kAudioHardwareBadPropertySizeError;
+  for (UInt32 k = 0; st == noErr && k < r->mNumberStreams; ++k)
+    if (r->mStreamIsOn[k] != 0) st = kAudioHardwareUnspecifiedError;
+  return st;
 }
 
 }  // namespace rackbridge::hil

@@ -20,7 +20,7 @@ build() {
   clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -I "$SDK" -I . -I ../engine/include -I ../bridge/include -I ../engine/third_party \
     tests/hil/rb_hil.mm tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp ../bridge/src/config_store.cpp \
     "$SDK/pluginterfaces/base/funknown.cpp" "$SDK/pluginterfaces/base/coreiids.cpp" "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
-    -framework CoreFoundation -framework Foundation -o tests/build/rb_hil
+    -framework CoreFoundation -framework Foundation -framework CoreAudio -o tests/build/rb_hil
 }
 
 selftest() {

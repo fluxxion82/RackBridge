@@ -169,6 +169,40 @@ enum PortTable {
     }
   }
 
+  /// The background a Ports row gets, by what holds the port; the view maps each case to a colour.
+  enum Tint: Equatable {
+    case none, voice, clock, cv, test, reserved, other
+
+    /// The tints the legend names, in its order (every case but `none`).
+    static let legend: [Tint] = [.voice, .clock, .cv, .test, .reserved, .other]
+
+    var title: String {
+      switch self {
+      case .none: return "Free"
+      case .voice: return "Voice"
+      case .clock: return "Clock"
+      case .cv: return "CV"
+      case .test: return "Test level"
+      case .reserved: return "Reserved"
+      case .other: return "Other"
+      }
+    }
+  }
+
+  /// A Ports row's tint: reserved when it has a note, else by the holder's role (a role the editor does not
+  /// know is `other`), `none` when free. Whether the row is this instance's does not change it.
+  static func tint(for row: Listing) -> Tint {
+    if row.note != nil { return .reserved }
+    switch row.role {
+    case "": return row.holder.isEmpty ? .none : .other
+    case "voice": return .voice
+    case "clock": return .clock
+    case "cv": return .cv
+    case "calibrate": return .test
+    default: return .other
+    }
+  }
+
   /// Why `ref` cannot be held: the table's reason, else, with `es5Enabled` known, "ES-5 data" for ES-8 out 7
   /// while the ES-5 is on and "ES-5 disabled" for a gate while it is off; nil when it can.
   private static func reservation(for ref: PortRef, status: PortStatus, es5Enabled: Bool?) -> String? {

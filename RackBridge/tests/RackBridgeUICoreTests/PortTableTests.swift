@@ -160,4 +160,31 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(noSlot[0].holder, "?")
     XCTAssertFalse(noSlot[0].mine)
   }
+
+  /// The Ports page tints each row by what holds it; "mine" does not change the tint (the row is bold instead).
+  func testTintByHolder() {
+    func row(role: String = "", holder: String = "", note: String? = nil, mine: Bool = false) -> PortTable.Listing {
+      PortTable.Listing(id: "es8.out1", name: "ES-8 out 1", holder: holder, role: role, signal: "", note: note, mine: mine)
+    }
+    XCTAssertEqual(PortTable.tint(for: row()), .none)
+    XCTAssertEqual(PortTable.tint(for: row(role: "voice", holder: "Bass")), .voice)
+    XCTAssertEqual(PortTable.tint(for: row(role: "clock", holder: "Clock")), .clock)
+    XCTAssertEqual(PortTable.tint(for: row(role: "cv", holder: "Mod")), .cv)
+    XCTAssertEqual(PortTable.tint(for: row(role: "calibrate", holder: "Bass")), .test)
+    XCTAssertEqual(PortTable.tint(for: row(note: "ES-5 data")), .reserved)
+    XCTAssertEqual(PortTable.tint(for: row(note: "ES-5 disabled")), .reserved)
+    XCTAssertEqual(PortTable.tint(for: row(role: "triggers", holder: "Drums")), .other)
+    XCTAssertEqual(PortTable.tint(for: row(role: "voice", holder: "Bass", mine: true)), .voice)
+    XCTAssertEqual(PortTable.tint(for: row(role: "clock", holder: "Clock", mine: true)), .clock)
+    // From the listing itself: a free port, a reserved one and one held by this instance.
+    let rows = PortTable.listing(ports: [PortStatus(id: "es5.gate3", owner: PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "reset"))],
+                                 thisInstance: 1, es5Enabled: true)
+    XCTAssertEqual(rows.map(PortTable.tint(for:))[0], .none)
+    XCTAssertEqual(PortTable.tint(for: rows[6]), .reserved)
+    XCTAssertEqual(PortTable.tint(for: rows[10]), .clock)
+    XCTAssertTrue(rows[10].mine)
+    // The legend names every tint but none, in a fixed order.
+    XCTAssertEqual(PortTable.Tint.legend, [.voice, .clock, .cv, .test, .reserved, .other])
+    XCTAssertEqual(PortTable.Tint.legend.map(\.title), ["Voice", "Clock", "CV", "Test level", "Reserved", "Other"])
+  }
 }

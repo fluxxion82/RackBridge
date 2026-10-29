@@ -10,30 +10,78 @@ struct PortsView: View {
     let rows = PortTable.listing(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled)
     Form {
       Section {
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+        // No spacing between cells: each cell paints its part of the row's band, rounded at the row's ends.
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 2) {
           GridRow {
-            Text("Port"); Text("Held by"); Text("Role"); Text("Signal")
+            Text("Port").cell(.none, at: .first); Text("Held by").cell(.none)
+            Text("Role").cell(.none); Text("Signal").cell(.none, at: .last)
           }
           .font(.caption)
           .foregroundStyle(.secondary)
           ForEach(rows) { r in
+            let tint = PortTable.tint(for: r)
             GridRow {
-              Text(r.name).fontWeight(r.mine ? .semibold : .regular)
-              Text(r.note ?? r.holder).foregroundStyle(r.note == nil ? .primary : .secondary)
+              Text(r.name).fontWeight(r.mine ? .semibold : .regular).cell(tint, at: .first)
+              Text(r.note ?? r.holder).foregroundStyle(r.note == nil ? .primary : .secondary).cell(tint)
               Text(Choices.title(of: r.role, in: Choices.roles + [Choice(id: "calibrate", title: "Calibrate")]))
-              Text(r.signal)
+                .cell(tint)
+              Text(r.signal).cell(tint, at: .last)
             }
           }
         }
         .textSelection(.enabled)
+        HStack(spacing: 12) {
+          ForEach(PortTable.Tint.legend, id: \.self) { t in
+            HStack(spacing: 4) {
+              RoundedRectangle(cornerRadius: 3).fill(t.color).frame(width: 12, height: 12)
+              Text(t.title)
+            }
+          }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
       } header: {
         Text("Ports")
       } footer: {
-        Text("ES-8 outputs 1–8 and ES-5 gates 1–8 across every RackBridge instance in this process. Bold: held by this instance.")
+        Text("ES-8 outputs 1–8 and ES-5 gates 1–8 across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
     }
     .formStyle(.grouped)
+  }
+}
+
+extension PortTable.Tint {
+  /// System colours, which adapt to light and dark mode, kept faint so the text stays readable.
+  var color: Color {
+    switch self {
+    case .none: return .clear
+    case .voice: return Color.blue.opacity(0.18)
+    case .clock: return Color.orange.opacity(0.22)
+    case .cv: return Color.green.opacity(0.18)
+    case .test: return Color.purple.opacity(0.20)
+    case .reserved: return Color.gray.opacity(0.22)
+    case .other: return Color.teal.opacity(0.18)
+    }
+  }
+}
+
+/// Where a cell sits in its row: the first and last cells round the band's ends.
+private enum CellEdge { case first, middle, last }
+
+private extension View {
+  /// One cell of a tinted Ports row: padded, filling its column, painted with the row's tint.
+  func cell(_ tint: PortTable.Tint, at edge: CellEdge = .middle) -> some View {
+    let r: CGFloat = 4
+    return padding(.vertical, 2)
+      .padding(.leading, edge == .first ? 6 : 0)
+      .padding(.trailing, 12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        UnevenRoundedRectangle(topLeadingRadius: edge == .first ? r : 0, bottomLeadingRadius: edge == .first ? r : 0,
+                               bottomTrailingRadius: edge == .last ? r : 0, topTrailingRadius: edge == .last ? r : 0)
+          .fill(tint.color)
+      )
   }
 }

@@ -27,7 +27,7 @@ Expect `AU VALIDATION SUCCEEDED` (the one warning, "Preset name is not retained 
 scripts/check.sh --all
 ```
 
-runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under UBSan, ASan, TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test, then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
+runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under UBSan, ASan, TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test and the `rb_hil` self-test (the hardware test host of [docs/testing/hil-rig.md](docs/testing/hil-rig.md), no device), then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
 
 The VST3 smoke test loads the built bundle without a host or UI, checks the parameters (13 own parameters plus the wrapper's 130 MIDI CC parameters, 143 in all), renders 200 blocks with a playing transport, switches to an offline render and back twice the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
 
@@ -59,6 +59,7 @@ Its pure logic (snapshot decoding, the port table, status text, commands, and `E
 - [docs/testing/m1-trim-measurement.md](docs/testing/m1-trim-measurement.md): the scope procedure and record table for the timing trim and the jitter.
 - [docs/testing/m2-live-checklist.md](docs/testing/m2-live-checklist.md): the M2 plug-in inside Live 12 (the Voice and CV roles, several clocks, the Calibrate page and the output trim, gate timing, the AU).
 - [docs/testing/m2-output-trim.md](docs/testing/m2-output-trim.md): the DMM procedure and record table for the per-output trim of the ES-8's eight outputs.
+- [docs/testing/hil-rig.md](docs/testing/hil-rig.md): the hardware test rig: `rb_hil` and `scripts/hil/run.py` drive the installed VST3 without Live and read the ES-8 outputs on the scope, with one command and one report (`scripts/check.sh --hil` is its dry run).
 
 ## Design
 

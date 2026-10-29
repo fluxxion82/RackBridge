@@ -1,6 +1,7 @@
 # not tracked by request
 SilentWay_calibration/
 spikes/
+screenshots/
 
 # build products
 *.log

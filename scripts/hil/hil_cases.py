@@ -510,17 +510,19 @@ def cv_cases(cfg):
               for rng in hm.CV_RANGES for v in (0, 50, 100)]
     out.append(_case("cv-ranges", "cv", cv_env({1: ("es8.out1", "pm5", 0)}), tl, checks, params={5: 0}))
 
-    # cv-slew: 0to10, slewMs per full 10 V change: 250 ms over 0 -> 5 V (125 ms ramp, 100 ms 10-90 %), 1000 ms over
-    # 0 -> 10 V (800 ms), 0 (a step).
-    v5, v10, v0 = (hm.out_volts(hm.cv_fraction(x, "0to10"), sc, so) for x in (0.5, 1.0, 0.0))
+    # cv-slew: slewMs per full 10 V change: 250 ms over 0 -> 5 V in 0to10 (125 ms ramp, 100 ms 10-90 %), 1000 ms over
+    # -5 -> +5 V in pm10 (800 ms; a 10 V change inside the ES-8 swing, hm.ES8_SWING_V, where 0 -> 10 V is not), 0 (a
+    # step).
+    v5, v0 = (hm.out_volts(hm.cv_fraction(x, "0to10"), sc, so) for x in (0.5, 0.0))
+    vm5, vp5 = (hm.out_volts(hm.cv_fraction(x, "pm10"), sc, so) for x in (0.25, 0.75))
     tl = Timeline()
     tl.mark(500, "arm1")
     tl.param(600, 5, 50)
     tl.mark(1100, "read1")
-    tl.state(1200, cv_env({1: ("es8.out1", "0to10", 1000)}))
-    tl.param(1300, 5, 0)
+    tl.state(1200, cv_env({1: ("es8.out1", "pm10", 1000)}))
+    tl.param(1300, 5, 25)
     tl.mark(2100, "arm2")
-    tl.param(2200, 5, 100)
+    tl.param(2200, 5, 75)
     tl.mark(3500, "read2")
     tl.state(3600, cv_env({1: ("es8.out1", "0to10", 0)}))
     tl.param(3700, 5, 0)
@@ -529,8 +531,8 @@ def cv_cases(cfg):
     tl.mark(4400, "read3")
     checks = [capture("slew250", "arm1", "read1", 0.02, ("CHAN1", "POS", round((v0 + v5) / 2, 4)), 1.0, -(v0 + v5) / 2,
                       [{"rise_time": 0.1}]),
-              capture("slew1000", "arm2", "read2", 0.1, ("CHAN1", "POS", round((v0 + v10) / 2, 4)), 2.0, -(v0 + v10) / 2,
-                      [{"rise_time": 0.8}]),
+              capture("slew1000", "arm2", "read2", 0.1, ("CHAN1", "POS", round((vm5 + vp5) / 2, 4)), 2.0,
+                      -(vm5 + vp5) / 2, [{"rise_time": 0.8}]),
               capture("slew0", "arm3", "read3", 200e-6, ("CHAN1", "POS", round((v0 + v5) / 2, 4)), 1.0, -(v0 + v5) / 2,
                       [{"rise_max": 0.001}])]
     out.append(_case("cv-slew", "cv", cv_env({1: ("es8.out1", "0to10", 250)}), tl, checks, params={5: 0}))
@@ -857,7 +859,7 @@ def validate(cases, ch2):
                 exempt.append("%s/%s" % (n, k["id"]))
             elif pts:
                 for l, e in pts:
-                    m = hm.window_margin(e, k["scale"], k["offset"])
+                    m = hm.window_margin(e, k["scale"], k["offset"], gain=k["kind"] == "dc")
                     if m < 0:
                         problems.append("%s/%s: %s at %g V/div offset %g lacks the window margin by %.4f V"
                                         % (n, k["id"], l, k["scale"], k["offset"], -m))

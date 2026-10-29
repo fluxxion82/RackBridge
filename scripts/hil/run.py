@@ -123,7 +123,7 @@ def describe(check, ctx):
         s, o = check["scale"], check["offset"]
         extra = " (probe guard)" if check.get("probe_guard") else ""
         return ["%s at %s: %s, %s: expect %.4f V +- %.4f%s" % (check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE,
-                                                              check["expect"], hm.tol_dc_abs(s, o, tk), extra)]
+                                                              check["expect"], hm.tol_dc_abs_level(check["expect"], s, o, tk), extra)]
     if k == "dc_rel":
         s, o = check["scale"], check["offset"]
         return ["%s %s -> %s: %s, %s: expect delta %.4f V +- %.4f%s" % (
@@ -132,7 +132,7 @@ def describe(check, ctx):
     if k == "fit":
         return ["%s: fit over %d points at %s, slope %.3f +- %.0f %%, residual <= %.4f V" % (
             check["id"], len(check["points"]), _chan(check["ch"], check["scale"], check["offset"]), check["slope"],
-            hm.TOL_LIN_SLOPE * 100 * tk, hm.tol_lin_residual(check["scale"], tk))]
+            (hm.TOL_LIN_SLOPE + hm.ES8_GAIN_MARGIN) * 100 * tk, hm.tol_lin_residual(check["scale"], tk))]
     if k == "capture":
         t = check["trigger"]
         out = ["%s arm %s read %s: capture %s position %g s, trigger %s %s %.3g V%s, %s" % (
@@ -273,9 +273,18 @@ def foreign_readings(cases):
     return out
 
 
-def case_timeout_s(case):
+READING_S = 15   # the allowance for one DC reading (a channel change, the fresh-average wait, seven queries)
+
+
+def case_timeout_s(case, extra_readings=0):
+    """rb_hil's --timeout-s: the case, 60 s, 30 s per wait mark and 15 s per DC reading the case asks for (pitch-linear
+    reads 33 times at 11 marks, more than 30 s per mark allows)."""
     waits = sum(1 for e in case["timeline"] if e.get("wait"))
-    return int(case["duration_ms"] / 1000.0 + 60 + 30 * waits)
+    keys = set()
+    for k in case["checks"]:
+        for label, ch, s, o in reading_points(k):
+            keys.add(reading_key(case["name"], label, ch, s, o))
+    return int(case["duration_ms"] / 1000.0 + 60 + 30 * waits + READING_S * (len(keys) + extra_readings))
 
 
 class CaseRunner:
@@ -293,6 +302,9 @@ class CaseRunner:
         self.foreign = foreign or {}
         self.log = log
         self.first_ready = None
+
+    def _timeout_s(self, case):
+        return case_timeout_s(case, len(self.foreign.get(case["name"], [])))
 
     def _read(self, case, label, ch, s, o, settle=0.0, centred_expect=None):
         key = reading_key(case["name"], label, ch, s, o)
@@ -384,7 +396,7 @@ class CaseRunner:
             self.scope.hide(2)
         host = self.host_factory()
         host.start(path, hil_host.host_env(cdir),
-                   ["--ready-timeout-s", "15", "--timeout-s", str(case_timeout_s(case))], case_dir=cdir)
+                   ["--ready-timeout-s", "15", "--timeout-s", str(self._timeout_s(case))], case_dir=cdir)
         st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "ready": None, "done": None, "error": None}
         fatal = crash = None
         try:
@@ -416,6 +428,7 @@ class CaseRunner:
                "buffer": st["ready"].get("bufferFrames"), "render_order": st["ready"].get("renderOrder"), "cfg": cfg}
         res["ready"] = {k: st["ready"].get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder")}
         res["checks"] = self.evaluate(case, st, code, ctx)
+        self.save_data(case, st, cdir)
         res["status"] = case_status(res["checks"])
         if st["error"] and res["status"] == "pass":
             res["status"] = "error"
@@ -425,8 +438,19 @@ class CaseRunner:
             res["reason"] = "rb_hil exit %s%s" % (code, ": " + st["fault"] if st.get("fault") else "")
         return res
 
+    def save_data(self, case, st, cdir):
+        """<case_dir>/readings.json (every DC reading taken at this case's marks) and captures.json (each capture with
+        its waveforms), the evidence behind the checks."""
+        rd = [dict(r, key=list(k)) for k, r in self.readings.items() if k[0] == case["name"]]
+        for name, data in (("readings.json", rd), ("captures.json", st["captures"])):
+            try:
+                with open(os.path.join(cdir, name), "w") as f:
+                    json.dump(data, f)
+            except (OSError, TypeError, ValueError) as e:
+                self.log("   could not write %s: %s" % (name, e))
+
     def _drive(self, case, host, st):
-        deadline = time.monotonic() + case_timeout_s(case) + 30
+        deadline = time.monotonic() + self._timeout_s(case) + 30
         try:
             ev = host.wait_event("ready", timeout=20.0)
             if ev is None or ev["ev"] != "ready":

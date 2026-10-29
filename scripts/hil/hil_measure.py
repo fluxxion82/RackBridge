@@ -14,6 +14,12 @@ WINDOW_DIVS = 3.8     # usable half-window: a reading within 0.2 div of the edge
 DIVS_H = 12           # horizontal divisions
 POINTS = 1200         # NORM waveform points on the DS1000Z-E screen
 ES8_OFFSET_MARGIN = 0.040   # the untrimmed ES-8 output offset the plan allows (V)
+# The untrimmed ES-8 output gain error an absolute reading and the 1 V/oct slope allow (fraction of the level). The
+# owner's ES-8 out 1 measured 0.953 (+5 V reads 4.73 V, -5 V reads -4.82 V, every V/div) on 2026-10-28.
+ES8_GAIN_MARGIN = 0.05
+# The output swing the rig relies on (V). The owner's ES-8 out 1 stops at +8.33 V and -7.76 V (a 10 V level and the
+# -8.7 V table notes read there); a level beyond the swing is checked as a bound: past the swing, not past the level.
+ES8_SWING_V = 7.5
 GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
 EDGE_HYSTERESIS = 0.5
 
@@ -53,19 +59,28 @@ def tol_period(p, n, tb, k=1.0):
 
 
 def tol_jitter(rate, tb, k=1.0):
-    return k * (2.0 / rate + 2 * dt_of(tb))
+    """Max minus min interval: each interpolated edge is within one point of the true one, so each interval is within
+    2 dt and the spread of intervals within 4 dt."""
+    return k * (2.0 / rate + 4 * dt_of(tb))
+
+
+def tol_dc_abs_level(e, s, o, k=1.0):
+    """An absolute reading of level e: the scope's tolerance plus the untrimmed ES-8 gain."""
+    return tol_dc_abs(s, o, k) + k * ES8_GAIN_MARGIN * abs(e)
 
 
 def tol_slew(e, tb, k=1.0):
     return k * (0.05 * e + 2 * dt_of(tb))
 
 
-def window_margin(expect, s, o):
-    """How far the expected displayed value sits inside the usable window, less the margin rule's need.
+def window_margin(expect, s, o, gain=False):
+    """How far the expected displayed value sits inside the usable window, less the margin rule's need (with gain, the
+    untrimmed ES-8 gain too, as an absolute reading allows it).
 
     >= 0: a clipped `fixed` reading means the error exceeds the margin (a fail); < 0: a clip is `invalid`.
     """
-    return WINDOW_DIVS * s - abs(expect + o) - (tol_dc_abs(s, o) + ES8_OFFSET_MARGIN)
+    need = (tol_dc_abs_level(expect, s, o) if gain else tol_dc_abs(s, o)) + ES8_OFFSET_MARGIN
+    return WINDOW_DIVS * s - abs(expect + o) - need
 
 
 def offset_in_range(s, o):
@@ -339,7 +354,7 @@ def _timing_tol(ev_tol, tb, ctx):
 def _eval_dc(check, r, ctx):
     k = ctx.get("tol_scale", 1.0)
     s, o, e = check["scale"], check["offset"], check["expect"]
-    tol = tol_dc_abs(s, o, k)
+    tol = tol_dc_abs_level(e, s, o, k)
     if r is None:
         return _res(None, None, e, tol, "no reading")
     if r.get("invalid"):
@@ -349,14 +364,19 @@ def _eval_dc(check, r, ctx):
             if check.get("mode") == "centred" and fb is not None:
                 if fb.get("invalid"):
                     return _res(None, None, e, tol, "%s; 5 V/div reading %s" % (why, fb["invalid"]))
-                ftol = tol_dc_abs(5.0, 0.0, k)
+                ftol = tol_dc_abs_level(e, 5.0, 0.0, k)
                 if abs(fb["value"] - e) > ftol:
                     return _res(False, fb["value"], e, ftol, "%s; 5 V/div reads %.3f V" % (why, fb["value"]))
                 return _res(None, fb["value"], e, tol, "%s; 5 V/div reads %.3f V (within its tolerance)" % (why, fb["value"]))
-            if check.get("mode") == "fixed" and window_margin(e, s, o) >= 0:
+            if check.get("mode") == "fixed" and window_margin(e, s, o, gain=True) >= 0:
                 return _res(False, r.get("value"), e, tol, "out of window (%s)" % why)
         return _res(None, r.get("value"), e, tol, why)
     v = r["value"]
+    if abs(e) > ES8_SWING_V:
+        sv = v if e > 0 else -v
+        ok = ES8_SWING_V - tol <= sv <= abs(e) + tol
+        return _res(ok, v, e, tol, "beyond the ES-8 swing: between %+.2f V and %+.2f V" % (
+            (ES8_SWING_V - tol) * (1 if e > 0 else -1), (abs(e) + tol) * (1 if e > 0 else -1)))
     return _res(abs(v - e) <= tol, v, e, tol, "")
 
 
@@ -400,7 +420,7 @@ def _eval_fit(check, data, ctx):
         xs.append(x)
         ys.append(r["value"])
     slope, icpt, res = fit(xs, ys)
-    stol = TOL_LIN_SLOPE * k * check["slope"]
+    stol = (TOL_LIN_SLOPE + ES8_GAIN_MARGIN) * k * check["slope"]
     rtol = tol_lin_residual(s, k)
     ok = abs(slope - check["slope"]) <= stol and res <= rtol
     return _res(ok, {"slope": slope, "intercept": icpt, "residual": res}, check["slope"],

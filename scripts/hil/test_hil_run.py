@@ -282,6 +282,13 @@ class Runner(unittest.TestCase):
                 self.assertIs(by["cap"]["pass"], True, by["cap"])
                 self.assertIn("1 skip(s) outside", by["summary"]["note"])
 
+    def test_timeout_counts_readings(self):
+        cases = {c["name"]: c for c in hil_cases.all_cases(False, OWNER_LIKE)}
+        pl = cases["pitch-linear"]
+        waits = sum(1 for e in pl["timeline"] if e.get("wait"))
+        self.assertGreaterEqual(run.case_timeout_s(pl), pl["duration_ms"] / 1000.0 + 60 + 30 * waits + 15 * 33 - 1)
+        self.assertEqual(run.case_timeout_s(pl, 2) - run.case_timeout_s(pl), 30)
+
     def test_case_notes_reach_both_reports(self):
         case = mini_case()
         case["notes"] = "table x unusable (missing): the synthetic 1.35 V/oct table instead"
@@ -429,6 +436,50 @@ class Arm(unittest.TestCase):
         r = self.scope(dev).arm(0.02, 0.1, "CHAN1", "POS", 2.5)
         self.assertEqual(r["state"], "invalid")
         self.assertIn("clamped", r["why"])
+
+
+class MeasureDev:
+    """Answers :MEAS:ITEM? queries; records every write."""
+
+    def __init__(self, value="1.25"):
+        self.writes = []
+        self.value = value
+
+    def write(self, s):
+        self.writes.append(s)
+
+    def query(self, q):
+        if q.startswith(":MEAS:ITEM?"):
+            return self.value
+        raise AssertionError(q)
+
+
+class Measure(unittest.TestCase):
+    def scope(self, dev):
+        c = Clock()
+        s = hil_scope.Scope(sc=fake_sc(dev), sleep=c.sleep, clock=c)
+        s.dev = dev
+        s._chan[1] = s._asked[1] = (1.0, -1.25)
+        return s, c
+
+    def test_measure_does_not_register_the_item(self):
+        # ":MEAS:ITEM <item>,<ch>" makes every later :SYST:ERR? on the DS1202Z-E hang until a reconnect.
+        dev = MeasureDev()
+        s, _ = self.scope(dev)
+        self.assertEqual(s.measure(1, "VAVG"), 1.25)
+        self.assertEqual([w for w in dev.writes if w.startswith(":MEAS")], [])
+        self.assertIsNone(self.scope(MeasureDev("9.9E37"))[0].measure(1, "VMAX"))
+
+    def test_dc_restarts_the_average_then_waits(self):
+        dev = MeasureDev()
+        s, c = self.scope(dev)
+        t0 = c.t
+        r = s.dc(1)
+        self.assertEqual(dev.writes[:2], [":ACQ:TYPE NORM", ":ACQ:TYPE AVER"])
+        self.assertIsNone(r["invalid"], r)
+        self.assertEqual(r["value"], 1.25)
+        # The whole fresh-average wait comes after the restart.
+        self.assertGreaterEqual(c.t - t0, s.settle_time())
 
 
 class SettingsDev:

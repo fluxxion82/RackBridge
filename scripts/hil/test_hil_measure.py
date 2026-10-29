@@ -29,7 +29,8 @@ class Tolerances(unittest.TestCase):
         self.assertAlmostEqual(hm.tol_dc_rel(0.04167, 0.02), 0.00125 + 0.003, places=4)
         self.assertAlmostEqual(hm.tol_t_sample(RATE, 200e-6), 1 / RATE + 4e-6 + 10e-6, places=9)
         self.assertAlmostEqual(hm.tol_t_host(RATE, 512, 0.02), 512 / RATE + 0.0004, places=9)
-        self.assertAlmostEqual(hm.tol_jitter(RATE, 0.2), 2 / RATE + 0.004, places=9)
+        self.assertAlmostEqual(hm.tol_jitter(RATE, 0.2), 2 / RATE + 0.008, places=9)
+        self.assertAlmostEqual(hm.tol_dc_abs_level(-5.0, 1.0, -5.0), 0.432 + 0.25, places=6)
         self.assertAlmostEqual(hm.tol_dc_abs(1.0, 0.0, k=2.0), 2 * hm.tol_dc_abs(1.0, 0.0))
 
     def test_margin_rule(self):
@@ -192,7 +193,9 @@ class Evaluate(unittest.TestCase):
     def test_dc(self):
         c = {"kind": "dc", "id": "x", "ch": 1, "at": "a", "expect": 5.0, "mode": "centred", "scale": 1.0, "offset": -5.0}
         self.assertTrue(hm.evaluate(c, self.rd(5.1, 1.0, -5.0))["pass"])
-        self.assertFalse(hm.evaluate(c, self.rd(5.5, 1.0, -5.0))["pass"])
+        # The untrimmed ES-8 gain (5 % of the level) on top of the scope's 0.432 V.
+        self.assertTrue(hm.evaluate(c, self.rd(4.75, 1.0, -5.0))["pass"])
+        self.assertFalse(hm.evaluate(c, self.rd(5.8, 1.0, -5.0))["pass"])
         # A clipped centred reading: the 5 V/div fallback decides between fail and invalid.
         fb_far = self.rd(0.5, 5.0, 0.0)
         self.assertFalse(hm.evaluate(c, self.rd(None, 1.0, -5.0, "clipped", fallback=fb_far))["pass"])
@@ -202,6 +205,21 @@ class Evaluate(unittest.TestCase):
         self.assertFalse(hm.evaluate(f, self.rd(None, 0.05, 0.0, "clipped high"))["pass"])
         self.assertIsNone(hm.evaluate(f, self.rd(None, 0.05, 0.0, "offset clamped"))["pass"])
         self.assertIsNone(hm.evaluate(f, None)["pass"])
+
+    def test_dc_beyond_swing(self):
+        # A level past the ES-8 swing is a bound: past the swing, on the right side, not past the level.
+        c = {"kind": "dc", "id": "x", "ch": 1, "at": "a", "expect": -10.0, "mode": "centred", "scale": 1.0,
+             "offset": 10.0}
+        self.assertTrue(hm.evaluate(c, self.rd(-7.76, 1.0, 10.0))["pass"])
+        self.assertTrue(hm.evaluate(c, self.rd(-9.9, 1.0, 10.0))["pass"])
+        self.assertFalse(hm.evaluate(c, self.rd(-5.0, 1.0, 10.0))["pass"])   # a pm5 level: a range fault
+        self.assertFalse(hm.evaluate(c, self.rd(7.8, 1.0, 10.0))["pass"])    # the sign
+        c = dict(c, expect=10.0, offset=-10.0)
+        self.assertTrue(hm.evaluate(c, self.rd(8.33, 1.0, -10.0))["pass"])
+        self.assertFalse(hm.evaluate(c, self.rd(5.0, 1.0, -10.0))["pass"])
+        # At the swing and inside it, an ordinary absolute check.
+        c = dict(c, expect=7.0, offset=-7.0)
+        self.assertFalse(hm.evaluate(c, self.rd(7.9, 1.0, -7.0))["pass"])
 
     def test_dc_rel(self):
         c = {"kind": "dc_rel", "id": "r", "ch": 1, "a": "x", "b": "y", "expect_a": 0.0, "expect_delta": 0.0833,
@@ -221,7 +239,9 @@ class Evaluate(unittest.TestCase):
         c = {"kind": "fit", "id": "f", "ch": 1, "points": pts, "slope": 1.0, "scale": 2.0, "offset": 0.0}
         data = {p[0]: self.rd(p[1] * 1.01 + 0.02, 2.0, 0.0) for p in pts}
         self.assertTrue(hm.evaluate(c, data)["pass"])
-        data = {p[0]: self.rd(p[1] * 1.05, 2.0, 0.0) for p in pts}
+        data = {p[0]: self.rd(p[1] * 0.953, 2.0, 0.0) for p in pts}   # the untrimmed ES-8 gain
+        self.assertTrue(hm.evaluate(c, data)["pass"])
+        data = {p[0]: self.rd(p[1] * 1.1, 2.0, 0.0) for p in pts}
         self.assertFalse(hm.evaluate(c, data)["pass"])
         data["n0"] = None
         self.assertIsNone(hm.evaluate(c, data)["pass"])

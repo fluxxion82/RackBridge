@@ -259,12 +259,26 @@ class Scope:
         return DC_SETTLE_S + settle_s + 9 * hm.DIVS_H * DC_TIMEBASE
 
     def measure(self, ch, item):
-        v = float(self._op(lambda d: self.sc.measure(d, "CHAN%d" % ch, item)))
+        # The query alone, without rigol_mcp's ":MEAS:ITEM <item>,<ch>" register write: after that write every later
+        # :SYST:ERR? on the DS1202Z-E (00.06.03.SP1) hangs for the whole USB timeout until the session reconnects,
+        # which cost about 10 s per channel change and per arm.
+        v = float(self._op(lambda d: d.query(":MEAS:ITEM? %s,CHAN%d" % (item, ch))).strip())
         return None if abs(v) >= 9e37 else v
 
+    def restart_average(self):
+        """The DS1000Z-E average is a running one (each acquisition weighs 1/N once N are in), so a level that changed
+        under unchanged settings still shows about 0.875^9 = 30 % of the old level after nine acquisitions. Switching
+        the acquisition type off and back restarts it."""
+        def go(d):
+            d.write(":ACQ:TYPE NORM")
+            d.write(":ACQ:TYPE AVER")
+        self._op(go)
+        self._changed()
+
     def dc(self, ch, settle_s=0.0):
-        """Median of five VAVG readings 150 ms apart, after the fresh-average wait counted from the later of the last
-        scope change and this call (the stimulus changed before the mark that asks for the reading)."""
+        """Median of five VAVG readings 150 ms apart, after the average is restarted and the fresh-average wait (the
+        stimulus changed before the mark that asks for the reading)."""
+        self.restart_average()
         start = max(self._last_change, self.clock())
         wait = start + self.settle_time(settle_s) - self.clock()
         if wait > 0:

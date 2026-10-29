@@ -446,7 +446,9 @@ def _eval_capture_part(check, ev, data, ctx):
         high = "pulse_width" in ev
         w = ev["pulse_width"] if high else ev["low_width"]
         tol, mode = _timing_tol(ev.get("tol", "sample"), tb, ctx)
-        start = [i for i, (te, r) in enumerate(es) if r == high and te >= -dt]
+        # The pulse that triggered the capture starts at 0: our 2.5 V interpolation can put its edge up to a point
+        # early, and the scope's trigger comparator a fraction of a point more (clock-reset read -1.0 dt), so 2 dt.
+        start = [i for i, (te, r) in enumerate(es) if r == high and te >= -2 * dt]
         if not start or start[0] + 1 >= len(es):
             return _res(False, None, w, tol, "no complete %s pulse on screen (%d edges)" % ("high" if high else "low", len(es)))
         i = start[0]

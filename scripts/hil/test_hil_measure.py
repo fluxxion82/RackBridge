@@ -112,6 +112,19 @@ class Waveforms(unittest.TestCase):
         self.assertFalse(hm.evaluate(chk, data, {"rate": RATE, "render_order": "after-host"})["pass"])
         self.assertTrue(hm.evaluate(chk, data, {"rate": RATE, "buffer": 512, "render_order": "before-host"})["pass"])
 
+    def test_pulse_starting_a_point_before_the_trigger(self):
+        # clock-reset at 2 ms/div: the triggering edge interpolates to just over one point before t = 0.
+        tb = 0.002
+        dt = hm.dt_of(tb)
+        t = [-tb + i * dt for i in range(1200)]
+        v = [0.0 if x < -1.5 * dt else (2.6 if x < -0.5 * dt else (5.0 if x < 0.005 else 0.0)) for x in t]
+        es = hm.edges(t, v)
+        self.assertLess(es[0][0], -dt)
+        chk = {"kind": "capture", "ch": 1, "timebase": tb, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"pulse_width": 0.005, "tol": "sample"}]}
+        r = hm.evaluate(chk, {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}, {"rate": RATE, "render_order": "after-host"})
+        self.assertTrue(r["pass"], r)
+
     def test_ramp_rise_time(self):
         dur = int(0.125 * RATE)
         t, v = resample(lambda s: 0.0 if s < -dur // 2 else (5.0 if s >= dur // 2 else 5.0 * (s + dur // 2) / dur), 0.02)

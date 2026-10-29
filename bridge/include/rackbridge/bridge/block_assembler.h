@@ -46,7 +46,7 @@ public:
   // main (snapshot)
   uint32_t midiOverflow() const noexcept { return midiOverflow_.load(std::memory_order_relaxed); }   // events a block could not hold
   uint32_t overflow() const noexcept { return overflow_.load(std::memory_order_relaxed); }           // VoiceBlockOutput::overflow, summed
-  int activeVoices() const noexcept { return activeVoices_.load(std::memory_order_relaxed); }
+  int activeVoices() const noexcept { return activeVoices_.load(std::memory_order_relaxed); }      // sounding notes (1 in unison Mono), not pairs
 
 private:
   VoiceProducer voice_;

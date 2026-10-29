@@ -5,9 +5,13 @@
 namespace rackbridge::bridge {
 
 namespace {
-// The most commands one event may need (a bend on four voices, an all-off). The commands before the event loop
-// (a resync: 4 gate-offs + 1 mod re-send; or a pitch change: 4 re-sends) do not enter: the guard looks at the count.
+// The most commands one event may need: a bend on four voices, an all-off, a Poly note (pitch, gate, velocity). The
+// commands before the event loop (a resync: 4 gate-offs + 1 mod re-send; or a pitch change: 4 re-sends) do not
+// enter: the guard looks at the count. A unison Mono note needs a pitch and a gate per voice and one velocity.
 constexpr int kReserve = 4;
+int reserveFor(VoiceMode mode, int voices) noexcept RB_NONBLOCKING {
+  return mode == VoiceMode::Mono ? std::max(kReserve, 2 * voices + 1) : kReserve;
+}
 }
 
 Command VoiceProducer::stamped(const VoiceBlockInput& in, int offset, CommandType t, PortId port) const noexcept RB_NONBLOCKING {
@@ -62,17 +66,24 @@ void VoiceProducer::mod(VoiceBlockOutput& out, const VoiceBlockInput& in, int of
   emit(out, c);
 }
 
-void VoiceProducer::handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent& e) noexcept RB_NONBLOCKING {
-  switch (e.kind) {
-    case VoiceEvent::Kind::GateOn:
-      pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, false); velocity(out, in, offset, e.velocity); break;
-    case VoiceEvent::Kind::Retrigger:
-      pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, true); velocity(out, in, offset, e.velocity); break;
-    case VoiceEvent::Kind::PitchOnly:
-      pitch(out, in, offset, e.voice); break;
-    case VoiceEvent::Kind::GateOff:
-      gate(out, in, offset, e.voice, false, false); break;
+// One MIDI message's allocator events: pitch then gate per event, in event order, then the velocity once (a unison
+// Mono note emits one event per voice, all with the same velocity, and there is a single velocity port).
+void VoiceProducer::handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent* ev, int n) noexcept RB_NONBLOCKING {
+  int vel = -1;
+  for (int k = 0; k < n; ++k) {
+    const VoiceEvent& e = ev[k];
+    switch (e.kind) {
+      case VoiceEvent::Kind::GateOn:
+        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, false); vel = e.velocity; break;
+      case VoiceEvent::Kind::Retrigger:
+        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, true); vel = e.velocity; break;
+      case VoiceEvent::Kind::PitchOnly:
+        pitch(out, in, offset, e.voice); break;
+      case VoiceEvent::Kind::GateOff:
+        gate(out, in, offset, e.voice, false, false); break;
+    }
   }
+  if (vel >= 0) velocity(out, in, offset, uint8_t(vel));
 }
 
 // The settings name p as a Voice port: a voice's pitch or gate, the velocity or the mod port. Another role names none.
@@ -158,18 +169,17 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
   }
   if (!in.midi) return out;
   const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
+  const int reserve = reserveFor(s.mode, alloc_.voices());
   for (int i = 0; i < count; ++i) {
-    if (out.count > VoiceBlockOutput::kMaxCommands - kReserve) { out.overflow += count - i; break; }
+    if (out.count > VoiceBlockOutput::kMaxCommands - reserve) { out.overflow += count - i; break; }
     const MidiEvent& m = in.midi->events[size_t(i)];
     const uint8_t type = uint8_t(m.status & 0xf0);
     const uint8_t d1 = uint8_t(m.data1 & 0x7f), d2 = uint8_t(m.data2 & 0x7f);
     VoiceEvent ev[VoiceAllocator::kMaxEvents];
     if (type == 0x90 && d2 > 0) {
-      const int n = alloc_.noteOn(d1, d2, ev);
-      for (int k = 0; k < n; ++k) handle(out, in, m.offset, ev[k]);
+      handle(out, in, m.offset, ev, alloc_.noteOn(d1, d2, ev));
     } else if (type == 0x80 || type == 0x90) {
-      const int n = alloc_.noteOff(d1, ev);
-      for (int k = 0; k < n; ++k) handle(out, in, m.offset, ev[k]);
+      handle(out, in, m.offset, ev, alloc_.noteOff(d1, ev));
     } else if (type == 0xe0) {
       const int v14 = int(d1) | (int(d2) << 7);
       if (v14 == bend14_) continue;

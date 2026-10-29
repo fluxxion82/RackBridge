@@ -3,6 +3,7 @@
 namespace rackbridge {
 
 int VoiceAllocator::activeVoices() const noexcept RB_NONBLOCKING {
+  if (mode_ == VoiceMode::Mono) return v_[0].sounding ? 1 : 0;   // one note, however many pairs play it
   int n = 0;
   for (const Voice& v : v_) n += v.sounding ? 1 : 0;
   return n;
@@ -42,12 +43,15 @@ int VoiceAllocator::noteOn(uint8_t note, uint8_t velocity, VoiceEvent* out) noex
   if (mode_ == VoiceMode::Mono) {
     unhold(note);
     held_[size_t(nHeld_++)] = note;   // at most 128 distinct notes: never overflows
-    Voice& v = v_[0];
-    const VoiceEvent::Kind kind = !v.sounding ? VoiceEvent::Kind::GateOn
+    const VoiceEvent::Kind kind = !v_[0].sounding ? VoiceEvent::Kind::GateOn
                                  : (legato_ ? VoiceEvent::Kind::PitchOnly : VoiceEvent::Kind::Retrigger);
-    v.sounding = true; v.note = note; v.velocity = velocity; v.order = ++counter_;
-    out[0] = VoiceEvent{kind, 0, note, velocity};
-    return 1;
+    const uint64_t order = ++counter_;
+    for (int i = 0; i < n_; ++i) {    // unison: every pair takes the same note
+      Voice& v = v_[size_t(i)];
+      v.sounding = true; v.note = note; v.velocity = velocity; v.order = order;
+      out[i] = VoiceEvent{kind, uint8_t(i), note, velocity};
+    }
+    return n_;
   }
   for (int i = 0; i < n_; ++i) {                     // already sounding: retrigger that voice
     Voice& v = v_[size_t(i)];
@@ -77,17 +81,17 @@ int VoiceAllocator::noteOn(uint8_t note, uint8_t velocity, VoiceEvent* out) noex
 int VoiceAllocator::noteOff(uint8_t note, VoiceEvent* out) noexcept RB_NONBLOCKING {
   if (mode_ == VoiceMode::Mono) {
     unhold(note);
-    Voice& v = v_[0];
-    if (!v.sounding || v.note != note) return 0;
-    if (nHeld_ > 0) {
-      const uint8_t top = held_[size_t(nHeld_ - 1)];
-      v.note = top;
-      out[0] = VoiceEvent{legato_ ? VoiceEvent::Kind::PitchOnly : VoiceEvent::Kind::Retrigger, 0, top, v.velocity};
-      return 1;
+    if (!v_[0].sounding || v_[0].note != note) return 0;   // every pair mirrors voice 0
+    const bool back = nHeld_ > 0;
+    const uint8_t next = back ? held_[size_t(nHeld_ - 1)] : note;
+    const VoiceEvent::Kind kind = !back ? VoiceEvent::Kind::GateOff
+                                 : (legato_ ? VoiceEvent::Kind::PitchOnly : VoiceEvent::Kind::Retrigger);
+    for (int i = 0; i < n_; ++i) {
+      Voice& v = v_[size_t(i)];
+      if (back) v.note = next; else v.sounding = false;
+      out[i] = VoiceEvent{kind, uint8_t(i), next, v.velocity};
     }
-    v.sounding = false;
-    out[0] = VoiceEvent{VoiceEvent::Kind::GateOff, 0, note, v.velocity};
-    return 1;
+    return n_;
   }
   int n = 0;
   for (int i = 0; i < kMaxVoices; ++i) {

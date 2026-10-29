@@ -99,13 +99,13 @@ TEST_CASE("idle voices report note 60") {
   configure(a, 4, VoiceMode::Poly, false);
   for (int v = 0; v < 4; ++v) { CHECK(a.noteOf(v) == 60); CHECK_FALSE(a.sounding(v)); }
   VoiceAllocator m;
-  configure(m, 4, VoiceMode::Mono, false);
+  configure(m, 2, VoiceMode::Mono, false);
   on(m, 72);
-  CHECK(m.sounding(0)); CHECK(m.noteOf(0) == 72);
-  for (int v = 1; v < 4; ++v) { CHECK(m.noteOf(v) == 60); CHECK_FALSE(m.sounding(v)); }
+  for (int v = 0; v < 2; ++v) { CHECK(m.sounding(v)); CHECK(m.noteOf(v) == 72); }   // unison: both pairs
+  for (int v = 2; v < 4; ++v) { CHECK(m.noteOf(v) == 60); CHECK_FALSE(m.sounding(v)); }   // beyond Voices: idle
   VoiceEvent all[VoiceAllocator::kMaxEvents];
-  m.allOff(all);
-  CHECK(m.noteOf(0) == 72);                         // the release tail keeps its pitch
+  CHECK(m.allOff(all) == 2);
+  CHECK(m.noteOf(0) == 72); CHECK(m.noteOf(1) == 72);   // the release tail keeps its pitch
 }
 
 TEST_CASE("configure and allOff gate every sounding voice off, including voices beyond the new count") {
@@ -144,4 +144,99 @@ TEST_CASE("the voice count is clamped and events never exceed kMaxEvents") {
   auto e = off(a, 127);
   CHECK(e.size() <= size_t(VoiceAllocator::kMaxEvents));
   REQUIRE(e.size() == 1); CHECK(e[0].note == 126);
+}
+
+namespace {
+// Every event of a unison Mono call: one per voice 0..n-1, in voice order, all of one kind, note and velocity.
+void checkUnison(const std::vector<VoiceEvent>& e, int n, Kind kind, int note, int vel) {
+  REQUIRE(e.size() == size_t(n));
+  for (int v = 0; v < n; ++v) {
+    CHECK(e[size_t(v)].voice == v);
+    CHECK(e[size_t(v)].kind == kind);
+    CHECK(e[size_t(v)].note == note);
+    CHECK(e[size_t(v)].velocity == vel);
+  }
+}
+}  // namespace
+
+TEST_CASE("mono unison: two voices gate on together with the same note and gate off together") {
+  VoiceAllocator a;
+  configure(a, 2, VoiceMode::Mono, false);
+  checkUnison(on(a, 67, 80), 2, Kind::GateOn, 67, 80);
+  CHECK(a.activeVoices() == 1);                     // one sounding note, not two pairs
+  CHECK(a.sounding(0)); CHECK(a.sounding(1));
+  CHECK_FALSE(a.sounding(2));
+  CHECK(off(a, 61).empty());                        // not held: nothing on either pair
+  checkUnison(off(a, 67), 2, Kind::GateOff, 67, 80);
+  CHECK(a.activeVoices() == 0);
+  CHECK_FALSE(a.sounding(0)); CHECK_FALSE(a.sounding(1));
+}
+
+TEST_CASE("mono unison: retrigger and the return to a held note cover every pair") {
+  VoiceAllocator a;
+  configure(a, 3, VoiceMode::Mono, false);
+  checkUnison(on(a, 60, 100), 3, Kind::GateOn, 60, 100);
+  checkUnison(on(a, 64, 90), 3, Kind::Retrigger, 64, 90);
+  checkUnison(off(a, 64), 3, Kind::Retrigger, 60, 90);   // back to the still-held 60, the last velocity kept
+  for (int v = 0; v < 3; ++v) CHECK(a.noteOf(v) == 60);
+  checkUnison(off(a, 60), 3, Kind::GateOff, 60, 90);
+  CHECK(a.activeVoices() == 0);
+}
+
+TEST_CASE("mono unison legato: pitch changes reach every pair without a gate edge") {
+  VoiceAllocator a;
+  configure(a, 2, VoiceMode::Mono, true);
+  checkUnison(on(a, 60, 100), 2, Kind::GateOn, 60, 100);
+  checkUnison(on(a, 67, 70), 2, Kind::PitchOnly, 67, 70);
+  checkUnison(off(a, 67), 2, Kind::PitchOnly, 60, 70);
+  checkUnison(off(a, 60), 2, Kind::GateOff, 60, 70);
+}
+
+TEST_CASE("mono unison on four voices fills kMaxEvents on every call") {
+  VoiceAllocator a;
+  configure(a, 4, VoiceMode::Mono, false);
+  checkUnison(on(a, 48), 4, Kind::GateOn, 48, 100);
+  checkUnison(on(a, 50), 4, Kind::Retrigger, 50, 100);
+  CHECK(on(a, 52).size() == size_t(VoiceAllocator::kMaxEvents));
+  VoiceEvent all[VoiceAllocator::kMaxEvents];
+  CHECK(a.allOff(all) == VoiceAllocator::kMaxEvents);
+  for (int v = 0; v < 4; ++v) { CHECK(all[v].voice == v); CHECK(all[v].kind == Kind::GateOff); CHECK(all[v].note == 52); }
+  CHECK(off(a, 52).empty());                        // allOff cleared the held stack
+}
+
+TEST_CASE("mono with one voice still plays voice 0 alone") {
+  VoiceAllocator a;
+  configure(a, 1, VoiceMode::Mono, false);
+  checkUnison(on(a, 60), 1, Kind::GateOn, 60, 100);
+  checkUnison(on(a, 62, 90), 1, Kind::Retrigger, 62, 90);
+  CHECK_FALSE(a.sounding(1)); CHECK(a.noteOf(1) == 60);
+  checkUnison(off(a, 62), 1, Kind::Retrigger, 60, 90);
+  checkUnison(off(a, 60), 1, Kind::GateOff, 60, 90);
+}
+
+TEST_CASE("switching Poly and Mono with held notes releases every pair and forgets the held notes") {
+  VoiceAllocator a;
+  configure(a, 2, VoiceMode::Poly, false);
+  on(a, 60); on(a, 64);
+  auto e = configure(a, 2, VoiceMode::Mono, false);
+  REQUIRE(e.size() == 2);
+  CHECK(e[0].kind == Kind::GateOff); CHECK(e[0].voice == 0); CHECK(e[0].note == 60);
+  CHECK(e[1].kind == Kind::GateOff); CHECK(e[1].voice == 1); CHECK(e[1].note == 64);
+  CHECK(a.activeVoices() == 0);
+  CHECK(off(a, 60).empty());                        // the Poly notes are not Mono's held notes
+  checkUnison(on(a, 67), 2, Kind::GateOn, 67, 100);  // a fresh start, no retrigger
+  on(a, 69);
+  e = configure(a, 3, VoiceMode::Mono, false);      // more voices while two pairs sound: both off
+  REQUIRE(e.size() == 2);
+  for (int v = 0; v < 2; ++v) { CHECK(e[size_t(v)].kind == Kind::GateOff); CHECK(e[size_t(v)].voice == v); CHECK(e[size_t(v)].note == 69); }
+  CHECK(off(a, 69).empty());                        // the held stack went with them
+  checkUnison(on(a, 72), 3, Kind::GateOn, 72, 100);
+  e = configure(a, 3, VoiceMode::Poly, false);
+  REQUIRE(e.size() == 3);
+  for (int v = 0; v < 3; ++v) { CHECK(e[size_t(v)].kind == Kind::GateOff); CHECK(e[size_t(v)].voice == v); CHECK(e[size_t(v)].note == 72); }
+  CHECK(a.activeVoices() == 0);
+  CHECK(off(a, 72).empty());
+  e = on(a, 74);                                    // Poly again: one voice per note
+  REQUIRE(e.size() == 1); CHECK(e[0].kind == Kind::GateOn); CHECK(e[0].voice == 0);
+  CHECK(a.activeVoices() == 1);
 }

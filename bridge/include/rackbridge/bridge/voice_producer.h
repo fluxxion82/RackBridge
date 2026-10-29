@@ -24,16 +24,21 @@
 //     levels), so a cleared value still needs its command. Role != Voice: that, and nothing else.
 //  3. Octave, fine or bend range changed since the last block: every voice's pitch is re-sent at offset 0.
 //  4. Every MIDI event, in order, at cycleOffset + its offset:
-//     - note on (velocity > 0): the allocator's event -> pitch SetCv (kSetCvRaw with a table) then SetGate 1
-//       (kSetGateRetrigger for Retrigger), then the velocity SetCv (GateOn/Retrigger); PitchOnly: pitch alone;
-//     - note off, or note on with velocity 0: GateOff -> SetGate 0; a mono return to a held note: as its kind says;
+//     - note on (velocity > 0): each of the allocator's events -> pitch SetCv (kSetCvRaw with a table) then SetGate 1
+//       (kSetGateRetrigger for Retrigger); PitchOnly: pitch alone; then one velocity SetCv when any was GateOn or
+//       Retrigger. Mono with Voices > 1 is unison: the allocator emits one event per voice, so every pair's pitch
+//       (through its own table) and gate move together, and the velocity is still sent once;
+//     - note off, or note on with velocity 0: GateOff -> SetGate 0 (every pair in Mono); a mono return to a held
+//       note: as its kind says;
 //     - pitch bend: bendSemitones = (value - 8192) / 8192 * bendRange; the pitch of every voice is re-sent;
 //     - CC1 (modSource ModWheel) or channel aftertouch (modSource Aftertouch): SetCv modCv() on the mod port;
 //     - CC120, CC123: SetGate 0 for every sounding voice (on ports the settings name, as in 2.), the allocator
 //       forgets everything;
 //     - anything else is ignored (the channel too).
-//  5. Before each event, a block that already holds more than kMaxCommands - 4 commands stops: the remaining events
-//     are dropped and counted in overflow (the notes they carried are lost; the editor shows the count).
+//  5. Before each event, a block that already holds more than kMaxCommands - reserve commands stops: the remaining
+//     events are dropped and counted in overflow (the notes they carried are lost; the editor shows the count). The
+//     reserve is the most one event may need, so no event is cut in half: 4 in Poly, 2 * Voices + 1 in Mono (at
+//     least 4: a unison note is a pitch and a gate per voice plus one velocity, 9 on four voices).
 // Pitch is pushed before the gate so the renderer applies it first at the same sample (its pending list is sorted
 // stably by due sample). A voice without a pitch or gate port skips that command.
 #include <array>
@@ -89,6 +94,7 @@ void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING;
 class VoiceProducer {
 public:
   VoiceBlockOutput process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;
+  // Sounding notes, not pairs: 1 in Mono while a note sounds, even when Voices > 1 plays it on every pair (unison).
   int activeVoices() const noexcept RB_NONBLOCKING { return alloc_.activeVoices(); }
 
 private:
@@ -98,7 +104,7 @@ private:
   void gate(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int voice, bool on, bool retrigger) noexcept RB_NONBLOCKING;
   void velocity(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t vel) noexcept RB_NONBLOCKING;
   void mod(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t value) noexcept RB_NONBLOCKING;
-  void handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent& e) noexcept RB_NONBLOCKING;
+  void handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent* ev, int n) noexcept RB_NONBLOCKING;
   void gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING;
   static bool names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING;   // a Voice port of these settings
   void forget() noexcept RB_NONBLOCKING;   // no commands: nothing is remembered (see 1. above)

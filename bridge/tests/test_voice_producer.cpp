@@ -572,3 +572,112 @@ TEST_CASE("voice producer: a grow that keeps the gate port lowers the gate under
   CHECK(o.commands[0].port == out(6));
   CHECK(q.activeVoices() == 0);
 }
+
+TEST_CASE("voice producer: mono with two voices plays both pairs in unison; the note off lowers both gates") {
+  VoiceProducer p;
+  const RoleSettings s = voiceSettings(2, VoiceMode::Mono);
+  const MidiBlock m = block({noteOn(10, 72, 100)});
+  VoiceBlockInput in = input(s, m);
+  VoiceBlockOutput o = p.process(in);
+  REQUIRE(o.count == 6);   // the resync's mod value; pitch 1, gate 1, pitch 2, gate 2; one velocity
+  CHECK(o.commands[1].type == CommandType::SetCv);
+  CHECK(o.commands[1].port == out(1));
+  CHECK(o.commands[1].value == doctest::Approx(0.1f));
+  CHECK(o.commands[2].type == CommandType::SetGate);
+  CHECK(o.commands[2].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[2].value == 1.f);
+  CHECK(o.commands[2].flags == 0);
+  CHECK(o.commands[3].type == CommandType::SetCv);
+  CHECK(o.commands[3].port == out(2));
+  CHECK(o.commands[3].value == doctest::Approx(0.1f));   // the same note on the second pair
+  CHECK(o.commands[4].type == CommandType::SetGate);
+  CHECK(o.commands[4].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[4].value == 1.f);
+  CHECK(o.commands[5].type == CommandType::SetCv);
+  CHECK(o.commands[5].port == out(5));
+  CHECK(o.commands[5].value == doctest::Approx(100.f / 127.f * 0.5f));
+  for (int i = 1; i < o.count; ++i) CHECK(o.commands[i].cycleOffset == 266);
+  CHECK(p.activeVoices() == 1);   // sounding notes, not pairs
+
+  const MidiBlock none;
+  in.midi = &none;
+  in.octave = 1;                  // octave moves both pairs: note 84 on each
+  o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].port == out(1));
+  CHECK(o.commands[0].value == doctest::Approx(0.2f));
+  CHECK(o.commands[1].port == out(2));
+  CHECK(o.commands[1].value == doctest::Approx(0.2f));
+
+  const MidiBlock offBlock = block({noteOff(30, 72)});
+  in.midi = &offBlock;
+  o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].type == CommandType::SetGate);
+  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].value == 0.f);
+  CHECK(o.commands[1].type == CommandType::SetGate);
+  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[1].value == 0.f);
+  CHECK(o.commands[1].cycleOffset == 286);
+  CHECK(p.activeVoices() == 0);
+}
+
+TEST_CASE("voice producer: mono unison retriggers both gates, legato moves both pitches, CC123 lowers both gates") {
+  VoiceProducer p;
+  const RoleSettings s = voiceSettings(2, VoiceMode::Mono);
+  const MidiBlock m = block({noteOn(0, 60, 100), noteOn(10, 64, 90)});
+  VoiceBlockInput in = input(s, m);
+  VoiceBlockOutput o = p.process(in);
+  REQUIRE(o.count == 11);   // the resync's mod value; on: 5; retrigger: 5
+  CHECK(o.commands[6].port == out(1));
+  CHECK(o.commands[6].value == doctest::Approx(linearPitch(64.0)));
+  CHECK(o.commands[7].type == CommandType::SetGate);
+  CHECK(o.commands[7].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[7].flags == kSetGateRetrigger);
+  CHECK(o.commands[8].port == out(2));
+  CHECK(o.commands[8].value == o.commands[6].value);
+  CHECK(o.commands[9].type == CommandType::SetGate);
+  CHECK(o.commands[9].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[9].flags == kSetGateRetrigger);
+  CHECK(o.commands[10].port == out(5));
+  CHECK(o.commands[10].value == doctest::Approx(90.f / 127.f * 0.5f));
+  const MidiBlock panic = block({cc(5, 123, 0)});
+  in.midi = &panic;
+  o = p.process(in);
+  REQUIRE(o.count == 2);
+  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].value == 0.f);
+  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[1].value == 0.f);
+  CHECK(p.activeVoices() == 0);
+
+  VoiceProducer q;
+  const RoleSettings l = voiceSettings(2, VoiceMode::Mono, true);
+  const MidiBlock lm = block({noteOn(0, 60, 100), noteOn(10, 67, 90), noteOff(20, 67)});
+  o = q.process(input(l, lm));
+  REQUIRE(o.count == 10);   // the resync's mod value; on: 5; pitch only on both pairs, twice
+  CHECK(o.commands[6].port == out(1));
+  CHECK(o.commands[7].port == out(2));
+  CHECK(o.commands[7].value == o.commands[6].value);
+  CHECK(o.commands[8].port == out(1));
+  CHECK(o.commands[8].value == 0.f);   // back to 60
+  CHECK(o.commands[9].port == out(2));
+  CHECK(o.commands[9].value == 0.f);
+  CHECK(q.activeVoices() == 1);
+}
+
+TEST_CASE("voice producer: mono unison on four voices keeps a whole note-on's commands in reserve") {
+  VoiceProducer p;
+  const RoleSettings s = voiceSettings(4, VoiceMode::Mono);
+  MidiBlock m;
+  for (int i = 0; i < 6; ++i) m.events[size_t(m.count++)] = noteOn(i, 40 + i, 100);   // nine commands each
+  m.events[size_t(m.count++)] = cc(10, 1, 20);                                           // one
+  m.events[size_t(m.count++)] = noteOn(20, 70, 100);
+  const VoiceBlockOutput o = p.process(input(s, m));
+  CHECK(o.count == 56);      // 1 + 6 * 9 + 1: more than 64 - 9, so the last note-on is dropped whole (a reserve of 4
+  CHECK(o.overflow == 1);    // would have let it in and cut it after 8 of its 9 commands)
+  CHECK(o.commands[55].type == CommandType::SetCv);
+  CHECK(o.commands[55].port == out(6));
+  CHECK(o.commands[54].port == out(5));   // the sixth note's velocity closes it
+}

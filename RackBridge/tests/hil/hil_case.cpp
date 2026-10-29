@@ -1,5 +1,8 @@
 #include "hil_case.h"
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <set>
 
 namespace rackbridge::hil {
 
@@ -32,6 +35,204 @@ std::optional<std::string> labelledPayload(const json& envelope, const std::stri
   j["label"] = label;
   j["labelFollowsTrack"] = false;
   return j.dump();
+}
+
+int64_t msToSample(double ms, double rate) { return std::llround(ms * rate / 1000.0); }
+
+Entry midiEntry(const uint8_t* b, int n, int64_t sample) {
+  Entry e;
+  e.sample = sample;
+  e.nbytes = n;
+  e.status = b[0];
+  e.d1 = n > 1 ? b[1] : 0;
+  e.d2 = n > 2 ? b[2] : 0;
+  switch (e.status & 0xF0) {
+    case 0x90:
+      if (e.d2 > 0) {
+        e.kind = Kind::NoteOn;
+        e.norm = std::min(1.0, (e.d2 + 0.25) / 127.0);
+        break;
+      }
+      [[fallthrough]];
+    case 0x80:
+      e.kind = Kind::NoteOff;
+      break;
+    case 0xA0:
+      e.kind = Kind::PolyPressure;
+      e.norm = std::min(1.0, (e.d2 + 0.25) / 127.0);
+      break;
+    case 0xB0:
+      e.kind = Kind::Param;
+      e.paramId = kMidiCCParamStart + e.d1;
+      e.norm = std::min(1.0, (e.d2 + 0.5) / 127.0);
+      break;
+    case 0xD0:
+      e.kind = Kind::Param;
+      e.paramId = kMidiCCParamStart + 128;
+      e.norm = std::min(1.0, (e.d1 + 0.5) / 127.0);
+      break;
+    case 0xE0:
+      e.kind = Kind::Param;
+      e.paramId = kMidiCCParamStart + 129;
+      e.norm = double((e.d2 << 7) | e.d1) / 16384.0;
+      break;
+    default:
+      break;
+  }
+  return e;
+}
+
+namespace {
+
+bool matches(const std::string& s, bool upper, const char* extra) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (upper && c >= 'A' && c <= 'Z') || std::strchr(extra, c);
+    if (!ok || c == 0) return false;
+  }
+  return true;
+}
+
+bool finiteNumber(const json& v) { return v.is_number() && std::isfinite(v.get<double>()); }
+
+// A transport object: playing (bool, default false), tempo (finite > 0, default 120), ppq (finite, default 0).
+bool readTransport(const json& t, bool& playing, double& tempo, double& ppq, std::string& why) {
+  if (!t.is_object()) { why = "transport is not an object"; return false; }
+  playing = false;
+  tempo = 120;
+  ppq = 0;
+  if (t.contains("playing")) {
+    if (!t["playing"].is_boolean()) { why = "transport.playing is not a bool"; return false; }
+    playing = t["playing"].get<bool>();
+  }
+  if (t.contains("tempo")) {
+    if (!finiteNumber(t["tempo"]) || t["tempo"].get<double>() <= 0) { why = "transport.tempo is not a positive number"; return false; }
+    tempo = t["tempo"].get<double>();
+  }
+  if (t.contains("ppq")) {
+    if (!finiteNumber(t["ppq"])) { why = "transport.ppq is not a number"; return false; }
+    ppq = t["ppq"].get<double>();
+  }
+  return true;
+}
+
+// Expected byte count per status (channel 0 only), 0 when the status is not allowed.
+int midiLength(int status) {
+  if ((status & 0x0F) != 0) return 0;
+  switch (status) {
+    case 0x80: case 0x90: case 0xA0: case 0xB0: case 0xE0: return 3;
+    case 0xD0: return 2;
+    default: return 0;
+  }
+}
+
+}  // namespace
+
+std::optional<Case> parseCase(const std::string& text, double rate, std::string& err) {
+  const json j = json::parse(text, nullptr, false);
+  if (!j.is_object()) { err = "the case is not a JSON object"; return std::nullopt; }
+  Case c;
+  if (!j.contains("name") || !j["name"].is_string() || !matches(j["name"].get<std::string>(), false, "-")) {
+    err = "name must match [a-z0-9-]+";
+    return std::nullopt;
+  }
+  c.name = j["name"].get<std::string>();
+  if (!j.contains("envelope") || !j["envelope"].is_object() || !j["envelope"].contains("role")) {
+    err = "envelope must be an object with a role";
+    return std::nullopt;
+  }
+  c.envelope = j["envelope"];
+  if (j.contains("params")) {
+    if (!j["params"].is_object()) { err = "params is not an object"; return std::nullopt; }
+    for (const auto& [k, v] : j["params"].items()) {
+      int id = -1;
+      for (int i = 0; i < kOwnParams; ++i)
+        if (k == std::to_string(i)) id = i;
+      if (id < 0) { err = "params key \"" + k + "\" is not \"0\"..\"12\""; return std::nullopt; }
+      if (!finiteNumber(v)) { err = "params \"" + k + "\" is not a finite number"; return std::nullopt; }
+      c.params[id] = v.get<double>();
+    }
+  }
+  if (j.contains("transport")) {
+    std::string why;
+    if (!readTransport(j["transport"], c.playing, c.tempo, c.ppq, why)) { err = why; return std::nullopt; }
+  }
+  if (!j.contains("duration_ms") || !finiteNumber(j["duration_ms"]) || j["duration_ms"].get<double>() < 0) {
+    err = "duration_ms must be a finite number >= 0";
+    return std::nullopt;
+  }
+  c.durationMs = j["duration_ms"].get<double>();
+  c.durationSamples = msToSample(c.durationMs, rate);
+  if (j.contains("timeline") && !j["timeline"].is_array()) { err = "timeline is not an array"; return std::nullopt; }
+  const json timeline = j.contains("timeline") ? j["timeline"] : json::array();
+  double lastMs = 0;
+  std::set<std::string> labels;
+  for (size_t i = 0; i < timeline.size(); ++i) {
+    const json& e = timeline[i];
+    const std::string at = "entry " + std::to_string(i) + ": ";
+    auto refuse = [&](const std::string& why) { err = at + why; return std::nullopt; };
+    if (!e.is_object()) return refuse("not an object");
+    if (!e.contains("t_ms") || !finiteNumber(e["t_ms"])) return refuse("t_ms must be a finite number");
+    const double t = e["t_ms"].get<double>();
+    if (t < 0) return refuse("t_ms is negative");
+    if (t < lastMs) return refuse("t_ms decreases");
+    if (t > c.durationMs) return refuse("t_ms is past duration_ms");
+    lastMs = t;
+    int kinds = 0;
+    for (const char* k : {"midi", "param", "transport", "state", "mark"}) kinds += e.contains(k) ? 1 : 0;
+    if (kinds != 1) return refuse("needs exactly one of midi, param, transport, state, mark");
+    if (e.contains("wait") && !e.contains("mark")) return refuse("wait is for marks only");
+    Entry out;
+    const int64_t sample = msToSample(t, rate);
+    if (e.contains("midi")) {
+      const json& m = e["midi"];
+      if (!m.is_array() || m.size() < 2 || m.size() > 3) return refuse("midi must be 2 or 3 bytes");
+      uint8_t bytes[3] = {0, 0, 0};
+      for (size_t k = 0; k < m.size(); ++k) {
+        if (!m[k].is_number_integer() || m[k].get<int64_t>() < 0 || m[k].get<int64_t>() > (k == 0 ? 255 : 127))
+          return refuse("midi bytes must be integers (status 0..255, data 0..127)");
+        bytes[k] = uint8_t(m[k].get<int64_t>());
+      }
+      const int len = midiLength(bytes[0]);
+      if (len == 0) return refuse("midi status must be 0x80, 0x90, 0xA0, 0xB0, 0xD0 or 0xE0 on channel 0");
+      if (int(m.size()) != len) return refuse("midi status " + std::to_string(bytes[0]) + " takes " + std::to_string(len) + " bytes");
+      out = midiEntry(bytes, len, sample);
+    } else if (e.contains("param")) {
+      const json& p = e["param"];
+      if (!p.is_object() || !p.contains("id") || !p["id"].is_number_integer()) return refuse("param needs an integer id");
+      const int64_t id = p["id"].get<int64_t>();
+      if (id < 0 || id >= kOwnParams) return refuse("param.id must be 0..12 (CC, bend and aftertouch go through midi)");
+      if (!p.contains("value") || !finiteNumber(p["value"])) return refuse("param.value must be a finite number");
+      out.kind = Kind::Param;
+      out.paramId = int(id);
+      out.plain = p["value"].get<double>();
+      out.norm = out.plain;
+    } else if (e.contains("transport")) {
+      out.kind = Kind::Transport;
+      std::string why;
+      if (!readTransport(e["transport"], out.playing, out.tempo, out.ppq, why)) return refuse(why);
+    } else if (e.contains("state")) {
+      const json& s = e["state"];
+      if (!s.is_object() || !s.contains("role")) return refuse("state must be an object with a role");
+      out.kind = Kind::State;
+      out.payload = s.dump();
+    } else {
+      const json& m = e["mark"];
+      if (!m.is_string() || !matches(m.get<std::string>(), true, "_.-")) return refuse("mark label must match [A-Za-z0-9_.-]+");
+      out.kind = Kind::Mark;
+      out.label = m.get<std::string>();
+      if (!labels.insert(out.label).second) return refuse("mark label \"" + out.label + "\" is not unique");
+      if (e.contains("wait")) {
+        if (!e["wait"].is_boolean()) return refuse("wait must be a bool");
+        out.wait = e["wait"].get<bool>();
+      }
+    }
+    out.sample = sample;
+    out.index = int(i);
+    out.tMs = t;
+    c.timeline.push_back(std::move(out));
+  }
+  return c;
 }
 
 }  // namespace rackbridge::hil

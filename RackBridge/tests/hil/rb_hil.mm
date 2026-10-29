@@ -189,44 +189,12 @@ int checkEnvironment(const Options& o) {
   return -1;
 }
 
-// Task 1's case reader (the full rules come with the timeline): name, envelope, params.
-struct CaseLite {
-  std::string name;
-  json envelope;
-  std::map<int, double> params;
-  bool playing = false;
-  double tempo = 120, ppq = 0;
-};
-
-std::optional<CaseLite> readCase(const std::string& path, std::string& err) {
+// A case file, parsed and validated at `rate` (hil_case.h). Exit-2 errors name the file and the entry.
+std::optional<Case> loadCase(const std::string& path, double rate, std::string& err) {
   std::string text;
   if (!readText(path, text)) { err = "cannot read " + path; return std::nullopt; }
-  const json j = json::parse(text, nullptr, false);
-  if (!j.is_object()) { err = path + ": not a JSON object"; return std::nullopt; }
-  CaseLite c;
-  if (!j.contains("name") || !j["name"].is_string()) { err = path + ": no name"; return std::nullopt; }
-  c.name = j["name"].get<std::string>();
-  if (!j.contains("envelope") || !j["envelope"].is_object() || !j["envelope"].contains("role")) { err = path + ": envelope needs a role"; return std::nullopt; }
-  c.envelope = j["envelope"];
-  if (j.contains("params")) {
-    if (!j["params"].is_object()) { err = path + ": params is not an object"; return std::nullopt; }
-    for (const auto& [k, v] : j["params"].items()) {
-      char* end = nullptr;
-      const long id = std::strtol(k.c_str(), &end, 10);
-      if (!end || *end || id < 0 || id >= kOwnParams || !v.is_number() || !std::isfinite(v.get<double>())) {
-        err = path + ": bad params entry " + k;
-        return std::nullopt;
-      }
-      c.params[int(id)] = v.get<double>();
-    }
-  }
-  if (j.contains("transport")) {
-    const json& t = j["transport"];
-    if (!t.is_object()) { err = path + ": transport is not an object"; return std::nullopt; }
-    c.playing = t.value("playing", false);
-    c.tempo = t.value("tempo", 120.0);
-    c.ppq = t.value("ppq", 0.0);
-  }
+  auto c = parseCase(text, rate, err);
+  if (!c) err = path + ": " + err;
   return c;
 }
 
@@ -261,7 +229,8 @@ void onSignal(int) { gSignal = 1; }
 
 // ---- The block path ----
 
-enum class RecType : uint8_t { Skip, Overrun };
+enum class RecType : uint8_t { Skip, Overrun, Go, Entry, Resume, End, Warn };
+enum WarnCode : int32_t { kWarnParamTwice = 1, kWarnEventsFull = 2, kWarnParamsFull = 3 };
 struct Rec {
   RecType type{};
   int32_t index = -1;     // timeline entry
@@ -292,6 +261,18 @@ struct Host {
   std::atomic<uint64_t> firstNs{0}, lastNs{0};
   std::atomic<int64_t> lastFrames{0};
 
+  // The timeline: immutable once the pacing starts. Main starts it (go) and releases holds; the rest is the block
+  // path's own.
+  Case cs;
+  std::atomic<bool> go{false};
+  std::atomic<int> released{-1};   // the entry index main released the hold at
+  bool started = false, holding = false, ended = false;
+  int holdIndex = -1;
+  size_t next = 0;
+  int64_t tl = 0;                  // timeline sample at the start of the next block
+  EventList events;
+  ParamChanges changes;
+
   explicit Host(Plugin& plugin) : p(plugin) {}
 
   void prepare() {
@@ -313,9 +294,108 @@ struct Host {
     ctx.projectTimeMusic = ppq;
   }
 
+  void record(RecType t, int index, int64_t blk, int offset, uint64_t tNs, int64_t sample, int32_t extra = 0) {
+    Rec r;
+    r.type = t;
+    r.index = index;
+    r.block = blk;
+    r.offset = offset;
+    r.tNs = tNs;
+    r.sample = sample;
+    r.extra = extra;
+    recs.push(r);
+  }
+
+  // This block's events and parameter changes from the timeline (plan, Task 3 Step 4).
+  void assemble(uint64_t tNs, int frames, int64_t blk) {
+    events.clear();
+    changes.clear();
+    if (!started) {
+      if (!go.load(std::memory_order_acquire)) return;
+      started = true;
+      record(RecType::Go, -1, blk, 0, tNs, 0);
+    }
+    if (ended) return;
+    if (holding) {
+      if (released.load(std::memory_order_acquire) != holdIndex) return;
+      holding = false;
+      record(RecType::Resume, holdIndex, blk, 0, tNs, tl);
+    }
+    const int64_t s0 = tl;
+    const int64_t limit = std::min<int64_t>(s0 + frames, cs.durationSamples + 1);   // an entry at duration_ms still fires
+    const auto& t = cs.timeline;
+    while (next < t.size() && t[next].sample < limit) {
+      const Entry& e = t[next];
+      const int off = int(e.sample - s0);
+      const uint64_t at = tNs + uint64_t(std::llround(off / rate * 1e9));
+      switch (e.kind) {
+        case Kind::NoteOn:
+        case Kind::NoteOff:
+        case Kind::PolyPressure: {
+          Event ev{};
+          ev.busIndex = 0;
+          ev.sampleOffset = off;
+          if (e.kind == Kind::NoteOn) {
+            ev.type = Event::kNoteOnEvent;
+            ev.noteOn.channel = 0;
+            ev.noteOn.pitch = e.d1;
+            ev.noteOn.velocity = float(e.norm);
+            ev.noteOn.noteId = -1;
+          } else if (e.kind == Kind::NoteOff) {
+            ev.type = Event::kNoteOffEvent;
+            ev.noteOff.channel = 0;
+            ev.noteOff.pitch = e.d1;
+            ev.noteOff.velocity = 0.f;
+            ev.noteOff.noteId = -1;
+          } else {
+            ev.type = Event::kPolyPressureEvent;
+            ev.polyPressure.channel = 0;
+            ev.polyPressure.pitch = e.d1;
+            ev.polyPressure.pressure = float(e.norm);
+            ev.polyPressure.noteId = -1;
+          }
+          if (!events.add(ev)) record(RecType::Warn, e.index, blk, off, at, e.sample, kWarnEventsFull);
+          record(RecType::Entry, e.index, blk, off, at, e.sample);
+          break;
+        }
+        case Kind::Param: {
+          int32 qi = 0, pi = 0;
+          IParamValueQueue* q = changes.addParameterData(ParamID(e.paramId), qi);
+          if (!q || q->addPoint(off, e.norm, pi) != kResultOk) record(RecType::Warn, e.index, blk, off, at, e.sample, kWarnParamsFull);
+          else if (q->getPointCount() > 1) record(RecType::Warn, e.index, blk, off, at, e.sample, kWarnParamTwice);
+          record(RecType::Entry, e.index, blk, off, at, e.sample);
+          break;
+        }
+        case Kind::Transport:
+          setTransport(e.playing, e.tempo, e.ppq);   // the context is per block: it applies from this block's start
+          record(RecType::Entry, e.index, blk, off, tNs, e.sample);
+          break;
+        case Kind::State:
+        case Kind::Mark:
+          record(RecType::Entry, e.index, blk, off, at, e.sample);
+          if (e.kind == Kind::State || e.wait) {
+            holding = true;   // timeline time stops here until main releases it
+            holdIndex = e.index;
+            tl = e.sample;
+            ++next;
+            return;
+          }
+          break;
+      }
+      ++next;
+    }
+    tl = limit;
+    if (tl > cs.durationSamples) {
+      ended = true;
+      record(RecType::End, -1, blk, 0, tNs, tl);
+    }
+  }
+
   // One block: assembly, process(), records. No I/O, no allocation. Returns the process() duration in ns.
   int64_t processBlock(uint64_t tNs, int frames) {
     frames = std::clamp(frames, 1, maxBlock);
+    const int64_t blk = blocks.load(std::memory_order_relaxed);
+    assemble(tNs, frames, blk);
     ctx.state = ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid | (playing ? ProcessContext::kPlaying : 0);
     ctx.sampleRate = rate;
     ctx.systemTime = int64(tNs);
@@ -328,6 +408,8 @@ struct Host {
     data.numOutputs = 1;
     data.outputs = &bus;
     data.processContext = &ctx;
+    data.inputEvents = &events;
+    data.inputParameterChanges = &changes;
     const uint64_t t0 = monoNs();
     p.processor->process(data);
     const int64_t took = int64_t(monoNs() - t0);
@@ -335,7 +417,7 @@ struct Host {
     ctx.projectTimeSamples += frames;
     ctx.continousTimeSamples += frames;
     ctx.projectTimeMusic += frames / rate * tempo / 60.0;
-    if (blocks.load(std::memory_order_relaxed) == 0) firstNs.store(tNs, std::memory_order_relaxed);
+    if (blk == 0) firstNs.store(tNs, std::memory_order_relaxed);
     lastNs.store(tNs, std::memory_order_relaxed);
     lastFrames.store(frames, std::memory_order_relaxed);
     blocks.fetch_add(1, std::memory_order_release);
@@ -514,9 +596,68 @@ struct LogTail {
   }
 };
 
+// ---- stdin: go, continue <label>, stop ----
+
+struct StdinLines {
+  bool open = true;
+  std::string partial;
+  std::vector<std::string> poll() {
+    std::vector<std::string> lines;
+    while (open) {
+      pollfd pfd{STDIN_FILENO, POLLIN, 0};
+      if (::poll(&pfd, 1, 0) <= 0 || !(pfd.revents & (POLLIN | POLLHUP))) break;
+      char buf[1024];
+      const ssize_t n = ::read(STDIN_FILENO, buf, sizeof buf);
+      if (n <= 0) { open = false; break; }
+      partial.append(buf, size_t(n));
+    }
+    size_t pos = 0, nl = 0;
+    while ((nl = partial.find('\n', pos)) != std::string::npos) {
+      std::string l = partial.substr(pos, nl - pos);
+      while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+      lines.push_back(l);
+      pos = nl + 1;
+    }
+    partial.erase(0, pos);
+    return lines;
+  }
+};
+
+// Every leaf of `want` is in `have` at the same path (arrays element by element, numbers compared as numbers).
+bool subsetOf(const json& want, const json& have) {
+  if (want.is_object()) {
+    if (!have.is_object()) return false;
+    for (const auto& [k, v] : want.items())
+      if (!have.contains(k) || !subsetOf(v, have[k])) return false;
+    return true;
+  }
+  if (want.is_array()) {
+    if (!have.is_array() || have.size() < want.size()) return false;
+    for (size_t i = 0; i < want.size(); ++i)
+      if (!subsetOf(want[i], have[i])) return false;
+    return true;
+  }
+  if (want.is_number() && have.is_number()) return want.get<double>() == have.get<double>();
+  return want == have;
+}
+
+// The plug-in's own parameter values as it serialises them: the 13 doubles after the payload of getState. The
+// controller's getParamNormalized reads the VST3 parameter container, which a change through the processor's
+// parameter queue does not update (a host mirrors it with setParamNormalized; rb_hil does too, on main).
+std::optional<std::array<double, kOwnParams>> currentPlain(IComponent* c) {
+  const std::string state = stateText(c);
+  if (state.size() < 5) return std::nullopt;
+  int32_t len = 0;
+  std::memcpy(&len, state.data() + 1, 4);
+  if (len < 0 || state.size() < 5 + size_t(len) + sizeof(double) * kOwnParams) return std::nullopt;
+  std::array<double, kOwnParams> plain{};
+  std::memcpy(plain.data(), state.data() + 5 + len, sizeof(double) * kOwnParams);
+  return plain;
+}
+
 // ---- One run ----
 
-int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& label) {
+int runCase(const Options& o, Plugin& p, const std::string& path, const std::string& label) {
   const bool hw = o.mode == Options::Hardware;
   Host h(p);
   h.hardware = hw;
@@ -541,9 +682,41 @@ int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& l
     h.block = o.block;
     h.maxBlock = o.block;
   }
-  h.setTransport(c.playing, c.tempo, c.ppq);
-  h.prepare();
+  {
+    std::string err;
+    auto c = loadCase(path, h.rate, err);
+    if (!c) return fail(kUsage, err);
+    h.cs = std::move(*c);
+  }
+  Case& cs = h.cs;
 
+  // Initial state: the case's envelope (label hil-<pid>), the defaults overridden by the case's params.
+  std::array<double, kOwnParams> plain{};
+  for (int i = 0; i < kOwnParams; ++i) plain[size_t(i)] = kDefaults[i];
+  for (const auto& [id, v] : cs.params) plain[size_t(id)] = v;
+  std::string err;
+  const auto payload = labelledPayload(cs.envelope, label, err);
+  if (!payload) return fail(kUsage, cs.name + ": " + err);
+  if (!setStateFrom(p.component, buildEnvelope(*payload, plain))) return fail(kLoadFailed, "setState refused the case's envelope");
+  {
+    const json back = statePayload(stateText(p.component));
+    if (!back.is_object() || back.value("label", "") != label || back.value("role", "") != cs.envelope["role"].get<std::string>())
+      return fail(kLoadFailed, "getState does not show label " + label + " and the case's role");
+    if (!hw) {
+      ++gChecks;
+      for (const auto& [id, v] : cs.params) {
+        const double got = plainOf(p.controller, ParamID(id));
+        if (std::fabs(got - v) > 1e-6) return fail(kCheckFailed, "parameter " + std::to_string(id) + " reads " + std::to_string(got));
+        ++gChecks;
+      }
+    }
+  }
+  // Own parameters in the timeline: normalised on main, before the start.
+  for (auto& e : cs.timeline)
+    if (e.kind == Kind::Param && e.paramId < kOwnParams) e.norm = p.controller->plainParamToNormalized(ParamID(e.paramId), e.plain);
+
+  h.setTransport(cs.playing, cs.tempo, cs.ppq);
+  h.prepare();
   ProcessSetup setup{kRealtime, kSample32, h.maxBlock, h.rate};
   if (p.processor->setupProcessing(setup) != kResultOk) return fail(kLoadFailed, "setupProcessing failed");
   if (p.component->setActive(true) != kResultOk || p.processor->setProcessing(true) != kResultOk)
@@ -552,7 +725,7 @@ int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& l
   LogTail log;
   log.begin();
   emit(json{{"ev", "hello"}, {"t_ns", monoNs()}, {"pid", ::getpid()}, {"label", label}, {"mode", hw ? "hardware" : "self-test"},
-            {"bundle", o.bundle}, {"rate", h.rate}, {"block", h.block}, {"maxBlock", h.maxBlock}});
+            {"bundle", o.bundle}, {"case", cs.name}, {"rate", h.rate}, {"block", h.block}, {"maxBlock", h.maxBlock}});
 
   PacedThread pt(h);
   int result = kOk;
@@ -565,28 +738,111 @@ int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& l
   } else {
     pt.start();
   }
+
   const uint64_t t0 = monoNs();
   int snapshotLines = 0;
   const std::string labelKey = "\"label\":\"" + label + "\"";
   uint64_t lastTail = 0;
-  const int64_t maxBlocks = hw ? -1 : 200;   // Task 2: the self-test runs 200 blocks
-  while (result == kOk && !gSignal) {
+  bool goReceived = false, finished = false;
+  int holdIdx = -1;               // the entry the timeline is held at, main's view
+  uint64_t releaseAtNs = 0;       // --auto: when the held wait mark resumes
+  std::vector<int> printed;       // entry indices, in print order
+  uint64_t lastEntryNs = 0;
+  bool entryOrderOk = true;
+  std::vector<std::string> resumed;
+  StdinLines in;
+  auto release = [&](int idx) {
+    h.released.store(idx, std::memory_order_release);
+    releaseAtNs = 0;
+  };
+  while (result == kOk && !finished && !gSignal) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
     Rec r;
-    while (h.recs.pop(r)) {
-      if (r.type == RecType::Skip)
-        emit(json{{"ev", "skip"}, {"t_ns", r.tNs}, {"frames", r.frames}, {"why", r.extra ? "overload" : "gap"}});
-      else if (r.type == RecType::Overrun)
-        emit(json{{"ev", "warn"}, {"t_ns", r.tNs}, {"msg", "self-test block " + std::to_string(r.extra) + " us late"}});
+    while (result == kOk && h.recs.pop(r)) {
+      const Entry* e = r.index >= 0 && size_t(r.index) < cs.timeline.size() ? &cs.timeline[size_t(r.index)] : nullptr;
+      switch (r.type) {
+        case RecType::Skip:
+          emit(json{{"ev", "skip"}, {"t_ns", r.tNs}, {"frames", r.frames}, {"why", r.extra ? "overload" : "gap"}});
+          break;
+        case RecType::Overrun:
+          emit(json{{"ev", "warn"}, {"t_ns", r.tNs}, {"msg", "self-test block " + std::to_string(r.extra) + " us late"}});
+          break;
+        case RecType::Warn: {
+          std::string msg = r.extra == kWarnParamTwice ? "param " + std::to_string(e ? e->paramId : 0) + " twice in one block: iPlug2 applies the last"
+                          : r.extra == kWarnEventsFull ? "event list full: entry " + std::to_string(r.index) + " dropped"
+                                                       : "parameter queue full: entry " + std::to_string(r.index) + " dropped";
+          emit(json{{"ev", "warn"}, {"t_ns", r.tNs}, {"msg", msg}});
+          break;
+        }
+        case RecType::Go:
+          emit(json{{"ev", "go"}, {"t_ns", r.tNs}});
+          break;
+        case RecType::Resume:
+          if (e && e->kind == Kind::Mark) {
+            emit(json{{"ev", "resume"}, {"t_ns", r.tNs}, {"label", e->label}});
+            resumed.push_back(e->label);
+          }
+          holdIdx = -1;
+          break;
+        case RecType::End:
+          finished = true;
+          break;
+        case RecType::Entry: {
+          if (!e) break;
+          printed.push_back(e->index);
+          if (r.tNs < lastEntryNs) entryOrderOk = false;
+          lastEntryNs = r.tNs;
+          if (e->nbytes > 0) {
+            json bytes = json::array({e->status, e->d1});
+            if (e->nbytes > 2) bytes.push_back(e->d2);
+            emit(json{{"ev", "midi"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"bytes", bytes}, {"block", r.block}, {"offset", r.offset}});
+          } else if (e->kind == Kind::Param) {
+            p.controller->setParamNormalized(ParamID(e->paramId), e->norm);   // the host's mirror of an automated change
+            emit(json{{"ev", "param"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"id", e->paramId}, {"plain", e->plain}, {"norm", e->norm},
+                      {"block", r.block}, {"offset", r.offset}});
+          } else if (e->kind == Kind::Transport) {
+            emit(json{{"ev", "transport"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"playing", e->playing}, {"tempo", e->tempo}, {"ppq", e->ppq}});
+          } else if (e->kind == Kind::Mark) {
+            emit(json{{"ev", "mark"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"label", e->label}, {"wait", e->wait}});
+            if (e->wait) {
+              holdIdx = e->index;
+              if (o.autoMode) releaseAtNs = monoNs() + uint64_t(o.autoHoldMs * 1e6);
+            }
+          } else if (e->kind == Kind::State) {
+            // setState on main with the current plain parameter values, so a state change does not reset them.
+            holdIdx = e->index;
+            const json st = json::parse(e->payload);
+            const auto pl = labelledPayload(st, label, err);
+            const auto now = currentPlain(p.component);
+            bool ok = pl && now && setStateFrom(p.component, buildEnvelope(*pl, *now));
+            const json back = ok ? statePayload(stateText(p.component)) : json();
+            ok = ok && back.is_object() && back.value("role", "") == st["role"].get<std::string>() && back.value("label", "") == label;
+            emit(json{{"ev", "state"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"ok", ok}, {"role", st["role"]}});
+            if (!ok) { result = kCheckFailed; finished = true; break; }
+            release(e->index);   // Task 3: at once (Task 4 waits for the new state to settle)
+          }
+          break;
+        }
+      }
     }
     const uint64_t now = monoNs();
+    // The start and wait protocol.
+    for (const auto& line : in.poll()) {
+      if (line == "go") goReceived = true;
+      else if (line == "stop") finished = true;
+      else if (line.rfind("continue ", 0) == 0) {
+        const std::string want = line.substr(9);
+        if (holdIdx >= 0 && cs.timeline[size_t(holdIdx)].kind == Kind::Mark && cs.timeline[size_t(holdIdx)].label == want) release(holdIdx);
+      }
+    }
+    if (!h.go.load() && (o.autoMode || goReceived)) h.go.store(true, std::memory_order_release);
+    if (releaseAtNs != 0 && now >= releaseAtNs && holdIdx >= 0) release(holdIdx);
     if (now - lastTail >= 100000000ull) {
       lastTail = now;
       for (const auto& line : log.read())
         if (line.find(labelKey) != std::string::npos) ++snapshotLines;
     }
-    if (maxBlocks >= 0 && h.blocks.load(std::memory_order_acquire) >= maxBlocks) break;
-    if (double(now - t0) / 1e9 > o.timeoutS) {
+    if (result == kOk && double(now - t0) / 1e9 > o.timeoutS) {
       result = fail(kCheckFailed, "timeout after " + std::to_string(int(o.timeoutS)) + " s");
       break;
     }
@@ -601,12 +857,15 @@ int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& l
   const int64_t blocks = h.blocks.load();
   const double periodMs = h.block / h.rate * 1000.0;
   const double elapsedMs = blocks > 0 ? double(h.lastNs.load() - h.firstNs.load()) / 1e6 + double(h.lastFrames.load()) / h.rate * 1000.0 : 0.0;
-  json done{{"ev", "done"}, {"t_ns", monoNs()}, {"blocks", blocks}, {"maxLateUs", h.maxLateNs.load() / 1000}, {"elapsedMs", elapsedMs}};
+  const json finalState = statePayload(stateText(p.component));
+  json done{{"ev", "done"}, {"t_ns", monoNs()}, {"blocks", blocks}, {"maxLateUs", h.maxLateNs.load() / 1000}, {"elapsedMs", elapsedMs},
+            {"state", finalState}};
   if (hw) done["skips"] = h.skips.load(); else done["overruns"] = h.overruns.load();
   emit(done);
+  if (h.recs.dropped() != 0) emit(json{{"ev", "warn"}, {"msg", std::to_string(h.recs.dropped()) + " event records dropped"}});
   if (result != kOk || hw) return result;
 
-  // Self-test checks (Task 2).
+  // ---- Self-test checks ----
   const double expectMs = double(blocks) * periodMs;
   if (std::fabs(elapsedMs - expectMs) > 0.02 * expectMs + 20.0)
     return fail(kCheckFailed, "elapsed " + std::to_string(elapsedMs) + " ms for " + std::to_string(expectMs) + " ms of blocks");
@@ -616,23 +875,61 @@ int runCase(const Options& o, Plugin& p, const CaseLite& c, const std::string& l
   ++gChecks;
   if (snapshotLines < 1) return fail(kCheckFailed, "no snapshot line for " + label + " in " + log.path + ": OnIdle did not run");
   ++gChecks;
+  if (gSignal) return fail(kCheckFailed, "interrupted");
+  // Every entry printed exactly once, in order, t_ns non-decreasing.
+  if (printed.size() != cs.timeline.size()) return fail(kCheckFailed, std::to_string(printed.size()) + " of " + std::to_string(cs.timeline.size()) + " entries printed");
+  for (size_t i = 0; i < printed.size(); ++i)
+    if (printed[i] != int(i)) return fail(kCheckFailed, "entry " + std::to_string(printed[i]) + " printed in place " + std::to_string(i));
+  ++gChecks;
+  if (!entryOrderOk) return fail(kCheckFailed, "entry t_ns decreases");
+  ++gChecks;
+  // Every wait mark resumed.
+  for (const auto& e : cs.timeline)
+    if (e.kind == Kind::Mark && e.wait) {
+      if (std::find(resumed.begin(), resumed.end(), e.label) == resumed.end()) return fail(kCheckFailed, "wait mark " + e.label + " never resumed");
+      ++gChecks;
+    }
+  // The last value of every own parameter in the timeline reads back.
+  std::map<int, double> lastParam;
+  for (const auto& e : cs.timeline)
+    if (e.kind == Kind::Param && e.paramId < kOwnParams) lastParam[e.paramId] = e.plain;
+  const auto serialised = currentPlain(p.component);
+  if (!serialised) return fail(kCheckFailed, "getState has no parameter trailer");
+  for (const auto& [id, v] : lastParam) {
+    const double got = plainOf(p.controller, ParamID(id));
+    const double inState = (*serialised)[size_t(id)];
+    if (std::fabs(got - v) > 1e-6 || std::fabs(inState - v) > 1e-6)
+      return fail(kCheckFailed, "parameter " + std::to_string(id) + " reads " + std::to_string(got) + " (state " + std::to_string(inState) +
+                                    ") after the run, not " + std::to_string(v));
+    ++gChecks;
+  }
+  // getState shows the last state entry (its role and every field it sets).
+  const Entry* lastState = nullptr;
+  for (const auto& e : cs.timeline)
+    if (e.kind == Kind::State) lastState = &e;
+  if (lastState) {
+    json want = json::parse(lastState->payload);
+    want.erase("label");
+    want.erase("labelFollowsTrack");
+    want.erase("version");
+    if (!subsetOf(want, finalState)) return fail(kCheckFailed, "getState after the run is not the last state entry: " + finalState.dump());
+    ++gChecks;
+  }
   return kOk;
 }
 
 int run(const Options& o) {
   if (int e = checkEnvironment(o); e >= 0) return e;
-  std::vector<CaseLite> cases;
   for (const auto& path : o.cases) {
     std::string err;
-    auto c = readCase(path, err);
-    if (!c) return fail(kUsage, err);
-    cases.push_back(std::move(*c));
+    if (!loadCase(path, 44100, err)) return fail(kUsage, err);
   }
   if (o.mode == Options::CheckCase) return kOk;
   // The plug-in reads RACKBRIDGE_LOG at construction; rb_hil reads its state back from the snapshot log.
   ::setenv("RACKBRIDGE_LOG", "1", 1);
   ::signal(SIGINT, onSignal);
   ::signal(SIGTERM, onSignal);
+  ::signal(SIGPIPE, SIG_IGN);
 
   const std::string label = "hil-" + std::to_string(::getpid());
   Plugin p;
@@ -643,30 +940,7 @@ int run(const Options& o) {
   if (p.processor->setBusArrangements(nullptr, 0, &stereo, 1) != kResultOk ||
       p.component->activateBus(kAudio, kOutput, 0, true) != kResultOk)
     result = fail(kLoadFailed, "bus setup failed");
-  for (size_t k = 0; result == kOk && k < cases.size(); ++k) {
-    const CaseLite& c = cases[k];
-    std::array<double, kOwnParams> plain{};
-    for (int i = 0; i < kOwnParams; ++i) plain[size_t(i)] = kDefaults[i];
-    for (const auto& [id, v] : c.params) plain[size_t(id)] = v;
-    const auto payload = labelledPayload(c.envelope, label, err);
-    if (!payload) { result = fail(kUsage, c.name + ": " + err); break; }
-    if (!setStateFrom(p.component, buildEnvelope(*payload, plain))) { result = fail(kLoadFailed, "setState refused the case's envelope"); break; }
-    const json back = statePayload(stateText(p.component));
-    if (!back.is_object() || back.value("label", "") != label || back.value("role", "") != c.envelope["role"].get<std::string>()) {
-      result = fail(kLoadFailed, "getState does not show label " + label + " and the case's role");
-      break;
-    }
-    if (o.mode == Options::SelfTest) {
-      ++gChecks;   // the state check above
-      for (const auto& [id, v] : c.params) {
-        const double got = plainOf(p.controller, ParamID(id));
-        if (std::fabs(got - v) > 1e-6) { result = fail(kCheckFailed, "parameter " + std::to_string(id) + " reads " + std::to_string(got)); break; }
-        ++gChecks;
-      }
-      if (result != kOk) break;
-    }
-    result = runCase(o, p, c, label);
-  }
+  for (size_t k = 0; result == kOk && k < o.cases.size(); ++k) result = runCase(o, p, o.cases[k], label);
   unloadPlugin(p);
   if (result == kOk && o.mode == Options::SelfTest) std::fprintf(gOut, "rb_hil self-test: %d checks passed\nOK\n", gChecks);
   return result;

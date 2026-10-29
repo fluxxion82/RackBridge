@@ -4,6 +4,7 @@
 // Plan: docs/plans/2026-10-28-hil-rig.md, Phase A.
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,5 +21,43 @@ constexpr double kDefaults[kOwnParams] = {4, 5, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0}
 std::vector<uint8_t> buildEnvelope(const std::string& payloadJson, const std::array<double, kOwnParams>& plain);
 // Payload with "label" forced to `label` and "labelFollowsTrack" false; error if not an object or "role" missing.
 std::optional<std::string> labelledPayload(const nlohmann::json& envelope, const std::string& label, std::string& err);
+
+// ---- The case file (plan, Task 3) ----
+// Keys rb_hil reads: name, envelope, params, transport, timeline, duration_ms; any other key is ignored.
+
+enum class Kind { NoteOn, NoteOff, PolyPressure, Param, Transport, State, Mark };
+struct Entry {
+  Kind kind{Kind::Mark};
+  int64_t sample{0};      // timeline sample
+  int index{0};           // position in the case's timeline
+  uint8_t status{0}, d1{0}, d2{0};   // the MIDI bytes as written (a CC, aftertouch or bend entry keeps them too)
+  int paramId{0};         // Param: 0..12 own, 65538+ the wrapper's MIDI CC parameters
+  double norm{0};         // Param/NoteOn/PolyPressure: normalised value (own parameters: the plain value until rb_hil converts it)
+  bool playing{false};
+  double tempo{120}, ppq{0};
+  std::string payload, label;   // State: the instance JSON as written; Mark: its label
+  bool wait{false};
+  int nbytes{0};          // the MIDI entry's byte count, 0 for other entries
+  double plain{0};        // Param from "param": the plain value as written
+  double tMs{0};          // t_ms as written
+};
+struct Case {
+  std::string name;
+  nlohmann::json envelope;
+  std::map<int, double> params;   // own parameter id -> plain value
+  bool playing{false};
+  double tempo{120}, ppq{0};
+  std::vector<Entry> timeline;
+  int64_t durationSamples{0};
+  double durationMs{0};
+};
+// Validates every rule (each violation names the entry index in err) and converts times at `rate`.
+std::optional<Case> parseCase(const std::string& text, double rate, std::string& err);
+int64_t msToSample(double ms, double rate);              // llround(ms * rate / 1000)
+// MIDI -> VST3: NoteOn (0x90, v>0; velocity (v+0.25)/127 clamped), NoteOff (0x80, or 0x90 v=0), PolyPressure;
+// 0xB0 cc v -> Param{65538+cc, min(1,(v+0.5)/127)}; 0xD0 p -> Param{65538+128, min(1,(p+0.5)/127)};
+// 0xE0 lsb msb -> Param{65538+129, ((msb<<7)|lsb)/16384.0}. The bytes are assumed valid (parseCase checks them).
+Entry midiEntry(const uint8_t* bytes, int n, int64_t sample);
+constexpr int kMidiCCParamStart = 65538;   // iPlug2 kMIDICCParamStartIdx (IPlugConstants.h)
 
 }  // namespace rackbridge::hil

@@ -71,3 +71,171 @@ TEST_CASE("labelledPayload: refuses a non-object and an object without a role") 
   CHECK(err.find("role") != std::string::npos);
   CHECK_FALSE(labelledPayload(json("voice"), "hil-1", err).has_value());
 }
+
+// ---- Task 3: the case file and its timeline ----
+
+namespace {
+const char* kBase = R"({"name":"t","envelope":{"version":2,"role":"voice"},"duration_ms":1000,"timeline":[%s]})";
+std::string withTimeline(const std::string& entries) {
+  char buf[4096];
+  std::snprintf(buf, sizeof buf, kBase, entries.c_str());
+  return buf;
+}
+// The error parseCase gives, or "" when it accepts the text.
+std::string refusal(const std::string& text) {
+  std::string err;
+  return parseCase(text, 44100, err) ? std::string() : err;
+}
+}  // namespace
+
+TEST_CASE("parseCase: the plan's example") {
+  const std::string text = R"({
+    "name": "pitch-linear",
+    "envelope": {"version": 2, "role": "voice", "voice": {"voices": 1, "mode": "mono",
+                 "slots": [{"pitchPort": "es8.out1", "gatePort": "es5.gate1", "table": ""}]}},
+    "params": {"2": 0, "4": 2},
+    "transport": {"playing": false, "tempo": 120, "ppq": 0},
+    "timeline": [
+      {"t_ms": 100, "midi": [144, 60, 100]},
+      {"t_ms": 400, "mark": "n60", "wait": true},
+      {"t_ms": 500, "param": {"id": 3, "value": 50}},
+      {"t_ms": 600, "transport": {"playing": true, "tempo": 120, "ppq": 0}},
+      {"t_ms": 700, "state": {"version": 2, "role": "cv", "cv": {"slots": [{"port": "es8.out1", "range": "pm5", "slewMs": 0}]}}},
+      {"t_ms": 900, "mark": "end"}
+    ],
+    "duration_ms": 1200, "checks": [], "scope": {}, "needs": ["ch1"]
+  })";
+  std::string err;
+  const auto c = parseCase(text, 44100, err);
+  REQUIRE_MESSAGE(c.has_value(), err);
+  CHECK(c->name == "pitch-linear");
+  CHECK(c->envelope["role"] == "voice");
+  CHECK(c->params.size() == 2);
+  CHECK(c->params.at(4) == 2);
+  CHECK_FALSE(c->playing);
+  CHECK(c->tempo == 120);
+  CHECK(c->durationSamples == 52920);
+  REQUIRE(c->timeline.size() == 6);
+  const auto& t = c->timeline;
+  CHECK(t[0].kind == Kind::NoteOn);
+  CHECK(t[0].sample == 4410);
+  CHECK(t[0].d1 == 60);
+  CHECK(t[0].nbytes == 3);
+  CHECK(t[1].kind == Kind::Mark);
+  CHECK(t[1].label == "n60");
+  CHECK(t[1].wait);
+  CHECK(t[2].kind == Kind::Param);
+  CHECK(t[2].paramId == 3);
+  CHECK(t[2].norm == 50);   // the plain value until rb_hil converts it
+  CHECK(t[2].plain == 50);
+  CHECK(t[3].kind == Kind::Transport);
+  CHECK(t[3].playing);
+  CHECK(t[4].kind == Kind::State);
+  CHECK(nlohmann::json::parse(t[4].payload)["role"] == "cv");
+  CHECK_FALSE(t[5].wait);
+  for (int i = 0; i < 6; ++i) CHECK(t[size_t(i)].index == i);
+}
+
+TEST_CASE("parseCase: defaults") {
+  std::string err;
+  const auto c = parseCase(R"({"name":"a-1","envelope":{"role":"cv"},"duration_ms":10})", 48000, err);
+  REQUIRE_MESSAGE(c.has_value(), err);
+  CHECK(c->timeline.empty());
+  CHECK_FALSE(c->playing);
+  CHECK(c->tempo == 120);
+  CHECK(c->ppq == 0);
+  CHECK(c->durationSamples == 480);
+}
+
+TEST_CASE("parseCase: the case-level rules") {
+  CHECK(refusal("[]") != "");
+  CHECK(refusal(R"({"name":"Bad Name","envelope":{"role":"cv"},"duration_ms":10})").find("name") != std::string::npos);
+  CHECK(refusal(R"({"name":"","envelope":{"role":"cv"},"duration_ms":10})").find("name") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"version":2},"duration_ms":10})").find("role") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":[],"duration_ms":10})").find("envelope") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"},"params":{"13":1},"duration_ms":10})").find("params") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"},"params":{"x":1},"duration_ms":10})").find("params") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"},"params":{"2":"1"},"duration_ms":10})").find("params") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"}})").find("duration_ms") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"},"duration_ms":-1})").find("duration_ms") != std::string::npos);
+  CHECK(refusal(R"({"name":"a","envelope":{"role":"cv"},"duration_ms":10,"timeline":{}})").find("timeline") != std::string::npos);
+}
+
+TEST_CASE("parseCase: each timeline rule is refused with the entry index") {
+  auto entryErr = [](const std::string& entries, int index) {
+    const std::string e = refusal(withTimeline(entries));
+    const bool named = e.find("entry " + std::to_string(index)) != std::string::npos;
+    if (!named) MESSAGE("error was: " << e);
+    return named;
+  };
+  CHECK(entryErr(R"({"t_ms":1,"mark":"a"},{"t_ms":0,"mark":"b"})", 1));               // decreasing
+  CHECK(entryErr(R"({"t_ms":-1,"mark":"a"})", 0));                                    // negative
+  CHECK(entryErr(R"({"t_ms":1001,"mark":"a"})", 0));                                  // past duration_ms
+  CHECK(entryErr(R"({"mark":"a"})", 0));                                              // no t_ms
+  CHECK(entryErr(R"({"t_ms":"1","mark":"a"})", 0));                                   // not a number
+  CHECK(entryErr(R"({"t_ms":1})", 0));                                                // no kind
+  CHECK(entryErr(R"({"t_ms":1,"mark":"a","midi":[144,60,1]})", 0));                   // two kinds
+  CHECK(entryErr(R"({"t_ms":1,"midi":[144,60]})", 0));                                // short note on
+  CHECK(entryErr(R"({"t_ms":1,"midi":[208]})", 0));                                   // one byte
+  CHECK(entryErr(R"({"t_ms":1,"midi":[145,60,1]})", 0));                              // channel 1
+  CHECK(entryErr(R"({"t_ms":1,"midi":[192,1]})", 0));                                 // program change
+  CHECK(entryErr(R"({"t_ms":1,"midi":[144,128,1]})", 0));                             // data byte > 127
+  CHECK(entryErr(R"({"t_ms":1,"param":{"id":13,"value":1}})", 0));                    // CC/bend go through midi
+  CHECK(entryErr(R"({"t_ms":1,"param":{"id":3}})", 0));                               // no value
+  CHECK(entryErr(R"({"t_ms":1,"state":{"version":2}})", 0));                          // state without a role
+  CHECK(entryErr(R"({"t_ms":1,"state":[]})", 0));
+  CHECK(entryErr(R"({"t_ms":1,"mark":"a b"})", 0));                                   // label characters
+  CHECK(entryErr(R"({"t_ms":1,"mark":"a"},{"t_ms":2,"mark":"a"})", 1));               // duplicate label
+  CHECK(entryErr(R"({"t_ms":1,"mark":"a","wait":1})", 0));                            // wait not a bool
+  CHECK(entryErr(R"({"t_ms":1,"midi":[144,60,1],"wait":true})", 0));                  // wait on a non-mark
+  CHECK(entryErr(R"({"t_ms":1,"transport":{"playing":"yes"}})", 0));
+  CHECK(entryErr(R"({"t_ms":1,"transport":{"playing":true,"tempo":0}})", 0));
+  CHECK(refusal(withTimeline(R"({"t_ms":1,"mark":"a"},{"t_ms":1,"mark":"b.c_D-9"},{"t_ms":1000,"mark":"z"})")) == "");
+}
+
+TEST_CASE("msToSample") {
+  CHECK(msToSample(100, 44100) == 4410);
+  CHECK(msToSample(0, 48000) == 0);
+  CHECK(msToSample(1, 44100) == 44);   // 44.1 rounds to 44
+  CHECK(msToSample(0.5, 44100) == 22); // 22.05
+}
+
+TEST_CASE("midiEntry: the VST3 mapping survives iPlug2's conversions") {
+  for (int v = 1; v <= 127; ++v) {
+    const uint8_t on[3] = {0x90, 60, uint8_t(v)};
+    const Entry e = midiEntry(on, 3, 7);
+    REQUIRE(e.kind == Kind::NoteOn);
+    CHECK(e.sample == 7);
+    const float vel = float(e.norm);                     // Event::noteOn.velocity is a float
+    CHECK(int(vel * 127) == v);                          // MakeNoteOnMsg(pitch, velocity * 127, ...)
+    CHECK(e.norm <= 1.0);
+  }
+  const uint8_t off0[3] = {0x90, 60, 0};
+  CHECK(midiEntry(off0, 3, 0).kind == Kind::NoteOff);    // note on with velocity 0
+  const uint8_t off[3] = {0x80, 61, 64};
+  CHECK(midiEntry(off, 3, 0).kind == Kind::NoteOff);
+  CHECK(midiEntry(off, 3, 0).d1 == 61);
+  const uint8_t pp[3] = {0xA0, 60, 99};
+  const Entry ppe = midiEntry(pp, 3, 0);
+  CHECK(ppe.kind == Kind::PolyPressure);
+  CHECK(int(float(ppe.norm) * 127.) == 99);
+  for (int v = 0; v <= 127; ++v) {
+    const uint8_t cc[3] = {0xB0, 64, uint8_t(v)};
+    const Entry e = midiEntry(cc, 3, 0);
+    REQUIRE(e.kind == Kind::Param);
+    CHECK(e.paramId == 65538 + 64);
+    CHECK(int(e.norm * 127.0) == v);                     // MakeControlChangeMsg: (int)(value * 127.0)
+    const uint8_t at[2] = {0xD0, uint8_t(v)};
+    const Entry a = midiEntry(at, 2, 0);
+    CHECK(a.paramId == 65538 + 128);
+    CHECK(int(a.norm * 127.) == v);                      // MakeChannelATMsg((int)(value * 127.), ...)
+  }
+  for (int b14 : {0, 1, 8191, 8192, 8193, 16383}) {
+    const uint8_t bend[3] = {0xE0, uint8_t(b14 & 0x7F), uint8_t(b14 >> 7)};
+    const Entry e = midiEntry(bend, 3, 0);
+    CHECK(e.paramId == 65538 + 129);
+    const int back = std::min(std::max(8192 + int((e.norm * 2. - 1.) * 8192.0), 0), 16383);   // MakePitchWheelMsg
+    CHECK(back == b14);
+  }
+  CHECK(midiEntry(off, 3, 0).nbytes == 3);
+}

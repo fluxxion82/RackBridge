@@ -113,6 +113,71 @@ inline void unloadPlugin(Plugin& p) {
   p = Plugin{};
 }
 
+// ---- Block assembly (plan, Task 3 Step 4): fixed capacity, refilled every block, no allocation ----
+
+struct EventList : IEventList {
+  HOST_UNKNOWN
+  static constexpr int kMax = 256;
+  Event events[kMax]{};
+  int32 count = 0;
+  void clear() { count = 0; }
+  bool add(const Event& e) {
+    if (count >= kMax) return false;
+    events[count++] = e;
+    return true;
+  }
+  int32 PLUGIN_API getEventCount() override { return count; }
+  tresult PLUGIN_API getEvent(int32 index, Event& e) override {
+    if (index < 0 || index >= count) return kResultFalse;
+    e = events[index];
+    return kResultOk;
+  }
+  tresult PLUGIN_API addEvent(Event&) override { return kResultFalse; }
+};
+
+struct ParamQueue : IParamValueQueue {
+  HOST_UNKNOWN
+  static constexpr int kMax = 16;
+  ParamID id = 0;
+  int32 count = 0;
+  int32 offsets[kMax]{};
+  ParamValue values[kMax]{};
+  ParamID PLUGIN_API getParameterId() override { return id; }
+  int32 PLUGIN_API getPointCount() override { return count; }
+  tresult PLUGIN_API getPoint(int32 index, int32& sampleOffset, ParamValue& value) override {
+    if (index < 0 || index >= count) return kResultFalse;
+    sampleOffset = offsets[index];
+    value = values[index];
+    return kResultOk;
+  }
+  tresult PLUGIN_API addPoint(int32 sampleOffset, ParamValue value, int32& index) override {
+    if (count >= kMax) return kResultFalse;
+    offsets[count] = sampleOffset;
+    values[count] = value;
+    index = count++;
+    return kResultOk;
+  }
+};
+
+struct ParamChanges : IParameterChanges {
+  HOST_UNKNOWN
+  static constexpr int kMax = 32;
+  ParamQueue queues[kMax];
+  int32 count = 0;
+  void clear() { count = 0; }
+  int32 PLUGIN_API getParameterCount() override { return count; }
+  IParamValueQueue* PLUGIN_API getParameterData(int32 index) override { return index >= 0 && index < count ? &queues[index] : nullptr; }
+  IParamValueQueue* PLUGIN_API addParameterData(const ParamID& pid, int32& index) override {
+    for (int32 i = 0; i < count; ++i)
+      if (queues[i].id == pid) { index = i; return &queues[i]; }
+    if (count >= kMax) return nullptr;
+    queues[count].id = pid;
+    queues[count].count = 0;
+    index = count;
+    return &queues[count++];
+  }
+};
+
 // Single producer (the block path), single consumer (main). Fixed capacity, no allocation after construction; a
 // full queue drops the record and counts it.
 template <typename T, size_t N>

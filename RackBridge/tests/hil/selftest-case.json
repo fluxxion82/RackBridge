@@ -1,1 +1,18 @@
-{"name":"selftest","envelope":{"version":2,"role":"voice","voice":{"voices":1,"mode":"mono","slots":[{"pitchPort":"es8.out1","gatePort":"es5.gate1","table":""}]}},"params":{"2":1},"timeline":[],"duration_ms":500}
+{
+  "name": "selftest",
+  "envelope": {"version": 2, "role": "voice", "voice": {"voices": 1, "mode": "mono",
+               "slots": [{"pitchPort": "es8.out1", "gatePort": "es5.gate1", "table": ""}]}},
+  "params": {"2": 0, "4": 2},
+  "transport": {"playing": false, "tempo": 120, "ppq": 0},
+  "timeline": [
+    {"t_ms": 100, "midi": [144, 60, 100]},
+    {"t_ms": 400, "mark": "n60", "wait": true},
+    {"t_ms": 450, "midi": [128, 60, 0]},
+    {"t_ms": 500, "param": {"id": 3, "value": 50}},
+    {"t_ms": 550, "midi": [176, 1, 64]},
+    {"t_ms": 600, "transport": {"playing": true, "tempo": 120, "ppq": 0}},
+    {"t_ms": 700, "state": {"version": 2, "role": "cv", "cv": {"slots": [{"port": "es8.out1", "range": "pm5", "slewMs": 0}]}}},
+    {"t_ms": 900, "mark": "end"}
+  ],
+  "duration_ms": 1200
+}

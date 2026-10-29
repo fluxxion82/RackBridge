@@ -431,11 +431,176 @@ def gate_cases(cfg):
     return out
 
 
+# ---- Task 10: CV, slew, trim and table ----
+
+TRIM_REF = {"es8OutScale": {"0": 1.0}, "es8OutOffset": {"0": 0.0}}
+TRIM = {"es8OutScale": {"0": 1.05}, "es8OutOffset": {"0": -0.01}}
+TABLE_FILE = "SilentWay_calibration/cwjeman_VCO2RM.txt"
+TABLE_SCALES = (0.02, 0.05, 0.1, 0.2)
+TIE_V = 1e-6   # scores within a microvolt are a tie: the lower note wins
+
+
+def table_volts(present):
+    """A table voice's pitch at each note: raw, 10 x clamp(filled[n], -1, 1) (bridge/src/voice_producer.cpp:40-41)."""
+    return [hm.raw_volts(f) for f in hm.filled(present)]
+
+
+def table_pairs(volts, trim_scale=TRIM["es8OutScale"]["0"]):
+    """Every (score, a, b, s) whose endpoints meet the margin rule at s, offset -midpoint (|midpoint| <= 1.9 V).
+
+    score = dist - bar: dist is the pair's smaller distance from Linear (b-a)/12 V and from Linear with the seeded trim
+    (a failed load plays trimmed Linear); bar is 3 x TOL_DC_REL(delta, s)."""
+    out = []
+    for a in range(len(volts) - 1):
+        for b in range(a + 1, len(volts)):
+            va, vb = volts[a], volts[b]
+            mid = (va + vb) / 2.0
+            d = vb - va
+            lin = (b - a) / 12.0
+            dist = min(abs(d - lin), abs(d - trim_scale * lin))
+            for sc in TABLE_SCALES:
+                if not hm.offset_in_range(sc, -mid):
+                    continue
+                if hm.window_margin(va, sc, -mid) < 0 or hm.window_margin(vb, sc, -mid) < 0:
+                    continue
+                out.append((dist - 3.0 * hm.tol_dc_rel(d, sc), a, b, sc))
+    return out
+
+
+def table_pick(path_or_volts, trim_scale=TRIM["es8OutScale"]["0"]):
+    """The best pair: largest dist - bar, ties (within a microvolt) by the lowest note. Raises "table too close to
+    linear" when no pair clears its bar."""
+    if isinstance(path_or_volts, str):
+        with open(path_or_volts) as f:
+            volts = table_volts(hm.parse_silentway(f.read()))
+    else:
+        volts = path_or_volts
+    best = None
+    for score, a, b, sc in table_pairs(volts, trim_scale):
+        if best is None or score > best[0] + TIE_V:
+            best = (score, a, b, sc)
+    if best is None or best[0] <= 0:
+        raise ValueError("table too close to linear")
+    score, a, b, sc = best
+    mid = (volts[a] + volts[b]) / 2.0
+    return {"a": a, "b": b, "scale": sc, "offset": _r(-mid), "va": volts[a], "vb": volts[b], "score": score}
+
+
+def synthetic_table():
+    """All 128 notes at (n - 60) x 1.35 / 120: 1.35 V/oct through 0 V at note 60."""
+    lines = ["Silent Way Calibration Data", "version: 1"] + ["%d %.8f" % (n, (n - 60) * 1.35 / 120.0) for n in range(128)]
+    return "\n".join(lines) + "\n"
+
+
+def cv_cases(cfg):
+    sc, so = out1_trim(cfg)
+    out = []
+    # cv-ranges: a state per range, then CV 1 = 0, 50, 100 %.
+    tl = Timeline()
+    t = 100
+    for i, rng in enumerate(hm.CV_RANGES):
+        if i:
+            tl.state(t, cv_env({1: ("es8.out1", rng, 0)}))
+            t += 100
+        for v in (0, 50, 100):
+            tl.param(t, 5, v)
+            tl.mark(t + 300, "%s-%d" % (rng, v))
+            t += 400
+    checks = [dc("%s-%d" % (rng, v), "%s-%d" % (rng, v), hm.out_volts(hm.cv_fraction(v / 100.0, rng), sc, so))
+              for rng in hm.CV_RANGES for v in (0, 50, 100)]
+    out.append(_case("cv-ranges", "cv", cv_env({1: ("es8.out1", "pm5", 0)}), tl, checks, params={5: 0}))
+
+    # cv-slew: 0to10, slewMs per full 10 V change: 250 ms over 0 -> 5 V (125 ms ramp, 100 ms 10-90 %), 1000 ms over
+    # 0 -> 10 V (800 ms), 0 (a step).
+    v5, v10, v0 = (hm.out_volts(hm.cv_fraction(x, "0to10"), sc, so) for x in (0.5, 1.0, 0.0))
+    tl = Timeline()
+    tl.mark(500, "arm1")
+    tl.param(600, 5, 50)
+    tl.mark(1100, "read1")
+    tl.state(1200, cv_env({1: ("es8.out1", "0to10", 1000)}))
+    tl.param(1300, 5, 0)
+    tl.mark(2100, "arm2")
+    tl.param(2200, 5, 100)
+    tl.mark(3500, "read2")
+    tl.state(3600, cv_env({1: ("es8.out1", "0to10", 0)}))
+    tl.param(3700, 5, 0)
+    tl.mark(4000, "arm3")
+    tl.param(4100, 5, 50)
+    tl.mark(4400, "read3")
+    checks = [capture("slew250", "arm1", "read1", 0.02, ("CHAN1", "POS", round((v0 + v5) / 2, 4)), 1.0, -(v0 + v5) / 2,
+                      [{"rise_time": 0.1}]),
+              capture("slew1000", "arm2", "read2", 0.1, ("CHAN1", "POS", round((v0 + v10) / 2, 4)), 2.0, -(v0 + v10) / 2,
+                      [{"rise_time": 0.8}]),
+              capture("slew0", "arm3", "read3", 200e-6, ("CHAN1", "POS", round((v0 + v5) / 2, 4)), 1.0, -(v0 + v5) / 2,
+                      [{"rise_max": 0.001}])]
+    out.append(_case("cv-slew", "cv", cv_env({1: ("es8.out1", "0to10", 250)}), tl, checks, params={5: 0}))
+
+    # trim-ref (identity) and trim (scale 1.05, offset -0.01 on out 1): the same setting per point in both.
+    pts = ((25, 0.5, 5.0), (50, 0.05, 0.0), (75, 0.5, -5.0))
+    tl = Timeline()
+    t = 100
+    for v, _, _ in pts:
+        tl.param(t, 5, v)
+        tl.mark(t + 300, "p%d" % v)
+        t += 400
+    ref = {}
+    for name, conf in (("trim-ref", TRIM_REF), ("trim", TRIM)):
+        tsc, tso = out1_trim(cfg, conf)
+        checks = []
+        for v, s_, o_ in pts:
+            e = hm.out_volts(hm.cv_fraction(v / 100.0, "pm10"), tsc, tso)
+            checks.append(dc("p%d" % v, "p%d" % v, e, mode="fixed", scale=s_, offset=o_))
+            if name == "trim-ref":
+                ref[v] = e
+            else:
+                checks.append(dc_rel("rel-p%d" % v, "trim-ref:p%d" % v, "p%d" % v, ref[v], e - ref[v], s_, offset=o_))
+        out.append(_case(name, "cv", cv_env({1: ("es8.out1", "pm10", 0)}), tl, checks, params={5: 50}, config=conf))
+
+    # table: a table voice's pitch is raw (the trim is skipped).
+    out.append(table_case(cfg, ref[50]))
+    return out
+
+
+def table_case(cfg, ref0):
+    name, path = "hil-vco2rm", os.path.join(REPO, TABLE_FILE)
+    note, tables, synth = "", {name: TABLE_FILE}, None
+    try:
+        pick = table_pick(path)
+        with open(path) as f:
+            volts = table_volts(hm.parse_silentway(f.read()))
+        raw_note = 78
+    except (OSError, ValueError) as e:
+        note = "table %s unusable (%s): the synthetic 1.35 V/oct table instead" % (TABLE_FILE, e)
+        name, tables, synth = "hil-synthetic", {}, {"hil-synthetic": synthetic_table()}
+        volts = table_volts(hm.parse_silentway(synth["hil-synthetic"]))
+        pick = table_pick(volts)
+        raw_note = 60
+    a, b = pick["a"], pick["b"]
+    gross = [1, 40, 78, 100, 127, 0]
+    order = []
+    for n in [a, b] + gross + [raw_note]:
+        if n not in order:
+            order.append(n)
+    tl = Timeline()
+    _held_notes(tl, order)
+    checks = [dc_rel("pair-%d-%d" % (a, b), "n%d" % a, "n%d" % b, volts[a], volts[b] - volts[a], pick["scale"],
+                     offset=pick["offset"])]
+    checks += [dc("g%d" % n, "n%d" % n, volts[n]) for n in gross]
+    checks.append(dc_rel("raw-trim", "trim-ref:p50", "n%d" % raw_note, ref0, volts[raw_note] - ref0, 0.05, offset=0.0))
+    c = _case("table", "cv", voice_env([("es8.out1", "es5.gate1", name)]), tl, checks, params=PITCH_PARAMS,
+              config=TRIM, tables=tables, notes=note or None)
+    if synth:
+        c["synthetic_tables"] = synth
+    c["pick"] = pick
+    return c
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg)]
     cases += pitch_cases(cfg)
     cases += gate_cases(cfg)
+    cases += cv_cases(cfg)
     return cases
 
 

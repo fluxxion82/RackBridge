@@ -185,5 +185,50 @@ class PitchCases(unittest.TestCase):
         self.assertAlmostEqual(be["bend-r12"]["offset"], -0.5, places=3)
 
 
+class TableCases(unittest.TestCase):
+    def path(self, name):
+        return os.path.join(hil_cases.REPO, "SilentWay_calibration", name)
+
+    @unittest.skipUnless(os.path.exists(os.path.join(hil_cases.REPO, hil_cases.TABLE_FILE)), "no calibration files")
+    def test_pick_vco2rm(self):
+        p = hil_cases.table_pick(self.path("cwjeman_VCO2RM.txt"))
+        self.assertEqual((p["a"], p["b"], p["scale"]), (56, 67, 0.2))
+        self.assertAlmostEqual(p["offset"], 1.840, places=3)
+        self.assertGreaterEqual(hil_cases.hm.window_margin(p["va"], p["scale"], p["offset"]), 0)
+        self.assertGreaterEqual(hil_cases.hm.window_margin(p["vb"], p["scale"], p["offset"]), 0)
+        with open(self.path("cwjeman_VCO2RM.txt")) as f:
+            volts = hil_cases.table_volts(hil_cases.hm.parse_silentway(f.read()))
+        for n, want in ((1, -8.689), (40, -4.274), (78, 0.025), (100, 2.498), (127, 5.686), (0, -8.802)):
+            self.assertAlmostEqual(volts[n], want, places=2, msg="note %d" % n)
+
+    @unittest.skipUnless(os.path.exists(os.path.join(hil_cases.REPO, "SilentWay_calibration/cwejman_VCO6_green.txt")),
+                         "no calibration files")
+    def test_green_too_close(self):
+        with self.assertRaises(ValueError) as cm:
+            hil_cases.table_pick(self.path("cwejman_VCO6_green.txt"))
+        self.assertIn("table too close to linear", str(cm.exception))
+
+    def test_tie_takes_the_lower_note(self):
+        volts = hil_cases.table_volts(hil_cases.hm.parse_silentway(hil_cases.synthetic_table()))
+        p = hil_cases.table_pick(volts)
+        scores = {(a, b, s): sc for sc, a, b, s in hil_cases.table_pairs(volts)}
+        best = scores[(p["a"], p["b"], p["scale"])]
+        ties = sorted(a for (a, b, s), sc in scores.items() if abs(sc - best) <= hil_cases.TIE_V)
+        self.assertGreater(len(ties), 1)
+        self.assertEqual(p["a"], ties[0])
+
+    def test_table_case_uses_trim_ref(self):
+        cases = {c["name"]: c for c in hil_cases.all_cases(False, OWNER_LIKE)}
+        names = list(cases)
+        self.assertLess(names.index("trim-ref"), names.index("trim"))
+        self.assertLess(names.index("trim-ref"), names.index("table"))
+        raw = {k["id"]: k for k in cases["table"]["checks"]}["raw-trim"]
+        self.assertEqual(raw["a"], "trim-ref:p50")
+        trim = {k["id"]: k for k in cases["trim"]["checks"]}
+        for v, want in ((25, -5.35), (50, -0.10), (75, 5.15)):
+            self.assertAlmostEqual(trim["p%d" % v]["expect"], want, places=4)
+        self.assertAlmostEqual(trim["rel-p25"]["expect_delta"], -0.35, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

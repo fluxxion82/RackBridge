@@ -103,8 +103,11 @@ def _r(x):
 
 
 def dc(cid, at, expect, mode="centred", scale=None, offset=None, ch=1, **kw):
-    if mode == "centred":
-        scale, offset = 1.0, _r(-expect)
+    if abs(expect) > hm.ES8_SWING_V:
+        mode, scale = "fixed", 0.5
+        offset = -hm.ES8_SWING_CENTRE_V if expect > 0 else hm.ES8_SWING_CENTRE_V
+    elif mode == "centred":
+        scale, offset = (0.5 if abs(expect) >= 2 else 1.0), _r(-expect)
     c = {"kind": "dc", "id": cid, "ch": ch, "at": at, "expect": _r(expect), "mode": mode, "scale": scale,
          "offset": _r(offset)}
     c.update(kw)
@@ -211,6 +214,10 @@ def probe_case(ch2, cfg):
             dc("plus5" + sfx, "plus5", hm.out_volts(hm.cv_fraction(0.75, "pm10"), s_, o_), ch=ch),
             dc("minus5" + sfx, "minus5", hm.out_volts(hm.cv_fraction(0.25, "pm10"), s_, o_), ch=ch),
         ]
+    # Probe checks precede transfer verification. Preserve their wide 1 V/div setup readings.
+    for check in checks:
+        if check["mode"] == "centred":
+            check["scale"] = 1.0
     scope = {"ch1": {"scale": 1.0, "offset": 0.0}}
     if ch2:
         scope["ch2"] = {"scale": 1.0, "offset": 0.0}
@@ -224,18 +231,53 @@ def transfer_case(ch2):
     slots = {ch: ("es8.out%d" % ch, "pm10", 0) for ch in channels}
     tl = Timeline()
     checks = []
-    for t, label, percent, volts in ((500, "minus5", 25, -5), (1100, "zero", 50, 0), (1700, "plus5", 75, 5)):
+    points = [("minus5", -5, 0.5), ("zero", 0, 0.05), ("plus5", 5, 0.5),
+              ("check1500", 1.5, 0.2), ("checkplus500", 0.5, 0.05), ("checkminus500", -0.5, 0.05)]
+    for i, (label, volts, scale) in enumerate(points):
+        t = 500 + 600 * i
         for ch in channels:
-            tl.param(t - 400, 4 + ch, percent)
-            # 500 mV/div is the finest range supporting a +/-5 V offset. Fresh AVER 8 acquisitions and the five
-            # VAVG queries resolve the mean to millivolts without relying on a single ADC sample.
-            checks.append(dc("%s-ch%d" % (label, ch), label, volts, mode="fixed",
-                             scale=0.5 if volts else 0.05, offset=-volts, ch=ch, transfer_reference=True))
+            tl.param(t - 400, 4 + ch, 50 + 5 * volts)
+            checks.append(dc("%s-ch%d" % (label, ch), label, volts, mode="fixed", scale=scale,
+                             offset=-volts, ch=ch, **{"transfer_reference" if i < 3 else "consistency_reference": True}))
         tl.mark(t, label)
     config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
               "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
     return _case("transfer", "sanity", cv_env(slots), tl, checks, params={4 + ch: 25 for ch in channels},
                  config=config, fatal=True)
+
+
+def swing_case(ch2=False):
+    channels = [1, 2] if ch2 else [1]
+    tl, checks = Timeline(), []
+    for t, label, percent, volts in ((500, "positive", 100, 10), (1100, "negative", 0, -10)):
+        for ch in channels:
+            tl.param(t - 400, 4 + ch, percent)
+            checks.append(dc(label + "-ch%d" % ch, label, volts, ch=ch))
+        tl.mark(t, label)
+    config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
+              "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
+    return _case("swing", "sanity", cv_env({ch: ("es8.out%d" % ch, "pm10", 0) for ch in channels}),
+                 tl, checks, params={4 + ch: 50 for ch in channels}, config=config)
+
+
+def survey_cases(output):
+    """One probe on one selected physical output. No voice, table, gate or timing cases."""
+    if output not in range(1, 9):
+        raise ValueError("survey output must be 1-8")
+    tl = Timeline().mark(500, "plus5")
+    probe = _case("probe", "sanity", cv_env({1: ("es8.out1", "pm10", 0)}), tl,
+                  [dc("plus5-wide", "plus5", 5, mode="fixed", scale=5, offset=0, probe_guard=True)],
+                  params={5: 75}, fatal=True)
+    cases = [probe, transfer_case(False), swing_case()]
+    for c in cases:
+        c["envelope"]["cv"]["slots"][0]["port"] = "es8.out%d" % output
+        c["config"] = {"es8OutScale": {str(output - 1): 1.0}, "es8OutOffset": {str(output - 1): 0.0}}
+        # Out 7 carries ES-5 data when enabled. Release it in scratch only for this single-output survey.
+        if output == 7:
+            c["config"]["es5Enabled"] = False
+        c["survey_output"] = output
+        c["fatal"] = True
+    return cases
 
 
 def out_trim_n(cfg, ch):
@@ -752,7 +794,7 @@ def ch2_cases(cfg):
 
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
-    cases = [probe_case(ch2, cfg), transfer_case(ch2)]
+    cases = [probe_case(ch2, cfg), transfer_case(ch2), swing_case(ch2)]
     cases += pitch_cases(cfg)
     cases += gate_cases(cfg)
     cases += cv_cases(cfg)
@@ -834,7 +876,8 @@ def validate(cases, ch2):
         if len(set(ids)) != len(ids):
             problems.append("%s: duplicate check ids" % n)
         envs = [c["envelope"]] + [e["state"] for e in c["timeline"] if "state" in e]
-        ok_ports = allowed | ({"es8.out2"} if "ch2" in c["needs"] else set())
+        ok_ports = ({"es8.out%d" % c["survey_output"]} if c.get("survey_output") else
+                    allowed | ({"es8.out2"} if "ch2" in c["needs"] else set()))
         for env in envs:
             for p in payload_ports(env):
                 if not PORT_RE.match(p):
@@ -872,14 +915,16 @@ def validate(cases, ch2):
                     problems.append("%s/%s: scale %g below 20 mV/div" % (n, k["id"], s))
                 if not hm.offset_in_range(s, o):
                     problems.append("%s/%s: offset %g out of range at %g V/div" % (n, k["id"], o, s))
-            if k["kind"] == "dc" and k["mode"] == "centred" and k["scale"] != 1.0:
-                problems.append("%s/%s: centred reading not at 1 V/div" % (n, k["id"]))
+            if k["kind"] == "dc" and k["mode"] == "centred" and k["scale"] not in (0.5, 1.0):
+                problems.append("%s/%s: centred reading not at 0.5 or 1 V/div" % (n, k["id"]))
             pts = readings_of(k)
             if pts and k.get("clip") == "invalid":
                 exempt.append("%s/%s" % (n, k["id"]))
             elif pts:
                 for l, e in pts:
-                    m = hm.window_margin(e, k["scale"], k["offset"])
+                    # Swing checks deliberately centre the guaranteed analog swing rather than the unattainable request.
+                    displayed = (hm.ES8_SWING_CENTRE_V * (1 if e > 0 else -1)) if abs(e) > hm.ES8_SWING_V else e
+                    m = hm.window_margin(displayed, k["scale"], k["offset"])
                     if m < 0:
                         problems.append("%s/%s: %s at %g V/div offset %g lacks the window margin by %.4f V"
                                         % (n, k["id"], l, k["scale"], k["offset"], -m))

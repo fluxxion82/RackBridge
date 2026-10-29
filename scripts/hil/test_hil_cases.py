@@ -59,7 +59,7 @@ class Registry(unittest.TestCase):
 
     def test_select(self):
         cases = hil_cases.all_cases(False, OWNER_LIKE)
-        self.assertEqual([c["name"] for c in hil_cases.select(cases, "sanity")], ["probe", "transfer"])
+        self.assertEqual([c["name"] for c in hil_cases.select(cases, "sanity")], ["probe", "transfer", "swing"])
         self.assertEqual(hil_cases.select(cases, "nothing"), [])
 
 

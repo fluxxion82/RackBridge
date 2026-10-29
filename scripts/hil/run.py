@@ -46,6 +46,8 @@ def parse_args(argv):
     p.add_argument("--case", help="one case name or a group name")
     p.add_argument("--list", action="store_true")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--survey", type=int, choices=range(1, 9), metavar="OUT", help="survey ES-8 output 1-8 with CH1")
+    p.add_argument("--survey-table", help="merge a successful survey into PATH.md and PATH.json outside the repo")
     p.add_argument("--ch2", action="store_true", help="CH2 is patched to ES-8 out 2")
     p.add_argument("--tol-scale", type=float, default=1.0)
     p.add_argument("--bundle", default=os.path.expanduser("~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3"))
@@ -54,7 +56,12 @@ def parse_args(argv):
     p.add_argument("--block", type=int, default=512, help="dry run only")
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--stop-on-fail", action="store_true")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.survey is not None and (args.ch2 or args.case is not None):
+        p.error("--survey cannot be combined with --ch2 or --case")
+    if args.survey_table and args.survey is None:
+        p.error("--survey-table requires --survey")
+    return args
 
 
 def default_out():
@@ -162,7 +169,8 @@ def base_report(args, out):
     return {"schema": 1, "started": now_iso(), "finished": None, "git": git_head(), "bundle": bundle_info(args.bundle),
             "host": {"rate": None, "block": None, "bufferFrames": None, "renderOrder": None},
             "scope": {"idn": None, "probe": {"1": None, "2": None}},
-            "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run)},
+            "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run),
+                        "survey": getattr(args, "survey", None)},
             "transfers": {}, "summary": {}, "cases": [], "limitations": []}
 
 
@@ -171,7 +179,8 @@ def dry_run(args, cases, out):
     report = base_report(args, out)
     report["host"].update({"rate": args.rate, "block": args.block, "bufferFrames": args.block})
     report["transfers"] = {str(ch): {"g": 1.0, "b": 0.0, "u_minus": 0.0, "u_plus": 0.0,
-                                  "spread_minus": 0.0, "spread_plus": 0.0}
+                                  "spread_minus": 0.0, "spread_plus": 0.0, "spread_zero": 0.0,
+                                  "u_b": 0.0, "u_g": 0.0, "verified": False}
                            for ch in ([1, 2] if args.ch2 else [1])}
     print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
     ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block, "transfers": report["transfers"]}
@@ -207,6 +216,8 @@ def dry_run(args, cases, out):
             report["cases"][-1]["notes"] = case["notes"]
     report["finished"] = now_iso()
     jpath, mpath = hil_report.write(out, report)
+    if getattr(args, "survey", None):
+        hil_report.write_survey(out, report, getattr(args, "survey_table", None))
     print("report: %s" % mpath)
     print("report: %s" % jpath)
     return EXIT_FAIL if failed else EXIT_OK
@@ -439,19 +450,32 @@ class CaseRunner:
         self.save_data(case, st, cdir)
         if case["name"] == "transfer":
             for ch in ([1, 2] if self.args.ch2 else [1]):
-                refs = {}
-                for check in case["checks"]:
-                    if check.get("transfer_reference") and check["ch"] == ch:
-                        refs[check["at"]] = self.readings.get(reading_key(case["name"], check["at"], ch,
-                                                                       check["scale"], check["offset"]))
+                refs, consistency = {}, []
                 try:
-                    if refs.get("zero") is None:
-                        raise ValueError("zero reading missing")
-                    self.transfers[str(ch)] = hm.transfer(refs.get("minus5"), refs.get("plus5"),
-                                                          zero=refs.get("zero"), k=self.args.tol_scale)
+                    for check in case["checks"]:
+                        if check.get("ch") != ch or check["kind"] != "dc":
+                            continue
+                        r = self.readings.get(reading_key(case["name"], check["at"], ch, check["scale"], check["offset"]))
+                        if check.get("transfer_reference"):
+                            refs[check["at"]] = r
+                        if check.get("consistency_reference"):
+                            if r is None:
+                                raise ValueError("consistency %g V/div offset %g V: no reading" % (check["scale"], check["offset"]))
+                            consistency.append((check["expect"], r))
+                    tr = hm.transfer(refs.get("minus5"), refs.get("plus5"), zero=refs.get("zero"))
+                    self.transfers[str(ch)] = tr
+                    self.transfers[str(ch)] = hm.verify_transfer(tr, consistency)
                 except ValueError as e:
                     res.update(status="error", reason="transfer on CH%d: %s" % (ch, e))
                     return res
+        if case["name"] == "swing":
+            for check in case["checks"]:
+                if check["kind"] != "dc":
+                    continue
+                ch = check["ch"]
+                r = self.readings.get(reading_key(case["name"], check["at"], ch, check["scale"], check["offset"]))
+                if r and not r.get("invalid"):
+                    self.transfers.setdefault(str(ch), {}).setdefault("clip_levels", {})[check["at"]] = r["value"]
         res["status"] = case_status(res["checks"])
         if st["error"] and res["status"] == "pass":
             res["status"] = "error"
@@ -615,6 +639,8 @@ def real_run(args, cases, out, scope=None, host_factory=None):
             pass
         report["finished"] = now_iso()
         jpath, mpath = hil_report.write(out, report)
+        if getattr(args, "survey", None):
+            hil_report.write_survey(out, report, getattr(args, "survey_table", None))
         print("report: %s\nreport: %s" % (mpath, jpath))
     if code != EXIT_OK:
         print("run.py: stopped: %s" % report["abort"], file=sys.stderr)
@@ -648,8 +674,11 @@ def scope_preflight(scope, args, report):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.survey_table and any(inside_repo(p) for p in hil_report.survey_table_paths(args.survey_table)):
+        print("run.py: --survey-table must be outside the repo", file=sys.stderr)
+        return EXIT_USAGE
     owner = hil_host.read_owner_config()
-    cases = hil_cases.all_cases(args.ch2, owner)
+    cases = hil_cases.survey_cases(args.survey) if args.survey else hil_cases.all_cases(args.ch2, owner)
     sel = hil_cases.select(cases, args.case)
     if args.case and not sel:
         print("run.py: no case or group %r (have: %s)" % (args.case, ", ".join(c["name"] for c in cases)), file=sys.stderr)
@@ -664,9 +693,9 @@ def main(argv=None):
         print("run.py: --out %s is inside the repo; use a scratch directory" % out, file=sys.stderr)
         return EXIT_USAGE
     os.makedirs(out, exist_ok=True)
-    # Every selected suite starts with the probe and transfer. Dry-run describes the same order.
-    prerequisites = [c for c in cases if c["name"] in ("probe", "transfer")]
-    sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer")]
+    # Every selected suite starts with probe, transfer and swing. Dry-run describes the same order.
+    prerequisites = [c for c in cases if c["name"] in ("probe", "transfer", "swing")]
+    sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer", "swing")]
     if args.dry_run:
         return dry_run(args, sel, out)
     try:

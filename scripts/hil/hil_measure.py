@@ -21,6 +21,7 @@ TRANSFER_REF_V = 5.0
 # The output swing the rig relies on (V). The owner's ES-8 out 1 stops at +8.33 V and -7.76 V (a 10 V level and the
 # -8.7 V table notes read there); a level beyond the swing is checked as a bound: past the swing, not past the level.
 ES8_SWING_V = 7.5
+ES8_SWING_CENTRE_V = 8.0  # 500 mV/div covers the guaranteed swing and the observed +/-8 V clipping levels
 GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
 EDGE_HYSTERESIS = 0.5
 
@@ -45,6 +46,7 @@ def tol_lin_residual(s, k=1.0):
 
 
 TOL_LIN_SLOPE = 0.03
+TOL_LIN_SLOPE_VERIFIED = 0.01
 
 
 def tol_t_host(rate, buf, tb, k=1.0):
@@ -65,31 +67,61 @@ def tol_jitter(rate, tb, k=1.0):
     return k * (2.0 / rate + 4 * dt_of(tb))
 
 
-def transfer(minus, plus, zero=None, k=1.0):
-    """Two reference medians at -5/+5 V, with repeatability and resolution uncertainty."""
-    def valid(r, label):
-        v = r.get("value") if r else None
-        if r is None or r.get("invalid") or v is None or not math.isfinite(v) or abs(v) >= 9e37:
-            raise ValueError("%s reading invalid: %s" % (label, r.get("invalid") or v if r else "missing"))
-        return v
+def reference_value(r, label):
+    v = r.get("value") if r else None
+    if r is None or r.get("invalid") or v is None or not math.isfinite(v) or abs(v) >= 9e37:
+        raise ValueError("%s reading invalid: %s" % (label, r.get("invalid") or v if r else "missing"))
+    return v
 
-    vm, vp = valid(minus, "minus5"), valid(plus, "plus5")
-    g, b = (vp - vm) / (2 * TRANSFER_REF_V), (vp + vm) / 2
+
+def reference_uncertainty(r):
+    """Scope.dc() supplies the max-minus-min spread of its five VAVG readings."""
+    spread = r.get("spread")
+    if spread is None or not math.isfinite(spread) or spread < 0:
+        raise ValueError("invalid reference spread: %s" % spread)
+    return 0.04 * r["scale"] + spread / 2 + 0.002
+
+
+def transfer(minus, plus, zero=None, k=1.0):
+    """Gain from +/-5 V, offset from fine zero. All transfer guards are fixed, independent of k."""
+    vm, vp = reference_value(minus, "minus5"), reference_value(plus, "plus5")
+    b = reference_value(zero, "zero")
+    g = (vp - vm) / (2 * TRANSFER_REF_V)
     if not 1 - ES8_GAIN_SANITY <= g <= 1 + ES8_GAIN_SANITY:
         raise ValueError("gain %.6g outside 1 +/- %.2f" % (g, ES8_GAIN_SANITY))
     if abs(b) > ES8_OFFSET_SANITY_V:
         raise ValueError("offset %.6g V outside +/- %.2f V" % (b, ES8_OFFSET_SANITY_V))
-    # spread is max - min of the five VAVGs from Scope.dc(). Scope systematic terms belong to the check's own
-    # reading, not this repeatability budget. Store raw uncertainties; evaluation applies --tol-scale once.
+    um, up, ub = reference_uncertainty(minus), reference_uncertainty(plus), reference_uncertainty(zero)
     tr = {"g": g, "b": b, "spread_minus": minus["spread"], "spread_plus": plus["spread"],
-          "u_minus": 0.04 * minus["scale"] + minus["spread"] / 2 + 0.002,
-          "u_plus": 0.04 * plus["scale"] + plus["spread"] / 2 + 0.002}
-    if zero is not None:
-        vz = valid(zero, "zero")
-        tol = tol_dc_abs(zero["scale"], zero["offset"], k) + transfer_uncertainty(0, tr, k)
-        if abs(vz - b) > tol:
-            raise ValueError("zero reading %.6g V off transfer line %.6g V by more than %.6g V" % (vz, b, tol))
+          "spread_zero": zero["spread"], "u_minus": um, "u_plus": up, "u_b": ub,
+          "u_g": (um + up) / (2 * TRANSFER_REF_V), "verified": False}
+    residual = (vp + vm) / 2 - b
+    budget = (um + up) / 2 + ub
+    tr["linearity"] = {"midpoint": (vp + vm) / 2, "residual": residual, "tol": budget}
+    if abs(residual) > budget:
+        raise ValueError("zero/linearity residual %.6g V exceeds %.6g V" % (residual, budget))
     return tr
+
+
+def verify_transfer(tr, references):
+    """Verify fine settings against the transfer before enabling tighter evaluation. No --tol-scale here."""
+    checks = []
+    for e, r in references:
+        setting = "%g V at %g V/div offset %g V" % (e, r["scale"], r["offset"])
+        v = reference_value(r, setting)
+        expected = transferred(e, tr)
+        tol = transfer_uncertainty(e, tr) + 0.04 * r["scale"] + 0.005 * abs(e)
+        residual = v - expected
+        checks.append({"level": e, "scale": r["scale"], "offset": r["offset"], "measured": v,
+                       "expected": expected, "residual": residual, "tol": tol})
+        if abs(residual) > tol:
+            raise ValueError("consistency %s: residual %.6g V exceeds %.6g V" % (setting, residual, tol))
+    # All three fine reference settings must have passed on this channel.
+    needed = {(1.5, 0.2, -1.5), (0.5, 0.05, -0.5), (-0.5, 0.05, 0.5)}
+    got = {(r["level"], r["scale"], r["offset"]) for r in checks}
+    if not needed <= got:
+        raise ValueError("consistency references missing a required fine setting")
+    return dict(tr, consistency=checks, verified=True)
 
 
 def channel_transfer(ctx, ch):
@@ -101,21 +133,21 @@ def transferred(e, tr):
 
 
 def transfer_uncertainty(e, tr, k=1.0):
-    """Propagate reference repeatability and resolution, including extrapolation beyond +/-5 V."""
-    if not tr:
-        return 0.0
-    x = e / TRANSFER_REF_V
-    return k * (abs(1 - x) / 2 * tr["u_minus"] + abs(1 + x) / 2 * tr["u_plus"])
+    """Fine-zero offset uncertainty plus gain uncertainty, including extrapolation beyond +/-5 V."""
+    return k * (tr["u_b"] + abs(e) * tr["u_g"]) if tr else 0.0
 
 
 def transfer_gain_uncertainty(tr, k=1.0):
-    """The reference uncertainty on gain; the common transfer offset cancels in differences and slopes."""
-    return k * (tr["u_minus"] + tr["u_plus"]) / (2 * TRANSFER_REF_V) if tr else 0.0
+    return k * tr["u_g"] if tr else 0.0
 
 
 def tol_dc_abs_level(e, s, o, k=1.0, tr=None):
-    """Scope tolerance plus uncertainty in the measured transfer at the plug-in level e."""
-    return tol_dc_abs(s, o, k) + transfer_uncertainty(e, tr, k)
+    """Datasheet tolerance until cross-setting verification passes, then use the verified transfer budget."""
+    if tr and tr.get("verified"):
+        scope = k * (0.04 * s + 0.005 * abs(e) + 0.1 * s + 0.002 + 0.01 * abs(o))
+    else:
+        scope = tol_dc_abs(s, o, k)
+    return scope + transfer_uncertainty(e, tr, k)
 
 
 def tol_slew(e, tb, k=1.0):
@@ -408,7 +440,7 @@ def _eval_dc(check, r, ctx):
     tol = tol_dc_abs_level(nominal, s, o, k, tr)
     # Transfer references are collected before the line is known. Check against the wide probe range here;
     # transfer() then enforces gain, offset, validity and the zero residual independently.
-    if check.get("transfer_reference"):
+    if check.get("transfer_reference") or check.get("consistency_reference"):
         tol = tol_dc_abs(5.0, 0.0, k)
     if r is None:
         return _res(None, None, e, tol, "no reading")
@@ -479,7 +511,8 @@ def _eval_fit(check, data, ctx):
         xs.append(x)
         ys.append(r["value"])
     slope, icpt, res = fit(xs, ys)
-    stol = TOL_LIN_SLOPE * k * abs(expected) + transfer_gain_uncertainty(tr, k) * abs(check["slope"])
+    slope_fraction = TOL_LIN_SLOPE_VERIFIED if tr and tr.get("verified") else TOL_LIN_SLOPE
+    stol = slope_fraction * k * abs(expected) + transfer_gain_uncertainty(tr, k) * abs(check["slope"])
     rtol = tol_lin_residual(s, k)
     ok = abs(slope - expected) <= stol and res <= rtol
     return _res(ok, {"slope": slope, "intercept": icpt, "residual": res}, expected,

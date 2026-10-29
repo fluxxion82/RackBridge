@@ -573,8 +573,9 @@ struct LogTail {
     struct stat st{};
     return ::stat(path.c_str(), &st) == 0 ? uint64_t(st.st_size) : 0;
   }
-  std::vector<std::string> read() {
-    std::vector<std::string> lines;
+  struct Line { uint64_t start; std::string text; };   // start: the line's byte offset in the file
+  std::vector<Line> read() {
+    std::vector<Line> lines;
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return lines;
     if (::fseeko(f, off_t(offset), SEEK_SET) == 0) {
@@ -586,15 +587,53 @@ struct LogTail {
       }
     }
     std::fclose(f);
+    const uint64_t base = offset - partial.size();
     size_t pos = 0, nl = 0;
     while ((nl = partial.find('\n', pos)) != std::string::npos) {
-      lines.push_back(partial.substr(pos, nl - pos));
+      lines.push_back({base + pos, partial.substr(pos, nl - pos)});
       pos = nl + 1;
     }
     partial.erase(0, pos);
     return lines;
   }
 };
+
+// The snapshot event: the fields the orchestrator reads, and the ports this instance holds.
+json snapshotEvent(const json& snap, uint64_t tNs) {
+  static const char* kBridge[] = {"state", "error", "warning", "device", "sampleRate", "bufferFrames", "generation", "renderOrder", "late",
+                                  "lateAnchors", "dropped", "fenced", "refused", "rejected", "pushFailures", "overloads", "rewinds"};
+  json b = json::object();
+  const json bridge = snap.value("bridge", json::object());
+  for (const char* k : kBridge)
+    if (bridge.contains(k)) b[k] = bridge[k];
+  json mine = json::array();
+  const double me = snap.value("instanceId", -1.0);
+  for (const auto& port : snap.value("ports", json::array())) {
+    const json owner = port.value("owner", json());
+    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("id", "")}});
+  }
+  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
+              {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
+              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())}};
+}
+
+// The values the settle rule compares between two snapshots.
+struct SettleKey {
+  double generation = -1, settingsPushFailures = -1, pushFailures = -1;
+  bool operator==(const SettleKey& o) const {
+    return generation == o.generation && settingsPushFailures == o.settingsPushFailures && pushFailures == o.pushFailures;
+  }
+};
+SettleKey settleKey(const json& snap) {
+  const json b = snap.value("bridge", json::object());
+  const json pr = snap.value("producer", json::object());
+  return {b.value("generation", -1.0), pr.value("settingsPushFailures", -1.0), b.value("pushFailures", -1.0)};
+}
+
+int64_t counter(const json& snap, const char* section, const char* key) {
+  const json s = snap.value(section, json::object());
+  return std::llround(s.value(key, 0.0));
+}
 
 // ---- stdin: go, continue <label>, stop ----
 
@@ -742,7 +781,6 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   const uint64_t t0 = monoNs();
   int snapshotLines = 0;
   const std::string labelKey = "\"label\":\"" + label + "\"";
-  uint64_t lastTail = 0;
   bool goReceived = false, finished = false;
   int holdIdx = -1;               // the entry the timeline is held at, main's view
   uint64_t releaseAtNs = 0;       // --auto: when the held wait mark resumes
@@ -755,10 +793,86 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     h.released.store(idx, std::memory_order_release);
     releaseAtNs = 0;
   };
+
+  // Read-back (Task 4): the claims we want, the settle rule, ready, faults.
+  std::vector<Claim> want, refusedClaims;
+  {
+    std::string cerr;
+    want = expectedClaims(*payload, refusedClaims, cerr);
+  }
+  bool ready = false;
+  json readySnap, lastSnap, prevPass;      // prevPass: the previous snapshot when it passed readiness (else null)
+  int settlingIdx = -1;                    // a state entry waiting to settle
+  uint64_t settleBoundary = 0;             // log offset when its setState returned: only later lines count
+  uint64_t settleStartNs = 0;
+  std::string readyOrder;
+  bool faulted = false;
+  bool finalWait = false;                  // the timeline ended: one more snapshot, or 1.5 s
+  uint64_t finalWaitStartNs = 0;
+  int snapsSinceFinalWait = 0;
+  std::vector<std::string> settledLabels;  // "t_ms" of every settled state entry, for the self-test
+  uint64_t lastTail = 0;
+
+  auto onSnapshot = [&](const json& snap, uint64_t start) {
+    lastSnap = snap;
+    if (finalWait) ++snapsSinceFinalWait;
+    emit(snapshotEvent(snap, monoNs()));
+    const json bridge = snap.value("bridge", json::object());
+    const std::string error = bridge.value("error", "");
+    if (!ready && error.find("another RackBridge bridge owns the hardware") != std::string::npos) {
+      result = fail(kRefused, "the RackBridge hardware lock is held: " + error);
+      finished = true;
+      return;
+    }
+    const bool inSettle = settlingIdx >= 0;
+    if (inSettle && start < settleBoundary) return;   // written before the new state: neither settles nor faults
+    const Readiness rd = readiness(snap, want, hw);
+    if (ready && !faulted) {
+      // Faults after ready: state, generation and render order always; claims and port errors once settled.
+      std::string what;
+      const json rb = readySnap.value("bridge", json::object());
+      if (hw && bridge.value("state", "") != "running") what = "bridge.state is " + bridge.value("state", std::string("?"));
+      else if (bridge.value("generation", -1.0) != rb.value("generation", -1.0)) what = "generation changed";
+      else if (hw && bridge.value("renderOrder", "") != readyOrder) what = "render order changed to " + bridge.value("renderOrder", std::string("?"));
+      else if (!inSettle && !rd.ready) what = rd.why;
+      if (!what.empty()) {
+        emit(json{{"ev", "fault"}, {"t_ns", monoNs()}, {"what", what}});
+        std::fprintf(stderr, "rb_hil: fault: %s\n", what.c_str());
+        faulted = true;
+        finished = true;
+        return;
+      }
+    }
+    const bool settled = rd.ready && prevPass.is_object() && settleKey(prevPass) == settleKey(snap);
+    prevPass = rd.ready ? snap : json();
+    if (!settled) return;
+    if (!ready) {
+      ready = true;
+      readySnap = snap;
+      readyOrder = bridge.value("renderOrder", "");
+      const double sr = bridge.value("sampleRate", 0.0);
+      const bool mismatch = hw && sr != h.rate;
+      emit(json{{"ev", "ready"}, {"t_ns", monoNs()}, {"generation", bridge.value("generation", 0)}, {"sampleRate", sr},
+                {"bufferFrames", bridge.value("bufferFrames", 0)}, {"renderOrder", readyOrder}, {"rateMismatch", mismatch}});
+      if (mismatch) {
+        result = fail(kSetupFailed, "the bridge runs at " + std::to_string(sr) + " Hz, rb_hil at " + std::to_string(h.rate) + " Hz");
+        finished = true;
+        return;
+      }
+      if (readyOrder == "before-host") emit(json{{"ev", "warn"}, {"t_ns", monoNs()}, {"msg", "render order before-host: host timing to one buffer"}});
+    } else if (inSettle) {
+      const Entry& e = cs.timeline[size_t(settlingIdx)];
+      emit(json{{"ev", "settled"}, {"t_ns", monoNs()}, {"t_ms", e.tMs}});
+      settledLabels.push_back(std::to_string(e.index));
+      release(settlingIdx);
+      settlingIdx = -1;
+    }
+  };
+
   while (result == kOk && !finished && !gSignal) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
     Rec r;
-    while (result == kOk && h.recs.pop(r)) {
+    while (result == kOk && !finished && h.recs.pop(r)) {
       const Entry* e = r.index >= 0 && size_t(r.index) < cs.timeline.size() ? &cs.timeline[size_t(r.index)] : nullptr;
       switch (r.type) {
         case RecType::Skip:
@@ -785,7 +899,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
           holdIdx = -1;
           break;
         case RecType::End:
-          finished = true;
+          finalWait = true;
+          finalWaitStartNs = monoNs();
           break;
         case RecType::Entry: {
           if (!e) break;
@@ -819,30 +934,59 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
             ok = ok && back.is_object() && back.value("role", "") == st["role"].get<std::string>() && back.value("label", "") == label;
             emit(json{{"ev", "state"}, {"t_ns", r.tNs}, {"t_ms", e->tMs}, {"ok", ok}, {"role", st["role"]}});
             if (!ok) { result = kCheckFailed; finished = true; break; }
-            release(e->index);   // Task 3: at once (Task 4 waits for the new state to settle)
+            // The new claims replace the old; the timeline stays stopped until two snapshots written after this
+            // setState returned (both on main, so the log offset now is the boundary) are settled.
+            std::string cerr;
+            want = expectedClaims(*pl, refusedClaims, cerr);
+            settlingIdx = e->index;
+            settleBoundary = log.size();
+            settleStartNs = monoNs();
+            prevPass = json();
           }
           break;
         }
       }
     }
+    if (result != kOk || finished) break;
     const uint64_t now = monoNs();
     // The start and wait protocol.
     for (const auto& line : in.poll()) {
       if (line == "go") goReceived = true;
       else if (line == "stop") finished = true;
       else if (line.rfind("continue ", 0) == 0) {
-        const std::string want = line.substr(9);
-        if (holdIdx >= 0 && cs.timeline[size_t(holdIdx)].kind == Kind::Mark && cs.timeline[size_t(holdIdx)].label == want) release(holdIdx);
+        const std::string label2 = line.substr(9);
+        if (holdIdx >= 0 && cs.timeline[size_t(holdIdx)].kind == Kind::Mark && cs.timeline[size_t(holdIdx)].label == label2) release(holdIdx);
       }
     }
-    if (!h.go.load() && (o.autoMode || goReceived)) h.go.store(true, std::memory_order_release);
+    if (ready && !h.go.load() && (o.autoMode || goReceived)) h.go.store(true, std::memory_order_release);
     if (releaseAtNs != 0 && now >= releaseAtNs && holdIdx >= 0) release(holdIdx);
     if (now - lastTail >= 100000000ull) {
       lastTail = now;
-      for (const auto& line : log.read())
-        if (line.find(labelKey) != std::string::npos) ++snapshotLines;
+      for (const auto& line : log.read()) {
+        if (line.text.find(labelKey) != std::string::npos) ++snapshotLines;
+        if (const auto snap = snapshotLine(line.text, label)) {
+          onSnapshot(*snap, line.start);
+          if (result != kOk || finished) break;
+        }
+      }
     }
-    if (result == kOk && double(now - t0) / 1e9 > o.timeoutS) {
+    if (result != kOk || finished) break;
+    if (!ready && double(now - t0) / 1e9 > o.readyTimeoutS) {
+      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw) : Readiness{false, "no snapshot for " + label};
+      std::fprintf(stderr, "rb_hil: not ready: %s\n", rd.why.c_str());
+      emit(json{{"ev", "error"}, {"code", int(kSetupFailed)}, {"message", "not ready: " + rd.why}, {"snapshot", lastSnap}});
+      result = kSetupFailed;
+      break;
+    }
+    if (settlingIdx >= 0 && double(now - settleStartNs) / 1e9 > o.readyTimeoutS) {
+      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw) : Readiness{false, "no snapshot"};
+      std::fprintf(stderr, "rb_hil: state not settled: %s\n", rd.why.c_str());
+      emit(json{{"ev", "error"}, {"code", int(kSetupFailed)}, {"message", "state not settled: " + rd.why}, {"snapshot", lastSnap}});
+      result = kSetupFailed;
+      break;
+    }
+    if (finalWait && (snapsSinceFinalWait > 0 || double(now - finalWaitStartNs) / 1e9 > 1.5)) finished = true;
+    if (double(now - t0) / 1e9 > o.timeoutS) {
       result = fail(kCheckFailed, "timeout after " + std::to_string(int(o.timeoutS)) + " s");
       break;
     }
@@ -850,7 +994,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   // Teardown: no process() overlaps what follows.
   if (hw) dp.stop(); else pt.join();
   for (const auto& line : log.read())
-    if (line.find(labelKey) != std::string::npos) ++snapshotLines;
+    if (line.text.find(labelKey) != std::string::npos) ++snapshotLines;
   p.processor->setProcessing(false);
   p.component->setActive(false);
 
@@ -861,8 +1005,18 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   json done{{"ev", "done"}, {"t_ns", monoNs()}, {"blocks", blocks}, {"maxLateUs", h.maxLateNs.load() / 1000}, {"elapsedMs", elapsedMs},
             {"state", finalState}};
   if (hw) done["skips"] = h.skips.load(); else done["overruns"] = h.overruns.load();
+  if (lastSnap.is_object()) done["final"] = json{{"bridge", lastSnap.value("bridge", json::object())}, {"producer", lastSnap.value("producer", json::object())}};
+  if (ready && lastSnap.is_object()) {
+    done["delta"] = json{{"late", counter(lastSnap, "bridge", "late") - counter(readySnap, "bridge", "late")},
+                         {"lateAnchors", counter(lastSnap, "bridge", "lateAnchors") - counter(readySnap, "bridge", "lateAnchors")},
+                         {"dropped", counter(lastSnap, "bridge", "dropped") - counter(readySnap, "bridge", "dropped")},
+                         {"pushFailures", counter(lastSnap, "bridge", "pushFailures") - counter(readySnap, "bridge", "pushFailures")},
+                         {"overflow", counter(lastSnap, "producer", "overflow") - counter(readySnap, "producer", "overflow")},
+                         {"overloads", counter(lastSnap, "bridge", "overloads") - counter(readySnap, "bridge", "overloads")}};
+  }
   emit(done);
   if (h.recs.dropped() != 0) emit(json{{"ev", "warn"}, {"msg", std::to_string(h.recs.dropped()) + " event records dropped"}});
+  if (result == kOk && faulted) result = kCheckFailed;
   if (result != kOk || hw) return result;
 
   // ---- Self-test checks ----
@@ -903,6 +1057,19 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
                                     ") after the run, not " + std::to_string(v));
     ++gChecks;
   }
+  // Read-back: ready was reached with the envelope's claims (they need no device), every state entry settled with
+  // its own claims, and done carries the final snapshot.
+  if (!ready) return fail(kCheckFailed, "never ready");
+  ++gChecks;
+  size_t states = 0;
+  for (const auto& e : cs.timeline) states += e.kind == Kind::State ? 1 : 0;
+  if (settledLabels.size() != states) return fail(kCheckFailed, std::to_string(settledLabels.size()) + " of " + std::to_string(states) + " state entries settled");
+  ++gChecks;
+  if (!lastSnap.is_object() || !readiness(lastSnap, want, false).ready)
+    return fail(kCheckFailed, "the last snapshot lacks the final claims: " + readiness(lastSnap, want, false).why);
+  ++gChecks;
+  if (!done.contains("final") || !done.contains("delta")) return fail(kCheckFailed, "done lacks final or delta");
+  ++gChecks;
   // getState shows the last state entry (its role and every field it sets).
   const Entry* lastState = nullptr;
   for (const auto& e : cs.timeline)

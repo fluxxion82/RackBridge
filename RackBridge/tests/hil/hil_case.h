@@ -60,4 +60,17 @@ int64_t msToSample(double ms, double rate);              // llround(ms * rate / 
 Entry midiEntry(const uint8_t* bytes, int n, int64_t sample);
 constexpr int kMidiCCParamStart = 65538;   // iPlug2 kMIDICCParamStartIdx (IPlugConstants.h)
 
+// ---- Read-back (plan, Task 4) ----
+
+struct Claim { std::string signal, port; };
+// From the instance JSON, through instanceStateFromJson + plugin::wantedPorts(state, 0): ports and refusals
+// (refused: signal and reason).
+std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err);
+// One snapshots.log line: "<stamp> <json>" -> the JSON when its instance.label == label, else nullopt.
+std::optional<nlohmann::json> snapshotLine(const std::string& line, const std::string& label);
+struct Readiness { bool ready; std::string why; };
+// hardware: running, no error, generation > 0, renderOrder known, no portErrors, every claim held by this instance
+// for its signal. Self-test: the RACKBRIDGE_NO_DEVICE error, generation 0, no portErrors, the claims.
+Readiness readiness(const nlohmann::json& snap, const std::vector<Claim>& want, bool hardware);
+
 }  // namespace rackbridge::hil

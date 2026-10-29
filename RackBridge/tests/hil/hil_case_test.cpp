@@ -239,3 +239,147 @@ TEST_CASE("midiEntry: the VST3 mapping survives iPlug2's conversions") {
   }
   CHECK(midiEntry(off, 3, 0).nbytes == 3);
 }
+
+// ---- Task 4: expected claims, snapshot lines, readiness ----
+
+namespace {
+// The shape of tests/RackBridgeUICoreTests/Fixtures/snapshot-running.json, trimmed to what readiness reads, for
+// instance 7 holding pitch1 on es8.out1 and gate1 on es5.gate1.
+json runningSnapshot() {
+  return json::parse(R"({
+    "schema": 2, "instanceId": 7,
+    "instance": {"role": "voice", "label": "hil-42", "labelFollowsTrack": false},
+    "bridge": {"state": "running", "error": "", "warning": "", "device": "Clarett 8Pre", "sampleRate": 44100.0,
+               "bufferFrames": 512, "generation": 3, "cycles": 1000, "renderOrder": "after-host", "late": 0,
+               "lateAnchors": 0, "dropped": 0, "fenced": 0, "refused": 0, "rejected": 0, "pushFailures": 0,
+               "overloads": 0, "rewinds": 0},
+    "producer": {"activeVoices": 0, "overflow": 0, "settingsPushFailures": 0},
+    "ports": [
+      {"id": "es8.out1", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "pitch1"}, "reserved": null},
+      {"id": "es8.out2", "owner": null, "reserved": null},
+      {"id": "es8.out7", "owner": null, "reserved": "ES-5 data"},
+      {"id": "es5.gate1", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "gate1"}, "reserved": null}
+    ],
+    "portErrors": {}, "hostBlockSize": 512, "hostSampleRate": 44100.0
+  })");
+}
+const std::vector<Claim> kVoiceClaims = {{"pitch1", "es8.out1"}, {"gate1", "es5.gate1"}};
+}  // namespace
+
+TEST_CASE("expectedClaims: the role's signals in order, refusals apart") {
+  std::vector<Claim> refused;
+  std::string err;
+  auto c = expectedClaims(R"({"version":2,"role":"voice","voice":{"voices":2,"mode":"poly","slots":[
+      {"pitchPort":"es8.out1","gatePort":"es5.gate1","table":""},{"pitchPort":"es5.gate2","gatePort":"es5.gate1","table":""}],
+      "velocityPort":"es8.out3","modPort":"es8.out4"}})", refused, err);
+  REQUIRE(err.empty());
+  REQUIRE(c.size() == 4);
+  CHECK(c[0].signal == "pitch1");
+  CHECK(c[0].port == "es8.out1");
+  CHECK(c[1].signal == "gate1");
+  CHECK(c[1].port == "es5.gate1");
+  CHECK(c[2].signal == "velocity");
+  CHECK(c[3].signal == "mod");
+  REQUIRE(refused.size() == 2);   // pitch2 on an ES-5 gate, gate2 on gate1's port
+  CHECK(refused[0].signal == "pitch2");
+  CHECK(refused[0].port == "needs an ES-8 output");
+  CHECK(refused[1].signal == "gate2");
+  c = expectedClaims(R"({"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}]}})", refused, err);
+  REQUIRE(c.size() == 1);
+  CHECK(c[0].signal == "cv1");
+  CHECK(refused.empty());
+  c = expectedClaims(R"({"role":"clock","clock":{"clockPort":"es5.gate1","runPort":null,"resetPort":"es5.gate3"}})", refused, err);
+  REQUIRE(c.size() == 2);
+  CHECK(c[1].signal == "reset");
+  CHECK(expectedClaims("not json", refused, err).empty());
+  CHECK_FALSE(err.empty());
+}
+
+TEST_CASE("snapshotLine: this label's JSON only") {
+  const std::string snap = runningSnapshot().dump();
+  auto j = snapshotLine("2026-10-28T20:23:16.065-0700 " + snap, "hil-42");
+  REQUIRE(j.has_value());
+  CHECK((*j)["instanceId"] == 7);
+  CHECK_FALSE(snapshotLine("2026-10-28T20:23:16.065-0700 " + snap, "hil-43").has_value());
+  CHECK_FALSE(snapshotLine("2026-10-28T20:23:16.065-0700 dispose main=1 editorOpen=0", "hil-42").has_value());
+  CHECK_FALSE(snapshotLine("2026-10-28T20:23:16.065-0700 editor {\"instance\":{\"label\":\"hil-42\"}}", "hil-42").has_value());
+  CHECK_FALSE(snapshotLine("", "hil-42").has_value());
+  CHECK_FALSE(snapshotLine("2026-10-28T20:23:16.065-0700 {\"instance\":{\"label\":\"hil-42\"", "hil-42").has_value());   // cut short
+}
+
+TEST_CASE("readiness: hardware") {
+  json s = runningSnapshot();
+  CHECK(readiness(s, kVoiceClaims, true).ready);
+  CHECK_FALSE(readiness(s, kVoiceClaims, false).ready);   // a self-test snapshot carries the RACKBRIDGE_NO_DEVICE error
+  {
+    json t = s;
+    t["ports"][3]["owner"] = nullptr;   // gate1 missing
+    const Readiness r = readiness(t, kVoiceClaims, true);
+    CHECK_FALSE(r.ready);
+    CHECK(r.why.find("gate1") != std::string::npos);
+  }
+  {
+    json t = s;
+    t["ports"][0]["owner"]["instanceId"] = 2;   // a foreign owner
+    const Readiness r = readiness(t, kVoiceClaims, true);
+    CHECK_FALSE(r.ready);
+    CHECK(r.why.find("pitch1") != std::string::npos);
+  }
+  {
+    json t = s;
+    t["ports"][0]["owner"]["signal"] = "pitch2";
+    CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+  }
+  {
+    json t = s;
+    t["portErrors"] = json{{"table1", "no such table"}};
+    const Readiness r = readiness(t, kVoiceClaims, true);
+    CHECK_FALSE(r.ready);
+    CHECK(r.why.find("table1") != std::string::npos);
+  }
+  {
+    json t = s;
+    t["bridge"]["state"] = "stopped";
+    const Readiness r = readiness(t, kVoiceClaims, true);
+    CHECK_FALSE(r.ready);
+    CHECK(r.why.find("stopped") != std::string::npos);
+  }
+  {
+    json t = s;
+    t["bridge"]["error"] = "device lost";
+    CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+  }
+  {
+    json t = s;
+    t["bridge"]["generation"] = 0;
+    CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+  }
+  {
+    json t = s;
+    t["bridge"]["renderOrder"] = "unknown";
+    CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+    t["bridge"]["renderOrder"] = "before-host";
+    CHECK(readiness(t, kVoiceClaims, true).ready);
+  }
+  CHECK_FALSE(readiness(json::object(), kVoiceClaims, true).ready);
+  CHECK(readiness(s, {}, true).ready);
+}
+
+TEST_CASE("readiness: self-test") {
+  json s = runningSnapshot();
+  s["bridge"]["state"] = "error";
+  s["bridge"]["error"] = "device disabled by RACKBRIDGE_NO_DEVICE";
+  s["bridge"]["generation"] = 0;
+  s["bridge"]["renderOrder"] = "unknown";
+  CHECK(readiness(s, kVoiceClaims, false).ready);
+  CHECK_FALSE(readiness(s, kVoiceClaims, true).ready);
+  json t = s;
+  t["bridge"]["generation"] = 1;
+  CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
+  t = s;
+  t["bridge"]["error"] = "";
+  CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
+  t = s;
+  t["ports"][0]["owner"] = nullptr;
+  CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
+}

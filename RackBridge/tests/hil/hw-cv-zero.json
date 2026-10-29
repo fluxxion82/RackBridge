@@ -1,0 +1,7 @@
+{
+  "name": "hw-cv-zero",
+  "envelope": {"version": 2, "role": "cv", "cv": {"slots": [{"port": "es8.out1", "range": "pm5", "slewMs": 0}]}},
+  "params": {"5": 50},
+  "timeline": [],
+  "duration_ms": 3000
+}

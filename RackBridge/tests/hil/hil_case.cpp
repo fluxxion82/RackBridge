@@ -1,4 +1,7 @@
 #include "hil_case.h"
+#include "rackbridge/config.h"
+#include "rackbridge/ports.h"
+#include "wants.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -233,6 +236,79 @@ std::optional<Case> parseCase(const std::string& text, double rate, std::string&
     c.timeline.push_back(std::move(out));
   }
   return c;
+}
+
+std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err) {
+  refused.clear();
+  std::vector<Claim> out;
+  const auto st = instanceStateFromJson(payload, err);
+  if (!st) {
+    if (err.empty()) err = "not an instance state";
+    return out;
+  }
+  const plugin::Wants w = plugin::wantedPorts(*st, 0);
+  for (const auto& [signal, port] : w.ports) out.push_back({signal, portName(port)});
+  for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
+  return out;
+}
+
+std::optional<json> snapshotLine(const std::string& line, const std::string& label) {
+  const size_t sp = line.find(' ');
+  if (sp == std::string::npos || sp + 1 >= line.size() || line[sp + 1] != '{') return std::nullopt;
+  json j = json::parse(line.begin() + long(sp + 1), line.end(), nullptr, false);
+  if (!j.is_object()) return std::nullopt;
+  const auto inst = j.find("instance");
+  if (inst == j.end() || !inst->is_object()) return std::nullopt;
+  const auto l = inst->find("label");
+  if (l == inst->end() || !l->is_string() || l->get<std::string>() != label) return std::nullopt;
+  return j;
+}
+
+namespace {
+
+std::string str(const json& o, const char* key) {
+  const auto it = o.find(key);
+  return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+double num(const json& o, const char* key, double fallback = -1) {
+  const auto it = o.find(key);
+  return it != o.end() && it->is_number() ? it->get<double>() : fallback;
+}
+
+}  // namespace
+
+Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardware) {
+  if (!snap.is_object() || !snap.contains("bridge") || !snap["bridge"].is_object()) return {false, "no bridge in the snapshot"};
+  const json& b = snap["bridge"];
+  const std::string state = str(b, "state"), error = str(b, "error"), order = str(b, "renderOrder");
+  const double gen = num(b, "generation");
+  if (hardware) {
+    if (state != "running") return {false, "bridge.state is " + (state.empty() ? std::string("missing") : state)};
+    if (!error.empty()) return {false, "bridge.error: " + error};
+    if (!(gen > 0)) return {false, "bridge.generation is 0"};
+    if (order.empty() || order == "unknown") return {false, "bridge.renderOrder is unknown"};
+  } else {
+    if (error.find("RACKBRIDGE_NO_DEVICE") == std::string::npos) return {false, "bridge.error lacks RACKBRIDGE_NO_DEVICE: " + error};
+    if (gen != 0) return {false, "bridge.generation is not 0"};
+  }
+  if (snap.contains("portErrors") && snap["portErrors"].is_object() && !snap["portErrors"].empty()) {
+    const auto first = snap["portErrors"].begin();
+    return {false, "portErrors." + first.key() + ": " + (first->is_string() ? first->get<std::string>() : first->dump())};
+  }
+  const double me = num(snap, "instanceId");
+  const json ports = snap.contains("ports") && snap["ports"].is_array() ? snap["ports"] : json::array();
+  for (const auto& c : want) {
+    bool held = false;
+    for (const auto& p : ports) {
+      if (!p.is_object() || str(p, "id") != c.port) continue;
+      const auto o = p.find("owner");
+      held = o != p.end() && o->is_object() && num(*o, "instanceId", -2) == me && str(*o, "signal") == c.signal;
+      break;
+    }
+    if (!held) return {false, "claim " + c.signal + " on " + c.port + " not held"};
+  }
+  return {true, ""};
 }
 
 }  // namespace rackbridge::hil

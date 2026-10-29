@@ -230,5 +230,25 @@ class TableCases(unittest.TestCase):
         self.assertAlmostEqual(trim["rel-p25"]["expect_delta"], -0.35, places=4)
 
 
+class ClockAndPoly(unittest.TestCase):
+    def test_period_captures_hold_12_periods(self):
+        c = {x["name"]: x for x in hil_cases.all_cases(False, OWNER_LIKE)}["clock-rate"]
+        for k in c["checks"]:
+            for ev in k.get("eval", []):
+                if "period" in ev:
+                    self.assertGreaterEqual(12 * k["timebase"] / ev["period"], 12, k["id"])
+                    self.assertTrue(k["free_running"])
+
+    def test_unison_second_pitch(self):
+        for ch2, port in ((False, "es8.out3"), (True, "es8.out2")):
+            c = {x["name"]: x for x in hil_cases.all_cases(ch2, OWNER_LIKE)}["mono-unison"]
+            self.assertEqual(c["envelope"]["voice"]["slots"][1]["pitchPort"], port)
+            self.assertEqual(any(k["ch"] == 2 for k in c["checks"]), ch2)
+
+    def test_ch2_order_needs_ch2(self):
+        c = {x["name"]: x for x in hil_cases.all_cases(False, OWNER_LIKE)}["ch2-order"]
+        self.assertEqual(c["needs"], ["ch1", "ch2"])
+
+
 if __name__ == "__main__":
     unittest.main()

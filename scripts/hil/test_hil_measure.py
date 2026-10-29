@@ -152,6 +152,23 @@ class Waveforms(unittest.TestCase):
         chk["eval"] = [{"rising_edges": 1}]
         self.assertFalse(hm.evaluate(chk, data)["pass"])
 
+    def test_order_lead(self):
+        gap = int(round(0.001 * RATE))
+        tb = 500e-6
+        tp, vp = resample(lambda s: 0.0 if s < -gap else 1.0, tb)
+        tg, vg = resample(lambda s: 0.0 if -gap <= s < 0 else 5.0, tb)
+        data = {"waveforms": {"CHAN1": {"times_s": tp, "voltages_v": vp}, "CHAN2": {"times_s": tg, "voltages_v": vg}}}
+        chk = {"kind": "capture", "ch": 1, "timebase": tb, "trigger": {"source": "CHAN2", "level": 2.5},
+               "eval": [{"order": {"first": "CHAN1", "first_level": 0.5, "then": "CHAN2", "then_level": 2.5, "lead_s": 0.001}}]}
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE})["pass"])
+        chk["eval"] = [{"order": {"first": "CHAN1", "first_level": 0.5, "then": "CHAN2", "then_level": 2.5,
+                                  "max_lag_s": 1 / RATE}}]
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE})["pass"])
+        # The pitch after the gate fails the order check.
+        tp2, vp2 = resample(lambda s: 0.0 if s < gap else 1.0, tb)
+        data["waveforms"]["CHAN1"] = {"times_s": tp2, "voltages_v": vp2}
+        self.assertFalse(hm.evaluate(chk, data, {"rate": RATE})["pass"])
+
     def test_cross_and_fit(self):
         t = [0, 1, 2, 3]
         v = [0, 1, 2, 3]

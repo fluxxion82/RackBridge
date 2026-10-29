@@ -595,12 +595,148 @@ def table_case(cfg, ref0):
     return c
 
 
+# ---- Task 11: poly, unison, clock and two channels ----
+
+def poly_cases(ch2, cfg):
+    sc, so = out1_trim(cfg)
+    gate_scope = (1.0, -2.5)
+    out = []
+    # poly-gates: Poly, 2 voices, round-robin: out 1 gates notes 1 and 3 only.
+    tl = Timeline()
+    tl.mark(100, "arm")
+    for i, n in enumerate((60, 62, 64, 65)):
+        tl.note(200 + 300 * i, n, length_ms=150)
+    tl.mark(200 + 900 + 150 + 300, "read")
+    env = voice_env([(None, "es8.out1", ""), (None, "es5.gate2", "")], voices=2, mode="poly")
+    checks = [capture("gates", "arm", "read", 0.2, ("CHAN1", "POS", 2.5), gate_scope[0], gate_scope[1],
+                      [{"rising_edges": 2, "interval": 0.6, "tol": "host"}], position=pos_at_div(0.2, 1))]
+    out.append(_case("poly-gates", "poly", env, tl, checks))
+
+    # poly-pitch: pitch 1 changes only on every other note.
+    tl = Timeline()
+    _held_notes(tl, (60, 62, 64, 65), label="p%d")
+    env = voice_env([("es8.out1", "es5.gate1", ""), ("es8.out3", "es5.gate2", "")], voices=2, mode="poly")
+    want = {60: 60, 62: 60, 64: 64, 65: 64}
+    checks = [dc("p%d" % n, "p%d" % n, _pv(cfg, want[n]), mode="fixed", scale=0.2, offset=-0.2) for n in (60, 62, 64, 65)]
+    out.append(_case("poly-pitch", "poly", env, tl, checks, params=PITCH_PARAMS))
+
+    # mono-unison: Mono, 2 voices: both pitches follow the note.
+    tl = Timeline()
+    _held_notes(tl, (48, 72), label="u%d")
+    env = voice_env([("es8.out1", "es5.gate1", ""), ("es8.out2" if ch2 else "es8.out3", "es5.gate2", "")], voices=2,
+                    mode="mono")
+    checks = [dc("u%d" % n, "u%d" % n, _pv(cfg, n)) for n in (48, 72)]
+    scope = {"ch1": {"scale": 1.0, "offset": 0.0}}
+    if ch2:
+        s2, o2 = out_trim_n(cfg, 2)
+        checks += [dc("u%d-ch2" % n, "u%d" % n, hm.out_volts(hm.linear_pitch(n), s2, o2), ch=2) for n in (48, 72)]
+        # Two channels share neither gain nor offset error: the difference is reported, not checked.
+        checks += [diff("diff-u%d" % n, "u%d" % n, "u%d-ch2" % n) for n in (48, 72)]
+        scope["ch2"] = {"scale": 1.0, "offset": 0.0}
+    out.append(_case("mono-unison", "poly", env, tl, checks, params=PITCH_PARAMS, scope=scope))
+    return out
+
+
+def clock_cases(cfg):
+    sc, so = out1_trim(cfg)
+    hi, lo = hm.out_volts(hm.GATE_FRACTION, sc, so), hm.out_volts(0.0, sc, so)
+    gate_scope = (1.0, -2.5)
+    out = []
+    # clock-rate: per setting a period capture (>= 12 periods on screen) and a width capture at 2 ms/div.
+    tl = Timeline()
+    tl.transport(1000, True, 120, 0)
+    settings = (("r16", 0.2, 0.125, None), ("r24", 0.05, 60.0 / (120 * 24), (1900, 0, 4)),
+                ("t90", 0.05, 60.0 / (90 * 24), (2800, "tempo", 90)))
+    checks = []
+    t = 1500
+    for label, tb, period, change in settings:
+        if change and change[1] == "tempo":
+            tl.transport(change[0], True, change[2], 0)
+        elif change:
+            tl.param(change[0], change[1], change[2])
+        tl.mark(t, "pa-" + label)
+        tl.mark(t + 100, "pr-" + label)
+        tl.mark(t + 200, "wa-" + label)
+        tl.mark(t + 300, "wr-" + label)
+        checks.append(capture("period-" + label, "pa-" + label, "pr-" + label, tb, ("CHAN1", "POS", 2.5), gate_scope[0],
+                              gate_scope[1], [{"period": round(period, 9), "jitter": True}], free_running=True))
+        checks.append(capture("width-" + label, "wa-" + label, "wr-" + label, 0.002, ("CHAN1", "POS", 2.5), gate_scope[0],
+                              gate_scope[1], [{"pulse_width": 0.005, "tol": "sample"}], position=pos_at_div(0.002, 1),
+                              free_running=True))
+        t += 900
+    out.append(_case("clock-rate", "clock", clock_env(clock="es8.out1"), tl, checks, params={0: 2, 1: 5}))
+
+    # clock-run: high while playing.
+    tl = Timeline()
+    tl.mark(700, "play1")
+    tl.transport(1000, False, 120, 0)
+    tl.mark(1300, "stopped")
+    tl.transport(2000, True, 120, 0)
+    tl.mark(2300, "play2")
+    checks = [dc("play1", "play1", hi), dc("stopped", "stopped", lo), dc("play2", "play2", hi)]
+    out.append(_case("clock-run", "clock", clock_env(run="es8.out1"), tl, checks, params={1: 5},
+                     transport={"playing": True, "tempo": 120, "ppq": 0}))
+
+    # clock-reset: every stop-to-start fires a reset (engine/src/clock_generator.cpp:93-95). Two captures: the width
+    # at 2 ms/div (2 dt <= W/10), then no second reset within 500 ms at 50 ms/div.
+    tl = Timeline()
+    tl.mark(500, "arm1")
+    tl.transport(1000, True, 120, 0)
+    tl.mark(1300, "read1")
+    tl.transport(2000, False, 120, 0)
+    tl.mark(2500, "arm2")
+    tl.transport(3000, True, 120, 0)
+    tl.mark(3700, "read2")
+    checks = [capture("reset-width", "arm1", "read1", 0.002, ("CHAN1", "POS", 2.5), gate_scope[0], gate_scope[1],
+                      [{"pulse_width": 0.005, "tol": "sample"}], position=pos_at_div(0.002, 1)),
+              capture("reset-once", "arm2", "read2", 0.05, ("CHAN1", "POS", 2.5), gate_scope[0], gate_scope[1],
+                      [{"rising_edges": 1}], position=pos_at_div(0.05, 0.5))]
+    out.append(_case("clock-reset", "clock", clock_env(reset="es8.out1"), tl, checks, params={1: 5}))
+    return out
+
+
+def ch2_cases(cfg):
+    """ch2-order: pitch on CH1 (out 1), gate on CH2 (out 2)."""
+    v48, v60, v72 = _pv(cfg, 48), _pv(cfg, 60), _pv(cfg, 72)
+    tl = Timeline()
+    tl.note(100, 48, length_ms=300)
+    tl.mark(600, "arm1")
+    tl.note(700, 72)
+    tl.mark(1000, "read1")
+    tl.off(1100, 72)
+    tl.note(1200, 60)
+    tl.mark(1500, "arm2")
+    tl.note(1600, 72)
+    tl.mark(1900, "read2")
+    tl.off(2000, 72)
+    tl.off(2050, 60)
+    gate2 = {"2": [1.0, -2.5]}
+    checks = [
+        # A non-legato note after a gap: the pitch crosses its midpoint no later than the gate's 2.5 V (+ 1 sample).
+        dict(capture("order", "arm1", "read1", 50e-6, ("CHAN2", "POS", 2.5), 1.0, -(v48 + v72) / 2,
+                     [{"order": {"first": "CHAN1", "first_level": round((v48 + v72) / 2, 6), "then": "CHAN2",
+                                 "then_level": 2.5, "max_lag_s": round(1 / 44100.0, 9)}}], channels=[1, 2]),
+             ch_settings=gate2),
+        # A retrigger: the pitch step leads the gate's rise by the 1 ms gap.
+        dict(capture("retrig-lead", "arm2", "read2", 500e-6, ("CHAN2", "POS", 2.5), 1.0, -(v60 + v72) / 2,
+                     [{"order": {"first": "CHAN1", "first_level": round((v60 + v72) / 2, 6), "then": "CHAN2",
+                                 "then_level": 2.5, "lead_s": 0.001}}], channels=[1, 2]),
+             ch_settings=gate2),
+    ]
+    env = voice_env([("es8.out1", "es8.out2", "")], legato=False)
+    return [_case("ch2-order", "ch2", env, tl, checks, params=PITCH_PARAMS, needs=["ch1", "ch2"],
+                  scope={"ch1": {"scale": 1.0, "offset": 0.0}, "ch2": {"scale": 1.0, "offset": -2.5}})]
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg)]
     cases += pitch_cases(cfg)
     cases += gate_cases(cfg)
     cases += cv_cases(cfg)
+    cases += poly_cases(ch2, cfg)
+    cases += clock_cases(cfg)
+    cases += ch2_cases(cfg)
     return cases
 
 
@@ -676,11 +812,12 @@ def validate(cases, ch2):
         if len(set(ids)) != len(ids):
             problems.append("%s: duplicate check ids" % n)
         envs = [c["envelope"]] + [e["state"] for e in c["timeline"] if "state" in e]
+        ok_ports = allowed | ({"es8.out2"} if "ch2" in c["needs"] else set())
         for env in envs:
             for p in payload_ports(env):
                 if not PORT_RE.match(p):
                     problems.append("%s: bad port %s" % (n, p))
-                elif p.startswith("es8.") and p not in allowed:
+                elif p.startswith("es8.") and p not in ok_ports:
                     problems.append("%s: port %s not allowed" % (n, p))
         marks = case_marks(c)
         labels = [e["mark"] for e in c["timeline"] if "mark" in e]

@@ -55,6 +55,11 @@ def write(out_dir, report):
     scope = report.get("scope") or {}
     if scope.get("idn"):
         lines += ["Scope: %s, probe %s" % (scope.get("idn"), scope.get("probe")), ""]
+    for ch, tr in sorted((report.get("transfers") or {}).items()):
+        lines += ["Transfer CH%s: g %.6g, b %+.6g V, u_minus %.6g V, u_plus %.6g V, "
+                  "spread_minus %.6g V, spread_plus %.6g V%s" % (
+                      ch, tr["g"], tr["b"], tr["u_minus"], tr["u_plus"], tr["spread_minus"], tr["spread_plus"],
+                      " (identity, no scope)" if (report.get("options") or {}).get("dryRun") else ""), ""]
     if report.get("abort"):
         lines += ["**Run stopped:** %s" % report["abort"], ""]
     bad = s["fail"] + s["error"] + s["invalid"]

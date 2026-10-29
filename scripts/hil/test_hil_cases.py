@@ -34,7 +34,7 @@ class Registry(unittest.TestCase):
         for ch2, cases in self.each():
             self.assertEqual(cases[0]["name"], "probe")
             self.assertTrue(cases[0]["fatal"])
-            self.assertEqual(sum(1 for c in cases if c["fatal"]), 1)
+            self.assertEqual(sum(1 for c in cases if c["fatal"]), 2)
 
     def test_every_case_has_a_summary(self):
         for _, cases in self.each():
@@ -59,7 +59,7 @@ class Registry(unittest.TestCase):
 
     def test_select(self):
         cases = hil_cases.all_cases(False, OWNER_LIKE)
-        self.assertEqual([c["name"] for c in hil_cases.select(cases, "sanity")], ["probe"])
+        self.assertEqual([c["name"] for c in hil_cases.select(cases, "sanity")], ["probe", "transfer"])
         self.assertEqual(hil_cases.select(cases, "nothing"), [])
 
 

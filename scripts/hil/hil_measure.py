@@ -13,10 +13,11 @@ DIVS_V = 8            # vertical divisions: full scale FS = 8 s
 WINDOW_DIVS = 3.8     # usable half-window: a reading within 0.2 div of the edge is clipped
 DIVS_H = 12           # horizontal divisions
 POINTS = 1200         # NORM waveform points on the DS1000Z-E screen
-ES8_OFFSET_MARGIN = 0.040   # the untrimmed ES-8 output offset the plan allows (V)
-# The untrimmed ES-8 output gain error an absolute reading and the 1 V/oct slope allow (fraction of the level). The
-# owner's ES-8 out 1 measured 0.953 (+5 V reads 4.73 V, -5 V reads -4.82 V, every V/div) on 2026-10-28.
-ES8_GAIN_MARGIN = 0.05
+# Only for window planning before a transfer is available. Measured offsets replace this margin at evaluation.
+ES8_OFFSET_MARGIN = 0.040
+ES8_GAIN_SANITY = 0.08     # transfer guard, never a measurement tolerance
+ES8_OFFSET_SANITY_V = 0.10
+TRANSFER_REF_V = 5.0
 # The output swing the rig relies on (V). The owner's ES-8 out 1 stops at +8.33 V and -7.76 V (a 10 V level and the
 # -8.7 V table notes read there); a level beyond the swing is checked as a bound: past the swing, not past the level.
 ES8_SWING_V = 7.5
@@ -64,23 +65,71 @@ def tol_jitter(rate, tb, k=1.0):
     return k * (2.0 / rate + 4 * dt_of(tb))
 
 
-def tol_dc_abs_level(e, s, o, k=1.0):
-    """An absolute reading of level e: the scope's tolerance plus the untrimmed ES-8 gain."""
-    return tol_dc_abs(s, o, k) + k * ES8_GAIN_MARGIN * abs(e)
+def transfer(minus, plus, zero=None, k=1.0):
+    """Two reference medians at -5/+5 V, with repeatability and resolution uncertainty."""
+    def valid(r, label):
+        v = r.get("value") if r else None
+        if r is None or r.get("invalid") or v is None or not math.isfinite(v) or abs(v) >= 9e37:
+            raise ValueError("%s reading invalid: %s" % (label, r.get("invalid") or v if r else "missing"))
+        return v
+
+    vm, vp = valid(minus, "minus5"), valid(plus, "plus5")
+    g, b = (vp - vm) / (2 * TRANSFER_REF_V), (vp + vm) / 2
+    if not 1 - ES8_GAIN_SANITY <= g <= 1 + ES8_GAIN_SANITY:
+        raise ValueError("gain %.6g outside 1 +/- %.2f" % (g, ES8_GAIN_SANITY))
+    if abs(b) > ES8_OFFSET_SANITY_V:
+        raise ValueError("offset %.6g V outside +/- %.2f V" % (b, ES8_OFFSET_SANITY_V))
+    # spread is max - min of the five VAVGs from Scope.dc(). Scope systematic terms belong to the check's own
+    # reading, not this repeatability budget. Store raw uncertainties; evaluation applies --tol-scale once.
+    tr = {"g": g, "b": b, "spread_minus": minus["spread"], "spread_plus": plus["spread"],
+          "u_minus": 0.04 * minus["scale"] + minus["spread"] / 2 + 0.002,
+          "u_plus": 0.04 * plus["scale"] + plus["spread"] / 2 + 0.002}
+    if zero is not None:
+        vz = valid(zero, "zero")
+        tol = tol_dc_abs(zero["scale"], zero["offset"], k) + transfer_uncertainty(0, tr, k)
+        if abs(vz - b) > tol:
+            raise ValueError("zero reading %.6g V off transfer line %.6g V by more than %.6g V" % (vz, b, tol))
+    return tr
+
+
+def channel_transfer(ctx, ch):
+    return (ctx.get("transfers") or {}).get(str(ch))
+
+
+def transferred(e, tr):
+    return tr["g"] * e + tr["b"] if tr else e
+
+
+def transfer_uncertainty(e, tr, k=1.0):
+    """Propagate reference repeatability and resolution, including extrapolation beyond +/-5 V."""
+    if not tr:
+        return 0.0
+    x = e / TRANSFER_REF_V
+    return k * (abs(1 - x) / 2 * tr["u_minus"] + abs(1 + x) / 2 * tr["u_plus"])
+
+
+def transfer_gain_uncertainty(tr, k=1.0):
+    """The reference uncertainty on gain; the common transfer offset cancels in differences and slopes."""
+    return k * (tr["u_minus"] + tr["u_plus"]) / (2 * TRANSFER_REF_V) if tr else 0.0
+
+
+def tol_dc_abs_level(e, s, o, k=1.0, tr=None):
+    """Scope tolerance plus uncertainty in the measured transfer at the plug-in level e."""
+    return tol_dc_abs(s, o, k) + transfer_uncertainty(e, tr, k)
 
 
 def tol_slew(e, tb, k=1.0):
     return k * (0.05 * e + 2 * dt_of(tb))
 
 
-def window_margin(expect, s, o, gain=False):
-    """How far the expected displayed value sits inside the usable window, less the margin rule's need (with gain, the
-    untrimmed ES-8 gain too, as an absolute reading allows it).
+def window_margin(expect, s, o, tr=None, k=1.0):
+    """Usable window less the transformed displayed value and its tolerance.
 
-    >= 0: a clipped `fixed` reading means the error exceeds the margin (a fail); < 0: a clip is `invalid`.
+    Before measuring the transfer, reserve ES8_OFFSET_MARGIN for window planning. Once measured, its offset and
+    reference uncertainty replace that allowance. A negative margin makes a clipped reading invalid, not a fail.
     """
-    need = (tol_dc_abs_level(expect, s, o) if gain else tol_dc_abs(s, o)) + ES8_OFFSET_MARGIN
-    return WINDOW_DIVS * s - abs(expect + o) - need
+    need = tol_dc_abs_level(expect, s, o, k, tr) + (ES8_OFFSET_MARGIN if tr is None else 0)
+    return WINDOW_DIVS * s - abs(transferred(expect, tr) + o) - need
 
 
 def offset_in_range(s, o):
@@ -353,8 +402,14 @@ def _timing_tol(ev_tol, tb, ctx):
 
 def _eval_dc(check, r, ctx):
     k = ctx.get("tol_scale", 1.0)
-    s, o, e = check["scale"], check["offset"], check["expect"]
-    tol = tol_dc_abs_level(e, s, o, k)
+    s, o, nominal = check["scale"], check["offset"], check["expect"]
+    tr = channel_transfer(ctx, check["ch"])
+    e = transferred(nominal, tr)
+    tol = tol_dc_abs_level(nominal, s, o, k, tr)
+    # Transfer references are collected before the line is known. Check against the wide probe range here;
+    # transfer() then enforces gain, offset, validity and the zero residual independently.
+    if check.get("transfer_reference"):
+        tol = tol_dc_abs(5.0, 0.0, k)
     if r is None:
         return _res(None, None, e, tol, "no reading")
     if r.get("invalid"):
@@ -364,11 +419,11 @@ def _eval_dc(check, r, ctx):
             if check.get("mode") == "centred" and fb is not None:
                 if fb.get("invalid"):
                     return _res(None, None, e, tol, "%s; 5 V/div reading %s" % (why, fb["invalid"]))
-                ftol = tol_dc_abs_level(e, 5.0, 0.0, k)
+                ftol = tol_dc_abs_level(nominal, 5.0, 0.0, k, tr)
                 if abs(fb["value"] - e) > ftol:
                     return _res(False, fb["value"], e, ftol, "%s; 5 V/div reads %.3f V" % (why, fb["value"]))
                 return _res(None, fb["value"], e, tol, "%s; 5 V/div reads %.3f V (within its tolerance)" % (why, fb["value"]))
-            if check.get("mode") == "fixed" and window_margin(e, s, o, gain=True) >= 0:
+            if check.get("mode") == "fixed" and window_margin(nominal, s, o, tr, k) >= 0:
                 return _res(False, r.get("value"), e, tol, "out of window (%s)" % why)
         return _res(None, r.get("value"), e, tol, why)
     v = r["value"]
@@ -380,14 +435,14 @@ def _eval_dc(check, r, ctx):
     return _res(abs(v - e) <= tol, v, e, tol, "")
 
 
-def _endpoint_invalid(check, r, expect):
+def _endpoint_invalid(check, r, expect, tr=None, k=1.0):
     """None when the endpoint is usable, else (pass, note) for the dc_rel check."""
     if r is None:
         return None, "no reading"
     why = r.get("invalid")
     if not why:
         return "ok", ""
-    if why.startswith("clipped") and check.get("clip") != "invalid" and window_margin(expect, check["scale"], check["offset"]) >= 0:
+    if why.startswith("clipped") and check.get("clip") != "invalid" and window_margin(expect, check["scale"], check["offset"], tr, k) >= 0:
         return False, "out of window (%s)" % why
     return None, why
 
@@ -395,11 +450,13 @@ def _endpoint_invalid(check, r, expect):
 def _eval_dc_rel(check, data, ctx):
     k = ctx.get("tol_scale", 1.0)
     s = check["scale"]
-    d = check["expect_delta"]
-    tol = tol_dc_rel(d, s, k)
+    tr = channel_transfer(ctx, check["ch"])
+    nominal = check["expect_delta"]
+    d = (tr["g"] if tr else 1) * nominal
+    tol = tol_dc_rel(d, s, k) + transfer_gain_uncertainty(tr, k) * abs(nominal)
     ra, rb = data.get("a"), data.get("b")
-    for name, r, ex in (("a", ra, check["expect_a"]), ("b", rb, check["expect_a"] + d)):
-        st, note = _endpoint_invalid(check, r, ex)
+    for name, r, ex in (("a", ra, check["expect_a"]), ("b", rb, check["expect_a"] + nominal)):
+        st, note = _endpoint_invalid(check, r, ex, tr, k)
         if st != "ok":
             label = check[name]
             if r is None and ":" in label:
@@ -412,18 +469,20 @@ def _eval_dc_rel(check, data, ctx):
 def _eval_fit(check, data, ctx):
     k = ctx.get("tol_scale", 1.0)
     s = check["scale"]
+    tr = channel_transfer(ctx, check["ch"])
+    expected = (tr["g"] if tr else 1) * check["slope"]
     xs, ys = [], []
     for label, x, _e in check["points"]:
         r = data.get(label)
         if r is None or r.get("invalid"):
-            return _res(None, None, check["slope"], None, "point %s: %s" % (label, "no reading" if r is None else r["invalid"]))
+            return _res(None, None, expected, None, "point %s: %s" % (label, "no reading" if r is None else r["invalid"]))
         xs.append(x)
         ys.append(r["value"])
     slope, icpt, res = fit(xs, ys)
-    stol = (TOL_LIN_SLOPE + ES8_GAIN_MARGIN) * k * check["slope"]
+    stol = TOL_LIN_SLOPE * k * abs(expected) + transfer_gain_uncertainty(tr, k) * abs(check["slope"])
     rtol = tol_lin_residual(s, k)
-    ok = abs(slope - check["slope"]) <= stol and res <= rtol
-    return _res(ok, {"slope": slope, "intercept": icpt, "residual": res}, check["slope"],
+    ok = abs(slope - expected) <= stol and res <= rtol
+    return _res(ok, {"slope": slope, "intercept": icpt, "residual": res}, expected,
                 {"slope": stol, "residual": rtol}, "")
 
 

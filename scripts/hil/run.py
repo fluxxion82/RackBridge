@@ -33,7 +33,7 @@ class Refused(Exception):
 
 
 class Fatal(Exception):
-    """A fatal case failed: setup or the probe (exit 4)."""
+    """A fatal case failed: setup, probe or transfer (exit 4)."""
 
 
 def now_iso():
@@ -75,8 +75,9 @@ def git_head():
 
 
 def bundle_info(path):
+    binary = os.path.join(path, "Contents", "MacOS", "RackBridge")
     try:
-        mt = datetime.datetime.fromtimestamp(os.path.getmtime(path)).astimezone().isoformat(timespec="seconds")
+        mt = datetime.datetime.fromtimestamp(os.path.getmtime(binary)).astimezone().isoformat(timespec="seconds")
     except OSError:
         mt = None
     return {"path": path, "mtime": mt}
@@ -122,8 +123,9 @@ def describe(check, ctx):
     if k == "dc":
         s, o = check["scale"], check["offset"]
         extra = " (probe guard)" if check.get("probe_guard") else ""
+        expected = hm.evaluate(check, None, ctx)
         return ["%s at %s: %s, %s: expect %.4f V +- %.4f%s" % (check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE,
-                                                              check["expect"], hm.tol_dc_abs_level(check["expect"], s, o, tk), extra)]
+                                                              expected["expected"], expected["tol"], extra)]
     if k == "dc_rel":
         s, o = check["scale"], check["offset"]
         return ["%s %s -> %s: %s, %s: expect delta %.4f V +- %.4f%s" % (
@@ -132,7 +134,7 @@ def describe(check, ctx):
     if k == "fit":
         return ["%s: fit over %d points at %s, slope %.3f +- %.0f %%, residual <= %.4f V" % (
             check["id"], len(check["points"]), _chan(check["ch"], check["scale"], check["offset"]), check["slope"],
-            (hm.TOL_LIN_SLOPE + hm.ES8_GAIN_MARGIN) * 100 * tk, hm.tol_lin_residual(check["scale"], tk))]
+            hm.TOL_LIN_SLOPE * 100 * tk, hm.tol_lin_residual(check["scale"], tk))]
     if k == "capture":
         t = check["trigger"]
         out = ["%s arm %s read %s: capture %s position %g s, trigger %s %s %.3g V%s, %s" % (
@@ -161,14 +163,18 @@ def base_report(args, out):
             "host": {"rate": None, "block": None, "bufferFrames": None, "renderOrder": None},
             "scope": {"idn": None, "probe": {"1": None, "2": None}},
             "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run)},
-            "summary": {}, "cases": [], "limitations": []}
+            "transfers": {}, "summary": {}, "cases": [], "limitations": []}
 
 
 def dry_run(args, cases, out):
     owner = hil_host.read_owner_config()
     report = base_report(args, out)
     report["host"].update({"rate": args.rate, "block": args.block, "bufferFrames": args.block})
-    ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block}
+    report["transfers"] = {str(ch): {"g": 1.0, "b": 0.0, "u_minus": 0.0, "u_plus": 0.0,
+                                  "spread_minus": 0.0, "spread_plus": 0.0}
+                           for ch in ([1, 2] if args.ch2 else [1])}
+    print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
+    ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block, "transfers": report["transfers"]}
     failed = False
     for case in cases:
         cdir = os.path.join(out, case["name"])
@@ -302,6 +308,7 @@ class CaseRunner:
         self.foreign = foreign or {}
         self.log = log
         self.first_ready = None
+        self.transfers = {}
 
     def _timeout_s(self, case):
         return case_timeout_s(case, len(self.foreign.get(case["name"], [])))
@@ -425,10 +432,26 @@ class CaseRunner:
             res["reason"] = "rb_hil exit %s: %s" % (code, msg)
             return res
         ctx = {"tol_scale": self.args.tol_scale, "rate": st["ready"].get("sampleRate"),
-               "buffer": st["ready"].get("bufferFrames"), "render_order": st["ready"].get("renderOrder"), "cfg": cfg}
+               "buffer": st["ready"].get("bufferFrames"), "render_order": st["ready"].get("renderOrder"), "cfg": cfg,
+               "transfers": {} if case["name"] in ("probe", "transfer") else self.transfers}
         res["ready"] = {k: st["ready"].get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder")}
         res["checks"] = self.evaluate(case, st, code, ctx)
         self.save_data(case, st, cdir)
+        if case["name"] == "transfer":
+            for ch in ([1, 2] if self.args.ch2 else [1]):
+                refs = {}
+                for check in case["checks"]:
+                    if check.get("transfer_reference") and check["ch"] == ch:
+                        refs[check["at"]] = self.readings.get(reading_key(case["name"], check["at"], ch,
+                                                                       check["scale"], check["offset"]))
+                try:
+                    if refs.get("zero") is None:
+                        raise ValueError("zero reading missing")
+                    self.transfers[str(ch)] = hm.transfer(refs.get("minus5"), refs.get("plus5"),
+                                                          zero=refs.get("zero"), k=self.args.tol_scale)
+                except ValueError as e:
+                    res.update(status="error", reason="transfer on CH%d: %s" % (ch, e))
+                    return res
         res["status"] = case_status(res["checks"])
         if st["error"] and res["status"] == "pass":
             res["status"] = "error"
@@ -561,6 +584,7 @@ def real_run(args, cases, out, scope=None, host_factory=None):
             print("== %s" % case["name"], flush=True)
             res = runner.run(case)
             report["cases"].append(res)
+            report["transfers"] = dict(runner.transfers)
             print("   %s%s" % (res["status"], (": " + res["reason"]) if res.get("reason") else ""), flush=True)
             if runner.first_ready and report["host"]["rate"] is None:
                 fr = runner.first_ready
@@ -640,11 +664,11 @@ def main(argv=None):
         print("run.py: --out %s is inside the repo; use a scratch directory" % out, file=sys.stderr)
         return EXIT_USAGE
     os.makedirs(out, exist_ok=True)
+    # Every selected suite starts with the probe and transfer. Dry-run describes the same order.
+    prerequisites = [c for c in cases if c["name"] in ("probe", "transfer")]
+    sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer")]
     if args.dry_run:
         return dry_run(args, sel, out)
-    # The probe case verifies the probe factor and the DC scale every other case relies on: it always runs first.
-    if not any(c["name"] == "probe" for c in sel):
-        sel = [c for c in cases if c["name"] == "probe"] + sel
     try:
         return real_run(args, sel, out)
     except Refused as e:

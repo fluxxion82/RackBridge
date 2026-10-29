@@ -30,7 +30,7 @@ class Tolerances(unittest.TestCase):
         self.assertAlmostEqual(hm.tol_t_sample(RATE, 200e-6), 1 / RATE + 4e-6 + 10e-6, places=9)
         self.assertAlmostEqual(hm.tol_t_host(RATE, 512, 0.02), 512 / RATE + 0.0004, places=9)
         self.assertAlmostEqual(hm.tol_jitter(RATE, 0.2), 2 / RATE + 0.008, places=9)
-        self.assertAlmostEqual(hm.tol_dc_abs_level(-5.0, 1.0, -5.0), 0.432 + 0.25, places=6)
+        self.assertAlmostEqual(hm.tol_dc_abs_level(-5.0, 1.0, -5.0), 0.432, places=6)
         self.assertAlmostEqual(hm.tol_dc_abs(1.0, 0.0, k=2.0), 2 * hm.tol_dc_abs(1.0, 0.0))
 
     def test_margin_rule(self):
@@ -206,7 +206,7 @@ class Evaluate(unittest.TestCase):
     def test_dc(self):
         c = {"kind": "dc", "id": "x", "ch": 1, "at": "a", "expect": 5.0, "mode": "centred", "scale": 1.0, "offset": -5.0}
         self.assertTrue(hm.evaluate(c, self.rd(5.1, 1.0, -5.0))["pass"])
-        # The untrimmed ES-8 gain (5 % of the level) on top of the scope's 0.432 V.
+        # Within the scope's 0.432 V tolerance even without a transfer.
         self.assertTrue(hm.evaluate(c, self.rd(4.75, 1.0, -5.0))["pass"])
         self.assertFalse(hm.evaluate(c, self.rd(5.8, 1.0, -5.0))["pass"])
         # A clipped centred reading: the 5 V/div fallback decides between fail and invalid.
@@ -252,12 +252,118 @@ class Evaluate(unittest.TestCase):
         c = {"kind": "fit", "id": "f", "ch": 1, "points": pts, "slope": 1.0, "scale": 2.0, "offset": 0.0}
         data = {p[0]: self.rd(p[1] * 1.01 + 0.02, 2.0, 0.0) for p in pts}
         self.assertTrue(hm.evaluate(c, data)["pass"])
-        data = {p[0]: self.rd(p[1] * 0.953, 2.0, 0.0) for p in pts}   # the untrimmed ES-8 gain
-        self.assertTrue(hm.evaluate(c, data)["pass"])
+        data = {p[0]: self.rd(p[1] * 0.953, 2.0, 0.0) for p in pts}   # gain is no longer allowed without a measured transfer
+        self.assertFalse(hm.evaluate(c, data)["pass"])
         data = {p[0]: self.rd(p[1] * 1.1, 2.0, 0.0) for p in pts}
         self.assertFalse(hm.evaluate(c, data)["pass"])
         data["n0"] = None
         self.assertIsNone(hm.evaluate(c, data)["pass"])
+
+    def test_measured_transfer(self):
+        refs = [self.rd(-4.796, 0.5, 5, spread=0.006), self.rd(4.734, 0.5, -5, spread=0.006)]
+        tr = hm.transfer(*refs, zero=self.rd(-0.031, 0.05, 0))
+        self.assertAlmostEqual(tr["g"], 0.953)
+        self.assertAlmostEqual(tr["b"], -0.031)
+        self.assertAlmostEqual(tr["u_minus"], 0.025)
+        self.assertAlmostEqual(tr["u_plus"], 0.025)
+        self.assertAlmostEqual(tr["spread_minus"], 0.006)
+        self.assertAlmostEqual(tr["spread_plus"], 0.006)
+        ctx = {"transfers": {"1": tr}}
+        c = {"kind": "dc", "ch": 1, "expect": 1.0, "mode": "fixed", "scale": 0.05, "offset": -1.0}
+        r = hm.evaluate(c, self.rd(0.922, 0.05, -1), ctx)
+        self.assertTrue(r["pass"], r)
+        self.assertAlmostEqual(r["expected"], 0.922)
+        self.assertAlmostEqual(r["tol"], hm.tol_dc_abs(0.05, -1) + 0.025)
+        for error in (-0.10, 0.10):
+            self.assertFalse(hm.evaluate(c, self.rd(0.922 + error, 0.05, -1), ctx)["pass"])
+        # The same gain and offset on pitch pass, but an extra 4 % slope error fails.
+        c = {"kind": "fit", "ch": 1, "points": [[str(x), x, x] for x in range(-5, 6)],
+             "slope": 1.0, "scale": 2.0, "offset": 0.0}
+        for error, passes in ((1.0, True), (1.04, False)):
+            data = {str(x): self.rd(0.953 * error * x - 0.031, 2, 0) for x in range(-5, 6)}
+            r = hm.evaluate(c, data, ctx)
+            self.assertEqual(r["pass"], passes, r)
+            self.assertAlmostEqual(r["expected"], 0.953)
+            self.assertAlmostEqual(r["tol"]["slope"], hm.TOL_LIN_SLOPE * 0.953 + 0.005)
+        c = {"kind": "dc_rel", "ch": 1, "a": "a", "b": "b", "expect_a": 0.0,
+             "expect_delta": 1 / 12, "scale": 0.05, "offset": 0.0}
+        r = hm.evaluate(c, {"a": self.rd(-0.031, 0.05, 0),
+                             "b": self.rd(-0.031 + 0.953 / 12, 0.05, 0)}, ctx)
+        self.assertTrue(r["pass"], r)
+        self.assertAlmostEqual(r["expected"], 0.953 / 12)
+        self.assertAlmostEqual(r["tol"], hm.tol_dc_rel(0.953 / 12, 0.05) + 0.005 / 12)
+
+    def test_transfer_rejects_bad_references(self):
+        for g, b in ((0.90, 0), (1, 0.15)):
+            with self.assertRaises(ValueError):
+                hm.transfer(self.rd(-5 * g + b, 0.5, 5), self.rd(5 * g + b, 0.5, -5))
+        for g, b in ((0.90, 0), (1, 0.15)):
+            with self.assertRaises(ValueError):
+                hm.transfer(self.rd(-5 * g + b, 0.5, 5), self.rd(5 * g + b, 0.5, -5), k=10)
+        for g, b in ((0.92, 0), (1.08, 0), (1, 0.10), (1, -0.10)):
+            self.assertAlmostEqual(hm.transfer(self.rd(-5 * g + b, 0.5, 5),
+                                               self.rd(5 * g + b, 0.5, -5))["g"], g)
+        for bad in (None, self.rd(None, 0.5, 5, "clipped"), self.rd(float("nan"), 0.5, 5),
+                    self.rd(float("inf"), 0.5, 5), self.rd(9.9e37, 0.5, 5)):
+            with self.assertRaises(ValueError):
+                hm.transfer(bad, self.rd(5, 0.5, -5))
+        with self.assertRaisesRegex(ValueError, "zero"):
+            hm.transfer(self.rd(-5, 0.5, 5), self.rd(5, 0.5, -5), zero=self.rd(0.4, 0.05, 0))
+
+    def test_each_channel_uses_its_own_transfer(self):
+        ctx = {"transfers": {"1": {"g": 0.953, "b": -0.031, "u_minus": 0, "u_plus": 0},
+                             "2": {"g": 1.02, "b": 0.02, "u_minus": 0, "u_plus": 0}}}
+        for ch, expected in ((1, 0.922), (2, 1.04)):
+            c = {"kind": "dc", "ch": ch, "expect": 1.0, "mode": "fixed", "scale": 0.05, "offset": -1}
+            r = hm.evaluate(c, self.rd(expected, 0.05, -1), ctx)
+            self.assertTrue(r["pass"], r)
+            self.assertAlmostEqual(r["expected"], expected)
+        c = {"kind": "fit", "ch": 1, "points": [["missing", 0, 0]], "slope": 1, "scale": 2, "offset": 0}
+        self.assertAlmostEqual(hm.evaluate(c, {}, ctx)["expected"], 0.953)
+
+    def test_transfer_uncertainty_extrapolation_and_scale(self):
+        tr = hm.transfer(self.rd(-5, 0.5, 5), self.rd(5, 0.5, -5), k=2)
+        t = 0.022  # Stored uncertainties stay unscaled; each evaluation applies k once.
+        for e, want in ((0, t), (-5, t), (5, t), (-10, 2 * t), (10, 2 * t)):
+            self.assertAlmostEqual(hm.transfer_uncertainty(e, tr), want)
+            self.assertAlmostEqual(hm.transfer_uncertainty(e, tr, k=2), 2 * want)
+        self.assertAlmostEqual(hm.tol_dc_abs_level(10, 1, -10, 2, tr), hm.tol_dc_abs(1, -10, 2) + 4 * t)
+
+    def test_asymmetric_reference_uncertainties_and_gain_scaling(self):
+        tr = hm.transfer(self.rd(-5, 0.5, 5, spread=0.006), self.rd(5, 0.5, -5, spread=0.010))
+        self.assertAlmostEqual(hm.transfer_uncertainty(1, tr), 0.4 * 0.025 + 0.6 * 0.027)
+        ctx = {"transfers": {"1": tr}, "tol_scale": 2}
+        c = {"kind": "dc_rel", "ch": 1, "a": "a", "b": "b", "expect_a": 0,
+             "expect_delta": -2, "scale": 0.5, "offset": 0}
+        r = hm.evaluate(c, {"a": self.rd(0, 0.5, 0), "b": self.rd(-2, 0.5, 0)}, ctx)
+        self.assertAlmostEqual(r["tol"], hm.tol_dc_rel(-2, 0.5, 2) + 2 * 0.0052 * 2)
+        c = {"kind": "fit", "ch": 1, "points": [[str(x), x, -2 * x] for x in (-1, 0, 1)],
+             "slope": -2, "scale": 2, "offset": 0}
+        r = hm.evaluate(c, {str(x): self.rd(-2 * x, 2, 0) for x in (-1, 0, 1)}, ctx)
+        self.assertAlmostEqual(r["tol"]["slope"], hm.TOL_LIN_SLOPE * 2 * 2 + 2 * 0.0052 * 2)
+
+    def test_zero_residual_uses_repeatability_budget(self):
+        minus, plus = self.rd(-5, 0.5, 5, spread=0.006), self.rd(5, 0.5, -5, spread=0.006)
+        hm.transfer(minus, plus, zero=self.rd(0.04, 0.05, 0))
+        with self.assertRaisesRegex(ValueError, "zero"):
+            hm.transfer(minus, plus, zero=self.rd(0.06, 0.05, 0))
+        hm.transfer(minus, plus, zero=self.rd(0.08, 0.05, 0), k=2)
+
+    def test_swing_uses_transformed_level(self):
+        tr = {"g": 0.953, "b": -0.031, "u_minus": 0, "u_plus": 0}
+        c = {"kind": "dc", "ch": 1, "expect": 7.8, "mode": "centred", "scale": 1, "offset": -7.8}
+        # 7.8 V maps inside the guaranteed swing. It must still be checked as an absolute level.
+        r = hm.evaluate(c, self.rd(7.95, 1, -7.8), {"transfers": {"1": tr}})
+        self.assertFalse(r["pass"], r)
+        c["expect"] = 10
+        r = hm.evaluate(c, self.rd(8.33, 1, -7.8), {"transfers": {"1": tr}})
+        self.assertTrue(r["pass"], r)
+
+    def test_window_uses_transformed_level(self):
+        tr = {"g": 0.953, "b": -0.031, "u_minus": 0.0, "u_plus": 0.0}
+        c = {"kind": "dc", "ch": 1, "expect": 5.0, "mode": "fixed", "scale": 0.05, "offset": -5.0}
+        r = hm.evaluate(c, self.rd(None, 0.05, -5, "clipped high"), {"transfers": {"1": tr}})
+        self.assertIsNone(r["pass"], r)  # The predicted 4.734 V is already outside this window.
 
     def test_summary(self):
         c = {"kind": "summary", "id": "summary", "ch": 1}

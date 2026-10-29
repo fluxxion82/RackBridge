@@ -1,4 +1,7 @@
 import json
+import contextlib
+import io
+from unittest.mock import patch
 import os
 import subprocess
 import sys
@@ -334,6 +337,98 @@ class Runner(unittest.TestCase):
         code, md, js = self.run_real(FakeScope(self.log, {"a": 1.0, "c": 2.0}))
         self.assertEqual((code, js["verdict"]), (run.EXIT_OK, "PASS"), md)
         self.assertIn(("baseline", (1,)), self.log)
+
+    def test_transfer_case_and_abort(self):
+        case = hil_cases.transfer_case(True)
+        self.assertTrue(case["fatal"])
+        # The transfer must bypass owner trim, so its reference levels are known.
+        cfg = hil_host.effective_config(dict(OWNER_LIKE, es8OutScale=[1.1] * 8, es8OutOffset=[0.02] * 8), case["config"])
+        self.assertEqual(cfg["es8OutScale"][:2], [1.0, 1.0])
+        self.assertEqual(cfg["es8OutOffset"][:2], [0.0, 0.0])
+        for g, b, want in ((0.953, -0.031, run.EXIT_OK), (0.90, 0, run.EXIT_FATAL), (1, 0.15, run.EXIT_FATAL)):
+            scope = FakeScope(self.log, {"minus5": -5 * g + b, "plus5": 5 * g + b, "zero": b})
+            with patch.object(run, "preflight"), patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE):
+                code = run.real_run(args(ch2=True), [case], self.out, scope=scope,
+                                    host_factory=lambda: FakeHost(self.log, script_for(case), scope))
+            self.assertEqual(code, want)
+            with open(os.path.join(self.out, "hil-report.json")) as f:
+                rep = json.load(f)
+            if want == run.EXIT_OK:
+                for ch in ("1", "2"):
+                    self.assertAlmostEqual(rep["transfers"][ch]["g"], g)
+                    self.assertAlmostEqual(rep["transfers"][ch]["b"], b)
+                    for side in ("minus", "plus"):
+                        self.assertAlmostEqual(rep["transfers"][ch]["u_" + side], 0.022)
+                        self.assertEqual(rep["transfers"][ch]["spread_" + side], 0)
+                with open(os.path.join(self.out, "hil-report.md")) as f:
+                    md = f.read()
+                    self.assertIn("CH2", md)
+                    self.assertIn("u_minus 0.022 V", md)
+                    self.assertIn("u_plus 0.022 V", md)
+                    self.assertIn("spread_minus 0 V", md)
+                    self.assertIn("spread_plus 0 V", md)
+            else:
+                self.assertEqual(rep["verdict"], "ABORTED")
+                self.assertIn("transfer", rep["abort"])
+                self.assertIn("CH1", rep["abort"])
+
+    def test_transfer_applies_to_later_case_and_ch2_abort(self):
+        transfer = hil_cases.transfer_case(True)
+        later = mini_case()
+        scope = FakeScope(self.log, {"minus5": -4.796, "plus5": 4.734, "zero": -0.031,
+                                     "a": 0.922, "c": 1.875})
+        scripts = iter([transfer, later])
+        with patch.object(run, "preflight"), patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE):
+            code = run.real_run(args(ch2=True), [transfer, later], self.out, scope=scope,
+                                host_factory=lambda: FakeHost(self.log, script_for(next(scripts)), scope))
+        self.assertEqual(code, run.EXIT_OK)
+        with open(os.path.join(self.out, "hil-report.json")) as f:
+            rep = json.load(f)
+        checks = {c["id"]: c for c in rep["cases"][1]["checks"]}
+        self.assertAlmostEqual(checks["da"]["expected"], 0.922)
+        self.assertAlmostEqual(checks["rel"]["expected"], 0.953)
+
+        # CH1 can pass while CH2 fails; the fatal report must identify CH2.
+        original = scope.dc
+        def bad_ch2(ch, settle=0):
+            r = original(ch, settle)
+            if ch == 2:
+                r["invalid"] = "clipped high"
+            return r
+        scope.dc = bad_ch2
+        with patch.object(run, "preflight"), patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE):
+            code = run.real_run(args(ch2=True), [transfer, later], self.out, scope=scope,
+                                host_factory=lambda: FakeHost(self.log, script_for(transfer), scope))
+        self.assertEqual(code, run.EXIT_FATAL)
+        with open(os.path.join(self.out, "hil-report.json")) as f:
+            rep = json.load(f)
+        self.assertIn("CH2", rep["abort"])
+        self.assertEqual(len(rep["cases"]), 1)
+
+    def test_dry_run_identity_and_prerequisites(self):
+        with patch.object(hil_host, "read_owner_config", return_value=OWNER_LIKE), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = run.main(["--dry-run", "--ch2", "--case", "pitch-step", "--rb-hil", "/nonexistent", "--out", self.out])
+        self.assertEqual(code, run.EXIT_OK)
+        self.assertIn("identity", out.getvalue())
+        with open(os.path.join(self.out, "hil-report.json")) as f:
+            rep = json.load(f)
+        self.assertEqual([c["name"] for c in rep["cases"]], ["probe", "transfer", "pitch-step"])
+        for ch in ("1", "2"):
+            self.assertEqual(rep["transfers"][ch]["g"], 1)
+            self.assertEqual(rep["transfers"][ch]["b"], 0)
+            self.assertEqual(rep["transfers"][ch]["u_minus"], 0)
+            self.assertEqual(rep["transfers"][ch]["u_plus"], 0)
+
+    def test_bundle_mtime_uses_binary(self):
+        binary = os.path.join(self.out, "RackBridge.vst3", "Contents", "MacOS", "RackBridge")
+        os.makedirs(os.path.dirname(binary))
+        with open(binary, "w") as f:
+            f.write("fake binary")
+        bundle = os.path.join(self.out, "RackBridge.vst3")
+        os.utime(binary, (1700000000, 1700000000))
+        os.utime(bundle, (1600000000, 1600000000))
+        want = run.datetime.datetime.fromtimestamp(1700000000).astimezone().isoformat(timespec="seconds")
+        self.assertEqual(run.bundle_info(bundle)["mtime"], want)
 
     def test_documented_invocation(self):
         # python3 -m unittest <file> from the repo root, without PYTHONPATH (here on the small measure suite).

@@ -218,6 +218,26 @@ def probe_case(ch2, cfg):
                  fatal=True, scope=scope)
 
 
+def transfer_case(ch2):
+    """Known CV references, independent of pitch scaling and of the owner's output trim."""
+    channels = [1, 2] if ch2 else [1]
+    slots = {ch: ("es8.out%d" % ch, "pm10", 0) for ch in channels}
+    tl = Timeline()
+    checks = []
+    for t, label, percent, volts in ((500, "minus5", 25, -5), (1100, "zero", 50, 0), (1700, "plus5", 75, 5)):
+        for ch in channels:
+            tl.param(t - 400, 4 + ch, percent)
+            # 500 mV/div is the finest range supporting a +/-5 V offset. Fresh AVER 8 acquisitions and the five
+            # VAVG queries resolve the mean to millivolts without relying on a single ADC sample.
+            checks.append(dc("%s-ch%d" % (label, ch), label, volts, mode="fixed",
+                             scale=0.5 if volts else 0.05, offset=-volts, ch=ch, transfer_reference=True))
+        tl.mark(t, label)
+    config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
+              "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
+    return _case("transfer", "sanity", cv_env(slots), tl, checks, params={4 + ch: 25 for ch in channels},
+                 config=config, fatal=True)
+
+
 def out_trim_n(cfg, ch):
     """(scale, offset) of ES-8 out `ch` in cfg."""
     i = ch - 1
@@ -732,7 +752,7 @@ def ch2_cases(cfg):
 
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
-    cases = [probe_case(ch2, cfg)]
+    cases = [probe_case(ch2, cfg), transfer_case(ch2)]
     cases += pitch_cases(cfg)
     cases += gate_cases(cfg)
     cases += cv_cases(cfg)
@@ -859,7 +879,7 @@ def validate(cases, ch2):
                 exempt.append("%s/%s" % (n, k["id"]))
             elif pts:
                 for l, e in pts:
-                    m = hm.window_margin(e, k["scale"], k["offset"], gain=k["kind"] == "dc")
+                    m = hm.window_margin(e, k["scale"], k["offset"])
                     if m < 0:
                         problems.append("%s/%s: %s at %g V/div offset %g lacks the window margin by %.4f V"
                                         % (n, k["id"], l, k["scale"], k["offset"], -m))

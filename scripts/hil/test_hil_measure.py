@@ -132,6 +132,26 @@ class Waveforms(unittest.TestCase):
                "eval": [{"period": period / RATE, "jitter": True}]}
         self.assertTrue(hm.evaluate(chk, {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}, {"rate": RATE})["pass"])
 
+    def test_min_after_and_legato_dip(self):
+        t, v = resample(lambda s: 5.0 if s >= 0 else 0.0, 0.05, t0=-0.05)
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.05, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"min_after": [0.005, 0.45], "above": 4.5}]}
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        self.assertTrue(hm.evaluate(chk, data)["pass"])
+        gap0 = int(0.2 * RATE)
+        t, v = resample(lambda s: 0.0 if s < 0 or gap0 <= s < gap0 + 44 else 5.0, 0.05, t0=-0.05)
+        self.assertFalse(hm.evaluate(chk, {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}})["pass"])
+
+    def test_rising_edges(self):
+        n150, n600 = int(0.15 * RATE), int(0.6 * RATE)
+        t, v = resample(lambda s: 5.0 if (0 <= s < n150 or n600 <= s < n600 + n150) else 0.0, 0.2, t0=-0.2)
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.2, "trigger": {"source": "CHAN1", "level": 2.5},
+               "eval": [{"rising_edges": 2, "interval": 0.6, "tol": "host"}]}
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE, "render_order": "after-host"})["pass"])
+        chk["eval"] = [{"rising_edges": 1}]
+        self.assertFalse(hm.evaluate(chk, data)["pass"])
+
     def test_cross_and_fit(self):
         t = [0, 1, 2, 3]
         v = [0, 1, 2, 3]

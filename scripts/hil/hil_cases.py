@@ -99,7 +99,7 @@ class Timeline:
 # ---- Check builders ----
 
 def _r(x):
-    return round(x, 6)
+    return round(x, 6) + 0.0
 
 
 def dc(cid, at, expect, mode="centred", scale=None, offset=None, ch=1, **kw):
@@ -337,10 +337,105 @@ def pitch_cases(cfg):
     return out
 
 
+# ---- Task 9: gate, velocity, mod (Voice, Mono, Voices 1, pitch1 none, gate1 es8.out1) ----
+
+def _gate_env(legato=False):
+    return voice_env([(None, "es8.out1", "")], legato=legato)
+
+
+def gate_cases(cfg):
+    sc, so = out1_trim(cfg)
+    hi, lo = hm.out_volts(hm.GATE_FRACTION, sc, so), hm.out_volts(0.0, sc, so)
+    gate_scope = (1.0, -2.5)
+    out = []
+    tl = Timeline()
+    tl.note(100, 60)
+    tl.mark(400, "high")
+    tl.off(500, 60)
+    tl.mark(800, "low")
+    out.append(_case("gate-level", "gate", _gate_env(), tl, [dc("high", "high", hi), dc("low", "low", lo)]))
+
+    # gate-width: host-placed edges, timed to a sample after-host.
+    tl = Timeline()
+    checks = []
+    t = 100
+    for length, tb in ((100, 0.02), (250, 0.05), (500, 0.1)):
+        tl.mark(t, "arm%d" % length)
+        tl.note(t + 100, 60)
+        tl.off(t + 100 + length, 60)
+        tl.mark(t + 100 + length + 300, "read%d" % length)
+        checks.append(capture("w%d" % length, "arm%d" % length, "read%d" % length, tb, ("CHAN1", "POS", 2.5),
+                              gate_scope[0], gate_scope[1], [{"pulse_width": length / 1000.0, "tol": "host"}],
+                              position=pos_at_div(tb, 1)))
+        t += 100 + length + 400
+    out.append(_case("gate-width", "gate", _gate_env(), tl, checks))
+
+    # retrigger: Legato off, a second note while the first is held dips the gate for 1 ms.
+    tl = Timeline()
+    tl.mark(100, "arm")
+    tl.note(200, 60)
+    tl.note(500, 64)
+    tl.mark(800, "read")
+    tl.off(900, 64)
+    tl.off(950, 60)
+    checks = [capture("retrig", "arm", "read", 200e-6, ("CHAN1", "NEG", 2.5), gate_scope[0], gate_scope[1],
+                      [{"low_width": 0.001, "tol": "sample", "dip_below": 0.5}])]
+    out.append(_case("retrigger", "gate", _gate_env(), tl, checks))
+
+    # legato: Legato on, no dip.
+    tl = Timeline()
+    tl.mark(100, "arm")
+    tl.note(200, 60)
+    tl.note(400, 64)
+    tl.mark(700, "read")
+    tl.off(800, 64)
+    tl.off(850, 60)
+    checks = [capture("legato", "arm", "read", 0.05, ("CHAN1", "POS", 2.5), gate_scope[0], gate_scope[1],
+                      [{"min_after": [0.005, 0.45], "above": round(hi - 0.5, 6)}], position=pos_at_div(0.05, 1))]
+    out.append(_case("legato", "gate", _gate_env(legato=True), tl, checks))
+
+    # velocity: velocity es8.out1 at 5v, then 8v.
+    vels = (127, 64, 1)
+    env5 = voice_env([(None, "es5.gate1", "")], velocity="es8.out1", velocity_range="5v")
+    env8 = voice_env([(None, "es5.gate1", "")], velocity="es8.out1", velocity_range="8v")
+    tl = Timeline()
+    t = 100
+    for rng in ("5v", "8v"):
+        if rng == "8v":
+            tl.state(t, env8)
+            t += 100
+        for v in vels:
+            tl.note(t, 60, v)
+            tl.mark(t + 300, "v%s-%d" % (rng[0], v))
+            tl.off(t + 400, 60)
+            t += 500
+    checks = [dc("v%s-%d" % (r[0], v), "v%s-%d" % (r[0], v), hm.out_volts(hm.velocity_cv(v, r), sc, so))
+              for r in ("5v", "8v") for v in vels]
+    out.append(_case("velocity", "gate", env5, tl, checks))
+
+    # mod-wheel and mod-aftertouch: mod es8.out1; the other source must not move it.
+    for name, source, step, other in (("mod-wheel", "modwheel", "cc", "at"), ("mod-aftertouch", "aftertouch", "at", "cc")):
+        tl = Timeline()
+        t = 100
+        for v in (0, 64, 127):
+            (tl.cc(t, 1, v) if step == "cc" else tl.at(t, v))
+            tl.mark(t + 300, "m%d" % v)
+            t += 400
+        (tl.at(t, 0) if other == "at" else tl.cc(t, 1, 0))
+        tl.mark(t + 300, "other0")
+        env = voice_env([(None, "es5.gate1", "")], mod="es8.out1", mod_source=source)
+        checks = [dc("m%d" % v, "m%d" % v, hm.out_volts(hm.mod_cv(v), sc, so)) for v in (0, 64, 127)]
+        v127 = hm.out_volts(hm.mod_cv(127), sc, so)
+        checks.append(dc_rel("other-source", "m127", "other0", v127, 0.0, 0.5))
+        out.append(_case(name, "gate", env, tl, checks))
+    return out
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg)]
     cases += pitch_cases(cfg)
+    cases += gate_cases(cfg)
     return cases
 
 

@@ -167,11 +167,13 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     for (int v = 0; v < alloc_.voices(); ++v) pitch(out, in, 0, v);
   }
+  if (out.count > 0) out.batchEnds[size_t(out.batchCount++)] = uint8_t(out.count);
   if (!in.midi) return out;
   const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
   const int reserve = reserveFor(s.mode, alloc_.voices());
   for (int i = 0; i < count; ++i) {
     if (out.count > VoiceBlockOutput::kMaxCommands - reserve) { out.overflow += count - i; break; }
+    const int start = out.count;
     const MidiEvent& m = in.midi->events[size_t(i)];
     const uint8_t type = uint8_t(m.status & 0xf0);
     const uint8_t d1 = uint8_t(m.data1 & 0x7f), d2 = uint8_t(m.data2 & 0x7f);
@@ -193,6 +195,7 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
       modValue_ = d1;
       mod(out, in, m.offset, d1);
     }
+    if (out.count > start) out.batchEnds[size_t(out.batchCount++)] = uint8_t(out.count);
   }
   return out;
 }

@@ -34,6 +34,24 @@ TEST_CASE("ring is FIFO and reports full/empty") {
   CHECK_FALSE(r.pop(v));
 }
 
+TEST_CASE("ring free space tracks capacity, wraparound and consumer clear") {
+  SpscRing<int, 4> r;
+  CHECK(r.freeSpace() == 3);
+  REQUIRE(r.push(1)); REQUIRE(r.push(2)); REQUIRE(r.push(3));
+  CHECK(r.freeSpace() == 0);
+  int v;
+  REQUIRE(r.pop(v)); REQUIRE(r.pop(v));
+  CHECK(r.freeSpace() == 2);
+  REQUIRE(r.push(4)); REQUIRE(r.push(5));            // head wraps past the tail
+  CHECK(r.freeSpace() == 0);
+  REQUIRE(r.pop(v)); CHECK(v == 3);
+  CHECK(r.freeSpace() == 1);
+  r.clear();
+  CHECK(r.freeSpace() == 3);
+  REQUIRE(r.push(6));
+  CHECK(r.freeSpace() == 2);
+}
+
 TEST_CASE("ring survives a producer and a consumer on two threads") {
   SpscRing<uint32_t, 1024> r;
   constexpr uint32_t N = 200000;

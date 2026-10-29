@@ -51,15 +51,22 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
     for (int i = 0; i < cout.count; ++i) cv_.markUnsent(cout.slotOf[size_t(i)]);
     return res;
   }
-  for (int i = 0; i < vout.count; ++i) {
-    if (ring.push(vout.commands[size_t(i)])) ++res.pushed;
-    else {
+  int start = 0;
+  for (int b = 0; b < vout.batchCount; ++b) {
+    const int end = vout.batchEnds[size_t(b)];
+    const int count = end - start;
+    if (ring.freeSpace() >= size_t(count)) {
+      // This is the ring's sole producer: the consumer can only free more space during these pushes.
+      for (int i = start; i < end; ++i) ring.push(vout.commands[size_t(i)]);
+      res.pushed += count;
+    } else {
       // The producer already believes the command landed (a gate it recorded low, a note it holds): owe a Silence,
       // which lowers the instance's gates in ring order, and a resync behind it, which makes the producer forget.
-      ++res.failed;
+      res.failed += count;
       silencePending_ = true;
       resyncOwed_ = true;
     }
+    start = end;
   }
   for (int i = 0; i < cout.count; ++i) {
     if (ring.push(cout.commands[size_t(i)])) ++res.pushed;

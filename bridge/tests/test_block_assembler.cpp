@@ -321,3 +321,89 @@ TEST_CASE("block assembler: a mod zero the full ring refused is restored by the 
   r.run(); r.run();
   CHECK(r.at(2, kFrames - 1) == 0.f);
 }
+
+namespace {
+void checkRefusedNote(VoiceMode mode, size_t freeSlots, int commands) {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceSettings(kGen);
+  s.voices = 2;
+  s.mode = mode;
+  s.voice[1].pitchPort = out(3);
+  s.voice[1].gatePort = out(4);
+  s.velocityPort = out(5);
+  REQUIRE(settings.push(s));
+  RenderRing& ring = r.io->renderRing(id);
+  REQUIRE(a.process(input(id, r.run()), settings, midi, ring).pushed == 0);   // initialise without a note
+  const BlockAssembler::Input in = input(id, r.run());
+  for (size_t i = 0; i < RenderRing::kCapacity - freeSlots; ++i)
+    REQUIRE(ring.push(cmd(id, CommandType::ClockConfig)));   // no clock entry: harmless filler
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 72, 100}));
+  BlockAssembler::Result res = a.process(in, settings, midi, ring);
+  CHECK(res.pushed == 0);
+  CHECK(res.failed == commands);
+  const CycleInfo drained = r.run();
+  CHECK(r.allZero(1));
+  CHECK(r.allZero(3));
+  CHECK(r.allZero(0));                             // even the note's pitch and velocity were refused
+  CHECK(r.allZero(4));
+
+  res = a.process(input(id, drained), settings, midi, ring);
+  Command first;
+  REQUIRE(ring.peek(first));
+  CHECK(first.type == CommandType::Silence);       // a refused batch still owes the usual recovery
+  CHECK(res.failed == 0);
+  CHECK(a.activeVoices() == 0);
+  r.run();
+  CHECK(r.allZero(1));
+  CHECK(r.allZero(3));
+
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 74, 100}));
+  res = a.process(input(id, r.run()), settings, midi, ring);
+  CHECK(res.pushed == commands);
+  CHECK(res.failed == 0);
+  r.run();
+  // Poly may continue round-robin after the forgotten note; Mono starts both pairs again.
+  CHECK(r.at(1, kFrames - 1) + r.at(3, kFrames - 1) == (mode == VoiceMode::Mono ? 1.f : 0.5f));
+}
+}  // namespace
+
+TEST_CASE("block assembler: a five-command Mono unison note is refused whole with three ring slots free") {
+  checkRefusedNote(VoiceMode::Mono, 3, 5);
+}
+
+TEST_CASE("block assembler: a three-command Poly note is refused whole with two ring slots free") {
+  checkRefusedNote(VoiceMode::Poly, 2, 3);
+}
+
+TEST_CASE("block assembler: same-offset Poly notes are separate batches and the first fits exactly") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceSettings(kGen);
+  s.voices = 2;
+  s.mode = VoiceMode::Poly;
+  s.voice[1].pitchPort = out(3);
+  s.voice[1].gatePort = out(4);
+  s.velocityPort = out(5);
+  REQUIRE(settings.push(s));
+  RenderRing& ring = r.io->renderRing(id);
+  a.process(input(id, r.run()), settings, midi, ring);
+  const BlockAssembler::Input in = input(id, r.run());
+  for (size_t i = 0; i < RenderRing::kCapacity - 3; ++i)
+    REQUIRE(ring.push(cmd(id, CommandType::ClockConfig)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 72, 100}));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 76, 90}));
+  const BlockAssembler::Result res = a.process(in, settings, midi, ring);
+  CHECK(res.pushed == 3);
+  CHECK(res.failed == 3);
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  CHECK(r.allZero(3));
+  CHECK(r.at(4, kFrames - 1) == doctest::Approx(100.f / 127.f * 0.5f));
+}

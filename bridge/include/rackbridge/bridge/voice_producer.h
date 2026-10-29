@@ -82,6 +82,10 @@ struct VoiceBlockInput {
 struct VoiceBlockOutput {
   static constexpr int kMaxCommands = 64;
   std::array<Command, kMaxCommands> commands{};
+  // Exclusive command ends: the resync/settings prefix (if any), then each nonempty MIDI message.
+  // The assembler admits each batch to the render ring whole, including the note's single velocity.
+  std::array<uint8_t, kMaxCommands> batchEnds{};
+  int batchCount{0};
   int count{0};
   int overflow{0};   // events (or commands) this block could not fit
 };

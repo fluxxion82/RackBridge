@@ -24,6 +24,13 @@ class SpscRing {
   static_assert(std::atomic<size_t>::is_always_lock_free, "SpscRing needs lock-free indices");
 public:
   static constexpr size_t kCapacity = N - 1;   // usable capacity
+  // Producer side only: a conservative snapshot. Until this producer pushes, consumer pops/clear can
+  // only increase the available space, so a batch of this size is guaranteed to fit.
+  size_t freeSpace() const {
+    const size_t h = head_.load(std::memory_order_relaxed);
+    const size_t t = tail_.load(std::memory_order_acquire);
+    return (t - h - 1) & (N - 1);
+  }
   bool push(const T& v) {
     const size_t h = head_.load(std::memory_order_relaxed);
     const size_t next = (h + 1) & (N - 1);

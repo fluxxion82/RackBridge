@@ -47,8 +47,10 @@ def parse_args(argv):
     p.add_argument("--list", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--survey", type=int, choices=range(1, 9), metavar="OUT", help="survey ES-8 output 1-8 with CH1")
+    p.add_argument("--es5-map", type=int, choices=range(1, 9), metavar="N", help="map ES-5 gate jack N with CH1")
+    p.add_argument("--es5-gates", type=int, choices=range(1, 9), metavar="N", help="run gate and clock checks on ES-5 gate N")
     p.add_argument("--check-trim", action="store_true", help="with --survey, check the owner trim against nominal -5/0/+5 V")
-    p.add_argument("--survey-table", help="merge a successful survey into PATH.md and PATH.json outside the repo")
+    p.add_argument("--survey-table", help="merge survey, trim-check or ES-5 rows into PATH.md and PATH.json outside the repo")
     p.add_argument("--ch2", action="store_true", help="CH2 is patched to ES-8 out 2")
     p.add_argument("--tol-scale", type=float, default=1.0)
     p.add_argument("--bundle", default=os.path.expanduser("~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3"))
@@ -58,13 +60,20 @@ def parse_args(argv):
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--stop-on-fail", action="store_true")
     args = p.parse_args(argv)
+    if args.es5_map is not None or args.es5_gates is not None:
+        if (args.es5_map is not None and args.es5_gates is not None) or args.ch2 or args.case is not None or args.survey is not None:
+            p.error("--es5-map and --es5-gates cannot be combined with each other, --ch2, --case or --survey")
     if args.survey is not None and (args.ch2 or args.case is not None):
         p.error("--survey cannot be combined with --ch2 or --case")
     if args.check_trim and args.survey is None:
         p.error("--check-trim requires --survey")
-    if args.survey_table and args.survey is None:
-        p.error("--survey-table requires --survey")
+    if args.survey_table and args.survey is None and args.es5_map is None and args.es5_gates is None:
+        p.error("--survey-table requires --survey, --es5-map or --es5-gates")
     return args
+
+
+def es5_jack(args):
+    return getattr(args, "es5_map", None) or getattr(args, "es5_gates", None)
 
 
 def default_out():
@@ -132,6 +141,9 @@ def describe(check, ctx):
     tk = ctx.get("tol_scale", 1.0)
     if k == "dc":
         s, o = check["scale"], check["offset"]
+        if check.get("es5_high"):
+            return ["%s at %s: %s, %s: record high, require > %.3g V gate threshold" % (
+                check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE, hm.GATE_LEVEL)]
         extra = " (probe guard)" if check.get("probe_guard") else ""
         expected = hm.evaluate(check, None, ctx)
         return ["%s at %s: %s, %s: expect %.4f V +- %.4f%s" % (check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE,
@@ -150,6 +162,8 @@ def describe(check, ctx):
         out = ["%s arm %s read %s: capture %s position %g s, trigger %s %s %.3g V%s, %s" % (
             check["id"], check["arm"], check["read"], _tb(check["timebase"]), check["position"], t["source"], t["slope"],
             t["level"], ", free running" if check["free_running"] else "", _chan(check["ch"], check["scale"], check["offset"]))]
+        if check.get("force_trigger"):
+            out.append("    force trigger while gates are low; count the whole slot, including silence")
         for ev in check["eval"]:
             out.append("    %s" % json.dumps(ev))
         return out
@@ -169,12 +183,17 @@ def config_diff(owner, cfg):
 
 
 def base_report(args, out):
-    return {"schema": 1, "started": now_iso(), "finished": None, "git": git_head(), "bundle": bundle_info(args.bundle),
+    report = {"schema": 1, "started": now_iso(), "finished": None, "git": git_head(), "bundle": bundle_info(args.bundle),
             "host": {"rate": None, "block": None, "bufferFrames": None, "renderOrder": None},
             "scope": {"idn": None, "probe": {"1": None, "2": None}},
             "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run),
-                        "survey": getattr(args, "survey", None), "checkTrim": getattr(args, "check_trim", False)},
+                        "survey": getattr(args, "survey", None), "checkTrim": getattr(args, "check_trim", False),
+                        "es5Map": getattr(args, "es5_map", None), "es5Gates": getattr(args, "es5_gates", None)},
             "transfers": {}, "summary": {}, "cases": [], "limitations": []}
+    if es5_jack(args):
+        report["es5"] = {"jack": es5_jack(args), "channel": 1, "es8Probe": "omitted", "es8Transfer": "omitted",
+                         "timingPolicy": hil_cases.ES5_TIMING_POLICY, "markRelativeLatencyVerdict": False}
+    return report
 
 
 def reference_plan(report, cases):
@@ -200,7 +219,11 @@ def dry_run(args, cases, out):
                                   "spread_minus": 0.0, "spread_plus": 0.0, "spread_zero": 0.0,
                                   "u_b": 0.0, "u_g": 0.0, "verified": False, "verified_scales": []}
                            for ch in ([1, 2] if args.ch2 else [1])}
-    print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
+    if es5_jack(args):
+        report["transfers"] = {}
+        print("dry-run: no scope; CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % es5_jack(args))
+    else:
+        print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
     ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block, "transfers": report["transfers"]}
     failed = False
     for case in cases:
@@ -238,6 +261,8 @@ def dry_run(args, cases, out):
     jpath, mpath = hil_report.write(out, report)
     if getattr(args, "survey", None):
         hil_report.write_survey(out, report, getattr(args, "survey_table", None))
+    if es5_jack(args):
+        hil_report.write_es5(out, report, getattr(args, "survey_table", None))
     print("report: %s" % mpath)
     print("report: %s" % jpath)
     return EXIT_FAIL if failed else EXIT_OK
@@ -382,6 +407,8 @@ class CaseRunner:
                                 data["invalid"] = wf["invalid"]
                             data["waveforms"]["CHAN%d" % ch] = wf
                 data["arm_ns"] = arm.get("t_ns") if arm else None
+                if arm and "force_start_ns" in arm:
+                    data.update({k: arm[k] for k in ("force_start_ns", "force_end_ns")})
                 st["captures"][k["id"]] = data
         for k in case["checks"]:
             for l, ch, s, o in reading_points(k):
@@ -389,6 +416,15 @@ class CaseRunner:
                     r = self._read(case, l, ch, s, o, settle, k["expect"] if k["kind"] == "dc" and k["mode"] == "centred" else None)
                     if k.get("probe_guard"):
                         self.probe_guard(k, r)
+                    if k.get("es5_sanity"):
+                        try:
+                            v = hm.reference_value(r, "high")
+                        except ValueError as e:
+                            raise Fatal("ES-5 gate jack %d sanity: %s" % (k["es5_sanity"], e))
+                        if v <= hm.GATE_LEVEL:
+                            raise Fatal("ES-5 gate jack %d sanity: high reads %.4g V, must exceed %.3g V; "
+                                        "probe is not on this jack or the ES-5 is not running" % (
+                                            k["es5_sanity"], v, hm.GATE_LEVEL))
         for l, ch, s, o in self.foreign.get(case["name"], []):
             if l == label:
                 self._read(case, l, ch, s, o, settle)
@@ -399,6 +435,10 @@ class CaseRunner:
                     self.scope.channel(ch, s, o)
                 t = k["trigger"]
                 arm = self.scope.arm(k["timebase"], k["position"], t["source"], t["slope"], t["level"], k["free_running"])
+                if k.get("force_trigger") and arm["state"] == "armed":
+                    arm["force_start_ns"] = self.now_ns()
+                    self.scope.force_trigger()
+                    arm["force_end_ns"] = self.now_ns()
                 arm["t_ns"] = mark_ev.get("t_ns")
                 st["arms"][k["id"]] = arm
 
@@ -435,7 +475,7 @@ class CaseRunner:
         host = self.host_factory()
         host.start(path, hil_host.host_env(cdir),
                    ["--ready-timeout-s", "15", "--timeout-s", str(self._timeout_s(case))], case_dir=cdir)
-        st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "ready": None, "done": None, "error": None}
+        st = {"arms": {}, "captures": {}, "skips": [], "marks": {}, "midi": [], "ready": None, "done": None, "error": None}
         fatal = crash = None
         try:
             self._drive(case, host, st)
@@ -544,6 +584,8 @@ class CaseRunner:
                         host.resume(ev["label"])
                 elif kind == "skip":
                     st["skips"].append(ev)
+                elif kind == "midi" and case.get("es5_jack"):
+                    st["midi"].append(ev)
                 elif kind == "fault":
                     st["fault"] = ev.get("what")
                 elif kind == "error":
@@ -581,6 +623,13 @@ class CaseRunner:
                 data = {p[0]: self.readings.get(reading_key(name, p[0], k["ch"], k["scale"], k["offset"])) for p in k["points"]}
             elif kind == "capture":
                 data = st["captures"].get(k["id"])
+                if k.get("force_trigger") and data and not data.get("invalid"):
+                    spec = k["eval"][0]["es5_map"]
+                    events = [e for e in st["midi"] if spec["first_ms"] <= e["t_ms"] <= spec["last_ms"]]
+                    if not events or "force_start_ns" not in data:
+                        data["invalid"] = "ES-5 slot stimulus timing or force trigger missing"
+                    else:
+                        data["stimulusWindow"] = [events[0]["t_ns"], events[-1]["t_ns"]]
                 if k["id"] in inside:
                     data = dict(data or {}, invalid="a skip (IO cycle gap) inside the capture window")
             elif kind == "summary":
@@ -644,7 +693,9 @@ def real_run(args, cases, out, scope=None, host_factory=None):
                                        "bufferFrames": fr.get("bufferFrames"), "renderOrder": fr.get("renderOrder")})
             if case["fatal"] and res["status"] != "pass":
                 raise Fatal(res["reason"] if res["status"] == "error" and res["reason"] else
-                            "fatal case %s: %s" % (case["name"], res["status"] + (" (%s)" % res["reason"] if res["reason"] else "")))
+                            "fatal case %s%s: %s" % (case["name"],
+                                " on ES-5 gate jack %d" % case["es5_jack"] if case.get("es5_jack") else "",
+                                res["status"] + (" (%s)" % res["reason"] if res["reason"] else "")))
             if args.stop_on_fail and res["status"] in ("fail", "error"):
                 report["abort"] = "--stop-on-fail after %s" % case["name"]
                 break
@@ -669,6 +720,8 @@ def real_run(args, cases, out, scope=None, host_factory=None):
         jpath, mpath = hil_report.write(out, report)
         if getattr(args, "survey", None):
             hil_report.write_survey(out, report, getattr(args, "survey_table", None))
+        if es5_jack(args):
+            hil_report.write_es5(out, report, getattr(args, "survey_table", None))
         print("report: %s\nreport: %s" % (mpath, jpath))
     if code != EXIT_OK:
         print("run.py: stopped: %s" % report["abort"], file=sys.stderr)
@@ -706,7 +759,15 @@ def main(argv=None):
         print("run.py: --survey-table must be outside the repo", file=sys.stderr)
         return EXIT_USAGE
     owner = hil_host.read_owner_config()
-    cases = hil_cases.survey_cases(args.survey, check_trim=args.check_trim) if args.survey else hil_cases.all_cases(args.ch2, owner)
+    if es5_jack(args) and not owner.get("es5Enabled", True):  # Absent uses the engine's enabled default.
+        print("run.py: ES-5 modes require es5Enabled in the owner config; it is false. Enable ES-5 before running.", file=sys.stderr)
+        return EXIT_USAGE
+    if args.es5_map:
+        cases = hil_cases.es5_map_cases(args.es5_map)
+    elif args.es5_gates:
+        cases = hil_cases.es5_gate_cases(args.es5_gates)
+    else:
+        cases = hil_cases.survey_cases(args.survey, check_trim=args.check_trim) if args.survey else hil_cases.all_cases(args.ch2, owner)
     sel = hil_cases.select(cases, args.case)
     if args.case and not sel:
         print("run.py: no case or group %r (have: %s)" % (args.case, ", ".join(c["name"] for c in cases)), file=sys.stderr)
@@ -721,10 +782,11 @@ def main(argv=None):
         print("run.py: --out %s is inside the repo; use a scratch directory" % out, file=sys.stderr)
         return EXIT_USAGE
     os.makedirs(out, exist_ok=True)
-    # Every selected suite starts with probe, transfer and swing. Dry-run describes the same order.
-    prerequisites = [c for c in cases if c["name"] in ("probe", "transfer", "swing")]
-    sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer", "swing")]
-    sel = hil_cases.prepare_transfers(sel, args.ch2)
+    if not es5_jack(args):
+        # ES-8 suites start with probe, transfer and swing. ES-5 has its own gate sanity instead.
+        prerequisites = [c for c in cases if c["name"] in ("probe", "transfer", "swing")]
+        sel = prerequisites + [c for c in sel if c["name"] not in ("probe", "transfer", "swing")]
+        sel = hil_cases.prepare_transfers(sel, args.ch2)
     if args.dry_run:
         return dry_run(args, sel, out)
     try:

@@ -375,6 +375,10 @@ class Scope:
                 self.sleep(POLL_S)
         return {"state": "invalid", "why": "triggered before the stimulus (twice)"}
 
+    def force_trigger(self):
+        """Capture silent ES-5 map slots too. DS1000Z-E programming guide, :TFORce, single sweep."""
+        self._op(lambda d: d.write(":TFOR"))
+
     def wait_stop(self, timeout):
         t0 = self.clock()
         while True:

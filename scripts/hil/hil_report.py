@@ -56,6 +56,11 @@ def write(out_dir, report):
     scope = report.get("scope") or {}
     if scope.get("idn"):
         lines += ["Scope: %s, probe %s" % (scope.get("idn"), scope.get("probe")), ""]
+    options = report.get("options") or {}
+    jack = options.get("es5Map") or options.get("es5Gates")
+    if jack:
+        lines += ["CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % jack,
+                  "ES-5 widths, dips, intervals and jitter are capture-relative. Mark-relative decoder latency is informational only; no latency verdict.", ""]
     for ch, tr in sorted((report.get("transfers") or {}).items()):
         lines += ["Transfer CH%s: g %.6g, b %+.6g V, u_minus %.6g V, u_plus %.6g V, "
                   "spread_minus %.6g V, spread_plus %.6g V, u_b %.6g V, u_g %.6g, verified %s, clips %s%s" % (
@@ -100,7 +105,12 @@ def write(out_dir, report):
                 _fmt(k.get("expected")), _fmt(k.get("measured")), _fmt(k.get("tol")),
                 (": " + k["note"]) if k.get("note") else ""))
         lines.append("")
-    lines += ["## Known limitations", ""] + ["- " + l for l in LIMITATIONS + report.get("limitations", [])] + [""]
+    limitations = [
+        "Only the selected physical ES-5 jack is observed in this run.",
+        "ES-5 gate versus ES-8 pitch timing needs a second probe. Mark-relative decoder latency has no verdict.",
+        "Host-placed edges use one-buffer timing when the render order is not after-host.",
+    ] if jack else LIMITATIONS
+    lines += ["## Known limitations", ""] + ["- " + l for l in limitations + report.get("limitations", [])] + [""]
     mpath = os.path.join(out_dir, "hil-report.md")
     with open(mpath, "w") as f:
         f.write("\n".join(lines))
@@ -188,25 +198,95 @@ def write_survey(out_dir, report, table=None):
     return row
 
 
+def write_es5(out_dir, report, table=None):
+    """Keep the gate jack map and pulse evidence separate from ES-8 transfer surveys."""
+    options = report.get("options") or {}
+    mode = "es5-map" if options.get("es5Map") else "es5-gates"
+    row = {"jack": options.get("es5Map") or options.get("es5Gates"), "mode": mode,
+           "started": report.get("started"), "dryRun": options.get("dryRun", False),
+           "verdict": report.get("verdict"), "abort": report.get("abort"),
+           "mapped": None, "slotCounts": [None] * 8 if mode == "es5-map" else [], "highV": None, "lowV": None,
+           "widthError": None, "widths": [], "widthTolerance": None,
+           "timingPolicy": "capture-relative; mark-relative latency informational", "checks": report.get("cases", [])}
+    sanity = next((c for c in report.get("cases", []) if c["name"] == "es5-sanity"), {})
+    for c in sanity.get("checks", []):
+        if c["id"] in ("high", "low"):
+            row[c["id"] + "V"] = c["measured"]
+            if c["id"] == "low":
+                row["lowTolerance"] = c.get("tol")
+    for case in report.get("cases", []):
+        for c in case.get("checks", []):
+            if c.get("kind") != "capture":
+                continue
+            for part in c.get("parts", []):
+                m = part.get("measured")
+                if case["name"] == "es5-map" and isinstance(m, dict):
+                    row["slotCounts"][m["slot"] - 1] = m["count"]
+                    row["widths"].extend(m["widths"])
+                    row["widthTolerance"] = part["tol"]
+                elif case["name"] in ("gate-width", "retrigger", "clock-rate", "clock-reset") and isinstance(m, (int, float)):
+                    if isinstance(part.get("expected"), (int, float)) and c["id"] != "reset-once":
+                        row["widths"].append({"case": case["name"], "check": c["id"], "width": m,
+                                              "requested": part["expected"], "error": m - part["expected"], "tol": part["tol"]})
+    row["widthError"] = max((w["error"] for w in row["widths"]), key=abs, default=None)
+    observed = [i for i, count in enumerate(row["slotCounts"], 1) if count]
+    row["mapped"] = observed[0] if len(observed) == 1 else None
+    with open(os.path.join(out_dir, mode + ".json"), "w") as f:
+        json.dump(row, f, indent=1)
+    lines = ["# ES-5 gate jack %d %s" % (row["jack"], mode), "", "Verdict: %s%s" % (
+        row["verdict"], "; dry run, no measurements" if row["dryRun"] else ""), "",
+        "CH1 is on this gate jack. ES-8 probe and transfer omitted. Owner ES-5 and output 7 settings retained.", "",
+        "High %s V; must exceed 2.5 V. The ES-5 hardware fixes the high level." % _fmt(row["highV"]),
+        "Low %s V; expected 0 V, tolerance %s V." % (_fmt(row["lowV"]), _fmt(row.get("lowTolerance"))), "",
+        "Widths, dips, intervals and jitter use edges within a capture. Mark-relative decoder latency is informational only; no latency verdict.", ""]
+    if row.get("abort"):
+        lines += ["Aborted: " + row["abort"], ""]
+    if mode == "es5-map":
+        lines += ["Each slot has a separate capture forced while gates are low, after routing settles.",
+                  "Mapped logical gate: %s. Slot N must contain N pulses; every other slot must be silent." % _fmt(row["mapped"]), "",
+                  "| slot | expected pulses | measured pulses |", "|---|---|---|"]
+        lines += ["| %d | %d | %s |" % (i, i if i == row["jack"] else 0, _fmt(count)) for i, count in enumerate(row["slotCounts"], 1)]
+        lines += ["", "Requested pulse width 50 ms. Width tolerance %s s." % _fmt(row["widthTolerance"]), "",
+                  "| slot | width s | error s |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % tuple(_fmt(w[k]) for k in ("slot", "width", "error")) for w in row["widths"]]
+    else:
+        lines += ["| case | status |", "|---|---|"]
+        lines += ["| %s | %s |" % (c["name"], c["status"]) for c in report.get("cases", [])]
+        lines += ["", "| case / check | requested s | width s | error s | tolerance s |", "|---|---|---|---|---|"]
+        lines += ["| %s / %s | %s | %s | %s | %s |" % (w["case"], w["check"], _fmt(w["requested"]),
+                  _fmt(w["width"]), _fmt(w["error"]), _fmt(w["tol"])) for w in row["widths"]]
+    with open(os.path.join(out_dir, mode + ".md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    if table and not row["dryRun"] and row["verdict"] in ("PASS", "FAIL") and row["highV"] is not None:
+        merge_survey_table(table, row)
+    return row
+
+
 def merge_survey_table(table, row):
     mdpath, jpath = survey_table_paths(table)
     try:
         with open(jpath) as f:
-            rows = json.load(f)["outputs"]
+            saved = json.load(f)
     except FileNotFoundError:
-        rows = []
+        saved = {}
+    rows, es5 = saved.get("outputs", []), saved.get("es5", [])
     # Older tables had survey rows only. Retain them and populate the Calibrate inputs from their stored g,b.
     for old in rows:
         old.setdefault("mode", "survey")
         if old["mode"] == "survey":
             old["suggestedTrim"] = suggest_trim(old)
     merged = {(r["output"], r["mode"]): r for r in rows}
-    merged[(row["output"], row["mode"])] = row
+    if row["mode"].startswith("es5-"):
+        gate_rows = {(r["jack"], r["mode"]): r for r in es5}
+        gate_rows[(row["jack"], row["mode"])] = row
+        es5 = [gate_rows[k] for k in sorted(gate_rows)]
+    else:
+        merged[(row["output"], row["mode"])] = row
     rows = [merged[k] for k in sorted(merged)]
     os.makedirs(os.path.dirname(jpath), exist_ok=True)
     with open(jpath, "w") as f:
-        json.dump({"schema": 2, "outputs": rows}, f, indent=1)
-    lines = ["# ES-8 survey and trim-check table", "", "## Surveys", "",
+        json.dump({"schema": 3, "outputs": rows, "es5": es5}, f, indent=1)
+    lines = ["# Output survey and gate table", "", "## ES-8 surveys", "",
              "| output | g | b V | u_b V | u_g | clip + V | clip - V | V+ V | V- V | Fit scale | Fit offset mV | measured |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -225,5 +305,13 @@ def merge_survey_table(table, row):
         errors = "; ".join("%+g: %s / %s" % (c["nominal"], _fmt(c["error"]), _fmt(c["tolerance"])) for c in r["trimChecks"])
         lines.append("| %d | %s | %s | %s | %s |" % (
             r["output"], r["verdict"], errors, _fmt(r.get("outputTrim")), r.get("started")))
+    if es5:
+        lines += ["", "## ES-5 gates", "",
+                  "| jack | mode | mapped gate | high V | low V | worst width error s | slot pulse counts | result | measured |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for r in es5:
+            lines.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                r["jack"], r["mode"], _fmt(r["mapped"]), _fmt(r["highV"]), _fmt(r["lowV"]),
+                _fmt(r["widthError"]), _fmt(r["slotCounts"]), r["verdict"], r.get("started")))
     with open(mdpath, "w") as f:
         f.write("\n".join(lines) + "\n")

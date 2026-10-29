@@ -448,6 +448,14 @@ def _eval_dc(check, r, ctx):
     k = ctx.get("tol_scale", 1.0)
     s, o, nominal = check["scale"], check["offset"], check["expect"]
     tr = channel_transfer(ctx, check["ch"])
+    if check.get("es5_high"):
+        if r is None or r.get("invalid"):
+            return _res(None, None, GATE_LEVEL, None, "no reading" if r is None else r["invalid"])
+        v = r.get("value")
+        if v is None or not math.isfinite(v) or abs(v) >= 9e37:
+            return _res(None, v, GATE_LEVEL, None, "invalid ES-5 high reading")
+        return _res(v > GATE_LEVEL, v, GATE_LEVEL, None,
+                    "ES-5 hardware high recorded; must exceed %.3g V gate threshold" % GATE_LEVEL)
     if check.get("absolute_nominal"):
         # Check the trimmed physical voltage against nominal, without subtracting or dividing out its error.
         tol = scope_dc_tolerance(nominal, s, o, k, tr)
@@ -553,6 +561,39 @@ def _wf(data, ch):
     return (data.get("waveforms") or {}).get("CHAN%d" % ch if isinstance(ch, int) else ch)
 
 
+def _eval_es5_map(check, spec, times, volts, es, data, ctx):
+    """Count the complete slot, including silent captures; widths are relative to measured edges."""
+    tol, _ = _timing_tol("host", check["timebase"], ctx)
+    expected = spec["slot"] if spec["slot"] == spec["jack"] else 0
+    if not times:
+        return _res(None, None, expected, tol, "empty ES-5 slot capture")
+    # A force command and host MIDI stamps share CLOCK_MONOTONIC. Bound the trigger by the command's start/end,
+    # rather than assuming a USB or decoder latency. Reserve 20 ms at the edges for the decoder/response delay.
+    window = data.get("stimulusWindow")
+    if window:
+        first, last = window
+        start, end = data["force_start_ns"], data["force_end_ns"]
+        if first < end + (times[0] + 0.02) * 1e9 or last > start + (times[-1] - 0.02) * 1e9:
+            return _res(None, None, expected, tol, "ES-5 slot %d stimulus is not fully on screen" % spec["slot"])
+    rises = [i for i, (_, up) in enumerate(es) if up]
+    complete = volts[0] < GATE_LEVEL and volts[-1] < GATE_LEVEL
+    widths = []
+    for i in rises:
+        if i + 1 >= len(es) or es[i + 1][1]:
+            complete = False
+            continue
+        width = es[i + 1][0] - es[i][0]
+        widths.append({"slot": spec["slot"], "width": width, "requested": spec["pulse_width"],
+                       "error": width - spec["pulse_width"]})
+    worst = max((w["error"] for w in widths), key=abs, default=0.0)
+    ok = len(rises) == expected and complete and abs(worst) <= tol
+    measured = {"slot": spec["slot"], "count": len(rises), "widths": widths, "widthError": worst}
+    note = "slot %d: %d pulses; expected %d" % (spec["slot"], len(rises), expected)
+    if not complete:
+        note += "; incomplete pulse"
+    return _res(ok, measured, expected, tol, note)
+
+
 def _eval_capture_part(check, ev, data, ctx):
     k = ctx.get("tol_scale", 1.0)
     tb = check["timebase"]
@@ -564,6 +605,8 @@ def _eval_capture_part(check, ev, data, ctx):
     t, v = wf["times_s"], wf["voltages_v"]
     level = ev.get("level", check["trigger"]["level"] if check["trigger"]["source"] == "CHAN%d" % check["ch"] else GATE_LEVEL)
     es = edges(t, v, level)
+    if "es5_map" in ev:
+        return _eval_es5_map(check, ev["es5_map"], t, v, es, data, ctx)
     if "pulse_width" in ev or "low_width" in ev:
         high = "pulse_width" in ev
         w = ev["pulse_width"] if high else ev["low_width"]

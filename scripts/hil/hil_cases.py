@@ -4,6 +4,7 @@ A case is a dict with the keys rb_hil reads (name, envelope, params, transport, 
 orchestrator's (group, needs, fatal, config, tables, scope, checks). Pure Python 3.9, no third-party imports.
 """
 
+import copy
 import os
 import re
 
@@ -806,6 +807,92 @@ def clock_cases(cfg):
     return out
 
 
+# ---- ES-5 modes: CH1 is on a gate jack, never on an ES-8 output ----
+
+ES5_TIMING_POLICY = "capture-relative; mark-relative latency informational"
+
+
+def _es5_metadata(case, jack):
+    case["es5_jack"] = jack
+    case["timing_policy"] = ES5_TIMING_POLICY
+    case["config"] = {}  # Preserve es5Enabled and every ES-8 output trim, including the ES-5 data output 7.
+    return case
+
+
+def es5_sanity_case(jack):
+    tl = Timeline().note(100, 60).mark(400, "high").off(500, 60).mark(800, "low")
+    checks = [dc("high", "high", hm.GATE_LEVEL, mode="fixed", scale=5.0, offset=0,
+                 es5_high=True, es5_sanity=jack),
+              dc("low", "low", 0, mode="fixed", scale=0.05, offset=0)]
+    return _es5_metadata(_case("es5-sanity", "es5", voice_env([(None, "es5.gate%d" % jack, "")]),
+                              tl, checks, fatal=True, scope={"ch1": {"scale": 5.0, "offset": 0.0}}), jack)
+
+
+def es5_map_cases(jack):
+    """One run, eight forced captures. State settling happens before each capture, never inside one."""
+    if jack not in range(1, 9):
+        raise ValueError("ES-5 jack must be 1-8")
+    env = voice_env([(None, "es5.gate1", "")])
+    tl, checks, t = Timeline(), [], 100
+    for gate in range(1, 9):
+        tl.state(t, voice_env([(None, "es5.gate%d" % gate, "")]))
+        arm, read = "arm%d" % gate, "read%d" % gate
+        tl.mark(t + 100, arm)
+        first = t + 200
+        for pulse in range(gate):
+            tl.note(first + pulse * 100, 60, length_ms=50)
+        last = first + (gate - 1) * 100 + 50
+        tl.mark(last + 100, read)
+        spec = {"jack": jack, "slot": gate, "pulse_width": 0.05, "period": 0.1,
+                "first_ms": first, "last_ms": last}
+        c = capture("slot%d" % gate, arm, read, 0.1, ("CHAN1", "POS", hm.GATE_LEVEL), 2.0, -5.0,
+                    [{"es5_map": spec}], position=pos_at_div(0.1, 1))
+        c["force_trigger"] = True
+        checks.append(c)
+        t = last + 200
+    case = _es5_metadata(_case("es5-map", "es5", env, tl, checks), jack)
+    case["notes"] = "Slot k emits exactly k 50 ms pulses. Each capture is forced while gates are low, after routing settles."
+    return [es5_sanity_case(jack), case]
+
+
+def es5_gate_cases(jack):
+    """Retarget only the gate/clock checks; no pitch, ES-8 probe or transfer checks."""
+    if jack not in range(1, 9):
+        raise ValueError("ES-5 jack must be 1-8")
+    names = {"gate-level", "gate-width", "retrigger", "legato", "poly-gates", "clock-rate", "clock-run", "clock-reset"}
+    source = gate_cases({}) + poly_cases(False, {}) + clock_cases({})
+    out = [es5_sanity_case(jack)]
+    for original in source:
+        if original["name"] not in names:
+            continue
+        c = copy.deepcopy(original)
+        envs = [c["envelope"]] + [e["state"] for e in c["timeline"] if "state" in e]
+        for env in envs:
+            if env["role"] == "voice":
+                for i, slot in enumerate(env["voice"]["slots"]):
+                    slot["pitchPort"] = None
+                    slot["gatePort"] = "es5.gate%d" % (jack if i == 0 else jack % 8 + 1)
+            elif env["role"] == "clock":
+                for key in ("clockPort", "runPort", "resetPort"):
+                    if env["clock"].get(key):
+                        env["clock"][key] = "es5.gate%d" % jack
+        c["scope"] = {"ch1": {"scale": 2.0, "offset": -5.0}}
+        for k in c["checks"]:
+            if k["kind"] == "dc":
+                high = k["expect"] > hm.GATE_LEVEL
+                k.update(mode="fixed", scale=5.0 if high else 0.05, offset=0.0, expect=hm.GATE_LEVEL if high else 0.0)
+                if high:
+                    k["es5_high"] = True
+            if k["kind"] == "capture":
+                k.update(scale=2.0, offset=-5.0)
+                for ev in k["eval"]:
+                    if "min_after" in ev:
+                        ev["above"] = hm.GATE_LEVEL
+        c["notes"] = "ES-5 decoder latency is not a mark-to-edge verdict. Widths, intervals and windows are capture-relative."
+        out.append(_es5_metadata(c, jack))
+    return out
+
+
 def ch2_cases(cfg):
     """ch2-order: pitch on CH1 (out 1), gate on CH2 (out 2)."""
     v48, v60, v72 = _pv(cfg, 48), _pv(cfg, 60), _pv(cfg, 72)
@@ -978,6 +1065,10 @@ def validate(cases, ch2):
             if k["kind"] == "capture":
                 dt = hm.dt_of(k["timebase"])
                 for ev in k["eval"]:
+                    if "es5_map" in ev:
+                        spec = ev["es5_map"]
+                        if min(spec["pulse_width"], spec["period"] - spec["pulse_width"]) < 5 * dt - 1e-12:
+                            problems.append("%s/%s: ES-5 map pulses and gaps need at least five waveform points" % (n, k["id"]))
                     for key in ("pulse_width", "low_width"):
                         if key in ev and 2 * dt > ev[key] / 10.0 + 1e-12:
                             problems.append("%s/%s: %s %g s needs 2 dt <= W/10 (dt %g s)" % (n, k["id"], key, ev[key], dt))

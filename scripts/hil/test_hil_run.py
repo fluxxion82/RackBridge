@@ -489,6 +489,13 @@ class Measure(unittest.TestCase):
         r = self.scope(MeasureDev(vavg=["9.9E37", "9.9E37", "1.25"]))[0].dc(1)
         self.assertIsNone(r["invalid"], r)
         self.assertEqual(r["readings"], [1.25] * 5)
+        # A lone dropout later in the sequence is re-queried.
+        r = self.scope(MeasureDev(vavg=["1.25", "1.25", "9.9E37", "1.25"]))[0].dc(1)
+        self.assertIsNone(r["invalid"], r)
+        self.assertEqual(r["readings"], [1.25] * 5)
+        # Invalid through the retries: some VAVG invalid.
+        r = self.scope(MeasureDev(vavg=["1.25", "9.9E37", "9.9E37", "9.9E37", "1.25"]))[0].dc(1)
+        self.assertEqual(r["invalid"], "clipped (some VAVG invalid)")
         # A VAVG that stays invalid is still a clip.
         r = self.scope(MeasureDev(vavg=["9.9E37"]))[0].dc(1)
         self.assertEqual(r["invalid"], "clipped (no VAVG)")

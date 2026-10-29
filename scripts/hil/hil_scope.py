@@ -19,6 +19,7 @@ DC_AVERAGES = 8
 DC_TIMEBASE = 0.01
 DC_READINGS = 5
 DC_READING_GAP_S = 0.15
+DC_RETRIES = 2        # re-queries of a later VAVG that came back invalid
 DC_FIRST_S = 3.0      # how long the first VAVG may stay invalid after the wait while the restarted average fills
 ARM_LIMIT_S = 5.0
 POLL_S = 0.1
@@ -295,7 +296,15 @@ class Scope:
         vals = [first]
         for i in range(1, DC_READINGS):
             self.sleep(DC_READING_GAP_S)
-            vals.append(self.measure(ch, "VAVG"))
+            v = self.measure(ch, "VAVG")
+            # A lone 9.9E37 inside a steady, unclipped sequence (table n78: 8.6 mV, 8.6 mV, invalid, 9.3 mV, 9.9 mV) is
+            # a dropout of the scope's measurement; a clipped trace stays invalid through the retries.
+            for _ in range(DC_RETRIES):
+                if v is not None:
+                    break
+                self.sleep(DC_READING_GAP_S)
+                v = self.measure(ch, "VAVG")
+            vals.append(v)
         vmax = self.measure(ch, "VMAX")
         vmin = self.measure(ch, "VMIN")
         s, o = self._chan.get(ch, (None, None))

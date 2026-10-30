@@ -269,10 +269,11 @@ struct EditorCore: Equatable {
     return send(.setListenInput(uid: input.uid, channel: input.channel), now: now)
   }
 
-  /// Starts the sweep; nothing unless the panel listens to a steady (or clipping: design §8) tone and no Start is
-  /// pending, or the settings have a problem (`CalibrationSettings.problem`).
+  /// Starts the sweep; nothing unless the panel listens to a steady (or clipping: design §8) tone, the microphone
+  /// prompt is down (the plug-in refuses Start while it asks) and no Start is pending, or the settings have a
+  /// problem (`CalibrationSettings.problem`).
   mutating func startCalibration(name: String, a4: Double, lo: Double, hi: Double, now: Date) -> [Effect] {
-    guard let s = snapshot, s.calibration.phase == .listen, !startPending,
+    guard let s = snapshot, s.calibration.phase == .listen, !s.calibration.asking, !startPending,
           let state = s.calibration.listen?.state, state == "steady" || state == "clipping",
           CalibrationSettings.problem(name: name, a4: a4, lo: lo, hi: hi, library: s.calibrations) == nil
     else { return [] }
@@ -299,10 +300,13 @@ struct EditorCore: Equatable {
     return send(.saveCalibration(use: use, name: name), now: now)
   }
 
-  /// Closes the panel (Discard, Close, leaving the Calibrate page); nothing while it is closed.
+  /// Closes the panel (Discard, Close, leaving the Calibrate page); nothing while it is closed. Cleanup, so it goes
+  /// out while busy too (`send` refuses everything then): leaving the page during a restart's send delay must still
+  /// end the panel. It restarts nothing, and the plug-in runs it before or after the restart, never inside it.
   mutating func closeCalibration(now: Date) -> [Effect] {
     guard let s = snapshot, s.calibration.voice != nil else { return [] }
     startPending = false
+    if busy != nil { return [.send(.closeCalibration)] }
     return send(.closeCalibration, now: now)
   }
 

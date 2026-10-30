@@ -217,6 +217,25 @@ struct CurveScale: Equatable {
     cents = cLo...cHi
   }
 
+  /// The points in the order the line joins them: by volts (acquisition order otherwise, for equal volts). A sweep
+  /// appends a successful retry of an earlier unstable step after the higher steps; joined in that order the line
+  /// would run back across the curve.
+  static func drawingOrder(_ points: [CurvePoint]) -> [CurvePoint] {
+    points.enumerated()
+      .sorted { $0.element.volts != $1.element.volts ? $0.element.volts < $1.element.volts : $0.offset < $1.offset }
+      .map(\.element)
+  }
+
+  /// The sweep's volts axis: the run's range from the drafts Start sent (`lo`, `hi`, clamped as Start clamps them),
+  /// widened to take in any point outside it; nil (fit to the points) when the drafts do not read as a range. Fixed
+  /// for the run, so the axis does not rescale with every step.
+  static func sweepVolts(lo: String, hi: String, points: [CurvePoint]) -> ClosedRange<Double>? {
+    guard let l = OutputTrimFit.reading(lo).map(CalibrationSettings.clampedVolts),
+          let h = OutputTrimFit.reading(hi).map(CalibrationSettings.clampedVolts), l < h else { return nil }
+    let vs = points.map(\.volts)
+    return min(l, vs.min() ?? l)...max(h, vs.max() ?? h)
+  }
+
   /// 0 at the left edge, 1 at the right.
   func x(_ v: Double) -> Double { (v - volts.lowerBound) / (volts.upperBound - volts.lowerBound) }
   /// 0 at the bottom, 1 at the top.
@@ -303,6 +322,9 @@ struct CalibrationPanelModel: Equatable {
   let listenButtonTitle: String
   let listenLine: PanelLine?
   let meters: [ChannelMeter]
+  /// "Listening on Clarett 8Pre › ADAT 1": the one line that stands for the Listen block where it is hidden; nil
+  /// when nothing is listened on.
+  let listenSummary: String?
   let errorLine: PanelLine?
   /// The microphone prompt is up.
   let asking: Bool
@@ -349,6 +371,12 @@ struct CalibrationPanelModel: Equatable {
     }
     let listened = c.listen.map { ListenInput(uid: $0.uid, channel: $0.channel) }
     listening = listened
+    if let l = listened {
+      let name = choices.first(where: { $0.input == l })?.title ?? CalibrationText.inputName(l, in: c.inputs)
+      listenSummary = "Listening on \(name)"
+    } else {
+      listenSummary = nil
+    }
     defaultInput = Self.defaultInput(inputs: c.inputs, listening: listened, lastUsed: lastUsed,
                                      outputDevice: s.bridge.device)
 
@@ -436,6 +464,11 @@ struct CalibrationPanelModel: Equatable {
     }
     saveAndUseTitle = "Save and use on voice \(v)"
   }
+
+  /// The Listen block (the picker, its lines and the meters) shows only where it is used: idle, asking, listening
+  /// and aborted. While sweeping and at the result `listenSummary` stands for it, so the progress, Cancel and Save
+  /// are not pushed below the editor's fold by the meter grid (the Clarett's twenty channels).
+  var showsListen: Bool { [.idle, .asking, .listening, .aborted].contains(stage) }
 
   /// Start listening (or Retry) with `selection` in the picker: an open panel, no prompt up, no sweep or result,
   /// and not the input already listened on without an error. A sweep accepted but not yet begun (`startPending`)

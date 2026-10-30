@@ -238,4 +238,31 @@ final class EditorCoreCalibrationTests: XCTestCase {
     XCTAssertFalse(c.startPending)
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "es8", channel: 2), now: t0.addingTimeInterval(4.5)).count, 1)
   }
+
+  /// The plug-in refuses Start while the microphone prompt is up (RackBridge.mm startCalibration): the
+  /// snapshot-listen fixture's listen + steady + asking state.
+  func testStartWaitsForThePermissionPrompt() throws {
+    var s = try Fixture.snapshot(Fixture.listen)
+    XCTAssertTrue(s.calibration.asking)
+    XCTAssertEqual(s.calibration.listen?.state, "steady")
+    var c = EditorCore()
+    _ = c.receive(try JSONEncoder().encode(s), now: t0)
+    XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -4, hi: 7.5, now: t0), [], "the prompt is up")
+    XCTAssertFalse(c.startPending)
+    s.calibration.asking = false
+    _ = c.receive(try JSONEncoder().encode(s), now: t0.addingTimeInterval(0.1))
+    XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -4, hi: 7.5, now: t0.addingTimeInterval(0.1)).count, 1)
+  }
+
+  /// Leaving the Calibrate page during a restart's send delay still closes the panel: closeCalibration is cleanup,
+  /// not a restart, and passes the busy state; other panel commands stay refused.
+  func testCloseGoesOutWhileBusy() {
+    var c = core(open(.listen))
+    XCTAssertEqual(c.send(.restart, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertNotNil(c.busy)
+    XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -4, hi: 7.5, now: t0), [], "refused while busy")
+    XCTAssertEqual(c.closeCalibration(now: t0), [.send(.closeCalibration)])
+    XCTAssertNotNil(c.busy, "the restart still goes out")
+    XCTAssertEqual(c.tick(serial: 1, now: t0.addingTimeInterval(EditorCore.sendDelay)).first, .send(.restart))
+  }
 }

@@ -218,6 +218,23 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(scout.progressLine, "scouting, step 3 of 12, \u{2212}2.00 V, 65.4 Hz")
   }
 
+  /// The Listen block (picker, lines, meters) shows where it is used; while sweeping and at the result one line
+  /// stands for it, so the stage's own content (progress, Cancel, Save) sits at the top of the panel.
+  func testTheListenBlockShowsOnlyWhereItIsUsed() {
+    func model(_ s: Snapshot) -> CalibrationPanelModel { CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0) }
+    for s in [snapshot(), snapshot(asking: true), snapshot(phase: .listen, listen: listening("steady")),
+              snapshot(phase: .aborted, error: "cancelled")] {
+      XCTAssertTrue(model(s).showsListen, "\(model(s).stage)")
+    }
+    let sweep = SweepStatus(step: 37, of: 131, volts: 0.25, hz: 329.6, points: [], drift: 0)
+    let sweeping = model(snapshot(phase: .fine, listen: listening("steady"), sweep: sweep))
+    XCTAssertFalse(sweeping.showsListen)
+    XCTAssertEqual(sweeping.listenSummary, "Listening on Clarett 8Pre › ADAT 1")
+    let result = model(snapshot(phase: .result, result: CalibrationResultStatus()))
+    XCTAssertFalse(result.showsListen)
+    XCTAssertNil(result.listenSummary, "nothing listened")
+  }
+
   func testTheResult() {
     let r = CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2, trackedLo: -3,
                                     trackedHi: 6, absent: [AbsentNoteStatus(note: 116, reason: "octaveJump", volts: 6.92),
@@ -345,6 +362,25 @@ final class CalibrationPanelModelTests: XCTestCase {
     let empty = CurveScale(points: [], volts: -4...7.5)
     XCTAssertEqual(empty.volts, -4...7.5)
     XCTAssertEqual(empty.cents, -5...5)
+  }
+
+  /// A successful retry of an unstable step is appended after the higher steps: the curve is drawn in volts order.
+  func testTheCurveIsDrawnInVoltsOrder() {
+    let acquired = [CurvePoint(volts: -4, cents: 1), CurvePoint(volts: -3, cents: 2), CurvePoint(volts: 6, cents: 9),
+                    CurvePoint(volts: 7, cents: 12), CurvePoint(volts: -2, cents: 3)]   // -2 V: the retry
+    XCTAssertEqual(CurveScale.drawingOrder(acquired).map(\.volts), [-4, -3, -2, 6, 7])
+    XCTAssertEqual(CurveScale.drawingOrder([]), [])
+  }
+
+  /// The sweep's volts axis is the run's range (the drafts Start sent, clamped as Start clamps them), widened only to
+  /// take in a point outside it; nil (fit to the points) when a draft does not read as a range.
+  func testTheSweepAxisIsTheRunsRange() {
+    let one = [CurvePoint(volts: -4, cents: 0)]
+    XCTAssertEqual(CurveScale.sweepVolts(lo: "-4", hi: "7.5", points: one), -4...7.5)
+    XCTAssertEqual(CurveScale.sweepVolts(lo: "-12", hi: "7.5", points: one), -9...7.5, "clamped to ±9 V")
+    XCTAssertEqual(CurveScale.sweepVolts(lo: "-2", hi: "7.5", points: one), -4...7.5, "a point outside widens it")
+    XCTAssertNil(CurveScale.sweepVolts(lo: "x", hi: "7.5", points: one))
+    XCTAssertNil(CurveScale.sweepVolts(lo: "8", hi: "7.5", points: one))
   }
 
   func testTheVoiceRowButtonAndNote() {

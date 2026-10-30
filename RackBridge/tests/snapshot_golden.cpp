@@ -1,5 +1,5 @@
 // Golden test for the editor snapshot: plugin::snapshotJson() (RackBridge/snapshot_json.cpp, the code the plug-in
-// runs) must produce exactly the bytes of the three committed fixtures that the Swift decoder's tests read
+// runs) must produce exactly the bytes of the five committed fixtures that the Swift decoder's tests read
 // (tests/RackBridgeUICoreTests/Fixtures). Any change to a key, a type (an integer written as a double) or the
 // ordering fails here; update the fixtures deliberately with
 //   RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh
@@ -16,18 +16,29 @@
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using rackbridge::plugin::SnapshotData;
 
 namespace {
 
+SnapshotData noDevice();
+
+// The Clarett 8Pre Thunderbolt's twenty inputs as CoreAudio names them (measured 2026-10-29), one interleaved stream:
+// every channel is metered; input 13, "ADAT 1", is ES-8 in 1 over ADAT. Then the ES-8's own four.
+std::vector<SnapshotData::Calibration::Input> inputDevices()
+{
+  return {{"Clarett 8Pre", "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1",
+           {"Input 1", "Input 2", "Input 3", "Input 4", "Input 5", "Input 6", "Input 7", "Input 8", "S/PDIF 1", "S/PDIF 2",
+            "Loop 1", "Loop 2", "ADAT 1", "ADAT 2", "ADAT 3", "ADAT 4", "ADAT 5", "ADAT 6", "ADAT 7", "ADAT 8"}},
+          {"ES-8", "ES-8:uid", {"In 1", "In 2", "In 3", "In 4"}}};
+}
+
 // Instance 7, running on a Clarett at 48 kHz: clock and run claimed, reset chosen on ES-8 out 7 (reserved for the
 // ES-5 data, so it is in portErrors), a second instance (2, "Drums é") holding ES-8 out 1, an eviction, a refused
 // command. The clock is active (the renderer accepted its ClockPorts). The Voice and CV settings, kept while the role
-// is Clock, are filled so every schema-2 key carries a non-default value somewhere; a test level is on and the
+// is Clock, are filled so every schema-2/3 key carries a non-default value somewhere; a test level is on and the
 // library holds two tables. Every counter differs from the others so a swapped field shows.
-SnapshotData noDevice();
-
 SnapshotData running()
 {
   SnapshotData s;
@@ -118,24 +129,16 @@ SnapshotData running()
   s.producer = {12, 2, 1};
   s.test = SnapshotData::Test{3, 5.0, false};
   s.calibrations = {"Linear check", "out2 Cwejman VCO-6 green"};
-  // Schema 3: this instance's panel is open on voice 1 in the fine pass, listening on the Clarett's "ADAT 1" (input
-  // 13: ES-8 in 1 over ADAT), and it holds the process's run. The Clarett 8Pre Thunderbolt's twenty inputs as CoreAudio
-  // names them (measured 2026-10-29), one interleaved stream: every channel is metered.
+  // Schema 3: the panel this instance opened on voice 1 while it was a Voice stays open, aborted with roleChanged: the
+  // role went to Clock during the fine pass (ValidateCalibration's run check). The hold went back and the capture
+  // stopped (no listen, no holder: no other run); the inputs listed at the open and the sweep as far as it got stay.
   SnapshotData::Calibration& c = s.calibration;
   c.voice = 1;
-  c.phase = "fine";
+  c.phase = "aborted";
   c.asking = false;
-  c.inputs = {{"Clarett 8Pre", "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1",
-               {"Input 1", "Input 2", "Input 3", "Input 4", "Input 5", "Input 6", "Input 7", "Input 8", "S/PDIF 1",
-                "S/PDIF 2", "Loop 1", "Loop 2", "ADAT 1", "ADAT 2", "ADAT 3", "ADAT 4", "ADAT 5", "ADAT 6", "ADAT 7",
-                "ADAT 8"}},
-              {"ES-8", "ES-8:uid", {"In 1", "In 2", "In 3", "In 4"}}};
-  c.listen = SnapshotData::Calibration::Listen{
-      "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", 13, 0.25,
-      {0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-      261.6, 0.97, "steady"};
+  c.inputs = inputDevices();
   c.sweep = SnapshotData::Calibration::Sweep{37, 131, 0.25, 329.6, {{-4.0, -12.5}, {0.0, 3.25}, {0.25, 4.0}}, 0.75};
-  c.holder = SnapshotData::Calibration::Holder{7, 1, "Clock A"};
+  c.error = "roleChanged";
   return s;
 }
 
@@ -172,25 +175,41 @@ SnapshotData noDevice()
   return s;
 }
 
-// The panel at the end of a run (schema 3): a result with an absent note and two warnings, a refused save's error,
-// the selected library table with its sidecar's curve, and another instance's hold shown as the holder. Every other
-// key at the no-device defaults, so this fixture adds only the calibration's own keys.
-SnapshotData calibrationResult()
+// A Voice instance ("Bass", id 1) on the running Clarett at 48 kHz, voice 1 on ES-8 out 1 and ES-5 gate 1 (both
+// claimed: openCalibration needs the pitch port claimed, and a held panel ends once the bridge stops), one table in the
+// library that voice 1 plays. The base of the three panel fixtures below; every other key at the no-device defaults.
+SnapshotData voiceRunning()
 {
   SnapshotData s = noDevice();
   s.instance.role = "voice";
   s.instance.label = "Bass";
   s.instance.voice.slots[0] = {"es8.out1", "es5.gate1", "VCO-6 green 2026-10-29", "es8.out1"};
+  s.bridge.state = "running";
+  s.bridge.device = "Clarett 8Pre";
+  s.bridge.sampleRate = 48000;
+  s.bridge.bufferFrames = 256;
+  s.bridge.generation = 1;
+  s.devices = {"Clarett 8Pre"};
+  s.ports[0].owner = SnapshotData::Owner{1, "Bass", "voice", "pitch1"};
+  s.ports[8].owner = SnapshotData::Owner{1, "Bass", "voice", "gate1"};
   s.calibrations = {"VCO-6 green 2026-10-29"};
+  s.calibration.inputs = inputDevices();
+  s.calibration.holder = SnapshotData::Calibration::Holder{1, 1, "Bass"};   // this instance holds the run
+  return s;
+}
+
+// The panel at the end of a run (schema 3): a result with an absent note and two warnings, the fine pass's last step
+// and curve, this instance still holding the run (the hold goes back at Save or Discard), and the selected library
+// table with its sidecar's curve. The capture stopped at the result: no listen.
+SnapshotData calibrationResult()
+{
+  SnapshotData s = voiceRunning();
   SnapshotData::Calibration& c = s.calibration;
   c.voice = 1;
   c.phase = "result";
-  c.inputs = {{"ES-8", "ES-8:uid", {"In 1", "In 2", "In 3", "In 4"}}};
+  c.sweep = SnapshotData::Calibration::Sweep{109, 109, 6.0, 1046.5, {{-3.0, -20.5}, {1.5, 0.5}, {6.0, 8.25}}, 2.0};
   c.result = SnapshotData::Calibration::Result{12, 120, 1.75, 2.0, -3.0, 6.0,
                                                {{116, "octaveJump", 6.92}}, {"drift", "clipping"}};
-  c.error = "captureFailed";
-  c.errorDetail = "input device lost";
-  c.holder = SnapshotData::Calibration::Holder{2, 3, "Lead"};
   SnapshotData::Calibration::Library l;
   l.name = "VCO-6 green 2026-10-29";
   l.imported = false;
@@ -205,6 +224,36 @@ SnapshotData calibrationResult()
   l.warnings = {"drift"};
   l.points = {{-3.0, -20.5}, {6.0, 8.25}};
   c.library = l;
+  return s;
+}
+
+// Listening on the Clarett's "ADAT 1" (input 13: peaks[12] is its meter) to a steady tone, with the microphone prompt
+// up again: the status went back to not determined while the listen ran (a TCC reset), and setListenInput asked; the
+// listen keeps metering until the answer, and startCalibration is refused meanwhile.
+SnapshotData calibrationListen()
+{
+  SnapshotData s = voiceRunning();
+  SnapshotData::Calibration& c = s.calibration;
+  c.voice = 1;
+  c.phase = "listen";
+  c.asking = true;
+  c.listen = SnapshotData::Calibration::Listen{
+      "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", 13, 0.25,
+      {0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+      261.6, 0.97, "steady"};
+  return s;
+}
+
+// The capture could not start on the input picked (its device went away between the panel's list and the click): the
+// panel stays held and the voice muted, nothing listens, and the error carries InputCapture::start's reason.
+SnapshotData calibrationCaptureFailed()
+{
+  SnapshotData s = voiceRunning();
+  SnapshotData::Calibration& c = s.calibration;
+  c.voice = 1;
+  c.phase = "idle";
+  c.error = "captureFailed";
+  c.errorDetail = "no input device with that UID";
   return s;
 }
 
@@ -267,5 +316,7 @@ int main(int argc, char** argv)
   bool ok = check(dir, "snapshot-running.json", running(), write);
   ok = check(dir, "snapshot-no-device.json", noDevice(), write) && ok;
   ok = check(dir, "snapshot-calibration.json", calibrationResult(), write) && ok;
+  ok = check(dir, "snapshot-listen.json", calibrationListen(), write) && ok;
+  ok = check(dir, "snapshot-capture-failed.json", calibrationCaptureFailed(), write) && ok;
   return ok ? 0 : 1;
 }

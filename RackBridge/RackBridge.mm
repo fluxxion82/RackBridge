@@ -1145,9 +1145,12 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.producer.activeVoices = mAssembler.activeVoices();
   d.producer.settingsPushFailures = mSettingsPushFailures.load(std::memory_order_relaxed);
   d.calibrations = mCalibrations.names();
-  // Schema 3: the output each slot's table was measured on (its sidecar; file I/O once per name, outside mStateMutex).
+  // Schema 3: the output each slot's table was measured on (its sidecar; file I/O once per name, outside mStateMutex),
+  // only for a table the voice can play: listed in the library and not failed to load (mTableErrors: the voice plays
+  // Linear). A table whose .txt is gone (a lone sidecar) or does not parse has no measured output to warn about.
   for (size_t i = 0; i < tables.size(); ++i)
-    if (!tables[i].empty())
+    if (!tables[i].empty() && mTableErrors.count(tables[i]) == 0 &&
+        std::find(d.calibrations.begin(), d.calibrations.end(), tables[i]) != d.calibrations.end())
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
         d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve

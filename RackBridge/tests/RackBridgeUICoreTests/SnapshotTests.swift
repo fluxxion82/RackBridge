@@ -9,6 +9,16 @@ enum Fixture {
   static let running = "snapshot-running"
   static let noDevice = "snapshot-no-device"
   static let calibration = "snapshot-calibration"
+  static let listen = "snapshot-listen"
+  static let captureFailed = "snapshot-capture-failed"
+  static let all = [running, noDevice, calibration, listen, captureFailed]
+
+  /// The inputs every panel fixture lists: the Clarett 8Pre Thunderbolt's twenty (measured 2026-10-29), then the ES-8.
+  static let inputDevices = [
+    InputDevice(device: "Clarett 8Pre", uid: "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1",
+                channels: (1...8).map { "Input \($0)" } + ["S/PDIF 1", "S/PDIF 2", "Loop 1", "Loop 2"] + (1...8).map { "ADAT \($0)" }),
+    InputDevice(device: "ES-8", uid: "ES-8:uid", channels: ["In 1", "In 2", "In 3", "In 4"]),
+  ]
 
   static func data(_ name: String) throws -> Data {
     let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"),
@@ -96,28 +106,21 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.test, TestLevel(out: 3, volts: 5.0, pending: false))
     XCTAssertEqual(s.calibrations, ["Linear check", "out2 Cwejman VCO-6 green"])
 
-    // Schema 3: the panel open on voice 1 in the fine pass, this instance holding the run.
+    // Schema 3: the panel opened on voice 1 while a Voice, aborted when the role went to Clock in the fine pass.
     let c = s.calibration
     XCTAssertEqual(c.voice, 1)
-    XCTAssertEqual(c.phase, .fine)
+    XCTAssertEqual(c.phase, .aborted)
     XCTAssertFalse(c.asking)
-    XCTAssertEqual(c.inputs, [
-      InputDevice(device: "Clarett 8Pre", uid: "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1",
-                  channels: (1...8).map { "Input \($0)" } + ["S/PDIF 1", "S/PDIF 2", "Loop 1", "Loop 2"]
-                    + (1...8).map { "ADAT \($0)" }),
-      InputDevice(device: "ES-8", uid: "ES-8:uid", channels: ["In 1", "In 2", "In 3", "In 4"]),
-    ])
-    XCTAssertEqual(c.listen, ListenStatus(uid: "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", channel: 13, level: 0.25,
-                                          peaks: [0.01] + Array(repeating: 0, count: 11) + [0.5] + Array(repeating: 0, count: 7),
-                                          hz: 261.6, clarity: 0.97, state: "steady"))
+    XCTAssertEqual(c.inputs, Fixture.inputDevices)
+    XCTAssertNil(c.listen, "the capture stopped at the abort")
     XCTAssertEqual(c.sweep, SweepStatus(step: 37, of: 131, volts: 0.25, hz: 329.6,
                                         points: [CurvePoint(volts: -4, cents: -12.5), CurvePoint(volts: 0, cents: 3.25),
                                                  CurvePoint(volts: 0.25, cents: 4)],
                                         drift: 0.75))
     XCTAssertNil(c.result)
-    XCTAssertNil(c.error)
+    XCTAssertEqual(c.error, "roleChanged")
     XCTAssertNil(c.errorDetail)
-    XCTAssertEqual(c.holder, CalibrationHolder(instanceId: 7, voice: 1, label: "Clock A"))
+    XCTAssertNil(c.holder, "the hold went back at the abort")
     XCTAssertNil(c.library)
 
     // What the editor makes of it.
@@ -171,33 +174,81 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(rows.first { !$0.selectable }?.title, "ES-8 out 7 — ES-5 data")
   }
 
+  /// The three panel fixtures share their instance: "Bass" (1), a Voice on the running Clarett, voice 1 claimed.
+  private func assertVoiceRunning(_ s: Snapshot, _ name: String) {
+    XCTAssertEqual(s.instanceId, 1, name)
+    XCTAssertEqual(s.instance.role, "voice", name)
+    XCTAssertEqual(s.instance.label, "Bass", name)
+    XCTAssertEqual(s.instance.voice.slots[0], VoiceSlot(pitchPort: "es8.out1", gatePort: "es5.gate1",
+                                                       table: "VCO-6 green 2026-10-29", tableOutput: "es8.out1"), name)
+    XCTAssertEqual(s.bridge.state, .running, name)
+    XCTAssertEqual(s.bridge.generation, 1, name)
+    XCTAssertEqual(s.ports[0].owner, PortOwner(instanceId: 1, label: "Bass", role: "voice", signal: "pitch1"), name)
+    XCTAssertEqual(s.ports[8].owner, PortOwner(instanceId: 1, label: "Bass", role: "voice", signal: "gate1"), name)
+    XCTAssertEqual(s.calibrations, ["VCO-6 green 2026-10-29"], name)
+    XCTAssertEqual(s.calibration.voice, 1, name)
+    XCTAssertEqual(s.calibration.inputs, Fixture.inputDevices, name)
+    XCTAssertEqual(s.calibration.holder, CalibrationHolder(instanceId: 1, voice: 1, label: "Bass"), "\(name): this instance holds the run")
+  }
+
   func testDecodesThePlugInsCalibrationResultSnapshot() throws {
     let s = try Fixture.snapshot(Fixture.calibration)
-    XCTAssertEqual(s.instance.role, "voice")
-    XCTAssertEqual(s.instance.voice.slots[0], VoiceSlot(pitchPort: "es8.out1", gatePort: "es5.gate1",
-                                                       table: "VCO-6 green 2026-10-29", tableOutput: "es8.out1"))
+    assertVoiceRunning(s, Fixture.calibration)
     let c = s.calibration
-    XCTAssertEqual(c.voice, 1)
     XCTAssertEqual(c.phase, .result)
-    XCTAssertNil(c.listen)
-    XCTAssertNil(c.sweep)
+    XCTAssertFalse(c.asking)
+    XCTAssertNil(c.listen, "the capture stopped at the result")
+    XCTAssertEqual(c.sweep, SweepStatus(step: 109, of: 109, volts: 6, hz: 1046.5,
+                                        points: [CurvePoint(volts: -3, cents: -20.5), CurvePoint(volts: 1.5, cents: 0.5),
+                                                 CurvePoint(volts: 6, cents: 8.25)],
+                                        drift: 2))
     XCTAssertEqual(c.result, CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2,
                                                      trackedLo: -3, trackedHi: 6,
                                                      absent: [AbsentNoteStatus(note: 116, reason: "octaveJump", volts: 6.92)],
                                                      warnings: ["drift", "clipping"]))
-    XCTAssertEqual(c.error, "captureFailed")
-    XCTAssertEqual(c.errorDetail, "input device lost")
-    XCTAssertEqual(c.holder, CalibrationHolder(instanceId: 2, voice: 3, label: "Lead"))
+    XCTAssertNil(c.error)
+    XCTAssertNil(c.errorDetail)
     XCTAssertEqual(c.library, LibraryTableStatus(name: "VCO-6 green 2026-10-29", imported: false, outputPort: "es8.out1",
                                                  date: "2026-10-29T14:05:09", a4: 442, trackedLo: -3, trackedHi: 6,
                                                  driftCents: 2, worstCents: 1.75, absent: 1, warnings: ["drift"],
                                                  points: [CurvePoint(volts: -3, cents: -20.5), CurvePoint(volts: 6, cents: 8.25)]))
   }
 
+  func testDecodesThePlugInsListeningSnapshot() throws {
+    let s = try Fixture.snapshot(Fixture.listen)
+    assertVoiceRunning(s, Fixture.listen)
+    let c = s.calibration
+    XCTAssertEqual(c.phase, .listen)
+    XCTAssertTrue(c.asking, "the prompt is up again while the earlier listen meters")
+    XCTAssertEqual(c.listen, ListenStatus(uid: "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", channel: 13, level: 0.25,
+                                          peaks: [0.01] + Array(repeating: 0, count: 11) + [0.5] + Array(repeating: 0, count: 7),
+                                          hz: 261.6, clarity: 0.97, state: "steady"))
+    XCTAssertEqual(c.inputs[0].channels[12], "ADAT 1", "channel 13 is ES-8 in 1 over ADAT")
+    XCTAssertNil(c.sweep)
+    XCTAssertNil(c.result)
+    XCTAssertNil(c.error)
+    XCTAssertNil(c.errorDetail)
+    XCTAssertNil(c.library)
+  }
+
+  func testDecodesThePlugInsCaptureFailedSnapshot() throws {
+    let s = try Fixture.snapshot(Fixture.captureFailed)
+    assertVoiceRunning(s, Fixture.captureFailed)
+    let c = s.calibration
+    XCTAssertEqual(c.phase, .idle)
+    XCTAssertFalse(c.asking)
+    XCTAssertNil(c.listen)
+    XCTAssertNil(c.sweep)
+    XCTAssertNil(c.result)
+    XCTAssertEqual(c.error, "captureFailed")
+    XCTAssertEqual(c.errorDetail, "no input device with that UID")
+    XCTAssertNil(c.library)
+  }
+
   /// Every key the decoder reads (each struct's `CodingKeys`) is in the plug-in's output, and every key the
   /// plug-in writes is read: a key renamed or dropped on either side fails here.
   func testTheDecoderReadsExactlyThePlugInsKeys() throws {
-    for name in [Fixture.running, Fixture.noDevice, Fixture.calibration] {
+    for name in Fixture.all {
       let top = try Fixture.object(name)
       assertKeys(top, Snapshot.CodingKeys.self, "\(name)")
       let instance = top["instance"]
@@ -249,12 +300,12 @@ final class SnapshotTests: XCTestCase {
           owners += 1
         }
       }
-      XCTAssertEqual(owners, name == Fixture.running ? 3 : 0)
+      XCTAssertEqual(owners, name == Fixture.running ? 3 : name == Fixture.noDevice ? 0 : 2, name)
     }
   }
 
-  /// `calibration` and the objects under it, each where the fixture has one; between them the running and the
-  /// calibration fixtures have every object non-null.
+  /// `calibration` and the objects under it, each where the fixture has one; between them the fixtures have every
+  /// object non-null.
   private func assertCalibrationKeys(_ object: Any?, _ name: String) throws {
     assertKeys(object, CalibrationStatus.CodingKeys.self, "\(name).calibration")
     let c = try XCTUnwrap(object as? [String: Any], "\(name).calibration")
@@ -287,13 +338,14 @@ final class SnapshotTests: XCTestCase {
 
   func testEveryCalibrationObjectIsNonNullInSomeFixture() throws {
     var seen = Set<String>()
-    for name in [Fixture.running, Fixture.noDevice, Fixture.calibration] {
+    for name in Fixture.all {
       let c = try XCTUnwrap(try Fixture.object(name)["calibration"] as? [String: Any])
       for key in ["listen", "sweep", "result", "holder", "library", "error", "errorDetail"] where !(c[key] is NSNull) {
         seen.insert(key)
       }
+      if c["asking"] as? Bool == true { seen.insert("asking") }
     }
-    XCTAssertEqual(seen, ["listen", "sweep", "result", "holder", "library", "error", "errorDetail"])
+    XCTAssertEqual(seen, ["listen", "sweep", "result", "holder", "library", "error", "errorDetail", "asking"])
   }
 
   private func assertKeys<K: CodingKey & CaseIterable>(_ object: Any?, _ keys: K.Type, _ path: String,
@@ -469,7 +521,7 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testEncodingRoundTrips() throws {
-    for name in [Fixture.running, Fixture.calibration] {
+    for name in Fixture.all {
       let s = try Fixture.snapshot(name)
       let again = try Snapshot.decode(try JSONEncoder().encode(s))
       XCTAssertEqual(again, s, name)

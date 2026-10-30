@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The calibration library (import, delete, rescan) and the per-output trim: a test level per ES-8 output, the
-/// two DMM readings, Fit, and Apply (which restarts the audio, as every config change). Procedure:
+/// The calibration panel (M3: `CalibrationPanelView`, open while a voice is being calibrated), the calibration library
+/// (import, delete, rescan; a selected table's curve) and the per-output trim: a test level per ES-8 output, the two
+/// DMM readings, Fit, and Apply (which restarts the audio, as every config change). Procedure:
 /// docs/testing/m2-output-trim.md.
 struct CalibrateView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -13,6 +14,10 @@ struct CalibrateView: View {
   var body: some View {
     let s = state.snapshot ?? Snapshot()
     Form {
+      // Once per body (the model reads the remembered input from UserDefaults).
+      if let panel = state.calibrationPanel, panel.stage != .closed {
+        CalibrationPanelView(model: panel, snapshot: s)
+      }
       Section {
         if s.calibrations.isEmpty {
           Text("No tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
@@ -20,10 +25,22 @@ struct CalibrateView: View {
             .foregroundStyle(.secondary)
         }
         ForEach(s.calibrations, id: \.self) { name in
-          LabeledContent(name) {
+          let selected = s.calibration.library?.name == name
+          LabeledContent {
             Button("Delete") { deleteName = name; deleting = name }
               .controlSize(.small)
+          } label: {
+            // Selecting shows the table's curve and summary below the list, or "imported" (design §6).
+            Button { state.selectCalibration(selected ? nil : name) } label: {
+              MenuChoiceLabel(title: name, marked: selected)
+            }
+            .buttonStyle(.plain)
           }
+        }
+        if let table = s.calibration.library {
+          let detail = LibraryTableModel(table)
+          if !detail.imported { CalibrationCurveView(points: detail.curve) }
+          ForEach(detail.lines, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
         }
         HStack {
           // The prompt runs modally on the main thread: never open it while a restart is running.
@@ -36,7 +53,7 @@ struct CalibrateView: View {
       } header: {
         Text("Calibration tables")
       } footer: {
-        Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page.")
+        Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page; Calibrate… on a voice row makes one. Select a table to see its curve.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -69,6 +86,8 @@ struct CalibrateView: View {
       // The current snapshot, not the one this body was built from. `setTestLevel` is refused while busy (an Apply
       // restart); nothing is lost then: the restart's new generation releases the level plug-in side.
       if let t = state.snapshot?.test { state.setTestLevel(out: t.out, volts: nil) }
+      // Leaving the page ends the calibration panel and any run (design §6); a no-op while it is closed.
+      state.closeCalibration()
     }
   }
 }

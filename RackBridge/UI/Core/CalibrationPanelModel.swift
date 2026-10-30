@@ -66,11 +66,17 @@ enum CalibrationSettings {
     return name
   }
 
+  /// Why a table cannot take this name (Start's, or Save's at the Result); nil when it can.
+  static func nameProblem(_ name: String, library: [String]) -> String? {
+    if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot or a space" }
+    if library.contains(name) { return "A table named \"\(name)\" exists" }
+    return nil
+  }
+
   /// Why Start cannot go ahead with these settings; nil when it can. `a4`, `lo`, `hi` nil: the field does not hold a
   /// number (`OutputTrimFit.reading`).
   static func problem(name: String, a4: Double?, lo: Double?, hi: Double?, library: [String]) -> String? {
-    if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot or a space" }
-    if library.contains(name) { return "A table named \"\(name)\" exists" }
+    if let p = nameProblem(name, library: library) { return p }
     guard let a4, a4.isFinite, (minA4...maxA4).contains(a4) else { return "A4 must be 415–466 Hz" }
     guard let lo, let hi, lo.isFinite, hi.isFinite else { return "The range needs two numbers" }
     if clampedVolts(hi) - clampedVolts(lo) < minSpan { return "The range must span at least 2 V (within ±9 V)" }

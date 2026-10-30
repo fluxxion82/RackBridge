@@ -1,0 +1,152 @@
+import SwiftUI
+
+/// The calibration panel on the Calibrate page (design §6): Listen, Settings, Sweep and Result, or the reason a run
+/// was aborted. Everything it shows and enables comes from `CalibrationPanelModel` (UI/Core); the drafts (the
+/// picker's selection, the name, A4 and the range) are `RackBridgeState.calibrationDrafts` (UI/Core
+/// `CalibrationDrafts`), filled once per panel: never from this view's onAppear, which a Form runs again whenever a
+/// row comes back.
+struct CalibrationPanelView: View {
+  @EnvironmentObject var state: RackBridgeState
+  let model: CalibrationPanelModel
+  let snapshot: Snapshot
+
+  private var chosen: ListenInput? { model.choices.first { $0.id == state.calibrationDrafts.selection }?.input }
+
+  var body: some View {
+    Section {
+      Text(model.patchHint)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      listen   // also on an aborted panel: Start listening takes the voice again (Cancel included)
+      if model.stage == .listening { settings }
+      if model.stage == .sweeping { sweep }
+      if model.stage == .result { result }
+      if model.stage == .aborted, !model.curve.isEmpty { CalibrationCurveView(points: model.curve) }
+    } header: {
+      HStack {
+        Text(model.title)
+        Spacer()
+        if model.stage != .sweeping && model.stage != .result {
+          Button("Close") { state.closeCalibration() }
+            .controlSize(.small)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var listen: some View {
+    HStack {
+      Picker("Listen on", selection: $state.calibrationDrafts.selection) {
+        if chosen == nil { Text("Choose an input").tag("") }
+        ForEach(model.choices) { Text($0.title).tag($0.id) }
+      }
+      .disabled(model.stage != .idle && model.stage != .listening && model.stage != .aborted)
+      Button(model.listenButtonTitle) { if let c = chosen { state.setListenInput(c) } }
+        .disabled(!model.listenEnabled(for: chosen))
+    }
+    // An aborted panel's Start listening takes the voice again, so it needs what Calibrate… needs: say what is missing.
+    if let caption = model.listenCaption {
+      Text("Start listening: \(caption)").font(.caption).foregroundStyle(.secondary)
+    }
+    if model.choices.isEmpty {
+      Text("No input device found.").font(.caption).foregroundStyle(.secondary)
+    }
+    if let line = model.listenLine { PanelLineView(line: line) }
+    if let line = model.errorLine { PanelLineView(line: line) }
+    if !model.meters.isEmpty {
+      // A grid: the Clarett lists twenty channels, which one column makes taller than the editor.
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 2) {
+        ForEach(model.meters) { m in
+          HStack(spacing: 6) {
+            Text(m.name)
+              .font(.caption2)
+              .fontWeight(m.chosen ? .bold : .regular)
+              .frame(width: 52, alignment: .leading)
+              .lineLimit(1)
+            if let p = m.peak {
+              ProgressView(value: p).tint(p > 0.94 ? .orange : .accentColor)
+            } else {
+              Text("–").font(.caption2).foregroundStyle(.secondary)
+              Spacer()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var settings: some View {
+    let d = state.calibrationDrafts
+    let a = OutputTrimFit.reading(d.a4)
+    let l = OutputTrimFit.reading(d.lo)
+    let h = OutputTrimFit.reading(d.hi)
+    let problem = CalibrationSettings.problem(name: d.name, a4: a, lo: l, hi: h, library: snapshot.calibrations)
+    TextField("Name", text: $state.calibrationDrafts.name)
+    HStack(alignment: .bottom, spacing: 12) {
+      field("A4 (Hz)", text: $state.calibrationDrafts.a4)
+      field("From (V)", text: $state.calibrationDrafts.lo)
+      field("To (V)", text: $state.calibrationDrafts.hi)
+      Spacer(minLength: 0)
+    }
+    HStack {
+      Button("Start") {
+        if let a, let l, let h { state.startCalibration(name: d.name, a4: a, lo: l, hi: h) }
+      }
+      .disabled(!model.canStart || problem != nil)
+      if let caption = problem ?? model.startCaption {
+        Text(caption).font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  /// A number field under its caption (in a Form, a TextField's own label would take half the row).
+  private func field(_ title: String, text: Binding<String>) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.caption2).foregroundStyle(.secondary)
+      TextField(title, text: text)
+        .labelsHidden()
+        .frame(width: 90)
+    }
+  }
+
+  @ViewBuilder private var sweep: some View {
+    if let line = model.progressLine { Text(line).monospacedDigit() }
+    if let line = model.driftLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+    CalibrationCurveView(points: model.curve)
+    Button("Cancel") { state.cancelCalibration() }
+      .disabled(!model.canCancel)
+  }
+
+  @ViewBuilder private var result: some View {
+    ForEach(model.resultLines, id: \.self) { Text($0) }
+    ForEach(model.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+    CalibrationCurveView(points: model.curve)
+    // The name Start was given, editable: another instance's save or an import may have taken it since ("name in
+    // use"), and the plug-in's Save takes another name for the same result.
+    let name = state.calibrationDrafts.name
+    let nameProblem = CalibrationSettings.nameProblem(name, library: snapshot.calibrations)
+    TextField("Name", text: $state.calibrationDrafts.name)
+    if let nameProblem { Text(nameProblem).font(.caption).foregroundStyle(.secondary) }
+    HStack {
+      Button(model.saveAndUseTitle) { state.saveCalibration(use: true, name: name) }
+        .disabled(!model.canSave || nameProblem != nil)
+      Button("Save only") { state.saveCalibration(use: false, name: name) }
+        .disabled(!model.canSave || nameProblem != nil)
+      Button("Discard", role: .destructive) { state.closeCalibration() }
+    }
+  }
+}
+
+/// A panel line in its tone's colour.
+struct PanelLineView: View {
+  let line: PanelLine
+
+  var body: some View {
+    switch line.tone {
+    case .normal: Text(line.text)
+    case .secondary: Text(line.text).foregroundStyle(.secondary)
+    case .warning: Text(line.text).foregroundStyle(.orange)
+    case .error: Label(line.text, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+    }
+  }
+}

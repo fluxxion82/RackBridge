@@ -270,6 +270,10 @@ final class CalibrationPanelModelTests: XCTestCase {
     }
     XCTAssertTrue(CalibrationSettings.validName(String(repeating: "x", count: 64)))
     XCTAssertNil(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: []))
+    XCTAssertNil(CalibrationSettings.nameProblem("VCO", library: ["Old"]))
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertEqual(CalibrationSettings.nameProblem("a/b", library: []),
+                   "Name: 1–64 bytes, no \"/\", not starting with a dot or a space")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: ["VCO"]),
                    "A table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 414.9, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")

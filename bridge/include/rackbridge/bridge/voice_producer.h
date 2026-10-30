@@ -11,7 +11,8 @@
 //     silences a suspended slot, the assembler pushes a Silence on the first block after one (Task 10), and a new
 //     generation starts from a reset renderer; nothing from before is remembered, so a port that changed hands
 //     meanwhile is never touched.
-//  2. A resync (pending, resetPending, a new generation, a new settings serial): every sounding voice gets a SetGate
+//  2. A resync (pending, resetPending, a new generation, a new settings serial; except a hand-over, see "Calibrating
+//     voices" below): every sounding voice gets a SetGate
 //     0 on the port it sounded on (a fresh renderer ignores it harmlessly; one that merely reset needs it), stamped
 //     with the new settings' revision, but only when the new settings still name that port as a Voice port (any
 //     voice's pitch or gate, the velocity or the mod port; a role other than Voice names none). A port they no
@@ -45,7 +46,7 @@
 // the other voices play as usual, and a bend or a trim change re-sends only their pitches).
 // A new serial whose settings keep the voicing of the last ones and come with a new revision or a changed calibrating
 // flag (handOver(): only the serial, the revision and the flags differ; main grants the mute and its end as leases of
-// their own, so each comes with a new revision) is a hand-over, not a resync (2. below): nothing is forgotten, the
+// their own, so each comes with a new revision) is a hand-over, not a resync (2. above): nothing is forgotten, the
 // allocator and the held notes stay. It is decided on the voicing and the revision, and each voice against the flag
 // this producer last acted on, so settings the assembler coalesced (a mute and its end drained before one block: the
 // flags read as before, the revision is new) need no history. The same settings under a new serial alone (no grant,
@@ -56,7 +57,8 @@
 // commanded) again, and the last velocity and the mod value are re-sent: the renderer dropped this instance's
 // pending commands of the old revision when it took the new grant (a gate-off due later included: the mute's own,
 // while a positive timing trim holds it back, when Output-trim Test's grant follows the mute), so what every voice
-// plays, the calibrating one's low gate included, is stated again under the new one. A change of the voicing is a resync as in 2., flags or not:
+// plays, the calibrating one's low gate included, is stated again under the new one. A change of the voicing is a
+// resync as in 2., flags or not:
 // there, a calibrating voice gets its gate lowered once on the port the new settings name (gateOffAll's own gate-off
 // when it was high there, else one SetGate 0), and the voice whose flag clears gets its pitch at its note and its gate
 // low.

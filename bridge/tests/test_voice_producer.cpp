@@ -898,6 +898,50 @@ TEST_CASE("voice producer: every new grant states a calibrating voice's gate low
   CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
 }
 
+TEST_CASE("voice producer: a voice back from the calibrator in a resync gets its pitch at its note and one gate low") {
+  // The end arrives together with a voicing change (the velocity range): a resync, not a hand-over. Without the
+  // branch the pitch port would stay at the calibrator's last level until the next note.
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(1);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 64, 100)})));
+  s.serial = 2;
+  s.revision = 4;
+  s.voice[0].calibrating = true;
+  p.process(input(s, none));                 // the mute: a hand-over, the held note stays in the allocator
+  s.serial = 3;
+  s.revision = 5;
+  s.voice[0].calibrating = false;
+  s.velocityRange = VelocityRange::V8;       // and something else: a resync
+  const VoiceBlockOutput o = p.process(input(s, none));
+  CHECK(p.activeVoices() == 0);              // the resync forgot the note
+  REQUIRE(countTo(o, out(1), CommandType::SetCv) == 1);
+  CHECK(valueTo(o, out(1), CommandType::SetCv) == doctest::Approx(linearPitch(64.0)));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+}
+
+TEST_CASE("voice producer: a hand-over states no velocity from before a role or generation change") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(1);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100)})));   // a velocity is remembered
+  RoleSettings cv = s;
+  cv.serial = 2;
+  cv.role = Role::Cv;
+  p.process(input(cv, none));
+  RoleSettings back = s;
+  back.serial = 3;
+  back.revision = 4;
+  VoiceBlockOutput o = p.process(input(back, none));   // Cv -> Voice: a resync
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 0);
+  RoleSettings grant = back;
+  grant.serial = 4;
+  grant.revision = 5;                                  // a grant alone: a hand-over
+  o = p.process(input(grant, none));
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 0);  // no velocity from the earlier context
+}
+
 TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-over from a resync") {
   RoleSettings a = voiceSettings(2);
   for (size_t v = 0; v < a.voice.size(); ++v) {

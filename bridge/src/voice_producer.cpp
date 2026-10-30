@@ -6,8 +6,10 @@ namespace rackbridge::bridge {
 
 namespace {
 // The most commands one event may need: a bend on four voices, an all-off, a Poly note (pitch, gate, velocity). The
-// commands before the event loop (a resync: 4 gate-offs + 1 mod re-send; or a pitch change: 4 re-sends) do not
-// enter: the guard looks at the count. A unison Mono note needs a pitch and a gate per voice and one velocity.
+// commands before the event loop (a hand-over: pitch and gate x 4, the velocity and the mod value, 10 in all; a
+// resync: gate-offs, the extra gate-offs of calibrating voices, the mod value and the pitch and gate of voices back
+// from the calibrator, about 13; plus a pitch change's 4 re-sends) do not enter: the guard looks at the count.
+// A unison Mono note needs a pitch and a gate per voice and one velocity.
 constexpr int kReserve = 4;
 int reserveFor(VoiceMode mode, int voices) noexcept RB_NONBLOCKING {
   return mode == VoiceMode::Mono ? std::max(kReserve, 2 * voices + 1) : kReserve;

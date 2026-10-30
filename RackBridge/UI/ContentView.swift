@@ -35,7 +35,7 @@ struct ContentView: View {
         switch page {
         case .role:
           switch state.snapshot?.instance.role {
-          case "voice": VoiceView()
+          case "voice": VoiceView(page: $page)
           case "cv": CvView()
           default: ClockView()
           }

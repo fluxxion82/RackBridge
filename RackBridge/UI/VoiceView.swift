@@ -4,6 +4,8 @@ import SwiftUI
 /// the velocity and mod outputs; the three pitch parameters; the producer's counters.
 struct VoiceView: View {
   @EnvironmentObject var state: RackBridgeState
+  /// ContentView's page: Calibrate… switches it to the Calibrate page.
+  @Binding var page: EditorPage
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
@@ -33,7 +35,18 @@ struct VoiceView: View {
               Text("Gate").foregroundStyle(.secondary)
               PortMenu(signal: Signal.gate(n), snapshot: s)
               TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
+              CalibrateButton(voice: n, snapshot: s, page: $page)
             }
+          }
+          if let caption = VoiceCalibration.button(s, voice: n).caption {
+            Text("Calibrate voice \(n): \(caption)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1]) {
+            Label(note, systemImage: "exclamationmark.triangle")
+              .font(.caption)
+              .foregroundStyle(.orange)
           }
           PortErrorLine(signal: Signal.pitch(n), snapshot: s)
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
@@ -119,5 +132,26 @@ struct TableMenu: View {
     .fixedSize()
     .accessibilityLabel("Table \(voice)")
     .accessibilityValue(current)
+  }
+}
+
+/// Calibrate… on a Voice row (design §6): opens the calibration panel for the voice and shows the Calibrate page.
+/// Enabled by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
+struct CalibrateButton: View {
+  @EnvironmentObject var state: RackBridgeState
+  let voice: Int
+  let snapshot: Snapshot
+  @Binding var page: EditorPage
+
+  var body: some View {
+    let b = VoiceCalibration.button(snapshot, voice: voice)
+    Button("Calibrate…") {
+      state.openCalibration(voice: voice)   // a no-op when the panel is already open for this voice
+      page = .calibrate
+    }
+    .controlSize(.small)
+    .disabled(!b.enabled)
+    .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a table")
+    .accessibilityLabel("Calibrate voice \(voice)")
   }
 }

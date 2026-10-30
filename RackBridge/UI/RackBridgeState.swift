@@ -11,6 +11,9 @@ final class RackBridgeState: ObservableObject {
   /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
   /// identical snapshot every 250 ms).
   @Published private(set) var core = EditorCore()
+  /// The calibration panel's drafts (UI/Core `CalibrationDrafts`): filled once per panel, kept across snapshots and
+  /// stage changes, bound by `CalibrationPanelView`.
+  @Published var calibrationDrafts = CalibrationDrafts()
   /// Plain values by parameter index (RackBridge-Shared.h), as the plug-in last reported them (or the defaults
   /// before it did).
   @Published private(set) var params: [Int: Double] = RackBridgeState.defaults
@@ -27,6 +30,8 @@ final class RackBridgeState: ObservableObject {
   /// Asks the plug-in for a snapshot (kMsgTagRequestSnapshot).
   let requestSnapshot: @MainActor () -> Void
   private let now: () -> Date
+  /// The input the calibration panel last listened on, in the host's UserDefaults (design §6: per user).
+  let listenMemory: ListenInputMemory
   /// The parameters under a drag (between `beginGesture` and `endGesture`).
   private var gestures: Set<Int> = []
   /// Plain values the host reported for a parameter under a drag, after the drag's last write. Ordering decides
@@ -42,13 +47,15 @@ final class RackBridgeState: ObservableObject {
        endEdit: @escaping @MainActor (Int) -> Void = { _ in },
        sendCommand: @escaping @MainActor (Data) -> Void = { _ in },
        requestSnapshot: @escaping @MainActor () -> Void = {},
-       now: @escaping () -> Date = Date.init) {
+       now: @escaping () -> Date = Date.init,
+       listenMemory: ListenInputMemory = ListenInputMemory()) {
     self.beginEdit = beginEdit
     self.doEdit = doEdit
     self.endEdit = endEdit
     self.sendCommand = sendCommand
     self.requestSnapshot = requestSnapshot
     self.now = now
+    self.listenMemory = listenMemory
   }
 
   var snapshot: Snapshot? { core.snapshot }
@@ -70,7 +77,20 @@ final class RackBridgeState: ObservableObject {
   // MARK: - From the plug-in
 
   func applySnapshot(_ data: Data) {
-    update { $0.receive(data) }
+    update { $0.receive(data, now: now()) }
+    if let panel = calibrationPanel {
+      var d = calibrationDrafts
+      d.follow(panel, label: snapshot?.instance.label ?? "", date: now())
+      if d != calibrationDrafts { calibrationDrafts = d }   // published only on a change
+    }
+  }
+
+  /// The calibration panel as the current snapshot shows it; nil before the first snapshot.
+  var calibrationPanel: CalibrationPanelModel? {
+    guard let s = snapshot else { return nil }
+    let silent = core.silentSince.map { now().timeIntervalSince($0) } ?? 0
+    return CalibrationPanelModel(snapshot: s, lastUsed: listenMemory.load(), silentFor: silent,
+                                 startPending: core.startPending)
   }
 
   /// iPlug2 reports parameters normalised (`CocoaEditorDelegate::OnParamChangeUI`). A value for a parameter
@@ -154,6 +174,20 @@ final class RackBridgeState: ObservableObject {
     update { $0.applyOutputTrim(out: out, scale: scale, offset: offset, now: now()) }
   }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
+
+  func openCalibration(voice: Int) { update { $0.openCalibration(voice: voice, now: now()) } }
+  /// Remembers the input (the next panel starts there), then sends it.
+  func setListenInput(_ input: ListenInput) {
+    listenMemory.save(input)
+    update { $0.setListenInput(input, now: now()) }
+  }
+  func startCalibration(name: String, a4: Double, lo: Double, hi: Double) {
+    update { $0.startCalibration(name: name, a4: a4, lo: lo, hi: hi, now: now()) }
+  }
+  func cancelCalibration() { update { $0.cancelCalibration(now: now()) } }
+  func saveCalibration(use: Bool) { update { $0.saveCalibration(use: use, now: now()) } }
+  func closeCalibration() { update { $0.closeCalibration(now: now()) } }
+  func selectCalibration(_ name: String?) { update { $0.selectCalibration(name, now: now()) } }
 
   /// Runs one event on a copy of the core, stores it (only when it changed), then carries out the effects in
   /// order. Storing first matters: a sent command's answering snapshot re-enters `applySnapshot` inside `perform`.

@@ -239,6 +239,44 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
   CHECK(voiceCountEditCause(2, 2, 2) == nullptr);   // the count it has (a setVoice that changes the mode or legato only)
 }
 
+TEST_CASE("calibration commands: an accepted Start is a sweep from its acceptance until main sees it end") {
+  // A held panel listening, its calibrator still reading listen: no sweep yet.
+  SweepFacts f;
+  f.calibrator = true;
+  f.held = true;
+  CHECK_FALSE(sweepActive(f));
+  CHECK(std::string(shownPhase(false, "listen", sweepActive(f))) == "listen");
+  // Start accepted (mCal.name set), the worker still finishing its listen window: the calibrator reads listen, the
+  // sweep is active already. Cancel goes through, openCalibration refuses every voice, and the snapshot says scout.
+  f.accepted = true;
+  CHECK(sweepActive(f));
+  CHECK(std::string(shownPhase(false, "listen", sweepActive(f))) == "scout");
+  OpenFacts o = ready();
+  o.voice = 2;
+  o.sweepingVoice = sweepActive(f) ? 1 : 0;
+  CHECK(openRefusal(o) == "voice 1 is calibrating");
+  CHECK(std::string(shownPhase(false, "scout", sweepActive(f))) == "scout");
+  CHECK(std::string(shownPhase(false, "fine", sweepActive(f))) == "fine");
+  // The worker's loop is over, its hop to OnCalibrationOver not run yet: still active (Cancel ends it; the snapshot
+  // shows the calibrator's own end).
+  CHECK(std::string(shownPhase(false, "result", sweepActive(f))) == "result");
+  CHECK(std::string(shownPhase(false, "aborted", sweepActive(f))) == "aborted");
+  // Main took the Result, or the run ended with a reason (held is gone too): no sweep; the panel can be replaced.
+  SweepFacts r = f;
+  r.result = true;
+  CHECK_FALSE(sweepActive(r));
+  SweepFacts a = f;
+  a.aborted = true;
+  a.held = false;
+  CHECK_FALSE(sweepActive(a));
+  CHECK(std::string(shownPhase(true, "listen", sweepActive(a))) == "aborted");
+  // No calibrator (a listen that failed to start, or none yet): idle, never a sweep.
+  SweepFacts none = f;
+  none.calibrator = false;
+  CHECK_FALSE(sweepActive(none));
+  CHECK(std::string(shownPhase(false, nullptr, sweepActive(none))) == "idle");
+}
+
 TEST_CASE("calibration commands: Start needs a steady or a clipping tone") {
   CHECK(listenAllowsStart("steady"));
   CHECK(listenAllowsStart("clipping"));

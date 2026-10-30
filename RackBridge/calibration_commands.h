@@ -198,7 +198,7 @@ struct OpenFacts
   bool bridgeRunning{false};
   bool active{true};             // activated and the bridge slot not suspended (no bypass, no offline render in force)
   bool pitchClaimed{false};      // Claimed("pitch<voice>") is an ES-8 output
-  int sweepingVoice{0};          // this instance's sweep in scout or fine: its voice; 0 otherwise
+  int sweepingVoice{0};          // this instance's accepted sweep (sweepActive): its voice; 0 otherwise
   std::optional<Hold> holder;    // Bridge::status().calibration
   // OnIdle has caught up: no ports pass pending (mPortsDirty) and the bridge's generation is the one it last handled.
   // Otherwise that pass (another voice's port edited, an AU state load) or the new generation's branch would end
@@ -310,6 +310,41 @@ inline const char* voiceCountEditCause(int from, int to, int voice)
 inline bool listenAllowsStart(const std::string& listenState)
 {
   return listenState == "steady" || listenState == "clipping";
+}
+
+// ---- the accepted sweep -------------------------------------------------------------------------------------
+
+// What main knows of the panel's run (RackBridge::CalibrationSweeping gathers it).
+struct SweepFacts
+{
+  bool calibrator{false};   // a listen started a calibrator (mCalibrator)
+  bool held{false};         // the hold and the mute are the panel's (mCal.held)
+  bool aborted{false};      // the run ended with a reason (mCal.aborted)
+  bool result{false};       // OnCalibrationOver took the Result (mCal.outcome)
+  bool accepted{false};     // startCalibration went through (mCal.name: set only there, cleared only by a close)
+};
+
+// A sweep main accepted and has not seen end, from Start's acceptance (the calibrator still reads listen until its
+// worker finishes the listen window it is in) through the worker's end (its Result or its own abort reads in the
+// calibrator before the hop to OnCalibrationOver runs). Cancel ends it, openCalibration refuses every voice, and
+// setListenInput refuses (the run's name alone already does there).
+inline bool sweepActive(const SweepFacts& f)
+{
+  return f.calibrator && f.held && !f.aborted && !f.result && f.accepted;
+}
+
+// The snapshot's phase: "aborted" for an ended run, "idle" without a calibrator, else the calibrator's
+// (calPhaseName), except that an accepted sweep whose calibrator still reads listen reads "scout": the editor's Cancel
+// and its Calibrate… captions follow the plug-in's checks from the acceptance on.
+inline const char* shownPhase(bool aborted, const char* calibratorPhase, bool active)
+{
+  if (aborted)
+    return "aborted";
+  if (!calibratorPhase)
+    return "idle";
+  if (active && std::string(calibratorPhase) == "listen")
+    return "scout";
+  return calibratorPhase;
 }
 
 // ---- the microphone ------------------------------------------------------------------------------------------

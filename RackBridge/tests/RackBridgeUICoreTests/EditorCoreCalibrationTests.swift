@@ -137,6 +137,23 @@ final class EditorCoreCalibrationTests: XCTestCase {
     XCTAssertEqual(c.openCalibration(voice: 1, now: t0), [], "another instance holds the run")
   }
 
+  /// The plug-in reports an accepted Start as scout while its calibrator still listens (the listen block stays, no
+  /// sweep yet): the editor treats it as a sweep at once, as the plug-in's Cancel and openRefusal do.
+  func testAnAcceptedStartBeforeItsFirstStepIsASweep() throws {
+    var c = core { s in self.open(.scout)(&s); s.instance.voice.slots[1].pitchPort = "es8.out2" }
+    XCTAssertNil(c.snapshot?.calibration.sweep)
+    XCTAssertEqual(c.cancelCalibration(now: t0), [.send(.cancelCalibration)])
+    XCTAssertEqual(c.openCalibration(voice: 2, now: t0), [], "voice 1 is calibrating")
+    XCTAssertEqual(c.setListenInput(ListenInput(uid: "es8", channel: 2), now: t0), [])
+    XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -4, hi: 7.5, now: t0), [])
+    let s = try XCTUnwrap(c.snapshot)
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 2).caption, "voice 1 is calibrating")
+    let model = CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(model.stage, .sweeping)
+    XCTAssertTrue(model.canCancel)
+    XCTAssertNil(model.progressLine, "no step yet")
+  }
+
   func testSetListenInputRefusesWhatListenRefusalRefuses() {
     var c = core(open(.listen))
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "nope", channel: 1), now: t0), [], "no such device")

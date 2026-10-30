@@ -210,9 +210,9 @@ const char* claimError(ClaimResult r)
 }
 
 // A main-thread entry the destructor waits for (OnIdle, OnMessage, OpenWindow, CloseWindow, OnUIOpen): counted in
-// `n` for its whole span, the count raised before the caller reads mRetired (both seq_cst; the destructor stores the flag, then waits for the count:
-// mInFlight's pattern), so an entry either finishes before the destructor retires the calibration or sees the flag
-// and touches nothing else.
+// `n` for its whole span, the count raised before the caller reads mRetired (both seq_cst; the destructor stores the
+// flag, then waits for the count: mInFlight's pattern), so an entry either finishes before the destructor retires the
+// calibration or sees the flag and touches nothing else.
 struct MainEntry
 {
   std::atomic<int>& n;
@@ -1549,6 +1549,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // restarts the listen (StartListening) or ends the run, and no sweep may start on a capture the grant may not cover.
     if (mCal.asking)
       return "startCalibration: waiting for the microphone permission";
+    // An earlier Start accepted: its calibrator may still read listen until the worker's next window.
+    if (CalibrationSweeping())
+      return "startCalibration: a sweep is running";
     if (!mCal.held || !mCalibrator || mCal.aborted || mCal.outcome || mCalibrator->progress().phase != bridge::CalPhase::Listen)
       return "startCalibration: not listening";
     // Signal validity, as the editor's Start: a steady tone, or a clipping one (the calibrator reads clipping only
@@ -2134,10 +2137,15 @@ private:
 
 bool RackBridge::CalibrationSweeping() const
 {
-  if (!mCalibrator || mCal.aborted)
-    return false;
-  const bridge::CalPhase p = mCalibrator->progress().phase;
-  return p == bridge::CalPhase::Scout || p == bridge::CalPhase::Fine;
+  // Main's own record, not the calibrator's phase: an accepted Start reads listen until the worker finishes the
+  // window it is in, and a finished run reads its end until OnCalibrationOver runs (plugin::cal::sweepActive).
+  plugin::cal::SweepFacts f;
+  f.calibrator = mCalibrator != nullptr;
+  f.held = mCal.held;
+  f.aborted = mCal.aborted;
+  f.result = mCal.outcome.has_value();
+  f.accepted = !mCal.name.empty();
+  return plugin::cal::sweepActive(f);
 }
 
 void RackBridge::AbortCalibration(const std::string& reason, bool close)
@@ -2591,7 +2599,7 @@ void RackBridge::FillCalibrationSnapshot(plugin::SnapshotData& d, const bridge::
   std::optional<bridge::CalibrationProgress> p;
   if (mCalibrator)
     p = mCalibrator->progress();
-  c.phase = mCal.aborted ? "aborted" : p ? bridge::calPhaseName(p->phase) : "idle";
+  c.phase = plugin::cal::shownPhase(mCal.aborted, p ? bridge::calPhaseName(p->phase) : nullptr, CalibrationSweeping());
   if (!mCal.listenUid.empty())
   {
     Cal::Listen l;

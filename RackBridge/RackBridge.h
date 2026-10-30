@@ -253,7 +253,7 @@ private:
   // true: closeCalibration, Save, Discard, CloseWindow, a new open) or keep it showing "aborted" with `reason` (a
   // calibration.error code).
   void AbortCalibration(const std::string& reason, bool close);
-  bool CalibrationSweeping() const;          // main: the calibrator is in Scout or Fine
+  bool CalibrationSweeping() const;          // main: an accepted Start not yet seen ending (plugin::cal::sweepActive)
   void CheckCalibrationRun();                // main: aborts when the role or the voice's pitch port changed
   void RequestMicrophoneThenListen(const std::string& uid, int channel);   // main: AVCaptureDevice, then StartListening
   // Main. The end checks of design §8 and §13, wherever the run is acted on (OnIdle, every calibration command, the

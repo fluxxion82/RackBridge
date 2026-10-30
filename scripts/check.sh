@@ -122,7 +122,11 @@ engine_debug() {
 engine_timing() {
     step "$DEFAULT_TIMEOUT" cmake -S engine -B engine/build-release -DCMAKE_BUILD_TYPE=Release || return 1
     step "$DEFAULT_TIMEOUT" cmake --build engine/build-release --config Release -j8 --target engine_tests || return 1
-    step "$DEFAULT_TIMEOUT" engine/build-release/engine_tests -tc="pitch measure: a 1 s window*" || return 1
+    # The filter must match exactly one case: doctest exits 0 on a filter that matches nothing, which would drop the gate.
+    local out
+    out=$(step "$DEFAULT_TIMEOUT" engine/build-release/engine_tests -tc="pitch measure: a 1 s window*" 2>&1) || { echo "$out"; return 1; }
+    echo "$out"
+    grep -Eq 'test cases: +1 \| +1 passed' <<<"$out" || { echo "check.sh: the timing case did not run" >&2; return 1; }
 }
 
 engine_ubsan() {

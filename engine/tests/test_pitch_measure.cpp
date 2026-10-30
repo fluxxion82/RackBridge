@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -107,6 +108,92 @@ TEST_CASE("pitch measure: the low tones do not depend on the phase the stream st
             REQUIRE(r.ok());
             CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
           }
+}
+
+TEST_CASE("pitch measure: a tone above 0.3 x the rate is never a pitch; 10 kHz at 44.1 kHz still is") {
+  // Under about 3.3 samples a period the integer-lag autocorrelation is biased and the fine stage climbs onto aliased
+  // maxima; a tone there read a sub-harmonic or up to 28 cents off, with clarity up to 1.0. It must be Unsteady.
+  PitchMeasure pm;
+  for (const double rate : kRates)
+    for (const synth::Shape shape : {synth::Shape::Sine, synth::Shape::Saw})
+      for (double fraction = 0.34; fraction <= 0.4501; fraction += 0.0025) {
+        CAPTURE(rate);
+        CAPTURE(synth::shapeName(shape));
+        CAPTURE(fraction);
+        const PitchResult r = measureTone(pm, shape, fraction * rate, rate);
+        CHECK_FALSE(r.ok());
+        CHECK(r.failure == PitchFailure::Unsteady);
+      }
+  // Just above the ceiling: refused or right, never wrong.
+  for (const double rate : kRates)
+    for (const double fraction : {0.301, 0.31, 0.32, 0.33}) {
+      CAPTURE(rate);
+      CAPTURE(fraction);
+      const PitchResult r = measureTone(pm, synth::Shape::Sine, fraction * rate, rate);
+      if (r.ok()) CHECK(std::fabs(synth::cents(r.hz, fraction * rate)) < 0.5);
+    }
+  for (const synth::Shape shape : {synth::Shape::Sine, synth::Shape::Saw}) {
+    CAPTURE(synth::shapeName(shape));
+    const PitchResult r = measureTone(pm, shape, 10000.0, 44100.0);
+    REQUIRE(r.ok());
+    CHECK(std::fabs(synth::cents(r.hz, 10000.0)) < 0.5);
+  }
+}
+
+TEST_CASE("pitch measure: a non-finite sample neither poisons the stream nor reports a NaN level") {
+  PitchMeasure pm;
+  const double hz = 440.0;
+  DcBlocker dc;
+  dc.reset(kRate);
+  const size_t pre = dc.preRollSamples(), n = PitchMeasure::windowFor(hz, kRate);
+  std::vector<float> x = synth::tone(synth::Shape::Saw, hz, kRate, pre + 2 * n, 0.5);
+  x[pre / 2] = NAN;                                    // in the pre-roll
+  x[pre + n + n / 2] = std::numeric_limits<float>::infinity();   // in the second window
+  dc.process(x.data(), x.data(), pre);
+  CHECK(dc.nonFinite() == 1);
+  float peak = dc.process(x.data() + pre, x.data() + pre, n);
+  CHECK(std::isfinite(peak));
+  PitchResult r = pm.measure(x.data() + pre, n, kRate, peak);
+  REQUIRE(r.ok());                                     // the stream recovered: the filter's state is finite
+  CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
+  peak = dc.process(x.data() + pre + n, x.data() + pre + n, n);
+  CHECK(dc.nonFinite() == 2);
+  CHECK(std::isfinite(peak));
+  r = pm.measure(x.data() + pre + n, n, kRate, peak);
+  CHECK(std::isfinite(r.rms));
+  if (r.ok()) CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
+
+  // A window that itself holds a NaN (not through a DcBlocker): Unsteady, with a finite level.
+  std::vector<float> w = synth::tone(synth::Shape::Sine, hz, kRate, n, 0.5);
+  w[n / 3] = NAN;
+  r = pm.measure(w.data(), n, kRate, 0.5);
+  CHECK(r.failure == PitchFailure::Unsteady);
+  CHECK(r.rms == 0.0);
+}
+
+TEST_CASE("pitch measure: one stream, consecutive windows, each within 0.5 cent (the filter's state persists)") {
+  PitchMeasure pm;
+  for (const double rate : kRates) {
+    CAPTURE(rate);
+    const double hz = 8.0;
+    DcBlocker dc;
+    dc.reset(rate);
+    const size_t pre = dc.preRollSamples(), n = PitchMeasure::windowFor(hz, rate);
+    synth::Impairments imp;
+    imp.dc = 0.2;   // +2 V
+    std::vector<float> x = synth::tone(synth::Shape::Saw, hz, rate, pre + 3 * n, 0.5, imp);
+    dc.process(x.data(), x.data(), pre);
+    CHECK(dc.filtered() == pre);
+    for (size_t k = 0; k < 3; ++k) {
+      CAPTURE(k);
+      float* w = x.data() + pre + k * n;
+      const float peak = dc.process(w, w, n);
+      CHECK(dc.filtered() == pre + (k + 1) * n);
+      const PitchResult r = pm.measure(w, n, rate, peak);
+      REQUIRE(r.ok());
+      CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
+    }
+  }
 }
 
 TEST_CASE("pitch measure: an expected frequency only shortens the search; the sub-octave mix still reports the saw") {

@@ -18,7 +18,11 @@
 //     samples); the caller sizes windows with windowFor().
 //  2. The window's mean is subtracted (what the high-pass left of a slow drift). rms is of that signal; peak is the
 //     caller's: the raw window's max |sample| (DcBlocker::process returns it).
-//  3. Gates: rms under -50 dBFS -> Silent. peak over -0.5 dBFS sets clipped (still measured).
+//  3. Gates: a NaN or infinite sample in the window -> Unsteady (rms 0). rms under -50 dBFS -> Silent. peak over
+//     -0.5 dBFS sets clipped (still measured). The ceiling, kMaxHzFraction = 0.3 x the rate (13.2 kHz at 44.1 kHz):
+//     a lag-1 normalised autocorrelation under cos(2 pi 0.3) (the energy sits above it) -> Unsteady, and so is a
+//     high-band dip under 1 / 0.3 samples (step 4). Under ~3.3 samples a period the integer-lag autocorrelation is
+//     biased and the fine stage would climb onto aliased maxima: a confident wrong pitch, never reported.
 //  4. Coarse period, YIN (cumulative mean normalised difference d'), first dip under 0.15, in three bands:
 //     lags 1..128 samples on a 2x upsampled copy (half-sample lags, so a 4 kHz pulse still dips), lags up to 1024
 //     at the full rate, longer lags (to 1/8 Hz, or half the window) on a 4x decimated copy refined at the full
@@ -52,7 +56,8 @@ struct PitchResult {
 // The DC removal of design §3.1, 1.: a one-pole high-pass at 5 Hz over a stream of samples in arrival order. Its
 // state persists across calls, so consecutive windows of a stream see no start transient. The stream starts at the
 // first sample after reset() (taken as the filter's history, so an offset makes no step); the first window scored
-// must follow at least kPreRollSeconds of filtered samples (filtered() counts them).
+// must follow at least kPreRollSeconds of filtered samples (filtered() counts them). A NaN or infinite input sample
+// is replaced by the previous one (0 at the stream's start) and counted (nonFinite()); it is not in the peak.
 class DcBlocker {
 public:
   static constexpr double kHighPassHz = 5.0;
@@ -62,12 +67,14 @@ public:
   float process(const float* in, float* out, size_t n);
   double rate() const { return rate_; }
   uint64_t filtered() const { return count_; }   // samples since reset()
+  uint64_t nonFinite() const { return nonFinite_; }   // NaN or infinite samples since reset(), each taken as the previous one
   size_t preRollSamples() const;                 // kPreRollSeconds at this rate
 
 private:
   double a_{0.0}, rate_{0.0};
   double prevX_{0.0}, prevY_{0.0};
   uint64_t count_{0};
+  uint64_t nonFinite_{0};
 };
 
 class PitchMeasure {
@@ -79,6 +86,7 @@ public:
   static constexpr size_t kMaxSamples = 96000;       // 1 s at kMaxRate: the scratch size
   static constexpr double kSilentDb = -50.0, kClipDb = -0.5;
   static constexpr double kYinThreshold = 0.15, kMinClarity = 0.8, kMaxDisagreement = 0.02;
+  static constexpr double kMaxHzFraction = 0.3;      // the ceiling: no tone above 0.3 x the rate is measured
 
   static bool supportsRate(double rate) { return rate >= kMinRate && rate <= kMaxRate; }
 

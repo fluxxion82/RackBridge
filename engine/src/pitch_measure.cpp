@@ -90,13 +90,19 @@ void DcBlocker::reset(double rate) {
   a_ = rate > 0.0 ? 1.0 / (1.0 + 2.0 * kPi * kHighPassHz / rate) : 0.0;
   prevX_ = prevY_ = 0.0;
   count_ = 0;
+  nonFinite_ = 0;
 }
 
 float DcBlocker::process(const float* in, float* out, size_t n) {
   float peak = 0.f;
   for (size_t i = 0; i < n; ++i) {
-    const double x = in[i];
-    peak = std::max(peak, std::fabs(in[i]));
+    double x = in[i];
+    if (!std::isfinite(x)) {   // one bad sample must not leave the filter's state NaN for the rest of the stream
+      x = count_ == 0 ? 0.0 : prevX_;
+      ++nonFinite_;
+    } else {
+      peak = std::max(peak, std::fabs(in[i]));
+    }
     if (count_ == 0) prevX_ = x;   // the stream's first sample is its history: an offset makes no step
     const double y = a_ * (prevY_ + x - prevX_);
     prevX_ = x;
@@ -234,9 +240,20 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
   // 2. Gates.
   r.peak = rawPeak;
   r.clipped = rawPeak > std::pow(10.0, kClipDb / 20.0);
+  if (!std::isfinite(energy_[N])) {   // a NaN or infinite sample in the window: no level, no pitch
+    r.failure = PitchFailure::Unsteady;
+    return r;
+  }
   r.rms = std::sqrt(energy_[N] / double(N));
   if (r.rms < std::pow(10.0, kSilentDb / 20.0)) {
     r.failure = PitchFailure::Silent;
+    return r;
+  }
+  // The ceiling (kMaxHzFraction): a window whose lag-1 autocorrelation is under cos(2 pi 0.3) has its energy above
+  // 0.3 x the rate, where the fine stage cannot follow (it climbs onto aliased maxima of the integer-lag
+  // autocorrelation). Refused, never measured.
+  if (normalisedAc(N, 1) < std::cos(2.0 * kPi * kMaxHzFraction)) {
+    r.failure = PitchFailure::Unsteady;
     return r;
   }
 
@@ -285,6 +302,13 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
       up_[size_t(2 * m + 1)] = v;
     }
     Dip high = yinBand(up_.data(), 2 * highWindow, 2, lagHi);
+    if (high.found && high.tau / 2.0 < 1.0 / kMaxHzFraction) {
+      // A dip under 1 / 0.3 samples: a tone above the ceiling. Never fall through to a longer lag the tone merely
+      // nearly repeats at (a sine at 0.4 x the rate nearly repeats after 51 periods).
+      r.failure = PitchFailure::Unsteady;
+      r.clarity = std::clamp(1.0 - high.dprime, 0.0, 1.0);
+      return r;
+    }
     done = consider(high, high.tau / 2.0);
   }
   if (!done && maxLag > kHighBandLags) {

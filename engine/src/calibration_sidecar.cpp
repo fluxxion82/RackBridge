@@ -1,5 +1,7 @@
 #include "rackbridge/calibration_sidecar.h"
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include "nlohmann/json.hpp"
 
@@ -62,7 +64,7 @@ std::string toJson(const CalibrationSidecar& s) {
   j["inputDevice"] = s.inputDevice;
   j["inputUid"] = s.inputUid;
   j["inputChannel"] = s.inputChannel;
-  j["a4"] = finite(s.a4);
+  j["a4"] = std::isfinite(s.a4) ? s.a4 : kDefaultA4;
   j["requested"] = json::array({finite(s.requestedLo), finite(s.requestedHi)});
   j["tracked"] = json::array({finite(s.trackedLo), finite(s.trackedHi)});
   j["driftCents"] = finite(s.driftCents);
@@ -90,7 +92,9 @@ std::optional<CalibrationSidecar> sidecarFromJson(const std::string& text, std::
     readString(j, "inputDevice", s.inputDevice);
     readString(j, "inputUid", s.inputUid);
     readInt(j, "inputChannel", 0, 1024, s.inputChannel);
-    readDouble(j, "a4", s.a4);
+    double a4 = kDefaultA4;
+    readDouble(j, "a4", a4);
+    if (a4 >= kMinA4 && a4 <= kMaxA4) s.a4 = a4;   // no table has another A4: a 0 would make the curve infinite
     readPair(j, "requested", s.requestedLo, s.requestedHi);
     readPair(j, "tracked", s.trackedLo, s.trackedHi);
     readDouble(j, "driftCents", s.driftCents);

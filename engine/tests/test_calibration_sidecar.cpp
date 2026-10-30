@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 using namespace rackbridge;
 
 namespace {
@@ -46,7 +47,7 @@ TEST_CASE("calibration sidecar: JSON round trip keeps every field") {
   CHECK(back->driftCents == 1.6);
   CHECK(back->warnings == s.warnings);
   REQUIRE(back->points.size() == 3);
-  CHECK(back->points[1].volts == s.points[1].volts);   // doubles survive exactly (nlohmann prints 17 digits)
+  CHECK(back->points[1].volts == s.points[1].volts);   // doubles survive exactly (nlohmann prints the shortest form that round-trips)
   CHECK(back->points[2].hz == 8950.0);
   CHECK(back->points[0].residualCents == 0.01);
   REQUIRE(back->absent.size() == 2);
@@ -58,6 +59,7 @@ TEST_CASE("calibration sidecar: JSON round trip keeps every field") {
 TEST_CASE("calibration sidecar: not an object or another version is refused; bad entries are skipped") {
   std::string err;
   CHECK_FALSE(sidecarFromJson("", err));
+  CHECK_FALSE(err.empty());
   CHECK_FALSE(sidecarFromJson("[1,2]", err));
   CHECK(err.find("object") != std::string::npos);
   CHECK_FALSE(sidecarFromJson(R"({"version":2})", err));
@@ -65,8 +67,10 @@ TEST_CASE("calibration sidecar: not an object or another version is refused; bad
   CHECK_FALSE(sidecarFromJson(R"({"date":"x"})", err));   // no version
   const auto s = sidecarFromJson(R"({"version":1,"outputPort":9,"a4":"x","points":[[1,2,3],[1,2],"p",[1,"2",3]],)"
                                  R"("absent":[{"note":128,"reason":"octaveJump"},{"note":5,"reason":"bogus"},{"note":6,"reason":"unstable"}],)"
-                                 R"("warnings":["drift","",42,"0123456789012345678901234567890123"],"tracked":[1]})", err);
+                                 R"("warnings":["drift","",42,"0123456789012345678901234567890123"],"tracked":[1],"requested":[1,"2"],)"
+                                 R"("inputChannel":1025})", err);
   REQUIRE(s);
+  CHECK(err.empty());   // a success clears the previous failure's text
   CHECK(s->outputPort == 0);
   CHECK(s->a4 == 440.0);
   REQUIRE(s->points.size() == 1);
@@ -75,32 +79,58 @@ TEST_CASE("calibration sidecar: not an object or another version is refused; bad
   CHECK(s->absent[0].note == 6);
   CHECK(s->warnings == std::vector<std::string>{"drift"});
   CHECK(s->trackedLo == 0.0);
+  CHECK(s->requestedLo == -4.0);
+  CHECK(s->requestedHi == 7.5);
+  CHECK(s->inputChannel == 0);
+  // A4 outside 415..466 (which no table can have) falls back; so does a negative port.
+  for (const char* a4 : {"0", "-5", "414.9", "466.1", "1e300"}) {
+    CAPTURE(a4);
+    const auto t = sidecarFromJson(std::string(R"({"version":1,"outputPort":-1,"a4":)") + a4 + "}", err);
+    REQUIRE(t);
+    CHECK(t->a4 == 440.0);
+    CHECK(t->outputPort == 0);
+  }
+  CHECK(sidecarFromJson(R"({"version":1,"a4":415})", err)->a4 == 415.0);
+  CHECK(sidecarFromJson(R"({"version":1,"a4":466})", err)->a4 == 466.0);
 }
 
 TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder's result fills the measurements") {
   CalibrationSidecar s = sample();
   s.driftCents = std::numeric_limits<double>::quiet_NaN();
   s.points[0].hz = std::numeric_limits<double>::infinity();
+  s.a4 = std::numeric_limits<double>::quiet_NaN();
   std::string err;
   const auto back = sidecarFromJson(toJson(s), err);
   REQUIRE(back);
   CHECK(back->driftCents == 0.0);
   CHECK(back->points[0].hz == 0.0);
+  CHECK(back->a4 == 440.0);   // a non-finite A4 is written as the default, not 0
 
   CalibrationResult r;
   r.ok = true;
   r.accepted = {CalibrationPoint{-1.0, 50.0, 0.4}, CalibrationPoint{0.0, 100.0, 0.8}};
-  r.residuals = {0.0, 0.0};
+  r.residuals = {0.25, -1.5};
   r.trackedLo = -1.0;
   r.trackedHi = 0.0;
   r.driftCents = -0.5;
   r.absent = {AbsentNote{40, AbsentReason::Unstable, -0.5}};
-  const CalibrationSidecar f = sidecarFrom(r, 440.0, -4.0, 7.5);
-  CHECK(f.points.size() == 2);
+  const CalibrationSidecar f = sidecarFrom(r, 432.0, -3.5, 6.25);   // none of them the defaults
+  REQUIRE(f.points.size() == 2);
+  CHECK(f.points[0].volts == -1.0);
   CHECK(f.points[1].hz == 100.0);
+  CHECK(f.points[0].residualCents == 0.25);
+  CHECK(f.points[1].residualCents == -1.5);
+  CHECK(f.a4 == 432.0);
+  CHECK(f.requestedLo == -3.5);
+  CHECK(f.requestedHi == 6.25);
+  CHECK(f.trackedHi == 0.0);
   CHECK(f.trackedLo == -1.0);
   CHECK(f.driftCents == -0.5);
   REQUIRE(f.absent.size() == 1);
   CHECK(f.absent[0].reason == AbsentReason::Unstable);
-  CHECK(f.requestedHi == 7.5);
+  r.residuals = {0.25};   // fewer residuals than points: the rest are 0
+  const CalibrationSidecar g = sidecarFrom(r, 440.0, -4.0, 7.5);
+  REQUIRE(g.points.size() == 2);
+  CHECK(g.points[0].residualCents == 0.25);
+  CHECK(g.points[1].residualCents == 0.0);
 }

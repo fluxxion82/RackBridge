@@ -6,14 +6,17 @@
 //
 // JSON, version 1, keys sorted (nlohmann's object order), no whitespace:
 //   {"a4":440.0,"absent":[{"note":93,"reason":"octaveJump"}],"date":"2026-10-29T14:03:00","driftCents":1.6,
-//    "inputChannel":1,"inputDevice":"Clarett 8Pre","inputUid":"...","outputPort":1,
+//    "inputChannel":13,"inputDevice":"Clarett 8Pre","inputUid":"...","outputPort":1,
 //    "points":[[-3.0,12.4,0.01],...],"requested":[-4.0,7.5],"tracked":[-3.0,6.5],"version":1,
 //    "warnings":["drift"]}
-// sidecarFromJson refuses text that is not a JSON object and a version other than 1; every other field falls back
-// to its default when missing or of the wrong type. A point is kept only as three finite numbers, an absent note
-// only with a note in 0..127 and a known reason (absentReasonName), a warning only as a string of 1..32 bytes; at
-// most kMaxPoints points, 128 absent notes and 16 warnings are read. toJson writes non-finite numbers as 0 and
-// never throws (invalid UTF-8 is replaced).
+// sidecarFromJson refuses text that is not a JSON object (a number outside the range of a double anywhere in the
+// text makes it unparseable, so refused too) and a version other than 1; every other field falls back to its
+// default when missing, of the wrong type or out of range (a4 outside kMinA4..kMaxA4 included). A point is kept
+// only as three finite numbers, an absent note only with a note in 0..127 and a known reason (absentReasonName), a
+// warning only as a string of 1..32 bytes; at most kMaxPoints points, 128 absent notes and 16 warnings are read.
+// toJson writes a non-finite a4 as kDefaultA4 and every other non-finite number as 0, never throws (invalid UTF-8 is
+// replaced) and does not validate: what the reader would drop (more than its caps, an empty warning) is written
+// anyway; sidecarFrom never produces it.
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,7 +39,7 @@ struct CalibrationSidecar {
   double driftCents{0.0};
   std::vector<std::string> warnings; // "drift", "clipping", "fewNotes", "overruns" (Calibrator::warningName)
   struct Point { double volts{0}; double hz{0}; double residualCents{0}; };
-  std::vector<Point> points;         // ascending volts
+  std::vector<Point> points;         // as written: ascending volts from sidecarFrom; the reader keeps file order
   struct Absent { int note{0}; AbsentReason reason{AbsentReason::Unstable}; };
   std::vector<Absent> absent;
 };

@@ -4,6 +4,7 @@
 # from this script's location).
 #
 #   scripts/check.sh            engine Debug build + ctest (section 1) only
+#   scripts/check.sh --timing   ... plus the engine in Release (1b): the pitch detector's 1 s window under 10 ms
 #   scripts/check.sh --ubsan    ... plus the engine (2) and the bridge (4b, when bridge/CMakeLists.txt exists) under UndefinedBehaviorSanitizer
 #   scripts/check.sh --asan     ... plus the engine (2a) and the bridge (4c, when bridge/CMakeLists.txt exists) under AddressSanitizer
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
@@ -34,7 +35,7 @@ DEFAULT_TIMEOUT=300
 UBSAN_TIMEOUT=600
 PLUGIN_TIMEOUT=600   # a cold xcodebuild of the plug-in exceeds the default
 
-want_ubsan=0 want_asan=0 want_tsan=0 want_swift=0 want_bridge=0 want_plugin=0 want_hil=0
+want_ubsan=0 want_asan=0 want_tsan=0 want_swift=0 want_bridge=0 want_plugin=0 want_hil=0 want_timing=0
 for arg in "$@"; do
     case "$arg" in
         --ubsan) want_ubsan=1 ;;
@@ -44,8 +45,9 @@ for arg in "$@"; do
         --bridge) want_bridge=1 ;;
         --plugin) want_plugin=1 ;;
         --hil) want_hil=1 ;;
-        --all) want_ubsan=1 want_asan=1 want_tsan=1 want_swift=1 want_bridge=1 want_plugin=1 ;;
-        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --timing) want_timing=1 ;;
+        --all) want_ubsan=1 want_asan=1 want_tsan=1 want_swift=1 want_bridge=1 want_plugin=1 want_timing=1 ;;
+        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "check.sh: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -113,6 +115,14 @@ engine_debug() {
     step "$DEFAULT_TIMEOUT" cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Debug || return 1
     step "$DEFAULT_TIMEOUT" cmake --build engine/build --config Debug -j8 || return 1
     (cd engine/build && step "$DEFAULT_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
+}
+
+# M3 design §3.1: a 1 s window at 44.1 kHz costs the pitch detector under 10 ms. Enforced only in an optimised build
+# (the test case checks NDEBUG): a Release build of the engine tests in engine/build-release, that one case run.
+engine_timing() {
+    step "$DEFAULT_TIMEOUT" cmake -S engine -B engine/build-release -DCMAKE_BUILD_TYPE=Release || return 1
+    step "$DEFAULT_TIMEOUT" cmake --build engine/build-release --config Release -j8 --target engine_tests || return 1
+    step "$DEFAULT_TIMEOUT" engine/build-release/engine_tests -tc="pitch measure: a 1 s window*" || return 1
 }
 
 engine_ubsan() {
@@ -335,6 +345,9 @@ EOF2
 
 if [ -f engine/CMakeLists.txt ]; then
     section "1 engine Debug" engine_debug
+    if [ "$FAILED" -eq 0 ] && [ "$want_timing" -eq 1 ]; then
+        section "1b engine Release timing" engine_timing
+    fi
     if [ "$FAILED" -eq 0 ] && [ "$want_ubsan" -eq 1 ]; then
         section "2 engine UBSan" engine_ubsan
     fi
@@ -346,6 +359,7 @@ if [ -f engine/CMakeLists.txt ]; then
     fi
 else
     skip "1 engine Debug" "no engine/CMakeLists.txt"
+    [ "$want_timing" -eq 1 ] && skip "1b engine Release timing" "no engine/CMakeLists.txt"
     [ "$want_ubsan" -eq 1 ] && skip "2 engine UBSan" "no engine/CMakeLists.txt"
     [ "$want_asan" -eq 1 ] && skip "2a engine ASan" "no engine/CMakeLists.txt"
     [ "$want_tsan" -eq 1 ] && skip "2b engine TSan" "no engine/CMakeLists.txt"

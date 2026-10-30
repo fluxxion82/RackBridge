@@ -100,10 +100,11 @@ private:
   // ---- shared between threads ----
   std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
   std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
-  // OnIdle against the AUv2's off-main disposal (M3): iPlug2's timer runs until ~IPlugAPIBase stops it, after our
-  // destructor. A tick counts itself in mIdleTicks, then returns at once when mRetired is set; the destructor sets it,
-  // then waits for the count (mInFlight's pattern, bounded). A tick that starts after that wait touches only these two,
-  // which live as long as the object's storage (iPlug2's own timer window: ~RackBridge).
+  // OnIdle and OnMessage against the AUv2's off-main disposal (M3): iPlug2's timer runs until ~IPlugAPIBase stops it,
+  // after our destructor, and an editor still open sends on main until its delegate is dropped. A tick or a message
+  // counts itself in mIdleTicks, then returns at once when mRetired is set; the destructor sets it, then waits for the
+  // count (mInFlight's pattern, bounded). One that starts after that wait touches only these two, which live as long as
+  // the object's storage (iPlug2's own timer window and the editor's detach window: ~RackBridge).
   std::atomic<bool> mRetired{false};
   std::atomic<int> mIdleTicks{0};
   mutable std::mutex mStateMutex;         // guards mState, mLabelFollowsTrack, mPortErrors and mTest* (main + the host's state threads)

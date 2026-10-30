@@ -209,6 +209,19 @@ const char* claimError(ClaimResult r)
   return "?";
 }
 
+// A main-thread entry the destructor waits for (OnIdle, OnMessage): counted in `n` for its whole span, the count
+// raised before the caller reads mRetired (both seq_cst; the destructor stores the flag, then waits for the count:
+// mInFlight's pattern), so an entry either finishes before the destructor retires the calibration or sees the flag
+// and touches nothing else.
+struct MainEntry
+{
+  std::atomic<int>& n;
+  explicit MainEntry(std::atomic<int>& a) : n(a) { n.fetch_add(1); }
+  ~MainEntry() { n.fetch_sub(1, std::memory_order_release); }
+  MainEntry(const MainEntry&) = delete;
+  MainEntry& operator=(const MainEntry&) = delete;
+};
+
 }  // namespace
 
 RackBridge::RackBridge(const InstanceInfo& info)
@@ -265,11 +278,12 @@ RackBridge::~RackBridge()
     CloseWindow();   // on main this also ends a calibration panel (AbortCalibration)
   // The calibration retires before any member is destroyed and before iPlug2's base destructor stops the timer
   // (IPlugAPIBase.cpp:48), in this order (M3 design §7):
-  //  1. mRetired, then the wait for mIdleTicks (bounded, below): a tick counts itself before it reads the flag (both
-  //     seq_cst), so a tick in flight is counted and finishes first, and a later one finds the flag and touches
-  //     nothing but the two atomics (OnIdle). VST3 and the APP destroy the plug-in on main, where the timer fires
-  //     too, so no tick can be running and the wait returns at once; the AUv2's off-main disposal
-  //     (kComponentCloseSelect on the host's thread) is the case it serves;
+  //  1. mRetired, then the wait for mIdleTicks (bounded, below): an OnIdle tick and an editor message (OnMessage:
+  //     every command, snapshot request and detach) count themselves before they read the flag (both seq_cst), so
+  //     one in flight is counted and finishes first, and a later one finds the flag and touches nothing but the two
+  //     atomics. VST3 and the APP destroy the plug-in on main, where the timer fires and the editor sends too, so
+  //     nothing of either can be running and the wait returns at once; the AUv2's off-main disposal
+  //     (kComponentCloseSelect on the host's thread, the editor possibly still open) is the case it serves;
   //  2. under the lifeline mutex (a hop in flight finishes first; later hops do nothing): AbortCalibration("", true)
   //     on whatever thread this is: the run's queued levels are invalidated (the id is still ours: the exchange
   //     below comes after), the session advances, the worker is stopped and joined (its sink returns once
@@ -285,14 +299,14 @@ RackBridge::~RackBridge()
   // two atomics).
   mRetired.store(true);
   {
-    // Bounded: a tick takes milliseconds (at worst a ports pass, or a bridge restart's silence wait of 0.5 s); one
-    // that never returns must not hang the host's disposal, which goes on after 5 s and says so.
+    // Bounded: a tick or a command takes milliseconds (at worst a ports pass, or a bridge restart's silence wait of
+    // 0.5 s); one that never returns must not hang the host's disposal, which goes on after 5 s and says so.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (mIdleTicks.load() != 0)
     {
       if (std::chrono::steady_clock::now() > deadline)
       {
-        NSLog(@"RackBridge: an OnIdle tick still runs 5 s into the disposal; disposing anyway");
+        NSLog(@"RackBridge: an OnIdle tick or an editor message still runs 5 s into the disposal; disposing anyway");
         if (mLogSnapshots)
           appendSnapshotLog("fault idleTickWait");
         break;
@@ -508,12 +522,7 @@ void RackBridge::OnIdle()
   // the disposed flag (both seq_cst; the destructor stores the flag, then waits for the count: mInFlight's pattern),
   // so a tick either finishes before the destructor retires the calibration (the capture's peaks, the calibrator's
   // progress, a level's completion: none of it meets the off-main stop) or touches nothing but these two atomics.
-  struct Tick
-  {
-    std::atomic<int>& n;
-    explicit Tick(std::atomic<int>& a) : n(a) { n.fetch_add(1); }
-    ~Tick() { n.fetch_sub(1, std::memory_order_release); }
-  } tick(mIdleTicks);
+  const MainEntry tick(mIdleTicks);
   if (mRetired.load())
     return;
   const auto now = SteadyClock::now();
@@ -1701,6 +1710,13 @@ std::string RackBridge::HandleCommand(const std::string& text)
 
 bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
 {
+  // Counted like an OnIdle tick (mIdleTicks): the AUv2's off-main disposal runs AbortCalibration on the host's thread
+  // while the editor may still be open, and a command (closeCalibration, openCalibration: a second AbortCalibration
+  // and worker stop; a snapshot request reading the calibrator's progress while it is reset) must not run beside it.
+  // A message in flight finishes before the destructor's abort; one that starts after the flag does nothing.
+  const MainEntry entry(mIdleTicks);
+  if (mRetired.load())
+    return true;
   if (msgTag == kMsgTagCommand)
   {
     // A refused command sets commandError for the snapshots that follow; the next valid command clears it.
@@ -1988,13 +2004,16 @@ bool RackBridge::OnHostRequestingSupportedViewConfiguration(int width, int heigh
 
 void RackBridge::OnUIOpen()
 {
+  const MainEntry entry(mIdleTicks);   // the editor's first snapshot reads the calibration: as OnMessage
+  if (mRetired.load())
+    return;
   Plugin::OnUIOpen();   // sends the parameter values (onParamChangeUI)
   PushSnapshot();
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Calibration (M3 design §5, §7, §8). Main thread, except CalibrationSink::set (worker) and the AUv2's off-main
-// disposal (the destructor's AbortCalibration, under the lifeline mutex, after the last OnIdle tick).
+// disposal (the destructor's AbortCalibration, under the lifeline mutex, after the last OnIdle tick and editor message).
 
 // Shared by the worker's sink and main. `latencySeconds` is Bridge::outputLatencySeconds(), read on main right before
 // each level is published (a buffer-size change keeps the generation, so the run must follow it) and stored before

@@ -19,7 +19,7 @@ BINARY_NAME = RackBridge
 // iPlug2's project-level HEADER_SEARCH_PATHS has no $(inherited), so extra include paths go here.
 EXTRA_INC_PATHS = $(PROJECT_DIR)/../../engine/include $(PROJECT_DIR)/../../engine/third_party $(PROJECT_DIR)/../../bridge/include
 //EXTRA_LIB_PATHS = $(IGRAPHICS_LIB_PATHS)
-EXTRA_LNK_FLAGS = -framework CoreAudio -framework AudioToolbox -framework Accelerate
+EXTRA_LNK_FLAGS = -framework CoreAudio -framework AudioToolbox -framework Accelerate -framework AVFoundation
 
 
 // EXTRA_APP_DEFS =

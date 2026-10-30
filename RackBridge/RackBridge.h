@@ -254,6 +254,7 @@ private:
   void AbortCalibration(const std::string& reason, bool close);
   bool CalibrationSweeping() const;          // main: the calibrator is in Scout or Fine
   void CheckCalibrationRun();                // main: aborts when the role or the voice's pitch port changed
+  void RequestMicrophoneThenListen(const std::string& uid, int channel);   // main: AVCaptureDevice, then StartListening
   // Main. The end checks of design §8 and §13, wherever the run is acted on (OnIdle, every calibration command, the
   // permission's answer, the worker's end, each level's publication; Save repeats the epoch's and the device's
   // under mStateMutex): a new generation, the role or the voice's pitch port changed, the epoch moved since
@@ -272,7 +273,9 @@ private:
   // prefix); a refusal changes nothing.
   std::string TakeCalibration(int voice);
   std::vector<rackbridge::plugin::SnapshotData::Calibration::Input> CalibrationInputs() const;   // main: Bridge::inputDevices()
-  void StartListening(const std::string& uid, int channel);   // main: capture, sink, calibrator, worker
+  // Main: the slot's queued calibration levels invalidated (as AbortCalibration's first step), then the capture, sink,
+  // calibrator and worker replaced (setListenInput, directly or from the permission's answer).
+  void StartListening(const std::string& uid, int channel);
   void OnCalibrationOver(uint64_t session);  // main, hopped from the worker's `done`: Result or the calibrator's abort
   // Main, hopped from the sink: the level becomes the owed one, unless its session ended or the sink gave up on it.
   void PushCalibrationLevel(std::shared_ptr<CalibrationLevel> level, uint64_t session);

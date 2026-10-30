@@ -27,6 +27,8 @@ static const NSInteger kNoCtrlTag = -1;
 // commandError): setLabel {label}, setRole {role}, setPort {signal, port|null}, setVoice {mode?, legato?, voices?,
 // velocityRange?, modSource?}, setTable {voice, name}, setCvSlot {slot, range?, slewMs?}, setOutputTrim {out, scale,
 // offset}, testLevel {out, volts|null; null disarms whatever output is armed, whatever out says}, importCalibration {path, name}, deleteCalibration {name}, rescanCalibrations,
+// openCalibration {voice}, setListenInput {deviceUID, channel}, startCalibration {name, a4, lo, hi}, cancelCalibration,
+// saveCalibration {use}, closeCalibration, selectCalibration {name|null} (M3: RackBridge.mm, calibration_commands.h),
 // setDevice {name}, setTrimMs {value}, setEs5 {enabled}, restart.
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot

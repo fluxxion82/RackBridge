@@ -79,6 +79,8 @@
 #include "RackBridge.h"
 #include "IPlug_include_in_plug_src.h"
 
+#import <AVFoundation/AVFoundation.h>
+
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -1488,6 +1490,158 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (const std::string refusal = TakeCalibration(*voice); !refusal.empty())
       return "openCalibration: " + refusal;
   }
+  else if (cmd == "setListenInput")
+  {
+    std::string err;
+    const std::optional<plugin::cal::ListenArgs> a = plugin::cal::parseListen(j, err);
+    if (!a)
+      return err;
+    if (mCal.voice == 0)
+      return "setListenInput: no calibration is open";
+    // A run that something ended since the last tick (a state load, a restart, a deactivation, an export) stays
+    // ended: refused with that reason, which the panel shows.
+    if (mCal.held && !ValidateCalibration(true))
+      return "setListenInput: " + mCal.error;
+    // A held panel whose sweep was accepted (mCal.name) never listens again: the sweep may not have begun yet (the
+    // calibrator still reads Listen until its next tick), or it may have ended with its Result or its reason still in
+    // the hop to OnCalibrationOver; either would be lost.
+    if (CalibrationSweeping() || mCal.outcome || (mCal.held && !mCal.name.empty()))
+      return "setListenInput: a sweep is running or waiting to be saved";
+    if (mCal.asking)
+      return "setListenInput: waiting for the microphone permission";
+    if (!mCal.held)
+    {
+      // An aborted panel (Cancel, or any other end) listens again only when everything holds before anything is
+      // taken: the input among the inputs there are now, then TakeCalibration (openCalibration's checks, the
+      // activation state included: a deactivated or suspended instance stays aborted), which closes the aborted
+      // panel, takes the hold and the mute and lists the inputs again.
+      if (const std::string refusal = plugin::cal::listenRefusal(CalibrationInputs(), *a); !refusal.empty())
+        return "setListenInput: " + refusal;
+      if (const std::string refusal = TakeCalibration(mCal.voice); !refusal.empty())
+        return "setListenInput: " + refusal;
+    }
+    else if (const std::string refusal = plugin::cal::listenRefusal(mCal.inputs, *a); !refusal.empty())
+      return "setListenInput: " + refusal;
+    RequestMicrophoneThenListen(a->uid, a->channel);
+  }
+  else if (cmd == "startCalibration")
+  {
+    std::string err;
+    const std::optional<plugin::cal::StartArgs> a = plugin::cal::parseStart(j, err);
+    if (!a)
+      return err;
+    if (mCal.held && !ValidateCalibration(true))   // a state load or a restart since the last tick ends the run
+      return "startCalibration: " + mCal.error;
+    if (!mCal.held || !mCalibrator || mCal.aborted || mCal.outcome || mCalibrator->progress().phase != bridge::CalPhase::Listen)
+      return "startCalibration: not listening";
+    // Signal validity, as the editor's Start: a steady tone, or a clipping one (the calibrator reads clipping only
+    // for a measured tone, design §8).
+    if (!plugin::cal::listenAllowsStart(bridge::listenStateName(mCalibrator->progress().listen)))
+      return "startCalibration: the input is not a steady tone";
+    if (!bridge::CalibrationLibrary::validName(a->name))
+      return "startCalibration: invalid table name";
+    const std::vector<std::string> names = mCalibrations.names();
+    if (std::find(names.begin(), names.end(), a->name) != names.end())
+      return "startCalibration: a table named \"" + a->name + "\" exists";
+    // The mute in force: the grant made with it is reported and the settings pushed under it carry the flag, so no
+    // voice command can reach the port between two of the sweep's levels (CalibrationMuteInForce).
+    std::vector<Held> wanted;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      wanted = WantedPorts().ports;
+    }
+    if (!CalibrationMuteInForce(wanted))
+      return "startCalibration: the voice is not muted yet; try again";
+    bridge::CalibrationRequest r{a->a4, a->lo, a->hi};
+    if (!bridge::normaliseRequest(r, err) || !mCalibrator->start(r, err))
+      return "startCalibration: " + err;
+    mCal.name = a->name;
+    mCal.request = r;
+    mCal.runUid = mCal.listenUid;
+    mCal.runChannel = mCal.listenChannel;
+  }
+  else if (cmd == "cancelCalibration")
+  {
+    // Design §5, §7: Cancel ends the run through the one abort path: the run's queued levels are invalidated, the
+    // worker stops at once (the sink returns within a millisecond), the capture stops, the mute clears (the voice
+    // plays again), the hold goes back. The panel stays open, aborted with "cancelled"; Start listening takes the hold
+    // and the mute again (setListenInput).
+    if (!CalibrationSweeping())
+      return "cancelCalibration: no sweep is running";
+    AbortCalibration(bridge::abortReasonName(bridge::AbortReason::Cancelled), false);
+  }
+  else if (cmd == "saveCalibration")
+  {
+    std::string err;
+    const std::optional<bool> use = plugin::cal::parseSave(j, err);
+    if (!use)
+      return err;
+    if (!mCal.outcome || !mCal.held)
+      return "saveCalibration: no result to save";
+    // A state load (the AU's state thread), a restart or a port change since the last tick makes the result obsolete:
+    // the run ends here and nothing is written.
+    if (!ValidateCalibration(true))
+      return "saveCalibration: " + mCal.error;
+    const bridge::CalibrationOutcome& o = *mCal.outcome;
+    if (!o.result.ok)
+      return "saveCalibration: " + o.result.error;
+    CalibrationSidecar sc = sidecarFrom(o.result, mCal.request.a4, mCal.request.lo, mCal.request.hi);
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    sc.date = plugin::cal::sidecarDate(local);
+    sc.outputPort = mCal.port.index;
+    for (const auto& in : mCal.inputs)
+      if (in.uid == mCal.runUid)
+        sc.inputDevice = in.device;
+    sc.inputUid = mCal.runUid;
+    sc.inputChannel = mCal.runChannel;
+    sc.warnings = bridge::warningNames(o.warnings);
+    // Both files are written to temporaries first, outside any lock (the slow part). The commit point, the two
+    // exclusive renames and, with `use`, the table's assignment (the setTable path), runs under mStateMutex after the
+    // epoch check: a state load (the AU's state thread replaces mState under this mutex and bumps the epoch inside
+    // it) lands wholly before the commit (the check fails, nothing is placed) or wholly after it (it loads over a
+    // result that was valid when it was saved). Main-thread changes cannot interleave: this is main.
+    bridge::CalibrationLibrary::PreparedSave prepared;
+    if (!mCalibrations.prepare(mCal.name, o.result.table, sc, prepared, err))
+      return "saveCalibration: " + err;   // nothing written; the result stays on screen
+    bool stale = false;
+    bool placed = false;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      // The epoch (main's edits, the state thread's loads, the render thread's suspensions) and the device: the
+      // panel's generation must still be the bridge's (main publishes it), and the output client must not have begun
+      // a teardown since the open (its control queue moves the token first thing at a device loss or a rate change,
+      // before it blocks in AudioDeviceStop and before main's event stops the bridge; Bridge::clientInvalidations,
+      // Task 8).
+      stale = mCalEpoch.load(std::memory_order_acquire) != mCal.epoch || b.generation() != mCal.generation ||
+              b.clientInvalidations() != mCal.clientInvalidations;
+      if (!stale)
+      {
+        placed = mCalibrations.commit(prepared, err);
+        if (placed && *use)
+          mState.voice.slots[size_t(mCal.voice - 1)].table = mCal.name;   // the voice plays it once the mute clears
+      }
+    }
+    if (stale)
+    {
+      mCalibrations.discard(prepared);
+      // Nothing was written. The run ends with the epoch's reason or deviceRestarted; an output client tearing itself
+      // down, whose event main has not run yet, reads as the bridge stopped.
+      if (ValidateCalibration(true))
+        AbortCalibration(plugin::cal::kBridgeStopped, false);
+      return "saveCalibration: " + mCal.error;
+    }
+    if (!placed)
+      return "saveCalibration: " + err;   // both files create-exclusive: nothing left behind; the result stays on screen
+    mCalibrations.rescan();
+    mTables.clear();
+    mTableErrors.clear();
+    mSidecars.clear();
+    mShownTable = mCal.name;
+    mPortsDirty.store(true);
+    AbortCalibration("", true);
+  }
   else if (cmd == "closeCalibration")
     AbortCalibration("", true);   // Discard, leaving the Calibrate page; nothing open: nothing to do
   else if (cmd == "selectCalibration")
@@ -2000,6 +2154,55 @@ void RackBridge::CheckCalibrationRun()
     AbortCalibration(code, false);
 }
 
+void RackBridge::RequestMicrophoneThenListen(const std::string& uid, int channel)
+{
+  // The host owns the prompt and the grant (TCC is per responsible process: Live; the APP is its own). Asked here, at
+  // the first Start listening, never at load: the constructor, OnIdle, the output proc and openCalibration never touch
+  // AVCaptureDevice (this is its only use; setListenInput its only caller).
+  switch (plugin::cal::micAction((long) [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]))
+  {
+    case plugin::cal::MicAction::Start:
+      StartListening(uid, channel);
+      return;
+    case plugin::cal::MicAction::Refuse:
+      // Denied or restricted: no capture may run. The one abort path stops an earlier listen's worker and capture,
+      // clears the mute and gives the hold back before the panel shows permissionDenied; Retry takes the voice again.
+      AbortCalibration(plugin::cal::kPermissionDenied, false);
+      return;
+    case plugin::cal::MicAction::Ask:
+      break;
+  }
+  mCal.asking = true;
+  mCal.error.clear();
+  const uint64_t session = mCal.session;
+  const std::shared_ptr<Lifeline> lifeline = mLifeline;
+  const std::string device = uid;   // copied into the blocks (ARC is off; a C++ object in a block is copied with it)
+  [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+    // Any thread (TCC's): the answer goes to main, always through the queue (never inline, even if TCC answers on
+    // main), where the panel lives; a panel closed, aborted or reopened meanwhile, or a plug-in disposed of (VST3 and
+    // the APP on main, the AUv2 possibly on the host's thread: the destructor advances the session and clears
+    // `alive` under this mutex), has another session or is gone, and the answer does nothing.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      std::lock_guard<std::mutex> guard(lifeline->mutex);
+      if (!lifeline->alive || session != mCal.session)
+        return;
+      mCal.asking = false;
+      // The answer can take minutes: a state load, a restart or an export meanwhile has ended the run (aborted, the
+      // hold given back), and nothing starts.
+      if (!ValidateCalibration(true))
+      {
+        PushSnapshot();
+        return;
+      }
+      if (granted)
+        StartListening(device, channel);
+      else
+        AbortCalibration(plugin::cal::kPermissionDenied, false);   // as the Refuse branch above
+      PushSnapshot();
+    });
+  }];
+}
+
 bool RackBridge::ValidateCalibration(bool withStatus)
 {
   if (!mCal.held)
@@ -2123,6 +2326,10 @@ std::vector<plugin::SnapshotData::Calibration::Input> RackBridge::CalibrationInp
 void RackBridge::StartListening(const std::string& uid, int channel)
 {
   Bridge& b = Bridge::shared();
+  // As AbortCalibration's first step: a worker is stopped and replaced here outside the one abort path, so every
+  // calibration level of the slot still on the control ring is dropped at its pop (its invalidation stamp is now
+  // stale), before the worker is joined and before the new run's first level is stamped (it carries the new count).
+  b.invalidateCalibrationLevels(mInstanceId.load());
   mCalWorker.stop();   // the previous input's listen loop, or the cancelled sweep
   mCalibrator.reset();
   mCalSource.reset();
@@ -2177,8 +2384,11 @@ void RackBridge::OnCalibrationOver(uint64_t session)
   const bridge::CalibrationProgress p = mCalibrator->progress();
   if (p.phase == bridge::CalPhase::Result)
   {
-    // Nothing more to hear: the capture stops. The hold and the mute stay until Save or Discard.
+    // Nothing more to hear: the capture stops. The hold and the mute stay until Save or Discard. As at every stop
+    // outside AbortCalibration, the slot's queued calibration levels are invalidated first (the loop is over: none of
+    // them is still needed; the voice stays muted until Save or Discard, whose abort resyncs it).
     mCal.outcome = mCalibrator->outcome();
+    Bridge::shared().invalidateCalibrationLevels(mInstanceId.load());
     Bridge::shared().inputCapture().stop();
     mCal.listenUid.clear();
     mCal.listenChannel = 0;

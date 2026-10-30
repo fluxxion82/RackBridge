@@ -171,6 +171,10 @@ struct CoreAudioClient::Impl {
 };
 
 void CoreAudioClient::Impl::teardownLocked(ClientState next) {
+  // M3: published first, before AudioDeviceStop blocks and long before generation() moves below: a commit point that
+  // reads invalidations() after this line refuses (Bridge::clientInvalidations, the plug-in's Save).
+  self->invalidations_.fetch_add(1, std::memory_order_seq_cst);
+  if (self->onTeardownBegin) self->onTeardownBegin();
   ++startToken;   // a listener block already queued now does nothing
   if (started) { AudioDeviceStop(dev, procId); started = false; }
   removeBlock(kAudioDevicePropertyDeviceIsAlive, aliveBlock);

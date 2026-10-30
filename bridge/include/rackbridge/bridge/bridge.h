@@ -10,6 +10,7 @@
 #include <vector>
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
+#include "rackbridge/bridge/input_capture.h"
 #include "rackbridge/bridge/io_core.h"   // RenderRing, ControlRing, RenderOrder, renderOrderName, clockPortsValid
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
@@ -26,6 +27,14 @@ struct Eviction {
   uint32_t instanceId{0};
   std::string label;
   std::string reason;   // the reservation that won, e.g. "ES-5 data"
+};
+
+// The process's one calibration run (M3 design §4.3): who holds it, for the other instances' "voice 2 of 'Bass' is
+// calibrating".
+struct CalibrationHold {
+  uint32_t instanceId{0};
+  int voice{0};           // 1-based
+  std::string label;      // the holder's label when it began
 };
 
 struct BridgeStatus {
@@ -62,6 +71,7 @@ struct BridgeStatus {
   // waiting for a taken port re-tries its claims when this moves (the holder may have changed its port without
   // leaving: no generation, instance or eviction change).
   uint64_t registryRevision{0};
+  std::optional<CalibrationHold> calibration;   // the run in progress in this process, if any
 };
 
 // The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the
@@ -105,6 +115,8 @@ public:
   RenderRing& renderRing(uint32_t id) { return io_.renderRing(id); }     // push from that instance's render thread only
   ControlRing& controlRing(uint32_t id) { return io_.controlRing(id); }  // push from the main thread only
   void setSuspended(uint32_t id, bool on) { io_.setSuspended(id, on); }  // any thread; id 0 is inert
+  bool suspended(uint32_t id) const { return io_.suspended(id); }          // any thread (M3: IoCore::suspended)
+  uint32_t suspensions(uint32_t id) const { return io_.suspensions(id); }  // any thread (M3: IoCore::suspensions)
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
   void setConfig(const StudioConfig& c);    // save (a failed save keeps the new settings for this session); stop; remap; start
@@ -118,6 +130,25 @@ public:
   // control thread.
   bool serviceRestart();
 
+  // Main thread. One calibration run per process (M3 design §4.3): an attached instance takes the hold before it
+  // mutes the voice and opens the capture, and gives it back on close, save, cancel and every abort. False when
+  // another instance holds it (`holder`, if given, says who) or when id is not attached; the holder asking again gets
+  // true and its hold updated. detach() gives back a hold its instance still has. endCalibration() of an id that
+  // holds nothing does nothing.
+  bool tryBeginCalibration(uint32_t id, int voice, const std::string& label, CalibrationHold* holder = nullptr);
+  void endCalibration(uint32_t id);
+  uint32_t calibrating() const;             // the holder's id, or 0
+  // The process's input capture (one run, one capture): main, and the AUv2's off-main disposal for stop(); its
+  // start(), stop() and destructor are serialised by its own lifecycle mutex, so two instances' threads cannot
+  // interleave them. The capture proc is independent of the output client: a device stop or restart does not touch
+  // it (the plug-in's run ends on the new generation, and that end stops the capture).
+  InputCapture& inputCapture() { return *capture_; }
+  std::vector<InputDeviceInfo> inputDevices() const { return capture_->inputs(); }   // empty with RACKBRIDGE_NO_DEVICE
+  // Seconds from a control-ring push to the voltage at the jack: the next io cycle, then the device's buffer, safety
+  // offset and latency, (2 * buffer + safety offset + output latency) / rate; 0 while stopped. The calibrator's
+  // settle uses it (LevelSink::latencySeconds()).
+  double outputLatencySeconds() const;
+
   // Any non-real-time thread (they take the bridge's mutex: never from the io thread or a host render thread).
   StudioConfig config() const;
   BridgeStatus status() const;
@@ -127,6 +158,11 @@ public:
   using Epoch = IoCore::Epoch;   // both 0 while not running; bufferFrames is for the UI and status, not deadlines
   Epoch epoch() const { return io_.epoch(); }
   uint32_t generation() const { return epoch().generation; }
+  // M3: the output client's invalidation token (CoreAudioClient::invalidations()). It moves as the client's teardown
+  // begins: on its control queue at a device loss or a sample-rate change, before that teardown blocks in
+  // AudioDeviceStop, and long before main's event stops the bridge and moves generation(). The plug-in's Save records
+  // it when the panel opens and compares it at its commit point. Any thread.
+  uint32_t clientInvalidations() const { return client_.invalidations(); }
   int clockCount() const { return io_.clockCount(); }
   // The renderer's lease and clock revisions of an instance, as the io thread published them after its last drain
   // (0: no grant, no entry). The plug-in's OnIdle holds its settings until the first reports its grant and retries
@@ -191,6 +227,8 @@ private:
   uint32_t evicted_{0};
   std::optional<Eviction> lastEviction_;
   std::atomic<uint32_t> pushFailures_{0};
+  std::unique_ptr<InputCapture> capture_;   // created in the constructor (disabled with RACKBRIDGE_NO_DEVICE), never null
+  std::optional<CalibrationHold> calibration_;   // under mutex_
   void* devicesListener_{nullptr};          // the block and its queue (bridge.mm), removed in the destructor
 };
 

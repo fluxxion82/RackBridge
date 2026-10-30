@@ -320,3 +320,57 @@ TEST_CASE("status().registryRevision moves when another instance changes its por
   b.detach(w);
   b.detach(a);
 }
+
+TEST_CASE("one calibration run per process: the hold, its holder in the status, detach gives it back") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  const uint32_t c = b.attach();
+  REQUIRE(a != 0);
+  REQUIRE(c != 0);
+  CHECK(b.calibrating() == 0);
+  CHECK_FALSE(b.status().calibration);
+  REQUIRE(b.tryBeginCalibration(a, 2, "Bass"));
+  CHECK(b.calibrating() == a);
+  const BridgeStatus s = b.status();
+  REQUIRE(s.calibration);
+  CHECK(s.calibration->instanceId == a);
+  CHECK(s.calibration->voice == 2);
+  CHECK(s.calibration->label == "Bass");
+  CalibrationHold holder;
+  CHECK_FALSE(b.tryBeginCalibration(c, 1, "Lead", &holder));
+  CHECK(holder.instanceId == a);
+  CHECK(holder.label == "Bass");
+  CHECK(b.tryBeginCalibration(a, 3, "Bass"));   // the holder may ask again (another voice of the same instance)
+  CHECK(b.status().calibration->voice == 3);
+  b.endCalibration(c);                           // not the holder: nothing
+  CHECK(b.calibrating() == a);
+  b.endCalibration(a);
+  CHECK(b.calibrating() == 0);
+  CHECK(b.tryBeginCalibration(c, 1, "Lead"));
+  b.detach(c);                                   // a closed instance's hold goes with it
+  CHECK(b.calibrating() == 0);
+  CHECK_FALSE(b.tryBeginCalibration(c, 1, "Lead"));   // detached: no hold
+  CHECK_FALSE(b.tryBeginCalibration(0, 1, "x"));
+  b.detach(a);
+}
+
+TEST_CASE("without a device the input capture lists nothing and refuses to start; the output latency is 0") {
+  Bridge& b = noDeviceBridge();
+  CHECK(b.inputDevices().empty());
+  std::string err;
+  CHECK_FALSE(b.inputCapture().start("any", 1, err));
+  CHECK(err == "device disabled by RACKBRIDGE_NO_DEVICE");
+  CHECK(b.inputCapture().state() == InputCapture::State::Stopped);
+  CHECK(b.outputLatencySeconds() == 0.0);
+  b.inputCapture().stop();   // idempotent, from any thread (the lifecycle mutex)
+  CHECK(b.inputCapture().state() == InputCapture::State::Stopped);
+}
+
+TEST_CASE("the output client's invalidation token moves with every teardown, a restart's included") {
+  // M3: what the plug-in's Save records at the panel's open and compares at its commit point (the ordering inside a
+  // teardown is test_coreaudio_client's case).
+  Bridge& b = noDeviceBridge();
+  const uint32_t atOpen = b.clientInvalidations();
+  b.restart();                                      // a stop (the client's teardown) and a refused start
+  CHECK(b.clientInvalidations() != atOpen);         // a commit compared after it refuses
+}

@@ -145,6 +145,7 @@ Bridge& Bridge::shared() {
 Bridge::Bridge() {
   pinOwnImage(imagePinStorage());   // unconditional (also with RACKBRIDGE_NO_DEVICE, where it is merely harmless)
   noDevice_ = envFlag("RACKBRIDGE_NO_DEVICE");
+  capture_ = std::make_unique<InputCapture>(noDevice_);
   std::lock_guard<std::mutex> g(mutex_);
   config_ = store_.load();
   applyReservationsLocked();
@@ -210,6 +211,7 @@ void Bridge::requestHardware(uint32_t id) {
 void Bridge::detach(uint32_t id) {
   std::lock_guard<std::mutex> g(mutex_);
   if (!io_.isLive(id)) return;
+  if (calibration_ && calibration_->instanceId == id) calibration_.reset();   // a closed instance's run is over
   registry_.releaseAll(id);
   bool& wants = wantsHardware_[id & uint32_t(kMaxInstances - 1)];
   if (wants) {
@@ -224,6 +226,34 @@ void Bridge::detach(uint32_t id) {
     io_.release(id);   // no IOProc runs: the main thread is the consumer
   }
   if (wantHardware_ == 0) stopLocked();
+}
+
+bool Bridge::tryBeginCalibration(uint32_t id, int voice, const std::string& label, CalibrationHold* holder) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (calibration_ && calibration_->instanceId != id) {
+    if (holder) *holder = *calibration_;
+    return false;
+  }
+  if (!io_.isLive(id)) return false;
+  calibration_ = CalibrationHold{id, voice, label};
+  return true;
+}
+
+void Bridge::endCalibration(uint32_t id) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (calibration_ && calibration_->instanceId == id) calibration_.reset();
+}
+
+uint32_t Bridge::calibrating() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  return calibration_ ? calibration_->instanceId : 0;
+}
+
+double Bridge::outputLatencySeconds() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (client_.state() != ClientState::Running) return 0.0;
+  const DeviceTiming t = client_.deviceTiming();
+  return t.sampleRate > 0.0 ? double(2 * t.bufferFrames + t.safetyOffset + t.outputLatency) / t.sampleRate : 0.0;
 }
 
 StudioConfig Bridge::config() const {
@@ -312,6 +342,7 @@ BridgeStatus Bridge::status() const {
   s.restartRequested = io_.restartRequested();
   s.rewinds = io.rewinds;
   s.registryRevision = registry_.revision();
+  s.calibration = calibration_;
   return s;
 }
 

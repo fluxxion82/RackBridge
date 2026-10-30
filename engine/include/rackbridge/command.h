@@ -37,9 +37,12 @@ enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtyS
 constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t == CommandType::SetGate; }
 
 // Command::flags, per type. ClockPorts: bit0 clock valid, bit1 run valid, bit2 reset valid. SetCv: bit0 raw (the
-// value is a calibration-table fraction; the renderer skips the per-output trim). SetGate: bit0 retrigger (the gate
-// goes low at dueSample and high again 1 ms later, counted at the device rate by the renderer).
+// value is a calibration-table fraction; the renderer skips the per-output trim), bit1 a calibration level (M3: the
+// io thread discards it for a suspended instance, or for one suspended since main stamped it in portMask, instead
+// of applying it; the renderer ignores the bit). SetGate: bit0 retrigger (the gate goes low at dueSample and high
+// again 1 ms later, counted at the device rate by the renderer).
 inline constexpr uint8_t kSetCvRaw = 1;
+inline constexpr uint8_t kSetCvCalibration = 2;
 inline constexpr uint8_t kSetGateRetrigger = 1;
 
 // Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
@@ -50,7 +53,8 @@ struct Command {
   uint8_t flags{0};
   uint8_t running{0};        // Transport
   ClockRate rate{ClockRate::Ppqn24};   // ClockConfig, ClockPorts
-  uint16_t portMask{0};      // SetLease: bit i = port ordinal i (0..15)
+  uint16_t portMask{0};      // SetLease: bit i = port ordinal i (0..15); SetCv with kSetCvCalibration (M3): the stamp, the
+                             // low 16 bits of IoCore::suspensions(id) when main pushed it
   int32_t cycleOffset{0};    // frames from the IO cycle's first sample to this block's first sample (with hostNanos)
   uint32_t instanceId{0};
   uint32_t generation{0};    // bridge generation the producer saw

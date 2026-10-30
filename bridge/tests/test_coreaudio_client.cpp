@@ -78,6 +78,27 @@ TEST_CASE("a client that was never started reports Stopped, no valid timing, and
   CHECK(c.lastError().empty());
 }
 
+TEST_CASE("a teardown moves invalidations() before it stops anything; generation() only at its end") {
+  // M3 (Codex round 4): the plug-in's Save compares invalidations() at its commit point, so a teardown still in
+  // progress (the control queue blocked in AudioDeviceStop at a device loss) already refuses a commit that reads it,
+  // while generation() still reads as when the panel opened.
+  CoreAudioClient c;
+  const uint32_t token = c.invalidations();
+  const uint32_t gen = c.generation();
+  bool refused = false;
+  bool generationStill = false;
+  c.onTeardownBegin = [&] {                    // the teardown in progress
+    refused = c.invalidations() != token;      // the commit point's comparison
+    generationStill = c.generation() == gen;   // a generation comparison alone would still pass
+  };
+  c.stop();
+  c.onTeardownBegin = nullptr;                 // the destructor's stop() runs it again, after these locals are gone
+  CHECK(refused);
+  CHECK(generationStill);
+  CHECK(c.invalidations() == token + 1);
+  CHECK(c.generation() == gen + 1);
+}
+
 TEST_CASE("start on a device that does not exist fails cleanly and leaves nothing behind") {
   CoreAudioClient c;
   std::string error;

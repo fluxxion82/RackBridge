@@ -72,6 +72,11 @@ public:
   // nullopt unless a valid snapshot exists.
   std::optional<int64_t> deviceSampleNow() const;
   uint32_t generation() const { return generation_.load(std::memory_order_acquire); }   // bumped by every invalidate
+  // M3: moves (seq_cst) as every teardown begins, on the client's control queue (a device loss or a sample-rate change
+  // tears down there directly; stop() and a failed start reach it through runSync), before the teardown stops the
+  // IOProc or removes a listener; generation() moves only at the teardown's end. The plug-in's Save compares it at
+  // its commit point (Bridge::clientInvalidations).
+  uint32_t invalidations() const { return invalidations_.load(std::memory_order_seq_cst); }
   // Every kAudioDeviceProcessorOverload the HAL reports for the device in this process, whoever's IOProc
   // overran: in the plug-in that includes Live's own. Since the last resetCounters().
   uint32_t overloads() const;
@@ -89,6 +94,11 @@ public:
   // the renderer there. The callback must not call start() or stop() synchronously, and must not destroy the
   // client. Set it before start().
   std::function<void(ClientState)> onStateChange;
+  // Called at the start of every teardown, on the thread that runs it, right after invalidations() moved and before
+  // anything is stopped (a teardown in progress, for the commit-point test; nothing in production sets it). Same rules
+  // as onStateChange: no start() or stop(), never destroy the client. Set it before start() or stop(); the
+  // destructor's stop() calls it too.
+  std::function<void()> onTeardownBegin;
 
 private:
   struct Impl;
@@ -96,6 +106,7 @@ private:
   TimingSeqLock seq_;
   std::atomic<ClientState> state_{ClientState::Stopped};
   std::atomic<uint32_t> generation_{0};
+  std::atomic<uint32_t> invalidations_{0};
   std::atomic<uint32_t> badCycles_{0};
   std::atomic<uint64_t> cycles_{0};
 };

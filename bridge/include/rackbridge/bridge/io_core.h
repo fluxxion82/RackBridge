@@ -133,8 +133,10 @@ public:
   // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
   //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
   //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
-  //    ClockPorts is rejected. Control commands apply at the cycle's first sample, and so does every
-  //    ClockConfig (anchored or not, never queued: an older queued one could otherwise land after a newer one;
+  //    ClockPorts is rejected. A control-ring SetCv flagged kSetCvCalibration (M3's calibration level) is discarded
+  //    while the slot is suspended, and when its stamp (portMask) is not the slot's suspension count: a suspension
+  //    since main stamped it, lifted or not (both read at that pop). Control commands apply at the cycle's first sample,
+  //    and so does every ClockConfig (anchored or not, never queued: an older queued one could otherwise land after a newer one;
   //    configuration is not timing-critical). Other render commands stamped with hostNanos map to anchor +
   //    cycleOffset (unanchored when there is no cycle to map onto); every other render command then gets
   //    + trimFrames (saturating; an overflow lands beyond 2^53 and the renderer drops it). A Transport with
@@ -153,7 +155,8 @@ public:
   // assert; release builds return an inert ring that is permanently full (every push fails, nothing is consumed).
   RenderRing& renderRing(uint32_t id) noexcept;
   ControlRing& controlRing(uint32_t id) noexcept;
-  void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert; a seq_cst store (suspension_gate.h)
+  void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert; a seq_cst store (suspension_gate.h);
+                                                       // `on` first counts one more suspension (suspensions(), M3)
 
   // ---- any thread ----
   Epoch epoch() const noexcept { const uint64_t e = epoch_.load(std::memory_order_acquire); return Epoch{uint32_t(e >> 32), uint32_t(e)}; }
@@ -171,6 +174,23 @@ public:
     const Slot& s = slots_[slotIndex(id)];
     if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
     return s.clockRevision.load(std::memory_order_relaxed);
+  }
+  // For the plug-in's main thread (M3): the slot's suspension flag as setSuspended() left it (relaxed); false for
+  // id 0 and a stale id. A calibration run is refused, and ended, while it reads true: the io thread discards a
+  // calibration level popped for a suspended slot (render(), 2.).
+  bool suspended(uint32_t id) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return false;
+    return s.suspended.load(std::memory_order_relaxed);
+  }
+  // For the plug-in's main thread (M3): how many times setSuspended(id, true) was called for the slot (it counts
+  // before it stores the flag, seq_cst); 0 for id 0 and a stale id. Main stamps a calibration level with it
+  // (Command::portMask, low 16 bits) before it checks the run, and the io thread discards a level whose stamp is not
+  // the count at its pop: a suspension shorter than an io cycle, lifted before the drain, still ends the level.
+  uint32_t suspensions(uint32_t id) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
+    return s.suspensions.load(std::memory_order_acquire);
   }
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
@@ -207,6 +227,7 @@ private:
   // load and main changes both with a single store.
   struct Slot {
     std::atomic<uint64_t> state{0};       // id 0 = free. The io thread touches a slot only while id != 0 and phase is Live or Retiring.
+    std::atomic<uint32_t> suspensions{0}; // M3: setSuspended(id, true) calls, ever (never reset: only compared for change)
     std::atomic<bool> suspended{false};   // host deactivated the instance or renders offline: the io thread keeps its clock stopped
     RenderRing render;
     ControlRing control;

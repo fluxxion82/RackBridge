@@ -904,6 +904,75 @@ TEST_CASE("io core: a suspended slot is silenced every cycle: its gates go low, 
   CHECK(r.at(1, kFrames - 1) == 0.5f);
 }
 
+TEST_CASE("io core: a calibration level popped while the slot is suspended is discarded; other control commands drain as before") {
+  // M3: the calibrator's levels ride the control ring flagged kSetCvCalibration. A suspension holds CV levels, so a
+  // level queued before an export or a deactivation must not land behind it; the M2 test level still does.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command level = setCv(id, 1, 0.3f);
+  level.flags = kSetCvRaw | kSetCvCalibration;
+  level.portMask = uint16_t(r.io->suspensions(id));   // main's stamp: never suspended yet
+  REQUIRE(r.io->controlRing(id).push(level));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);   // applied at the cycle's first sample, as any control SetCv
+  Command queued = level;
+  queued.value = 0.6f;
+  REQUIRE(r.io->controlRing(id).push(queued));   // pushed before the suspension, popped after it
+  CHECK_FALSE(r.io->suspended(id));
+  r.io->setSuspended(id, true);
+  CHECK(r.io->suspended(id));                     // what the plug-in reads before it starts or continues a run
+  CHECK(r.io->suspensions(id) == 1);
+  CHECK_FALSE(r.io->suspended(0));
+  CHECK(r.io->suspensions(0) == 0);
+  Command test = setCv(id, 2, 0.2f);
+  test.flags = kSetCvRaw;                        // the Calibrate page's test level: unflagged, drained as before
+  REQUIRE(r.io->controlRing(id).push(test));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);                     // the 0.6 never lands; the suspension holds the 0.3
+  CHECK(r.at(0, kFrames - 1) == 0.3f);
+  CHECK(r.at(1, 0) == 0.2f);                     // the unflagged level applied, then held
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.3f);
+  r.io->setSuspended(id, false);                 // lifted: a level pushed now lands
+  CHECK_FALSE(r.io->suspended(id));
+  Command after = level;
+  after.value = 0.5f;
+  after.portMask = uint16_t(r.io->suspensions(id));   // stamped after the lift
+  REQUIRE(r.io->controlRing(id).push(after));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+}
+
+TEST_CASE("io core: a calibration level stamped before a suspension lifted before the drain is discarded") {
+  // M3 (Codex round 3): a suspension shorter than an io cycle (an export's or a deactivation's, lifted by the next
+  // real-time block before this thread drains) leaves no flag to see, but the count moved since main stamped the level.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command level = setCv(id, 1, 0.3f);
+  level.flags = kSetCvRaw | kSetCvCalibration;
+  level.portMask = uint16_t(r.io->suspensions(id));
+  REQUIRE(r.io->controlRing(id).push(level));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);
+  Command queued = level;
+  queued.value = 0.6f;
+  queued.portMask = uint16_t(r.io->suspensions(id));   // stamped and queued ...
+  REQUIRE(r.io->controlRing(id).push(queued));
+  r.io->setSuspended(id, true);                        // ... then suspended ...
+  r.io->setSuspended(id, false);                       // ... and lifted before the next drain
+  CHECK_FALSE(r.io->suspended(id));
+  CHECK(r.io->suspensions(id) == 1);
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);                           // the 0.6 never lands
+  CHECK(r.at(0, kFrames - 1) == 0.3f);
+  Command fresh = level;
+  fresh.value = 0.5f;
+  fresh.portMask = uint16_t(r.io->suspensions(id));    // a level stamped after the lift lands
+  REQUIRE(r.io->controlRing(id).push(fresh));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+}
+
 TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instance still owns on the ports that leave it, before the next render") {
   Rig r;
   const uint32_t a = r.io->allocate();

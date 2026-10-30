@@ -72,7 +72,10 @@ ControlRing& IoCore::controlRing(uint32_t id) noexcept {
 void IoCore::setSuspended(uint32_t id, bool on) noexcept {
   // seq_cst: the plug-in's lift-then-recheck against a concurrent deactivation relies on it (suspension_gate.h).
   // The io thread's load stays relaxed: it only needs eventual visibility.
-  if (id != 0) slots_[slotIndex(id)].suspended.store(on, std::memory_order_seq_cst);
+  if (id == 0) return;
+  Slot& s = slots_[slotIndex(id)];
+  if (on) s.suspensions.fetch_add(1, std::memory_order_seq_cst);   // M3: counted first (suspensions())
+  s.suspended.store(on, std::memory_order_seq_cst);
 }
 
 IoCore::Counters IoCore::counters() const noexcept {
@@ -282,6 +285,15 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }   // another timeline
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
+      // A calibration level (M3) never reaches a suspended instance's port: the suspension holds CV levels, so one
+      // applied here would stand through the export or the deactivation. Nor one stamped (portMask) before a
+      // suspension that was lifted before this drain (a suspension shorter than an io cycle, block_assembler.cpp):
+      // the count moved since main stamped it. Both read per level, after its pop: a suspension stored before the
+      // level was pushed is always seen. The run it belongs to is over (the plug-in aborts on every suspension);
+      // every other control command drains as before.
+      if (c.type == CommandType::SetCv && (c.flags & kSetCvCalibration) &&
+          (slot.suspended.load(std::memory_order_relaxed) || c.portMask != uint16_t(slot.suspensions.load(std::memory_order_acquire))))
+        continue;
       if (c.type == CommandType::ClockPorts && slot.configCached) {
         // The render ring's ClockConfig is authoritative (header comment): a claim built before it was sent must
         // not restore the older rate and width.

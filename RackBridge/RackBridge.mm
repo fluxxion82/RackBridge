@@ -1961,9 +1961,16 @@ void* RackBridge::OpenWindow(void* pParent)
   // close the view and create a new one before the queued close in OnMessage runs) gets the old controller
   // released first: its weak references turn nil, so the old view can no longer send detaches (or commands) that
   // would close this new editor. VST3 pairs attached()/removed(), so it never gets here with an editor open. As a
-  // side effect the test level is disarmed on reopen (CloseWindow), as the M2 checklist expects.
+  // side effect the test level is disarmed on reopen (CloseWindow), as the M2 checklist expects. CloseEditor, not
+  // CloseWindow: this entry is already counted and admitted, so the close runs whole even when the AUv2's off-main
+  // disposal sets mRetired meanwhile (CloseWindow would return at its retired check and the assignment below would
+  // leak the old controller with its delegate pointing here). The disposal waits for this entry, so its own abort
+  // and controller hand-off come after.
   if (mEditorOpen.load())
-    CloseWindow();
+    CloseEditor();
+  // Retired during the close: open nothing (the disposal hands off only a controller that is open when it runs).
+  if (mRetired.load())
+    return nullptr;
   // Each instance owns its library: rescan here so a table another instance imported shows up (main thread, before
   // the first snapshot). The filled tables and the remembered load failures go with it, and the settings are
   // rebuilt: a table missing before may be there now (PushRoleSettings reloads by name and pushes only a change).
@@ -2001,9 +2008,16 @@ void RackBridge::CloseWindow()
   const MainEntry entry(mIdleTicks);
   if (mRetired.load())
     return;
+  CloseEditor();
+}
+
+void RackBridge::CloseEditor()
+{
+  if (!mEditorOpen.load())
+    return;
   // Closing the editor ends the calibration panel (design §6): nothing would show the run. Every host's close comes
   // through here: VST3 removed(), the APP's WM_DESTROY, the AUv2's queued close after the view's detach
-  // (kMsgTagEditorDetached, OnMessage), a reopen (OpenWindow) and the destructor on main.
+  // (kMsgTagEditorDetached, OnMessage), the destructor on main (all via CloseWindow) and a reopen (OpenWindow).
   AbortCalibration("", true);
   RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController

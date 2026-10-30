@@ -63,6 +63,10 @@ public:
   int UnserializeState(const IByteChunk& chunk, int startPos) override;
 
 private:
+  // CloseWindow's body for a caller that is already an admitted main entry (counted in mIdleTicks and past its own
+  // mRetired check): CloseWindow and OpenWindow's reopen. No second retired check, so a reopen always releases the
+  // old controller and drops its delegate before it replaces mViewController (the destructor waits for that entry).
+  void CloseEditor();
   // Version 1 (M1): two parameter doubles (rate, pulse width). Version 2: all kNumParams.
   static constexpr uint8_t kStateVersion = 2;
   // The parameter doubles a chunk of this version carries: 2 for version 1, kNumParams for 2, -1 for an unknown one.

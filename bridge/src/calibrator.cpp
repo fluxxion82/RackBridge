@@ -512,6 +512,8 @@ void Calibrator::fineTick() {
 }
 
 void Calibrator::finish() {
+  // The final reference read no window after its last check: the input it was measured on must still be there.
+  if (checkAbort()) return;
   CalibrationInput in;
   in.points = accepted_;
   in.references = references_;
@@ -525,6 +527,7 @@ void Calibrator::finish() {
   if (clipped_) warnings |= kWarnClipping;
   if (r.table.count() < kFewNotes) warnings |= kWarnFewNotes;
   if (source_.overruns() != overrunBase_) warnings |= kWarnOverruns;
+  if (checkAbort()) return;   // lost while the builder ran: no Result
   over_ = true;
   phase_ = CalPhase::Result;
   std::lock_guard<std::mutex> g(mutex_);

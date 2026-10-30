@@ -330,8 +330,12 @@ bool InputCapture::start(const std::string& deviceUid, uint32_t channel, std::st
   Float64 rateNow = 0;
   if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rateNow) != noErr || rateNow != startRate)
     setLost("input sample rate changed");
-  // Nor did a buffer-size change in that window: read the latency once more.
-  latency_.store(inputLatency(dev, stream, startRate), std::memory_order_release);
+  // Nor did a buffer-size change in that window: read the latency once more, on the listeners' serial queue, so a
+  // notification that published a newer value is never overwritten by this read (it runs before or after it).
+  dispatch_sync(l->queue, ^{
+    if (self->startToken_.load(std::memory_order_acquire) != token) return;
+    self->latency_.store(inputLatency(dev, stream, startRate), std::memory_order_release);
+  });
 
   st = AudioDeviceStart(dev, proc_);
   if (st != noErr) return fail(statusText("AudioDeviceStart failed", st));

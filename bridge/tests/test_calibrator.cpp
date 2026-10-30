@@ -486,3 +486,32 @@ TEST_CASE("calibrator: the references bound the drift to the end; one that fails
     CHECK(std::fabs(rig->cal.progress().driftCents) > 1000.0);
   }
 }
+
+TEST_CASE("calibrator: an input lost or changed in rate after the final reference publishes no result") {
+  // Phase B Codex review: finish() follows the final reference without reading a window; the input it was measured
+  // on must still be there, or the run is not trusted. The same run once to the end gives the tick count.
+  int ticks = 0;
+  {
+    auto rig = std::make_unique<Rig>();
+    for (int i = 0; i < 2; ++i) REQUIRE(rig->cal.tick());
+    std::string err;
+    REQUIRE(rig->cal.start(range(-1.0, 3.0), err));
+    for (; ticks < 2000 && rig->cal.tick(); ++ticks) {}
+    REQUIRE(rig->cal.progress().phase == CalPhase::Result);   // the last tick (finish) returned false
+  }
+  for (int variant = 0; variant < 2; ++variant) {
+    CAPTURE(variant);
+    auto rig = std::make_unique<Rig>();
+    for (int i = 0; i < 2; ++i) REQUIRE(rig->cal.tick());
+    std::string err;
+    REQUIRE(rig->cal.start(range(-1.0, 3.0), err));
+    for (int i = 0; i < ticks; ++i) REQUIRE(rig->cal.tick());   // up to and with the final reference
+    REQUIRE(rig->cal.progress().phase == CalPhase::Fine);
+    if (variant == 0) rig->source.lostAfter = rig->clock.now();
+    else rig->source.rate = 44100.0;
+    CHECK_FALSE(rig->cal.tick());   // finish()
+    CHECK(rig->cal.progress().phase == CalPhase::Aborted);
+    CHECK(rig->cal.progress().abort == AbortReason::InputLost);
+    CHECK_FALSE(rig->cal.outcome());
+  }
+}

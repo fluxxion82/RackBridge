@@ -933,6 +933,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.lastCycleOffset = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
   d.commandError = mCommandError;
   bool clockWanted = false;
+  std::array<std::string, VoiceSettings::kMaxVoices> tables{};   // the slots' table names, for tableOutput below
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     // ClockWanted() inline: it takes mStateMutex itself. Claimed() reads mLease (main-only, no mutex).
@@ -950,7 +951,10 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     v.legato = vs.legato;
     v.voices = vs.voices;
     for (size_t i = 0; i < v.slots.size(); ++i)
-      v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table};
+    {
+      v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt};
+      tables[i] = vs.slots[i].table;
+    }
     v.velocityPort = portString(vs.velocityPort);
     v.velocityRange = velocityRangeName(vs.velocityRange);
     v.modPort = portString(vs.modPort);
@@ -1012,6 +1016,15 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.producer.activeVoices = mAssembler.activeVoices();
   d.producer.settingsPushFailures = mSettingsPushFailures.load(std::memory_order_relaxed);
   d.calibrations = mCalibrations.names();
+  // Schema 3: the output each slot's table was measured on (its sidecar; file I/O once per name, outside mStateMutex).
+  for (size_t i = 0; i < tables.size(); ++i)
+    if (!tables[i].empty())
+      if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
+        if (sc->outputPort >= 1 && sc->outputPort <= kEs8Outs)   // 0: the sidecar names no output
+          d.instance.voice.slots[i].tableOutput = "es8.out" + std::to_string(sc->outputPort);
+  if (st.calibration)   // any instance's run in this process (Task 8): the other Voice rows' caption
+    d.calibration.holder = plugin::SnapshotData::Calibration::Holder{st.calibration->instanceId, st.calibration->voice,
+                                                                      st.calibration->label};
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
   {
@@ -1043,6 +1056,17 @@ void RackBridge::OnMain(std::function<void()> fn)
     if (lifeline->alive)
       fn();
   });
+}
+
+const CalibrationSidecar* RackBridge::SidecarOf(const std::string& name)
+{
+  auto it = mSidecars.find(name);
+  if (it == mSidecars.end())
+  {
+    std::string err;   // "no sidecar" for an imported table; any other error reads the same: no curve
+    it = mSidecars.emplace(name, mCalibrations.sidecar(name, err)).first;
+  }
+  return it->second ? &*it->second : nullptr;
 }
 
 void RackBridge::PushSnapshot()
@@ -1321,6 +1345,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
       return "rescanCalibrations: " + err;   // the previous listing stays (calibration_library.h)
     mTables.clear();
     mTableErrors.clear();
+    mSidecars.clear();
     mSettingsDirty = true;
     mPortsDirty.store(true);
   }
@@ -1583,6 +1608,7 @@ void* RackBridge::OpenWindow(void* pParent)
   mCalibrations.rescan();
   mTables.clear();
   mTableErrors.clear();
+  mSidecars.clear();
   mSettingsDirty = true;
   PLATFORM_VIEW* platformParent = (PLATFORM_VIEW*) pParent;
   auto* vc = [[RackBridgeViewController alloc] initWithEditorDelegateAndBundleID: this : GetBundleID()];

@@ -90,6 +90,9 @@ private:
   // mod, cv1-8), whatever the active role; nullptr for any other id.
   std::optional<rackbridge::PortId>* PortSlot(const std::string& signal);
   void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
+  // Main: the table's sidecar, read once and cached in mSidecars (cleared wherever mTables is); nullptr for an
+  // imported table, a missing one or one whose sidecar does not parse.
+  const rackbridge::CalibrationSidecar* SidecarOf(const std::string& name);
 
   // ---- shared between threads ----
   std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
@@ -134,6 +137,7 @@ private:
   // The calibration library (names for the snapshot; tables for the Voice role). Each instance owns its own and
   // rescans it when the editor opens, so another instance's import shows up.
   rackbridge::bridge::CalibrationLibrary mCalibrations{rackbridge::bridge::CalibrationLibrary::defaultDir()};
+  std::map<std::string, std::optional<rackbridge::CalibrationSidecar>> mSidecars;   // SidecarOf's cache (main)
   SteadyClock::time_point mLastPortsPush{};
   SteadyClock::time_point mLastSnapshotPush{};
   SteadyClock::time_point mLastStatusPoll{};

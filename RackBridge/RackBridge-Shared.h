@@ -20,7 +20,7 @@ static const NSInteger kNumParams = 13;
 
 static const NSInteger kNoCtrlTag = -1;
 
-// Message tags of the UI <-> plug-in bridge. Every payload is UTF-8 JSON: a snapshot carries "schema":2, a
+// Message tags of the UI <-> plug-in bridge. Every payload is UTF-8 JSON: a snapshot carries "schema":3, a
 // command "schema":1 (the command set grows without a schema change).
 // UI -> plug-in
 // kMsgTagCommand's "cmd" and its keys (RackBridge.mm HandleCommand; a refused command shows as the snapshot's
@@ -34,6 +34,6 @@ static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a f
 // other close call); VST3 and the APP ignore it (RackBridge::OnMessage).
 static const NSInteger kMsgTagEditorDetached = 12;
 // plug-in -> UI
-static const NSInteger kMsgTagSnapshot = 20;         // {"schema":2, ...}: instance state + bridge status + port table (snapshot_json.h)
+static const NSInteger kMsgTagSnapshot = 20;         // {"schema":3, ...}: instance state + bridge status + port table (snapshot_json.h)
 
 #endif /* RackBridge_Shared_h */

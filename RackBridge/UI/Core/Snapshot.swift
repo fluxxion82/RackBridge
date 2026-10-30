@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 2), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 3), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 2
+  static let supportedSchema = 3
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).
@@ -40,10 +40,13 @@ struct Snapshot: Codable, Equatable {
   var test: TestLevel? = nil
   /// The calibration library's table names, sorted.
   var calibrations: [String] = []
+  /// Schema 3: the calibration panel, the process's run holder and the selected library table.
+  var calibration = CalibrationStatus()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, commandError, instance
     case portErrors, bridge, config, ports, devices, producer, test, calibrations
+    case calibration
   }
 
   /// Decodes one `kMsgTagSnapshot` payload.
@@ -146,9 +149,12 @@ struct VoiceSlot: Codable, Equatable {
   var gatePort: String? = nil
   /// A calibration library name; "" = Linear 1 V/oct.
   var table: String = ""
+  /// The port the table was measured on (its sidecar's output, "es8.out3"); nil for Linear, an imported table or a
+  /// sidecar that names none.
+  var tableOutput: String? = nil
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case pitchPort, gatePort, table
+    case pitchPort, gatePort, table, tableOutput
   }
 }
 
@@ -461,6 +467,7 @@ extension Snapshot {
     producer = c.lenient(.producer, ProducerStatus())
     test = (try? c.decodeIfPresent(TestLevel.self, forKey: .test)) ?? nil
     calibrations = c.lenient(.calibrations, LenientArray<String>.empty).values
+    calibration = c.lenient(.calibration, CalibrationStatus())
   }
 }
 
@@ -540,6 +547,7 @@ extension VoiceSlot {
     pitchPort = c.lenientOptionalString(.pitchPort)
     gatePort = c.lenientOptionalString(.gatePort)
     table = c.lenientString(.table, table)
+    tableOutput = c.lenientOptionalString(.tableOutput)
   }
 }
 
@@ -666,5 +674,284 @@ extension PortOwner {
     label = c.lenientString(.label)
     role = c.lenientString(.role)
     signal = c.lenientString(.signal)
+  }
+}
+
+// MARK: - Schema 3: calibration
+
+/// The calibration panel's phase (`calPhaseName`); `unknown` for a name this editor does not know.
+enum CalibrationPhase: String, Codable, Equatable {
+  case idle, listen, scout, fine, result, aborted, unknown
+
+  init(from decoder: Decoder) throws {
+    let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+    self = CalibrationPhase(rawValue: raw) ?? .unknown
+  }
+}
+
+/// One point of a calibration curve: volts on the pitch output, cents against Linear 1 V/oct at A4. JSON `[v, c]`.
+struct CurvePoint: Codable, Equatable {
+  var volts: Double
+  var cents: Double
+
+  init(volts: Double, cents: Double) {
+    self.volts = volts
+    self.cents = cents
+  }
+
+  init(from decoder: Decoder) throws {
+    var c = try decoder.unkeyedContainer()
+    let v = try c.decode(Double.self)
+    let ct = try c.decode(Double.self)
+    guard v.isFinite, ct.isFinite else {
+      throw DecodingError.dataCorruptedError(in: c, debugDescription: "a curve point is not two finite numbers")
+    }
+    volts = v
+    cents = ct
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.unkeyedContainer()
+    try c.encode(volts)
+    try c.encode(cents)
+  }
+}
+
+/// An input device the panel can listen on (`InputCapture::inputs()`).
+struct InputDevice: Codable, Equatable {
+  var device: String = ""
+  var uid: String = ""
+  /// One name per input channel ("In 13" where the device names none).
+  var channels: [String] = []
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case device, uid, channels
+  }
+}
+
+/// The chosen input while the plug-in captures it.
+struct ListenStatus: Codable, Equatable {
+  var uid: String = ""
+  /// 1-based.
+  var channel: Int = 1
+  /// RMS of the last 200 ms window, fraction of full scale.
+  var level: Double = 0
+  /// Per input channel of the device since the last snapshot, fraction of full scale; -1 = not metered.
+  var peaks: [Double] = []
+  var hz: Double = 0
+  var clarity: Double = 0
+  /// "silent", "steady", "unsteady" or "clipping".
+  var state: String = "silent"
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case uid, channel, level, peaks, hz, clarity, state
+  }
+}
+
+/// The sweep's progress, from the scout's first step on.
+struct SweepStatus: Codable, Equatable {
+  var step: Int = 0
+  var of: Int = 0
+  var volts: Double = 0
+  var hz: Double = 0
+  var points: [CurvePoint] = []
+  /// Cents, the last reference against the first.
+  var drift: Double = 0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case step, of, volts, hz, points, drift
+  }
+}
+
+/// A note the table leaves absent, and why.
+struct AbsentNoteStatus: Codable, Equatable {
+  var note: Int = 0
+  /// "octaveJump", "unstable", "silent", "unsteady" or "nonMonotonic".
+  var reason: String = ""
+  var volts: Double = 0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case note, reason, volts
+  }
+}
+
+/// A finished run, before Save.
+struct CalibrationResultStatus: Codable, Equatable {
+  var firstNote: Int = -1
+  var lastNote: Int = -1
+  var worstCents: Double = 0
+  var driftCents: Double = 0
+  var trackedLo: Double = 0
+  var trackedHi: Double = 0
+  var absent: [AbsentNoteStatus] = []
+  /// "drift", "clipping", "fewNotes", "overruns".
+  var warnings: [String] = []
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case firstNote, lastNote, worstCents, driftCents, trackedLo, trackedHi, absent, warnings
+  }
+}
+
+/// The instance that holds the process's one calibration run.
+struct CalibrationHolder: Codable, Equatable {
+  var instanceId: Int = 0
+  var voice: Int = 0
+  var label: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case instanceId, voice, label
+  }
+}
+
+/// The table selected in the Calibrate page's library list (`selectCalibration`).
+struct LibraryTableStatus: Codable, Equatable {
+  var name: String = ""
+  /// No sidecar: the curve and summary fields keep their defaults.
+  var imported: Bool = true
+  var outputPort: String? = nil
+  var date: String = ""
+  var a4: Double = 440
+  var trackedLo: Double = 0
+  var trackedHi: Double = 0
+  var driftCents: Double = 0
+  var worstCents: Double = 0
+  var absent: Int = 0
+  var warnings: [String] = []
+  var points: [CurvePoint] = []
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case name, imported, outputPort, date, a4, trackedLo, trackedHi, driftCents, worstCents, absent, warnings, points
+  }
+}
+
+/// `calibration`: always an object; `voice` nil while the panel is closed.
+struct CalibrationStatus: Codable, Equatable {
+  var voice: Int? = nil
+  var phase: CalibrationPhase = .idle
+  /// The microphone prompt is up.
+  var asking: Bool = false
+  var inputs: [InputDevice] = []
+  var listen: ListenStatus? = nil
+  var sweep: SweepStatus? = nil
+  var result: CalibrationResultStatus? = nil
+  /// A code: permissionDenied, captureFailed, noSignal, unsteady, notTracking, drifting, overruns, inputLost,
+  /// sinkFailed, tooFewNotes, unsupportedRate, driftReference, cancelled, deviceRestarted, bridgeStopped, portLost,
+  /// voicesChanged, roleChanged, renderedOffline, suspended, stateLoaded.
+  var error: String? = nil
+  var errorDetail: String? = nil
+  var holder: CalibrationHolder? = nil
+  var library: LibraryTableStatus? = nil
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case voice, phase, asking, inputs, listen, sweep, result, error, errorDetail, holder, library
+  }
+}
+
+extension CalibrationStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    if let v = c.strictInt(.voice), (1...VoiceSettings.maxVoices).contains(v) { voice = v }
+    phase = c.lenient(.phase, CalibrationPhase.idle)
+    asking = c.lenientBool(.asking, false)
+    inputs = c.lenient(.inputs, LenientArray<InputDevice>.empty).values
+    listen = (try? c.decodeIfPresent(ListenStatus.self, forKey: .listen)) ?? nil
+    sweep = (try? c.decodeIfPresent(SweepStatus.self, forKey: .sweep)) ?? nil
+    result = (try? c.decodeIfPresent(CalibrationResultStatus.self, forKey: .result)) ?? nil
+    error = c.lenientOptionalString(.error)
+    errorDetail = c.lenientOptionalString(.errorDetail)
+    holder = (try? c.decodeIfPresent(CalibrationHolder.self, forKey: .holder)) ?? nil
+    library = (try? c.decodeIfPresent(LibraryTableStatus.self, forKey: .library)) ?? nil
+  }
+}
+
+extension InputDevice {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    device = c.lenientString(.device)
+    uid = c.lenientString(.uid)
+    channels = c.lenient(.channels, LenientArray<String>.empty).values
+  }
+}
+
+extension ListenStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    uid = c.lenientString(.uid)
+    channel = max(1, c.lenientInt(.channel, channel))
+    level = c.lenientDouble(.level)
+    peaks = c.lenient(.peaks, LenientDoubles()).values.map { $0 ?? -1 }
+    hz = c.lenientDouble(.hz)
+    clarity = c.lenientDouble(.clarity)
+    state = c.lenientString(.state, state)
+  }
+}
+
+extension SweepStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    step = c.lenientInt(.step)
+    of = c.lenientInt(.of)
+    volts = c.lenientDouble(.volts)
+    hz = c.lenientDouble(.hz)
+    points = c.lenient(.points, LenientArray<CurvePoint>.empty).values
+    drift = c.lenientDouble(.drift)
+  }
+}
+
+extension AbsentNoteStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    note = c.lenientInt(.note)
+    reason = c.lenientString(.reason)
+    volts = c.lenientDouble(.volts)
+  }
+}
+
+extension CalibrationResultStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    firstNote = c.lenientInt(.firstNote, firstNote)
+    lastNote = c.lenientInt(.lastNote, lastNote)
+    worstCents = c.lenientDouble(.worstCents)
+    driftCents = c.lenientDouble(.driftCents)
+    trackedLo = c.lenientDouble(.trackedLo)
+    trackedHi = c.lenientDouble(.trackedHi)
+    absent = c.lenient(.absent, LenientArray<AbsentNoteStatus>.empty).values
+    warnings = c.lenient(.warnings, LenientArray<String>.empty).values
+  }
+}
+
+extension CalibrationHolder {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    instanceId = c.lenientInt(.instanceId)
+    voice = c.lenientInt(.voice)
+    label = c.lenientString(.label)
+  }
+}
+
+extension LibraryTableStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    name = c.lenientString(.name)
+    imported = c.lenientBool(.imported, true)
+    outputPort = c.lenientOptionalString(.outputPort)
+    date = c.lenientString(.date)
+    a4 = c.lenientDouble(.a4, a4)
+    trackedLo = c.lenientDouble(.trackedLo)
+    trackedHi = c.lenientDouble(.trackedHi)
+    driftCents = c.lenientDouble(.driftCents)
+    worstCents = c.lenientDouble(.worstCents)
+    absent = c.lenientInt(.absent)
+    warnings = c.lenient(.warnings, LenientArray<String>.empty).values
+    points = c.lenient(.points, LenientArray<CurvePoint>.empty).values
   }
 }

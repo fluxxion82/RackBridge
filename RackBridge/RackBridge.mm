@@ -209,8 +209,8 @@ const char* claimError(ClaimResult r)
   return "?";
 }
 
-// A main-thread entry the destructor waits for (OnIdle, OnMessage): counted in `n` for its whole span, the count
-// raised before the caller reads mRetired (both seq_cst; the destructor stores the flag, then waits for the count:
+// A main-thread entry the destructor waits for (OnIdle, OnMessage, OpenWindow, CloseWindow, OnUIOpen): counted in
+// `n` for its whole span, the count raised before the caller reads mRetired (both seq_cst; the destructor stores the flag, then waits for the count:
 // mInFlight's pattern), so an entry either finishes before the destructor retires the calibration or sees the flag
 // and touches nothing else.
 struct MainEntry
@@ -278,8 +278,9 @@ RackBridge::~RackBridge()
     CloseWindow();   // on main this also ends a calibration panel (AbortCalibration)
   // The calibration retires before any member is destroyed and before iPlug2's base destructor stops the timer
   // (IPlugAPIBase.cpp:48), in this order (M3 design §7):
-  //  1. mRetired, then the wait for mIdleTicks (bounded, below): an OnIdle tick and an editor message (OnMessage:
-  //     every command, snapshot request and detach) count themselves before they read the flag (both seq_cst), so
+  //  1. mRetired, then the wait for mIdleTicks (bounded, below): an OnIdle tick, an editor message (OnMessage:
+  //     every command, snapshot request and detach) and an open or close (OpenWindow, its reopen's CloseWindow
+  //     included, CloseWindow, OnUIOpen) count themselves before they read the flag (both seq_cst), so
   //     one in flight is counted and finishes first, and a later one finds the flag and touches nothing but the two
   //     atomics. VST3 and the APP destroy the plug-in on main, where the timer fires and the editor sends too, so
   //     nothing of either can be running and the wait returns at once; the AUv2's off-main disposal
@@ -1946,6 +1947,13 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
 
 void* RackBridge::OpenWindow(void* pParent)
 {
+  // Counted for the whole call (mIdleTicks, as OnMessage): a reopen ends the panel through CloseWindow ->
+  // AbortCalibration, and the AUv2's off-main disposal runs its own abort on the host's thread. Counted before the
+  // flag is read, so the destructor waits for this open to finish, or this open sees the flag and opens nothing (no
+  // view for a plug-in being disposed of).
+  const MainEntry entry(mIdleTicks);
+  if (mRetired.load())
+    return nullptr;
   // A host that asks for a second view while one is open (an AU host may re-query kAudioUnitProperty_CocoaUI, or
   // close the view and create a new one before the queued close in OnMessage runs) gets the old controller
   // released first: its weak references turn nil, so the old view can no longer send detaches (or commands) that
@@ -1983,6 +1991,12 @@ void RackBridge::CloseWindow()
   // Idempotent: the paths that close the editor (VST3 removed(), the APP's WM_DESTROY, the AUv2 detach queued in
   // OnMessage, the destructor) may meet one that already did; the first releases the controller, the others return.
   if (!mEditorOpen.load())
+    return;
+  // Counted like every main entry that reaches the calibration (OnIdle, OnMessage, OpenWindow, OnUIOpen). The
+  // destructor's own close on main comes before mRetired; after the flag, an AUv2 close (the queued one) leaves the
+  // editor to the destructor, which hands the controller to the main queue.
+  const MainEntry entry(mIdleTicks);
+  if (mRetired.load())
     return;
   // Closing the editor ends the calibration panel (design §6): nothing would show the run. Every host's close comes
   // through here: VST3 removed(), the APP's WM_DESTROY, the AUv2's queued close after the view's detach

@@ -40,7 +40,7 @@ final class EditorCoreCalibrationTests: XCTestCase {
     XCTAssertEqual(c.openCalibration(voice: 1, now: t0), [], "not a Voice")
     c = core(open(.listen))
     XCTAssertEqual(c.openCalibration(voice: 1, now: t0), [], "already open for voice 1")
-    c = core(open(.aborted, listen: nil))
+    c = core { s in self.open(.aborted, listen: nil)(&s); s.calibration.error = "cancelled" }
     XCTAssertEqual(c.openCalibration(voice: 1, now: t0), [.send(.openCalibration(voice: 1))], "start over")
     var empty = EditorCore()
     XCTAssertEqual(empty.openCalibration(voice: 1, now: t0), [], "no snapshot")
@@ -141,11 +141,52 @@ final class EditorCoreCalibrationTests: XCTestCase {
     var c = core(open(.listen))
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "nope", channel: 1), now: t0), [], "no such device")
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "es8", channel: 3), now: t0), [], "the device has two channels")
-    c = core { s in self.open(.aborted, listen: nil)(&s) }
+    c = core { s in self.open(.aborted, listen: nil)(&s); s.calibration.error = "cancelled" }
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "es8", channel: 3), now: t0).count, 1,
                    "an aborted panel's inputs are listed again at the plug-in")
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "", channel: 1), now: t0), [])
     XCTAssertEqual(c.setListenInput(ListenInput(uid: "es8", channel: 257), now: t0), [])
+  }
+
+  /// On an aborted panel HandleCommand's re-listen runs TakeCalibration, which applies openRefusal (the voice button's
+  /// checks), and the calibrator's own abort shows as "aborted" without a reason until the plug-in's hop has run.
+  func testAnAbortedPanelListensAgainOnlyWhereTheVoiceButtonAllows() {
+    let es8 = ListenInput(uid: "es8", channel: 1)
+    func aborted(_ edit: @escaping (inout Snapshot) -> Void) -> EditorCore {
+      core { s in self.open(.aborted, listen: nil)(&s); s.calibration.error = "bridgeStopped"; edit(&s) }
+    }
+    var c = aborted { _ in }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [.send(.setListenInput(uid: "es8", channel: 1))])
+    c = aborted { $0.bridge.state = .stopped }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "bridge stopped")
+    c = aborted { $0.instance.role = "cv" }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "not a Voice")
+    c = aborted { $0.instance.voice.slots[0].pitchPort = nil }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "no pitch port")
+    c = aborted { $0.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Lead") }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "another instance holds the run")
+    c = aborted { $0.calibration.holder = CalibrationHolder(instanceId: 4, voice: 1, label: "Bass") }
+    XCTAssertEqual(c.setListenInput(es8, now: t0).count, 1, "our own hold")
+    c = aborted { $0.calibration.error = nil }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "the calibrator's abort, before the plug-in's hop")
+    c = core { s in self.open(.unknown, listen: nil)(&s) }
+    XCTAssertEqual(c.setListenInput(es8, now: t0), [], "an unknown phase")
+  }
+
+  /// The silence is the listened input's: moving to another input starts the second again.
+  func testTheSilenceTimerRestartsWithTheInput() throws {
+    var s = Snapshot()
+    open(.listen)(&s)
+    s.calibration.listen?.state = "silent"
+    var c = EditorCore()
+    _ = c.receive(try JSONEncoder().encode(s), now: t0)
+    _ = c.receive(try JSONEncoder().encode(s), now: t0.addingTimeInterval(2))
+    XCTAssertEqual(c.silentSince, t0)
+    s.calibration.listen?.channel = 2
+    _ = c.receive(try JSONEncoder().encode(s), now: t0.addingTimeInterval(2.2))
+    XCTAssertEqual(c.silentSince, t0.addingTimeInterval(2.2), "another channel: silent for 0 s")
+    _ = c.receive(try JSONEncoder().encode(s), now: t0.addingTimeInterval(2.4))
+    XCTAssertEqual(c.silentSince, t0.addingTimeInterval(2.2))
   }
 
   /// HandleCommand refuses setListenInput on a held panel with an accepted sweep, whose phase still reads listen.

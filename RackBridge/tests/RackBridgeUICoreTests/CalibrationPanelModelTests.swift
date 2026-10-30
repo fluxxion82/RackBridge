@@ -154,6 +154,51 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(CalibrationText.error("somethingNew", detail: nil, voice: 1, port: "p", input: "x"), "somethingNew")
   }
 
+  /// HandleCommand's re-listen on an aborted panel runs TakeCalibration, which applies openRefusal: Start listening
+  /// needs `VoiceCalibration.button` enabled, and says why when it is not.
+  func testAnAbortedPanelListensOnlyWhereTheVoiceButtonAllows() {
+    func model(_ edit: (inout Snapshot) -> Void) -> CalibrationPanelModel {
+      var s = snapshot(phase: .aborted, error: "portLost")
+      edit(&s)
+      return CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0)
+    }
+    let ok = model { _ in }
+    XCTAssertTrue(ok.listenEnabled(for: ok.defaultInput))
+    XCTAssertNil(ok.listenCaption)
+    let stopped = model { $0.bridge.state = .stopped }
+    XCTAssertFalse(stopped.listenEnabled(for: stopped.defaultInput))
+    XCTAssertEqual(stopped.listenCaption, "bridge stopped")
+    let role = model { $0.instance.role = "cv" }
+    XCTAssertFalse(role.listenEnabled(for: role.defaultInput))
+    XCTAssertEqual(role.listenCaption, "the role is not Voice")
+    let noPitch = model { $0.instance.voice.slots[0].pitchPort = nil }
+    XCTAssertFalse(noPitch.listenEnabled(for: noPitch.defaultInput))
+    XCTAssertEqual(noPitch.listenCaption, "set a pitch port first")
+    let claim = model { $0.portErrors["pitch1"] = "taken by CV (cv1)" }
+    XCTAssertFalse(claim.listenEnabled(for: claim.defaultInput))
+    let foreign = model { $0.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Lead") }
+    XCTAssertFalse(foreign.listenEnabled(for: foreign.defaultInput))
+    XCTAssertEqual(foreign.listenCaption, "voice 2 of 'Lead' is calibrating")
+    let ours = model { $0.calibration.holder = CalibrationHolder(instanceId: 4, voice: 1, label: "Bass") }
+    XCTAssertTrue(ours.listenEnabled(for: ours.defaultInput), "our own hold")
+    // The caption belongs to the aborted panel's Start listening only.
+    var s = snapshot(phase: .listen, listen: listening("steady"))
+    s.bridge.state = .stopped
+    XCTAssertNil(CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0).listenCaption)
+  }
+
+  /// A snapshot can show the calibrator's own abort ("aborted", no reason) before the plug-in's hop has run; the
+  /// plug-in still refuses a listen then ("a sweep is running or waiting to be saved"). Likewise a phase the editor
+  /// does not know.
+  func testAPanelNotYetAbortedByThePlugInDoesNotListen() {
+    let transient = CalibrationPanelModel(snapshot: snapshot(phase: .aborted), lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(transient.stage, .aborted)
+    XCTAssertFalse(transient.listenEnabled(for: transient.defaultInput))
+    XCTAssertNil(transient.listenCaption)
+    let unknown = CalibrationPanelModel(snapshot: snapshot(phase: .unknown), lastUsed: nil, silentFor: 0)
+    XCTAssertFalse(unknown.listenEnabled(for: unknown.defaultInput))
+  }
+
   func testTheSweep() {
     let points = [CurvePoint(volts: -4, cents: -12.5), CurvePoint(volts: 0.25, cents: 4)]
     let m = CalibrationPanelModel(

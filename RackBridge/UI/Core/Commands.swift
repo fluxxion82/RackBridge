@@ -36,8 +36,9 @@ enum EditorCommand: Equatable {
   case startCalibration(name: String, a4: Double, lo: Double, hi: Double)
   /// Ends a sweep (the plug-in releases the voice and shows the panel aborted, "cancelled").
   case cancelCalibration
-  /// Saves the result under the started name; `use` also picks it as the voice's table.
-  case saveCalibration(use: Bool)
+  /// Saves the result under the started name, or under `name` (the plug-in checks it as Start's: a Save refused with
+  /// "name in use" is retried under another); `use` also picks it as the voice's table.
+  case saveCalibration(use: Bool, name: String? = nil)
   /// Closes the panel (Discard, leaving the page); ends any run.
   case closeCalibration
   /// The library table whose curve the Calibrate page shows; nil shows none.
@@ -143,7 +144,9 @@ enum EditorCommand: Equatable {
       o["lo"] = lo.isFinite ? lo : CalibrationSettings.defaultLo
       o["hi"] = hi.isFinite ? hi : CalibrationSettings.defaultHi
     case .cancelCalibration, .closeCalibration: break
-    case .saveCalibration(let use): o["use"] = use
+    case .saveCalibration(let use, let name):
+      o["use"] = use
+      if let name { o["name"] = name }
     case .selectCalibration(let name): o["name"] = name.map { $0 as Any } ?? NSNull()
     }
     return o

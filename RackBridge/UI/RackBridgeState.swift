@@ -185,7 +185,7 @@ final class RackBridgeState: ObservableObject {
     update { $0.startCalibration(name: name, a4: a4, lo: lo, hi: hi, now: now()) }
   }
   func cancelCalibration() { update { $0.cancelCalibration(now: now()) } }
-  func saveCalibration(use: Bool) { update { $0.saveCalibration(use: use, now: now()) } }
+  func saveCalibration(use: Bool, name: String? = nil) { update { $0.saveCalibration(use: use, name: name, now: now()) } }
   func closeCalibration() { update { $0.closeCalibration(now: now()) } }
   func selectCalibration(_ name: String?) { update { $0.selectCalibration(name, now: now()) } }
 

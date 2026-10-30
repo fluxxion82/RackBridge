@@ -129,15 +129,34 @@ inline std::optional<StartArgs> parseStart(const nlohmann::json& j, std::string&
   return StartArgs{j["name"].get<std::string>(), *a4, *lo, *hi};
 }
 
-// saveCalibration {use: boolean}
-inline std::optional<bool> parseSave(const nlohmann::json& j, std::string& error)
+struct SaveArgs
+{
+  bool use{false};
+  std::optional<std::string> name;   // absent (or null): the name Start was given
+};
+
+// saveCalibration {use: boolean, name?: string or null}. A name replaces the one Start was given (a Save refused with
+// "name in use", when an import or another instance took the name since Start, is retried under another); its rules
+// (CalibrationLibrary::validName, not already listed) are the plug-in's next checks, as for startCalibration.
+inline std::optional<SaveArgs> parseSave(const nlohmann::json& j, std::string& error)
 {
   if (!j.contains("use") || !j["use"].is_boolean())
   {
     error = "saveCalibration: \"use\" must be a boolean";
     return std::nullopt;
   }
-  return j["use"].get<bool>();
+  SaveArgs a;
+  a.use = j["use"].get<bool>();
+  if (j.contains("name") && !j["name"].is_null())
+  {
+    if (!j["name"].is_string())
+    {
+      error = "saveCalibration: \"name\" must be a string or null";
+      return std::nullopt;
+    }
+    a.name = j["name"].get<std::string>();
+  }
+  return a;
 }
 
 // selectCalibration {name: string or null}. Outer nullopt: refused; inner nullopt: nothing selected.
@@ -181,6 +200,10 @@ struct OpenFacts
   bool pitchClaimed{false};      // Claimed("pitch<voice>") is an ES-8 output
   int sweepingVoice{0};          // this instance's sweep in scout or fine: its voice; 0 otherwise
   std::optional<Hold> holder;    // Bridge::status().calibration
+  // OnIdle has caught up: no ports pass pending (mPortsDirty) and the bridge's generation is the one it last handled.
+  // Otherwise that pass (another voice's port edited, an AU state load) or the new generation's branch would end
+  // the run it finds on its next tick (voicesChanged, deviceRestarted) right after Calibrate.
+  bool settled{true};
 };
 
 // "" when openCalibration may go ahead, else the reason (HandleCommand prefixes "openCalibration: "). The checks
@@ -205,6 +228,8 @@ inline std::string openRefusal(const OpenFacts& f)
     return "voice " + std::to_string(f.sweepingVoice) + " is calibrating";
   if (f.holder && f.holder->instanceId != f.instanceId)
     return holderText(f.holder->voice, f.holder->label);
+  if (!f.settled)
+    return "the ports are being updated; try again";
   return {};
 }
 
@@ -243,7 +268,7 @@ inline bool voicePortSignal(const std::string& signal)
     return true;
   for (const std::string prefix : {"pitch", "gate"})
     if (signal.size() == prefix.size() + 1 && signal.compare(0, prefix.size(), prefix) == 0 && signal.back() >= '1' &&
-        signal.back() <= '4')
+        signal.back() < '1' + VoiceSettings::kMaxVoices)   // PortSlot's limit
       return true;
   return false;
 }

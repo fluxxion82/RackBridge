@@ -281,10 +281,12 @@ struct EditorCore: Equatable {
     return send(.cancelCalibration, now: now)
   }
 
-  /// Saves the result; nothing unless one is shown.
-  mutating func saveCalibration(use: Bool, now: Date) -> [Effect] {
+  /// Saves the result, under `name` when given (after a Save refused with "name in use"); nothing unless one is
+  /// shown, or when `name` breaks the library's rules or is listed already (`CalibrationSettings`).
+  mutating func saveCalibration(use: Bool, name: String? = nil, now: Date) -> [Effect] {
     guard let s = snapshot, s.calibration.phase == .result, s.calibration.result != nil else { return [] }
-    return send(.saveCalibration(use: use), now: now)
+    if let name, !CalibrationSettings.validName(name) || s.calibrations.contains(name) { return [] }
+    return send(.saveCalibration(use: use, name: name), now: now)
   }
 
   /// Closes the panel (Discard, Close, leaving the Calibrate page); nothing while it is closed.

@@ -1541,6 +1541,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
       return err;
     if (mCal.held && !ValidateCalibration(true))   // a state load or a restart since the last tick ends the run
       return "startCalibration: " + mCal.error;
+    // The prompt is up (a status that went back to not determined while a listen ran, e.g. a TCC reset): the answer
+    // restarts the listen (StartListening) or ends the run, and no sweep may start on a capture the grant may not cover.
+    if (mCal.asking)
+      return "startCalibration: waiting for the microphone permission";
     if (!mCal.held || !mCalibrator || mCal.aborted || mCal.outcome || mCalibrator->progress().phase != bridge::CalPhase::Listen)
       return "startCalibration: not listening";
     // Signal validity, as the editor's Start: a steady tone, or a clipping one (the calibrator reads clipping only
@@ -1574,7 +1578,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // Design §5, §7: Cancel ends the run through the one abort path: the run's queued levels are invalidated, the
     // worker stops at once (the sink returns within a millisecond), the capture stops, the mute clears (the voice
     // plays again), the hold goes back. The panel stays open, aborted with "cancelled"; Start listening takes the hold
-    // and the mute again (setListenInput).
+    // and the mute again (setListenInput). A run something ended since the last tick (a state load, a restart, an
+    // export) ends with that reason, not "cancelled".
+    if (mCal.held && !ValidateCalibration(true))
+      return "cancelCalibration: " + mCal.error;
     if (!CalibrationSweeping())
       return "cancelCalibration: no sweep is running";
     AbortCalibration(bridge::abortReasonName(bridge::AbortReason::Cancelled), false);
@@ -1582,8 +1589,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
   else if (cmd == "saveCalibration")
   {
     std::string err;
-    const std::optional<bool> use = plugin::cal::parseSave(j, err);
-    if (!use)
+    const std::optional<plugin::cal::SaveArgs> a = plugin::cal::parseSave(j, err);
+    if (!a)
       return err;
     if (!mCal.outcome || !mCal.held)
       return "saveCalibration: no result to save";
@@ -1594,6 +1601,18 @@ std::string RackBridge::HandleCommand(const std::string& text)
     const bridge::CalibrationOutcome& o = *mCal.outcome;
     if (!o.result.ok)
       return "saveCalibration: " + o.result.error;
+    // The name Start was given, or another one (startCalibration's rules): an import or another instance's save may
+    // have taken the name since Start ("name in use"); the result stays on screen and is saved under a new name.
+    std::string name = mCal.name;
+    if (a->name && *a->name != name)
+    {
+      if (!bridge::CalibrationLibrary::validName(*a->name))
+        return "saveCalibration: invalid table name";
+      const std::vector<std::string> names = mCalibrations.names();
+      if (std::find(names.begin(), names.end(), *a->name) != names.end())
+        return "saveCalibration: a table named \"" + *a->name + "\" exists";
+      name = *a->name;
+    }
     CalibrationSidecar sc = sidecarFrom(o.result, mCal.request.a4, mCal.request.lo, mCal.request.hi);
     const std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -1612,7 +1631,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // it) lands wholly before the commit (the check fails, nothing is placed) or wholly after it (it loads over a
     // result that was valid when it was saved). Main-thread changes cannot interleave: this is main.
     bridge::CalibrationLibrary::PreparedSave prepared;
-    if (!mCalibrations.prepare(mCal.name, o.result.table, sc, prepared, err))
+    if (!mCalibrations.prepare(name, o.result.table, sc, prepared, err))
       return "saveCalibration: " + err;   // nothing written; the result stays on screen
     bool stale = false;
     bool placed = false;
@@ -1628,8 +1647,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
       if (!stale)
       {
         placed = mCalibrations.commit(prepared, err);
-        if (placed && *use)
-          mState.voice.slots[size_t(mCal.voice - 1)].table = mCal.name;   // the voice plays it once the mute clears
+        if (placed && a->use)
+          mState.voice.slots[size_t(mCal.voice - 1)].table = name;   // the voice plays it once the mute clears
       }
     }
     if (stale)
@@ -1647,7 +1666,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mTables.clear();
     mTableErrors.clear();
     mSidecars.clear();
-    mShownTable = mCal.name;
+    mShownTable = name;
     mPortsDirty.store(true);
     AbortCalibration("", true);
   }
@@ -2193,6 +2212,7 @@ void RackBridge::RequestMicrophoneThenListen(const std::string& uid, int channel
   }
   mCal.asking = true;
   mCal.error.clear();
+  mCal.errorDetail.clear();
   const uint64_t session = mCal.session;
   const std::shared_ptr<Lifeline> lifeline = mLifeline;
   const std::string device = uid;   // copied into the blocks (ARC is off; a C++ object in a block is copied with it)
@@ -2312,6 +2332,10 @@ std::string RackBridge::TakeCalibration(int voice)
   }
   f.active = mGate.active() && !b.suspended(id);   // deactivated, bypassed, or an offline render's suspension not yet lifted
   f.sweepingVoice = CalibrationSweeping() ? mCal.voice : 0;
+  // OnIdle has caught up with every edit and generation: a run opened before a pending ports pass (another voice's
+  // port edited, an AU state load) or a generation OnIdle has not handled yet would end on the next tick
+  // (voicesChanged, deviceRestarted) right after Calibrate. Refused instead; the pass is at most a tick away.
+  f.settled = !mPortsDirty.load() && b.generation() == mSeenGeneration;
   if (std::string refusal = plugin::cal::openRefusal(f); !refusal.empty())
     return refusal;
   AbortCalibration("", true);   // a panel already open (listening, an unsaved result, aborted) closes
@@ -2349,7 +2373,7 @@ void RackBridge::StartListening(const std::string& uid, int channel)
   // calibration level of the slot still on the control ring is dropped at its pop (its invalidation stamp is now
   // stale), before the worker is joined and before the new run's first level is stamped (it carries the new count).
   b.invalidateCalibrationLevels(mInstanceId.load());
-  mCalWorker.stop();   // the previous input's listen loop, or the cancelled sweep
+  mCalWorker.stop();   // the previous listen loop (setListenInput refuses a held panel with an accepted sweep)
   mCalibrator.reset();
   mCalSource.reset();
   mCalSink.reset();

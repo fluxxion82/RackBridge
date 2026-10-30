@@ -42,6 +42,11 @@ TEST_CASE("calibration commands: payloads") {
   CHECK_FALSE(parseListen(parse(R"({"deviceUID":"x","channel":0})"), e));
   CHECK(e == "setListenInput: \"channel\" must be an integer 1-256");
   CHECK_FALSE(parseListen(parse(R"({"deviceUID":"x","channel":257})"), e));
+  e.clear();
+  CHECK_FALSE(parseListen(parse(R"({"deviceUID":"x"})"), e));
+  CHECK(e == "setListenInput: \"channel\" must be an integer 1-256");
+  CHECK_FALSE(parseListen(parse(R"({"deviceUID":5,"channel":1})"), e));
+  CHECK(e == "setListenInput: \"deviceUID\" must be a non-empty string");
 
   const auto s = parseStart(parse(R"({"name":"VCO","a4":442,"lo":-3.5,"hi":6})"), e);
   REQUIRE(s);
@@ -55,10 +60,24 @@ TEST_CASE("calibration commands: payloads") {
   CHECK(e == "startCalibration: \"a4\", \"lo\" and \"hi\" must be finite numbers");
   CHECK_FALSE(parseStart(parse(R"({"name":"VCO","a4":440,"lo":-4})"), e));
 
-  CHECK(parseSave(parse(R"({"use":true})"), e) == true);
-  CHECK(parseSave(parse(R"({"use":false})"), e) == false);
+  const auto saved = parseSave(parse(R"({"use":true})"), e);
+  REQUIRE(saved);
+  CHECK(saved->use);
+  CHECK_FALSE(saved->name);   // the name Start was given
+  const auto renamed = parseSave(parse(R"({"use":false,"name":"VCO 2"})"), e);
+  REQUIRE(renamed);
+  CHECK_FALSE(renamed->use);
+  CHECK(renamed->name == "VCO 2");
+  const auto nulled = parseSave(parse(R"({"use":true,"name":null})"), e);
+  REQUIRE(nulled);
+  CHECK_FALSE(nulled->name);
   CHECK_FALSE(parseSave(parse(R"({"use":1})"), e));
   CHECK(e == "saveCalibration: \"use\" must be a boolean");
+  e.clear();
+  CHECK_FALSE(parseSave(parse(R"({"use":"true"})"), e));
+  CHECK(e == "saveCalibration: \"use\" must be a boolean");
+  CHECK_FALSE(parseSave(parse(R"({"use":true,"name":5})"), e));
+  CHECK(e == "saveCalibration: \"name\" must be a string or null");
 
   const auto none = parseSelect(parse(R"({"name":null})"), e);
   REQUIRE(none);
@@ -68,10 +87,60 @@ TEST_CASE("calibration commands: payloads") {
   CHECK(**named == "A");
   CHECK_FALSE(parseSelect(parse(R"({})"), e));
   CHECK(e == "selectCalibration: \"name\" must be a string or null");
+  e.clear();
+  CHECK_FALSE(parseSelect(parse(R"({"name":5})"), e));
+  CHECK(e == "selectCalibration: \"name\" must be a string or null");
+
+  // A payload that is not an object (HandleCommand parses any JSON value): refused, never thrown.
+  for (const char* notObject : {"[]", "null", "3", R"("voice")"}) {
+    const json j = parse(notObject);
+    CHECK_FALSE(parseOpen(j, e));
+    CHECK_FALSE(parseListen(j, e));
+    CHECK_FALSE(parseStart(j, e));
+    CHECK_FALSE(parseSave(j, e));
+    CHECK_FALSE(parseSelect(j, e));
+  }
 }
 
 TEST_CASE("calibration commands: openCalibration's refusals, first failing check first") {
   CHECK(openRefusal(ready()) == "");
+  {
+    // Every check failing at once, then cleared one at a time in order: each step shows the next check's text (the
+    // editor's captions, VoiceCalibration.button, follow this order).
+    OpenFacts f;
+    f.noDevice = true;
+    f.instanceId = 0;
+    f.voiceRole = false;
+    f.voices = 1;
+    f.voice = 2;
+    f.bridgeRunning = false;
+    f.active = false;
+    f.pitchClaimed = false;
+    f.sweepingVoice = 2;
+    f.holder = Hold{9, 3, "Bass"};
+    f.settled = false;
+    CHECK(openRefusal(f) == "device disabled");
+    f.noDevice = false;
+    CHECK(openRefusal(f) == "no instance slot");
+    f.instanceId = 4;
+    CHECK(openRefusal(f) == "the role is not Voice");
+    f.voiceRole = true;
+    CHECK(openRefusal(f) == "voice 2 is not active");
+    f.voices = 2;
+    CHECK(openRefusal(f) == "bridge stopped");
+    f.bridgeRunning = true;
+    CHECK(openRefusal(f) == "the instance is deactivated, bypassed or rendering offline");
+    f.active = true;
+    CHECK(openRefusal(f) == "set a pitch port first");
+    f.pitchClaimed = true;
+    CHECK(openRefusal(f) == "voice 2 is calibrating");   // the swept voice itself (Task 13's caption agrees)
+    f.sweepingVoice = 0;
+    CHECK(openRefusal(f) == "voice 3 of 'Bass' is calibrating");
+    f.holder.reset();
+    CHECK(openRefusal(f) == "the ports are being updated; try again");   // OnIdle's pass or generation pending
+    f.settled = true;
+    CHECK(openRefusal(f) == "");
+  }
   OpenFacts f = ready();
   f.noDevice = true;
   f.instanceId = 0;

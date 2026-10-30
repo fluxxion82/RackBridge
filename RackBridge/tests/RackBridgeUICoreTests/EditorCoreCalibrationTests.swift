@@ -90,6 +90,10 @@ final class EditorCoreCalibrationTests: XCTestCase {
     c = core(open(.result, listen: nil))
     XCTAssertEqual(c.saveCalibration(use: true, now: t0), [.send(.saveCalibration(use: true))])
     XCTAssertEqual(c.saveCalibration(use: false, now: t0), [.send(.saveCalibration(use: false))])
+    // A Save refused with "name in use" is retried under another name; the library's rules still apply.
+    XCTAssertEqual(c.saveCalibration(use: true, name: "VCO 2", now: t0), [.send(.saveCalibration(use: true, name: "VCO 2"))])
+    XCTAssertEqual(c.saveCalibration(use: true, name: "Old", now: t0), [], "the name exists")
+    XCTAssertEqual(c.saveCalibration(use: true, name: ".hidden", now: t0), [], "not a valid name")
     XCTAssertEqual(c.closeCalibration(now: t0), [.send(.closeCalibration)])
     c = core { _ in }
     XCTAssertEqual(c.closeCalibration(now: t0), [], "closed already")

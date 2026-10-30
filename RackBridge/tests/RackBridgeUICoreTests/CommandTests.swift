@@ -46,6 +46,8 @@ final class CommandTests: XCTestCase {
                    #"{"a4":440,"cmd":"startCalibration","hi":7.5,"lo":-4,"name":"x","schema":1}"#)
     XCTAssertEqual(text(.cancelCalibration), #"{"cmd":"cancelCalibration","schema":1}"#)
     XCTAssertEqual(text(.saveCalibration(use: true)), #"{"cmd":"saveCalibration","schema":1,"use":true}"#)
+    XCTAssertEqual(text(.saveCalibration(use: false, name: "VCO 2")),
+                   #"{"cmd":"saveCalibration","name":"VCO 2","schema":1,"use":false}"#)
     XCTAssertEqual(text(.closeCalibration), #"{"cmd":"closeCalibration","schema":1}"#)
     XCTAssertEqual(text(.selectCalibration("A")), #"{"cmd":"selectCalibration","name":"A","schema":1}"#)
     XCTAssertEqual(text(.selectCalibration(nil)), #"{"cmd":"selectCalibration","name":null,"schema":1}"#)

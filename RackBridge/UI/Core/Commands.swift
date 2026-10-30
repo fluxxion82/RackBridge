@@ -26,6 +26,22 @@ enum EditorCommand: Equatable {
   case importCalibration(path: String, name: String)
   case deleteCalibration(String)
   case rescanCalibrations
+  /// M3: opens the calibration panel for voice 1...4 (the plug-in takes the run's hold and mutes the voice).
+  case openCalibration(voice: Int)
+  /// The input the panel listens on; the first one asks for the microphone permission. On an aborted panel the
+  /// plug-in takes the hold and the mute again first.
+  case setListenInput(uid: String, channel: Int)
+  /// Starts the sweep; the plug-in refuses an invalid or existing name, A4 outside 415–466, a range under 2 V, and
+  /// anything but a steady (or clipping) tone.
+  case startCalibration(name: String, a4: Double, lo: Double, hi: Double)
+  /// Ends a sweep (the plug-in releases the voice and shows the panel aborted, "cancelled").
+  case cancelCalibration
+  /// Saves the result under the started name; `use` also picks it as the voice's table.
+  case saveCalibration(use: Bool)
+  /// Closes the panel (Discard, leaving the page); ends any run.
+  case closeCalibration
+  /// The library table whose curve the Calibrate page shows; nil shows none.
+  case selectCalibration(String?)
 
   var name: String {
     switch self {
@@ -44,6 +60,13 @@ enum EditorCommand: Equatable {
     case .importCalibration: return "importCalibration"
     case .deleteCalibration: return "deleteCalibration"
     case .rescanCalibrations: return "rescanCalibrations"
+    case .openCalibration: return "openCalibration"
+    case .setListenInput: return "setListenInput"
+    case .startCalibration: return "startCalibration"
+    case .cancelCalibration: return "cancelCalibration"
+    case .saveCalibration: return "saveCalibration"
+    case .closeCalibration: return "closeCalibration"
+    case .selectCalibration: return "selectCalibration"
     }
   }
 
@@ -53,7 +76,8 @@ enum EditorCommand: Equatable {
     switch self {
     case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim: return true
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
-         .deleteCalibration, .rescanCalibrations: return false
+         .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
+         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration: return false
     }
   }
 
@@ -66,7 +90,8 @@ enum EditorCommand: Equatable {
     case .restart: return "Restarting audio…"
     case .setOutputTrim: return "Applying the output trim…"
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
-         .deleteCalibration, .rescanCalibrations: return ""
+         .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
+         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration: return ""
     }
   }
 
@@ -108,6 +133,18 @@ enum EditorCommand: Equatable {
       o["name"] = name
     case .deleteCalibration(let name): o["name"] = name
     case .rescanCalibrations: break
+    case .openCalibration(let voice): o["voice"] = voice
+    case .setListenInput(let uid, let channel):
+      o["deviceUID"] = uid
+      o["channel"] = channel
+    case .startCalibration(let name, let a4, let lo, let hi):
+      o["name"] = name
+      o["a4"] = a4.isFinite ? a4 : CalibrationSettings.defaultA4   // finite: JSONSerialization raises on NaN
+      o["lo"] = lo.isFinite ? lo : CalibrationSettings.defaultLo
+      o["hi"] = hi.isFinite ? hi : CalibrationSettings.defaultHi
+    case .cancelCalibration, .closeCalibration: break
+    case .saveCalibration(let use): o["use"] = use
+    case .selectCalibration(let name): o["name"] = name.map { $0 as Any } ?? NSNull()
     }
     return o
   }

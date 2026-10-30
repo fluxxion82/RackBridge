@@ -49,6 +49,15 @@ struct EditorCore: Equatable {
   var trimDraft: Double? {
     didSet { if let t = trimDraft { trimDraft = TrimMs.clamped(t) } }
   }
+  /// When the calibration panel's listen state turned silent, while it stays silent; nil otherwise. The panel says
+  /// "No signal on …" after a second of it (design §8), not at the first silent 200 ms window.
+  private(set) var silentSince: Date?
+  /// `startCalibration` went out for this panel and no snapshot shows the sweep (or the panel gone) yet. The plug-in
+  /// refuses `setListenInput` on a held panel with an accepted sweep; a refused Start would leave this set, so it
+  /// lapses after `startPendingWindow`.
+  private(set) var startPending = false
+  private var startSentAt: Date?
+  static let startPendingWindow: TimeInterval = 2
   private var lastSerial = 0
 
   init() {}
@@ -61,13 +70,24 @@ struct EditorCore: Equatable {
 
   // MARK: - From the plug-in
 
-  /// A `kMsgTagSnapshot` payload.
-  mutating func receive(_ data: Data) -> [Effect] {
+  /// A `kMsgTagSnapshot` payload, arrived at `now` (the silence timer; callers that do not look at it may leave it).
+  mutating func receive(_ data: Data, now: Date = .distantPast) -> [Effect] {
     var effects: [Effect] = []
     do {
       let s = try Snapshot.decode(data)
       if s != snapshot { snapshot = s }
       decodeError = nil
+      if s.calibration.phase == .listen, s.calibration.listen?.state == "silent" {
+        if silentSince == nil { silentSince = now }
+      } else {
+        silentSince = nil
+      }
+      if startPending {
+        // The sweep shows (scout, fine, an end) or the panel went: the window closed. Still listening: a refused
+        // Start (or one the calibrator has not begun) until the window lapses.
+        if s.calibration.voice == nil || s.calibration.phase != .listen { startPending = false }
+        else if let sent = startSentAt, now.timeIntervalSince(sent) > Self.startPendingWindow { startPending = false }
+      }
     } catch {
       let text = (error as? SnapshotError)?.description ?? "the snapshot could not be read: \(error)"
       if text != decodeError { effects.append(.log("RackBridge editor: \(text)")) }
@@ -207,6 +227,77 @@ struct EditorCore: Equatable {
     let v = TrimMs.clamped(t)
     if let s = snapshot, TrimMs.clamped(s.config.trimMs) == v { return [] }
     return send(.setTrimMs(v), now: now)
+  }
+
+  // MARK: - Calibration (M3)
+
+  /// Opens the panel for `voice`; nothing without a snapshot, when `VoiceCalibration.button` is disabled (the
+  /// plug-in's `openRefusal`: not a Voice, voice not active, bridge stopped, no claimed pitch port, any voice
+  /// sweeping, another instance holding the run), or when the panel is already open for that voice (and not
+  /// aborted: an aborted panel opens again).
+  mutating func openCalibration(voice: Int, now: Date) -> [Effect] {
+    guard let s = snapshot, VoiceCalibration.button(s, voice: voice).enabled else { return [] }
+    if s.calibration.voice == voice, s.calibration.phase != .aborted { return [] }
+    startPending = false
+    return send(.openCalibration(voice: voice), now: now)
+  }
+
+  /// Listens on `input`; nothing while the panel is closed, the prompt is up, a sweep runs or a result waits, a
+  /// sweep was accepted and has not begun (`startPending`), the input is not one the panel lists (`listenRefusal`;
+  /// an aborted panel lists them again at the plug-in, so it is not checked), or when the panel already listens
+  /// there without an error. An aborted panel listens again (the plug-in takes the hold and the mute again).
+  mutating func setListenInput(_ input: ListenInput, now: Date) -> [Effect] {
+    guard let s = snapshot, s.calibration.voice != nil, !s.calibration.asking, !startPending,
+          [.idle, .listen, .aborted].contains(s.calibration.phase),
+          !input.uid.isEmpty, (1...CalibrationSettings.maxChannel).contains(input.channel) else { return [] }
+    if s.calibration.phase != .aborted {
+      guard let d = s.calibration.inputs.first(where: { $0.uid == input.uid }), input.channel <= d.channels.count
+      else { return [] }
+    }
+    if s.calibration.phase == .listen, s.calibration.error == nil, let l = s.calibration.listen,
+       l.uid == input.uid, l.channel == input.channel { return [] }
+    return send(.setListenInput(uid: input.uid, channel: input.channel), now: now)
+  }
+
+  /// Starts the sweep; nothing unless the panel listens to a steady (or clipping: design §8) tone and no Start is
+  /// pending, or the settings have a problem (`CalibrationSettings.problem`).
+  mutating func startCalibration(name: String, a4: Double, lo: Double, hi: Double, now: Date) -> [Effect] {
+    guard let s = snapshot, s.calibration.phase == .listen, !startPending,
+          let state = s.calibration.listen?.state, state == "steady" || state == "clipping",
+          CalibrationSettings.problem(name: name, a4: a4, lo: lo, hi: hi, library: s.calibrations) == nil
+    else { return [] }
+    let effects = send(.startCalibration(name: name, a4: a4, lo: CalibrationSettings.clampedVolts(lo),
+                                         hi: CalibrationSettings.clampedVolts(hi)), now: now)
+    if !effects.isEmpty {
+      startPending = true
+      startSentAt = now
+    }
+    return effects
+  }
+
+  /// Ends a sweep; nothing unless one runs (scout or fine).
+  mutating func cancelCalibration(now: Date) -> [Effect] {
+    guard let s = snapshot, [.scout, .fine].contains(s.calibration.phase) else { return [] }
+    return send(.cancelCalibration, now: now)
+  }
+
+  /// Saves the result; nothing unless one is shown.
+  mutating func saveCalibration(use: Bool, now: Date) -> [Effect] {
+    guard let s = snapshot, s.calibration.phase == .result, s.calibration.result != nil else { return [] }
+    return send(.saveCalibration(use: use), now: now)
+  }
+
+  /// Closes the panel (Discard, Close, leaving the Calibrate page); nothing while it is closed.
+  mutating func closeCalibration(now: Date) -> [Effect] {
+    guard let s = snapshot, s.calibration.voice != nil else { return [] }
+    startPending = false
+    return send(.closeCalibration, now: now)
+  }
+
+  /// Shows a library table's curve; nothing when the snapshot already shows that one (or none, for nil).
+  mutating func selectCalibration(_ name: String?, now: Date) -> [Effect] {
+    guard let s = snapshot, s.calibration.library?.name != name else { return [] }
+    return send(.selectCalibration(name), now: now)
   }
 
   /// Clears the label draft and returns the `setLabel` it calls for, if any.

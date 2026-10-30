@@ -37,6 +37,18 @@ final class CommandTests: XCTestCase {
                    #"{"cmd":"importCalibration","name":"A","path":"\/tmp\/a.txt","schema":1}"#)
     XCTAssertEqual(text(.deleteCalibration("A")), #"{"cmd":"deleteCalibration","name":"A","schema":1}"#)
     XCTAssertEqual(text(.rescanCalibrations), #"{"cmd":"rescanCalibrations","schema":1}"#)
+    XCTAssertEqual(text(.openCalibration(voice: 2)), #"{"cmd":"openCalibration","schema":1,"voice":2}"#)
+    XCTAssertEqual(text(.setListenInput(uid: "AppleUSBAudioEngine:Focusrite:1", channel: 13)),
+                   #"{"channel":13,"cmd":"setListenInput","deviceUID":"AppleUSBAudioEngine:Focusrite:1","schema":1}"#)
+    XCTAssertEqual(text(.startCalibration(name: "VCO-6 green", a4: 440, lo: -4, hi: 7.5)),
+                   #"{"a4":440,"cmd":"startCalibration","hi":7.5,"lo":-4,"name":"VCO-6 green","schema":1}"#)
+    XCTAssertEqual(text(.startCalibration(name: "x", a4: .nan, lo: .infinity, hi: -.infinity)),
+                   #"{"a4":440,"cmd":"startCalibration","hi":7.5,"lo":-4,"name":"x","schema":1}"#)
+    XCTAssertEqual(text(.cancelCalibration), #"{"cmd":"cancelCalibration","schema":1}"#)
+    XCTAssertEqual(text(.saveCalibration(use: true)), #"{"cmd":"saveCalibration","schema":1,"use":true}"#)
+    XCTAssertEqual(text(.closeCalibration), #"{"cmd":"closeCalibration","schema":1}"#)
+    XCTAssertEqual(text(.selectCalibration("A")), #"{"cmd":"selectCalibration","name":"A","schema":1}"#)
+    XCTAssertEqual(text(.selectCalibration(nil)), #"{"cmd":"selectCalibration","name":null,"schema":1}"#)
   }
 
   func testWhichCommandsRestartAudio() {
@@ -53,6 +65,8 @@ final class CommandTests: XCTestCase {
       .setRole("voice"), .setVoice(mode: "poly", legato: nil, voices: nil, velocityRange: nil, modSource: nil),
       .setTable(voice: 1, name: ""), .setCvSlot(slot: 1, range: "pm5", slewMs: nil), .testLevel(out: 1, volts: 5),
       .importCalibration(path: "/tmp/a.txt", name: "A"), .deleteCalibration("A"), .rescanCalibrations,
+      .openCalibration(voice: 1), .setListenInput(uid: "x", channel: 1), .startCalibration(name: "x", a4: 440, lo: -4, hi: 7.5),
+      .cancelCalibration, .saveCalibration(use: false), .closeCalibration, .selectCalibration(nil),
     ]
     for cmd in plain {
       XCTAssertFalse(cmd.restartsAudio, cmd.name)

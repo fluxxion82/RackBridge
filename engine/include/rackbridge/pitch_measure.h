@@ -19,10 +19,15 @@
 //  2. The window's mean is subtracted (what the high-pass left of a slow drift). rms is of that signal; peak is the
 //     caller's: the raw window's max |sample| (DcBlocker::process returns it).
 //  3. Gates: a NaN or infinite sample in the window -> Unsteady (rms 0). rms under -50 dBFS -> Silent. peak over
-//     -0.5 dBFS sets clipped (still measured). The ceiling, kMaxHzFraction = 0.3 x the rate (13.2 kHz at 44.1 kHz):
-//     a lag-1 normalised autocorrelation under cos(2 pi 0.3) (the energy sits above it) -> Unsteady, and so is a
-//     high-band dip under 1 / 0.3 samples (step 4). Under ~3.3 samples a period the integer-lag autocorrelation is
-//     biased and the fine stage would climb onto aliased maxima: a confident wrong pitch, never reported.
+//     -0.5 dBFS sets clipped (still measured). The ceiling, kMaxHzFraction = 0.3 x the rate (13.2 kHz at 44.1 kHz),
+//     is on the fundamental, judged over the whole window: under 10 % of the window's energy below the ceiling (a
+//     63-tap low-pass with its half-power point there) -> Unsteady, since a fundamental under it would put energy
+//     there; harmonics above it do not count (a 9.8 kHz 10 % pulse at 44.1 kHz is measured). A high-band dip under
+//     1 / 0.3 samples (step 4) -> Unsteady unless over half the energy is below the ceiling, when it is a band-limited
+//     edge's ripple (an 8 Hz saw's edge inside the 10.7 ms integration window) and the band is searched again from
+//     1 / 0.3 samples. A period found under 1 / 0.3 samples by any band -> Unsteady. Under ~3.3 samples a period the
+//     integer-lag autocorrelation is biased and the fine stage would climb onto aliased maxima (or a longer lag the
+//     tone nearly repeats at): a confident wrong pitch, never reported.
 //  4. Coarse period, YIN (cumulative mean normalised difference d'), first dip under 0.15, in three bands:
 //     lags 1..128 samples on a 2x upsampled copy (half-sample lags, so a 4 kHz pulse still dips), lags up to 1024
 //     at the full rate, longer lags (to 1/8 Hz, or half the window) on a 4x decimated copy refined at the full

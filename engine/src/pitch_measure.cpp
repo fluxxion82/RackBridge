@@ -18,6 +18,9 @@ constexpr int kLowWindow = 8192;          // 171 ms (2048 decimated samples)
 constexpr int kDecimation = 4;
 constexpr int kHalfTaps = 24;          // the half-sample interpolator has 2 * kHalfTaps taps
 constexpr double kLagMargin = 1.05;    // search 5 % past 1 / kMinHz so an 8 Hz dip is not on the edge
+constexpr int kCeilingHalfTaps = 31;   // the ceiling's low-pass has 63 taps
+constexpr double kMinBelowCeiling = 0.1;   // under this fraction of the energy below the ceiling: no fundamental there
+constexpr double kShortDipBelowCeiling = 0.5;   // a dip under 1 / 0.3 samples is ripple only over this fraction
 
 // The half-sample interpolator: a Blackman-windowed sinc, y(i + 0.5) = sum_k h[k] (y[i - k] + y[i + 1 + k]).
 std::array<float, kHalfTaps> halfSampleTaps() {
@@ -32,6 +35,26 @@ std::array<float, kHalfTaps> halfSampleTaps() {
   }
   std::array<float, kHalfTaps> out{};
   for (int k = 0; k < kHalfTaps; ++k) out[size_t(k)] = float(h[size_t(k)] / sum);
+  return out;
+}
+
+// The ceiling's low-pass: a Blackman-windowed sinc with its half-power point at kMaxHzFraction x the rate (2 *
+// kCeilingHalfTaps + 1 taps, unit gain at DC). Power gain 0.25 at 0.3 x the rate, under 0.07 from 0.31, under 0.001
+// from 0.33; over 0.96 up to 0.27 (12 kHz at 44.1 kHz).
+std::array<float, 2 * kCeilingHalfTaps + 1> ceilingTaps() {
+  constexpr int n = 2 * kCeilingHalfTaps + 1;
+  std::array<double, n> h{};
+  double sum = 0;
+  for (int k = 0; k < n; ++k) {
+    const double x = k - kCeilingHalfTaps;
+    const double fc = PitchMeasure::kMaxHzFraction;
+    const double sinc = x == 0.0 ? 2.0 * fc : std::sin(2.0 * kPi * fc * x) / (kPi * x);
+    const double w = 0.42 - 0.5 * std::cos(2.0 * kPi * k / (n - 1)) + 0.08 * std::cos(4.0 * kPi * k / (n - 1));
+    h[size_t(k)] = sinc * w;
+    sum += h[size_t(k)];
+  }
+  std::array<float, n> out{};
+  for (int k = 0; k < n; ++k) out[size_t(k)] = float(h[size_t(k)] / sum);
   return out;
 }
 
@@ -51,6 +74,32 @@ float sumSqDiff(const float* a, const float* b, int n) {
     r += t * t;
   }
   return r;
+}
+
+// The fraction of the window's energy below the ceiling (the ceiling's low-pass over the whole window, against the
+// same samples unfiltered). y: n samples, mean removed; energy: their prefix sums of squares. A periodic tone has
+// its fundamental below the ceiling only if some of its energy is there.
+double belowCeilingFraction(const float* y, const double* energy, size_t n) {
+  static const std::array<float, 2 * kCeilingHalfTaps + 1> h = ceilingTaps();
+  constexpr size_t taps = 2 * kCeilingHalfTaps + 1;
+  if (n <= taps) return 1.0;
+  const size_t outputs = n - taps + 1;   // output i is centred on y[i + kCeilingHalfTaps]
+  constexpr size_t kBlock = 256;
+  float out[kBlock];
+  double low = 0.0;
+  for (size_t i0 = 0; i0 < outputs; i0 += kBlock) {
+    const size_t m = std::min(kBlock, outputs - i0);
+    std::fill(out, out + m, 0.f);
+    for (size_t k = 0; k < taps; ++k) {   // tap-major: the inner loop vectorises without a reduction
+      const float hk = h[k];
+      const float* src = y + i0 + k;
+      for (size_t j = 0; j < m; ++j) out[j] += hk * src[j];
+    }
+    static const float zeros[kBlock] = {};
+    low += double(sumSqDiff(out, zeros, int(m)));
+  }
+  const double all = energy[outputs + kCeilingHalfTaps] - energy[kCeilingHalfTaps];
+  return all > 0.0 ? low / all : 1.0;
 }
 
 // Dot product in double (float products are exact in double): the fine stage compares autocorrelation values
@@ -249,10 +298,13 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
     r.failure = PitchFailure::Silent;
     return r;
   }
-  // The ceiling (kMaxHzFraction): a window whose lag-1 autocorrelation is under cos(2 pi 0.3) has its energy above
-  // 0.3 x the rate, where the fine stage cannot follow (it climbs onto aliased maxima of the integer-lag
-  // autocorrelation). Refused, never measured.
-  if (normalisedAc(N, 1) < std::cos(2.0 * kPi * kMaxHzFraction)) {
+  // The ceiling (kMaxHzFraction), on the evidence of the whole window: a tone whose fundamental is under 0.3 x the
+  // rate has energy there. Under 10 % of the energy below the ceiling, the fundamental is above it, where the fine
+  // stage cannot follow (it climbs onto aliased maxima of the integer-lag autocorrelation, or a longer lag the tone
+  // nearly repeats at): refused, never measured. A harmonic above the ceiling does not count against a fundamental
+  // under it (a 9.8 kHz 10 % pulse at 44.1 kHz has its stronger second harmonic at 0.44 x the rate).
+  const double below = belowCeilingFraction(y_.data(), energy_.data(), N);
+  if (below < kMinBelowCeiling) {
     r.failure = PitchFailure::Unsteady;
     return r;
   }
@@ -303,11 +355,18 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
     }
     Dip high = yinBand(up_.data(), 2 * highWindow, 2, lagHi);
     if (high.found && high.tau / 2.0 < 1.0 / kMaxHzFraction) {
-      // A dip under 1 / 0.3 samples: a tone above the ceiling. Never fall through to a longer lag the tone merely
-      // nearly repeats at (a sine at 0.4 x the rate nearly repeats after 51 periods).
-      r.failure = PitchFailure::Unsteady;
-      r.clarity = std::clamp(1.0 - high.dprime, 0.0, 1.0);
-      return r;
+      if (below < kShortDipBelowCeiling) {
+        // A dip under 1 / 0.3 samples and most of the energy near or above the ceiling: a tone above it. Never fall
+        // through to a longer lag the tone merely nearly repeats at (0.31 x the rate repeats exactly after 100
+        // samples, 31 periods).
+        r.failure = PitchFailure::Unsteady;
+        r.clarity = std::clamp(1.0 - high.dprime, 0.0, 1.0);
+        return r;
+      }
+      // Most of the energy is well below the ceiling, so the short dip is not the window's period: the ripple next to
+      // a band-limited edge inside the 10.7 ms integration window (an 8.75 Hz saw starting on its edge). The band is
+      // searched again from 1 / 0.3 samples up.
+      high = yinBand(up_.data(), 2 * highWindow, int(std::ceil(2.0 / kMaxHzFraction)), lagHi);
     }
     done = consider(high, high.tau / 2.0);
   }
@@ -345,9 +404,15 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
       done = consider(low, low.tau);
     }
   }
+  // A fundamental reported above the ceiling is refused too, whichever band found it.
+  const auto ceiling = [&](double period) { return rate / period <= kMaxHzFraction * rate; };
   if (fineP) {
     r.clarity = std::clamp(1.0 - confirmed.dprime, 0.0, 1.0);
-    r.hz = rate / *fineP;
+    if (ceiling(*fineP)) {
+      r.hz = rate / *fineP;
+      return r;
+    }
+    r.failure = PitchFailure::Unsteady;
     return r;
   }
   r.clarity = std::clamp(1.0 - deepest.dprime, 0.0, 1.0);
@@ -355,7 +420,7 @@ PitchResult PitchMeasure::measure(const float* y, size_t n, double rate, double 
   // the fine stage; a dip under the threshold that the fine stage refused is Unsteady.
   if (!anyFound && r.clarity >= kMinClarity && deepestPeriod >= 1.0) {
     const std::optional<double> f = fine(N, deepestPeriod);
-    if (f && std::fabs(deepestPeriod / *f - 1.0) <= kMaxDisagreement) {
+    if (f && std::fabs(deepestPeriod / *f - 1.0) <= kMaxDisagreement && ceiling(*f)) {
       r.hz = rate / *f;
       return r;
     }

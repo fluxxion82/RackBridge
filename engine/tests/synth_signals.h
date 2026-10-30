@@ -3,6 +3,7 @@
 // Every tone is band-limited the way a converter delivers it: additive harmonics below 0.4 x the sample rate,
 // at most kMaxHarmonics of them (a naive saw aliases, and no ADC produces one). Amplitudes are fractions of full
 // scale (1.0 = 10 V on an ES-8 input).
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -89,6 +90,47 @@ inline double waveAt(Shape shape, double cycles, double hz, double rate, int cap
   }
   return 0.0;
 }
+
+// One period of a sine, saw, square or 10 % pulse whose harmonics reach `cutoff` x the rate with no cap on their
+// count (a converter passes up to about 0.45 x the rate): tabulated at 4 points per period of the highest harmonic
+// and read with linear interpolation, so a low saw's thousands of harmonics cost one table, not a sum per sample.
+// The interpolation error repeats with the period: it moves the harmonics' levels a little, never the pitch.
+class PeriodTable {
+public:
+  PeriodTable(Shape shape, double hz, double rate, double cutoff) {
+    harmonics_ = int(std::floor(cutoff * rate / hz));
+    if (harmonics_ < 1) harmonics_ = 1;
+    const size_t m = std::max(size_t(1024), size_t(4) * size_t(harmonics_));
+    t_.resize(m + 1);
+    for (size_t i = 0; i <= m; ++i) {
+      const double phase = 2.0 * kPi * double(i % m) / double(m);
+      switch (shape) {
+        case Shape::Saw: t_[i] = sawAt(phase, harmonics_); break;
+        case Shape::Square: t_[i] = squareAt(phase, harmonics_); break;
+        case Shape::Pulse10: t_[i] = pulse10At(phase, harmonics_); break;
+        default: t_[i] = std::sin(phase); break;
+      }
+    }
+  }
+  int harmonics() const { return harmonics_; }
+  // n samples at hz (the table's own), peak amplitude amp, starting at startCycles of the period.
+  std::vector<float> render(double hz, double rate, size_t n, double amp, double startCycles = 0.0) const {
+    std::vector<float> out(n);
+    const double m = double(t_.size() - 1);
+    for (size_t i = 0; i < n; ++i) {
+      const double cycles = startCycles + hz * double(i) / rate;
+      const double x = (cycles - std::floor(cycles)) * m;
+      const size_t k = std::min(size_t(x), t_.size() - 2);
+      const double frac = x - double(k);
+      out[i] = float(amp * (t_[k] + frac * (t_[k + 1] - t_[k])));
+    }
+    return out;
+  }
+
+private:
+  int harmonics_{1};
+  std::vector<double> t_;
+};
 
 // A small deterministic generator (xorshift32) for the noise and the jitter.
 struct Rng {

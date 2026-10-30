@@ -140,6 +140,64 @@ TEST_CASE("pitch measure: a tone above 0.3 x the rate is never a pitch; 10 kHz a
   }
 }
 
+namespace {
+// The calibrator's path over a pre-rendered stream: the DcBlocker over a 100 ms pre-roll, then one window.
+PitchResult measureStream(PitchMeasure& pm, std::vector<float> x, double hz, double rate, double expectedHz = 0.0) {
+  DcBlocker dc;
+  dc.reset(rate);
+  const size_t pre = dc.preRollSamples(), n = PitchMeasure::windowFor(hz, rate);
+  REQUIRE(x.size() >= pre + n);
+  dc.process(x.data(), x.data(), pre);
+  const float peak = dc.process(x.data() + pre, x.data() + pre, n);
+  return pm.measure(x.data() + pre, n, rate, peak, expectedHz);
+}
+}  // namespace
+
+TEST_CASE("pitch measure: harmonic-rich tones from 2 to 10 kHz, harmonics up to 0.45 x the rate, at four phases") {
+  // A harmonic above the ceiling is not a fundamental above it: a 9.8 kHz 10 % pulse at 44.1 kHz has its second
+  // harmonic (0.44 x the rate) about as strong as its fundamental, and it was refused (9.45 to 9.92 kHz).
+  PitchMeasure pm;
+  for (const double rate : {44100.0, 48000.0})
+    for (const synth::Shape shape : {synth::Shape::Pulse10, synth::Shape::Saw, synth::Shape::Square})
+      for (const double hz : {2000.0, 4186.0, 6500.0, 8000.0, 9450.0, 9742.0, 9800.0, 9920.0, 10000.0}) {
+        const synth::PeriodTable table(shape, hz, rate, 0.45);
+        for (const double phase : {0.0, 0.25, 0.5, 0.75}) {
+          CAPTURE(rate);
+          CAPTURE(synth::shapeName(shape));
+          CAPTURE(hz);
+          CAPTURE(phase);
+          const size_t n = size_t(0.1 * rate) + PitchMeasure::windowFor(hz, rate);
+          const PitchResult r = measureStream(pm, table.render(hz, rate, n, 0.5, phase), hz, rate);
+          REQUIRE(r.ok());
+          CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
+        }
+      }
+}
+
+TEST_CASE("pitch measure: low saws and pulses from 8 to 12 Hz with every harmonic up to 0.4 x the rate, at four phases") {
+  // A band-limited edge rings at about 0.4 x the rate; when it falls inside the high band's 10.7 ms integration window
+  // (an 8.75 Hz saw starting half a period in) that ripple dips under a period of 1 / 0.3 samples. It is not the
+  // window's period and must not refuse the tone.
+  PitchMeasure pm;
+  for (const double rate : {44100.0, 48000.0})
+    for (const synth::Shape shape : {synth::Shape::Saw, synth::Shape::Pulse10})
+      for (const double hz : {8.0, 8.75, 10.0, 12.0}) {
+        const synth::PeriodTable table(shape, hz, rate, 0.4);
+        for (const double phase : {0.0, 0.25, 0.5, 0.75}) {
+          CAPTURE(rate);
+          CAPTURE(synth::shapeName(shape));
+          CAPTURE(hz);
+          CAPTURE(phase);
+          const size_t n = size_t(0.1 * rate) + PitchMeasure::windowFor(hz, rate);
+          const double expected = phase == 0.25 || phase == 0.75 ? hz : 0.0;   // the calibrator's windows, and a free one
+          CAPTURE(expected);
+          const PitchResult r = measureStream(pm, table.render(hz, rate, n, 0.5, phase), hz, rate, expected);
+          REQUIRE(r.ok());
+          CHECK(std::fabs(synth::cents(r.hz, hz)) < 0.5);
+        }
+      }
+}
+
 TEST_CASE("pitch measure: a non-finite sample neither poisons the stream nor reports a NaN level") {
   PitchMeasure pm;
   const double hz = 440.0;

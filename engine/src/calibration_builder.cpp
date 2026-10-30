@@ -78,6 +78,10 @@ CalibrationResult CalibrationBuilder::build(const CalibrationInput& in) {
     out.error = "A4 must be within 415..466 Hz";
     return out;
   }
+  if (!std::isfinite(in.gridVolts) || in.gridVolts <= 0.0) {
+    out.error = "the grid step must be a positive number of volts";
+    return out;
+  }
 
   // 1. Drift, from the references in time order.
   std::vector<ReferencePoint> refs;
@@ -104,18 +108,37 @@ CalibrationResult CalibrationBuilder::build(const CalibrationInput& in) {
     c.hz = p.hz * std::exp2(-driftAt(p.seconds) / 1200.0);
     pts.push_back(c);
   }
-  std::stable_sort(pts.begin(), pts.end(), [](const CalibrationPoint& a, const CalibrationPoint& b) { return a.volts < b.volts; });
+  // By volts; points at the same volts by falling frequency, so a strictly increasing run holds at most one of them.
+  std::stable_sort(pts.begin(), pts.end(), [](const CalibrationPoint& a, const CalibrationPoint& b) {
+    return a.volts < b.volts || (a.volts == b.volts && a.hz > b.hz);
+  });
   std::vector<FailedStep> failed = in.failed;
   std::vector<double> xs, vs;
-  for (const CalibrationPoint& p : pts) {
-    const double x = std::log2(p.hz);
-    if (!xs.empty() && !(x > xs.back())) {
-      failed.push_back(FailedStep{p.volts, AbsentReason::NonMonotonic});
-      continue;
+  {
+    // The longest strictly increasing run of log2 f in volts order (patience sorting, O(n log n)); every other point
+    // is NonMonotonic. A point measured too high is dropped on its own, never the good points after it.
+    const size_t np = pts.size();
+    std::vector<double> lx(np);
+    for (size_t i = 0; i < np; ++i) lx[i] = std::log2(pts[i].hz);
+    constexpr size_t kNone = size_t(-1);
+    std::vector<size_t> tails, prev(np, kNone);   // tails[k]: the run of length k + 1 with the lowest last value
+    for (size_t i = 0; i < np; ++i) {
+      const auto it = std::lower_bound(tails.begin(), tails.end(), lx[i], [&](size_t j, double v) { return lx[j] < v; });
+      if (it != tails.begin()) prev[i] = *(it - 1);
+      if (it == tails.end()) tails.push_back(i);
+      else *it = i;
     }
-    xs.push_back(x);
-    vs.push_back(p.volts);
-    out.accepted.push_back(p);
+    std::vector<bool> keep(np, false);
+    for (size_t i = tails.empty() ? kNone : tails.back(); i != kNone; i = prev[i]) keep[i] = true;
+    for (size_t i = 0; i < np; ++i) {
+      if (!keep[i]) {
+        failed.push_back(FailedStep{pts[i].volts, AbsentReason::NonMonotonic});
+        continue;
+      }
+      xs.push_back(lx[i]);
+      vs.push_back(pts[i].volts);
+      out.accepted.push_back(pts[i]);
+    }
   }
   if (xs.size() < 2) {
     out.error = "fewer than two measured points";
@@ -136,7 +159,10 @@ CalibrationResult CalibrationBuilder::build(const CalibrationInput& in) {
         if (j != i) { x2.push_back(xs[j]); v2.push_back(vs[j]); }
       const std::vector<double> m2 = pchipSlopes(x2, v2);
       const double predicted = pchipAt(x2, v2, m2, xs[i]);
-      out.residuals[i] = m[i] > 0.0 ? 1200.0 * (vs[i] - predicted) / m[i] : 0.0;
+      // An end slope the shape-preserving formula clamped to 0 (an end point far off): the end interval's secant.
+      const size_t e = i == 0 ? 0 : (i + 1 == n ? n - 2 : i);
+      const double slope = m[i] > 0.0 ? m[i] : (vs[e + 1] - vs[e]) / (xs[e + 1] - xs[e]);
+      out.residuals[i] = slope > 0.0 ? 1200.0 * (vs[i] - predicted) / slope : 0.0;
       out.worstResidualCents = std::max(out.worstResidualCents, std::fabs(out.residuals[i]));
     }
   }

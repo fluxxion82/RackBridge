@@ -2,6 +2,7 @@
 #include "oscillator_model.h"
 #include "rackbridge/calibration_builder.h"
 #include "rackbridge/calibration_format.h"
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -138,6 +139,157 @@ TEST_CASE("calibration builder: a point below the previous one is dropped as non
   CalibrationInput two;
   two.points = {CalibrationPoint{0.0, 100.0, 0.0}};
   CHECK_FALSE(CalibrationBuilder::build(two).ok);
+}
+
+TEST_CASE("calibration builder: an upward outlier is dropped, not the good points after it") {
+  const oscmodel::Model m;
+  // Mid-sweep, under the calibrator's 3-semitone octave check: only the outlier goes.
+  for (const double cents : {150.0, 281.0}) {
+    CAPTURE(cents);
+    CalibrationInput in = sweep(m, -3.0, 6.5);
+    const double outlier = in.points[60].volts;
+    in.points[60].hz *= std::exp2(cents / 1200.0);
+    const CalibrationResult r = CalibrationBuilder::build(in);
+    REQUIRE(r.ok);
+    CHECK(r.accepted.size() == in.points.size() - 1);
+    for (const CalibrationPoint& p : r.accepted) CHECK(p.volts != outlier);
+    REQUIRE(!r.absent.empty());
+    for (const AbsentNote& a : r.absent) {
+      CHECK(a.reason == AbsentReason::NonMonotonic);
+      CHECK(a.volts == doctest::Approx(outlier));
+    }
+    for (int n = r.firstNote; n <= r.lastNote; ++n)
+      if (r.table.present[size_t(n)]) CHECK(std::fabs(noteError(m, r.table, n, kDefaultA4)) < 0.5);
+  }
+  // The first point: dropped, the sweep starts one step later.
+  CalibrationInput in = sweep(m, -3.0, 6.5);
+  in.points[0].hz *= std::exp2(300.0 / 1200.0);
+  const CalibrationResult r = CalibrationBuilder::build(in);
+  REQUIRE(r.ok);
+  CHECK(r.accepted.size() == in.points.size() - 1);
+  CHECK(r.trackedLo == doctest::Approx(-3.0 + 1.0 / 12.0));
+  for (int n = r.firstNote; n <= r.lastNote; ++n) CHECK(std::fabs(noteError(m, r.table, n, kDefaultA4)) < 0.5);
+}
+
+TEST_CASE("calibration builder: a tracking floor keeps only its last step") {
+  oscmodel::Model m;
+  m.floorHz = 40.0;   // below about -1.32 V the oscillator stays at 40 Hz
+  const CalibrationResult r = CalibrationBuilder::build(sweep(m, -3.0, 2.0));
+  REQUIRE(r.ok);
+  CHECK(r.trackedLo == doctest::Approx(-4.0 / 3.0));   // the last floored step; the ones before it are dropped
+  CHECK(r.accepted.size() == size_t(std::lround((2.0 + 4.0 / 3.0) * 12.0)) + 1);
+  // The kept floor step reads about 17 cents high; it bends the curve over its own two intervals, no further.
+  for (int n = r.firstNote; n <= r.lastNote; ++n)
+    if (noteHz(n, kDefaultA4) > m.staticHz(-1.0)) CHECK(std::fabs(noteError(m, r.table, n, kDefaultA4)) < 0.5);
+}
+
+TEST_CASE("calibration builder: the residuals see a bad point") {
+  const oscmodel::Model m;
+  const CalibrationResult clean = CalibrationBuilder::build(sweep(m, -3.0, 6.5));
+  REQUIRE(clean.ok);
+  CHECK(clean.worstResidualCents > 0.05);   // 0.13 at the knee: not a constant 0
+  CalibrationInput in = sweep(m, -3.0, 6.5);
+  in.points[60].hz *= std::exp2(20.0 / 1200.0);   // +20 cents, still monotonic
+  const CalibrationResult r = CalibrationBuilder::build(in);
+  REQUIRE(r.ok);
+  REQUIRE(r.accepted.size() == in.points.size());
+  CHECK(r.residuals[60] < -10.0);   // measured high: its volts sit below the others' curve
+  CHECK(r.worstResidualCents > 10.0);
+  // The note nearest to the bad point carries its residual.
+  const double x = std::log2(r.accepted[60].hz);
+  int nearest = -1;
+  for (int n = r.firstNote; n <= r.lastNote; ++n)
+    if (nearest < 0 || std::fabs(std::log2(noteHz(n, kDefaultA4)) - x) < std::fabs(std::log2(noteHz(nearest, kDefaultA4)) - x))
+      nearest = n;
+  CHECK(r.residualCents[size_t(nearest)] < -10.0f);
+  // An end point three semitones low (still monotonic): its residual is not forced to 0.
+  CalibrationInput low = sweep(m, -3.0, 6.5);
+  low.points[0].hz *= std::exp2(-300.0 / 1200.0);
+  const CalibrationResult e = CalibrationBuilder::build(low);
+  REQUIRE(e.ok);
+  REQUIRE(e.accepted.size() == low.points.size());
+  CHECK(std::fabs(e.residuals[0]) > 100.0);
+}
+
+TEST_CASE("calibration builder: drift between references follows every reference, not only the ends") {
+  oscmodel::Model m;
+  m.driftCentsPerMinute = 0.0;
+  CalibrationInput in = sweep(m, -2.0, 6.0);
+  REQUIRE(in.references.size() >= 4);
+  const double knee = in.references[2].seconds;   // 20 cents up to the third reference, flat after it
+  const auto drift = [&](double t) { return 20.0 * std::min(t, knee) / knee; };
+  for (CalibrationPoint& p : in.points) p.hz *= std::exp2(drift(p.seconds) / 1200.0);
+  for (ReferencePoint& r : in.references) r.hz *= std::exp2(drift(r.seconds) / 1200.0);
+  const CalibrationResult r = CalibrationBuilder::build(in);
+  REQUIRE(r.ok);
+  CHECK(r.driftCents == doctest::Approx(20.0));
+  for (int n = r.firstNote; n <= r.lastNote; ++n) CHECK(std::fabs(noteError(m, r.table, n, kDefaultA4)) < 0.5);
+}
+
+TEST_CASE("calibration builder: points and references in any order give the same table") {
+  const oscmodel::Model m;
+  const CalibrationInput in = sweep(m, -3.0, 6.5);
+  CalibrationInput shuffled = in;
+  std::reverse(shuffled.points.begin(), shuffled.points.end());
+  std::rotate(shuffled.points.begin(), shuffled.points.begin() + 37, shuffled.points.end());
+  std::reverse(shuffled.references.begin(), shuffled.references.end());
+  const CalibrationResult a = CalibrationBuilder::build(in), b = CalibrationBuilder::build(shuffled);
+  REQUIRE(a.ok);
+  REQUIRE(b.ok);
+  CHECK(a.table.present == b.table.present);
+  CHECK(a.table.cv == b.table.cv);
+  CHECK(a.driftCents == b.driftCents);
+}
+
+TEST_CASE("calibration builder: the input's shape is checked") {
+  const oscmodel::Model m;
+  for (const double a4 : {415.0, 466.0}) {
+    CalibrationInput in = sweep(m, -2.0, 5.0, a4);
+    CHECK(CalibrationBuilder::build(in).ok);
+  }
+  for (const double a4 : {414.99, 466.01, double(NAN)}) {
+    CalibrationInput in = sweep(m, -2.0, 5.0);
+    in.a4 = a4;
+    CHECK_FALSE(CalibrationBuilder::build(in).ok);
+  }
+  for (const double grid : {0.0, -1.0 / 12.0, double(NAN), double(INFINITY)}) {
+    CAPTURE(grid);
+    CalibrationInput in = sweep(m, -2.0, 5.0);
+    in.gridVolts = grid;
+    const CalibrationResult r = CalibrationBuilder::build(in);
+    CHECK_FALSE(r.ok);
+    CHECK_FALSE(r.error.empty());
+  }
+  // Two points, the second lower: one accepted, so no table.
+  CalibrationInput two;
+  two.points = {CalibrationPoint{0.0, 100.0, 0.0}, CalibrationPoint{1.0 / 12.0, 99.0, 0.4}};
+  CHECK_FALSE(CalibrationBuilder::build(two).ok);
+  // Two points at the same volts: one kept, the other dropped as non-monotonic.
+  CalibrationInput dup = sweep(m, -3.0, 6.5);
+  CalibrationPoint again = dup.points[60];
+  again.hz *= std::exp2(0.5 / 1200.0);
+  again.seconds += 0.1;
+  dup.points.push_back(again);
+  const CalibrationResult r = CalibrationBuilder::build(dup);
+  REQUIRE(r.ok);
+  CHECK(r.accepted.size() == dup.points.size() - 1);
+  for (size_t i = 1; i < r.accepted.size(); ++i) CHECK(r.accepted[i].volts > r.accepted[i - 1].volts);
+  for (int n = r.firstNote; n <= r.lastNote; ++n)
+    if (r.table.present[size_t(n)]) CHECK(std::fabs(noteError(m, r.table, n, kDefaultA4)) < 0.5);
+}
+
+TEST_CASE("calibration builder: a gap with no failed step in it is listed as unstable, at its middle") {
+  const oscmodel::Model m;
+  CalibrationInput in = sweep(m, -3.0, 6.5);
+  const double lo = in.points[59].volts, hi = in.points[61].volts;
+  in.points.erase(in.points.begin() + 60);
+  const CalibrationResult r = CalibrationBuilder::build(in);
+  REQUIRE(r.ok);
+  REQUIRE(!r.absent.empty());
+  for (const AbsentNote& a : r.absent) {
+    CHECK(a.reason == AbsentReason::Unstable);
+    CHECK(a.volts == doctest::Approx(0.5 * (lo + hi)));
+  }
 }
 
 TEST_CASE("calibration builder: the table survives the Silent Way format and fills to 128 notes") {

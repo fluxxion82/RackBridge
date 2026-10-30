@@ -3,6 +3,7 @@
 // ARC (the bridge's CMake build compiles it without; the Xcode project may enable it).
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/io_cycle.h"
+#include "hal_props.h"
 #include <Block.h>
 #include <CoreAudio/HostTime.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -30,79 +31,16 @@
 
 namespace rackbridge::bridge {
 
+using namespace hal;   // addr, getProp, stringProp, channelCount, objectList, statusText, kMain (hal_props.h)
+
 namespace {
 
-constexpr AudioObjectPropertyElement kMain = kAudioObjectPropertyElementMain;
 constexpr int kMaxScratchFrames = 1 << 16;
 char gQueueKey;   // dispatch_queue_set_specific key: "am I on a client's control queue?"
-
-AudioObjectPropertyAddress addr(AudioObjectPropertySelector sel, AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal,
-                                AudioObjectPropertyElement el = kMain) {
-  return AudioObjectPropertyAddress{sel, scope, el};
-}
-
-template <typename T>
-OSStatus getProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, T& out,
-                 AudioObjectPropertyElement el = kMain) {
-  const AudioObjectPropertyAddress a = addr(sel, scope, el);
-  UInt32 size = sizeof(T);
-  return AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, &out);
-}
-
-std::string cfToStd(CFStringRef s) {
-  if (!s) return {};
-  if (const char* p = CFStringGetCStringPtr(s, kCFStringEncodingUTF8)) return p;
-  const CFIndex len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
-  std::string buf(size_t(len), '\0');
-  if (!CFStringGetCString(s, buf.data(), len, kCFStringEncodingUTF8)) return {};
-  buf.resize(std::char_traits<char>::length(buf.c_str()));
-  return buf;
-}
-
-std::string stringProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal,
-                       AudioObjectPropertyElement el = kMain) {
-  CFStringRef s = nullptr;
-  if (getProp(obj, sel, scope, s, el) != noErr) return {};
-  std::string r = cfToStd(s);
-  if (s) CFRelease(s);
-  return r;
-}
-
-uint32_t channelCount(AudioDeviceID dev, AudioObjectPropertyScope scope) {
-  const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyStreamConfiguration, scope);
-  UInt32 size = 0;
-  if (AudioObjectGetPropertyDataSize(dev, &a, 0, nullptr, &size) != noErr || size < sizeof(AudioBufferList)) return 0;
-  std::vector<std::max_align_t> raw((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
-  auto* abl = reinterpret_cast<AudioBufferList*>(raw.data());
-  if (AudioObjectGetPropertyData(dev, &a, 0, nullptr, &size, abl) != noErr) return 0;
-  uint32_t n = 0;
-  for (UInt32 i = 0; i < abl->mNumberBuffers; ++i) n += abl->mBuffers[i].mNumberChannels;
-  return n;
-}
-
-std::vector<AudioObjectID> objectList(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, OSStatus* status = nullptr) {
-  const AudioObjectPropertyAddress a = addr(sel, scope);
-  UInt32 size = 0;
-  OSStatus st = AudioObjectGetPropertyDataSize(obj, &a, 0, nullptr, &size);
-  std::vector<AudioObjectID> ids;
-  if (st == noErr && size > 0) {
-    ids.resize(size / sizeof(AudioObjectID));
-    st = AudioObjectGetPropertyData(obj, &a, 0, nullptr, &size, ids.data());
-    ids.resize(st == noErr ? size / sizeof(AudioObjectID) : 0);
-  }
-  if (status) *status = st;
-  return ids;
-}
 
 std::string lowered(std::string s) {
   for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
   return s;
-}
-
-std::string statusText(const char* what, OSStatus st) {
-  char buf[160];
-  std::snprintf(buf, sizeof buf, "%s (status %d)", what, int(st));
-  return buf;
 }
 
 }  // namespace

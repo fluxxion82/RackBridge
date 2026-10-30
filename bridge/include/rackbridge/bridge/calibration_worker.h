@@ -3,9 +3,14 @@
 // Calibrator::tick() until it returns false. The state machine itself is synchronous (the tests call tick()
 // directly); this wrapper only gives it a thread. Plain C++ over libdispatch's function API (dispatch_async_f), no
 // blocks.
-// Threads: run(), stop(), running() and the destructor on main. `done` runs on the worker queue once the loop
-// returned (Result, Aborted or cancelled): it must not wait on main (dispatch_async to main, never dispatch_sync),
-// because stop() may be waiting on main for the loop at that moment.
+// Threads: run() and running() on main; stop() and the destructor on main, or off main where the plug-in retires a
+// calibration there (the AUv2's off-main disposal): stop() is an atomic check, the calibrator's cancel and a
+// dispatch_sync onto the worker queue, so any thread but the worker queue's own may call it, one at a time. `done`
+// runs on the worker queue once the loop returned (Result, Aborted or cancelled), while running() still reads true:
+//  - it must not wait on main (dispatch_async to main, never dispatch_sync), because stop() may be waiting on main
+//    for the loop at that moment;
+//  - it must not call stop(), run() or destroy the worker: stop() would dispatch_sync onto the queue it runs on (a
+//    deadlock), and the loop touches the worker after done returns. Hand the outcome to main and act there.
 #include <atomic>
 #include <functional>
 

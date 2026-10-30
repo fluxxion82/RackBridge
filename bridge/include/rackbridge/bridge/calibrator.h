@@ -35,14 +35,17 @@
 //    check: the prediction is the last accepted point times 2^(dV x running oct/V); more than 3 semitones away ->
 //    measured once more, then a failed step (OctaveJump). Unstable steps are retried once after the last step,
 //    then failed (Unstable). References bound the drift through the run's end: each is measured up to twice; the
-//    first must land within 3 semitones of the scout's prediction; a later one more than 50 cents from the first
-//    aborts (Drifting). A reference that fails twice (silent, unsteady, or the first off its prediction) aborts
+//    first must land within 3 semitones of the scout's prediction (its reading at the reference voltage, or log2 f
+//    interpolated between the two scout steps around it); a later one more than 50 cents from the first aborts
+//    (Drifting). A reference that fails twice (silent, unsteady, or the first off its prediction) aborts
 //    DriftReference (design §13): without it there is no baseline, or the drift after the last good one is unbounded.
 //  - Result: CalibrationBuilder over the accepted points, references and failed steps; warnings drift (over 10
 //    cents), clipping (a window clipped), fewNotes (under 24 notes), overruns (any in the sweep). Fewer than two
 //    points: abort TooFewNotes.
-// Abort at any check: cancel (Cancelled), the source lost or silent for 1 s (InputLost), more than 10 overruns
-// since the sweep began (Overruns), a refused level (SinkFailed), a rate outside 44.1..96 kHz (UnsupportedRate).
+// Abort at any check: cancel (Cancelled), the source lost, silent for 1 s, or at a rate other than the stream's
+// (InputLost: a stopped capture reports rate 0), more than 10 overruns since the sweep began (Overruns), a refused
+// level (SinkFailed), a rate outside 44.1..96 kHz (UnsupportedRate). Cycles dropped while sink.set() waited on main
+// count toward neither the abort nor the warning: they held samples from before the push, which the settle skips.
 // After an abort, and after cancel(), tick() makes no sink call and returns false.
 #include <atomic>
 #include <cstddef>
@@ -260,6 +263,7 @@ private:
   size_t fineIndex_{0};
   bool referenceDue_{true};
   double referenceVolts_{0.0};
+  double referencePrediction_{0.0};        // the first reference's: the scout's hz at referenceVolts_ (interpolated)
   std::vector<ReferencePoint> references_;
   std::vector<CalibrationPoint> accepted_;
   std::vector<FailedStep> failed_;

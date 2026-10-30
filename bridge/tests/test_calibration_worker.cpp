@@ -3,6 +3,7 @@
 #include "doctest/doctest.h"
 #include "calibrator_fakes.h"
 #include "rackbridge/bridge/calibration_worker.h"
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -58,4 +59,41 @@ TEST_CASE("calibration worker: stop cancels a run in progress and waits for it")
   CHECK(rig->cal.progress().phase == CalPhase::Aborted);
   CHECK(rig->cal.progress().abort == AbortReason::Cancelled);
   CHECK(rig->sink.levels.empty());
+}
+
+TEST_CASE("calibration worker: stop returns while the sink waits on main, as soon as the sink sees the cancel") {
+  // Phase C's sink blocks the worker until main has pushed the level; main may be the thread inside stop(). The
+  // LevelSink contract (set() returns false promptly once cancelled) is what bounds stop() then.
+  struct BlockingSink final : LevelSink {
+    std::atomic<bool> entered{false};
+    std::atomic<int> pushed{0};
+    bool set(double, const std::atomic<bool>& cancelled) override {
+      entered.store(true);
+      while (!cancelled.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // main never pushes
+      return false;
+    }
+    double latencySeconds() const override { return 0.01; }
+  };
+  FakeClock clock;
+  FakeSink levels{clock};   // what the source plays: never moved, so 0 V
+  FakeSource source{clock, levels, oscmodel::Model{}};
+  BlockingSink sink;
+  Calibrator cal{sink, source, clock};
+  CalibrationRequest r;
+  r.lo = -1.0;
+  r.hi = 2.0;
+  std::string err;
+  REQUIRE(cal.start(r, err));
+  CalibrationWorker worker;
+  std::atomic<int> calls{0};
+  REQUIRE(worker.run(cal, [&] { calls.fetch_add(1); }));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!sink.entered.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  REQUIRE(sink.entered.load());   // the worker is inside set(), waiting
+  worker.stop();
+  CHECK_FALSE(worker.running());
+  CHECK(calls.load() == 1);
+  CHECK(cal.progress().phase == CalPhase::Aborted);
+  CHECK(cal.progress().abort == AbortReason::Cancelled);
+  CHECK(levels.levels.empty());
 }

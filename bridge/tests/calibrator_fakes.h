@@ -1,6 +1,6 @@
 #pragma once
 // Fakes for the Calibrator's three edges (tests only). A FakeClock that only moves when the calibrator sleeps, a
-// FakeSink that records every level with its time, and a FakeSource that renders the oscillator model's waveform
+// FakeSink that records every level with its time (and can hold one push, as a busy main thread would), and a FakeSource that renders the oscillator model's waveform
 // for the voltage the sink commanded `delay` seconds earlier, in 512-frame cycles, into a bounded queue that
 // overruns like the capture ring. Faults by time: a previous input's backlog before the origin (staleUntil), silence
 // (silentAfter), a glide that keeps two windows from agreeing (glideFrom..glideTo), a pitch shift (shiftAfter).
@@ -39,6 +39,7 @@ public:
   bool set(double volts, const std::atomic<bool>& cancelled) override {
     if (cancelled.load()) return false;
     if (failAfter >= 0 && int(levels.size()) >= failAfter) return false;
+    if (int(levels.size()) == stallAt) clock_.sleepFor(stallSeconds);   // main busy: the push waits
     levels.emplace_back(clock_.now(), volts);
     return true;
   }
@@ -46,6 +47,8 @@ public:
   std::vector<std::pair<double, double>> levels;   // (time pushed, volts)
   double latency{0.012};
   int failAfter{-1};                               // refuse every level after this many
+  int stallAt{-1};                                 // the level with this index is pushed stallSeconds late
+  double stallSeconds{0.0};
 private:
   FakeClock& clock_;
 };

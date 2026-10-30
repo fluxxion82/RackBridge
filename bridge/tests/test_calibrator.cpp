@@ -268,6 +268,7 @@ TEST_CASE("calibrator: an overrun discards its window and is warned; more than 1
     for (int i = 0; i < 11; ++i) rig->source.dropAt.push_back(3.0 + 0.02 * i);
     CHECK(rig->run(range(-1.0, 3.0)) == CalPhase::Aborted);
     CHECK(rig->cal.progress().abort == AbortReason::Overruns);
+    CHECK(rig->cal.progress().overruns > 10);   // the count that aborted, not the last step's
   }
 }
 
@@ -292,6 +293,69 @@ TEST_CASE("calibrator: a lost or stalled input and a refused level abort the run
     CHECK(rig->cal.progress().abort == AbortReason::SinkFailed);
     CHECK(rig->sink.levels.size() == 3);
   }
+}
+
+TEST_CASE("calibrator: listening ends when the capture stops or changes rate") {
+  {
+    // InputCapture's stop stores rate 0 before its state: a listen must not spin on empty windows.
+    auto rig = std::make_unique<Rig>();
+    REQUIRE(rig->cal.tick());
+    REQUIRE(rig->cal.tick());
+    rig->source.rate = 0.0;
+    CHECK_FALSE(rig->cal.tick());
+    CHECK(rig->cal.progress().phase == CalPhase::Aborted);
+    CHECK(rig->cal.progress().abort == AbortReason::InputLost);
+    CHECK(rig->sink.levels.empty());
+  }
+  {
+    auto rig = std::make_unique<Rig>();
+    REQUIRE(rig->cal.tick());
+    rig->source.rate = 44100.0;   // the stream's filter and windows were set up for 48 kHz
+    CHECK_FALSE(rig->cal.tick());
+    CHECK(rig->cal.progress().abort == AbortReason::InputLost);
+  }
+  {
+    // A rate change during the sweep ends the run at the next step.
+    auto rig = std::make_unique<Rig>();
+    rig->clock.at(3.0, [&] { rig->source.rate = 44100.0; });
+    CHECK(rig->run(range(-1.0, 3.0)) == CalPhase::Aborted);
+    CHECK(rig->cal.progress().abort == AbortReason::InputLost);
+  }
+}
+
+TEST_CASE("calibrator: a bending oscillator that tracks is calibrated; the first reference is predicted from the scout steps near it") {
+  // The top octaves shrink hard (7.6 semitones flat at +5 V): every scout neighbour pair tracks (0.72..1.0 oct/V),
+  // but the region's average slope puts 0 V about 345 cents from the scout's own 0 V reading. The first reference is
+  // predicted from the steady scout steps nearest it, on one (0 V is a step) or between two (it is not).
+  oscmodel::Model model;
+  model.hz0 = 400.0;
+  model.kneeHz = 800.0;
+  model.kneeK = 0.04;
+  model.driftCentsPerMinute = 0.0;
+  for (const double lo : {-4.0, -3.5}) {
+    CAPTURE(lo);
+    auto rig = std::make_unique<Rig>(model);
+    REQUIRE(rig->run(range(lo, 5.0)) == CalPhase::Result);
+    const auto o = rig->cal.outcome();
+    REQUIRE(o);
+    CHECK(o->scoutLo == lo);
+    CHECK(o->scoutHi == 5.0);
+    CHECK(worstNoteCents(model, *o) < 0.5);
+  }
+}
+
+TEST_CASE("calibrator: samples dropped while a push waits on main neither abort the run nor warn") {
+  // The ring holds 5.5 s at 48 kHz: a push held 6 s overflows it with samples from before the push, which the settle
+  // skips anyway. None of them is in a scored window.
+  const oscmodel::Model model;
+  auto rig = std::make_unique<Rig>(model);
+  rig->sink.stallAt = 2;
+  rig->sink.stallSeconds = 6.0;
+  REQUIRE(rig->run(range(-1.0, 3.0)) == CalPhase::Result);
+  CHECK(rig->source.overruns() > 10);
+  CHECK(rig->cal.progress().overruns == 0);
+  CHECK((rig->cal.outcome()->warnings & kWarnOverruns) == 0);
+  CHECK(worstNoteCents(model, *rig->cal.outcome()) < 0.5);
 }
 
 TEST_CASE("calibrator: a second calibrator on a source the first one read starts where the first stopped") {

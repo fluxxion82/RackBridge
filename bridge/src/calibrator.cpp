@@ -123,7 +123,14 @@ bool Calibrator::checkAbort() {
   if (over_) return true;
   if (cancelled()) { abort(AbortReason::Cancelled); return true; }
   if (source_.lost()) { abort(AbortReason::InputLost); return true; }
+  // The stream's rate is fixed once its filter starts (dc_): a capture that stopped (it stores rate 0 before its
+  // state) or restarted at another rate is a lost input, never a window of the wrong length.
+  if (dc_.rate() > 0.0 && source_.sampleRate() != dc_.rate()) { abort(AbortReason::InputLost); return true; }
   if ((phase_ == CalPhase::Scout || phase_ == CalPhase::Fine) && source_.overruns() - overrunBase_ > kMaxOverruns) {
+    {
+      std::lock_guard<std::mutex> g(mutex_);
+      progress_.overruns = source_.overruns() - overrunBase_;
+    }
     abort(AbortReason::Overruns);
     return true;
   }
@@ -183,10 +190,15 @@ bool Calibrator::readWindow(size_t n) {
 Calibrator::Step Calibrator::measureAt(double volts, double expectedHz) {
   Step s;
   if (checkAbort()) return s;
+  const uint32_t beforeSet = source_.overruns();
   if (!sink_.set(volts, cancelled_)) {
     abort(cancelled() ? AbortReason::Cancelled : AbortReason::SinkFailed);
     return s;
   }
+  // Cycles dropped while set() waited on main (nobody drains the ring then) held samples from before the push, which
+  // the settle skips anyway: they neither count toward the abort nor warn.
+  overrunBase_ += source_.overruns() - beforeSet;
+  if (checkAbort()) return s;
   const double rate = source_.sampleRate();
   const uint64_t origin = source_.written();   // read after the push: the settle starts no earlier than it
   // The latencies are read now, at every step: a buffer-size change applies from the next step on. The third term
@@ -274,6 +286,7 @@ bool Calibrator::tick() {
 }
 
 void Calibrator::listenTick() {
+  if (checkAbort()) return;   // a stopped capture (rate 0) would otherwise read empty windows forever
   const double rate = source_.sampleRate();
   const size_t period = std::min(size_t(std::llround(kListenPeriodSeconds * rate)), window_.size());
   const size_t n = size_t(std::llround(kListenWindowSeconds * rate));
@@ -382,6 +395,17 @@ void Calibrator::beginFine() {
   const int steps = int(std::floor((regionHi_ - regionLo_) / kFineStepVolts + 1e-6));
   for (int k = 0; k <= steps; ++k) fineVolts_.push_back(regionLo_ + k * kFineStepVolts);
   referenceVolts_ = (regionLo_ <= 0.0 && regionHi_ >= 0.0) ? 0.0 : 0.5 * (regionLo_ + regionHi_);
+  // The first reference's prediction: the scout's own reading there, or log2 f interpolated between the two steady
+  // scout steps around it (every step of the region is steady). Not the region's average slope: an oscillator whose
+  // tracking bends puts that hundreds of cents off.
+  referencePrediction_ = scout_[bestA].hz;
+  for (size_t k = bestA; k < bestB; ++k) {
+    const double v0 = scoutVolts_[k], v1 = scoutVolts_[k + 1];
+    if (referenceVolts_ < v0 || referenceVolts_ > v1) continue;
+    const double l0 = std::log2(scout_[k].hz), l1 = std::log2(scout_[k + 1].hz);
+    referencePrediction_ = std::exp2(l0 + (l1 - l0) * (referenceVolts_ - v0) / (v1 - v0));
+    break;
+  }
   // The prediction's starting point: the scout's measurement at the region's first step.
   accepted_.clear();
   scoutBase_ = Point{regionLo_, scout_[bestA].hz};
@@ -432,8 +456,8 @@ bool Calibrator::fineStep(double volts, bool retry) {
 // good one unbounded, so the run aborts.
 bool Calibrator::referenceTick() {
   const bool first = references_.empty();
-  // The first reference is predicted from the scout; the others are measured against the first.
-  const double expected = first ? predict(referenceVolts_) : references_.front().hz;
+  // The first reference is predicted from the scout steps nearest it; the others are measured against the first.
+  const double expected = first ? referencePrediction_ : references_.front().hz;
   {
     std::lock_guard<std::mutex> g(mutex_);
     progress_.volts = referenceVolts_;

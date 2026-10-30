@@ -84,6 +84,17 @@ fs::path writeTemp(const fs::path& dir, const std::string& text) {
 
 int renameExcl(const char* from, const char* to) { return ::renamex_np(from, to, RENAME_EXCL); }
 
+// remove()'s sidecar: a regular file or a link only. True when nothing is left at `p`. Nothing else deletes a
+// sidecar: save() and import() refuse a name whose "<name>.json" exists instead.
+bool removeSidecarFile(const fs::path& p) {
+  std::error_code ec;
+  const fs::file_status st = fs::symlink_status(p, ec);
+  if (ec == std::errc::no_such_file_or_directory || (!ec && st.type() == fs::file_type::not_found)) return true;
+  if (ec || (st.type() != fs::file_type::regular && st.type() != fs::file_type::symlink)) return false;
+  fs::remove(p, ec);
+  return !ec;
+}
+
 }  // namespace
 
 int moveExclusive(const char* from, const char* to, RenameExclusive rename) {
@@ -199,6 +210,13 @@ bool CalibrationLibrary::import(const fs::path& source, const std::string& name,
     if (!enoughNotes(*table, srcName, error)) return false;
     fs::create_directories(dir_, ec);
     if (ec) { error = "cannot create " + dir_.string(); return false; }
+    {
+      // A sidecar without its table: possibly a save in progress (save() places the sidecar first). Never deleted.
+      const fs::path side = sidecarOf(name);
+      const fs::file_status st = fs::symlink_status(side, ec);
+      if (!ec && st.type() != fs::file_type::not_found) { error = "name in use: " + side.filename().string() + " exists"; return false; }
+      if (ec && ec != std::errc::no_such_file_or_directory) { error = "cannot read " + dir_.string(); return false; }
+    }
     // The source's own bytes, never silentway::format (which drops blank lines and folds duplicates).
     const fs::path tmp = writeTemp(dir_, text);
     if (tmp.empty()) { error = "cannot write " + target.string(); return false; }
@@ -235,6 +253,7 @@ bool CalibrationLibrary::remove(const std::string& name, std::string& error) {
       error = "no such table";
       return false;
     }
+    if (!removeSidecarFile(sidecarOf(name))) { error = "cannot remove " + sidecarOf(name).string(); return false; }
     const bool removed = fs::remove(file, ec);
     rescan();
     if (ec) { error = "cannot remove " + file.string(); return false; }
@@ -244,6 +263,115 @@ bool CalibrationLibrary::remove(const std::string& name, std::string& error) {
   } catch (...) {
     error = "out of memory";
     return false;
+  }
+}
+
+bool CalibrationLibrary::save(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar,
+                              std::string& error) {
+  PreparedSave p;
+  if (!prepare(name, table, sidecar, p, error) || !commit(p, error)) return false;
+  rescan();
+  return true;
+}
+
+bool CalibrationLibrary::prepare(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar,
+                                 PreparedSave& out, std::string& error) {
+  try {
+    out = PreparedSave{};
+    if (!validName(name)) { error = "invalid table name"; return false; }
+    if (!enoughNotes(table, name + ".txt", error)) return false;
+    const fs::path target = pathOf(name), side = sidecarOf(name);
+    std::error_code ec;
+    const bool exists = fs::exists(target, ec);
+    if (ec) { error = "cannot read " + dir_.string(); return false; }
+    if (exists) { error = "a table named \"" + name + "\" exists"; return false; }
+    {
+      const fs::file_status st = fs::symlink_status(side, ec);
+      if (!ec && st.type() != fs::file_type::not_found) { error = "name in use: " + side.filename().string() + " exists"; return false; }
+      if (ec && ec != std::errc::no_such_file_or_directory) { error = "cannot read " + dir_.string(); return false; }
+    }
+    fs::create_directories(dir_, ec);
+    if (ec) { error = "cannot create " + dir_.string(); return false; }
+    const fs::path tmpSide = writeTemp(dir_, toJson(sidecar));
+    if (tmpSide.empty()) { error = "cannot write " + side.string(); return false; }
+    const fs::path tmpTable = writeTemp(dir_, silentway::format(table));
+    if (tmpTable.empty()) {
+      std::error_code ignored;
+      fs::remove(tmpSide, ignored);
+      error = "cannot write " + target.string();
+      return false;
+    }
+    out = PreparedSave{name, tmpSide, tmpTable};
+    error.clear();
+    return true;
+  } catch (...) {
+    error = "out of memory";
+    return false;
+  }
+}
+
+bool CalibrationLibrary::commit(PreparedSave& p, std::string& error) {
+  try {
+    if (p.tmpSide.empty() || p.tmpTable.empty()) { error = "nothing prepared"; return false; }
+    const fs::path target = pathOf(p.name), side = sidecarOf(p.name);
+    std::error_code ignored;
+    // 1. The sidecar, create-exclusive: EEXIST means another save (or a leftover) holds the name; nothing of ours
+    //    is placed.
+    int e = moveExclusive(p.tmpSide.c_str(), side.c_str());
+    if (e != 0) {
+      discard(p);
+      error = e == EEXIST ? "name in use: " + side.filename().string() + " exists" : "cannot write " + side.string();
+      return false;
+    }
+    p.tmpSide.clear();
+    // 2. The table, create-exclusive. On failure the sidecar placed in step 1 is ours (created exclusively by this
+    //    call), and goes again: a failed save leaves no file behind.
+    e = moveExclusive(p.tmpTable.c_str(), target.c_str());
+    if (e != 0) {
+      discard(p);
+      fs::remove(side, ignored);
+      error = e == EEXIST ? "a table named \"" + p.name + "\" exists" : "cannot write " + target.string();
+      return false;
+    }
+    p.tmpTable.clear();
+    error.clear();
+    return true;
+  } catch (...) {
+    discard(p);
+    error = "out of memory";
+    return false;
+  }
+}
+
+void CalibrationLibrary::discard(PreparedSave& p) noexcept {
+  std::error_code ignored;
+  if (!p.tmpSide.empty()) fs::remove(p.tmpSide, ignored);
+  if (!p.tmpTable.empty()) fs::remove(p.tmpTable, ignored);
+  p.tmpSide.clear();
+  p.tmpTable.clear();
+}
+
+std::optional<CalibrationSidecar> CalibrationLibrary::sidecar(const std::string& name, std::string& error) const {
+  try {
+    if (!validName(name)) { error = "invalid table name"; return std::nullopt; }
+    const fs::path file = sidecarOf(name);
+    std::error_code ec;
+    if (!fs::exists(file, ec)) { error = ec ? "cannot read " + file.string() : "no sidecar"; return std::nullopt; }
+    std::string text;
+    switch (readFile(file, text)) {
+      case Read::Unreadable: error = "cannot read " + file.string(); return std::nullopt;
+      case Read::NotRegular: error = file.filename().string() + ": not a regular file"; return std::nullopt;
+      case Read::TooLarge: error = file.filename().string() + ": too large"; return std::nullopt;
+      case Read::Ok: break;
+    }
+    std::string why;
+    auto s = sidecarFromJson(text, why);
+    if (!s) { error = file.filename().string() + ": " + why; return std::nullopt; }
+    error.clear();
+    return s;
+  } catch (...) {
+    error = "out of memory";
+    return std::nullopt;
   }
 }
 

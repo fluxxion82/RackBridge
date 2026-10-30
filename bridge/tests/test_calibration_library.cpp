@@ -351,3 +351,156 @@ TEST_CASE("calibration library: the exclusive move never replaces its target, on
 TEST_CASE("calibration library: the default directory is the config directory's calibrations folder") {
   CHECK(CalibrationLibrary::defaultDir() == ConfigStore::defaultDir() / "calibrations");
 }
+
+namespace {
+// A table and its sidecar as a calibrator run hands them over.
+CalibrationTable runTable() {
+  CalibrationTable t;
+  for (int n = 36; n <= 96; ++n) { t.cv[size_t(n)] = float((n - 60) / 120.0 + 0.0015); t.present[size_t(n)] = true; }
+  return t;
+}
+CalibrationSidecar runSidecar() {
+  CalibrationSidecar s;
+  s.date = "2026-10-29T14:03:00";
+  s.outputPort = 1;
+  s.inputDevice = "Clarett 8Pre";
+  s.inputUid = "clarett-uid";
+  s.inputChannel = 13;   // ADAT 1: ES-8 in 1 over ADAT
+  s.points = {{-2.0, 65.4, 0.01}, {3.0, 2093.0, -0.02}};
+  s.absent = {{70, AbsentReason::OctaveJump}};
+  return s;
+}
+bool hasTemporaries(const std::filesystem::path& dir) {
+  for (const auto& e : std::filesystem::directory_iterator(dir))
+    if (e.path().filename().string().rfind(".import.", 0) == 0) return true;
+  return false;
+}
+}  // namespace
+
+TEST_CASE("calibration library: save writes the table and its sidecar; the listing shows the table once") {
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir / "calibrations");   // created by the save
+  std::string err;
+  REQUIRE(lib.save("Bass voice 1 2026-10-29", runTable(), runSidecar(), err));
+  CHECK(err.empty());
+  CHECK(lib.names() == std::vector<std::string>{"Bass voice 1 2026-10-29"});
+  CHECK(slurp(dir / "calibrations" / "Bass voice 1 2026-10-29.txt") == silentway::format(runTable()));
+  CHECK(slurp(dir / "calibrations" / "Bass voice 1 2026-10-29.json") == toJson(runSidecar()));
+  const auto t = lib.load("Bass voice 1 2026-10-29", err);
+  REQUIRE(t);
+  CHECK(t->count() == 61);
+  const auto s = lib.sidecar("Bass voice 1 2026-10-29", err);
+  REQUIRE(s);
+  CHECK(err.empty());
+  CHECK(s->inputChannel == 13);
+  CHECK(s->points.size() == 2);
+  CHECK(s->absent[0].note == 70);
+  CHECK_FALSE(hasTemporaries(dir / "calibrations"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: save refuses an existing table, a bad name and a table under two notes, writing nothing") {
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir);
+  spit(dir / "taken.txt", kSw);
+  std::string err;
+  CHECK_FALSE(lib.save("taken", runTable(), runSidecar(), err));
+  CHECK(err.find("exists") != std::string::npos);
+  CHECK_FALSE(std::filesystem::exists(dir / "taken.json"));
+  CHECK_FALSE(lib.save("../escape", runTable(), runSidecar(), err));
+  CHECK(err.find("invalid table name") != std::string::npos);
+  CalibrationTable one;
+  one.cv[60] = 0.f;
+  one.present[60] = true;
+  CHECK_FALSE(lib.save("one", one, runSidecar(), err));
+  CHECK(err.find("1 calibrated note") != std::string::npos);
+  CHECK_FALSE(std::filesystem::exists(dir / "one.txt"));
+  CHECK_FALSE(std::filesystem::exists(dir / "one.json"));
+  std::filesystem::create_directories(dir / "blocked.json");   // a directory where the sidecar goes
+  CHECK_FALSE(lib.save("blocked", runTable(), runSidecar(), err));
+  CHECK(err == "name in use: blocked.json exists");
+  CHECK_FALSE(std::filesystem::exists(dir / "blocked.txt"));
+  CHECK(std::filesystem::is_directory(dir / "blocked.json"));
+  CHECK_FALSE(hasTemporaries(dir));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: remove deletes the table and its sidecar; an imported table has none") {
+  const auto dir = fresh("rb-cal");
+  const auto src = dir / "src.txt";
+  spit(src, kSw);
+  CalibrationLibrary lib(dir / "lib");
+  std::string err;
+  REQUIRE(lib.save("made", runTable(), runSidecar(), err));
+  REQUIRE(lib.import(src, "imported", err));
+  CHECK_FALSE(lib.sidecar("imported", err));
+  CHECK(err == "no sidecar");
+  CHECK_FALSE(lib.sidecar("../made", err));
+  CHECK(err == "invalid table name");
+  REQUIRE(lib.remove("made", err));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "made.txt"));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "made.json"));
+  REQUIRE(lib.remove("imported", err));
+  CHECK(lib.names().empty());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: a sidecar without its table keeps its name: save and import refuse it and leave it") {
+  // A lone "<name>.json" may be another save between its two steps (sidecar placed, table not yet): deleting it
+  // would break that save, so the name is refused instead, and the file stays. Sidecars are never listed.
+  const auto dir = fresh("rb-cal");
+  const auto src = dir / "src.txt";
+  spit(src, kSw);
+  CalibrationLibrary lib(dir / "lib");
+  std::filesystem::create_directories(dir / "lib");
+  spit(dir / "lib" / "a.json", "{\"version\":1,\"inputChannel\":3}");
+  lib.rescan();
+  CHECK(lib.names().empty());
+  std::string err;
+  CHECK_FALSE(lib.save("a", runTable(), runSidecar(), err));
+  CHECK(err == "name in use: a.json exists");
+  CHECK_FALSE(lib.import(src, "a", err));
+  CHECK(err == "name in use: a.json exists");
+  CHECK(slurp(dir / "lib" / "a.json") == "{\"version\":1,\"inputChannel\":3}");
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "a.txt"));
+  CHECK(lib.names().empty());
+  REQUIRE(lib.save("b", runTable(), runSidecar(), err));
+  spit(dir / "lib" / "b.json", "not json");
+  CHECK_FALSE(lib.sidecar("b", err));
+  CHECK(err.find("b.json") != std::string::npos);
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: a save in two steps: prepare writes only temporaries, commit places both, discard leaves nothing") {
+  // The plug-in's Save (M3 design §13): the files are prepared outside its state mutex and placed under it.
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir / "lib");
+  std::string err;
+  CalibrationLibrary::PreparedSave p;
+  REQUIRE(lib.prepare("two", runTable(), runSidecar(), p, err));
+  CHECK(hasTemporaries(dir / "lib"));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "two.txt"));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "two.json"));
+  REQUIRE(lib.commit(p, err));
+  CHECK(lib.names().empty());   // commit() does not rescan
+  lib.rescan();
+  CHECK(lib.names() == std::vector<std::string>{"two"});
+  CHECK(slurp(dir / "lib" / "two.json") == toJson(runSidecar()));
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  CHECK_FALSE(lib.commit(p, err));   // committed: nothing is prepared any more
+  CHECK(err == "nothing prepared");
+  REQUIRE(lib.prepare("dropped", runTable(), runSidecar(), p, err));
+  lib.discard(p);
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "dropped.json"));
+  // A table placed between the two steps (another process's import): the commit refuses and leaves nothing of its own.
+  REQUIRE(lib.prepare("raced", runTable(), runSidecar(), p, err));
+  spit(dir / "lib" / "raced.txt", kSw);
+  CHECK_FALSE(lib.commit(p, err));
+  CHECK(err == "a table named \"raced\" exists");
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "raced.json"));
+  CHECK(slurp(dir / "lib" / "raced.txt") == kSw);
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  std::filesystem::remove_all(dir);
+}

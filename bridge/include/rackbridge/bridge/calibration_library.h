@@ -3,11 +3,13 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "rackbridge/calibration_sidecar.h"
 #include "rackbridge/pitch.h"
 
 namespace rackbridge::bridge {
 
-// The calibration library (design §6): one Silent Way file per table, "<dir>/<name>.txt"; only files with the
+// The calibration library (M2 design §6, M3 design §4.3): one Silent Way file per table, "<dir>/<name>.txt", and for a
+// table the calibrator made, its measurements in "<dir>/<name>.json" (the sidecar; never listed). Only files with the
 // lowercase ".txt" extension are tables ("x.TXT" is not listed: load() and remove() would look for "x.txt", a
 // different file on a case-sensitive volume). Main thread (allocates,
 // touches the file system). Never throws. A name is 1..64 bytes, no '/', no NUL, no control byte (below 0x20 or 0x7F), not
@@ -47,12 +49,42 @@ public:
   // be diffed against its source and nothing is lost to re-serialisation. Refuses an invalid name, an existing
   // name, an unreadable, non-regular, too large (1 MiB) or unparsable source, a source with fewer than two calibrated
   // notes (filled() could not interpolate it), or an unwritable directory (created if missing). Never replaces a
-  // table: one created after the existence check fails the import with "exists" (moveExclusive). Rescans on success.
+  // table: one created after the existence check fails the import with "exists" (moveExclusive). A "<name>.json"
+  // without its table refuses the name ("name in use"): it may be a save in progress, and an imported table must
+  // never show another table's curve. Rescans on success.
   bool import(const std::filesystem::path& source, const std::string& name, std::string& error);
-  // Deletes the file (a regular file or symlink only); false (with a reason) if it did not exist.
+  // Deletes the file (a regular file or symlink only) and its sidecar if there is one (first: a sidecar that cannot be
+  // removed fails the call with "cannot remove <path>" and leaves the table); false (with a reason) if the table did
+  // not exist.
   bool remove(const std::string& name, std::string& error);
+  // A calibrator run's table and its sidecar: toJson(sidecar) to "<name>.json", then silentway::format(table) to
+  // "<name>.txt", each written to a temporary and moved into place with moveExclusive, in that order: the table is
+  // listed only once its sidecar is there, and each file is created by this call or not at all. Refuses an invalid
+  // name, an existing table ("a table named ... exists"), an existing "<name>.json" of any kind ("name in use": a
+  // sidecar is never deleted on the strength of an earlier check, it may be another save's), a table with fewer than
+  // two notes, an unwritable directory (created if missing). When the table cannot be placed, the sidecar this call
+  // just created is removed again: a failed save leaves the library as it was. Rescans on success. prepare() then
+  // commit(), then rescan().
+  bool save(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar, std::string& error);
+  // save() in two steps, for a caller that must make the placing atomic with its own state (the plug-in's Save
+  // commits under its state mutex, after its run's invalidation epoch check, M3 design §13). prepare() makes save()'s
+  // checks and writes both temporaries into the directory (the slow part: no lock needed); nothing is listed or
+  // placed. commit() places them, the sidecar first, exactly as save() does, and does not rescan; the temporaries
+  // are gone afterwards whatever it returns. discard() removes the temporaries of a save that will not happen.
+  struct PreparedSave {
+    std::string name;
+    std::filesystem::path tmpSide, tmpTable;   // empty once committed or discarded
+  };
+  bool prepare(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar,
+               PreparedSave& out, std::string& error);
+  bool commit(PreparedSave& p, std::string& error);
+  void discard(PreparedSave& p) noexcept;
+  // "<name>.json", parsed (bounded and non-blocking like load()); error "no sidecar" for a table without one (an
+  // imported table), else why it could not be read or parsed. Clears error on success.
+  std::optional<CalibrationSidecar> sidecar(const std::string& name, std::string& error) const;
 private:
   std::filesystem::path pathOf(const std::string& name) const { return dir_ / (name + ".txt"); }
+  std::filesystem::path sidecarOf(const std::string& name) const { return dir_ / (name + ".json"); }
   std::filesystem::path dir_;
   std::vector<std::string> names_;
 };

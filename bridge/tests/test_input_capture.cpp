@@ -3,8 +3,10 @@
 // InputCapture here is disabled, as RACKBRIDGE_NO_DEVICE makes it.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/input_capture.h"
+#include <atomic>
 #include <cstddef>
 #include <memory>
+#include <thread>
 #include <vector>
 using namespace rackbridge::bridge;
 
@@ -224,6 +226,30 @@ TEST_CASE("capture core: a full ring drops whole cycles and counts them; a list 
   core->reset();
   core->process(cycle.get());
   CHECK(core->badCycles() == 4);
+  CHECK(core->takePeaks().empty());
+}
+
+TEST_CASE("capture core: takePeaks on main while a stop off main resets the core (the AUv2's disposal)") {
+  // The header lets stop() (so reset()) run off main while main takes the peaks: the meter count is shared state.
+  // Under TSan a plain count is a reported race; here every result is empty or one whole layout.
+  auto core = std::make_unique<CaptureCore>();
+  const InputChannelLocation loc = *locateInputChannel(kClarett, kAdat1);
+  std::atomic<bool> done{false};
+  std::thread other([&] {
+    for (int i = 0; i < 2000; ++i) {
+      core->configure(loc, 1, 20);
+      core->reset();
+    }
+    done.store(true);
+  });
+  size_t taken = 0;
+  while (!done.load()) {
+    const std::vector<float> peaks = core->takePeaks();
+    CHECK((peaks.empty() || peaks.size() == 20));
+    ++taken;
+  }
+  other.join();
+  CHECK(taken > 0);
   CHECK(core->takePeaks().empty());
 }
 

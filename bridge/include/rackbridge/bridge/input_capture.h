@@ -85,8 +85,13 @@ std::optional<CaptureTap> resolveTap(const AudioBufferList& list, uint32_t total
 
 // The capture proc's body without a CoreAudio call: the ring, the sample counter, the peaks and the counters.
 // InputCapture owns one; the tests drive it with hand-built buffer lists.
-// Threads: configure() and reset() on main while no proc runs (before AudioDeviceStart, after AudioDeviceStop);
-// process() on the capture thread; pop() on the worker; takePeaks() on main; the counters anywhere.
+// Threads: configure() and reset() while no proc runs (before AudioDeviceStart, after AudioDeviceStop), on main or,
+// through stop(), the AUv2's off-main disposal; process() on the capture thread; pop() on the worker; takePeaks() on
+// main, safe against a concurrent configure()/reset() (the meter count is atomic); the counters anywhere.
+// Shapes not handled: a device whose input streams mix interleaved and non-interleaved buffers gives a started
+// capture whose every cycle is bad (badCycles() grows, no sample arrives: the run ends as a lost input after its
+// stall timeout); past kMaxMeterChannels device channels nothing is metered (size the meters from
+// takePeaks().size(), not from inputs()).
 class CaptureCore {
 public:
   static constexpr size_t kRingSize = size_t(1) << 18;   // 262144 samples: 2.7 s at 96 kHz, 5.9 s at 44.1 kHz
@@ -103,7 +108,9 @@ public:
   // usable buffer (no tap, no data) is one bad cycle.
   void process(const AudioBufferList* in) noexcept RB_NONBLOCKING;
   size_t pop(float* out, size_t max);   // worker: up to max samples, in order
-  uint64_t written() const { return written_.load(std::memory_order_acquire); }   // samples pushed, monotonic
+  // Samples pushed, monotonic; a lower bound of what pop() can return (read() can pass it by up to one cycle, which
+  // the proc pushes before it counts): never subtract read() from it unsigned.
+  uint64_t written() const { return written_.load(std::memory_order_acquire); }
   // Samples popped, monotonic across consumers: the sample pop() returns next is number read() of the stream, so a
   // new Calibrator on a capture that has been running finds its place without counting itself.
   uint64_t read() const { return read_.load(std::memory_order_acquire); }
@@ -118,7 +125,8 @@ private:
   std::atomic<uint64_t> written_{0}, read_{0};
   std::atomic<uint32_t> overruns_{0}, badCycles_{0};
   std::array<std::atomic<float>, kMaxMeterChannels> peaks_{};
-  InputChannelLocation loc_{};
+  std::atomic<uint32_t> meterChannels_{0};   // takePeaks()'s count: configure()/reset() store it, takePeaks() loads it
+  InputChannelLocation loc_{};   // process()'s layout: plain, ordered by AudioDeviceStart/Stop
   uint32_t totalStreams_{0}, totalChannels_{0};
 };
 
@@ -137,8 +145,10 @@ public:
   // error set, nothing left behind): disabled, no such device, a channel the device does not have, a hogged device,
   // a stream that is not float32 linear PCM, a stream-usage write that does not read back as asked, a failed
   // proc creation or start. A device whose rate changes or that disappears turns the state to Lost (lastError()
-  // says which); the proc stays until stop(). A buffer-size change of the device updates latencySeconds() (its
-  // listener re-reads the timing); the calibrator reads it at every step.
+  // says which); the proc stays until stop(). The state is Running before the listeners go in, so a loss or a rate
+  // change during start() is never overwritten: start() can return true with state() already Lost (lastError()
+  // naming it); a caller checks state(), not only the return value. A buffer-size change of the device updates
+  // latencySeconds() (its listener re-reads the timing); the calibrator reads it at every step.
   bool start(const std::string& deviceUid, uint32_t channel, std::string& error);
   void stop();   // idempotent; state Stopped
 
@@ -166,6 +176,7 @@ private:
   std::atomic<double> rate_{0.0}, latency_{0.0};
   std::atomic<uint64_t> origin_{0};
   std::atomic<uint32_t> channel_{0};
+  std::atomic<uint64_t> startToken_{0};   // moved by stopLocked(); a listener block of an earlier start returns
   std::mutex lifecycle_;        // start(), stop(), the destructor: proc_, device_, listeners_, the core's layout
   AudioDeviceID device_{kAudioObjectUnknown};
   AudioDeviceIOProcID proc_{nullptr};

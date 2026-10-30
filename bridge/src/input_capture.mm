@@ -130,9 +130,11 @@ void CaptureCore::configure(const InputChannelLocation& loc, uint32_t totalStrea
     const bool metered = uint32_t(c) >= loc.firstChannel && uint32_t(c) < loc.firstChannel + loc.streamChannels;
     peaks_[size_t(c)].store(metered ? 0.f : -1.f, std::memory_order_relaxed);
   }
+  meterChannels_.store(std::min<uint32_t>(totalChannels, kMaxMeterChannels), std::memory_order_release);
 }
 
 void CaptureCore::reset() {
+  meterChannels_.store(0, std::memory_order_release);
   loc_ = {};
   totalStreams_ = totalChannels_ = 0;
   for (auto& p : peaks_) p.store(-1.f, std::memory_order_relaxed);
@@ -191,10 +193,11 @@ size_t CaptureCore::pop(float* out, size_t max) {
 
 std::vector<float> CaptureCore::takePeaks() {
   std::vector<float> out;
-  const uint32_t n = std::min<uint32_t>(totalChannels_, kMaxMeterChannels);
+  const uint32_t n = meterChannels_.load(std::memory_order_acquire);   // a reset() off main may run meanwhile
   for (uint32_t c = 0; c < n; ++c) {
-    const float v = peaks_[c].load(std::memory_order_relaxed);
-    out.push_back(v < 0.f ? -1.f : peaks_[c].exchange(0.f, std::memory_order_relaxed));
+    float v = peaks_[c].load(std::memory_order_relaxed);
+    while (v >= 0.f && !peaks_[c].compare_exchange_weak(v, 0.f, std::memory_order_relaxed)) {}   // a -1 stays -1
+    out.push_back(v < 0.f ? -1.f : v);
   }
   return out;
 }
@@ -293,22 +296,26 @@ bool InputCapture::start(const std::string& deviceUid, uint32_t channel, std::st
   // Running before the listeners go in, so a Lost they report from now on is never overwritten by this start.
   state_.store(State::Running, std::memory_order_release);
 
+  const uint64_t token = startToken_.load(std::memory_order_acquire);   // stopLocked() moves it: a stale block returns
   auto* l = new Listeners;
   l->queue = dispatch_queue_create("com.rackbridge.capture", DISPATCH_QUEUE_SERIAL);
   l->device = dev;
   InputCapture* const self = this;
   const Float64 startRate = rate;
   AudioObjectPropertyListenerBlock alive = ^(UInt32, const AudioObjectPropertyAddress*) {
+    if (self->startToken_.load(std::memory_order_acquire) != token) return;
     UInt32 isAlive = 1;
     if (getProp(dev, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, isAlive) == noErr && isAlive) return;
     self->setLost("input device lost");
   };
   AudioObjectPropertyListenerBlock rateChanged = ^(UInt32, const AudioObjectPropertyAddress*) {
+    if (self->startToken_.load(std::memory_order_acquire) != token) return;
     Float64 now = 0;
     if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == startRate) return;
     self->setLost("input sample rate changed");
   };
   AudioObjectPropertyListenerBlock bufferChanged = ^(UInt32, const AudioObjectPropertyAddress*) {
+    if (self->startToken_.load(std::memory_order_acquire) != token) return;
     self->latency_.store(inputLatency(dev, stream, startRate), std::memory_order_release);
   };
   l->alive = RB_BLOCK_COPY(alive);
@@ -323,6 +330,8 @@ bool InputCapture::start(const std::string& deviceUid, uint32_t channel, std::st
   Float64 rateNow = 0;
   if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rateNow) != noErr || rateNow != startRate)
     setLost("input sample rate changed");
+  // Nor did a buffer-size change in that window: read the latency once more.
+  latency_.store(inputLatency(dev, stream, startRate), std::memory_order_release);
 
   st = AudioDeviceStart(dev, proc_);
   if (st != noErr) return fail(statusText("AudioDeviceStart failed", st));
@@ -351,6 +360,7 @@ void InputCapture::stop() {
 }
 
 void InputCapture::stopLocked() {
+  startToken_.fetch_add(1, std::memory_order_acq_rel);   // before the listeners go: a block still queued does nothing
   if (proc_) {
     AudioDeviceStop(device_, proc_);   // returns once the proc is not running
     AudioDeviceDestroyIOProcID(device_, proc_);

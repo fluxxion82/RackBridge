@@ -128,15 +128,20 @@ struct TableMenu: View {
   var body: some View {
     let choice = TableChoice.options(names: names, chosen: chosen)
     let current = choice.options.first { $0.id == choice.selected }?.title ?? "Linear"
-    Menu(current) {
+    Menu {
       ForEach(choice.options) { o in
         Button { state.setTable(voice: voice, name: o.id) } label: {
           MenuChoiceLabel(title: o.title, marked: o.id == choice.selected)
         }
         .disabled(!o.found)
       }
+    } label: {
+      Text(current).lineLimit(1).truncationMode(.middle)
     }
-    .fixedSize()
+    // Not fixedSize: a table name may be 64 bytes, wider than the card at 420 pt. Capped and truncated in the
+    // middle (the date or run number at a default name's end stays); the full name is the accessibility value.
+    .frame(maxWidth: 220, alignment: .trailing)
+    .help(current)
     .accessibilityLabel("Table \(voice)")
     .accessibilityValue(current)
   }

@@ -39,7 +39,7 @@ struct CalibrateView: View {
         }
         if let table = s.calibration.library {
           let detail = LibraryTableModel(table)
-          if !detail.imported { CalibrationCurveView(points: detail.curve) }
+          if !detail.imported, !detail.curve.isEmpty { CalibrationCurveView(points: detail.curve) }
           ForEach(detail.lines, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
         }
         HStack {

@@ -23,10 +23,11 @@ struct CalibrationCurveView: View {
           zero.addLine(to: CGPoint(x: size.width, y: y))
           ctx.stroke(zero, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
-        guard let first = points.first else { return }
+        let ordered = CurveScale.drawingOrder(points)   // a retry is appended after higher steps
+        guard let first = ordered.first else { return }
         var line = Path()
         line.move(to: at(first))
-        for p in points.dropFirst() { line.addLine(to: at(p)) }
+        for p in ordered.dropFirst() { line.addLine(to: at(p)) }
         ctx.stroke(line, with: .color(.accentColor), lineWidth: 1.5)
         for p in points {
           let c = at(p)

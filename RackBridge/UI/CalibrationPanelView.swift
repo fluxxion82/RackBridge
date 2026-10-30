@@ -17,7 +17,15 @@ struct CalibrationPanelView: View {
       Text(model.patchHint)
         .font(.caption)
         .foregroundStyle(.secondary)
-      listen   // also on an aborted panel: Start listening takes the voice again (Cancel included)
+      // Idle, asking, listening and aborted (Start listening takes the voice again, Cancel included). While sweeping
+      // and at the result one line stands for it: the meter grid would push the progress, Cancel and Save below the
+      // editor's fold (CalibrationPanelModel.showsListen).
+      if model.showsListen {
+        listen
+      } else {
+        if let summary = model.listenSummary { Text(summary).font(.caption).foregroundStyle(.secondary) }
+        if let line = model.errorLine { PanelLineView(line: line) }
+      }
       if model.stage == .listening { settings }
       if model.stage == .sweeping { sweep }
       if model.stage == .result { result }
@@ -46,7 +54,7 @@ struct CalibrationPanelView: View {
     }
     // An aborted panel's Start listening takes the voice again, so it needs what Calibrate… needs: say what is missing.
     if let caption = model.listenCaption {
-      Text("Start listening: \(caption)").font(.caption).foregroundStyle(.secondary)
+      Text("\(model.listenButtonTitle): \(caption)").font(.caption).foregroundStyle(.secondary)
     }
     if model.choices.isEmpty {
       Text("No input device found.").font(.caption).foregroundStyle(.secondary)
@@ -82,6 +90,7 @@ struct CalibrationPanelView: View {
     let h = OutputTrimFit.reading(d.hi)
     let problem = CalibrationSettings.problem(name: d.name, a4: a, lo: l, hi: h, library: snapshot.calibrations)
     TextField("Name", text: $state.calibrationDrafts.name)
+      .textFieldStyle(.roundedBorder)   // a grouped Form draws a plain field as static text
     HStack(alignment: .bottom, spacing: 12) {
       field("A4 (Hz)", text: $state.calibrationDrafts.a4)
       field("From (V)", text: $state.calibrationDrafts.lo)
@@ -105,28 +114,38 @@ struct CalibrationPanelView: View {
       Text(title).font(.caption2).foregroundStyle(.secondary)
       TextField(title, text: text)
         .labelsHidden()
+        .textFieldStyle(.roundedBorder)
         .frame(width: 90)
     }
   }
 
   @ViewBuilder private var sweep: some View {
-    if let line = model.progressLine { Text(line).monospacedDigit() }
+    // Cancel on the progress line, above the curve: the run's stop control stays in view at 420x320 too.
+    HStack {
+      if let line = model.progressLine { Text(line).monospacedDigit() }
+      Spacer(minLength: 8)
+      Button("Cancel") { state.cancelCalibration() }
+        .disabled(!model.canCancel)
+    }
     if let line = model.driftLine { Text(line).font(.caption).foregroundStyle(.secondary) }
-    CalibrationCurveView(points: model.curve)
-    Button("Cancel") { state.cancelCalibration() }
-      .disabled(!model.canCancel)
+    // The run's range, not the points' (which would rescale with every step); Start sent these drafts.
+    CalibrationCurveView(points: model.curve,
+                         volts: CurveScale.sweepVolts(lo: state.calibrationDrafts.lo, hi: state.calibrationDrafts.hi,
+                                                      points: model.curve))
   }
 
   @ViewBuilder private var result: some View {
     ForEach(model.resultLines, id: \.self) { Text($0) }
     ForEach(model.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
-    CalibrationCurveView(points: model.curve)
     // The name Start was given, editable: another instance's save or an import may have taken it since ("name in
     // use"), and the plug-in's Save takes another name for the same result.
     let name = state.calibrationDrafts.name
     let nameProblem = CalibrationSettings.nameProblem(name, library: snapshot.calibrations)
     TextField("Name", text: $state.calibrationDrafts.name)
-    if let nameProblem { Text(nameProblem).font(.caption).foregroundStyle(.secondary) }
+      .textFieldStyle(.roundedBorder)
+    Text(nameProblem ?? "Saved under this name; change it if the name is in use.")
+      .font(.caption)
+      .foregroundStyle(.secondary)
     HStack {
       Button(model.saveAndUseTitle) { state.saveCalibration(use: true, name: name) }
         .disabled(!model.canSave || nameProblem != nil)
@@ -134,6 +153,8 @@ struct CalibrationPanelView: View {
         .disabled(!model.canSave || nameProblem != nil)
       Button("Discard", role: .destructive) { state.closeCalibration() }
     }
+    // Below the actions, so Save and Discard sit nearer the top of the editor.
+    CalibrationCurveView(points: model.curve)
   }
 }
 

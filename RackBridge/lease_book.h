@@ -29,32 +29,54 @@ public:
     return keep;
   }
   // A SetLease the ring took: the renderer will hold this grant (revision: the plug-in's mClaimRevision after the push).
-  void granted(std::vector<Held> covered, uint32_t gen, uint32_t revision) {
-    leased_ = std::move(covered); generation_ = gen; revision_ = revision;
+  // `fence` (M3): the calibrating voice the grant was made with (0: none). A change of it is a grant of its own, like
+  // a port change, so the renderer fences every command built before it (RackBridge::CalibrationFence).
+  void granted(std::vector<Held> covered, uint32_t gen, uint32_t revision, int fence = 0) {
+    leased_ = std::move(covered); generation_ = gen; revision_ = revision; fence_ = fence;
   }
   // Step 2 done: the registry gave us `claimed` for `wanted` (the wants as WantedPorts() returned them).
   void applied(std::vector<Held> wanted, std::vector<Held> claimed) { wanted_ = std::move(wanted); claimed_ = std::move(claimed); }
-  // Step 3: a new grant is due when the generation or the (signal, port) set changed.
-  bool grantDue(uint32_t gen) const { return gen != 0 && (gen != generation_ || claimed_ != leased_); }
+  // Step 3: a new grant is due when the generation, the (signal, port) set or the fence changed.
+  bool grantDue(uint32_t gen, int fence = 0) const {
+    return gen != 0 && (gen != generation_ || claimed_ != leased_ || fence != fence_);
+  }
   // The publication guard (settings, test level): the lease in force covers exactly what we hold, the pass that
   // produced it applied the wants we have now, and the renderer reports the grant. False while any step of an
   // ApplyPorts pass is still owed: a shrink the ring refused (nothing recorded, the wants differ), a final grant it
-  // refused (claimed != leased), a grant the io thread has not drained yet (reported != revision).
-  bool current(const std::vector<Held>& wanted, uint32_t gen, uint32_t reported) const {
-    return gen != 0 && gen == generation_ && claimed_ == leased_ && wanted == wanted_ && reported == revision_;
+  // refused (claimed != leased), a grant the io thread has not drained yet (reported != revision), a grant made with
+  // another calibrating voice (fence, M3).
+  bool current(const std::vector<Held>& wanted, uint32_t gen, uint32_t reported, int fence = 0) const {
+    return gen != 0 && gen == generation_ && claimed_ == leased_ && wanted == wanted_ && reported == revision_ && fence == fence_;
   }
   const std::vector<Held>& claimed() const { return claimed_; }
   const std::vector<Held>& leased() const { return leased_; }
   uint32_t revision() const { return revision_; }
+  int fence() const { return fence_; }
   static uint16_t maskOf(const std::vector<Held>& v) {
     uint16_t m = 0;
     for (const Held& h : v) m |= uint16_t(1u << portOrdinal(h.second));
     return m;
   }
+  // M3: the port a held set gives `signal`, if any (ApplyPorts' epoch cause: portLost only when the calibrated voice's
+  // pitch claim moved).
+  static std::optional<PortId> claimOf(const std::vector<Held>& held, const std::string& signal) {
+    for (const Held& h : held)
+      if (h.first == signal) return h.second;
+    return std::nullopt;
+  }
+  // M3: do two held sets differ in anything but the Output-trim Test claim (signal "test")? ApplyPorts bumps the
+  // calibration epoch on this, not on a plain inequality: arming Test during a run must not abort it.
+  static bool voicePortsDiffer(std::vector<Held> a, std::vector<Held> b) {
+    const auto isTest = [](const Held& h) { return h.first == "test"; };
+    a.erase(std::remove_if(a.begin(), a.end(), isTest), a.end());
+    b.erase(std::remove_if(b.begin(), b.end(), isTest), b.end());
+    return a != b;
+  }
 
 private:
   std::vector<Held> leased_, claimed_, wanted_;
   uint32_t generation_{0};
+  int fence_{0};           // the calibrating voice the grant was made with, 0 none (M3)
   uint32_t revision_{0};   // 0: no grant yet (the renderer reports 0 too; mClaimRevision starts at 1, so the first grant is 2)
 };
 

@@ -18,6 +18,8 @@
 #include "rackbridge/bridge/block_producer.h"
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/bridge/calibration_library.h"
+#include "rackbridge/bridge/calibration_worker.h"
+#include "rackbridge/bridge/calibrator.h"
 #include "rackbridge/bridge/suspension_gate.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -98,6 +100,12 @@ private:
   // ---- shared between threads ----
   std::atomic<uint32_t> mInstanceId{0};   // 0 before attach, after a failed attach and once the destructor began
   std::atomic<int> mInFlight{0};          // ProcessBlocks inside the bridge path; the destructor waits for 0
+  // OnIdle against the AUv2's off-main disposal (M3): iPlug2's timer runs until ~IPlugAPIBase stops it, after our
+  // destructor. A tick counts itself in mIdleTicks, then returns at once when mRetired is set; the destructor sets it,
+  // then waits for the count (mInFlight's pattern, bounded). A tick that starts after that wait touches only these two,
+  // which live as long as the object's storage (iPlug2's own timer window: ~RackBridge).
+  std::atomic<bool> mRetired{false};
+  std::atomic<int> mIdleTicks{0};
   mutable std::mutex mStateMutex;         // guards mState, mLabelFollowsTrack, mPortErrors and mTest* (main + the host's state threads)
   rackbridge::InstanceState mState;
   // The label follows the host's track name (VST3 and AU) while true; persisted next to mState in the state payload.
@@ -179,6 +187,97 @@ private:
   // main (OnIdle): the armed test level as a raw SetCv on the control ring, once the claimed test port is the armed
   // output and the lease is current for the wants captured with it; false only when the ring refused the push.
   bool PushTestLevel();
+
+  // ---- the calibration panel (M3 design §5 and §7; main thread unless a comment says otherwise) ----
+  // One panel per instance, open for one voice. The run's pieces: the hold (Bridge::tryBeginCalibration), the mute
+  // (RoleSettings::Voice::calibrating, pushed by PushRoleSettings under a grant of its own: CalibrationFence), the
+  // capture (Bridge::inputCapture(), started by StartListening), the Calibrator with its CaptureSource and
+  // CalibrationSink, and the worker. TakeCalibration takes the hold and the mute (openCalibration, and Start listening
+  // on an aborted panel); AbortCalibration is the one function every end converges on; ValidateCalibration makes the
+  // end checks wherever a command, a hop or OnIdle acts on the run, the invalidation epoch (mCalEpoch) included.
+  struct CalibrationLink;      // shared by the sink (worker) and main: the output latency main read last
+  struct CalibrationLevel;     // one level the sink asked for: its volts and its state (pending, published, expired)
+  class CalibrationSink;       // the calibrator's LevelSink (RackBridge.mm)
+  struct CalibrationPanel
+  {
+    int voice{0};                            // 1-based; 0 = closed
+    rackbridge::PortId port{};               // the pitch port the run drives: Claimed("pitch<voice>") at open
+    uint32_t generation{0};                  // the bridge generation at open; a level is never pushed under another
+    uint32_t clientInvalidations{0};         // Bridge::clientInvalidations() at open: Save's commit point compares it
+    uint64_t epoch{0};                       // mCalEpoch when TakeCalibration took the voice (design §13)
+    uint64_t session{0};                     // advanced by every open, listen start and abort: a stale hop compares it
+    bool held{false};                        // this instance holds Bridge::calibrating (and so may run the capture)
+    bool muted{false};                       // PushRoleSettings sets calibrating on the voice; part of the grant
+    bool aborted{false};                     // the snapshot's phase reads "aborted" (error says why)
+    bool asking{false};                      // requestAccessForMediaType: is pending
+    std::string error, errorDetail;          // calibration.error / errorDetail
+    std::vector<rackbridge::plugin::SnapshotData::Calibration::Input> inputs;   // Bridge::inputDevices() at open
+    std::string listenUid;                   // the capture's device; "" = not listening
+    int listenChannel{0};
+    std::string name;                        // startCalibration's table name
+    std::string runUid;                      // the input the sweep listened on (startCalibration), for the sidecar:
+    int runChannel{0};                       // the capture stops at Result and clears listenUid
+    rackbridge::bridge::CalibrationRequest request;   // normalised
+    std::optional<rackbridge::bridge::CalibrationOutcome> outcome;   // the finished run, until Save or Discard
+    // The level the worker asked for (PushCalibrationLevel), shared with the sink that waits for it: published at
+    // most once, and never once the sink gave up on it (CalibrationLevel's state, RackBridge.mm).
+    std::shared_ptr<CalibrationLevel> level;
+    bool levelOwed{false};                   // not yet on the control ring: FlushCalibrationLevel retries from OnIdle
+  };
+  CalibrationPanel mCal;
+  std::shared_ptr<CalibrationLink> mCalLink;
+  std::unique_ptr<CalibrationSink> mCalSink;
+  std::unique_ptr<rackbridge::bridge::CaptureSource> mCalSource;
+  std::unique_ptr<rackbridge::bridge::Calibrator> mCalibrator;   // kept after an abort (the last curve stays shown)
+  rackbridge::bridge::SteadyClock mCalClock;
+  // Declared after the calibrator, sink and source: destroyed before them (its destructor stops the loop).
+  rackbridge::bridge::CalibrationWorker mCalWorker;
+  // The invalidation epoch (design §13), per instance: every event that may end a run bumps it, with its reason
+  // (InvalidateCalibration, lock-free, any thread): a role, voice-port or voice-count edit, at the edit (setRole,
+  // setPort, setVoice: main, under mStateMutex), a pass whose claims change the role or the voice ports, the Test claim
+  // excluded (ApplyPorts, main), every state load (UnserializeState, under mStateMutex: the AU's state thread), a new
+  // generation (OnIdle), a deactivation (OnActivate(false)) and every offline block (render). A device change is a new
+  // generation or a stopped bridge. TakeCalibration records the epoch before it reads anything; ValidateCalibration
+  // compares it at every continuation (OnIdle, each command, the permission's answer, the worker's end, each level),
+  // Save's commit under mStateMutex.
+  std::atomic<uint64_t> mCalEpoch{0};
+  std::atomic<const char*> mCalEpochCause{nullptr};   // the last bump's reason, a calibration.error code
+  void InvalidateCalibration(const char* cause) noexcept;
+  std::string mAppliedRole;                  // ApplyPorts (main): the role its last pass applied
+  bool mNoDevice{false};                     // RACKBRIDGE_NO_DEVICE at construction: openCalibration says "device disabled"
+  std::optional<std::string> mShownTable;    // selectCalibration: the library table whose curve the Calibrate page shows
+  // Main (and the AUv2's off-main disposal, under the lifeline mutex). Every end of a panel or a run (design §7):
+  // drop the run's levels still on the control ring (Bridge::invalidateCalibrationLevels), stop the worker and the
+  // capture, clear the mute and push the settings, give the hold back, then either close the panel (reason "", close
+  // true: closeCalibration, Save, Discard, CloseWindow, a new open) or keep it showing "aborted" with `reason` (a
+  // calibration.error code).
+  void AbortCalibration(const std::string& reason, bool close);
+  bool CalibrationSweeping() const;          // main: the calibrator is in Scout or Fine
+  void CheckCalibrationRun();                // main: aborts when the role or the voice's pitch port changed
+  // Main. The end checks of design §8 and §13, wherever the run is acted on (OnIdle, every calibration command, the
+  // permission's answer, the worker's end, each level's publication; Save repeats the epoch's and the device's
+  // under mStateMutex): a new generation, the role or the voice's pitch port changed, the epoch moved since
+  // TakeCalibration (its reason: an offline render, a deactivation, a state load, a role or port edit, even one undone
+  // since), the instance deactivated or its slot still suspended (the AU's bypass included), the bridge stopped
+  // (withStatus: one status() read). Aborts with the first that applies; true while the run still holds the voice.
+  bool ValidateCalibration(bool withStatus);
+  // Main. The calibrating voice as part of the lease grant (LeaseBook's fence): mCal.voice while muted, else 0.
+  int CalibrationFence() const;
+  // Main. The mute in force: the grant made with it reported (LeaseCurrent for `wanted`) and the settings pushed under
+  // it (mLastSettings, revision mClaimRevision, the panel's generation) carry the flag. Gates Start and every level.
+  bool CalibrationMuteInForce(const std::vector<Held>& wanted);
+  // Main. The epoch recorded first, then openRefusal's checks (the activation state included: no run starts while the
+  // instance is deactivated or its slot suspended), then any open panel closes, the hold is taken, the voice muted
+  // (mPortsDirty: the next pass grants it) and the inputs listed. "" on success, else the refusal (without a command's
+  // prefix); a refusal changes nothing.
+  std::string TakeCalibration(int voice);
+  std::vector<rackbridge::plugin::SnapshotData::Calibration::Input> CalibrationInputs() const;   // main: Bridge::inputDevices()
+  void StartListening(const std::string& uid, int channel);   // main: capture, sink, calibrator, worker
+  void OnCalibrationOver(uint64_t session);  // main, hopped from the worker's `done`: Result or the calibrator's abort
+  // Main, hopped from the sink: the level becomes the owed one, unless its session ended or the sink gave up on it.
+  void PushCalibrationLevel(std::shared_ptr<CalibrationLevel> level, uint64_t session);
+  bool FlushCalibrationLevel();              // main (and OnIdle): the owed level as a raw SetCv; false on a full ring
+  void FillCalibrationSnapshot(rackbridge::plugin::SnapshotData& d, const rackbridge::bridge::BridgeStatus& st);   // main
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)

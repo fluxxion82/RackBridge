@@ -112,6 +112,36 @@ TEST_CASE("lease book: a shrink compares (signal, port) pairs, not ports: two si
   CHECK(LeaseBook::maskOf(w) == LeaseBook::maskOf(a));   // the port masks alone cannot tell the two apart
 }
 
+TEST_CASE("lease book: muting a voice for calibration (the fence) is a grant of its own, current only once reported") {
+  // M3: the calibrating voice is part of the grant (RackBridge::CalibrationFence). The same ports with another fence
+  // is a new revision, so the renderer fences every command built before the mute (or before its end).
+  LeaseBook b;
+  const std::vector<Held> w = {{"pitch1", out(1)}, {"gate1", gate(1)}};
+  uint32_t rev = pass(b, w, w, kGen, 1);            // the M2 grant: revision 2, no fence
+  CHECK(b.current(w, kGen, rev));
+  CHECK_FALSE(b.current(w, kGen, rev, 1));          // a publication under the mute waits for its own grant
+  CHECK_FALSE(b.shrinkFor(w, kGen).has_value());    // the same ports: nothing to shrink ...
+  b.applied(w, w);
+  CHECK(b.grantDue(kGen, 1));                       // ... but the mute is a new grant
+  b.granted(w, kGen, ++rev, 1);
+  CHECK(b.fence() == 1);
+  CHECK_FALSE(b.current(w, kGen, rev - 1, 1));      // the renderer still reports the grant without the mute
+  CHECK(b.current(w, kGen, rev, 1));
+  CHECK_FALSE(b.current(w, kGen, rev));             // nothing built without the mute is current under it
+  CHECK_FALSE(b.grantDue(kGen, 1));
+  CHECK(b.grantDue(kGen, 0));                       // the mute's end is a grant again
+  CHECK(LeaseBook::maskOf(b.leased()) == LeaseBook::maskOf(w));   // the ports never changed
+  // The epoch's rule in ApplyPorts: a Test claim during a run leaves the epoch unchanged; a voice port does not.
+  std::vector<Held> withTest = w;
+  withTest.push_back({"test", out(2)});
+  CHECK_FALSE(LeaseBook::voicePortsDiffer(withTest, w));   // arming (or releasing) Output-trim Test
+  CHECK_FALSE(LeaseBook::voicePortsDiffer(w, withTest));
+  CHECK(LeaseBook::voicePortsDiffer(w, {{"pitch1", out(3)}, {"gate1", gate(1)}}));   // the pitch port moved
+  CHECK(LeaseBook::voicePortsDiffer(w, {{"gate1", gate(1)}}));                       // the claim was lost
+  CHECK(LeaseBook::claimOf(w, "pitch1") == out(1));                                   // ApplyPorts' cause: portLost only when the pitch claim moved
+  CHECK_FALSE(LeaseBook::claimOf(w, "pitch2").has_value());
+}
+
 TEST_CASE("wants: the Voice role's signals in order; a continuous signal on an ES-5 gate is refused, not wanted") {
   InstanceState s;
   s.role = Role::Voice;

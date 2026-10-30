@@ -34,11 +34,18 @@ struct VoiceView: View {
               PortMenu(signal: Signal.pitch(n), snapshot: s)
               Text("Gate").foregroundStyle(.secondary)
               PortMenu(signal: Signal.gate(n), snapshot: s)
+            }
+          }
+          // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
+          // a long table name pushed the row's labels out) at both editor sizes.
+          LabeledContent("") {
+            HStack(spacing: 8) {
               TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
               CalibrateButton(voice: n, snapshot: s, page: $page)
             }
           }
-          if let caption = VoiceCalibration.button(s, voice: n).caption {
+          // The pitch port's own error line (below) says why; the caption would repeat it.
+          if s.portErrors[Signal.pitch(n)] == nil, let caption = VoiceCalibration.button(s, voice: n).caption {
             Text("Calibrate voice \(n): \(caption)")
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -150,6 +157,7 @@ struct CalibrateButton: View {
       page = .calibrate
     }
     .controlSize(.small)
+    .fixedSize()
     .disabled(!b.enabled)
     .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a table")
     .accessibilityLabel("Calibrate voice \(voice)")

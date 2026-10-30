@@ -38,9 +38,10 @@ constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t =
 
 // Command::flags, per type. ClockPorts: bit0 clock valid, bit1 run valid, bit2 reset valid. SetCv: bit0 raw (the
 // value is a calibration-table fraction; the renderer skips the per-output trim), bit1 a calibration level (M3: the
-// io thread discards it for a suspended instance, or for one suspended since main stamped it in portMask, instead
-// of applying it; the renderer ignores the bit). SetGate: bit0 retrigger (the gate goes low at dueSample and high
-// again 1 ms later, counted at the device rate by the renderer).
+// io thread discards it for a suspended instance, for one suspended since main stamped it in portMask, or for one
+// whose calibration levels main invalidated since it stamped invalidationStamp (an abort), instead of applying it;
+// the renderer ignores the bit). SetGate: bit0 retrigger (the gate goes low at dueSample and high again 1 ms later,
+// counted at the device rate by the renderer).
 inline constexpr uint8_t kSetCvRaw = 1;
 inline constexpr uint8_t kSetCvCalibration = 2;
 inline constexpr uint8_t kSetGateRetrigger = 1;
@@ -69,6 +70,10 @@ struct Command {
   double pulseWidthMs{5.0};  // ClockConfig, ClockPorts; the renderer converts to frames at the device rate
   double slewMs{0.0};        // SetCv: milliseconds for a full-scale change; 0 = step
   float value{0.f};          // SetCv: fraction of full scale; SetGate: 0 or 1
+  // SetCv with kSetCvCalibration (M3): IoCore::calibrationInvalidations(id) when main pushed it; the io thread drops
+  // the level when the count moved since (an abort's invalidateCalibrationLevels). Ignored by every other command.
+  // In the struct's former tail padding: sizeof(Command) is unchanged.
+  uint32_t invalidationStamp{0};
 };
 
 static_assert(std::is_trivially_copyable_v<Command>);

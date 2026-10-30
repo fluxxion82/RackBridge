@@ -78,6 +78,14 @@ void IoCore::setSuspended(uint32_t id, bool on) noexcept {
   s.suspended.store(on, std::memory_order_seq_cst);
 }
 
+void IoCore::invalidateCalibrationLevels(uint32_t id) noexcept {
+  // seq_cst RMW: no bump is lost even if two threads ever made one. The io thread's acquire load at a level's pop
+  // sees it whenever that pop comes after the pop of anything main pushed after this call (the rings' release/acquire
+  // carries it there), which is what an abort needs (render(), step 2).
+  if (id == 0) return;
+  slots_[slotIndex(id)].calibrationInvalidations.fetch_add(1, std::memory_order_seq_cst);
+}
+
 IoCore::Counters IoCore::counters() const noexcept {
   const Renderer::Stats rs = renderer_.stats();
   Counters c;
@@ -290,9 +298,14 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       // suspension that was lifted before this drain (a suspension shorter than an io cycle, block_assembler.cpp):
       // the count moved since main stamped it. Both read per level, after its pop: a suspension stored before the
       // level was pushed is always seen. The run it belongs to is over (the plug-in aborts on every suspension);
-      // every other control command drains as before.
+      // every other control command drains as before. Nor one stamped (invalidationStamp) before an abort's
+      // invalidateCalibrationLevels(): Cancel leaves the generation, the revision and the suspension count as they
+      // were, and the level would land after the abort. A pop that follows the pop of anything main pushed after
+      // the abort reads the new count (the rings' release/acquire, then coherence); one that precedes it applies
+      // the level before that command, as if the abort came after it.
       if (c.type == CommandType::SetCv && (c.flags & kSetCvCalibration) &&
-          (slot.suspended.load(std::memory_order_relaxed) || c.portMask != uint16_t(slot.suspensions.load(std::memory_order_acquire))))
+          (slot.suspended.load(std::memory_order_relaxed) || c.portMask != uint16_t(slot.suspensions.load(std::memory_order_acquire)) ||
+           c.invalidationStamp != slot.calibrationInvalidations.load(std::memory_order_acquire)))
         continue;
       if (c.type == CommandType::ClockPorts && slot.configCached) {
         // The render ring's ClockConfig is authoritative (header comment): a claim built before it was sent must

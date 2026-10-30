@@ -117,6 +117,12 @@ public:
   void setSuspended(uint32_t id, bool on) { io_.setSuspended(id, on); }  // any thread; id 0 is inert
   bool suspended(uint32_t id) const { return io_.suspended(id); }          // any thread (M3: IoCore::suspended)
   uint32_t suspensions(uint32_t id) const { return io_.suspensions(id); }  // any thread (M3: IoCore::suspensions)
+  // Main thread (M3): a calibration run's abort calls invalidateCalibrationLevels(id) first, before it joins the
+  // worker; every calibration level of the instance still on its control ring is then dropped at the io thread's
+  // pop. Main stamps each level it pushes with calibrationInvalidations(id) (Command::invalidationStamp), next to
+  // the suspension stamp (portMask). Id 0 is inert and reads 0. IoCore::invalidateCalibrationLevels says why.
+  void invalidateCalibrationLevels(uint32_t id) { io_.invalidateCalibrationLevels(id); }
+  uint32_t calibrationInvalidations(uint32_t id) const { return io_.calibrationInvalidations(id); }
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
   void setConfig(const StudioConfig& c);    // save (a failed save keeps the new settings for this session); stop; remap; start

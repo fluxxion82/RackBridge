@@ -1002,6 +1002,123 @@ TEST_CASE("io core: a calibration level stamped after the suspension counted and
   CHECK(r.at(0, 0) == 0.5f);
 }
 
+TEST_CASE("io core: a calibration level queued, then invalidated, then drained is discarded; one stamped after the invalidation lands") {
+  // M3 (Codex Phase B interleave, item 1): Cancel joins the worker and stops the capture but leaves the generation,
+  // the revision and the suspension count as they were, so a level already on the control ring would still land.
+  // The abort first invalidates the slot's calibration levels; the io thread drops one whose stamp is stale.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  CHECK(r.io->calibrationInvalidations(id) == 0);
+  Command level = setCv(id, 1, 0.3f);
+  level.flags = kSetCvRaw | kSetCvCalibration;
+  level.portMask = uint16_t(r.io->suspensions(id));
+  level.invalidationStamp = r.io->calibrationInvalidations(id);
+  REQUIRE(r.io->controlRing(id).push(level));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);
+  Command queued = level;
+  queued.value = 0.6f;   // stamped and queued under the run ...
+  REQUIRE(r.io->controlRing(id).push(queued));
+  r.io->invalidateCalibrationLevels(id);   // ... then the abort, before the next drain
+  CHECK(r.io->calibrationInvalidations(id) == 1);
+  CHECK(r.io->suspensions(id) == 0);       // nothing else moved: the generation, the revision and the suspension stamp still match
+  Command test = setCv(id, 2, 0.2f);
+  test.flags = kSetCvRaw;                  // an unflagged level (stamp 0, the default) is not a calibration level: it drains
+  REQUIRE(r.io->controlRing(id).push(test));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);               // the 0.6 never lands
+  CHECK(r.at(0, kFrames - 1) == 0.3f);
+  CHECK(r.at(1, 0) == 0.2f);
+  Command fresh = level;
+  fresh.value = 0.5f;
+  fresh.invalidationStamp = r.io->calibrationInvalidations(id);   // a new run's level, stamped after the invalidation
+  REQUIRE(r.io->controlRing(id).push(fresh));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+  r.io->invalidateCalibrationLevels(id);   // twice before a drain: still stale
+  r.io->invalidateCalibrationLevels(id);
+  Command twice = fresh;
+  twice.value = 0.7f;
+  REQUIRE(r.io->controlRing(id).push(twice));   // stamped 1, the count is 3
+  r.run();
+  CHECK(r.at(0, kFrames - 1) == 0.5f);
+  // Id 0 is inert; a stale id reads 0.
+  r.io->invalidateCalibrationLevels(0);
+  CHECK(r.io->calibrationInvalidations(0) == 0);
+  const uint32_t other = r.io->allocate();
+  CHECK(r.io->calibrationInvalidations(other) == 0);   // per slot
+  r.io->release(id);
+  CHECK(r.io->calibrationInvalidations(id) == 0);
+}
+
+TEST_CASE("io core: the calibration invalidation count survives a stop and a start; a level stamped before them stays stale") {
+  // The count is never reset (prepare, reclaim): a reset could bring it back to an old stamp's value.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  r.io->invalidateCalibrationLevels(id);
+  REQUIRE(r.io->calibrationInvalidations(id) == 1);
+  r.io->reclaim();
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->publishEpoch(kGen, kFrames);
+  CHECK(r.io->calibrationInvalidations(id) == 1);
+  Command stale = setCv(id, 1, 0.6f);
+  stale.flags = kSetCvRaw | kSetCvCalibration;
+  stale.portMask = uint16_t(r.io->suspensions(id));
+  stale.invalidationStamp = 0;   // stamped before the invalidation
+  REQUIRE(r.io->controlRing(id).push(stale));
+  r.run();
+  CHECK(r.allZero(0));
+  Command fresh = stale;
+  fresh.value = 0.4f;
+  fresh.invalidationStamp = r.io->calibrationInvalidations(id);
+  REQUIRE(r.io->controlRing(id).push(fresh));
+  r.run();
+  CHECK(r.at(0, 0) == 0.4f);
+}
+
+TEST_CASE("io core: with a running io thread, no calibration level stamped before an invalidation lands in a cycle that began after it") {
+  // Main pushes stamped levels and invalidates every few pushes; the io thread reads the count before each cycle. A
+  // level applied in that cycle (the channel's last frame changed) must carry at least that count: everything popped
+  // after the read was stamped after the invalidations it saw, or is dropped. Without the discard, a level queued
+  // before an invalidation lands after it. Also a TSan case for the counter.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  constexpr int kLevels = 20000;
+  std::vector<uint32_t> stamps(kLevels, 0);   // written before the push, read by the io thread after the level applied
+  std::atomic<bool> done{false};
+  std::atomic<int> violations{0}, applied{0};
+  std::thread io([&] {
+    float last = 0.f;
+    for (;;) {
+      const bool finished = done.load(std::memory_order_acquire);
+      const uint32_t seen = r.io->calibrationInvalidations(id);
+      r.run();
+      const float v = r.at(0, kFrames - 1);
+      if (v != last) {
+        const int idx = int(v * 65536.f + 0.5f) - 1;
+        if (idx < 0 || idx >= kLevels || stamps[size_t(idx)] < seen) violations.fetch_add(1, std::memory_order_relaxed);
+        applied.fetch_add(1, std::memory_order_relaxed);
+        last = v;
+      }
+      if (finished) break;   // one full cycle after the producer finished: its last push is drained
+      std::this_thread::sleep_for(50us);
+    }
+  });
+  for (int i = 0; i < kLevels; ++i) {
+    Command c = setCv(id, 1, float(i + 1) / 65536.f);   // exact in a float: the level names its push
+    c.flags = kSetCvRaw | kSetCvCalibration;
+    c.portMask = uint16_t(r.io->suspensions(id));
+    c.invalidationStamp = r.io->calibrationInvalidations(id);
+    stamps[size_t(i)] = c.invalidationStamp;
+    while (!r.io->controlRing(id).push(c)) std::this_thread::yield();
+    if (i % 7 == 6) r.io->invalidateCalibrationLevels(id);   // the level just pushed may still be queued
+  }
+  done.store(true, std::memory_order_release);
+  io.join();
+  CHECK(violations.load() == 0);
+  CHECK(applied.load() > 0);
+}
+
 TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instance still owns on the ports that leave it, before the next render") {
   Rig r;
   const uint32_t a = r.io->allocate();

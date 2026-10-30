@@ -355,6 +355,28 @@ TEST_CASE("one calibration run per process: the hold, its holder in the status, 
   b.detach(a);
 }
 
+TEST_CASE("an abort invalidates the instance's queued calibration levels: the count moves, per instance, never for id 0") {
+  // M3 (Codex Phase B interleave, item 1): AbortCalibration calls invalidateCalibrationLevels(id) first; a level main
+  // stamped (Command::invalidationStamp) before it no longer matches the count the io thread reads at its pop
+  // (IoCore's fake-cycle cases cover the discard); a level stamped after it does.
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  const uint32_t c = b.attach();
+  REQUIRE(a != 0);
+  REQUIRE(c != 0);
+  const uint32_t before = b.calibrationInvalidations(a);
+  const uint32_t otherBefore = b.calibrationInvalidations(c);
+  b.invalidateCalibrationLevels(a);
+  CHECK(b.calibrationInvalidations(a) == before + 1);   // a level stamped `before` is now stale
+  CHECK(b.calibrationInvalidations(c) == otherBefore);   // another instance's levels are untouched
+  CHECK(b.suspensions(a) == 0);                          // the suspension stamp is a separate count
+  b.invalidateCalibrationLevels(0);                      // a failed attach: inert
+  CHECK(b.calibrationInvalidations(0) == 0);
+  b.detach(a);
+  CHECK(b.calibrationInvalidations(a) == 0);   // a stale id reads 0
+  b.detach(c);
+}
+
 TEST_CASE("without a device the input capture lists nothing and refuses to start; the output latency is 0") {
   Bridge& b = noDeviceBridge();
   CHECK(b.inputDevices().empty());

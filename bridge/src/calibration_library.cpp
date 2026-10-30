@@ -277,7 +277,8 @@ bool CalibrationLibrary::save(const std::string& name, const CalibrationTable& t
 bool CalibrationLibrary::prepare(const std::string& name, const CalibrationTable& table, const CalibrationSidecar& sidecar,
                                  PreparedSave& out, std::string& error) {
   try {
-    out = PreparedSave{};
+    discard(out);   // a reused PreparedSave's temporaries go now: nothing else would ever remove them
+    out.name.clear();
     if (!validName(name)) { error = "invalid table name"; return false; }
     if (!enoughNotes(table, name + ".txt", error)) return false;
     const fs::path target = pathOf(name), side = sidecarOf(name);
@@ -313,8 +314,21 @@ bool CalibrationLibrary::prepare(const std::string& name, const CalibrationTable
 bool CalibrationLibrary::commit(PreparedSave& p, std::string& error) {
   try {
     if (p.tmpSide.empty() || p.tmpTable.empty()) { error = "nothing prepared"; return false; }
+    // The fields are public: the name is checked again, as save() checks it, so no path leaves the library.
+    if (!validName(p.name)) { discard(p); error = "invalid table name"; return false; }
     const fs::path target = pathOf(p.name), side = sidecarOf(p.name);
     std::error_code ignored;
+    // A table placed since prepare() (another process's import or save): refused before a sidecar of ours lands next
+    // to it. Step 2 still catches one placed after this check.
+    {
+      std::error_code ec;
+      const bool exists = fs::exists(target, ec);
+      if (ec || exists) {
+        discard(p);
+        error = ec ? "cannot read " + dir_.string() : "a table named \"" + p.name + "\" exists";
+        return false;
+      }
+    }
     // 1. The sidecar, create-exclusive: EEXIST means another save (or a leftover) holds the name; nothing of ours
     //    is placed.
     int e = moveExclusive(p.tmpSide.c_str(), side.c_str());

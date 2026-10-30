@@ -69,8 +69,10 @@ public:
   // save() in two steps, for a caller that must make the placing atomic with its own state (the plug-in's Save
   // commits under its state mutex, after its run's invalidation epoch check, M3 design §13). prepare() makes save()'s
   // checks and writes both temporaries into the directory (the slow part: no lock needed); nothing is listed or
-  // placed. commit() places them, the sidecar first, exactly as save() does, and does not rescan; the temporaries
-  // are gone afterwards whatever it returns. discard() removes the temporaries of a save that will not happen.
+  // placed; temporaries `out` still holds from an earlier prepare() are removed first. commit() checks the name again
+  // and that no table took it since, then places them, the sidecar first, exactly as save() does, and does not
+  // rescan; the temporaries are gone afterwards whatever it returns. discard() removes the temporaries of a save that
+  // will not happen. A copy of a PreparedSave shares its temporaries: commit or discard one of them only.
   struct PreparedSave {
     std::string name;
     std::filesystem::path tmpSide, tmpTable;   // empty once committed or discarded

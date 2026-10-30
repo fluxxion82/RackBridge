@@ -504,3 +504,45 @@ TEST_CASE("calibration library: a save in two steps: prepare writes only tempora
   CHECK_FALSE(hasTemporaries(dir / "lib"));
   std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("calibration library: a reused PreparedSave and a changed name leave no file behind, in the library or outside it") {
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir / "lib");
+  std::string err;
+  CalibrationLibrary::PreparedSave p;
+  // prepare() into a PreparedSave that still holds temporaries: the first pair goes, not leaked for good.
+  REQUIRE(lib.prepare("first", runTable(), runSidecar(), p, err));
+  REQUIRE(lib.prepare("second", runTable(), runSidecar(), p, err));
+  lib.discard(p);
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  // A refused prepare() also takes back what the PreparedSave held.
+  REQUIRE(lib.prepare("third", runTable(), runSidecar(), p, err));
+  CHECK_FALSE(lib.prepare("../bad", runTable(), runSidecar(), p, err));
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  // commit() checks the name as save() does: never a path out of the library.
+  REQUIRE(lib.prepare("h", runTable(), runSidecar(), p, err));
+  p.name = "../escaped";
+  CHECK_FALSE(lib.commit(p, err));
+  CHECK(err == "invalid table name");
+  CHECK_FALSE(std::filesystem::exists(dir / "escaped.json"));
+  CHECK_FALSE(std::filesystem::exists(dir / "escaped.txt"));
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "h.json"));
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("calibration library: a sidecar placed between prepare and commit keeps its name: commit refuses and leaves it") {
+  // Another save holds the name between its two steps (or a leftover does): nothing of this save is placed.
+  const auto dir = fresh("rb-cal");
+  CalibrationLibrary lib(dir / "lib");
+  std::string err;
+  CalibrationLibrary::PreparedSave p;
+  REQUIRE(lib.prepare("x", runTable(), runSidecar(), p, err));
+  spit(dir / "lib" / "x.json", "{\"version\":1}");
+  CHECK_FALSE(lib.commit(p, err));
+  CHECK(err == "name in use: x.json exists");
+  CHECK(slurp(dir / "lib" / "x.json") == "{\"version\":1}");
+  CHECK_FALSE(std::filesystem::exists(dir / "lib" / "x.txt"));
+  CHECK_FALSE(hasTemporaries(dir / "lib"));
+  std::filesystem::remove_all(dir);
+}

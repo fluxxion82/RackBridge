@@ -407,3 +407,107 @@ TEST_CASE("block assembler: same-offset Poly notes are separate batches and the 
   CHECK(r.allZero(3));
   CHECK(r.at(4, kFrames - 1) == doctest::Approx(100.f / 127.f * 0.5f));
 }
+
+TEST_CASE("block assembler: a mute and its end drained before one block keep the other voices sounding") {
+  // M3 (Codex round 3): main pushes the mute's settings and its end's before this block runs; the assembler keeps only
+  // the last, whose flags read as before. The producer decides on the voicing and the revision (handOver): no
+  // gateOffAll, every held note keeps sounding and is stated again under the new revision.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceSettings(kGen);
+  s.voices = 2;
+  s.mode = VoiceMode::Poly;
+  s.voice[1].pitchPort = out(3);
+  s.voice[1].gatePort = out(4);
+  REQUIRE(settings.push(s));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));   // voice 0
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));   // voice 1
+  const CycleInfo c1 = r.run();
+  a.process(input(id, c1), settings, midi, r.io->renderRing(id));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // both gates high
+  REQUIRE(r.at(3, kFrames - 1) == 0.5f);
+  RoleSettings muted = s;
+  muted.serial = 2;
+  muted.revision = 4;
+  muted.voice[0].calibrating = true;
+  RoleSettings back = muted;
+  back.serial = 3;
+  back.revision = 5;
+  back.voice[0].calibrating = false;
+  REQUIRE(settings.push(muted));
+  REQUIRE(settings.push(back));             // both popped by the next block
+  const CycleInfo c2 = r.run();
+  a.process(input(id, c2), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(1, 0) == 0.5f);                // no gate-off from a resync: voice 0 ...
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+  CHECK(r.at(3, 0) == 0.5f);                // ... and voice 1 keep sounding
+  CHECK(r.at(3, kFrames - 1) == 0.5f);
+  CHECK(r.at(0, kFrames - 1) == 0.f);       // voice 0 at note 60 (0 V)
+  CHECK(r.at(2, kFrames - 1) == doctest::Approx(0.1f * 4.0f / 12.0f));   // voice 1 at note 64
+  CHECK(a.activeVoices() == 2);
+  REQUIRE(midi.push(MidiEvent{0, 0x80, 64, 0}));
+  const CycleInfo c3 = r.run();
+  a.process(input(id, c3), settings, midi, r.io->renderRing(id));
+  r.run();
+  CHECK(r.at(3, kFrames - 1) == 0.f);       // the allocator kept voice 1's note: its note-off lands
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
+}
+
+TEST_CASE("block assembler: a grant after the mute, before its gate-off is due under a positive trim, leaves the gate low") {
+  // M3 (Codex round 4): the mute's gate-off waits for the timing trim; Output-trim Test armed meanwhile is a grant of
+  // its own, whose SetLease drops that gate-off with the old revision. The hand-over under the Test's revision states
+  // the calibrating voice's gate low again, so the gate does not stay high for the rest of the run.
+  Rig r(3 * kFrames);   // every deadline lands three buffers later
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  const auto lease = [&](uint32_t revision, uint16_t mask) {
+    Command c = cmd(id, CommandType::SetLease);
+    c.revision = revision;
+    c.portMask = mask;
+    REQUIRE(r.io->controlRing(id).push(c));
+    r.run();   // the renderer takes the grant before any settings under it are pushed (PushRoleSettings' rule)
+  };
+  const auto block = [&](const RoleSettings* next) {
+    if (next) REQUIRE(settings.push(*next));
+    const CycleInfo c = r.run();
+    a.process(input(id, c), settings, midi, r.io->renderRing(id));
+  };
+  lease(3, 0x000f);   // outs 1-4: voice 0 (pitch out 1, gate out 2), voice 1 (pitch out 3, gate out 4)
+  RoleSettings s = voiceSettings(kGen);
+  s.revision = 3;
+  s.voices = 2;
+  s.mode = VoiceMode::Poly;
+  s.voice[1].pitchPort = out(3);
+  s.voice[1].gatePort = out(4);
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));   // voice 0
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));   // voice 1
+  block(&s);
+  for (int i = 0; i < 6; ++i) r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // both gates high
+  REQUIRE(r.at(3, kFrames - 1) == 0.5f);
+  lease(4, 0x000f);                         // the mute's grant
+  RoleSettings muted = s;
+  muted.serial = 2;
+  muted.revision = 4;
+  muted.voice[0].calibrating = true;
+  block(&muted);                            // its gate-off is due three buffers after the next cycle
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // still pending
+  lease(5, 0x001f);                         // Output-trim Test on out 5: drops the pending gate-off of revision 4
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+  RoleSettings test = muted;
+  test.serial = 3;
+  test.revision = 5;
+  block(&test);
+  for (int i = 0; i < 6; ++i) r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);       // the calibrating voice's gate ends low
+  CHECK(r.at(3, kFrames - 1) == 0.5f);      // voice 1 keeps sounding
+  CHECK(a.activeVoices() == 2);
+}

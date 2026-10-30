@@ -23,6 +23,8 @@ struct RoleSettings {
     std::optional<PortId> pitchPort, gatePort;
     bool useTable{false};
     std::array<float, kTableNotes> table{};  // CalibrationTable::filled().cv when useTable
+    bool calibrating{false};                 // M3: the calibrator drives the pitch port; the producer emits nothing
+                                             // for this voice (voice_producer.h, "Calibrating voices")
   };
   int voices{1};
   VoiceMode mode{VoiceMode::Mono};
@@ -40,7 +42,8 @@ struct RoleSettings {
 };
 static_assert(std::is_trivially_copyable_v<RoleSettings>, "RoleSettings rides an SpscRing");
 
-// Field-wise equality except serial (main: push only what changed). Not memcmp: the struct has padding and optionals.
+// Field-wise equality except serial (main: push only what changed; Voice::calibrating included). Not memcmp: the
+// struct has padding and optionals.
 bool sameSettings(const RoleSettings& a, const RoleSettings& b);
 
 }  // namespace rackbridge::bridge

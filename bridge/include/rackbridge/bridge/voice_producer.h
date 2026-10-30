@@ -39,6 +39,27 @@
 //     events are dropped and counted in overflow (the notes they carried are lost; the editor shows the count). The
 //     reserve is the most one event may need, so no event is cut in half: 4 in Poly, 2 * Voices + 1 in Mono (at
 //     least 4: a unison note is a pitch and a gate per voice plus one velocity, 9 on four voices).
+// Calibrating voices (M3, RoleSettings::Voice::calibrating, Role Voice only): main sets the flag while the
+// calibrator pushes raw levels on that voice's pitch port from the control ring. While it is set the producer emits
+// nothing for that voice: no pitch, no gate, and no velocity for a note the allocator gave it (the note is dropped;
+// the other voices play as usual, and a bend or a trim change re-sends only their pitches).
+// A new serial whose settings keep the voicing of the last ones and come with a new revision or a changed calibrating
+// flag (handOver(): only the serial, the revision and the flags differ; main grants the mute and its end as leases of
+// their own, so each comes with a new revision) is a hand-over, not a resync (2. below): nothing is forgotten, the
+// allocator and the held notes stay. It is decided on the voicing and the revision, and each voice against the flag
+// this producer last acted on, so settings the assembler coalesced (a mute and its end drained before one block: the
+// flags read as before, the revision is new) need no history. The same settings under a new serial alone (no grant,
+// nothing dropped) stay M2's resync. A calibrating voice, its flag new or set already, gets one SetGate 0 on its gate
+// port; a voice whose flag just cleared gets its pitch at its note (the allocator's, 60 if it never sounded), so the
+// port leaves the calibrator's last level at once, and its gate high if the allocator still has it sounding (a key
+// held through the run), else low; every other active voice gets its pitch and its gate (high or low, as last
+// commanded) again, and the last velocity and the mod value are re-sent: the renderer dropped this instance's
+// pending commands of the old revision when it took the new grant (a gate-off due later included: the mute's own,
+// while a positive timing trim holds it back, when Output-trim Test's grant follows the mute), so what every voice
+// plays, the calibrating one's low gate included, is stated again under the new one. A change of the voicing is a resync as in 2., flags or not:
+// there, a calibrating voice gets its gate lowered once on the port the new settings name (gateOffAll's own gate-off
+// when it was high there, else one SetGate 0), and the voice whose flag clears gets its pitch at its note and its gate
+// low.
 // Pitch is pushed before the gate so the renderer applies it first at the same sample (its pending list is sorted
 // stably by due sample). A voice without a pitch or gate port skips that command.
 #include <array>
@@ -95,6 +116,11 @@ struct VoiceBlockOutput {
 // the AU wrapper's events may arrive in any order: the caller sorts the drained block before process().
 void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING;
 
+// `to` keeps the voicing of `from` (it differs in nothing but the serial, the revision and the voices' calibrating
+// flags) and comes with a new revision or a changed flag: a mute, its end, both coalesced, or a new grant alone.
+// VoiceProducer::process() then hands over without a resync ("Calibrating voices" above).
+bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONBLOCKING;
+
 class VoiceProducer {
 public:
   VoiceBlockOutput process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;
@@ -110,6 +136,7 @@ private:
   void mod(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t value) noexcept RB_NONBLOCKING;
   void handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent* ev, int n) noexcept RB_NONBLOCKING;
   void gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING;
+  void calibrationHandover(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // handOver()
   static bool names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING;   // a Voice port of these settings
   void forget() noexcept RB_NONBLOCKING;   // no commands: nothing is remembered (see 1. above)
 
@@ -126,6 +153,11 @@ private:
   double bendRange_{2.0};
   std::array<bool, VoiceAllocator::kMaxVoices> gateHigh_{};                   // what we last commanded per voice
   std::array<std::optional<PortId>, VoiceAllocator::kMaxVoices> gatePortUsed_{};   // the port a high gate is on
+  std::array<bool, VoiceAllocator::kMaxVoices> calibrating_{};                // the flags of the last settings taken
+  RoleSettings last_{};                    // the last settings taken (handOver() compares the next ones with them)
+  int lastVelocity_{-1};                   // the last note's velocity (-1: none since a role or generation change);
+                                           // calibrationHandover() states it again
+  bool haveLast_{false};
 };
 
 }  // namespace rackbridge::bridge

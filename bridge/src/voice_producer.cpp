@@ -33,7 +33,7 @@ void VoiceProducer::emit(VoiceBlockOutput& out, const Command& c) noexcept RB_NO
 
 void VoiceProducer::pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int v) noexcept RB_NONBLOCKING {
   const RoleSettings::Voice& vs = in.settings->voice[size_t(v)];
-  if (!vs.pitchPort) return;
+  if (!vs.pitchPort || vs.calibrating) return;
   const double note = pitchNote(alloc_.noteOf(v), octave_, fine_, bendSemis_);
   Command c = stamped(in, offset, CommandType::SetCv, *vs.pitchPort);
   c.value = vs.useTable ? tableAt(vs.table, note) : linearPitch(note);
@@ -43,7 +43,7 @@ void VoiceProducer::pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int 
 
 void VoiceProducer::gate(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int v, bool on, bool retrigger) noexcept RB_NONBLOCKING {
   const RoleSettings::Voice& vs = in.settings->voice[size_t(v)];
-  if (!vs.gatePort) { gateHigh_[size_t(v)] = false; gatePortUsed_[size_t(v)].reset(); return; }
+  if (!vs.gatePort || vs.calibrating) { gateHigh_[size_t(v)] = false; gatePortUsed_[size_t(v)].reset(); return; }
   Command c = stamped(in, offset, CommandType::SetGate, *vs.gatePort);
   c.value = on ? 1.f : 0.f;
   if (on && retrigger) c.flags = kSetGateRetrigger;
@@ -72,18 +72,19 @@ void VoiceProducer::handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int
   int vel = -1;
   for (int k = 0; k < n; ++k) {
     const VoiceEvent& e = ev[k];
+    const bool calibrating = in.settings->voice[size_t(e.voice)].calibrating;   // its note is dropped, velocity too
     switch (e.kind) {
       case VoiceEvent::Kind::GateOn:
-        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, false); vel = e.velocity; break;
+        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, false); if (!calibrating) vel = e.velocity; break;
       case VoiceEvent::Kind::Retrigger:
-        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, true); vel = e.velocity; break;
+        pitch(out, in, offset, e.voice); gate(out, in, offset, e.voice, true, true); if (!calibrating) vel = e.velocity; break;
       case VoiceEvent::Kind::PitchOnly:
         pitch(out, in, offset, e.voice); break;
       case VoiceEvent::Kind::GateOff:
         gate(out, in, offset, e.voice, false, false); break;
     }
   }
-  if (vel >= 0) velocity(out, in, offset, uint8_t(vel));
+  if (vel >= 0) { lastVelocity_ = vel; velocity(out, in, offset, uint8_t(vel)); }
 }
 
 // The settings name p as a Voice port: a voice's pitch or gate, the velocity or the mod port. Another role names none.
@@ -108,6 +109,55 @@ void VoiceProducer::gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in,
   alloc_.allOff(ev);
 }
 
+// The voicing kept under a new grant or a changed flag (handOver; the header's "Calibrating voices"), perhaps over
+// several coalesced settings. Nothing is forgotten; each voice is handed over against the
+// flag this producer last acted on (calibrating_). The renderer dropped this instance's pending deadlines of the old
+// revision when it took the new grant, so every voice's gate is stated again under the new revision: a calibrating
+// voice's low, every other active voice's pitch and gate as the producer last commanded them.
+void VoiceProducer::calibrationHandover(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
+  const RoleSettings& s = *in.settings;
+  for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
+    const RoleSettings::Voice& vs = s.voice[size_t(v)];
+    const bool was = calibrating_[size_t(v)];
+    calibrating_[size_t(v)] = vs.calibrating;
+    if (vs.calibrating) {
+      // Low under the new revision, whether the flag appears now or was set already: the grant that came with these
+      // settings dropped this instance's pending commands of the old revision, the mute's own gate-off included while
+      // a positive timing trim still holds it back (Codex round 4: Output-trim Test armed right after the mute).
+      // pitch() and gate() skip the voice, so its notes are dropped while the allocator keeps it.
+      if (vs.gatePort) {
+        Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+        c.value = 0.f;
+        emit(out, c);
+      }
+      gateHigh_[size_t(v)] = false;
+      gatePortUsed_[size_t(v)].reset();
+      continue;
+    }
+    if (v >= alloc_.voices()) continue;
+    pitch(out, in, 0, v);
+    if (was) {
+      // Back from the calibrator: its pitch at its note (above), its gate high when a key still holds it, else low
+      // again (the end's grant may have dropped the mute's gate-off, still pending under a positive trim).
+      if (alloc_.sounding(v)) {
+        gate(out, in, 0, v, true, false);
+      } else if (vs.gatePort) {
+        Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+        c.value = 0.f;
+        emit(out, c);
+      }
+      continue;
+    }
+    if (!vs.gatePort) continue;
+    const bool high = gateHigh_[size_t(v)] && gatePortUsed_[size_t(v)];
+    Command c = stamped(in, 0, CommandType::SetGate, high ? *gatePortUsed_[size_t(v)] : *vs.gatePort);
+    c.value = high ? 1.f : 0.f;
+    emit(out, c);
+  }
+  if (lastVelocity_ >= 0) velocity(out, in, 0, uint8_t(lastVelocity_));   // a note struck in the fenced block
+  mod(out, in, 0, uint8_t(modValue_));
+}
+
 void VoiceProducer::forget() noexcept RB_NONBLOCKING {
   VoiceEvent ev[VoiceAllocator::kMaxEvents];
   alloc_.allOff(ev);
@@ -116,8 +166,10 @@ void VoiceProducer::forget() noexcept RB_NONBLOCKING {
   pending_ = true;
 }
 
-bool sameSettings(const RoleSettings& a, const RoleSettings& b) {
-  if (a.generation != b.generation || a.revision != b.revision || a.role != b.role) return false;
+namespace {
+// Field-wise equality except the serial, the revision and the voices' calibrating flags.
+bool sameExceptFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOCKING {
+  if (a.generation != b.generation || a.role != b.role) return false;
   if (a.voices != b.voices || a.mode != b.mode || a.legato != b.legato) return false;
   for (size_t v = 0; v < a.voice.size(); ++v) {
     const RoleSettings::Voice& x = a.voice[v];
@@ -130,6 +182,20 @@ bool sameSettings(const RoleSettings& a, const RoleSettings& b) {
   for (size_t i = 0; i < a.cv.size(); ++i)
     if (a.cv[i].port != b.cv[i].port || a.cv[i].range != b.cv[i].range || a.cv[i].slewMs != b.cv[i].slewMs) return false;
   return true;
+}
+bool sameFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOCKING {
+  for (size_t v = 0; v < a.voice.size(); ++v)
+    if (a.voice[v].calibrating != b.voice[v].calibrating) return false;
+  return true;
+}
+}  // namespace
+
+bool sameSettings(const RoleSettings& a, const RoleSettings& b) {
+  return a.revision == b.revision && sameExceptFlags(a, b) && sameFlags(a, b);
+}
+
+bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONBLOCKING {
+  return sameExceptFlags(from, to) && (from.revision != to.revision || !sameFlags(from, to));
 }
 
 void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING {
@@ -148,9 +214,28 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     return out;
   }
   const RoleSettings& s = *in.settings;
-  if (pending_ || in.resetPending || in.generation != generation_ || s.serial != serial_) {
+  if (!pending_ && !in.resetPending && in.generation == generation_ && s.serial != serial_ && haveLast_ &&
+      s.role == Role::Voice && role_ == Role::Voice && handOver(last_, s)) {
+    // A calibration's mute or its end (or both, coalesced), or a new grant alone: the voicing is unchanged, so the
+    // voices are handed over and keep their notes; no gateOffAll, no allocator reset.
+    calibrationHandover(out, in);
+    serial_ = s.serial;
+    last_ = s;
+  } else if (pending_ || in.resetPending || in.generation != generation_ || s.serial != serial_) {
+    const auto wasHigh = gateHigh_;
+    const auto wasOn = gatePortUsed_;
     gateOffAll(out, in, 0);
-    if (s.role != role_ || in.generation != generation_) { bend14_ = 8192; modValue_ = 0; }   // not the same musical context
+    // A calibrating voice, its flag new or not: its gate goes low on the port these settings name, once (gateOffAll
+    // already lowered it when it was high there; a new grant may have dropped the mute's pending gate-off).
+    for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
+      const RoleSettings::Voice& vs = s.voice[size_t(v)];
+      if (s.role != Role::Voice || !vs.calibrating || !vs.gatePort) continue;
+      if (wasHigh[size_t(v)] && wasOn[size_t(v)] == vs.gatePort) continue;
+      Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+      c.value = 0.f;
+      emit(out, c);
+    }
+    if (s.role != role_ || in.generation != generation_) { bend14_ = 8192; modValue_ = 0; lastVelocity_ = -1; }   // not the same musical context
     role_ = s.role;
     generation_ = in.generation;
     serial_ = s.serial;
@@ -160,6 +245,20 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role == Role::Voice) mod(out, in, 0, uint8_t(modValue_));   // 0 too: a refused zero must not stay at the old level
+    for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
+      const bool now = s.role == Role::Voice && s.voice[size_t(v)].calibrating;
+      if (calibrating_[size_t(v)] && !now && s.role == Role::Voice && v < alloc_.voices()) {   // back from the calibrator
+        pitch(out, in, 0, v);
+        if (const std::optional<PortId>& g = s.voice[size_t(v)].gatePort) {   // nothing sounds after a resync: low
+          Command c = stamped(in, 0, CommandType::SetGate, *g);
+          c.value = 0.f;
+          emit(out, c);
+        }
+      }
+      calibrating_[size_t(v)] = now;
+    }
+    last_ = s;
+    haveLast_ = true;
   }
   if (s.role != Role::Voice) return out;
   if (in.octave != octave_ || in.fineCents != fine_ || in.bendRange != bendRange_) {

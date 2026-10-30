@@ -681,3 +681,242 @@ TEST_CASE("voice producer: mono unison on four voices keeps a whole note-on's co
   CHECK(o.commands[55].port == out(6));
   CHECK(o.commands[54].port == out(5));   // the sixth note's velocity closes it
 }
+
+namespace {
+// How many commands of `o` go to port p (of type t).
+int countTo(const VoiceBlockOutput& o, PortId p, CommandType t) {
+  int n = 0;
+  for (int i = 0; i < o.count; ++i) n += (o.commands[size_t(i)].port == p && o.commands[size_t(i)].type == t) ? 1 : 0;
+  return n;
+}
+// The value of the first command of `o` to port p (of type t); -1 when there is none.
+float valueTo(const VoiceBlockOutput& o, PortId p, CommandType t) {
+  for (int i = 0; i < o.count; ++i)
+    if (o.commands[size_t(i)].port == p && o.commands[size_t(i)].type == t) return o.commands[size_t(i)].value;
+  return -1.f;
+}
+const PortId kGate1{PortKind::Es5Gate, 1};
+const PortId kGate2{PortKind::Es5Gate, 2};
+const PortId kGate3{PortKind::Es5Gate, 3};
+}  // namespace
+
+TEST_CASE("voice producer: a calibrating voice's gate goes low once when the flag appears; its notes are dropped, the others play") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
+  const MidiBlock none;
+  VoiceBlockOutput o = p.process(input(s, block({noteOn(0, 60, 100)})));   // voice 0 sounds note 60
+  REQUIRE(countTo(o, kGate1, CommandType::SetGate) == 1);
+  s.serial = 2;
+  s.revision = 4;   // main grants the mute as a lease of its own
+  s.voice[0].calibrating = true;
+  o = p.process(input(s, none));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);   // one gate-off
+  CHECK(o.commands[0].value == 0.f);
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+  // Two notes: voice 1 takes the first; the second steals voice 0 (the allocator kept its note 60), and is dropped,
+  // velocity included.
+  o = p.process(input(s, block({noteOn(10, 64, 90), noteOn(20, 67, 90)})));
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 0);
+  CHECK(countTo(o, out(2), CommandType::SetCv) == 1);
+  CHECK(countTo(o, kGate2, CommandType::SetGate) == 1);
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 1);   // one velocity: voice 1's note only
+  // A bend re-sends voice 1's pitch only.
+  o = p.process(input(s, block({bend(0, 12000)})));
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+  CHECK(countTo(o, out(2), CommandType::SetCv) == 1);
+}
+
+TEST_CASE("voice producer: the flag on a silent voice still lowers its gate once; another role ignores the flag") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(1);
+  const MidiBlock none;
+  p.process(input(s, none));
+  s.serial = 2;
+  s.voice[0].calibrating = true;
+  VoiceBlockOutput o = p.process(input(s, none));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  o = p.process(input(s, none));
+  CHECK(o.count == 0);   // no new settings: nothing again
+  RoleSettings cv = s;
+  cv.serial = 3;
+  cv.role = Role::Cv;   // a Cv-role push carries stale voice flags: never acted on
+  o = p.process(input(cv, none));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 0);
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+}
+
+TEST_CASE("voice producer: clearing the flag re-sends the voice's pitch at its note") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(1);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 72, 100)})));
+  s.serial = 2;
+  s.voice[0].calibrating = true;
+  p.process(input(s, none));
+  VoiceBlockOutput o = p.process(input(s, block({noteOff(0, 72), noteOn(10, 65, 100)})));
+  CHECK(o.count == 0);   // mono, one voice, calibrating: every command of the note is dropped
+  s.serial = 3;
+  s.voice[0].calibrating = false;
+  o = p.process(input(s, none));
+  REQUIRE(countTo(o, out(1), CommandType::SetCv) == 1);
+  CHECK(valueTo(o, out(1), CommandType::SetCv) == doctest::Approx(linearPitch(65.0)));
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 1.f);   // 65 is still held: the voice sounds it again
+  o = p.process(input(s, block({noteOff(0, 65)})));
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+  o = p.process(input(s, block({noteOn(0, 67, 100)})));
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 1.f);   // the voice plays again
+}
+
+TEST_CASE("voice producer: muting one voice keeps the other voices' notes and states them again under the new revision") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(3, VoiceMode::Poly);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100), noteOn(1, 64, 100), noteOn(2, 67, 100)})));   // voices 0, 1, 2
+  p.process(input(s, block({cc(0, 1, 40), noteOff(10, 67)})));   // voice 2's gate-off may still be pending
+  s.serial = 2;
+  s.revision = 4;   // the mute's own grant: the renderer drops the pending commands of revision 3
+  s.voice[0].calibrating = true;
+  VoiceBlockOutput o = p.process(input(s, none));
+  for (int i = 0; i < o.count; ++i) CHECK(o.commands[size_t(i)].revision == 4);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);   // voice 0: low, once
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+  CHECK(valueTo(o, out(2), CommandType::SetCv) == doctest::Approx(linearPitch(64.0)));   // voice 1: as it plays
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 1.f);
+  CHECK(valueTo(o, out(3), CommandType::SetCv) == doctest::Approx(linearPitch(67.0)));   // voice 2: released
+  CHECK(valueTo(o, kGate3, CommandType::SetGate) == 0.f);
+  CHECK(valueTo(o, out(6), CommandType::SetCv) == doctest::Approx(modCv(40)));           // the mod value again
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 1);                                    // and the last note's velocity
+  CHECK(valueTo(o, out(5), CommandType::SetCv) == doctest::Approx(velocityCv(100, s.velocityRange)));
+  CHECK(p.activeVoices() == 2);   // nothing forgotten: voices 0 and 1 still hold their notes
+  o = p.process(input(s, block({noteOff(0, 64)})));
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 0.f);   // the allocator kept voice 1's note: its note-off plays
+}
+
+TEST_CASE("voice producer: ending the calibration resyncs only that voice; the others keep sounding") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100)})));   // voice 0
+  s.serial = 2;
+  s.revision = 4;
+  s.voice[0].calibrating = true;
+  p.process(input(s, none));
+  VoiceBlockOutput o = p.process(input(s, block({noteOn(0, 64, 100), noteOff(10, 60)})));   // voice 1; voice 0 released
+  CHECK(countTo(o, kGate2, CommandType::SetGate) == 1);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 0);
+  s.serial = 3;
+  s.revision = 5;
+  s.voice[0].calibrating = false;
+  o = p.process(input(s, none));
+  for (int i = 0; i < o.count; ++i) CHECK(o.commands[size_t(i)].revision == 5);
+  CHECK(valueTo(o, out(1), CommandType::SetCv) == doctest::Approx(linearPitch(60.0)));   // off the calibrator's level
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);   // its key was released during the run: low again, under the
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f); // end's revision (the mute's gate-off may have been dropped)
+  CHECK(valueTo(o, out(2), CommandType::SetCv) == doctest::Approx(linearPitch(64.0)));   // voice 1 goes on
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 1.f);
+  CHECK(p.activeVoices() == 1);
+  o = p.process(input(s, block({noteOn(0, 67, 100)})));
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 1.f);   // voice 0 plays again
+}
+
+TEST_CASE("voice producer: the flag together with another change is a resync: every note is forgotten") {
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100), noteOn(1, 64, 100)})));
+  s.serial = 2;
+  s.revision = 4;
+  s.voice[0].calibrating = true;
+  s.velocityRange = VelocityRange::V8;   // and something else
+  VoiceBlockOutput o = p.process(input(s, none));
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 0.f);   // gateOffAll
+  CHECK(p.activeVoices() == 0);
+}
+
+TEST_CASE("voice producer: a mute and its end seen as one change (the flags as before, a new revision) forget nothing") {
+  // The assembler keeps only the last settings it pops: a mute and its end drained before one block reach the
+  // producer as one serial whose flags read as before. The voicing is unchanged, so it is a hand-over, not a resync.
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100), noteOn(1, 64, 100)})));   // voices 0 and 1
+  s.serial = 3;     // serial 2 (the mute, revision 4) was coalesced away
+  s.revision = 5;   // the end's own grant
+  VoiceBlockOutput o = p.process(input(s, none));
+  for (int i = 0; i < o.count; ++i) CHECK(o.commands[size_t(i)].revision == 5);
+  CHECK(valueTo(o, out(1), CommandType::SetCv) == doctest::Approx(linearPitch(60.0)));   // off the calibrator's level
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 1.f);
+  CHECK(valueTo(o, out(2), CommandType::SetCv) == doctest::Approx(linearPitch(64.0)));
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 1.f);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);   // no gate-off from a resync: one gate each, both high
+  CHECK(countTo(o, kGate2, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, out(5), CommandType::SetCv) == doctest::Approx(velocityCv(100, s.velocityRange)));   // the velocity again
+  CHECK(p.activeVoices() == 2);
+  o = p.process(input(s, block({noteOff(0, 64)})));
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 0.f);   // the allocator kept the note
+}
+
+TEST_CASE("voice producer: every new grant states a calibrating voice's gate low again, a resync too") {
+  // Codex round 4: with a positive timing trim the mute's gate-off can still be pending when another grant arrives
+  // (Output-trim Test armed during the run). That grant drops it with the old revision, so the gate is stated low
+  // again under the new one; the other voices are stated as they play.
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(2, VoiceMode::Poly);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100), noteOn(1, 64, 100)})));   // voices 0 and 1
+  s.serial = 2;
+  s.revision = 4;   // the mute's grant
+  s.voice[0].calibrating = true;
+  p.process(input(s, none));
+  s.serial = 3;
+  s.revision = 5;   // the Test level's grant: the same settings under a new revision
+  VoiceBlockOutput o = p.process(input(s, none));
+  for (int i = 0; i < o.count; ++i) CHECK(o.commands[size_t(i)].revision == 5);
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);       // the calibrator's port: no pitch
+  CHECK(valueTo(o, kGate2, CommandType::SetGate) == 1.f);   // voice 1 goes on
+  // A change of the voicing during the run (the velocity range) is a resync: the calibrating voice's gate low again.
+  s.serial = 4;
+  s.revision = 6;
+  s.velocityRange = VelocityRange::V8;
+  o = p.process(input(s, none));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+  CHECK(countTo(o, out(1), CommandType::SetCv) == 0);
+  // The end under its own grant, after that resync forgot every note: the pitch at 60 and the gate low.
+  s.serial = 5;
+  s.revision = 7;
+  s.voice[0].calibrating = false;
+  o = p.process(input(s, none));
+  CHECK(valueTo(o, out(1), CommandType::SetCv) == doctest::Approx(linearPitch(60.0)));
+  CHECK(countTo(o, kGate1, CommandType::SetGate) == 1);
+  CHECK(valueTo(o, kGate1, CommandType::SetGate) == 0.f);
+}
+
+TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-over from a resync") {
+  RoleSettings a = voiceSettings(2);
+  for (size_t v = 0; v < a.voice.size(); ++v) {
+    RoleSettings c = a;
+    c.voice[v].calibrating = true;
+    CHECK_FALSE(sameSettings(a, c));
+    CHECK_FALSE(sameSettings(c, a));
+    CHECK(handOver(a, c));
+    CHECK(handOver(c, a));
+    c.serial += 1;
+    c.revision += 1;   // the mute's own grant
+    CHECK(handOver(a, c));
+    c.voice[v].gatePort.reset();
+    CHECK_FALSE(handOver(a, c));
+  }
+  RoleSettings b = a;
+  b.revision += 1;
+  CHECK(handOver(a, b));        // no flag changed, a new grant (a mute and its end coalesced): still a hand-over
+  CHECK_FALSE(handOver(a, a));  // the same settings under a new serial alone: M2's resync
+  b.voices = 1;
+  CHECK_FALSE(handOver(a, b));  // the voice count is voicing: a resync
+}

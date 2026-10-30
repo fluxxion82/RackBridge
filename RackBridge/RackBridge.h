@@ -23,6 +23,7 @@
 #include "rackbridge/config.h"
 #include "rackbridge/pitch.h"
 #include "rackbridge/ports.h"
+#include "calibration_commands.h"
 #include "lease_book.h"
 #include "snapshot_json.h"
 #include "wants.h"

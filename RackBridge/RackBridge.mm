@@ -1020,8 +1020,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   for (size_t i = 0; i < tables.size(); ++i)
     if (!tables[i].empty())
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
-        if (sc->outputPort >= 1 && sc->outputPort <= kEs8Outs)   // 0: the sidecar names no output
-          d.instance.voice.slots[i].tableOutput = "es8.out" + std::to_string(sc->outputPort);
+        d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
   if (st.calibration)   // any instance's run in this process (Task 8): the other Voice rows' caption
     d.calibration.holder = plugin::SnapshotData::Calibration::Holder{st.calibration->instanceId, st.calibration->voice,
                                                                       st.calibration->label};

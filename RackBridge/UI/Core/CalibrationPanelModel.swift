@@ -69,7 +69,7 @@ enum CalibrationSettings {
   /// Why Start cannot go ahead with these settings; nil when it can. `a4`, `lo`, `hi` nil: the field does not hold a
   /// number (`OutputTrimFit.reading`).
   static func problem(name: String, a4: Double?, lo: Double?, hi: Double?, library: [String]) -> String? {
-    if !validName(name) { return "Name: 1–64 characters, no \"/\", not starting with a dot or a space" }
+    if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot or a space" }
     if library.contains(name) { return "A table named \"\(name)\" exists" }
     guard let a4, a4.isFinite, (minA4...maxA4).contains(a4) else { return "A4 must be 415–466 Hz" }
     guard let lo, let hi, lo.isFinite, hi.isFinite else { return "The range needs two numbers" }
@@ -290,6 +290,9 @@ struct CalibrationPanelModel: Equatable {
   let defaultInput: ListenInput?
   /// The listened input; nil while not listening.
   let listening: ListenInput?
+  /// Why an aborted panel cannot listen again (`VoiceCalibration.button`: the plug-in's `openRefusal`, which the
+  /// re-listen runs through `TakeCalibration`); nil otherwise.
+  let listenCaption: String?
   /// "Retry" after a refused permission or a failed capture, else "Start listening".
   let listenButtonTitle: String
   let listenLine: PanelLine?
@@ -298,6 +301,10 @@ struct CalibrationPanelModel: Equatable {
   /// The microphone prompt is up.
   let asking: Bool
   private let pending: Bool
+  /// An aborted panel the plug-in has ended (a reason shown) and whose voice button is enabled; any other stage: true.
+  private let canRetake: Bool
+  /// The phase is one this editor knows (a newer plug-in may send another).
+  private let phaseKnown: Bool
   /// Start: listening to a steady tone (or a clipping one: design §8 allows the sweep, flagged).
   let canStart: Bool
   /// Why Start is disabled while listening; nil otherwise.
@@ -346,6 +353,17 @@ struct CalibrationPanelModel: Equatable {
     case (_, .scout), (_, .fine): stage = .sweeping
     case (_, .listen): stage = .listening
     default: stage = c.asking ? .asking : .idle
+    }
+    phaseKnown = c.phase != .unknown
+    // The re-listen of an aborted panel takes the voice again, so the plug-in applies openRefusal there. The
+    // calibrator's own abort reads "aborted" without a reason until the plug-in's hop has run, and is refused.
+    if stage == .aborted {
+      let retake = v >= 1 ? VoiceCalibration.button(s, voice: v) : VoiceCalibration.Button(enabled: false, caption: nil)
+      canRetake = c.error != nil && retake.enabled
+      listenCaption = c.error != nil ? retake.caption : nil
+    } else {
+      canRetake = true
+      listenCaption = nil
     }
 
     let inputText = listened.map { CalibrationText.inputName($0, in: c.inputs) } ?? "the input"
@@ -416,9 +434,11 @@ struct CalibrationPanelModel: Equatable {
   /// Start listening (or Retry) with `selection` in the picker: an open panel, no prompt up, no sweep or result,
   /// and not the input already listened on without an error. A sweep accepted but not yet begun (`startPending`)
   /// disables it too: `HandleCommand` refuses a held panel with an accepted sweep. An aborted panel (Cancel included)
-  /// listens again: the plug-in takes the hold and the mute again, as openCalibration does.
+  /// listens again: the plug-in takes the hold and the mute again, as openCalibration does, so it needs what Calibrate…
+  /// needs (`listenCaption` says what is missing) and a reason shown (the plug-in has ended the run).
   func listenEnabled(for selection: ListenInput?) -> Bool {
-    guard let sel = selection, !asking, !pending, stage == .idle || stage == .listening || stage == .aborted else { return false }
+    guard let sel = selection, !asking, !pending, phaseKnown, canRetake,
+          stage == .idle || stage == .listening || stage == .aborted else { return false }
     return !(stage == .listening && sel == listening && errorLine == nil)
   }
 

@@ -973,6 +973,35 @@ TEST_CASE("io core: a calibration level stamped before a suspension lifted befor
   CHECK(r.at(0, 0) == 0.5f);
 }
 
+TEST_CASE("io core: a calibration level stamped after the suspension counted and popped while suspended is discarded") {
+  // The flag's half of the discard (task 8 review M1): the stamp matches the count, so only the suspension flag
+  // keeps the level off the port; once lifted, a level stamped again lands.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  Command level = setCv(id, 1, 0.3f);
+  level.flags = kSetCvRaw | kSetCvCalibration;
+  level.portMask = uint16_t(r.io->suspensions(id));
+  REQUIRE(r.io->controlRing(id).push(level));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);
+  r.io->setSuspended(id, true);
+  REQUIRE(r.io->suspensions(id) == 1);
+  Command during = level;
+  during.value = 0.6f;
+  during.portMask = uint16_t(r.io->suspensions(id));   // stamped after the count moved: the stamp alone passes it
+  REQUIRE(r.io->controlRing(id).push(during));
+  r.run();
+  CHECK(r.at(0, 0) == 0.3f);                           // the 0.6 never lands
+  CHECK(r.at(0, kFrames - 1) == 0.3f);
+  r.io->setSuspended(id, false);
+  Command after = level;
+  after.value = 0.5f;
+  after.portMask = uint16_t(r.io->suspensions(id));    // re-stamped after the lift (still 1)
+  REQUIRE(r.io->controlRing(id).push(after));
+  r.run();
+  CHECK(r.at(0, 0) == 0.5f);
+}
+
 TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instance still owns on the ports that leave it, before the next render") {
   Rig r;
   const uint32_t a = r.io->allocate();

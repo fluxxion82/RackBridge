@@ -5,6 +5,13 @@
 // stop or restart of the output client leaves it running (the plug-in's run ends on the new generation, and that
 // end stops the capture).
 //
+// Ownership (a contract on the caller; nothing here checks it): start() and stop() take no holder id, and the
+// lifecycle mutex orders them but does not say whose capture it is. Only the instance that holds the calibration
+// (Bridge::tryBeginCalibration) starts or stops it, and it stops it while it still holds, before
+// Bridge::endCalibration(): a stop after the hold is given back can stop a capture another instance has just started.
+// Bridge::detach() gives a hold back but never stops a capture: a holder that detaches without stopping leaves the
+// proc (and the microphone indicator) running until the next start().
+//
 // Threads:
 //  - main: inputs(), start(), stop(), the destructor, core().takePeaks(); stop() also from the AUv2's off-main
 //    disposal (the plug-in's destructor). start(), stop() and the destructor are serialised by one lifecycle mutex,

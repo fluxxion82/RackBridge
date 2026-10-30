@@ -15,6 +15,7 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace rackbridge;
 using namespace rackbridge::bridge;
@@ -362,7 +363,11 @@ TEST_CASE("without a device the input capture lists nothing and refuses to start
   CHECK(err == "device disabled by RACKBRIDGE_NO_DEVICE");
   CHECK(b.inputCapture().state() == InputCapture::State::Stopped);
   CHECK(b.outputLatencySeconds() == 0.0);
-  b.inputCapture().stop();   // idempotent, from any thread (the lifecycle mutex)
+  // Idempotent, and serialised by the lifecycle mutex whatever thread calls it: one stop on another thread races
+  // one here (the AUv2's off-main disposal against main; TSan checks the pair).
+  std::thread other([&] { b.inputCapture().stop(); });
+  b.inputCapture().stop();
+  other.join();
   CHECK(b.inputCapture().state() == InputCapture::State::Stopped);
 }
 

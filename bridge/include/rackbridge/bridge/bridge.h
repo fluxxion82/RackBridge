@@ -108,7 +108,7 @@ public:
   // Main thread.
   uint32_t attach();                        // unique id ((sequence << 4) | slot, never 0); repeats only after 2^28 attaches; 0 if no slot is free. Opens no hardware.
   void requestHardware(uint32_t id);        // first real-time block seen: start the device unless RACKBRIDGE_NO_DEVICE
-  void detach(uint32_t id);                 // releases ports, retires the slot through the io thread, frees it
+  void detach(uint32_t id);                 // releases ports and a calibration hold (never stops the input capture), retires the slot through the io thread, frees it
   // Producers stamp every command with their own id (Command::instanceId) and the current generation; the io
   // thread drops a command whose id is not the ring's instance (counted in status().dropped). Id 0 (a failed
   // attach) asserts in debug builds and gets an inert, permanently full ring in release builds.
@@ -141,7 +141,9 @@ public:
   // The process's input capture (one run, one capture): main, and the AUv2's off-main disposal for stop(); its
   // start(), stop() and destructor are serialised by its own lifecycle mutex, so two instances' threads cannot
   // interleave them. The capture proc is independent of the output client: a device stop or restart does not touch
-  // it (the plug-in's run ends on the new generation, and that end stops the capture).
+  // it (the plug-in's run ends on the new generation, and that end stops the capture). Call order (a contract, not
+  // checked): only the calibration's holder starts or stops it, and stops it while still holding, before
+  // endCalibration() or detach(); detach() gives the hold back but leaves a capture running.
   InputCapture& inputCapture() { return *capture_; }
   std::vector<InputDeviceInfo> inputDevices() const { return capture_->inputs(); }   // empty with RACKBRIDGE_NO_DEVICE
   // Seconds from a control-ring push to the voltage at the jack: the next io cycle, then the device's buffer, safety

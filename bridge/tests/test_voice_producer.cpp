@@ -942,6 +942,28 @@ TEST_CASE("voice producer: a hand-over states no velocity from before a role or 
   CHECK(countTo(o, out(5), CommandType::SetCv) == 0);  // no velocity from the earlier context
 }
 
+TEST_CASE("voice producer: a hand-over states no velocity from before a generation change") {
+  // The generation arm of the reset (task 8 review M4): the role stays Voice throughout.
+  VoiceProducer p;
+  RoleSettings s = voiceSettings(1);
+  const MidiBlock none;
+  p.process(input(s, block({noteOn(0, 60, 100)})));   // a velocity is remembered
+  RoleSettings next = s;
+  next.serial = 2;
+  next.generation = kGeneration + 1;                   // the bridge restarted
+  VoiceBlockInput in = input(next, none);
+  in.generation = kGeneration + 1;
+  VoiceBlockOutput o = p.process(in);                  // a resync under the new generation
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 0);
+  RoleSettings grant = next;
+  grant.serial = 3;
+  grant.revision = next.revision + 1;                  // a grant alone: a hand-over
+  in = input(grant, none);
+  in.generation = kGeneration + 1;
+  o = p.process(in);
+  CHECK(countTo(o, out(5), CommandType::SetCv) == 0);  // no velocity from the earlier generation
+}
+
 TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-over from a resync") {
   RoleSettings a = voiceSettings(2);
   for (size_t v = 0; v < a.voice.size(); ++v) {

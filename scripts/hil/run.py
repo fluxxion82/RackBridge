@@ -52,6 +52,9 @@ def parse_args(argv):
     p.add_argument("--check-trim", action="store_true", help="with --survey, check the owner trim against nominal -5/0/+5 V")
     p.add_argument("--survey-table", help="merge survey, trim-check or ES-5 rows into PATH.md and PATH.json outside the repo")
     p.add_argument("--ch2", action="store_true", help="CH2 is patched to ES-8 out 2")
+    p.add_argument("--loopback", action="store_true",
+                   help="ES-8 out 2 is patched into ES-8 in 1 (M4: the loopback group; the inputs need the microphone "
+                        "permission of the terminal that runs rb_hil)")
     p.add_argument("--tol-scale", type=float, default=1.0)
     p.add_argument("--bundle", default=os.path.expanduser("~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3"))
     p.add_argument("--rb-hil", default=os.path.join(REPO, "RackBridge/tests/build/rb_hil"))
@@ -255,6 +258,8 @@ def dry_run(args, cases, out):
             status, reason = "error", "rb_hil --check-case exit %d: %s" % cc
         if "ch2" in case["needs"] and not args.ch2:
             reason = "dry run; needs --ch2"
+        if "loopback" in case["needs"] and not getattr(args, "loopback", False):
+            reason = "dry run; needs --loopback"
         report["cases"].append({"name": case["name"], "group": case["group"], "status": status, "reason": reason,
                                 "durationS": 0.0, "rbHil": {}, "checks": []})
         if case["name"] == "check-trim":
@@ -486,6 +491,9 @@ class CaseRunner:
             res["notes"] = case["notes"]
         if "ch2" in case["needs"] and not self.args.ch2:
             res.update(status="skip", reason="needs --ch2")
+            return res
+        if "loopback" in case["needs"] and not getattr(self.args, "loopback", False):
+            res.update(status="skip", reason="needs --loopback (ES-8 out 2 patched into ES-8 in 1)")
             return res
         cdir = os.path.join(self.out, case["name"])
         os.makedirs(cdir, exist_ok=True)
@@ -807,6 +815,11 @@ def main(argv=None):
         cases = hil_cases.es5_gate_cases(args.es5_gates)
     else:
         cases = hil_cases.survey_cases(args.survey, check_trim=args.check_trim) if args.survey else hil_cases.all_cases(args.ch2, owner)
+    if args.loopback and not args.survey and not es5_jack(args) and owner.get("inputsAllowed") is False:
+        print("run.py: the inputs are switched off in config.json: the loopback cases force them on")
+    if args.loopback and not args.survey and not es5_jack(args) and not hil_cases.has_input_trim(owner):
+        print("run.py: loop-trim-check and loop-pitch omitted: config.json holds no trim of ES-8 in 1 "
+              "(Calibrate page, Trim inputs, ES-8 out 2 as the reference)")
     sel = hil_cases.select(cases, args.case)
     if args.case and not sel:
         print("run.py: no case or group %r (have: %s)" % (args.case, ", ".join(c["name"] for c in cases)), file=sys.stderr)

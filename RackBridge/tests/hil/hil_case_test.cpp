@@ -295,6 +295,21 @@ TEST_CASE("expectedClaims: the role's signals in order, refusals apart") {
   CHECK_FALSE(err.empty());
 }
 
+TEST_CASE("expectedClaims (M4): a Mixer's outputs, routes riding in the payload") {
+  std::vector<Claim> refused;
+  std::string err;
+  const auto c = expectedClaims(R"({"version":2,"role":"mixer","mixer":{"outputs":[1,2],"routes":[
+      {"id":1,"source":"es8.in1","dest":"mixer","index":1,"amount":1.0},
+      {"id":2,"source":"es8.in1","dest":"mixer","index":2,"amount":0.0,"offset":3.0}]}})", refused, err);
+  REQUIRE(err.empty());
+  REQUIRE(c.size() == 2);
+  CHECK(c[0].signal == "mix1");
+  CHECK(c[0].port == "es8.out1");
+  CHECK(c[1].signal == "mix2");
+  CHECK(c[1].port == "es8.out2");
+  CHECK(refused.empty());
+}
+
 TEST_CASE("snapshotLine: this label's JSON only") {
   const std::string snap = runningSnapshot().dump();
   auto j = snapshotLine("2026-10-28T20:23:16.065-0700 " + snap, "hil-42");

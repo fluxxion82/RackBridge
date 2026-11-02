@@ -253,5 +253,68 @@ class ClockAndPoly(unittest.TestCase):
         self.assertEqual(c["needs"], ["ch1", "ch2"])
 
 
+
+TRIMMED = dict(OWNER_LIKE, es8OutScale=[1.02, 0.98, 1, 1, 1, 1, 1, 1], es8OutOffset=[-0.001, 0.002, 0, 0, 0, 0, 0, 0],
+               inputTrims=[{"deviceUid": "Clarett:uid", "input": 1, "gain": 10.42, "offset": -0.012,
+                            "reference": "es8.out2", "date": "2026-10-30T09:05:00"}])
+
+
+class Loopback(unittest.TestCase):
+    """M4: ES-8 out 2 patched into ES-8 in 1 (run.py --loopback)."""
+
+    def cases(self, cfg, ch2=False):
+        return {c["name"]: c for c in hil_cases.all_cases(ch2, cfg) if c["group"] == "loopback"}
+
+    def test_the_cases_force_the_inputs_switch_on(self):
+        for c in self.cases(dict(TRIMMED, inputsAllowed=False), ch2=True).values():
+            self.assertEqual(c["config"], {"inputsAllowed": True}, c["name"])
+
+    def test_the_level_cases_need_a_trim_of_in1(self):
+        self.assertEqual(sorted(self.cases(OWNER_LIKE)), ["loop-delay"])
+        self.assertEqual(sorted(self.cases(TRIMMED)), ["loop-delay", "loop-pitch", "loop-trim-check"])
+        self.assertFalse(hil_cases.has_input_trim(dict(OWNER_LIKE, inputTrims=[{"input": 2}])))
+
+    def test_valid_and_out2_allowed_only_with_the_loopback_need(self):
+        for ch2 in (False, True):
+            cases = hil_cases.all_cases(ch2, TRIMMED)
+            self.assertEqual(hil_cases.validate(cases, ch2)[0], [], "ch2=%s" % ch2)
+        c = self.cases(TRIMMED)["loop-trim-check"]
+        self.assertEqual(c["needs"], ["ch1", "loopback"])
+        self.assertEqual(hil_cases.payload_ports(c["envelope"]), ["es8.out1", "es8.out2"])
+        bad = dict(c, needs=["ch1"])
+        problems, _ = hil_cases.validate([bad], False)
+        self.assertIn("loop-trim-check: port es8.out2 not allowed", problems)
+        self.assertEqual(self.cases(TRIMMED)["loop-delay"]["needs"], ["ch1", "loopback", "ch2"])
+
+    def test_trim_check_expectations_go_through_both_output_trims(self):
+        c = self.cases(TRIMMED)["loop-trim-check"]
+        exp = {k["id"]: k["expect"] for k in c["checks"] if k["kind"] == "dc"}
+        v_in = hil_cases.hm.out_volts(0.3, 0.98, 0.002)       # out 2 at +3 V through its trim
+        self.assertAlmostEqual(exp["check-vp3"], hil_cases.hm.out_volts(v_in / 10.0, 1.02, -0.001), places=5)
+        self.assertAlmostEqual(exp["check-v0"], hil_cases.hm.out_volts(0.02 / 10.0, 1.02, -0.001), places=5)
+        states = [e["state"] for e in c["timeline"] if "state" in e]
+        self.assertEqual([s["mixer"]["routes"][1]["offset"] for s in states], [-3.0, 0.0, 3.0])
+        self.assertEqual(states[0]["mixer"]["routes"][1]["amount"], 0.0)
+        self.assertEqual(states[0]["mixer"]["routes"][0], hil_cases.route_json(1, "mixer", 1))
+
+    def test_pitch_adds_the_input_raw(self):
+        c = self.cases(TRIMMED)["loop-pitch"]
+        self.assertEqual(c["envelope"]["voice"]["routes"],
+                         [{"id": 1, "source": "es8.in1", "dest": "pitch", "index": 1, "mode": "raw", "quantize": False,
+                           "on": True, "amount": 1.0, "offset": 0.0, "slewMs": 0.0}])
+        self.assertEqual(c["envelope"]["voice"]["modPort"], "es8.out2")
+        exp = {k["id"]: k["expect"] for k in c["checks"] if k["kind"] == "dc"}
+        v_in = hil_cases.hm.out_volts(hil_cases.hm.mod_cv(127), 0.98, 0.002)
+        self.assertAlmostEqual(exp["m127"], hil_cases.hm.out_volts(v_in / 10.0, 1.02, -0.001), places=5)
+
+    def test_delay_is_an_upper_bound_on_ch1_after_ch2(self):
+        c = self.cases(OWNER_LIKE, ch2=True)["loop-delay"]
+        k = [k for k in c["checks"] if k["kind"] == "capture"][0]
+        order = k["eval"][0]["order"]
+        self.assertEqual((order["first"], order["then"], order["max_lag_s"]), ("CHAN1", "CHAN2", 0.030))
+        self.assertEqual(k["trigger"]["source"], "CHAN2")
+        self.assertEqual(k["channels"], [1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -259,6 +259,14 @@ class Runner(unittest.TestCase):
         self.assertEqual((res["status"], res["reason"]), ("skip", "needs --ch2"))
         self.assertFalse(host.started)
 
+    def test_needs_loopback_skips(self):
+        case = mini_case()
+        case["needs"] = ["ch1", "loopback"]
+        r, host = self.runner(FakeScope(self.log), [])
+        res = r.run(case)
+        self.assertEqual((res["status"], res["reason"]), ("skip", "needs --loopback (ES-8 out 2 patched into ES-8 in 1)"))
+        self.assertFalse(host.started)
+
     def test_skip_during_acquisition_after_read_mark_invalidates(self):
         # A 200 ms/div capture spans 2.4 s; its read mark comes 10 ns after the arm here, and the acquisition ends at
         # 30 ns (now_ns after wait_stop). A skip at 25 ns, after the read mark but before the acquisition ended, is

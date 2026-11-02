@@ -643,7 +643,7 @@ struct LogTail {
   }
 };
 
-// The snapshot event: the fields the orchestrator reads, and the ports this instance holds.
+// The snapshot event: the fields the orchestrator reads, the ports this instance holds and (M4) the inputs.
 json snapshotEvent(const json& snap, uint64_t tNs) {
   static const char* kBridge[] = {"state", "error", "warning", "device", "sampleRate", "bufferFrames", "generation", "renderOrder", "late",
                                   "lateAnchors", "dropped", "fenced", "refused", "rejected", "pushFailures", "overloads", "rewinds"};
@@ -659,7 +659,10 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
   }
   return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
               {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
-              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())}};
+              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
+              // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
+              // says whether the inputs came on and what the input read.
+              {"inputs", snap.value("inputs", json::object())}};
 }
 
 // The values the settle rule compares between two snapshots.

@@ -958,6 +958,107 @@ def ch2_cases(cfg):
                   scope={"ch1": {"scale": 1.0, "offset": 0.0}, "ch2": {"scale": 1.0, "offset": -2.5}})]
 
 
+# ---- M4: the loopback (ES-8 out 2 patched into ES-8 in 1; run.py --loopback) ----
+#
+# The ES-8 inputs arrive over the ADAT return (ES-8 in 1 = Clarett input 13). A route that reads an input turns the
+# inputs on: the bridge restarts once with the duplex IOProc, after the microphone check. rb_hil is a command-line
+# host, so the permission is the terminal's that runs it: the first run asks (the prompt waits for an answer; deny
+# and the inputs stay off, every check fails). Untrimmed, an ES-8 input reads about 4.5 % low, beyond the rig's 3 %
+# tolerances, so the two level cases are built only once config.json holds a trim of ES-8 in 1 (Calibrate page, Trim
+# inputs, ES-8 out 2 as the reference: docs/testing/m4-live-checklist.md); the delay case needs none.
+
+def route_json(rid, dest, index, amount=1.0, offset=0.0, mode="calibrated", source=1, slew_ms=0.0, on=True,
+               quantize=False):
+    """A route as the instance state keeps it (engine/src/config.cpp routeJson)."""
+    return {"id": rid, "source": "es8.in%d" % source, "dest": dest, "index": index, "mode": mode,
+            "quantize": quantize, "on": on, "amount": float(amount), "offset": float(offset), "slewMs": float(slew_ms)}
+
+
+def mixer_env(outputs, routes):
+    return {"version": 2, "role": "mixer", "mixer": {"outputs": list(outputs), "routes": list(routes)}}
+
+
+def has_input_trim(cfg, n=1):
+    """config.json holds a trim of ES-8 in n (any device: the rig runs on the studio's one interface)."""
+    return any(isinstance(t, dict) and t.get("input") == n for t in (cfg.get("inputTrims") or []))
+
+
+LOOP_NEEDS = ["ch1", "loopback"]
+
+
+# The loopback cases read ES-8 in 1: the Device page's inputs switch is forced on for them (merged over the owner's
+# config by hil_host.effective_config), whatever the owner left it at (fable review, v7).
+LOOP_CONFIG = {"inputsAllowed": True}
+
+
+def loopback_cases(ch2, cfg):
+    """loop-trim-check, loop-pitch (with a trim of ES-8 in 1) and loop-delay (with CH2 on ES-8 out 2)."""
+    out = []
+    sc1, so1 = out_trim_n(cfg, 1)
+    sc2, so2 = out_trim_n(cfg, 2)
+    if has_input_trim(cfg):
+        # loop-trim-check (design §7's check voltages): a Mixer holds out 1 and out 2. Out 2 is a constant (a route on
+        # ES-8 in 1 with amount 0: its offset alone, -3, 0, +3 V, stepped by state loads); out 1 is ES-8 in 1, amount 1,
+        # so out 1 repeats out 2's volts through the input trim and out 1's trim.
+        tl = Timeline()
+        t = 500
+        for v in (-3, 0, 3):
+            tl.state(t, mixer_env([1, 2], [route_json(1, "mixer", 1), route_json(2, "mixer", 2, amount=0.0, offset=v)]))
+            tl.mark(t + 400, "v%s" % ("m3" if v < 0 else "p3" if v > 0 else "0"))
+            t += 600
+        checks = []
+        for v in (-3, 0, 3):
+            label = "v%s" % ("m3" if v < 0 else "p3" if v > 0 else "0")
+            in_volts = hm.out_volts(v / 10.0, sc2, so2)   # out 2 at the jack, read back through the trim
+            checks.append(dc("check-" + label, label, hm.out_volts(in_volts / 10.0, sc1, so1)))
+        env = mixer_env([1, 2], [route_json(1, "mixer", 1), route_json(2, "mixer", 2, amount=0.0, offset=0.0)])
+        out.append(_case("loop-trim-check", "loopback", env, tl, checks, needs=list(LOOP_NEEDS), config=dict(LOOP_CONFIG),
+                         notes="needs ES-8 out 2 patched into ES-8 in 1 and a trim of ES-8 in 1 in config.json"))
+
+        # loop-pitch: a Voice whose mod output (out 2, mod wheel) is patched into ES-8 in 1, added to voice 1's pitch
+        # (out 1) by a raw route: out 1 = Linear(60) + the input's volts (design §3: scale x (linear + raw / 10) + offset).
+        tl = Timeline()
+        tl.note(500, 60)
+        t = 600
+        for v in (0, 64, 127):
+            tl.cc(t, 1, v)
+            tl.mark(t + 400, "m%d" % v)
+            t += 600
+        tl.off(t, 60)
+        env = voice_env([("es8.out1", "es5.gate1", "")], mod="es8.out2")
+        env["voice"]["routes"] = [route_json(1, "pitch", 1, mode="raw")]
+        checks = [dc("m%d" % v, "m%d" % v,
+                     hm.out_volts(hm.linear_pitch(60) + hm.out_volts(hm.mod_cv(v), sc2, so2) / 10.0, sc1, so1))
+                  for v in (0, 64, 127)]
+        out.append(_case("loop-pitch", "loopback", env, tl, checks, params=PITCH_PARAMS, needs=list(LOOP_NEEDS), config=dict(LOOP_CONFIG),
+                         notes="needs ES-8 out 2 patched into ES-8 in 1 and a trim of ES-8 in 1 in config.json"))
+
+    # loop-delay: the input-to-output delay from a step (design §11: CV latency of about 10-20 ms at 512 frames is the
+    # promise). The mod output (out 2, CH2) steps 0 -> 127; out 1 (CH1) follows through ES-8 in 1 and a raw pitch
+    # route. Both rise from 0 V to about 5 V: CH1's 2.5 V crossing minus CH2's is the delay, bounded by 30 ms and
+    # reported. No trim needed: the crossing is half way whatever the input's gain.
+    tl = Timeline()
+    tl.note(500, 60)
+    tl.cc(600, 1, 0)
+    tl.mark(1000, "arm")
+    tl.cc(1100, 1, 127)
+    tl.mark(1400, "read")
+    tl.off(1500, 60)
+    env = voice_env([("es8.out1", "es5.gate1", "")], mod="es8.out2")
+    env["voice"]["routes"] = [route_json(1, "pitch", 1, mode="raw")]
+    tb = 5e-3
+    both = {"2": [1.0, -2.5]}
+    checks = [dict(capture("delay", "arm", "read", tb, ("CHAN2", "POS", 2.5), 1.0, -2.5,
+                           [{"order": {"first": "CHAN1", "first_level": 2.5, "then": "CHAN2", "then_level": 2.5,
+                                       "max_lag_s": 0.030}}],
+                           position=pos_at_div(tb, 2), channels=[1, 2]), ch_settings=both)]
+    out.append(_case("loop-delay", "loopback", env, tl, checks, params=PITCH_PARAMS, needs=LOOP_NEEDS + ["ch2"],
+                     config=dict(LOOP_CONFIG),
+                     scope={"ch1": {"scale": 1.0, "offset": -2.5}, "ch2": {"scale": 1.0, "offset": -2.5}},
+                     notes="needs ES-8 out 2 patched into ES-8 in 1, CH2 on ES-8 out 2 (a stackable cable or a mult)"))
+    return out
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg), transfer_case(ch2), swing_case(ch2)]
@@ -967,10 +1068,11 @@ def all_cases(ch2, cfg):
     cases += poly_cases(ch2, cfg)
     cases += clock_cases(cfg)
     cases += ch2_cases(cfg)
+    cases += loopback_cases(ch2, cfg)
     return prepare_transfers(cases, ch2)
 
 
-GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2"]
+GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2", "loopback"]
 
 
 def select(cases, name):
@@ -997,6 +1099,8 @@ def payload_ports(env):
         out.append(s.get("port"))
     c = env.get("clock") or {}
     out += [c.get("clockPort"), c.get("runPort"), c.get("resetPort")]
+    # M4: a Mixer claims its outputs ("mix<n>" on ES-8 out n).
+    out += ["es8.out%d" % n for n in (env.get("mixer") or {}).get("outputs") or [] if isinstance(n, int)]
     return [p for p in out if p is not None]
 
 
@@ -1043,7 +1147,7 @@ def validate(cases, ch2):
             problems.append("%s: duplicate check ids" % n)
         envs = [c["envelope"]] + [e["state"] for e in c["timeline"] if "state" in e]
         ok_ports = ({"es8.out%d" % c["survey_output"]} if c.get("survey_output") else
-                    allowed | ({"es8.out2"} if "ch2" in c["needs"] else set()))
+                    allowed | ({"es8.out2"} if "ch2" in c["needs"] or "loopback" in c["needs"] else set()))
         for env in envs:
             for p in payload_ports(env):
                 if not PORT_RE.match(p):

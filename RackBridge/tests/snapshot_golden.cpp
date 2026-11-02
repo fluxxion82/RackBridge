@@ -139,8 +139,9 @@ SnapshotData running()
   c.inputs = inputDevices();
   c.sweep = SnapshotData::Calibration::Sweep{37, 131, 0.25, 329.6, {{-4.0, -12.5}, {0.0, 3.25}, {0.25, 4.0}}, 0.75};
   c.error = "roleChanged";
-  // Schema 4 (M4): the Voice, CV and Mixer routes kept while the role is Clock (the Clock role has none); the inputs on,
-  // two of them trimmed and read by two instances, one clipping; a route clip and an output clip; the trim run done.
+  // Schema 4 (M4): the Voice, CV and Mixer routes kept while the role is Clock (the Clock role has none, so no route
+  // clip); the inputs on, two of them trimmed (their meters say so) and read by two instances, one clipping; an output
+  // clip; the trim run done.
   SnapshotData::Route p;
   p.id = 3;
   p.source = "es8.in2";
@@ -184,11 +185,10 @@ SnapshotData running()
   in.nonFinite = 16;
   in.meters[0] = {2.5, 2.25, false, true, true, {"Bass", "Lead é"}};
   in.meters[1] = {9.75, -0.5, true, true, false, {"Bass"}};
-  in.meters[2] = {0.0, 0.0, false, true, false, {}};
+  in.meters[2] = {0.0, 0.0, false, true, true, {}};   // trims[2] is stored: its volts are trimmed
   in.meters[3] = {0.0, 0.0, false, false, false, {}};
   in.trims[0] = SnapshotData::Inputs::Trim{10.42, -0.012, "es8.out2", "2026-10-30T09:05:00", {0.8, -1.1}};
   in.trims[2] = SnapshotData::Inputs::Trim{9.97, 0.004, "es8.out5", "2026-10-30T09:07:30", {-0.3, 0.6}};
-  s.mod.routeClips = {7};
   s.mod.outputClips[3] = true;
   s.mod.dropped = 1;
   SnapshotData::TrimRun& t = s.trim;
@@ -284,6 +284,15 @@ SnapshotData calibrationResult()
   l.warnings = {"drift"};
   l.points = {{-3.0, -20.5}, {6.0, 8.25}};
   c.library = l;
+  // Schema 4: a pitch route on every voice from ES-8 in 1 clipped before the run held the voice.
+  SnapshotData::Route r;
+  r.id = 5;
+  r.index = 0;
+  s.instance.voice.routes = {r};
+  s.inputs.enabled = true;
+  s.inputs.on = true;
+  s.inputs.meters[0] = {1.5, 1.25, false, true, false, {"Bass"}};
+  s.mod.routeClips = {5};
   return s;
 }
 
@@ -319,8 +328,8 @@ SnapshotData calibrationCaptureFailed()
 }
 
 // Schema 4 (M4): a Voice instance with a pitch route the microphone has not been granted for: the permission was
-// refused, the inputs stay off (the latch off, the switch on) and the notice asks for Retry; the trim run refused at its
-// +3 V check; ES-8 in 4 not mapped.
+// refused, the inputs stay off (the latch off, the switch on, so no input error) and the notice asks for Retry; the trim
+// run refused at its +3 V check (checkFailed carries no detail); ES-8 in 4 not mapped.
 SnapshotData routesDenied()
 {
   SnapshotData s = voiceRunning();
@@ -329,7 +338,6 @@ SnapshotData routesDenied()
   r.amount = 0.5;
   s.instance.voice.routes = {r};
   s.inputs.notice = "Inputs need microphone access";
-  s.inputs.error = "the ES-8 inputs are not float32";
   s.inputs.channels = {13, 14, 15, 0};
   SnapshotData::TrimRun& t = s.trim;
   t.input = 3;
@@ -338,9 +346,32 @@ SnapshotData routesDenied()
   t.step = 7;
   t.volts = 3.0;
   t.error = "checkFailed";
-  t.errorDetail = "the check at +3 V";
   t.atVolts = 3.0;
   t.residualMv = 7.25;
+  return s;
+}
+
+// Schema 4 (M4): the trim run waiting for its reference lost it to another instance (referenceLost; errorDetail is the
+// reference's port error, as the plug-in copies it), and the restart that followed started output-only: the latch on,
+// the inputs off, inputError the client's plan refusal (io_cycle.cpp planInputs).
+SnapshotData inputsFailed()
+{
+  SnapshotData s = voiceRunning();
+  SnapshotData::Route r;
+  r.id = 2;
+  r.source = "es8.in4";
+  r.index = 1;
+  s.instance.voice.routes = {r};
+  s.portErrors = {{"reference", "taken by Drums é (cv1)"}};
+  s.inputs.enabled = true;
+  s.inputs.on = false;
+  s.inputs.error = "ES-8 in 4: input format is not float32";
+  SnapshotData::TrimRun& t = s.trim;
+  t.input = 4;
+  t.reference = 3;
+  t.phase = "aborted";
+  t.error = "referenceLost";
+  t.errorDetail = "taken by Drums é (cv1)";
   return s;
 }
 
@@ -406,5 +437,6 @@ int main(int argc, char** argv)
   ok = check(dir, "snapshot-listen.json", calibrationListen(), write) && ok;
   ok = check(dir, "snapshot-capture-failed.json", calibrationCaptureFailed(), write) && ok;
   ok = check(dir, "snapshot-routes.json", routesDenied(), write) && ok;
+  ok = check(dir, "snapshot-inputs-failed.json", inputsFailed(), write) && ok;
   return ok ? 0 : 1;
 }

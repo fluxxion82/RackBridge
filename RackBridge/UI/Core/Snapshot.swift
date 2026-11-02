@@ -416,13 +416,15 @@ struct LenientArray<T: Decodable>: Decodable {
   private struct Skip: Decodable {}
 }
 
-/// Decodes an array by position: an element that is not `T` is nil (it keeps its index).
-private struct LenientSlots<T: Decodable>: Decodable {
+/// Decodes an array by position: an element that is not `T` (null included) is nil (it keeps its index).
+struct LenientSlots<T: Decodable>: Decodable {
   var values: [T?] = []
   init(from decoder: Decoder) throws {
     var c = try decoder.unkeyedContainer()
     while !c.isAtEnd {
-      if let v = try? c.decode(T.self) {
+      if (try? c.decodeNil()) == true {
+        values.append(nil)
+      } else if let v = try? c.decode(T.self) {
         values.append(v)
       } else {
         values.append(nil)
@@ -436,6 +438,19 @@ private struct LenientSlots<T: Decodable>: Decodable {
   /// Exactly `count` values: each element, or `fill` where it failed to decode, cut or padded with `fill`.
   func fitted(_ count: Int, _ fill: T) -> [T] {
     (0..<count).map { $0 < values.count ? (values[$0] ?? fill) : fill }
+  }
+
+  /// `fallback` unless the array holds at least `fallback.count` elements; then each element, or the fallback's value
+  /// at its index where the element failed to decode.
+  func slotted(_ fallback: [T]) -> [T] {
+    guard values.count >= fallback.count else { return fallback }
+    return fallback.indices.map { values[$0] ?? fallback[$0] }
+  }
+
+  /// As `slotted`, for optional slots: an element that failed to decode is nil at its index.
+  func slottedOptional(_ fallback: [T?]) -> [T?] {
+    guard values.count >= fallback.count else { return fallback }
+    return fallback.indices.map { values[$0] }
   }
 }
 
@@ -524,6 +539,12 @@ struct LenientDoubles: Decodable {
   func fitted(_ fallback: [Double]) -> [Double] {
     guard values.count >= fallback.count else { return fallback }
     return fallback.indices.map { values[$0] ?? fallback[$0] }
+  }
+
+  /// `fitted` for integers, by `lenientInt`'s rule: a number is truncated; one outside the Int range is not a number.
+  func fittedInts(_ fallback: [Int]) -> [Int] {
+    guard values.count >= fallback.count else { return fallback }
+    return fallback.indices.map { i in values[i].flatMap { abs($0) < 9.0e18 ? Int($0) : nil } ?? fallback[i] }
   }
 }
 

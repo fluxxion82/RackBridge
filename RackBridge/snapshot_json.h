@@ -223,7 +223,8 @@ struct SnapshotData {
   struct Mod {
     std::vector<int> routeClips;             // the ids of its routes that clamped an output within the last second
     std::array<bool, 8> outputClips{};       // the ES-8 outputs whose routed value clamped within the last second
-    int dropped{0};                          // routes the last published bank left out (normaliseBank, buildBank)
+    int dropped{0};                          // routes the last bank built left out (buildBank, normaliseBank),
+                                             // published or not (Busy, the same bank)
   } mod;
 
   // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
@@ -238,7 +239,8 @@ struct SnapshotData {
     double volts{0};                         // the level being measured
     std::string error;                       // a code (trimRefusalName, or routes::kReferenceLost, kSaveFailed,
                                              // cal::kDeviceRestarted, ...); "" is written as null
-    std::string errorDetail;                 // saveFailed's message; "" is written as null
+    std::string errorDetail;                 // saveFailed's and sinkFailed's message, referenceLost's port error;
+                                             // "" is written as null
     double atVolts{0};                       // the step that refused
     double residualMv{0};                    // checkFailed: the failed check's residual
     std::optional<Result> result;            // at result: what was stored

@@ -199,11 +199,9 @@ extension InputsStatus {
     asking = c.lenientBool(.asking, asking)
     lost = c.lenientInt(.lost)
     nonFinite = c.lenientInt(.nonFinite)
-    channels = c.lenient(.channels, LenientDoubles()).fitted(channels.map(Double.init)).map { Int($0) }
-    let meters = c.lenient(.meters, LenientArray<InputMeterStatus>.empty).values
-    if meters.count >= 4 { self.meters = Array(meters.prefix(4)) }
-    let trims = (try? c.decodeIfPresent([InputTrimStatus?].self, forKey: .trims)) ?? nil
-    if let trims, trims.count >= 4 { self.trims = Array(trims.prefix(4)) }
+    channels = c.lenient(.channels, LenientDoubles()).fittedInts(channels)
+    meters = c.lenient(.meters, LenientSlots<InputMeterStatus>()).slotted(meters)
+    trims = c.lenient(.trims, LenientSlots<InputTrimStatus>()).slottedOptional(trims)
   }
 }
 
@@ -237,8 +235,7 @@ extension ModStatus {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
     routeClips = c.lenient(.routeClips, LenientArray<Int>.empty).values
-    let clips = c.lenient(.outputClips, LenientArray<Bool>.empty).values
-    if clips.count >= 8 { outputClips = Array(clips.prefix(8)) }
+    outputClips = c.lenient(.outputClips, LenientSlots<Bool>()).slotted(outputClips)
     dropped = c.lenientInt(.dropped)
   }
 }

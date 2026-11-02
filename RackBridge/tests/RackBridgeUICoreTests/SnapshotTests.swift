@@ -12,7 +12,8 @@ enum Fixture {
   static let listen = "snapshot-listen"
   static let captureFailed = "snapshot-capture-failed"
   static let routes = "snapshot-routes"
-  static let all = [running, noDevice, calibration, listen, captureFailed, routes]
+  static let inputsFailed = "snapshot-inputs-failed"
+  static let all = [running, noDevice, calibration, listen, captureFailed, routes, inputsFailed]
 
   /// The inputs every panel fixture lists: the Clarett 8Pre Thunderbolt's twenty (measured 2026-10-29), then the ES-8.
   static let inputDevices = [
@@ -420,7 +421,8 @@ final class SnapshotTests: XCTestCase {
                                                checkMv: [0.8, -1.1]))
     XCTAssertNil(i.trims[1])
     XCTAssertEqual(i.trims[2]?.reference, "es8.out5")
-    XCTAssertEqual(s.mod, ModStatus(routeClips: [7], outputClips: [false, false, false, true, false, false, false, false],
+    XCTAssertTrue(i.meters[2].trimmed, "its trim is stored")
+    XCTAssertEqual(s.mod, ModStatus(routeClips: [], outputClips: [false, false, false, true, false, false, false, false],
                                     dropped: 1))
     XCTAssertEqual(s.trim, TrimRunStatus(input: 1, reference: 2, phase: .result, step: 7, of: 7, volts: 3, error: nil,
                                          errorDetail: nil, atVolts: 0, residualMv: 0,
@@ -430,19 +432,55 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(d.instance.voice.routes.map(\.amount), [0.5])
     XCTAssertFalse(d.inputs.enabled)
     XCTAssertEqual(d.inputs.notice, "Inputs need microphone access")
-    XCTAssertEqual(d.inputs.error, "the ES-8 inputs are not float32")
+    XCTAssertNil(d.inputs.error, "the latch is off: no input error")
     XCTAssertEqual(d.inputs.channels, [13, 14, 15, 0])
     XCTAssertEqual(d.trim.phase, .refused)
     XCTAssertEqual(d.trim.error, "checkFailed")
     XCTAssertEqual(d.trim.atVolts, 3)
     XCTAssertEqual(d.trim.residualMv, 7.25)
+    XCTAssertNil(d.trim.errorDetail)
     XCTAssertNil(d.trim.result)
+    let f = try Fixture.snapshot(Fixture.inputsFailed)
+    XCTAssertTrue(f.inputs.enabled)
+    XCTAssertFalse(f.inputs.on)
+    XCTAssertEqual(f.inputs.error, "ES-8 in 4: input format is not float32")
+    XCTAssertEqual(f.trim.phase, .aborted)
+    XCTAssertEqual(f.trim.error, "referenceLost")
+    XCTAssertEqual(f.trim.errorDetail, "taken by Drums é (cv1)")
+    XCTAssertEqual(f.portErrors["reference"], f.trim.errorDetail, "the detail is the reference's port error")
+    let r = try Fixture.snapshot(Fixture.calibration)
+    XCTAssertEqual(r.mod.routeClips, [5])
+    XCTAssertEqual(r.instance.voice.routes.map(\.id), [5])
     XCTAssertTrue(try Fixture.snapshot(Fixture.listen).inputs.asking)
     let n = try Fixture.snapshot(Fixture.noDevice)
     XCTAssertEqual(n.inputs, InputsStatus())
     XCTAssertEqual(n.mod, ModStatus())
     XCTAssertEqual(n.trim, TrimRunStatus())
     XCTAssertEqual(n.instance.mixer, MixerSettings())
+  }
+
+  /// A full array keeps each element at its index: a bad element falls back to its own default, never shifts the
+  /// others, and a channel too large for an Int is a bad element (no trap).
+  func testSchema4ArraysKeepTheirIndices() throws {
+    let json = """
+    {"schema":4,"inputs":{"channels":[13,1e300,"x",12.7],"meters":[{"peak":1},"bad",{"peak":3},{"peak":4}],
+     "trims":[null,{"gain":9},"x",{"gain":11}]},"mod":{"outputClips":[true,"x",true,false,false,false,false,false]}}
+    """
+    let s = try Snapshot.decode(Data(json.utf8))
+    XCTAssertEqual(s.inputs.channels, [13, 14, 15, 12])
+    XCTAssertEqual(s.inputs.meters.map(\.peak), [1, 0, 3, 4])
+    XCTAssertEqual(s.inputs.trims.map { $0?.gain }, [nil, 9, nil, 11])
+    XCTAssertEqual(s.mod.outputClips, [true, false, true, false, false, false, false, false])
+  }
+
+  /// A schema-4 snapshot without `inputs`, `mod` or `trim` (or with them null) decodes them to their defaults.
+  func testSchema4WithoutItsObjectsDecodesDefaults() throws {
+    for json in [#"{"schema":4}"#, #"{"schema":4,"inputs":null,"mod":null,"trim":null}"#] {
+      let s = try Snapshot.decode(Data(json.utf8))
+      XCTAssertEqual(s.inputs, InputsStatus(), json)
+      XCTAssertEqual(s.mod, ModStatus(), json)
+      XCTAssertEqual(s.trim, TrimRunStatus(), json)
+    }
   }
 
   /// The schema-4 objects are lenient like the rest.

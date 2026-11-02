@@ -10,7 +10,7 @@
 #   scripts/check.sh --tsan     ... plus the engine (2b) and the bridge (4a, when bridge/CMakeLists.txt exists) under ThreadSanitizer
 #   scripts/check.sh --swift    ... plus `swift test` in RackBridge/ (when RackBridge/Package.swift exists)
 #   scripts/check.sh --bridge   ... plus the CoreAudio bridge tests (when bridge/CMakeLists.txt exists)
-#   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's and the calibration commands' tests, the Xcode schemes
+#   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's, calibration and route commands' tests, the Xcode schemes
 #                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
 #                               on the installed AU
 #                               (section 5a; skipped only when auval is missing), and the rb_hil self-test
@@ -234,6 +234,7 @@ plugin_builds() {
     snapshot_golden || return 1
     lease_book || return 1
     calibration_commands || return 1
+    route_commands || return 1
     plugin_scheme macOS-VST3 || return 1
     plugin_scheme macOS-APP || return 1
     plugin_scheme macOS-AUv2 || return 1
@@ -257,6 +258,12 @@ lease_book() {
 # header-only, so its doctest compiles with plain clang++, no Xcode, bridge or device.
 calibration_commands() {
     step "$DEFAULT_TIMEOUT" RackBridge/tests/run_calibration_commands.sh || return 1
+}
+
+# The route commands' pure parts (RackBridge/tests/run_route_commands.sh, M4): route_commands.h with the engine sources
+# it calls, a doctest under ASan and UBSan; no Xcode, bridge, device or microphone.
+route_commands() {
+    step "$DEFAULT_TIMEOUT" RackBridge/tests/run_route_commands.sh || return 1
 }
 
 # The VST3 smoke test (RackBridge/tests/run_vst3_smoke.sh) against the bundle the macOS-VST3 scheme just installed

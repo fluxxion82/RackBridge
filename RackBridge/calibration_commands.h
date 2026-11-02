@@ -175,8 +175,11 @@ inline std::optional<std::optional<std::string>> parseSelect(const nlohmann::jso
 // ---- refusals ----------------------------------------------------------------------------------------------
 
 // "voice 2 of 'Bass' is calibrating": the caption of a Voice row while another run holds the process (design §6).
+// M4: the hold's voice 0 is an input trim run (route_commands.h): "'Bass' is trimming an input".
 inline std::string holderText(int voice, const std::string& label)
 {
+  if (voice == 0)
+    return "'" + label + "' is trimming an input";
   return "voice " + std::to_string(voice) + " of '" + label + "' is calibrating";
 }
 
@@ -226,7 +229,9 @@ inline std::string openRefusal(const OpenFacts& f)
     return "set a pitch port first";
   if (f.sweepingVoice != 0)
     return "voice " + std::to_string(f.sweepingVoice) + " is calibrating";
-  if (f.holder && f.holder->instanceId != f.instanceId)
+  // M4: this instance's own input trim run holds the process too (Bridge::tryBeginCalibration answers its holder yes,
+  // so the hold must not be taken over).
+  if (f.holder && (f.holder->instanceId != f.instanceId || f.holder->voice == 0))
     return holderText(f.holder->voice, f.holder->label);
   if (!f.settled)
     return "the ports are being updated; try again";

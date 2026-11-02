@@ -173,6 +173,10 @@ TEST_CASE("calibration commands: openCalibration's refusals, first failing check
   CHECK(openRefusal(f) == "voice 2 of 'Bass' is calibrating");
   f.holder = Hold{4, 2, "Lead"};   // our own hold (the panel on another voice, listening): we may take it again
   CHECK(openRefusal(f) == "");
+  f.holder = Hold{4, 0, "Lead"};   // M4: our own input trim run holds it: not taken over
+  CHECK(openRefusal(f) == "'Lead' is trimming an input");
+  f.holder = Hold{9, 0, "Bass"};
+  CHECK(openRefusal(f) == "'Bass' is trimming an input");
 }
 
 TEST_CASE("calibration commands: the listen input must be one the panel listed") {
@@ -328,6 +332,7 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK_FALSE(outputPortName(0));
   CHECK_FALSE(outputPortName(9));
   CHECK(holderText(2, "Bass") == "voice 2 of 'Bass' is calibrating");
+  CHECK(holderText(0, "Bass") == "'Bass' is trimming an input");   // M4: voice 0 is an input trim run
   // The codes the editor maps to text (CalibrationText.error in UI/Core): renamed here, renamed there.
   CHECK(std::string(kPermissionDenied) == "permissionDenied");
   CHECK(std::string(kCaptureFailed) == "captureFailed");

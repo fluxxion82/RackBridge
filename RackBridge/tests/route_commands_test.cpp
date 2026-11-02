@@ -1,0 +1,537 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest/doctest.h"
+#include "route_commands.h"
+#include <atomic>
+#include <future>
+#include <mutex>
+#include <thread>
+
+using nlohmann::json;
+using namespace rackbridge;
+using namespace rackbridge::plugin::routes;
+
+namespace {
+json parse(const char* text) { return json::parse(text); }
+PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+
+RouteFields pitch(int source, int voice)
+{
+  RouteFields f;
+  f.source = source;
+  f.dest = RouteDest::VoicePitch;
+  f.index = voice;
+  return f;
+}
+
+InstanceState voiceState()
+{
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.voices = 2;
+  return s;
+}
+}  // namespace
+
+TEST_CASE("route commands: payloads") {
+  std::string e;
+  const auto a = parseAddRoute(parse(R"({"source":2,"dest":"pitch","index":0,"mode":"raw","amount":-1.5,"on":false})"), e);
+  REQUIRE(a);
+  CHECK(a->source == 2);
+  CHECK(a->dest == RouteDest::VoicePitch);
+  CHECK(a->index == 0);
+  CHECK(a->mode == PitchMode::Raw);
+  CHECK(a->amount == -1.5);
+  CHECK(a->on == false);
+  CHECK_FALSE(a->offset);
+  const std::pair<const char*, const char*> bad[] = {
+      {R"({"dest":"pitch","index":1})", "addRoute: needs \"source\", \"dest\" and \"index\""},
+      {R"({"source":5,"dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-4"},
+      {R"({"source":1,"dest":"volume","index":1})", "addRoute: \"dest\" must be \"pitch\", \"fine\", \"cvLevel\" or \"mixer\""},
+      {R"({"source":1,"dest":"pitch","index":9})", "addRoute: \"index\" must be an integer 0-8"},
+      {R"({"source":1,"dest":"pitch","index":1,"mode":"fast"})", "addRoute: \"mode\" must be \"calibrated\" or \"raw\""},
+      {R"({"source":1,"dest":"pitch","index":1,"quantize":1})", "addRoute: \"quantize\" must be a boolean"},
+      {R"({"source":1,"dest":"pitch","index":1,"slewMs":"5"})", "addRoute: \"slewMs\" must be a finite number"},
+  };
+  for (const auto& [text, why] : bad)
+  {
+    e.clear();
+    CHECK_FALSE(parseAddRoute(parse(text), e));
+    CHECK(e == why);
+  }
+  const auto ed = parseEditRoute(parse(R"({"id":7,"on":true})"), e);
+  REQUIRE(ed);
+  CHECK(ed->id == 7);
+  CHECK(ed->fields.on == true);
+  CHECK_FALSE(ed->fields.source);
+  CHECK_FALSE(parseEditRoute(parse(R"({"id":0})"), e));
+  CHECK(e == "editRoute: \"id\" must be an integer 1-65535");
+  CHECK_FALSE(parseEditRoute(parse(R"({"id":3,"offset":null})"), e));
+  CHECK(e == "editRoute: \"offset\" must be a finite number");
+  CHECK(parseRemoveRoute(parse(R"({"id":65535})"), e) == 65535);
+  CHECK_FALSE(parseRemoveRoute(parse(R"({"id":"3"})"), e));
+  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);
+  REQUIRE(m);
+  CHECK(m->out == 8);
+  CHECK(m->on);
+  CHECK_FALSE(parseMixerOutput(parse(R"({"out":9,"on":true})"), e));
+  CHECK(e == "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)");
+  CHECK(parseSetInputs(parse(R"({"enabled":false})"), e) == false);
+  CHECK_FALSE(parseSetInputs(parse(R"({"enabled":"no"})"), e));
+  CHECK(e == "setInputs: \"enabled\" must be a boolean");
+  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e);
+  REQUIRE(t);
+  CHECK(t->input == 1);
+  CHECK(t->reference == 2);
+  CHECK_FALSE(parseStartTrim(parse(R"({"input":5,"reference":2})"), e));
+  CHECK(e == "startInputTrim: needs \"input\" (an integer 1-4) and \"reference\" (an integer 1-8)");
+}
+
+TEST_CASE("route commands: add, edit and remove against the active role") {
+  InstanceState s = voiceState();
+  uint16_t id = 0;
+  CHECK(addRoute(s, pitch(1, 1), id) == "");
+  CHECK(id == 1);
+  REQUIRE(s.voice.routes.size() == 1);
+  CHECK(s.voice.routes[0].amount == 1.f);   // the defaults
+  CHECK(s.voice.routes[0].on);
+  RouteFields f = pitch(2, 0);
+  f.quantize = true;
+  f.offset = 500;   // clamped to the unit's +-120 semitones
+  CHECK(addRoute(s, f, id) == "");
+  CHECK(id == 2);
+  CHECK(s.voice.routes[1].quantize);
+  CHECK(s.voice.routes[1].offset == 120.f);
+  f = pitch(1, 5);
+  CHECK(addRoute(s, f, id) == "index 5 is out of range for a pitch route");
+  f.dest = RouteDest::CvLevel;
+  f.index = 1;
+  CHECK(addRoute(s, f, id) == "a cvLevel route does not belong to the voice role");
+  CHECK(s.voice.routes.size() == 2);
+  // The id is one past the largest of any role's: a CV route kept while the role is Voice counts.
+  s.cv.routes.push_back(Route{40, 1, RouteDest::CvLevel, 1});
+  CHECK(addRoute(s, pitch(3, 2), id) == "");
+  CHECK(id == 41);
+  for (int i = 0; i < 5; ++i)
+    CHECK(addRoute(s, pitch(1, 1), id) == "");
+  CHECK(addRoute(s, pitch(1, 1), id) == "at most 8 routes");
+  CHECK(s.voice.routes.size() == 8);
+
+  EditArgs e;
+  e.id = 2;
+  e.fields.mode = PitchMode::Raw;   // quantize goes with Calibrated (normaliseRoute)
+  e.fields.on = false;
+  CHECK(editRoute(s, e) == "");
+  CHECK(s.voice.routes[1].mode == PitchMode::Raw);
+  CHECK_FALSE(s.voice.routes[1].quantize);
+  CHECK_FALSE(s.voice.routes[1].on);
+  CHECK(s.voice.routes[1].offset == 10.f);   // the raw unit's +-10 V
+  e.fields = {};
+  e.fields.index = 7;
+  CHECK(editRoute(s, e) == "index 7 is out of range for a pitch route");
+  CHECK(s.voice.routes[1].index == 0);       // nothing changed
+  e.id = 99;
+  CHECK(editRoute(s, e) == "no route 99");
+  CHECK(removeRoute(s, 41) == "");
+  CHECK(removeRoute(s, 41) == "no route 41");
+  CHECK(s.voice.routes.size() == 7);
+  s.role = Role::Clock;
+  CHECK(addRoute(s, pitch(1, 1), id) == "the Clock role has no routes");
+  CHECK(removeRoute(s, 1) == "no route 1");
+  CHECK(nextRouteId(InstanceState{}) == 1);
+  InstanceState full;
+  full.voice.routes.push_back(Route{65535, 1, RouteDest::VoicePitch, 1});
+  full.voice.routes.push_back(Route{1, 1, RouteDest::VoicePitch, 1});
+  CHECK(nextRouteId(full) == 2);
+}
+
+TEST_CASE("route commands: the Mixer's outputs and routes") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  RouteFields f;
+  f.source = 1;
+  f.dest = RouteDest::Mixer;
+  f.index = 3;
+  uint16_t id = 0;
+  CHECK(addRoute(s, f, id) == "ES-8 out 3 is not one of the Mixer's outputs");
+  CHECK(setMixerOutput(s, 3, true) == 0);
+  for (int i = 0; i < 4; ++i)
+    CHECK(addRoute(s, f, id) == "");
+  CHECK(addRoute(s, f, id) == "at most 4 routes on ES-8 out 3");
+  CHECK(setMixerOutput(s, 5, true) == 0);
+  EditArgs e;
+  e.id = 1;
+  e.fields.index = 5;   // moves to out 5: out 3 keeps three
+  CHECK(editRoute(s, e) == "");
+  f.index = 3;
+  CHECK(addRoute(s, f, id) == "");
+  CHECK(setMixerOutput(s, 3, false) == 4);   // off removes the routes onto it
+  CHECK(s.mixer.routes.size() == 1);
+  CHECK(s.mixer.routes[0].index == 5);
+  CHECK_FALSE(s.mixer.outputs[2]);
+  CHECK(inputsRead(s) == 0b0001);
+}
+
+TEST_CASE("route commands: the inputs the active role's routes read") {
+  InstanceState s = voiceState();
+  s.voice.routes = {Route{1, 2, RouteDest::VoicePitch, 1}, Route{2, 4, RouteDest::VoiceFine, 0}};
+  s.voice.routes[1].on = false;
+  s.cv.routes = {Route{3, 3, RouteDest::CvLevel, 1}};
+  CHECK(inputsRead(s) == 0b0010);   // a route switched off reads nothing; another role's routes neither
+  s.role = Role::Cv;
+  CHECK(inputsRead(s) == 0b0100);
+  s.role = Role::Clock;
+  CHECK(inputsRead(s) == 0);
+}
+
+TEST_CASE("route commands: the bank from the settings in force") {
+  bridge::RoleSettings st;
+  st.generation = 4;
+  st.revision = 9;
+  st.role = Role::Voice;
+  st.voices = 2;
+  st.voice[0].pitchPort = out(3);
+  st.voice[0].useTable = true;
+  st.voice[0].table.fill(0.25f);
+  st.voice[1].pitchPort = out(5);
+  st.voice[1].calibrating = true;
+  st.voice[2].pitchPort = out(6);   // voice 3 is not active: no output
+  st.cv[0].port = out(1);           // the CV role's ports are not the Voice bank's
+  std::vector<Route> routes = {Route{1, 1, RouteDest::VoicePitch, 1}, Route{2, 2, RouteDest::VoiceFine, 0},
+                               Route{3, 1, RouteDest::CvLevel, 1}};
+  int dropped = -1;
+  const RouteBank b = buildBank(st, routes, 0, true, dropped);
+  CHECK(dropped == 1);   // the CV route
+  CHECK(b.generation == 4);
+  CHECK(b.revision == 9);
+  CHECK(b.resetState);
+  CHECK(b.voices == 2);
+  CHECK(b.voice[0].out == 2);
+  CHECK(b.voice[0].useTable);
+  CHECK(b.voice[0].table[10] == 0.25f);
+  CHECK(b.voice[1].out == 4);
+  CHECK(b.voice[1].calibrating);
+  CHECK(b.voice[2].out == -1);
+  CHECK(b.cv[0].out == -1);
+  CHECK(b.count == 2);
+  CHECK(b.routes[1].id == 2);
+
+  RouteBank c = buildBank(st, routes, 0, false, dropped);
+  CHECK(sameBank(b, c));   // resetState aside
+  c.routes[0].amount = 0.5f;
+  CHECK_FALSE(sameBank(b, c));
+  bridge::RoleSettings st2 = st;
+  st2.revision = 10;
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, 0, false, dropped)));
+  st2 = st;
+  st2.voice[0].table[3] = 0.5f;
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, 0, false, dropped)));
+
+  bridge::RoleSettings mx;
+  mx.generation = 4;
+  mx.revision = 9;
+  mx.role = Role::Mixer;
+  std::vector<Route> mixer = {Route{1, 1, RouteDest::Mixer, 2}, Route{2, 3, RouteDest::Mixer, 4}};
+  const RouteBank m = buildBank(mx, mixer, 0b0010, false, dropped);   // out 4's claim failed
+  CHECK(m.mixerOutputs == 0b0010);
+  CHECK(m.count == 1);
+  CHECK(dropped == 1);
+  CHECK(clippedIds(m, 0b1) == std::vector<uint16_t>{1});
+  CHECK(clippedIds(b, 0b11) == std::vector<uint16_t>{1, 2});
+  CHECK(clippedIds(b, 0b100).empty());
+
+  bridge::RoleSettings clock;
+  clock.generation = 4;
+  const RouteBank empty = buildBank(clock, routes, 0, false, dropped);
+  CHECK(empty.count == 0);
+  CHECK(dropped == 3);
+}
+
+TEST_CASE("route commands: the inputs' enable decision") {
+  InputsFacts f;
+  f.hardwareRequested = true;
+  f.wanted = 0b0001;
+  f.micStatus = 3;
+  CHECK(inputsStep(f) == InputsStep::Enable);
+  CHECK(inputsNeedMic(f));
+  f.micStatus = 0;
+  CHECK(inputsStep(f) == InputsStep::Ask);
+  f.micStatus = 2;
+  CHECK(inputsStep(f) == InputsStep::Deny);
+  f.micStatus = 1;
+  CHECK(inputsStep(f) == InputsStep::Deny);
+  for (int i = 0; i < 7; ++i)
+  {
+    InputsFacts g = f;
+    g.micStatus = 3;
+    switch (i)
+    {
+      case 0: g.noDevice = true; break;
+      case 1: g.hardwareRequested = false; break;   // never at load, under auval or in the smoke test
+      case 2: g.allowed = false; break;             // the Device page's switch is off
+      case 3: g.wanted = 0; break;
+      case 4: g.latchOn = true; break;              // already on (another instance, or an earlier route)
+      case 5: g.asking = true; break;
+      case 6: g.denied = true; break;               // until Retry
+    }
+    CHECK(inputsStep(g) == InputsStep::None);
+    CHECK_FALSE(inputsNeedMic(g));
+  }
+}
+
+TEST_CASE("route commands: the readers of each input") {
+  InputReaders r;
+  r.set(7, "Bass", 0b0011);
+  r.set(3, "Lead", 0b0010);
+  auto l = r.labels();
+  CHECK(l[0] == std::vector<std::string>{"Bass"});
+  CHECK(l[1] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
+  CHECK(l[2].empty());
+  r.set(7, "Bass", 0);
+  r.erase(3);
+  l = r.labels();
+  CHECK(l[1].empty());
+  CHECK(&sharedInputReaders() == &sharedInputReaders());
+}
+
+TEST_CASE("route commands: clip lights hold for a second and restart with the generation") {
+  ClipHold h;
+  h.update(3, {0, 2, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 5}, {}, 10.0);   // the first read is the baseline
+  CHECK_FALSE(h.input(1, 10.0));
+  CHECK_FALSE(h.output(7, 10.0));
+  h.update(3, {0, 3, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 5}, {4}, 10.5);
+  CHECK(h.input(1, 10.6));
+  CHECK_FALSE(h.input(0, 10.6));
+  CHECK(h.routes(11.4) == std::vector<uint16_t>{4});
+  CHECK_FALSE(h.input(1, 11.6));
+  CHECK(h.routes(11.6).empty());
+  h.update(4, {0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}, {}, 12.0);   // a new device start: counts restarted
+  CHECK_FALSE(h.output(7, 12.0));
+  h.update(0, {9, 9, 9, 9}, {}, {}, 12.1);   // nothing published: nothing changes
+  CHECK_FALSE(h.input(0, 12.1));
+  h.update(4, {0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1}, {}, 12.2);
+  CHECK(h.output(7, 12.2));
+}
+
+TEST_CASE("route commands: the trim run's refusals in order, and its record") {
+  TrimFacts f;
+  f.instanceId = 4;
+  f.bridgeRunning = true;
+  f.inputsOn = true;
+  CHECK(trimRefusal(f) == "");
+  const std::pair<void (*)(TrimFacts&), const char*> cases[] = {
+      {[](TrimFacts& g) { g.noDevice = true; }, "device disabled"},
+      {[](TrimFacts& g) { g.instanceId = 0; }, "no instance slot"},
+      {[](TrimFacts& g) { g.bridgeRunning = false; }, "bridge stopped"},
+      {[](TrimFacts& g) { g.inputsOn = false; }, "the inputs are off"},
+      {[](TrimFacts& g) { g.inputMapped = false; }, "the input has no device channel"},
+      {[](TrimFacts& g) { g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
+      {[](TrimFacts& g) { g.reference = 4; g.referenceUntrimmed = true; }, "ES-8 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
+      {[](TrimFacts& g) { g.active = false; }, "the instance is deactivated, bypassed or rendering offline"},
+      {[](TrimFacts& g) { g.panelOpen = true; }, "close the calibration panel first"},
+      {[](TrimFacts& g) { g.trimming = true; }, "an input trim is running"},
+      {[](TrimFacts& g) { g.holder = rackbridge::plugin::cal::Hold{9, 2, "Bass"}; }, "voice 2 of 'Bass' is calibrating"},
+      {[](TrimFacts& g) { g.holder = rackbridge::plugin::cal::Hold{4, 0, "Lead"}; }, "'Lead' is trimming an input"},
+      {[](TrimFacts& g) { g.settled = false; }, "the ports are being updated; try again"},
+  };
+  for (const auto& [set, why] : cases)
+  {
+    TrimFacts g = f;
+    set(g);
+    CHECK(trimRefusal(g) == why);
+  }
+  TrimFacts both = f;
+  both.bridgeRunning = false;
+  both.settled = false;
+  CHECK(trimRefusal(both) == "bridge stopped");   // the first that fails
+
+  StudioConfig c;
+  c.es8OutScale[1] = 1.04;
+  c.es8OutOffset[1] = -0.002;
+  std::tm tm{};
+  tm.tm_year = 126;
+  tm.tm_mon = 9;
+  tm.tm_mday = 30;
+  tm.tm_hour = 9;
+  tm.tm_min = 5;
+  const InputTrim t = makeInputTrim("Clarett:uid", 1, InputTrimFit{10.4, -0.012}, 2, c, {0.8, -1.1}, tm);
+  CHECK(t.deviceUid == "Clarett:uid");
+  CHECK(t.input == 1);
+  CHECK(t.gain == 10.4);
+  CHECK(t.offset == -0.012);
+  CHECK(t.reference == "es8.out2");
+  CHECK(t.referenceScale == 1.04);
+  CHECK(t.referenceOffset == -0.002);
+  CHECK(t.checkMv == std::array<double, 2>{0.8, -1.1});
+  CHECK(t.date == "2026-10-30T09:05:00");
+  CHECK(std::string(kMicNotice) == "Inputs need microphone access");
+  CHECK(std::string(kReferenceLost) == "referenceLost");
+  CHECK(std::string(kSaveFailed) == "saveFailed");
+}
+
+TEST_CASE("route commands: a bank serves the recall its routes were read with, never a later one") {
+  // Codex round 1 #5, with a barrier: a state load lands between the capture and the push. The bank pushed serves the
+  // count captured with its routes; the load stays owed and the next capture reads its routes with its count.
+  std::mutex stateMutex;
+  std::atomic<uint32_t> recalls{0};
+  std::vector<Route> state(1);
+  state[0].id = 1;
+  auto load = [&](uint16_t id) {   // UnserializeState: the state and its count, under the mutex
+    std::lock_guard<std::mutex> lock(stateMutex);
+    state.assign(1, Route{});
+    state[0].id = id;
+    recalls.fetch_add(1, std::memory_order_release);
+  };
+  auto capture = [&] { return captureRoutes(stateMutex, recalls, [&](RouteCapture& c) { c.routes = state; }); };
+  RecallBook book;
+  load(2);
+  std::promise<void> captured, loaded;
+  std::thread loader([&] {
+    captured.get_future().wait();
+    load(3);
+    loaded.set_value();
+  });
+  const RouteCapture first = capture();
+  captured.set_value();
+  loaded.get_future().wait();   // the load lands here, after the capture, before the push
+  CHECK(book.owed(first));      // load 2's routes go out with resetState
+  CHECK(first.routes[0].id == 2);
+  CHECK(first.recalls == 1);
+  book.pushed(first);
+  loader.join();
+  const RouteCapture second = capture();
+  CHECK(book.owed(second));     // load 3 is still owed: its routes restart too
+  CHECK(second.routes[0].id == 3);
+  book.pushed(second);
+  CHECK_FALSE(book.owed(capture()));
+  // Under load: every capture's routes are the load its count names.
+  std::atomic<bool> done{false};
+  std::thread loads([&] {
+    for (uint16_t k = 4; k < 2000; ++k) load(k);
+    done.store(true);
+  });
+  int mismatched = 0;
+  while (!done.load()) {
+    const RouteCapture c = capture();
+    if (c.routes[0].id != c.recalls + 1) ++mismatched;
+  }
+  loads.join();
+  CHECK(mismatched == 0);
+}
+
+TEST_CASE("route commands: Retry restarts once a requested input that is not active, and asks otherwise") {
+  // Codex round 1 #8: a transient failure (the latch on, the device running, no input read), Retry, then success.
+  CHECK(inputsRequest(true, true, false) == InputsRequest::Restart);    // failed: this press restarts once
+  CHECK(inputsRequest(true, true, false) == InputsRequest::Restart);    // still failing: the next press, once more
+  CHECK(inputsRequest(true, true, true) == InputsRequest::Ask);         // the retry worked: nothing to restart
+  CHECK(inputsRequest(false, true, false) == InputsRequest::Ask);       // not requested yet: the microphone path
+  CHECK(inputsRequest(true, false, false) == InputsRequest::Ask);       // stopped: the next start plans them anyway
+}
+
+TEST_CASE("route commands: a trim result commits only with the tokens of its take") {
+  // Codex round 1 #3: M3's save protocol; each invalidation lands between the result and the commit.
+  const TrimTokens taken{5, 9, 2};
+  CHECK(trimCommitStale(taken, taken, nullptr) == nullptr);
+  CHECK(std::string(trimCommitStale(taken, TrimTokens{6, 9, 2}, nullptr)) == plugin::cal::kStateLoaded);   // an AU state load
+  CHECK(std::string(trimCommitStale(taken, TrimTokens{6, 9, 2}, plugin::cal::kSuspended)) == plugin::cal::kSuspended);
+  CHECK(std::string(trimCommitStale(taken, TrimTokens{5, 10, 2}, nullptr)) == plugin::cal::kDeviceRestarted);
+  CHECK(std::string(trimCommitStale(taken, TrimTokens{5, 9, 3}, nullptr)) == plugin::cal::kBridgeStopped);   // a teardown began
+  CHECK(std::string(trimCommitStale(taken, TrimTokens{6, 10, 3}, nullptr)) == plugin::cal::kDeviceRestarted);   // the first wins
+}
+
+TEST_CASE("route commands: the trim hold's entry waits for the io thread; its exit reports the reference gone once") {
+  // Codex rounds 1 and 2: no test level before the routes faded out; the release itself is the bridge's (bridge tests).
+  TrimHoldFacts f;
+  f.referenceClaimed = f.leaseCurrent = true;
+  CHECK(trimHoldStep(f) == TrimHoldStep::Wait);       // the fade not acknowledged yet
+  f.entrySettled = true;
+  CHECK(trimHoldStep(f) == TrimHoldStep::Start);
+  f.referenceClaimed = false;
+  CHECK(trimHoldStep(f) == TrimHoldStep::Wait);       // the reference not ours yet
+  // Exit after a result or a refusal, and after Cancel (the same path): the reference goes first.
+  for (const char* end : {"result", "cancel"}) {
+    CAPTURE(end);
+    TrimHoldFacts e;
+    e.releasing = true;
+    e.entrySettled = true;
+    e.referenceClaimed = true;
+    e.leaseCurrent = true;
+    CHECK(trimHoldStep(e) == TrimHoldStep::Wait);     // still driving its last level
+    e.referenceClaimed = false;
+    e.leaseCurrent = false;
+    CHECK(trimHoldStep(e) == TrimHoldStep::Wait);     // dropped from the wants; the shrink not reported
+    e.leaseCurrent = true;
+    CHECK(trimHoldStep(e) == TrimHoldStep::SourceGone);   // the output reads 0 V from that cycle: tell the bridge
+  }
+}
+
+namespace {
+// The bridge's identity rules for a trim run's hold (Bridge::holdInput and its release), as a fake.
+struct FakeHoldBridge
+{
+  uint32_t id{0};
+  uint64_t run{0};
+  bool held{false}, releasing{false}, sourceGone{false};
+  int mismatches{0}, releaseCalls{0}, goneCalls{0};
+  uint32_t holdInput(uint32_t i, uint64_t r, int)
+  {
+    if (held)
+      return 0;
+    id = i;
+    run = r;
+    held = true;
+    return 7;
+  }
+  void releaseInputWhenClear(uint32_t i, uint64_t r)
+  {
+    ++releaseCalls;
+    if (i != id || r != run) { ++mismatches; return; }
+    releasing = true;
+  }
+  void inputSourceGone(uint32_t i, uint64_t r)
+  {
+    ++goneCalls;
+    if (i != id || r != run || !releasing) { ++mismatches; return; }
+    sourceGone = true;
+  }
+  bool fenceSettled()   // the io thread's round trip: the bridge lifts the hold
+  {
+    if (!sourceGone)
+      return false;
+    held = releasing = sourceGone = false;
+    return true;
+  }
+};
+}  // namespace
+
+TEST_CASE("route commands: a trim run's hold is released by its own token across the panel's session moves") {
+  // Codex round 3 #1: take (session 5), EndTrim advances the session, then the release, a repeated close, the reference's
+  // shrink, the fence. Every call carries the take's token; the hold is released and a new run can take it.
+  FakeHoldBridge b;
+  TrimHold<FakeHoldBridge> hold;
+  uint64_t session = 5;
+  REQUIRE(hold.take(b, 3, session, 1, 9) == 7);
+  CHECK(hold.held());
+  ++session;                                      // EndTrim: queued hops now do nothing
+  hold.end(b, 3);
+  CHECK(hold.releasing());
+  ++session;                                      // closeInputTrim after Cancel
+  hold.end(b, 3);
+  CHECK(b.releaseCalls == 1);                     // a repeated end calls nothing again
+  hold.sourceGone(b, 3);
+  hold.sourceGone(b, 3);
+  CHECK(b.goneCalls == 1);
+  CHECK(b.mismatches == 0);
+  CHECK(b.fenceSettled());
+  CHECK_FALSE(b.held);
+  CHECK(hold.take(b, 3, ++session, 2, 9) == 7);   // the next run takes it with its own token
+  CHECK(b.run == session);
+  hold.forget();                                  // a restart: the bridge discarded it; nothing is called
+  hold.end(b, 3);
+  CHECK(b.releaseCalls == 1);
+  // A refused take keeps nothing.
+  FakeHoldBridge busy;
+  busy.held = true;
+  TrimHold<FakeHoldBridge> refused;
+  CHECK(refused.take(busy, 3, 1, 1, 9) == 0);
+  CHECK_FALSE(refused.held());
+}

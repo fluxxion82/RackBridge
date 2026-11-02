@@ -8,6 +8,7 @@
 // doctest runs them (the first case is the one that sees the bridge fresh).
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/input_trimmer.h"
 #include <dlfcn.h>
 #include <atomic>
 #include <cmath>
@@ -496,6 +497,14 @@ TEST_CASE("M4: route banks, meters and clips through the bridge without a device
   const uint32_t arm = b.armTrimStats(1);
   CHECK(arm != 0);
   CHECK(b.armTrimStats(0) == arm + 1);
+  {
+    BridgeStatsSource src(b, 1);   // stopped: no rate, lost at once (a trim run refuses InputLost)
+    CHECK(src.sampleRate() == 0.0);
+    CHECK(src.latencySeconds() == 0.0);
+    CHECK(src.lost());
+    InputCycleStats rec[4];
+    CHECK(src.pop(rec, 4) == 0);
+  }
   b.detach(v);
   b.detach(m);
 }

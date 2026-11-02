@@ -16,7 +16,15 @@
 
 namespace rackbridge::bridge {
 
-class Calibrator;
+// M4: what the worker loops: the calibrator (M3) and the input trimmer (M4). tick() on the worker only, one unit of
+// work, false once the run is over; cancel() from any thread (an atomic the task polls), after which tick() returns
+// false promptly.
+class WorkerTask {
+public:
+  virtual ~WorkerTask() = default;
+  virtual bool tick() = 0;
+  virtual void cancel() = 0;
+};
 
 class CalibrationWorker {
 public:
@@ -25,10 +33,10 @@ public:
   CalibrationWorker(const CalibrationWorker&) = delete;
   CalibrationWorker& operator=(const CalibrationWorker&) = delete;
 
-  // Loops calibrator.tick() on the queue, then calls done (if set). False (nothing queued) while a run is going.
-  // The calibrator must outlive the run: stop() before destroying it.
-  bool run(Calibrator& calibrator, std::function<void()> done);
-  // calibrator.cancel(), then waits until the loop has returned and `done` has run. The LevelSink contract (set()
+  // Loops task.tick() on the queue, then calls done (if set). False (nothing queued) while a run is going.
+  // The task (a Calibrator, an InputTrimmer) must outlive the run: stop() before destroying it.
+  bool run(WorkerTask& task, std::function<void()> done);
+  // task.cancel(), then waits until the loop has returned and `done` has run. The LevelSink contract (set()
   // returns promptly once cancelled) bounds the wait even while main is blocked here. Idempotent.
   void stop();
   bool running() const { return running_.load(std::memory_order_acquire); }
@@ -38,7 +46,7 @@ private:
   static void nothing(void*) {}
   void* queue_;   // dispatch_queue_t
   std::atomic<bool> running_{false};
-  Calibrator* current_{nullptr};
+  WorkerTask* current_{nullptr};
   std::function<void()> done_;
 };
 

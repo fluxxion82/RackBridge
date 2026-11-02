@@ -1,7 +1,6 @@
 #include "rackbridge/bridge/calibration_worker.h"
 #include <dispatch/dispatch.h>
 #include <utility>
-#include "rackbridge/bridge/calibrator.h"
 
 namespace rackbridge::bridge {
 
@@ -12,9 +11,9 @@ CalibrationWorker::~CalibrationWorker() {
   dispatch_release(static_cast<dispatch_queue_t>(queue_));
 }
 
-bool CalibrationWorker::run(Calibrator& calibrator, std::function<void()> done) {
+bool CalibrationWorker::run(WorkerTask& task, std::function<void()> done) {
   if (running_.exchange(true, std::memory_order_acq_rel)) return false;
-  current_ = &calibrator;
+  current_ = &task;
   done_ = std::move(done);
   dispatch_async_f(static_cast<dispatch_queue_t>(queue_), this, &CalibrationWorker::loop);
   return true;

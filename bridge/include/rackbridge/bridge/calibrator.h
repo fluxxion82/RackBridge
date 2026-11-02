@@ -55,6 +55,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "rackbridge/bridge/calibration_worker.h"   // WorkerTask (M4)
 #include "rackbridge/calibration_builder.h"
 #include "rackbridge/pitch_measure.h"
 
@@ -171,7 +172,7 @@ struct CalibrationOutcome {
   double scoutLo{0.0}, scoutHi{0.0};   // the tracking region the scout found
 };
 
-class Calibrator {
+class Calibrator final : public WorkerTask {
 public:
   static constexpr double kListenWindowSeconds = 0.2, kListenPeriodSeconds = 0.25;
   static constexpr double kMinSettleSeconds = 0.15, kSettleLatencies = 3.0;
@@ -193,10 +194,10 @@ public:
   // Main: begin the sweep after the current listen window. Refused (false, error) unless Idle or Listen, or when the
   // request does not normalise.
   bool start(const CalibrationRequest& request, std::string& error);
-  void cancel() { cancelled_.store(true, std::memory_order_release); }
+  void cancel() override { cancelled_.store(true, std::memory_order_release); }
   bool cancelled() const { return cancelled_.load(std::memory_order_acquire); }
   // Worker: one unit of work. False once the run is over (Result or Aborted, cancel included); then a no-op.
-  bool tick();
+  bool tick() override;
   CalibrationProgress progress() const;
   std::optional<CalibrationOutcome> outcome() const;   // at Result only
 

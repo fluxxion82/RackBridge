@@ -66,9 +66,15 @@ enum CalibrationSettings {
     return name
   }
 
-  /// Why a table cannot take this name (Start's, or Save's at the Result); nil when it can.
+  /// The name a table gets from the Name field: blanks (and any other white space) at either end go, so a name typed
+  /// with a trailing space saves as the name without it (C24). The field keeps what was typed.
+  static func trimmedName(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  /// Why a table cannot take this name (Start's, or Save's at the Result), trimmed first (`trimmedName`); nil when it
+  /// can.
   static func nameProblem(_ name: String, library: [String]) -> String? {
-    if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot or a space" }
+    let name = trimmedName(name)
+    if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot" }
     if library.contains(name) { return "A table named \"\(name)\" exists" }
     return nil
   }

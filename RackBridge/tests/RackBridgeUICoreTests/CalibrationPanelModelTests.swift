@@ -290,7 +290,16 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(CalibrationSettings.nameProblem("VCO", library: ["Old"]))
     XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.nameProblem("a/b", library: []),
-                   "Name: 1–64 bytes, no \"/\", not starting with a dot or a space")
+                   "Name: 1–64 bytes, no \"/\", not starting with a dot")
+    // Blanks at either end are trimmed for the checks (C24: a trailing space disabled Save), not refused.
+    XCTAssertEqual(CalibrationSettings.trimmedName("  VCO-2RM osc 1 \t"), "VCO-2RM osc 1")
+    XCTAssertEqual(CalibrationSettings.trimmedName("VCO  2"), "VCO  2", "inner blanks stay")
+    XCTAssertNil(CalibrationSettings.nameProblem("VCO ", library: ["Old"]))
+    XCTAssertNil(CalibrationSettings.nameProblem(" VCO", library: ["Old"]))
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO ", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertNotNil(CalibrationSettings.nameProblem("   ", library: []))
+    XCTAssertNotNil(CalibrationSettings.nameProblem(" .x", library: []))
+    XCTAssertNil(CalibrationSettings.problem(name: "Bass voice 1 2026-10-29 ", a4: 440, lo: -4, hi: 7.5, library: []))
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: ["VCO"]),
                    "A table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 414.9, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")

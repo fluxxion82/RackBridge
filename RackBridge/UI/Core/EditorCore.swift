@@ -271,8 +271,9 @@ struct EditorCore: Equatable {
 
   /// Starts the sweep; nothing unless the panel listens to a steady (or clipping: design §8) tone, the microphone
   /// prompt is down (the plug-in refuses Start while it asks) and no Start is pending, or the settings have a
-  /// problem (`CalibrationSettings.problem`).
+  /// problem (`CalibrationSettings.problem`). The name goes out trimmed (`CalibrationSettings.trimmedName`).
   mutating func startCalibration(name: String, a4: Double, lo: Double, hi: Double, now: Date) -> [Effect] {
+    let name = CalibrationSettings.trimmedName(name)
     guard let s = snapshot, s.calibration.phase == .listen, !s.calibration.asking, !startPending,
           let state = s.calibration.listen?.state, state == "steady" || state == "clipping",
           CalibrationSettings.problem(name: name, a4: a4, lo: lo, hi: hi, library: s.calibrations) == nil
@@ -293,8 +294,10 @@ struct EditorCore: Equatable {
   }
 
   /// Saves the result, under `name` when given (after a Save refused with "name in use"); nothing unless one is
-  /// shown, or when `name` breaks the library's rules or is listed already (`CalibrationSettings`).
+  /// shown, or when `name` breaks the library's rules or is listed already (`CalibrationSettings`). The name goes out
+  /// trimmed (`CalibrationSettings.trimmedName`).
   mutating func saveCalibration(use: Bool, name: String? = nil, now: Date) -> [Effect] {
+    let name = name.map(CalibrationSettings.trimmedName)
     guard let s = snapshot, s.calibration.phase == .result, s.calibration.result != nil else { return [] }
     if let name, !CalibrationSettings.validName(name) || s.calibrations.contains(name) { return [] }
     return send(.saveCalibration(use: use, name: name), now: now)

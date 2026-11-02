@@ -75,7 +75,11 @@ final class EditorCoreCalibrationTests: XCTestCase {
     XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -12, hi: 7.5, now: t0),
                    [.send(.startCalibration(name: "VCO", a4: 440, lo: -9, hi: 7.5))], "the range is clamped to ±9 V")
     XCTAssertEqual(c.startCalibration(name: "Old", a4: 440, lo: -4, hi: 7.5, now: t0), [], "the name exists")
+    XCTAssertEqual(c.startCalibration(name: "Old ", a4: 440, lo: -4, hi: 7.5, now: t0), [], "the name exists, trimmed")
     XCTAssertEqual(c.startCalibration(name: "VCO", a4: 500, lo: -4, hi: 7.5, now: t0), [], "A4 out of range")
+    c = core(open(.listen))
+    XCTAssertEqual(c.startCalibration(name: " VCO 2 ", a4: 440, lo: -4, hi: 7.5, now: t0),
+                   [.send(.startCalibration(name: "VCO 2", a4: 440, lo: -4, hi: 7.5))], "the name goes out trimmed")
     c = core(open(.listen, listen: "clipping"))
     XCTAssertEqual(c.startCalibration(name: "VCO", a4: 440, lo: -4, hi: 7.5, now: t0).count, 1, "clipping may start")
     for state in ["silent", "unsteady"] {
@@ -94,6 +98,9 @@ final class EditorCoreCalibrationTests: XCTestCase {
     XCTAssertEqual(c.saveCalibration(use: true, name: "VCO 2", now: t0), [.send(.saveCalibration(use: true, name: "VCO 2"))])
     XCTAssertEqual(c.saveCalibration(use: true, name: "Old", now: t0), [], "the name exists")
     XCTAssertEqual(c.saveCalibration(use: true, name: ".hidden", now: t0), [], "not a valid name")
+    XCTAssertEqual(c.saveCalibration(use: false, name: " VCO 3  ", now: t0),
+                   [.send(.saveCalibration(use: false, name: "VCO 3"))], "saved under the trimmed name")
+    XCTAssertEqual(c.saveCalibration(use: true, name: "Old ", now: t0), [], "the trimmed name exists")
     XCTAssertEqual(c.closeCalibration(now: t0), [.send(.closeCalibration)])
     c = core { _ in }
     XCTAssertEqual(c.closeCalibration(now: t0), [], "closed already")

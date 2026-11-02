@@ -13,7 +13,8 @@
 #   scripts/check.sh --plugin   ... plus the snapshot golden test, the lease book's, calibration and route commands' tests, the Xcode schemes
 #                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
 #                               on the installed AU
-#                               (section 5a; skipped only when auval is missing), and the rb_hil self-test
+#                               (section 5a; skipped only when auval is missing), and the rb_hil self-test; M4: RackBridge
+#                               Input's doctest, its VST3 and AUv2 schemes, its VST3 smoke test and auval (section 5b)
 #                               (RACKBRIDGE_NO_DEVICE=1; also builds rb_hil)
 #   scripts/check.sh --hil      ... plus a build of rb_hil (the hardware test host), the HIL orchestrator's unit tests and
 #                               its --dry-run (no device, no scope, nothing installed; safe with Live open). Never part of
@@ -188,15 +189,16 @@ bridge_asan() {
     (cd "$dir" && step "$UBSAN_TIMEOUT" ctest -C Debug --output-on-failure) || return 1
 }
 
-# One Xcode scheme, built unsigned. Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
+# One Xcode scheme, built unsigned; $2 is the project (RackBridge's when absent; M4: RackBridge Input's). Fails when "BUILD SUCCEEDED" is missing from the log, or when the log
 # holds any error or warning that points into RackBridge/, engine/ or bridge/ of this repo (third-party and SDK
 # noise is ignored). The Swift driver's "Could not read priors" warning names a .priors file under
 # RackBridge/build-mac/; it only means the incremental-build cache was stale (first build after an Xcode update), so it is ignored too.
 plugin_scheme() {
     local scheme="$1"
-    local log="$LOG_DIR/rackbridge-xcodebuild-$scheme.log"
-    echo "+ xcodebuild -scheme $scheme (log: $log)"
-    "$TIMEOUT_CMD" "$PLUGIN_TIMEOUT" xcodebuild -project RackBridge/projects/RackBridge-macOS.xcodeproj \
+    local project="${2:-RackBridge/projects/RackBridge-macOS.xcodeproj}"
+    local log="$LOG_DIR/$(basename "$project" -macOS.xcodeproj | tr '[:upper:]' '[:lower:]')-xcodebuild-$scheme.log"
+    echo "+ xcodebuild -project $project -scheme $scheme (log: $log)"
+    "$TIMEOUT_CMD" "$PLUGIN_TIMEOUT" xcodebuild -project "$project" \
         -scheme "$scheme" -configuration Debug \
         CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
         CODE_SIGN_ENTITLEMENTS= build >"$log" 2>&1
@@ -217,7 +219,8 @@ plugin_scheme() {
     fi
     local noise
     noise="$(grep -E "error:|warning:" "$log" \
-        | grep -F -e "$ROOT/RackBridge/" -e "$ROOT/engine/" -e "$ROOT/bridge/" | grep -v "Could not read priors")"
+        | grep -F -e "$ROOT/RackBridge/" -e "$ROOT/RackBridgeInput/" -e "$ROOT/engine/" -e "$ROOT/bridge/" \
+        | grep -v "Could not read priors")"
     if [ -n "$noise" ]; then
         echo "check.sh: diagnostics in project sources for scheme $scheme (see $log):" >&2
         echo "$noise" >&2
@@ -240,6 +243,22 @@ plugin_builds() {
     plugin_scheme macOS-AUv2 || return 1
     vst3_smoke || return 1
     rb_hil_selftest || return 1
+    input_effect_builds || return 1
+}
+
+# M4: RackBridge Input, the second plug-in entry (its own iPlug2 project, RackBridgeInput/): its pure parts' doctest, the
+# VST3 and AUv2 schemes (installed next to RackBridge's bundles), and its VST3 smoke test (untrimmed and trimmed).
+INPUT_PROJECT=RackBridgeInput/projects/RackBridgeInput-macOS.xcodeproj
+INPUT_VST3_BUNDLE="$HOME/Library/Audio/Plug-Ins/VST3/RackBridgeInput.vst3"
+input_effect_builds() {
+    step "$DEFAULT_TIMEOUT" RackBridgeInput/tests/run_input_effect.sh || return 1
+    plugin_scheme macOS-VST3 "$INPUT_PROJECT" || return 1
+    plugin_scheme macOS-AUv2 "$INPUT_PROJECT" || return 1
+    if [ ! -d ../iPlug2/Dependencies/IPlug/VST3_SDK/pluginterfaces ]; then
+        echo "check.sh: RackBridge Input VST3 smoke skipped: no VST3 SDK at ../iPlug2/Dependencies/IPlug/VST3_SDK"
+        return 0
+    fi
+    step "$DEFAULT_TIMEOUT" RackBridgeInput/tests/run_vst3_smoke.sh "$INPUT_VST3_BUNDLE" || return 1
 }
 
 # The editor snapshot's golden test (RackBridge/tests/run_snapshot_golden.sh): the plug-in's snapshotJson() must
@@ -339,6 +358,33 @@ au_validation() {
     echo "auval: AU VALIDATION SUCCEEDED"
 }
 
+# M4: auval on RackBridge Input's AU ('aufx' = PLUG_TYPE 0, 'RBIn' = PLUG_UNIQUE_ID, 'Ster' = PLUG_MFR_ID in
+# RackBridgeInput/config.h), with the same scratch environment as RackBridge's: the effect reads config.json and opens no
+# device; it must write nothing and take no lock.
+input_au_validation() {
+    local scratch log
+    scratch="$(mktemp -d "$LOG_DIR/rackbridge-input-auval.XXXXXX")" || return 1
+    mkdir -p "$scratch/config" "$scratch/lock" "$scratch/tmp" || return 1
+    log="$LOG_DIR/rackbridge-input-auval.log"
+    echo "+ auval -v aufx RBIn Ster (RACKBRIDGE_NO_DEVICE=1, scratch $scratch, log: $log)"
+    RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$scratch/config" RACKBRIDGE_LOCK_DIR="$scratch/lock" \
+        TMPDIR="$scratch/tmp" "$TIMEOUT_CMD" "$DEFAULT_TIMEOUT" auval -v aufx RBIn Ster >"$log" 2>&1
+    local rc=$?
+    local ok=1
+    if [ "$rc" -ne 0 ] || ! grep -q "AU VALIDATION SUCCEEDED" "$log"; then
+        echo "check.sh: auval of RackBridge Input failed (status $rc, see $log); tail:" >&2
+        tail -n 25 "$log" >&2
+        ok=0
+    fi
+    if [ -n "$(ls -A "$scratch/config")" ] || [ -n "$(ls -A "$scratch/lock")" ]; then   # one directory per ls: no headings
+        echo "check.sh: RackBridge Input wrote into its scratch config or lock directory under auval" >&2
+        ok=0
+    fi
+    rm -rf "$scratch"
+    [ "$ok" -eq 1 ] || return 1
+    echo "auval: RackBridge Input: AU VALIDATION SUCCEEDED"
+}
+
 # ---------------------------------------------------------------------------------------------------------
 
 print_summary() {
@@ -430,6 +476,7 @@ fi
 if [ "$FAILED" -eq 0 ] && [ "$want_plugin" -eq 1 ]; then
     if command -v auval >/dev/null 2>&1; then
         section "5a AU validation (auval)" au_validation
+        section "5b AU validation, RackBridge Input (auval)" input_au_validation
     else
         skip "5a AU validation (auval)" "auval not found"
     fi

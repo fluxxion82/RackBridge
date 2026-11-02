@@ -1,12 +1,13 @@
-#define PLUG_NAME "RackBridgeInput"
+#define PLUG_NAME "RackBridge Input"
 #define PLUG_MFR "SterlingAlbury"
-#define PLUG_VERSION_HEX 0x00010000
-#define PLUG_VERSION_STR "1.0.0"
-#define PLUG_UNIQUE_ID '1HJN'
-#define PLUG_MFR_ID 'Acme'
-#define PLUG_URL_STR "https://iplug2.github.io"
-#define PLUG_EMAIL_STR "spam@me.com"
-#define PLUG_COPYRIGHT_STR "Copyright 2020 Acme Inc"
+#define PLUG_VERSION_HEX 0x00000100
+#define PLUG_VERSION_STR "0.1.0"
+// RackBridge is 'ERJC': a unique id of its own (AU subtype, VST3 class id), the same manufacturer.
+#define PLUG_UNIQUE_ID 'RBIn'
+#define PLUG_MFR_ID 'Ster'
+#define PLUG_URL_STR "https://github.com/fluxxion82"
+#define PLUG_EMAIL_STR "2243087+fluxxion82@users.noreply.github.com"
+#define PLUG_COPYRIGHT_STR "Copyright 2026 Sterling Albury"
 #define PLUG_CLASS_NAME RackBridgeInput
 
 #define BUNDLE_NAME "RackBridgeInput"
@@ -15,6 +16,7 @@
 
 #define SHARED_RESOURCES_SUBPATH "RackBridgeInput"
 
+// An audio effect on an audio track whose input is Clarett 13-16 (mono): Live hands it one channel or two copies of it.
 #define PLUG_CHANNEL_IO "1-1 2-2"
 
 #define PLUG_LATENCY 0
@@ -24,9 +26,9 @@
 #define PLUG_DOES_MPE 0
 #define PLUG_DOES_STATE_CHUNKS 0
 #define PLUG_HAS_UI 1
-#define PLUG_WIDTH 600
-#define PLUG_HEIGHT 600
-#define PLUG_FPS 60
+#define PLUG_WIDTH 360
+#define PLUG_HEIGHT 200
+#define PLUG_FPS 30
 #define PLUG_SHARED_RESOURCES 0
 #define PLUG_HOST_RESIZE 0
 
@@ -36,6 +38,7 @@
 #define AUV2_VIEW_CLASS RackBridgeInput_View
 #define AUV2_VIEW_CLASS_STR "RackBridgeInput_View"
 
+// AAX and CLAP are not built; the template's values are kept unused.
 #define AAX_TYPE_IDS 'IEF1', 'IEF2'
 #define AAX_TYPE_IDS_AUDIOSUITE 'IEA1', 'IEA2'
 #define AAX_PLUG_MFR_STR "Acme"
@@ -43,12 +46,12 @@
 #define AAX_PLUG_CATEGORY_STR "Effect"
 #define AAX_DOES_AUDIOSUITE 1
 
-#define VST3_SUBCATEGORY "Fx"
+#define VST3_SUBCATEGORY "Fx|Tools"
 
-#define CLAP_MANUAL_URL "https://iplug2.github.io/manuals/example_manual.pdf"
-#define CLAP_SUPPORT_URL "https://github.com/iPlug2/iPlug2/wiki"
-#define CLAP_DESCRIPTION "A simple audio effect for modifying gain"
-#define CLAP_FEATURES "audio-effect"//, "utility"
+#define CLAP_MANUAL_URL "https://github.com/fluxxion82"
+#define CLAP_SUPPORT_URL "https://github.com/fluxxion82"
+#define CLAP_DESCRIPTION "Calibrated volts from an ES-8 input"
+#define CLAP_FEATURES "audio-effect"
 
 #define APP_NUM_CHANNELS 2
 #define APP_N_VECTOR_WAIT 0

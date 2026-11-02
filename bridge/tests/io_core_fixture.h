@@ -1,5 +1,7 @@
 #pragma once
 // A fake device for IoCore: scratch output buffers and a cycle generator. Allocates; build it before a counted region.
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -57,6 +59,25 @@ struct Rig {
   CycleInfo run(bool valid = true, int frames = kFrames) {
     const CycleInfo c = next(valid, frames);
     io->render(c, ptrs.data(), kChans);
+    return c;
+  }
+  // M4: a cycle with ES-8 inputs: `volts[i]` is input i+1's raw sample (fraction of full scale) for every frame, NaN
+  // for an input not delivered; on: the client runs with inputs on, all four mapped (off: none delivered). The raw samples go through
+  // the io core's scratch (trimmed in place there).
+  std::array<std::vector<float>, 4> in{{std::vector<float>(kFrames), std::vector<float>(kFrames), std::vector<float>(kFrames),
+                                        std::vector<float>(kFrames)}};
+  CycleInfo runInputs(const std::array<float, 4>& raw, bool on = true, int frames = kFrames) {
+    const CycleInfo c = next(true, frames);
+    InputBlock b;
+    b.on = on;
+    b.mapped = on ? 0x0f : 0;
+    for (int i = 0; i < 4; ++i) {
+      if (!on || raw[size_t(i)] != raw[size_t(i)]) continue;   // off: nothing delivered; NaN: lost
+      std::fill(in[size_t(i)].begin(), in[size_t(i)].end(), raw[size_t(i)]);
+      b.chans[size_t(i)] = in[size_t(i)].data();
+      b.valid = uint8_t(b.valid | (1u << i));
+    }
+    io->render(c, b, ptrs.data(), kChans);
     return c;
   }
   float at(int ch, int frame) const { return buf[size_t(ch)][size_t(frame)]; }

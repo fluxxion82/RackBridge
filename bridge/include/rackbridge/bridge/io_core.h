@@ -44,6 +44,40 @@
 // `SetLease` is a control command like `ClockPorts`: it applies at the cycle's first sample (design §9, §14). The
 // plug-in pushes it before the registry release of the ports that leave the lease and after the claims of the ports
 // that join it, then its `ClockPorts`, and its settings only once `leaseRevision(id)` reports the grant.
+//
+// M4, the inputs (design §4, §5, §7). render() takes the cycle's InputBlock (runIoCycle's raw ES-8 inputs, in the
+// client's scratch) and, for each delivered input, in order: the trim-run statistics of the armed input (raw), the
+// trim applied in place (V = gain x sample + offset; setInputTrim(), untrimmed 10 V per full scale), the meter (peak
+// |V| held for kMeterHoldSeconds, mean V of the cycle, a clip count of the cycles with a raw sample at
+// kTrimClipFraction). The volts go to the renderer with
+// the delivered and held masks (the holds below). A cycle whose client runs with inputs on and
+// delivers fewer than the mapped ones counts one inputLost; replaced non-finite samples count in nonFinite.
+// Route banks: two buffers per slot. publishRoutes() (main) copies a bank into the buffer the io thread does not use and
+// pushes a SetRoutes naming it; only one publication is in flight per slot (Busy until the io thread acknowledged the
+// last). The io thread, at that SetRoutes' drain: of the epoch's generation, it hands the buffer to the renderer
+// (Renderer::setRoutes) and makes it the active one; of another generation it drops it; either way it then acknowledges
+// the sequence (release), after which main may write the other buffer. prepare(), reclaim() and freeSlot() forget the
+// slot's banks (the renderer behind them was reset or dropped the instance) and settle the acknowledgement. Every
+// cycle, after the drains, the renderer holds a suspended slot's routes (holdRoutes); after the render each ES-8
+// output whose routed value clamped counts one more clip, and the slot's route clip bits are or-ed into a sticky word
+// its own instance takes (takeRouteClips()). Then the io thread publishes the meters and the clip counts in one
+// seqlock write (readInputs()): a non-consuming read, so any number of instances' editors read the same values; a
+// reader that wants "clipped since I last looked" compares the counts with its own last snapshot of the same
+// generation (counts restart at every device start, with the generation).
+//
+// Holds, io-acknowledged (design §5, §7): a held input's routes (a trim run's input) and a held output's routes (a
+// calibrating voice's pitch output) fade to zero over kRouteFadeMs. Main changes them with setInputHeld(),
+// setOutputHeld() or holdFence(); each change takes a ticket (one 64-bit word: a 24-bit sequence, 24 bits of fence
+// frames, the two masks).
+// The io thread reads the word once per cycle, before the inputs, and renders the whole cycle with its masks. Each
+// sequence it sees gets a deadline: the frames rendered before its first cycle, plus the fade's frames, plus its fence
+// frames; the io thread acknowledges the latest sequence once it has rendered past every deadline it has seen (the
+// largest). A fence published over by another change before the io thread saw it is not lost: every change carries
+// the unseen word's fence frames as a max (holdSeenPub_: the last sequence the io thread saw). holdSettled(ticket) is
+// then true: every route the change silenced is at zero, and has been for the fence's
+// frames. A later change (another caller's mask update, a release with no fence) can delay an acknowledgement, never
+// shorten an outstanding fence (Codex round 3 #2). prepare() and reclaim() clear every hold, every fence (an unseen
+// one included: resetHolds(), Codex round 5) and every deadline.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -54,7 +88,9 @@
 #include "rackbridge/command.h"
 #include "rackbridge/cycle_anchor.h"
 #include "rackbridge/hardware_map.h"
+#include "rackbridge/input_trim.h"
 #include "rackbridge/renderer.h"
+#include "rackbridge/routes.h"
 #include "rackbridge/spsc_ring.h"
 
 namespace rackbridge::bridge {
@@ -69,6 +105,53 @@ bool clockPortsValid(const Command& c) noexcept RB_NONBLOCKING;
 
 using RenderRing = SpscRing<Command, 1024>;
 using ControlRing = SpscRing<Command, 256>;
+
+// M4: one ES-8 input's meter, as the io thread last published it (readInputs()).
+inline constexpr double kMeterHoldSeconds = 0.3;   // a peak stands this long unless a larger one replaces it
+struct InputMeter {
+  float peakVolts{0.f};    // the largest |V| of the last kMeterHoldSeconds (or since the input was last delivered)
+  float volts{0.f};        // the mean V of the last cycle that delivered it
+  uint32_t clips{0};       // cycles with a raw sample at kTrimClipFraction, since the last device start
+  bool delivered{false};   // the last cycle delivered it
+  bool trimmed{false};     // a stored trim is applied (setInputTrim with trimmed = true)
+};
+// M4: the inputs' meters and the outputs' clip counts of one io cycle, published together (readInputs()).
+struct InputsSnapshot {
+  uint32_t generation{0};                    // the epoch's generation when published; 0 while stopped
+  uint64_t cycle{0};                         // io cycles published since the last device start (0: none yet)
+  std::array<InputMeter, 4> in{};
+  std::array<uint32_t, 8> outputClips{};     // per ES-8 out: cycles whose routed value clamped, since the last start
+};
+// The single-writer seqlock behind readInputs() (TimingSeqLock's pattern): the io thread writes once per cycle (main
+// while no render runs: prepare(), reclaim()); any thread reads, bounded.
+class InputsSeqLock {
+public:
+  void write(const InputsSnapshot& s) noexcept RB_NONBLOCKING;
+  bool tryRead(InputsSnapshot& out, int maxSpins = 64) const noexcept RB_NONBLOCKING;
+private:
+  struct In {
+    std::atomic<float> peak{0.f}, volts{0.f};
+    std::atomic<uint32_t> clips{0};
+    std::atomic<uint8_t> flags{0};   // bit 0 delivered, bit 1 trimmed
+  };
+  std::atomic<uint32_t> seq_{0};
+  std::atomic<uint32_t> generation_{0};
+  std::atomic<uint64_t> cycle_{0};
+  std::array<In, 4> in_{};
+  std::array<std::atomic<uint32_t>, 8> outClips_{};
+};
+// M4: the armed input's raw statistics of one cycle (the trim run's stream, armTrimStats()).
+struct InputCycleStats {
+  SampleStats raw;         // frames: the cycle's frames, delivered or not
+  bool delivered{false};
+  uint32_t arm{0};         // the armTrimStats() sequence it was recorded under: a consumer drops another arm's records
+};
+using TrimStatsRing = SpscRing<InputCycleStats, 1024>;
+// M4: publishRoutes()'s answer. Pushed: the io thread will take it at its next drain; Busy: the previous publication
+// is not yet acknowledged (try again next tick); Stale: the bank's generation is 0 or not the epoch's (nothing pushed);
+// Full: the control ring is full (nothing pushed); NotLive: id 0 or not attached.
+enum class RoutePublish : uint8_t { Pushed, Busy, Stale, Full, NotLive };
+const char* routePublishName(RoutePublish r);   // "pushed", "busy", "stale", "full", "notLive"
 
 // The instance-id sequence: 28 bits (the slot index rides in the low 4 bits of an id), starting at 1. Past
 // 2^28 - 1 it wraps to 1, never to 0, so an id is never 0 (ids repeat only after 2^28 attaches).
@@ -107,6 +190,9 @@ public:
     // the renderer are dropped by its reset() too, but the renderer does not report how many.
     uint32_t rewindDropped{0};
     uint64_t drained{0};      // commands popped from every ring since the last prepare() (diagnostics, tests)
+    uint32_t inputLost{0};    // M4: cycles with inputs on that delivered fewer ES-8 inputs than mapped
+    uint32_t nonFinite{0};    // M4: input samples replaced by 0
+    uint32_t trimStatsOverruns{0};   // M4: trim-run records dropped (the ring was full)
   };
 
   struct StartParams {
@@ -149,7 +235,9 @@ public:
   //    Transports become stops, a stop now, then `silenceInstance` (its gates low, its deadlines dropped, its CVs
   //    held).
   // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
-  void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
+  void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // no inputs
+  // M4: the same with the cycle's inputs (see "the inputs" above); input.chans are trimmed in place.
+  void render(const CycleInfo& cycle, const InputBlock& input, float* const* chans, int nChans) noexcept RB_NONBLOCKING;
 
   // ---- producers ----
   // Producers stamp Command::instanceId with their own id. Id 0 (a failed attach) is never valid: debug builds
@@ -201,6 +289,33 @@ public:
     if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
     return s.calibrationInvalidations.load(std::memory_order_acquire);
   }
+  // M4: the last published meters and clip counts. Any thread, any number of readers, nothing consumed; bounded
+  // (false when every spin met a write in flight: keep the previous snapshot).
+  bool readInputs(InputsSnapshot& out) const noexcept { return inputsLock_.tryRead(out); }
+  // M4: bit i = route i of the instance's bank clamped an output since the last take; the instance itself is the only
+  // taker of its slot's word. 0 for id 0 and a stale id.
+  uint32_t takeRouteClips(uint32_t id) noexcept;
+  // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
+  // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
+  void setInputTrim(int input, double gain, double offset, bool trimmed) noexcept;
+  // M4, the holds (the class comment). Any thread. Out of range changes nothing but still returns a new ticket.
+  uint32_t setInputHeld(int input, bool held) noexcept;   // input 1..4: the routes reading it fade to zero
+  uint32_t setOutputHeld(int out, bool held) noexcept;    // ES-8 out 1..8: the routes reaching it fade to zero
+  // No change; settles `frames` after the fade's. At most kMaxFenceFrames (5.8 min at 48 kHz): a caller that needs
+  // more posts several (Bridge's release does); never silently shortened.
+  static constexpr uint32_t kMaxFenceFrames = 0xFFFFFFu;
+  uint32_t holdFence(uint32_t frames) noexcept;
+  bool holdSettled(uint32_t ticket) const noexcept {   // 24-bit sequences, compared modulo 2^24
+    return ((holdAck_.load(std::memory_order_acquire) - ticket) & 0xFFFFFFu) < 0x800000u;
+  }
+  uint8_t inputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) & 0x0fu); }
+  uint8_t outputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) >> 8); }
+  // M4, the trim run's stream (main arms and disarms; the run's worker is the ring's only consumer). Arming input 1..4
+  // (0 disarms) makes the io thread push one record per cycle for that input, stamped with the arm's sequence, which
+  // the call returns (every call takes a new one, never 0): what the ring still holds from an earlier arm carries
+  // another sequence and is dropped by the consumer unread. Records that do not fit are dropped and counted.
+  uint32_t armTrimStats(int input) noexcept;
+  TrimStatsRing& trimStats() noexcept { return trimStats_; }
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
   Counters counters() const noexcept;
@@ -234,6 +349,23 @@ public:
   // Id 0 is inert; a stale id bumps the count of the slot its low bits name, which only discards more (the slot's
   // live instance, if any, re-reads the count for every level it stamps). Callable while render() runs.
   void invalidateCalibrationLevels(uint32_t id) noexcept;
+  // M4, main (the caller serialises it with prepare(), reclaim(), retire() and release(): Bridge holds its mutex, so an
+  // off-main AUv2 disposal's reclaim never meets a publication): the instance's route bank, published as the class comment says. The bank should be normalised
+  // (normaliseBank); its generation and revision are the ones its ports were claimed and granted under.
+  RoutePublish publishRoutes(uint32_t id, const RouteBank& bank) noexcept;
+  // Tests and diagnostics: the buffer the io thread uses for the slot of `id` (-1: none), and whether the last
+  // publication was acknowledged. activeRoutes(): any thread; routesAcknowledged(): main (it reads main's own count).
+  int activeRoutes(uint32_t id) const noexcept { return slots_[slotIndex(id)].routeActive.load(std::memory_order_acquire); }
+  // M4: a slot left a zombie by retire()'s timeout whose retirement the io thread acknowledged since (the device
+  // resumed): the instance is dropped from the renderer, its outputs no longer driven. False otherwise. Any thread.
+  bool retirementAcknowledged(uint32_t id) const noexcept {
+    const uint64_t st = slots_[slotIndex(id)].state.load(std::memory_order_acquire);
+    return id != 0 && st == pack(Phase::Retired, id);
+  }
+  bool routesAcknowledged(uint32_t id) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    return s.routeAck.load(std::memory_order_acquire) == s.routePushed;
+  }
   // Tests and diagnostics: whether the slot of `id` (its low bits; that id may already be gone) holds a cached
   // ClockConfig. The cache is consumer-owned: call only while no render() runs, or once the io thread acknowledged
   // the slot's retirement (the acknowledgement's acq_rel CAS publishes its clear).
@@ -257,12 +389,21 @@ private:
     // The renderer's lease and clock revisions for this slot's instance, published by the io thread after each
     // drain; zeroed by freeSlot(), prepare() and reclaim() (the renderer reset behind them dropped every grant and entry).
     std::atomic<uint32_t> leaseRevision{0}, clockRevision{0};
+    // M4: the route banks (the class comment). routePushed: main's sequence; routeAck: the io thread's last
+    // acknowledged sequence; routeActive: the buffer the renderer reads (-1: none), written by the io thread.
+    std::array<RouteBank, 2> banks{};
+    uint32_t routePushed{0};
+    std::atomic<uint32_t> routeAck{0};
+    std::atomic<int8_t> routeActive{-1};
+    std::atomic<uint32_t> routeClips{0};   // sticky, takeRouteClips()
   };
   static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
   static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }
   static constexpr Phase phaseOf(uint64_t st) noexcept { return Phase(st >> 32); }
   static constexpr size_t slotIndex(uint32_t id) noexcept { return size_t(id) & size_t(kMaxInstances - 1); }
   void freeSlot(Slot& s);                // main, once no consumer touches the slot
+  static void forgetRoutes(Slot& s) noexcept;   // main, no consumer: no bank in use, nothing in flight
+  void applyInputs(const CycleInfo& cycle, const InputBlock& input, RouteInputs& out) noexcept RB_NONBLOCKING;
   static void clearConfigCache(Slot& s) noexcept RB_NONBLOCKING { s.configCached = false; }
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
@@ -284,6 +425,32 @@ private:
   std::atomic<uint32_t> rewinds_{0}, rewindDropped_{0};
   std::atomic<bool> restartRequested_{false};   // set by the io thread on a rewind; cleared by prepare() and reclaim()
   std::atomic<uint64_t> drained_{0};
+  // M4, the inputs.
+  struct InputCell {
+    std::atomic<uint64_t> trim{0};          // float bits of gain (high) and offset (low); set in the constructor
+    std::atomic<bool> trimmed{false};
+  };
+  std::array<InputCell, InputBlock::kInputs> inputs_{};
+  // The meters' own state: io thread while running, main only while no render runs (resetMeters()).
+  struct MeterState { float held{0.f}; int64_t heldFrames{0}; };
+  std::array<MeterState, InputBlock::kInputs> meterState_{};
+  InputsSnapshot meters_{};                 // what the next publication writes
+  InputsSeqLock inputsLock_;
+  void resetMeters() noexcept;              // main, no render: counts and holds restart, a blank snapshot is published
+  // The holds: (sequence << 40) | (fence frames << 16) | (output mask << 8) | input mask; holdAck_, the last sequence
+  // the io thread acknowledged. holdSeen_, holdRendered_ (frames rendered since the start), holdDeadline_ (the largest
+  // deadline seen): the io thread's (main's while no render runs).
+  std::atomic<uint64_t> holds_{0};
+  std::atomic<uint32_t> holdAck_{0};
+  uint32_t holdSeen_{0};
+  uint64_t holdRendered_{0}, holdDeadline_{0};
+  std::atomic<uint32_t> holdSeenPub_{0};    // holdSeen_ as the io thread publishes it for changeHolds()' carry
+  uint32_t changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept;
+  void resetHolds() noexcept;   // prepare(), reclaim(): no mask, no fence, a new sequence; never carries an unseen fence
+  std::atomic<uint32_t> inputLost_{0}, nonFinite_{0}, trimStatsOverruns_{0};
+  std::atomic<uint64_t> trimArm_{0};        // (sequence << 8) | input (1..4 armed, 0 off): one load is coherent
+  uint32_t trimArmSeq_{0};                  // main
+  TrimStatsRing trimStats_;
 };
 
 }  // namespace rackbridge::bridge

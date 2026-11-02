@@ -14,6 +14,19 @@ namespace {
 
 uint64_t doubleBits(double d) noexcept { uint64_t u; std::memcpy(&u, &d, sizeof u); return u; }
 double bitsDouble(uint64_t u) noexcept RB_NONBLOCKING { double d; std::memcpy(&d, &u, sizeof d); return d; }
+// M4: an input trim in one word, gain in the high 32 bits, offset in the low, as float bits.
+uint64_t packTrim(float gain, float offset) noexcept {
+  uint32_t g, o;
+  std::memcpy(&g, &gain, sizeof g);
+  std::memcpy(&o, &offset, sizeof o);
+  return (uint64_t(g) << 32) | o;
+}
+void unpackTrim(uint64_t w, float& gain, float& offset) noexcept RB_NONBLOCKING {
+  const uint32_t g = uint32_t(w >> 32), o = uint32_t(w);
+  std::memcpy(&gain, &g, sizeof gain);
+  std::memcpy(&offset, &o, sizeof offset);
+}
+
 
 // Saturating add: an overflow lands beyond 2^53, which the renderer drops (and counts) instead of wrapping.
 int64_t addClamped(int64_t a, int64_t b) noexcept RB_NONBLOCKING {
@@ -53,10 +66,156 @@ std::chrono::nanoseconds IoCore::retireTimeout(uint32_t bufferFrames, double sam
   return std::max(floor, std::chrono::nanoseconds(int64_t(std::ceil(ns))));
 }
 
+const char* routePublishName(RoutePublish r) {
+  switch (r) {
+    case RoutePublish::Pushed: return "pushed";
+    case RoutePublish::Busy: return "busy";
+    case RoutePublish::Stale: return "stale";
+    case RoutePublish::Full: return "full";
+    case RoutePublish::NotLive: return "notLive";
+  }
+  return "notLive";
+}
+
 IoCore::IoCore() {
   // The inert rings are full from the start and never popped: a push into them always fails.
   for (size_t i = 0; i < RenderRing::kCapacity; ++i) inertRender_.push(Command{});
   for (size_t i = 0; i < ControlRing::kCapacity; ++i) inertControl_.push(Command{});
+  for (InputCell& c : inputs_) c.trim.store(packTrim(float(kUntrimmedGain), 0.f), std::memory_order_relaxed);
+}
+
+void IoCore::setInputTrim(int input, double gain, double offset, bool trimmed) noexcept {
+  if (input < 1 || input > InputBlock::kInputs) return;
+  const bool ok = std::isfinite(gain) && std::isfinite(offset);
+  InputCell& c = inputs_[size_t(input - 1)];
+  c.trim.store(ok ? packTrim(float(gain), float(offset)) : packTrim(float(kUntrimmedGain), 0.f), std::memory_order_release);
+  c.trimmed.store(ok && trimmed, std::memory_order_relaxed);
+}
+
+uint32_t IoCore::changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept {
+  uint64_t h = holds_.load(std::memory_order_acquire);
+  for (;;) {
+    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
+    if (seq == 0) seq = 1;
+    const uint8_t in = uint8_t(((h & 0x0fu) | inSet) & uint8_t(~inClear) & 0x0fu);
+    const uint8_t out = uint8_t((((h >> 8) & 0xffu) | outSet) & uint8_t(~outClear));
+    // A fence the io thread has not seen yet survives this publication (Codex round 4): its frames carry over as a max.
+    // Neither sequence was seen, so both start at the same cycle and the max is exact; a seen one already holds its
+    // deadline there. A sequence seen between the two loads below is carried needlessly: a delay, never a shortening.
+    const uint32_t pending = holdSeenPub_.load(std::memory_order_acquire) != uint32_t(h >> 40)
+                                 ? uint32_t((h >> 16) & kMaxFenceFrames) : 0u;
+    const uint32_t fence = std::max(std::min<uint32_t>(frames, kMaxFenceFrames), pending);
+    const uint64_t n = (uint64_t(seq) << 40) | (uint64_t(fence) << 16) | (uint64_t(out) << 8) | in;
+    if (holds_.compare_exchange_weak(h, n, std::memory_order_acq_rel, std::memory_order_acquire)) return seq;
+  }
+}
+
+void IoCore::resetHolds() noexcept {
+  // Codex round 5: a start or a stop ends every run that held or fenced anything, so nothing carries forward: the
+  // masks and the fence frames go, and the sequence still advances (a CAS loop: another thread may change a hold).
+  uint64_t h = holds_.load(std::memory_order_acquire);
+  for (;;) {
+    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
+    if (seq == 0) seq = 1;
+    if (holds_.compare_exchange_weak(h, uint64_t(seq) << 40, std::memory_order_acq_rel, std::memory_order_acquire)) return;
+  }
+}
+
+uint32_t IoCore::setInputHeld(int input, bool held) noexcept {
+  const uint8_t bit = input >= 1 && input <= InputBlock::kInputs ? uint8_t(1u << (input - 1)) : 0;
+  return held ? changeHolds(bit, 0, 0, 0, 0) : changeHolds(0, bit, 0, 0, 0);
+}
+
+uint32_t IoCore::setOutputHeld(int out, bool held) noexcept {
+  const uint8_t bit = out >= 1 && out <= 8 ? uint8_t(1u << (out - 1)) : 0;
+  return held ? changeHolds(0, 0, bit, 0, 0) : changeHolds(0, 0, 0, bit, 0);
+}
+
+uint32_t IoCore::holdFence(uint32_t frames) noexcept { return changeHolds(0, 0, 0, 0, frames); }
+
+void InputsSeqLock::write(const InputsSnapshot& s) noexcept RB_NONBLOCKING {
+  const uint32_t v = seq_.load(std::memory_order_relaxed);
+  seq_.store(v + 1, std::memory_order_relaxed);   // odd: write in progress
+  std::atomic_thread_fence(std::memory_order_release);
+  generation_.store(s.generation, std::memory_order_relaxed);
+  cycle_.store(s.cycle, std::memory_order_relaxed);
+  for (size_t i = 0; i < in_.size(); ++i) {
+    in_[i].peak.store(s.in[i].peakVolts, std::memory_order_relaxed);
+    in_[i].volts.store(s.in[i].volts, std::memory_order_relaxed);
+    in_[i].clips.store(s.in[i].clips, std::memory_order_relaxed);
+    in_[i].flags.store(uint8_t((s.in[i].delivered ? 1u : 0u) | (s.in[i].trimmed ? 2u : 0u)), std::memory_order_relaxed);
+  }
+  for (size_t o = 0; o < outClips_.size(); ++o) outClips_[o].store(s.outputClips[o], std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+  seq_.store(v + 2, std::memory_order_relaxed);   // even: stable
+}
+
+bool InputsSeqLock::tryRead(InputsSnapshot& out, int maxSpins) const noexcept RB_NONBLOCKING {
+  for (int spin = 0; spin < maxSpins; ++spin) {
+    const uint32_t a = seq_.load(std::memory_order_acquire);
+    if (a & 1u) continue;
+    InputsSnapshot s;
+    s.generation = generation_.load(std::memory_order_relaxed);
+    s.cycle = cycle_.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < in_.size(); ++i) {
+      s.in[i].peakVolts = in_[i].peak.load(std::memory_order_relaxed);
+      s.in[i].volts = in_[i].volts.load(std::memory_order_relaxed);
+      s.in[i].clips = in_[i].clips.load(std::memory_order_relaxed);
+      const uint8_t f = in_[i].flags.load(std::memory_order_relaxed);
+      s.in[i].delivered = (f & 1u) != 0;
+      s.in[i].trimmed = (f & 2u) != 0;
+    }
+    for (size_t o = 0; o < outClips_.size(); ++o) s.outputClips[o] = outClips_[o].load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (seq_.load(std::memory_order_relaxed) == a) { out = s; return true; }
+  }
+  return false;
+}
+
+void IoCore::resetMeters() noexcept {
+  meterState_.fill(MeterState{});
+  meters_ = InputsSnapshot{};
+  for (size_t i = 0; i < meters_.in.size(); ++i) meters_.in[i].trimmed = inputs_[i].trimmed.load(std::memory_order_relaxed);
+  inputsLock_.write(meters_);
+}
+
+uint32_t IoCore::takeRouteClips(uint32_t id) noexcept {
+  Slot& s = slots_[slotIndex(id)];
+  if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
+  return s.routeClips.exchange(0, std::memory_order_acq_rel);
+}
+
+uint32_t IoCore::armTrimStats(int input) noexcept {
+  trimArmSeq_ = trimArmSeq_ + 1 == 0 ? 1 : trimArmSeq_ + 1;
+  const uint64_t in = input >= 1 && input <= InputBlock::kInputs ? uint64_t(input) : 0;
+  trimArm_.store((uint64_t(trimArmSeq_) << 8) | in, std::memory_order_release);
+  return trimArmSeq_;
+}
+
+RoutePublish IoCore::publishRoutes(uint32_t id, const RouteBank& bank) noexcept {
+  if (!isLive(id)) return RoutePublish::NotLive;
+  if (bank.generation == 0 || bank.generation != epoch().generation) return RoutePublish::Stale;
+  Slot& s = slots_[slotIndex(id)];
+  if (s.routeAck.load(std::memory_order_acquire) != s.routePushed) return RoutePublish::Busy;
+  // The io thread uses routeActive (or none); with nothing in flight it reads no other buffer, so this one is ours.
+  const int next = s.routeActive.load(std::memory_order_acquire) == 0 ? 1 : 0;
+  s.banks[size_t(next)] = bank;
+  Command c;
+  c.type = CommandType::SetRoutes;
+  c.instanceId = id;
+  c.generation = bank.generation;
+  c.revision = bank.revision;
+  c.portMask = uint16_t(next);
+  c.invalidationStamp = s.routePushed + 1;
+  if (!s.control.push(c)) return RoutePublish::Full;   // the ring's release publishes the bank's bytes with it
+  ++s.routePushed;
+  return RoutePublish::Pushed;
+}
+
+void IoCore::forgetRoutes(Slot& s) noexcept {
+  s.routeAck.store(s.routePushed, std::memory_order_release);
+  s.routeActive.store(-1, std::memory_order_release);
+  s.routeClips.store(0, std::memory_order_relaxed);
 }
 
 RenderRing& IoCore::renderRing(uint32_t id) noexcept {
@@ -101,6 +260,9 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.rewinds = rewinds_.load(std::memory_order_relaxed);
   c.rewindDropped = rewindDropped_.load(std::memory_order_relaxed);
   c.drained = drained_.load(std::memory_order_relaxed);
+  c.inputLost = inputLost_.load(std::memory_order_relaxed);
+  c.nonFinite = nonFinite_.load(std::memory_order_relaxed);
+  c.trimStatsOverruns = trimStatsOverruns_.load(std::memory_order_relaxed);
   return c;
 }
 
@@ -136,6 +298,7 @@ bool IoCore::isLive(uint32_t id) const {
 void IoCore::freeSlot(Slot& s) {
   s.render.clear();
   s.control.clear();
+  forgetRoutes(s);
   clearConfigCache(s);
   s.leaseRevision.store(0, std::memory_order_relaxed);
   s.clockRevision.store(0, std::memory_order_relaxed);
@@ -176,6 +339,14 @@ void IoCore::prepare(const StartParams& p) {
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
   drained_.store(0, std::memory_order_relaxed);   // rewinds_ stays: a lifetime diagnostic
+  inputLost_.store(0, std::memory_order_relaxed);
+  nonFinite_.store(0, std::memory_order_relaxed);
+  trimStatsOverruns_.store(0, std::memory_order_relaxed);
+  resetMeters();   // the clip counts restart with the start (and its new generation)
+  resetHolds();   // a start holds nothing and owes no fence: a run that held something ended with the restart
+  holdSeen_ = 0;
+  holdSeenPub_.store(0, std::memory_order_relaxed);
+  holdRendered_ = holdDeadline_ = 0;
   renderer_.setSampleRate(p.sampleRate);
   renderer_.setHardwareMap(p.map);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
@@ -185,6 +356,7 @@ void IoCore::prepare(const StartParams& p) {
   for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
     s.render.clear();
     s.control.clear();
+    forgetRoutes(s);
     clearConfigCache(s);
     s.leaseRevision.store(0, std::memory_order_relaxed);
     s.clockRevision.store(0, std::memory_order_relaxed);
@@ -199,6 +371,11 @@ void IoCore::prepare(const StartParams& p) {
 
 void IoCore::reclaim() {
   epoch_.store(0, std::memory_order_release);
+  resetMeters();   // stopped: nothing delivered, no counts
+  resetHolds();   // nor any hold or fence (the runs that held them end with the stop)
+  holdSeen_ = 0;
+  holdSeenPub_.store(0, std::memory_order_relaxed);
+  holdRendered_ = holdDeadline_ = 0;
   renderer_.setSilenced(false);
   renderer_.reset();
   anchor_.reset();
@@ -214,6 +391,7 @@ void IoCore::reclaim() {
     } else {
       s.render.clear();
       s.control.clear();
+      forgetRoutes(s);
       clearConfigCache(s);
       // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
       s.leaseRevision.store(0, std::memory_order_relaxed);
@@ -244,6 +422,67 @@ bool IoCore::republishBufferFrames(uint32_t generation, uint32_t bufferFrames) {
 }
 
 void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
+  render(cycle, InputBlock{}, chans, nChans);
+}
+
+// M4: the inputs at the edge (the class comment): stats of the armed input (raw), trim in place, meters, counters.
+void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, RouteInputs& out) noexcept RB_NONBLOCKING {
+  const int frames = cycle.frames;
+  if (input.on && (input.valid & input.mapped) != input.mapped) inputLost_.fetch_add(1, std::memory_order_relaxed);
+  if (input.nonFinite != 0) nonFinite_.fetch_add(input.nonFinite, std::memory_order_relaxed);
+  const uint64_t arm = trimArm_.load(std::memory_order_acquire);
+  const int armed = int(arm & 0xff);
+  const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+  const int64_t hold = int64_t(kMeterHoldSeconds * (rate > 0.0 ? rate : 48000.0));
+  for (int i = 0; i < InputBlock::kInputs; ++i) {
+    InputCell& cell = inputs_[size_t(i)];
+    float* x = input.chans[size_t(i)];
+    const bool delivered = (input.valid & (1u << i)) && x != nullptr && frames > 0;
+    InputMeter& meter = meters_.in[size_t(i)];
+    MeterState& ms = meterState_[size_t(i)];
+    meter.delivered = delivered;
+    meter.trimmed = cell.trimmed.load(std::memory_order_relaxed);
+    if (armed == i + 1 && frames > 0) {
+      InputCycleStats rec;
+      rec.delivered = delivered;
+      rec.arm = uint32_t(arm >> 8);
+      rec.raw.frames = uint32_t(frames);
+      if (delivered) {
+        rec.raw.min = rec.raw.max = x[0];
+        for (int f = 0; f < frames; ++f) {
+          rec.raw.sum += double(x[f]);
+          rec.raw.min = x[f] < rec.raw.min ? x[f] : rec.raw.min;
+          rec.raw.max = x[f] > rec.raw.max ? x[f] : rec.raw.max;
+          rec.raw.clipped += std::fabs(x[f]) >= float(kTrimClipFraction) ? 1u : 0u;
+        }
+      }
+      if (!trimStats_.push(rec)) trimStatsOverruns_.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!delivered) continue;
+    float gain = 0.f, offset = 0.f;
+    unpackTrim(cell.trim.load(std::memory_order_acquire), gain, offset);
+    float peak = 0.f;
+    double sum = 0.0;
+    bool clipped = false;
+    for (int f = 0; f < frames; ++f) {
+      clipped = clipped || std::fabs(x[f]) >= float(kTrimClipFraction);
+      const float v = gain * x[f] + offset;
+      x[f] = v;
+      peak = std::max(peak, std::fabs(v));
+      sum += double(v);
+    }
+    // The held peak: a larger one replaces it at once; a smaller one only after kMeterHoldSeconds.
+    ms.heldFrames += frames;
+    if (peak >= ms.held || ms.heldFrames >= hold) { ms.held = peak; ms.heldFrames = 0; }
+    meter.peakVolts = ms.held;
+    meter.volts = float(sum / double(frames));
+    if (clipped) ++meter.clips;
+    out.volts[size_t(i)] = x;
+    out.valid = uint8_t(out.valid | (1u << i));
+  }
+}
+
+void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   // 0. An unexpected sample-time rewind: nothing of the old timeline survives this cycle.
   bool rewound = false;
   if (cycle.timestampValid) {
@@ -291,6 +530,18 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       // Producers stamp their own id; a mismatch is a stale id (an instance that detached, whose slot was reused)
       // or a wrong one. Counted apart from the renderer's dropped; status() folds it into dropped.
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
+      if (c.type == CommandType::SetRoutes) {
+        // M4: the bank of this epoch's generation goes to the renderer; either way the sequence is acknowledged last,
+        // so main writes the other buffer only once the renderer let go of it (the class comment).
+        if (ep.generation != 0 && c.generation == ep.generation && c.portMask < 2) {
+          renderer_.setRoutes(id, &slot.banks[c.portMask]);
+          slot.routeActive.store(int8_t(c.portMask), std::memory_order_release);
+        } else if (rewound) {
+          ++discarded;
+        }
+        slot.routeAck.store(c.invalidationStamp, std::memory_order_release);
+        continue;
+      }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }   // another timeline
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
       // A calibration level (M3) never reaches a suspended instance's port: the suspension holds CV levels, so one
@@ -374,12 +625,38 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
       renderer_.applyNow(stop);
       renderer_.silenceInstance(id);
     }
+    renderer_.holdRoutes(id, suspended);   // M4: a suspended instance's routes fade out (design §5)
   }
   if (drained != 0) drained_.fetch_add(drained, std::memory_order_relaxed);
   if (discarded != 0) rewindDropped_.fetch_add(discarded, std::memory_order_relaxed);
 
-  // 3. Render.
-  const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans);
+  // 3. The holds this cycle renders with (read once), the inputs at the edge (M4), then render, then the clip flags.
+  RouteInputs routeInputs;
+  const uint64_t holds = holds_.load(std::memory_order_acquire);
+  if (uint32_t(holds >> 40) != holdSeen_) {   // a new change: its deadline counts from this cycle; none is ever shortened
+    holdSeen_ = uint32_t(holds >> 40);
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + ((holds >> 16) & kMaxFenceFrames);
+    holdDeadline_ = std::max(holdDeadline_, holdRendered_ + need);
+    holdSeenPub_.store(holdSeen_, std::memory_order_release);   // its frames are in the deadline: not carried again
+  }
+  routeInputs.held = uint8_t(holds & 0x0fu);
+  routeInputs.heldOutputs = uint8_t(holds >> 8);
+  applyInputs(cycle, input, routeInputs);
+  const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans, routeInputs);
+  if (cycle.frames > 0) holdRendered_ += uint64_t(cycle.frames);
+  if (holdRendered_ >= holdDeadline_ && holdAck_.load(std::memory_order_relaxed) != holdSeen_)
+    holdAck_.store(holdSeen_, std::memory_order_release);   // every route this sequence silenced is at zero
+  const uint8_t oc = renderer_.outputClips();
+  for (int o = 0; o < 8; ++o) if (oc & (1u << o)) ++meters_.outputClips[size_t(o)];
+  for (Slot& slot : slots_) {
+    const uint32_t id = idOf(slot.state.load(std::memory_order_relaxed));
+    if (id == 0) continue;
+    if (const uint32_t rc = renderer_.routeClips(id)) slot.routeClips.fetch_or(rc, std::memory_order_relaxed);
+  }
+  meters_.generation = ep.generation;
+  ++meters_.cycle;
+  inputsLock_.write(meters_);   // one write: every reader sees one cycle's meters and counts
 
   // 4. The first buffer that really took the silence branch: when its last frame has left the converter.
   //    inOutputTime (outputHostNanos) already includes the safety offset on this Mac (measured), so adding it

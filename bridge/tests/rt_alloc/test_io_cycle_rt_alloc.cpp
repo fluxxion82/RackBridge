@@ -280,3 +280,57 @@ TEST_CASE("rt alloc (bridge): the duplex IOProc core (M4) allocates nothing on a
   CHECK(lost > 0);
   CHECK(nonFinite > 0);
 }
+
+TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks (M4) allocates nothing") {
+  using namespace iocorefix;
+  Rig r;
+  const uint32_t a = r.io->allocate(), b = r.io->allocate();
+  RouteBank mix;
+  mix.generation = kGen;
+  mix.mixerOutputs = 0b11;
+  RouteBank cvBank;
+  cvBank.generation = kGen;
+  cvBank.cv[0].out = 4;
+  for (int k = 0; k < 8; ++k) {
+    Route x;
+    x.id = uint16_t(k + 1);
+    x.source = uint8_t(1 + k % 4);
+    x.dest = RouteDest::Mixer;
+    x.index = uint8_t(1 + k % 2);
+    x.amount = 0.9f;
+    mix.routes[size_t(mix.count++)] = x;
+  }
+  Route c;
+  c.id = 1; c.source = 3; c.dest = RouteDest::CvLevel; c.index = 1; c.amount = 2.f; c.slewMs = 3.f;
+  cvBank.routes[0] = c;
+  cvBank.count = 1;
+  r.io->setInputTrim(1, 10.2, 0.01, true);
+  int pushed = 0, lostCycles = 0;
+  uint64_t meterReads = 0;
+  uint32_t clips = 0;
+  InputCycleStats rec;
+  const std::size_t start = gNewCalls;
+  for (int k = 0; k < 600; ++k) {
+    if (r.io->publishRoutes(a, mix) == RoutePublish::Pushed) ++pushed;
+    if (k % 50 == 0 && r.io->publishRoutes(b, cvBank) == RoutePublish::Pushed) ++pushed;
+    if (k == 100) r.io->armTrimStats(1);
+    if (k == 300) r.io->armTrimStats(0);
+    r.io->setInputHeld(3, k % 70 > 60);
+    r.io->setSuspended(a, k % 90 > 80);
+    const float x = float(std::sin(0.01 * k));
+    const std::array<float, 4> raw{{x, 0.5f * x, k % 37 == 5 ? std::numeric_limits<float>::quiet_NaN() : 0.99f, -x}};
+    r.runInputs(raw, k % 200 != 150);
+    while (r.io->trimStats().pop(rec)) {}
+    clips |= r.io->takeRouteClips(b);
+    lostCycles = int(r.io->counters().inputLost);
+    InputsSnapshot snap;
+    if (r.io->readInputs(snap)) meterReads += snap.in[0].clips + snap.outputClips[0] + 1;
+  }
+  const std::size_t allocations = gNewCalls - start;
+  CHECK(allocations == 0);
+  CHECK(pushed > 100);
+  CHECK(lostCycles > 0);
+  CHECK(clips != 0);
+  CHECK(r.io->counters().trimStatsOverruns == 0);
+  CHECK(meterReads > 0);
+}

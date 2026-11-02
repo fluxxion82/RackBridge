@@ -401,7 +401,7 @@ void Bridge::startLocked() {
     dispatch_async_f(dispatch_get_main_queue(), ev, &Bridge::handleClientEvent);
   };
   std::string err;
-  if (!client_.start(dev->id, [this](const CycleInfo& c, const InputBlock&, float* const* chans, int n) { io_.render(c, chans, n); }, err)) {
+  if (!client_.start(dev->id, [this](const CycleInfo& c, const InputBlock& in, float* const* chans, int n) { io_.render(c, in, chans, n); }, err)) {
     error_ = err.empty() ? client_.lastError() : err;
     startToken_.fetch_add(1, std::memory_order_acq_rel);
     client_.stop();

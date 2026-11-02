@@ -1,5 +1,5 @@
 // Golden test for the editor snapshot: plugin::snapshotJson() (RackBridge/snapshot_json.cpp, the code the plug-in
-// runs) must produce exactly the bytes of the five committed fixtures that the Swift decoder's tests read
+// runs) must produce exactly the bytes of the six committed fixtures that the Swift decoder's tests read
 // (tests/RackBridgeUICoreTests/Fixtures). Any change to a key, a type (an integer written as a double) or the
 // ordering fails here; update the fixtures deliberately with
 //   RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh
@@ -139,6 +139,66 @@ SnapshotData running()
   c.inputs = inputDevices();
   c.sweep = SnapshotData::Calibration::Sweep{37, 131, 0.25, 329.6, {{-4.0, -12.5}, {0.0, 3.25}, {0.25, 4.0}}, 0.75};
   c.error = "roleChanged";
+  // Schema 4 (M4): the Voice, CV and Mixer routes kept while the role is Clock (the Clock role has none); the inputs on,
+  // two of them trimmed and read by two instances, one clipping; a route clip and an output clip; the trim run done.
+  SnapshotData::Route p;
+  p.id = 3;
+  p.source = "es8.in2";
+  p.dest = "pitch";
+  p.index = 0;
+  p.mode = "raw";
+  p.on = false;
+  p.amount = -0.5;
+  p.offset = 1.25;
+  p.slewMs = 40.0;
+  SnapshotData::Route q;
+  q.id = 7;
+  q.index = 1;
+  q.quantize = true;
+  SnapshotData::Route f;
+  f.id = 9;
+  f.source = "es8.in4";
+  f.dest = "fine";
+  f.index = 2;
+  f.amount = 2.0;
+  f.offset = -12.0;
+  s.instance.voice.routes = {p, q, f};
+  SnapshotData::Route cv;
+  cv.id = 1;
+  cv.source = "es8.in3";
+  cv.dest = "cvLevel";
+  cv.index = 8;
+  cv.offset = 25.0;
+  s.instance.cvRoutes = {cv};
+  SnapshotData::Route m;
+  m.id = 2;
+  m.dest = "mixer";
+  m.index = 2;
+  m.slewMs = 5.0;
+  s.instance.mixer = {{2, 6}, {m}};
+  SnapshotData::Inputs& in = s.inputs;
+  in.allowed = true;
+  in.enabled = true;
+  in.on = true;
+  in.lost = 15;
+  in.nonFinite = 16;
+  in.meters[0] = {2.5, 2.25, false, true, true, {"Bass", "Lead é"}};
+  in.meters[1] = {9.75, -0.5, true, true, false, {"Bass"}};
+  in.meters[2] = {0.0, 0.0, false, true, false, {}};
+  in.meters[3] = {0.0, 0.0, false, false, false, {}};
+  in.trims[0] = SnapshotData::Inputs::Trim{10.42, -0.012, "es8.out2", "2026-10-30T09:05:00", {0.8, -1.1}};
+  in.trims[2] = SnapshotData::Inputs::Trim{9.97, 0.004, "es8.out5", "2026-10-30T09:07:30", {-0.3, 0.6}};
+  s.mod.routeClips = {7};
+  s.mod.outputClips[3] = true;
+  s.mod.dropped = 1;
+  SnapshotData::TrimRun& t = s.trim;
+  t.input = 1;
+  t.reference = 2;
+  t.phase = "result";
+  t.step = 7;
+  t.of = 7;
+  t.volts = 3.0;
+  t.result = SnapshotData::TrimRun::Result{10.42, -0.012, {0.8, -1.1}};
   return s;
 }
 
@@ -241,6 +301,7 @@ SnapshotData calibrationListen()
       "AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", 13, 0.25,
       {0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
       261.6, 0.97, "steady"};
+  s.inputs.asking = true;   // schema 4: the inputs' own request (a route's) went up with the same prompt
   return s;
 }
 
@@ -254,6 +315,32 @@ SnapshotData calibrationCaptureFailed()
   c.phase = "idle";
   c.error = "captureFailed";
   c.errorDetail = "no input device with that UID";
+  return s;
+}
+
+// Schema 4 (M4): a Voice instance with a pitch route the microphone has not been granted for: the permission was
+// refused, the inputs stay off (the latch off, the switch on) and the notice asks for Retry; the trim run refused at its
+// +3 V check; ES-8 in 4 not mapped.
+SnapshotData routesDenied()
+{
+  SnapshotData s = voiceRunning();
+  SnapshotData::Route r;
+  r.id = 1;
+  r.amount = 0.5;
+  s.instance.voice.routes = {r};
+  s.inputs.notice = "Inputs need microphone access";
+  s.inputs.error = "the ES-8 inputs are not float32";
+  s.inputs.channels = {13, 14, 15, 0};
+  SnapshotData::TrimRun& t = s.trim;
+  t.input = 3;
+  t.reference = 5;
+  t.phase = "refused";
+  t.step = 7;
+  t.volts = 3.0;
+  t.error = "checkFailed";
+  t.errorDetail = "the check at +3 V";
+  t.atVolts = 3.0;
+  t.residualMv = 7.25;
   return s;
 }
 
@@ -318,5 +405,6 @@ int main(int argc, char** argv)
   ok = check(dir, "snapshot-calibration.json", calibrationResult(), write) && ok;
   ok = check(dir, "snapshot-listen.json", calibrationListen(), write) && ok;
   ok = check(dir, "snapshot-capture-failed.json", calibrationCaptureFailed(), write) && ok;
+  ok = check(dir, "snapshot-routes.json", routesDenied(), write) && ok;
   return ok ? 0 : 1;
 }

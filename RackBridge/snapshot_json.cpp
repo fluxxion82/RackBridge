@@ -21,6 +21,60 @@ json curve(const std::vector<std::pair<double, double>>& points)
   return a;
 }
 
+json routesJson(const std::vector<SnapshotData::Route>& routes)
+{
+  json a = json::array();
+  for (const SnapshotData::Route& r : routes)
+    a.push_back({{"id", r.id},           {"source", r.source},     {"dest", r.dest},     {"index", r.index},
+                 {"mode", r.mode},       {"quantize", r.quantize}, {"on", r.on},         {"amount", r.amount},
+                 {"offset", r.offset},   {"slewMs", r.slewMs}});
+  return a;
+}
+
+json inputsJson(const SnapshotData::Inputs& in)
+{
+  json j;
+  j["allowed"] = in.allowed;
+  j["enabled"] = in.enabled;
+  j["on"] = in.on;
+  j["error"] = nullIfEmpty(in.error);
+  j["notice"] = nullIfEmpty(in.notice);
+  j["asking"] = in.asking;
+  j["lost"] = in.lost;
+  j["nonFinite"] = in.nonFinite;
+  j["channels"] = in.channels;
+  json meters = json::array();
+  for (const auto& m : in.meters)
+    meters.push_back({{"peak", m.peak},           {"volts", m.volts},     {"clip", m.clip},
+                      {"delivered", m.delivered}, {"trimmed", m.trimmed}, {"readers", m.readers}});
+  j["meters"] = std::move(meters);
+  json trims = json::array();
+  for (const auto& t : in.trims)
+    trims.push_back(t ? json{{"gain", t->gain}, {"offset", t->offset}, {"reference", t->reference}, {"date", t->date},
+                             {"checkMv", t->checkMv}}
+                      : json(nullptr));
+  j["trims"] = std::move(trims);
+  return j;
+}
+
+json trimJson(const SnapshotData::TrimRun& t)
+{
+  json j;
+  j["input"] = t.input ? json(*t.input) : json(nullptr);
+  j["reference"] = t.reference ? json(*t.reference) : json(nullptr);
+  j["phase"] = t.phase;
+  j["step"] = t.step;
+  j["of"] = t.of;
+  j["volts"] = t.volts;
+  j["error"] = nullIfEmpty(t.error);
+  j["errorDetail"] = nullIfEmpty(t.errorDetail);
+  j["atVolts"] = t.atVolts;
+  j["residualMv"] = t.residualMv;
+  j["result"] = t.result ? json{{"gain", t.result->gain}, {"offset", t.result->offset}, {"checkMv", t.result->checkMv}}
+                         : json(nullptr);
+  return j;
+}
+
 json calibrationJson(const SnapshotData::Calibration& c)
 {
   json j;
@@ -84,7 +138,7 @@ json calibrationJson(const SnapshotData::Calibration& c)
 std::string snapshotJson(const SnapshotData& s)
 {
   json j;
-  j["schema"] = 3;
+  j["schema"] = 4;
   j["instanceId"] = s.instanceId;
   j["hostSampleRate"] = s.hostSampleRate;
   j["hostBlockSize"] = s.hostBlockSize;
@@ -113,11 +167,13 @@ std::string snapshotJson(const SnapshotData& s)
   voice["velocityRange"] = s.instance.voice.velocityRange;
   voice["modPort"] = optionalString(s.instance.voice.modPort);
   voice["modSource"] = s.instance.voice.modSource;
+  voice["routes"] = routesJson(s.instance.voice.routes);
   inst["voice"] = std::move(voice);
   json cvSlots = json::array();
   for (const auto& c : s.instance.cv)
     cvSlots.push_back({{"port", optionalString(c.port)}, {"range", c.range}, {"slewMs", c.slewMs}});
-  inst["cv"] = {{"slots", std::move(cvSlots)}};
+  inst["cv"] = {{"slots", std::move(cvSlots)}, {"routes", routesJson(s.instance.cvRoutes)}};
+  inst["mixer"] = {{"outputs", s.instance.mixer.outputs}, {"routes", routesJson(s.instance.mixer.routes)}};
   j["instance"] = std::move(inst);
   json errors = json::object();
   for (const auto& [signal, reason] : s.portErrors)
@@ -168,6 +224,9 @@ std::string snapshotJson(const SnapshotData& s)
   j["test"] = s.test ? json{{"out", s.test->out}, {"volts", s.test->volts}, {"pending", s.test->pending}} : json(nullptr);
   j["calibrations"] = s.calibrations;
   j["calibration"] = calibrationJson(s.calibration);
+  j["inputs"] = inputsJson(s.inputs);
+  j["mod"] = {{"routeClips", s.mod.routeClips}, {"outputClips", s.mod.outputClips}, {"dropped", s.mod.dropped}};
+  j["trim"] = trimJson(s.trim);
 
   json ports = json::array();
   for (const SnapshotData::Port& p : s.ports)

@@ -11,7 +11,8 @@ enum Fixture {
   static let calibration = "snapshot-calibration"
   static let listen = "snapshot-listen"
   static let captureFailed = "snapshot-capture-failed"
-  static let all = [running, noDevice, calibration, listen, captureFailed]
+  static let routes = "snapshot-routes"
+  static let all = [running, noDevice, calibration, listen, captureFailed, routes]
 
   /// The inputs every panel fixture lists: the Clarett 8Pre Thunderbolt's twenty (measured 2026-10-29), then the ES-8.
   static let inputDevices = [
@@ -37,7 +38,7 @@ enum Fixture {
 final class SnapshotTests: XCTestCase {
   func testDecodesThePlugInsRunningSnapshot() throws {
     let s = try Fixture.snapshot(Fixture.running)
-    XCTAssertEqual(s.schema, 3)
+    XCTAssertEqual(s.schema, 4)
     XCTAssertEqual(s.instanceId, 7)
     XCTAssertEqual(s.hostSampleRate, 48000)
     XCTAssertEqual(s.hostBlockSize, 512)
@@ -268,6 +269,16 @@ final class SnapshotTests: XCTestCase {
       for (i, slot) in cvSlots.enumerated() {
         assertKeys(slot, CvSlot.CodingKeys.self, "\(name).instance.cv.slots[\(i)]")
       }
+      // Schema 4: the routes of every role and the Mixer.
+      let mixer = (instance as? [String: Any])?["mixer"]
+      assertKeys(mixer, MixerSettings.CodingKeys.self, "\(name).instance.mixer")
+      for (path, parent) in [("voice", voice), ("cv", cv), ("mixer", mixer)] {
+        let routes = try XCTUnwrap((parent as? [String: Any])?["routes"] as? [Any], "\(name).instance.\(path).routes")
+        for (i, r) in routes.enumerated() {
+          assertKeys(r, RouteSettings.CodingKeys.self, "\(name).instance.\(path).routes[\(i)]")
+        }
+      }
+      try assertInputsKeys(top, name)
       let bridge = top["bridge"]
       assertKeys(bridge, BridgeStatus.CodingKeys.self, "\(name).bridge")
       let eviction = (bridge as? [String: Any])?["lastEviction"]
@@ -336,6 +347,128 @@ final class SnapshotTests: XCTestCase {
     open(keys)
   }
 
+  /// Schema 4: `inputs` with its four meters and trims, `mod`, `trim` and its result, wherever a fixture has one.
+  private func assertInputsKeys(_ top: [String: Any], _ name: String) throws {
+    assertKeys(top["inputs"], InputsStatus.CodingKeys.self, "\(name).inputs")
+    let inputs = try XCTUnwrap(top["inputs"] as? [String: Any], "\(name).inputs")
+    let meters = try XCTUnwrap(inputs["meters"] as? [Any], "\(name).inputs.meters")
+    XCTAssertEqual(meters.count, 4)
+    for (i, m) in meters.enumerated() {
+      assertKeys(m, InputMeterStatus.CodingKeys.self, "\(name).inputs.meters[\(i)]")
+    }
+    let trims = try XCTUnwrap(inputs["trims"] as? [Any], "\(name).inputs.trims")
+    XCTAssertEqual(trims.count, 4)
+    for (i, t) in trims.enumerated() where !(t is NSNull) {
+      assertKeys(t, InputTrimStatus.CodingKeys.self, "\(name).inputs.trims[\(i)]")
+    }
+    XCTAssertEqual((inputs["channels"] as? [Any])?.count, 4, "\(name).inputs.channels")
+    assertKeys(top["mod"], ModStatus.CodingKeys.self, "\(name).mod")
+    XCTAssertEqual(((top["mod"] as? [String: Any])?["outputClips"] as? [Any])?.count, 8, "\(name).mod.outputClips")
+    assertKeys(top["trim"], TrimRunStatus.CodingKeys.self, "\(name).trim")
+    if let r = (top["trim"] as? [String: Any])?["result"], !(r is NSNull) {
+      assertKeys(r, TrimResultStatus.CodingKeys.self, "\(name).trim.result")
+    }
+  }
+
+  func testEverySchema4ObjectIsNonNullInSomeFixture() throws {
+    var seen = Set<String>()
+    for name in Fixture.all {
+      let top = try Fixture.object(name)
+      let inputs = try XCTUnwrap(top["inputs"] as? [String: Any])
+      for key in ["error", "notice"] where !(inputs[key] is NSNull) { seen.insert("inputs.\(key)") }
+      if let trims = inputs["trims"] as? [Any], trims.contains(where: { !($0 is NSNull) }) { seen.insert("inputs.trims") }
+      let trim = try XCTUnwrap(top["trim"] as? [String: Any])
+      for key in ["input", "reference", "error", "errorDetail", "result"] where !(trim[key] is NSNull) { seen.insert("trim.\(key)") }
+      let instance = try XCTUnwrap(top["instance"] as? [String: Any])
+      for role in ["voice", "cv", "mixer"] {
+        if let r = (instance[role] as? [String: Any])?["routes"] as? [Any], !r.isEmpty { seen.insert("\(role).routes") }
+      }
+    }
+    XCTAssertEqual(seen, ["inputs.error", "inputs.notice", "inputs.trims", "trim.input", "trim.reference", "trim.error",
+                          "trim.errorDetail", "trim.result", "voice.routes", "cv.routes", "mixer.routes"])
+  }
+
+  func testDecodesTheSchema4Objects() throws {
+    let s = try Fixture.snapshot(Fixture.running)
+    XCTAssertEqual(s.instance.voice.routes, [
+      RouteSettings(id: 3, source: "es8.in2", dest: "pitch", index: 0, mode: "raw", quantize: false, on: false, amount: -0.5,
+                    offset: 1.25, slewMs: 40),
+      RouteSettings(id: 7, source: "es8.in1", dest: "pitch", index: 1, mode: "calibrated", quantize: true, on: true,
+                    amount: 1, offset: 0, slewMs: 0),
+      RouteSettings(id: 9, source: "es8.in4", dest: "fine", index: 2, mode: "calibrated", quantize: false, on: true,
+                    amount: 2, offset: -12, slewMs: 0),
+    ])
+    XCTAssertEqual(s.instance.voice.routes[0].input, 2)
+    XCTAssertEqual(s.instance.cv.routes.map(\.id), [1])
+    XCTAssertEqual(s.instance.cv.routes[0].offset, 25)
+    XCTAssertEqual(s.instance.mixer.outputs, [2, 6])
+    XCTAssertEqual(s.instance.mixer.routes.map(\.index), [2])
+    let i = s.inputs
+    XCTAssertTrue(i.allowed)
+    XCTAssertTrue(i.enabled)
+    XCTAssertTrue(i.on)
+    XCTAssertNil(i.error)
+    XCTAssertNil(i.notice)
+    XCTAssertEqual(i.lost, 15)
+    XCTAssertEqual(i.nonFinite, 16)
+    XCTAssertEqual(i.channels, [13, 14, 15, 16])
+    XCTAssertEqual(i.meters[0], InputMeterStatus(peak: 2.5, volts: 2.25, clip: false, delivered: true, trimmed: true,
+                                                 readers: ["Bass", "Lead é"]))
+    XCTAssertTrue(i.meters[1].clip)
+    XCTAssertFalse(i.meters[3].delivered)
+    XCTAssertEqual(i.trims[0], InputTrimStatus(gain: 10.42, offset: -0.012, reference: "es8.out2", date: "2026-10-30T09:05:00",
+                                               checkMv: [0.8, -1.1]))
+    XCTAssertNil(i.trims[1])
+    XCTAssertEqual(i.trims[2]?.reference, "es8.out5")
+    XCTAssertEqual(s.mod, ModStatus(routeClips: [7], outputClips: [false, false, false, true, false, false, false, false],
+                                    dropped: 1))
+    XCTAssertEqual(s.trim, TrimRunStatus(input: 1, reference: 2, phase: .result, step: 7, of: 7, volts: 3, error: nil,
+                                         errorDetail: nil, atVolts: 0, residualMv: 0,
+                                         result: TrimResultStatus(gain: 10.42, offset: -0.012, checkMv: [0.8, -1.1])))
+    let d = try Fixture.snapshot(Fixture.routes)
+    XCTAssertEqual(d.instance.role, "voice")
+    XCTAssertEqual(d.instance.voice.routes.map(\.amount), [0.5])
+    XCTAssertFalse(d.inputs.enabled)
+    XCTAssertEqual(d.inputs.notice, "Inputs need microphone access")
+    XCTAssertEqual(d.inputs.error, "the ES-8 inputs are not float32")
+    XCTAssertEqual(d.inputs.channels, [13, 14, 15, 0])
+    XCTAssertEqual(d.trim.phase, .refused)
+    XCTAssertEqual(d.trim.error, "checkFailed")
+    XCTAssertEqual(d.trim.atVolts, 3)
+    XCTAssertEqual(d.trim.residualMv, 7.25)
+    XCTAssertNil(d.trim.result)
+    XCTAssertTrue(try Fixture.snapshot(Fixture.listen).inputs.asking)
+    let n = try Fixture.snapshot(Fixture.noDevice)
+    XCTAssertEqual(n.inputs, InputsStatus())
+    XCTAssertEqual(n.mod, ModStatus())
+    XCTAssertEqual(n.trim, TrimRunStatus())
+    XCTAssertEqual(n.instance.mixer, MixerSettings())
+  }
+
+  /// The schema-4 objects are lenient like the rest.
+  func testSchema4IsLenient() throws {
+    let json = """
+    {"schema":4,"instance":{"voice":{"routes":[{"id":"x","source":3,"amount":"big"},7]},"mixer":{"outputs":[0,3,9,"2"],"routes":{}}},
+     "inputs":{"allowed":"no","channels":[13,14],"meters":[{"peak":1}],"trims":"none"},
+     "mod":{"routeClips":[1,"2",3],"outputClips":[true]},"trim":{"input":9,"reference":2.5,"phase":"warming","result":3}}
+    """
+    let s = try Snapshot.decode(Data(json.utf8))
+    XCTAssertEqual(s.instance.voice.routes, [RouteSettings()], "a malformed route keeps its defaults; a non-object is skipped")
+    XCTAssertEqual(s.instance.voice.routes[0].input, 1)
+    XCTAssertEqual(s.instance.mixer.outputs, [3])
+    XCTAssertEqual(s.instance.mixer.routes, [])
+    XCTAssertTrue(s.inputs.allowed)
+    XCTAssertEqual(s.inputs.channels, [13, 14, 15, 16], "a short array keeps the defaults")
+    XCTAssertEqual(s.inputs.meters, InputsStatus().meters)
+    XCTAssertEqual(s.inputs.trims, InputsStatus().trims)
+    XCTAssertEqual(s.mod.routeClips, [1, 3])
+    XCTAssertEqual(s.mod.outputClips, ModStatus().outputClips)
+    XCTAssertNil(s.trim.input)
+    XCTAssertNil(s.trim.reference)
+    XCTAssertEqual(s.trim.phase, .unknown)
+    XCTAssertNil(s.trim.result)
+  }
+
   func testEveryCalibrationObjectIsNonNullInSomeFixture() throws {
     var seen = Set<String>()
     for name in Fixture.all {
@@ -363,7 +496,7 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testMissingOptionalKeysFallBackToThePlugInDefaults() throws {
-    let s = try Snapshot.decode(Data(#"{"schema":3,"instanceId":3}"#.utf8))
+    let s = try Snapshot.decode(Data(#"{"schema":4,"instanceId":3}"#.utf8))
     XCTAssertEqual(s.instanceId, 3)
     XCTAssertEqual(s.instance, InstanceState())
     XCTAssertTrue(s.instance.labelFollowsTrack)
@@ -388,7 +521,7 @@ final class SnapshotTests: XCTestCase {
 
   func testWrongTypedAndUnknownKeysAreTolerated() throws {
     let json = """
-    {"schema":3,"instanceId":"seven","future":{"x":1},"hostSampleRate":48000,"hostBlockSize":256.0,
+    {"schema":4,"instanceId":"seven","future":{"x":1},"hostSampleRate":48000,"hostBlockSize":256.0,
      "commandError":"setPort: unknown port \\"es9.out1\\"",
      "instance":{"label":42,"labelFollowsTrack":"yes","clock":{"clockPort":"es8.out2","runPort":7}},
      "portErrors":{"clock":"taken by X (clock)","run":3},
@@ -424,8 +557,12 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testSchemaIsChecked() {
-    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":4,"instanceId":1}"#.utf8))) {
-      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(4))
+    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":5,"instanceId":1}"#.utf8))) {
+      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(5))
+    }
+    // An M3 plug-in's snapshot is refused, not half read (it has no inputs, routes or trim run).
+    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":3,"instanceId":1}"#.utf8))) {
+      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(3))
     }
     // An M2 plug-in's snapshot is refused, not half read (it has no calibration object).
     XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":2,"instanceId":1}"#.utf8))) {
@@ -441,28 +578,28 @@ final class SnapshotTests: XCTestCase {
     XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":"1"}"#.utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1))
     }
-    // A fractional schema is not truncated to 3.
-    for bad in [#"{"schema":3.9}"#, #"{"schema":3.5,"instanceId":1}"#, #"{"schema":2.9}"#, #"{"schema":null}"#] {
+    // A fractional schema is not truncated to 4.
+    for bad in [#"{"schema":4.9}"#, #"{"schema":4.5,"instanceId":1}"#, #"{"schema":3.9}"#, #"{"schema":null}"#] {
       XCTAssertThrowsError(try Snapshot.decode(Data(bad.utf8)), bad) {
         XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1), bad)
       }
     }
-    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":3}"#.utf8)).schema, 3)
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":4}"#.utf8)).schema, 4)
     XCTAssertThrowsError(try Snapshot.decode(Data("not json".utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .notJSON)
     }
     XCTAssertThrowsError(try Snapshot.decode(Data("[1,2]".utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .notAnObject)
     }
-    XCTAssertEqual(SnapshotError.unsupportedSchema(4).description,
-                   "the plug-in sent snapshot schema 4; this editor reads schema 3")
+    XCTAssertEqual(SnapshotError.unsupportedSchema(5).description,
+                   "the plug-in sent snapshot schema 5; this editor reads schema 4")
   }
 
   /// Short, long and wrong-typed arrays: the slots are padded or cut to 4 / 8, a non-object slot is the default at its index, a
   /// short trim array keeps the identity, a wrong-typed trim element keeps its index's default.
   func testSchema2ArraysAreFitted() throws {
     let json = """
-    {"schema":3,
+    {"schema":4,
      "instance":{"voice":{"voices":2.0,"slots":[{"pitchPort":"es8.out1","table":7},"x",{"gatePort":"es5.gate1"}]},
                  "cv":{"slots":[{"port":"es8.out2","range":"pm5","slewMs":"slow"},1,{"port":"es8.out3"},3,4,5,6,7,{"port":"es8.out4"},{}]}},
      "config":{"es8OutScale":[1.01,1.02],"es8OutOffset":[0.01,"x",0.02,0,0,0,0,0,0.5]},
@@ -491,13 +628,13 @@ final class SnapshotTests: XCTestCase {
 
   func testVoicesAreClamped() throws {
     for (raw, want) in [("0", 1), ("9", 4), ("-3", 1), ("2", 2), ("4.0", 4)] {
-      let s = try Snapshot.decode(Data(#"{"schema":3,"instance":{"voice":{"voices":\#(raw)}}}"#.utf8))
+      let s = try Snapshot.decode(Data(#"{"schema":4,"instance":{"voice":{"voices":\#(raw)}}}"#.utf8))
       XCTAssertEqual(s.instance.voice.voices, want, raw)
     }
   }
 
   func testPendingTestLevelDecodes() throws {
-    let s = try Snapshot.decode(Data(#"{"schema":3,"test":{"out":1,"volts":2.5,"pending":true}}"#.utf8))
+    let s = try Snapshot.decode(Data(#"{"schema":4,"test":{"out":1,"volts":2.5,"pending":true}}"#.utf8))
     XCTAssertEqual(s.test, TestLevel(out: 1, volts: 2.5, pending: true))
   }
 
@@ -532,7 +669,7 @@ final class SnapshotTests: XCTestCase {
   /// wrong-typed sub-object fall back without failing the snapshot.
   func testCalibrationIsLenient() throws {
     let json = """
-    {"schema":3,"calibration":{"voice":7,"phase":"warming","asking":"yes","inputs":[{"device":"A","uid":"a","channels":["In 1",2]},3],
+    {"schema":4,"calibration":{"voice":7,"phase":"warming","asking":"yes","inputs":[{"device":"A","uid":"a","channels":["In 1",2]},3],
      "listen":{"uid":"a","channel":0,"peaks":[0.5,"x",-1]},"sweep":{"points":[[1,2],[3],"x",[4,5],[6,"y"]]},
      "result":"none","error":5,"holder":{"instanceId":3.0,"voice":2,"label":"Bass"},"library":{"name":"T","points":[[0,1]]}}}
     """
@@ -549,6 +686,6 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(c.holder, CalibrationHolder(instanceId: 3, voice: 2, label: "Bass"))
     XCTAssertEqual(c.library?.imported, true, "a missing imported reads true")
     XCTAssertEqual(c.library?.points, [CurvePoint(volts: 0, cents: 1)])
-    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":3,"calibration":"x"}"#.utf8)).calibration, CalibrationStatus())
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":4,"calibration":"x"}"#.utf8)).calibration, CalibrationStatus())
   }
 }

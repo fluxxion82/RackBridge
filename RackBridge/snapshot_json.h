@@ -1,6 +1,6 @@
 #pragma once
 
-// The editor's snapshot (kMsgTagSnapshot, schema 3) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
+// The editor's snapshot (kMsgTagSnapshot, schema 4) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
 // (RackBridge.mm, main thread) fills SnapshotData from the instance, the bridge's status, config and registry;
 // snapshotJson() is a pure function of it, so the golden test (tests/snapshot_golden.cpp, run by
 // tests/run_snapshot_golden.sh from check.sh --plugin) pins the exact bytes the plug-in sends, and the Swift
@@ -34,9 +34,23 @@ struct SnapshotData {
     std::string label;
     std::string reason;
   };
+  // A route (schema 4, M4) as the instance state keeps it, with the state's stable names (config.h): source
+  // "es8.in1".."es8.in4", dest "pitch", "fine", "cvLevel", "mixer", mode "calibrated" or "raw".
+  struct Route {
+    int id{0};
+    std::string source{"es8.in1"};
+    std::string dest{"pitch"};
+    int index{0};                              // voice 0..4 (0 = all voices), CV slot 1..8, ES-8 out 1..8
+    std::string mode{"calibrated"};
+    bool quantize{false};
+    bool on{true};
+    double amount{1.0};
+    double offset{0.0};                        // in the destination's unit (design §3)
+    double slewMs{0.0};
+  };
   struct Instance {   // "instance": the persisted InstanceState plus labelFollowsTrack
     int version{2};
-    std::string role{"clock"};                 // roleName(): "clock", "voice", "cv"
+    std::string role{"clock"};                 // roleName(): "clock", "voice", "cv", "mixer"
     std::string label;
     bool labelFollowsTrack{true};
     std::optional<std::string> clockPort, runPort, resetPort;   // instance.clock.*; null when none
@@ -52,9 +66,15 @@ struct SnapshotData {
       std::string velocityRange{"5v"};         // velocityRangeName()
       std::optional<std::string> modPort;
       std::string modSource{"modwheel"};       // modSourceName()
+      std::vector<Route> routes;               // schema 4
     } voice;
     struct CvSlot { std::optional<std::string> port; std::string range{"0to5"}; double slewMs{5.0}; };   // range: cvRangeName()
     std::array<CvSlot, 8> cv{};                // instance.cv.slots
+    std::vector<Route> cvRoutes;               // instance.cv.routes (schema 4)
+    struct Mixer {                             // instance.mixer (schema 4)
+      std::vector<int> outputs;                // the ES-8 outputs 1..8 the Mixer claims, ascending
+      std::vector<Route> routes;
+    } mixer;
   };
   struct Bridge {     // "bridge" (bridge::BridgeStatus)
     std::string state{"stopped"};          // clientStateName()
@@ -168,10 +188,65 @@ struct SnapshotData {
     std::optional<Holder> holder;      // any instance's run in this process, this one's included
     std::optional<Library> library;
   } calibration;
+
+  // "inputs" (schema 4, M4 design §4, §8): the ES-8 inputs as the Device page shows them. The same in every instance's
+  // editor except notice and asking (this instance's microphone request).
+  struct Inputs {
+    struct Meter {
+      double peak{0};                        // volts, the largest |V| of the last 0.3 s (InputMeter::peakVolts)
+      double volts{0};                       // the last cycle's mean
+      bool clip{false};                      // the clip count moved within the last second (routes::ClipHold)
+      bool delivered{false};
+      bool trimmed{false};
+      std::vector<std::string> readers;      // the labels of the instances whose routes read this input
+    };
+    struct Trim {                            // the stored trim for the running device (InputTrim)
+      double gain{10.0};
+      double offset{0.0};
+      std::string reference;                 // "es8.out2"
+      std::string date;
+      std::array<double, 2> checkMv{};
+    };
+    bool allowed{true};                      // StudioConfig::inputsAllowed: the Device page's switch
+    bool enabled{false};                     // BridgeStatus::inputsEnabled: the latch
+    bool on{false};                          // BridgeStatus::inputsOn: the running client reads them
+    std::string error;                       // BridgeStatus::inputError; "" is written as null
+    std::string notice;                      // routes::kMicNotice while this instance's permission was refused; "" null
+    bool asking{false};                      // this instance's microphone prompt is up
+    uint32_t lost{0}, nonFinite{0};          // BridgeStatus::inputLost, nonFinite
+    std::array<int, 4> channels{{13, 14, 15, 16}};   // StudioConfig::es8InDeviceChannels (0 = not mapped)
+    std::array<Meter, 4> meters{};
+    std::array<std::optional<Trim>, 4> trims{};      // null: not trimmed (the input reads raw, 10 V per full scale)
+  } inputs;
+
+  // "mod" (schema 4): this instance's routes at run time.
+  struct Mod {
+    std::vector<int> routeClips;             // the ids of its routes that clamped an output within the last second
+    std::array<bool, 8> outputClips{};       // the ES-8 outputs whose routed value clamped within the last second
+    int dropped{0};                          // routes the last published bank left out (normaliseBank, buildBank)
+  } mod;
+
+  // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
+  struct TrimRun {
+    struct Result { double gain{10.0}; double offset{0.0}; std::array<double, 2> checkMv{}; };
+    std::optional<int> input;                // 1..4; null while idle
+    std::optional<int> reference;            // the reference ES-8 output 1..8; null while idle
+    std::string phase{"idle"};               // idle, waiting (for the reference's claim), measuring, result (saved),
+                                             // refused (the trimmer's check), aborted (ended by the plug-in or the user)
+    int step{0};                             // 1-based, of `of` (five fit levels, two checks)
+    int of{7};
+    double volts{0};                         // the level being measured
+    std::string error;                       // a code (trimRefusalName, or routes::kReferenceLost, kSaveFailed,
+                                             // cal::kDeviceRestarted, ...); "" is written as null
+    std::string errorDetail;                 // saveFailed's message; "" is written as null
+    double atVolts{0};                       // the step that refused
+    double residualMv{0};                    // checkFailed: the failed check's residual
+    std::optional<Result> result;            // at result: what was stored
+  } trim;
 };
 
 // UTF-8 JSON, keys sorted (nlohmann's default object), no whitespace, doubles with a fraction ("44100.0");
-// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 3.
+// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 4.
 std::string snapshotJson(const SnapshotData& s);
 
 }  // namespace rackbridge::plugin

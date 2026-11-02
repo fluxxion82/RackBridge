@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 3), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 4), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 3
+  static let supportedSchema = 4
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).
@@ -42,11 +42,18 @@ struct Snapshot: Codable, Equatable {
   var calibrations: [String] = []
   /// Schema 3: the calibration panel, the process's run holder and the selected library table.
   var calibration = CalibrationStatus()
+  /// Schema 4 (M4): the ES-8 inputs (SnapshotRoutes.swift).
+  var inputs = InputsStatus()
+  /// Schema 4: this instance's routes at run time: clip lights and the routes the bank left out.
+  var mod = ModStatus()
+  /// Schema 4: this instance's input trim run.
+  var trim = TrimRunStatus()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, commandError, instance
     case portErrors, bridge, config, ports, devices, producer, test, calibrations
     case calibration
+    case inputs, mod, trim
   }
 
   /// Decodes one `kMsgTagSnapshot` payload.
@@ -92,9 +99,11 @@ struct InstanceState: Codable, Equatable {
   var clock = ClockSettings()
   var voice = VoiceSettings()
   var cv = CvSettings()
+  /// Schema 4: the Mixer role's outputs and routes.
+  var mixer = MixerSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case version, role, label, labelFollowsTrack, clock, voice, cv
+    case version, role, label, labelFollowsTrack, clock, voice, cv, mixer
   }
 
   /// The port chosen for a signal id as the plug-in names it in `setPort` and `portErrors`: `clock`, `run`,
@@ -137,9 +146,11 @@ struct VoiceSettings: Codable, Equatable {
   var modPort: String? = nil
   /// "modwheel" or "aftertouch".
   var modSource: String = "modwheel"
+  /// Schema 4: the pitch and fine routes.
+  var routes: [RouteSettings] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case mode, legato, voices, slots, velocityPort, velocityRange, modPort, modSource
+    case mode, legato, voices, slots, velocityPort, velocityRange, modPort, modSource, routes
   }
 }
 
@@ -163,9 +174,11 @@ struct CvSettings: Codable, Equatable {
   static let slotCount = 8
   /// Always `slotCount` slots (the decoder pads or cuts).
   var slots: [CvSlot] = Array(repeating: CvSlot(), count: CvSettings.slotCount)
+  /// Schema 4: the slot level routes.
+  var routes: [RouteSettings] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case slots
+    case slots, routes
   }
 }
 
@@ -388,7 +401,7 @@ extension KeyedDecodingContainer {
 }
 
 /// Decodes an array element by element: elements that are not `T` are skipped instead of failing the array.
-private struct LenientArray<T: Decodable>: Decodable {
+struct LenientArray<T: Decodable>: Decodable {
   var values: [T] = []
   init(from decoder: Decoder) throws {
     var c = try decoder.unkeyedContainer()
@@ -468,6 +481,9 @@ extension Snapshot {
     test = (try? c.decodeIfPresent(TestLevel.self, forKey: .test)) ?? nil
     calibrations = c.lenient(.calibrations, LenientArray<String>.empty).values
     calibration = c.lenient(.calibration, CalibrationStatus())
+    inputs = c.lenient(.inputs, InputsStatus())
+    mod = c.lenient(.mod, ModStatus())
+    trim = c.lenient(.trim, TrimRunStatus())
   }
 }
 
@@ -476,7 +492,7 @@ private extension LenientStringMap {
   init() { values = [:] }
 }
 
-private extension LenientArray {
+extension LenientArray {
   static var empty: LenientArray { LenientArray() }
   init() { values = [] }
 
@@ -487,7 +503,7 @@ private extension LenientArray {
 }
 
 /// An array of numbers by position: an element that is not a finite number is nil (it keeps its index).
-private struct LenientDoubles: Decodable {
+struct LenientDoubles: Decodable {
   var values: [Double?] = []
   init(from decoder: Decoder) throws {
     var c = try decoder.unkeyedContainer()
@@ -522,6 +538,7 @@ extension InstanceState {
     clock = c.lenient(.clock, ClockSettings())
     voice = c.lenient(.voice, VoiceSettings())
     cv = c.lenient(.cv, CvSettings())
+    mixer = c.lenient(.mixer, MixerSettings())
   }
 }
 
@@ -537,6 +554,7 @@ extension VoiceSettings {
     velocityRange = c.lenientString(.velocityRange, velocityRange)
     modPort = c.lenientOptionalString(.modPort)
     modSource = c.lenientString(.modSource, modSource)
+    routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
   }
 }
 
@@ -556,6 +574,7 @@ extension CvSettings {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
     slots = c.lenient(.slots, LenientSlots<CvSlot>()).fitted(CvSettings.slotCount, CvSlot())
+    routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
   }
 }
 

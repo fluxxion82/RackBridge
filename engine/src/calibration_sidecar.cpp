@@ -50,6 +50,7 @@ CalibrationSidecar sidecarFrom(const CalibrationResult& r, double a4, double req
   s.trackedLo = r.trackedLo;
   s.trackedHi = r.trackedHi;
   s.driftCents = r.driftCents;
+  s.drift = r.drift;
   for (size_t i = 0; i < r.accepted.size(); ++i)
     s.points.push_back(CalibrationSidecar::Point{r.accepted[i].volts, r.accepted[i].hz, i < r.residuals.size() ? r.residuals[i] : 0.0});
   for (const AbsentNote& a : r.absent) s.absent.push_back(CalibrationSidecar::Absent{a.note, a.reason});
@@ -68,6 +69,9 @@ std::string toJson(const CalibrationSidecar& s) {
   j["requested"] = json::array({finite(s.requestedLo), finite(s.requestedHi)});
   j["tracked"] = json::array({finite(s.trackedLo), finite(s.trackedHi)});
   j["driftCents"] = finite(s.driftCents);
+  json drift = json::array();
+  for (const auto& d : s.drift) drift.push_back(json::array({finite(d.first), finite(d.second)}));
+  j["drift"] = std::move(drift);
   j["warnings"] = s.warnings;
   json points = json::array();
   for (const CalibrationSidecar::Point& p : s.points)
@@ -98,6 +102,13 @@ std::optional<CalibrationSidecar> sidecarFromJson(const std::string& text, std::
     readPair(j, "requested", s.requestedLo, s.requestedHi);
     readPair(j, "tracked", s.trackedLo, s.trackedHi);
     readDouble(j, "driftCents", s.driftCents);
+    if (auto it = j.find("drift"); it != j.end() && it->is_array())
+      for (const json& d : *it) {
+        if (s.drift.size() >= CalibrationSidecar::kMaxDrift) break;
+        if (!d.is_array() || d.size() != 2 || !d[0].is_number() || !d[1].is_number()) continue;
+        const double t = d[0].get<double>(), c = d[1].get<double>();
+        if (std::isfinite(t) && std::isfinite(c)) s.drift.emplace_back(t, c);
+      }
     if (auto it = j.find("warnings"); it != j.end() && it->is_array())
       for (const json& w : *it) {
         if (s.warnings.size() >= kMaxWarnings) break;

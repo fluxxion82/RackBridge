@@ -20,6 +20,7 @@ CalibrationSidecar sample() {
   s.trackedLo = -3.0;
   s.trackedHi = 6.5;
   s.driftCents = 1.6;
+  s.drift = {{0.0, 0.0}, {10.4, 0.85}, {20.000000000000004, 1.6}};
   s.warnings = {"drift", "clipping"};
   s.points = {{-3.0, 12.41, 0.01}, {-2.9166666666666665, 13.15, -0.02}, {6.5, 8950.0, 0.2}};
   s.absent = {{93, AbsentReason::OctaveJump}, {94, AbsentReason::OctaveJump}};
@@ -45,6 +46,7 @@ TEST_CASE("calibration sidecar: JSON round trip keeps every field") {
   CHECK(back->trackedLo == -3.0);
   CHECK(back->trackedHi == 6.5);
   CHECK(back->driftCents == 1.6);
+  CHECK(back->drift == s.drift);
   CHECK(back->warnings == s.warnings);
   REQUIRE(back->points.size() == 3);
   CHECK(back->points[1].volts == s.points[1].volts);   // doubles survive exactly (nlohmann prints the shortest form that round-trips)
@@ -91,19 +93,41 @@ TEST_CASE("calibration sidecar: not an object or another version is refused; bad
     CHECK(t->outputPort == 0);
   }
   CHECK(sidecarFromJson(R"({"version":1,"a4":415})", err)->a4 == 415.0);
+  // The drift series: pairs of numbers only.
+  const auto d = sidecarFromJson(R"({"version":1,"drift":[[0,0],[1],[2,"x"],"p",[3,1.5,2],[4.5,-0.25]]})", err);
+  REQUIRE(d);
+  CHECK(d->drift == std::vector<std::pair<double, double>>{{0.0, 0.0}, {4.5, -0.25}});
+  CHECK(sidecarFromJson(R"({"version":1,"drift":{"a":1}})", err)->drift.empty());
   CHECK(sidecarFromJson(R"({"version":1,"a4":466})", err)->a4 == 466.0);
+}
+
+TEST_CASE("calibration sidecar: a file saved before the drift series reads with an empty one") {
+  // A version 1 sidecar as the first M3 builds wrote it: no "drift" key.
+  std::string err;
+  const auto s = sidecarFromJson(R"({"a4":440.0,"absent":[],"date":"2026-11-02T11:08:00","driftCents":3.42,)"
+                                 R"("inputChannel":13,"inputDevice":"Clarett 8Pre","inputUid":"u","outputPort":1,)"
+                                 R"("points":[[-3.0,12.4,0.01],[6.0,8000.0,0.2]],"requested":[-4.0,7.5],)"
+                                 R"("tracked":[-3.0,6.0],"version":1,"warnings":[]})", err);
+  REQUIRE(s);
+  CHECK(s->driftCents == 3.42);
+  CHECK(s->drift.empty());
+  CHECK(s->points.size() == 2);
+  // Written again, it carries an empty series.
+  CHECK(toJson(*s).find(R"("drift":[])") != std::string::npos);
 }
 
 TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder's result fills the measurements") {
   CalibrationSidecar s = sample();
   s.driftCents = std::numeric_limits<double>::quiet_NaN();
   s.points[0].hz = std::numeric_limits<double>::infinity();
+  s.drift[1].second = std::numeric_limits<double>::quiet_NaN();
   s.a4 = std::numeric_limits<double>::quiet_NaN();
   std::string err;
   const auto back = sidecarFromJson(toJson(s), err);
   REQUIRE(back);
   CHECK(back->driftCents == 0.0);
   CHECK(back->points[0].hz == 0.0);
+  CHECK(back->drift[1].second == 0.0);
   CHECK(back->a4 == 440.0);   // a non-finite A4 is written as the default, not 0
 
   CalibrationResult r;
@@ -113,6 +137,7 @@ TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder
   r.trackedLo = -1.0;
   r.trackedHi = 0.0;
   r.driftCents = -0.5;
+  r.drift = {{0.2, 0.0}, {30.0, -0.5}};
   r.absent = {AbsentNote{40, AbsentReason::Unstable, -0.5}};
   const CalibrationSidecar f = sidecarFrom(r, 432.0, -3.5, 6.25);   // none of them the defaults
   REQUIRE(f.points.size() == 2);
@@ -126,6 +151,7 @@ TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder
   CHECK(f.trackedHi == 0.0);
   CHECK(f.trackedLo == -1.0);
   CHECK(f.driftCents == -0.5);
+  CHECK(f.drift == r.drift);
   REQUIRE(f.absent.size() == 1);
   CHECK(f.absent[0].reason == AbsentReason::Unstable);
   r.residuals = {0.25};   // fewer residuals than points: the rest are 0

@@ -367,6 +367,7 @@ CalibrationSidecar runSidecar() {
   s.inputUid = "clarett-uid";
   s.inputChannel = 13;   // ADAT 1: ES-8 in 1 over ADAT
   s.points = {{-2.0, 65.4, 0.01}, {3.0, 2093.0, -0.02}};
+  s.drift = {{0.0, 0.0}, {12.5, 3.4}};
   s.absent = {{70, AbsentReason::OctaveJump}};
   return s;
 }
@@ -395,6 +396,7 @@ TEST_CASE("calibration library: save writes the table and its sidecar; the listi
   CHECK(s->inputChannel == 13);
   CHECK(s->points.size() == 2);
   CHECK(s->absent[0].note == 70);
+  CHECK(s->drift == runSidecar().drift);
   CHECK_FALSE(hasTemporaries(dir / "calibrations"));
   std::filesystem::remove_all(dir);
 }

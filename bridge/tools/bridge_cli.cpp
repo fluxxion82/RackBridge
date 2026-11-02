@@ -500,7 +500,7 @@ bool startSession(Session& s, const DeviceInfo& dev, double& sampleRate) {
     std::fflush(stdout);
   };
   std::string error;
-  if (!s.client.start(dev.id, [&s](const CycleInfo& c, float* const* ch, int n) { s.render(c, ch, n); }, error)) {
+  if (!s.client.start(dev.id, [&s](const CycleInfo& c, const InputBlock&, float* const* ch, int n) { s.render(c, ch, n); }, error)) {
     std::fprintf(stderr, "start failed: %s (lastError: %s)\n", error.c_str(), s.client.lastError().c_str());
     return false;
   }

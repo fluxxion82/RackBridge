@@ -71,7 +71,8 @@ TEST_CASE("voice producer: a note on sends pitch, gate and velocity at the event
   CHECK(o.commands[1].port == out(1));
   CHECK(o.commands[1].value == doctest::Approx(0.1f));
   CHECK(o.commands[1].cycleOffset == 266);
-  CHECK(o.commands[1].flags == 0);
+  CHECK(o.commands[1].flags == kSetCvPitch);   // M4: a pitch carries its note
+  CHECK(o.commands[1].ppq == 72.0);
   CHECK(o.commands[1].slewMs == 0.0);
   CHECK(o.commands[2].type == CommandType::SetGate);
   CHECK(o.commands[2].port == PortId{PortKind::Es5Gate, 1});
@@ -106,7 +107,8 @@ TEST_CASE("voice producer: a table voice sends the raw fraction at the fractiona
   VoiceBlockInput in = input(s, m);
   VoiceBlockOutput o = p.process(in);
   REQUIRE(o.count == 7);   // the resync's mod value; two voices: pitch, gate, velocity each
-  CHECK(o.commands[1].flags == kSetCvRaw);
+  CHECK(o.commands[1].flags == (kSetCvRaw | kSetCvPitch));
+  CHECK(o.commands[1].ppq == 66.0);
   CHECK(o.commands[1].value == doctest::Approx(0.06f));
   in.midi = &none;
   in.octave = 1;
@@ -115,6 +117,7 @@ TEST_CASE("voice producer: a table voice sends the raw fraction at the fractiona
   REQUIRE(o.count == 2);
   CHECK(o.commands[0].port == out(1));
   CHECK(o.commands[0].value == doctest::Approx(0.185f));
+  CHECK(o.commands[0].ppq == 78.5);   // the note a trim re-send computed the level from
   CHECK(o.commands[0].cycleOffset == 256);
   CHECK(o.commands[1].port == out(2));
   CHECK(o.commands[1].value == doctest::Approx(0.245f));

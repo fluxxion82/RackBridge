@@ -13,9 +13,39 @@ uint64_t toNanos(UInt64 hostTime) noexcept RB_NONBLOCKING {
 }
 }  // namespace
 
-IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioTimeStamp* inOutputTime, AudioBufferList* outData,
-                         uint64_t entryNanos, uint32_t generation, IoCycleState& st, const RenderFn& render,
-                         TimingSeqLock& seq) noexcept RB_NONBLOCKING {
+InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
+                     const std::array<int, InputBlock::kInputs>& channels) {
+  InputPlan p;
+  p.totalStreams = uint32_t(channelsPerStream.size());
+  for (uint32_t n : channelsPerStream) p.totalChannels += n;
+  auto refuse = [&p](std::string why) {
+    InputPlan r;
+    r.totalStreams = p.totalStreams;
+    r.totalChannels = p.totalChannels;
+    r.error = std::move(why);
+    return r;
+  };
+  if (channelsPerStream.empty()) return refuse("the device has no input streams");
+  for (int i = 0; i < InputBlock::kInputs; ++i) {
+    const int ch = channels[size_t(i)];
+    if (ch < 0) continue;
+    const std::string name = "ES-8 in " + std::to_string(i + 1);
+    const std::optional<InputChannelLocation> loc = locateInputChannel(channelsPerStream, uint32_t(ch) + 1);
+    if (!loc) return refuse(name + ": device input " + std::to_string(ch + 1) + " does not exist");
+    if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) return refuse(name + ": input format is not float32");
+    if (loc->stream > 63) return refuse(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th");
+    p.loc[size_t(i)] = loc;
+    p.mapped = uint8_t(p.mapped | (1u << i));
+    p.streamMask |= uint64_t(1) << loc->stream;
+  }
+  if (p.mapped == 0) return refuse("no ES-8 input is mapped");
+  p.on = true;
+  return p;
+}
+
+IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inInputData, const AudioTimeStamp* inInputTime,
+                         const AudioTimeStamp* inOutputTime, AudioBufferList* outData, uint64_t entryNanos, uint32_t generation,
+                         IoCycleState& st, const RenderFn& render, TimingSeqLock& seq) noexcept RB_NONBLOCKING {
   IoCycleResult r;
   CycleInfo& cycle = r.cycle;
   cycle.entryNanos = entryNanos;
@@ -83,8 +113,34 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioTimeStamp* inOu
     return r;
   }
 
+  // 2b. Inputs (M4), independently of the output.
+  InputBlock& in = r.input;
+  in.on = st.plan.on && st.inScratch != nullptr;
+  in.mapped = in.on ? st.plan.mapped : uint8_t(0);
+  const bool inputTime = inInputTime && has(inInputTime->mFlags, kAudioTimeStampSampleTimeValid) && std::isfinite(inInputTime->mSampleTime);
+  if (in.on && inInputData && inputTime) {
+    for (int i = 0; i < InputBlock::kInputs; ++i) {
+      const std::optional<InputChannelLocation>& loc = st.plan.loc[size_t(i)];
+      if (!loc) continue;
+      const std::optional<CaptureTap> tap = resolveTap(*inInputData, st.plan.totalStreams, st.plan.totalChannels, *loc);
+      if (!tap) continue;
+      const AudioBuffer& b = inInputData->mBuffers[tap->buffer];
+      const uint32_t stride = b.mNumberChannels;
+      if (b.mData == nullptr || stride == 0 || tap->offset >= stride) continue;
+      if (uint64_t(b.mDataByteSize) != uint64_t(halFrames) * stride * sizeof(float)) continue;   // float32, the output's frames
+      const float* src = static_cast<const float*>(b.mData);
+      float* dst = st.inScratch[i];
+      for (int f = 0; f < frames; ++f) {
+        const float x = src[size_t(f) * stride + tap->offset];
+        if (std::isfinite(x)) dst[f] = x; else { dst[f] = 0.f; ++in.nonFinite; }
+      }
+      in.chans[size_t(i)] = dst;
+      in.valid = uint8_t(in.valid | (1u << i));
+    }
+  }
+
   // 3. Render into the scratch, then interleave into the HAL's buffers in buffer order.
-  RB_NONBLOCKING_UNSAFE(render(cycle, st.scratch, st.nChans));   // RenderFn's contract: no allocation, locks or blocking
+  RB_NONBLOCKING_UNSAFE(render(cycle, in, st.scratch, st.nChans));   // RenderFn's contract: no allocation, locks or blocking
   r.rendered = true;
   int base = 0;
   for (UInt32 i = 0; i < outData->mNumberBuffers; ++i) {

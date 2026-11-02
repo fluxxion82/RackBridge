@@ -2,12 +2,35 @@
 // The pure core of CoreAudioClient's IOProc, separated so it can be tested with fake timestamps and buffer
 // lists. The real IOProc is a thin wrapper: it takes the entry time, calls runIoCycle() and counts the result.
 #include <CoreAudio/CoreAudioTypes.h>
+#include <array>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
 #include "rackbridge/bridge/cycle_info.h"
+#include "rackbridge/bridge/input_capture.h"   // InputChannelLocation, locateInputChannel, resolveTap
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/bridge/timing.h"
 
 namespace rackbridge::bridge {
+
+// M4: where the ES-8 inputs are in the device's input streams, as the client planned them at start (planInputs()).
+struct InputPlan {
+  bool on{false};                     // the input streams the plan needs are on for our IOProc
+  uint32_t totalStreams{0};           // the device's input streams
+  uint32_t totalChannels{0};          // and their channels
+  std::array<std::optional<InputChannelLocation>, InputBlock::kInputs> loc{};   // per ES-8 input; nullopt: not mapped
+  uint8_t mapped{0};                  // bit i: loc[i] is set
+  uint64_t streamMask{0};             // the input streams to switch on (bit = stream index; streams past 63 never)
+  std::string error;                  // why the plan could not be made (then on is false)
+};
+// Main/control. The plan for ES-8 inputs on device input channels `channels` (0-based, -1 = not mapped), from the input
+// scope's stream configuration (channels per stream) and whether each stream's virtual format is float32 linear PCM.
+// Refused (on false, error set, nothing mapped): no input stream, a mapped channel the device does not have ("ES-8 in N:
+// device input M does not exist"), a mapped channel on a stream that is not float32 ("ES-8 in N: input format is not
+// float32"), a stream index past 63, or no input mapped at all ("no ES-8 input is mapped").
+InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
+                     const std::array<int, InputBlock::kInputs>& channels);
 
 // Per-client IOProc state. Written on the control queue before AudioDeviceStart; afterwards only the io thread
 // touches it (lastSample/lastFrames change every cycle) until AudioDeviceStop hands it back.
@@ -19,6 +42,10 @@ struct IoCycleState {
   uint32_t maxFrames{0};            // the device's maximum buffer size (0: unknown); published in every snapshot
   int64_t lastSample{0};            // the previous cycle's outputSample (real or synthesised)
   int64_t lastFrames{0};            // the previous cycle's HAL frame count (unclamped: what the device advanced by)
+  // M4: the input side. plan.on false: every cycle's InputBlock is off and empty. inScratch: kInputs pointers to
+  // capacity floats each (caller-owned), where the inputs are copied out of the HAL's list.
+  InputPlan plan{};
+  float* const* inScratch{nullptr};
 };
 
 struct IoCycleResult {
@@ -26,6 +53,7 @@ struct IoCycleResult {
   bool published{false};  // a valid snapshot was written to the seqlock
   bool rendered{false};   // the render callback ran and the HAL buffers were filled
   bool bad{false};        // count one bad cycle: invalid timestamps, odd or empty buffers, clamp, layout overflow
+  InputBlock input;       // M4: what the render callback was given
 };
 
 // One IO cycle, in the plan's order:
@@ -37,12 +65,18 @@ struct IoCycleResult {
 //  2. Buffers. A null or empty buffer list renders nothing and is bad. Frames come from the first buffer with
 //     channels (floor on a byte size that is not a whole number of frames: bad), clamped to the capacity (bad).
 //     Zero frames: bad, no render.
-//  3. render(cycle, scratch, nChans), then interleave the scratch into the HAL buffers in order with a running
+//  2b. Inputs (M4, design §4), validated independently of the output, only while st.plan.on and the cycle renders:
+//     the input timestamp must carry a finite sample time; then each mapped ES-8 input is delivered when resolveTap()
+//     finds its buffer in inInputData, that buffer has data and exactly the output's frame count (the HAL's, before
+//     any clamp) of float32 frames (mDataByteSize == halFrames x channels x 4). A delivered input's frames are copied
+//     into st.inScratch, non-finite samples as 0 (counted). An input that fails is lost for this cycle; a bad input
+//     never makes the cycle bad (the output renders regardless).
+//  3. render(cycle, input, scratch, nChans), then interleave the scratch into the HAL buffers in order with a running
 //     channel base: a buffer with null mData or no channels is skipped but advances the base; a buffer that
 //     would run past nChans stops the walk (bad).
 // io thread; no allocation, locks or blocking (the render callback is bound by the same contract).
-IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioTimeStamp* inOutputTime, AudioBufferList* outData,
-                         uint64_t entryNanos, uint32_t generation, IoCycleState& st, const RenderFn& render,
-                         TimingSeqLock& seq) noexcept RB_NONBLOCKING;
+IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inInputData, const AudioTimeStamp* inInputTime,
+                         const AudioTimeStamp* inOutputTime, AudioBufferList* outData, uint64_t entryNanos, uint32_t generation,
+                         IoCycleState& st, const RenderFn& render, TimingSeqLock& seq) noexcept RB_NONBLOCKING;
 
 }  // namespace rackbridge::bridge

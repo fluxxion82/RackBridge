@@ -70,6 +70,11 @@ struct StreamUsage {
 };
 // `streams` flags, all off except stream `on` (-1: none), for the proc `proc`.
 StreamUsage streamUsage(void* proc, uint32_t streams, int on);
+// M4: the same with every stream whose bit is set in `onMask` on (stream k: bit k; streams past 63 stay off).
+StreamUsage streamUsageMask(void* proc, uint32_t streams, uint64_t onMask);
+// Writes one scope's usage for `proc` and reads it back (coreaudio_client.mm step 7's pattern): noErr only when the
+// HAL returned the same flags. Main or the output client's control queue (HAL calls, allocates).
+OSStatus applyStreamUsage(AudioDeviceID dev, AudioObjectPropertyScope scope, AudioDeviceIOProcID proc, StreamUsage& usage);
 // The capture proc's usage, the mirror of the output proc's step 7 (coreaudio_client.mm): input scope, only the
 // stream that carries the channel on; output scope, every stream off.
 struct CaptureStreamUsage {

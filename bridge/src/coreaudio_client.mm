@@ -120,10 +120,13 @@ struct CoreAudioClient::Impl {
   RenderFn render;
   std::vector<std::vector<float>> scratch;
   std::vector<float*> scratchPtrs;
+  std::vector<std::vector<float>> inScratch;   // M4: one per ES-8 input, maxFrames each, while the plan is on
+  std::vector<float*> inScratchPtrs;
   IoCycleState io;
 
   mutable std::mutex errMutex;
   std::string lastError;
+  std::string inputError;   // M4, under errMutex
   mutable std::mutex timingMutex;
   DeviceTiming timing;
 
@@ -139,7 +142,8 @@ struct CoreAudioClient::Impl {
   }
 
   OSStatus readTiming(AudioDeviceID d, DeviceTiming& t, uint32_t* maxFrames, uint32_t* deviceMaxFrames = nullptr) const;
-  bool startLocked(AudioDeviceID d, RenderFn&& fn, std::string& error);
+  bool startLocked(AudioDeviceID d, RenderFn&& fn, std::string& error, const InputRequest& inputs);
+  bool planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams, uint32_t maxFrames);
   bool fail(std::string& error, const std::string& msg) {
     error = msg;
     setError(msg);
@@ -162,7 +166,7 @@ struct CoreAudioClient::Impl {
   }
   void teardownLocked(ClientState next);
 
-  static OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList*, const AudioTimeStamp*,
+  static OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList* inInputData, const AudioTimeStamp* inInputTime,
                          AudioBufferList* outData, const AudioTimeStamp* inOutputTime, void* clientData) noexcept RB_NONBLOCKING;
   static OSStatus overloadProc(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* clientData) noexcept RB_NONBLOCKING {
     static_cast<OverloadCell*>(clientData)->count.fetch_add(1, std::memory_order_relaxed);
@@ -190,6 +194,11 @@ void CoreAudioClient::Impl::teardownLocked(ClientState next) {
   render = nullptr;
   scratch.clear();
   scratchPtrs.clear();
+  io.plan = InputPlan{};
+  io.inScratch = nullptr;
+  inScratch.clear();
+  inScratchPtrs.clear();
+  self->inputsOn_.store(false, std::memory_order_release);
   io.scratch = nullptr;
   io.nChans = 0;
   io.capacity = 0;
@@ -223,15 +232,59 @@ OSStatus CoreAudioClient::Impl::readTiming(AudioDeviceID d, DeviceTiming& t, uin
   t.bufferFrames = buf;
   t.safetyOffset = safety;
   t.outputLatency = devLatency + streamLatency;
+  // M4: the input side, optional (0 when a read fails: the trim's settle then leans on its 150 ms floor).
+  UInt32 inSafety = 0, inLatency = 0, inStreamLatency = 0;
+  if (getProp(d, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput, inSafety) != noErr) inSafety = 0;
+  if (getProp(d, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput, inLatency) != noErr) inLatency = 0;
+  const auto inStreams = objectList(d, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+  if (!inStreams.empty() && getProp(inStreams[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, inStreamLatency) != noErr)
+    inStreamLatency = 0;
+  t.inputSafetyOffset = inSafety;
+  t.inputLatency = inLatency + inStreamLatency;
   return noErr;
 }
 
-bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::string& error) {
+// M4, step 7 with inputs asked for: the plan, the usage (only the planned streams on) and the input scratch. False
+// (nothing changed, inputError set) when either fails; the caller then switches every input stream off as before.
+bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams, uint32_t maxFrames) {
+  std::vector<bool> isFloat;
+  for (AudioStreamID s : inStreams) {
+    AudioStreamBasicDescription f{};
+    isFloat.push_back(getProp(s, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, f) == noErr &&
+                      f.mFormatID == kAudioFormatLinearPCM && (f.mFormatFlags & kAudioFormatFlagIsFloat) && f.mBitsPerChannel == 32);
+  }
+  InputPlan plan = planInputs(streamChannels(dev, kAudioObjectPropertyScopeInput), isFloat, inputs.channels);
+  if (plan.on && plan.totalStreams != inStreams.size()) {   // the configuration and the stream list disagree
+    plan.on = false;
+    plan.error = "the input streams do not match the stream configuration";
+  }
+  if (!plan.on) {
+    std::lock_guard<std::mutex> l(errMutex);
+    inputError = plan.error;
+    return false;
+  }
+  StreamUsage usage = streamUsageMask(reinterpret_cast<void*>(procId), uint32_t(inStreams.size()), plan.streamMask);
+  const OSStatus st = applyStreamUsage(dev, kAudioObjectPropertyScopeInput, procId, usage);
+  if (st != noErr) {
+    std::lock_guard<std::mutex> l(errMutex);
+    inputError = statusText("could not switch the input streams on", st);
+    return false;
+  }
+  inScratch.assign(size_t(InputBlock::kInputs), std::vector<float>(maxFrames, 0.f));
+  inScratchPtrs.resize(size_t(InputBlock::kInputs));
+  for (int i = 0; i < InputBlock::kInputs; ++i) inScratchPtrs[size_t(i)] = inScratch[size_t(i)].data();
+  io.inScratch = inScratchPtrs.data();
+  io.plan = std::move(plan);
+  return true;
+}
+
+bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::string& error, const InputRequest& inputs) {
   if (self->state_.load(std::memory_order_acquire) == ClientState::Running) {
     error = "already running";   // the running client is left alone; lastError() is not touched
     return false;
   }
   setError({});
+  { std::lock_guard<std::mutex> l(errMutex); inputError.clear(); }
   dev = d;
   if (!fn) return fail(error, "no render callback");
 
@@ -294,8 +347,14 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   if (st != noErr || !procId) { procId = nullptr; return fail(error, statusText("AudioDeviceCreateIOProcID failed", st)); }
 
   // 7. Input streams off for our IOProc: output-only IO, so the host is never asked for microphone access on our behalf.
+  //    M4: unless the bridge asks for the ES-8 inputs (its enable latch, after the plug-in's permission check): then
+  //    only the streams that carry them are on (planInputsLocked); if that fails, every input stream goes off as before.
   const auto inStreams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
-  if (!inStreams.empty()) {
+  if (inputs.on && inStreams.empty()) {
+    std::lock_guard<std::mutex> l(errMutex);
+    inputError = "the device has no input streams";
+  }
+  if (!inStreams.empty() && !(inputs.on && planInputsLocked(inputs, inStreams, maxFrames))) {
     const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput);
     const UInt32 size = UInt32(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + inStreams.size() * sizeof(UInt32));
     std::vector<std::max_align_t> raw((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
@@ -378,17 +437,19 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   st = AudioDeviceStart(dev, procId);
   if (st != noErr) return fail(error, statusText("AudioDeviceStart failed", st));
   started = true;
+  self->inputsOn_.store(io.plan.on, std::memory_order_release);
   self->state_.store(ClientState::Running, std::memory_order_release);
   return true;
 }
 
-OSStatus CoreAudioClient::Impl::ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList*, const AudioTimeStamp*,
-                                       AudioBufferList* outData, const AudioTimeStamp* inOutputTime, void* clientData) noexcept RB_NONBLOCKING {
+OSStatus CoreAudioClient::Impl::ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList* inInputData,
+                                       const AudioTimeStamp* inInputTime, AudioBufferList* outData, const AudioTimeStamp* inOutputTime,
+                                       void* clientData) noexcept RB_NONBLOCKING {
   const uint64_t entry = hostNanosNow();
   CoreAudioClient& self = *static_cast<CoreAudioClient*>(clientData);
   Impl& m = *self.impl_;
-  const IoCycleResult r = runIoCycle(inNow, inOutputTime, outData, entry, self.generation_.load(std::memory_order_relaxed), m.io,
-                                     m.render, self.seq_);
+  const IoCycleResult r = runIoCycle(inNow, inInputData, inInputTime, inOutputTime, outData, entry,
+                                     self.generation_.load(std::memory_order_relaxed), m.io, m.render, self.seq_);
   if (r.bad) self.badCycles_.fetch_add(1, std::memory_order_relaxed);
   self.cycles_.fetch_add(1, std::memory_order_relaxed);
   return noErr;
@@ -405,13 +466,19 @@ CoreAudioClient::~CoreAudioClient() {
   delete impl_;
 }
 
-bool CoreAudioClient::start(AudioDeviceID dev, RenderFn render, std::string& error) {
+bool CoreAudioClient::start(AudioDeviceID dev, RenderFn render, std::string& error, const InputRequest& inputs) {
   __block bool ok = false;
   Impl* impl = impl_;
   RenderFn* fn = &render;
   std::string* err = &error;
-  impl->runSync(^{ ok = impl->startLocked(dev, std::move(*fn), *err); });
+  const InputRequest* in = &inputs;
+  impl->runSync(^{ ok = impl->startLocked(dev, std::move(*fn), *err, *in); });
   return ok;
+}
+
+std::string CoreAudioClient::inputError() const {
+  std::lock_guard<std::mutex> l(impl_->errMutex);
+  return impl_->inputError;
 }
 
 void CoreAudioClient::stop() {

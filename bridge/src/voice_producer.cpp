@@ -39,7 +39,8 @@ void VoiceProducer::pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int 
   const double note = pitchNote(alloc_.noteOf(v), octave_, fine_, bendSemis_);
   Command c = stamped(in, offset, CommandType::SetCv, *vs.pitchPort);
   c.value = vs.useTable ? tableAt(vs.table, note) : linearPitch(note);
-  if (vs.useTable) c.flags = kSetCvRaw;
+  c.flags = vs.useTable ? uint8_t(kSetCvRaw | kSetCvPitch) : kSetCvPitch;
+  c.ppq = note;   // M4: the renderer adds calibrated route semitones to the note, before the table (command.h)
   emit(out, c);
 }
 

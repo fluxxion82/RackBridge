@@ -251,3 +251,32 @@ TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any p
   CHECK(fullPushed > 0);   // and the owed Silence landed
   CHECK(a->midiOverflow() == 8);
 }
+
+TEST_CASE("rt alloc (bridge): the duplex IOProc core (M4) allocates nothing on any input path") {
+  Client c(20, 4096);
+  c.st.plan = planInputs({20}, {true}, {{12, 13, 14, 15}});   // built before the counted region (it allocates)
+  HalBuffers out({{20, 512}});
+  HalBuffers clarett({{20, 512}});
+  for (UInt32 f = 0; f < 512; ++f) clarett.set(0, f, 13, f % 7 == 0 ? std::numeric_limits<float>::quiet_NaN() : 0.25f);
+  HalBuffers shortIn({{20, 256}});
+  HalBuffers mono(std::vector<BufSpec>(20, BufSpec{1, 512}));
+  HalBuffers nullData({{20, 512, true}});
+  const AudioBufferList* ins[] = {clarett.abl, shortIn.abl, mono.abl, nullData.abl, nullptr};
+  const AudioTimeStamp now = nowTs(), inGood = inTs(0.0), inBad = inTs(0.0, kAudioTimeStampHostTimeValid);
+  std::size_t delivered = 0, lost = 0;
+  uint32_t nonFinite = 0;
+
+  const std::size_t start = gNewCalls;
+  for (int b = 0; b < 1000; ++b) {
+    const AudioTimeStamp outT = outTs(512.0 * b);
+    const IoCycleResult r = c.runDuplex(&now, ins[b % 5], (b % 9 == 4) ? &inBad : &inGood, &outT, out.abl);
+    delivered += r.input.valid == 0x0f ? 1 : 0;
+    lost += r.input.valid == 0 ? 1 : 0;
+    nonFinite += r.input.nonFinite;
+  }
+  const std::size_t allocations = gNewCalls - start;
+  CHECK(allocations == 0);
+  CHECK(delivered > 0);   // guards
+  CHECK(lost > 0);
+  CHECK(nonFinite > 0);
+}

@@ -21,6 +21,13 @@ inline AudioTimeStamp outTs(double sample, UInt32 flags = kOutFlags, double rate
   t.mFlags = flags;
   return t;
 }
+inline AudioTimeStamp inTs(double sample, UInt32 flags = kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid) {
+  AudioTimeStamp t{};
+  t.mSampleTime = sample;
+  t.mHostTime = 1'500'000;
+  t.mFlags = flags;
+  return t;
+}
 inline AudioTimeStamp nowTs(UInt32 flags = kAudioTimeStampHostTimeValid, UInt64 host = 1'000'000) {
   AudioTimeStamp t{};
   t.mHostTime = host;
@@ -56,6 +63,7 @@ struct HalBuffers {
     }
   }
   float at(size_t buf, UInt32 frame, UInt32 ch) const { return data[buf][size_t(frame) * abl->mBuffers[buf].mNumberChannels + ch]; }
+  void set(size_t buf, UInt32 frame, UInt32 ch, float v) { data[buf][size_t(frame) * abl->mBuffers[buf].mNumberChannels + ch] = v; }
 };
 
 // The client side: scratch and a render callback that writes a marker per channel and frame.
@@ -67,26 +75,38 @@ struct Client {
   rackbridge::bridge::TimingSeqLock seq;
   int renders{0};
   rackbridge::bridge::CycleInfo lastCycle;
+  rackbridge::bridge::InputBlock lastInput;
+  std::vector<std::vector<float>> inScratch;   // M4: the input side's scratch, kInputs x capacity
+  std::vector<float*> inPtrs;
   rackbridge::bridge::RenderFn render;
   // maxFrames: the device's maximum buffer size the client read at start (4096 unless a test says otherwise).
   Client(int nChans, int capacity, double sampleRate = 48000.0, uint32_t maxFrames = 4096)
-      : scratch(size_t(nChans), std::vector<float>(size_t(capacity), 0.f)) {
+      : scratch(size_t(nChans), std::vector<float>(size_t(capacity), 0.f)),
+        inScratch(size_t(rackbridge::bridge::InputBlock::kInputs), std::vector<float>(size_t(capacity), kUntouched)) {
     for (auto& v : scratch) ptrs.push_back(v.data());
+    for (auto& v : inScratch) inPtrs.push_back(v.data());
+    st.inScratch = inPtrs.data();
     st.scratch = ptrs.data();
     st.nChans = nChans;
     st.capacity = capacity;
     st.sampleRate = sampleRate;
     st.maxFrames = maxFrames;
-    render = [this](const rackbridge::bridge::CycleInfo& c, float* const* chans, int n) {
+    render = [this](const rackbridge::bridge::CycleInfo& c, const rackbridge::bridge::InputBlock& in, float* const* chans, int n) {
       ++renders;
       lastCycle = c;
+      lastInput = in;
       for (int ch = 0; ch < n; ++ch)
         for (int f = 0; f < c.frames; ++f) chans[ch][f] = marker(ch, f);
     };
   }
   rackbridge::bridge::IoCycleResult run(const AudioTimeStamp* now, const AudioTimeStamp* out, AudioBufferList* abl,
                                         uint32_t generation = 3, uint64_t entry = 5) {
-    return rackbridge::bridge::runIoCycle(now, out, abl, entry, generation, st, render, seq);
+    return rackbridge::bridge::runIoCycle(now, nullptr, nullptr, out, abl, entry, generation, st, render, seq);
+  }
+  // M4: a duplex cycle, with the HAL's input list and input timestamp.
+  rackbridge::bridge::IoCycleResult runDuplex(const AudioTimeStamp* now, const AudioBufferList* in, const AudioTimeStamp* inTime,
+                                              const AudioTimeStamp* out, AudioBufferList* abl, uint32_t generation = 3) {
+    return rackbridge::bridge::runIoCycle(now, in, inTime, out, abl, 5, generation, st, render, seq);
   }
 };
 

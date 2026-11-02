@@ -103,7 +103,7 @@ TEST_CASE("start on a device that does not exist fails cleanly and leaves nothin
   CoreAudioClient c;
   std::string error;
   const AudioDeviceID bogus = 0x7ffffff0;
-  CHECK_FALSE(c.start(bogus, [](const CycleInfo&, float* const*, int) {}, error));
+  CHECK_FALSE(c.start(bogus, [](const CycleInfo&, const InputBlock&, float* const*, int) {}, error));
   CHECK_FALSE(error.empty());
   CHECK(c.state() == ClientState::Error);
   CHECK(c.lastError() == error);
@@ -113,6 +113,18 @@ TEST_CASE("start on a device that does not exist fails cleanly and leaves nothin
   c.stop();
   CHECK(c.state() == ClientState::Stopped);
   CHECK(c.generation() == g + 1);
+}
+
+TEST_CASE("M4: a failed start asked for inputs leaves them off and says nothing about inputs") {
+  CoreAudioClient c;
+  std::string error;
+  InputRequest in;
+  in.on = true;
+  in.channels = {{12, 13, 14, 15}};
+  CHECK_FALSE(c.start(0x7ffffff0, [](const CycleInfo&, const InputBlock&, float* const*, int) {}, error, in));
+  CHECK_FALSE(c.inputsOn());
+  CHECK(c.inputError().empty());   // the start failed before step 7: the device's error says why
+  CHECK(c.lastError() == error);
 }
 
 TEST_CASE("start without a render callback is refused before touching the device") {
@@ -126,7 +138,7 @@ TEST_CASE("start without a render callback is refused before touching the device
 TEST_CASE("destroying a client in any non-running state is safe") {
   { CoreAudioClient c; }
   { CoreAudioClient c; c.stop(); }
-  { CoreAudioClient c; std::string e; c.start(0x7ffffff0, [](const CycleInfo&, float* const*, int) {}, e); }
+  { CoreAudioClient c; std::string e; c.start(0x7ffffff0, [](const CycleInfo&, const InputBlock&, float* const*, int) {}, e); }
 }
 
 namespace {
@@ -139,7 +151,7 @@ std::optional<AudioDeviceID> builtInOutput() {
   }
   return std::nullopt;
 }
-void silent(const CycleInfo& c, float* const* chans, int n) {
+void silent(const CycleInfo& c, const InputBlock&, float* const* chans, int n) {
   for (int ch = 0; ch < n; ++ch) std::fill(chans[ch], chans[ch] + c.frames, 0.f);
 }
 // Waits until the cycle counter exceeds `before` and a valid snapshot is published; true on success (snapshot in `out`).

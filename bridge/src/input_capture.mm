@@ -56,8 +56,9 @@ AudioDeviceID deviceForUid(const std::string& uid) {
   return kAudioObjectUnknown;
 }
 
-// Writes one scope's usage and reads it back (coreaudio_client.mm step 7's pattern). noErr only when it matches.
-OSStatus applyUsage(AudioDeviceID dev, AudioObjectPropertyScope scope, AudioDeviceIOProcID proc, StreamUsage& usage) {
+}  // namespace
+
+OSStatus applyStreamUsage(AudioDeviceID dev, AudioObjectPropertyScope scope, AudioDeviceIOProcID proc, StreamUsage& usage) {
   const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyIOProcStreamUsage, scope);
   OSStatus st = AudioObjectSetPropertyData(dev, &a, 0, nullptr, usage.size, usage.get());
   if (st != noErr) return st;
@@ -67,8 +68,6 @@ OSStatus applyUsage(AudioDeviceID dev, AudioObjectPropertyScope scope, AudioDevi
   if (st != noErr) return st;
   return streamUsageMatches(usage, back.get(), backSize) ? noErr : kAudioHardwareUnspecifiedError;
 }
-
-}  // namespace
 
 std::optional<InputChannelLocation> locateInputChannel(const std::vector<uint32_t>& channelsPerStream, uint32_t channel) {
   if (channel == 0) return std::nullopt;
@@ -90,6 +89,12 @@ StreamUsage streamUsage(void* proc, uint32_t streams, int on) {
   p->mIOProc = proc;
   p->mNumberStreams = streams;
   for (uint32_t k = 0; k < streams; ++k) p->mStreamIsOn[k] = (int(k) == on) ? 1 : 0;
+  return u;
+}
+
+StreamUsage streamUsageMask(void* proc, uint32_t streams, uint64_t onMask) {
+  StreamUsage u = streamUsage(proc, streams, -1);
+  for (uint32_t k = 0; k < streams && k < 64; ++k) u.get()->mStreamIsOn[k] = (onMask >> k) & 1u ? 1 : 0;
   return u;
 }
 
@@ -280,8 +285,8 @@ bool InputCapture::start(const std::string& deviceUid, uint32_t channel, std::st
   OSStatus st = AudioDeviceCreateIOProcID(dev, &InputCapture::ioProc, this, &proc_);
   if (st != noErr || !proc_) { proc_ = nullptr; return fail(statusText("AudioDeviceCreateIOProcID failed", st)); }
   CaptureStreamUsage usage = inputStreamUsage(reinterpret_cast<void*>(proc_), uint32_t(perStream.size()), uint32_t(outStreams.size()), loc->stream);
-  st = applyUsage(dev, kAudioObjectPropertyScopeInput, proc_, usage.input);
-  if (st == noErr && !outStreams.empty()) st = applyUsage(dev, kAudioObjectPropertyScopeOutput, proc_, usage.output);
+  st = applyStreamUsage(dev, kAudioObjectPropertyScopeInput, proc_, usage.input);
+  if (st == noErr && !outStreams.empty()) st = applyStreamUsage(dev, kAudioObjectPropertyScopeOutput, proc_, usage.output);
   if (st != noErr) return fail(statusText("could not set the capture's stream usage", st));
 
   rate_.store(rate, std::memory_order_release);

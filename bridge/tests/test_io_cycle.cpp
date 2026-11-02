@@ -269,3 +269,154 @@ TEST_CASE("io cycle: a first buffer with channels but zero bytes is zero frames:
   CHECK(read(c).frames == 0);
   CHECK(read(c).sampleTime == 500);
 }
+
+// ---- M4: the duplex input side ----
+
+namespace {
+// The Clarett 8Pre's input scope (M3 errata): one interleaved float32 stream of 20 channels; ES-8 in 1..4 = 13..16.
+InputPlan clarettPlan() {
+  return planInputs({20}, {true}, {{12, 13, 14, 15}});
+}
+// Every input sample: channel c, frame f -> a value that names both.
+float inMark(UInt32 ch, UInt32 f) { return float(ch) * 0.01f + float(f) * 0.0001f; }
+HalBuffers clarettInput(UInt32 frames) {
+  HalBuffers in({{20, frames}});
+  for (UInt32 f = 0; f < frames; ++f)
+    for (UInt32 c = 0; c < 20; ++c) in.set(0, f, c, inMark(c, f));
+  return in;
+}
+}  // namespace
+
+TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the device cannot carry") {
+  const InputPlan p = clarettPlan();
+  REQUIRE(p.on);
+  CHECK(p.error.empty());
+  CHECK(p.totalStreams == 1);
+  CHECK(p.totalChannels == 20);
+  CHECK(p.mapped == 0x0f);
+  CHECK(p.streamMask == 1);
+  REQUIRE(p.loc[0]);
+  CHECK(p.loc[0]->stream == 0);
+  CHECK(p.loc[0]->offset == 12);
+  CHECK(p.loc[3]->offset == 15);
+  // Two streams (8 + 12): channel 13 is the second stream's fifth; an unmapped input is skipped.
+  const InputPlan two = planInputs({8, 12}, {true, true}, {{12, -1, 0, 19}});
+  REQUIRE(two.on);
+  CHECK(two.mapped == 0b1101);
+  CHECK(two.streamMask == 0b11);
+  CHECK(two.loc[0]->stream == 1);
+  CHECK(two.loc[0]->offset == 4);
+  CHECK_FALSE(two.loc[1]);
+  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).error == "ES-8 in 1: device input 13 does not exist");
+  CHECK(planInputs({8, 12}, {true, false}, {{12, -1, -1, -1}}).error == "ES-8 in 1: input format is not float32");
+  CHECK(planInputs({20}, {true}, {{-1, -1, -1, -1}}).error == "no ES-8 input is mapped");
+  CHECK(planInputs({}, {}, {{12, 13, 14, 15}}).error == "the device has no input streams");
+  CHECK_FALSE(planInputs({8}, {true}, {{12, -1, -1, -1}}).on);
+  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).mapped == 0);
+}
+
+TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input list; non-finite samples read 0, counted") {
+  Client c(4, 64);
+  c.st.plan = clarettPlan();
+  HalBuffers out({{4, 16}});
+  HalBuffers in = clarettInput(16);
+  in.set(0, 3, 13, std::numeric_limits<float>::quiet_NaN());
+  in.set(0, 9, 15, std::numeric_limits<float>::infinity());
+  const AudioTimeStamp now = nowTs(), outT = outTs(1000.0), inT = inTs(400.0);
+  const IoCycleResult r = c.runDuplex(&now, in.abl, &inT, &outT, out.abl);
+  CHECK(r.rendered);
+  CHECK_FALSE(r.bad);
+  CHECK(c.lastInput.on);
+  CHECK(c.lastInput.mapped == 0x0f);
+  CHECK(c.lastInput.valid == 0x0f);
+  CHECK(c.lastInput.nonFinite == 2);
+  CHECK(r.input.valid == 0x0f);
+  REQUIRE(c.lastInput.chans[0] == c.inPtrs[0]);
+  for (UInt32 f = 0; f < 16; ++f) {
+    CHECK(c.inScratch[0][f] == inMark(12, f));
+    CHECK(c.inScratch[3][f] == (f == 9 ? 0.f : inMark(15, f)));
+  }
+  CHECK(c.inScratch[1][3] == 0.f);
+  CHECK(c.inScratch[1][4] == inMark(13, 4));
+  CHECK(c.inScratch[0][16] == kUntouched);   // nothing past the cycle's frames
+  CHECK(out.at(0, 0, 0) == marker(0, 0));    // the output renders as before
+}
+
+TEST_CASE("io cycle (M4): each input shape resolveTap knows is read: per-channel buffers, the enabled stream alone") {
+  Client c(2, 32);
+  c.st.plan = planInputs({8, 12}, {true, true}, {{12, 13, -1, -1}});   // the second stream's channels 5 and 6
+  HalBuffers out({{2, 8}});
+  const AudioTimeStamp now = nowTs(), outT = outTs(10.0), inT = inTs(0.0);
+  std::vector<BufSpec> perChannel(20, BufSpec{1, 8});
+  HalBuffers mono(perChannel);
+  for (UInt32 f = 0; f < 8; ++f) { mono.set(12, f, 0, 0.5f); mono.set(13, f, 0, -0.25f); }
+  c.runDuplex(&now, mono.abl, &inT, &outT, out.abl);
+  CHECK(c.lastInput.valid == 0b11);
+  CHECK(c.inScratch[0][7] == 0.5f);
+  CHECK(c.inScratch[1][0] == -0.25f);
+  HalBuffers alone({{12, 8}});   // only the enabled stream
+  for (UInt32 f = 0; f < 8; ++f) alone.set(0, f, 4, 0.125f);
+  c.runDuplex(&now, alone.abl, &inT, &outT, out.abl);
+  CHECK(c.lastInput.valid == 0b11);
+  CHECK(c.inScratch[0][2] == 0.125f);
+  HalBuffers both({{8, 8, true}, {12, 8}});   // the HAL's list with the disabled stream's buffer empty
+  for (UInt32 f = 0; f < 8; ++f) both.set(1, f, 5, 0.75f);
+  c.runDuplex(&now, both.abl, &inT, &outT, out.abl);
+  CHECK(c.lastInput.valid == 0b11);
+  CHECK(c.inScratch[1][5] == 0.75f);
+}
+
+TEST_CASE("io cycle (M4): a cycle whose input fails validation renders its output with every input lost") {
+  struct Case { const char* what; bool nullList; bool nullTime; AudioTimeStamp inT; std::vector<BufSpec> specs; };
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const Case cases[] = {
+      {"no input list", true, false, inTs(0.0), {{20, 16}}},
+      {"no input timestamp", false, true, inTs(0.0), {{20, 16}}},
+      {"input sample time not valid", false, false, inTs(0.0, kAudioTimeStampHostTimeValid), {{20, 16}}},
+      {"input sample time NaN", false, false, inTs(nan), {{20, 16}}},
+      {"fewer input frames than output frames", false, false, inTs(0.0), {{20, 15}}},
+      {"more input frames", false, false, inTs(0.0), {{20, 17}}},
+      {"a byte size that is not whole frames", false, false, inTs(0.0), {{20, 16, false, 2}}},
+      {"null input data", false, false, inTs(0.0), {{20, 16, true}}},
+      {"a stream of another width (not the plan's)", false, false, inTs(0.0), {{18, 16}}},
+      {"no buffers", false, false, inTs(0.0), {}},
+  };
+  for (const Case& k : cases) {
+    CAPTURE(k.what);
+    Client c(4, 64);
+    c.st.plan = clarettPlan();
+    HalBuffers out({{4, 16}});
+    HalBuffers in(k.specs);
+    const AudioTimeStamp now = nowTs(), outT = outTs(1000.0);
+    const IoCycleResult r = c.runDuplex(&now, k.nullList ? nullptr : in.abl, k.nullTime ? nullptr : &k.inT, &outT, out.abl);
+    CHECK(r.rendered);
+    CHECK_FALSE(r.bad);                      // the input never makes the output's cycle bad
+    CHECK(c.lastInput.on);
+    CHECK(c.lastInput.mapped == 0x0f);
+    CHECK(c.lastInput.valid == 0);
+    CHECK(c.lastInput.chans[0] == nullptr);
+    CHECK(out.at(0, 15, 3) == marker(3, 15));
+  }
+}
+
+TEST_CASE("io cycle (M4): with the plan off the input list is ignored; the old entry point reads no input") {
+  Client c(4, 64);   // plan off: M3's output-only client
+  HalBuffers out({{4, 16}});
+  HalBuffers in = clarettInput(16);
+  const AudioTimeStamp now = nowTs(), outT = outTs(1000.0), inT = inTs(0.0);
+  c.runDuplex(&now, in.abl, &inT, &outT, out.abl);
+  CHECK_FALSE(c.lastInput.on);
+  CHECK(c.lastInput.mapped == 0);
+  CHECK(c.lastInput.valid == 0);
+  CHECK(c.inScratch[0][0] == kUntouched);
+  c.st.plan = clarettPlan();
+  c.run(&now, &outT, out.abl);               // no input list at all: every input lost
+  CHECK(c.lastInput.on);
+  CHECK(c.lastInput.valid == 0);
+  // A clamped cycle (more frames than the scratch) still compares the input with the HAL's count, and copies what fits.
+  Client small(4, 8);
+  small.st.plan = clarettPlan();
+  small.runDuplex(&now, in.abl, &inT, &outT, out.abl);
+  CHECK(small.lastInput.valid == 0x0f);
+  CHECK(small.inScratch[0][7] == inMark(12, 7));
+}

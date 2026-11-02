@@ -26,6 +26,10 @@ struct DeviceTiming {
   uint32_t bufferFrames{512};
   uint32_t safetyOffset{0};
   uint32_t outputLatency{0};   // device latency (output scope) + stream latency; used with the safety offset to wait for silence (Task 13)
+  // M4: the input side, for the loopback trim's settle (0 when the device does not say): the input scope's safety
+  // offset, and its device latency plus the first input stream's latency.
+  uint32_t inputSafetyOffset{0};
+  uint32_t inputLatency{0};
 };
 
 int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos);

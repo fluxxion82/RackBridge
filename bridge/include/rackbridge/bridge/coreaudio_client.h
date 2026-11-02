@@ -1,5 +1,6 @@
 #pragma once
 #include <CoreAudio/CoreAudio.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -29,6 +30,13 @@ std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const 
 
 enum class ClientState { Stopped, Running, DeviceLost, Error };
 
+// M4: what start() is asked for on the input side. on: the ES-8 inputs on device input channels `channels` (0-based,
+// -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as M1-M3.
+struct InputRequest {
+  bool on{false};
+  std::array<int, 4> channels{{-1, -1, -1, -1}};
+};
+
 // Threads: start()/stop()/the destructor on the main thread (any one non-control thread); their work
 // and every device listener run on the client's private serial control queue. The IOProc runs on the
 // HAL's io thread. The accessors below are callable from any thread.
@@ -54,11 +62,18 @@ public:
   // (and lastError()) alone. Reads the device's maximum buffer size once (kAudioDevicePropertyBufferFrameSizeRange,
   // output scope) and publishes it in every timing snapshot as maxFrames (0 when that query failed; the start
   // does not fail for it).
-  bool start(AudioDeviceID dev, RenderFn render, std::string& error);
+  // M4: with inputs.on, step 7 switches on the input streams that carry the requested channels (planInputs) instead of
+  // switching every input stream off, and the IOProc hands each cycle's inputs to the render callback. A plan or a
+  // stream-usage write that fails never fails the start: every input stream goes off as before, inputsOn() reads false
+  // and inputError() says why. The microphone permission is the caller's to check before asking (design §4).
+  bool start(AudioDeviceID dev, RenderFn render, std::string& error, const InputRequest& inputs = {});
   void stop();                               // main thread; idempotent in every state; state becomes Stopped
 
   ClientState state() const { return state_.load(std::memory_order_acquire); }
   std::string lastError() const;             // own small mutex
+  // M4: the running IOProc reads the ES-8 inputs (start() was asked for them and planned them); false while stopped.
+  bool inputsOn() const { return inputsOn_.load(std::memory_order_acquire); }
+  std::string inputError() const;            // why the last start asked for inputs and runs without; "" otherwise (own small mutex)
   DeviceTiming deviceTiming() const;         // own small mutex; re-read on buffer-size notifications
   // The latest IOProc cycle: sampleTime is the device sample of frame 0 of the buffer the IOProc wrote last,
   // so the next cycle writes from sampleTime + bufferFrames. Deadlines must be stamped from this (e.g.
@@ -107,6 +122,7 @@ private:
   std::atomic<ClientState> state_{ClientState::Stopped};
   std::atomic<uint32_t> generation_{0};
   std::atomic<uint32_t> invalidations_{0};
+  std::atomic<bool> inputsOn_{false};
   std::atomic<uint32_t> badCycles_{0};
   std::atomic<uint64_t> cycles_{0};
 };

@@ -27,6 +27,7 @@
 #include "rackbridge/ports.h"
 #include "calibration_commands.h"
 #include "lease_book.h"
+#include "route_commands.h"
 #include "snapshot_json.h"
 #include "wants.h"
 
@@ -34,7 +35,8 @@ using namespace iplug;
 
 // One instance plays one role. Clock: Live's transport, tempo and position go to the bridge's clock generator, which
 // drives the chosen ES-5 gates / ES-8 outputs on the io thread. Voice: MIDI notes to pitch, gate, velocity and mod
-// CV. CV: eight host parameters to levels. Threads and the rules each method follows: RackBridge.mm.
+// CV. CV: eight host parameters to levels. Mixer (M4): ES-8 outputs that carry the sum of their routes. Voice, CV and
+// Mixer add routes from the ES-8 inputs (route_commands.h). Threads and the rules each method follows: RackBridge.mm.
 class RackBridge final : public Plugin
 {
 public:
@@ -213,6 +215,11 @@ private:
     uint64_t session{0};                     // advanced by every open, listen start and abort: a stale hop compares it
     bool held{false};                        // this instance holds Bridge::calibrating (and so may run the capture)
     bool muted{false};                       // PushRoleSettings sets calibrating on the voice; part of the grant
+    // M4 (Codex round 1 #10): the voice's pitch output is held at the open (Bridge::setOutputHeld: its routes fade out);
+    // the mute (muted, a new grant) waits for the io thread's acknowledgement, and every calibration level waits for the mute.
+    bool muteOwed{false};
+    int routeHeldOut{0};                     // the ES-8 output held (mCal.port), 0: none
+    uint32_t routeHold{0};                   // its ticket
     bool aborted{false};                     // the snapshot's phase reads "aborted" (error says why)
     bool asking{false};                      // requestAccessForMediaType: is pending
     std::string error, errorDetail;          // calibration.error / errorDetail
@@ -286,6 +293,48 @@ private:
   void PushCalibrationLevel(std::shared_ptr<CalibrationLevel> level, uint64_t session);
   bool FlushCalibrationLevel();              // main (and OnIdle): the owed level as a raw SetCv; false on a full ring
   void FillCalibrationSnapshot(rackbridge::plugin::SnapshotData& d, const rackbridge::bridge::BridgeStatus& st);   // main
+
+  // ---- M4: the routes and the inputs (design §3, §4, §8; main thread unless a comment says otherwise) ----
+  // Main. The bank for the settings the render thread holds (route_commands.h buildBank: mLastSettings of the grant in
+  // force, the active role's routes, the Mixer's claims), published (Bridge::publishRoutes) when it differs from the
+  // last one the io core took or a recall is owed. Held while a ports pass or a settings push is owed, the lease in
+  // force is not reported for the wants captured with the routes (LeaseCurrent), or the settings last pushed are not
+  // this grant's: a bank never pairs routes with another grant's ports or tables. Busy or Full: mRoutesDirty stays and
+  // OnIdle retries; Stale (a generation change between the reads): the new generation's pass publishes. Always true
+  // but for a refused push (Busy, Full).
+  bool PushRoutes();
+  // Main (OnIdle, before the generation is read). The inputs' enable decision (route_commands.h inputsStep): the
+  // first route that reads an input, the Device page's switch on, the instance rendering in real time: the
+  // microphone's status, then Bridge::setInputsEnabled(true) (a restart: every instance sees the new generation), the
+  // prompt (RequestMicrophoneForInputs), or the refusal's notice until Retry.
+  void ServiceInputs();
+  // Main. requestAccessForMediaType: for the inputs; the answer hops to main under the lifeline (mInputsSession, as M3's
+  // permission hop): granted, the next ServiceInputs enables; refused, the notice.
+  void RequestMicrophoneForInputs();
+  // Main (OnIdle's status poll). The meters and clip counts (Bridge::readInputs), this instance's route clips
+  // (takeRouteClips, by the ids of the bank last published), the clip lights' hold, and this instance's entry in the
+  // process-wide readers list (route_commands.h sharedInputReaders).
+  void PollInputs();
+  void FillInputsSnapshot(rackbridge::plugin::SnapshotData& d, const rackbridge::bridge::BridgeStatus& st,
+                          const rackbridge::StudioConfig& cfg);   // main
+  double ClipNow() const { return std::chrono::duration<double>(SteadyClock::now() - mClipEpoch).count(); }
+  bool mRoutesDirty{false};                          // a route edit, a new grant or new settings: a bank is owed
+  // A state load (UnserializeState, any thread) or a preset counts one; the next bank published carries resetState
+  // (design §3: every route restarts its slew and quantizer and fades in) and records the count it served.
+  std::atomic<uint32_t> mRoutesRecalls{0};
+  rackbridge::plugin::routes::RecallBook mRecalls;   // the count the last pushed bank served (read with its routes)
+  rackbridge::RouteBank mPublishedBank{};            // the last bank the io core took (Pushed): the compare, the clip ids
+  bool mHavePublishedBank{false};
+  int mBankDropped{0};                               // buildBank's count for the last bank built (snapshot mod.dropped)
+  bool mInputsAsking{false};                         // the inputs' microphone prompt is up
+  bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry
+  bool mInputsRequested{false};                      // requestInputs (Retry, Turn on): wanted until the latch is on
+  uint64_t mInputsSession{0};                        // advanced by every request, Retry and the destructor
+  uint8_t mReadersMask{0};                           // what this instance last told sharedInputReaders()
+  std::string mReadersLabel;
+  rackbridge::bridge::InputsSnapshot mInputsSnap{};  // PollInputs' last readInputs
+  rackbridge::plugin::routes::ClipHold mClips;
+  SteadyClock::time_point mClipEpoch{SteadyClock::now()};
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)

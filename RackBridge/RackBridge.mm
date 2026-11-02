@@ -70,6 +70,13 @@
 // Settings ring (main -> render, PushRoleSettings): RoleSettings with the claimed ports, the filled tables, the
 // generation and mClaimRevision, pushed only on change and only once Bridge::leaseRevision reports the grant
 // (LeaseCurrent), so a command built from them never meets an older or an intermediate lease.
+// Route bank (M4, main, PushRoutes): the instance's routes and the outputs they reach, built from the settings last
+// pushed (their ports, tables and calibrating voice: mLastSettings of the grant in force) and published through
+// Bridge::publishRoutes (one SetRoutes on the control ring naming the slot's free bank buffer), only on change and only
+// once that grant is reported and no pass or settings push is owed. The renderer adds a bank's routes to an output only
+// while the bank's revision leases it. A state load's first bank carries resetState. The bank's fades (design §5) need
+// nothing here: a suspended slot (bypass, export, deactivation) holds its routes on the io thread, a calibrating voice's
+// routes are held through the bank's flag, and the trim run holds its input (Bridge::setInputHeld).
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it. CloseWindow is
@@ -209,6 +216,31 @@ const char* claimError(ClaimResult r)
   return "?";
 }
 
+// M4: a route as the snapshot shows it (the state's stable names, config.h).
+plugin::SnapshotData::Route snapshotRoute(const Route& r)
+{
+  plugin::SnapshotData::Route o;
+  o.id = r.id;
+  o.source = routeSourceName(r.source);
+  o.dest = routeDestName(r.dest);
+  o.index = r.index;
+  o.mode = pitchModeName(r.mode);
+  o.quantize = r.quantize;
+  o.on = r.on;
+  o.amount = double(r.amount);
+  o.offset = double(r.offset);
+  o.slewMs = double(r.slewMs);
+  return o;
+}
+
+std::vector<plugin::SnapshotData::Route> snapshotRoutes(const std::vector<Route>& routes)
+{
+  std::vector<plugin::SnapshotData::Route> v;
+  for (const Route& r : routes)
+    v.push_back(snapshotRoute(r));
+  return v;
+}
+
 // A main-thread entry the destructor waits for (OnIdle, OnMessage, OpenWindow, CloseWindow, OnUIOpen): counted in
 // `n` for its whole span, the count raised before the caller reads mRetired (both seq_cst; the destructor stores the
 // flag, then waits for the count: mInFlight's pattern), so an entry either finishes before the destructor retires the
@@ -318,6 +350,7 @@ RackBridge::~RackBridge()
   {
     std::lock_guard<std::mutex> guard(mLifeline->mutex);   // waits for a hop in flight; later hops do nothing
     AbortCalibration("", true);
+    ++mInputsSession;   // M4: a microphone answer still on its way does nothing
     mLifeline->alive = false;
     if (!onMain && mEditorOpen.load())
     {
@@ -335,6 +368,7 @@ RackBridge::~RackBridge()
   const uint32_t id = mInstanceId.exchange(0);
   if (id == 0)
     return;
+  plugin::routes::sharedInputReaders().erase(id);   // M4: no longer a reader (the list's mutex: any thread)
   // No timeout: a block in flight finishes within microseconds, and a host never destroys a processor while it
   // renders. After this no command of ours can reach the slot, so detach() can retire it and free it for reuse.
   while (mInFlight.load() != 0)
@@ -541,6 +575,9 @@ void RackBridge::OnIdle()
       mHardwareRequested = true;
       b.requestHardware(id);
     }
+    // M4 (design §4): the first route that reads an input turns the inputs on (the microphone first). Before the
+    // generation is read, like serviceRestart: the restart it may cause is handled in this same tick.
+    ServiceInputs();
     // A new generation (start, restart, config change, automatic rate restart) began with a fresh renderer: the
     // claims are checked again (a reservation may have evicted them) and ClockPorts is re-sent. ProcessBlock
     // resends ClockConfig on its own when it sees the new generation.
@@ -585,6 +622,7 @@ void RackBridge::OnIdle()
         if (!mPortErrors.empty())
           mPortsDirty.store(true);
       }
+      PollInputs();   // M4: meters, clip counts and lights, the readers list
     }
     // The host names the track through the VST3 channel context or the AU context name (HostTrackName): the
     // label follows every rename while mLabelFollowsTrack is set (until the user types a label).
@@ -627,8 +665,19 @@ void RackBridge::OnIdle()
     // once the lease in force is current, and only a change.
     if (!portsPass && mSettingsDirty)
       PushRoleSettings();
+    // M4: the route bank owed (a route edit, new settings, a recall; a pass publishes its own), once the settings are.
+    if (!portsPass && mRoutesDirty)
+      PushRoutes();
     // The armed test level, once the lease covers it (it returns at once while nothing is owed).
     PushTestLevel();
+    // M4 (Codex round 1 #10): the mute once the io thread acknowledged the voice's routes faded out (TakeCalibration
+    // held its output): the mute's grant then fences a bank that adds nothing, and the first level follows the mute.
+    if (mCal.held && mCal.muteOwed && Bridge::shared().holdSettled(mCal.routeHold))
+    {
+      mCal.muteOwed = false;
+      mCal.muted = true;
+      mPortsDirty.store(true);
+    }
     // The level the calibration worker is waiting for, once the lease and the mute allow it.
     FlushCalibrationLevel();
   }
@@ -765,6 +814,10 @@ bool RackBridge::ApplyPorts()
   // mSettingsPushFailures) leaves mSettingsDirty set and OnIdle's settings retry pushes them, where a failed pass
   // would re-run every tick and re-send ClockPorts (for the Clock role, lowering the entry's gates each time).
   PushRoleSettings();
+  // M4: the bank under the new grant and settings (an empty one for Clock: a role change drops the old role's routes).
+  // A refused publication leaves mRoutesDirty for OnIdle; it does not fail the pass either.
+  mRoutesDirty = true;
+  PushRoutes();
   return clockOk;
 }
 
@@ -943,6 +996,73 @@ bool RackBridge::PushRoleSettings()
   mLastSettings = built;
   mHaveLastSettings = true;
   mSettingsDirty = false;
+  mRoutesDirty = true;   // M4: the bank follows the settings (ports, tables, the calibrating voice)
+  return true;
+}
+
+bool RackBridge::PushRoutes()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return true;   // a failed attach is inert
+  Bridge& b = Bridge::shared();
+  // One mStateMutex scope for the routes and the wants they are validated with (PushRoleSettings' rule).
+  // The load count with them (route_commands.h captureRoutes): a load after this scope is never served by this bank.
+  std::vector<Held> wanted;
+  const plugin::routes::RouteCapture captured =
+      plugin::routes::captureRoutes(mStateMutex, mRoutesRecalls, [&](plugin::routes::RouteCapture& c) {
+        wanted = WantedPorts().ports;
+        c.routes = roleRoutes(mState);
+      });
+  const uint32_t gen = b.generation();
+  if (gen == 0)
+  {
+    mRoutesDirty = false;   // the generation's pass publishes (as PushRoleSettings at generation 0)
+    return true;
+  }
+  // The settings the render thread holds are this grant's, and nothing is owed before them: a pass (mPortsDirty: an
+  // edit or a state load since the capture above sets it), a settings push, the grant's report.
+  if (mPortsDirty.load() || mSettingsDirty || !mHaveLastSettings || mLastSettings.generation != gen ||
+      mLastSettings.revision != mClaimRevision || !LeaseCurrent(wanted))
+  {
+    mRoutesDirty = true;
+    return true;
+  }
+  uint8_t mixerClaims = 0;
+  for (int i = 0; i < MixerSettings::kOutputs; ++i)
+    if (const std::optional<PortId> p = Claimed("mix" + std::to_string(i + 1)); p && *p == PortId{PortKind::Es8Out, uint8_t(i + 1)})
+      mixerClaims = uint8_t(mixerClaims | (1u << i));
+  const bool recall = mRecalls.owed(captured);
+  int dropped = 0;
+  const RouteBank bank = plugin::routes::buildBank(mLastSettings, captured.routes, mixerClaims, recall, dropped);
+  mBankDropped = dropped;
+  if (mHavePublishedBank && !recall && plugin::routes::sameBank(bank, mPublishedBank))
+  {
+    mRoutesDirty = false;
+    return true;
+  }
+  switch (b.publishRoutes(id, bank))
+  {
+    case bridge::RoutePublish::Pushed:
+      mPublishedBank = bank;
+      mHavePublishedBank = true;
+      mRecalls.pushed(captured);   // exactly the load these routes came from; a later one is served by the next bank
+      mRoutesDirty = false;
+      return true;
+    case bridge::RoutePublish::Busy:   // the previous bank not acknowledged yet: routine, within a cycle
+      mRoutesDirty = true;
+      return false;
+    case bridge::RoutePublish::Full:   // the control ring full: counted like every refused push
+      b.countPushFailure(id);
+      mRoutesDirty = true;
+      return false;
+    case bridge::RoutePublish::Stale:   // the generation moved since the read: its pass publishes
+      mRoutesDirty = true;
+      return true;
+    case bridge::RoutePublish::NotLive:
+      mRoutesDirty = false;
+      return true;
+  }
   return true;
 }
 
@@ -1094,6 +1214,13 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
       const CvSlot& c = mState.cv.slots[i];
       d.instance.cv[i] = {portString(c.port), cvRangeName(c.range), c.slewMs};
     }
+    // M4 (schema 4): every role's routes and the Mixer's outputs, as the state keeps them.
+    v.routes = snapshotRoutes(vs.routes);
+    d.instance.cvRoutes = snapshotRoutes(mState.cv.routes);
+    for (int i = 0; i < MixerSettings::kOutputs; ++i)
+      if (mState.mixer.outputs[size_t(i)])
+        d.instance.mixer.outputs.push_back(i + 1);
+    d.instance.mixer.routes = snapshotRoutes(mState.mixer.routes);
     d.portErrors = mPortErrors;
     // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
     // current, the claim refused, the ring full), so the page can always switch it off.
@@ -1155,6 +1282,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
         d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
+  FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
   {
@@ -1687,6 +1815,77 @@ std::string RackBridge::HandleCommand(const std::string& text)
       return err;
     mShownTable = *name;
   }
+  else if (cmd == "addRoute" || cmd == "editRoute" || cmd == "removeRoute")
+  {
+    // M4 (route_commands.h): the active role's routes, validated in full before anything changes. The bank follows from
+    // OnIdle (PushRoutes); a route that reads an input asks for the inputs there (ServiceInputs).
+    std::string err;
+    std::optional<plugin::routes::RouteFields> add;
+    std::optional<plugin::routes::EditArgs> edit;
+    std::optional<uint16_t> remove;
+    if (cmd == "addRoute" && !(add = plugin::routes::parseAddRoute(j, err)))
+      return err;
+    if (cmd == "editRoute" && !(edit = plugin::routes::parseEditRoute(j, err)))
+      return err;
+    if (cmd == "removeRoute" && !(remove = plugin::routes::parseRemoveRoute(j, err)))
+      return err;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    uint16_t added = 0;
+    const std::string why = add      ? plugin::routes::addRoute(mState, *add, added)
+                            : edit   ? plugin::routes::editRoute(mState, *edit)
+                                     : plugin::routes::removeRoute(mState, *remove);
+    if (!why.empty())
+      return cmd + ": " + why;
+    mRoutesDirty = true;
+  }
+  else if (cmd == "setMixerOutput")
+  {
+    // A claim (the pass that follows: signal "mix<n>", role "mixer") or its release with the routes onto it.
+    std::string err;
+    const std::optional<plugin::routes::MixerOutputArgs> a = plugin::routes::parseMixerOutput(j, err);
+    if (!a)
+      return err;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    plugin::routes::setMixerOutput(mState, a->out, a->on);
+    mPortsDirty.store(true);
+    mRoutesDirty = true;
+  }
+  else if (cmd == "setInputs")
+  {
+    // The Device page's switch (design §4): saved in config.json without a restart; off turns the latch off (one
+    // restart when the device reads the inputs). On, the next route that reads an input turns them on (ServiceInputs).
+    std::string err;
+    const std::optional<bool> on = plugin::routes::parseSetInputs(j, err);
+    if (!on)
+      return err;
+    b.setInputsAllowed(*on, err);
+    if (!err.empty())
+      return "setInputs: " + err;   // the switch holds for this session
+  }
+  else if (cmd == "requestInputs")
+  {
+    // Design §9's Retry after "Inputs need microphone access", and "Turn on" before any route reads an input (a trim
+    // run reads the duplex input, so it needs them on): this instance asks for the inputs until the latch is on; the
+    // next OnIdle reads the permission again (a grant made in System Settings is seen; one still refused shows the
+    // notice again). The switch off refuses it.
+    if (!b.config().inputsAllowed)
+      return "requestInputs: the inputs are switched off on the Device page";
+    // Requested is not active (Codex round 1 #8): the latch on, the device running, no input read (the client started
+    // output-only: status().inputError) is Retry's other case: one restart per press (Bridge::retryInputs), never a loop.
+    const bridge::BridgeStatus st = b.status();
+    if (plugin::routes::inputsRequest(st.inputsEnabled, st.state == bridge::ClientState::Running, st.inputsOn) ==
+        plugin::routes::InputsRequest::Restart)
+    {
+      b.retryInputs();
+      return {};
+    }
+    // A prompt's answer still on its way is dropped (the session moves): the next ServiceInputs reads the status again
+    // and asks again if it is still undetermined, so the press is never left waiting on an answer it ignores.
+    ++mInputsSession;
+    mInputsAsking = false;
+    mInputsDenied = false;
+    mInputsRequested = true;
+  }
   else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5" || cmd == "setOutputTrim")
   {
     StudioConfig c = b.config();
@@ -1930,6 +2129,8 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     mState = std::move(*loaded);
     mLabelFollowsTrack = follows;
     mPortErrors.clear();
+    // M4 (design §3): the loaded routes restart (slew, quantizer) and fade in; the pass mPortsDirty runs publishes them.
+    mRoutesRecalls.fetch_add(1, std::memory_order_release);
     // Under the mutex Save's commit takes (M3 design §13): a calibration result is placed wholly before this load or
     // refused after it.
     InvalidateCalibration(plugin::cal::kStateLoaded);
@@ -2174,6 +2375,14 @@ void RackBridge::AbortCalibration(const std::string& reason, bool close)
   ++mCal.session;     // queued hops (levels, the worker's end, the permission answer) now do nothing
   mCalWorker.stop();  // cancel, then wait for the loop and its `done`; the sink returns within a millisecond
   Bridge& b = Bridge::shared();
+  // M4 (Codex round 3 #2): the output hold goes before the measurement hold is given back, so no other run's hold
+  // change follows it (its routes fade back in once a bank without the flag binds); an unacknowledged mute too.
+  mCal.muteOwed = false;
+  if (mCal.routeHeldOut != 0)
+  {
+    b.setOutputHeld(mCal.routeHeldOut, false);
+    mCal.routeHeldOut = 0;
+  }
   if (mCal.held)
   {
     b.inputCapture().stop();
@@ -2234,8 +2443,9 @@ void RackBridge::CheckCalibrationRun()
 void RackBridge::RequestMicrophoneThenListen(const std::string& uid, int channel)
 {
   // The host owns the prompt and the grant (TCC is per responsible process: Live; the APP is its own). Asked here, at
-  // the first Start listening, never at load: the constructor, OnIdle, the output proc and openCalibration never touch
-  // AVCaptureDevice (this is its only use; setListenInput its only caller).
+  // the first Start listening, never at load: the constructor, the output proc and openCalibration never touch
+  // AVCaptureDevice (M3's only use; setListenInput its only caller). M4's two: ServiceInputs (OnIdle, only after
+  // inputsNeedMic) and RequestMicrophoneForInputs (decision 16).
   switch (plugin::cal::micAction((long) [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]))
   {
     case plugin::cal::MicAction::Start:
@@ -2387,10 +2597,15 @@ std::string RackBridge::TakeCalibration(int voice)
   mCal.clientInvalidations = clientToken;
   mCal.epoch = epoch;
   mCal.held = true;
-  mCal.muted = true;
+  // M4 (design §5, Codex round 1 #10): the voice's routes fade out first. Its pitch output is held (the io thread fades
+  // every route reaching it); OnIdle sets the mute once the io thread acknowledged that, so the mute's grant (which
+  // fences the old bank) and every calibration level (which needs the mute in force) come after the fade.
+  mCal.routeHeldOut = mCal.port.index;
+  mCal.routeHold = b.setOutputHeld(mCal.routeHeldOut, true);
+  mCal.muteOwed = true;
   ++mCal.session;
   mCal.inputs = CalibrationInputs();
-  // The mute is a new grant (CalibrationFence): the next ports pass, from OnIdle, pushes it, then the settings with
+  // The mute is a new grant (CalibrationFence): the ports pass after OnIdle sets it pushes it, then the settings with
   // the flag once the renderer reports it.
   mPortsDirty.store(true);
   return {};
@@ -2649,4 +2864,134 @@ void RackBridge::FillCalibrationSnapshot(plugin::SnapshotData& d, const bridge::
     res.warnings = bridge::warningNames(mCal.outcome->warnings);
     c.result = std::move(res);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// M4: the inputs (design §4, §8). Main thread.
+
+void RackBridge::ServiceInputs()
+{
+  Bridge& b = Bridge::shared();
+  plugin::routes::InputsFacts f;
+  f.noDevice = mNoDevice;
+  f.hardwareRequested = mHardwareRequested;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    f.wanted = plugin::routes::inputsRead(mState);
+  }
+  if (mInputsRequested)
+    f.wanted = uint8_t(f.wanted | 0x0F);   // requestInputs: every input, until the latch is on
+  f.asking = mInputsAsking;
+  f.denied = mInputsDenied;
+  if (f.wanted == 0 || f.noDevice || !f.hardwareRequested || f.asking || f.denied)
+    return;   // nothing asks: no bridge read on an idle tick
+  f.latchOn = b.inputsEnabled();
+  if (f.latchOn)
+  {
+    mInputsRequested = false;   // served (by this instance or another)
+    return;
+  }
+  f.allowed = b.config().inputsAllowed;
+  if (!plugin::routes::inputsNeedMic(f))
+    return;
+  // The host owns the prompt and the grant (TCC is per responsible process: Live). Read only here, when a route asks
+  // for an input and nothing else stands in the way: never at load, under auval or in the smoke test.
+  f.micStatus = (long) [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+  switch (plugin::routes::inputsStep(f))
+  {
+    case plugin::routes::InputsStep::Enable:
+      // Restarts a running device with the inputs (a new generation: every instance re-sends its configuration; a
+      // calibration or trim run ends on it, as at any restart). Refused (false, nothing changes) if the switch went off.
+      b.setInputsEnabled(true);
+      break;
+    case plugin::routes::InputsStep::Ask:
+      RequestMicrophoneForInputs();
+      break;
+    case plugin::routes::InputsStep::Deny:
+      mInputsDenied = true;   // the notice and Retry (snapshot inputs.notice)
+      break;
+    case plugin::routes::InputsStep::None:
+      break;
+  }
+}
+
+void RackBridge::RequestMicrophoneForInputs()
+{
+  mInputsAsking = true;
+  const uint64_t session = ++mInputsSession;
+  const std::shared_ptr<Lifeline> lifeline = mLifeline;
+  [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+    // Any thread (TCC's): to main, always through the queue, under the lifeline (M3's permission hop): a plug-in
+    // disposed of meanwhile (alive false) or a Retry since (another session) does nothing.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      std::lock_guard<std::mutex> guard(lifeline->mutex);
+      if (!lifeline->alive || session != mInputsSession)
+        return;
+      mInputsAsking = false;
+      if (!granted)
+        mInputsDenied = true;   // granted: the next OnIdle's ServiceInputs reads the status again and enables
+      PushSnapshot();
+    });
+  }];
+}
+
+void RackBridge::PollInputs()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0)
+    return;
+  Bridge& b = Bridge::shared();
+  bridge::InputsSnapshot snap;
+  if (b.readInputs(snap))   // false: a write was in flight every spin; keep the last one
+    mInputsSnap = snap;
+  std::array<uint32_t, kEs8Inputs> inputClips{};
+  for (size_t i = 0; i < inputClips.size(); ++i)
+    inputClips[i] = mInputsSnap.in[i].clips;
+  // The route clip bits are positions in the bank the io thread used; the bank last pushed is that one or the next
+  // (one publication in flight at most): a light may land on a neighbour for one poll after an edit.
+  const uint32_t bits = b.takeRouteClips(id);
+  mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
+                plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
+  uint8_t mask = 0;
+  std::string label;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mask = plugin::routes::inputsRead(mState);
+    label = mState.label;
+  }
+  if (mask != mReadersMask || label != mReadersLabel)
+  {
+    plugin::routes::sharedInputReaders().set(id, label, mask);
+    mReadersMask = mask;
+    mReadersLabel = label;
+  }
+}
+
+void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::BridgeStatus& st, const StudioConfig& cfg)
+{
+  plugin::SnapshotData::Inputs& in = d.inputs;
+  in.allowed = cfg.inputsAllowed;
+  in.enabled = st.inputsEnabled;
+  in.on = st.inputsOn;
+  in.error = st.inputError;
+  in.notice = mInputsDenied ? plugin::routes::kMicNotice : "";
+  in.asking = mInputsAsking;
+  in.lost = st.inputLost;
+  in.nonFinite = st.nonFinite;
+  in.channels = cfg.es8InDeviceChannels;
+  const double now = ClipNow();
+  const auto readers = plugin::routes::sharedInputReaders().labels();
+  for (int i = 0; i < kEs8Inputs; ++i)
+  {
+    const bridge::InputMeter& m = mInputsSnap.in[size_t(i)];
+    in.meters[size_t(i)] = {double(m.peakVolts), double(m.volts), mClips.input(i, now), m.delivered, m.trimmed,
+                            readers[size_t(i)]};
+    if (const InputTrim* t = st.deviceUid.empty() ? nullptr : findInputTrim(cfg, st.deviceUid, i + 1))
+      in.trims[size_t(i)] = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
+  }
+  for (const uint16_t rid : mClips.routes(now))
+    d.mod.routeClips.push_back(rid);
+  for (int o = 0; o < kEs8Outs; ++o)
+    d.mod.outputClips[size_t(o)] = mClips.output(o, now);
+  d.mod.dropped = mBankDropped;
 }

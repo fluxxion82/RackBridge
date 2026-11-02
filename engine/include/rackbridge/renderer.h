@@ -61,13 +61,17 @@ struct RouteInputs {
 // keeps it unchanged while it is in use). Each render binds every ES-8 output a bank names (a voice's pitch port, a
 // CV slot's port, a Mixer output) to that bank, while the bank's revision leases the output to its instance
 // (portFenced(), so a bank built under an older grant adds nothing) and no other bank names it (two banks on one
-// output: neither binds), never ES-8 out 7 while it carries the ES-5 word. Per frame, after the frame's commands,
-// rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost) and its
-// contribution is summed per bound output; then writeFrame() writes a bound output with design §3's algebra:
+// output: neither binds), never ES-8 out 7 while it carries the ES-5 word. A re-grant that keeps the output (the lease
+// still holds it, under a newer revision than the bank's) keeps the bank bound to fade its routes out over 10 ms; it adds
+// nothing after that until main republishes it under the new revision, which fades in. Per frame, after the frame's
+// commands, rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost;
+// a non-finite input sample reads 0 V) and its contribution is summed per bound output; then writeFrame() writes a
+// bound output with design §3's algebra:
 //  - a voice's pitch whose level came from a SetCv with kSetCvPitch: Level::note (the note the producer computed the
 //    level from) plus the calibrated and fine sums through the bank's table (pitchThroughTable) or Linear
 //    (pitchLinear), plus the raw sum; a pitch level of any other origin (a calibration level, a gate, a test level, or
-//    none since the output was cleared) is written as before and its routes add nothing;
+//    none since the output was cleared), or a note level that disagrees with the bank's useTable (a table level is raw:
+//    the settings and the bank arrive on separate rings), is written as before and its routes add nothing;
 //  - a CV slot's port: cvSlotLevel() over the level (a raw or gate level is written as before);
 //  - a Mixer output: mixerLevel() of its sum (its level is not used).
 // With nothing reaching a bound pitch or CV output (no route, every route faded out, the output's own fade at zero)
@@ -75,8 +79,10 @@ struct RouteInputs {
 // a route's gain falls to 0 while it is off, its instance is held (holdRoutes(): suspended, an export, a bypass), its
 // input is not delivered or is held by a trim run, and rises again when that ends; a voice's pitch output fades the
 // whole sum to 0 while the bank marks the voice calibrating or its level is not a note, and any bound output does
-// while the render's RouteInputs::heldOutputs holds it, and in again (a new binding starts at 0). A clamp in the algebra with a nonzero sum sets the output's bit in outputClips() and, in routeClips()
-// of the bank's instance, the bits of the routes that reach that output (per render, the io core accumulates them).
+// while the render's RouteInputs::heldOutputs holds it, and in again (a new binding, of another instance, kind or slot,
+// starts at 0). A clamp in the algebra with a nonzero sum sets the output's bit in outputClips() and, in routeClips()
+// of the bank's instance, the bits of the routes that added something to that output in that frame (per render, the io
+// core accumulates them).
 class Renderer {
 public:
   static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
@@ -211,7 +217,9 @@ private:
     std::array<uint64_t, kRouteBankCapacity> key{};            // the route each state belongs to (routeKey())
   };
   enum class Bind : uint8_t { None = 0, Pitch, Cv, Mixer };
-  struct Binding { int8_t entry{-1}; Bind kind{Bind::None}; uint8_t slot{0}; };   // slot: the voice or CV slot (0-based)
+  // slot: the voice or CV slot (0-based). stale: the bank was built under an older grant of the lease that still holds
+  // the output (a re-grant that kept the port): it stays bound only to fade out, until main republishes it.
+  struct Binding { int8_t entry{-1}; Bind kind{Bind::None}; uint8_t slot{0}; bool stale{false}; };
   static uint64_t routeKey(const Route& r) noexcept RB_NONBLOCKING;
   RouteEntry* routeEntryOf(uint32_t id) noexcept RB_NONBLOCKING;
   void bindRoutes() noexcept RB_NONBLOCKING;                   // once per render: bindings_, the routes' outputs and steps
@@ -222,8 +230,8 @@ private:
   std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)
   std::array<uint64_t, kRouteBankCapacity> keyScratch_{};
   std::array<Binding, 8> bindings_{};
-  std::array<uint32_t, 8> bindingOwner_{};                     // the instance bound last render: a change restarts outFade_
-  std::array<uint32_t, 8> routesTo_{};                         // bits of the bound entry's routes that reach the output
+  std::array<uint64_t, 8> bindingOwner_{};                     // the binding of the last render (instance, kind, slot): a change restarts outFade_
+  std::array<uint32_t, 8> liveTo_{};                           // this frame: bits of the bound entry's routes that add to the output (c != 0)
   std::array<std::array<uint8_t, kRouteBankCapacity>, kMaxClocks> routeOuts_{};   // per entry and route: the outputs it reaches
   std::array<std::array<double, kRouteBankCapacity>, kMaxClocks> routeSlew_{};    // per entry and route: its slew step
   std::array<OutputSums, 8> sums_{};

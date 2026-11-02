@@ -388,7 +388,7 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
       const float v = routedLevel(i, L, clipped);
       if (clipped) {
         outputClips_ = uint8_t(outputClips_ | (1u << i));
-        routes_[size_t(bindings_[size_t(i)].entry)].clips |= routesTo_[size_t(i)];
+        routes_[size_t(bindings_[size_t(i)].entry)].clips |= liveTo_[size_t(i)];   // only the routes that add something
       }
       chans[ch][f] = v;
       continue;
@@ -450,7 +450,15 @@ void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflic
   if (out < 0 || out > 7) return;
   if (map_.es5Enabled && out == 6) return;   // the ES-5 word owns ES-8 out 7
   const RouteEntry& e = routes_[size_t(entry)];
-  if (portFenced(e.id, e.bank->revision, PortId{PortKind::Es8Out, uint8_t(out + 1)})) return;
+  const PortId port{PortKind::Es8Out, uint8_t(out + 1)};
+  bool stale = false;
+  if (portFenced(e.id, e.bank->revision, port)) {
+    // Fenced under the bank's revision but not under the lease in force: a re-grant kept the port (rev3 I2). The bank
+    // stays bound to fade its routes out (routedLevel) until main republishes it. Any other fence drops it at once.
+    const Lease* mine = effectiveLease(e.id);
+    if (!mine || portFenced(e.id, mine->revision, port)) return;
+    stale = true;
+  }
   Binding& b = bindings_[size_t(out)];
   if (conflicts & (1u << out)) return;
   if (b.kind != Bind::None && b.entry != entry) {   // two banks name one output: neither drives it
@@ -459,12 +467,11 @@ void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflic
     return;
   }
   if (b.kind != Bind::None) return;   // the same bank names it twice (two voices on one port): the first wins
-  b = Binding{int8_t(entry), kind, uint8_t(slot)};
+  b = Binding{int8_t(entry), kind, uint8_t(slot), stale};
 }
 
 void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
   bindings_.fill(Binding{});
-  routesTo_.fill(0);
   outputClips_ = 0;
   uint8_t conflicts = 0;
   for (int k = 0; k < kMaxClocks; ++k) {
@@ -478,8 +485,12 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
   }
   for (int o = 0; o < 8; ++o) {
     const Binding& b = bindings_[size_t(o)];
-    const uint32_t owner = b.kind == Bind::None ? 0 : routes_[size_t(b.entry)].id;
-    if (owner != bindingOwner_[size_t(o)]) outFade_[size_t(o)] = 0.0;   // a new binding fades in
+    // The binding's instance, kind and slot (not its staleness): a change of any (a voice moved to another port of the
+    // same instance, a port that turned from a voice into a CV slot) is a new binding, and it fades in.
+    const uint64_t owner = b.kind == Bind::None ? 0
+                                                : uint64_t(routes_[size_t(b.entry)].id) | (uint64_t(uint8_t(b.kind)) << 32) |
+                                                      (uint64_t(b.slot) << 40);
+    if (owner != bindingOwner_[size_t(o)]) outFade_[size_t(o)] = 0.0;
     bindingOwner_[size_t(o)] = owner;
   }
   // Each route's outputs (bound to its own bank, of the kind and slot it names) and its slew step at this rate.
@@ -514,7 +525,6 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
         case RouteDest::None: break;
       }
       routeOuts_[size_t(k)][size_t(i)] = outs;
-      for (int o = 0; o < 8; ++o) if (outs & (1u << o)) routesTo_[size_t(o)] |= 1u << i;
       routeSlew_[size_t(k)][size_t(i)] = routeSlewStep(routeUnit(r.dest, r.mode), double(r.slewMs), sampleRate_);
     }
   }
@@ -522,6 +532,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
 
 void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING {
   sums_.fill(OutputSums{});
+  liveTo_.fill(0);
   for (int k = 0; k < kMaxClocks; ++k) {
     RouteEntry& e = routes_[size_t(k)];
     if (e.id == 0 || !e.bank) continue;
@@ -531,7 +542,8 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       const Route& r = b.routes[size_t(i)];
       const int src = r.source - 1;
       const bool valid = src >= 0 && src < kEs8Inputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
-      const double volts = valid ? double(in.volts[size_t(src)][f]) : 0.0;
+      const double sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
+      const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum (rev3 M3)
       const bool sound = r.on && !e.held && valid && !(in.held & (1u << src));
       const double c = stepRoute(e.state[size_t(i)], r, routeUnit(r.dest, r.mode), valid, volts, routeSlew_[size_t(k)][size_t(i)],
                                  fadeStep_, sound);
@@ -539,6 +551,7 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       if (c == 0.0 || outs == 0) continue;
       for (int o = 0; o < 8; ++o) {
         if (!(outs & (1u << o))) continue;
+        liveTo_[size_t(o)] |= 1u << i;
         OutputSums& s = sums_[size_t(o)];
         switch (r.dest) {
           case RouteDest::VoicePitch: if (r.mode == PitchMode::Raw) s.volts += c; else s.notes += c; break;
@@ -556,9 +569,11 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   const Binding& bd = bindings_[size_t(i)];
   const RouteBank& b = *routes_[size_t(bd.entry)].bank;
   const float scale = map_.es8OutScale[size_t(i)], offset = map_.es8OutOffset[size_t(i)];
-  // The output's own fade: a voice's pitch only while its level is a note and the voice is not calibrating.
-  const bool engaged = !(heldOutputs_ & (1u << i)) &&
-                       (bd.kind == Bind::Pitch ? (L.source == kNoteLevel && !b.voice[bd.slot].calibrating)
+  // The output's own fade: a voice's pitch only while its level is a note of the algebra the bank names (a table level
+  // is raw, a Linear one is not: rev3 I1) and the voice is not calibrating; none while the binding is stale.
+  const bool notePath = bd.kind == Bind::Pitch && L.source == kNoteLevel && L.raw == b.voice[bd.slot].useTable;
+  const bool engaged = !(heldOutputs_ & (1u << i)) && !bd.stale &&
+                       (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
                                                : bd.kind == Bind::Mixer || (!L.raw && !L.gate));
   double& g = outFade_[size_t(i)];
   const double goal = engaged ? 1.0 : 0.0;
@@ -574,7 +589,7 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
   if (routed || bd.kind == Bind::Mixer) switch (bd.kind) {
     case Bind::Pitch:
-      if (L.source != kNoteLevel) break;   // not a note: written as before, below
+      if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)
                                     : pitchLinear(L.note, s, scale, offset, clamp);
       if (routed) clipped = clamp;

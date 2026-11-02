@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 using namespace rackbridge;
@@ -410,13 +411,24 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   t.cycles(2);
   CHECK(t.last(1) == doctest::Approx(0.2));
   CHECK(t.last(2) == 0.f);
-  t.r->applyNow(lease(5, 0b01, 4));                  // a new grant: the bank of grant 3 adds nothing until republished
-  t.cycles(1);
+  // A new grant that keeps out 1 (rev3 I2): the bank of grant 3 fades out over 10 ms, never drops in one sample, then
+  // adds nothing until republished.
+  t.r->applyNow(lease(5, 0b01, 4));
+  t.cycles(2);
+  CHECK(t.at(1, 512) == doctest::Approx(0.2 * (1.0 - 1.0 / 480.0)));
+  CHECK(t.at(1, 512 + kFade / 2 - 1) == doctest::Approx(0.1));
+  CHECK(t.at(1, 512 + kFade - 1) == 0.f);
   CHECK(t.last(1) == 0.f);
   b.revision = 4;
   t.r->setRoutes(5, &b);
   t.cycles(2);
-  CHECK(t.last(1) == doctest::Approx(0.2));          // a new binding fades in again (its state was kept)
+  CHECK(t.at(1, 1024 + kFade / 2 - 1) == doctest::Approx(0.1));   // the republished bank fades in (its state was kept)
+  CHECK(t.last(1) == doctest::Approx(0.2));
+  // A grant without out 1: the port leaves, its routes with it at once (its level is cleared as well).
+  t.r->applyNow(lease(5, 0, 5));
+  t.cycles(1);
+  CHECK(t.at(1, 1536) == 0.f);
+  CHECK(t.last(1) == 0.f);
   // Two unleased banks on one output: neither drives it.
   Timeline u;
   u.in[0] = [](int64_t) { return 1.0; };
@@ -511,6 +523,116 @@ TEST_CASE("routes timeline: ES-8 out 7 carrying the ES-5 word never binds; dropI
   t.cycles(1);
   CHECK(t.last(1) == 0.f);
   CHECK(t.r->routeClips(5) == 0);
+}
+
+TEST_CASE("routes timeline: a pitch level and a bank that disagree on the table write the M3 value, routed or not") {
+  // rev3 I1: the settings and the bank travel on different rings, so while a voice's calibration is switched on or off
+  // the level (raw: from the table) and the bank's useTable may disagree for a few cycles.
+  const std::array<float, kTableNotes> table = doubledTable();
+  HardwareMap m = map();
+  m.es8OutScale[0] = 0.98f;
+  m.es8OutOffset[0] = 0.01f;
+  Timeline t, ref;   // ref: the same commands, no bank
+  t.r->setHardwareMap(m);
+  ref.r->setHardwareMap(m);
+  RouteBank b;
+  b.voices = 1;
+  b.voice[0].out = 0;                                // the bank still on Linear
+  b.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);
+  b.count = 1;
+  t.in[0] = [](int64_t s) { return s < 512 ? 0.0 : 0.001; };   // 1 mV from frame 512
+  t.r->setRoutes(5, &b);
+  for (Timeline* x : {&t, &ref}) x->r->applyNow(pitch(5, 1, 69.0, &table));   // a table level
+  t.cycles(4);
+  ref.cycles(4);
+  CHECK(t.rec[0] == ref.rec[0]);                     // no jump to Linear when the 1 mV arrives
+  CHECK(t.last(1) == tableAt(table, 69.0));
+  b.voice[0].useTable = true;                        // the bank catches up: the route fades in through the table
+  b.voice[0].table = table;
+  t.r->setRoutes(5, &b);
+  t.cycles(2);
+  ref.cycles(2);
+  CHECK(t.last(1) == doctest::Approx(tableAt(table, 69.0 + 0.012)));
+  // The reverse: a Linear level while the bank is on the table: the M3 Linear level with its trim, from its first frame.
+  for (Timeline* x : {&t, &ref}) x->r->applyNow(pitch(5, 1, 69.0, nullptr));
+  t.cycles(1);
+  ref.cycles(1);
+  CHECK(std::equal(t.rec[0].end() - kFrames, t.rec[0].end(), ref.rec[0].end() - kFrames));
+  CHECK(t.last(1) == linearPitch(69.0) * 0.98f + 0.01f);
+}
+
+TEST_CASE("routes timeline: two voices swapping ports in one instance fade in on their new outputs") {
+  // Codex M1: the output fade restarts when the binding's kind or slot changes, not only its instance.
+  Timeline t;
+  RouteBank b;
+  b.voices = 2;
+  b.voice[0].out = 0;
+  b.voice[1].out = 1;
+  b.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);   // voice 1 only: +12 st at 1 V
+  b.count = 1;
+  t.in[0] = [](int64_t) { return 1.0; };
+  t.r->setRoutes(5, &b);
+  t.r->applyNow(pitch(5, 1, 60.0, nullptr));
+  t.r->applyNow(pitch(5, 2, 48.0, nullptr));
+  t.cycles(2);
+  CHECK(t.last(1) == doctest::Approx(linearPitch(72.0)));
+  CHECK(t.last(2) == doctest::Approx(linearPitch(48.0)));
+  b.voice[0].out = 1;                                // swapped
+  b.voice[1].out = 0;
+  t.r->setRoutes(5, &b);
+  t.r->applyNow(pitch(5, 2, 60.0, nullptr));
+  t.r->applyNow(pitch(5, 1, 48.0, nullptr));
+  t.cycles(2);
+  CHECK(t.at(2, 512) == doctest::Approx(linearPitch(60.0 + 12.0 / 480.0)));   // voice 1's route fades in on out 2
+  CHECK(t.at(1, 512) == linearPitch(48.0));          // voice 2 on out 1: nothing routed, its M3 level
+  CHECK(t.last(2) == doctest::Approx(linearPitch(72.0)));
+}
+
+TEST_CASE("routes timeline: a clip lights only the routes that add something") {
+  // rev3 M2: a route switched off, or whose input never arrived, reaches the clipped output but adds nothing.
+  Timeline t;
+  RouteBank b;
+  b.cv[0].out = 4;                                   // slot 1 on ES-8 out 5, 0..5 V
+  b.routes[0] = route(1, RouteDest::CvLevel, 1, 1);
+  b.routes[1] = route(2, RouteDest::CvLevel, 1, 2);
+  b.routes[1].on = false;
+  b.routes[2] = route(3, RouteDest::CvLevel, 1, 3);
+  b.count = 3;
+  t.in[0] = [](int64_t) { return 6.0; };             // 60 % of the range on a 2 V level: past 5 V
+  t.in[1] = [](int64_t) { return 1.0; };
+  t.in[2] = [](int64_t) { return 1.0; };
+  t.valid = 0b0011;                                  // input 3 lost throughout
+  t.r->setRoutes(5, &b);
+  t.r->applyNow(cv(5, 5, 0.2f));
+  t.cycles(2);
+  CHECK(t.last(5) == doctest::Approx(0.5));
+  CHECK(t.r->outputClips() == 0b1'0000);
+  CHECK(t.r->routeClips(5) == 0b001);
+}
+
+TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the routes") {
+  // rev3 M3: a NaN never reaches the quantizer's held note, an infinity never the sum.
+  Timeline t;
+  RouteBank b;
+  b.voices = 1;
+  b.voice[0].out = 0;
+  b.mixerOutputs = 0b10;
+  b.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);
+  b.routes[0].quantize = true;
+  b.routes[1] = route(2, RouteDest::Mixer, 2, 2);
+  b.count = 2;
+  REQUIRE(normaliseBank(b) == 0);
+  t.in[0] = [](int64_t s) { return s < 512 ? std::numeric_limits<double>::quiet_NaN() : 1.0; };
+  t.in[1] = [](int64_t s) { return s < 512 ? std::numeric_limits<double>::infinity() : 0.5; };
+  t.r->setRoutes(5, &b);
+  t.r->applyNow(pitch(5, 1, 60.0, nullptr));
+  t.cycles(2);
+  CHECK(t.at(1, 300) == linearPitch(60.0));
+  CHECK(t.at(2, 300) == 0.f);
+  CHECK(t.r->outputClips() == 0);
+  t.cycles(2);
+  CHECK(t.last(1) == doctest::Approx(linearPitch(72.0)));
+  CHECK(t.last(2) == doctest::Approx(0.05));
 }
 
 TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when applied") {

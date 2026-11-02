@@ -459,7 +459,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
 
 TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the algebra and the clip flags") {
   auto renderer = std::make_unique<Renderer>();
-  auto banks = std::make_unique<std::array<RouteBank, 3>>();
+  auto banks = std::make_unique<std::array<RouteBank, 4>>();
   auto data = std::make_unique<std::array<std::array<float, kFrames>, kChans>>();
   auto inputs = std::make_unique<std::array<std::array<float, kFrames>, 4>>();
   std::array<float*, kChans> chans{};
@@ -490,15 +490,21 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   RouteBank& m = (*banks)[2];
   m.mixerOutputs = 0b11'0000;
   for (uint16_t k = 0; k < 8; ++k) add(m, uint16_t(k + 1), RouteDest::Mixer, uint8_t(5 + k % 2), uint8_t(1 + k % 4));
+  RouteBank& x = (*banks)[3];   // bank 3: another Mixer naming out 6, from b == 100 to 130: neither drives it
+  x.mixerOutputs = 0b10'0000;
+  add(x, 1, RouteDest::Mixer, 6, 1);
   REQUIRE(normaliseBank(v) == 0);
   REQUIRE(normaliseBank(c) == 0);
   REQUIRE(normaliseBank(m) == 0);
+  REQUIRE(normaliseBank(x) == 0);
+  Command grant; grant.type = CommandType::SetLease; grant.instanceId = 1; grant.portMask = 0b11;   // outs 1, 2
   Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {PortKind::Es8Out, 1}; p.flags = kSetCvPitch | kSetCvRaw;
   Command q = p; q.port = {PortKind::Es8Out, 2}; q.flags = kSetCvPitch;
   Command level; level.type = CommandType::SetCv; level.instanceId = 2; level.port = {PortKind::Es8Out, 4}; level.value = 0.25f;
 
   uint32_t clips = 0, outClips = 0;
   float sum = 0.f;
+  int conflictZero = 0;
   AllocationProbe probe;
   {
     for (int b = 0; b < kBuffers; ++b) {
@@ -511,6 +517,15 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
       if (b == 200) r.dropInstance(2);
       if (b == 210) r.setRoutes(2, &c);
       r.holdRoutes(3, b % 40 >= 30);
+      // Grants for instance 1 that keep its ports: its bank of the old revision is fenced (it fades out) until republished.
+      if (b == 60 || b == 150) {
+        grant.revision = b == 60 ? 2 : 3;
+        r.applyNow(grant);
+        p.revision = q.revision = grant.revision;
+      }
+      if (b == 62 || b == 152) { v.revision = grant.revision; r.setRoutes(1, &v); }
+      if (b == 100) r.setRoutes(4, &x);
+      if (b == 130) r.setRoutes(4, nullptr);
       p.ppq = 48.0 + b % 24; p.value = float((p.ppq - 60) / 120.0); p.dueSample = start; r.queueCommand(p);
       q.ppq = 60.0 + b % 12; q.value = linearPitch(q.ppq); q.dueSample = start + 5; r.queueCommand(q);
       level.dueSample = start; r.queueCommand(level);
@@ -518,7 +533,9 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
       for (int i = 0; i < 4; ++i) in.volts[size_t(i)] = (*inputs)[size_t(i)].data();
       in.valid = b % 13 == 7 ? uint8_t(0b1010) : uint8_t(0x0f);
       in.held = b % 17 == 3 ? uint8_t(0b0100) : uint8_t(0);
+      in.heldOutputs = b % 23 >= 18 ? uint8_t(0b1001) : uint8_t(0);   // voice 1's pitch and the CV slot
       r.render(start, kFrames, chans.data(), kChans, in);
+      if (b >= 100 && b < 130) conflictZero += std::all_of(chans[15], chans[15] + kFrames, [](float s) { return s == 0.f; }) ? 1 : 0;
       clips |= r.routeClips(1) | r.routeClips(2) | r.routeClips(3);
       outClips |= r.outputClips();
       for (int f = 0; f < kFrames; f += 64) sum += std::fabs(chans[10][f]) + std::fabs(chans[14][f]);
@@ -528,4 +545,6 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   CHECK(sum > 0.f);
   CHECK(clips != 0);      // the CV slot at amount 2 runs past its range
   CHECK(outClips != 0);
+  CHECK(conflictZero == 30);   // two banks on out 6: neither drives it
+  CHECK(r.leaseRevision(1) == 3);
 }

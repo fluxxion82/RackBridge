@@ -371,7 +371,7 @@ private:
   };
   std::optional<InputHold> inputHold_;
   // The run that last called holdInput() under the current measurement hold (voice 0); reset when tryBeginCalibration()
-  // grants the hold (under mutex_). releaseInputWhenClear() with no hold on record gives the measurement hold back only
+  // grants the hold (under mutex_), except to its holder asking again while that run's input hold is live. releaseInputWhenClear() with no hold on record gives the measurement hold back only
   // for this run.
   std::optional<uint64_t> measurementRun_;
   // Tests only: the fake client (fakeStart). fakeRunning_ is written under both mutex_ and fakeIo_, read under either.

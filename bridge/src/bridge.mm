@@ -254,8 +254,13 @@ bool Bridge::tryBeginCalibration(uint32_t id, int voice, const std::string& labe
     return false;
   }
   if (!io_.isLive(id)) return false;
+  // The trim holder asking again while its run's input hold is live keeps that run (Codex fix C2): a restart that
+  // discards the input hold must still let that run's releaseInputWhenClear() give the measurement hold back. Any
+  // other grant is a new acquisition: no run has called holdInput() under it yet.
+  const bool sameRun = calibration_ && calibration_->instanceId == id && calibration_->voice == 0 && voice == 0 &&
+                       inputHold_ && inputHold_->instanceId == id;
   calibration_ = CalibrationHold{id, voice, label};
-  measurementRun_.reset();   // no run has called holdInput() under this hold yet
+  if (!sameRun) measurementRun_.reset();
   return true;
 }
 

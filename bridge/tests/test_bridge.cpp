@@ -787,6 +787,28 @@ TEST_CASE("M4: an instance's own live trim run refuses its own calibration of a 
   b.detach(keep);
 }
 
+TEST_CASE("M4: the trim holder asking for the hold again keeps its run, so a late release after a restart gives it back") {
+  // Codex fix C2: a repeated tryBeginCalibration(id, 0) while the run's input hold is live is not a new acquisition.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t y = b.attach();
+  b.requestHardware(x);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  REQUIRE(b.holdInput(x, 1, 1) != 0);
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));   // the same run asking again: permitted, still its hold
+  b.restart();                                    // the input hold is discarded, x still holds the measurement
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == x);
+  b.releaseInputWhenClear(x, 1);                  // the run's end: its measurement hold goes back
+  CHECK(b.calibrating() == 0);
+  CHECK(b.tryBeginCalibration(y, 1, "Cal"));      // nothing blocks the next measurement
+  b.endCalibration(y);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(y);
+}
+
 TEST_CASE("M4: after a restart a run's late release gives back only its own measurement hold") {
   // T6 review: x's run 1 lost its hold to a restart; x began run 2 (the hold taken again) before run 1's late release.
   Bridge& b = noDeviceBridge();

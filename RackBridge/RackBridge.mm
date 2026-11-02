@@ -1043,7 +1043,8 @@ bool RackBridge::PushRoutes()
     return true;
   }
   // The settings the render thread holds are this grant's, and nothing is owed before them: a pass (mPortsDirty: an
-  // edit or a state load since the capture above sets it), a settings push, the grant's report.
+  // edit or a state load sets it under mStateMutex before its state is visible, so routes captured from it above
+  // always see it here; only main's pass clears it), a settings push, the grant's report.
   if (mPortsDirty.load() || mSettingsDirty || !mHaveLastSettings || mLastSettings.generation != gen ||
       mLastSettings.revision != mClaimRevision || !LeaseCurrent(wanted))
   {
@@ -2190,6 +2191,12 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // Under the mutex Save's commit takes (M3 design §13): a calibration result is placed wholly before this load or
     // refused after it.
     InvalidateCalibration(plugin::cal::kStateLoaded);
+    // OnIdle claims the loaded ports and re-sends ClockPorts. Raised inside this scope, before the unlock exposes the
+    // loaded state (Codex fix E2): on the AUv2 this runs on a host state thread, and a PushRoutes retry on main that
+    // captures these routes and the bumped recall count under mStateMutex then always sees the flag and defers to the
+    // pass, never publishing them with the old mLastSettings (and spending the recall's resetState on that bank).
+    // VST3 and APP load on main, between OnIdle ticks: the order is moot there, and kept the same.
+    mPortsDirty.store(true);
   }
   else
   {
@@ -2197,8 +2204,8 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // which always ends a run (design §13), under the same mutex.
     std::lock_guard<std::mutex> lock(mStateMutex);
     InvalidateCalibration(plugin::cal::kStateLoaded);
+    mPortsDirty.store(true);   // as above
   }
-  mPortsDirty.store(true);   // OnIdle claims the loaded ports and re-sends ClockPorts
   return pos;
 }
 

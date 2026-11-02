@@ -3,6 +3,7 @@
 // Objective-C++ only for blocks and dispatch queues; no Objective-C objects. Builds with or without ARC (the
 // bridge's CMake build compiles it without; the Xcode project may enable it).
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/block_producer.h"   // BlockProducer::kFallbackMaxFrames
 #include <Block.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
@@ -245,12 +246,16 @@ bool Bridge::tryBeginCalibration(uint32_t id, int voice, const std::string& labe
   serviceInputReleaseLocked();
   // M4: an ended trim run's input release still pending keeps the hold, from every instance (its own included).
   const bool releasing = inputHold_ && inputHold_->releasing;
-  if (calibration_ && (calibration_->instanceId != id || releasing)) {
+  // Batch B (T6 review): the holder's own live trim run holds its input; a voice asked for now would be given back by
+  // that run's release (serviceInputReleaseLocked), ending an M3 calibration that never ended itself.
+  const bool ownTrim = voice != 0 && inputHold_ && inputHold_->instanceId == id;
+  if (calibration_ && (calibration_->instanceId != id || releasing || ownTrim)) {
     if (holder) *holder = *calibration_;
     return false;
   }
   if (!io_.isLive(id)) return false;
   calibration_ = CalibrationHold{id, voice, label};
+  measurementRun_.reset();   // no run has called holdInput() under this hold yet
   return true;
 }
 
@@ -283,7 +288,7 @@ bool Bridge::setInputsEnabled(bool on) {
   std::lock_guard<std::mutex> g(mutex_);
   if (inputsEnabled_ == on) return false;
   inputsEnabled_ = on;
-  if (client_.state() != ClientState::Running || client_.inputsOn() == on) return false;
+  if (!runningLocked() || inputsOnLocked() == on) return false;
   stopLocked();
   if (wantHardware_ > 0) startLocked();
   return true;
@@ -291,7 +296,7 @@ bool Bridge::setInputsEnabled(bool on) {
 
 bool Bridge::retryInputs() {
   std::lock_guard<std::mutex> g(mutex_);
-  if (!inputsEnabled_ || client_.state() != ClientState::Running || client_.inputsOn()) return false;
+  if (!inputsEnabled_ || !runningLocked() || inputsOnLocked()) return false;
   stopLocked();
   if (wantHardware_ > 0) startLocked();
   return true;
@@ -304,19 +309,35 @@ RoutePublish Bridge::publishRoutes(uint32_t id, const RouteBank& bank) {
 
 bool Bridge::runningLocked() const { return client_.state() == ClientState::Running || fakeRunning_; }
 
+bool Bridge::inputsOnLocked() const { return fakeRunning_ ? fakeInputsOn_ : client_.inputsOn(); }
+
 DeviceTiming Bridge::timingLocked() const {
   if (!fakeRunning_) return client_.deviceTiming();
   DeviceTiming t;
   t.sampleRate = fakeRate_;
   t.bufferFrames = fakeFrames_;
+  t.maxBufferFrames = fakeMaxFrames_;
   return t;
 }
 
+// The release fence (Codex B gate): the frames the io thread must render, from the first cycle that saw the fence,
+// before the reference's last level has made the round trip. The io thread renders exactly the frames the device
+// advances, so the bound is the pipeline's length in device frames: on the output side the cycle written ahead of the
+// one playing (two buffers), the safety offset and the latency; on the input side the latency, the safety offset and
+// the buffer that captures the level; then the cycle that delivers that buffer. Each buffer term is the length of some
+// cycle inside that span, and the HAL never runs a cycle longer than the device's maximum buffer size (the M1 rule the
+// cycle-offset guard uses: block_producer.h). Counted with the current buffer instead, a buffer that grows (64 -> 4096,
+// same generation, no restart) before the fence settles would let a 4096-frame cycle complete a fence sized for 64
+// while the level is still in flight. A maximum the device did not report counts as BlockProducer::kFallbackMaxFrames;
+// a buffer above it (impossible, but cheap) as itself. The latencies are the start's (a change of those is the plan's
+// known limitation for the trim run). So the fence is safe whatever the buffer size does, at the price of a longer
+// release when the buffer is small (4 x the maximum: 341 ms at 4096 frames and 48 kHz).
 uint64_t Bridge::roundTripFramesLocked() const {
   if (!runningLocked()) return 0;
   const DeviceTiming t = timingLocked();
-  return (2 * uint64_t(t.bufferFrames) + t.safetyOffset + t.outputLatency) +
-         (uint64_t(t.bufferFrames) + t.inputSafetyOffset + t.inputLatency) + t.bufferFrames;
+  const uint64_t maxBuf = t.maxBufferFrames != 0 ? t.maxBufferFrames : uint64_t(BlockProducer::kFallbackMaxFrames);
+  const uint64_t b = std::max<uint64_t>(t.bufferFrames, maxBuf);
+  return (2 * b + t.safetyOffset + t.outputLatency) + (b + t.inputSafetyOffset + t.inputLatency) + b;
 }
 
 uint64_t Bridge::roundTripFrames() const {
@@ -327,9 +348,9 @@ uint64_t Bridge::roundTripFrames() const {
 uint32_t Bridge::holdInput(uint32_t id, uint64_t run, int input) {
   std::lock_guard<std::mutex> g(mutex_);
   serviceInputReleaseLocked();
-  if (id == 0 || !calibration_ || calibration_->instanceId != id || calibration_->voice != 0 || inputHold_ ||
-      !runningLocked() || generation() == 0 || input < 1 || input > InputBlock::kInputs)
-    return 0;
+  if (id == 0 || !calibration_ || calibration_->instanceId != id || calibration_->voice != 0 || inputHold_) return 0;
+  measurementRun_ = run;   // this run owns the measurement hold now, held input or not (releaseInputWhenClear)
+  if (!runningLocked() || generation() == 0 || input < 1 || input > InputBlock::kInputs) return 0;
   InputHold h;
   h.instanceId = id;
   h.run = run;
@@ -344,8 +365,10 @@ void Bridge::releaseInputWhenClear(uint32_t id, uint64_t run) {
   if (inputHold_) {
     if (inputHold_->instanceId == id && inputHold_->run == run) inputHold_->releasing = true;
     // Anything else (another run's hold, this instance's newer run) is not this call's to touch.
-  } else if (calibration_ && calibration_->instanceId == id && calibration_->voice == 0) {
-    calibration_.reset();   // a stop discarded the hold already: nothing to clean, the measurement hold goes back
+  } else if (calibration_ && calibration_->instanceId == id && calibration_->voice == 0 && measurementRun_ == run) {
+    // A stop discarded this run's hold already: nothing to clean, the measurement hold goes back. Only this run's: a
+    // newer run of the instance that took the hold again since (measurementRun_ reset or its own) keeps it (batch B).
+    calibration_.reset();
   }
   serviceInputReleaseLocked();
 }
@@ -414,39 +437,77 @@ bool Bridge::inputReleasePending() const {
   return inputHold_ && inputHold_->releasing;
 }
 
-bool Bridge::fakeStart(double rate, uint32_t bufferFrames) {
+bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   std::lock_guard<std::mutex> g(mutex_);
   if (!noDevice_ || client_.state() == ClientState::Running || fakeRunning_ || !(rate > 0.0) || bufferFrames == 0) return false;
-  io_.prepare(IoCore::StartParams{rate, config_.hardwareMap(), 0});
-  sampleRate_ = rate;
-  {
-    std::lock_guard<std::mutex> io(fakeIo_);
-    fakeBuf_.assign(32, std::vector<float>(bufferFrames, 0.f));
-    fakePtrs_.clear();
-    for (auto& b : fakeBuf_) fakePtrs_.push_back(b.data());
-    fakeFrames_ = bufferFrames;
-    fakeRate_ = rate;
-    fakeRunning_ = true;
-  }
-  io_.publishEpoch(++fakeGeneration_, bufferFrames);
+  fakeRate_ = rate;
+  fakeFrames_ = bufferFrames;
+  fakeMaxFrames_ = std::max(bufferFrames, maxFrames);
+  fakeMode_ = true;
+  fakeStartLocked();
   return true;
 }
 
-bool Bridge::fakeCycle(int frames) {
+void Bridge::fakeStartLocked() {
+  io_.prepare(IoCore::StartParams{fakeRate_, config_.hardwareMap(), 0});
+  sampleRate_ = fakeRate_;
+  deviceUid_ = "fake-device";
+  applyInputTrimsLocked();
+  {
+    std::lock_guard<std::mutex> io(fakeIo_);
+    fakeBuf_.assign(32, std::vector<float>(fakeMaxFrames_, 0.f));
+    fakePtrs_.clear();
+    for (auto& b : fakeBuf_) fakePtrs_.push_back(b.data());
+    for (auto& v : fakeIn_) v.assign(fakeMaxFrames_, 0.f);
+    fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
+    fakeRunning_ = true;
+  }
+  io_.publishEpoch(++fakeGeneration_, fakeFrames_);
+}
+
+bool Bridge::fakeCycle(int frames, const std::array<float, InputBlock::kInputs>* raw) {
   std::lock_guard<std::mutex> io(fakeIo_);
-  if (!fakeRunning_ || frames <= 0 || uint32_t(frames) > fakeFrames_) return false;
+  if (!fakeRunning_ || frames <= 0 || uint32_t(frames) > fakeMaxFrames_) return false;
   CycleInfo c;
   c.outputSample = fakeSample_;
   c.frames = frames;
   c.timestampValid = false;
   fakeSample_ += frames;
+  InputBlock in;
+  in.on = fakeInputsOn_;
+  in.mapped = fakeInputsOn_ ? uint8_t(0x0f) : uint8_t(0);
+  for (int i = 0; raw && fakeInputsOn_ && i < InputBlock::kInputs; ++i) {
+    const float x = (*raw)[size_t(i)];
+    if (x != x) continue;   // NaN: not delivered
+    std::fill(fakeIn_[size_t(i)].begin(), fakeIn_[size_t(i)].begin() + frames, x);
+    in.chans[size_t(i)] = fakeIn_[size_t(i)].data();
+    in.valid = uint8_t(in.valid | (1u << i));
+  }
+  io_.render(c, in, fakePtrs_.data(), int(fakePtrs_.size()));
+  return true;
+}
+
+bool Bridge::fakeRewind() {
+  std::lock_guard<std::mutex> io(fakeIo_);
+  if (!fakeRunning_) return false;
+  CycleInfo c;
+  c.frames = int(fakeFrames_);
+  c.outputSample = fakeSample_;
+  io_.render(c, fakePtrs_.data(), int(fakePtrs_.size()));   // a valid cycle: the io core's last valid sample
+  c.outputSample = fakeSample_ - int64_t(fakeFrames_);       // and the device's sample time goes backwards
   io_.render(c, fakePtrs_.data(), int(fakePtrs_.size()));
   return true;
 }
 
 void Bridge::fakeStop() {
   std::lock_guard<std::mutex> g(mutex_);
+  fakeMode_ = false;
   stopLocked();
+}
+
+void Bridge::fakeRefuseInputs(bool refuse) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeRefuseInputs_ = refuse;
 }
 
 bool Bridge::inputsEnabled() const {
@@ -462,11 +523,11 @@ bool Bridge::saveInputTrim(const InputTrim& t, std::string& error) {
   return true;
 }
 
-bool Bridge::removeInputTrim(const std::string& deviceUid, int input) {
+bool Bridge::removeInputTrim(const std::string& deviceUid, int input, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
-  if (!rackbridge::removeInputTrim(config_, deviceUid, input)) return false;
+  if (!rackbridge::removeInputTrim(config_, deviceUid, input)) { error = "no trim stored"; return false; }
   if (deviceUid == deviceUid_) io_.setInputTrim(input, kUntrimmedGain, 0.0, false);
-  store_.save(config_);
+  if (!store_.save(config_)) { error = "could not save config.json"; return false; }   // removed for this session
   return true;
 }
 
@@ -490,9 +551,11 @@ StudioConfig Bridge::config() const {
 
 void Bridge::setConfig(const StudioConfig& c) {
   std::lock_guard<std::mutex> g(mutex_);
-  store_.save(c);   // a failed save keeps the new settings for this session
+  StudioConfig next = c;
+  next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
+  store_.save(next);   // a failed save keeps the new settings for this session
   stopLocked();
-  config_ = c;
+  config_ = std::move(next);
   applyReservationsLocked();
   if (wantHardware_ > 0) startLocked();
 }
@@ -571,8 +634,8 @@ BridgeStatus Bridge::status() const {
   s.registryRevision = registry_.revision();
   s.calibration = calibration_;
   s.inputsEnabled = inputsEnabled_;
-  s.inputsOn = client_.inputsOn();
-  if (inputsEnabled_ && cs == ClientState::Running && !s.inputsOn) s.inputError = client_.inputError();
+  s.inputsOn = inputsOnLocked();
+  if (inputsEnabled_ && runningLocked() && !s.inputsOn) s.inputError = fakeRunning_ ? "fake inputs refused" : client_.inputError();
   s.inputLost = io.inputLost;
   s.nonFinite = io.nonFinite;
   s.deviceUid = deviceUid_;
@@ -595,9 +658,13 @@ void Bridge::applyReservationsLocked() {
 }
 
 void Bridge::startLocked() {
-  if (client_.state() == ClientState::Running) return;
+  if (client_.state() == ClientState::Running || fakeRunning_) return;
   effectiveState_.reset();   // every start attempt replaces the last device event's state; a failure sets error_
-  if (noDevice_) { error_ = kNoDevice; return; }
+  if (noDevice_) {
+    if (fakeMode_) fakeStartLocked();   // tests: the fake device starts where the real one would
+    else error_ = kNoDevice;
+    return;
+  }
   std::optional<DeviceInfo> dev = findDevice(devices_, config_.deviceName);
   if (!dev) {   // the listener may not have caught up (or failed to install): look again
     devices_ = listOutputDevices();

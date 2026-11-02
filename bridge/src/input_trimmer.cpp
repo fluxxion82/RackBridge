@@ -22,13 +22,15 @@ BridgeStatsSource::BridgeStatsSource(Bridge& bridge, int input) : bridge_(bridge
   arm_ = bridge.armTrimStats(input);
 }
 
-BridgeStatsSource::~BridgeStatsSource() { bridge_.armTrimStats(0); }
+BridgeStatsSource::~BridgeStatsSource() { bridge_.disarmTrimStats(arm_); }   // a newer arm is not ours to end
 
 size_t BridgeStatsSource::pop(InputCycleStats* out, size_t max) {
   size_t n = 0;
   InputCycleStats r;
+  // Another arm's record (an earlier run's backlog) and another generation's (the arm survives a restart: cycles of
+  // the restarted device, or of a rewind's closed epoch, carry the same arm) are dropped unread.
   while (n < max && bridge_.trimStats().pop(r))
-    if (r.arm == arm_) out[n++] = r;   // another arm's record (an earlier run's backlog) is dropped unread
+    if (r.arm == arm_ && r.generation == generation_ && generation_ != 0) out[n++] = r;
   return n;
 }
 
@@ -97,6 +99,7 @@ bool InputTrimmer::next(InputCycleStats& rec) {
 }
 
 InputTrimmer::Mean InputTrimmer::measure(double volts) {
+  if (source_.lost()) { refuse(TrimRefusal::InputLost, volts); return {}; }   // no level for a device that restarted
   if (!sink_.set(volts, cancelled_)) {
     refuse(cancelled() ? TrimRefusal::Cancelled : TrimRefusal::SinkFailed, volts);
     return {};
@@ -137,8 +140,11 @@ InputTrimmer::Mean InputTrimmer::measure(double volts) {
     if (source_.overruns() != overrunsBefore) { havePrev = false; continue; }   // a gap in the window: take it again
     const double mean = s.mean();
     const bool quiet = double(s.max - s.min) * kUntrimmedGain <= kMaxRippleVolts;
-    if (havePrev && prevQuiet && quiet && std::fabs(mean - prevMean) * kUntrimmedGain <= kStableVolts)
+    if (havePrev && prevQuiet && quiet && std::fabs(mean - prevMean) * kUntrimmedGain <= kStableVolts) {
+      // Records can still arrive after the source was lost (a restart mid-window): such a mean is not accepted.
+      if (source_.lost()) { refuse(TrimRefusal::InputLost, volts); return {}; }
       return Mean{true, 0.5 * (mean + prevMean)};
+    }
     havePrev = true;
     prevQuiet = quiet;
     prevMean = mean;
@@ -172,6 +178,7 @@ bool InputTrimmer::tick() {
   }
   publish(int(step_) + 1, volts, m.sample);
   if (++step_ < nFit + nCheck) return true;
+  if (source_.lost()) { refuse(TrimRefusal::InputLost, volts); return false; }   // the result's last chance to see it
   over_ = true;
   std::lock_guard<std::mutex> l(mutex_);
   outcome_ = work_;

@@ -10,11 +10,14 @@
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/bridge/input_trimmer.h"
 #include <dlfcn.h>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -466,8 +469,9 @@ TEST_CASE("M4: an input trim is stored in config.json per device and input, with
   b.setConfig(c);
   const StudioConfig edited = b.config();
   CHECK(findInputTrim(edited, "Clarett-UID", 2) != nullptr);
-  CHECK(b.removeInputTrim("Clarett-UID", 2));
-  CHECK_FALSE(b.removeInputTrim("Clarett-UID", 2));
+  CHECK(b.removeInputTrim("Clarett-UID", 2, error));
+  CHECK_FALSE(b.removeInputTrim("Clarett-UID", 2, error));
+  CHECK(error == "no trim stored");
   const StudioConfig removed = ConfigStore(ConfigStore::defaultDir()).load();
   CHECK(findInputTrim(removed, "Clarett-UID", 2) == nullptr);
   b.setConfig(before);
@@ -724,4 +728,317 @@ TEST_CASE("M4: a calibration's late output-hold release never shortens a trim ru
   b.fakeStop();
   b.detach(x);
   b.detach(y);
+}
+
+// ---- Fix batch B (T4-T7 reviews, Codex B gate) ----
+
+TEST_CASE("M4: the release fence counts every buffer at the device maximum: a buffer that grows cannot cut it short") {
+  // Codex B gate: started at 64 frames (device maximum 4096); the fence is posted, then the buffer grows to 4096 with
+  // no restart. Sized from the current buffer (4 x 64 + the fade) one 4096-frame cycle would complete it.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  REQUIRE(b.fakeStart(48000.0, 64, 4096));
+  CHECK(b.roundTripFrames() == 4 * 4096);
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  const uint32_t t = b.holdInput(x, 1, 1);
+  REQUIRE(t != 0);
+  cycleUntil(b, 64, [&] { return b.holdSettled(t); });
+  b.releaseInputWhenClear(x, 1);
+  b.inputSourceGone(x, 1);                        // the fence is posted at 64 frames per cycle
+  CHECK(b.inputReleasePending());
+  const uint64_t frames = cycleUntil(b, 4096, [&] { return b.serviceInputRelease(); });   // the buffer grew
+  CHECK(frames >= 4 * 4096 + 481);
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == 0);
+  b.fakeStop();
+  REQUIRE(b.fakeStart(48000.0, 512));             // no maximum reported beyond the buffer: the buffer itself
+  CHECK(b.roundTripFrames() == 4 * 512);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: an instance's own live trim run refuses its own calibration of a voice") {
+  // T6 review: granted, the trim's release would give the voice's hold back while that calibration still runs.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  const uint32_t t = b.holdInput(x, 1, 1);
+  REQUIRE(t != 0);
+  CalibrationHold holder;
+  CHECK_FALSE(b.tryBeginCalibration(x, 2, "Cal", &holder));
+  CHECK(holder.instanceId == x);
+  CHECK(holder.voice == 0);
+  CHECK(b.tryBeginCalibration(x, 0, "Trim"));     // the trim itself asking again: still its hold
+  b.releaseInputWhenClear(x, 1);
+  b.inputSourceGone(x, 1);
+  cycleUntil(b, 512, [&] { return b.serviceInputRelease(); });
+  CHECK(b.calibrating() == 0);
+  REQUIRE(b.tryBeginCalibration(x, 2, "Cal"));    // once the trim's release completed
+  CHECK(b.status().calibration->voice == 2);
+  b.endCalibration(x);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: after a restart a run's late release gives back only its own measurement hold") {
+  // T6 review: x's run 1 lost its hold to a restart; x began run 2 (the hold taken again) before run 1's late release.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  REQUIRE(b.holdInput(x, 1, 1) != 0);
+  b.restart();                                    // the fake restarts: the hold is gone, x still holds the measurement
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == x);
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));   // run 2 takes the hold
+  b.releaseInputWhenClear(x, 1);                  // run 1's late end
+  CHECK(b.calibrating() == x);                    // run 2 keeps it
+  const uint32_t t2 = b.holdInput(x, 2, 1);
+  CHECK(t2 != 0);
+  b.restart();                                    // run 2 loses its hold too
+  b.releaseInputWhenClear(x, 1);                  // run 1 once more: still not its hold
+  CHECK(b.calibrating() == x);
+  b.releaseInputWhenClear(x, 2);                  // run 2's own end gives it back
+  CHECK(b.calibrating() == 0);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: setConfig never takes the input trims from its argument; removeInputTrim reports a failed save") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  StudioConfig stale = b.config();                // a Device page's copy, read before the trim run stored its result
+  InputTrim t;
+  t.deviceUid = "Clarett-UID";
+  t.input = 3;
+  t.gain = 10.02;
+  t.offset = 0.004;
+  t.reference = "es8.out1";
+  t.date = "2026-11-02T10:00:00Z";
+  std::string error;
+  REQUIRE(b.saveInputTrim(t, error));
+  stale.trimMs = 2.5;
+  b.setConfig(stale);
+  const StudioConfig now = b.config();
+  CHECK(now.trimMs == 2.5);
+  CHECK(findInputTrim(now, "Clarett-UID", 3) != nullptr);   // the newer trim survives the stale copy
+  CHECK(findInputTrim(ConfigStore(ConfigStore::defaultDir()).load(), "Clarett-UID", 3) != nullptr);
+  const auto dir = ConfigStore::defaultDir();
+  const auto file = dir / "config.json";
+  std::filesystem::remove(file);
+  std::filesystem::create_directories(file / "blocker");   // the save fails
+  error.clear();
+  CHECK_FALSE(b.removeInputTrim("Clarett-UID", 3, error));
+  CHECK(error == "could not save config.json");
+  const StudioConfig removed = b.config();
+  CHECK(findInputTrim(removed, "Clarett-UID", 3) == nullptr);   // removed for this session all the same
+  std::filesystem::remove_all(file);
+  b.setConfig(before);
+  CHECK(findInputTrim(ConfigStore(dir).load(), "Clarett-UID", 3) == nullptr);
+}
+
+TEST_CASE("M4: a stats source keeps only its own arm's records of its own start; a stale disarm leaves a newer arm") {
+  Bridge& b = noDeviceBridge();
+  REQUIRE(b.fakeStart(48000.0, 512));
+  InputCycleStats rec[64];
+  {
+    BridgeStatsSource earlier(b, 1);
+    for (int i = 0; i < 5; ++i) REQUIRE(b.fakeCycle(512));
+  }                                               // destroyed unread: its five records stay in the ring
+  {
+    BridgeStatsSource s(b, 1);
+    for (int i = 0; i < 3; ++i) REQUIRE(b.fakeCycle(512));
+    CHECK(s.pop(rec, 64) == 3);                   // the earlier arm's backlog is dropped
+    CHECK_FALSE(s.lost());
+    for (int i = 0; i < 2; ++i) REQUIRE(b.fakeCycle(512));
+    b.fakeStop();
+    REQUIRE(b.fakeStart(48000.0, 512));           // the arm survives the restart; its records carry the new generation
+    for (int i = 0; i < 4; ++i) REQUIRE(b.fakeCycle(512));
+    CHECK(s.lost());
+    CHECK(s.pop(rec, 64) == 2);                   // the two of its own start, none of the restarted device's
+  }
+  auto older = std::make_unique<BridgeStatsSource>(b, 1);
+  BridgeStatsSource newer(b, 2);                  // a newer run's source while the older one is still alive
+  older.reset();                                  // the older run's teardown: not its arm any more
+  for (int i = 0; i < 3; ++i) REQUIRE(b.fakeCycle(512));
+  CHECK(newer.pop(rec, 64) == 3);
+  b.fakeStop();
+}
+
+TEST_CASE("M4: the latch's restart and Retry's restart end an M3 calibration and a trim run (fake client)") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  for (int path = 0; path < 2; ++path) {
+    CAPTURE(path);
+    if (path == 1) { b.setInputsEnabled(true); b.fakeRefuseInputs(true); }   // Retry: on, but started output-only
+    REQUIRE(b.fakeStart(48000.0, 512));
+    if (path == 1) {
+      CHECK_FALSE(b.status().inputsOn);
+      CHECK(b.status().inputError == "fake inputs refused");
+      b.fakeRefuseInputs(false);
+    }
+    // An M3 calibration: its voice output held and settled.
+    REQUIRE(b.tryBeginCalibration(x, 1, "Cal"));
+    const uint32_t out = b.setOutputHeld(3, true);
+    cycleUntil(b, 512, [&] { return b.holdSettled(out); });
+    const uint32_t g0 = b.generation();
+    CHECK((path == 0 ? b.setInputsEnabled(true) : b.retryInputs()));
+    CHECK(b.generation() != g0);                  // the new generation ends the instance's run (the plug-in's rule)
+    CHECK(b.status().inputsOn);
+    CHECK(b.outputHeld() == 0);
+    for (int i = 0; i < 4; ++i) REQUIRE(b.fakeCycle(512));
+    CHECK_FALSE(b.holdSettled(out));              // its old ticket can never report a settled hold again
+    b.endCalibration(x);
+    // A trim run: the input held, its stream armed.
+    REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+    const uint32_t in = b.holdInput(x, 5, 1);
+    REQUIRE(in != 0);
+    cycleUntil(b, 512, [&] { return b.holdSettled(in); });
+    auto src = std::make_unique<BridgeStatsSource>(b, 1);
+    const uint32_t g1 = b.generation();
+    if (path == 0) {
+      CHECK(b.setInputsEnabled(false));           // the Device page's switch: a restart without inputs
+    } else {
+      b.fakeRefuseInputs(true);
+      b.restart();                                // output-only again, then Retry
+      b.fakeRefuseInputs(false);
+      CHECK(b.retryInputs());
+    }
+    CHECK(b.generation() != g1);
+    CHECK(src->lost());                           // the trimmer refuses InputLost
+    CHECK(b.inputHeld() == 0);
+    CHECK_FALSE(b.inputReleasePending());         // the stop discarded the hold; nothing for the bridge to fence
+    for (int i = 0; i < 4; ++i) REQUIRE(b.fakeCycle(512));
+    CHECK_FALSE(b.holdSettled(in));
+    src.reset();
+    b.releaseInputWhenClear(x, 5);                // the run's end: the measurement hold goes back
+    CHECK(b.calibrating() == 0);
+    b.fakeStop();
+    b.setInputsEnabled(false);
+  }
+  b.detach(x);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: stored trims apply on the running device, across a restart, and go with removeInputTrim") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const uint32_t a = b.attach();
+  b.requestHardware(a);                           // wanted: a restart starts the fake again
+  b.setInputsEnabled(true);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  CHECK(b.status().inputsOn);
+  CHECK(b.deviceUid() == "fake-device");
+  const std::array<float, 4> raw{{0.2f, 0.2f, 0.2f, 0.2f}};
+  REQUIRE(b.fakeCycle(512, &raw));
+  InputsSnapshot s;
+  REQUIRE(b.readInputs(s));
+  CHECK(s.in[1].delivered);
+  CHECK_FALSE(s.in[1].trimmed);
+  CHECK(s.in[1].volts == doctest::Approx(2.0));   // untrimmed: 10 V per full scale
+  InputTrim t;
+  t.deviceUid = "fake-device";
+  t.input = 2;
+  t.gain = 10.5;
+  t.offset = 0.1;
+  t.reference = "es8.out1";
+  t.date = "2026-11-02T10:00:00Z";
+  std::string error;
+  REQUIRE(b.saveInputTrim(t, error));
+  InputTrim other = t;
+  other.deviceUid = "another-device";
+  other.input = 1;
+  REQUIRE(b.saveInputTrim(other, error));          // another device's trim: not applied here
+  REQUIRE(b.fakeCycle(512, &raw));
+  REQUIRE(b.readInputs(s));
+  CHECK(s.in[1].trimmed);
+  CHECK(s.in[1].volts == doctest::Approx(10.5 * 0.2 + 0.1));
+  CHECK_FALSE(s.in[0].trimmed);
+  CHECK(s.in[0].volts == doctest::Approx(2.0));
+  b.restart();                                    // the start applies the device's stored trims before its first cycle
+  REQUIRE(b.fakeCycle(512, &raw));
+  REQUIRE(b.readInputs(s));
+  CHECK(s.in[1].trimmed);
+  CHECK(s.in[1].volts == doctest::Approx(2.2));
+  REQUIRE(b.removeInputTrim("fake-device", 2, error));
+  REQUIRE(b.fakeCycle(512, &raw));
+  REQUIRE(b.readInputs(s));
+  CHECK_FALSE(s.in[1].trimmed);
+  CHECK(s.in[1].volts == doctest::Approx(2.0));
+  REQUIRE(b.removeInputTrim("another-device", 1, error));
+  b.fakeStop();
+  b.detach(a);
+  CHECK_FALSE(b.inputsEnabled());
+  b.setConfig(before);
+}
+
+TEST_CASE("M4: generation 0 while running (a rewind): no new hold, the release waits for the restart, which discards it") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t y = b.attach();
+  b.requestHardware(y);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  const uint32_t t = b.holdInput(x, 3, 1);
+  REQUIRE(t != 0);
+  cycleUntil(b, 512, [&] { return b.holdSettled(t); });
+  b.releaseInputWhenClear(x, 3);                  // the reference still drives its output: pending
+  REQUIRE(b.fakeRewind());
+  const BridgeStatus s = b.status();
+  CHECK(s.generation == 0);                       // running, but the io thread closed the epoch
+  CHECK(s.restartRequested);
+  CHECK(b.holdInput(x, 4, 2) == 0);               // no hold under a closed epoch
+  CHECK_FALSE(b.serviceInputRelease());           // kept: the restart decides
+  CHECK(b.inputReleasePending());
+  CHECK(b.calibrating() == x);
+  CHECK(b.serviceRestart());                      // stop (discards the release, gives the hold back), start
+  CHECK(b.generation() != 0);
+  CHECK_FALSE(b.inputReleasePending());
+  CHECK(b.calibrating() == 0);
+  CHECK(b.inputHeld() == 0);
+  CHECK_FALSE(b.status().restartRequested);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(y);
+}
+
+TEST_CASE("M4: detaching an instance whose trim run is live hands its release to the bridge, completed by the io thread's cycles") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Trim"));
+  const uint32_t t = b.holdInput(x, 8, 4);
+  REQUIRE(t != 0);
+  cycleUntil(b, 512, [&] { return b.holdSettled(t); });
+  {
+    FakeIoThread io(b, 512);                      // the device keeps running: the retirement is acknowledged at once
+    b.detach(x);                                  // the run never ended itself
+    CHECK(b.inputReleasePending());               // the source is gone (retired), the fence posted
+    CHECK(b.calibrating() == x);                  // the measurement hold stays until the release completes
+    CHECK(b.inputHeld() == 0b1000);
+    CalibrationHold holder;
+    CHECK_FALSE(b.tryBeginCalibration(keep, 0, "Next", &holder));
+    CHECK(holder.instanceId == x);
+    CHECK(b.waitInputRelease(std::chrono::milliseconds(5000)));
+  }
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == 0);
+  b.releaseInputWhenClear(x, 8);                  // a late call from the gone instance touches nothing
+  CHECK(b.calibrating() == 0);
+  b.fakeStop();
+  b.detach(keep);
 }

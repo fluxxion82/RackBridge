@@ -23,12 +23,15 @@ public:
   double latencySeconds() const override { return latency; }
   size_t pop(InputCycleStats* out, size_t max) override {
     render();
+    if (burst > 0 && records_.size() - next_ < size_t(burst)) return 0;   // records arrive in bursts
     size_t n = 0;
     while (n < max && next_ < records_.size()) out[n++] = records_[next_++];
     return n;
   }
   uint32_t overruns() const override { return overruns_; }
-  bool lost() const override { return lostAfter >= 0.0 && clock_.now() >= lostAfter; }
+  bool lost() const override {
+    return (lostAfter >= 0.0 && clock_.now() >= lostAfter) || (lostAfterRecords >= 0 && next_ >= size_t(lostAfterRecords));
+  }
 
   double rate{48000.0};
   double latency{0.004};         // what the source reports
@@ -39,6 +42,8 @@ public:
   double bendFrom{1e9}, bendTo{1e9}, bendVolts{0.0};   // a nonlinearity: + bendVolts while V is in [from, to]
   bool patched{true};            // false: the input reads noise only
   double lostAfter{-1.0};
+  int lostAfterRecords{-1};      // lost once this many records were popped (a restart inside a burst)
+  int burst{0};                  // > 0: pop() returns nothing until this many records are waiting
   double undeliveredFrom{-1.0}, undeliveredTo{-1.0};
   double stallAfter{-1.0};
   double dropAt{-1.0};           // one cycle starting at or after this time is dropped (an overrun)
@@ -242,4 +247,44 @@ TEST_CASE("input trimmer: the calibration worker runs it to its result") {
   worker.stop();
   CHECK(rig->trim.progress().phase == TrimPhase::Result);
   CHECK(std::string(trimPhaseName(rig->trim.progress().phase)) == "result");
+}
+
+TEST_CASE("input trimmer: a source lost while its records still arrive never yields a result (batch B, rev7)") {
+  // The device restarts during the last window: records keep coming (another start's), the window completes.
+  auto clean = std::make_unique<Rig>();
+  clean->run();
+  REQUIRE(clean->trim.progress().phase == TrimPhase::Result);
+  const double end = clean->clock.now();
+  int results = 0, runs = 0;
+  for (double back = 0.0005; back < 0.4; back += 0.004) {
+    auto rig = std::make_unique<Rig>();
+    rig->loop.lostAfter = end - back;
+    rig->run();
+    ++runs;
+    const TrimProgress p = rig->trim.progress();
+    if (p.phase == TrimPhase::Result) ++results;
+    else CHECK(p.refusal == TrimRefusal::InputLost);
+  }
+  CHECK(runs > 50);
+  CHECK(results == 0);
+  // Lost between two steps: the next level is never sent.
+  auto between = std::make_unique<Rig>();
+  std::string err;
+  REQUIRE(between->trim.start(err));
+  REQUIRE(between->trim.tick());                  // step 1 measured
+  between->loop.lostAfter = 0.0;
+  const size_t levels = between->sink.levels.size();
+  CHECK_FALSE(between->trim.tick());
+  CHECK(between->sink.levels.size() == levels);
+  CHECK(between->trim.progress().refusal == TrimRefusal::InputLost);
+  // Lost inside the burst that completes a step's second window: the step's mean is refused at once (no poll in
+  // between would notice), at that step's own volts. Records 0..14 settle, 15..24 and 25..34 are the two windows;
+  // bursts of 16 deliver 32..47 together, and lost() turns true with them.
+  auto burst = std::make_unique<Rig>();
+  burst->loop.burst = 16;
+  burst->loop.lostAfterRecords = 33;
+  burst->run();
+  CHECK(burst->trim.progress().refusal == TrimRefusal::InputLost);
+  CHECK(burst->trim.progress().refusedAtVolts == -4.0);
+  CHECK(burst->sink.levels.size() == 1);
 }

@@ -133,7 +133,9 @@ public:
   uint32_t calibrationInvalidations(uint32_t id) const { return io_.calibrationInvalidations(id); }
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
-  void setConfig(const StudioConfig& c);    // save (a failed save keeps the new settings for this session); stop; remap; start
+  // Save (a failed save keeps the new settings for this session); stop; remap; start. The input trims are not taken
+  // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim.
+  void setConfig(const StudioConfig& c);
   void restart();                           // stop; start on the configured device
   // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
   // requested a restart (status().restartRequested, after a sample-time rewind) it does what restart() does and
@@ -149,8 +151,9 @@ public:
   // another instance holds it (`holder`, if given, says who) or when id is not attached; the holder asking again gets
   // true and its hold updated. detach() gives back a hold its instance still has, unless a trim run's input release
   // is still pending (below: the bridge keeps the hold until that cleanup completes; meanwhile every caller, the
-  // holder's own instance included, is refused with the holder). endCalibration() of an id that holds nothing does
-  // nothing.
+  // holder's own instance included, is refused with the holder). While the holder's own trim run holds its input, the
+  // holder asking for a voice (voice >= 1: an M3 calibration) is refused too: the trim's release would give that hold
+  // back. endCalibration() of an id that holds nothing does nothing.
   bool tryBeginCalibration(uint32_t id, int voice, const std::string& label, CalibrationHold* holder = nullptr);
   void endCalibration(uint32_t id);
   uint32_t calibrating() const;             // the holder's id, or 0
@@ -187,8 +190,10 @@ public:
   // running one, the io thread applies it from its next cycle. False with `error`: refused ("trim out of bounds": an
   // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), or kept for this session only
   // ("could not save config.json"; then it applies all the same). removeInputTrim: the input reads untrimmed again.
+  // removeInputTrim: false with `error` "no trim stored" (nothing changed) or "could not save config.json" (removed for
+  // this session, the input untrimmed all the same).
   bool saveInputTrim(const InputTrim& t, std::string& error);
-  bool removeInputTrim(const std::string& deviceUid, int input);
+  bool removeInputTrim(const std::string& deviceUid, int input, std::string& error);
   std::string deviceUid() const;            // the running device's UID, "" while stopped
   // Main. The instance's route bank (IoCore::publishRoutes): Busy while the previous one is in flight (retry from
   // OnIdle), Stale when the bank's generation is not the running one's. Under the mutex: another instance's off-main
@@ -207,8 +212,10 @@ public:
   uint8_t inputHeld() const { return io_.inputHeld(); }
   uint8_t outputHeld() const { return io_.outputHeld(); }
   // Main. The round trip from an ES-8 output's level to the io cycle that reads it back on an input, in device frames:
-  // (output side + input side, as outputLatencySeconds() and inputLatencySeconds() count them) plus one buffer; 0
-  // while stopped. Never capped.
+  // (output side + input side, as outputLatencySeconds() and inputLatencySeconds() count them) plus one buffer, with
+  // every buffer term at the device's maximum buffer size (DeviceTiming::maxBufferFrames; unknown:
+  // BlockProducer::kFallbackMaxFrames), never the current one; 0 while stopped. Never capped. Why the maximum: see
+  // roundTripFramesLocked() in bridge.mm (Codex B gate: a buffer-size change during the release fence).
   uint64_t roundTripFrames() const;
 
   // ---- M4, a trim run's input hold, owned by identity (design §7 step 6, §13; Codex rounds 1 and 2) ----
@@ -221,7 +228,11 @@ public:
   // for a zombie: IoCore::retirementAcknowledged), and (2) a fence of roundTripFrames() (posted as several when longer
   // than IoCore::kMaxFenceFrames) settled: no route reads the reference's last level. Every step checks the identity;
   // a confirmed stop (reclaim: every hold already cleared) or a generation change discards the cleanup without touching
-  // anything newer, and gives the measurement hold back. Nothing releases on a timeout.
+  // anything newer, and gives the measurement hold back. Nothing releases on a timeout. After such a discard of a live
+  // run, its late releaseInputWhenClear(id, run) gives the measurement hold back only when `run` is the run that last
+  // called holdInput() under that hold (a holdInput() refused for "not running" counts): a newer run of the same
+  // instance that took the hold again (tryBeginCalibration) keeps it. A run that never called holdInput() gives the
+  // hold back with endCalibration().
   //  - serviceInputRelease(): one step (main: every instance's OnIdle; also inside tryBeginCalibration and detach);
   //    true when nothing is pending.
   //  - waitInputRelease(timeout): the destructor's bounded wait (1 ms polls, the mutex not held while sleeping): true
@@ -234,14 +245,23 @@ public:
   bool inputReleasePending() const;
 
   // ---- Tests only (RACKBRIDGE_NO_DEVICE): a device-free fake client ----
-  // fakeStart(rate, frames): a start without a device (io_.prepare, a new generation published; instances may publish
-  // banks). fakeCycle(frames): the fake IOProc, one IoCore::render with no inputs, from the caller's thread; false
-  // (nothing rendered) once stopped. Every stop path (stopLocked) first waits for a fake cycle in flight and stops
-  // further ones (the device stop's happens-before edge), then reclaims, as with the real client. fakeStop(): stop.
-  bool fakeStart(double rate, uint32_t bufferFrames);
-  bool fakeCycle(int frames);
+  // fakeStart(rate, frames, maxFrames): a start without a device (io_.prepare, a new generation published; instances may
+  // publish banks), device "fake-device" (its stored trims applied), maximum buffer size max(maxFrames, frames). Until
+  // fakeStop() every start the bridge makes (setInputsEnabled, retryInputs, restart, serviceRestart, setConfig, a
+  // requestHardware) starts the fake again, with the inputs on while the latch is on, unless fakeRefuseInputs(true) (then
+  // output-only, inputError "fake inputs refused"). fakeCycle(frames, raw): the fake IOProc, one IoCore::render from
+  // the caller's thread, frames up to the maximum; raw (optional): each ES-8 input's raw sample for every frame, NaN
+  // for one not delivered, read only while the fake's inputs are on; false (nothing rendered) once stopped.
+  // fakeRewind(): one valid cycle, then one whose sample time went backwards (the io thread closes the epoch). Every
+  // stop path (stopLocked) first waits for a fake cycle in flight and stops further ones (the device stop's
+  // happens-before edge), then reclaims, as with the real client. fakeStop(): stop, and the fake mode ends.
+  bool fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames = 0);
+  bool fakeCycle(int frames, const std::array<float, InputBlock::kInputs>* raw = nullptr);
+  bool fakeRewind();
   void fakeStop();
+  void fakeRefuseInputs(bool refuse);
   uint32_t armTrimStats(int input) { return io_.armTrimStats(input); }
+  bool disarmTrimStats(uint32_t arm) { return io_.disarmTrimStats(arm); }   // IoCore::disarmTrimStats
   TrimStatsRing& trimStats() { return io_.trimStats(); }
   uint32_t trimStatsOverruns() const { return io_.counters().trimStatsOverruns; }
 
@@ -303,6 +323,8 @@ private:
   void applyReservationsLocked();
   void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
   bool runningLocked() const;               // the client runs, or the fake does
+  bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
+  void fakeStartLocked();                   // tests: the fake device's start (fakeStart's parameters)
   DeviceTiming timingLocked() const;        // the client's, or the fake's (frames, rate, no latency)
   uint64_t roundTripFramesLocked() const;
   bool serviceInputReleaseLocked();         // one step of the input release (above); true when nothing is pending
@@ -343,11 +365,20 @@ private:
     uint32_t fence{0};
   };
   std::optional<InputHold> inputHold_;
+  // The run that last called holdInput() under the current measurement hold (voice 0); reset when tryBeginCalibration()
+  // grants the hold (under mutex_). releaseInputWhenClear() with no hold on record gives the measurement hold back only
+  // for this run.
+  std::optional<uint64_t> measurementRun_;
   // Tests only: the fake client (fakeStart). fakeRunning_ is written under both mutex_ and fakeIo_, read under either.
   std::mutex fakeIo_;
   bool fakeRunning_{false};
+  bool fakeMode_{false};                    // under mutex_: between fakeStart() and fakeStop(), startLocked() starts the fake
+  bool fakeRefuseInputs_{false};            // under mutex_
+  bool fakeInputsOn_{false};                // written under both mutexes like fakeRunning_
   uint32_t fakeGeneration_{0x40000000};
   uint32_t fakeFrames_{0};
+  uint32_t fakeMaxFrames_{0};
+  std::array<std::vector<float>, InputBlock::kInputs> fakeIn_;
   double fakeRate_{0.0};
   int64_t fakeSample_{0};
   std::vector<std::vector<float>> fakeBuf_;

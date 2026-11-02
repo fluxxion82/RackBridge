@@ -21,7 +21,9 @@
 // After the fit steps: fitInputTrim(), refused NoSignal when it refuses. After each check: its residual; beyond
 // kTrimMaxResidualVolts it refuses CheckFailed, naming that check's volts. Then Result.
 // Ends early: cancel (Cancelled), the source lost or no record for kStallSeconds (InputLost), a refused level
-// (SinkFailed). After the end tick() returns false and makes no sink call.
+// (SinkFailed). lost() is also checked before every level and before a stable mean or the result is accepted, so a
+// restart while records still arrive never yields a step or a result (batch B, rev7). After the end tick() returns
+// false and makes no sink call.
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -46,13 +48,16 @@ public:
   virtual double sampleRate() const = 0;      // the device's; 0 while stopped
   virtual double latencySeconds() const = 0;  // input side: a voltage at the jack to the cycle that delivers it
   virtual size_t pop(InputCycleStats* out, size_t max) = 0;   // this run's records, in order
-  virtual uint32_t overruns() const = 0;      // records dropped so far (the ring was full), monotonic
+  virtual uint32_t overruns() const = 0;      // records dropped so far (the ring was full); never decreases within one
+                                              // generation (the io core resets it at a device start, when lost() reads true)
   virtual bool lost() const = 0;              // the device stopped or restarted since the run began
 };
 
 // The bridge's stream (Bridge::armTrimStats): main constructs it, which arms the input, and destroys it after the
-// worker stopped, which disarms. pop() drops records of another arm unread. Rate and latency as main read them at
-// construction; lost() compares the generation (lock-free) with the one at construction.
+// worker stopped, which disarms only while its arm is still the current one (Bridge::disarmTrimStats: a newer source's
+// arm stays). pop() drops records of another arm or of another generation (an arm survives a restart) unread. Rate
+// and latency as main read them at construction; lost() compares the generation (lock-free) with the one at
+// construction.
 class BridgeStatsSource final : public InputStatsSource {
 public:
   BridgeStatsSource(Bridge& bridge, int input);

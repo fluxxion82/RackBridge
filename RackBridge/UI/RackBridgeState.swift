@@ -189,6 +189,17 @@ final class RackBridgeState: ObservableObject {
   func closeCalibration() { update { $0.closeCalibration(now: now()) } }
   func selectCalibration(_ name: String?) { update { $0.selectCalibration(name, now: now()) } }
 
+  // M4
+  func addRoute(_ f: RouteFields) { update { $0.addRoute(f, now: now()) } }
+  func editRoute(id: Int, _ f: RouteFields) { update { $0.editRoute(id: id, f, now: now()) } }
+  func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
+  func setMixerOutput(out: Int, on: Bool) { update { $0.setMixerOutput(out: out, on: on, now: now()) } }
+  func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
+  func requestInputs() { update { $0.requestInputs(now: now()) } }
+  func startInputTrim(input: Int, reference: Int) { update { $0.startInputTrim(input: input, reference: reference, now: now()) } }
+  func cancelInputTrim() { update { $0.cancelInputTrim(now: now()) } }
+  func closeInputTrim() { update { $0.closeInputTrim(now: now()) } }
+
   /// Runs one event on a copy of the core, stores it (only when it changed), then carries out the effects in
   /// order. Storing first matters: a sent command's answering snapshot re-enters `applySnapshot` inside `perform`.
   private func update(_ event: (inout EditorCore) -> [EditorCore.Effect]) {

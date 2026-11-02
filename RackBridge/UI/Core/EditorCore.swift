@@ -319,6 +319,98 @@ struct EditorCore: Equatable {
     return send(.selectCalibration(name), now: now)
   }
 
+  // MARK: - Routes and inputs (M4)
+
+  /// Adds a route; nothing without a snapshot, without a source, destination and index, for a destination the active
+  /// role does not offer (`RouteText.destinations`), or past the plug-in's counts (8 per Voice or CV, 4 per Mixer output).
+  mutating func addRoute(_ f: RouteFields, now: Date) -> [Effect] {
+    guard let s = snapshot, let source = f.source, (1...RouteLimits.inputs).contains(source), let dest = f.dest,
+          let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)) else { return [] }
+    let routes = RouteText.routes(s)
+    if dest == "mixer" {
+      if routes.filter({ $0.index == index }).count >= RouteLimits.perMixerOutput { return [] }
+    } else if routes.count >= RouteLimits.perInstance {
+      return []
+    }
+    return send(.addRoute(f), now: now)
+  }
+
+  /// Edits route `id` of the active role: only the fields that differ from the snapshot's (numbers clamped as the
+  /// plug-in does, compared at the float precision it keeps them in) are sent; nothing when none do, for an unknown
+  /// id, or for a destination the role does not offer.
+  mutating func editRoute(id: Int, _ f: RouteFields, now: Date) -> [Effect] {
+    guard let s = snapshot, let r = RouteText.routes(s).first(where: { $0.id == id }) else { return [] }
+    let same = { (a: Double, b: Double) in Float(a) == Float(b) }
+    var c = RouteFields()
+    if let v = f.source, v != r.input {
+      guard (1...RouteLimits.inputs).contains(v) else { return [] }
+      c.source = v
+    }
+    let dest = f.dest ?? r.dest
+    let index = f.index ?? r.index
+    if dest != r.dest || index != r.index {
+      guard RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)) else { return [] }
+      if dest != r.dest { c.dest = dest }
+      if index != r.index { c.index = index }
+    }
+    if let v = f.mode, v != r.mode { c.mode = v }
+    if let v = f.quantize, v != r.quantize { c.quantize = v }
+    if let v = f.on, v != r.on { c.on = v }
+    if let v = f.amount.map(RouteUnit.clampedAmount), !same(v, r.amount) { c.amount = v }
+    let unit = RouteUnit.of(dest: dest, mode: c.mode ?? r.mode)
+    if let v = f.offset.map(unit.clampedOffset), !same(v, r.offset) { c.offset = v }
+    if let v = f.slewMs.map(RouteUnit.clampedSlew), !same(v, r.slewMs) { c.slewMs = v }
+    if c.isEmpty { return [] }
+    return send(.editRoute(id: id, c), now: now)
+  }
+
+  /// Removes route `id` of the active role; nothing for an unknown id.
+  mutating func removeRoute(id: Int, now: Date) -> [Effect] {
+    guard let s = snapshot, RouteText.routes(s).contains(where: { $0.id == id }) else { return [] }
+    return send(.removeRoute(id: id), now: now)
+  }
+
+  /// Claims or releases a Mixer output; nothing when the state already says so, or for out 7 while the ES-5 is on.
+  mutating func setMixerOutput(out: Int, on: Bool, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...8).contains(out), s.instance.mixer.outputs.contains(out) != on else { return [] }
+    if on, s.config.es5Enabled, out == PortRef.es5DataPort.index { return [] }
+    return send(.setMixerOutput(out: out, on: on), now: now)
+  }
+
+  /// The Device page's switch; nothing when it already reads `on`.
+  mutating func setInputsAllowed(_ on: Bool, now: Date) -> [Effect] {
+    guard let s = snapshot, s.inputs.allowed != on else { return [] }
+    return send(.setInputs(on), now: now)
+  }
+
+  /// Retry or Turn on (`InputsModel.retry`, `.turnOn`), by the buttons' own rule (`InputsModel.requestEligible`):
+  /// nothing while the switch is off (the plug-in refuses), while the prompt is up, or when the inputs are read.
+  mutating func requestInputs(now: Date) -> [Effect] {
+    guard let s = snapshot, InputsModel.requestEligible(s) else { return [] }
+    return send(.requestInputs, now: now)
+  }
+
+  /// Starts a trim run; nothing while `TrimPanelModel.refusal` says why not, or for an input or output out of range.
+  mutating func startInputTrim(input: Int, reference: Int, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...4).contains(input), (1...8).contains(reference),
+          TrimPanelModel.refusal(s, input: input, reference: reference) == nil else { return [] }
+    return send(.startInputTrim(input: input, reference: reference), now: now)
+  }
+
+  /// Cancels a running trim; nothing unless one runs (waiting or measuring).
+  mutating func cancelInputTrim(now: Date) -> [Effect] {
+    guard let s = snapshot, [.waiting, .measuring].contains(s.trim.phase) else { return [] }
+    return send(.cancelInputTrim, now: now)
+  }
+
+  /// Ends any trim run and clears its lines (leaving the Calibrate page); nothing while none is shown. Cleanup, so it
+  /// goes out while busy too, like closeCalibration.
+  mutating func closeInputTrim(now: Date) -> [Effect] {
+    guard let s = snapshot, s.trim.input != nil else { return [] }
+    if busy != nil { return [.send(.closeInputTrim)] }
+    return send(.closeInputTrim, now: now)
+  }
+
   /// Clears the label draft and returns the `setLabel` it calls for, if any.
   private mutating func takeLabelDraft() -> [Effect] {
     guard let draft = labelDraft else { return [] }

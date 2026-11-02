@@ -43,6 +43,24 @@ enum EditorCommand: Equatable {
   case closeCalibration
   /// The library table whose curve the Calibrate page shows; nil shows none.
   case selectCalibration(String?)
+  /// M4: a route on the active role (source, dest and index required; the plug-in fills the rest with its defaults).
+  case addRoute(RouteFields)
+  /// Only the fields that change; switching a route off or on is an edit of `on`.
+  case editRoute(id: Int, RouteFields)
+  /// A removed route's contribution leaves at once (switch it off first for the 10 ms fade).
+  case removeRoute(id: Int)
+  /// Claims (on) or releases ES-8 out `out` for the Mixer; off removes the routes onto it.
+  case setMixerOutput(out: Int, on: Bool)
+  /// The Device page's inputs switch (saved in config.json; off restarts the audio when the inputs are being read).
+  case setInputs(Bool)
+  /// Retry after the microphone was refused, or turn the inputs on before any route reads one.
+  case requestInputs
+  /// The loopback trim: `reference` (ES-8 out 1–8, DMM-trimmed) patched into ES-8 in `input` (1–4).
+  case startInputTrim(input: Int, reference: Int)
+  /// Ends a running trim (shown as cancelled).
+  case cancelInputTrim
+  /// Ends any trim run and clears what it showed (leaving the Calibrate page).
+  case closeInputTrim
 
   var name: String {
     switch self {
@@ -68,6 +86,15 @@ enum EditorCommand: Equatable {
     case .saveCalibration: return "saveCalibration"
     case .closeCalibration: return "closeCalibration"
     case .selectCalibration: return "selectCalibration"
+    case .addRoute: return "addRoute"
+    case .editRoute: return "editRoute"
+    case .removeRoute: return "removeRoute"
+    case .setMixerOutput: return "setMixerOutput"
+    case .setInputs: return "setInputs"
+    case .requestInputs: return "requestInputs"
+    case .startInputTrim: return "startInputTrim"
+    case .cancelInputTrim: return "cancelInputTrim"
+    case .closeInputTrim: return "closeInputTrim"
     }
   }
 
@@ -75,10 +102,12 @@ enum EditorCommand: Equatable {
   /// the editor shows a busy state until the snapshot that follows it.
   var restartsAudio: Bool {
     switch self {
-    case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim: return true
+    // setInputs: off restarts a device that reads the inputs; on saves the config (the plug-in blocks either way).
+    case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim, .setInputs: return true
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
-         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration: return false
+         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
+         .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim: return false
     }
   }
 
@@ -90,9 +119,11 @@ enum EditorCommand: Equatable {
     case .setEs5(let on): return on ? "Enabling the ES-5…" : "Disabling the ES-5…"
     case .restart: return "Restarting audio…"
     case .setOutputTrim: return "Applying the output trim…"
+    case .setInputs(let on): return on ? "Switching the inputs on…" : "Switching the inputs off…"
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
-         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration: return ""
+         .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
+         .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim: return ""
     }
   }
 
@@ -148,6 +179,19 @@ enum EditorCommand: Equatable {
       o["use"] = use
       if let name { o["name"] = name }
     case .selectCalibration(let name): o["name"] = name.map { $0 as Any } ?? NSNull()
+    case .addRoute(let f): f.write(into: &o)
+    case .editRoute(let id, let f):
+      o["id"] = id
+      f.write(into: &o)
+    case .removeRoute(let id): o["id"] = id
+    case .setMixerOutput(let out, let on):
+      o["out"] = out
+      o["on"] = on
+    case .setInputs(let on): o["enabled"] = on
+    case .requestInputs, .cancelInputTrim, .closeInputTrim: break
+    case .startInputTrim(let input, let reference):
+      o["input"] = input
+      o["reference"] = reference
     }
     return o
   }
@@ -155,6 +199,38 @@ enum EditorCommand: Equatable {
   /// UTF-8 JSON with sorted keys.
   var payload: Data {
     (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+  }
+}
+
+/// A route's fields as `addRoute` and `editRoute` carry them (route_commands.h `RouteFields`): each one optional, only
+/// the ones set are sent. A non-finite number is left out (the plug-in refuses it, and JSONSerialization raises on NaN).
+struct RouteFields: Equatable {
+  /// ES-8 input 1...4.
+  var source: Int? = nil
+  /// "pitch", "fine", "cvLevel" or "mixer".
+  var dest: String? = nil
+  /// Voice 0...4 (0 = all voices), CV slot 1...8, ES-8 out 1...8.
+  var index: Int? = nil
+  /// "calibrated" or "raw".
+  var mode: String? = nil
+  var quantize: Bool? = nil
+  var on: Bool? = nil
+  var amount: Double? = nil
+  var offset: Double? = nil
+  var slewMs: Double? = nil
+
+  var isEmpty: Bool { self == RouteFields() }
+
+  func write(into o: inout [String: Any]) {
+    if let source { o["source"] = source }
+    if let dest { o["dest"] = dest }
+    if let index { o["index"] = index }
+    if let mode { o["mode"] = mode }
+    if let quantize { o["quantize"] = quantize }
+    if let on { o["on"] = on }
+    if let amount, amount.isFinite { o["amount"] = amount }
+    if let offset, offset.isFinite { o["offset"] = offset }
+    if let slewMs, slewMs.isFinite { o["slewMs"] = slewMs }
   }
 }
 

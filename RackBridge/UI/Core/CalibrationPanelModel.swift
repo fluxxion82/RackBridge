@@ -182,7 +182,10 @@ enum CalibrationText {
   }
 
   /// "voice 2 of 'Bass' is calibrating" (the plug-in's own wording, calibration_commands.h).
-  static func holder(_ h: CalibrationHolder) -> String { "voice \(h.voice) of '\(h.label)' is calibrating" }
+  /// calibration_commands.h `holderText`: voice 0 is an input trim run (M4).
+  static func holder(_ h: CalibrationHolder) -> String {
+    h.voice == 0 ? "'\(h.label)' is trimming an input" : "voice \(h.voice) of '\(h.label)' is calibrating"
+  }
 
   /// The result's summary (design §6): "Calibrated notes 12–120 (C0–C9), worst residual 1.8 cents, drift 2 cents,
   /// 2 notes absent (octave jump at +6.92 V)"; the absent clause lists at most three, then "…".
@@ -270,7 +273,8 @@ enum VoiceCalibration {
     }
     let c = s.calibration
     if let v = c.voice, [.scout, .fine].contains(c.phase) { return off("voice \(v) is calibrating") }
-    if let h = c.holder, h.instanceId != s.instanceId { return off(CalibrationText.holder(h)) }
+    // M4: this instance's own input trim run holds the process too (voice 0): the plug-in refuses it (openRefusal).
+    if let h = c.holder, h.instanceId != s.instanceId || h.voice == 0 { return off(CalibrationText.holder(h)) }
     return Button(enabled: true, caption: nil)
   }
 

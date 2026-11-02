@@ -53,6 +53,36 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.selectCalibration(nil)), #"{"cmd":"selectCalibration","name":null,"schema":1}"#)
   }
 
+  /// M4: the route, Mixer, inputs and trim commands as `RackBridge::HandleCommand` (route_commands.h) reads them.
+  func testM4Payloads() {
+    XCTAssertEqual(text(.addRoute(RouteFields(source: 2, dest: "pitch", index: 0))),
+                   #"{"cmd":"addRoute","dest":"pitch","index":0,"schema":1,"source":2}"#)
+    XCTAssertEqual(text(.addRoute(RouteFields(source: 1, dest: "pitch", index: 1, mode: "raw", quantize: false, on: false,
+                                              amount: -0.5, offset: 1.25, slewMs: 40))),
+                   #"{"amount":-0.5,"cmd":"addRoute","dest":"pitch","index":1,"mode":"raw","offset":1.25,"on":false,"quantize":false,"schema":1,"slewMs":40,"source":1}"#)
+    XCTAssertEqual(text(.editRoute(id: 7, RouteFields(on: true))), #"{"cmd":"editRoute","id":7,"on":true,"schema":1}"#)
+    XCTAssertEqual(text(.editRoute(id: 7, RouteFields(amount: .nan, offset: .infinity))),
+                   #"{"cmd":"editRoute","id":7,"schema":1}"#, "a non-finite number is left out")
+    XCTAssertEqual(text(.removeRoute(id: 3)), #"{"cmd":"removeRoute","id":3,"schema":1}"#)
+    XCTAssertEqual(text(.setMixerOutput(out: 6, on: true)), #"{"cmd":"setMixerOutput","on":true,"out":6,"schema":1}"#)
+    XCTAssertEqual(text(.setInputs(false)), #"{"cmd":"setInputs","enabled":false,"schema":1}"#)
+    XCTAssertEqual(text(.requestInputs), #"{"cmd":"requestInputs","schema":1}"#)
+    XCTAssertEqual(text(.startInputTrim(input: 1, reference: 2)), #"{"cmd":"startInputTrim","input":1,"reference":2,"schema":1}"#)
+    XCTAssertEqual(text(.cancelInputTrim), #"{"cmd":"cancelInputTrim","schema":1}"#)
+    XCTAssertEqual(text(.closeInputTrim), #"{"cmd":"closeInputTrim","schema":1}"#)
+    XCTAssertTrue(EditorCommand.setInputs(false).restartsAudio)
+    XCTAssertEqual(EditorCommand.setInputs(false).busyText, "Switching the inputs off…")
+    XCTAssertEqual(EditorCommand.setInputs(true).busyText, "Switching the inputs on…")
+    for cmd: EditorCommand in [.addRoute(RouteFields()), .editRoute(id: 1, RouteFields()), .removeRoute(id: 1),
+                               .setMixerOutput(out: 1, on: true), .requestInputs, .startInputTrim(input: 1, reference: 2),
+                               .cancelInputTrim, .closeInputTrim] {
+      XCTAssertFalse(cmd.restartsAudio, cmd.name)
+      XCTAssertEqual(cmd.busyText, "", cmd.name)
+    }
+    XCTAssertTrue(RouteFields().isEmpty)
+    XCTAssertTrue(Choices.roles.contains(Choice(id: "mixer", title: "Mixer")))
+  }
+
   func testWhichCommandsRestartAudio() {
     XCTAssertTrue(EditorCommand.setDevice("x").restartsAudio)
     XCTAssertTrue(EditorCommand.setTrimMs(0).restartsAudio)

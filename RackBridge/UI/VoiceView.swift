@@ -106,6 +106,8 @@ struct VoiceView: View {
           .font(.caption)
           .foregroundStyle(s.producer.overflow > 0 ? Color.red : Color.secondary)
       }
+
+      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs
     }
     .formStyle(.grouped)
   }

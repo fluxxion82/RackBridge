@@ -24,6 +24,8 @@ struct CvView: View {
         .foregroundStyle(.secondary)
       }
       .disabled(s.instanceId == 0)
+
+      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs
     }
     .formStyle(.grouped)
   }

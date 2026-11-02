@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The process-wide bridge: audio device, ES-5, trim, Restart audio, and the statistics. Every change here stops
+/// The process-wide bridge: audio device, ES-5, trim, Restart audio, the ES-8 inputs (M4), and the statistics. Every change here stops
 /// and restarts the audio device on the plug-in's main thread (about half a second; the editor shows it busy).
 struct SettingsView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -42,6 +42,8 @@ struct SettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+
+      InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
 
       Section {
         LabeledContent("Bridge", value: StatusText.statusLine(s.bridge))

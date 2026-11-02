@@ -92,6 +92,8 @@ struct CalibrateView: View {
           .foregroundStyle(.secondary)
       }
       .disabled(s.instanceId == 0)
+
+      TrimInputsSection(snapshot: s)   // M4: the ES-8 inputs' loopback trim
     }
     .formStyle(.grouped)
     // On the Form, not the Section: a modifier on a Section inside a Form applies per row, so the dialog sits on the Form.
@@ -110,6 +112,8 @@ struct CalibrateView: View {
       if let t = state.snapshot?.test { state.setTestLevel(out: t.out, volts: nil) }
       // Leaving the page ends the calibration panel and any run (design §6); a no-op while it is closed.
       state.closeCalibration()
+      // M4: and the input trim run, which nothing would show (a no-op while none is shown).
+      state.closeInputTrim()
     }
   }
 }

@@ -7,6 +7,7 @@
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/role_types.h"
+#include "rackbridge/routes.h"
 
 namespace rackbridge {
 
@@ -48,6 +49,10 @@ struct StudioConfig {
   // M4: the device inputs (1-based; 0 = not mapped) that carry ES-8 in 1..4 over the ADAT return, and the input trims.
   std::array<int, 4> es8InDeviceChannels{{13, 14, 15, 16}};
   std::vector<InputTrim> inputTrims;   // at most one per (deviceUid, input): putInputTrim() keeps it so
+  // M4 (part 2): the Device page's inputs switch. Off, no instance turns the inputs on (and the switch turns a latch
+  // that is on off); on, the first route that reads an input does (design §4). Studio-wide like the device: every
+  // set and every instance sees it, and a set reload finds it as it was left.
+  bool inputsAllowed{true};
   HardwareMap hardwareMap() const;
 };
 
@@ -59,7 +64,7 @@ bool putInputTrim(StudioConfig& c, const InputTrim& t);
 // Removes the entry for (deviceUid, input); false when there was none.
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);
 
-enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2 };
+enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2, Mixer = 3 };
 
 struct ClockSettings { std::optional<PortId> clockPort, runPort, resetPort; };
 
@@ -77,6 +82,7 @@ struct VoiceSettings {
   VelocityRange velocityRange{VelocityRange::V5};
   std::optional<PortId> modPort;
   ModSource modSource{ModSource::ModWheel};
+  std::vector<Route> routes;         // M4: VoicePitch and VoiceFine routes, at most kMaxRoutesPerInstance (normaliseRoutes)
 };
 struct CvSlot {
   std::optional<PortId> port;
@@ -87,6 +93,15 @@ struct CvSettings {
   static constexpr int kSlots = 8;
   static constexpr double kMaxSlewMs = 10000.0;
   std::array<CvSlot, kSlots> slots{};
+  std::vector<Route> routes;         // M4: CvLevel routes, at most kMaxRoutesPerInstance (normaliseRoutes)
+};
+// M4: the Mixer role (design §1, §3). Each claimed ES-8 output (signal "mix<n>", role "mixer") carries the sum of its
+// routes: scale x sum / 10 + offset, clamped. It sends nothing on the render ring; the renderer writes its outputs from
+// the instance's route bank alone.
+struct MixerSettings {
+  static constexpr int kOutputs = 8;
+  std::array<bool, kOutputs> outputs{};   // ES-8 out i+1 is claimed
+  std::vector<Route> routes;              // Mixer routes, at most kMaxRoutesPerMixerOutput per output (normaliseRoutes)
 };
 
 // Per-instance state, stored in the host's plug-in state chunk next to the host parameters. Every role's settings
@@ -98,7 +113,28 @@ struct InstanceState {
   ClockSettings clock;
   VoiceSettings voice;
   CvSettings cv;
+  MixerSettings mixer;   // M4
 };
+
+// M4 (part 2): the routes as the instance state keeps them (design §3). Main thread.
+// The destinations a role's routes may name: Voice: VoicePitch, VoiceFine; Cv: CvLevel; Mixer: Mixer; Clock: none.
+bool routeDestAllowed(Role r, RouteDest d);
+// Each route normaliseRoute()d, then dropped, in order: one normaliseRoute refuses, one whose destination the role
+// does not allow, one whose id repeats an earlier one's, one past the count (Voice and CV: kMaxRoutesPerInstance in
+// all; Mixer: kMaxRoutesPerMixerOutput per output, claimed or not). The kept routes stay in order. Returns how many it
+// dropped.
+int normaliseRoutes(Role r, std::vector<Route>& routes);
+// The active role's own list (Voice, CV, Mixer); an empty list for Clock.
+const std::vector<Route>& roleRoutes(const InstanceState& s);
+std::vector<Route>* mutableRoleRoutes(InstanceState& s);   // nullptr for Clock
+// Stable names in the state and the snapshot: "es8.in1".."es8.in4" (0 for any other name); "pitch", "fine", "cvLevel",
+// "mixer"; "calibrated", "raw".
+std::string routeSourceName(int input);
+int routeSourceFromName(const std::string& name);
+const char* routeDestName(RouteDest d);
+std::optional<RouteDest> routeDestFromName(const std::string& name);
+const char* pitchModeName(PitchMode m);
+std::optional<PitchMode> pitchModeFromName(const std::string& name);
 
 std::string toJson(const StudioConfig& c);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.
@@ -112,7 +148,7 @@ std::string toJson(const InstanceState& s);
 // race another process's save); the next save writes v2.
 std::optional<InstanceState> instanceStateFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 
-const char* roleName(Role r);                               // "clock", "voice", "cv"
+const char* roleName(Role r);                               // "clock", "voice", "cv", "mixer"
 std::optional<Role> roleFromName(const std::string& name);
 const char* voiceModeName(VoiceMode m);                     // "mono", "poly"
 std::optional<VoiceMode> voiceModeFromName(const std::string& name);

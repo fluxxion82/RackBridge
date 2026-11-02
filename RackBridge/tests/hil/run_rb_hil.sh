@@ -15,11 +15,13 @@ build() {
   mkdir -p tests/build
   clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
     -Wall -Wextra -Werror -I . -I ../engine/include -I ../bridge/include -I ../engine/third_party \
-    tests/hil/hil_case_test.cpp tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp \
+    tests/hil/hil_case_test.cpp tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp ../engine/src/routes.cpp \
+    ../engine/src/pitch.cpp \
     -o tests/build/hil_case_test
   tests/build/hil_case_test
   clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -I "$SDK" -I . -I ../engine/include -I ../bridge/include -I ../engine/third_party \
-    tests/hil/rb_hil.mm tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp ../bridge/src/config_store.cpp \
+    tests/hil/rb_hil.mm tests/hil/hil_case.cpp ../engine/src/config.cpp ../engine/src/ports.cpp ../engine/src/routes.cpp \
+    ../engine/src/pitch.cpp ../bridge/src/config_store.cpp \
     "$SDK/pluginterfaces/base/funknown.cpp" "$SDK/pluginterfaces/base/coreiids.cpp" "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
     -framework CoreFoundation -framework Foundation -framework CoreAudio -o tests/build/rb_hil
   refusals

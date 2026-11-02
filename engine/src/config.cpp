@@ -225,6 +225,7 @@ std::string toJson(const StudioConfig& c) {
   for (const InputTrim& t : c.inputTrims)
     if (trimUsable(t)) trims.push_back(inputTrimJson(t));   // what a reader would skip is never written
   j["inputTrims"] = trims;
+  j["inputsAllowed"] = c.inputsAllowed;
   return dumpSafe(j);
 }
 
@@ -254,6 +255,7 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       for (const json& o : *tr)
         if (const std::optional<InputTrim> t = inputTrimFrom(o); t && !findInputTrim(c, t->deviceUid, t->input))
           c.inputTrims.push_back(*t);   // the first entry for a (device, input) wins
+    readBool(j, "inputsAllowed", c.inputsAllowed);
     return c;
   } catch (const std::exception& e) {
     error = e.what();
@@ -262,15 +264,167 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
 }
 
 const char* roleName(Role r) {
-  switch (r) { case Role::Clock: return "clock"; case Role::Voice: return "voice"; case Role::Cv: return "cv"; }
+  switch (r) {
+    case Role::Clock: return "clock";
+    case Role::Voice: return "voice";
+    case Role::Cv: return "cv";
+    case Role::Mixer: return "mixer";
+  }
   return "clock";
 }
 std::optional<Role> roleFromName(const std::string& n) {
   if (n == "clock") return Role::Clock;
   if (n == "voice") return Role::Voice;
   if (n == "cv") return Role::Cv;
+  if (n == "mixer") return Role::Mixer;
   return std::nullopt;
 }
+
+bool routeDestAllowed(Role r, RouteDest d) {
+  switch (r) {
+    case Role::Voice: return d == RouteDest::VoicePitch || d == RouteDest::VoiceFine;
+    case Role::Cv: return d == RouteDest::CvLevel;
+    case Role::Mixer: return d == RouteDest::Mixer;
+    case Role::Clock: return false;
+  }
+  return false;
+}
+
+int normaliseRoutes(Role r, std::vector<Route>& routes) {
+  std::vector<Route> kept;
+  int perOutput[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  for (Route x : routes) {
+    if (!normaliseRoute(x) || !routeDestAllowed(r, x.dest)) continue;
+    if (std::any_of(kept.begin(), kept.end(), [&](const Route& k) { return k.id == x.id; })) continue;
+    if (x.dest == RouteDest::Mixer) {
+      if (perOutput[x.index - 1] >= kMaxRoutesPerMixerOutput) continue;
+      ++perOutput[x.index - 1];
+    } else if (int(kept.size()) >= kMaxRoutesPerInstance) {
+      continue;
+    }
+    kept.push_back(x);
+  }
+  const int dropped = int(routes.size() - kept.size());
+  routes = std::move(kept);
+  return dropped;
+}
+
+const std::vector<Route>& roleRoutes(const InstanceState& s) {
+  static const std::vector<Route> kNone;
+  switch (s.role) {
+    case Role::Voice: return s.voice.routes;
+    case Role::Cv: return s.cv.routes;
+    case Role::Mixer: return s.mixer.routes;
+    case Role::Clock: break;
+  }
+  return kNone;
+}
+
+std::vector<Route>* mutableRoleRoutes(InstanceState& s) {
+  switch (s.role) {
+    case Role::Voice: return &s.voice.routes;
+    case Role::Cv: return &s.cv.routes;
+    case Role::Mixer: return &s.mixer.routes;
+    case Role::Clock: break;
+  }
+  return nullptr;
+}
+
+std::string routeSourceName(int input) { return "es8.in" + std::to_string(input); }
+int routeSourceFromName(const std::string& n) {
+  for (int i = 1; i <= kEs8Inputs; ++i)
+    if (n == routeSourceName(i)) return i;
+  return 0;
+}
+const char* routeDestName(RouteDest d) {
+  switch (d) {
+    case RouteDest::VoicePitch: return "pitch";
+    case RouteDest::VoiceFine: return "fine";
+    case RouteDest::CvLevel: return "cvLevel";
+    case RouteDest::Mixer: return "mixer";
+    case RouteDest::None: break;
+  }
+  return "";
+}
+std::optional<RouteDest> routeDestFromName(const std::string& n) {
+  if (n == "pitch") return RouteDest::VoicePitch;
+  if (n == "fine") return RouteDest::VoiceFine;
+  if (n == "cvLevel") return RouteDest::CvLevel;
+  if (n == "mixer") return RouteDest::Mixer;
+  return std::nullopt;
+}
+const char* pitchModeName(PitchMode m) { return m == PitchMode::Raw ? "raw" : "calibrated"; }
+std::optional<PitchMode> pitchModeFromName(const std::string& n) {
+  if (n == "calibrated") return PitchMode::Calibrated;
+  if (n == "raw") return PitchMode::Raw;
+  return std::nullopt;
+}
+
+namespace {
+
+json routeJson(const Route& r) {
+  json o;
+  o["id"] = r.id;
+  o["source"] = routeSourceName(r.source);
+  o["dest"] = routeDestName(r.dest);
+  o["index"] = r.index;
+  o["mode"] = pitchModeName(r.mode);
+  o["quantize"] = r.quantize;
+  o["on"] = r.on;
+  o["amount"] = double(r.amount);
+  o["offset"] = double(r.offset);
+  o["slewMs"] = double(r.slewMs);
+  return o;
+}
+
+json routesJson(Role role, std::vector<Route> routes) {
+  normaliseRoutes(role, routes);   // what a reader would drop is never written
+  json a = json::array();
+  for (const Route& r : routes) a.push_back(routeJson(r));
+  return a;
+}
+
+// One route: the identity (id 1..65535, source, destination, index) must be there and valid, or the route is skipped;
+// the other fields fall back to their defaults one by one. normaliseRoutes() then applies the role's rules.
+std::optional<Route> routeFrom(const json& o) {
+  if (!o.is_object()) return std::nullopt;
+  Route r;
+  int id = 0, index = -1;
+  readInt(o, "id", 1, 65535, id);
+  readInt(o, "index", 0, 8, index);
+  std::string source, dest;
+  readString(o, "source", source, false);
+  readString(o, "dest", dest, false);
+  const std::optional<RouteDest> d = routeDestFromName(dest);
+  r.source = uint8_t(routeSourceFromName(source));
+  if (id == 0 || index < 0 || r.source == 0 || !d) return std::nullopt;
+  r.id = uint16_t(id);
+  r.index = uint8_t(index);
+  r.dest = *d;
+  readEnum(o, "mode", pitchModeFromName, r.mode);
+  readBool(o, "quantize", r.quantize);
+  readBool(o, "on", r.on);
+  const auto number = [&o](const char* key, float& out) {
+    auto it = o.find(key);
+    if (it != o.end() && it->is_number() && std::isfinite(it->get<double>())) out = float(it->get<double>());
+  };
+  number("amount", r.amount);
+  number("offset", r.offset);
+  number("slewMs", r.slewMs);
+  return r;
+}
+
+std::vector<Route> routesFrom(const json& parent, Role role) {
+  std::vector<Route> routes;
+  auto it = parent.find("routes");
+  if (it == parent.end() || !it->is_array()) return routes;
+  for (const json& o : *it)
+    if (const std::optional<Route> r = routeFrom(o)) routes.push_back(*r);
+  normaliseRoutes(role, routes);
+  return routes;
+}
+
+}  // namespace
 
 const char* voiceModeName(VoiceMode m) { return m == VoiceMode::Poly ? "poly" : "mono"; }
 std::optional<VoiceMode> voiceModeFromName(const std::string& n) {
@@ -341,6 +495,15 @@ std::string toJson(const InstanceState& s) {
   }
   json cv;
   cv["slots"] = cslots;
+  v["routes"] = routesJson(Role::Voice, s.voice.routes);
+  cv["routes"] = routesJson(Role::Cv, s.cv.routes);
+
+  json mixOuts = json::array();
+  for (int i = 0; i < MixerSettings::kOutputs; ++i)
+    if (s.mixer.outputs[size_t(i)]) mixOuts.push_back(i + 1);
+  json mixer;
+  mixer["outputs"] = mixOuts;
+  mixer["routes"] = routesJson(Role::Mixer, s.mixer.routes);
 
   json j;
   j["version"] = s.version;
@@ -349,6 +512,7 @@ std::string toJson(const InstanceState& s) {
   j["clock"] = c;
   j["voice"] = v;
   j["cv"] = cv;
+  j["mixer"] = mixer;
   return dumpSafe(j);
 }
 
@@ -384,6 +548,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           vs.slots[i].gatePort = portFrom(o, "gatePort", vs.slots[i].gatePort);
           readString(o, "table", vs.slots[i].table, true);
         }
+      vs.routes = routesFrom(v, Role::Voice);
     }
     if (j.contains("cv") && j["cv"].is_object())
       if (auto it = j["cv"].find("slots"); it != j["cv"].end() && it->is_array())
@@ -394,6 +559,16 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           readEnum(o, "range", cvRangeFromName, s.cv.slots[i].range);
           readDouble(o, "slewMs", 0.0, CvSettings::kMaxSlewMs, s.cv.slots[i].slewMs);
         }
+    if (j.contains("cv") && j["cv"].is_object()) s.cv.routes = routesFrom(j["cv"], Role::Cv);
+    if (j.contains("mixer") && j["mixer"].is_object()) {
+      const json& m = j["mixer"];
+      if (auto it = m.find("outputs"); it != m.end() && it->is_array())
+        for (const json& o : *it) {
+          int n = 0;
+          if (intInRange(o, 1, MixerSettings::kOutputs, n)) s.mixer.outputs[size_t(n - 1)] = true;
+        }
+      s.mixer.routes = routesFrom(m, Role::Mixer);
+    }
     return s;
   } catch (const std::exception& e) {
     error = e.what();

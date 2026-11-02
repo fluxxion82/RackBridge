@@ -1042,3 +1042,55 @@ TEST_CASE("M4: detaching an instance whose trim run is live hands its release to
   b.fakeStop();
   b.detach(keep);
 }
+
+TEST_CASE("M4 part 2: the Device page's inputs switch is saved without a restart and gates the latch") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const uint32_t a = b.attach();
+  REQUIRE(a != 0);
+  const uint32_t token = b.clientInvalidations();
+  b.setInputsEnabled(true);
+  REQUIRE(b.inputsEnabled());
+  std::string error;
+  CHECK_FALSE(b.setInputsAllowed(false, error));   // nothing runs: nothing to restart
+  CHECK(error.empty());
+  CHECK_FALSE(b.inputsEnabled());                  // off takes the latch with it
+  CHECK_FALSE(b.config().inputsAllowed);
+  CHECK_FALSE(ConfigStore(ConfigStore::defaultDir()).load().inputsAllowed);   // saved
+  CHECK(b.clientInvalidations() == token);         // no teardown
+  CHECK_FALSE(b.setInputsEnabled(true));           // a route asks: refused while the switch is off
+  CHECK_FALSE(b.inputsEnabled());
+  CHECK_FALSE(b.setInputsAllowed(true, error));
+  CHECK(b.config().inputsAllowed);
+  CHECK_FALSE(b.inputsEnabled());                  // on does not turn the latch on: the next route does
+  b.setInputsEnabled(true);
+  CHECK(b.inputsEnabled());
+  b.setInputsEnabled(false);
+  b.detach(a);
+  b.setConfig(before);
+}
+
+TEST_CASE("M4 part 2: a stale config copy keeps the inputs switch, and the switch restarts a running client with inputs") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig stale = b.config();           // inputsAllowed true
+  std::string error;
+  b.setInputsAllowed(false, error);
+  b.setConfig(stale);
+  CHECK_FALSE(b.config().inputsAllowed);           // setConfig does not carry the switch
+  b.setInputsAllowed(true, error);
+  CHECK(b.config().inputsAllowed);
+  const uint32_t x = b.attach();
+  b.requestHardware(x);
+  b.setInputsEnabled(true);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.inputsEnabled());
+  const uint32_t token = b.clientInvalidations();
+  CHECK(b.setInputsAllowed(false, error));         // a running client with inputs restarts once without
+  CHECK_FALSE(b.inputsEnabled());
+  CHECK(b.clientInvalidations() != token);
+  CHECK(b.generation() != 0);
+  b.fakeStop();
+  CHECK_FALSE(b.setInputsAllowed(true, error));
+  b.detach(x);
+  b.setConfig(stale);
+}

@@ -286,7 +286,7 @@ double Bridge::inputLatencySeconds() const {
 
 bool Bridge::setInputsEnabled(bool on) {
   std::lock_guard<std::mutex> g(mutex_);
-  if (inputsEnabled_ == on) return false;
+  if (inputsEnabled_ == on || (on && !config_.inputsAllowed)) return false;
   inputsEnabled_ = on;
   if (!runningLocked() || inputsOnLocked() == on) return false;
   stopLocked();
@@ -297,6 +297,18 @@ bool Bridge::setInputsEnabled(bool on) {
 bool Bridge::retryInputs() {
   std::lock_guard<std::mutex> g(mutex_);
   if (!inputsEnabled_ || !runningLocked() || inputsOnLocked()) return false;
+  stopLocked();
+  if (wantHardware_ > 0) startLocked();
+  return true;
+}
+
+bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
+  std::lock_guard<std::mutex> g(mutex_);
+  config_.inputsAllowed = allowed;
+  if (!store_.save(config_)) error = "could not save config.json";   // the switch holds for this session
+  if (allowed || !inputsEnabled_) return false;
+  inputsEnabled_ = false;
+  if (!runningLocked() || !inputsOnLocked()) return false;
   stopLocked();
   if (wantHardware_ > 0) startLocked();
   return true;
@@ -553,6 +565,7 @@ void Bridge::setConfig(const StudioConfig& c) {
   std::lock_guard<std::mutex> g(mutex_);
   StudioConfig next = c;
   next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
+  next.inputsAllowed = config_.inputsAllowed;   // the switch is setInputsAllowed's (same reason)
   store_.save(next);   // a failed save keeps the new settings for this session
   stopLocked();
   config_ = std::move(next);

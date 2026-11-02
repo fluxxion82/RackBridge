@@ -134,7 +134,7 @@ public:
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
   // Save (a failed save keeps the new settings for this session); stop; remap; start. The input trims are not taken
-  // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim.
+  // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
   void setConfig(const StudioConfig& c);
   void restart();                           // stop; start on the configured device
   // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
@@ -179,6 +179,7 @@ public:
   // instance re-sends its configuration and a running calibration aborts, as any restart); off (the Device page's
   // switch), a running client with them restarts without. True when it restarted. The last instance's detach turns
   // the latch off; a set reload sets it again (the plug-in). The microphone permission is the caller's to check first.
+  // Part 2: while the config's inputsAllowed is false, on changes nothing (false).
   bool setInputsEnabled(bool on);
   bool inputsEnabled() const;
   // Main. Requested is not active: the latch can be on while the running client reads no input (a failed input plan or
@@ -186,6 +187,10 @@ public:
   // one restart (stop, start: the inputs planned again), only while the latch is on, the client runs and reads none.
   // Never automatic, never a loop: one call, at most one restart. True when it restarted.
   bool retryInputs();
+  // Main (part 2). The Device page's inputs switch (StudioConfig::inputsAllowed): stored and config.json saved without
+  // a restart; off also turns the latch off (as setInputsEnabled(false): a running client with the inputs restarts once
+  // without). True when it restarted. `error` "could not save config.json": the switch holds for this session.
+  bool setInputsAllowed(bool allowed, std::string& error);
   // Main. Stores a trim (putInputTrim) in the config and saves config.json without a restart; when its device is the
   // running one, the io thread applies it from its next cycle. False with `error`: refused ("trim out of bounds": an
   // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), or kept for this session only

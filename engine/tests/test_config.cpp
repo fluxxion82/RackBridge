@@ -330,3 +330,142 @@ TEST_CASE("toJson clamps non-finite and out-of-range values on write") {
   CHECK(bc->es8OutScale[3] == 1.0);
   CHECK(bc->es8OutOffset[3] == 0.0);
 }
+
+// ---- M4 part 2: routes in the instance state, the Mixer role, the inputs switch ----
+
+namespace {
+Route route(uint16_t id, RouteDest d, uint8_t index, uint8_t source = 1) {
+  Route r;
+  r.id = id;
+  r.dest = d;
+  r.index = index;
+  r.source = source;
+  return r;
+}
+}  // namespace
+
+TEST_CASE("instance state: routes round-trip per role with stable names") {
+  InstanceState s;
+  s.role = Role::Voice;
+  Route p = route(3, RouteDest::VoicePitch, 0, 2);   // all voices, ES-8 in 2
+  p.mode = PitchMode::Raw;
+  p.amount = -0.5f;
+  p.offset = 1.25f;
+  p.slewMs = 40.f;
+  p.on = false;
+  Route q = route(7, RouteDest::VoicePitch, 1);
+  q.quantize = true;
+  s.voice.routes = {p, q, route(9, RouteDest::VoiceFine, 2, 4)};
+  s.cv.routes = {route(1, RouteDest::CvLevel, 8, 3)};
+  s.mixer.outputs[1] = true;
+  s.mixer.outputs[5] = true;
+  s.mixer.routes = {route(2, RouteDest::Mixer, 2), route(4, RouteDest::Mixer, 6, 4)};
+  const std::string text = toJson(s);
+  CHECK(text.find(R"("source":"es8.in2")") != std::string::npos);
+  CHECK(text.find(R"("dest":"pitch")") != std::string::npos);
+  CHECK(text.find(R"("mode":"raw")") != std::string::npos);
+  CHECK(text.find(R"("outputs":[2,6])") != std::string::npos);
+  std::string err;
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  REQUIRE(back->voice.routes.size() == 3);
+  const Route& b = back->voice.routes[0];
+  CHECK(b.id == 3);
+  CHECK(b.source == 2);
+  CHECK(b.dest == RouteDest::VoicePitch);
+  CHECK(b.index == 0);
+  CHECK(b.mode == PitchMode::Raw);
+  CHECK_FALSE(b.quantize);
+  CHECK_FALSE(b.on);
+  CHECK(b.amount == doctest::Approx(-0.5));
+  CHECK(b.offset == doctest::Approx(1.25));
+  CHECK(b.slewMs == doctest::Approx(40.0));
+  CHECK(back->voice.routes[1].quantize);
+  CHECK(back->voice.routes[2].dest == RouteDest::VoiceFine);
+  REQUIRE(back->cv.routes.size() == 1);
+  CHECK(back->cv.routes[0].index == 8);
+  CHECK(back->mixer.outputs == std::array<bool, 8>{false, true, false, false, false, true, false, false});
+  REQUIRE(back->mixer.routes.size() == 2);
+  CHECK(back->mixer.routes[1].source == 4);
+  CHECK(roleName(Role::Mixer) == std::string("mixer"));
+  CHECK(roleFromName("mixer") == Role::Mixer);
+}
+
+TEST_CASE("instance state: a state without routes, and bad routes, load as an M3 state would") {
+  std::string err;
+  const auto m3 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":2}})", err);
+  REQUIRE(m3);
+  CHECK(m3->voice.routes.empty());
+  CHECK(m3->cv.routes.empty());
+  CHECK(m3->mixer.routes.empty());
+  CHECK(m3->mixer.outputs == std::array<bool, 8>{});
+  // Skipped one by one: no id, id 0, an unknown source or destination, a missing index, a destination of another role,
+  // a repeated id; a bad optional field falls back to its default.
+  const auto s = instanceStateFromJson(R"({"role":"voice","voice":{"routes":[
+      {"source":"es8.in1","dest":"pitch","index":1},
+      {"id":0,"source":"es8.in1","dest":"pitch","index":1},
+      {"id":2,"source":"es8.in5","dest":"pitch","index":1},
+      {"id":3,"source":"es8.in1","dest":"volume","index":1},
+      {"id":4,"source":"es8.in1","dest":"pitch"},
+      {"id":5,"source":"es8.in1","dest":"cvLevel","index":1},
+      {"id":6,"source":"es8.in1","dest":"pitch","index":1,"amount":"x","mode":"loud","on":1,"slewMs":-5},
+      {"id":6,"source":"es8.in2","dest":"fine","index":0},
+      7]},
+      "mixer":{"outputs":[0,1,9,"2",1.5,8,8],"routes":"none"}})",
+                                       err);
+  REQUIRE(s);
+  REQUIRE(s->voice.routes.size() == 1);
+  const Route& r = s->voice.routes[0];
+  CHECK(r.id == 6);
+  CHECK(r.amount == doctest::Approx(1.0));
+  CHECK(r.mode == PitchMode::Calibrated);
+  CHECK(r.on);
+  CHECK(r.slewMs == doctest::Approx(0.0));   // clamped by normaliseRoute
+  CHECK(s->mixer.outputs == std::array<bool, 8>{true, false, false, false, false, false, false, true});
+  CHECK(s->mixer.routes.empty());
+}
+
+TEST_CASE("normaliseRoutes: the role's destinations, unique ids and the counts") {
+  std::vector<Route> v;
+  for (uint16_t id = 1; id <= 10; ++id) v.push_back(route(id, RouteDest::VoicePitch, 1));
+  v.insert(v.begin(), route(20, RouteDest::CvLevel, 1));
+  CHECK(normaliseRoutes(Role::Voice, v) == 3);   // the CV route and two past the eight
+  REQUIRE(v.size() == size_t(kMaxRoutesPerInstance));
+  CHECK(v.front().id == 1);
+  CHECK(v.back().id == 8);
+  std::vector<Route> m;
+  for (uint16_t id = 1; id <= 6; ++id) m.push_back(route(id, RouteDest::Mixer, 3));
+  m.push_back(route(7, RouteDest::Mixer, 4));
+  CHECK(normaliseRoutes(Role::Mixer, m) == 2);   // four per output; out 4 has its own four
+  CHECK(m.size() == 5);
+  CHECK(m.back().index == 4);
+  std::vector<Route> c = {route(1, RouteDest::Mixer, 1)};
+  CHECK(normaliseRoutes(Role::Clock, c) == 1);
+  CHECK(c.empty());
+  CHECK(routeDestAllowed(Role::Voice, RouteDest::VoiceFine));
+  CHECK_FALSE(routeDestAllowed(Role::Cv, RouteDest::VoicePitch));
+  CHECK(routeSourceFromName("es8.in4") == 4);
+  CHECK(routeSourceFromName("es8.in0") == 0);
+  CHECK(routeDestFromName("cvLevel") == RouteDest::CvLevel);
+  CHECK(pitchModeFromName("raw") == PitchMode::Raw);
+  InstanceState st;
+  st.role = Role::Cv;
+  st.cv.routes = {route(5, RouteDest::CvLevel, 2)};
+  CHECK(roleRoutes(st).size() == 1);
+  st.role = Role::Clock;
+  CHECK(roleRoutes(st).empty());
+  CHECK(mutableRoleRoutes(st) == nullptr);
+}
+
+TEST_CASE("studio config: the inputs switch defaults on and round-trips") {
+  StudioConfig c;
+  CHECK(c.inputsAllowed);
+  c.inputsAllowed = false;
+  std::string err;
+  const auto back = studioConfigFromJson(toJson(c), err);
+  REQUIRE(back);
+  CHECK_FALSE(back->inputsAllowed);
+  const auto old = studioConfigFromJson(R"({"version":2,"deviceName":"Clarett"})", err);
+  REQUIRE(old);
+  CHECK(old->inputsAllowed);
+}

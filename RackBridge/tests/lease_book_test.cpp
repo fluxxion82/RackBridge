@@ -174,3 +174,26 @@ TEST_CASE("wants: a port wanted twice fails the later signal; the test level is 
   CHECK(wantedPorts(s, 3).ports == w.ports);              // pure: the same answer every time, nothing accumulates
   CHECK(wantedPorts(s, 3).errors == w.errors);
 }
+
+TEST_CASE("wants (M4): the Mixer role claims its outputs as mix<n>; the trim run's reference comes last") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  s.mixer.outputs[6] = true;
+  s.cv.slots[0].port = out(2);                             // another role's port: not wanted while the role is Mixer
+  Wants w = wantedPorts(s, 0, 4);
+  CHECK(w.ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}, {"reference", out(4)}});
+  CHECK(w.errors.empty());
+  w = wantedPorts(s, 4, 7);                                // the test level and the reference on taken ports fail
+  CHECK(w.ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}, {"test", out(4)}});
+  CHECK(w.errors == Errors{{"reference", "same port as mix7"}});
+  CHECK(wantedPorts(s, 0, 9).ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}});   // out of range: none
+}
+
+TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice port") {
+  const std::vector<Held> voice = {{"pitch1", out(1)}, {"gate1", gate(1)}};
+  std::vector<Held> withReference = voice;
+  withReference.push_back({"reference", out(2)});
+  CHECK_FALSE(LeaseBook::voicePortsDiffer(voice, withReference));
+  CHECK(LeaseBook::voicePortsDiffer(voice, {{"pitch1", out(1)}, {"mix2", out(2)}}));
+}

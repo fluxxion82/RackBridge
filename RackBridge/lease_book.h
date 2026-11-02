@@ -64,10 +64,11 @@ public:
       if (h.first == signal) return h.second;
     return std::nullopt;
   }
-  // M3: do two held sets differ in anything but the Output-trim Test claim (signal "test")? ApplyPorts bumps the
-  // calibration epoch on this, not on a plain inequality: arming Test during a run must not abort it.
+  // M3: do two held sets differ in anything but the Output-trim Test claim (signal "test") and, M4, the input trim
+  // run's reference (signal "reference")? ApplyPorts bumps the calibration epoch on this, not on a plain inequality:
+  // arming Test during a run must not abort it, and a trim run's own claim must not end the trim run.
   static bool voicePortsDiffer(std::vector<Held> a, std::vector<Held> b) {
-    const auto isTest = [](const Held& h) { return h.first == "test"; };
+    const auto isTest = [](const Held& h) { return h.first == "test" || h.first == "reference"; };
     a.erase(std::remove_if(a.begin(), a.end(), isTest), a.end());
     b.erase(std::remove_if(b.begin(), b.end(), isTest), b.end());
     return a != b;

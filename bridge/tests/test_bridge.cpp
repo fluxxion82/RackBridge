@@ -9,6 +9,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/bridge.h"
 #include <dlfcn.h>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -400,4 +401,318 @@ TEST_CASE("the output client's invalidation token moves with every teardown, a r
   const uint32_t atOpen = b.clientInvalidations();
   b.restart();                                      // a stop (the client's teardown) and a refused start
   CHECK(b.clientInvalidations() != atOpen);         // a commit compared after it refuses
+}
+
+TEST_CASE("M4: the inputs latch without a device: no restart, the status says so, the last detach turns it off") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  const uint32_t c = b.attach();
+  REQUIRE(a != 0);
+  REQUIRE(c != 0);
+  CHECK_FALSE(b.inputsEnabled());
+  CHECK_FALSE(b.setInputsEnabled(true));         // nothing runs: nothing to restart
+  CHECK(b.inputsEnabled());
+  BridgeStatus s = b.status();
+  CHECK(s.inputsEnabled);
+  CHECK_FALSE(s.inputsOn);
+  CHECK(s.inputError.empty());                    // only a running client without inputs has an input error
+  CHECK(s.deviceUid.empty());
+  CHECK(b.inputLatencySeconds() == 0.0);
+  CHECK_FALSE(b.setInputsEnabled(true));         // already on
+  b.detach(a);
+  CHECK(b.inputsEnabled());                       // another instance is still attached
+  b.detach(c);
+  CHECK_FALSE(b.inputsEnabled());                 // the last one took the latch with it
+  const uint32_t d = b.attach();
+  b.setInputsEnabled(true);
+  CHECK_FALSE(b.setInputsEnabled(false));        // the Device page's switch
+  CHECK_FALSE(b.inputsEnabled());
+  b.detach(d);
+}
+
+TEST_CASE("M4: an input trim is stored in config.json per device and input, without a restart; refusals") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const uint32_t gen = b.clientInvalidations();
+  InputTrim t;
+  t.deviceUid = "Clarett-UID";
+  t.input = 2;
+  t.gain = 10.04;
+  t.offset = -0.011;
+  t.reference = "es8.out2";
+  t.checkMv = {{0.8, -1.1}};
+  t.date = "2026-10-30T10:00:00Z";
+  std::string error;
+  REQUIRE(b.saveInputTrim(t, error));
+  CHECK(error.empty());
+  CHECK(b.clientInvalidations() == gen);          // no teardown: the device was not restarted
+  const StudioConfig now = b.config();   // findInputTrim points into it: keep the copy
+  const InputTrim* got = findInputTrim(now, "Clarett-UID", 2);
+  REQUIRE(got);
+  CHECK(got->gain == 10.04);
+  const StudioConfig onDisk = ConfigStore(ConfigStore::defaultDir()).load();
+  REQUIRE(findInputTrim(onDisk, "Clarett-UID", 2));
+  CHECK(findInputTrim(onDisk, "Clarett-UID", 2)->checkMv[1] == -1.1);
+  InputTrim bad = t;
+  bad.gain = 40.0;
+  CHECK_FALSE(b.saveInputTrim(bad, error));
+  CHECK(error == "trim out of bounds");
+  const StudioConfig after = b.config();
+  CHECK(findInputTrim(after, "Clarett-UID", 2)->gain == 10.04);
+  // setConfig carries the trims a caller copied from config(): a Device-page edit keeps them.
+  StudioConfig c = b.config();
+  c.trimMs = 3.0;
+  b.setConfig(c);
+  const StudioConfig edited = b.config();
+  CHECK(findInputTrim(edited, "Clarett-UID", 2) != nullptr);
+  CHECK(b.removeInputTrim("Clarett-UID", 2));
+  CHECK_FALSE(b.removeInputTrim("Clarett-UID", 2));
+  const StudioConfig removed = ConfigStore(ConfigStore::defaultDir()).load();
+  CHECK(findInputTrim(removed, "Clarett-UID", 2) == nullptr);
+  b.setConfig(before);
+}
+
+TEST_CASE("M4: route banks, meters and clips through the bridge without a device; a Mixer claims outputs like any role") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t m = b.attach();
+  const uint32_t v = b.attach();
+  REQUIRE(m != 0);
+  RouteBank bank;
+  bank.generation = 1;
+  bank.mixerOutputs = 0b100;
+  CHECK(b.publishRoutes(m, bank) == RoutePublish::Stale);   // stopped: generation 0, nothing pushed
+  CHECK(b.publishRoutes(0, bank) == RoutePublish::NotLive);
+  InputsSnapshot meters;
+  REQUIRE(b.readInputs(meters));                  // stopped: the blank snapshot of the last stop
+  CHECK(meters.generation == 0);
+  CHECK(meters.cycle == 0);
+  CHECK_FALSE(meters.in[0].delivered);
+  CHECK(meters.outputClips[2] == 0);
+  CHECK(b.takeRouteClips(m) == 0);
+  const PortId out3{PortKind::Es8Out, 3};
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(out3, Claim{m, "Mix", "mixer", "mix 3"}); }) == ClaimResult::Ok);
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(out3, Claim{v, "Lead", "voice", "pitch 1"}); }) == ClaimResult::Taken);
+  CHECK(b.holdInput(m, 1, 1) == 0);               // stopped, and not the measurement holder: refused
+  const uint32_t arm = b.armTrimStats(1);
+  CHECK(arm != 0);
+  CHECK(b.armTrimStats(0) == arm + 1);
+  b.detach(v);
+  b.detach(m);
+}
+
+TEST_CASE("M4: Retry and the holds without a device") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  REQUIRE(a != 0);
+  // Requested is not active (Codex round 1 #8): Retry restarts only a running client that reads no input; never here.
+  CHECK_FALSE(b.retryInputs());                   // the latch is off
+  b.setInputsEnabled(true);
+  CHECK_FALSE(b.retryInputs());                   // nothing runs: nothing to restart, and the latch stays requested
+  CHECK(b.inputsEnabled());
+  b.setInputsEnabled(false);
+  CHECK(b.roundTripFrames() == 0);
+  REQUIRE(b.tryBeginCalibration(a, 0, "Trim"));
+  CHECK(b.holdInput(a, 1, 2) == 0);               // stopped: no hold to take
+  CHECK(b.inputHeld() == 0);
+  b.releaseInputWhenClear(a, 1);                  // nothing on record: the measurement hold goes back
+  CHECK(b.calibrating() == 0);
+  CHECK_FALSE(b.inputReleasePending());
+  const uint32_t t = b.setOutputHeld(3, true);
+  CHECK(b.outputHeld() == 0b100);
+  CHECK_FALSE(b.holdSettled(t));                  // no io thread: nothing settles
+  b.setOutputHeld(3, false);
+  b.detach(a);
+}
+
+namespace {
+// The fake client's io thread: renders cycles until told to stop (or the fake stops).
+struct FakeIoThread {
+  Bridge& b;
+  int frames;
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> cycles{0};
+  std::thread t;
+  FakeIoThread(Bridge& bridge, int f) : b(bridge), frames(f), t([this] {
+    while (!stop.load(std::memory_order_acquire)) {
+      if (b.fakeCycle(frames)) cycles.fetch_add(1, std::memory_order_relaxed);
+      else std::this_thread::yield();
+    }
+  }) {}
+  ~FakeIoThread() { stop.store(true, std::memory_order_release); t.join(); }
+};
+// Renders cycles on this thread until `done` or `max` cycles; returns the frames rendered.
+template <typename F> uint64_t cycleUntil(Bridge& b, int frames, F done, int max = 4000) {
+  uint64_t n = 0;
+  for (int k = 0; k < max && !done(); ++k) {
+    REQUIRE(b.fakeCycle(frames));
+    n += uint64_t(frames);
+  }
+  return n;
+}
+RouteBank mixerBank(uint32_t generation) {
+  RouteBank bank;
+  bank.generation = generation;
+  bank.mixerOutputs = 0b1;
+  bank.routes[0].id = 1;
+  bank.routes[0].source = 1;
+  bank.routes[0].dest = RouteDest::Mixer;
+  bank.routes[0].index = 1;
+  bank.count = 1;
+  return bank;
+}
+}  // namespace
+
+TEST_CASE("M4: bank publications race another instance's stop and reclaim on a fake client") {
+  // Codex rounds 1 and 2, #4: the fake client gives a real epoch, so publications are Pushed and acknowledged while
+  // another thread (an AUv2's off-main disposal) stops the device and reclaims every slot. Bridge::publishRoutes takes
+  // the mutex the stop holds; without it TSan reports the slot's routePushed race (checked by removing the lock).
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  const uint32_t keep = b.attach();
+  REQUIRE(a != 0);
+  b.requestHardware(keep);                        // the device stays wanted: detach never stops it here
+  REQUIRE(b.fakeStart(48000.0, 64));
+  std::atomic<bool> done{false};
+  std::atomic<int> stops{0};
+  std::atomic<int> pushedSinceStop{0};
+  std::thread disposal([&] {                      // stop and start again, each time right after a publication landed
+    for (int k = 0; k < 60; ++k) {
+      while (pushedSinceStop.load(std::memory_order_acquire) == 0 && !done.load()) std::this_thread::yield();
+      pushedSinceStop.store(0, std::memory_order_release);
+      b.fakeStop();
+      b.fakeStart(48000.0, 64);
+      stops.fetch_add(1);
+    }
+    done.store(true, std::memory_order_release);
+  });
+  int pushed = 0;
+  {
+    FakeIoThread io(b, 64);
+    while (!done.load(std::memory_order_acquire)) {
+      const RoutePublish p = b.publishRoutes(a, mixerBank(b.generation()));
+      CHECK((p == RoutePublish::Pushed || p == RoutePublish::Busy || p == RoutePublish::Stale));
+      if (p == RoutePublish::Pushed) {
+        ++pushed;
+        pushedSinceStop.fetch_add(1, std::memory_order_release);
+      }
+    }
+  }
+  disposal.join();
+  CHECK(stops.load() == 60);
+  CHECK(pushed >= 60);
+  b.fakeStop();
+  b.detach(a);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: a trim run's input release waits for its source and a whole round trip, longer than 250 ms") {
+  // Codex round 2 #3: 4096 frames at 48 kHz, a fake round trip of four buffers (16384 frames, 341 ms) plus the fade.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t keep = b.attach();
+  b.requestHardware(keep);
+  REQUIRE(b.fakeStart(48000.0, 4096));
+  CHECK(b.roundTripFrames() == 16384);
+  CHECK(b.holdInput(x, 1, 1) == 0);               // not the measurement holder
+  REQUIRE(b.tryBeginCalibration(x, 0, "Old"));
+  const uint32_t t = b.holdInput(x, 1, 1);
+  REQUIRE(t != 0);
+  CHECK(b.holdInput(x, 2, 2) == 0);               // one hold on record
+  cycleUntil(b, 4096, [&] { return b.holdSettled(t); });
+  b.releaseInputWhenClear(x, 1);                  // the run ended; the reference still drives its output
+  CHECK(b.inputReleasePending());
+  cycleUntil(b, 4096, [] { return false; }, 8);
+  CHECK_FALSE(b.serviceInputRelease());           // no source report: no fence, nothing released
+  CHECK(b.inputHeld() == 0b1);
+  CHECK_FALSE(b.tryBeginCalibration(x, 1, "Old"));   // its own instance is refused too, while the release is pending
+  b.inputSourceGone(x, 1);                        // the plug-in: the grant without the reference is reported
+  const uint64_t frames = cycleUntil(b, 4096, [&] { return b.serviceInputRelease(); });
+  CHECK(frames >= 16384 + 481);                   // the whole round trip and the fade, never cut short
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == 0);                    // the measurement hold went with it
+  b.fakeStop();
+  b.detach(x);
+  b.detach(keep);
+}
+
+TEST_CASE("M4: a disposed run's release survives a stalled device, then a new run and a restart keep theirs") {
+  // Codex round 2 #1 and #3: the AUv2's disposal detaches while no cycle runs (a zombie); the bounded wait gives up
+  // without releasing; the device resumes and the release completes; a new run takes the input; the old run's late
+  // calls touch nothing; a restart between the new run's fence and its release discards that release, never a newer hold.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t y = b.attach();
+  b.requestHardware(y);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 0, "Old"));
+  const uint32_t t = b.holdInput(x, 2, 1);
+  cycleUntil(b, 512, [&] { return b.holdSettled(t); });
+  b.releaseInputWhenClear(x, 2);                  // the destructor's EndTrim
+  b.detach(x);                                    // no cycle runs: the retirement times out (a zombie)
+  CHECK_FALSE(b.waitInputRelease(std::chrono::milliseconds(50)));   // bounded, and nothing released
+  CHECK(b.inputHeld() == 0b1);
+  CalibrationHold holder;
+  CHECK_FALSE(b.tryBeginCalibration(y, 0, "New", &holder));
+  CHECK(holder.label == "Old");
+  cycleUntil(b, 512, [&] { return b.serviceInputRelease(); });   // the device resumes: retired, fenced, released
+  CHECK(b.inputHeld() == 0);
+  REQUIRE(b.tryBeginCalibration(y, 0, "New"));
+  const uint32_t ty = b.holdInput(y, 7, 1);
+  REQUIRE(ty != 0);
+  b.releaseInputWhenClear(x, 2);                  // the old run's late calls: not its hold
+  b.inputSourceGone(x, 2);
+  CHECK(b.serviceInputRelease());
+  CHECK(b.inputHeld() == 0b1);
+  CHECK(b.calibrating() == y);
+  // The new run ends; its fence is posted; the device restarts before it settles.
+  b.releaseInputWhenClear(y, 7);
+  b.inputSourceGone(y, 7);
+  CHECK(b.inputReleasePending());
+  b.fakeStop();                                   // a confirmed stop: every hold cleared, the release discarded
+  CHECK_FALSE(b.inputReleasePending());
+  CHECK(b.calibrating() == 0);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t z = b.attach();
+  REQUIRE(b.tryBeginCalibration(z, 0, "Newer"));
+  REQUIRE(b.holdInput(z, 9, 1) != 0);
+  b.releaseInputWhenClear(y, 7);                  // y's late calls after the restart: z's hold stays
+  b.inputSourceGone(y, 7);
+  CHECK(b.serviceInputRelease());
+  CHECK(b.inputHeld() == 0b1);
+  CHECK(b.calibrating() == z);
+  b.fakeStop();                                   // z's live run: the stop clears the hold; z ends it itself
+  CHECK(b.inputHeld() == 0);
+  b.releaseInputWhenClear(z, 9);
+  CHECK(b.calibrating() == 0);
+  b.detach(z);
+  b.detach(y);
+}
+
+TEST_CASE("M4: a calibration's late output-hold release never shortens a trim run's round-trip fence") {
+  // Codex round 3 #2: an M3 teardown paused after it gave the measurement hold back; another instance trims and ends,
+  // its fence posted; the teardown resumes and lifts its output hold (a change with no fence). The trim's release still
+  // waits the whole round trip (4 x 512 frames here) and the fade from the fence's own first cycle.
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  const uint32_t y = b.attach();
+  b.requestHardware(y);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.tryBeginCalibration(x, 1, "Cal"));
+  const uint32_t out = b.setOutputHeld(3, true);
+  cycleUntil(b, 512, [&] { return b.holdSettled(out); });
+  b.endCalibration(x);                            // the teardown pauses here: ownership back, the output still held
+  REQUIRE(b.tryBeginCalibration(y, 0, "Trim"));
+  const uint32_t t = b.holdInput(y, 1, 1);
+  cycleUntil(b, 512, [&] { return b.holdSettled(t); });
+  b.releaseInputWhenClear(y, 1);
+  b.inputSourceGone(y, 1);                        // the fence of 2048 frames is posted now
+  REQUIRE(b.fakeCycle(512));
+  b.setOutputHeld(3, false);                      // the teardown resumes
+  const uint64_t frames = 512 + cycleUntil(b, 512, [&] { return b.serviceInputRelease(); });
+  CHECK(frames >= 2048 + 481);
+  CHECK(b.inputHeld() == 0);
+  CHECK(b.calibrating() == 0);
+  b.fakeStop();
+  b.detach(x);
+  b.detach(y);
 }

@@ -30,7 +30,8 @@ static const NSInteger kNoCtrlTag = -1;
 // openCalibration {voice}, setListenInput {deviceUID, channel}, startCalibration {name, a4, lo, hi}, cancelCalibration,
 // saveCalibration {use, name?|null}, closeCalibration, selectCalibration {name|null} (M3: RackBridge.mm, calibration_commands.h),
 // addRoute {source, dest, index, mode?, quantize?, on?, amount?, offset?, slewMs?}, editRoute {id, any route field},
-// removeRoute {id}, setMixerOutput {out, on}, setInputs {enabled}, requestInputs (M4: route_commands.h),
+// removeRoute {id}, setMixerOutput {out, on}, setInputs {enabled}, requestInputs, startInputTrim {input, reference},
+// cancelInputTrim, closeInputTrim (M4: route_commands.h),
 // setDevice {name}, setTrimMs {value}, setEs5 {enabled}, restart.
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot

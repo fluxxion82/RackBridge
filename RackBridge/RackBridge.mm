@@ -76,7 +76,7 @@
 // once that grant is reported and no pass or settings push is owed. The renderer adds a bank's routes to an output only
 // while the bank's revision leases it. A state load's first bank carries resetState. The bank's fades (design §5) need
 // nothing here: a suspended slot (bypass, export, deactivation) holds its routes on the io thread, a calibrating voice's
-// routes are held through the bank's flag, and the trim run holds its input (Bridge::setInputHeld).
+// routes are held through the bank's flag, and the trim run holds its input (Bridge::holdInput).
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it. CloseWindow is
@@ -350,6 +350,7 @@ RackBridge::~RackBridge()
   {
     std::lock_guard<std::mutex> guard(mLifeline->mutex);   // waits for a hop in flight; later hops do nothing
     AbortCalibration("", true);
+    EndTrim("", true);  // M4: the trim run's worker, source, input hold and process hold, as the calibration's
     ++mInputsSession;   // M4: a microphone answer still on its way does nothing
     mLifeline->alive = false;
     if (!onMain && mEditorOpen.load())
@@ -373,7 +374,19 @@ RackBridge::~RackBridge()
   // renders. After this no command of ours can reach the slot, so detach() can retire it and free it for reuse.
   while (mInFlight.load() != 0)
     std::this_thread::yield();
+  const bool trimReleasing = mTrimHold.releasing();   // M4: the run EndTrim just ended above
+  mTrimHold.forget();   // the detach below is its reference gone
   Bridge::shared().detach(id);   // main thread (VST3 destroys the plug-in there); may block until the io thread acknowledges
+  // M4 (Codex rounds 1 and 2): the release is the bridge's. The retirement's acknowledgement is the reference gone; the
+  // bridge lifts the input and gives the measurement hold back after a round trip. Bounded: a stalled device leaves the
+  // release pending with the bridge (another instance's OnIdle, a resumed device or a stop completes it); this never
+  // releases anything itself. The round trip's fence counts every buffer at the device's maximum buffer size
+  // (Bridge::roundTripFrames: about 4 x the maximum, 341 ms at 4096 frames and 48 kHz), so on a device whose maximum is
+  // larger the wait expires before the fence settles: the release then stays the bridge's, stepped by every other
+  // instance's OnIdle (ServiceTrimRelease -> Bridge::serviceInputRelease), or discarded by the stop detach() makes when
+  // this was the last instance wanting the device.
+  if (trimReleasing)
+    Bridge::shared().waitInputRelease(std::chrono::milliseconds(500));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -598,6 +611,8 @@ void RackBridge::OnIdle()
       InvalidateCalibration(plugin::cal::kDeviceRestarted);
       if (mCal.held)
         AbortCalibration(plugin::cal::kDeviceRestarted, false);
+      if (mTrim.held)
+        EndTrim(plugin::cal::kDeviceRestarted, false);   // M4: the trim run too (a restart for the inputs included)
     }
     // A reservation can also evict a claim while the device is stopped (setConfig with no generation change), and
     // another instance arriving or leaving may take or free a port this one wants: both re-try the claims. While a
@@ -616,6 +631,8 @@ void RackBridge::OnIdle()
       }
       if (mCal.held && st.state != bridge::ClientState::Running)
         AbortCalibration(plugin::cal::kBridgeStopped, false);   // lost, stopped or in error between two generations
+      if (mTrim.held && st.state != bridge::ClientState::Running)
+        EndTrim(plugin::cal::kBridgeStopped, false);
       if (st.registryRevision != mAppliedRegistryRevision)
       {
         std::lock_guard<std::mutex> lock(mStateMutex);
@@ -680,6 +697,8 @@ void RackBridge::OnIdle()
     }
     // The level the calibration worker is waiting for, once the lease and the mute allow it.
     FlushCalibrationLevel();
+    // M4: the trim run: its checks, its start once the reference is claimed, its owed level.
+    ServiceTrim();
   }
   if (mEditorOpen.load() && now - mLastSnapshotPush >= kSnapshotInterval)
   {
@@ -764,7 +783,9 @@ bool RackBridge::ApplyPorts()
     }
     for (const auto& [signal, p] : want)
     {
-      const ClaimResult r = reg.claim(p, Claim{id, label, signal == "test" ? std::string("calibrate") : role, signal});
+      // M4: the trim run's reference claims as "calibrate" too (wants.h: signal "reference", role "calibrate").
+      const bool calibrate = signal == "test" || signal == "reference";
+      const ClaimResult r = reg.claim(p, Claim{id, label, calibrate ? std::string("calibrate") : role, signal});
       if (r == ClaimResult::Ok)
       {
         claimed.push_back({signal, p});
@@ -1283,6 +1304,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
         d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
+  FillTrimSnapshot(d);              // M4: the trim run
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
   {
@@ -1862,6 +1884,25 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!err.empty())
       return "setInputs: " + err;   // the switch holds for this session
   }
+  else if (cmd == "startInputTrim")
+  {
+    // Design §7: validated in full before anything is taken (TakeTrim: route_commands.h trimRefusal), then the hold, the
+    // input and the reference's want; OnIdle starts the run once the reference is claimed.
+    std::string err;
+    const std::optional<plugin::routes::TrimArgs> a = plugin::routes::parseStartTrim(j, err);
+    if (!a)
+      return err;
+    if (const std::string refusal = TakeTrim(a->input, a->reference); !refusal.empty())
+      return "startInputTrim: " + refusal;
+  }
+  else if (cmd == "cancelInputTrim")
+  {
+    if (!mTrim.held)
+      return "cancelInputTrim: no input trim is running";
+    EndTrim(trimRefusalName(TrimRefusal::Cancelled), false);
+  }
+  else if (cmd == "closeInputTrim")
+    EndTrim("", true);   // leaving the Calibrate page: ends a run, clears what it showed
   else if (cmd == "requestInputs")
   {
     // Design §9's Retry after "Inputs need microphone access", and "Turn on" before any route reads an input (a trim
@@ -2220,6 +2261,7 @@ void RackBridge::CloseEditor()
   // through here: VST3 removed(), the APP's WM_DESTROY, the AUv2's queued close after the view's detach
   // (kMsgTagEditorDetached, OnMessage), the destructor on main (all via CloseWindow) and a reopen (OpenWindow).
   AbortCalibration("", true);
+  EndTrim("", true);   // M4: nothing would show the trim run either
   RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);
@@ -2315,8 +2357,9 @@ class RackBridge::CalibrationSink final : public bridge::LevelSink
 {
 public:
   static constexpr double kTimeoutSeconds = 2.0;
-  CalibrationSink(RackBridge& plugin, std::shared_ptr<CalibrationLink> link, uint64_t session)
-  : mPlugin(plugin), mLink(std::move(link)), mSession(session)
+  // trim (M4): the input trim run's sink: the same wait, its levels go to PushTrimLevel.
+  CalibrationSink(RackBridge& plugin, std::shared_ptr<CalibrationLink> link, uint64_t session, bool trim = false)
+  : mPlugin(plugin), mLink(std::move(link)), mSession(session), mTrim(trim)
   {
   }
   bool set(double volts, const std::atomic<bool>& cancelled) override
@@ -2324,7 +2367,10 @@ public:
     const auto level = std::make_shared<CalibrationLevel>(volts);
     RackBridge* plugin = &mPlugin;
     const uint64_t session = mSession;
-    mPlugin.OnMain([plugin, level, session] { plugin->PushCalibrationLevel(level, session); });
+    if (mTrim)
+      mPlugin.OnMain([plugin, level, session] { plugin->PushTrimLevel(level, session); });
+    else
+      mPlugin.OnMain([plugin, level, session] { plugin->PushCalibrationLevel(level, session); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(kTimeoutSeconds);
     for (;;)
     {
@@ -2348,6 +2394,7 @@ private:
   RackBridge& mPlugin;
   std::shared_ptr<CalibrationLink> mLink;
   const uint64_t mSession;
+  const bool mTrim;
 };
 
 bool RackBridge::CalibrationSweeping() const
@@ -2994,4 +3041,415 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   for (int o = 0; o < kEs8Outs; ++o)
     d.mod.outputClips[size_t(o)] = mClips.output(o, now);
   d.mod.dropped = mBankDropped;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// M4: the input trim run (design §7). Main thread, except the sink (worker) and the AUv2's off-main disposal (the
+// destructor's EndTrim, under the lifeline mutex, after the last OnIdle tick and editor message).
+
+std::string RackBridge::TakeTrim(int input, int reference)
+{
+  Bridge& b = Bridge::shared();
+  const uint32_t id = mInstanceId.load();
+  // The output client's token before the facts (TakeCalibration's rule): a teardown that begins after this read
+  // refuses the result's commit (OnTrimOver).
+  const uint32_t clientToken = b.clientInvalidations();
+  plugin::routes::TrimFacts f;
+  f.noDevice = mNoDevice;
+  f.instanceId = id;
+  std::string label;
+  uint64_t epoch;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    epoch = mCalEpoch.load(std::memory_order_acquire);   // with the state it goes with (TakeCalibration's rule)
+    label = mState.label;
+  }
+  const StudioConfig cfg = b.config();
+  f.inputMapped = cfg.es8InDeviceChannels[size_t(input - 1)] >= 1;
+  f.referenceIsEs5Data = cfg.es5Enabled && reference == 7;   // ES-8 out 7 carries the ES-5 word
+  f.reference = reference;
+  f.referenceUntrimmed = cfg.es8OutScale[size_t(reference - 1)] == 1.0 && cfg.es8OutOffset[size_t(reference - 1)] == 0.0;
+  if (id != 0 && !mNoDevice)
+  {
+    const bridge::BridgeStatus st = b.status();
+    f.bridgeRunning = st.state == bridge::ClientState::Running;
+    f.inputsOn = st.inputsOn;
+    if (st.calibration)
+      f.holder = plugin::cal::Hold{st.calibration->instanceId, st.calibration->voice, st.calibration->label};
+  }
+  f.active = mGate.active() && !b.suspended(id);
+  f.panelOpen = mCal.voice != 0;
+  f.trimming = mTrim.held || mTrimHold.releasing();   // an ended run's reference not yet reported gone counts (the bridge refuses while its release is pending)
+  f.settled = !mPortsDirty.load() && b.generation() == mSeenGeneration;
+  if (std::string refusal = plugin::routes::trimRefusal(f); !refusal.empty())
+    return refusal;
+  EndTrim("", true);   // a finished run still shown closes
+  bridge::CalibrationHold holder;
+  if (!b.tryBeginCalibration(id, 0, label, &holder))   // another instance took it since the status above
+    return plugin::cal::holderText(holder.voice, holder.label);
+  const uint64_t session = mTrim.session + 1;
+  mTrim = TrimPanel{};
+  mTrim.input = input;
+  mTrim.reference = reference;
+  mTrim.generation = b.generation();
+  mTrim.epoch = epoch;
+  mTrim.clientInvalidations = clientToken;
+  mTrim.session = session;
+  // Routes reading it fade to zero for the run (design §7 step 6); no test level before the io thread acknowledged it.
+  // The hold is the run's (instance, run token = the take's session, the generation): only this run's end releases
+  // it, with that token (mTrimHold keeps it apart from mTrim.session, which every end advances first).
+  mTrim.holdTicket = mTrimHold.take(b, id, session, input, mTrim.generation);
+  if (mTrim.holdTicket == 0)
+  {
+    b.endCalibration(id);   // stopped since the facts were read
+    const uint64_t s = mTrim.session;
+    mTrim = TrimPanel{};
+    mTrim.session = s;
+    return "bridge stopped";
+  }
+  mTrim.held = true;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mTrimRef = reference;
+  }
+  mPortsDirty.store(true);   // the next pass claims the reference ("reference", role "calibrate") and grants it
+  return {};
+}
+
+bool RackBridge::ValidateTrim(bool withStatus)
+{
+  if (!mTrim.held)
+    return false;
+  Bridge& b = Bridge::shared();
+  const char* why = nullptr;
+  if (b.generation() != mTrim.generation)
+    why = plugin::cal::kDeviceRestarted;
+  else if (mCalEpoch.load(std::memory_order_acquire) != mTrim.epoch)
+  {
+    why = mCalEpochCause.load(std::memory_order_relaxed);
+    if (!why)
+      why = plugin::cal::kStateLoaded;
+  }
+  else if (!mGate.active() || b.suspended(mInstanceId.load()))
+    why = plugin::cal::kSuspended;
+  else if (withStatus)
+  {
+    const bridge::BridgeStatus st = b.status();
+    if (st.state != bridge::ClientState::Running)
+      why = plugin::cal::kBridgeStopped;
+    else if (!st.inputsOn)
+      why = trimRefusalName(TrimRefusal::InputLost);
+  }
+  if (why)
+  {
+    EndTrim(why, false);
+    return false;
+  }
+  return true;
+}
+
+void RackBridge::ServiceTrim()
+{
+  ServiceTrimRelease();
+  if (!mTrim.held || !ValidateTrim(false))
+    return;
+  std::vector<Held> wanted;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    wanted = WantedPorts().ports;
+  }
+  // The pass for these wants completed and is reported: the reference is ours, or it never will be (taken by another
+  // instance, reserved, the same port as one of this instance's signals: its port error says which).
+  if (!LeaseCurrent(wanted))
+    return;
+  const std::optional<PortId> ref = Claimed("reference");
+  if (!ref || *ref != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)})
+  {
+    std::string detail;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      for (const auto& [signal, reason] : mPortErrors)
+        if (signal == "reference")
+          detail = reason;
+    }
+    EndTrim(plugin::routes::kReferenceLost, false);
+    mTrim.errorDetail = detail;
+    return;
+  }
+  if (!mTrim.started)
+  {
+    Bridge& b = Bridge::shared();
+    // Codex round 1 #7: the first test level only once the io thread acknowledged the hold (every route reading the
+    // input faded to zero); the reference is claimed under a reported grant (checked above).
+    plugin::routes::TrimHoldFacts hold;
+    hold.entrySettled = b.holdSettled(mTrim.holdTicket);
+    hold.referenceClaimed = hold.leaseCurrent = true;
+    if (plugin::routes::trimHoldStep(hold) != plugin::routes::TrimHoldStep::Start)
+      return;
+    // As StartListening: the slot's queued calibration levels are dropped before the first one of this run is stamped.
+    b.invalidateCalibrationLevels(mInstanceId.load());
+    mTrimLink = std::make_shared<CalibrationLink>();
+    mTrimLink->latencySeconds.store(b.outputLatencySeconds(), std::memory_order_release);
+    mTrimSink = std::make_unique<CalibrationSink>(*this, mTrimLink, mTrim.session, true);
+    mTrimSource = std::make_unique<bridge::BridgeStatsSource>(b, mTrim.input);   // arms the input's statistics
+    mTrimmer = std::make_unique<bridge::InputTrimmer>(*mTrimSink, *mTrimSource, mCalClock, mTrim.input);
+    std::string err;
+    if (!mTrimmer->start(err))
+    {
+      EndTrim(trimRefusalName(TrimRefusal::SinkFailed), false);
+      mTrim.errorDetail = err;
+      return;
+    }
+    mTrim.started = true;
+    const uint64_t session = mTrim.session;
+    // `done` runs on the worker queue: it only queues a hop (never waits on main: stop() may be waiting there).
+    mTrimWorker.run(*mTrimmer, [this, session] { OnMain([this, session] { OnTrimOver(session); }); });
+  }
+  FlushTrimLevel();
+}
+
+void RackBridge::EndTrim(const std::string& reason, bool close)
+{
+  if (mTrim.input == 0)
+    return;   // no run shown: nothing to end
+  Bridge& b = Bridge::shared();
+  if (mTrim.held)
+    b.invalidateCalibrationLevels(mInstanceId.load());   // first, as AbortCalibration: no queued level lands after the end
+  ++mTrim.session;   // queued hops (levels, the worker's end) now do nothing
+  mTrimWorker.stop();   // cancel, then wait for the loop and its `done`; the sink returns within a millisecond
+  if (mTrimmer)
+    mTrim.last = mTrimmer->progress();
+  mTrimmer.reset();
+  mTrimSource.reset();   // after the worker stopped: disarms the input's statistics
+  mTrimSink.reset();
+  mTrimLink.reset();
+  if (mTrim.level)
+    mTrim.level->expire();   // an owed level is never published after the end
+  mTrim.level.reset();
+  mTrim.levelOwed = false;
+  if (mTrim.held)
+  {
+    // Codex rounds 1-3: the reference goes first (the pass drops "reference": its shrink zeroes the output before the
+    // registry frees it); the input's release is the bridge's from here, keyed by the take's token (mTrimHold; not
+    // mTrim.session, advanced above), and the measurement hold stays taken until it completes. ServiceTrimRelease
+    // reports the reference gone once the shrink is granted.
+    mTrimHold.end(b, mInstanceId.load());
+    mTrim.held = false;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mTrimRef = 0;
+    }
+    mPortsDirty.store(true);
+  }
+  mTrim.started = false;
+  if (close)
+  {
+    const uint64_t session = mTrim.session;
+    mTrim = TrimPanel{};
+    mTrim.session = session;
+    return;
+  }
+  if (!reason.empty())
+  {
+    mTrim.phase = "aborted";
+    mTrim.error = reason;
+    mTrim.errorDetail.clear();
+  }
+}
+
+void RackBridge::ServiceTrimRelease()
+{
+  Bridge& b = Bridge::shared();
+  if (mTrimHold.releasing())
+  {
+    // A stop or a restart: the bridge discarded the release (every hold was cleared). Forgotten only once the bridge
+    // has no release pending: a restart racing TakeTrim (between its generation read and holdInput's) leaves the hold
+    // stamped with the newer generation, and that release still needs its reference reported gone. The report is
+    // keyed by the run (Bridge::inputSourceGone checks instance and run), so for a discarded hold it does nothing.
+    if (b.generation() != mTrimHold.generation() && !b.inputReleasePending())
+      mTrimHold.forget();
+    else
+    {
+      std::vector<Held> wanted;
+      {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        wanted = WantedPorts().ports;
+      }
+      plugin::routes::TrimHoldFacts f;
+      f.releasing = true;
+      f.referenceClaimed = Claimed("reference").has_value();
+      f.leaseCurrent = LeaseCurrent(wanted);
+      if (plugin::routes::trimHoldStep(f) == plugin::routes::TrimHoldStep::SourceGone)
+      {
+        // The grant without the reference is reported: its output reads 0 V from that cycle. The bridge fences one
+        // round trip, then lifts the input and the measurement hold.
+        mTrimHold.sourceGone(b, mInstanceId.load());
+      }
+    }
+  }
+  // Any instance steps the bridge's pending release (another instance's, one left by a disposal included).
+  b.serviceInputRelease();
+}
+
+void RackBridge::OnTrimOver(uint64_t session)
+{
+  if (session != mTrim.session || !mTrimmer)
+    return;   // ended from main already
+  if (mTrim.level)
+    mTrim.level->expire();
+  mTrim.level.reset();
+  mTrim.levelOwed = false;
+  // The worker ended before this hop ran: a restart, a state load or an export in between ends the run here and nothing
+  // is stored (design §7: a result measured across one of them is not trusted).
+  if (!ValidateTrim(true))
+  {
+    PushSnapshot();
+    return;
+  }
+  const bridge::TrimProgress p = mTrimmer->progress();
+  const std::optional<bridge::TrimOutcome> o = mTrimmer->outcome();
+  Bridge& b = Bridge::shared();
+  if (p.phase == bridge::TrimPhase::Result && o)
+  {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    // Prepared outside the lock (the record), committed under mStateMutex after the take's tokens are compared again
+    // (M3's save protocol, Codex round 1 #3): an AU state load, a suspension or a client teardown between the check
+    // above and here lands wholly before the commit (nothing stored) or wholly after it. The commit is the bridge's
+    // config.json write (small; the AU's state thread waits for it at most once per run).
+    const InputTrim t = plugin::routes::makeInputTrim(b.deviceUid(), mTrim.input, o->fit, mTrim.reference, b.config(),
+                                                      o->checkMv, local);
+    std::string err;
+    bool saved = false;
+    const char* stale = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      stale = plugin::routes::trimCommitStale(
+          plugin::routes::TrimTokens{mTrim.epoch, mTrim.generation, mTrim.clientInvalidations},
+          plugin::routes::TrimTokens{mCalEpoch.load(std::memory_order_acquire), b.generation(), b.clientInvalidations()},
+          mCalEpochCause.load(std::memory_order_relaxed));
+      if (!stale)
+        saved = b.saveInputTrim(t, err);
+    }
+    if (stale)
+    {
+      EndTrim(stale, false);   // nothing stored
+      mTrim.last = p;
+      PushSnapshot();
+      return;
+    }
+    EndTrim("", false);   // the reference goes back, then the input and the hold (ServiceTrimRelease); the panel shows the result
+    mTrim.last = p;
+    if (saved)
+    {
+      mTrim.phase = "result";
+      mTrim.result = plugin::SnapshotData::TrimRun::Result{t.gain, t.offset, t.checkMv};
+    }
+    else
+    {
+      mTrim.phase = "aborted";
+      mTrim.error = plugin::routes::kSaveFailed;
+      mTrim.errorDetail = err;   // "could not save config.json": the trim applies for this session all the same
+    }
+    PushSnapshot();
+    return;
+  }
+  // The trimmer's own end: clipping, unstable, noSignal, checkFailed, inputLost, sinkFailed.
+  EndTrim("", false);
+  mTrim.last = p;
+  mTrim.phase = "refused";
+  mTrim.error = trimRefusalName(p.refusal);
+  if (mTrim.error.empty())
+    mTrim.error = trimRefusalName(TrimRefusal::InputLost);
+  PushSnapshot();
+}
+
+void RackBridge::PushTrimLevel(std::shared_ptr<CalibrationLevel> level, uint64_t session)
+{
+  if (session != mTrim.session || !mTrim.held)
+    return;   // a level from a worker that was stopped: never pushed
+  if (!level->pending())
+    return;   // its sink gave up on it: never pushed; the run ends sinkFailed (OnTrimOver)
+  mTrim.level = std::move(level);
+  mTrim.levelOwed = true;
+  FlushTrimLevel();
+}
+
+bool RackBridge::FlushTrimLevel()
+{
+  const uint32_t id = mInstanceId.load();
+  if (id == 0 || !mTrim.levelOwed || !mTrim.held || !mTrimLink || !mTrim.level)
+    return true;   // nothing owed
+  if (!mTrim.level->pending())
+  {
+    mTrim.level.reset();
+    mTrim.levelOwed = false;
+    return true;
+  }
+  Bridge& b = Bridge::shared();
+  // FlushCalibrationLevel's order: the suspension stamp first, then the checks.
+  const uint16_t stamp = uint16_t(b.suspensions(id));
+  if (!ValidateTrim(false))
+    return true;
+  std::vector<Held> wanted;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    wanted = WantedPorts().ports;
+  }
+  const std::optional<PortId> port = Claimed("reference");
+  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)} || !LeaseCurrent(wanted))
+    return true;
+  Command c{};
+  c.type = CommandType::SetCv;
+  // Not raw: the reference's own DMM trim applies (design §7: a trimmed output is the reference). Calibration: the io
+  // thread discards it for a suspended slot, one suspended since the stamp, or after an end invalidated the levels.
+  c.flags = kSetCvCalibration;
+  c.portMask = stamp;
+  c.invalidationStamp = b.calibrationInvalidations(id);
+  c.instanceId = id;
+  c.generation = mTrim.generation;
+  c.revision = mClaimRevision;
+  c.port = *port;
+  c.value = float(mTrim.level->volts * kFsPerVolt);
+  c.slewMs = 0.0;
+  if (!mTrim.level->claim())
+  {
+    mTrim.level.reset();
+    mTrim.levelOwed = false;
+    return true;
+  }
+  if (!b.controlRing(id).push(c))
+  {
+    mTrim.level->state.store(CalibrationLevel::kPending, std::memory_order_release);   // still owed: OnIdle retries
+    b.countPushFailure(id);
+    return false;
+  }
+  mTrim.levelOwed = false;
+  mTrimLink->latencySeconds.store(b.outputLatencySeconds(), std::memory_order_release);
+  mTrim.level->state.store(CalibrationLevel::kPublished, std::memory_order_release);
+  mTrim.level.reset();
+  return true;
+}
+
+void RackBridge::FillTrimSnapshot(plugin::SnapshotData& d)
+{
+  plugin::SnapshotData::TrimRun& t = d.trim;
+  if (mTrim.input == 0)
+    return;
+  t.input = mTrim.input;
+  t.reference = mTrim.reference;
+  const bridge::TrimProgress p = mTrimmer ? mTrimmer->progress() : mTrim.last;
+  t.step = p.step;
+  t.of = p.of;
+  t.volts = p.volts;
+  t.atVolts = p.refusedAtVolts;
+  t.residualMv = p.residualMv;
+  if (mTrim.held)
+    t.phase = mTrim.started ? "measuring" : "waiting";
+  else
+    t.phase = mTrim.phase;
+  t.error = mTrim.error;
+  t.errorDetail = mTrim.errorDetail;
+  t.result = mTrim.result;
 }

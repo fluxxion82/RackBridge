@@ -20,6 +20,7 @@
 #include "rackbridge/bridge/calibration_library.h"
 #include "rackbridge/bridge/calibration_worker.h"
 #include "rackbridge/bridge/calibrator.h"
+#include "rackbridge/bridge/input_trimmer.h"
 #include "rackbridge/bridge/suspension_gate.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -188,7 +189,10 @@ private:
   bool mTestDirty{false};
   std::map<std::string, std::array<float, rackbridge::kTableNotes>> mTables;   // filled tables by name; cleared by import/delete/rescan
   std::map<std::string, std::string> mTableErrors;   // tables that failed to load, by name -> the error; cleared wherever mTables is
-  rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, mTestOut); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
+  // M4: the input trim run's reference output (1..8, signal "reference"), 0 when none: set by TakeTrim, cleared by EndTrim.
+  // Under mStateMutex like the test level (WantedPorts reads both).
+  int mTrimRef{0};
+  rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, mTestOut, mTrimRef); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it
   // main (OnIdle): the armed test level as a raw SetCv on the control ring, once the claimed test port is the armed
@@ -335,6 +339,62 @@ private:
   rackbridge::bridge::InputsSnapshot mInputsSnap{};  // PollInputs' last readInputs
   rackbridge::plugin::routes::ClipHold mClips;
   SteadyClock::time_point mClipEpoch{SteadyClock::now()};
+
+  // ---- M4: the input trim run (design §7; main thread, and the AUv2's off-main disposal under the lifeline mutex) ----
+  // One run per instance, under the process-wide hold M3's calibration takes (Bridge::tryBeginCalibration, voice 0):
+  // a trim refuses while a calibration runs anywhere and the reverse. TakeTrim takes the hold and the input
+  // (Bridge::holdInput, the run's identity: routes reading it fade to zero) and wants the reference output (mTrimRef); ServiceTrim (OnIdle)
+  // starts the InputTrimmer on mTrimWorker once the reference is claimed under a reported grant and the io thread
+  // acknowledged the hold's fade; its sink asks main for each level (PushTrimLevel, FlushTrimLevel: a trimmed SetCv,
+  // kSetCvCalibration's stamps); OnTrimOver commits the result (Bridge::saveInputTrim under mStateMutex, the take's
+  // tokens compared: M3's save protocol) or shows the refusal. EndTrim is the one function every end converges on; it
+  // drops the reference and hands the input's release to the bridge (Bridge::releaseInputWhenClear: the bridge keeps
+  // the input and the measurement hold until the reference's 0 V made the round trip); ServiceTrimRelease reports the
+  // reference gone once its shrink is granted (route_commands.h trimHoldStep); the destructor's detach confirms it
+  // instead, and its bounded wait never releases anything itself.
+  struct TrimPanel
+  {
+    int input{0};                   // ES-8 input 1..4; 0: no run shown
+    int reference{0};               // ES-8 out 1..8
+    uint32_t generation{0};         // the bridge generation at the take: a level is never pushed under another
+    uint64_t epoch{0};              // mCalEpoch at the take (M3's invalidation epoch: a state load, an export, a
+                                    // deactivation, a role or port change, a new generation end the run)
+    uint64_t session{0};            // advanced by every take and end: a stale hop compares it
+    uint32_t clientInvalidations{0};   // Bridge::clientInvalidations() at the take, before the facts: the commit compares it
+    uint32_t holdTicket{0};         // Bridge::holdInput's ticket (mTrimHold): the run starts once it settled
+    bool held{false};               // this instance holds the process's hold and the input
+    bool started{false};            // the trimmer runs on mTrimWorker
+    std::string phase{"idle"};      // the shown phase once the run ended: result, refused, aborted
+    std::string error, errorDetail;
+    rackbridge::bridge::TrimProgress last;                  // the trimmer's progress as last read
+    std::optional<rackbridge::plugin::SnapshotData::TrimRun::Result> result;
+    std::shared_ptr<CalibrationLevel> level;                // the level the worker waits for (CalibrationLevel's CAS)
+    bool levelOwed{false};
+  };
+  TrimPanel mTrim;
+  // The run's hold identity (route_commands.h TrimHold, Codex round 3 #1): the take's token, kept apart from
+  // mTrim.session, until the run's reference is reported gone (Bridge::inputSourceGone). The release is the bridge's.
+  rackbridge::plugin::routes::TrimHold<rackbridge::bridge::Bridge> mTrimHold;
+  std::shared_ptr<CalibrationLink> mTrimLink;
+  std::unique_ptr<CalibrationSink> mTrimSink;
+  std::unique_ptr<rackbridge::bridge::BridgeStatsSource> mTrimSource;   // armed while it lives (destroyed after the worker stopped)
+  std::unique_ptr<rackbridge::bridge::InputTrimmer> mTrimmer;
+  // Declared after the trimmer, sink and source: destroyed before them (its destructor stops the loop).
+  rackbridge::bridge::CalibrationWorker mTrimWorker;
+  // Main. The facts (route_commands.h trimRefusal, the epoch first), then the hold, the input, the reference's want.
+  // "" on success, else the refusal (without the command's prefix); a refusal changes nothing.
+  std::string TakeTrim(int input, int reference);
+  // Main (OnIdle, each level, the worker's end). A new generation, the epoch moved, the instance inactive or
+  // suspended, the bridge stopped (withStatus), the inputs off, the reference not claimed once a pass completed for
+  // the wants: EndTrim with the reason; true while the run still holds.
+  bool ValidateTrim(bool withStatus);
+  void ServiceTrim();                        // main (OnIdle): the release, ValidateTrim, the start once the reference is held and the hold settled, the owed level
+  void ServiceTrimRelease();                 // main (OnIdle): the reference reported gone once its shrink is granted; the bridge's release stepped
+  void EndTrim(const std::string& reason, bool close);   // main: every end; close clears the panel, else it shows `reason`
+  void OnTrimOver(uint64_t session);         // main, hopped from the worker's `done`
+  void PushTrimLevel(std::shared_ptr<CalibrationLevel> level, uint64_t session);   // main, hopped from the sink
+  bool FlushTrimLevel();                     // main (and OnIdle): the owed level on the reference; false on a full ring
+  void FillTrimSnapshot(rackbridge::plugin::SnapshotData& d);   // main
 
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)

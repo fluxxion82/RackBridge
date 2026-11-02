@@ -118,7 +118,11 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
   in.on = st.plan.on && st.inScratch != nullptr;
   in.mapped = in.on ? st.plan.mapped : uint8_t(0);
   const bool inputTime = inInputTime && has(inInputTime->mFlags, kAudioTimeStampSampleTimeValid) && std::isfinite(inInputTime->mSampleTime);
-  if (in.on && inInputData && inputTime) {
+  // A list of one buffer is "the enabled stream alone" (resolveTap's last shape) only when the plan enables exactly one
+  // stream: with two or more on it is ambiguous which stream it carries, so no input is read from it (batch B, Codex B).
+  const bool ambiguous = inInputData && inInputData->mNumberBuffers == 1 && st.plan.totalStreams != 1 &&
+                         __builtin_popcountll(st.plan.streamMask) != 1;
+  if (in.on && inInputData && inputTime && !ambiguous) {
     for (int i = 0; i < InputBlock::kInputs; ++i) {
       const std::optional<InputChannelLocation>& loc = st.plan.loc[size_t(i)];
       if (!loc) continue;

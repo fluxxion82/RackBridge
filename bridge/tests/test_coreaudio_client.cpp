@@ -127,6 +127,64 @@ TEST_CASE("M4: a failed start asked for inputs leaves them off and says nothing 
   CHECK(c.lastError() == error);
 }
 
+TEST_CASE("M4: step 7's input decision: output-only unless asked, planned and the usage write taken") {
+  // The Clarett's input scope: one float32 stream of 20 channels; ES-8 in 1..4 on 13..16.
+  const std::vector<uint32_t> perStream{20};
+  const std::vector<bool> isFloat{true};
+  InputRequest on;
+  on.on = true;
+  on.channels = {{12, 13, 14, 15}};
+  std::vector<uint64_t> writes;
+  auto ok = [&](uint64_t mask) { writes.push_back(mask); return OSStatus(noErr); };
+  SUBCASE("not asked: every input stream off, no write, no error") {
+    const InputSetup s = setupInputs(InputRequest{}, 1, perStream, isFloat, ok);
+    CHECK(s.allOff);
+    CHECK_FALSE(s.plan.on);
+    CHECK(s.error.empty());
+    CHECK(writes.empty());
+  }
+  SUBCASE("asked and planned: only the planned streams on") {
+    const InputSetup s = setupInputs(on, 1, perStream, isFloat, ok);
+    CHECK_FALSE(s.allOff);
+    REQUIRE(s.plan.on);
+    CHECK(s.plan.mapped == 0x0f);
+    CHECK(s.error.empty());
+    REQUIRE(writes.size() == 1);
+    CHECK(writes[0] == 1);
+  }
+  SUBCASE("no input stream: nothing to switch off; asked, it says why") {
+    const InputSetup quiet = setupInputs(InputRequest{}, 0, {}, {}, ok);
+    CHECK_FALSE(quiet.allOff);
+    CHECK(quiet.error.empty());
+    const InputSetup s = setupInputs(on, 0, {}, {}, ok);
+    CHECK_FALSE(s.allOff);
+    CHECK_FALSE(s.plan.on);
+    CHECK(s.error == "the device has no input streams");
+    CHECK(writes.empty());
+  }
+  SUBCASE("a refused plan: output-only, with the plan's reason") {
+    const InputSetup s = setupInputs(on, 1, {8}, isFloat, ok);
+    CHECK(s.allOff);
+    CHECK_FALSE(s.plan.on);
+    CHECK(s.error == "ES-8 in 1: device input 13 does not exist");
+    CHECK(writes.empty());
+  }
+  SUBCASE("a stream configuration that disagrees with the stream list") {
+    const InputSetup s = setupInputs(on, 2, perStream, {true, true}, ok);
+    CHECK(s.allOff);
+    CHECK_FALSE(s.plan.on);
+    CHECK(s.error == "the input streams do not match the stream configuration");
+    CHECK(writes.empty());
+  }
+  SUBCASE("a usage write the HAL refuses: output-only, with its status") {
+    const InputSetup s = setupInputs(on, 1, perStream, isFloat, [&](uint64_t m) { writes.push_back(m); return OSStatus(kAudioHardwareUnspecifiedError); });
+    CHECK(s.allOff);
+    CHECK_FALSE(s.plan.on);
+    CHECK(s.error.rfind("could not switch the input streams on", 0) == 0);
+    CHECK(writes.size() == 1);
+  }
+}
+
 TEST_CASE("start without a render callback is refused before touching the device") {
   CoreAudioClient c;
   std::string error;

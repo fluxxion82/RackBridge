@@ -313,6 +313,15 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   CHECK(planInputs({}, {}, {{12, 13, 14, 15}}).error == "the device has no input streams");
   CHECK_FALSE(planInputs({8}, {true}, {{12, -1, -1, -1}}).on);
   CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).mapped == 0);
+  // A channel on the 65th stream: the usage mask cannot carry it.
+  const std::vector<uint32_t> mono(65, 1);
+  const std::vector<bool> floats(65, true);
+  const InputPlan past = planInputs(mono, floats, {{64, -1, -1, -1}});
+  CHECK_FALSE(past.on);
+  CHECK(past.error == "ES-8 in 1: input stream 65 is past the 64th");
+  const InputPlan last = planInputs(mono, floats, {{63, -1, -1, -1}});   // the 64th is still fine
+  REQUIRE(last.on);
+  CHECK(last.streamMask == (uint64_t(1) << 63));
 }
 
 TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input list; non-finite samples read 0, counted") {
@@ -419,4 +428,49 @@ TEST_CASE("io cycle (M4): with the plan off the input list is ignored; the old e
   small.runDuplex(&now, in.abl, &inT, &outT, out.abl);
   CHECK(small.lastInput.valid == 0x0f);
   CHECK(small.inScratch[0][7] == inMark(12, 7));
+}
+
+TEST_CASE("io cycle (M4): one buffer for a plan with two streams on is ambiguous: no input is read from it") {
+  // Batch B (Codex B gate): two stereo streams, ES-8 in 1 on device input 1 (stream 1), in 2 on input 3 (stream 2).
+  Client c(2, 32);
+  c.st.plan = planInputs({2, 2}, {true, true}, {{0, 2, -1, -1}});
+  REQUIRE(c.st.plan.on);
+  REQUIRE(c.st.plan.streamMask == 0b11);
+  HalBuffers out({{2, 8}});
+  const AudioTimeStamp now = nowTs(), outT = outTs(10.0), inT = inTs(0.0);
+  HalBuffers one({{2, 8}});   // which stream is this? Read as "alone", in 2 would read stream 1's channel 1
+  for (UInt32 f = 0; f < 8; ++f) { one.set(0, f, 0, 0.5f); one.set(0, f, 1, -0.5f); }
+  const IoCycleResult r = c.runDuplex(&now, one.abl, &inT, &outT, out.abl);
+  CHECK(r.rendered);
+  CHECK(c.lastInput.mapped == 0b11);
+  CHECK(c.lastInput.valid == 0);                          // both lost this cycle: their routes fade
+  HalBuffers both({{2, 8}, {2, 8}});                      // the HAL's own shape: one buffer per stream
+  for (UInt32 f = 0; f < 8; ++f) { both.set(0, f, 0, 0.5f); both.set(1, f, 0, -0.25f); }
+  c.runDuplex(&now, both.abl, &inT, &outT, out.abl);
+  CHECK(c.lastInput.valid == 0b11);
+  CHECK(c.inScratch[0][3] == 0.5f);
+  CHECK(c.inScratch[1][3] == -0.25f);
+}
+
+TEST_CASE("io cycle (M4): inputs are validated one by one: a bad stream loses only the inputs on it") {
+  Client c(2, 32);
+  c.st.plan = planInputs({8, 12}, {true, true}, {{0, 12, 1, -1}});   // in 1 and 3 on stream 1, in 2 on stream 2
+  REQUIRE(c.st.plan.mapped == 0b111);
+  HalBuffers out({{2, 8}});
+  const AudioTimeStamp now = nowTs(), outT = outTs(10.0), inT = inTs(0.0);
+  HalBuffers in({{8, 8}, {12, 7}});                       // stream 2 one frame short
+  for (UInt32 f = 0; f < 8; ++f) { in.set(0, f, 0, 0.1f); in.set(0, f, 1, 0.2f); }
+  const IoCycleResult r = c.runDuplex(&now, in.abl, &inT, &outT, out.abl);
+  CHECK(r.rendered);
+  CHECK_FALSE(r.bad);
+  CHECK(c.lastInput.mapped == 0b111);
+  CHECK(c.lastInput.valid == 0b101);
+  CHECK(c.lastInput.chans[1] == nullptr);
+  CHECK(c.inScratch[0][7] == 0.1f);
+  CHECK(c.inScratch[2][0] == 0.2f);
+  HalBuffers nullFirst({{8, 8, true}, {12, 8}});          // now stream 1's data is missing
+  for (UInt32 f = 0; f < 8; ++f) nullFirst.set(1, f, 4, -0.3f);   // device input 13: stream 2, offset 4
+  c.runDuplex(&now, nullFirst.abl, &inT, &outT, out.abl);
+  CHECK(c.lastInput.valid == 0b010);
+  CHECK(c.inScratch[1][4] == -0.3f);
 }

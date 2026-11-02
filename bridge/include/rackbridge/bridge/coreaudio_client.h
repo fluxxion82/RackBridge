@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "rackbridge/bridge/cycle_info.h"
+#include "rackbridge/bridge/io_cycle.h"   // InputPlan
 #include "rackbridge/bridge/timing.h"
 
 namespace rackbridge::bridge {
@@ -34,8 +35,23 @@ enum class ClientState { Stopped, Running, DeviceLost, Error };
 // -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as M1-M3.
 struct InputRequest {
   bool on{false};
-  std::array<int, 4> channels{{-1, -1, -1, -1}};
+  std::array<int, InputBlock::kInputs> channels{{-1, -1, -1, -1}};
 };
+
+// M4, start() step 7's input decision, pure (the HAL reads and the stream-usage write are the caller's). inputStreams:
+// the device's input streams; channelsPerStream and streamIsFloat32: their configuration and virtual formats;
+// writeUsage(mask) switches exactly the masked input streams on for our IOProc and reads it back (noErr: taken).
+//  - no input stream: nothing to write (allOff false); asked for inputs: error "the device has no input streams";
+//  - not asked: allOff (every input stream off, M1-M3);
+//  - asked: planInputs(); a refused plan, a plan whose stream count is not inputStreams, or a failed usage write gives
+//    the reason in error, plan off and allOff: the start goes on output-only (decision 7). Else plan on, allOff false.
+struct InputSetup {
+  InputPlan plan;          // on: the planned streams are on for our IOProc
+  std::string error;       // why inputs were asked for and are off; "" otherwise
+  bool allOff{false};      // the caller switches every input stream off
+};
+InputSetup setupInputs(const InputRequest& request, size_t inputStreams, const std::vector<uint32_t>& channelsPerStream,
+                       const std::vector<bool>& streamIsFloat32, const std::function<OSStatus(uint64_t streamMask)>& writeUsage);
 
 // Threads: start()/stop()/the destructor on the main thread (any one non-control thread); their work
 // and every device listener run on the client's private serial control queue. The IOProc runs on the

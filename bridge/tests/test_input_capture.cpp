@@ -98,6 +98,24 @@ TEST_CASE("input capture: stream usage turns on only the channel's input stream 
   CHECK_FALSE(streamUsageMatches(u.input, nullptr, same.size));
 }
 
+TEST_CASE("input capture: the duplex usage turns on exactly the masked input streams; none past the 64th") {
+  void* proc = reinterpret_cast<void*>(0x5678);
+  StreamUsage u = streamUsageMask(proc, 3, 0b101);
+  CHECK(u.get()->mIOProc == proc);
+  CHECK(u.get()->mNumberStreams == 3);
+  CHECK(u.size == offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + 3 * sizeof(UInt32));
+  CHECK(u.get()->mStreamIsOn[0] == 1);
+  CHECK(u.get()->mStreamIsOn[1] == 0);
+  CHECK(u.get()->mStreamIsOn[2] == 1);
+  CHECK(streamUsageMask(proc, 2, 0b100).get()->mStreamIsOn[1] == 0);   // a bit past the stream count is ignored
+  StreamUsage wide = streamUsageMask(proc, 70, ~uint64_t(0));
+  CHECK(wide.get()->mStreamIsOn[63] == 1);
+  for (uint32_t k = 64; k < 70; ++k) CHECK(wide.get()->mStreamIsOn[k] == 0);
+  CHECK(streamUsageMask(proc, 0, 1).get()->mNumberStreams == 0);
+  StreamUsage back = streamUsageMask(proc, 3, 0b101);
+  CHECK(streamUsageMatches(u, back.get(), back.size));
+}
+
 TEST_CASE("input capture: the tap follows the buffer list's shape") {
   const InputChannelLocation ch12 = *locateInputChannel(kThreeStreams, 12);   // stream 2, offset 1
   const auto zero = [](size_t, uint32_t, size_t) { return 0.f; };

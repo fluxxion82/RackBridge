@@ -67,7 +67,8 @@ struct IoCycleResult {
 //     Zero frames: bad, no render.
 //  2b. Inputs (M4, design §4), validated independently of the output, only while st.plan.on and the cycle renders:
 //     the input timestamp must carry a finite sample time; then each mapped ES-8 input is delivered when resolveTap()
-//     finds its buffer in inInputData, that buffer has data and exactly the output's frame count (the HAL's, before
+//     finds its buffer in inInputData (a list of one buffer counts as the enabled stream alone only when the plan
+//     enables exactly one stream, else no input is read from it), that buffer has data and exactly the output's frame count (the HAL's, before
 //     any clamp) of float32 frames (mDataByteSize == halFrames x channels x 4). A delivered input's frames are copied
 //     into st.inScratch, non-finite samples as 0 (counted). An input that fails is lost for this cycle; a bad input
 //     never makes the cycle bad (the output renders regardless).

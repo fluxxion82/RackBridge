@@ -78,6 +78,34 @@ std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const 
   return std::nullopt;
 }
 
+InputSetup setupInputs(const InputRequest& request, size_t inputStreams, const std::vector<uint32_t>& channelsPerStream,
+                       const std::vector<bool>& streamIsFloat32, const std::function<OSStatus(uint64_t streamMask)>& writeUsage) {
+  InputSetup s;
+  if (inputStreams == 0) {   // nothing to switch off
+    if (request.on) s.error = "the device has no input streams";
+    return s;
+  }
+  s.allOff = true;
+  if (!request.on) return s;
+  InputPlan plan = planInputs(channelsPerStream, streamIsFloat32, request.channels);
+  if (plan.on && plan.totalStreams != inputStreams) {   // the configuration and the stream list disagree
+    s.error = "the input streams do not match the stream configuration";
+    return s;
+  }
+  if (!plan.on) {
+    s.error = plan.error;
+    return s;
+  }
+  const OSStatus st = writeUsage ? writeUsage(plan.streamMask) : OSStatus(kAudioHardwareUnspecifiedError);
+  if (st != noErr) {
+    s.error = statusText("could not switch the input streams on", st);
+    return s;
+  }
+  s.plan = std::move(plan);
+  s.allOff = false;
+  return s;
+}
+
 struct CoreAudioClient::Impl {
   explicit Impl(CoreAudioClient* s) : self(s), guard(std::make_shared<ListenerGuard>(this)) {
     queue = dispatch_queue_create("com.rackbridge.coreaudio", DISPATCH_QUEUE_SERIAL);
@@ -143,10 +171,11 @@ struct CoreAudioClient::Impl {
 
   OSStatus readTiming(AudioDeviceID d, DeviceTiming& t, uint32_t* maxFrames, uint32_t* deviceMaxFrames = nullptr) const;
   bool startLocked(AudioDeviceID d, RenderFn&& fn, std::string& error, const InputRequest& inputs);
-  bool planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams, uint32_t maxFrames);
+  bool planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams);
   bool fail(std::string& error, const std::string& msg) {
     error = msg;
     setError(msg);
+    { std::lock_guard<std::mutex> l(errMutex); inputError.clear(); }   // a failed start says nothing about inputs
     teardownLocked(ClientState::Error);
     return false;
   }
@@ -227,6 +256,7 @@ OSStatus CoreAudioClient::Impl::readTiming(AudioDeviceID d, DeviceTiming& t, uin
     if (deviceMaxFrames)   // the raw maximum from the same read: finite and >= 1, else 0 ("unknown")
       *deviceMaxFrames = (std::isfinite(range.mMaximum) && range.mMaximum >= 1.0)
                              ? uint32_t(std::min<double>(range.mMaximum, double(INT32_MAX))) : 0;
+    if (deviceMaxFrames) t.maxBufferFrames = *deviceMaxFrames;
   }
   t.sampleRate = sr;
   t.bufferFrames = buf;
@@ -244,37 +274,38 @@ OSStatus CoreAudioClient::Impl::readTiming(AudioDeviceID d, DeviceTiming& t, uin
   return noErr;
 }
 
-// M4, step 7 with inputs asked for: the plan, the usage (only the planned streams on) and the input scratch. False
-// (nothing changed, inputError set) when either fails; the caller then switches every input stream off as before.
-bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams, uint32_t maxFrames) {
+// M4, step 7: the HAL reads and the usage write around setupInputs() (pure, tested), then the input scratch. True when
+// the plan is on; false with nothing changed (inputError set when inputs were asked for): the caller switches every
+// input stream off as before when the decision says allOff.
+bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const std::vector<AudioStreamID>& inStreams) {
   std::vector<bool> isFloat;
-  for (AudioStreamID s : inStreams) {
-    AudioStreamBasicDescription f{};
-    isFloat.push_back(getProp(s, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, f) == noErr &&
-                      f.mFormatID == kAudioFormatLinearPCM && (f.mFormatFlags & kAudioFormatFlagIsFloat) && f.mBitsPerChannel == 32);
+  std::vector<uint32_t> perStream;
+  if (inputs.on && !inStreams.empty()) {
+    for (AudioStreamID s : inStreams) {
+      AudioStreamBasicDescription f{};
+      isFloat.push_back(getProp(s, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, f) == noErr &&
+                        f.mFormatID == kAudioFormatLinearPCM && (f.mFormatFlags & kAudioFormatFlagIsFloat) && f.mBitsPerChannel == 32);
+    }
+    perStream = streamChannels(dev, kAudioObjectPropertyScopeInput);
   }
-  InputPlan plan = planInputs(streamChannels(dev, kAudioObjectPropertyScopeInput), isFloat, inputs.channels);
-  if (plan.on && plan.totalStreams != inStreams.size()) {   // the configuration and the stream list disagree
-    plan.on = false;
-    plan.error = "the input streams do not match the stream configuration";
-  }
-  if (!plan.on) {
+  const AudioDeviceID device = dev;
+  const AudioDeviceIOProcID proc = procId;
+  const size_t streams = inStreams.size();
+  InputSetup setup = setupInputs(inputs, streams, perStream, isFloat, [device, proc, streams](uint64_t mask) {
+    StreamUsage usage = streamUsageMask(reinterpret_cast<void*>(proc), uint32_t(streams), mask);
+    return applyStreamUsage(device, kAudioObjectPropertyScopeInput, proc, usage);
+  });
+  if (!setup.error.empty()) {
     std::lock_guard<std::mutex> l(errMutex);
-    inputError = plan.error;
-    return false;
+    inputError = setup.error;
   }
-  StreamUsage usage = streamUsageMask(reinterpret_cast<void*>(procId), uint32_t(inStreams.size()), plan.streamMask);
-  const OSStatus st = applyStreamUsage(dev, kAudioObjectPropertyScopeInput, procId, usage);
-  if (st != noErr) {
-    std::lock_guard<std::mutex> l(errMutex);
-    inputError = statusText("could not switch the input streams on", st);
-    return false;
-  }
-  inScratch.assign(size_t(InputBlock::kInputs), std::vector<float>(maxFrames, 0.f));
+  if (!setup.plan.on) return false;
+  // The io cycle copies at most io.capacity frames per input (its frames are clamped to the scratch capacity).
+  inScratch.assign(size_t(InputBlock::kInputs), std::vector<float>(size_t(std::max(io.capacity, 0)), 0.f));
   inScratchPtrs.resize(size_t(InputBlock::kInputs));
   for (int i = 0; i < InputBlock::kInputs; ++i) inScratchPtrs[size_t(i)] = inScratch[size_t(i)].data();
   io.inScratch = inScratchPtrs.data();
-  io.plan = std::move(plan);
+  io.plan = std::move(setup.plan);
   return true;
 }
 
@@ -350,11 +381,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   //    M4: unless the bridge asks for the ES-8 inputs (its enable latch, after the plug-in's permission check): then
   //    only the streams that carry them are on (planInputsLocked); if that fails, every input stream goes off as before.
   const auto inStreams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
-  if (inputs.on && inStreams.empty()) {
-    std::lock_guard<std::mutex> l(errMutex);
-    inputError = "the device has no input streams";
-  }
-  if (!inStreams.empty() && !(inputs.on && planInputsLocked(inputs, inStreams, maxFrames))) {
+  if (!planInputsLocked(inputs, inStreams) && !inStreams.empty()) {   // setupInputs: allOff whenever streams exist and the plan is off
     const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput);
     const UInt32 size = UInt32(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + inStreams.size() * sizeof(UInt32));
     std::vector<std::max_align_t> raw((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
@@ -417,6 +444,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
       {
         std::lock_guard<std::mutex> l(impl->timingMutex);
         nt.sampleRate = impl->timing.sampleRate;   // rate changes belong to the rate listener (it tears down)
+        nt.maxBufferFrames = impl->timing.maxBufferFrames;   // read once at start (readTiming without the range)
         impl->timing = nt;
       }
       impl->notify(ClientState::Running);

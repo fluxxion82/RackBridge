@@ -30,6 +30,10 @@ struct DeviceTiming {
   // offset, and its device latency plus the first input stream's latency.
   uint32_t inputSafetyOffset{0};
   uint32_t inputLatency{0};
+  // The device's maximum buffer size (kAudioDevicePropertyBufferFrameSizeRange.mMaximum, as TimingSnapshot::maxFrames),
+  // read once at start and kept across buffer-size changes; 0 when unknown. Bounds any fence that must outlast a
+  // buffer-size change (Bridge::roundTripFrames()).
+  uint32_t maxBufferFrames{0};
 };
 
 int64_t sampleAtHostNanos(const TimingSnapshot& s, uint64_t hostNanos);

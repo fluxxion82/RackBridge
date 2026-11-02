@@ -62,6 +62,15 @@ struct Route {
 // destination's range.
 bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING;
 
+// The widest offset bound of any unit (VoiceFine's +-1200 cents): routeFloat()'s bound for an offset of any destination.
+inline constexpr double kMaxRouteOffset = 1200.0;
+
+// Main: a route's amount, offset or slewMs read as a double (a command, the saved state) as the float the Route holds,
+// clamped to [-bound, bound] in double first, so a finite value beyond float range lands on the bound instead of
+// overflowing to infinity (which normaliseRoute() would read as non-finite: its default). Bounds: kMaxRouteAmount,
+// kMaxRouteOffset, kMaxRouteSlewMs; normaliseRoute() then applies the field's own range. A non-finite value reads NaN.
+float routeFloat(double v, double bound) noexcept RB_NONBLOCKING;
+
 // One instance's routes and the outputs they reach, as main builds it from the instance's claims (design §3). The
 // Renderer reads it on the io thread while it is published (IoCore::publishRoutes: main never writes the buffer the io
 // thread uses). Trivially copyable, about 2.5 KB.

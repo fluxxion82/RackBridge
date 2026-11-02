@@ -423,13 +423,14 @@ std::optional<Route> routeFrom(const json& o) {
   readEnum(o, "mode", pitchModeFromName, r.mode);
   readBool(o, "quantize", r.quantize);
   readBool(o, "on", r.on);
-  const auto number = [&o](const char* key, float& out) {
+  // Clamped in double before the float (routeFloat): a finite 1e100 is the field's bound, never infinity and its default.
+  const auto number = [&o](const char* key, double bound, float& out) {
     auto it = o.find(key);
-    if (it != o.end() && it->is_number() && std::isfinite(it->get<double>())) out = float(it->get<double>());
+    if (it != o.end() && it->is_number() && std::isfinite(it->get<double>())) out = routeFloat(it->get<double>(), bound);
   };
-  number("amount", r.amount);
-  number("offset", r.offset);
-  number("slewMs", r.slewMs);
+  number("amount", kMaxRouteAmount, r.amount);
+  number("offset", kMaxRouteOffset, r.offset);
+  number("slewMs", kMaxRouteSlewMs, r.slewMs);
   return r;
 }
 

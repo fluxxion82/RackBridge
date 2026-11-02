@@ -125,6 +125,23 @@ TEST_CASE("route commands: add, edit and remove against the active role") {
   CHECK_FALSE(s.voice.routes[1].quantize);
   CHECK_FALSE(s.voice.routes[1].on);
   CHECK(s.voice.routes[1].offset == 10.f);   // the raw unit's +-10 V
+  // A finite value beyond float range lands on its field's bound, never on the default (Codex fix E3).
+  e.fields = {};
+  e.fields.mode = PitchMode::Calibrated;
+  e.fields.amount = 1e100;
+  e.fields.offset = 1e100;
+  e.fields.slewMs = 1e100;
+  CHECK(editRoute(s, e) == "");
+  CHECK(s.voice.routes[1].amount == 2.f);
+  CHECK(s.voice.routes[1].offset == 120.f);
+  CHECK(s.voice.routes[1].slewMs == 10000.f);
+  e.fields.amount = -1e100;
+  e.fields.offset = -1e100;
+  e.fields.slewMs = -1e100;
+  CHECK(editRoute(s, e) == "");
+  CHECK(s.voice.routes[1].amount == -2.f);
+  CHECK(s.voice.routes[1].offset == -120.f);
+  CHECK(s.voice.routes[1].slewMs == 0.f);
   e.fields = {};
   e.fields.index = 7;
   CHECK(editRoute(s, e) == "index 7 is out of range for a pitch route");

@@ -45,6 +45,11 @@ TEST_CASE("routes: the units table of design §3") {
   CHECK(mix.unit == RouteUnit::Volts);
   CHECK(mix.perVolt == 1.0);
   CHECK(routeUnit(uint8_t(99), uint8_t(7)).unit == RouteUnit::Volts);   // a byte from nowhere reads as volts
+  CHECK(fine.maxOffset == kMaxRouteOffset);                              // routeFloat()'s offset bound: the widest
+  for (const UnitInfo& u : {cal, raw, fine, cv, mix}) CHECK(u.maxOffset <= kMaxRouteOffset);
+  CHECK(routeFloat(1e100, kMaxRouteAmount) == 2.f);
+  CHECK(routeFloat(-1e100, kMaxRouteSlewMs) == -10000.f);
+  CHECK(std::isnan(routeFloat(std::numeric_limits<double>::infinity(), kMaxRouteAmount)));
   // 1 V in at amount 1 and 0.5, offset added in the destination's unit.
   Route r = route(1, RouteDest::VoicePitch, 1);
   CHECK(routeInput(r, cal, 1.0) == 12.0);

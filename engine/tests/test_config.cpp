@@ -423,6 +423,19 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
   CHECK(r.slewMs == doctest::Approx(0.0));   // clamped by normaliseRoute
   CHECK(s->mixer.outputs == std::array<bool, 8>{true, false, false, false, false, false, false, true});
   CHECK(s->mixer.routes.empty());
+  // A finite number beyond float range lands on its field's bound, never on the default (Codex fix E3).
+  const auto big = instanceStateFromJson(R"({"role":"voice","voice":{"routes":[
+      {"id":1,"source":"es8.in1","dest":"pitch","index":1,"amount":1e100,"offset":1e100,"slewMs":1e100},
+      {"id":2,"source":"es8.in1","dest":"pitch","index":1,"amount":-1e100,"offset":-1e100,"slewMs":-1e100}]}})",
+                                         err);
+  REQUIRE(big);
+  REQUIRE(big->voice.routes.size() == 2);
+  CHECK(big->voice.routes[0].amount == 2.f);
+  CHECK(big->voice.routes[0].offset == 120.f);
+  CHECK(big->voice.routes[0].slewMs == 10000.f);
+  CHECK(big->voice.routes[1].amount == -2.f);
+  CHECK(big->voice.routes[1].offset == -120.f);
+  CHECK(big->voice.routes[1].slewMs == 0.f);
 }
 
 TEST_CASE("instance state: route ids stay unique across the roles, the active role's routes kept first") {

@@ -1,5 +1,6 @@
 #include "rackbridge/routes.h"
 #include <cmath>
+#include <limits>
 #include <type_traits>
 #include "rackbridge/config.h"
 
@@ -50,6 +51,10 @@ bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING {
   r.offset = std::isfinite(r.offset) ? float(clampTo(r.offset, -u.maxOffset, u.maxOffset)) : 0.f;
   r.slewMs = std::isfinite(r.slewMs) ? float(clampTo(r.slewMs, 0.0, kMaxRouteSlewMs)) : 0.f;
   return true;
+}
+
+float routeFloat(double v, double bound) noexcept RB_NONBLOCKING {
+  return std::isfinite(v) ? float(clampTo(v, -bound, bound)) : std::numeric_limits<float>::quiet_NaN();
 }
 
 int normaliseBank(RouteBank& b) noexcept RB_NONBLOCKING {

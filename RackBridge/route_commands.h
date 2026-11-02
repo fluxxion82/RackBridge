@@ -229,9 +229,9 @@ inline void apply(Route& r, const RouteFields& f)
   if (f.mode) r.mode = *f.mode;
   if (f.quantize) r.quantize = *f.quantize;
   if (f.on) r.on = *f.on;
-  if (f.amount) r.amount = float(*f.amount);
-  if (f.offset) r.offset = float(*f.offset);
-  if (f.slewMs) r.slewMs = float(*f.slewMs);
+  if (f.amount) r.amount = routeFloat(*f.amount, kMaxRouteAmount);   // clamped in double: 1e100 is the bound, not inf
+  if (f.offset) r.offset = routeFloat(*f.offset, kMaxRouteOffset);
+  if (f.slewMs) r.slewMs = routeFloat(*f.slewMs, kMaxRouteSlewMs);
 }
 
 // "" when `r` (normalised in place) may stand in the role's list in place of the route with id `replacing` (0: a new

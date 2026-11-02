@@ -30,7 +30,12 @@ namespace rackbridge {
 // Silence (render ring): applied when drained, never queued; the io thread calls silenceInstance(sender) for it. The
 // render thread pushes it on the first block after a suspension (an export, a bypass), so a gate command that was
 // pushed before the suspension and is still pending is dropped, in ring order, before the new block's commands.
-enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate, SetLease, Silence };
+// SetRoutes (control ring, M4): the instance's route bank changes (IoCore::publishRoutes). Main copies the bank into the
+// slot's free buffer and pushes this; the io thread, when it drains it, hands the renderer that buffer
+// (Renderer::setRoutes) and acknowledges the sequence. portMask: the buffer (0 or 1); invalidationStamp: the
+// publication's sequence; revision: the lease the bank was built under (the renderer adds a route to an output only
+// while that grant leases it). Never queued (the renderer drops a queued one, like Silence); applyNow ignores it.
+enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate, SetLease, Silence, SetRoutes };
 
 enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtySecond = 8, Ppqn24 = 24, Ppqn48 = 48 };
 
@@ -40,10 +45,12 @@ constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t =
 // value is a calibration-table fraction; the renderer skips the per-output trim), bit1 a calibration level (M3: the
 // io thread discards it for a suspended instance, for one suspended since main stamped it in portMask, or for one
 // whose calibration levels main invalidated since it stamped invalidationStamp (an abort), instead of applying it;
-// the renderer ignores the bit). SetGate: bit0 retrigger (the gate goes low at dueSample and high again 1 ms later,
-// counted at the device rate by the renderer).
+// the renderer ignores the bit), bit2 a voice's pitch (M4: ppq carries the fractional note, pitchNote(), the value was
+// computed from, so the renderer can add calibrated route semitones before the table). SetGate: bit0 retrigger (the
+// gate goes low at dueSample and high again 1 ms later, counted at the device rate by the renderer).
 inline constexpr uint8_t kSetCvRaw = 1;
 inline constexpr uint8_t kSetCvCalibration = 2;
+inline constexpr uint8_t kSetCvPitch = 4;
 inline constexpr uint8_t kSetGateRetrigger = 1;
 
 // Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
@@ -65,7 +72,7 @@ struct Command {
   PortId port3{};            // ClockPorts: reset port
   int64_t dueSample{0};      // device sample (used when hostNanos == 0)
   uint64_t hostNanos{0};     // AudioConvertHostTimeToNanos(mach time) when the host rendered the block; 0 = use dueSample
-  double ppq{0};             // Transport
+  double ppq{0};             // Transport; SetCv with kSetCvPitch: the note
   double tempo{120.0};       // Transport
   double pulseWidthMs{5.0};  // ClockConfig, ClockPorts; the renderer converts to frames at the device rate
   double slewMs{0.0};        // SetCv: milliseconds for a full-scale change; 0 = step

@@ -19,6 +19,7 @@ void Renderer::setSampleRate(double sr) {
   if (!(sr > 0.0) || !std::isfinite(sr)) return;                          // not a rate: keep the current one
   sampleRate_ = std::min(kMaxSampleRate, std::max(kMinSampleRate, sr));   // the clock's operating domain
   retriggerFrames_ = int32_t(std::max<long>(1, std::lround(0.001 * sampleRate_)));
+  fadeStep_ = routeFadeStep(sampleRate_);
   for (ClockEntry& e : clocks_) if (e.id != 0) e.clock.setConfig(ClockConfig{e.rate, pulseFrames(e.pulseWidthMs)});
 }
 void Renderer::setLivenessFrames(int64_t frames) { livenessFrames_ = frames; }
@@ -33,7 +34,10 @@ static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
 
 bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
   if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
-  if (c.type == CommandType::Silence) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }   // applied at the drain by the io thread, never queued
+  if (c.type == CommandType::Silence || c.type == CommandType::SetRoutes) {   // applied at the drain by the io thread, never queued
+    dropped_.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
   if (fenced(c)) { fenced_.fetch_add(1, std::memory_order_relaxed); return false; }   // never enters the list, so never counted twice
   pending_[nPending_++] = c;
   return true;
@@ -168,6 +172,11 @@ void Renderer::reset() noexcept RB_NONBLOCKING {
   riseAt_.fill(kNoRise);
   nPending_ = 0;
   for (ClockEntry& e : clocks_) e = ClockEntry{};
+  for (RouteEntry& e : routes_) e = RouteEntry{};
+  bindings_.fill(Binding{});
+  bindingOwner_.fill(0);
+  outFade_.fill(0.0);
+  outputClips_ = 0;
   publishClockCount();
 }
 
@@ -182,6 +191,7 @@ void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
     L.step = 0.0;
     L.raw = false;
     L.gate = true;
+    L.source = kOtherLevel;
   }
 }
 
@@ -203,6 +213,7 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   }
   if (Lease* L = leaseOf(id)) *L = Lease{};
   if (ClockEntry* e = entryOf(id)) { freeClock(*e); publishClockCount(); }
+  if (RouteEntry* e = routeEntryOf(id)) *e = RouteEntry{};
 }
 
 void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
@@ -246,6 +257,9 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         L.target = double(std::min(1.f, std::max(-1.f, c.value)));
         L.raw = (c.flags & kSetCvRaw) != 0;
         L.gate = false;
+        const bool pitch = (c.flags & kSetCvPitch) != 0 && std::isfinite(c.ppq);
+        L.note = pitch ? c.ppq : 0.0;
+        L.source = pitch ? kNoteLevel : kOtherLevel;
         const double frames = (std::isfinite(c.slewMs) && c.slewMs > 0.0) ? std::min(c.slewMs, kMaxSlewMs) * sampleRate_ / 1000.0 : 0.0;
         L.step = frames >= 1.0 ? 1.0 / frames : 0.0;
         if (L.step == 0.0) L.level = L.target;
@@ -356,6 +370,8 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
     }
     case CommandType::Silence:   // the io thread applies it itself (IoCore::render, Task 7); here it is a no-op
       break;
+    case CommandType::SetRoutes:   // the io thread hands the bank over itself (setRoutes); here it is a no-op
+      break;
     case CommandType::None: break;
   }
   return accepted;
@@ -367,10 +383,216 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     if (ch < 0 || ch >= nChans) continue;
     if (map_.es5Enabled && i == 6) { chans[ch][f] = es5::leftWord(es5Gates_, 0, 0); continue; }   // the ES-5 word: never trimmed
     const Level& L = out_[size_t(i)];
+    if (bindings_[size_t(i)].kind != Bind::None) {   // M4: a route bank's output (the class comment)
+      bool clipped = false;
+      const float v = routedLevel(i, L, clipped);
+      if (clipped) {
+        outputClips_ = uint8_t(outputClips_ | (1u << i));
+        routes_[size_t(bindings_[size_t(i)].entry)].clips |= routesTo_[size_t(i)];
+      }
+      chans[ch][f] = v;
+      continue;
+    }
     const float level = float(L.level);   // the one cast to float
     const float v = L.raw ? level : level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)];
     chans[ch][f] = std::min(1.f, std::max(-1.f, v));
   }
+}
+
+uint64_t Renderer::routeKey(const Route& r) noexcept RB_NONBLOCKING {
+  return uint64_t(r.id) | (uint64_t(r.source) << 16) | (uint64_t(uint8_t(r.dest)) << 24) | (uint64_t(r.index) << 32) |
+         (uint64_t(uint8_t(r.mode)) << 40);
+}
+
+Renderer::RouteEntry* Renderer::routeEntryOf(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return nullptr;
+  for (RouteEntry& e : routes_) if (e.id == id) return &e;
+  return nullptr;
+}
+
+void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOCKING {
+  if (id == 0) return;
+  RouteEntry* e = routeEntryOf(id);
+  if (!bank) { if (e) *e = RouteEntry{}; return; }
+  if (!e) {
+    for (RouteEntry& f : routes_) if (f.id == 0) { e = &f; break; }
+    if (!e) return;   // cannot happen: one entry per bridge slot, as the clocks
+    *e = RouteEntry{};
+    e->id = id;
+  }
+  stateScratch_ = e->state;
+  keyScratch_ = e->key;
+  const int n = std::min(std::max(bank->count, 0), kRouteBankCapacity);
+  for (int i = 0; i < kRouteBankCapacity; ++i) {
+    e->state[size_t(i)] = RouteState{};
+    e->key[size_t(i)] = 0;
+    if (i >= n) continue;
+    const uint64_t k = routeKey(bank->routes[size_t(i)]);
+    e->key[size_t(i)] = k;
+    if (bank->resetState) continue;
+    for (int j = 0; j < kRouteBankCapacity; ++j)
+      if (keyScratch_[size_t(j)] == k) { e->state[size_t(i)] = stateScratch_[size_t(j)]; break; }
+  }
+  e->bank = bank;
+}
+
+void Renderer::holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING {
+  if (RouteEntry* e = routeEntryOf(id)) e->held = held;
+}
+
+uint32_t Renderer::routeClips(uint32_t id) const noexcept RB_NONBLOCKING {
+  if (id == 0) return 0;
+  for (const RouteEntry& e : routes_) if (e.id == id) return e.clips;
+  return 0;
+}
+
+void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflicts) noexcept RB_NONBLOCKING {
+  if (out < 0 || out > 7) return;
+  if (map_.es5Enabled && out == 6) return;   // the ES-5 word owns ES-8 out 7
+  const RouteEntry& e = routes_[size_t(entry)];
+  if (portFenced(e.id, e.bank->revision, PortId{PortKind::Es8Out, uint8_t(out + 1)})) return;
+  Binding& b = bindings_[size_t(out)];
+  if (conflicts & (1u << out)) return;
+  if (b.kind != Bind::None && b.entry != entry) {   // two banks name one output: neither drives it
+    b = Binding{};
+    conflicts = uint8_t(conflicts | (1u << out));
+    return;
+  }
+  if (b.kind != Bind::None) return;   // the same bank names it twice (two voices on one port): the first wins
+  b = Binding{int8_t(entry), kind, uint8_t(slot)};
+}
+
+void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
+  bindings_.fill(Binding{});
+  routesTo_.fill(0);
+  outputClips_ = 0;
+  uint8_t conflicts = 0;
+  for (int k = 0; k < kMaxClocks; ++k) {
+    RouteEntry& e = routes_[size_t(k)];
+    e.clips = 0;
+    if (e.id == 0 || !e.bank) continue;
+    const RouteBank& b = *e.bank;
+    for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].out, k, Bind::Pitch, v, conflicts);
+    for (int c = 0; c < kRouteCvSlots; ++c) tryBind(b.cv[size_t(c)].out, k, Bind::Cv, c, conflicts);
+    for (int o = 0; o < 8; ++o) if (b.mixerOutputs & (1u << o)) tryBind(o, k, Bind::Mixer, 0, conflicts);
+  }
+  for (int o = 0; o < 8; ++o) {
+    const Binding& b = bindings_[size_t(o)];
+    const uint32_t owner = b.kind == Bind::None ? 0 : routes_[size_t(b.entry)].id;
+    if (owner != bindingOwner_[size_t(o)]) outFade_[size_t(o)] = 0.0;   // a new binding fades in
+    bindingOwner_[size_t(o)] = owner;
+  }
+  // Each route's outputs (bound to its own bank, of the kind and slot it names) and its slew step at this rate.
+  for (int k = 0; k < kMaxClocks; ++k) {
+    const RouteEntry& e = routes_[size_t(k)];
+    if (e.id == 0 || !e.bank) continue;
+    const RouteBank& b = *e.bank;
+    const int n = std::min(std::max(b.count, 0), kRouteBankCapacity);
+    for (int i = 0; i < n; ++i) {
+      const Route& r = b.routes[size_t(i)];
+      uint8_t outs = 0;
+      auto reach = [&](int out, Bind kind, int slot) noexcept RB_NONBLOCKING {
+        if (out < 0 || out > 7) return;
+        const Binding& bd = bindings_[size_t(out)];
+        if (bd.entry == k && bd.kind == kind && bd.slot == slot) outs = uint8_t(outs | (1u << out));
+      };
+      switch (r.dest) {
+        case RouteDest::VoicePitch:
+        case RouteDest::VoiceFine:
+          if (r.index == 0) {
+            for (int v = 0; v < b.voices && v < kRouteVoices; ++v) reach(b.voice[size_t(v)].out, Bind::Pitch, v);
+          } else if (r.index <= kRouteVoices) {
+            reach(b.voice[size_t(r.index - 1)].out, Bind::Pitch, r.index - 1);
+          }
+          break;
+        case RouteDest::CvLevel:
+          if (r.index >= 1 && r.index <= kRouteCvSlots) reach(b.cv[size_t(r.index - 1)].out, Bind::Cv, r.index - 1);
+          break;
+        case RouteDest::Mixer:
+          if (r.index >= 1 && r.index <= 8) reach(r.index - 1, Bind::Mixer, 0);
+          break;
+        case RouteDest::None: break;
+      }
+      routeOuts_[size_t(k)][size_t(i)] = outs;
+      for (int o = 0; o < 8; ++o) if (outs & (1u << o)) routesTo_[size_t(o)] |= 1u << i;
+      routeSlew_[size_t(k)][size_t(i)] = routeSlewStep(routeUnit(r.dest, r.mode), double(r.slewMs), sampleRate_);
+    }
+  }
+}
+
+void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING {
+  sums_.fill(OutputSums{});
+  for (int k = 0; k < kMaxClocks; ++k) {
+    RouteEntry& e = routes_[size_t(k)];
+    if (e.id == 0 || !e.bank) continue;
+    const RouteBank& b = *e.bank;
+    const int n = std::min(std::max(b.count, 0), kRouteBankCapacity);
+    for (int i = 0; i < n; ++i) {
+      const Route& r = b.routes[size_t(i)];
+      const int src = r.source - 1;
+      const bool valid = src >= 0 && src < kEs8Inputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
+      const double volts = valid ? double(in.volts[size_t(src)][f]) : 0.0;
+      const bool sound = r.on && !e.held && valid && !(in.held & (1u << src));
+      const double c = stepRoute(e.state[size_t(i)], r, routeUnit(r.dest, r.mode), valid, volts, routeSlew_[size_t(k)][size_t(i)],
+                                 fadeStep_, sound);
+      const uint8_t outs = routeOuts_[size_t(k)][size_t(i)];
+      if (c == 0.0 || outs == 0) continue;
+      for (int o = 0; o < 8; ++o) {
+        if (!(outs & (1u << o))) continue;
+        OutputSums& s = sums_[size_t(o)];
+        switch (r.dest) {
+          case RouteDest::VoicePitch: if (r.mode == PitchMode::Raw) s.volts += c; else s.notes += c; break;
+          case RouteDest::VoiceFine: s.notes += c / 100.0; break;
+          case RouteDest::CvLevel: s.percent += c; break;
+          case RouteDest::Mixer: s.volts += c; break;
+          case RouteDest::None: break;
+        }
+      }
+    }
+  }
+}
+
+float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING {
+  const Binding& bd = bindings_[size_t(i)];
+  const RouteBank& b = *routes_[size_t(bd.entry)].bank;
+  const float scale = map_.es8OutScale[size_t(i)], offset = map_.es8OutOffset[size_t(i)];
+  // The output's own fade: a voice's pitch only while its level is a note and the voice is not calibrating.
+  const bool engaged = !(heldOutputs_ & (1u << i)) &&
+                       (bd.kind == Bind::Pitch ? (L.source == kNoteLevel && !b.voice[bd.slot].calibrating)
+                                               : bd.kind == Bind::Mixer || (!L.raw && !L.gate));
+  double& g = outFade_[size_t(i)];
+  const double goal = engaged ? 1.0 : 0.0;
+  g = std::fabs(g - goal) <= fadeStep_ * (1.0 + 1e-9) ? goal : g + (goal > g ? fadeStep_ : -fadeStep_);
+  OutputSums s = sums_[size_t(i)];
+  s.notes *= g;
+  s.volts *= g;
+  s.percent *= g;
+  const bool routed = s.notes != 0.0 || s.volts != 0.0 || s.percent != 0.0;
+  bool clamp = false;
+  float v = 0.f;
+  // Nothing reaches a pitch or CV output now (an empty bank, every route faded out, the output's fade at zero): its
+  // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
+  if (routed || bd.kind == Bind::Mixer) switch (bd.kind) {
+    case Bind::Pitch:
+      if (L.source != kNoteLevel) break;   // not a note: written as before, below
+      v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)
+                                    : pitchLinear(L.note, s, scale, offset, clamp);
+      if (routed) clipped = clamp;
+      return v;
+    case Bind::Cv:
+      if (L.raw || L.gate) break;
+      v = cvSlotLevel(L.level, s, b.cv[bd.slot].range, scale, offset, clamp);
+      if (routed) clipped = clamp;
+      return v;
+    case Bind::Mixer:
+      v = mixerLevel(s, scale, offset, clamp);
+      if (routed) clipped = clamp;
+      return v;
+    case Bind::None: break;
+  }
+  const float level = float(L.level);
+  v = L.raw ? level : level * scale + offset;
+  return std::min(1.f, std::max(-1.f, v));
 }
 
 void Renderer::sortPending() noexcept RB_NONBLOCKING {
@@ -411,6 +633,10 @@ void Renderer::sortPending() noexcept RB_NONBLOCKING {
 }
 
 bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
+  return render(start, nFrames, chans, nChans, RouteInputs{});
+}
+
+bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING {
   if (nFrames <= 0) return false;   // the HAL caller guarantees nFrames > 0; this only makes a broken call harmless
   // Channels we do not own are always zero (the HAL sums IOProc outputs; ours must add nothing there).
   for (int ch = 0; ch < nChans; ++ch) {
@@ -425,6 +651,8 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   }
   // Control commands carry dueSample 0, so they always apply at frame 0 and never count as late.
   sortPending();
+  heldOutputs_ = inputs.heldOutputs;
+  bindRoutes();   // M4: the leases are this cycle's (control commands applied at the drain, before this call)
   int next = 0;
   for (int f = 0; f < nFrames; ++f) {
     const int64_t s = start + f;
@@ -459,6 +687,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       if ((e.portFlags & 4) && o.reset != e.last.reset) setClockGate(e, e.resetPort, o.reset);
       e.last = o;   // the entry owns the gates it drives: dropClockPorts() lowers only those still its own
     }
+    stepRoutes(f, inputs);
     writeFrame(f, chans, nChans);
   }
   // Keep not-yet-due commands for the next buffer.

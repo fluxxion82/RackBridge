@@ -9,12 +9,23 @@
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/nonblocking.h"
+#include "rackbridge/routes.h"
 
 namespace rackbridge {
 
+// One render call's ES-8 inputs (M4, design §4): trimmed volts, nFrames per input, from the io core. An input is
+// delivered when its valid bit is set and its pointer is not null; anything else is "input lost" for the cycle.
+struct RouteInputs {
+  std::array<const float*, kEs8Inputs> volts{};
+  uint8_t valid{0};   // bit i: ES-8 input i+1 delivered this cycle
+  uint8_t held{0};    // bit i: a trim run measures input i+1: routes reading it fade to zero (design §7)
+  uint8_t heldOutputs{0};   // bit o: ES-8 out o+1's routes fade to zero (a calibrating voice's pitch output, design §5)
+};
+
 // io-thread object. Threads, per public function:
 //   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(),
-//                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7)
+//                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7),
+//                                 setRoutes(), holdRoutes(), routeClips(), outputClips() (M4)
 //   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
 //                                 dropInstance(), silenceInstance()
 //   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset(), resetStats()
@@ -45,6 +56,27 @@ namespace rackbridge {
 // pushed before the newer grant, so whichever ring the io thread drains first the overlap ends with the newer holder
 // alone. Owner guard throughout: only what the instance in question still owns is cleared; the sender's levels on
 // the ports it keeps or gains stay.
+//
+// Routes (M4, design §3, §5; routes.h). setRoutes() gives an instance's published bank to the renderer (the io core
+// keeps it unchanged while it is in use). Each render binds every ES-8 output a bank names (a voice's pitch port, a
+// CV slot's port, a Mixer output) to that bank, while the bank's revision leases the output to its instance
+// (portFenced(), so a bank built under an older grant adds nothing) and no other bank names it (two banks on one
+// output: neither binds), never ES-8 out 7 while it carries the ES-5 word. Per frame, after the frame's commands,
+// rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost) and its
+// contribution is summed per bound output; then writeFrame() writes a bound output with design §3's algebra:
+//  - a voice's pitch whose level came from a SetCv with kSetCvPitch: Level::note (the note the producer computed the
+//    level from) plus the calibrated and fine sums through the bank's table (pitchThroughTable) or Linear
+//    (pitchLinear), plus the raw sum; a pitch level of any other origin (a calibration level, a gate, a test level, or
+//    none since the output was cleared) is written as before and its routes add nothing;
+//  - a CV slot's port: cvSlotLevel() over the level (a raw or gate level is written as before);
+//  - a Mixer output: mixerLevel() of its sum (its level is not used).
+// With nothing reaching a bound pitch or CV output (no route, every route faded out, the output's own fade at zero)
+// writeFrame() writes exactly what it wrote before, saturated notes and non-identity trims included (the tests pin it). Fades (10 ms):
+// a route's gain falls to 0 while it is off, its instance is held (holdRoutes(): suspended, an export, a bypass), its
+// input is not delivered or is held by a trim run, and rises again when that ends; a voice's pitch output fades the
+// whole sum to 0 while the bank marks the voice calibrating or its level is not a note, and any bound output does
+// while the render's RouteInputs::heldOutputs holds it, and in again (a new binding starts at 0). A clamp in the algebra with a nonzero sum sets the output's bit in outputClips() and, in routeClips()
+// of the bank's instance, the bits of the routes that reach that output (per render, the io core accumulates them).
 class Renderer {
 public:
   static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
@@ -70,7 +102,7 @@ public:
                                                // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53). queueCommand also drops
-  // a Silence (the io thread applies it at the drain, through silenceInstance).
+  // a Silence (the io thread applies it at the drain, through silenceInstance) and a SetRoutes (through setRoutes).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock entry
@@ -84,6 +116,17 @@ public:
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
+  // M4: the same, with this cycle's ES-8 inputs (the overload above renders with none delivered).
+  bool render(int64_t startSample, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING;
+  // M4, io thread. The instance's routes from now on: the bank is read until it is replaced, the instance is dropped or
+  // the renderer is reset, so the caller keeps it unchanged until then. Null removes them. A route keeps its state
+  // (slew, quantizer, fade) across banks while its id, source, destination, index and mode stay the same and the new
+  // bank does not ask resetState; any other route starts afresh at its first valid sample and fades in. One entry per
+  // instance, like the clocks (kMaxClocks).
+  void setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOCKING;
+  void holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING;   // the io core, every cycle: the slot's suspension
+  uint32_t routeClips(uint32_t id) const noexcept RB_NONBLOCKING;    // the last render's: bit i = the bank's route i
+  uint8_t outputClips() const noexcept RB_NONBLOCKING { return outputClips_; }   // the last render's: bit i = ES-8 out i+1
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
   void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises
   // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
@@ -108,7 +151,10 @@ public:
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
-  struct Level { double level{0.0}; double target{0.0}; double step{0.0}; bool raw{false}; bool gate{false}; };
+  // source (M4): where the level came from: kNoLevel (cleared), kNoteLevel (a SetCv with kSetCvPitch: note is the note
+  // it was computed from) or kOtherLevel (any other SetCv, a gate).
+  static constexpr uint8_t kNoLevel = 0, kNoteLevel = 1, kOtherLevel = 2;
+  struct Level { double level{0.0}; double target{0.0}; double step{0.0}; bool raw{false}; bool gate{false}; double note{0.0}; uint8_t source{kNoLevel}; };
   static constexpr int64_t kNoRise = std::numeric_limits<int64_t>::min();
   static PortId portOfOrdinal(int o) noexcept RB_NONBLOCKING {
     return o < 8 ? PortId{PortKind::Es8Out, uint8_t(o + 1)} : PortId{PortKind::Es5Gate, uint8_t(o - 7)};
@@ -154,6 +200,37 @@ private:
   void dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING;   // the flags (and owned gates) on these ports go
   void setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLOCKING;   // setGate, and the entry owns the port
   bool drivenBy(const ClockEntry& e, PortId p) const noexcept RB_NONBLOCKING;    // p is one of the entry's flagged clock/run/reset ports
+
+  // Routes (M4). An entry per instance with a bank; its states follow the bank's routes by index.
+  struct RouteEntry {
+    uint32_t id{0};                                            // 0: free
+    const RouteBank* bank{nullptr};
+    bool held{false};
+    uint32_t clips{0};                                         // this render's
+    std::array<RouteState, kRouteBankCapacity> state{};
+    std::array<uint64_t, kRouteBankCapacity> key{};            // the route each state belongs to (routeKey())
+  };
+  enum class Bind : uint8_t { None = 0, Pitch, Cv, Mixer };
+  struct Binding { int8_t entry{-1}; Bind kind{Bind::None}; uint8_t slot{0}; };   // slot: the voice or CV slot (0-based)
+  static uint64_t routeKey(const Route& r) noexcept RB_NONBLOCKING;
+  RouteEntry* routeEntryOf(uint32_t id) noexcept RB_NONBLOCKING;
+  void bindRoutes() noexcept RB_NONBLOCKING;                   // once per render: bindings_, the routes' outputs and steps
+  void tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflicts) noexcept RB_NONBLOCKING;
+  void stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // every route one frame; sums_ per output
+  float routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING;   // a bound output through the algebra
+  std::array<RouteEntry, kMaxClocks> routes_{};
+  std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)
+  std::array<uint64_t, kRouteBankCapacity> keyScratch_{};
+  std::array<Binding, 8> bindings_{};
+  std::array<uint32_t, 8> bindingOwner_{};                     // the instance bound last render: a change restarts outFade_
+  std::array<uint32_t, 8> routesTo_{};                         // bits of the bound entry's routes that reach the output
+  std::array<std::array<uint8_t, kRouteBankCapacity>, kMaxClocks> routeOuts_{};   // per entry and route: the outputs it reaches
+  std::array<std::array<double, kRouteBankCapacity>, kMaxClocks> routeSlew_{};    // per entry and route: its slew step
+  std::array<OutputSums, 8> sums_{};
+  std::array<double, 8> outFade_{};
+  double fadeStep_{1.0 / 480.0};
+  uint8_t outputClips_{0};
+  uint8_t heldOutputs_{0};                                     // this render's RouteInputs::heldOutputs
 
   HardwareMap map_{};
   double sampleRate_{48000.0};

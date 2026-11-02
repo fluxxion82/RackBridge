@@ -456,3 +456,76 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   CHECK(es5OffBuffers == 5);
   CHECK(es5Off > 0);
 }
+
+TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the algebra and the clip flags") {
+  auto renderer = std::make_unique<Renderer>();
+  auto banks = std::make_unique<std::array<RouteBank, 3>>();
+  auto data = std::make_unique<std::array<std::array<float, kFrames>, kChans>>();
+  auto inputs = std::make_unique<std::array<std::array<float, kFrames>, 4>>();
+  std::array<float*, kChans> chans{};
+  for (int i = 0; i < kChans; ++i) chans[i] = (*data)[i].data();
+  Renderer& r = *renderer;
+  HardwareMap map;
+  for (int i = 0; i < 8; ++i) map.es8OutChannel[i] = 10 + i;
+  r.setSampleRate(48000.0);
+  r.setHardwareMap(map);
+  // Bank 0: a Voice (two voices, a table on voice 1, every pitch kind); bank 1: a CV slot; bank 2: a Mixer on outs 5, 6.
+  RouteBank& v = (*banks)[0];
+  v.voices = 2;
+  v.voice[0].out = 0;
+  v.voice[0].useTable = true;
+  for (int n = 0; n < kTableNotes; ++n) v.voice[0].table[size_t(n)] = float((n - 60) / 120.0);
+  v.voice[1].out = 1;
+  auto add = [](RouteBank& b, uint16_t id, RouteDest d, uint8_t index, uint8_t source) {
+    Route x; x.id = id; x.dest = d; x.index = index; x.source = source; x.slewMs = 20.f;
+    b.routes[size_t(b.count++)] = x;
+    return &b.routes[size_t(b.count - 1)];
+  };
+  add(v, 1, RouteDest::VoicePitch, 0, 1)->quantize = true;
+  add(v, 2, RouteDest::VoicePitch, 2, 2)->mode = PitchMode::Raw;
+  add(v, 3, RouteDest::VoiceFine, 1, 3);
+  RouteBank& c = (*banks)[1];
+  c.cv[0].out = 3;
+  add(c, 1, RouteDest::CvLevel, 1, 4)->amount = 2.f;
+  RouteBank& m = (*banks)[2];
+  m.mixerOutputs = 0b11'0000;
+  for (uint16_t k = 0; k < 8; ++k) add(m, uint16_t(k + 1), RouteDest::Mixer, uint8_t(5 + k % 2), uint8_t(1 + k % 4));
+  REQUIRE(normaliseBank(v) == 0);
+  REQUIRE(normaliseBank(c) == 0);
+  REQUIRE(normaliseBank(m) == 0);
+  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {PortKind::Es8Out, 1}; p.flags = kSetCvPitch | kSetCvRaw;
+  Command q = p; q.port = {PortKind::Es8Out, 2}; q.flags = kSetCvPitch;
+  Command level; level.type = CommandType::SetCv; level.instanceId = 2; level.port = {PortKind::Es8Out, 4}; level.value = 0.25f;
+
+  uint32_t clips = 0, outClips = 0;
+  float sum = 0.f;
+  AllocationProbe probe;
+  {
+    for (int b = 0; b < kBuffers; ++b) {
+      const int64_t start = int64_t(b) * kFrames;
+      for (int i = 0; i < 4; ++i)
+        for (int f = 0; f < kFrames; ++f) (*inputs)[size_t(i)][size_t(f)] = float(std::sin(0.001 * double(start + f) * (i + 1)) * (2.0 + b % 7));
+      if (b == 0) { r.setRoutes(1, &v); r.setRoutes(2, &c); r.setRoutes(3, &m); }
+      if (b % 50 == 25) { v.voice[0].calibrating = !v.voice[0].calibrating; r.setRoutes(1, &v); }   // republished in place (test only)
+      if (b == 120) { m.resetState = true; r.setRoutes(3, &m); }
+      if (b == 200) r.dropInstance(2);
+      if (b == 210) r.setRoutes(2, &c);
+      r.holdRoutes(3, b % 40 >= 30);
+      p.ppq = 48.0 + b % 24; p.value = float((p.ppq - 60) / 120.0); p.dueSample = start; r.queueCommand(p);
+      q.ppq = 60.0 + b % 12; q.value = linearPitch(q.ppq); q.dueSample = start + 5; r.queueCommand(q);
+      level.dueSample = start; r.queueCommand(level);
+      RouteInputs in;
+      for (int i = 0; i < 4; ++i) in.volts[size_t(i)] = (*inputs)[size_t(i)].data();
+      in.valid = b % 13 == 7 ? uint8_t(0b1010) : uint8_t(0x0f);
+      in.held = b % 17 == 3 ? uint8_t(0b0100) : uint8_t(0);
+      r.render(start, kFrames, chans.data(), kChans, in);
+      clips |= r.routeClips(1) | r.routeClips(2) | r.routeClips(3);
+      outClips |= r.outputClips();
+      for (int f = 0; f < kFrames; f += 64) sum += std::fabs(chans[10][f]) + std::fabs(chans[14][f]);
+    }
+  }
+  CHECK(probe.count() == 0);
+  CHECK(sum > 0.f);
+  CHECK(clips != 0);      // the CV slot at amount 2 runs past its range
+  CHECK(outClips != 0);
+}

@@ -1,6 +1,7 @@
 #include "rackbridge/config.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include "nlohmann/json.hpp"
 
 namespace rackbridge {
@@ -134,7 +135,77 @@ HardwareMap StudioConfig::hardwareMap() const {
     m.es8OutOffset[i] = static_cast<float>(boundedOr(es8OutOffset[i], -kMaxOffset, kMaxOffset, 0.0));
   }
   m.es5Enabled = es5Enabled;
+  for (size_t i = 0; i < es8InDeviceChannels.size(); ++i)
+    m.es8InChannel[i] = es8InDeviceChannels[i] >= 1 && es8InDeviceChannels[i] <= 64 ? es8InDeviceChannels[i] - 1 : -1;
   return m;
+}
+
+namespace {
+
+bool trimUsable(const InputTrim& t) {
+  return !t.deviceUid.empty() && t.input >= 1 && t.input <= 4 && std::isfinite(t.gain) && t.gain >= InputTrim::kMinTrimGain &&
+         t.gain <= InputTrim::kMaxTrimGain && std::isfinite(t.offset) && std::fabs(t.offset) <= InputTrim::kMaxTrimOffset;
+}
+
+json inputTrimJson(const InputTrim& t) {
+  json o;
+  o["deviceUid"] = t.deviceUid;
+  o["input"] = t.input;
+  o["gain"] = t.gain;
+  o["offset"] = t.offset;
+  o["reference"] = t.reference;
+  o["referenceScale"] = boundedOr(t.referenceScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
+  o["referenceOffset"] = boundedOr(t.referenceOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
+  o["checkMv"] = json::array({boundedOr(t.checkMv[0], -1e6, 1e6, 0.0), boundedOr(t.checkMv[1], -1e6, 1e6, 0.0)});
+  o["date"] = t.date;
+  return o;
+}
+
+// One stored trim: every field read individually; nullopt when the identity (uid, input) or the fit (gain, offset)
+// is missing or out of bounds: such an entry is skipped, never repaired.
+std::optional<InputTrim> inputTrimFrom(const json& o) {
+  if (!o.is_object()) return std::nullopt;
+  InputTrim t;
+  t.gain = std::numeric_limits<double>::quiet_NaN();
+  t.offset = std::numeric_limits<double>::quiet_NaN();
+  t.input = 0;
+  readString(o, "deviceUid", t.deviceUid, false);
+  readInt(o, "input", 1, 4, t.input);
+  if (auto it = o.find("gain"); it != o.end() && it->is_number()) t.gain = it->get<double>();
+  if (auto it = o.find("offset"); it != o.end() && it->is_number()) t.offset = it->get<double>();
+  if (!trimUsable(t)) return std::nullopt;
+  readString(o, "reference", t.reference, true);
+  readDouble(o, "referenceScale", StudioConfig::kMinScale, StudioConfig::kMaxScale, t.referenceScale);
+  readDouble(o, "referenceOffset", -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, t.referenceOffset);
+  if (auto it = o.find("checkMv"); it != o.end() && it->is_array() && it->size() == 2)
+    for (size_t i = 0; i < 2; ++i)
+      if ((*it)[i].is_number() && std::isfinite((*it)[i].get<double>())) t.checkMv[i] = (*it)[i].get<double>();
+  readString(o, "date", t.date, true);
+  return t;
+}
+
+}  // namespace
+
+const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, int input) {
+  for (const InputTrim& t : c.inputTrims)
+    if (t.deviceUid == deviceUid && t.input == input) return &t;
+  return nullptr;
+}
+
+bool putInputTrim(StudioConfig& c, const InputTrim& t) {
+  if (!trimUsable(t)) return false;
+  for (InputTrim& e : c.inputTrims)
+    if (e.deviceUid == t.deviceUid && e.input == t.input) { e = t; return true; }
+  c.inputTrims.push_back(t);
+  return true;
+}
+
+bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input) {
+  const auto it = std::find_if(c.inputTrims.begin(), c.inputTrims.end(),
+                               [&](const InputTrim& t) { return t.deviceUid == deviceUid && t.input == input; });
+  if (it == c.inputTrims.end()) return false;
+  c.inputTrims.erase(it);
+  return true;
 }
 
 std::string toJson(const StudioConfig& c) {
@@ -146,6 +217,11 @@ std::string toJson(const StudioConfig& c) {
   j["trimMs"] = clampTrim(c.trimMs);
   j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
   j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
+  j["es8InDeviceChannels"] = c.es8InDeviceChannels;
+  json trims = json::array();
+  for (const InputTrim& t : c.inputTrims)
+    if (trimUsable(t)) trims.push_back(inputTrimJson(t));   // what a reader would skip is never written
+  j["inputTrims"] = trims;
   return dumpSafe(j);
 }
 
@@ -166,6 +242,15 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
     readTrim(j, "trimMs", c.trimMs);
     readTrimArray(j, "es8OutScale", StudioConfig::kMinScale, StudioConfig::kMaxScale, c.es8OutScale);
     readTrimArray(j, "es8OutOffset", -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, c.es8OutOffset);
+    if (auto in = j.find("es8InDeviceChannels"); in != j.end() && in->is_array() && in->size() == c.es8InDeviceChannels.size())
+      for (size_t i = 0; i < c.es8InDeviceChannels.size(); ++i) {
+        int v;
+        if (intInRange((*in)[i], 0, 64, v)) c.es8InDeviceChannels[i] = v;   // 0: not mapped
+      }
+    if (auto tr = j.find("inputTrims"); tr != j.end() && tr->is_array())
+      for (const json& o : *tr)
+        if (const std::optional<InputTrim> t = inputTrimFrom(o); t && !findInputTrim(c, t->deviceUid, t->input))
+          c.inputTrims.push_back(*t);   // the first entry for a (device, input) wins
     return c;
   } catch (const std::exception& e) {
     error = e.what();

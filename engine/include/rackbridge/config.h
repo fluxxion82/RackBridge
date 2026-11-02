@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/role_types.h"
@@ -14,6 +15,22 @@ namespace rackbridge {
 // root is not an object; every field falls back to its default individually when missing or of the
 // wrong type. `toJson` never throws (invalid UTF-8 is replaced).
 // Accepted ranges: version 0..1000, device channels 1..64 (integers only), trimMs finite, clamped.
+
+// M4 (design §7): one ES-8 input's loopback trim, V = gain x sample + offset (sample: a fraction of full scale as the
+// device delivers it), stored per device and input with the reference output it was measured against. The
+// reference's own accuracy (its DMM trim) is the trim's limit, so its identity and trim are kept with it.
+struct InputTrim {
+  std::string deviceUid;            // kAudioDevicePropertyDeviceUID of the device whose input this is
+  int input{1};                     // ES-8 input 1..4
+  double gain{10.0};                // volts per unit sample; kMinTrimGain..kMaxTrimGain
+  double offset{0.0};               // volts; within +-kMaxTrimOffset
+  std::string reference;            // the reference output, portName(): "es8.out2"
+  double referenceScale{1.0};       // its output trim (StudioConfig::es8OutScale/es8OutOffset) when the run measured
+  double referenceOffset{0.0};
+  std::array<double, 2> checkMv{};  // the check residuals at -3 V and +3 V, millivolts
+  std::string date;                 // ISO 8601, as the caller wrote it
+  static constexpr double kMinTrimGain = 5.0, kMaxTrimGain = 20.0, kMaxTrimOffset = 1.0;
+};
 
 // Per-studio settings, stored in ~/Library/Application Support/RackBridge/config.json.
 struct StudioConfig {
@@ -28,8 +45,19 @@ struct StudioConfig {
   std::array<double, 8> es8OutOffset{{0, 0, 0, 0, 0, 0, 0, 0}};   // fractions of full scale: 0.01 = 100 mV
   static constexpr double kMaxTrimMs = 50.0;
   static constexpr double kMinScale = 0.9, kMaxScale = 1.1, kMaxOffset = 0.05;
+  // M4: the device inputs (1-based; 0 = not mapped) that carry ES-8 in 1..4 over the ADAT return, and the input trims.
+  std::array<int, 4> es8InDeviceChannels{{13, 14, 15, 16}};
+  std::vector<InputTrim> inputTrims;   // at most one per (deviceUid, input): putInputTrim() keeps it so
   HardwareMap hardwareMap() const;
 };
+
+// The trim stored for that device and ES-8 input (1..4), or null.
+const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, int input);
+// Replaces the entry for t's (deviceUid, input), or appends it. False (nothing changes) for an empty uid, an input
+// outside 1..4, or a gain or offset outside InputTrim's bounds or not finite.
+bool putInputTrim(StudioConfig& c, const InputTrim& t);
+// Removes the entry for (deviceUid, input); false when there was none.
+bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);
 
 enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2 };
 

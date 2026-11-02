@@ -125,9 +125,9 @@ struct EditorCore: Equatable {
   /// Sends `command`; refused (nothing happens) while busy. A command that restarts the audio raises the busy
   /// state and goes out on the next tick; a label still being typed is committed first (the busy state disables
   /// the field, and the commit its focus loss triggers would be refused).
-  mutating func send(_ command: EditorCommand, now: Date) -> [Effect] {
+  mutating func send(_ command: EditorCommand, now: Date, restartsAudio: Bool? = nil) -> [Effect] {
     guard busy == nil else { return [] }
-    guard command.restartsAudio else { return [.send(command)] }
+    guard restartsAudio ?? command.restartsAudio else { return [.send(command)] }
     var effects = takeLabelDraft()
     lastSerial += 1
     busy = Busy(serial: lastSerial, command: command, raisedAt: now, sentAt: nil)
@@ -324,7 +324,7 @@ struct EditorCore: Equatable {
   /// Adds a route; nothing without a snapshot, without a source, destination and index, for a destination the active
   /// role does not offer (`RouteText.destinations`), or past the plug-in's counts (8 per Voice or CV, 4 per Mixer output).
   mutating func addRoute(_ f: RouteFields, now: Date) -> [Effect] {
-    guard let s = snapshot, let source = f.source, (1...RouteLimits.inputs).contains(source), let dest = f.dest,
+    guard let s = snapshot, s.instanceId != 0, let source = f.source, (1...RouteLimits.inputs).contains(source), let dest = f.dest,
           let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)) else { return [] }
     let routes = RouteText.routes(s)
     if dest == "mixer" {
@@ -350,6 +350,9 @@ struct EditorCore: Equatable {
     let index = f.index ?? r.index
     if dest != r.dest || index != r.index {
       guard RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)) else { return [] }
+      // route_commands.h admit(): four other routes on the target output refuse a Mixer route moved onto it.
+      if dest == "mixer", index != r.index || r.dest != "mixer",
+         RouteText.routes(s).filter({ $0.id != id && $0.index == index }).count >= RouteLimits.perMixerOutput { return [] }
       if dest != r.dest { c.dest = dest }
       if index != r.index { c.index = index }
     }
@@ -387,7 +390,8 @@ struct EditorCore: Equatable {
   /// nothing while the switch is off (the plug-in refuses), while the prompt is up, or when the inputs are read.
   mutating func requestInputs(now: Date) -> [Effect] {
     guard let s = snapshot, InputsModel.requestEligible(s) else { return [] }
-    return send(.requestInputs, now: now)
+    // A failed start's Retry restarts the audio once (Bridge::retryInputs, main thread): busy, like `.restart`.
+    return send(.requestInputs, now: now, restartsAudio: InputsModel.retriesFailedStart(s))
   }
 
   /// Starts a trim run; nothing while `TrimPanelModel.refusal` says why not, or for an input or output out of range.

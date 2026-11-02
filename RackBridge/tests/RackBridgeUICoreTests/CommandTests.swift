@@ -74,11 +74,14 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(EditorCommand.setInputs(false).busyText, "Switching the inputs off…")
     XCTAssertEqual(EditorCommand.setInputs(true).busyText, "Switching the inputs on…")
     for cmd: EditorCommand in [.addRoute(RouteFields()), .editRoute(id: 1, RouteFields()), .removeRoute(id: 1),
-                               .setMixerOutput(out: 1, on: true), .requestInputs, .startInputTrim(input: 1, reference: 2),
+                               .setMixerOutput(out: 1, on: true), .startInputTrim(input: 1, reference: 2),
                                .cancelInputTrim, .closeInputTrim] {
       XCTAssertFalse(cmd.restartsAudio, cmd.name)
       XCTAssertEqual(cmd.busyText, "", cmd.name)
     }
+    // requestInputs restarts only for a failed start (EditorCore raises the busy state then), so it says so.
+    XCTAssertFalse(EditorCommand.requestInputs.restartsAudio)
+    XCTAssertEqual(EditorCommand.requestInputs.busyText, "Restarting audio…")
     XCTAssertTrue(RouteFields().isEmpty)
     XCTAssertTrue(Choices.roles.contains(Choice(id: "mixer", title: "Mixer")))
   }

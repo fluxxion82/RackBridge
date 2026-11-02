@@ -102,8 +102,10 @@ enum EditorCommand: Equatable {
   /// the editor shows a busy state until the snapshot that follows it.
   var restartsAudio: Bool {
     switch self {
-    // setInputs: off restarts a device that reads the inputs; on saves the config (the plug-in blocks either way).
-    case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim, .setInputs: return true
+    // setInputs: off restarts a device that reads the inputs; on only saves the config (Bridge::setInputsAllowed).
+    // requestInputs restarts only for a failed start (EditorCore.requestInputs raises the busy state for that case).
+    case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim: return true
+    case .setInputs(let on): return !on
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
@@ -120,10 +122,11 @@ enum EditorCommand: Equatable {
     case .restart: return "Restarting audio…"
     case .setOutputTrim: return "Applying the output trim…"
     case .setInputs(let on): return on ? "Switching the inputs on…" : "Switching the inputs off…"
+    case .requestInputs: return "Restarting audio…"   // busy only for a failed start's Retry
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
-         .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim: return ""
+         .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim: return ""
     }
   }
 

@@ -45,6 +45,11 @@ final class EditorCoreRoutesTests: XCTestCase {
     XCTAssertTrue(c.addRoute(RouteFields(source: 1, dest: "mixer", index: 3), now: now).isEmpty, "four per output")
   }
 
+  func testAddRouteNeedsAnInstanceSlot() {
+    var c = core { s in s.instanceId = 0 }
+    XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "fine", index: 1), now: now).isEmpty)
+  }
+
   func testEditRouteSendsOnlyWhatChanges() {
     var c = core { _ in }
     XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: 1, dest: "pitch", index: 0, on: true, amount: 0.1), now: now).isEmpty,
@@ -88,12 +93,61 @@ final class EditorCoreRoutesTests: XCTestCase {
     var c = core { s in s.inputs.enabled = true; s.inputs.on = false; s.inputs.error = "the ES-8 inputs are not float32" }
     XCTAssertNil(c.snapshot?.inputs.notice)
     XCTAssertTrue(InputsModel(c.snapshot!).retry, "the button shows")
-    XCTAssertEqual(sent(c.requestInputs(now: now)), .requestInputs, "and Retry sends")
+    // The plug-in restarts the audio once for this press (Bridge::retryInputs): the busy state, then the send.
+    let retry = c.requestInputs(now: now)
+    if case .schedule? = retry.first {} else { XCTFail("a failed-start Retry raises the busy state: \(retry)") }
+    XCTAssertEqual(c.busy?.command, .requestInputs)
     c = core { s in s.inputs.enabled = true; s.inputs.on = false; s.inputs.error = nil }
     XCTAssertFalse(InputsModel(c.snapshot!).retry)
     XCTAssertTrue(c.requestInputs(now: now).isEmpty, "starting: no reason yet")
     c = core { s in s.inputs.enabled = true; s.inputs.on = false; s.inputs.error = "x"; s.inputs.allowed = false }
     XCTAssertTrue(c.requestInputs(now: now).isEmpty, "switched off")
+  }
+
+  /// The other requestInputs cases ask only (no restart): sent at once, no busy state.
+  func testAskingRequestInputsDoesNotBlock() {
+    var c = core { s in s.inputs.enabled = false; s.inputs.on = false }
+    XCTAssertEqual(sent(c.requestInputs(now: now)), .requestInputs)
+    XCTAssertNil(c.busy)
+  }
+
+  /// Switching the inputs on only saves the config (Bridge::setInputsAllowed): no restart, so no busy state.
+  func testSetInputsOnDoesNotBlock() {
+    var c = core { s in s.inputs.allowed = false }
+    XCTAssertEqual(sent(c.setInputsAllowed(true, now: now)), .setInputs(true))
+    XCTAssertNil(c.busy)
+    XCTAssertFalse(EditorCommand.setInputs(true).restartsAudio)
+    XCTAssertTrue(EditorCommand.setInputs(false).restartsAudio)
+  }
+
+  /// route_commands.h admit(): an edit onto a Mixer output already holding four other routes is refused.
+  func testEditRouteOntoAFullMixerOutput() {
+    var c = core { s in
+      s.instance.role = "mixer"
+      s.instance.mixer.outputs = [2, 3]
+      s.instance.mixer.routes = (1...4).map { RouteSettings(id: $0, dest: "mixer", index: 3) }
+        + [RouteSettings(id: 5, dest: "mixer", index: 2)]
+    }
+    XCTAssertTrue(c.editRoute(id: 5, RouteFields(index: 3), now: now).isEmpty, "out 3 already has four")
+    XCTAssertEqual(sent(c.editRoute(id: 1, RouteFields(on: false), now: now)), .editRoute(id: 1, RouteFields(on: false)),
+                   "a route already on the full output may still change")
+    c = core { s in
+      s.instance.role = "mixer"
+      s.instance.mixer.outputs = [2, 3]
+      s.instance.mixer.routes = (1...3).map { RouteSettings(id: $0, dest: "mixer", index: 3) }
+        + [RouteSettings(id: 5, dest: "mixer", index: 2)]
+    }
+    XCTAssertEqual(sent(c.editRoute(id: 5, RouteFields(index: 3), now: now)), .editRoute(id: 5, RouteFields(index: 3)))
+  }
+
+  /// The Retry after a notice shows only where requestInputs would be sent (the shared predicate).
+  func testRetryAfterNoticeFollowsTheGuard() {
+    var c = core { s in s.inputs.notice = "Inputs need microphone access" }
+    XCTAssertTrue(InputsModel(c.snapshot!).retry)
+    c = core { s in s.inputs.notice = "Inputs need microphone access"; s.inputs.allowed = false }
+    XCTAssertFalse(InputsModel(c.snapshot!).retry, "switched off")
+    c = core { s in s.inputs.notice = "Inputs need microphone access"; s.instanceId = 0 }
+    XCTAssertFalse(InputsModel(c.snapshot!).retry, "no instance slot")
   }
 
   func testTrimCommands() {

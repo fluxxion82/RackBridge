@@ -230,6 +230,10 @@ final class RouteModelsTests: XCTestCase {
     s.inputs.enabled = false
     t = TrimPanelModel(s, input: 1, reference: 2)
     XCTAssertTrue(t.turnOn)
+    s.inputs.asking = true   // the prompt is up: requestInputs is refused, so the button is not offered
+    t = TrimPanelModel(s, input: 1, reference: 2)
+    XCTAssertFalse(t.turnOn)
+    s.inputs.asking = false
     s.bridge.state = .stopped
     XCTAssertEqual(TrimPanelModel.refusal(s, input: 1, reference: 2), "bridge stopped")
     s.instanceId = 0

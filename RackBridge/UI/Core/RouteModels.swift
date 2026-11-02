@@ -298,7 +298,7 @@ struct InputsModel: Equatable {
     if let notice = i.notice {
       lines.append(PanelLine(text: "\(notice): allow it for Live in System Settings › Privacy & Security › Microphone, then Retry.",
                              tone: .error))
-      retry = true
+      retry = InputsModel.requestEligible(s)
     } else if !i.allowed {
       lines.append(PanelLine(text: "The inputs are switched off: no route reads them.", tone: .secondary))
     } else if i.asking {
@@ -398,7 +398,7 @@ struct TrimPanelModel: Equatable {
     let refusal = TrimPanelModel.refusal(s, input: input, reference: reference)
     startEnabled = refusal == nil
     startCaption = refusal
-    turnOn = s.instanceId != 0 && s.inputs.allowed && !s.inputs.enabled
+    turnOn = InputsModel.requestEligible(s) && !s.inputs.enabled
     switch t.phase {
     case .waiting:
       progress = "Waiting for \(PortTable.displayName(PortRef(kind: .es8Out, index: t.reference ?? reference).id))…"

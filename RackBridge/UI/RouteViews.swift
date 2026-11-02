@@ -53,6 +53,7 @@ struct RouteRowView: View {
         Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0)) }))
           .labelsHidden()
           .toggleStyle(.checkbox)
+          .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route's contribution fades out over 10 ms (and in again when switched on).")
         Menu {
           ForEach(sources) { c in
@@ -88,13 +89,13 @@ struct RouteRowView: View {
           .accessibilityLabel("Remove route \(r.id)")
       }
       HStack(spacing: 6) {
-        NumberField(title: "Amount", value: r.amount, width: 52) { state.editRoute(id: r.id, RouteFields(amount: $0)) }
+        NumberField(title: "Amount", accessibilityTitle: "Route \(r.id) amount", value: r.amount, width: 52) { state.editRoute(id: r.id, RouteFields(amount: $0)) }
           .help("x amount, −2 to +2")
         Text("x").foregroundStyle(.secondary)
-        NumberField(title: "Offset", value: r.offset, width: 60) { state.editRoute(id: r.id, RouteFields(offset: $0)) }
+        NumberField(title: "Offset", accessibilityTitle: "Route \(r.id) offset", value: r.offset, width: 60) { state.editRoute(id: r.id, RouteFields(offset: $0)) }
           .help("Offset in \(row.unit.symbol), within ±\(String(format: "%g", row.unit.maxOffset))")
         Text(row.unit.symbol).foregroundStyle(.secondary)
-        NumberField(title: "Slew", value: r.slewMs, width: 56) { state.editRoute(id: r.id, RouteFields(slewMs: $0)) }
+        NumberField(title: "Slew", accessibilityTitle: "Route \(r.id) slew", value: r.slewMs, width: 56) { state.editRoute(id: r.id, RouteFields(slewMs: $0)) }
           .help("Slew in milliseconds, 0–\(Int(RouteLimits.maxSlewMs)); 0 follows the input at once")
         Text("ms").foregroundStyle(.secondary)
       }
@@ -139,6 +140,8 @@ struct ClipLight: View {
 /// field (OutputTrimFit.reading). The core sends nothing when the value does not change.
 struct NumberField: View {
   let title: String
+  /// What VoiceOver says; the title when nil.
+  var accessibilityTitle: String? = nil
   let value: Double
   let width: CGFloat
   let commit: (Double) -> Void
@@ -156,7 +159,7 @@ struct NumberField: View {
       .onSubmit { commitDraft() }
       .onChange(of: focused) { _, f in if !f { commitDraft() } }
       .onDisappear { commitDraft() }
-      .accessibilityLabel(title)
+      .accessibilityLabel(accessibilityTitle ?? title)
   }
 
   private func commitDraft() {

@@ -66,8 +66,9 @@ struct RouteInputs {
 // nothing after that until main republishes it under the new revision, which fades in. A stale binding yields to the new
 // grant's commands on its output: a stale voice pitch or CV slot fades its routes out on top of the new level only while
 // that level is still of its kind (a note of its algebra, a plain CV level), else writes it as in M3; a stale Mixer writes
-// the output's M3 level once a command of the grant in force set it (the kind changed: its sum is dropped) or its sum
-// has faded out. Per frame, after the frame's
+// the output's M3 level once a command of a grant after its bank's set it (the kind changed: its sum is dropped), and
+// otherwise fades its sum to 0 and holds it there (a level of the bank's grant or older is a leftover, never written).
+// Per frame, after the frame's
 // commands, rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost;
 // a non-finite input sample reads 0 V) and its contribution is summed per bound output; then writeFrame() writes a
 // bound output with design §3's algebra:

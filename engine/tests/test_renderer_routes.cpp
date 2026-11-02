@@ -727,6 +727,100 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   CHECK(std::equal(p.rec[0].begin() + 512 + kFade, p.rec[0].end(), pref.rec[0].begin() + 512 + kFade));   // then M3
 }
 
+TEST_CASE("routes timeline: a stale Mixer yields only to a level set after its bank's grant") {
+  // Codex fix E1. A stale Mixer binding: its bank (revision B) was built under an older grant of the lease that still
+  // holds the output (revision G > B). The output's level carries the revision L of the command that last set it (0 once
+  // cleared). The level counts as the new grant's only when L > B: set by a command of a grant after the bank's (G
+  // itself, or an earlier re-grant that kept the port while the bank stayed stale); any other level is a leftover.
+  //   sequence                                         L vs B, G   stale Mixer writes
+  //   level (rev 1), Mixer bank rev 2, re-grant 3      1 < 2       its sum fading to 0 over 10 ms, then 0 (not 0.3)
+  //   level then re-grant (level rev 2 = bank rev 2)   2 = 2       the same: a leftover of the bank's own grant
+  //   re-grant 3, then a level of grant 3              3 > 2       that level at once, as M3 (the sum is dropped)
+  //   two re-grants (3, 4), no level                   1 < 2       one uninterrupted fade to 0, then 0
+  //   re-grant 3, level of grant 3, re-grant 4         3 > 2       the level throughout, bit for bit (no jump at 4)
+  //   same kind: republished as a Mixer under G        not stale   fades back in from where the fade left it
+  //   kind change: republished as another kind        new binding the new kind fades in on top of the level (M3 base)
+  //   nothing routed (no bank, an empty bank)          unbound     the M3 value, bit for bit
+  Timeline t, ref;   // ref: the same commands, never a bank
+  t.in[0] = [](int64_t) { return 1.0; };
+  RouteBank b;
+  b.revision = 2;
+  b.mixerOutputs = 0b1;
+  b.routes[0] = route(1, RouteDest::Mixer, 1);   // 1 V: 0.1 of full scale
+  b.count = 1;
+  for (Timeline* x : {&t, &ref}) {
+    x->r->applyNow(lease(5, 0b1, 1));
+    x->r->applyNow(cv(5, 1, 0.3f, 0, 1));
+    x->r->applyNow(lease(5, 0b1, 2));            // keeps out 1
+  }
+  t.r->setRoutes(5, &b);
+  t.cycles(2);
+  ref.cycles(2);
+  CHECK(t.last(1) == doctest::Approx(0.1));
+  CHECK(ref.last(1) == 0.3f);
+  for (Timeline* x : {&t, &ref}) x->r->applyNow(lease(5, 0b1, 3));   // keeps out 1, no command of grant 3
+  t.cycles(3);
+  ref.cycles(3);
+  CHECK(t.at(1, 512) == doctest::Approx(0.1 * (1.0 - 1.0 / 480.0)));   // fades, never jumps to the revision-1 level
+  CHECK(t.at(1, 512 + kFade / 2 - 1) == doctest::Approx(0.05));
+  CHECK(t.at(1, 512 + kFade - 1) == 0.f);
+  CHECK(t.last(1) == 0.f);                                              // and holds 0 until republished
+  CHECK(std::equal(ref.rec[0].begin(), ref.rec[0].end(), std::vector<float>(ref.rec[0].size(), 0.3f).begin()));
+  // Same kind: republished as a Mixer under grant 3, it fades back in from 0.
+  b.revision = 3;
+  t.r->setRoutes(5, &b);
+  t.cycles(2);
+  CHECK(t.at(1, 1280 + kFade / 2 - 1) == doctest::Approx(0.05));
+  CHECK(t.last(1) == doctest::Approx(0.1));
+  // Nothing routed: an empty bank of grant 3 writes the output's level as a bankless renderer does, bit for bit.
+  ref.cycles(2);
+  RouteBank empty;
+  empty.revision = 3;
+  t.r->setRoutes(5, &empty);
+  t.cycles(1);
+  ref.cycles(1);
+  CHECK(std::equal(t.rec[0].end() - kFrames, t.rec[0].end(), ref.rec[0].end() - kFrames));
+
+  // The level was set under the bank's own grant: still a leftover once a re-grant makes the bank stale.
+  Timeline u;
+  u.in[0] = [](int64_t) { return 1.0; };
+  b.revision = 2;
+  u.r->applyNow(lease(5, 0b1, 2));
+  u.r->applyNow(cv(5, 1, 0.3f, 0, 2));
+  u.r->setRoutes(5, &b);
+  u.cycles(2);
+  CHECK(u.last(1) == doctest::Approx(0.1));
+  u.r->applyNow(lease(5, 0b1, 3));
+  u.cycles(1);
+  // Two re-grants without a level: one fade, uninterrupted by the second, then 0.
+  u.r->applyNow(lease(5, 0b1, 4));
+  u.cycles(3);
+  CHECK(u.at(1, 512) == doctest::Approx(0.1 * (1.0 - 1.0 / 480.0)));
+  CHECK(u.at(1, 768) == doctest::Approx(0.1 * (1.0 - 257.0 / 480.0)));
+  CHECK(u.at(1, 512 + kFade - 1) == 0.f);
+  CHECK(u.last(1) == 0.f);
+
+  // A level of grant 3 is taken at once and stays the output's value through re-grant 4 (no new command).
+  Timeline w, wref;
+  w.in[0] = [](int64_t) { return 1.0; };
+  for (Timeline* x : {&w, &wref}) x->r->applyNow(lease(5, 0b1, 2));
+  w.r->setRoutes(5, &b);
+  w.cycles(2);
+  wref.cycles(2);
+  for (Timeline* x : {&w, &wref}) {
+    x->r->applyNow(lease(5, 0b1, 3));
+    x->r->applyNow(cv(5, 1, 0.3f, 0, 3));
+  }
+  w.cycles(1);
+  wref.cycles(1);
+  CHECK(w.at(1, 512) == 0.3f);
+  for (Timeline* x : {&w, &wref}) x->r->applyNow(lease(5, 0b1, 4));
+  w.cycles(2);
+  wref.cycles(2);
+  CHECK(std::equal(w.rec[0].begin() + 512, w.rec[0].end(), wref.rec[0].begin() + 512));
+  CHECK(w.last(1) == 0.3f);
+}
+
 TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when applied") {
   Renderer r;
   r.setSampleRate(kRate);

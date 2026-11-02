@@ -580,12 +580,15 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
                        (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
                                                : bd.kind == Bind::Mixer || (!L.raw && !L.gate));
   double& g = outFade_[size_t(i)];
-  // A stale Mixer binding yields to the new grant: once a command of the grant in force (a level, a gate, its clock) has
-  // set the output, the output is no longer a Mixer, so its fading sum is dropped and that level is written as in M3. A
-  // stale voice pitch or CV slot needs no such test: its level is the base its routes add to, and they add (fading out)
-  // only while that level is still of the binding's kind (a note of its algebra, a plain CV level), else M3 below.
+  // A stale Mixer binding yields to the new grant: once a command of a grant after the bank's (the one in force, or an
+  // earlier re-grant that kept the port while the bank stayed stale; an instance's revisions only grow) has set the
+  // output (a level, a gate, its clock), the output is no longer a Mixer, so its fading sum is dropped and that level is
+  // written as in M3. Any other level (of the bank's grant or older, or cleared) is a leftover: the sum fades to 0 and
+  // the output stays the Mixer's, at 0, until the bank is republished (Codex E1). A stale voice pitch or CV slot needs
+  // no such test: its level is the base its routes add to, and they add (fading out) only while that level is still of
+  // the binding's kind (a note of its algebra, a plain CV level), else M3 below.
   const bool yielded = bd.stale && bd.kind == Bind::Mixer && levelOwner_[size_t(i)] == routes_[size_t(bd.entry)].id &&
-                       levelRevision_[size_t(i)] != b.revision;
+                       levelRevision_[size_t(i)] > b.revision;
   const double goal = engaged ? 1.0 : 0.0;
   g = yielded ? 0.0 : std::fabs(g - goal) <= fadeStep_ * (1.0 + 1e-9) ? goal : g + (goal > g ? fadeStep_ : -fadeStep_);
   OutputSums s = sums_[size_t(i)];
@@ -597,8 +600,8 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   float v = 0.f;
   // Nothing reaches a pitch or CV output now (an empty bank, every route faded out, the output's fade at zero): its
   // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
-  // A stale Mixer with nothing left (faded out, or yielded) writes the output's level as well, until the bank is republished.
-  if (routed || (bd.kind == Bind::Mixer && !bd.stale)) switch (bd.kind) {
+  // A stale Mixer that yielded writes the output's level instead, until the bank is republished.
+  if (routed || (bd.kind == Bind::Mixer && !yielded)) switch (bd.kind) {
     case Bind::Pitch:
       if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)

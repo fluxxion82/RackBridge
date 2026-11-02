@@ -38,9 +38,9 @@ CalibrationRequest range(double lo, double hi, double a4 = kDefaultA4) {
   return r;
 }
 
-// Every present note against the model at the first reference's time (the drift baseline the builder corrects to).
+// Every present note against the model at the last reference's time (the pitch the builder corrects to).
 double worstNoteCents(const oscmodel::Model& m, const CalibrationOutcome& o) {
-  const double tRef = o.startedAt + o.result.drift.front().first;
+  const double tRef = o.startedAt + o.result.drift.back().first;
   double worst = 0.0;
   for (int n = 0; n < kTableNotes; ++n) {
     if (!o.result.table.present[size_t(n)]) continue;

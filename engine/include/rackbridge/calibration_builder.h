@@ -5,8 +5,9 @@
 // build():
 //  1. Drift: the references (one voltage, measured at the start, every 24 steps and at the end) give cents
 //     against the earliest reference as a function of time, linear between references and flat outside them;
-//     every point's frequency is divided by the drift at its timestamp. driftCents is the last reference against
-//     the first.
+//     every point's frequency is corrected to the pitch at the last reference (the pitch playback sees: an
+//     oscillator that drifts during a run stays where it ended), hz * 2^((driftCents - drift(t)) / 1200).
+//     driftCents is the last reference against the first.
 //  2. The points, sorted by volts; the longest run strictly increasing in both volts and log2 f is accepted, every
 //     other point is dropped (NonMonotonic): an outlier on either side goes on its own, and of two points at the
 //     same volts one is kept. Fewer than two accepted points: ok is false.

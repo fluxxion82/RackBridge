@@ -104,8 +104,9 @@ CalibrationResult CalibrationBuilder::build(const CalibrationInput& in) {
   std::vector<CalibrationPoint> pts;
   for (const CalibrationPoint& p : in.points) {
     if (!std::isfinite(p.volts) || !std::isfinite(p.hz) || p.hz <= 0.0 || !std::isfinite(p.seconds)) continue;
+    // To the pitch at the last reference: playback hears the oscillator where the run left it, not where it began.
     CalibrationPoint c = p;
-    c.hz = p.hz * std::exp2(-driftAt(p.seconds) / 1200.0);
+    c.hz = p.hz * std::exp2((out.driftCents - driftAt(p.seconds)) / 1200.0);
     pts.push_back(c);
   }
   // By volts; points at the same volts by falling frequency, so a strictly increasing run holds at most one of them.

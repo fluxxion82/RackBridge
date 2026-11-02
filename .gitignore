@@ -11,6 +11,7 @@ build/
 DerivedData/
 RackBridge/build-mac/
 RackBridge/.build/
+RackBridgeInput/build-mac/
 engine/build*/
 bridge/build*/
 *.xcuserdatad/

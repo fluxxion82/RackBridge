@@ -635,6 +635,98 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
   CHECK(t.last(2) == doctest::Approx(0.05));
 }
 
+TEST_CASE("routes timeline: a stale binding yields to the new grant's commands on its output") {
+  // Codex fix C1: a re-grant keeps out 1 but turns it from a Mixer into the run line of the same instance's clock.
+  // Its ClockPorts and running transport arrive before the empty bank: the run gate is written (M3) from its first
+  // frame, the stale Mixer sum is dropped (the kind changed), and the output is bit for bit the run gate of a bankless
+  // renderer.
+  Timeline t, ref;
+  t.in[0] = [](int64_t) { return 1.0; };
+  RouteBank b;
+  b.revision = 3;
+  b.mixerOutputs = 0b1;
+  b.routes[0] = route(1, RouteDest::Mixer, 1);
+  b.count = 1;
+  for (Timeline* x : {&t, &ref}) x->r->applyNow(lease(5, 0b1, 3));
+  t.r->setRoutes(5, &b);
+  t.cycles(2);
+  ref.cycles(2);
+  CHECK(t.last(1) == doctest::Approx(0.1));
+  Command ports;
+  ports.type = CommandType::ClockPorts;
+  ports.instanceId = 5;
+  ports.revision = 4;
+  ports.flags = 0b010;                               // the run line only
+  ports.pulseWidthMs = 5.0;
+  ports.port = out(2);
+  ports.port2 = out(1);
+  ports.port3 = out(3);
+  Command run;
+  run.type = CommandType::Transport;
+  run.instanceId = 5;
+  run.tempo = 120;
+  run.running = 1;
+  run.dueSample = 512;
+  for (Timeline* x : {&t, &ref}) {
+    x->r->applyNow(lease(5, 0b1, 4));                // keeps out 1
+    x->r->applyNow(ports);
+    x->r->applyNow(run);
+  }
+  t.cycles(2);
+  ref.cycles(2);
+  CHECK(ref.at(1, 512) == 0.5f);
+  CHECK(t.at(1, 512) == 0.5f);                       // not 0.1 x 479/480: the gate, not the fading Mixer sum
+  CHECK(std::equal(t.rec[0].begin() + 512, t.rec[0].end(), ref.rec[0].begin() + 512));
+  CHECK(t.r->outputClips() == 0);
+  RouteBank empty;
+  empty.revision = 4;
+  t.r->setRoutes(5, &empty);
+  t.cycles(1);
+  ref.cycles(1);
+  CHECK(std::equal(t.rec[0].begin() + 512, t.rec[0].end(), ref.rec[0].begin() + 512));
+
+  // Without a command of the new grant the stale Mixer fades out, then writes the output's M3 level.
+  Timeline u;
+  u.in[0] = [](int64_t) { return 1.0; };
+  u.r->applyNow(lease(5, 0b1, 3));
+  u.r->setRoutes(5, &b);
+  u.cycles(2);
+  u.r->applyNow(lease(5, 0b1, 4));
+  u.cycles(2);
+  CHECK(u.at(1, 512) == doctest::Approx(0.1 * (1.0 - 1.0 / 480.0)));
+  CHECK(u.at(1, 512 + kFade - 1) == 0.f);
+  u.r->applyNow(cv(5, 1, 0.3f, 0, 4));               // the new grant's level on it: written as M3
+  u.cycles(1);
+  CHECK(u.last(1) == 0.3f);
+
+  // A stale voice pitch whose new grant still sends a note there: the routes fade out on top of the new note.
+  Timeline p, pref;
+  p.in[0] = [](int64_t) { return 1.0; };
+  RouteBank v;
+  v.revision = 3;
+  v.voices = 1;
+  v.voice[0].out = 0;
+  v.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);   // +12 st at 1 V
+  v.count = 1;
+  for (Timeline* x : {&p, &pref}) {
+    x->r->applyNow(lease(5, 0b1, 3));
+    x->r->applyNow(pitch(5, 1, 60.0, nullptr, 3));
+  }
+  p.r->setRoutes(5, &v);
+  p.cycles(2);
+  pref.cycles(2);
+  CHECK(p.last(1) == doctest::Approx(linearPitch(72.0)));
+  for (Timeline* x : {&p, &pref}) {
+    x->r->applyNow(lease(5, 0b1, 4));
+    x->r->applyNow(pitch(5, 1, 48.0, nullptr, 4));
+  }
+  p.cycles(2);
+  pref.cycles(2);
+  CHECK(p.at(1, 512) == doctest::Approx(linearPitch(48.0 + 12.0 * (1.0 - 1.0 / 480.0))));
+  CHECK(p.at(1, 512 + kFade / 2 - 1) == doctest::Approx(linearPitch(54.0)));
+  CHECK(std::equal(p.rec[0].begin() + 512 + kFade, p.rec[0].end(), pref.rec[0].begin() + 512 + kFade));   // then M3
+}
+
 TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when applied") {
   Renderer r;
   r.setSampleRate(kRate);

@@ -90,6 +90,7 @@ void Renderer::setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLO
     // A port changing hands cancels another instance's pending retrigger rise: it must not land inside the clock's gate.
     if (levelOwner_[size_t(o)] != e.id) riseAt_[size_t(o)] = kNoRise;
     levelOwner_[size_t(o)] = e.id;
+    if (o < 8) levelRevision_[size_t(o)] = e.revision;
   }
 }
 
@@ -168,6 +169,7 @@ void Renderer::reset() noexcept RB_NONBLOCKING {
   out_.fill(Level{});
   es5Gates_ = 0;
   levelOwner_.fill(0);
+  levelRevision_.fill(0);
   leases_.fill(Lease{});
   riseAt_.fill(kNoRise);
   nPending_ = 0;
@@ -196,7 +198,7 @@ void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
 }
 
 void Renderer::clearLevel(int o) noexcept RB_NONBLOCKING {
-  if (o < 8) out_[size_t(o)] = Level{};
+  if (o < 8) { out_[size_t(o)] = Level{}; levelRevision_[size_t(o)] = 0; }
   else es5Gates_ = uint8_t(es5Gates_ & ~(1u << (o - 8)));
   riseAt_[size_t(o)] = kNoRise;
 }
@@ -265,6 +267,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         if (L.step == 0.0) L.level = L.target;
         riseAt_[size_t(o)] = kNoRise;
         levelOwner_[size_t(o)] = c.instanceId;
+        levelRevision_[size_t(o)] = c.revision;
       }
       break;
     case CommandType::SetGate:
@@ -281,6 +284,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
           riseAt_[size_t(o)] = kNoRise;
         }
         levelOwner_[size_t(o)] = c.instanceId;
+        if (o < 8) levelRevision_[size_t(o)] = c.revision;
       }
       break;
     case CommandType::Transport: {
@@ -576,8 +580,14 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
                        (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
                                                : bd.kind == Bind::Mixer || (!L.raw && !L.gate));
   double& g = outFade_[size_t(i)];
+  // A stale Mixer binding yields to the new grant: once a command of the grant in force (a level, a gate, its clock) has
+  // set the output, the output is no longer a Mixer, so its fading sum is dropped and that level is written as in M3. A
+  // stale voice pitch or CV slot needs no such test: its level is the base its routes add to, and they add (fading out)
+  // only while that level is still of the binding's kind (a note of its algebra, a plain CV level), else M3 below.
+  const bool yielded = bd.stale && bd.kind == Bind::Mixer && levelOwner_[size_t(i)] == routes_[size_t(bd.entry)].id &&
+                       levelRevision_[size_t(i)] != b.revision;
   const double goal = engaged ? 1.0 : 0.0;
-  g = std::fabs(g - goal) <= fadeStep_ * (1.0 + 1e-9) ? goal : g + (goal > g ? fadeStep_ : -fadeStep_);
+  g = yielded ? 0.0 : std::fabs(g - goal) <= fadeStep_ * (1.0 + 1e-9) ? goal : g + (goal > g ? fadeStep_ : -fadeStep_);
   OutputSums s = sums_[size_t(i)];
   s.notes *= g;
   s.volts *= g;
@@ -587,7 +597,8 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   float v = 0.f;
   // Nothing reaches a pitch or CV output now (an empty bank, every route faded out, the output's fade at zero): its
   // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
-  if (routed || bd.kind == Bind::Mixer) switch (bd.kind) {
+  // A stale Mixer with nothing left (faded out, or yielded) writes the output's level as well, until the bank is republished.
+  if (routed || (bd.kind == Bind::Mixer && !bd.stale)) switch (bd.kind) {
     case Bind::Pitch:
       if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)

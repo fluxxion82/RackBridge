@@ -63,7 +63,11 @@ struct RouteInputs {
 // (portFenced(), so a bank built under an older grant adds nothing) and no other bank names it (two banks on one
 // output: neither binds), never ES-8 out 7 while it carries the ES-5 word. A re-grant that keeps the output (the lease
 // still holds it, under a newer revision than the bank's) keeps the bank bound to fade its routes out over 10 ms; it adds
-// nothing after that until main republishes it under the new revision, which fades in. Per frame, after the frame's
+// nothing after that until main republishes it under the new revision, which fades in. A stale binding yields to the new
+// grant's commands on its output: a stale voice pitch or CV slot fades its routes out on top of the new level only while
+// that level is still of its kind (a note of its algebra, a plain CV level), else writes it as in M3; a stale Mixer writes
+// the output's M3 level once a command of the grant in force set it (the kind changed: its sum is dropped) or its sum
+// has faded out. Per frame, after the frame's
 // commands, rises, slews and clocks, every route steps its chain (stepRoute: the target holds while its input is lost;
 // a non-finite input sample reads 0 V) and its contribution is summed per bound output; then writeFrame() writes a
 // bound output with design §3's algebra:
@@ -246,6 +250,7 @@ private:
   std::array<Level, 8> out_{};        // ES-8 outs 1..8, fractions of full scale
   uint8_t es5Gates_{0};               // the ES-5's own eight gates, bit i = gate i+1
   std::array<uint32_t, 16> levelOwner_{};   // per port ordinal: the instance that last set it, by command or through its clock entry
+  std::array<uint32_t, 8> levelRevision_{};  // per ES-8 out: the grant revision of the command (or ClockPorts) that last set it; a stale binding yields to a newer one
   std::array<int64_t, 16> riseAt_{};  // per port ordinal: the sample a retriggered gate rises at; kNoRise when none
   std::array<Command, kMaxPending> pending_{};
   int nPending_{0};

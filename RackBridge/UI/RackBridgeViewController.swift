@@ -176,9 +176,13 @@ import SwiftUI
 /// It also answers Cmd-X, C, V, A, Z and Shift-Cmd-Z for its text fields (`EditKeyAction`, UI/Core/EditKeys.swift):
 /// the host's menu, not ours, gets the key equivalents a field editor would take from an Edit menu, and Live's does
 /// not send them on (C24: paste did nothing in the Name field). While the view is in a window a local event monitor
-/// sees every key-down of the application before the host dispatches it; an event for this window whose first
-/// responder is a text view inside this view (a SwiftUI TextField's field editor) is performed on that text view and
-/// consumed, every other event passes on untouched (so the host's shortcuts work when no field of ours is edited).
+/// sees every key-down of the application before the host dispatches it. While an editable text view inside this view
+/// (a SwiftUI TextField's field editor) is first responder of this window, Cmd-X, V and A are performed on it and
+/// Cmd-Z / Shift-Cmd-Z are consumed and do nothing: the field editor's undo manager comes through the text field from
+/// the window (the host's, and its delegate's), so it may be the host's own history, and neither the field editor's
+/// delegate nor the window's is ours to give it a private one. Cmd-C is performed on any selectable text view inside
+/// this view (read-only selectable text included; copying edits nothing). Every other event passes on untouched, so
+/// the host's shortcuts work when no field of ours is edited.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
   private var wasInSuperview = false
@@ -218,7 +222,7 @@ final class EditorRootView: NSView {
     keyMonitor = nil
   }
 
-  /// True when `event` was an editing shortcut for a text field of this view and was performed.
+  /// True when `event` was an editing shortcut for a text view of this view and was consumed.
   private func performEditKey(_ event: NSEvent) -> Bool {
     guard let window, event.window === window, let text = window.firstResponder as? NSTextView,
           text.isDescendant(of: self) else { return false }
@@ -227,15 +231,19 @@ final class EditorRootView: NSView {
                                             command: flags.contains(.command), shift: flags.contains(.shift),
                                             option: flags.contains(.option), control: flags.contains(.control))
     else { return false }
+    if action == .copy {
+      guard text.isSelectable else { return false }
+      text.copy(nil)
+      return true
+    }
+    // Read-only text (status lines, notices, the Ports page): everything but Copy is the host's.
+    guard text.isEditable else { return false }
     switch action {
     case .cut: text.cut(nil)
-    case .copy: text.copy(nil)
     case .paste: text.paste(nil)
     case .selectAll: text.selectAll(nil)
-    // The field editor's undo manager is the window's (through the text field); a host window without one has
-    // nothing to undo, and the key is still ours so the host does not undo its own last edit instead.
-    case .undo: if let u = text.undoManager, u.canUndo { u.undo() }
-    case .redo: if let u = text.undoManager, u.canRedo { u.redo() }
+    case .undo, .redo: break   // consumed: no undo history of our own (see the type's comment)
+    case .copy: break
     }
     return true
   }

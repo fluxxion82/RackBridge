@@ -7,8 +7,8 @@ import Foundation
 /// window lives in the host's application, so the menu is the host's: Live has no such Edit items wired to the first
 /// responder and handles Cmd-V and friends itself, and the text field's field editor never sees them (plain typing
 /// is a keyDown, which reaches the field editor directly). `EditorRootView` (UI/RackBridgeViewController.swift)
-/// intercepts these key events for the editor's window and performs the action on the field editor; this is the
-/// pure mapping.
+/// intercepts these key events for the editor's window (an editable field's, or Copy on selectable text) and performs
+/// the action on the field editor, except undo and redo, which it consumes without acting; this is the pure mapping.
 enum EditKeyAction: Equatable {
   case cut, copy, paste, selectAll, undo, redo
 

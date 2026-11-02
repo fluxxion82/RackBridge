@@ -172,10 +172,18 @@ import SwiftUI
 /// real one is ignored. That is all the gating does: a host that moves the view between containers after that
 /// still fires a detach, and it is the queued close's `window != nil` check in RackBridge::OnMessage that keeps the
 /// editor open.
+///
+/// It also answers Cmd-X, C, V, A, Z and Shift-Cmd-Z for its text fields (`EditKeyAction`, UI/Core/EditKeys.swift):
+/// the host's menu, not ours, gets the key equivalents a field editor would take from an Edit menu, and Live's does
+/// not send them on (C24: paste did nothing in the Name field). While the view is in a window a local event monitor
+/// sees every key-down of the application before the host dispatches it; an event for this window whose first
+/// responder is a text view inside this view (a SwiftUI TextField's field editor) is performed on that text view and
+/// consumed, every other event passes on untouched (so the host's shortcuts work when no field of ours is edited).
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
   private var wasInSuperview = false
   private var wasInWindow = false
+  private var keyMonitor: Any?
 
   override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
@@ -190,9 +198,46 @@ final class EditorRootView: NSView {
     super.viewDidMoveToWindow()
     if window != nil {
       wasInWindow = true
-    } else if wasInWindow {
-      onDetach?()
+      startKeyMonitor()
+    } else {
+      stopKeyMonitor()
+      if wasInWindow { onDetach?() }
     }
+  }
+
+  private func startKeyMonitor() {
+    guard keyMonitor == nil else { return }
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, self.performEditKey(event) else { return event }
+      return nil
+    }
+  }
+
+  private func stopKeyMonitor() {
+    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    keyMonitor = nil
+  }
+
+  /// True when `event` was an editing shortcut for a text field of this view and was performed.
+  private func performEditKey(_ event: NSEvent) -> Bool {
+    guard let window, event.window === window, let text = window.firstResponder as? NSTextView,
+          text.isDescendant(of: self) else { return false }
+    let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    guard let action = EditKeyAction.action(characters: event.charactersIgnoringModifiers,
+                                            command: flags.contains(.command), shift: flags.contains(.shift),
+                                            option: flags.contains(.option), control: flags.contains(.control))
+    else { return false }
+    switch action {
+    case .cut: text.cut(nil)
+    case .copy: text.copy(nil)
+    case .paste: text.paste(nil)
+    case .selectAll: text.selectAll(nil)
+    // The field editor's undo manager is the window's (through the text field); a host window without one has
+    // nothing to undo, and the key is still ours so the host does not undo its own last edit instead.
+    case .undo: if let u = text.undoManager, u.canUndo { u.undo() }
+    case .redo: if let u = text.undoManager, u.canRedo { u.redo() }
+    }
+    return true
   }
 }
 #endif

@@ -427,6 +427,27 @@ final class CalibrationPanelModelTests: XCTestCase {
                    "This table was measured on ES-8 out 3; on ES-8 out 1 it is off by the difference between the two outputs (up to half a semitone).")
   }
 
+  /// The Calibrate page lists the active voices with the Voice row's Calibrate… rules while no panel is open.
+  func testTheCalibratePageEntries() {
+    var s = snapshot()
+    s.calibration = CalibrationStatus()
+    XCTAssertEqual(VoiceCalibration.entries(s), [
+      VoiceCalibration.Entry(voice: 1, title: "Voice 1 (ES-8 out 1)", button: VoiceCalibration.Button(enabled: true, caption: nil)),
+      VoiceCalibration.Entry(voice: 2, title: "Voice 2 (no pitch port)",
+                             button: VoiceCalibration.Button(enabled: false, caption: "set a pitch port first")),
+    ])
+    s.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Lead")
+    XCTAssertEqual(VoiceCalibration.entries(s).map(\.button.caption), ["voice 2 of 'Lead' is calibrating", "set a pitch port first"])
+    s.calibration.holder = nil
+    s.instance.voice.voices = 1
+    XCTAssertEqual(VoiceCalibration.entries(s).map(\.voice), [1])
+    s.instance.role = "cv"
+    XCTAssertEqual(VoiceCalibration.entries(s), [], "only a Voice instance calibrates")
+    s.instance.role = "voice"
+    s.instanceId = 0
+    XCTAssertEqual(VoiceCalibration.entries(s), [])
+  }
+
   func testTheLibraryDetail() throws {
     let s = try Fixture.snapshot(Fixture.calibration)
     let m = LibraryTableModel(try XCTUnwrap(s.calibration.library))

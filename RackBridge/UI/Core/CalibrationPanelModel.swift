@@ -274,6 +274,27 @@ enum VoiceCalibration {
     return Button(enabled: true, caption: nil)
   }
 
+  /// One voice in the Calibrate page's list, shown while no panel is open: "Voice 1 (ES-8 out 1)" and the state of its
+  /// Calibrate… button (`button`).
+  struct Entry: Equatable, Identifiable {
+    let voice: Int
+    let title: String
+    let button: Button
+    var id: Int { voice }
+  }
+
+  /// The Calibrate page's way to open a panel (C24: Close, or leaving the page, used to leave only the Voice page's
+  /// Calibrate…): every active voice of a Voice instance, enabled exactly as its Voice row's button. Empty for
+  /// another role or without an instance slot.
+  static func entries(_ s: Snapshot) -> [Entry] {
+    guard s.instanceId != 0, s.instance.role == "voice" else { return [] }
+    let v = s.instance.voice
+    return (0..<max(0, min(v.voices, v.slots.count))).map { i in
+      let port = v.slots[i].pitchPort.map(PortTable.displayName) ?? "no pitch port"
+      return Entry(voice: i + 1, title: "Voice \(i + 1) (\(port))", button: button(s, voice: i + 1))
+    }
+  }
+
   /// The orange note when the voice's table was measured on another output than its pitch port; nil otherwise.
   static func tableOutputNote(_ slot: VoiceSlot) -> String? {
     guard let measured = slot.tableOutput, let pitch = slot.pitchPort, measured != pitch else { return nil }

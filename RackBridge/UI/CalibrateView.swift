@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The calibration panel (M3: `CalibrationPanelView`, open while a voice is being calibrated), the calibration library
+/// The calibration panel (M3: `CalibrationPanelView`, open while a voice is being calibrated; while none is, a
+/// Calibrate… per active voice, as on the Voice page: `VoiceCalibration.entries`), the calibration library
 /// (import, delete, rescan; a selected table's curve) and the per-output trim: a test level per ES-8 output, the two
 /// DMM readings, Fit, and Apply (which restarts the audio, as every config change). Procedure:
 /// docs/testing/m2-output-trim.md.
@@ -13,10 +14,31 @@ struct CalibrateView: View {
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
+    let entries = VoiceCalibration.entries(s)
     Form {
       // Once per body (the model reads the remembered input from UserDefaults).
       if let panel = state.calibrationPanel, panel.stage != .closed {
         CalibrationPanelView(model: panel, snapshot: s)
+      } else if !entries.isEmpty {
+        // No panel: a way to open one here, so Close (or leaving the page) is not a trip back to the Voice page.
+        Section {
+          ForEach(entries) { e in
+            LabeledContent(e.title) {
+              CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
+            }
+            if let caption = e.button.caption {
+              Text("Calibrate voice \(e.voice): \(caption)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+        } header: {
+          Text("Calibrate a voice")
+        } footer: {
+          Text("Opens the calibration panel here, as Calibrate… on the Voice page does. Leaving this page closes the panel and ends a run.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
       }
       Section {
         if s.calibrations.isEmpty {
@@ -53,7 +75,7 @@ struct CalibrateView: View {
       } header: {
         Text("Calibration tables")
       } footer: {
-        Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page; Calibrate… on a voice row makes one. Select a table to see its curve.")
+        Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page; Calibrate… (above, or on a voice row there) makes one. Select a table to see its curve.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }

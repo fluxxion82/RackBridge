@@ -425,6 +425,49 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
   CHECK(s->mixer.routes.empty());
 }
 
+TEST_CASE("instance state: route ids stay unique across the roles, the active role's routes kept first") {
+  std::string err;
+  const auto s = instanceStateFromJson(R"({"role":"cv",
+      "voice":{"routes":[{"id":1,"source":"es8.in1","dest":"pitch","index":1},
+                         {"id":2,"source":"es8.in1","dest":"pitch","index":1}]},
+      "cv":{"routes":[{"id":2,"source":"es8.in2","dest":"cvLevel","index":1},
+                      {"id":3,"source":"es8.in2","dest":"cvLevel","index":2}]},
+      "mixer":{"outputs":[1],"routes":[{"id":3,"source":"es8.in3","dest":"mixer","index":1},
+                                       {"id":1,"source":"es8.in3","dest":"mixer","index":1},
+                                       {"id":4,"source":"es8.in3","dest":"mixer","index":1}]}})",
+                                       err);
+  REQUIRE(s);
+  REQUIRE(s->cv.routes.size() == 2);   // the active role keeps both
+  CHECK(s->cv.routes[0].id == 2);
+  CHECK(s->cv.routes[1].id == 3);
+  REQUIRE(s->voice.routes.size() == 1);   // id 2 is the CV role's
+  CHECK(s->voice.routes[0].id == 1);
+  REQUIRE(s->mixer.routes.size() == 1);   // id 3 is the CV role's, id 1 the voice role's
+  CHECK(s->mixer.routes[0].id == 4);
+}
+
+TEST_CASE("instance state: toJson writes only the routes a reader keeps") {
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.routes = {route(1, RouteDest::VoicePitch, 1), route(0, RouteDest::VoicePitch, 1),
+                    route(2, RouteDest::CvLevel, 1), route(1, RouteDest::VoiceFine, 2),
+                    route(3, RouteDest::VoicePitch, 1, 9)};
+  s.cv.routes = {route(1, RouteDest::CvLevel, 1), route(4, RouteDest::CvLevel, 1)};
+  const std::string text = toJson(s);
+  size_t ids = 0;
+  for (size_t at = text.find(R"("id":)"); at != std::string::npos; at = text.find(R"("id":)", at + 1)) ++ids;
+  CHECK(ids == 2);   // voice id 1 (pitch) and CV id 4; CV id 1 belongs to the active voice role
+  CHECK(text.find(R"("dest":"fine")") == std::string::npos);
+  CHECK(text.find(R"("id":4)") != std::string::npos);
+  std::string err;
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  REQUIRE(back->voice.routes.size() == 1);
+  CHECK(back->voice.routes[0].dest == RouteDest::VoicePitch);
+  REQUIRE(back->cv.routes.size() == 1);
+  CHECK(back->cv.routes[0].id == 4);
+}
+
 TEST_CASE("normaliseRoutes: the role's destinations, unique ids and the counts") {
   std::vector<Route> v;
   for (uint16_t id = 1; id <= 10; ++id) v.push_back(route(id, RouteDest::VoicePitch, 1));

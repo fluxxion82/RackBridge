@@ -1092,6 +1092,24 @@ TEST_CASE("M4 part 2: the Device page's inputs switch is saved without a restart
   b.setConfig(before);
 }
 
+TEST_CASE("M4 part 2: the inputs switch reports a failed save, holds for the session, and clears a stale error") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const auto dir = ConfigStore::defaultDir();
+  const auto file = dir / "config.json";
+  std::filesystem::remove(file);
+  std::filesystem::create_directories(file / "blocker");   // the save fails
+  std::string error = "an earlier caller's text";
+  CHECK_FALSE(b.setInputsAllowed(false, error));
+  CHECK(error == "could not save config.json");
+  CHECK_FALSE(b.config().inputsAllowed);                   // held for this session all the same
+  std::filesystem::remove_all(file);
+  CHECK_FALSE(b.setInputsAllowed(true, error));            // saved now: the old error does not stay
+  CHECK(error.empty());
+  CHECK(ConfigStore(dir).load().inputsAllowed);
+  b.setConfig(before);
+}
+
 TEST_CASE("M4 part 2: a stale config copy keeps the inputs switch, and the switch restarts a running client with inputs") {
   Bridge& b = noDeviceBridge();
   const StudioConfig stale = b.config();           // inputsAllowed true

@@ -309,6 +309,25 @@ int normaliseRoutes(Role r, std::vector<Route>& routes) {
   return dropped;
 }
 
+// Route ids are unique across the instance (decision 17): a role's own normaliseRoutes() keeps them unique in its
+// list, this drops an id another role already holds, the active role's routes first, then voice, CV and Mixer.
+static void dropCrossRoleDuplicateIds(Role active, std::vector<Route>& voice, std::vector<Route>& cv,
+                                      std::vector<Route>& mixer) {
+  std::vector<uint16_t> seen;
+  auto keep = [&](std::vector<Route>& routes) {
+    std::vector<Route> kept;
+    for (const Route& r : routes)
+      if (std::find(seen.begin(), seen.end(), r.id) == seen.end()) kept.push_back(r);
+    for (const Route& r : kept) seen.push_back(r.id);
+    routes = std::move(kept);
+  };
+  std::vector<Route>* order[3] = {&voice, &cv, &mixer};
+  const int first = active == Role::Cv ? 1 : active == Role::Mixer ? 2 : 0;
+  keep(*order[first]);
+  for (int i = 0; i < 3; ++i)
+    if (i != first) keep(*order[i]);
+}
+
 const std::vector<Route>& roleRoutes(const InstanceState& s) {
   static const std::vector<Route> kNone;
   switch (s.role) {
@@ -495,15 +514,20 @@ std::string toJson(const InstanceState& s) {
   }
   json cv;
   cv["slots"] = cslots;
-  v["routes"] = routesJson(Role::Voice, s.voice.routes);
-  cv["routes"] = routesJson(Role::Cv, s.cv.routes);
+  std::vector<Route> voiceRoutes = s.voice.routes, cvRoutes = s.cv.routes, mixerRoutes = s.mixer.routes;
+  normaliseRoutes(Role::Voice, voiceRoutes);
+  normaliseRoutes(Role::Cv, cvRoutes);
+  normaliseRoutes(Role::Mixer, mixerRoutes);
+  dropCrossRoleDuplicateIds(s.role, voiceRoutes, cvRoutes, mixerRoutes);   // what a reader would drop is never written
+  v["routes"] = routesJson(Role::Voice, voiceRoutes);
+  cv["routes"] = routesJson(Role::Cv, cvRoutes);
 
   json mixOuts = json::array();
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
     if (s.mixer.outputs[size_t(i)]) mixOuts.push_back(i + 1);
   json mixer;
   mixer["outputs"] = mixOuts;
-  mixer["routes"] = routesJson(Role::Mixer, s.mixer.routes);
+  mixer["routes"] = routesJson(Role::Mixer, mixerRoutes);
 
   json j;
   j["version"] = s.version;
@@ -569,6 +593,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
         }
       s.mixer.routes = routesFrom(m, Role::Mixer);
     }
+    dropCrossRoleDuplicateIds(s.role, s.voice.routes, s.cv.routes, s.mixer.routes);
     return s;
   } catch (const std::exception& e) {
     error = e.what();

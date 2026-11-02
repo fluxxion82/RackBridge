@@ -309,6 +309,7 @@ bool Bridge::retryInputs() {
 
 bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
+  error.clear();
   config_.inputsAllowed = allowed;
   if (!store_.save(config_)) error = "could not save config.json";   // the switch holds for this session
   if (allowed || !inputsEnabled_) return false;

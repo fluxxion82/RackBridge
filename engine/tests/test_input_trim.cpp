@@ -171,3 +171,45 @@ TEST_CASE("input trim: unusable stored entries are skipped, never repaired; the 
   REQUIRE(notArray);
   CHECK(notArray->inputTrims.empty());
 }
+
+TEST_CASE("input trim: an unmapped input channel round-trips as 0, whatever the config held") {
+  StudioConfig c;
+  c.es8InDeviceChannels = {{-2, 65, 0, 16}};   // none but the last is a device input
+  std::string err;
+  const auto back = studioConfigFromJson(toJson(c), err);
+  REQUIRE(back);
+  CHECK(back->es8InDeviceChannels == std::array<int, 4>{{0, 0, 0, 16}});
+  CHECK(back->hardwareMap().es8InChannel == c.hardwareMap().es8InChannel);
+}
+
+TEST_CASE("input trim: a stored check residual is bounded as the writer bounds it") {
+  std::string err;
+  const auto c = studioConfigFromJson(R"({"inputTrims":[
+      {"deviceUid":"d","input":1,"gain":10.0,"offset":0.0,"checkMv":[1e300,-1e9]}]})", err);
+  REQUIRE(c);
+  REQUIRE(c->inputTrims.size() == 1);
+  CHECK(c->inputTrims[0].checkMv == std::array<double, 2>{{1e6, -1e6}});
+  const auto again = studioConfigFromJson(toJson(*c), err);
+  REQUIRE(again);
+  REQUIRE(again->inputTrims.size() == 1);
+  CHECK(again->inputTrims[0].checkMv == c->inputTrims[0].checkMv);
+}
+
+TEST_CASE("input trim: toJson skips a trim a reader would refuse") {
+  StudioConfig c;
+  REQUIRE(putInputTrim(c, trim("d", 1)));
+  InputTrim bad = trim("d", 2);
+  bad.gain = 30.0;                       // outside 5..20 V/FS: putInputTrim refuses it, so it goes in by hand
+  c.inputTrims.push_back(bad);
+  InputTrim nan = trim("d", 3);
+  nan.offset = std::numeric_limits<double>::quiet_NaN();
+  c.inputTrims.push_back(nan);
+  const std::string text = toJson(c);
+  CHECK(text.find("\"input\":2") == std::string::npos);
+  CHECK(text.find("\"input\":3") == std::string::npos);
+  std::string err;
+  const auto back = studioConfigFromJson(text, err);
+  REQUIRE(back);
+  REQUIRE(back->inputTrims.size() == 1);
+  CHECK(back->inputTrims[0].input == 1);
+}

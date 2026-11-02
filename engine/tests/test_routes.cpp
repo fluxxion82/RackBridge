@@ -246,3 +246,94 @@ TEST_CASE("routes: the output algebra of design §3") {
   CHECK(lo == -0.5);
   CHECK(hi == 0.5);
 }
+
+TEST_CASE("routes: every unit's offset bound and slew span (decision 9)") {
+  const UnitInfo cal = routeUnit(RouteDest::VoicePitch, PitchMode::Calibrated);
+  CHECK(cal.maxOffset == 120.0);
+  CHECK(cal.span == 120.0);
+  const UnitInfo raw = routeUnit(RouteDest::VoicePitch, PitchMode::Raw);
+  CHECK(raw.maxOffset == 10.0);
+  CHECK(raw.span == 10.0);
+  const UnitInfo fine = routeUnit(RouteDest::VoiceFine, PitchMode::Calibrated);
+  CHECK(fine.maxOffset == 1200.0);
+  CHECK(fine.span == 1000.0);
+  const UnitInfo cv = routeUnit(RouteDest::CvLevel, PitchMode::Calibrated);
+  CHECK(cv.maxOffset == 100.0);
+  CHECK(cv.span == 100.0);
+  const UnitInfo mix = routeUnit(RouteDest::Mixer, PitchMode::Calibrated);
+  CHECK(mix.maxOffset == 10.0);
+  CHECK(mix.span == 10.0);
+  // normaliseRoute clamps each to its own bound.
+  Route f = route(1, RouteDest::VoiceFine, 1);
+  f.offset = -5000.f;
+  REQUIRE(normaliseRoute(f));
+  CHECK(f.offset == -1200.f);
+  Route c = route(2, RouteDest::CvLevel, 1);
+  c.offset = 250.f;
+  REQUIRE(normaliseRoute(c));
+  CHECK(c.offset == 100.f);
+  Route m = route(3, RouteDest::Mixer, 1);
+  m.offset = -11.f;
+  REQUIRE(normaliseRoute(m));
+  CHECK(m.offset == -10.f);
+  // A 1 s slew crosses the span in 48000 frames.
+  CHECK(routeSlewStep(fine, 1000.0, 48000.0) == doctest::Approx(1000.0 / 48000.0));
+  CHECK(routeSlewStep(cv, 1000.0, 48000.0) == doctest::Approx(100.0 / 48000.0));
+  CHECK(routeSlewStep(mix, 1000.0, 48000.0) == doctest::Approx(10.0 / 48000.0));
+}
+
+TEST_CASE("routes: normaliseBank reads at most 32 routes, and a negative count as none") {
+  RouteBank b;
+  b.mixerOutputs = 0xff;
+  for (int i = 0; i < kRouteBankCapacity; ++i) b.routes[size_t(i)] = route(uint16_t(i + 1), RouteDest::Mixer, uint8_t(i / 4 + 1));
+  b.count = 40;
+  CHECK(normaliseBank(b) == 0);   // there is nothing past the capacity to drop
+  CHECK(b.count == kRouteBankCapacity);
+  CHECK(b.routes[31].id == 32);
+  RouteBank n;
+  n.routes[0] = route(1, RouteDest::VoicePitch, 1);
+  n.count = -3;
+  CHECK(normaliseBank(n) == 0);
+  CHECK(n.count == 0);
+  CHECK(n.routes[0].id == 0);
+}
+
+TEST_CASE("routes: a table output clips at full scale") {
+  const std::array<float, kTableNotes> t = doubledTable();
+  OutputSums s;
+  s.notes = 66.0;   // note 126 on a 2 V/oct table: +11 V
+  bool clipped = false;
+  CHECK(pitchThroughTable(t, 60.0, s, 1.f, clipped) == 1.f);
+  CHECK(clipped);
+  clipped = false;
+  s.notes = -60.0;
+  s.volts = -0.5;
+  CHECK(pitchThroughTable(t, 60.0, s, 1.f, clipped) == -1.f);
+  CHECK(clipped);
+}
+
+TEST_CASE("routes: a NaN reaching the algebra writes 0 and lights the clip") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::array<float, kTableNotes> t = doubledTable();
+  OutputSums s;
+  s.volts = nan;
+  bool clipped = false;
+  CHECK(mixerLevel(s, 1.f, 0.f, clipped) == 0.f);
+  CHECK(clipped);
+  clipped = false;
+  CHECK(pitchThroughTable(t, 60.0, s, 1.f, clipped) == 0.f);
+  CHECK(clipped);
+  clipped = false;
+  CHECK(pitchLinear(60.0, s, 1.f, 0.f, clipped) == 0.f);
+  CHECK(clipped);
+  OutputSums n;
+  n.notes = nan;
+  clipped = false;
+  CHECK(pitchLinear(60.0, n, 1.f, 0.f, clipped) == 0.f);
+  CHECK(clipped);
+  OutputSums p;
+  p.percent = nan;
+  clipped = false;
+  CHECK(cvSlotLevel(0.25, p, CvRangeMode::Zero5, 1.f, 0.f, clipped) == 0.f);
+  CHECK(clipped);
+}

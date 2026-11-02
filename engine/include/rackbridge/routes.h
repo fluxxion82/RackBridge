@@ -124,7 +124,8 @@ struct OutputSums {
 };
 // The slot's range as fractions of full scale (cvFraction's ends): Pm5 -0.5..0.5, Zero5 0..0.5, Zero10 0..1, Pm10 -1..1.
 void cvRangeBounds(CvRangeMode m, double& lo, double& hi) noexcept RB_NONBLOCKING;
-// The output algebra (design §3); clipped is set when a clamp changed the value (the clip light), else left alone.
+// The output algebra (design §3); clipped is set when a clamp changed the value (the clip light), else left alone. A
+// NaN reaching a clamp is never written: it reads 0 and sets clipped.
 // Voice with a table: table(note + notes) + scale x volts / 10, clamped to full scale; no offset (a table value
 // already bypasses the output trim).
 float pitchThroughTable(const std::array<float, kTableNotes>& table, double note, const OutputSums& s, float scale,

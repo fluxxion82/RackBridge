@@ -137,6 +137,7 @@ void cvRangeBounds(CvRangeMode m, double& lo, double& hi) noexcept RB_NONBLOCKIN
 
 namespace {
 float fullScale(float v, bool& clipped) noexcept RB_NONBLOCKING {
+  if (std::isnan(v)) { clipped = true; return 0.f; }   // never written: a NaN sum reads 0 and lights the clip
   const float c = v < -1.f ? -1.f : (v > 1.f ? 1.f : v);
   if (c != v) clipped = true;
   return c;

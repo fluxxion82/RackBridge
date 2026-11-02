@@ -179,7 +179,8 @@ std::optional<InputTrim> inputTrimFrom(const json& o) {
   readDouble(o, "referenceOffset", -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, t.referenceOffset);
   if (auto it = o.find("checkMv"); it != o.end() && it->is_array() && it->size() == 2)
     for (size_t i = 0; i < 2; ++i)
-      if ((*it)[i].is_number() && std::isfinite((*it)[i].get<double>())) t.checkMv[i] = (*it)[i].get<double>();
+      if ((*it)[i].is_number() && std::isfinite((*it)[i].get<double>()))
+        t.checkMv[i] = std::clamp((*it)[i].get<double>(), -1e6, 1e6);   // the writer's bound
   readString(o, "date", t.date, true);
   return t;
 }
@@ -217,7 +218,9 @@ std::string toJson(const StudioConfig& c) {
   j["trimMs"] = clampTrim(c.trimMs);
   j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
   j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
-  j["es8InDeviceChannels"] = c.es8InDeviceChannels;
+  json inputs = json::array();   // anything but a device input 1..64 is written 0, "not mapped", as the map reads it
+  for (int ch : c.es8InDeviceChannels) inputs.push_back(ch >= 1 && ch <= 64 ? ch : 0);
+  j["es8InDeviceChannels"] = inputs;
   json trims = json::array();
   for (const InputTrim& t : c.inputTrims)
     if (trimUsable(t)) trims.push_back(inputTrimJson(t));   // what a reader would skip is never written

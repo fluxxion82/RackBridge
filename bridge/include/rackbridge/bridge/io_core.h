@@ -78,6 +78,15 @@
 // frames. A later change (another caller's mask update, a release with no fence) can delay an acknowledgement, never
 // shorten an outstanding fence (Codex round 3 #2). prepare() and reclaim() clear every hold, every fence (an unseen
 // one included: resetHolds(), Codex round 5) and every deadline.
+// Changes faster than the fade (batch B, rev5): each seen sequence waits in a small FIFO with its deadline (the running
+// maximum, so deadlines never decrease along it); after each render the io thread acknowledges the newest entry whose
+// deadline has passed, so a steady stream of changes never starves an earlier ticket. A full FIFO merges the new sequence
+// into its last entry (that entry's sequence is then acknowledged later: a delay, never a shortening); the front entry's
+// deadline is fixed, so the FIFO drains and every ticket settles within a bounded time.
+// A ticket taken before a reset (resetHolds() in prepare() or reclaim(); also one taken while stopped) never reads
+// settled afterwards (batch B, rev5): its run ended with the start or stop and its hold was cleared. resetHolds()
+// records its own sequence (holdBase_) and holdSettled() accepts only tickets after it; see holdSettled() for the
+// interleavings.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -116,8 +125,11 @@ struct InputMeter {
   bool trimmed{false};     // a stored trim is applied (setInputTrim with trimmed = true)
 };
 // M4: the inputs' meters and the outputs' clip counts of one io cycle, published together (readInputs()).
+// generation 0 is not a running timeline's: the blank snapshot prepare() and reclaim() publish (stopped, or a start
+// before its first cycle) and every cycle after a rewind closed the epoch (until the restart). A reader ignores a
+// generation-0 snapshot for "clipped since I last looked" (its counts are not comparable with any earlier snapshot).
 struct InputsSnapshot {
-  uint32_t generation{0};                    // the epoch's generation when published; 0 while stopped
+  uint32_t generation{0};                    // the epoch's generation when published; 0: see above
   uint64_t cycle{0};                         // io cycles published since the last device start (0: none yet)
   std::array<InputMeter, 4> in{};
   std::array<uint32_t, 8> outputClips{};     // per ES-8 out: cycles whose routed value clamped, since the last start
@@ -145,6 +157,7 @@ struct InputCycleStats {
   SampleStats raw;         // frames: the cycle's frames, delivered or not
   bool delivered{false};
   uint32_t arm{0};         // the armTrimStats() sequence it was recorded under: a consumer drops another arm's records
+  uint32_t generation{0};  // the epoch's generation of the cycle (0 after a rewind): a consumer drops another start's records
 };
 using TrimStatsRing = SpscRing<InputCycleStats, 1024>;
 // M4: publishRoutes()'s answer. Pushed: the io thread will take it at its next drain; Busy: the previous publication
@@ -192,7 +205,7 @@ public:
     uint64_t drained{0};      // commands popped from every ring since the last prepare() (diagnostics, tests)
     uint32_t inputLost{0};    // M4: cycles with inputs on that delivered fewer ES-8 inputs than mapped
     uint32_t nonFinite{0};    // M4: input samples replaced by 0
-    uint32_t trimStatsOverruns{0};   // M4: trim-run records dropped (the ring was full)
+    uint32_t trimStatsOverruns{0};   // M4: trim-run records dropped (the ring was full); reset by prepare() like the others
   };
 
   struct StartParams {
@@ -293,7 +306,9 @@ public:
   // (false when every spin met a write in flight: keep the previous snapshot).
   bool readInputs(InputsSnapshot& out) const noexcept { return inputsLock_.tryRead(out); }
   // M4: bit i = route i of the instance's bank clamped an output since the last take; the instance itself is the only
-  // taker of its slot's word. 0 for id 0 and a stale id.
+  // taker of its slot's word. 0 for id 0 and a stale id. The bits are bank indices, not route ids: bits the previous bank
+  // set before the io thread installed a new one stay in the word, so the first take after routesAcknowledged() may
+  // name the previous bank's routes by the new bank's indices (one take; a taker that reordered its routes discards it).
   uint32_t takeRouteClips(uint32_t id) noexcept;
   // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
@@ -301,20 +316,38 @@ public:
   // M4, the holds (the class comment). Any thread. Out of range changes nothing but still returns a new ticket.
   uint32_t setInputHeld(int input, bool held) noexcept;   // input 1..4: the routes reading it fade to zero
   uint32_t setOutputHeld(int out, bool held) noexcept;    // ES-8 out 1..8: the routes reaching it fade to zero
-  // No change; settles `frames` after the fade's. At most kMaxFenceFrames (5.8 min at 48 kHz): a caller that needs
-  // more posts several (Bridge's release does); never silently shortened.
+  // No change; settles `frames` after the fade's. A value above kMaxFenceFrames (5.8 min at 48 kHz) is clamped to it:
+  // a caller that needs more posts several, each after the previous settled (Bridge's release does).
   static constexpr uint32_t kMaxFenceFrames = 0xFFFFFFu;
   uint32_t holdFence(uint32_t frames) noexcept;
-  bool holdSettled(uint32_t ticket) const noexcept {   // 24-bit sequences, compared modulo 2^24
-    return ((holdAck_.load(std::memory_order_acquire) - ticket) & 0xFFFFFFu) < 0x800000u;
+  // 24-bit sequences, compared modulo 2^24 (a ticket more than 2^23 changes old reads wrongly, as before). True once
+  // the io thread acknowledged the ticket's sequence and the ticket was taken after the last reset (holdBase_).
+  // Interleavings with a reset (resetHolds() runs on main while no render() runs; holdSettled() on any thread):
+  //  - the ack is loaded first, then the base: an ack the io thread stored after a reset was stored after the device
+  //    start that followed it, so its acquire makes that reset's base visible; a new ack is never read with an old base.
+  //  - an old ack with a new base: an old ticket is refused (the base), a new one is not yet acknowledged.
+  //  - an old ack with an old base: the whole read happened before the reset (a pre-reset answer).
+  //  - a change racing the reset's CAS: before it, its ticket precedes the base and never settles (the reset dropped
+  //    its masks and fence); after it (also between the CAS and the base store), its ticket follows the base and
+  //    settles normally once the io thread rendered it.
+  bool holdSettled(uint32_t ticket) const noexcept {
+    const uint32_t ack = holdAck_.load(std::memory_order_acquire);
+    const uint32_t base = holdBase_.load(std::memory_order_acquire);
+    if (((ticket - base) & 0xFFFFFFu) - 1u >= 0x7FFFFFu) return false;   // at or before the last reset
+    return ((ack - ticket) & 0xFFFFFFu) < 0x800000u;
   }
   uint8_t inputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) & 0x0fu); }
   uint8_t outputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) >> 8); }
   // M4, the trim run's stream (main arms and disarms; the run's worker is the ring's only consumer). Arming input 1..4
   // (0 disarms) makes the io thread push one record per cycle for that input, stamped with the arm's sequence, which
   // the call returns (every call takes a new one, never 0): what the ring still holds from an earlier arm carries
-  // another sequence and is dropped by the consumer unread. Records that do not fit are dropped and counted.
+  // another sequence and is dropped by the consumer unread. Records that do not fit are dropped and counted. Each record
+  // also carries the cycle's generation: an arm survives a restart (nothing resets it), so the consumer drops records of
+  // another start by that stamp. disarmTrimStats(arm) disarms only while `arm` is still the current arm (true), so an
+  // earlier run's late disarm cannot cut off a newer run's stream (batch B, rev7). Both are CAS loops on one word: any
+  // thread may call them.
   uint32_t armTrimStats(int input) noexcept;
+  bool disarmTrimStats(uint32_t arm) noexcept;
   TrimStatsRing& trimStats() noexcept { return trimStats_; }
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
@@ -403,7 +436,7 @@ private:
   static constexpr size_t slotIndex(uint32_t id) noexcept { return size_t(id) & size_t(kMaxInstances - 1); }
   void freeSlot(Slot& s);                // main, once no consumer touches the slot
   static void forgetRoutes(Slot& s) noexcept;   // main, no consumer: no bank in use, nothing in flight
-  void applyInputs(const CycleInfo& cycle, const InputBlock& input, RouteInputs& out) noexcept RB_NONBLOCKING;
+  void applyInputs(const CycleInfo& cycle, const InputBlock& input, uint32_t generation, RouteInputs& out) noexcept RB_NONBLOCKING;
   static void clearConfigCache(Slot& s) noexcept RB_NONBLOCKING { s.configCached = false; }
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
@@ -438,18 +471,24 @@ private:
   InputsSeqLock inputsLock_;
   void resetMeters() noexcept;              // main, no render: counts and holds restart, a blank snapshot is published
   // The holds: (sequence << 40) | (fence frames << 16) | (output mask << 8) | input mask; holdAck_, the last sequence
-  // the io thread acknowledged. holdSeen_, holdRendered_ (frames rendered since the start), holdDeadline_ (the largest
-  // deadline seen): the io thread's (main's while no render runs).
+  // the io thread acknowledged; holdBase_, the sequence of the last resetHolds() (holdSettled()). holdSeen_,
+  // holdRendered_ (frames rendered since the start), holdDeadline_ (the largest deadline seen) and the FIFO of seen
+  // sequences awaiting their deadline: the io thread's (main's while no render runs).
   std::atomic<uint64_t> holds_{0};
   std::atomic<uint32_t> holdAck_{0};
+  std::atomic<uint32_t> holdBase_{0};
   uint32_t holdSeen_{0};
   uint64_t holdRendered_{0}, holdDeadline_{0};
+  static constexpr size_t kHoldQueue = 16;
+  struct HoldPending { uint32_t seq; uint64_t deadline; };
+  std::array<HoldPending, kHoldQueue> holdQueue_{};
+  size_t holdQueueHead_{0}, holdQueueCount_{0};
+  void clearHoldTrack() noexcept;   // main, no render: nothing seen, nothing pending, nothing rendered
   std::atomic<uint32_t> holdSeenPub_{0};    // holdSeen_ as the io thread publishes it for changeHolds()' carry
   uint32_t changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept;
   void resetHolds() noexcept;   // prepare(), reclaim(): no mask, no fence, a new sequence; never carries an unseen fence
   std::atomic<uint32_t> inputLost_{0}, nonFinite_{0}, trimStatsOverruns_{0};
   std::atomic<uint64_t> trimArm_{0};        // (sequence << 8) | input (1..4 armed, 0 off): one load is coherent
-  uint32_t trimArmSeq_{0};                  // main
   TrimStatsRing trimStats_;
 };
 

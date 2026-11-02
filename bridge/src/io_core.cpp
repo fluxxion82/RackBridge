@@ -113,12 +113,23 @@ uint32_t IoCore::changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uin
 void IoCore::resetHolds() noexcept {
   // Codex round 5: a start or a stop ends every run that held or fenced anything, so nothing carries forward: the
   // masks and the fence frames go, and the sequence still advances (a CAS loop: another thread may change a hold).
+  // Batch B: the reset's sequence becomes the base; every ticket at or before it never settles (holdSettled()).
   uint64_t h = holds_.load(std::memory_order_acquire);
   for (;;) {
     uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
     if (seq == 0) seq = 1;
-    if (holds_.compare_exchange_weak(h, uint64_t(seq) << 40, std::memory_order_acq_rel, std::memory_order_acquire)) return;
+    if (holds_.compare_exchange_weak(h, uint64_t(seq) << 40, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      holdBase_.store(seq, std::memory_order_release);
+      return;
+    }
   }
+}
+
+void IoCore::clearHoldTrack() noexcept {
+  holdSeen_ = 0;
+  holdSeenPub_.store(0, std::memory_order_relaxed);
+  holdRendered_ = holdDeadline_ = 0;
+  holdQueueHead_ = holdQueueCount_ = 0;
 }
 
 uint32_t IoCore::setInputHeld(int input, bool held) noexcept {
@@ -186,10 +197,24 @@ uint32_t IoCore::takeRouteClips(uint32_t id) noexcept {
 }
 
 uint32_t IoCore::armTrimStats(int input) noexcept {
-  trimArmSeq_ = trimArmSeq_ + 1 == 0 ? 1 : trimArmSeq_ + 1;
   const uint64_t in = input >= 1 && input <= InputBlock::kInputs ? uint64_t(input) : 0;
-  trimArm_.store((uint64_t(trimArmSeq_) << 8) | in, std::memory_order_release);
-  return trimArmSeq_;
+  uint64_t cur = trimArm_.load(std::memory_order_acquire);
+  for (;;) {
+    uint32_t seq = uint32_t(cur >> 8) + 1;
+    if (seq == 0) seq = 1;
+    if (trimArm_.compare_exchange_weak(cur, (uint64_t(seq) << 8) | in, std::memory_order_acq_rel, std::memory_order_acquire))
+      return seq;
+  }
+}
+
+bool IoCore::disarmTrimStats(uint32_t arm) noexcept {
+  uint64_t cur = trimArm_.load(std::memory_order_acquire);
+  for (;;) {
+    if (arm == 0 || uint32_t(cur >> 8) != arm) return false;   // another arm since: not ours to end
+    uint32_t seq = uint32_t(cur >> 8) + 1;
+    if (seq == 0) seq = 1;
+    if (trimArm_.compare_exchange_weak(cur, uint64_t(seq) << 8, std::memory_order_acq_rel, std::memory_order_acquire)) return true;
+  }
 }
 
 RoutePublish IoCore::publishRoutes(uint32_t id, const RouteBank& bank) noexcept {
@@ -344,9 +369,7 @@ void IoCore::prepare(const StartParams& p) {
   trimStatsOverruns_.store(0, std::memory_order_relaxed);
   resetMeters();   // the clip counts restart with the start (and its new generation)
   resetHolds();   // a start holds nothing and owes no fence: a run that held something ended with the restart
-  holdSeen_ = 0;
-  holdSeenPub_.store(0, std::memory_order_relaxed);
-  holdRendered_ = holdDeadline_ = 0;
+  clearHoldTrack();
   renderer_.setSampleRate(p.sampleRate);
   renderer_.setHardwareMap(p.map);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
@@ -373,9 +396,7 @@ void IoCore::reclaim() {
   epoch_.store(0, std::memory_order_release);
   resetMeters();   // stopped: nothing delivered, no counts
   resetHolds();   // nor any hold or fence (the runs that held them end with the stop)
-  holdSeen_ = 0;
-  holdSeenPub_.store(0, std::memory_order_relaxed);
-  holdRendered_ = holdDeadline_ = 0;
+  clearHoldTrack();
   renderer_.setSilenced(false);
   renderer_.reset();
   anchor_.reset();
@@ -426,7 +447,7 @@ void IoCore::render(const CycleInfo& cycle, float* const* chans, int nChans) noe
 }
 
 // M4: the inputs at the edge (the class comment): stats of the armed input (raw), trim in place, meters, counters.
-void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, RouteInputs& out) noexcept RB_NONBLOCKING {
+void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, uint32_t generation, RouteInputs& out) noexcept RB_NONBLOCKING {
   const int frames = cycle.frames;
   if (input.on && (input.valid & input.mapped) != input.mapped) inputLost_.fetch_add(1, std::memory_order_relaxed);
   if (input.nonFinite != 0) nonFinite_.fetch_add(input.nonFinite, std::memory_order_relaxed);
@@ -446,6 +467,7 @@ void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, RouteI
       InputCycleStats rec;
       rec.delivered = delivered;
       rec.arm = uint32_t(arm >> 8);
+      rec.generation = generation;
       rec.raw.frames = uint32_t(frames);
       if (delivered) {
         rec.raw.min = rec.raw.max = x[0];
@@ -637,16 +659,30 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     holdSeen_ = uint32_t(holds >> 40);
     const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
     const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + ((holds >> 16) & kMaxFenceFrames);
-    holdDeadline_ = std::max(holdDeadline_, holdRendered_ + need);
+    holdDeadline_ = std::max(holdDeadline_, holdRendered_ + need);   // the running maximum: nondecreasing along the FIFO
+    if (holdQueueCount_ < kHoldQueue) {
+      holdQueue_[(holdQueueHead_ + holdQueueCount_) % kHoldQueue] = HoldPending{holdSeen_, holdDeadline_};
+      ++holdQueueCount_;
+    } else {   // full: the newest entry takes this sequence and its (larger or equal) deadline
+      holdQueue_[(holdQueueHead_ + kHoldQueue - 1) % kHoldQueue] = HoldPending{holdSeen_, holdDeadline_};
+    }
     holdSeenPub_.store(holdSeen_, std::memory_order_release);   // its frames are in the deadline: not carried again
   }
   routeInputs.held = uint8_t(holds & 0x0fu);
   routeInputs.heldOutputs = uint8_t(holds >> 8);
-  applyInputs(cycle, input, routeInputs);
+  applyInputs(cycle, input, ep.generation, routeInputs);
   const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans, routeInputs);
   if (cycle.frames > 0) holdRendered_ += uint64_t(cycle.frames);
-  if (holdRendered_ >= holdDeadline_ && holdAck_.load(std::memory_order_relaxed) != holdSeen_)
-    holdAck_.store(holdSeen_, std::memory_order_release);   // every route this sequence silenced is at zero
+  // The newest sequence whose deadline passed: every route it (and every earlier sequence) silenced is at zero.
+  bool ack = false;
+  uint32_t ackSeq = 0;
+  while (holdQueueCount_ > 0 && holdRendered_ >= holdQueue_[holdQueueHead_].deadline) {
+    ackSeq = holdQueue_[holdQueueHead_].seq;
+    ack = true;
+    holdQueueHead_ = (holdQueueHead_ + 1) % kHoldQueue;
+    --holdQueueCount_;
+  }
+  if (ack) holdAck_.store(ackSeq, std::memory_order_release);
   const uint8_t oc = renderer_.outputClips();
   for (int o = 0; o < 8; ++o) if (oc & (1u << o)) ++meters_.outputClips[size_t(o)];
   for (Slot& slot : slots_) {

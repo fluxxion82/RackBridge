@@ -1,7 +1,9 @@
 // M4: the io core's input edge (trims, meters, counters, the trim run's stream) and the route banks' publication.
 #include "doctest/doctest.h"
 #include "io_core_fixture.h"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <thread>
@@ -383,4 +385,196 @@ TEST_CASE("io core inputs: readers on other threads see whole snapshots while th
   REQUIRE(r.io->readInputs(s));
   CHECK(s.cycle == 3000);
   CHECK(s.in[3].clips == 60);
+}
+
+// ---- Fix batch B (rev5, rev7 reviews) ----
+
+namespace {
+// Renders 64-frame cycles until `ticket` settles; the frames rendered, or -1 after `max` frames.
+int settleFrames(Rig& r, uint32_t ticket, int frames = 64, int max = 200000) {
+  int n = 0;
+  while (!r.io->holdSettled(ticket)) {
+    if (n >= max) return -1;
+    r.runInputs({{0.f, 0.f, 0.f, 0.f}}, true, frames);
+    n += frames;
+  }
+  return n;
+}
+}  // namespace
+
+TEST_CASE("io core inputs: a ticket taken before a reset never settles after it; a fresh one does") {
+  SUBCASE("taken while stopped, before the start") {
+    Rig r;
+    r.io->reclaim();
+    const uint32_t t = r.io->setOutputHeld(1, true);
+    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // the start clears the hold
+    r.io->publishEpoch(kGen + 1, kFrames);
+    CHECK(r.io->outputHeld() == 0);
+    const uint32_t fresh = r.io->setOutputHeld(2, true);
+    CHECK(settleFrames(r, fresh) > 0);
+    for (int i = 0; i < 20; ++i) r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+    CHECK_FALSE(r.io->holdSettled(t));                     // "settled" would claim a hold nobody holds
+  }
+  SUBCASE("taken (and settled) while running, then a stop and a start") {
+    Rig r;
+    const uint32_t t = r.io->setInputHeld(1, true);
+    REQUIRE(settleFrames(r, t) > 0);
+    CHECK(r.io->holdSettled(t));
+    const uint32_t pending = r.io->setInputHeld(2, true);  // not yet rendered when the device stops
+    r.io->reclaim();
+    CHECK_FALSE(r.io->holdSettled(t));                     // the stop ended its run: no longer settled
+    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->publishEpoch(kGen + 1, kFrames);
+    const uint32_t fresh = r.io->setOutputHeld(1, true);
+    CHECK(settleFrames(r, fresh) > 0);
+    for (int i = 0; i < 20; ++i) r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+    CHECK_FALSE(r.io->holdSettled(t));
+    CHECK_FALSE(r.io->holdSettled(pending));
+  }
+}
+
+TEST_CASE("io core inputs: hold changes faster than the fade never starve an earlier ticket") {
+  SUBCASE("one change per 64-frame cycle: each ticket settles after its own fade") {
+    Rig r;
+    std::vector<uint32_t> tickets;
+    std::vector<int> takenAt, settledAt;
+    int frames = 0;
+    for (int c = 0; c < 300; ++c) {
+      tickets.push_back(r.io->setOutputHeld(2, (c & 1) != 0));   // another caller, every cycle
+      takenAt.push_back(frames);
+      settledAt.push_back(-1);
+      r.runInputs({{0.f, 0.f, 0.f, 0.f}}, true, 64);
+      frames += 64;
+      for (size_t k = 0; k < tickets.size(); ++k)
+        if (settledAt[k] < 0 && r.io->holdSettled(tickets[k])) settledAt[k] = frames;
+    }
+    for (size_t k = 0; k + 20 < tickets.size(); ++k) {   // all but the last few, which may still be fading
+      CAPTURE(k);
+      REQUIRE(settledAt[k] >= 0);
+      CHECK(settledAt[k] - takenAt[k] >= 481);           // never shortened
+      CHECK(settledAt[k] - takenAt[k] <= 481 + 64);      // the first cycle past its own deadline
+    }
+  }
+  SUBCASE("fenced changes that overflow the queue settle within a bound, never early") {
+    Rig r;
+    std::vector<uint32_t> tickets;
+    std::vector<int> takenAt, settledAt;
+    int frames = 0;
+    for (int c = 0; c < 400; ++c) {
+      tickets.push_back(r.io->holdFence(2000));           // 2481 frames each: ~39 outstanding, more than the queue holds
+      takenAt.push_back(frames);
+      settledAt.push_back(-1);
+      r.runInputs({{0.f, 0.f, 0.f, 0.f}}, true, 64);
+      frames += 64;
+      for (size_t k = 0; k < tickets.size(); ++k)
+        if (settledAt[k] < 0 && r.io->holdSettled(tickets[k])) settledAt[k] = frames;
+    }
+    int worst = 0;
+    for (size_t k = 0; k + 100 < tickets.size(); ++k) {
+      CAPTURE(k);
+      REQUIRE(settledAt[k] >= 0);
+      CHECK(settledAt[k] - takenAt[k] >= 2481);
+      worst = std::max(worst, settledAt[k] - takenAt[k]);
+    }
+    CHECK(worst <= 2 * 2481 + 2 * 64);                    // a merged entry waits at most one more deadline
+  }
+}
+
+TEST_CASE("io core inputs: trim records carry the cycle's generation; a stale disarm leaves a newer arm alone") {
+  Rig r;
+  const uint32_t arm = r.io->armTrimStats(1);
+  r.runInputs({{0.3f, 0.f, 0.f, 0.f}});
+  r.io->reclaim();                                          // a restart: the arm survives it
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->publishEpoch(kGen + 1, kFrames);
+  r.runInputs({{0.3f, 0.f, 0.f, 0.f}});
+  InputCycleStats s;
+  REQUIRE(r.io->trimStats().pop(s));
+  CHECK(s.arm == arm);
+  CHECK(s.generation == kGen);
+  REQUIRE(r.io->trimStats().pop(s));
+  CHECK(s.arm == arm);
+  CHECK(s.generation == kGen + 1);                          // the consumer tells the two starts apart by this
+  const uint32_t newer = r.io->armTrimStats(2);
+  CHECK_FALSE(r.io->disarmTrimStats(arm));                  // the earlier run's late disarm: not its arm any more
+  CHECK_FALSE(r.io->disarmTrimStats(0));
+  r.runInputs({{0.f, 0.4f, 0.f, 0.f}});
+  REQUIRE(r.io->trimStats().pop(s));
+  CHECK(s.arm == newer);
+  CHECK(r.io->disarmTrimStats(newer));
+  r.runInputs({{0.f, 0.4f, 0.f, 0.f}});
+  CHECK_FALSE(r.io->trimStats().pop(s));
+  CHECK(r.io->armTrimStats(1) == newer + 2);                // the disarm took a sequence of its own
+}
+
+TEST_CASE("io core inputs: a rewind drops an in-flight bank (acknowledged, counted) and publishes generation 0") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  REQUIRE(r.io->publishRoutes(a, mixer(1, {1}, 1.f)) == RoutePublish::Pushed);
+  r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+  REQUIRE(r.io->activeRoutes(a) == 0);
+  REQUIRE(r.io->publishRoutes(a, mixer(1, {1}, 2.f)) == RoutePublish::Pushed);
+  const uint32_t dropped = r.io->counters().rewindDropped;
+  CHECK(read(r).generation == kGen);
+  r.sample -= 10 * kFrames;                                 // the device's sample time went backwards
+  r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+  CHECK(r.io->restartRequested());
+  CHECK(r.io->routesAcknowledged(a));                       // main is not left waiting for it
+  CHECK(r.io->counters().rewindDropped == dropped + 1);
+  CHECK(r.io->activeRoutes(a) == 0);                        // the buffer was never handed to the reset renderer
+  CHECK(r.io->publishRoutes(a, mixer(1, {1}, 3.f)) == RoutePublish::Stale);   // the epoch is closed
+  const InputsSnapshot s = read(r);
+  CHECK(s.generation == 0);                                 // a running device, but no timeline: readers ignore it
+  CHECK(s.cycle >= 2);
+  r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+  CHECK(read(r).generation == 0);                           // until the restart
+}
+
+TEST_CASE("io core inputs: a zombie's retirement is acknowledged once the io thread runs again; a stop frees it") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  CHECK_FALSE(r.io->retirementAcknowledged(a));
+  CHECK_FALSE(r.io->retirementAcknowledged(0));
+  CHECK(r.io->retire(a, std::chrono::milliseconds(0)) == false);   // no cycle runs: a zombie
+  CHECK_FALSE(r.io->retirementAcknowledged(a));
+  r.runInputs({{0.f, 0.f, 0.f, 0.f}});
+  CHECK(r.io->retirementAcknowledged(a));
+  r.io->reclaim();                                          // the stop frees the slot
+  CHECK_FALSE(r.io->retirementAcknowledged(a));
+  CHECK(r.io->counters().zombies == 0);
+}
+
+TEST_CASE("io core inputs: readers see whole snapshots across prepare's and reclaim's blank ones") {
+  Rig r;
+  std::atomic<bool> done{false};
+  std::atomic<int> reads{0}, torn{0};
+  auto reader = [&] {
+    InputsSnapshot s;
+    while (!done.load(std::memory_order_acquire)) {
+      if (!r.io->readInputs(s)) continue;
+      reads.fetch_add(1);
+      if (s.generation == 0) {   // blank: no cycle, nothing delivered, no counts
+        if (s.cycle != 0 || s.in[0].delivered || s.in[0].clips != 0 || s.outputClips[0] != 0) torn.fetch_add(1);
+        continue;
+      }
+      if (s.cycle == 0 || !s.in[0].delivered) torn.fetch_add(1);
+      for (int i = 1; i < 4; ++i)
+        if (s.in[size_t(i)].volts != s.in[0].volts || s.in[size_t(i)].clips != s.in[0].clips) torn.fetch_add(1);
+    }
+  };
+  std::thread a(reader), b(reader);
+  for (int k = 0; k < 300; ++k) {   // one writer at a time: the cycles, then main's blank snapshot with no cycle running
+    for (int c = 0; c < 5; ++c) {
+      const float x = (c == 2) ? 0.9995f : float(k % 97) / 200.f;
+      r.runInputs({{x, x, x, x}}, true, 64);
+    }
+    if (k & 1) r.io->reclaim();
+    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->publishEpoch(kGen + uint32_t(k), kFrames);
+  }
+  done.store(true, std::memory_order_release);
+  a.join();
+  b.join();
+  CHECK(torn.load() == 0);
+  CHECK(reads.load() > 0);
 }

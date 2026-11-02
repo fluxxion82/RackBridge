@@ -333,6 +333,10 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK_FALSE(outputPortName(9));
   CHECK(holderText(2, "Bass") == "voice 2 of 'Bass' is calibrating");
   CHECK(holderText(0, "Bass") == "'Bass' is trimming an input");   // M4: voice 0 is an input trim run
+  // tryBeginCalibration's refusal: a holder, or none (the slot is not live: no holder is filled in).
+  CHECK(beginRefusal(Hold{4, 0, "Lead"}) == "'Lead' is trimming an input");
+  CHECK(beginRefusal(Hold{4, 2, "Bass"}) == "voice 2 of 'Bass' is calibrating");
+  CHECK(beginRefusal(Hold{}) == "no instance slot");
   // The codes the editor maps to text (CalibrationText.error in UI/Core): renamed here, renamed there.
   CHECK(std::string(kPermissionDenied) == "permissionDenied");
   CHECK(std::string(kCaptureFailed) == "captureFailed");

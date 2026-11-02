@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <ctime>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -215,7 +216,7 @@ inline uint16_t nextRouteId(const InstanceState& s)
   for (uint32_t id = 1; id <= 65535; ++id)
     if (std::find(ids.begin(), ids.end(), uint16_t(id)) == ids.end())
       return uint16_t(id);
-  return 0;   // unreachable: at most 32 routes exist
+  return 0;   // unreachable: at most 48 routes exist (8 Voice, 8 CV, 32 Mixer)
 }
 
 namespace detail {
@@ -494,7 +495,9 @@ inline InputsRequest inputsRequest(bool latchOn, bool running, bool inputsOn)
 // ---- which instances read which input (design §8: the Inputs section's readers) -------------------------------
 
 // Process-wide (one per plug-in image, like the bridge): every instance's main thread sets its own entry (its label and
-// the inputs its routes read) and erases it in its destructor; any instance lists them. A small mutex: main threads only.
+// the inputs its routes read) and erases it in its destructor, which the AUv2 may run off main (the host's disposal
+// thread); any instance lists them. A small mutex, never taken on the render or io thread, so any of those may block on
+// it briefly.
 class InputReaders
 {
 public:
@@ -550,6 +553,8 @@ struct ClipHold
   void update(uint32_t gen, const std::array<uint32_t, kEs8Inputs>& in, const std::array<uint32_t, kEs8Outs>& outs,
               const std::vector<uint16_t>& routeIds, double now)
   {
+    for (auto it = routeUntil.begin(); it != routeUntil.end();)   // an expired light is dropped (ids are not reused soon)
+      it = now < it->second ? std::next(it) : routeUntil.erase(it);
     for (uint16_t id : routeIds)
       routeUntil[id] = now + kHoldSeconds;
     if (gen == 0)
@@ -569,6 +574,7 @@ struct ClipHold
     }
     generation = gen;
   }
+  void forgetRoute(uint16_t id) { routeUntil.erase(id); }   // removeRoute: the light goes with the route
   bool input(int i, double now) const { return now < inputUntil[size_t(i)]; }
   bool output(int i, double now) const { return now < outputUntil[size_t(i)]; }
   std::vector<uint16_t> routes(double now) const
@@ -689,10 +695,12 @@ template <class B>
 class TrimHold
 {
 public:
-  // TakeTrim: the hold for this run (its ticket; 0: refused, nothing kept).
+  // TakeTrim: the hold for this run (its ticket; 0: refused, nothing kept). While a run holds it or its release is
+  // pending, 0 and nothing changes (the bridge is not asked): that run's end and release keep their token.
   uint32_t take(B& b, uint32_t id, uint64_t run, int input, uint32_t generation)
   {
-    *this = TrimHold{};
+    if (held_ || releasing_)
+      return 0;
     const uint32_t ticket = b.holdInput(id, run, input);
     if (ticket == 0)
       return 0;
@@ -718,7 +726,13 @@ public:
     b.inputSourceGone(id, run_);
     *this = TrimHold{};
   }
-  void forget() { *this = TrimHold{}; }   // another generation: the bridge discarded the release
+  // Another generation (the bridge discarded the release) or a disposal (the detach is the reference gone). A run still
+  // held ends first, so its release reaches the bridge (keyed by its token: an obsolete one is discarded there).
+  void forget(B& b, uint32_t id)
+  {
+    end(b, id);
+    *this = TrimHold{};
+  }
   bool held() const { return held_; }
   bool releasing() const { return releasing_; }
   uint64_t run() const { return run_; }

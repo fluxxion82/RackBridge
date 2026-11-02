@@ -310,6 +310,109 @@ TEST_CASE("route commands: clip lights hold for a second and restart with the ge
   CHECK_FALSE(h.input(0, 12.1));
   h.update(4, {0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1}, {}, 12.2);
   CHECK(h.output(7, 12.2));
+  CHECK(h.routeUntil.empty());   // route 4's light expired at 11.5: dropped, not kept for ever
+  h.update(4, {0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1}, {5, 6}, 13.0);
+  h.forgetRoute(5);              // removeRoute: its light goes with it
+  CHECK(h.routes(13.1) == std::vector<uint16_t>{6});
+}
+
+TEST_CASE("route commands: edits onto a full or released Mixer output, index 0, and off outside the Mixer role") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  RouteFields f;
+  f.source = 1;
+  f.dest = RouteDest::Mixer;
+  f.index = 2;
+  uint16_t id = 0;
+  setMixerOutput(s, 2, true);
+  setMixerOutput(s, 6, true);
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");
+  f.index = 6;
+  REQUIRE(addRoute(s, f, id) == "");
+  EditArgs e;
+  e.id = id;
+  e.fields.index = 2;
+  CHECK(editRoute(s, e) == "at most 4 routes on ES-8 out 2");   // out 2 is full
+  e.fields.index = 3;
+  CHECK(editRoute(s, e) == "ES-8 out 3 is not one of the Mixer's outputs");
+  e.fields.index = 0;
+  CHECK(editRoute(s, e) == "index 0 is out of range for a mixer route");
+  CHECK(s.mixer.routes.back().index == 6);   // nothing changed
+  f.index = 0;
+  CHECK(addRoute(s, f, id) == "index 0 is out of range for a mixer route");
+  e.id = 1;
+  e.fields.index = 6;   // a route of out 2 moves onto out 6 (one there): admitted, its own slot not counted twice
+  CHECK(editRoute(s, e) == "");
+  // The other destinations' range texts.
+  InstanceState v = voiceState();
+  RouteFields fine = pitch(1, 9);
+  fine.dest = RouteDest::VoiceFine;
+  CHECK(addRoute(v, fine, id) == "index 9 is out of range for a fine route");
+  InstanceState c;
+  c.role = Role::Cv;
+  RouteFields lvl;
+  lvl.source = 1;
+  lvl.dest = RouteDest::CvLevel;
+  lvl.index = 0;
+  CHECK(addRoute(c, lvl, id) == "index 0 is out of range for a cvLevel route");
+  lvl.index = 9;
+  CHECK(addRoute(c, lvl, id) == "index 9 is out of range for a cvLevel route");
+  // setMixerOutput off while another role is active still releases the output and removes the routes onto it.
+  s.role = Role::Voice;
+  CHECK(setMixerOutput(s, 2, false) == 3);
+  CHECK_FALSE(s.mixer.outputs[1]);
+  CHECK(s.mixer.routes.size() == 2);
+  for (const Route& r : s.mixer.routes)
+    CHECK(r.index == 6);
+}
+
+TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a calibration and the Mixer's outputs") {
+  bridge::RoleSettings st;
+  st.generation = 2;
+  st.revision = 5;
+  st.role = Role::Cv;
+  st.cv[0].port = out(4);
+  st.cv[0].range = CvRangeMode::Pm5;
+  st.cv[3].port = out(8);
+  st.voice[0].pitchPort = out(1);   // the Voice role's ports are not the CV bank's
+  std::vector<Route> routes = {Route{1, 1, RouteDest::CvLevel, 1}, Route{2, 2, RouteDest::VoicePitch, 1},
+                               Route{3, 3, RouteDest::CvLevel, 4}};
+  int dropped = -1;
+  const RouteBank b = buildBank(st, routes, 0b1, false, dropped);
+  CHECK(dropped == 1);   // the pitch route
+  CHECK(b.cv[0].out == 3);
+  CHECK(b.cv[0].range == CvRangeMode::Pm5);
+  CHECK(b.cv[1].out == -1);
+  CHECK(b.cv[3].out == 7);
+  CHECK(b.voices == 0);
+  CHECK(b.voice[0].out == -1);
+  CHECK(b.mixerOutputs == 0);   // the claims are the Mixer role's only
+  REQUIRE(b.count == 2);
+  CHECK(b.routes[1].id == 3);
+
+  bridge::RoleSettings other = st;
+  other.cv[3].port = out(7);
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, 0, false, dropped)));
+  other = st;
+  other.cv[0].range = CvRangeMode::Zero10;
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, 0, false, dropped)));
+
+  bridge::RoleSettings vs;
+  vs.role = Role::Voice;
+  vs.voices = 1;
+  vs.voice[0].pitchPort = out(2);
+  const std::vector<Route> pitchRoutes = {Route{1, 1, RouteDest::VoicePitch, 1}};
+  const RouteBank v = buildBank(vs, pitchRoutes, 0, false, dropped);
+  vs.voice[0].calibrating = true;
+  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, 0, false, dropped)));
+
+  bridge::RoleSettings mx;
+  mx.role = Role::Mixer;
+  const std::vector<Route> mixRoutes = {Route{1, 1, RouteDest::Mixer, 1}};
+  const RouteBank m = buildBank(mx, mixRoutes, 0b1, false, dropped);
+  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, 0b11, false, dropped)));
+  CHECK(sameBank(m, buildBank(mx, mixRoutes, 0b1, true, dropped)));
 }
 
 TEST_CASE("route commands: the trim run's refusals in order, and its record") {
@@ -525,9 +628,30 @@ TEST_CASE("route commands: a trim run's hold is released by its own token across
   CHECK_FALSE(b.held);
   CHECK(hold.take(b, 3, ++session, 2, 9) == 7);   // the next run takes it with its own token
   CHECK(b.run == session);
-  hold.forget();                                  // a restart: the bridge discarded it; nothing is called
+  CHECK(hold.take(b, 3, session + 1, 1, 9) == 0);   // a second take while this run holds it: refused, nothing changed
+  CHECK(hold.held());
+  CHECK(hold.run() == session);
+  CHECK(b.run == session);
+  hold.forget(b, 3);                              // forgotten while held: the run ends first (its release is the bridge's)
+  CHECK(b.releaseCalls == 2);
+  CHECK(b.mismatches == 0);
+  CHECK_FALSE(hold.held());
+  CHECK_FALSE(hold.releasing());
   hold.end(b, 3);
-  CHECK(b.releaseCalls == 1);
+  CHECK(b.releaseCalls == 2);
+  hold.forget(b, 3);                              // nothing held or releasing: nothing is called
+  CHECK(b.releaseCalls == 2);
+  // A take while the previous run's release is pending is refused as well, and keeps that release.
+  FakeHoldBridge c;
+  TrimHold<FakeHoldBridge> pending;
+  REQUIRE(pending.take(c, 3, 20, 1, 9) == 7);
+  pending.end(c, 3);
+  CHECK(pending.take(c, 3, 21, 2, 9) == 0);
+  CHECK(pending.releasing());
+  CHECK(pending.run() == 20);
+  pending.sourceGone(c, 3);
+  CHECK(c.goneCalls == 1);
+  CHECK(c.mismatches == 0);
   // A refused take keeps nothing.
   FakeHoldBridge busy;
   busy.held = true;

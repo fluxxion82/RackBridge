@@ -374,8 +374,7 @@ RackBridge::~RackBridge()
   // renders. After this no command of ours can reach the slot, so detach() can retire it and free it for reuse.
   while (mInFlight.load() != 0)
     std::this_thread::yield();
-  const bool trimReleasing = mTrimHold.releasing();   // M4: the run EndTrim just ended above
-  mTrimHold.forget();   // the detach below is its reference gone
+  mTrimHold.forget(Bridge::shared(), id);   // M4: the detach below is its reference gone (a run still held ends first)
   Bridge::shared().detach(id);   // main thread (VST3 destroys the plug-in there); may block until the io thread acknowledges
   // M4 (Codex rounds 1 and 2): the release is the bridge's. The retirement's acknowledgement is the reference gone; the
   // bridge lifts the input and gives the measurement hold back after a round trip. Bounded: a stalled device leaves the
@@ -385,7 +384,9 @@ RackBridge::~RackBridge()
   // larger the wait expires before the fence settles: the release then stays the bridge's, stepped by every other
   // instance's OnIdle (ServiceTrimRelease -> Bridge::serviceInputRelease), or discarded by the stop detach() makes when
   // this was the last instance wanting the device.
-  if (trimReleasing)
+  // Gated on the bridge's own record, not this instance's (Task 12 review): a release this instance's run left that
+  // ServiceTrimRelease had already reported, or one another path left pending, is waited for the same way.
+  if (Bridge::shared().inputReleasePending())
     Bridge::shared().waitInputRelease(std::chrono::milliseconds(500));
 }
 
@@ -1056,7 +1057,7 @@ bool RackBridge::PushRoutes()
   const bool recall = mRecalls.owed(captured);
   int dropped = 0;
   const RouteBank bank = plugin::routes::buildBank(mLastSettings, captured.routes, mixerClaims, recall, dropped);
-  mBankDropped = dropped;
+  mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
   if (mHavePublishedBank && !recall && plugin::routes::sameBank(bank, mPublishedBank))
   {
     mRoutesDirty = false;
@@ -1858,6 +1859,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
                                      : plugin::routes::removeRoute(mState, *remove);
     if (!why.empty())
       return cmd + ": " + why;
+    if (remove)
+      mClips.forgetRoute(*remove);   // its clip light goes with it (main, as PollInputs)
     mRoutesDirty = true;
   }
   else if (cmd == "setMixerOutput")
@@ -1881,6 +1884,8 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!on)
       return err;
     b.setInputsAllowed(*on, err);
+    if (!*on)
+      mInputsRequested = false;   // a Retry or Turn on of this instance ends with the switch (the next press asks again)
     if (!err.empty())
       return "setInputs: " + err;   // the switch holds for this session
   }
@@ -1910,7 +1915,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // next OnIdle reads the permission again (a grant made in System Settings is seen; one still refused shows the
     // notice again). The switch off refuses it.
     if (!b.config().inputsAllowed)
+    {
+      mInputsRequested = false;   // nothing of this instance's stays asking behind the switch
       return "requestInputs: the inputs are switched off on the Device page";
+    }
     // Requested is not active (Codex round 1 #8): the latch on, the device running, no input read (the client started
     // output-only: status().inputError) is Retry's other case: one restart per press (Bridge::retryInputs), never a loop.
     const bridge::BridgeStatus st = b.status();
@@ -1920,8 +1928,15 @@ std::string RackBridge::HandleCommand(const std::string& text)
       b.retryInputs();
       return {};
     }
-    // A prompt's answer still on its way is dropped (the session moves): the next ServiceInputs reads the status again
-    // and asks again if it is still undetermined, so the press is never left waiting on an answer it ignores.
+    // While this instance's prompt is up, the press only joins it: its answer is still awaited (no second
+    // requestAccessForMediaType:, the session kept), and mInputsRequested keeps every input wanted until the latch.
+    if (mInputsAsking)
+    {
+      mInputsRequested = true;
+      return {};
+    }
+    // Otherwise a stale answer still on its way is dropped (the session moves): the next ServiceInputs reads the status
+    // again and asks again if it is still undetermined, so the press is never left waiting on an answer it ignores.
     ++mInputsSession;
     mInputsAsking = false;
     mInputsDenied = false;
@@ -2636,8 +2651,8 @@ std::string RackBridge::TakeCalibration(int voice)
     return refusal;
   AbortCalibration("", true);   // a panel already open (listening, an unsaved result, aborted) closes
   bridge::CalibrationHold holder;
-  if (!b.tryBeginCalibration(id, voice, label, &holder))   // another instance took it since the status above
-    return plugin::cal::holderText(holder.voice, holder.label);
+  if (!b.tryBeginCalibration(id, voice, label, &holder))   // another instance took it since the status above, or no live slot
+    return plugin::cal::beginRefusal({holder.instanceId, holder.voice, holder.label});
   mCal.voice = voice;
   mCal.port = *claimed;
   mCal.generation = b.generation();
@@ -2939,6 +2954,8 @@ void RackBridge::ServiceInputs()
     return;
   }
   f.allowed = b.config().inputsAllowed;
+  if (!f.allowed)
+    mInputsRequested = false;   // the switch went off (here or in another instance): the request ends with it
   if (!plugin::routes::inputsNeedMic(f))
     return;
   // The host owns the prompt and the grant (TCC is per responsible process: Live). Read only here, when a route asks
@@ -3021,7 +3038,13 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   in.enabled = st.inputsEnabled;
   in.on = st.inputsOn;
   in.error = st.inputError;
-  in.notice = mInputsDenied ? plugin::routes::kMicNotice : "";
+  // The notice only while it can be acted on: the switch on and something of this instance asking for an input.
+  uint8_t wanted = mInputsRequested ? uint8_t(0x0F) : uint8_t(0);
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    wanted = uint8_t(wanted | plugin::routes::inputsRead(mState));
+  }
+  in.notice = mInputsDenied && cfg.inputsAllowed && wanted != 0 ? plugin::routes::kMicNotice : "";
   in.asking = mInputsAsking;
   in.lost = st.inputLost;
   in.nonFinite = st.nonFinite;
@@ -3085,8 +3108,8 @@ std::string RackBridge::TakeTrim(int input, int reference)
     return refusal;
   EndTrim("", true);   // a finished run still shown closes
   bridge::CalibrationHold holder;
-  if (!b.tryBeginCalibration(id, 0, label, &holder))   // another instance took it since the status above
-    return plugin::cal::holderText(holder.voice, holder.label);
+  if (!b.tryBeginCalibration(id, 0, label, &holder))   // another instance took it since the status above, or no live slot
+    return plugin::cal::beginRefusal({holder.instanceId, holder.voice, holder.label});
   const uint64_t session = mTrim.session + 1;
   mTrim = TrimPanel{};
   mTrim.input = input;
@@ -3267,7 +3290,7 @@ void RackBridge::ServiceTrimRelease()
     // stamped with the newer generation, and that release still needs its reference reported gone. The report is
     // keyed by the run (Bridge::inputSourceGone checks instance and run), so for a discarded hold it does nothing.
     if (b.generation() != mTrimHold.generation() && !b.inputReleasePending())
-      mTrimHold.forget();
+      mTrimHold.forget(b, mInstanceId.load());
     else
     {
       std::vector<Held> wanted;

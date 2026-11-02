@@ -190,6 +190,13 @@ struct Hold
   std::string label;
 };
 
+// Bridge::tryBeginCalibration's refusal as text: the holder that has the measurement hold, or, when none was filled
+// in (instance 0: this instance's slot is not live, e.g. retired by a stop), the slot's own reason.
+inline std::string beginRefusal(const Hold& h)
+{
+  return h.instanceId == 0 ? std::string("no instance slot") : holderText(h.voice, h.label);
+}
+
 // What openCalibration checks, gathered by the plug-in on main.
 struct OpenFacts
 {

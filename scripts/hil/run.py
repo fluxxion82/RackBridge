@@ -358,6 +358,36 @@ def case_timeout_s(case, extra_readings=0):
     return int(case["duration_ms"] / 1000.0 + 60 + 30 * waits + READING_S * (len(keys) + extra_readings))
 
 
+READY_WAIT_S = 20.0        # rb_hil's `ready` wait, not counting time with the microphone prompt up
+READY_WAIT_MAX_S = 600.0   # absolute bound on that wait, prompt or not
+
+
+def wait_ready(host, clock=time.monotonic):
+    """Wait for rb_hil's `ready` (or an error/done event). The microphone prompt (snapshot inputs.asking, which
+    rb_hil also excludes from its own timeouts) pauses the READY_WAIT_S budget; READY_WAIT_MAX_S bounds the whole wait.
+    Returns the event, or None on timeout."""
+    start = last = clock()
+    paused = 0.0
+    asking = False
+    while True:
+        now = clock()
+        if asking:
+            paused += now - last
+        last = now
+        left = min(READY_WAIT_S - (now - start - paused), READY_WAIT_MAX_S - (now - start))
+        if left <= 0:
+            return None
+        ev = host.next_event(timeout=min(left, 0.5))
+        if ev is None:
+            continue
+        kind = ev["ev"]
+        if kind == "snapshot":
+            inputs = ev.get("inputs")
+            asking = bool(isinstance(inputs, dict) and inputs.get("asking") is True)
+        elif kind in ("ready", "error", "done"):
+            return ev
+
+
 class CaseRunner:
     """Runs one case: scope settings, rb_hil, the readings at each wait mark, the evaluation."""
 
@@ -603,12 +633,12 @@ class CaseRunner:
                 self.log("   could not write %s: %s" % (name, e))
 
     def _drive(self, case, host, st):
-        deadline = time.monotonic() + self._timeout_s(case) + 30
         try:
-            ev = host.wait_event("ready", timeout=20.0)
+            ev = wait_ready(host)
             if ev is None or ev["ev"] != "ready":
                 st["error"] = ev if ev is not None and ev["ev"] == "error" else None
                 return
+            deadline = time.monotonic() + self._timeout_s(case) + 30   # the case clock starts at readiness
             st["ready"] = ev
             if self.first_ready is None:
                 self.first_ready = ev

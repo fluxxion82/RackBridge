@@ -374,6 +374,7 @@ input_au_validation() {
     if [ "$rc" -ne 0 ] || ! grep -q "AU VALIDATION SUCCEEDED" "$log"; then
         echo "check.sh: auval of RackBridge Input failed (status $rc, see $log); tail:" >&2
         tail -n 25 "$log" >&2
+        echo "check.sh: if auval cannot find the component, 'killall -9 AudioComponentRegistrar' and retry" >&2
         ok=0
     fi
     if [ -n "$(ls -A "$scratch/config")" ] || [ -n "$(ls -A "$scratch/lock")" ]; then   # one directory per ls: no headings
@@ -382,6 +383,7 @@ input_au_validation() {
     fi
     rm -rf "$scratch"
     [ "$ok" -eq 1 ] || return 1
+    grep -E "^WARNING" "$log" | sed 's/^/auval: RackBridge Input: /'
     echo "auval: RackBridge Input: AU VALIDATION SUCCEEDED"
 }
 
@@ -479,6 +481,7 @@ if [ "$FAILED" -eq 0 ] && [ "$want_plugin" -eq 1 ]; then
         section "5b AU validation, RackBridge Input (auval)" input_au_validation
     else
         skip "5a AU validation (auval)" "auval not found"
+        skip "5b AU validation, RackBridge Input (auval)" "auval not found"
     fi
 fi
 

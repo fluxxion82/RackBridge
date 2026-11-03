@@ -7,6 +7,7 @@
 // Header-only; no iPlug2, CoreAudio or bridge: the effect never opens a device and never talks to the bridge.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -99,6 +100,30 @@ inline Pick pickTrim(const StudioConfig& c, int input, const std::string& device
   p.date = t->date;
   return p;
 }
+
+// Main. The configured device's identity and the trim each ES-8 input gets. The UID is resolved again at every poll,
+// not only when config.json changes (M4 review): two interfaces with one name swapped, or the device appearing after
+// the effect loaded, pick that device's trims. `lookup(name)` returns the UID of the output device the bridge would
+// open for `name` ("" when none): RackBridgeInput.cpp passes its CoreAudio property read, the test a fake.
+struct TrimChoice
+{
+  StudioConfig config;          // the last config.json read; no inputTrims (none read): every input raw
+  std::string deviceUid;        // the last UID resolved
+  std::array<Pick, 4> picks{};  // ES-8 in 1..4
+
+  // True when the picks were computed again (the UID or the config changed): the caller publishes them to render.
+  template <class Lookup>
+  bool refresh(Lookup&& lookup, bool configChanged)
+  {
+    std::string uid = lookup(config.deviceName);
+    if (!configChanged && uid == deviceUid)
+      return false;
+    deviceUid = std::move(uid);
+    for (int i = 0; i < 4; ++i)
+      picks[size_t(i)] = pickTrim(config, i + 1, deviceUid);
+    return true;
+  }
+};
 
 // One input's gain and offset, published together (main -> render): both floats in one 64-bit word, as the bridge's
 // IoCore packs its input trims, so one store publishes a pair and one load reads one, and a block never applies one

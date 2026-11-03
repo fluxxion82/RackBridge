@@ -56,6 +56,38 @@ TEST_CASE("input effect: the trim an input gets") {
   CHECK_FALSE(pickTrim(c, 2, "Clarett:uid").trimmed);
 }
 
+TEST_CASE("input effect: the device identity is resolved again at every poll, not only when config.json changes") {
+  // Two interfaces named "Clarett": A's and B's trims of input 1. The config stays the same throughout.
+  TrimChoice t;
+  t.config.deviceName = "Clarett";
+  t.config.inputTrims = {trim("A:uid", 1, 10.4, -0.012), trim("B:uid", 1, 9.6, 0.004)};
+  std::string present;   // the UID the fake CoreAudio resolves "Clarett" to
+  std::vector<std::string> asked;
+  const auto lookup = [&](const std::string& name) {
+    asked.push_back(name);
+    return present;
+  };
+  CHECK(t.refresh(lookup, true));   // the first read: no device yet, two trims, neither picked
+  CHECK_FALSE(t.picks[0].trimmed);
+  CHECK(asked.back() == "Clarett");
+  CHECK_FALSE(t.refresh(lookup, false));   // nothing changed: nothing to republish
+  present = "A:uid";                       // the device appears later
+  CHECK(t.refresh(lookup, false));
+  CHECK(t.deviceUid == "A:uid");
+  CHECK(t.picks[0].gain == 10.4);
+  CHECK_FALSE(t.refresh(lookup, false));
+  present = "B:uid";                       // A swapped for B, same name, config.json untouched
+  CHECK(t.refresh(lookup, false));
+  CHECK(t.picks[0].gain == 9.6);
+  CHECK(t.picks[0].offset == 0.004);
+  CHECK_FALSE(t.picks[0].otherDevice);
+  present.clear();                         // B unplugged: back to neither
+  CHECK(t.refresh(lookup, false));
+  CHECK_FALSE(t.picks[0].trimmed);
+  CHECK(t.picks[0].gain == kUntrimmedGain);
+  CHECK(t.refresh(lookup, true));          // a config change picks again even with the same UID
+}
+
 TEST_CASE("input effect: a block becomes volts / 10 and its facts") {
   std::array<double, 4> in0{0.25, -0.1, 0.0, 0.5};
   std::array<double, 4> outL{}, outR{};

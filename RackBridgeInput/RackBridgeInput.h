@@ -32,9 +32,9 @@ using namespace igraphics;
 // outputs the calibrated volts / 10 (+1 V = 0.1). It reads the trims from the shared config.json and never opens a
 // device, never talks to the bridge and never asks for the microphone (Live's audio track does the input).
 // Threads: main (constructor, OnIdle, the editor), render (ProcessBlock). Main reads config.json (once at construction,
-// then whenever its modification time changes, polled once a second) and publishes each input's gain and offset to the
-// render thread, each pair in one atomic word (TrimCell); the render thread publishes the last blocks' meter and
-// warning facts back.
+// then whenever its modification time changes, polled once a second), resolves the device's UID again at every poll,
+// and publishes each input's gain and offset to the render thread, each pair in one atomic word (TrimCell); the render
+// thread publishes the last blocks' meter and warning facts back.
 class RackBridgeInput final : public Plugin
 {
 public:
@@ -44,8 +44,9 @@ public:
   void OnIdle() override;                                                      // main
 
 private:
-  // Main. Reads config.json when its modification time changed (or `force`): the configured device's UID (a CoreAudio
-  // property read, skipped with RACKBRIDGE_NO_DEVICE), then the trim of each input (input_effect_core.h pickTrim).
+  // Main. Reads config.json when its modification time changed (or `force`), then resolves the configured device's UID
+  // again (a CoreAudio property read at every poll, skipped with RACKBRIDGE_NO_DEVICE) and, when the UID or the config
+  // changed, picks each input's trim and publishes it (input_effect_core.h TrimChoice).
   void LoadConfig(bool force);
 
   // ---- main -> render ----
@@ -63,8 +64,7 @@ private:
   bool mNoDevice{false};
   std::string mConfigPath;
   long long mConfigStamp{-1};                      // the file's modification time last read (ns); -1: never read
-  std::string mDeviceName, mDeviceUid;
-  std::array<rackbridge::input::Pick, 4> mPicks{};
+  rackbridge::input::TrimChoice mChoice;           // the config read, the device's UID, each input's pick
   std::chrono::steady_clock::time_point mLastConfigPoll{}, mWarnUntil{}, mPeakUntil{};
   double mPeakShown{0.0};
   std::string mWarning;

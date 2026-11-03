@@ -3,7 +3,7 @@
 #   RackBridgeInput/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridgeInput.vst3
 # Runs it twice with RACKBRIDGE_NO_DEVICE=1 and a fresh RACKBRIDGE_CONFIG_DIR: without config.json (untrimmed: an input of
 # 0.25 comes out as 0.25), then with a trim for ES-8 in 1 (gain 10.5, offset -0.1 V: (10.5 x 0.25 - 0.1) / 10 = 0.2525).
-# The effect must write nothing there and take no lock.
+# The effect must write nothing there (the trimmed config.json stays byte for byte) and take no lock.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: $0 /path/to/RackBridgeInput.vst3" >&2; exit 2; }
 BUNDLE="$1"
@@ -25,7 +25,13 @@ cat > "$SCRATCH/trimmed/config.json" <<'JSON'
 {"version":2,"deviceName":"Clarett","inputTrims":[{"deviceUid":"smoke:uid","input":1,"gain":10.5,"offset":-0.1,
  "reference":"es8.out2","referenceScale":1.0,"referenceOffset":0.0,"checkMv":[0.5,-0.5],"date":"2026-10-30T09:05:00"}]}
 JSON
+cp -p "$SCRATCH/trimmed/config.json" "$SCRATCH/config.json.orig"
+STAMP="$(stat -f '%i %Fm' "$SCRATCH/trimmed/config.json")"   # inode and mtime: an atomic or in-place rewrite changes one
 RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$SCRATCH/trimmed" RACKBRIDGE_LOCK_DIR="$SCRATCH/lock" \
   tests/build/input_vst3_smoke "$BUNDLE" 0.2525
 [ -z "$(ls -A "$SCRATCH/raw")" ] || { echo "FAIL: the effect wrote into RACKBRIDGE_CONFIG_DIR" >&2; exit 1; }
+cmp -s "$SCRATCH/trimmed/config.json" "$SCRATCH/config.json.orig" \
+  && [ "$(stat -f '%i %Fm' "$SCRATCH/trimmed/config.json")" = "$STAMP" ] \
+  || { echo "FAIL: the effect rewrote the trimmed config.json" >&2; exit 1; }
+[ "$(ls -A "$SCRATCH/trimmed")" = "config.json" ] || { echo "FAIL: the effect wrote beside config.json" >&2; exit 1; }
 [ -z "$(ls -A "$SCRATCH/lock")" ] || { echo "FAIL: the effect took a lock" >&2; exit 1; }

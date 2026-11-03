@@ -164,41 +164,41 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
 
 void RackBridgeInput::LoadConfig(bool force)
 {
+  bool changed = force;
   struct stat st{};
   if (mConfigPath.empty() || ::stat(mConfigPath.c_str(), &st) != 0)
   {
-    if (!force && mConfigStamp == -1)
-      return;
-    mConfigStamp = -1;   // gone or never there: every input reads raw
-    for (int i = 0; i < 4; ++i)
+    if (mConfigStamp != -1)
+      changed = true;
+    mConfigStamp = -1;   // gone or never there: no trims, every input reads raw
+    mChoice.config = rackbridge::StudioConfig{};
+  }
+  else
+  {
+    const long long stamp = (long long) st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+    if (force || stamp != mConfigStamp)
     {
-      mPicks[size_t(i)] = rackbridge::input::Pick{};
-      mTrims[size_t(i)].store(rackbridge::kUntrimmedGain, 0.0);
+      mConfigStamp = stamp;
+      std::ifstream file(mConfigPath, std::ios::binary);
+      std::stringstream text;
+      text << file.rdbuf();
+      std::string error;
+      std::optional<rackbridge::StudioConfig> c = rackbridge::studioConfigFromJson(text.str(), error);
+      if (c)
+      {
+        mChoice.config = std::move(*c);
+        changed = true;
+      }
+      // else a file being rewritten (the bridge saves atomically, so rarely): the next change reads it again
     }
-    return;
   }
-  const long long stamp = (long long) st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
-  if (!force && stamp == mConfigStamp)
-    return;
-  mConfigStamp = stamp;
-  std::ifstream file(mConfigPath, std::ios::binary);
-  std::stringstream text;
-  text << file.rdbuf();
-  std::string error;
-  const std::optional<rackbridge::StudioConfig> c = rackbridge::studioConfigFromJson(text.str(), error);
-  if (!c)
-    return;   // a file being rewritten (the bridge saves atomically, so rarely): the next change reads it again
-  if (c->deviceName != mDeviceName || force)
-  {
-    mDeviceName = c->deviceName;
-    mDeviceUid = mNoDevice ? std::string() : deviceUidFor(mDeviceName);
-  }
-  for (int i = 0; i < 4; ++i)
-  {
-    const rackbridge::input::Pick p = rackbridge::input::pickTrim(*c, i + 1, mDeviceUid);
-    mPicks[size_t(i)] = p;
-    mTrims[size_t(i)].store(p.gain, p.offset);
-  }
+  // The device identity at every poll, whether or not the file changed (M4 review: an interface swapped for another
+  // with the same name, or one that appears later); the trims go to render only when the picks were computed again.
+  const bool noDevice = mNoDevice;
+  if (mChoice.refresh([noDevice](const std::string& name) { return noDevice ? std::string() : deviceUidFor(name); },
+                      changed))
+    for (int i = 0; i < 4; ++i)
+      mTrims[size_t(i)].store(mChoice.picks[size_t(i)].gain, mChoice.picks[size_t(i)].offset);
 }
 
 void RackBridgeInput::OnIdle()
@@ -245,7 +245,7 @@ void RackBridgeInput::OnIdle()
     if (auto* c = g->GetControlWithTag(kCtrlTagMeter))
       static_cast<VoltsMeter*>(c)->Set(volts, mPeakShown);
     if (auto* c = g->GetControlWithTag(kCtrlTagStatus))
-      c->As<ITextControl>()->SetStr(rackbridge::input::statusText(mPicks[size_t(input)], input + 1).c_str());
+      c->As<ITextControl>()->SetStr(rackbridge::input::statusText(mChoice.picks[size_t(input)], input + 1).c_str());
     if (auto* c = g->GetControlWithTag(kCtrlTagWarning))
       c->As<ITextControl>()->SetStr(mWarning.c_str());
   }

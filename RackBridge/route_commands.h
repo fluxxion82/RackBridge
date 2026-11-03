@@ -65,33 +65,48 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
   {
     f.source = cal::integerIn(j["source"], 1, kEs8Inputs);
     if (!f.source)
-      return error = p + "\"source\" must be an integer 1-4", false;
+    {
+      error = p + "\"source\" must be an integer 1-4";
+      return false;
+    }
   }
   if (j.contains("dest"))
   {
     if (j["dest"].is_string())
       f.dest = routeDestFromName(j["dest"].get<std::string>());
     if (!f.dest)
-      return error = p + "\"dest\" must be \"pitch\", \"fine\", \"cvLevel\" or \"mixer\"", false;
+    {
+      error = p + "\"dest\" must be \"pitch\", \"fine\", \"cvLevel\" or \"mixer\"";
+      return false;
+    }
   }
   if (j.contains("index"))
   {
     f.index = cal::integerIn(j["index"], 0, 8);
     if (!f.index)
-      return error = p + "\"index\" must be an integer 0-8", false;
+    {
+      error = p + "\"index\" must be an integer 0-8";
+      return false;
+    }
   }
   if (j.contains("mode"))
   {
     if (j["mode"].is_string())
       f.mode = pitchModeFromName(j["mode"].get<std::string>());
     if (!f.mode)
-      return error = p + "\"mode\" must be \"calibrated\" or \"raw\"", false;
+    {
+      error = p + "\"mode\" must be \"calibrated\" or \"raw\"";
+      return false;
+    }
   }
   for (const auto& [key, out] : {std::pair<const char*, std::optional<bool>*>{"quantize", &f.quantize}, {"on", &f.on}})
     if (j.contains(key))
     {
       if (!j[key].is_boolean())
-        return error = p + "\"" + key + "\" must be a boolean", false;
+      {
+        error = p + "\"" + key + "\" must be a boolean";
+        return false;
+      }
       *out = j[key].get<bool>();
     }
   for (const auto& [key, out] : {std::pair<const char*, std::optional<double>*>{"amount", &f.amount},
@@ -101,7 +116,10 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
     {
       *out = cal::finiteNumber(j, key);
       if (!*out)
-        return error = p + "\"" + key + "\" must be a finite number", false;
+      {
+        error = p + "\"" + key + "\" must be a finite number";
+        return false;
+      }
     }
   return true;
 }

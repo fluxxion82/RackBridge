@@ -734,6 +734,9 @@ def _eval_capture_part(check, ev, data, ctx):
             lead = t2 - t1
             return _res(abs(lead - o["lead_s"]) <= tol, lead, o["lead_s"], tol, "%s leads %s" % (o["first"], o["then"]))
         lag = t1 - t2
+        if "min_lag_s" in o:   # optional lower bound: a follower (loop-delay's out 1) cannot cross before its source
+            return _res(o["min_lag_s"] <= lag <= o["max_lag_s"], lag, o["max_lag_s"], None,
+                        "%s crossing minus %s crossing, bounds [%g, %g] s" % (o["first"], o["then"], o["min_lag_s"], o["max_lag_s"]))
         return _res(lag <= o["max_lag_s"], lag, o["max_lag_s"], None, "%s crossing minus %s crossing, upper bound" % (o["first"], o["then"]))
     raise ValueError("unknown capture evaluation %r" % ev)
 

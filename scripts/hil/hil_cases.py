@@ -1035,8 +1035,8 @@ def loopback_cases(ch2, cfg):
 
     # loop-delay: the input-to-output delay from a step (design §11: CV latency of about 10-20 ms at 512 frames is the
     # promise). The mod output (out 2, CH2) steps 0 -> 127; out 1 (CH1) follows through ES-8 in 1 and a raw pitch
-    # route. Both rise from 0 V to about 5 V: CH1's 2.5 V crossing minus CH2's is the delay, bounded by 30 ms and
-    # reported. No trim needed: the crossing is half way whatever the input's gain.
+    # route. Both rise from 0 V to about 5 V: CH1's 2.5 V crossing minus CH2's is the delay, between 0 (out 1 cannot
+    # lead its input) and 30 ms, and reported. No trim needed: the crossing is half way whatever the input's gain.
     tl = Timeline()
     tl.note(500, 60)
     tl.cc(600, 1, 0)
@@ -1050,7 +1050,7 @@ def loopback_cases(ch2, cfg):
     both = {"2": [1.0, -2.5]}
     checks = [dict(capture("delay", "arm", "read", tb, ("CHAN2", "POS", 2.5), 1.0, -2.5,
                            [{"order": {"first": "CHAN1", "first_level": 2.5, "then": "CHAN2", "then_level": 2.5,
-                                       "max_lag_s": 0.030}}],
+                                       "min_lag_s": 0.0, "max_lag_s": 0.030}}],
                            position=pos_at_div(tb, 2), channels=[1, 2]), ch_settings=both)]
     out.append(_case("loop-delay", "loopback", env, tl, checks, params=PITCH_PARAMS, needs=LOOP_NEEDS + ["ch2"],
                      config=dict(LOOP_CONFIG),

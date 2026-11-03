@@ -187,6 +187,24 @@ class Waveforms(unittest.TestCase):
         data["waveforms"]["CHAN1"] = {"times_s": tp2, "voltages_v": vp2}
         self.assertFalse(hm.evaluate(chk, data, {"rate": RATE})["pass"])
 
+    def test_order_lag_lower_bound(self):
+        # loop-delay: CH1 (out 1) follows CH2 (out 2) through the loopback, so its crossing may not come first.
+        gap = int(round(0.010 * RATE))
+        tb = 5e-3
+        t2, v2 = resample(lambda s: 0.0 if s < 0 else 5.0, tb)
+        late, vl = resample(lambda s: 0.0 if s < gap else 5.0, tb)
+        early, ve = resample(lambda s: 0.0 if s < -gap else 5.0, tb)
+        order = {"first": "CHAN1", "first_level": 2.5, "then": "CHAN2", "then_level": 2.5, "max_lag_s": 0.030}
+        chk = {"kind": "capture", "ch": 1, "timebase": tb, "trigger": {"source": "CHAN2", "level": 2.5},
+               "eval": [{"order": order}]}
+        data = {"waveforms": {"CHAN1": {"times_s": early, "voltages_v": ve}, "CHAN2": {"times_s": t2, "voltages_v": v2}}}
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE})["pass"])   # without a lower bound a negative lag passes
+        order["min_lag_s"] = 0.0
+        r = hm.evaluate(chk, data, {"rate": RATE})
+        self.assertFalse(r["pass"])
+        data["waveforms"]["CHAN1"] = {"times_s": late, "voltages_v": vl}
+        self.assertTrue(hm.evaluate(chk, data, {"rate": RATE})["pass"])
+
     def test_cross_and_fit(self):
         t = [0, 1, 2, 3]
         v = [0, 1, 2, 3]

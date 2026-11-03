@@ -312,6 +312,7 @@ class Loopback(unittest.TestCase):
         k = [k for k in c["checks"] if k["kind"] == "capture"][0]
         order = k["eval"][0]["order"]
         self.assertEqual((order["first"], order["then"], order["max_lag_s"]), ("CHAN1", "CHAN2", 0.030))
+        self.assertEqual(order["min_lag_s"], 0.0)   # out 1 follows its input: it cannot cross before out 2
         self.assertEqual(k["trigger"]["source"], "CHAN2")
         self.assertEqual(k["channels"], [1, 2])
 

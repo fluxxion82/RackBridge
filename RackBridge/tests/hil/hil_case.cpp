@@ -278,7 +278,28 @@ double num(const json& o, const char* key, double fallback = -1) {
 
 }  // namespace
 
-Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardware) {
+bool readsInputs(const std::string& payload) {
+  std::string err;
+  const auto st = instanceStateFromJson(payload, err);
+  if (!st) return false;
+  for (const Route& r : roleRoutes(*st))
+    if (r.on && r.source >= 1 && r.source <= kEs8Inputs) return true;
+  return false;
+}
+
+bool micAsking(const json& snap) {
+  const auto in = snap.find("inputs");
+  if (in == snap.end() || !in->is_object()) return false;
+  const auto a = in->find("asking");
+  return a != in->end() && a->is_boolean() && a->get<bool>();
+}
+
+std::string micRefused(const json& snap) {
+  const auto in = snap.find("inputs");
+  return in != snap.end() && in->is_object() ? str(*in, "notice") : std::string();
+}
+
+Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardware, bool inputs) {
   if (!snap.is_object() || !snap.contains("bridge") || !snap["bridge"].is_object()) return {false, "no bridge in the snapshot"};
   const json& b = snap["bridge"];
   const std::string state = str(b, "state"), error = str(b, "error"), order = str(b, "renderOrder");
@@ -307,6 +328,16 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
       break;
     }
     if (!held) return {false, "claim " + c.signal + " on " + c.port + " not held"};
+  }
+  if (hardware && inputs) {
+    // The duplex restart comes after the microphone answer: until inputs.on the generation is the output-only one.
+    const json in = snap.contains("inputs") && snap["inputs"].is_object() ? snap["inputs"] : json::object();
+    const std::string notice = str(in, "notice"), inError = str(in, "error");
+    if (!notice.empty()) return {false, "the microphone permission was refused: " + notice};
+    if (micAsking(snap)) return {false, "waiting for the microphone permission"};
+    const auto on = in.find("on");
+    if (on == in.end() || !on->is_boolean() || !on->get<bool>())
+      return {false, "inputs.on is false" + (inError.empty() ? std::string() : ": " + inError)};
   }
   return {true, ""};
 }

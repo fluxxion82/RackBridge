@@ -289,9 +289,10 @@ class Loopback(unittest.TestCase):
     def test_trim_check_expectations_go_through_both_output_trims(self):
         c = self.cases(TRIMMED)["loop-trim-check"]
         exp = {k["id"]: k["expect"] for k in c["checks"] if k["kind"] == "dc"}
-        v_in = hil_cases.hm.out_volts(0.3, 0.98, 0.002)       # out 2 at +3 V through its trim
-        self.assertAlmostEqual(exp["check-vp3"], hil_cases.hm.out_volts(v_in / 10.0, 1.02, -0.001), places=5)
-        self.assertAlmostEqual(exp["check-v0"], hil_cases.hm.out_volts(0.02 / 10.0, 1.02, -0.001), places=5)
+        # Out 2's trim compensates its DAC: its jack reads +3 V and 0 V, which the trimmed in 1 hands to out 1's trim.
+        self.assertAlmostEqual(hil_cases.out_jack_volts(0.3, 0.98, 0.002), 3.0, places=9)
+        self.assertAlmostEqual(exp["check-vp3"], hil_cases.hm.out_volts(0.3, 1.02, -0.001), places=5)
+        self.assertAlmostEqual(exp["check-v0"], hil_cases.hm.out_volts(0.0, 1.02, -0.001), places=5)
         states = [e["state"] for e in c["timeline"] if "state" in e]
         self.assertEqual([s["mixer"]["routes"][1]["offset"] for s in states], [-3.0, 0.0, 3.0])
         self.assertEqual(states[0]["mixer"]["routes"][1]["amount"], 0.0)
@@ -304,8 +305,38 @@ class Loopback(unittest.TestCase):
                            "on": True, "amount": 1.0, "offset": 0.0, "slewMs": 0.0}])
         self.assertEqual(c["envelope"]["voice"]["modPort"], "es8.out2")
         exp = {k["id"]: k["expect"] for k in c["checks"] if k["kind"] == "dc"}
-        v_in = hil_cases.hm.out_volts(hil_cases.hm.mod_cv(127), 0.98, 0.002)
-        self.assertAlmostEqual(exp["m127"], hil_cases.hm.out_volts(v_in / 10.0, 1.02, -0.001), places=5)
+        v_in = hil_cases.out_jack_volts(hil_cases.hm.mod_cv(127), 0.98, 0.002)   # 5 V at out 2's jack
+        self.assertAlmostEqual(v_in, 5.0, places=6)
+        self.assertAlmostEqual(exp["m127"], hil_cases.hm.out_volts(hil_cases.hm.linear_pitch(60) + v_in / 10.0, 1.02, -0.001),
+                               places=5)
+
+    def test_level_cases_pass_a_correct_rig_with_non_identity_dac_gain(self):
+        """Both outputs' DACs read 0.955 of their level, compensated by trims of 1 / 0.955 (Codex fixH finding 1)."""
+        g = 0.955
+        cfg = dict(TRIMMED, es8OutScale=[1 / g, 1 / g, 1, 1, 1, 1, 1, 1], es8OutOffset=[0.0] * 8)
+        hm = hil_cases.hm
+        # CH1's transfer, measured with identity trims: out 1's DAC (the scope taken as exact).
+        tr = {"g": g, "b": 0.0, "u_b": 0.0, "u_g": 0.0, "verified_scales": [0.02, 0.05, 0.2, 0.5, 1.0, 2.0, 5.0],
+              "verified": True}   # verified: the tight budget a correct rig reaches
+        ctx = {"tol_scale": 1.0, "transfers": {"1": tr}}
+
+        def ch1_reads(fraction):   # out 1 at its jack: its DAC applied to the trimmed level
+            return g * hm.out_volts(fraction, 1 / g, 0.0)
+
+        cases = self.cases(cfg)
+        checks = {k["id"]: k for k in cases["loop-trim-check"]["checks"]}
+        for label, volts in (("check-vm3", -3.0), ("check-v0", 0.0), ("check-vp3", 3.0)):
+            jack2 = g * hm.out_volts(volts / 10.0, 1 / g, 0.0)   # out 2's jack; a correct in 1 reads it exactly
+            self.assertAlmostEqual(jack2, volts, places=9)
+            r = hm.evaluate(checks[label], {"value": ch1_reads(jack2 / 10.0)}, ctx)
+            self.assertTrue(r["pass"], (label, r))
+        checks = {k["id"]: k for k in cases["loop-pitch"]["checks"]}
+        for v, volts in ((0, 0.0), (64, None), (127, 5.0)):
+            jack2 = g * hm.out_volts(hm.mod_cv(v), 1 / g, 0.0)
+            if volts is not None:
+                self.assertAlmostEqual(jack2, volts, places=6)
+            r = hm.evaluate(checks["m%d" % v], {"value": ch1_reads(hm.linear_pitch(60) + jack2 / 10.0)}, ctx)
+            self.assertTrue(r["pass"], (v, r))
 
     def test_delay_is_an_upper_bound_on_ch1_after_ch2(self):
         c = self.cases(OWNER_LIKE, ch2=True)["loop-delay"]

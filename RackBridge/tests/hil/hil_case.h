@@ -68,9 +68,17 @@ struct Claim { std::string signal, port; };
 std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err);
 // One snapshots.log line: "<stamp> <json>" -> the JSON when its instance.label == label, else nullopt.
 std::optional<nlohmann::json> snapshotLine(const std::string& line, const std::string& label);
+// M4: the instance JSON's active role has a route that is on and reads an ES-8 input (route_commands.h inputsRead):
+// the bridge restarts once with the duplex IOProc, after the microphone permission, before the case can be ready.
+bool readsInputs(const std::string& payload);
 struct Readiness { bool ready; std::string why; };
 // hardware: running, no error, generation > 0, renderOrder known, no portErrors, every claim held by this instance
-// for its signal. Self-test: the RACKBRIDGE_NO_DEVICE error, generation 0, no portErrors, the claims.
-Readiness readiness(const nlohmann::json& snap, const std::vector<Claim>& want, bool hardware);
+// for its signal; with `inputs` (readsInputs) also inputs.on, no microphone prompt up and no refusal notice. Self-test:
+// the RACKBRIDGE_NO_DEVICE error, generation 0, no portErrors, the claims (`inputs` ignored: no device, no inputs).
+Readiness readiness(const nlohmann::json& snap, const std::vector<Claim>& want, bool hardware, bool inputs = false);
+// The snapshot's inputs.asking: this instance's microphone prompt is up (rb_hil pauses its timeouts meanwhile).
+bool micAsking(const nlohmann::json& snap);
+// The snapshot's inputs.notice: the microphone permission was refused ("" when none).
+std::string micRefused(const nlohmann::json& snap);
 
 }  // namespace rackbridge::hil

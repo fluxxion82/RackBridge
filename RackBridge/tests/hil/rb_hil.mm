@@ -852,6 +852,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     std::string cerr;
     want = expectedClaims(*payload, refusedClaims, cerr);
   }
+  // M4: a case whose routes read an ES-8 input is ready only once the inputs are on: after the microphone answer and
+  // the duplex restart's new generation (the settle rule then needs two passing snapshots of that generation). While
+  // the prompt is up the timeouts pause: the run waits for the answer, however long it takes.
+  bool wantInputs = readsInputs(*payload);
+  uint64_t pausedNs = 0;          // time spent with the microphone prompt up, left out of every timeout
+  bool askingNow = false;
+  uint64_t lastLoopNs = 0;
   bool ready = false;
   json readySnap, lastSnap, prevPass;      // prevPass: the previous snapshot when it passed readiness (else null)
   int settlingIdx = -1;                    // a state entry waiting to settle
@@ -878,7 +885,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     }
     const bool inSettle = settlingIdx >= 0;
     if (inSettle && start < settleBoundary) return;   // written before the new state: neither settles nor faults
-    const Readiness rd = readiness(snap, want, hw);
+    askingNow = hw && wantInputs && micAsking(snap);
+    if (hw && wantInputs && !micRefused(snap).empty()) {
+      result = fail(kSetupFailed, "the case reads ES-8 in 1-4 but the microphone permission was refused: " + micRefused(snap));
+      finished = true;
+      return;
+    }
+    const Readiness rd = readiness(snap, want, hw, wantInputs);
     if (ready && !faulted) {
       // Faults after ready: state, generation and render order always; claims and port errors once settled.
       std::string what;
@@ -1000,6 +1013,7 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
             // setState returned (both on main, so the log offset now is the boundary) are settled.
             std::string cerr;
             want = expectedClaims(*pl, refusedClaims, cerr);
+            wantInputs = readsInputs(*pl);
             settlingIdx = e->index;
             settleBoundary = log.size();
             settleStartNs = monoNs();
@@ -1011,6 +1025,11 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     }
     if (result != kOk || finished) break;
     const uint64_t now = monoNs();
+    if (askingNow && lastLoopNs) {   // the microphone prompt is up: pause the ready, settle and case timeouts
+      pausedNs += now - lastLoopNs;
+      if (settlingIdx >= 0) settleStartNs += now - lastLoopNs;
+    }
+    lastLoopNs = now;
     // The start and wait protocol.
     for (const auto& line : in.poll()) {
       if (line == "go") goReceived = true;
@@ -1033,22 +1052,22 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       }
     }
     if (result != kOk || finished) break;
-    if (!ready && double(now - t0) / 1e9 > o.readyTimeoutS) {
-      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw) : Readiness{false, "no snapshot for " + label};
+    if (!ready && double(now - t0 - pausedNs) / 1e9 > o.readyTimeoutS) {
+      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw, wantInputs) : Readiness{false, "no snapshot for " + label};
       std::fprintf(stderr, "rb_hil: not ready: %s\n", rd.why.c_str());
       emit(json{{"ev", "error"}, {"code", int(kSetupFailed)}, {"message", "not ready: " + rd.why}, {"snapshot", lastSnap}});
       result = kSetupFailed;
       break;
     }
     if (settlingIdx >= 0 && double(now - settleStartNs) / 1e9 > o.readyTimeoutS) {
-      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw) : Readiness{false, "no snapshot"};
+      const Readiness rd = lastSnap.is_object() ? readiness(lastSnap, want, hw, wantInputs) : Readiness{false, "no snapshot"};
       std::fprintf(stderr, "rb_hil: state not settled: %s\n", rd.why.c_str());
       emit(json{{"ev", "error"}, {"code", int(kSetupFailed)}, {"message", "state not settled: " + rd.why}, {"snapshot", lastSnap}});
       result = kSetupFailed;
       break;
     }
     if (finalWait && (snapsSinceFinalWait > 0 || double(now - finalWaitStartNs) / 1e9 > 1.5)) finished = true;
-    if (double(now - t0) / 1e9 > o.timeoutS) {
+    if (double(now - t0 - pausedNs) / 1e9 > o.timeoutS) {
       result = fail(kCheckFailed, "timeout after " + std::to_string(int(o.timeoutS)) + " s");
       break;
     }

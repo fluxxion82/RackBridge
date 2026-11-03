@@ -398,3 +398,40 @@ TEST_CASE("readiness: self-test") {
   t["ports"][0]["owner"] = nullptr;
   CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
 }
+
+TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphone and inputs.on") {
+  const std::string mixer = R"({"version":2,"role":"mixer","mixer":{"outputs":[1,2],"routes":[
+      {"id":1,"source":"es8.in1","dest":"mixer","index":1,"mode":"calibrated","quantize":false,"on":true,
+       "amount":1.0,"offset":0.0,"slewMs":0.0}]}})";
+  CHECK(readsInputs(mixer));
+  std::string off = mixer;
+  off.replace(off.find("\"on\":true"), 9, "\"on\":false");
+  CHECK_FALSE(readsInputs(off));   // a route that is off reads nothing
+  CHECK_FALSE(readsInputs(R"({"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}]}})"));
+  CHECK_FALSE(readsInputs("not json"));
+
+  json s = runningSnapshot();
+  CHECK(readiness(s, kVoiceClaims, true).ready);
+  CHECK_FALSE(readiness(s, kVoiceClaims, true, true).ready);   // no inputs object: not on
+  s["inputs"] = json{{"allowed", true}, {"enabled", true}, {"on", false}, {"error", nullptr}, {"notice", nullptr},
+                     {"asking", true}};
+  CHECK(micAsking(s));
+  Readiness r = readiness(s, kVoiceClaims, true, true);
+  CHECK_FALSE(r.ready);
+  CHECK(r.why.find("microphone") != std::string::npos);
+  s["inputs"]["asking"] = false;
+  r = readiness(s, kVoiceClaims, true, true);
+  CHECK_FALSE(r.ready);
+  CHECK(r.why.find("inputs.on") != std::string::npos);
+  s["inputs"]["on"] = true;
+  CHECK(readiness(s, kVoiceClaims, true, true).ready);
+  s["inputs"]["notice"] = "Microphone access is off for this host";
+  CHECK(micRefused(s) == "Microphone access is off for this host");
+  CHECK_FALSE(readiness(s, kVoiceClaims, true, true).ready);
+  // The self-test has no device and no inputs: `inputs` is ignored there.
+  json t = runningSnapshot();
+  t["bridge"]["state"] = "error";
+  t["bridge"]["error"] = "device disabled by RACKBRIDGE_NO_DEVICE";
+  t["bridge"]["generation"] = 0;
+  CHECK(readiness(t, kVoiceClaims, false, true).ready);
+}

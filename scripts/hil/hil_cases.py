@@ -983,6 +983,16 @@ def has_input_trim(cfg, n=1):
     return any(isinstance(t, dict) and t.get("input") == n for t in (cfg.get("inputTrims") or []))
 
 
+def out_jack_volts(fraction, scale=1.0, offset=0.0):
+    """Volts at an ES-8 output's jack through its physical transfer, as its (DMM-measured) trim models it.
+
+    The trim is the inverse of the output's measured transfer: it makes jack = 10 x fraction (unclamped). The jack is
+    therefore the trimmed level less the trim's offset, divided by its gain: the clamp at +/-10 V of the trimmed
+    level is kept. The loopback's ES-8 in 1 reads this jack (its own trim was fitted against these volts).
+    """
+    return (hm.out_volts(fraction, scale, offset) - 10.0 * offset) / scale
+
+
 LOOP_NEEDS = ["ch1", "loopback"]
 
 
@@ -999,7 +1009,7 @@ def loopback_cases(ch2, cfg):
     if has_input_trim(cfg):
         # loop-trim-check (design §7's check voltages): a Mixer holds out 1 and out 2. Out 2 is a constant (a route on
         # ES-8 in 1 with amount 0: its offset alone, -3, 0, +3 V, stepped by state loads); out 1 is ES-8 in 1, amount 1,
-        # so out 1 repeats out 2's volts through the input trim and out 1's trim.
+        # so out 1 repeats out 2's jack volts (read by the trimmed ES-8 in 1) through out 1's trim.
         tl = Timeline()
         t = 500
         for v in (-3, 0, 3):
@@ -1009,7 +1019,7 @@ def loopback_cases(ch2, cfg):
         checks = []
         for v in (-3, 0, 3):
             label = "v%s" % ("m3" if v < 0 else "p3" if v > 0 else "0")
-            in_volts = hm.out_volts(v / 10.0, sc2, so2)   # out 2 at the jack, read back through the trim
+            in_volts = out_jack_volts(v / 10.0, sc2, so2)   # out 2 at its jack, read back by the trimmed in 1
             checks.append(dc("check-" + label, label, hm.out_volts(in_volts / 10.0, sc1, so1)))
         env = mixer_env([1, 2], [route_json(1, "mixer", 1), route_json(2, "mixer", 2, amount=0.0, offset=0.0)])
         out.append(_case("loop-trim-check", "loopback", env, tl, checks, needs=list(LOOP_NEEDS), config=dict(LOOP_CONFIG),
@@ -1028,7 +1038,7 @@ def loopback_cases(ch2, cfg):
         env = voice_env([("es8.out1", "es5.gate1", "")], mod="es8.out2")
         env["voice"]["routes"] = [route_json(1, "pitch", 1, mode="raw")]
         checks = [dc("m%d" % v, "m%d" % v,
-                     hm.out_volts(hm.linear_pitch(60) + hm.out_volts(hm.mod_cv(v), sc2, so2) / 10.0, sc1, so1))
+                     hm.out_volts(hm.linear_pitch(60) + out_jack_volts(hm.mod_cv(v), sc2, so2) / 10.0, sc1, so1))
                   for v in (0, 64, 127)]
         out.append(_case("loop-pitch", "loopback", env, tl, checks, params=PITCH_PARAMS, needs=list(LOOP_NEEDS), config=dict(LOOP_CONFIG),
                          notes="needs ES-8 out 2 patched into ES-8 in 1 and a trim of ES-8 in 1 in config.json"))

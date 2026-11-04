@@ -15,9 +15,11 @@
 // longer, with no upper bound: Live calls an instrument once per buffer, playing or stopped, and no wrapper limits the
 // block size, so a cap could fall between two healthy calls (65536 frames at 44.1 kHz are 1.49 s apart).
 //
-// observeAt() reads the count, then the clock: the time a tick spent before the call (Bridge::serviceRestart's
-// restart, a ports pass) is never stamped on a count read after it. observe() is the pure core (tests drive it with
-// fake time points).
+// observeAt() reads the count, then the clock, then the count again: the time a tick spent before the call
+// (Bridge::serviceRestart's restart, a ports pass) is never stamped on a count read after it, and a count that moved
+// while the clock was read (main descheduled between the two reads while the host kept rendering) is never paired
+// with the fresh time; the moved count is taken instead, stamped with a clock read after it, so it rebases and cannot
+// fire. observe() is the pure core (tests drive it with fake time points).
 //
 // Invariant (M5 coordination, "Notes for M5" in docs/plans/2026-11-03-m4-fixes.md): a stall changes no transport
 // state of its own. The caller only suspends the slot (the io core's existing stop for a suspended slot) and arms the
@@ -48,13 +50,20 @@ public:
     return std::max(blocks, nanoseconds(kMinTimeout));
   }
 
-  // The production entry: the count first (relaxed), then `now()`, then observe(). Returns the time it used through
-  // `at` (the log line stamps the same instant).
+  // The production entry: the count first (relaxed), then `now()`, then the count again. Unchanged, the count held
+  // across the clock read and observe() sees the exact pair; moved, the host rendered while main was between the reads
+  // (descheduled), so the new count is observed with a clock read after it: a moved count rebases, never fires.
+  // Returns the time it used through `at` (the log line stamps the same instant).
   template <class Now>
   bool observeAt(const std::atomic<uint64_t>& blocks, Now now, std::chrono::nanoseconds timeout,
                  Clock::time_point& at) noexcept {
     const uint64_t b = blocks.load(std::memory_order_relaxed);
     at = now();
+    const uint64_t again = blocks.load(std::memory_order_relaxed);
+    if (again != b) {
+      at = now();
+      return observe(again, at, timeout);
+    }
     return observe(b, at, timeout);
   }
 

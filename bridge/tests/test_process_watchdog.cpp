@@ -118,3 +118,36 @@ TEST_CASE("process watchdog: time spent inside a tick before the observation is 
   CHECK_FALSE(stale.observe(11, at(40ms), 250ms));       // stamped with the tick's start, before the 500 ms restart
   CHECK(stale.observe(11, at(541ms), 250ms));            // a false stall
 }
+
+TEST_CASE("process watchdog: a count that moves while the clock is read is never paired with the fresh time") {
+  // Main reads the count (10), is descheduled for 380 ms before its clock read returns, and the host renders 100
+  // blocks meanwhile. Paired with the fresh time, the old count would look idle for 380 ms (a false stall that ends a
+  // calibration or trim run); observeAt re-reads the count after the clock and rebases on the moved count instead.
+  ProcessWatchdog w;
+  std::atomic<uint64_t> blocks{10};
+  auto clock = at(20ms);
+  bool renderDuringRead = false;
+  int clockReads = 0;
+  auto now = [&] {
+    ++clockReads;
+    if (renderDuringRead) {
+      renderDuringRead = false;
+      blocks.store(110, std::memory_order_relaxed);   // the blocks rendered while main was descheduled
+    }
+    return clock;
+  };
+  ProcessWatchdog::Clock::time_point used{};
+  CHECK_FALSE(w.observeAt(blocks, now, 250ms, used));   // first sample: 10 at 20 ms
+  clock = at(400ms);
+  renderDuringRead = true;
+  CHECK_FALSE(w.observeAt(blocks, now, 250ms, used));   // count 10 read, then the clock: the count moved meanwhile
+  CHECK_FALSE(w.stalled());
+  CHECK(w.stalls() == 0);
+  CHECK(used == at(400ms));
+  CHECK(w.idleFor(at(400ms)) == 0ms);                   // rebased on 110 at 400 ms
+  clock = at(649ms);
+  CHECK_FALSE(w.observeAt(blocks, now, 250ms, used));
+  clock = at(650ms);
+  CHECK(w.observeAt(blocks, now, 250ms, used));          // 250 ms after the rebase with no block: a real stall
+  CHECK(clockReads >= 4);
+}

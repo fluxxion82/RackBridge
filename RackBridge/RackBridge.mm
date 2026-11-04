@@ -603,8 +603,8 @@ void RackBridge::OnIdle()
     // the calibration's epoch first (Task 8's stamp rule), then the suspension, then the gate's arm (suspend, then arm:
     // suspension_gate.h), so the next real-time block lifts and a block racing this never leaves us suspended. Once per
     // stall; before ValidateCalibration and ServiceTrim, so a run ends in this tick. observeAt reads the count, then
-    // the clock: the restart above may have taken half a second, and `now` (read before it) must not stamp a count
-    // read after it. The stall changes no transport state (process_watchdog.h's invariant): mGate stays active.
+    // the clock, then the count again: the restart above may have taken half a second, and `now` (read before it)
+    // must not stamp a count read after it; a count that moved during the clock read rebases instead of firing. The stall changes no transport state (process_watchdog.h's invariant): mGate stays active.
     SteadyClock::time_point watchedAt{};
     if (mWatchdog.observeAt(mRealtimeBlocks, [] { return SteadyClock::now(); },
                             bridge::ProcessWatchdog::timeout(GetBlockSize(), GetSampleRate()), watchedAt))

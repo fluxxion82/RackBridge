@@ -26,6 +26,7 @@ GATE_LEVEL = 2.5      # threshold for gates, clocks and edge timing (V)
 EDGE_HYSTERESIS = 0.5
 ES5_MIN_HIGH_V = 2.0   # Fixed sanity minimum. Midpoint timing needs a clear swing above the near-zero low.
 ES5_POINTS = 12000     # RAW memory, not the 1200-point screen decimation
+ES5_POINTS_DUAL = 6000  # Per channel with CH1 and CH2 on: the DS1202Z-E halves memory (MDEP 6k, not 12k)
 ES5_MAX_WIDTH_TOL = 0.0005  # Refuse a budget this wide; never pass a 1 ms error by widening --tol-scale.
 
 

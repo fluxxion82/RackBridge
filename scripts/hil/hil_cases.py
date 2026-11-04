@@ -826,35 +826,78 @@ def _es5_metadata(case, jack):
     return case
 
 
-def es5_with_levels(case, levels):
-    """Keep registry/dry-run cases as plans; the saved real case contains its measured timing settings."""
+def es5_with_levels(case, levels, levels2=None):
+    """Keep registry/dry-run cases as plans; the saved real case contains its measured timing settings. levels2 are
+    CH2's sanity levels when a second probe shares the acquisitions."""
     c = copy.deepcopy(case)
     c["es5_levels"] = dict(levels)
     c["scope"] = {"ch1": {"scale": levels["scale"], "offset": levels["offset"]}}
+    if c.get("es5_jack2"):
+        if levels2 is None:
+            raise ValueError("CH2 on ES-5 gate jack %d: measured sanity levels required before timing" % c["es5_jack2"])
+        c["es5_levels_ch2"] = dict(levels2)
+        c["scope"]["ch2"] = {"scale": levels2["scale"], "offset": levels2["offset"]}
     for k in c["checks"]:
         if k["kind"] != "capture":
             continue
-        k.update(scale=levels["scale"], offset=levels["offset"], edge_level=levels["threshold"], hysteresis=levels["hysteresis"])
-        k["trigger"]["level"] = levels["triggerLevel"]
+        lev = levels2 if k["ch"] == 2 else levels
+        k.update(scale=lev["scale"], offset=lev["offset"], edge_level=lev["threshold"], hysteresis=lev["hysteresis"])
+        k["trigger"]["level"] = levels["triggerLevel"]  # The trigger is always CH1.
+        if 2 in k["channels"] and k["ch"] == 1:
+            k["ch_settings"] = {"1": [levels["scale"], levels["offset"]], "2": [levels2["scale"], levels2["offset"]]}
         for ev in k["eval"]:
             if "min_after" in ev:
-                ev["above"] = levels["threshold"]
+                ev["above"] = lev["threshold"]
     return c
 
 
-def es5_sanity_case(jack):
+def es5_ch2_jack_ok(mode, jack, jack2):
+    """None, or why CH2 cannot sit on jack2. The gate group drives only N and N+1, so CH2 must be on N+1 there."""
+    if jack2 == jack:
+        return "CH2 must be on a different jack from CH1"
+    if mode == "gates" and jack2 != jack % 8 + 1:
+        return "with --es5-gates %d, CH2 must be on jack %d (poly gates alternate between N and N+1)" % (jack, jack % 8 + 1)
+    return None
+
+
+def _es5_share_ch2(case, check, jack2, evals):
+    """CH1 and CH2 in one acquisition: the parent capture reads both channels at the halved memory depth; a sibling
+    check evaluates CH2 from the same capture and is never armed or read by itself."""
+    check.update(channels=[1, 2], points=hm.ES5_POINTS_DUAL, probe_jack=case["es5_jack"])
+    sib = copy.deepcopy(check)
+    sib.update(id=check["id"] + "-ch2", ch=2, channels=[2], capture_of=check["id"], probe_jack=jack2, eval=evals)
+    case["checks"].insert(case["checks"].index(check) + 1, sib)
+    case["es5_jack2"] = jack2
+    case["scope"].setdefault("ch2", dict(case["scope"]["ch1"]))
+    return sib
+
+
+def es5_sanity_case(jack, jack2=None):
     tl = Timeline().note(100, 60).mark(400, "high").off(500, 60).mark(800, "low")
     checks = [dc("high", "high", hm.ES5_MIN_HIGH_V, mode="fixed", scale=5.0, offset=0,
                  es5_high=True, es5_sanity=jack),
               dc("low", "low", 0, mode="fixed", scale=0.05, offset=0)]
-    return _es5_metadata(_case("es5-sanity", "es5", voice_env([(None, "es5.gate%d" % jack, "")]),
-                              tl, checks, fatal=True, scope={"ch1": {"scale": 5.0, "offset": 0.0}}), jack)
+    scope = {"ch1": {"scale": 5.0, "offset": 0.0}}
+    if jack2:
+        # Then gate jack2 alone, read on CH2: each probe proves its own jack before any timing.
+        tl.state(900, voice_env([(None, "es5.gate%d" % jack2, "")]))
+        tl.note(1000, 60).mark(1300, "high-ch2").off(1400, 60).mark(1700, "low-ch2")
+        checks += [dc("high-ch2", "high-ch2", hm.ES5_MIN_HIGH_V, mode="fixed", scale=5.0, offset=0, ch=2,
+                      es5_high=True, es5_sanity=jack2),
+                   dc("low-ch2", "low-ch2", 0, mode="fixed", scale=0.05, offset=0, ch=2)]
+        scope["ch2"] = {"scale": 5.0, "offset": 0.0}
+    case = _es5_metadata(_case("es5-sanity", "es5", voice_env([(None, "es5.gate%d" % jack, "")]),
+                               tl, checks, fatal=True, scope=scope), jack)
+    if jack2:
+        case["es5_jack2"] = jack2
+    return case
 
 
-def es5_map_cases(jack):
-    """One run, eight forced captures. State settling happens before each capture, never inside one."""
-    if jack not in range(1, 9):
-        raise ValueError("ES-5 jack must be 1-8")
+def es5_map_cases(jack, jack2=None):
+    """One run, eight forced captures. State settling happens before each capture, never inside one. With jack2, CH2
+    maps that jack from the same eight acquisitions."""
+    if jack not in range(1, 9) or (jack2 is not None and (jack2 not in range(1, 9) or es5_ch2_jack_ok("map", jack, jack2))):
+        raise ValueError("ES-5 jack must be 1-8 (CH2 on another jack)")
     env = voice_env([(None, "es5.gate1", "")])
     tl, checks, t = Timeline(), [], 100
     for gate in range(1, 9):
@@ -875,16 +918,22 @@ def es5_map_cases(jack):
         t = last + 200
     case = _es5_metadata(_case("es5-map", "es5", env, tl, checks), jack)
     case["notes"] = "Slot k emits exactly k 50 ms pulses. Each capture is forced while gates are low, after routing settles."
-    return [es5_sanity_case(jack), case]
+    if jack2:
+        for k in [k for k in case["checks"] if k["kind"] == "capture"]:
+            spec = dict(k["eval"][0]["es5_map"], jack=jack2)
+            _es5_share_ch2(case, k, jack2, [{"es5_map": spec}])
+        case["notes"] += " CH1 maps jack %d and CH2 maps jack %d from the same captures." % (jack, jack2)
+    return [es5_sanity_case(jack, jack2), case]
 
 
-def es5_gate_cases(jack):
-    """Retarget only the gate/clock checks; no pitch, ES-8 probe or transfer checks."""
-    if jack not in range(1, 9):
-        raise ValueError("ES-5 jack must be 1-8")
+def es5_gate_cases(jack, jack2=None):
+    """Retarget only the gate/clock checks; no pitch, ES-8 probe or transfer checks. With CH2 on jack N+1, poly-gates
+    reads both alternating jacks from one acquisition; every other capture stays CH1-only at full RAW depth."""
+    if jack not in range(1, 9) or (jack2 is not None and (jack2 not in range(1, 9) or es5_ch2_jack_ok("gates", jack, jack2))):
+        raise ValueError("ES-5 jack must be 1-8 (CH2 on jack N+1)")
     names = {"gate-level", "gate-width", "retrigger", "legato", "poly-gates", "clock-rate", "clock-run", "clock-reset"}
     source = gate_cases({}) + poly_cases(False, {}) + clock_cases({})
-    out = [es5_sanity_case(jack)]
+    out = [es5_sanity_case(jack, jack2)]
     for original in source:
         if original["name"] not in names:
             continue
@@ -921,7 +970,16 @@ def es5_gate_cases(jack):
             k.update(timebase=0.05, position=pos_at_div(0.05, 1), force_trigger=True,
                      stimulus={"first_ms": 200, "last_ms": 400})
         c["notes"] = "ES-5 decoder latency is not a mark-to-edge verdict. Widths, intervals and windows are capture-relative."
-        out.append(_es5_metadata(c, jack))
+        _es5_metadata(c, jack)
+        if jack2 and c["name"] == "poly-gates":
+            # 6000 points per channel at 200 ms/div would be 400 us apart, too coarse for the RAW spacing guard.
+            # 100 ms/div (200 us) still shows notes 1-4 and their releases: CH1 edges at 0 and 0.6 s, CH2 at 0.3
+            # and 0.9 s, the last release at 1.05 s of a window ending at 1.15 s.
+            k = c["checks"][0]
+            k.update(timebase=0.1, position=pos_at_div(0.1, 0.5))
+            _es5_share_ch2(c, k, jack2, copy.deepcopy(k["eval"]))
+            c["notes"] += " CH1 sees notes 1 and 3 on jack %d; CH2 sees notes 2 and 4 on jack %d." % (jack, jack2)
+        out.append(c)
     return out
 
 
@@ -1221,7 +1279,7 @@ def validate(cases, ch2):
                 if k["trigger"]["source"] not in ("CHAN1", "CHAN2"):
                     problems.append("%s/%s: trigger source" % (n, k["id"]))
             chans = [k.get("ch", 1)] + (k.get("channels") or [])
-            if not ch2 and any(x == 2 for x in chans) and "ch2" not in c["needs"]:
+            if not ch2 and any(x == 2 for x in chans) and "ch2" not in c["needs"] and not c.get("es5_jack2"):
                 problems.append("%s/%s: reads CH2 without --ch2" % (n, k["id"]))
         for l, w in marks.items():
             if w and l not in used:

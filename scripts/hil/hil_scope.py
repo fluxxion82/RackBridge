@@ -397,7 +397,8 @@ class Scope:
                 if points != hm.POINTS:
                     d.write(":ACQ:MDEP %d" % points)
                     if self._reply(d, ":ACQ:MDEP?", _number) != points:
-                        raise RuntimeError("ES-5 memory depth not accepted; need %d points with CH2 hidden" % points)
+                        raise RuntimeError("ES-5 memory depth not accepted; need %d points (%d needs CH2 hidden, %d is per "
+                                           "channel with CH2 on)" % (points, hm.ES5_POINTS, hm.ES5_POINTS_DUAL))
                 self.sc.set_trigger(d, source=source, slope=slope, level=level)
                 d.write(":TRIG:SWE SING")
                 d.write(":SING")

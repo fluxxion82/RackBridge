@@ -61,10 +61,15 @@ def write(out_dir, report):
     options = report.get("options") or {}
     jack = options.get("es5Map") or options.get("es5Gates")
     if jack:
-        lines += ["CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % jack,
+        jack2 = options.get("ch2Es5")
+        lines += ["CH1 on ES-5 gate jack %d%s. ES-8 probe and transfer omitted." % (
+                      jack, ", CH2 on ES-5 gate jack %d (shared acquisitions)" % jack2 if jack2 else ""),
                   "ES-5 widths, dips, intervals and jitter are capture-relative. Mark-relative decoder latency is informational only; no latency verdict.", ""]
         lines += ["ES-5 timing levels: %s. Minimum measured high %g V. RAW waveform points %d; clock-rate uses 1200-point NORM." % (
             _fmt((report.get("es5") or {}).get("levels") or "derived after sanity; not measured"), hm.ES5_MIN_HIGH_V, hm.ES5_POINTS), ""]
+        if jack2:
+            lines += ["CH2 timing levels: %s. Two-channel captures use %d RAW points per channel." % (
+                _fmt((report.get("es5") or {}).get("levelsCh2") or "derived after sanity; not measured"), hm.ES5_POINTS_DUAL), ""]
     for ch, tr in sorted((report.get("transfers") or {}).items()):
         lines += ["Transfer CH%s: g %.6g, b %+.6g V, u_minus %.6g V, u_plus %.6g V, "
                   "spread_minus %.6g V, spread_plus %.6g V, u_b %.6g V, u_g %.6g, verified %s, clips %s%s" % (
@@ -110,6 +115,7 @@ def write(out_dir, report):
                 (": " + k["note"]) if k.get("note") else ""))
         lines.append("")
     limitations = [
+        "Only the two probed physical ES-5 jacks are observed in this run." if options.get("ch2Es5") else
         "Only the selected physical ES-5 jack is observed in this run.",
         "ES-5 gate versus ES-8 pitch timing needs a second probe. Mark-relative decoder latency has no verdict.",
         "Host-placed edges use one-buffer timing when the render order is not after-host.",
@@ -202,26 +208,46 @@ def write_survey(out_dir, report, table=None):
     return row
 
 
-def write_es5(out_dir, report, table=None):
-    """Keep the gate jack map and pulse evidence separate from ES-8 transfer surveys."""
+def _es5_jack_verdict(report, ch):
+    """A second probe's jack has its own verdict: case errors in the cases it shares, and its own checks."""
+    if report.get("verdict") == "ABORTED":
+        return "ABORTED"
+    for case in report.get("cases", []):
+        if ch == 2 and not case.get("es5Jack2"):
+            continue
+        if case.get("status") == "error":
+            return "FAIL"
+        for c in case.get("checks", []):
+            mine = c.get("kind") == "summary" or (c.get("ch") or 1) == ch
+            if mine and c.get("pass") is not True:
+                return "FAIL"
+    return "PASS"
+
+
+def _es5_row(report, mode, jack, ch, dual):
     options = report.get("options") or {}
-    mode = "es5-map" if options.get("es5Map") else "es5-gates"
-    row = {"jack": options.get("es5Map") or options.get("es5Gates"), "mode": mode,
+    row = {"jack": jack, "mode": mode,
            "started": report.get("started"), "dryRun": options.get("dryRun", False),
-           "verdict": report.get("verdict"), "abort": report.get("abort"),
+           "verdict": _es5_jack_verdict(report, ch) if dual else report.get("verdict"), "abort": report.get("abort"),
            "mapped": None, "slotCounts": [None] * 8 if mode == "es5-map" else [], "highV": None, "lowV": None,
            "widthError": None, "widths": [], "widthTolerance": None,
            "timingPolicy": "capture-relative; mark-relative latency informational", "checks": report.get("cases", [])}
+    if dual:
+        row.update(channel=ch, pairedJack=options.get("es5Map") or options.get("es5Gates") if ch == 2 else options.get("ch2Es5"))
     sanity = next((c for c in report.get("cases", []) if c["name"] == "es5-sanity"), {})
-    row["levels"] = (report.get("es5") or {}).get("levels") or sanity.get("es5Levels")
+    if ch == 1:
+        row["levels"] = (report.get("es5") or {}).get("levels") or sanity.get("es5Levels")
+    else:
+        row["levels"] = (report.get("es5") or {}).get("levelsCh2") or sanity.get("es5LevelsCh2")
     for c in sanity.get("checks", []):
-        if c["id"] in ("high", "low"):
-            row[c["id"] + "V"] = c["measured"]
-            if c["id"] == "low":
+        base = c["id"][:-4] if c["id"].endswith("-ch2") else c["id"]
+        if base in ("high", "low") and (c.get("ch") or 1) == ch:
+            row[base + "V"] = c["measured"]
+            if base == "low":
                 row["lowTolerance"] = c.get("tol")
     for case in report.get("cases", []):
         for c in case.get("checks", []):
-            if c.get("kind") != "capture":
+            if c.get("kind") != "capture" or (c.get("ch") or 1) != ch:
                 continue
             for part in c.get("parts", []):
                 m = part.get("measured")
@@ -236,16 +262,29 @@ def write_es5(out_dir, report, table=None):
     row["widthError"] = max((w["error"] for w in row["widths"]), key=abs, default=None)
     observed = [i for i, count in enumerate(row["slotCounts"], 1) if count]
     row["mapped"] = observed[0] if len(observed) == 1 else None
-    with open(os.path.join(out_dir, mode + ".json"), "w") as f:
-        json.dump(row, f, indent=1)
-    lines = ["# ES-5 gate jack %d %s" % (row["jack"], mode), "", "Verdict: %s%s" % (
-        row["verdict"], "; dry run, no measurements" if row["dryRun"] else ""), "",
-        "CH1 is on this gate jack. ES-8 probe and transfer omitted. Owner ES-5 and output 7 settings retained.", "",
-        "High %s V; timing minimum %g V. The ES-5 hardware fixes the high level." % (_fmt(row["highV"]), hm.ES5_MIN_HIGH_V),
-        "Low %s V; expected 0 V, tolerance %s V." % (_fmt(row["lowV"]), _fmt(row.get("lowTolerance"))), "",
-        "Timing levels: %s. Edge and trigger thresholds use the measured midpoint. Hysteresis is 10 %% of the measured swing." % _fmt(row["levels"]),
-        "12000-point RAW waveforms; clock-rate uses 1200-point NORM. Width budget = 1/rate + 2 x actual point spacing + 10 us; must stay below 0.5 ms.", "",
-        "Widths, dips, intervals and jitter use edges within a capture. Mark-relative decoder latency is informational only; no latency verdict.", ""]
+    return row
+
+
+def _es5_lines(report, row, mode, ch, dual):
+    if dual:
+        probe = ("CH%d is on this gate jack; CH%d is on jack %d. %s ES-8 probe and transfer omitted. Owner ES-5 and "
+                 "output 7 settings retained." % (ch, 3 - ch, row["pairedJack"],
+                     "CH1 and CH2 share each slot's acquisition." if mode == "es5-map" else
+                     "Sanity reads each jack; poly-gates reads both from one acquisition; the other cases are CH1 only."))
+        points = ("6000-point RAW waveforms per channel: two channels on halve the DS1202Z-E memory. "
+                  if mode == "es5-map" else
+                  "poly-gates reads both channels with 6000-point RAW per channel at 100 ms/div; every other capture is CH1-only with 12000-point RAW; clock-rate uses 1200-point NORM. ")
+        points += "Width budget = 1/rate + 2 x actual point spacing + 10 us; must stay below 0.5 ms."
+    else:
+        probe = "CH1 is on this gate jack. ES-8 probe and transfer omitted. Owner ES-5 and output 7 settings retained."
+        points = ("12000-point RAW waveforms; clock-rate uses 1200-point NORM. Width budget = 1/rate + 2 x actual point "
+                  "spacing + 10 us; must stay below 0.5 ms.")
+    lines = ["Verdict: %s%s" % (row["verdict"], "; dry run, no measurements" if row["dryRun"] else ""), "", probe, "",
+             "High %s V; timing minimum %g V. The ES-5 hardware fixes the high level." % (_fmt(row["highV"]), hm.ES5_MIN_HIGH_V),
+             "Low %s V; expected 0 V, tolerance %s V." % (_fmt(row["lowV"]), _fmt(row.get("lowTolerance"))), "",
+             "Timing levels: %s. Edge and trigger thresholds use the measured midpoint. Hysteresis is 10 %% of the measured swing." % _fmt(row["levels"]),
+             points, "",
+             "Widths, dips, intervals and jitter use edges within a capture. Mark-relative decoder latency is informational only; no latency verdict.", ""]
     if row.get("abort"):
         lines += ["Aborted: " + row["abort"], ""]
     if mode == "es5-map":
@@ -257,16 +296,38 @@ def write_es5(out_dir, report, table=None):
                   "| slot | width s | error s |", "|---|---|---|"]
         lines += ["| %s | %s | %s |" % tuple(_fmt(w[k]) for k in ("slot", "width", "error")) for w in row["widths"]]
     else:
+        cases = [c for c in report.get("cases", []) if ch == 1 or c.get("es5Jack2")]
         lines += ["| case | status |", "|---|---|"]
-        lines += ["| %s | %s |" % (c["name"], c["status"]) for c in report.get("cases", [])]
+        lines += ["| %s | %s |" % (c["name"], c["status"]) for c in cases]
         lines += ["", "| case / check | requested s | width s | error s | tolerance s |", "|---|---|---|---|---|"]
         lines += ["| %s / %s | %s | %s | %s | %s |" % (w["case"], w["check"], _fmt(w["requested"]),
                   _fmt(w["width"]), _fmt(w["error"]), _fmt(w["tol"])) for w in row["widths"]]
+    return lines
+
+
+def write_es5(out_dir, report, table=None):
+    """Keep the gate jack map and pulse evidence separate from ES-8 transfer surveys. With a second probe
+    (--ch2-es5) each jack gets its own row, verdict and section; the JSON file then holds a list of the two rows."""
+    options = report.get("options") or {}
+    mode = "es5-map" if options.get("es5Map") else "es5-gates"
+    jack, jack2 = options.get("es5Map") or options.get("es5Gates"), options.get("ch2Es5")
+    probes = [(jack, 1)] + ([(jack2, 2)] if jack2 else [])
+    dual = len(probes) > 1
+    rows = [_es5_row(report, mode, j, ch, dual) for j, ch in probes]
+    with open(os.path.join(out_dir, mode + ".json"), "w") as f:
+        json.dump(rows if dual else rows[0], f, indent=1)
+    if dual:
+        lines = ["# ES-5 gate jacks %d (CH1) and %d (CH2) %s" % (jack, jack2, mode), ""]
+        for row, (j, ch) in zip(rows, probes):
+            lines += ["## CH%d on gate jack %d" % (ch, j), ""] + _es5_lines(report, row, mode, ch, dual) + [""]
+    else:
+        lines = ["# ES-5 gate jack %d %s" % (jack, mode), ""] + _es5_lines(report, rows[0], mode, 1, dual)
     with open(os.path.join(out_dir, mode + ".md"), "w") as f:
         f.write("\n".join(lines) + "\n")
-    if table and not row["dryRun"] and row["verdict"] in ("PASS", "FAIL") and row["highV"] is not None:
-        merge_survey_table(table, row)
-    return row
+    for row in rows:
+        if table and not row["dryRun"] and row["verdict"] in ("PASS", "FAIL") and row["highV"] is not None:
+            merge_survey_table(table, row)
+    return rows if dual else rows[0]
 
 
 def merge_survey_table(table, row):

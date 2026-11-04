@@ -52,6 +52,8 @@ def parse_args(argv):
     p.add_argument("--check-trim", action="store_true", help="with --survey, check the owner trim against nominal -5/0/+5 V")
     p.add_argument("--survey-table", help="merge survey, trim-check or ES-5 rows into PATH.md and PATH.json outside the repo")
     p.add_argument("--ch2", action="store_true", help="CH2 is patched to ES-8 out 2")
+    p.add_argument("--ch2-es5", type=int, choices=range(1, 9), metavar="M",
+                   help="with --es5-map or --es5-gates, CH2 is on ES-5 gate jack M (--es5-gates: M = N+1)")
     p.add_argument("--loopback", action="store_true",
                    help="ES-8 out 2 is patched into ES-8 in 1 (M4: the loopback group; the inputs need the microphone "
                         "permission of the terminal that runs rb_hil)")
@@ -66,6 +68,12 @@ def parse_args(argv):
     if args.es5_map is not None or args.es5_gates is not None:
         if (args.es5_map is not None and args.es5_gates is not None) or args.ch2 or args.case is not None or args.survey is not None:
             p.error("--es5-map and --es5-gates cannot be combined with each other, --ch2, --case or --survey")
+        if args.ch2_es5 is not None:
+            why = hil_cases.es5_ch2_jack_ok("map" if args.es5_map else "gates", es5_jack(args), args.ch2_es5)
+            if why:
+                p.error("--ch2-es5: " + why)
+    elif args.ch2_es5 is not None:
+        p.error("--ch2-es5 requires --es5-map or --es5-gates")
     if args.survey is not None and (args.ch2 or args.case is not None):
         p.error("--survey cannot be combined with --ch2 or --case")
     if args.check_trim and args.survey is None:
@@ -77,6 +85,16 @@ def parse_args(argv):
 
 def es5_jack(args):
     return getattr(args, "es5_map", None) or getattr(args, "es5_gates", None)
+
+
+def es5_jack2(args):
+    """CH2's ES-5 gate jack (second probe), or None."""
+    return getattr(args, "ch2_es5", None) if es5_jack(args) else None
+
+
+def scope_channels(args):
+    """The channels with a probe: CH2 for ES-8 out 2 (--ch2) or for a second ES-5 jack (--ch2-es5)."""
+    return [1, 2] if args.ch2 or es5_jack2(args) else [1]
 
 
 def default_out():
@@ -145,8 +163,9 @@ def describe(check, ctx):
     if k == "dc":
         s, o = check["scale"], check["offset"]
         if check.get("es5_high"):
-            return ["%s at %s: %s, %s: record high, require >= %.3g V timing minimum" % (
-                check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE, hm.ES5_MIN_HIGH_V)]
+            return ["%s at %s: %s, %s: record high, require >= %.3g V timing minimum%s" % (
+                check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE, hm.ES5_MIN_HIGH_V,
+                " (ES-5 gate jack %d)" % check["es5_sanity"] if check.get("es5_sanity") else "")]
         extra = " (probe guard)" if check.get("probe_guard") else ""
         expected = hm.evaluate(check, None, ctx)
         return ["%s at %s: %s, %s: expect %.4f V +- %.4f%s" % (check["id"], check["at"], _chan(check["ch"], s, o), DC_MODE,
@@ -160,6 +179,11 @@ def describe(check, ctx):
         return ["%s: fit over %d points at %s, slope %.3f +- %.0f %%, residual <= %.4f V" % (
             check["id"], len(check["points"]), _chan(check["ch"], check["scale"], check["offset"]), check["slope"],
             hm.TOL_LIN_SLOPE * 100 * tk, hm.tol_lin_residual(check["scale"], tk))]
+    if k == "capture" and check.get("capture_of"):
+        out = ["%s: CH%d on ES-5 gate jack %d from %s's acquisition (not armed separately)" % (
+            check["id"], check["ch"], check["probe_jack"], check["capture_of"])]
+        out += ["    %s" % json.dumps(ev) for ev in check["eval"]]
+        return out
     if k == "capture":
         t = check["trigger"]
         out = ["%s arm %s read %s: capture %s position %g s, trigger %s %s %.3g V%s, %s" % (
@@ -167,9 +191,12 @@ def describe(check, ctx):
             t["level"], ", free running" if check["free_running"] else "", _chan(check["ch"], check["scale"], check["offset"]))]
         if check.get("force_trigger"):
             out.append("    force trigger while gates are low; count the whole slot, including silence")
+        if check.get("probe_jack"):
+            out.append("    CH%d on ES-5 gate jack %d" % (check["ch"], check["probe_jack"]))
         if "points" in check:
-            out.append("    %d-point %s capture; midpoint threshold, 10 %% swing hysteresis and vertical window derived after sanity" % (
-                check["points"], "NORM" if check["points"] == hm.POINTS else "RAW"))
+            out.append("    %d-point %s capture%s; midpoint threshold, 10 %% swing hysteresis and vertical window derived after sanity" % (
+                check["points"], "NORM" if check["points"] == hm.POINTS else "RAW",
+                " per channel, CH1 and CH2 in one acquisition" if len(check["channels"]) > 1 else ""))
         for ev in check["eval"]:
             out.append("    %s" % json.dumps(ev))
         return out
@@ -194,12 +221,16 @@ def base_report(args, out):
             "scope": {"idn": None, "probe": {"1": None, "2": None}},
             "options": {"ch2": args.ch2, "case": args.case, "tolScale": args.tol_scale, "dryRun": bool(args.dry_run),
                         "survey": getattr(args, "survey", None), "checkTrim": getattr(args, "check_trim", False),
-                        "es5Map": getattr(args, "es5_map", None), "es5Gates": getattr(args, "es5_gates", None)},
+                        "es5Map": getattr(args, "es5_map", None), "es5Gates": getattr(args, "es5_gates", None),
+                        "ch2Es5": es5_jack2(args)},
             "transfers": {}, "summary": {}, "cases": [], "limitations": []}
     if es5_jack(args):
         report["es5"] = {"jack": es5_jack(args), "channel": 1, "es8Probe": "omitted", "es8Transfer": "omitted",
                          "timingPolicy": hil_cases.ES5_TIMING_POLICY, "markRelativeLatencyVerdict": False,
                          "minimumHighV": hm.ES5_MIN_HIGH_V, "waveformPoints": hm.ES5_POINTS, "levels": None}
+        if es5_jack2(args):
+            report["es5"].update(jack2=es5_jack2(args), channel2=2, levelsCh2=None,
+                                 waveformPointsDual=hm.ES5_POINTS_DUAL)
     return report
 
 
@@ -228,7 +259,8 @@ def dry_run(args, cases, out):
                            for ch in ([1, 2] if args.ch2 else [1])}
     if es5_jack(args):
         report["transfers"] = {}
-        print("dry-run: no scope; CH1 on ES-5 gate jack %d. ES-8 probe and transfer omitted." % es5_jack(args))
+        print("dry-run: no scope; CH1 on ES-5 gate jack %d%s. ES-8 probe and transfer omitted." % (
+            es5_jack(args), ", CH2 on ES-5 gate jack %d" % es5_jack2(args) if es5_jack2(args) else ""))
     else:
         print("dry-run: no scope; using identity transfer g = 1, b = 0 V on each used channel")
     ctx = {"tol_scale": args.tol_scale, "rate": args.rate, "buffer": args.block, "transfers": report["transfers"]}
@@ -266,6 +298,8 @@ def dry_run(args, cases, out):
             report["cases"][-1]["outputTrim"] = output_trim(case, cfg)
         if case.get("notes"):
             report["cases"][-1]["notes"] = case["notes"]
+        if case.get("es5_jack2"):
+            report["cases"][-1]["es5Jack2"] = case["es5_jack2"]
     report["finished"] = now_iso()
     jpath, mpath = hil_report.write(out, report)
     if getattr(args, "survey", None):
@@ -405,6 +439,7 @@ class CaseRunner:
         self.first_ready = None
         self.transfers = {}
         self.es5_levels = None
+        self.es5_levels_ch2 = None
 
     def _timeout_s(self, case):
         return case_timeout_s(case, len(self.foreign.get(case["name"], [])))
@@ -461,7 +496,7 @@ class CaseRunner:
         """Every check that reads at `label`: capture reads, then DC readings, then capture arms."""
         settle = case.get("settle_s", 0.0)
         for k in case["checks"]:
-            if k["kind"] == "capture" and k["read"] == label:
+            if k["kind"] == "capture" and k["read"] == label and not k.get("capture_of"):
                 self._capture(k, mark_ev, st)
         for k in case["checks"]:
             for l, ch, s, o in reading_points(k):
@@ -482,7 +517,9 @@ class CaseRunner:
             if l == label:
                 self._read(case, l, ch, s, o, settle)
         for k in case["checks"]:
-            if k["kind"] == "capture" and k["arm"] == label:
+            if k["kind"] == "capture" and k["arm"] == label and not k.get("capture_of"):
+                if es5_jack2(self.args) and 2 not in k["channels"]:
+                    self.scope.hide(2)  # Full RAW depth (12000 points) needs CH2 off.
                 for ch in k["channels"]:
                     s, o = (k.get("ch_settings") or {}).get(str(ch), (k["scale"], k["offset"]))
                     self.scope.channel(ch, s, o)
@@ -513,12 +550,16 @@ class CaseRunner:
         if case.get("es5_jack") and case["name"] != "es5-sanity":
             if self.es5_levels is None:
                 raise Fatal("ES-5 gate jack %d: measured sanity levels required before timing" % case["es5_jack"])
-            case = hil_cases.es5_with_levels(case, self.es5_levels)
+            if case.get("es5_jack2") and self.es5_levels_ch2 is None:
+                raise Fatal("ES-5 gate jack %d (CH2): measured sanity levels required before timing" % case["es5_jack2"])
+            case = hil_cases.es5_with_levels(case, self.es5_levels, self.es5_levels_ch2)
         t_start = time.monotonic()
         res = {"name": case["name"], "group": case["group"], "status": "error", "reason": "", "durationS": 0.0,
                "rbHil": {}, "checks": []}
         if case.get("notes"):
             res["notes"] = case["notes"]
+        if case.get("es5_jack2"):
+            res["es5Jack2"] = case["es5_jack2"]
         if "ch2" in case["needs"] and not self.args.ch2:
             res.update(status="skip", reason="needs --ch2")
             return res
@@ -531,7 +572,7 @@ class CaseRunner:
         path = write_case_file(case, cdir)
         for name, stt in sorted(case["scope"].items()):
             self.scope.channel(int(name[2:]), stt["scale"], stt["offset"])
-        if not self.args.ch2:
+        if 2 not in scope_channels(self.args):
             self.scope.hide(2)
         host = self.host_factory()
         host.start(path, hil_host.host_env(cdir),
@@ -579,6 +620,13 @@ class CaseRunner:
             except ValueError as e:
                 res.update(status="error", reason="ES-5 gate jack %d sanity: %s" % (case["es5_jack"], e))
                 return res
+            if case.get("es5_jack2"):
+                try:
+                    self.es5_levels_ch2 = hm.es5_levels(vals["high-ch2"], vals["low-ch2"])
+                    res["es5LevelsCh2"] = dict(self.es5_levels_ch2)
+                except ValueError as e:
+                    res.update(status="error", reason="ES-5 gate jack %d (CH2) sanity: %s" % (case["es5_jack2"], e))
+                    return res
         if case["name"] == "check-trim":
             res["outputTrim"] = output_trim(case, cfg)
             for c in res["checks"]:
@@ -672,7 +720,7 @@ class CaseRunner:
         name = case["name"]
         windows = []
         for k in case["checks"]:
-            if k["kind"] == "capture":
+            if k["kind"] == "capture" and not k.get("capture_of"):
                 cap = st["captures"].get(k["id"])
                 if cap and cap.get("arm_ns") is not None and cap.get("read_ns") is not None:
                     windows.append((k["id"], cap["arm_ns"], max(cap["read_ns"], cap.get("end_ns") or 0)))
@@ -693,7 +741,8 @@ class CaseRunner:
             elif kind == "fit":
                 data = {p[0]: self.readings.get(reading_key(name, p[0], k["ch"], k["scale"], k["offset"])) for p in k["points"]}
             elif kind == "capture":
-                data = st["captures"].get(k["id"])
+                cid = k.get("capture_of", k["id"])   # A CH2 sibling reads its parent's acquisition.
+                data = st["captures"].get(cid)
                 if k.get("force_trigger") and data and not data.get("invalid"):
                     spec = k.get("stimulus") or k["eval"][0]["es5_map"]
                     events = [e for e in st["midi"] if spec["first_ms"] <= e["t_ms"] <= spec["last_ms"]]
@@ -702,7 +751,7 @@ class CaseRunner:
                         data["invalid"] = "ES-5 stimulus timing or force trigger missing"
                     else:
                         data["stimulusWindow"] = [events[0]["t_ns"], events[-1]["t_ns"]]
-                if k["id"] in inside:
+                if cid in inside:
                     data = dict(data or {}, invalid="a skip (IO cycle gap) inside the capture window")
             elif kind == "summary":
                 data = {"exit": code, "done": st["done"], "skips_outside": outside}
@@ -720,6 +769,8 @@ class CaseRunner:
                 if case.get("es5_jack") and k["kind"] == "capture":
                     entry["scope"].update(points=k["points"], edgeLevel=k["edge_level"], hysteresis=k["hysteresis"],
                                           triggerLevel=k["trigger"]["level"])
+                    if k.get("probe_jack"):
+                        entry["jack"] = k["probe_jack"]
             if "bounds" in r:
                 entry["bounds"] = r["bounds"]
             if "parts" in r:
@@ -763,6 +814,8 @@ def real_run(args, cases, out, scope=None, host_factory=None):
             report["transfers"] = dict(runner.transfers)
             if es5_jack(args):
                 report["es5"]["levels"] = runner.es5_levels
+                if es5_jack2(args):
+                    report["es5"]["levelsCh2"] = runner.es5_levels_ch2
             print("   %s%s" % (res["status"], (": " + res["reason"]) if res.get("reason") else ""), flush=True)
             if runner.first_ready and report["host"]["rate"] is None:
                 fr = runner.first_ready
@@ -816,7 +869,7 @@ def scope_preflight(scope, args, report):
     Then the channel and trigger settings no case sets (inversion, bandwidth limit, trigger coupling, holdoff, ...)
     are set and read back, so nothing left from earlier use of the scope carries over."""
     import hil_scope
-    channels = [1, 2] if args.ch2 else [1]
+    channels = scope_channels(args)
     for ch in channels:
         p = scope.probe(ch)
         report["scope"]["probe"][str(ch)] = p
@@ -840,9 +893,9 @@ def main(argv=None):
         print("run.py: ES-5 modes require es5Enabled in the owner config; it is false. Enable ES-5 before running.", file=sys.stderr)
         return EXIT_USAGE
     if args.es5_map:
-        cases = hil_cases.es5_map_cases(args.es5_map)
+        cases = hil_cases.es5_map_cases(args.es5_map, es5_jack2(args))
     elif args.es5_gates:
-        cases = hil_cases.es5_gate_cases(args.es5_gates)
+        cases = hil_cases.es5_gate_cases(args.es5_gates, es5_jack2(args))
     else:
         cases = hil_cases.survey_cases(args.survey, check_trim=args.check_trim) if args.survey else hil_cases.all_cases(args.ch2, owner)
     if args.loopback and not args.survey and not es5_jack(args) and owner.get("inputsAllowed") is False:

@@ -28,7 +28,8 @@ struct ParamSlider: View {
           if editing { state.beginGesture(param) } else { state.endGesture(param) }
         }
         .labelsHidden()
-        TextField(title, text: Binding(get: { draft ?? readout.text(state.value(param)) }, set: { draft = $0 }))
+        TextField(title, text: Binding(get: { draft ?? readout.text(state.value(param)) },
+                                       set: { draft = $0 == readout.text(state.value(param)) ? nil : $0 }))
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
           .monospacedDigit()

@@ -38,6 +38,7 @@ struct CvSlotRow: View {
   let slot: Int
   let snapshot: Snapshot
   @State private var slewDraft: String?
+  @State private var draftToken: Int?
   @FocusState private var slewFocused: Bool
 
   private var settings: CvSlot { snapshot.instance.cv.slots[slot - 1] }
@@ -55,7 +56,10 @@ struct CvSlotRow: View {
         }
         .labelsHidden()
         .fixedSize()
-        TextField("Slew", text: Binding(get: { slewDraft ?? String(format: "%g", c.slewMs) }, set: { slewDraft = $0 }),
+        // A text equal to the committed value is no draft: the field editor writes the restored text back after
+        // a refused entry, which would otherwise show the committed value orange (T37).
+        TextField("Slew", text: Binding(get: { slewDraft ?? String(format: "%g", c.slewMs) },
+                                        set: { slewDraft = $0 == String(format: "%g", c.slewMs) ? nil : $0 }),
                   prompt: Text("ms"))
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
@@ -67,7 +71,16 @@ struct CvSlotRow: View {
           .onChange(of: slewFocused) { _, focused in
             if !focused { commitSlew() }
           }
-          .onDisappear { commitSlew() }
+          // A page change flushes the drafts before the switch (ContentView), the editor's close too; leaving
+          // the page by other ways still commits here (T37).
+          .onAppear {
+            if draftToken == nil { draftToken = state.pendingDrafts.register { commitSlew() } }
+          }
+          .onDisappear {
+            commitSlew()
+            if let token = draftToken { state.pendingDrafts.unregister(token) }
+            draftToken = nil
+          }
           .accessibilityLabel("\(Signal.title(signal)) slew")
           .help("Slew in milliseconds, 0–\(Int(CvSlew.maxMs)); 0 steps. Return or leaving the field applies it.")
         Text("ms").foregroundStyle(.secondary)
@@ -78,12 +91,13 @@ struct CvSlotRow: View {
       .labelsHidden()
   }
 
-  /// Return or focus loss: a number within 0–`CvSlew.maxMs` that differs from the slot's slew is sent; anything
-  /// else (empty, units, out of range, unchanged) restores the field.
+  /// Return, focus loss, a page change or the editor's close: a number within 0–`CvSlew.maxMs` is sent (the core
+  /// drops it when it equals the slot's slew; the flush's closure may hold an older snapshot); anything else
+  /// (empty, units, out of range) restores the field.
   private func commitSlew() {
     guard let d = slewDraft else { return }
     slewDraft = nil
-    guard let v = OutputTrimFit.reading(d), (0...CvSlew.maxMs).contains(v), v != settings.slewMs else { return }
+    guard let v = OutputTrimFit.reading(d), (0...CvSlew.maxMs).contains(v) else { return }
     state.setCvSlot(slot: slot, range: nil, slewMs: v)
   }
 }

@@ -190,11 +190,16 @@ import SwiftUI
 /// delegate nor the window's is ours to give it a private one. Cmd-C is performed on any selectable text view inside
 /// this view (read-only selectable text included; copying edits nothing). Every other event passes on untouched, so
 /// the host's shortcuts work when no field of ours is edited.
+///
+/// A mouse-down inside this view that lands outside every text field ends the edit of a field of ours (T37: a click
+/// on an empty part of the editor left the slew draft focused and uncommitted): the window's first responder is
+/// cleared before the click is dispatched, so the field's focus loss applies its draft. The click itself passes on.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
   private var wasInSuperview = false
   private var wasInWindow = false
   private var keyMonitor: Any?
+  private var mouseMonitor: Any?
 
   override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
@@ -222,11 +227,31 @@ final class EditorRootView: NSView {
       guard let self, self.performEditKey(event) else { return event }
       return nil
     }
+    mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+      self?.endEditOnOutsideClick(event)
+      return event
+    }
   }
 
   private func stopKeyMonitor() {
     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     keyMonitor = nil
+    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    mouseMonitor = nil
+  }
+
+  /// Clears the first responder when a field of ours is being edited and `event` hits this view outside any text
+  /// field or text view (a click into another field moves the focus by itself).
+  private func endEditOnOutsideClick(_ event: NSEvent) {
+    guard let window, event.window === window, let text = window.firstResponder as? NSTextView,
+          text.isEditable, text.isDescendant(of: self), let superview else { return }
+    guard let hit = hitTest(superview.convert(event.locationInWindow, from: nil)) else { return }   // not ours
+    var v: NSView? = hit
+    while let view = v, view !== self {
+      if view is NSTextField || view is NSTextView { return }
+      v = view.superview
+    }
+    window.makeFirstResponder(nil)
   }
 
   /// True when `event` was an editing shortcut for a text view of this view and was consumed.

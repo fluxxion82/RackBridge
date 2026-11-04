@@ -216,6 +216,11 @@ final class CalibrationPanelModelTests: XCTestCase {
       snapshot: snapshot(phase: .scout, sweep: SweepStatus(step: 3, of: 12, volts: -2, hz: 65.4, points: [], drift: 0)),
       lastUsed: nil, silentFor: 0)
     XCTAssertEqual(scout.progressLine, "scouting, step 3 of 12, \u{2212}2.00 V, 65.4 Hz")
+    // C22: the fine pass's step 0 still carries the scout's last reading; only the count shows.
+    let fineStart = CalibrationPanelModel(
+      snapshot: snapshot(phase: .fine, sweep: SweepStatus(step: 0, of: 97, volts: 0, hz: 6727.5, points: [], drift: 0)),
+      lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(fineStart.progressLine, "step 0 of 97")
   }
 
   /// The Listen block (picker, lines, meters) shows where it is used; while sweeping and at the result one line

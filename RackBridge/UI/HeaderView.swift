@@ -25,7 +25,7 @@ struct HeaderView: View {
           ForEach(Choices.roles) { Text($0.title).tag($0.id) }
         }
         .fixedSize()
-        .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, or eight automatable CV outputs. The other roles' settings are kept.")
+        .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the ES-8 inputs onto chosen outputs. The other roles' settings are kept.")
       }
       .disabled(!state.editable)
       // M4 fixes (R21): the pill and the page picker on one row, one candidate row per pill line, longest first (the

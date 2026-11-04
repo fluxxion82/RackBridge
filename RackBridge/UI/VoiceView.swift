@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The Voice role: mode, voice count and legato; per voice the pitch and gate ports and the calibration table;
 /// the velocity and mod outputs; the three pitch parameters; the producer's counters.
@@ -102,7 +105,7 @@ struct VoiceView: View {
         Stepper("Bend range: \(Int(state.value(bend))) st",
                 value: Binding(get: { state.value(bend) }, set: { state.setParam(bend, $0) }),
                 in: state.scale(bend).min...state.scale(bend).max, step: 1)
-        Text("Note 60 = 0 V, 1 V per octave (Linear) · active voices \(s.producer.activeVoices) · dropped events \(StatusText.count(s.producer.overflow))")
+        Text("Note 60 = 0 V, 1 V per octave (Linear) · notes sounding \(s.producer.activeVoices) · dropped events \(StatusText.count(s.producer.overflow))")
           .font(.caption)
           .foregroundStyle(s.producer.overflow > 0 ? Color.red : Color.secondary)
       }
@@ -127,6 +130,21 @@ struct TableMenu: View {
   let chosen: String
   let names: [String]
 
+  private static let maxWidth: CGFloat = 220
+
+  /// The menu's pop-up button truncates its title at the end, so the title arrives already shortened in the middle
+  /// (C28). The button's chevron and insets take about 36 pt of the frame.
+  static func shortened(_ title: String) -> String {
+    #if os(macOS)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    return MiddleTruncation.fit(title, maxWidth: Double(maxWidth) - 36) { s in
+      Double((s as NSString).size(withAttributes: [.font: font]).width)
+    }
+    #else
+    return title
+    #endif
+  }
+
   var body: some View {
     let choice = TableChoice.options(names: names, chosen: chosen)
     let current = choice.options.first { $0.id == choice.selected }?.title ?? "Linear"
@@ -138,11 +156,12 @@ struct TableMenu: View {
         .disabled(!o.found)
       }
     } label: {
-      Text(current).lineLimit(1).truncationMode(.middle)
+      Text(Self.shortened(current)).lineLimit(1)
     }
-    // Not fixedSize: a table name may be 64 bytes, wider than the card at 420 pt. Capped and truncated in the
-    // middle (the date or run number at a default name's end stays); the full name is the accessibility value.
-    .frame(maxWidth: 220, alignment: .trailing)
+    // Not fixedSize: a table name may be 64 bytes, wider than the card at 420 pt. Capped and shortened in the
+    // middle (the date or run number at a default name's end stays); the full name is the accessibility value and
+    // the tooltip.
+    .frame(maxWidth: Self.maxWidth, alignment: .trailing)
     .help(current)
     .accessibilityLabel("Table \(voice)")
     .accessibilityValue(current)

@@ -28,15 +28,25 @@ struct ContentView: View {
   @EnvironmentObject var state: RackBridgeState
   @State private var page: EditorPage = .role
 
+  /// The page, switched with the typed drafts applied first.
+  private var pageSwitch: Binding<EditorPage> {
+    Binding(get: { page }, set: { p in
+      if p != page { state.pendingDrafts.flush() }
+      page = p
+    })
+  }
+
   var body: some View {
     VStack(spacing: 0) {
-      HeaderView(page: $page)
+      // Typed drafts are applied before the page changes, while their fields still exist (T37: a slew typed and
+      // left by switching to Ports was lost).
+      HeaderView(page: pageSwitch)
       Divider()
       Group {
         switch page {
         case .role:
           switch state.snapshot?.instance.role {
-          case "voice": VoiceView(page: $page)
+          case "voice": VoiceView(page: pageSwitch)
           case "cv": CvView()
           case "mixer": MixerView()
           default: ClockView()

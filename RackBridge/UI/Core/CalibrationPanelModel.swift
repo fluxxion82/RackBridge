@@ -475,7 +475,9 @@ struct CalibrationPanelModel: Equatable {
 
     if stage == .sweeping, let w = c.sweep {
       let head = c.phase == .scout ? "scouting, step" : "step"
-      progressLine = "\(head) \(w.step) of \(w.of), \(CalibrationText.volts(w.volts)), \(CalibrationText.hz(w.hz))"
+      // Step 0 (a pass that has not measured yet) carries the previous pass's last reading: no volts or hertz then.
+      progressLine = w.step < 1 ? "\(head) 0 of \(w.of)"
+        : "\(head) \(w.step) of \(w.of), \(CalibrationText.volts(w.volts)), \(CalibrationText.hz(w.hz))"
       driftLine = String(format: "drift so far %.1f cents", abs(w.drift))
     } else {
       progressLine = nil

@@ -164,6 +164,7 @@ struct FieldCaption<Content: View>: View {
 /// A number typed into a field: Return or leaving the field sends it; anything that is not a number restores the
 /// field (OutputTrimFit.reading). The core sends nothing when the value does not change.
 struct NumberField: View {
+  @EnvironmentObject var state: RackBridgeState
   let title: String
   /// What VoiceOver says; the title when nil.
   var accessibilityTitle: String? = nil
@@ -171,10 +172,13 @@ struct NumberField: View {
   let width: CGFloat
   let commit: (Double) -> Void
   @State private var draft: String?
+  @State private var draftToken: Int?
   @FocusState private var focused: Bool
 
   var body: some View {
-    TextField(title, text: Binding(get: { draft ?? String(format: "%g", value) }, set: { draft = $0 }), prompt: Text(title))
+    // The committed value's own text is no draft (the field editor writes it back after a refused entry, T37).
+    TextField(title, text: Binding(get: { draft ?? String(format: "%g", value) },
+                                   set: { draft = $0 == String(format: "%g", value) ? nil : $0 }), prompt: Text(title))
       .labelsHidden()
       .textFieldStyle(.roundedBorder)
       .frame(width: width)
@@ -183,7 +187,14 @@ struct NumberField: View {
       .focused($focused)
       .onSubmit { commitDraft() }
       .onChange(of: focused) { _, f in if !f { commitDraft() } }
-      .onDisappear { commitDraft() }
+      .onAppear {
+        if draftToken == nil { draftToken = state.pendingDrafts.register { commitDraft() } }
+      }
+      .onDisappear {
+        commitDraft()
+        if let token = draftToken { state.pendingDrafts.unregister(token) }
+        draftToken = nil
+      }
       .accessibilityLabel(accessibilityTitle ?? title)
   }
 

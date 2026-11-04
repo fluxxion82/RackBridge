@@ -22,6 +22,17 @@
 //   onActivate(false)   A = false (seq_cst)                                -> Suspend
 //   onBlock(offline)    W = true                                           -> Suspend
 //   onBlock(real time)  if A (seq_cst load) and W exchanged true -> false  -> Lift, otherwise None
+//   armAfterStall()     W = true (seq_cst)                                 -> (the caller suspended first)
+//
+// The process watchdog (process_watchdog.h, M4 fixes R19): a host that stops calling process() without a deactivation
+// (Live's device activator on an instrument, a frozen track). Main suspends the slot (setSuspended(id, true)) and
+// then calls armAfterStall(), in that order, so the next real-time block lifts as after an activation. The arm is a
+// seq_cst store and onBlock's exchange is seq_cst: a block whose exchange reads this arm synchronises with it, so
+// main's suspension happens before the block's lift and the lift lands last (a host that calls again runs). A block
+// whose exchange came before the arm either lifted on an older arm (its lift and main's suspension race; whichever
+// lands last, the arm stored after both makes the next block lift) or found nothing (the next block lifts). So a host
+// that calls process() again is never left suspended, and one that does not stays suspended until it does (an older
+// lift that landed last is caught by the watchdog's next stall: the block it came from moved the count).
 //
 // Performing a Lift (caller, render thread): setSuspended(id, false), then if (!active()) setSuspended(id, true).
 // Performing a deactivation (caller, main thread): onActivate(false) (stores A = false), then setSuspended(id, true),
@@ -64,10 +75,13 @@ public:
     }
     // W stays set while inactive, so a block arriving while deactivated does not consume it.
     if (awaitingRealtime_.load(std::memory_order_relaxed) && active_.load(std::memory_order_seq_cst) &&
-        awaitingRealtime_.exchange(false, std::memory_order_relaxed))
+        awaitingRealtime_.exchange(false, std::memory_order_seq_cst))   // seq_cst: armAfterStall()
       return Action::Lift;
     return Action::None;
   }
+
+  // Main thread, after setSuspended(id, true): the next real-time block (while active) lifts (see above).
+  void armAfterStall() noexcept { awaitingRealtime_.store(true, std::memory_order_seq_cst); }
 
   bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_seq_cst); }
 

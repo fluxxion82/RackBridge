@@ -21,6 +21,7 @@
 #include "rackbridge/bridge/calibration_worker.h"
 #include "rackbridge/bridge/calibrator.h"
 #include "rackbridge/bridge/input_trimmer.h"
+#include "rackbridge/bridge/process_watchdog.h"
 #include "rackbridge/bridge/suspension_gate.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
@@ -47,6 +48,11 @@ public:
   void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;   // render
   void OnReset() override;                 // any thread (VST3: setupProcessing, setProcessing(false)): flags a config resend
   void OnActivate(bool active) override;   // main: host (de)activated us -> bridge suspension
+#if defined VST3_API
+  // M4 fixes (R19), diagnostics only: counts the host's calls for the log's host line, then runs iPlug2's (which calls
+  // OnReset on false). Whatever thread the host calls it on.
+  Steinberg::tresult PLUGIN_API setProcessing(Steinberg::TBool state) override;
+#endif
   // VST3: render thread, inside process(); AU: the host's MIDI thread (IPlugAU::DoMIDIEvent). Pushes the event on
   // mMidiRing (the ring's single producer) and nothing else; drops it while the host bypasses us (GetBypassed()).
   void ProcessMidiMsg(const IMidiMsg& msg) override;
@@ -132,6 +138,11 @@ private:
   std::atomic<bool> mEditorOpen{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
   std::atomic<int> mLastCycleOffset{0};   // render writes (relaxed) the last block's cycle offset; the snapshot reads it
+  // M4 fixes (R19): ProcessBlock's real-time and offline block counts (nFrames > 0; relaxed), read by the process
+  // watchdog (OnIdle) and the log's host line, and the host's lifecycle calls, counted for that line (relaxed).
+  std::atomic<uint64_t> mRealtimeBlocks{0};
+  std::atomic<uint64_t> mOfflineBlocks{0};
+  std::atomic<uint32_t> mActivations{0}, mDeactivations{0}, mResets{0}, mProcessingOn{0}, mProcessingOff{0};
 
   // ---- main thread ----
   using SteadyClock = std::chrono::steady_clock;
@@ -159,6 +170,7 @@ private:
   SteadyClock::time_point mLastSnapshotPush{};
   SteadyClock::time_point mLastStatusPoll{};
   SteadyClock::time_point mLastLog{};
+  rackbridge::bridge::ProcessWatchdog mWatchdog;   // M4 fixes (R19): the host stopped calling process() (OnIdle)
 #if defined AU_API
   // The AUv2 editor close (OnMessage, kMsgTagEditorDetached): OpenWindow numbers each open; a queued close carries
   // the number of the open it is for and does nothing once another open began; mCloseQueuedFor is the open whose
@@ -307,6 +319,7 @@ private:
   // OnIdle retries; Stale (a generation change between the reads): the new generation's pass publishes. Always true
   // but for a refused push (Busy, Full).
   bool PushRoutes();
+  std::string HostLine(const char* tag, SteadyClock::time_point now);   // M4 fixes (R19): the snapshots log's host line
   // Main (OnIdle, before the generation is read). The inputs' enable decision (route_commands.h inputsStep): the
   // first route that reads an input, the Device page's switch on, the instance rendering in real time: the
   // microphone's status, then Bridge::setInputsEnabled(true) (a restart: every instance sees the new generation), the

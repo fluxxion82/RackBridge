@@ -75,8 +75,8 @@
 // Bridge::publishRoutes (one SetRoutes on the control ring naming the slot's free bank buffer), only on change and only
 // once that grant is reported and no pass or settings push is owed. The renderer adds a bank's routes to an output only
 // while the bank's revision leases it. A state load's first bank carries resetState. The bank's fades (design §5) need
-// nothing here: a suspended slot (bypass, export, deactivation) holds its routes on the io thread, a calibrating voice's
-// routes are held through the bank's flag, and the trim run holds its input (Bridge::holdInput).
+// nothing here: a suspended slot (bypass, export, deactivation, or a host that stopped calling us) holds its routes on
+// the io thread, a calibrating voice's routes are held through the bank's flag, and the trim run holds its input (Bridge::holdInput).
 //
 // The Cocoa view controller: ARC is off for this file. OpenWindow's alloc/init returns the controller at +1 and
 // CocoaEditorDelegate::CloseWindow only forgets the pointer, so CloseWindow here releases it. CloseWindow is
@@ -449,6 +449,8 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   }
   if (!in.offline)
     mSawRealtime.store(true, std::memory_order_relaxed);
+  // M4 fixes (R19): the count the process watchdog watches (OnIdle), and the log's host line.
+  (in.offline ? mOfflineBlocks : mRealtimeBlocks).fetch_add(1, std::memory_order_relaxed);
 
   // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
   // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
@@ -520,7 +522,8 @@ void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
   // kAudioUnitProperty_BypassEffect (IPlugAU::SetProperty calls SetBypassed; DoMIDIEvent still calls us, the render
   // callback passes through) and the VST3's kIsBypass parameter (ProcessParameterChanges calls SetBypassed before
   // ProcessMidiIn in the same process(); ProcessAudio then passes through. An instrument's controller declares no
-  // bypass parameter, so Live never sends it). Queued, those events would pile up in the ring and replay in the
+  // bypass parameter, so Live never sends it; Live's device activator stops calling process() instead, and OnIdle's
+  // process watchdog suspends us). Queued, those events would pile up in the ring and replay in the
   // first block after the bypass (gate blips, a 64-command block cut, voices stuck once the ring is full): drop them
   // here. The ring itself is never discarded on the lift: the lift block's own events play. GetBypassed() is the
   // plain flag iPlug2's own render paths read on the audio thread; an event queued just before the bypass and not
@@ -534,8 +537,19 @@ void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
 
 void RackBridge::OnReset()
 {
+  mResets.fetch_add(1, std::memory_order_relaxed);   // M4 fixes (R19): the log's host line
   mResetPending.store(true, std::memory_order_release);
 }
+
+#if defined VST3_API
+Steinberg::tresult PLUGIN_API RackBridge::setProcessing(Steinberg::TBool state)
+{
+  // M4 fixes (R19): diagnostics only. Whether Live calls this around its device activator or a freeze is what the
+  // log's host line shows; the suspension does not depend on it (the process watchdog sees the calls stop).
+  (state ? mProcessingOn : mProcessingOff).fetch_add(1, std::memory_order_relaxed);
+  return Plugin::setProcessing(state);
+}
+#endif
 
 void RackBridge::OnActivate(bool active)
 {
@@ -547,6 +561,7 @@ void RackBridge::OnActivate(bool active)
   // store is overwritten by ours.
   // M3: a deactivation ends a calibration run spanning it, reactivated or not. First, before the gate records it: a
   // lift that reads "inactive" and suspends again, and the suspension below, both count after this bump (Task 8).
+  (active ? mActivations : mDeactivations).fetch_add(1, std::memory_order_relaxed);   // M4 fixes (R19): the host line
   if (!active)
     InvalidateCalibration(plugin::cal::kSuspended);
   const bridge::SuspensionGate::Action act = mGate.onActivate(active);
@@ -582,6 +597,24 @@ void RackBridge::OnIdle()
     // A sample-time rewind closed the epoch on the io thread and asked for a restart: do it here (main thread),
     // before reading the generation, so the new generation is handled below in this same tick.
     b.serviceRestart();
+    // M4 fixes (R19): the process watchdog (process_watchdog.h). Live's device activator and a frozen track stop
+    // calling process() without a deactivation, and the io thread would go on rendering our routes from the inputs.
+    // Once the real-time block count has not moved for the timeout, suspend as OnActivate(false) does, in its order:
+    // the calibration's epoch first (Task 8's stamp rule), then the suspension, then the gate's arm (suspend, then arm:
+    // suspension_gate.h), so the next real-time block lifts and a block racing this never leaves us suspended. Once per
+    // stall; before ValidateCalibration and ServiceTrim, so a run ends in this tick. observeAt reads the count, then
+    // the clock: the restart above may have taken half a second, and `now` (read before it) must not stamp a count
+    // read after it. The stall changes no transport state (process_watchdog.h's invariant): mGate stays active.
+    SteadyClock::time_point watchedAt{};
+    if (mWatchdog.observeAt(mRealtimeBlocks, [] { return SteadyClock::now(); },
+                            bridge::ProcessWatchdog::timeout(GetBlockSize(), GetSampleRate()), watchedAt))
+    {
+      InvalidateCalibration(plugin::cal::kSuspended);
+      b.setSuspended(id, true);
+      mGate.armAfterStall();
+      if (mLogSnapshots)
+        appendSnapshotLog(HostLine("stall", watchedAt));
+    }
     // The device opens only for an instance that really renders in real time: auval, the smoke test and an
     // offline export never get here. With RACKBRIDGE_NO_DEVICE the bridge reports an error and opens nothing.
     if (!mHardwareRequested && mSawRealtime.load(std::memory_order_relaxed))
@@ -717,6 +750,9 @@ void RackBridge::OnIdle()
       NSLog(@"RackBridge snapshot %@", [NSString stringWithUTF8String:s.c_str()]);
     }
     appendSnapshotLog(s);
+    // M4 fixes (R19): the host's calls, the watchdog, the bank. A fresh time, not `now` (read before serviceRestart,
+    // which may have taken half a second): the watchdog stamped its last move with a later clock (observeAt).
+    appendSnapshotLog(HostLine("host", SteadyClock::now()));
     // Editor line: the view hierarchy and window geometry as the host left them (main thread only, like OnIdle).
     if (mEditorOpen.load() && mViewController != nullptr)
     {
@@ -729,6 +765,36 @@ void RackBridge::OnIdle()
       }
     }
   }
+}
+
+// M4 fixes (R19): one line for the snapshots log ("host" once a second, "stall" when the watchdog suspends): what the
+// host called (real-time and offline blocks, activations, resets, VST3 setProcessing on/off), the watchdog's view, the
+// slot's suspension and the route bank against the grant (bank generation/revision, the claim revision, the lease the io
+// thread reports, a bank still owed), for "the route stayed silent until its On box was toggled". Main thread.
+std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
+{
+  const uint32_t id = mInstanceId.load();
+  Bridge& b = Bridge::shared();
+  std::string label;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    label = mState.label;
+  }
+  const long long idleMs =
+      (long long) std::chrono::duration_cast<std::chrono::milliseconds>(mWatchdog.idleFor(now)).count();
+  char line[640];
+  std::snprintf(line, sizeof line,
+                "%s id=%u label=\"%s\" rt=%llu off=%llu act=%u deact=%u reset=%u proc=%u/%u idleMs=%lld stalled=%d "
+                "stalls=%u active=%d suspended=%d bank=%u/%u claim=%u lease=%u routesDirty=%d",
+                tag, id, label.c_str(), (unsigned long long) mRealtimeBlocks.load(std::memory_order_relaxed),
+                (unsigned long long) mOfflineBlocks.load(std::memory_order_relaxed),
+                mActivations.load(std::memory_order_relaxed), mDeactivations.load(std::memory_order_relaxed),
+                mResets.load(std::memory_order_relaxed), mProcessingOn.load(std::memory_order_relaxed),
+                mProcessingOff.load(std::memory_order_relaxed), idleMs, mWatchdog.stalled() ? 1 : 0, mWatchdog.stalls(),
+                mGate.active() ? 1 : 0, b.suspended(id) ? 1 : 0,
+                mHavePublishedBank ? mPublishedBank.generation : 0u, mHavePublishedBank ? mPublishedBank.revision : 0u,
+                mClaimRevision, b.leaseRevision(id), mRoutesDirty ? 1 : 0);
+  return line;
 }
 
 // The order on the control ring, for one pass: a SetLease that shrinks the lease to the (signal, port) pairs we keep

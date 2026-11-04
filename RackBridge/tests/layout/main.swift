@@ -1,10 +1,12 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (520 x 420)
 // and minimum (420 x 320) sizes, and tall, to PNGs in the output directory, from the golden snapshot fixtures. Needs
 // AppKit and a window server: run by hand (tests/layout/run_layout.sh), not by check.sh. Look at every PNG: clipped
-// text, a row wider than the page, a control off the edge.
+// text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
+// the Calibrate page's Output trim rows (`trimInteraction`); it prints `FAIL: <what>` and the harness exits non-zero.
 // Usage: layout <output dir> <fixtures dir>
 @MainActor
 func render<V: View>(_ view: V, _ path: String, size: CGSize) {
@@ -69,3 +71,149 @@ MainActor.assumeIsolated {
   }
 }
 print("rendered")
+
+// MARK: - M4 fixes, Task 3: the Output trim rows' readings and the scroll on focus / Return
+
+var failures = 0
+func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
+
+@MainActor func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+@MainActor func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap { descendants($0) } }
+
+/// The page's scroll view (the Form's) and Out `out`'s V+ field ("Out <out> reading at +5 V" in `CalibrateView`).
+/// SwiftUI builds its accessibility tree only for an accessibility client, so the label is not on the `NSTextField`:
+/// the field is the `out`-th of the page's eight "V+" fields from the top (the rows are out 1–8 in order; no other
+/// field on the page has that placeholder).
+@MainActor func findField(out: Int, in host: NSView) -> (NSScrollView, NSTextField)? {
+  guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).first,
+        let doc = scroll.documentView else { return nil }
+  let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "V+" }
+  guard fields.count == 8 else { print("found \(fields.count) V+ fields, not 8"); return nil }
+  let top: (NSTextField) -> CGFloat = { f in
+    let r = f.convert(f.bounds, to: doc)
+    return doc.isFlipped ? r.minY : -r.maxY
+  }
+  return (scroll, fields.sorted { top($0) < top($1) }[out - 1])
+}
+
+/// A titled panel AppKit leaves where it is put (a titled window ordered in is otherwise moved onto a screen).
+final class OffscreenPanel: NSPanel {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// Hosts `CalibrateView` for `st` at 420 x 320 in a non-activating panel off every screen, never made key.
+@MainActor func trimPanel(_ st: RackBridgeState) -> (NSPanel, NSHostingView<AnyView>) {
+  let size = CGSize(width: 420, height: 320)
+  let page = CalibrateView().environmentObject(st).frame(width: size.width, height: size.height)
+  let host = NSHostingView(rootView: AnyView(page))
+  host.frame = NSRect(origin: .zero, size: size)
+  let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  panel.appearance = NSAppearance(named: .darkAqua)
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()   // ordered in (off screen) so its views are live; never key
+  if NSScreen.screens.contains(where: { $0.frame.intersects(panel.frame) }) { fail("the harness panel is on a screen: \(panel.frame)") }
+  host.layoutSubtreeIfNeeded()
+  spin(0.4)
+  return (panel, host)
+}
+
+@MainActor func trimInteraction(_ base: Snapshot) {
+  let defaults = UserDefaults(suiteName: "RackBridgeLayoutHarness")!
+  for out in [3, 6] {
+    for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(out: out, f)) }
+  }
+  let memory = OutputTrimReadings(defaults: defaults)
+  let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
+  // 1. The state, out 6's V+ seeded through the memory, the page at the minimum editor size.
+  let st = RackBridgeState(trimReadingsMemory: memory)
+  let data = try! JSONEncoder().encode(base)
+  st.applySnapshot(data)
+  memory.set(out: 6, .vPlus, "4.94")
+  let (panel, host) = trimPanel(st)
+  // 2. The field shows the stored reading (no field editor needed).
+  guard let (scroll, field) = findField(out: 6, in: host) else {
+    fail("no V+ field for out 6")
+    return
+  }
+  if field.stringValue != "4.94" { fail("out 6 V+ shows \"\(field.stringValue)\", not the stored \"4.94\"") }
+  // 3. The field mid-page.
+  if let doc = scroll.documentView {
+    let r = field.convert(field.bounds, to: doc)
+    let clip = scroll.contentView.bounds
+    let y = r.midY - clip.height / 2   // the clip view's bounds origin is in the document's coordinates either way
+    scroll.contentView.scroll(to: NSPoint(x: clip.minX, y: max(0, min(y, doc.frame.height - clip.height))))
+    scroll.reflectScrolledClipView(scroll.contentView)
+  }
+  spin(0.3)
+  let before = scroll.contentView.bounds.origin.y
+  // 4. Focus without a key window.
+  panel.makeFirstResponder(field)
+  spin(0.1)
+  if panel.isKeyWindow || NSApp.keyWindow != nil { fail("the harness panel became key") }
+  if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === field {
+    // 5. Type one character at the end.
+    let end = NSRange(location: (editor.string as NSString).length, length: 0)
+    editor.setSelectedRange(end)
+    if editor.selectedRange() != end { fail("the field editor's selection is \(editor.selectedRange()), not \(end)") }
+    editor.insertText("1", replacementRange: end)
+    spin(0.1)
+    // 6. Three snapshot pushes that change, 250 ms apart.
+    var published = 0
+    let sink = st.objectWillChange.sink { published += 1 }
+    var snap = base
+    for _ in 0..<3 {
+      snap.inputs.meters[0].volts += 0.25
+      snap.bridge.generation += 1
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      spin(0.25)
+    }
+    sink.cancel()
+    if published < 3 { fail("the snapshot pushes published \(published) times, not at least 3") }
+    // 7. Return.
+    panel.firstResponder?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    spin(0.3)
+    let dy = scroll.contentView.bounds.origin.y - before
+    print(String(format: "trim focus scroll: moved %.1f pt", dy))
+    if abs(dy) > 4 { fail("scroll") }
+    // 8. The typed character reached the stored reading.
+    if memory.pair(out: 6).vPlus != "4.941" { fail("out 6 V+ stored \"\(memory.pair(out: 6).vPlus)\", not \"4.941\"") }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; typing, Return and the scroll are unverified offscreen")
+  }
+  // 9. Another editor on the same store sees an edit at its next push, the snapshot identical.
+  let st2 = RackBridgeState(trimReadingsMemory: OutputTrimReadings(defaults: defaults))
+  st2.applySnapshot(data)   // records
+  let (panel2, host2) = trimPanel(st2)
+  var published2 = 0
+  let sink2 = st2.objectWillChange.sink { published2 += 1 }
+  st.setTrimReading(out: 3, .vPlus, "4.97")
+  st2.applySnapshot(data)
+  spin(0.2)
+  sink2.cancel()
+  if published2 != 1 { fail("the second editor published \(published2) times at an identical push, not once") }
+  if let (_, f3) = findField(out: 3, in: host2) {
+    if f3.stringValue != "4.97" { fail("the second editor's out 3 V+ shows \"\(f3.stringValue)\", not \"4.97\"") }
+  } else {
+    fail("no V+ field for out 3 in the second editor")
+  }
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier != frontBefore { fail("the frontmost application changed") }
+  panel.orderOut(nil)
+  panel2.orderOut(nil)
+  for out in [3, 6] {
+    for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(out: out, f)) }
+  }
+}
+
+MainActor.assumeIsolated {
+  // The Calibrate page with no panel open (the trim rows at their usual place).
+  var entries = load("snapshot-running")
+  entries.instance.role = "voice"
+  entries.instance.voice.voices = 2
+  entries.calibration.voice = nil
+  trimInteraction(entries)
+}
+print("trim interaction checked")
+exit(failures == 0 ? 0 : 1)

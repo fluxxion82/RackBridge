@@ -32,6 +32,13 @@ final class RackBridgeState: ObservableObject {
   private let now: () -> Date
   /// The input the calibration panel last listened on, in the host's UserDefaults (design §6: per user).
   let listenMemory: ListenInputMemory
+  /// The Output trim rows' DMM readings, in the host's UserDefaults (M4 fixes): read and written through on every
+  /// access, never cached here, so two open editors never overwrite each other's readings.
+  let trimReadingsMemory: OutputTrimReadings
+  /// The readings as this editor last saw them at a snapshot push: another editor's edit publishes here at the next
+  /// push, whether or not the snapshot changed (no UserDefaults observer: it would fire for every preference the host
+  /// writes, off main).
+  private var trimView = TrimReadingsView()
   /// The parameters under a drag (between `beginGesture` and `endGesture`).
   private var gestures: Set<Int> = []
   /// Plain values the host reported for a parameter under a drag, after the drag's last write. Ordering decides
@@ -48,7 +55,8 @@ final class RackBridgeState: ObservableObject {
        sendCommand: @escaping @MainActor (Data) -> Void = { _ in },
        requestSnapshot: @escaping @MainActor () -> Void = {},
        now: @escaping () -> Date = Date.init,
-       listenMemory: ListenInputMemory = ListenInputMemory()) {
+       listenMemory: ListenInputMemory = ListenInputMemory(),
+       trimReadingsMemory: OutputTrimReadings = OutputTrimReadings()) {
     self.beginEdit = beginEdit
     self.doEdit = doEdit
     self.endEdit = endEdit
@@ -56,6 +64,7 @@ final class RackBridgeState: ObservableObject {
     self.requestSnapshot = requestSnapshot
     self.now = now
     self.listenMemory = listenMemory
+    self.trimReadingsMemory = trimReadingsMemory
   }
 
   var snapshot: Snapshot? { core.snapshot }
@@ -83,6 +92,8 @@ final class RackBridgeState: ObservableObject {
       d.follow(panel, label: snapshot?.instance.label ?? "", date: now())
       if d != calibrationDrafts { calibrationDrafts = d }   // published only on a change
     }
+    // Another editor's trim reading: published at this push even when the snapshot is identical (a stopped bridge).
+    if trimView.changed(trimReadingsMemory) { objectWillChange.send() }
   }
 
   /// The calibration panel as the current snapshot shows it; nil before the first snapshot.
@@ -174,6 +185,14 @@ final class RackBridgeState: ObservableObject {
     update { $0.applyOutputTrim(out: out, scale: scale, offset: offset, now: now()) }
   }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
+
+  /// The DMM readings typed for ES-8 output `out` (M4 fixes), as stored.
+  func trimReading(out: Int) -> OutputTrimReadings.Pair { trimReadingsMemory.pair(out: out) }
+  /// Stores one reading (an empty text removes it) and republishes when it changed. Apply leaves the readings alone:
+  /// they are the trim's source.
+  func setTrimReading(out: Int, _ field: OutputTrimReadings.Field, _ text: String) {
+    if trimReadingsMemory.set(out: out, field, text) { objectWillChange.send() }
+  }
 
   func openCalibration(voice: Int) { update { $0.openCalibration(voice: voice, now: now()) } }
   /// Remembers the input (the next panel starts there), then sends it.

@@ -72,9 +72,11 @@ struct HeaderView: View {
   /// The field shows the effective label: the track name while the label follows the track, the pinned text
   /// otherwise. A draft being typed always wins; typed text pins a label, and clearing the field and committing
   /// hands it back to the track name.
+  /// Text equal to the shown label is no draft: the field editor writes its text back after the focus loss (after
+  /// the commit), which would otherwise leave a stale draft on screen while the label follows a renamed track.
   private var labelText: Binding<String> {
     Binding(get: { state.labelDraft ?? (state.snapshot?.instance.label ?? "") },
-            set: { state.labelDraft = $0 })
+            set: { state.labelDraft = $0 == (state.snapshot?.instance.label ?? "") ? nil : $0 })
   }
 }
 

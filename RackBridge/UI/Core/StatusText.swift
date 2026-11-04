@@ -46,22 +46,32 @@ enum StatusText {
     }
   }
 
-  /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line and
-  /// keeps `statusLine` as its tooltip. The last is the state alone ("Running"). No duplicates, order kept (the view
-  /// identifies them by text): an error without a message is just ["Error"].
+  /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line
+  /// (the last one wraps onto two lines when none does) and keeps `statusLine` as its tooltip. The last is the state
+  /// alone ("Running"), except for a stopped, lost or failed bridge with a reason: that one is only the full line, so
+  /// the reason is never hidden. No duplicates, order kept (the view identifies them by text): an error without a
+  /// message is just ["Error"].
   static func pillLines(_ b: BridgeStatus) -> [String] {
     let full = statusLine(b)
     let candidates: [String]
     switch b.state {
     case .running:
       candidates = [full, "Running · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames", "Running · \(b.bufferFrames) frames", "Running"]
-    case .stopped: candidates = [full, "Stopped"]
-    case .lost: candidates = [full, "Device lost"]
-    case .error: candidates = [full, "Error"]
+    case .stopped: candidates = b.error.isEmpty ? [full, "Stopped"] : [full]
+    case .lost: candidates = b.error.isEmpty ? [full, "Device lost"] : [full]
+    case .error: candidates = b.error.isEmpty ? [full, "Error"] : [full]
     case .unknown: candidates = [full]
     }
     var seen = Set<String>()
     return candidates.filter { seen.insert($0).inserted }
+  }
+
+  /// The lines the header tries with the pill beside the page picker, one row each, longest first; when none fits,
+  /// the picker comes first and the pill (`pillLines`) goes under it. The state word alone is never one of them: the
+  /// stacked layout's full line says more.
+  static func pillRowLines(_ b: BridgeStatus) -> [String] {
+    let lines = pillLines(b)
+    return lines.count > 1 ? Array(lines.dropLast()) : lines
   }
 
   /// The clock section's read-only line: "trim 0.0 ms · 512 frames at 44.1 kHz".

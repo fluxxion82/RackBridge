@@ -28,13 +28,16 @@ struct HeaderView: View {
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, or eight automatable CV outputs. The other roles' settings are kept.")
       }
       .disabled(!state.editable)
-      // M4 fixes (R21): the pill and the page picker on one row while the pill can show a useful line ("Running ·
-      // 512 frames", or the state word); otherwise the picker first and the full pill under it.
+      // M4 fixes (R21): the pill and the page picker on one row, one candidate row per pill line, longest first (the
+      // full line on a wide editor, "Running · 512 frames" at the default size); when none fits, the picker first and
+      // the pill under it (its longest line that fits; a bridge's error or stop reason wraps onto two lines there).
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) {
-          StatusPill(lines: shortLines).fixedSize()
-          Spacer(minLength: 4)
-          pagePicker(role: role)
+        ForEach(rowLines, id: \.self) { line in
+          HStack(spacing: 8) {
+            StatusPill(lines: line.map { [$0] }).fixedSize()
+            Spacer(minLength: 4)
+            pagePicker(role: role)
+          }
         }
         VStack(alignment: .leading, spacing: 6) {
           pagePicker(role: role)
@@ -59,12 +62,11 @@ struct HeaderView: View {
     .layoutPriority(1)
   }
 
-  /// The one line the pill shows beside the picker: "Running · 1024 frames", or the state word for a stopped, lost
-  /// or failed bridge (nil while waiting for the plug-in or showing a decode error: the pill's own text).
-  private var shortLines: [String]? {
-    guard state.decodeError == nil, let b = state.snapshot?.bridge else { return nil }
-    let lines = StatusText.pillLines(b)
-    return [lines[min(2, lines.count - 1)]]
+  /// The lines tried beside the picker, one row each (`StatusText.pillRowLines`); [nil] while waiting for the plug-in
+  /// or showing a decode error: one row with the pill's own text.
+  private var rowLines: [String?] {
+    guard state.decodeError == nil, let b = state.snapshot?.bridge else { return [nil] }
+    return StatusText.pillRowLines(b)
   }
 
   /// The field shows the effective label: the track name while the label follows the track, the pinned text
@@ -76,8 +78,9 @@ struct HeaderView: View {
   }
 }
 
-/// The bridge's state on one line: green while running, red for an error or a lost device, grey otherwise.
-/// `lines`: the candidates to show (nil: all of `StatusText.pillLines`); the tooltip is always the full line.
+/// The bridge's state on one line (two when no candidate fits): green while running, red for an error or a lost
+/// device, grey otherwise. `lines`: the candidates to show (nil: all of `StatusText.pillLines`); the tooltip is always
+/// the full line.
 struct StatusPill: View {
   @EnvironmentObject var state: RackBridgeState
   var lines: [String]? = nil
@@ -100,11 +103,16 @@ struct StatusPill: View {
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: true)
         } else {
-          // M4 fixes (R21): the longest line that fits on one line ("Running · 44.1 kHz · 1024 frames" at the default
-          // size, "Running" at the minimum); the full line is the tooltip.
+          // M4 fixes (R21): the longest line that fits on one line; when none does, the last wraps onto two lines (a
+          // stopped, lost or failed bridge's only line is the full one, with its reason). The full line is the tooltip.
           let all = b.map(StatusText.pillLines) ?? ["Waiting for the plug-in…"]
+          let candidates = lines ?? all
           ViewThatFits(in: .horizontal) {
-            ForEach(lines ?? all, id: \.self) { Text($0).lineLimit(1) }
+            ForEach(candidates, id: \.self) { Text($0).lineLimit(1) }
+            Text(candidates.last ?? "")
+              .lineLimit(2)
+              .truncationMode(.middle)
+              .fixedSize(horizontal: false, vertical: true)
           }
           .help(all.first ?? "")
         }

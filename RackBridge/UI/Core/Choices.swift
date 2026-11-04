@@ -37,11 +37,12 @@ enum CvVolts {
     }
   }
 
-  /// "+2.50 V", "0.00 V", "-5.00 V".
-  static func text(_ v: Double) -> String {
-    let r = (v * 100).rounded() / 100
-    if r == 0 { return "0.00 V" }
-    return String(format: "%+.2f V", r)
+  /// "+2.50 V", "0.00 V", "-5.00 V"; with three decimals "+2.505 V".
+  static func text(_ v: Double, decimals: Int = 2) -> String {
+    let scale = pow(10, Double(decimals))
+    let r = (v * scale).rounded() / scale
+    if r == 0 { return String(format: "%.*f V", decimals, 0.0) }
+    return String(format: "%+.*f V", decimals, r)
   }
 }
 

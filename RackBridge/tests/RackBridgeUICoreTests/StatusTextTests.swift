@@ -41,18 +41,47 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.pillLines(b), ["Running · Clarett 8Pre · 44.1 kHz · 1024 frames",
                                              "Running · 44.1 kHz · 1024 frames", "Running · 1024 frames", "Running"])
     b.state = .error
-    b.error = "another RackBridge bridge owns the hardware"
-    XCTAssertEqual(StatusText.pillLines(b), ["Error · another RackBridge bridge owns the hardware", "Error"])
-    b.state = .stopped
-    XCTAssertEqual(StatusText.pillLines(b).last, "Stopped")
-    b.state = .lost
-    XCTAssertEqual(StatusText.pillLines(b).last, "Device lost")
-    b.state = .error
     b.error = ""
     XCTAssertEqual(StatusText.pillLines(b), ["Error"], "no duplicate candidate (the view identifies them by text)")
     b.state = .stopped
     b.device = ""
     XCTAssertEqual(StatusText.pillLines(b), ["Stopped · no device", "Stopped"])
+    b.state = .lost
+    XCTAssertEqual(StatusText.pillLines(b), ["Device lost · no device", "Device lost"])
+  }
+
+  /// Review of 2c269ec, finding 1: a stopped, lost or failed bridge with a reason never shortens to the state word.
+  func testPillLinesKeepTheBridgesReason() {
+    var b = BridgeStatus()
+    b.device = "Clarett 8Pre"
+    b.error = "another RackBridge bridge owns the hardware"
+    b.state = .error
+    XCTAssertEqual(StatusText.pillLines(b), ["Error · another RackBridge bridge owns the hardware"])
+    b.state = .stopped
+    XCTAssertEqual(StatusText.pillLines(b), ["Stopped · another RackBridge bridge owns the hardware"])
+    b.state = .lost
+    XCTAssertEqual(StatusText.pillLines(b), ["Device lost · another RackBridge bridge owns the hardware"])
+  }
+
+  /// The header tries one row (pill beside the page picker) per line, longest first; the bare state word is never
+  /// one of them (the stacked layout shows the full line under the picker instead).
+  func testPillRowLines() {
+    var b = BridgeStatus()
+    b.state = .running
+    b.device = "Clarett 8Pre"
+    b.sampleRate = 44100
+    b.bufferFrames = 512
+    XCTAssertEqual(StatusText.pillRowLines(b), ["Running · Clarett 8Pre · 44.1 kHz · 512 frames",
+                                                "Running · 44.1 kHz · 512 frames", "Running · 512 frames"])
+    b.state = .stopped
+    XCTAssertEqual(StatusText.pillRowLines(b), ["Stopped · Clarett 8Pre"])
+    b.error = "device 'Clarett' not found"
+    b.state = .error
+    XCTAssertEqual(StatusText.pillRowLines(b), ["Error · device 'Clarett' not found"])
+    b.error = ""
+    XCTAssertEqual(StatusText.pillRowLines(b), ["Error"])
+    b.state = .unknown
+    XCTAssertEqual(StatusText.pillRowLines(b), ["Unknown state"])
   }
 
   func testStatusLines() {

@@ -4,7 +4,8 @@ import SwiftUI
 /// outside a drag (the readout, the stepper, the keyboard, accessibility) is a gesture of its own
 /// (`RackBridgeState.setParam`). Exact values (M4 fixes): type a value into the readout (its unit optional; Return or
 /// leaving the field applies it, text that is not a number restores it), click the stepper for one step, or press
-/// ↑ / ↓ in the readout (Shift: ten steps). `ParamReadout` (UI/Core) holds the text and the parsing.
+/// ↑ / ↓ in the readout (Shift: ten steps; held, they repeat). A step while typing steps from the typed value.
+/// `ParamReadout` and `ParamDraft` (UI/Core) hold the text, the parsing and the draft's rules.
 struct ParamSlider: View {
   @EnvironmentObject var state: RackBridgeState
   let param: Int
@@ -32,11 +33,11 @@ struct ParamSlider: View {
           .focused($focused)
           .onSubmit { commit() }
           .onChange(of: focused) { _, f in if !f { commit() } }
-          .onKeyPress(.upArrow, phases: .down) { press in
+          .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in   // held: repeats
             step(press.modifiers.contains(.shift) ? 10 : 1)
             return .handled
           }
-          .onKeyPress(.downArrow, phases: .down) { press in
+          .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
             step(press.modifiers.contains(.shift) ? -10 : -1)
             return .handled
           }
@@ -55,15 +56,17 @@ struct ParamSlider: View {
     }
   }
 
-  /// One step from the shown value; a draft being typed is dropped.
+  /// One step from the typed value when there is one (applied with the step, one gesture), else from the shown one.
   private func step(_ n: Int) {
+    let v = ParamDraft.stepped(draft, shown: state.value(param), by: n, readout: readout, scale: state.scale(param))
     draft = nil
-    state.setParam(param, state.scale(param).stepped(state.value(param), by: n))
+    state.setParam(param, v)
   }
 
   private func commit() {
-    guard let d = draft else { return }
+    guard draft != nil else { return }
+    let v = ParamDraft.committed(draft, readout: readout)
     draft = nil
-    if let v = readout.parse(d) { state.setParam(param, v) }
+    if let v { state.setParam(param, v) }
   }
 }

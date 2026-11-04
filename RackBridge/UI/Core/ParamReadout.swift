@@ -13,10 +13,28 @@ struct ParamReadout {
   /// kParamFine: "+12 ct".
   static let fine = ParamReadout(text: { String(format: "%+.0f ct", $0) },
                                  parse: { ParamEntry.number($0, unit: "ct") })
-  /// A CV slot (kParamCv1 + i, 0–100 %): shown and typed in volts of the slot's range.
+  /// A CV slot (kParamCv1 + i, 0–100 %): shown and typed in volts of the slot's range. One step (0.1 %) is a
+  /// thousandth of the span: 0.005 V on 0–5 V shows three decimals, so every step changes the readout; the 10 V and
+  /// 20 V spans show two.
   static func cv(range: String) -> ParamReadout {
-    ParamReadout(text: { CvVolts.text(CvVolts.volts(percent: $0, range: range)) },
-                 parse: { ParamEntry.number($0, unit: "V").map { CvVolts.percent(volts: $0, range: range) } })
+    let decimals = ["pm5", "0to10", "pm10"].contains(range) ? 2 : 3   // anything else is 0–5 V (as volts(percent:))
+    return ParamReadout(text: { CvVolts.text(CvVolts.volts(percent: $0, range: range), decimals: decimals) },
+                        parse: { ParamEntry.number($0, unit: "V").map { CvVolts.percent(volts: $0, range: range) } })
+  }
+}
+
+/// The readout field's typed text (nil: nothing typed; the field shows the value). Review of 2c269ec: Return,
+/// leaving the field and the editor closing send `committed`; ↑ / ↓ and the stepper send `stepped`, which steps from
+/// the typed value, so the typed text is applied rather than thrown away.
+enum ParamDraft {
+  /// The plain value to send: the draft parsed, nil for no draft or text that is not a number (the field restores).
+  static func committed(_ draft: String?, readout: ParamReadout) -> Double? {
+    draft.flatMap(readout.parse)
+  }
+
+  /// `n` steps from the typed value when it parses, otherwise from the shown one.
+  static func stepped(_ draft: String?, shown: Double, by n: Int, readout: ParamReadout, scale: ParamScale) -> Double {
+    scale.stepped(committed(draft, readout: readout) ?? shown, by: n)
   }
 }
 

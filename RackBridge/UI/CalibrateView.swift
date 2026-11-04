@@ -23,13 +23,25 @@ struct CalibrateView: View {
         // No panel: a way to open one here, so Close (or leaving the page) is not a trip back to the Voice page.
         Section {
           ForEach(entries) { e in
-            LabeledContent(e.title) {
-              CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
-            }
-            if let caption = e.button.caption {
-              Text("Calibrate voice \(e.voice): \(caption)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // M4 fixes (R21): one row per voice (its caption inside it), the button beside the label while both fit,
+            // under it otherwise (at 420 pt the label ran into the button).
+            VStack(alignment: .leading, spacing: 4) {
+              ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                  Text(e.title).lineLimit(1).fixedSize()
+                  Spacer(minLength: 8)
+                  CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(e.title)
+                  CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
+                }
+              }
+              if let caption = e.button.caption {
+                Text("Calibrate voice \(e.voice): \(caption)")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
             }
           }
         } header: {

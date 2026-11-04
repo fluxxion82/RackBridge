@@ -74,7 +74,7 @@ struct CvSlotRow: View {
       }
     }
     PortErrorLine(signal: signal, snapshot: snapshot)
-    ParamSlider(param: param, title: Signal.title(signal)) { CvVolts.text(CvVolts.volts(percent: $0, range: c.range)) }
+    ParamSlider(param: param, title: Signal.title(signal), readout: .cv(range: c.range))
       .labelsHidden()
   }
 

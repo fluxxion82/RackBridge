@@ -42,8 +42,12 @@ MainActor.assumeIsolated {
                                                 quantize: false, on: true, amount: 2, offset: -10, slewMs: 10000)]
   mixer.portErrors["mix7"] = "ES-5 data"
   let denied = load("snapshot-routes")
+  // M4 fixes (R21): the Calibrate page with no panel open shows "Calibrate a voice" (one row per active voice).
+  var entries = voice
+  entries.calibration.voice = nil
   let pages: [(String, Snapshot, Int)] = [("voice", voice, 0), ("cv", cv, 0), ("mixer", mixer, 0), ("device", voice, 1),
-                                          ("device-denied", denied, 1), ("calibrate", voice, 2), ("calibrate-refused", denied, 2)]
+                                          ("device-denied", denied, 1), ("calibrate", voice, 2), ("calibrate-refused", denied, 2),
+                                          ("calibrate-entries", entries, 2)]
   for (name, snap, kind) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))

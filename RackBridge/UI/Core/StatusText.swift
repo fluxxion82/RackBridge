@@ -46,6 +46,24 @@ enum StatusText {
     }
   }
 
+  /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line and
+  /// keeps `statusLine` as its tooltip. The last is the state alone ("Running"). No duplicates, order kept (the view
+  /// identifies them by text): an error without a message is just ["Error"].
+  static func pillLines(_ b: BridgeStatus) -> [String] {
+    let full = statusLine(b)
+    let candidates: [String]
+    switch b.state {
+    case .running:
+      candidates = [full, "Running · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames", "Running · \(b.bufferFrames) frames", "Running"]
+    case .stopped: candidates = [full, "Stopped"]
+    case .lost: candidates = [full, "Device lost"]
+    case .error: candidates = [full, "Error"]
+    case .unknown: candidates = [full]
+    }
+    var seen = Set<String>()
+    return candidates.filter { seen.insert($0).inserted }
+  }
+
   /// The clock section's read-only line: "trim 0.0 ms · 512 frames at 44.1 kHz".
   static func timingLine(trimMs: Double, bridge b: BridgeStatus) -> String {
     let t = "trim \(trim(trimMs))"

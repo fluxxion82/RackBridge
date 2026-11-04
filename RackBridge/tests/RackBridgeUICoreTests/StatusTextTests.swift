@@ -32,6 +32,29 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.trim(-0.3), "-0.3 ms")
   }
 
+  func testPillLinesEndWithTheStateAndStartWithTheFullLine() {
+    var b = BridgeStatus()
+    b.state = .running
+    b.device = "Clarett 8Pre"
+    b.sampleRate = 44100
+    b.bufferFrames = 1024
+    XCTAssertEqual(StatusText.pillLines(b), ["Running · Clarett 8Pre · 44.1 kHz · 1024 frames",
+                                             "Running · 44.1 kHz · 1024 frames", "Running · 1024 frames", "Running"])
+    b.state = .error
+    b.error = "another RackBridge bridge owns the hardware"
+    XCTAssertEqual(StatusText.pillLines(b), ["Error · another RackBridge bridge owns the hardware", "Error"])
+    b.state = .stopped
+    XCTAssertEqual(StatusText.pillLines(b).last, "Stopped")
+    b.state = .lost
+    XCTAssertEqual(StatusText.pillLines(b).last, "Device lost")
+    b.state = .error
+    b.error = ""
+    XCTAssertEqual(StatusText.pillLines(b), ["Error"], "no duplicate candidate (the view identifies them by text)")
+    b.state = .stopped
+    b.device = ""
+    XCTAssertEqual(StatusText.pillLines(b), ["Stopped · no device", "Stopped"])
+  }
+
   func testStatusLines() {
     var b = BridgeStatus()
     b.state = .running

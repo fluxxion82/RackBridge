@@ -28,16 +28,18 @@ struct HeaderView: View {
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, or eight automatable CV outputs. The other roles' settings are kept.")
       }
       .disabled(!state.editable)
-      HStack(spacing: 8) {
-        StatusPill()
-        Spacer(minLength: 4)
-        Picker("Page", selection: $page) {
-          ForEach(EditorPage.allCases) { Text($0.title(role: role)).tag($0) }
+      // M4 fixes (R21): the pill and the page picker on one row while the pill can show a useful line ("Running ·
+      // 512 frames", or the state word); otherwise the picker first and the full pill under it.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          StatusPill(lines: shortLines).fixedSize()
+          Spacer(minLength: 4)
+          pagePicker(role: role)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-        .layoutPriority(1)
+        VStack(alignment: .leading, spacing: 6) {
+          pagePicker(role: role)
+          StatusPill()
+        }
       }
       NoticeList()
     }
@@ -45,6 +47,24 @@ struct HeaderView: View {
     .onChange(of: labelFocused) { _, focused in
       if !focused { state.commitLabel() }
     }
+  }
+
+  private func pagePicker(role: String) -> some View {
+    Picker("Page", selection: $page) {
+      ForEach(EditorPage.allCases) { Text($0.title(role: role)).tag($0) }
+    }
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .fixedSize()
+    .layoutPriority(1)
+  }
+
+  /// The one line the pill shows beside the picker: "Running · 1024 frames", or the state word for a stopped, lost
+  /// or failed bridge (nil while waiting for the plug-in or showing a decode error: the pill's own text).
+  private var shortLines: [String]? {
+    guard state.decodeError == nil, let b = state.snapshot?.bridge else { return nil }
+    let lines = StatusText.pillLines(b)
+    return [lines[min(2, lines.count - 1)]]
   }
 
   /// The field shows the effective label: the track name while the label follows the track, the pinned text
@@ -57,8 +77,10 @@ struct HeaderView: View {
 }
 
 /// The bridge's state on one line: green while running, red for an error or a lost device, grey otherwise.
+/// `lines`: the candidates to show (nil: all of `StatusText.pillLines`); the tooltip is always the full line.
 struct StatusPill: View {
   @EnvironmentObject var state: RackBridgeState
+  var lines: [String]? = nil
 
   var body: some View {
     let b = state.snapshot?.bridge
@@ -71,16 +93,28 @@ struct StatusPill: View {
     }
     HStack(spacing: 6) {
       Circle().fill(color).frame(width: 8, height: 8)
-      Text(decodeError.map { "Cannot read the plug-in: \($0)" } ?? b.map(StatusText.statusLine) ?? "Waiting for the plug-in…")
-        .font(.callout)
-        .lineLimit(2)
-        .truncationMode(.middle)
-        .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
-        // Never wider than offered, even if the text reports its one-line width (seen in Live's AU window: the
-        // header grew past the view and was clipped on both sides); whatever does not fit is cut off.
-        .frame(minWidth: 0, alignment: .leading)
-        .clipped()
+      Group {
+        if let e = decodeError {
+          Text("Cannot read the plug-in: \(e)")
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+          // M4 fixes (R21): the longest line that fits on one line ("Running · 44.1 kHz · 1024 frames" at the default
+          // size, "Running" at the minimum); the full line is the tooltip.
+          let all = b.map(StatusText.pillLines) ?? ["Waiting for the plug-in…"]
+          ViewThatFits(in: .horizontal) {
+            ForEach(lines ?? all, id: \.self) { Text($0).lineLimit(1) }
+          }
+          .help(all.first ?? "")
+        }
+      }
+      .font(.callout)
+      .textSelection(.enabled)
+      // Never wider than offered, even if the text reports its one-line width (seen in Live's AU window: the
+      // header grew past the view and was clipped on both sides); whatever does not fit is cut off.
+      .frame(minWidth: 0, alignment: .leading)
+      .clipped()
     }
     .padding(.horizontal, 8)
     .padding(.vertical, 4)

@@ -140,6 +140,20 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(MixerModel.outputs(s)[6].enabled)
   }
 
+  func testMixerRefusedOutputKeepsItsSwitchButAddsNoRoute() {
+    var s = Snapshot()
+    s.instanceId = 2
+    s.instance.role = "mixer"
+    s.instance.mixer.outputs = [1]
+    s.portErrors["mix1"] = "taken by Voice (Pitch 1)"
+    let row = MixerModel.outputs(s)[0]
+    XCTAssertTrue(row.claimed, "the switch stays on: the plug-in claims the output once it is free")
+    XCTAssertNotNil(row.error)
+    XCTAssertFalse(row.canAdd, "no route while the claim is refused")
+    s.portErrors = [:]
+    XCTAssertTrue(MixerModel.outputs(s)[0].canAdd)
+  }
+
   func testInputsModel() throws {
     let s = try Fixture.snapshot(Fixture.running)
     let m = InputsModel(s)

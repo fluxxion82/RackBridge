@@ -244,12 +244,15 @@ enum MixerModel {
       let es5 = s.config.es5Enabled && out == PortRef.es5DataPort.index
       let routes = s.instance.mixer.routes.filter { $0.index == out }.map { RouteRow($0, s) }
       let port = PortRef(kind: .es8Out, index: out).id
+      // A refused claim (another instance holds the output) keeps the switch on, as every refused port keeps its
+      // choice (the plug-in claims it once it is free), but adds no route meanwhile (M4 fixes).
+      let error = s.portErrors["mix\(out)"].map { PortTable.errorLine(port: port, reason: $0) }
       return MixerOutputRow(out: out, claimed: claimed, enabled: !es5 || claimed,
                             caption: es5 ? "Out \(out) carries the ES-5's data while the ES-5 is on." : nil,
-                            error: s.portErrors["mix\(out)"].map { PortTable.errorLine(port: port, reason: $0) },
+                            error: error,
                             clip: s.mod.outputClips.indices.contains(out - 1) && s.mod.outputClips[out - 1],
                             routes: routes,
-                            canAdd: s.instanceId != 0 && claimed && routes.count < RouteLimits.perMixerOutput)
+                            canAdd: s.instanceId != 0 && claimed && error == nil && routes.count < RouteLimits.perMixerOutput)
     }
   }
 }

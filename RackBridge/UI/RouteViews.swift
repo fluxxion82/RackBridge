@@ -88,15 +88,22 @@ struct RouteRowView: View {
           .help("Remove the route (its contribution leaves at once; switch it off first for a fade)")
           .accessibilityLabel("Remove route \(r.id)")
       }
-      HStack(spacing: 6) {
-        NumberField(title: "Amount", accessibilityTitle: "Route \(r.id) amount", value: r.amount, width: 52) { state.editRoute(id: r.id, RouteFields(amount: $0)) }
-          .help("x amount, −2 to +2")
+      // Each box with its name above it (M4 fixes: the prompt showed only while a box was empty).
+      HStack(alignment: .lastTextBaseline, spacing: 6) {
+        FieldCaption("Amount") {
+          NumberField(title: "Amount", accessibilityTitle: "Route \(r.id) amount", value: r.amount, width: 52) { state.editRoute(id: r.id, RouteFields(amount: $0)) }
+        }
+        .help("x amount, −2 to +2")
         Text("x").foregroundStyle(.secondary)
-        NumberField(title: "Offset", accessibilityTitle: "Route \(r.id) offset", value: r.offset, width: 60) { state.editRoute(id: r.id, RouteFields(offset: $0)) }
-          .help("Offset in \(row.unit.symbol), within ±\(String(format: "%g", row.unit.maxOffset))")
+        FieldCaption("Offset") {
+          NumberField(title: "Offset", accessibilityTitle: "Route \(r.id) offset", value: r.offset, width: 60) { state.editRoute(id: r.id, RouteFields(offset: $0)) }
+        }
+        .help("Offset in \(row.unit.symbol), within ±\(String(format: "%g", row.unit.maxOffset))")
         Text(row.unit.symbol).foregroundStyle(.secondary)
-        NumberField(title: "Slew", accessibilityTitle: "Route \(r.id) slew", value: r.slewMs, width: 56) { state.editRoute(id: r.id, RouteFields(slewMs: $0)) }
-          .help("Slew in milliseconds, 0–\(Int(RouteLimits.maxSlewMs)); 0 follows the input at once")
+        FieldCaption("Slew") {
+          NumberField(title: "Slew", accessibilityTitle: "Route \(r.id) slew", value: r.slewMs, width: 56) { state.editRoute(id: r.id, RouteFields(slewMs: $0)) }
+        }
+        .help("Slew in milliseconds, 0–\(Int(RouteLimits.maxSlewMs)); 0 follows the input at once")
         Text("ms").foregroundStyle(.secondary)
       }
       .font(.callout)
@@ -133,6 +140,24 @@ struct ClipLight: View {
       .frame(width: 8, height: 8)
       .help(on ? "Clipped: the sum hit the output's limit" : "No clipping")
       .accessibilityLabel(on ? "Clipping" : "Not clipping")
+  }
+}
+
+/// A route box's name in small type above it (M4 fixes). VoiceOver reads the field's own label, not this.
+struct FieldCaption<Content: View>: View {
+  let caption: String
+  let content: Content
+
+  init(_ caption: String, @ViewBuilder content: () -> Content) {
+    self.caption = caption
+    self.content = content()
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(caption).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+      content
+    }
   }
 }
 

@@ -34,6 +34,13 @@ struct ParamScale: Equatable {
     return (constrain(v) - min) / (max - min)
   }
 
+  /// `steps` arrow presses from `v` (M4 fixes): one `step` each (a hundredth of the range for a continuous
+  /// parameter), snapped and clamped.
+  func stepped(_ v: Double, by steps: Int) -> Double {
+    let unit = step > 0 ? step : (max - min) / 100
+    return constrain(constrain(v) + Double(steps) * unit)
+  }
+
   func constrain(_ v: Double) -> Double {
     var out = v.isFinite ? v : min
     if step > 0 { out = min + ((out - min) / step).rounded() * step }

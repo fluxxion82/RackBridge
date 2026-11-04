@@ -98,7 +98,7 @@ struct VoiceView: View {
         Stepper("Octave: \(Int(state.value(octave)))",
                 value: Binding(get: { state.value(octave) }, set: { state.setParam(octave, $0) }),
                 in: state.scale(octave).min...state.scale(octave).max, step: 1)
-        ParamSlider(param: Int(kParamFine), title: "Fine") { String(format: "%+.0f ct", $0) }
+        ParamSlider(param: Int(kParamFine), title: "Fine", readout: .fine)
         Stepper("Bend range: \(Int(state.value(bend))) st",
                 value: Binding(get: { state.value(bend) }, set: { state.setParam(bend, $0) }),
                 in: state.scale(bend).min...state.scale(bend).max, step: 1)

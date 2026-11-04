@@ -30,7 +30,7 @@ struct ClockView: View {
             Text(name).tag(i)
           }
         }
-        ParamSlider(param: width, title: "Pulse width") { String(format: "%.1f ms", $0) }
+        ParamSlider(param: width, title: "Pulse width", readout: .pulseWidth)
         Text(StatusText.timingLine(trimMs: s.config.trimMs, bridge: s.bridge))
           .font(.caption)
           .foregroundStyle(.secondary)

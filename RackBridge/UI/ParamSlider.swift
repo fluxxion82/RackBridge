@@ -13,10 +13,14 @@ struct ParamSlider: View {
   let readout: ParamReadout
   @State private var draft: String?
   @State private var draftToken: Int?
+  /// The readout the view has now: the close-flush closure is registered once, and a `readout` it captured would be the
+  /// first one (a CV slot's range changing under a mounted slider), so it parses a typed draft through this instead.
+  @State private var current = CurrentReadout()
   @FocusState private var focused: Bool
 
   var body: some View {
     let scale = state.scale(param)
+    let _ = { current.readout = readout }()   // not state SwiftUI observes: a plain reference the flush reads
     LabeledContent(title) {
       HStack(spacing: 6) {
         Slider(value: Binding(get: { state.value(param) }, set: { state.setParam(param, $0) }),
@@ -73,8 +77,13 @@ struct ParamSlider: View {
 
   private func commit() {
     guard draft != nil else { return }
-    let v = ParamDraft.committed(draft, readout: readout)
+    let v = ParamDraft.committed(draft, readout: current.readout ?? readout)
     draft = nil
     if let v { state.setParam(param, v) }
   }
+}
+
+/// The latest `ParamReadout` a `ParamSlider` was built with (a reference, so a closure registered earlier reads it).
+final class CurrentReadout {
+  var readout: ParamReadout?
 }

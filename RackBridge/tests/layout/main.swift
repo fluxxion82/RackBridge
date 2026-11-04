@@ -267,4 +267,55 @@ print("trim interaction checked")
 
 MainActor.assumeIsolated { sliderCloseFlush() }
 print("slider close flush checked")
+/// The same close, after the CV range changed under the mounted slider (0-5 V to +-10 V): the flush must parse the
+/// typed 3 with the range now showing (65 %, +3 V), not the one the slider first appeared with (60 %).
+final class RangeModel: ObservableObject { @Published var range = "0to5" }
+struct RangeSlider: View {
+  @ObservedObject var model: RangeModel
+  let param: Int
+  var body: some View { ParamSlider(param: param, title: "CV", readout: .cv(range: model.range)) }
+}
+
+@MainActor func sliderCloseFlushAfterRangeChange() {
+  var sent: [Double] = []
+  let cv = Int(kParamCv1)
+  let st = RackBridgeState(doEdit: { idx, v in if idx == cv { sent.append(v) } })
+  let model = RangeModel()
+  let size = CGSize(width: 420, height: 60)
+  let row = RangeSlider(model: model, param: cv).environmentObject(st).frame(width: size.width)
+  let host = NSHostingView(rootView: AnyView(row))
+  host.frame = NSRect(origin: .zero, size: size)
+  let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  host.layoutSubtreeIfNeeded()
+  spin(0.3)
+  model.range = "pm10"                 // the slot's range changes; the slider stays mounted
+  spin(0.3)
+  guard let field = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) else {
+    fail("no readout field on the CV slider")
+    return
+  }
+  panel.makeFirstResponder(field)
+  spin(0.1)
+  if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === field {
+    editor.selectAll(nil)
+    editor.insertText("3", replacementRange: editor.selectedRange())
+    spin(0.1)
+    st.flushPendingEdits()
+    panel.contentView = nil
+    spin(0.2)
+    let want = ParamScale.cvPercent.normalized(65)
+    if sent != [want] { fail("after a range change the close sent \(sent), not [\(want)] (+3 V on +-10 V)") }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; the range-change close flush is unverified offscreen")
+    panel.contentView = nil
+  }
+  panel.orderOut(nil)
+}
+
+MainActor.assumeIsolated { sliderCloseFlushAfterRangeChange() }
+print("slider close flush after a range change checked")
 exit(failures == 0 ? 0 : 1)

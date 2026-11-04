@@ -610,8 +610,7 @@ void RackBridge::OnIdle()
                             bridge::ProcessWatchdog::timeout(GetBlockSize(), GetSampleRate()), watchedAt))
     {
       InvalidateCalibration(plugin::cal::kSuspended);
-      b.setSuspended(id, true);
-      mGate.armAfterStall();
+      mGate.suspendAfterStall([&] { b.setSuspended(id, true); });   // suspend, then arm
       if (mLogSnapshots)
         appendSnapshotLog(HostLine("stall", watchedAt));
     }

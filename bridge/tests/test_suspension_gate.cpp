@@ -122,25 +122,134 @@ TEST_CASE("suspension gate: the watchdog's arm lifts on the next real-time block
 TEST_CASE("suspension gate: the watchdog's arm while deactivated waits for the activation") {
   SuspensionGate g;
   CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK_FALSE(g.armed());
   g.armAfterStall();
+  CHECK(g.armed());                              // the arm itself (no activation or offline block set it)
   CHECK(name(g.onBlock(false)) == "none");
+  CHECK(g.armed());                              // a block while deactivated does not consume it
   CHECK(name(g.onActivate(true)) == "none");
   CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
+  CHECK_FALSE(g.armed());
 }
 
-TEST_CASE("suspension gate: the watchdog's arm during an offline render changes nothing") {
+TEST_CASE("suspension gate: the watchdog's arm during an offline render changes nothing; the next arm still lifts") {
   SuspensionGate g;
   CHECK(name(g.onBlock(true)) == "suspend");
   g.armAfterStall();
   CHECK(name(g.onBlock(true)) == "suspend");
+  CHECK(name(g.onBlock(false)) == "lift");       // one lift for the render and the arm together
+  CHECK(name(g.onBlock(false)) == "none");
+  CHECK_FALSE(g.armed());
+  g.armAfterStall();                             // a stall after the render: only the arm sets W now
+  CHECK(g.armed());
   CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
 }
 
+namespace {
+// One instance's two sides on a real IoCore slot, single-threaded so each interleaving is exact. block() is
+// ProcessBlock's real-time path (it performs the gate's Action); stall() is OnIdle's, through
+// SuspensionGate::suspendAfterStall as RackBridge.mm calls it, with `beforeStore` / `afterStore` run on either side of
+// main's setSuspended(id, true): a render block landing there.
+struct Instance {
+  std::unique_ptr<rackbridge::bridge::IoCore> io = std::make_unique<rackbridge::bridge::IoCore>();
+  uint32_t id = io->allocate();
+  SuspensionGate g;
+
+  void block() {
+    switch (g.onBlock(false)) {
+      case Action::Lift:
+        io->setSuspended(id, false);
+        if (!g.active()) io->setSuspended(id, true);
+        break;
+      case Action::Suspend: io->setSuspended(id, true); break;
+      case Action::None: break;
+    }
+  }
+  template <class Before, class After>
+  void stall(Before beforeStore, After afterStore) {
+    g.suspendAfterStall([&] {
+      beforeStore();
+      io->setSuspended(id, true);
+      afterStore();
+    });
+  }
+  void stall() {
+    stall([] {}, [] {});
+  }
+  bool suspended() const { return io->suspended(id); }
+};
+}  // namespace
+
+TEST_CASE("suspension gate: interleaving (a) suspend, arm, then a block: a host that calls again runs") {
+  Instance s;
+  REQUIRE(s.id != 0);
+  s.block();
+  s.stall();
+  CHECK(s.suspended());   // a host that stays stopped stays suspended
+  CHECK(s.g.active());    // a stall is no deactivation
+  s.block();
+  CHECK_FALSE(s.suspended());
+}
+
+TEST_CASE("suspension gate: interleaving (b) suspend, a block, arm, a block: unsuspended") {
+  Instance s;
+  REQUIRE(s.id != 0);
+  s.block();
+  s.stall([] {}, [&] { s.block(); });   // the block finds no arm yet: nothing to lift
+  CHECK(s.suspended());
+  s.block();                            // the next block finds the arm
+  CHECK_FALSE(s.suspended());
+}
+
+TEST_CASE("suspension gate: interleaving (c) a block lifting on an old arm lands just before main's suspension") {
+  // An older arm is pending (the previous stall's, or an activation's); a block consumes it and its lift lands, then
+  // main suspends and arms. The arm stored after the suspension makes the next block lift. Main arming first fails
+  // here: the block would consume the new arm itself, main's suspension would land after its lift, and the next
+  // block would find nothing to lift.
+  Instance s;
+  REQUIRE(s.id != 0);
+  s.g.armAfterStall();   // the old arm
+  s.stall([&] { s.block(); }, [] {});
+  CHECK(s.suspended());
+  s.block();
+  CHECK_FALSE(s.suspended());
+}
+
+TEST_CASE("suspension gate: interleaving (c') no old arm: a block just before main's suspension lifts nothing") {
+  // Main arming first fails here too: the block consumes that arm and lifts, the suspension lands after it, and the
+  // next block lifts nothing.
+  Instance s;
+  REQUIRE(s.id != 0);
+  s.block();
+  s.stall([&] { s.block(); }, [] {});
+  CHECK(s.suspended());
+  s.block();
+  CHECK_FALSE(s.suspended());
+}
+
+TEST_CASE("suspension gate: interleaving (d), the order main must not use: arm, a block, suspend leaves it suspended") {
+  // For contrast (decision 4): arming before suspending lets a block consume the arm and lift before the suspension
+  // lands; the host keeps calling and the slot stays suspended until the watchdog's next stall (that block moved the
+  // count). suspendAfterStall never does this.
+  Instance s;
+  REQUIRE(s.id != 0);
+  s.block();
+  s.g.armAfterStall();
+  s.block();
+  s.io->setSuspended(s.id, true);
+  s.block();
+  CHECK(s.suspended());
+  s.stall();   // the next stall recovers it
+  s.block();
+  CHECK_FALSE(s.suspended());
+}
+
 TEST_CASE("suspension gate: the watchdog racing real-time blocks never leaves a called instance suspended") {
-  // The plug-in's two sides on a real slot: main suspends, then arms (OnIdle); the render thread performs each Lift as
-  // ProcessBlock does. Whatever the interleaving, one more block after both stop must leave the slot unsuspended.
+  // A smoke and TSan test (the interleavings above pin the order): the plug-in's two sides on a real slot, main
+  // suspending, then arming (OnIdle), the render thread performing each Lift as ProcessBlock does. Whatever the
+  // interleaving, one more block after both stop must leave the slot unsuspended.
   auto io = std::make_unique<rackbridge::bridge::IoCore>();
   const uint32_t id = io->allocate();
   REQUIRE(id != 0);
@@ -158,10 +267,7 @@ TEST_CASE("suspension gate: the watchdog racing real-time blocks never leaves a 
     for (int i = 0; i < 4 * kStalls; ++i) block();
   });
   go.store(true);
-  for (int i = 0; i < kStalls; ++i) {
-    io->setSuspended(id, true);
-    g.armAfterStall();
-  }
+  for (int i = 0; i < kStalls; ++i) g.suspendAfterStall([&] { io->setSuspended(id, true); });
   render.join();
   block();   // the host calls once more
   CHECK_FALSE(io->suspended(id));

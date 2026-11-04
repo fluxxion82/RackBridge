@@ -26,7 +26,8 @@
 //
 // The process watchdog (process_watchdog.h, M4 fixes R19): a host that stops calling process() without a deactivation
 // (Live's device activator on an instrument, a frozen track). Main suspends the slot (setSuspended(id, true)) and
-// then calls armAfterStall(), in that order, so the next real-time block lifts as after an activation. The arm is a
+// then calls armAfterStall(), in that order (suspendAfterStall does both), so the next real-time block lifts as after
+// an activation. The arm is a
 // seq_cst store and onBlock's exchange is seq_cst: a block whose exchange reads this arm synchronises with it, so
 // main's suspension happens before the block's lift and the lift lands last (a host that calls again runs). A block
 // whose exchange came before the arm either lifted on an older arm (its lift and main's suspension race; whichever
@@ -80,10 +81,21 @@ public:
     return Action::None;
   }
 
+  // Main thread, the process watchdog's stall: `suspend()` (the caller's setSuspended(id, true)), then the arm, in
+  // that order (see above). The plug-in calls this rather than the two steps, so test_suspension_gate.cpp's
+  // single-thread interleavings on a real IoCore slot pin the order.
+  template <class Suspend>
+  void suspendAfterStall(Suspend&& suspend) noexcept(noexcept(suspend())) {
+    suspend();
+    armAfterStall();
+  }
+
   // Main thread, after setSuspended(id, true): the next real-time block (while active) lifts (see above).
   void armAfterStall() noexcept { awaitingRealtime_.store(true, std::memory_order_seq_cst); }
 
   bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_seq_cst); }
+  // W: the next real-time block while active lifts (tests).
+  bool armed() const noexcept RB_NONBLOCKING { return awaitingRealtime_.load(std::memory_order_seq_cst); }
 
 private:
   std::atomic<bool> active_{true};

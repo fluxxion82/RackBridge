@@ -194,12 +194,19 @@ import SwiftUI
 /// A mouse-down inside this view that lands outside every text field ends the edit of a field of ours (T37: a click
 /// on an empty part of the editor left the slew draft focused and uncommitted): the window's first responder is
 /// cleared before the click is dispatched, so the field's focus loss applies its draft. The click itself passes on.
+/// This is a click gesture recognizer on this view (it sees clicks on every subview): inside Live neither a local
+/// mouse-down monitor nor `NSApp.currentEvent` in `hitTest` sees the click (checked 2026-11-04). The recognizer
+/// fires at mouse-up; a click into another field has given it the focus by then and is left alone.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
+  private lazy var clickRecognizer: NSClickGestureRecognizer = {
+    let r = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
+    r.delaysPrimaryMouseButtonEvents = false   // the click still reaches the view under it, as before
+    return r
+  }()
   private var wasInSuperview = false
   private var wasInWindow = false
   private var keyMonitor: Any?
-  private var mouseMonitor: Any?
 
   override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
@@ -215,6 +222,7 @@ final class EditorRootView: NSView {
     if window != nil {
       wasInWindow = true
       startKeyMonitor()
+      if !gestureRecognizers.contains(clickRecognizer) { addGestureRecognizer(clickRecognizer) }
     } else {
       stopKeyMonitor()
       if wasInWindow { onDetach?() }
@@ -227,25 +235,19 @@ final class EditorRootView: NSView {
       guard let self, self.performEditKey(event) else { return event }
       return nil
     }
-    mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-      self?.endEditOnOutsideClick(event)
-      return event
-    }
   }
 
   private func stopKeyMonitor() {
     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     keyMonitor = nil
-    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-    mouseMonitor = nil
   }
 
-  /// Clears the first responder when a field of ours is being edited and `event` hits this view outside any text
+  /// Clears the first responder when a field of ours is being edited and the click hit this view outside any text
   /// field or text view (a click into another field moves the focus by itself).
-  private func endEditOnOutsideClick(_ event: NSEvent) {
-    guard let window, event.window === window, let text = window.firstResponder as? NSTextView,
-          text.isEditable, text.isDescendant(of: self), let superview else { return }
-    guard let hit = hitTest(superview.convert(event.locationInWindow, from: nil)) else { return }   // not ours
+  @objc private func clicked(_ recognizer: NSClickGestureRecognizer) {
+    let hit = superview.flatMap { hitTest(convert(recognizer.location(in: self), to: $0)) }
+    guard let hit, let window, let text = window.firstResponder as? NSTextView, text.isEditable,
+          text.isDescendant(of: self) else { return }
     var v: NSView? = hit
     while let view = v, view !== self {
       if view is NSTextField || view is NSTextView { return }

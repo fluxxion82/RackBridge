@@ -16,7 +16,8 @@ import hil_report as hr
 import run
 from test_hil_es5 import map_wave
 from test_hil_es5_raw_replay import CTX, capture, fixture
-from test_hil_run import FakeScope, FakeHost, script_for, args, OWNER_LIKE, READY, DELTA0
+import hil_scope
+from test_hil_run import FakeScope, FakeHost, FakeDev, fake_sc, Clock, script_for, args, OWNER_LIKE, READY, DELTA0
 
 LEVELS = hm.es5_levels(9.0, 0.002)
 
@@ -309,6 +310,55 @@ class Runner(unittest.TestCase):
                 if not hides:
                     self.assertIn(('channel', 2, 1.0, -2.0), log[:arm])
                     self.assertEqual([e[1] for e in log if e[0] == 'waveform'], [1, 2])
+
+
+class SharedInvalidation(unittest.TestCase):
+    def evaluate(self, skips=(), midi=True):
+        case = hc.es5_with_levels(hc.es5_map_cases(3, 5)[1], LEVELS, LEVELS)
+        p = captures(case)[0]
+        spec = p['eval'][0]['es5_map']
+        data = dict(map_wave(p, {3}), invalid=None, arm_ns=0, read_ns=1000000000, end_ns=1000000000,
+                    force_start_ns=100000000, force_end_ns=110000000)
+        data['waveforms']['CHAN2'] = map_wave(p, {5})['waveforms']['CHAN1']
+        st = {'captures': {p['id']: data}, 'skips': [dict(ev='skip', t_ns=t) for t in skips],
+              'midi': [dict(t_ms=spec['first_ms'], t_ns=260000000), dict(t_ms=spec['last_ms'], t_ns=310000000)] if midi else []}
+        runner = run.CaseRunner(None, None, args(es5_map=3, ch2_es5=5), None)
+        ctx = dict(CTX, tol_scale=1.0)
+        return {e['id']: e for e in runner.evaluate(dict(case, checks=[p, captures(case)[1]]), st, 0, ctx)}
+
+    def test_sibling_shares_the_parents_validity(self):
+        ok = self.evaluate()
+        self.assertEqual((ok['slot1']['pass'], ok['slot1-ch2']['pass']), (True, True))
+        self.assertEqual(ok['slot1-ch2']['jack'], 5)
+        skipped = self.evaluate(skips=(500000000,))
+        for cid in ('slot1', 'slot1-ch2'):
+            self.assertIsNone(skipped[cid]['pass'])
+            self.assertIn('skip', skipped[cid]['note'])
+        unbounded = self.evaluate(midi=False)
+        for cid in ('slot1', 'slot1-ch2'):
+            self.assertIsNone(unbounded[cid]['pass'])
+            self.assertIn('stimulus timing', unbounded[cid]['note'])
+
+
+class ScopeChannelState(unittest.TestCase):
+    def test_hidden_ch2_is_displayed_again_with_the_same_settings(self):
+        class ChanDev(FakeDev):
+            def query(self, q):
+                if q.startswith(':CHAN') and q.endswith(('SCAL?', 'OFFS?')):
+                    return '1.0'
+                return super().query(q)
+        dev, clock = ChanDev(['WAIT']), Clock()
+        sc = fake_sc(dev)
+        shown = []
+        sc.set_channel = lambda d, ch, **kw: shown.append((ch, kw['display']))
+        scope = hil_scope.Scope(sc=sc, sleep=clock.sleep, clock=clock)
+        scope.dev = dev
+        scope.channel(2, 1.0, 1.0)
+        scope.channel(2, 1.0, 1.0)   # cached: no second write
+        scope.hide(2)
+        scope.channel(2, 1.0, 1.0)   # after hide the cache is gone: CH2 is switched on again
+        self.assertEqual(shown, [('CHAN2', True), ('CHAN2', True)])
+        self.assertIn(':CHAN2:DISP OFF', dev.writes)
 
 
 class PolyEvaluation(unittest.TestCase):

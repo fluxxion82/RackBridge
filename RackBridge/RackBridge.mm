@@ -307,7 +307,10 @@ RackBridge::~RackBridge()
   if (mLogSnapshots)
     appendSnapshotLog(std::string("dispose main=") + (onMain ? "1" : "0") + " editorOpen=" + (mEditorOpen.load() ? "1" : "0"));
   if (mEditorOpen.load() && onMain)
+  {
+    mDisposing = true;   // the close sends nothing: no pending slider edits into a plug-in being destroyed
     CloseWindow();   // on main this also ends a calibration panel (AbortCalibration)
+  }
   // The calibration retires before any member is destroyed and before iPlug2's base destructor stops the timer
   // (IPlugAPIBase.cpp:48), in this order (M3 design §7):
   //  1. mRetired, then the wait for mIdleTicks (bounded, below): an OnIdle tick, an editor message (OnMessage:
@@ -2347,9 +2350,15 @@ void RackBridge::CloseEditor()
   // Closing the editor ends the calibration panel (design §6): nothing would show the run. Every host's close comes
   // through here: VST3 removed(), the APP's WM_DESTROY, the AUv2's queued close after the view's detach
   // (kMsgTagEditorDetached, OnMessage), the destructor on main (all via CloseWindow) and a reopen (OpenWindow).
+  RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
+  // Codex review (M4 fixes): first the editor's pending edits, while its delegate still reaches us: a slider's typed,
+  // unsubmitted draft and an open drag (PendingDrafts, RackBridgeState.flushPendingEdits). On VST3 removed() this
+  // comes before the views disappear, so their onDisappear apply would send into the dropped delegate below. Not on
+  // the destructor's close (mDisposing): nothing is sent into a plug-in being destroyed.
+  if (!mDisposing)
+    [controller flushPendingEdits];
   AbortCalibration("", true);
   EndTrim("", true);   // M4: nothing would show the trim run either
-  RackBridgeViewController* controller = (RackBridgeViewController*) mViewController;   // +1 from OpenWindow
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);
   // Dropped before the release, as the off-main dispose does: a controller something else still holds sends

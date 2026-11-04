@@ -24,6 +24,13 @@ import SwiftUI
   private var delegateGone = false
   private var delegated: RackBridgeViewController? { delegateGone ? nil : self }
 
+  /// Main thread. The plug-in is about to close this editor (RackBridge::CloseEditor, before dropEditorDelegate):
+  /// a slider's typed draft still in its field is applied, and an open drag ended, while the sends still reach the
+  /// host. Not on the off-main disposal's close (the plug-in is going away).
+  @objc func flushPendingEdits() {
+    state.flushPendingEdits()
+  }
+
   /// Main thread. The plug-in is done with this editor: forget it, so the view's detach and the state's sends reach
   /// nothing. Runs on every close, right before the plug-in releases the controller (RackBridge::CloseWindow), so a
   /// controller something else keeps alive never sends into a freed plug-in; the plug-in deleted off main with the

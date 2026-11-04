@@ -216,4 +216,55 @@ MainActor.assumeIsolated {
   trimInteraction(entries)
 }
 print("trim interaction checked")
+
+// MARK: - Codex review (M4 fixes): a slider's typed draft reaches the host when the editor closes
+
+/// RackBridge::CloseEditor's order on a real ParamSlider: a draft typed into the readout (no Return, still focused),
+/// then flushPendingEdits, then the delegate dropped (sends stop), then the view torn down (onDisappear). The value
+/// must be sent once, before the drop. Needs a field editor to type; without one it says so and checks nothing more.
+@MainActor func sliderCloseFlush() {
+  var connected = true
+  var sent: [Double] = []
+  let fine = Int(kParamFine)
+  let send: @MainActor (Int, Double) -> Void = { idx, v in if connected && idx == fine { sent.append(v) } }
+  let st = RackBridgeState(doEdit: send)
+  let size = CGSize(width: 420, height: 60)
+  let row = ParamSlider(param: fine, title: "Fine", readout: .fine).environmentObject(st).frame(width: size.width)
+  let host = NSHostingView(rootView: AnyView(row))
+  host.frame = NSRect(origin: .zero, size: size)
+  let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  host.layoutSubtreeIfNeeded()
+  spin(0.3)
+  if st.pendingDrafts.count != 1 { fail("the slider registered \(st.pendingDrafts.count) draft applies, not 1") }
+  guard let field = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) else {
+    fail("no readout field on the slider")
+    return
+  }
+  panel.makeFirstResponder(field)
+  spin(0.1)
+  if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === field {
+    editor.selectAll(nil)
+    editor.insertText("12", replacementRange: editor.selectedRange())
+    spin(0.1)
+    if !sent.isEmpty { fail("typing sent \(sent) before the close") }
+    st.flushPendingEdits()          // CloseEditor: before dropEditorDelegate
+    connected = false               // dropEditorDelegate
+    panel.contentView = nil         // the views go: onDisappear (and the focus loss) apply nothing more
+    spin(0.2)
+    let want = ParamScale.fine.normalized(12)
+    if sent != [want] { fail("the close sent \(sent), not [\(want)] once before the delegate drop") }
+    if st.pendingDrafts.count != 0 { fail("\(st.pendingDrafts.count) draft applies still registered after the close") }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; the slider's close flush is unverified offscreen")
+    panel.contentView = nil
+  }
+  panel.orderOut(nil)
+}
+
+MainActor.assumeIsolated { sliderCloseFlush() }
+print("slider close flush checked")
 exit(failures == 0 ? 0 : 1)

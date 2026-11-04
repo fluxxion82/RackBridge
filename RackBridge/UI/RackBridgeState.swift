@@ -39,6 +39,9 @@ final class RackBridgeState: ObservableObject {
   /// push, whether or not the snapshot changed (no UserDefaults observer: it would fire for every preference the host
   /// writes, off main).
   private var trimView = TrimReadingsView()
+  /// The sliders' typed, unapplied drafts (UI/Core `PendingDrafts`): `flushPendingEdits` applies them before the
+  /// plug-in drops the editor's delegate.
+  let pendingDrafts = PendingDrafts()
   /// The parameters under a drag (between `beginGesture` and `endGesture`).
   private var gestures: Set<Int> = []
   /// Plain values the host reported for a parameter under a drag, after the drag's last write. Ordering decides
@@ -167,6 +170,14 @@ final class RackBridgeState: ObservableObject {
     guard gestures.remove(index) != nil else { return }
     endEdit(index)
     if let v = hostDuringGesture.removeValue(forKey: index), v != params[index] { params[index] = v }
+  }
+
+  /// The editor is closing (RackBridgeViewController.flushPendingEdits, before the plug-in drops its delegate): the
+  /// sliders' typed drafts are applied and every open drag is ended while the sends still reach the host. The views'
+  /// own `onDisappear` would do both too late on VST3 (CloseEditor drops the delegate before they disappear).
+  func flushPendingEdits() {
+    pendingDrafts.flush()
+    for index in gestures.sorted() { endGesture(index) }
   }
 
   // MARK: - Commands

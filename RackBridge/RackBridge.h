@@ -136,6 +136,9 @@ private:
   rackbridge::bridge::SuspensionGate mGate;
   std::atomic<bool> mResetPending{true};  // OnReset -> ProcessBlock: resend ClockConfig, clear the cycle offset and identity
   std::atomic<bool> mEditorOpen{false};
+  // Main only. Set by the destructor's on-main close: CloseEditor then drops the editor without applying its pending
+  // edits (flushPendingEdits), which would send parameter changes into a plug-in being destroyed.
+  bool mDisposing{false};
   std::atomic<int> mLastBlockFrames{0};   // render writes (relaxed) the last nFrames; the snapshot reads it
   std::atomic<int> mLastCycleOffset{0};   // render writes (relaxed) the last block's cycle offset; the snapshot reads it
   // M4 fixes (R19): ProcessBlock's real-time and offline block counts (nFrames > 0; relaxed), read by the process

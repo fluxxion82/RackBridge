@@ -12,6 +12,7 @@ struct ParamSlider: View {
   let title: String
   let readout: ParamReadout
   @State private var draft: String?
+  @State private var draftToken: Int?
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -48,11 +49,18 @@ struct ParamSlider: View {
           .accessibilityLabel("\(title) step")
       }
     }
-    // A slider torn down mid-drag (a role switch by undo, the editor closing) never reports the drag's end; a draft
-    // still typed is applied as leaving the field would.
+    // The editor's close applies a typed draft before the plug-in drops its delegate (`PendingDrafts`,
+    // RackBridge::CloseEditor): on VST3 that comes before this view disappears, so onDisappear alone would lose it.
+    .onAppear {
+      if draftToken == nil { draftToken = state.pendingDrafts.register { commit() } }
+    }
+    // A slider torn down mid-drag (a role switch by undo, a page change) never reports the drag's end; a draft still
+    // typed is applied as leaving the field would. After the close's flush both find nothing left to do.
     .onDisappear {
       commit()
       state.endGesture(param)
+      if let token = draftToken { state.pendingDrafts.unregister(token) }
+      draftToken = nil
     }
   }
 

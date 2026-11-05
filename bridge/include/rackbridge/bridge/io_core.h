@@ -94,6 +94,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "rackbridge/bridge/cycle_info.h"
+#include "rackbridge/bridge/mod_publication.h"
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/command.h"
 #include "rackbridge/cycle_anchor.h"
@@ -314,8 +315,9 @@ public:
   // M5: the instance's LFO 1, LFO 2, Env 1 and Env 2 in volts, as the io thread rendered them at its last cycle's last
   // frame (Renderer::modValues: a Gate envelope reads its highest voice). False, `out` untouched, for id 0, a stale id, a
   // slot that is retiring (a zombie keeps its id and last values) or an instance the renderer holds no bank for, and for
-  // a read that overlapped the instance's release, retirement or its slot's reuse (it reads, then revalidates). Any
-  // thread, nothing consumed; each value is whole, the four together may straddle a cycle (a meter's read).
+  // a read that overlapped the instance's release, retirement or its slot's reuse (a seqlock tagged with the instance's
+  // id, mod_publication.h, validated across the read). Any thread, nothing consumed; the four come from one cycle (a
+  // read that meets a cycle's write retries, bounded: false when every try met one).
   bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept;
   // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
@@ -436,9 +438,10 @@ private:
     std::atomic<uint32_t> routeAck{0};
     std::atomic<int8_t> routeActive{-1};
     std::atomic<uint32_t> routeClips{0};   // sticky, takeRouteClips()
-    // M5: the generators' volts after the last render (modulatorVolts()); io thread writes, any thread reads.
-    std::array<std::atomic<float>, kLfos + kEnvelopes> modVolts{};
-    std::atomic<bool> modLive{false};
+    // M5: the generators' volts after the last render (modulatorVolts()), tagged with the instance's id. The io thread
+    // writes it while it sees the slot Live; main clears it only where it is the consumer (forgetRoutes()), so the two
+    // never write at once. Any thread reads.
+    ModPublication mod;
   };
   static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
   static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }

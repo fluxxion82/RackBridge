@@ -241,27 +241,21 @@ void IoCore::forgetRoutes(Slot& s) noexcept {
   s.routeAck.store(s.routePushed, std::memory_order_release);
   s.routeActive.store(-1, std::memory_order_release);
   s.routeClips.store(0, std::memory_order_relaxed);
-  s.modLive.store(false, std::memory_order_relaxed);
-  // Release: a reader that sees one of these zeros sees modLive false (and the slot's state as it was before this call)
-  // after its acquire fence (modulatorVolts()).
-  for (std::atomic<float>& v : s.modVolts) v.store(0.f, std::memory_order_release);
+  modClear(s.mod);   // a seqlock write under id 0: a read that overlaps it fails, one after it finds no id
 }
 
 bool IoCore::modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept {
-  // Read, then revalidate (a seqlock reader's shape): every write to modVolts is a release store made after the writer
-  // saw the slot's state (the io thread's acquire load; main's own transitions), after modLive false when it clears
-  // them. So a value read here that belongs to a release, a retirement or a reuse is followed, past the acquire fence,
-  // by a state or modLive that tells: a slot retiring or retired, another id, or nothing live.
+  // The slot Live under this id (a zombie keeps its id and its last publication: refused here), then the publication
+  // read whole under this id (mod_publication.h): the id in its tag, validated across the read, keeps out a release's
+  // clear, a reused slot's new instance and a cycle written meanwhile.
   if (id == 0) return false;
   const Slot& s = slots_[slotIndex(id)];
   const uint64_t st = s.state.load(std::memory_order_acquire);
-  if (idOf(st) != id || phaseOf(st) != Phase::Live || !s.modLive.load(std::memory_order_acquire)) return false;
-  std::array<float, kLfos + kEnvelopes> v{};
-  for (size_t i = 0; i < v.size(); ++i) v[i] = s.modVolts[i].load(std::memory_order_relaxed);
-  std::atomic_thread_fence(std::memory_order_acquire);
-  if (s.state.load(std::memory_order_relaxed) != st || !s.modLive.load(std::memory_order_relaxed)) return false;
-  out = v;
-  return true;
+  if (idOf(st) != id || phaseOf(st) != Phase::Live) return false;
+  // Bounded: a read that met a cycle's write tries again (a write is a few stores); one that keeps meeting them is false.
+  for (int attempt = 0; attempt < 4; ++attempt)
+    if (modRead(s.mod, id, out, [](size_t) {})) return true;
+  return false;
 }
 
 RenderRing& IoCore::renderRing(uint32_t id) noexcept {
@@ -709,15 +703,18 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   const uint8_t oc = renderer_.outputClips();
   for (int o = 0; o < 8; ++o) if (oc & (1u << o)) ++meters_.outputClips[size_t(o)];
   for (Slot& slot : slots_) {
-    // Acquire: the modVolts release stores below then carry the state this cycle saw (a reuse's new id, a retirement) to
-    // a reader that reads them (modulatorVolts()).
-    const uint32_t id = idOf(slot.state.load(std::memory_order_acquire));
+    const uint64_t st = slot.state.load(std::memory_order_acquire);
+    const uint32_t id = idOf(st);
     if (id == 0) continue;
     if (const uint32_t rc = renderer_.routeClips(id)) slot.routeClips.fetch_or(rc, std::memory_order_relaxed);
-    const Renderer::ModValues mv = renderer_.modValues(id);   // M5: the editor's live value bars
-    for (int n = 0; n < kLfos; ++n) slot.modVolts[size_t(n)].store(mv.lfo[size_t(n)], std::memory_order_release);
-    for (int n = 0; n < kEnvelopes; ++n) slot.modVolts[size_t(kLfos + n)].store(mv.env[size_t(n)], std::memory_order_release);
-    slot.modLive.store(mv.live, std::memory_order_release);   // a reader that sees it live reads this cycle's values or later
+    // M5: the editor's live value bars, only while Live: main clears the publication once the slot is Retired (or
+    // freed and reused), and a Retiring slot's reads are refused anyway, so the io thread and main never write it at once.
+    if (phaseOf(st) != Phase::Live) continue;
+    const Renderer::ModValues mv = renderer_.modValues(id);
+    std::array<float, ModPublication::kValues> volts{};
+    for (int n = 0; n < kLfos; ++n) volts[size_t(n)] = mv.lfo[size_t(n)];
+    for (int n = 0; n < kEnvelopes; ++n) volts[size_t(kLfos + n)] = mv.env[size_t(n)];
+    modPublish(slot.mod, id, volts, mv.live);
   }
   meters_.generation = ep.generation;
   ++meters_.cycle;

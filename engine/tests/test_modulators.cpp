@@ -286,3 +286,74 @@ TEST_CASE("modulators: random holds a value per cycle, repeats per seed, and smo
   CHECK(maxStep <= 5.0 * 3.1416 / 512);   // a cosine across at most 10 V per cycle: never a step
   CHECK(g[512] == a[0]);                  // the second cycle starts at the value random holds in the first
 }
+
+namespace {
+std::vector<size_t> changesAt(const std::vector<double>& v) {
+  std::vector<size_t> at;
+  for (size_t f = 1; f < v.size(); ++f)
+    if (v[f] != v[f - 1]) at.push_back(f);
+  return at;
+}
+}  // namespace
+
+TEST_CASE("modulators: a synced random LFO ignores a step back under a frame across a cycle's start (re-anchor jitter)") {
+  // Quarters at 120 BPM from beat 0; a re-anchor at frame 24001 puts the song half a frame behind beat 1 (frame 24000):
+  // no new value for it, and smooth random never steps.
+  const double bpf = 120.0 / (60.0 * kRate);
+  for (LfoShape shape : {LfoShape::Random, LfoShape::SmoothRandom}) {
+    LfoSettings l = lfo(shape);
+    l.rateMode = LfoRateMode::Sync;
+    ModTransport m;
+    LfoState s;
+    resetLfo(s, lfoSeed(1, 0));
+    REQUIRE(modTransportAccept(m, transport(0.0, 120.0, true, 0)));
+    std::vector<double> v;
+    for (int64_t f = 0; f < 50000; ++f) {
+      if (f == 24001) REQUIRE(modTransportAccept(m, transport(1.0 - 0.5 * bpf, 120.0, true, 24001)));
+      v.push_back(stepLfo(s, l, modClockAt(m, f, kRate), false));
+    }
+    if (shape == LfoShape::Random) {
+      CHECK(changesAt(v) == std::vector<size_t>{24000, 48002});   // beat 2 half a frame late, as the song is
+    } else {
+      double maxStep = 0.0;
+      for (size_t f = 1; f < v.size(); ++f) maxStep = std::max(maxStep, std::fabs(v[f] - v[f - 1]));
+      CHECK(maxStep <= 5.0 * 3.1416 / 24000);
+    }
+  }
+}
+
+TEST_CASE("modulators: a reset starts a new random cycle: random draws a value, smooth random glides on from its level") {
+  // 375/512 Hz: 2^-16 cycle per frame, exact; a 65536-frame cycle.
+  const double hz = 375.0 / 512.0;
+  // Random with resetOnNote, notes at 1000, 13000 and 25000, all inside the first cycle: a new value at each.
+  LfoSettings r = lfo(LfoShape::Random, hz);
+  r.resetOnNote = true;
+  LfoState s;
+  resetLfo(s, lfoSeed(2, 0));
+  std::vector<double> v;
+  for (int f = 0; f < 40000; ++f) v.push_back(stepLfo(s, r, freeClock(), f == 1000 || f == 13000 || f == 25000));
+  CHECK(changesAt(v) == std::vector<size_t>{1000, 13000, 25000});
+  // A 180 degree offset: the cycle starts half way through the phase (frame 32768); a reset there after (40000, where
+  // the offset carried) and one before the next start (50000) each draw.
+  r.phaseDeg = 180.f;
+  resetLfo(s, lfoSeed(2, 0));
+  v.clear();
+  for (int f = 0; f < 70000; ++f) v.push_back(stepLfo(s, r, freeClock(), f == 40000 || f == 50000));
+  CHECK(changesAt(v) == std::vector<size_t>{32768, 40000, 50000});
+  // Smooth random with resetOnTransport, a start at frame 20000 (mid-glide): it glides on from where it stood to a new
+  // value; never a step.
+  LfoSettings sm = lfo(LfoShape::SmoothRandom, hz);
+  sm.resetOnTransport = true;
+  resetLfo(s, lfoSeed(2, 0));
+  v.clear();
+  for (int f = 0; f < 150000; ++f) {
+    ModClock c = freeClock();
+    c.running = f >= 20000;
+    c.started = f == 20000;
+    v.push_back(stepLfo(s, sm, c, false));
+  }
+  double maxStep = 0.0;
+  for (size_t f = 1; f < v.size(); ++f) maxStep = std::max(maxStep, std::fabs(v[f] - v[f - 1]));
+  CHECK(maxStep <= 5.0 * 3.1416 / 65536);
+  CHECK(v[20000 + 65536] == doctest::Approx(5.0 * s.from).epsilon(1e-12));   // the new cycle ended on its own value
+}

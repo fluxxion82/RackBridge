@@ -452,7 +452,7 @@ TEST_CASE("generators: a trigger change through a bank swap takes over from the 
   CHECK(t.at(5, 1247) == 0.f);
   CHECK(t.at(5, 1299) == 0.f);
   CHECK(t.at(6, 767) == doctest::Approx(0.4));
-  CHECK(t.at(6, 768) == doctest::Approx(0.4 - 0.7 / 480));
+  CHECK(t.at(6, 768) == doctest::Approx(0.4 - 0.1 / 480));   // to the sustain level in decayMs from where it stood
   CHECK(t.at(6, 1299) == doctest::Approx(0.3));
   // Loop -> Input with the input low: released the same way.
   CHECK(t.at(1, 768) == doctest::Approx(0.4 * (1.0 - 1.0 / 480)));

@@ -128,8 +128,10 @@ void resetLfo(LfoState& s, uint64_t seed) noexcept RB_NONBLOCKING;   // phase 0,
 // The shape at output phase y (0..1, offset included) as -1..1; Random and SmoothRandom read the state's values.
 double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NONBLOCKING;
 // One frame: the phase at this frame (a reset first: noteOn with resetOnNote, the transport's start with
-// resetOnTransport, both to phase 0; synced while running: beat / division), the value in volts, then the phase moved on
-// one frame (free: rateHz / rate; synced while stopped: the last tempo's beats / division). Settings may change
+// resetOnTransport, both to phase 0 and a new cycle, so random draws a new value and smooth random glides to one from
+// the level it had; synced while running: beat / division, except that a step back across a cycle's start smaller than
+// one frame's worth of beats, reporting jitter, holds the cycle at its start), the value in volts, then the phase moved
+// on one frame (free: rateHz / rate; synced while stopped: the last tempo's beats / division). Settings may change
 // between frames: the phase carries on (design §4: an edit never resets it).
 double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn) noexcept RB_NONBLOCKING;
 
@@ -141,6 +143,9 @@ struct EnvState {
   double u{0.0};
   EnvStage stage{EnvStage::Idle};
   double releaseStep{0.0};   // per frame, fixed when the release began: a release takes releaseMs from any level
+  double settleStep{0.0};    // Decay towards the sustain level from either side, per frame, fixed when it began (a high
+                             // trigger's takeover, a sustain edit above the level): decayMs from any level; 0: the
+                             // decay's own rate, (1 - sustain position) / decay frames
   bool high{false};          // Gate, Input: the trigger's level at the previous frame (Input with its hysteresis)
   int64_t grid{0};           // Grid: the last grid point (floor(beat / division)) seen
   bool gridPrimed{false};
@@ -165,17 +170,19 @@ double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING;   // the
 // One frame. The trigger first: Loop starts when idle (at the first frame, and again when its decay ends) and, with
 // resetOnTransport, at the transport's start; Gate and Input start when their level rises (Input: above thresholdV) and
 // release when it falls (Input: below thresholdV - kEnvHysteresisV); Grid starts at every grid point of the song
-// position (beat / division crossing a whole number) while Live plays, the point at or just before the start, a
-// locate or a step back included (any step back of a frame's worth of beats or more, so a loop of any length fires at
+// position (beat crossing a whole number of divisions, within 1e-9 beat) while Live plays, the point at or just before
+// the start, a locate or a step back included (any step back of a frame's worth of beats or more, so a loop of any length fires at
 // its start when that is a point; a smaller one, reporting jitter, is ignored); a division edit rebases the grid at the
 // current position (the next point of the new division fires, the edit itself never does). A trigger change (an edit,
 // a bank swap) takes over from the running stage and level: Gate and Input read their level at once, without an edge
-// (low: a release from the current level; high: the stage runs on and sustains while it stays high), Loop and Grid let
-// the stage run on (Loop restarts when the decay ends, Grid waits for its next point). A start restarts the attack
-// from the current level (no jump to 0). Then one frame of the stage: the attack rises at 1 / (attackMs x rate / 1000)
-// per frame to u = 1 (from 0 it takes attackMs), the decay falls in decayMs to the sustain level (Gate, Input) or to 0
-// (Loop, Grid: Loop then attacks again, Grid idles), the sustain holds (following an edit of the level), the release
-// falls in releaseMs from wherever it began. Returns the volts.
+// (low: a release from the current level; high: an attack runs on, a decay, a release or idle moves from the current
+// level to the sustain level in decayMs, from above or below, and sustains while it stays high; the next real edge
+// counts as usual), Loop and Grid let the stage run on (Loop restarts when the decay ends, Grid waits for its next
+// point). A start restarts the attack from the current level (no jump to 0). Then one frame of the stage: the attack
+// rises at 1 / (attackMs x rate / 1000) per frame to u = 1 (from 0 it takes attackMs), the decay falls in decayMs to
+// the sustain level (Gate, Input) or to 0 (Loop, Grid: Loop then attacks again, Grid idles), and below the sustain
+// level (a sustain edit upwards) rises to it in decayMs, the sustain holds (following an edit of the level), the
+// release falls in releaseMs from wherever it began. Returns the volts.
 double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvInputs& in) noexcept RB_NONBLOCKING;
 
 }  // namespace rackbridge

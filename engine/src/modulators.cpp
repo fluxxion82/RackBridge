@@ -119,6 +119,12 @@ void resetLfo(LfoState& s, uint64_t seed) noexcept RB_NONBLOCKING {
   s.rng = seed;
 }
 
+namespace {
+double smoothAt(const LfoState& s, double y) noexcept RB_NONBLOCKING {
+  return s.from + (s.to - s.from) * (1.0 - std::cos(kPi * y)) * 0.5;
+}
+}  // namespace
+
 double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NONBLOCKING {
   switch (l.shape) {
     case LfoShape::Sine: return std::sin(2.0 * kPi * y);
@@ -127,7 +133,7 @@ double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NO
     case LfoShape::SawDown: return 1.0 - 2.0 * y;
     case LfoShape::Square: return y < double(l.widthPct) / 100.0 ? 1.0 : -1.0;
     case LfoShape::Random: return s.to;
-    case LfoShape::SmoothRandom: return s.from + (s.to - s.from) * (1.0 - std::cos(kPi * y)) * 0.5;
+    case LfoShape::SmoothRandom: return smoothAt(s, y);
   }
   return 0.0;
 }
@@ -135,17 +141,33 @@ double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NO
 double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn) noexcept RB_NONBLOCKING {
   const bool synced = l.rateMode == LfoRateMode::Sync;
   const double div = divisionBeats(l.division);
+  const double off = double(l.phaseDeg) / 360.0;
+  const double offset = off >= 1.0 ? 0.0 : off;
+  bool reset = false;
+  double glideFrom = 0.0;
   if (synced && c.running) {
     const double total = c.beat / div;
     const double whole = std::floor(total);
-    s.wraps = int64_t(whole);
-    s.p = total - whole;
-    if (s.p >= 1.0) s.p = 0.0;   // rounding at the top edge
+    if (whole < double(s.wraps) && !c.started && !c.jumped && double(s.wraps) * div - c.beat < c.beatsPerFrame) {
+      // A step back across the cycle's start smaller than one frame's worth of beats (a re-anchor's jitter, Grid's
+      // rule, decision 8): the cycle stays at its start, so random draws no value for it twice.
+      s.p = 0.0;
+    } else {
+      s.wraps = int64_t(whole);
+      s.p = total - whole;
+      if (s.p >= 1.0) s.p = 0.0;   // rounding at the top edge
+    }
   } else if ((noteOn && l.resetOnNote) || (c.started && l.resetOnTransport)) {
+    // A reset starts a new cycle (decision 4: a new random value at each cycle's start); smooth random glides to it
+    // from the level it had at this frame.
+    double y0 = s.p + offset;
+    const int64_t carry0 = y0 >= 1.0 ? 1 : 0;
+    y0 -= double(carry0);
+    glideFrom = s.wraps + carry0 == s.cycle ? smoothAt(s, y0) : s.to;   // a cycle not drawn yet starts at `to`
     s.p = 0.0;
+    reset = true;
   }
-  const double off = double(l.phaseDeg) / 360.0;
-  double y = s.p + (off >= 1.0 ? 0.0 : off);
+  double y = s.p + offset;
   const int64_t carry = y >= 1.0 ? 1 : 0;
   y -= double(carry);
   const int64_t cycle = s.wraps + carry;
@@ -154,8 +176,8 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
     s.to = uniform(s.rng);
     s.cycle = cycle;
     s.primed = true;
-  } else if (cycle != s.cycle) {   // a new cycle (or a jump to another one): the next random value
-    s.from = s.to;
+  } else if (reset || cycle != s.cycle) {   // a new cycle (or a jump to another one): the next random value
+    s.from = reset ? glideFrom : s.to;
     s.to = uniform(s.rng);
     s.cycle = cycle;
   }
@@ -192,6 +214,7 @@ double stageFrames(float ms, double sampleRate) noexcept RB_NONBLOCKING {
   return f >= 1.0 ? f : 1.0;
 }
 constexpr double kStageEps = 1e-9;   // a stage ends within this of its target: whole-frame stage lengths despite rounding
+constexpr double kGridTolBeats = 1e-9;   // a Grid point fires within this many beats before it (decision 8)
 }  // namespace
 
 double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvInputs& in) noexcept RB_NONBLOCKING {
@@ -200,7 +223,7 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
   const bool changed = s.stepped && s.trigger != e.trigger;
   s.trigger = e.trigger;
   s.stepped = true;
-  bool attack = false, release = false;
+  bool attack = false, release = false, settle = false;
   switch (e.trigger) {
     case EnvTrigger::Loop:
       attack = s.stage == EnvStage::Idle || (e.resetOnTransport && c.started);
@@ -214,7 +237,8 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
         high = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));
       }
       if (changed) {
-        release = !high;   // low: released from the current level; high: the stage runs on and sustains
+        release = !high;   // low: released from the current level
+        settle = high;     // high: an attack runs on, any other stage moves to the sustain level (below)
       } else {
         attack = high && !s.high;
         release = !high && s.high;
@@ -225,20 +249,23 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
     case EnvTrigger::Grid: {
       if (!c.running) { s.gridPrimed = false; break; }
       const double div = divisionBeats(e.division);
+      // The point at or just below the position (the tolerance in beats, before the division), and how far past it the
+      // position is: grid-relative, so no sub-ULP frame is subtracted from a large song position.
+      const int64_t g = int64_t(std::floor((c.beat + kGridTolBeats) / div));
+      const double into = c.beat - double(g) * div;   // from -kGridTolBeats
       if (changed || (s.gridPrimed && div != s.gridDiv)) {
         // A trigger change or a division edit: the grid counts from the current position in the new division, so its
         // next point fires and the change itself never does.
-        s.grid = int64_t(std::floor(c.beat / div + kStageEps));
-      } else if (!s.gridPrimed || c.started || c.jumped || c.beat <= s.gridBeat - c.beatsPerFrame) {
+        s.grid = g;
+      } else if (!s.gridPrimed || c.started || c.jumped || s.gridBeat - c.beat >= c.beatsPerFrame) {
         // A start, a locate, or a step back of a frame's worth of beats or more (a loop wrap, however short): a grid
-        // point between the previous frame's position and this one fires now. A smaller step back (reporting jitter)
-        // is ignored, so a point is never fired twice for it.
-        s.grid = int64_t(std::floor((c.beat - c.beatsPerFrame) / div + kStageEps));
+        // point between the previous frame's position and this one fires now (point g, unless the position a frame
+        // earlier had reached it). A smaller step back (reporting jitter) is ignored, so a point never fires twice.
+        s.grid = into + kGridTolBeats >= c.beatsPerFrame ? g : g - 1;
       }
       s.gridPrimed = true;
       s.gridDiv = div;
       s.gridBeat = c.beat;
-      const int64_t g = int64_t(std::floor(c.beat / div + kStageEps));
       if (g > s.grid) {
         attack = true;
         s.grid = g;
@@ -248,9 +275,11 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
   }
   if (attack) {
     s.stage = EnvStage::Attack;
+    s.settleStep = 0.0;
   } else if (release && s.stage != EnvStage::Idle) {
     s.stage = EnvStage::Release;
     s.releaseStep = s.u / stageFrames(e.releaseMs, c.sampleRate);
+    s.settleStep = 0.0;
   }
   if (sustains && (!s.haveEnd || s.endSustainPct != e.sustainPct || s.endCurve != e.curve)) {   // an edit, or the first frame
     s.end = envCurveInverse(double(e.sustainPct) / 100.0, double(e.curve));
@@ -259,6 +288,14 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
     s.haveEnd = true;
   }
   const double end = sustains ? s.end : 0.0;
+  const double decayFrames = stageFrames(e.decayMs, c.sampleRate);
+  if (settle && (s.stage == EnvStage::Decay || s.stage == EnvStage::Release || s.stage == EnvStage::Idle)) {
+    // A high trigger's takeover: from the current level to the sustain level in decayMs, from above or below; never a
+    // jump and never a synthesised attack.
+    s.stage = EnvStage::Decay;
+    s.settleStep = std::fabs(s.u - end) / decayFrames;
+  }
+  if (changed && !sustains) s.settleStep = 0.0;   // Loop, Grid: the decay at its own rate, to 0
   if (s.stage == EnvStage::Sustain && !sustains) s.stage = EnvStage::Decay;   // the trigger changed under a held level
   switch (s.stage) {
     case EnvStage::Idle:
@@ -271,13 +308,25 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
         s.stage = EnvStage::Decay;
       }
       break;
-    case EnvStage::Decay:
-      s.u -= (1.0 - end) / stageFrames(e.decayMs, c.sampleRate);
-      if (s.u <= end + kStageEps) {
+    case EnvStage::Decay: {
+      // Below the sustain level (an edit raised it): up to it in decayMs from here.
+      if (!(s.settleStep > 0.0) && s.u < end - kStageEps) s.settleStep = (end - s.u) / decayFrames;
+      bool arrived = false;
+      if (s.settleStep > 0.0) {
+        const double gap = end - s.u;
+        arrived = std::fabs(gap) <= s.settleStep + kStageEps;
+        if (!arrived) s.u += gap > 0.0 ? s.settleStep : -s.settleStep;
+      } else {
+        s.u -= (1.0 - end) / decayFrames;
+        arrived = s.u <= end + kStageEps;
+      }
+      if (arrived) {
         s.u = end;
+        s.settleStep = 0.0;
         s.stage = sustains ? EnvStage::Sustain : (e.trigger == EnvTrigger::Loop ? EnvStage::Attack : EnvStage::Idle);
       }
       break;
+    }
     case EnvStage::Sustain:
       s.u = end;
       break;

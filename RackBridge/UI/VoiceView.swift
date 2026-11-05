@@ -3,8 +3,8 @@ import SwiftUI
 import AppKit
 #endif
 
-/// The Voice role: mode, voice count and legato; per voice the pitch and gate ports and the calibration table;
-/// the velocity and mod outputs; the three pitch parameters; the producer's counters.
+/// The Voice role: mode, voice count and legato; per voice the pitch, gate and (M5) Aux ports and the calibration
+/// table; the velocity and mod outputs; the three pitch parameters; the producer's counters; the modulators and routes.
 struct VoiceView: View {
   @EnvironmentObject var state: RackBridgeState
   /// ContentView's page: Calibrate… switches it to the Calibrate page.
@@ -40,13 +40,18 @@ struct VoiceView: View {
             }
           }
           // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
-          // a long table name pushed the row's labels out) at both editor sizes.
-          LabeledContent("") {
-            HStack(spacing: 8) {
-              TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
-              CalibrateButton(voice: n, snapshot: s, page: $page)
-            }
+          // a long table name pushed the row's labels out) at both editor sizes. M5: the Aux port leads that line (beside
+          // pitch and gate it pushed the row past 420 pt). A plain row aligned right, not a LabeledContent(""): with Aux
+          // and a long table name the content no longer fitted beside the empty label, and the Form stacked it under an
+          // empty line (the layout harness, both widths).
+          HStack(spacing: 8) {
+            Text("Aux").foregroundStyle(.secondary)
+            PortMenu(signal: Signal.aux(n), snapshot: s)
+              .help("The voice's Aux output: the Voice aux route destination, in volts (0 V when no route reaches it)")
+            TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
+            CalibrateButton(voice: n, snapshot: s, page: $page)
           }
+          .frame(maxWidth: .infinity, alignment: .trailing)
           // The pitch port's own error line (below) says why; the caption would repeat it.
           if s.portErrors[Signal.pitch(n)] == nil, let caption = VoiceCalibration.button(s, voice: n).caption {
             Text("Calibrate voice \(n): \(caption)")
@@ -60,6 +65,7 @@ struct VoiceView: View {
           }
           PortErrorLine(signal: Signal.pitch(n), snapshot: s)
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
+          PortErrorLine(signal: Signal.aux(n), snapshot: s)
           if let e = s.portErrors[Signal.table(n)] {
             Label("Table \(n): \(e); the voice plays Linear", systemImage: "exclamationmark.circle")
               .font(.caption)
@@ -110,7 +116,8 @@ struct VoiceView: View {
           .foregroundStyle(s.producer.overflow > 0 ? Color.red : Color.secondary)
       }
 
-      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs
+      ModulatorsSectionView(snapshot: s)   // M5: the LFOs and envelopes, above the routes that read them
+      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs (M5: and the modulators)
     }
     .formStyle(.grouped)
   }

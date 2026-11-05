@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The Mod section of the Voice and CV pages (M4 design §8): the active role's routes from the ES-8 inputs, Add, and a
-/// line on the inputs' state while a route is on. Everything it shows and enables comes from `ModSection` (UI/Core).
+/// The Mod section of the Voice and CV pages (M4 design §8): the active role's routes from the ES-8 inputs and (M5) the
+/// role's LFOs and envelopes, Add, and a line on the inputs' state while a route reads one. Everything it shows and
+/// enables comes from `ModSection` (UI/Core).
 struct ModSectionView: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -29,8 +30,8 @@ struct ModSectionView: View {
       Text("Mod")
     } footer: {
       Text(snapshot.instance.role == "cv"
-           ? "Each route adds an ES-8 input to a slot's level: 1 V in = 10 % of the slot's range x amount, plus the offset; the sum stays within the range."
-           : "Each route adds an ES-8 input to a voice's pitch (Calibrated: 1 V in = 12 semitones x amount, through the voice's table; Raw: volts after it) or its fine tune (1 V = 100 cents). Switch a route off for a 10 ms fade.")
+           ? "Each route adds an ES-8 input or a modulator to a slot's level: 1 V in = 10 % of the slot's range x amount, plus the offset; the sum stays within the range."
+           : "Each route adds an ES-8 input or a modulator to a voice's pitch (Calibrated: 1 V in = 12 semitones x amount, through the voice's table; Raw: volts after it), its fine tune (1 V = 100 cents) or its Aux output (volts). Switch a route off for a 10 ms fade.")
         .font(.caption)
         .foregroundStyle(.secondary)
     }
@@ -58,11 +59,11 @@ struct RouteRowView: View {
         Menu {
           ForEach(sources) { c in
             Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id))) } label: {
-              MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.input)
+              MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.sourceId)
             }
           }
         } label: {
-          Text(RouteText.shortSource(r.input))
+          Text(RouteText.shortSource(r.sourceId))
         }
         .fixedSize()
         .help(row.source)
@@ -217,6 +218,7 @@ struct MixerView: View {
     let sources = ModSection.sources(s)
     let destinations = RouteText.destinations(s)
     Form {
+      ModulatorsSectionView(snapshot: s)   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
       Section {
         ForEach(outputs) { o in
           HStack(spacing: 8) {
@@ -253,7 +255,7 @@ struct MixerView: View {
           if s.instanceId == 0 {
             Text("This instance has no slot in the bridge and drives nothing.")
           }
-          Text("Each output is the sum of its routes in volts (1 V in = 1 V x amount, plus the offset), through the output's trim, within ±10 V.")
+          Text("Each output is the sum of its routes in volts (1 V in, or 1 V of a modulator, = 1 V x amount, plus the offset), through the output's trim, within ±10 V.")
         }
         .font(.caption)
         .foregroundStyle(.secondary)

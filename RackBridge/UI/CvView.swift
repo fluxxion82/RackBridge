@@ -25,7 +25,8 @@ struct CvView: View {
       }
       .disabled(s.instanceId == 0)
 
-      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs
+      ModulatorsSectionView(snapshot: s)   // M5: the LFOs and envelopes, above the routes that read them
+      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs (M5: and the modulators)
     }
     .formStyle(.grouped)
   }

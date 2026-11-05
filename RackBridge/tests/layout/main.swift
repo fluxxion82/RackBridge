@@ -3,7 +3,9 @@ import Combine
 import SwiftUI
 
 // Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (520 x 420)
-// and minimum (420 x 320) sizes, and tall, to PNGs in the output directory, from the golden snapshot fixtures. Needs
+// and minimum (420 x 320) sizes, and tall (2400 pt: the whole page), to PNGs in the output directory, from the golden
+// snapshot fixtures. M5: the dense Voice page (four modulator rows, eight routes; snapshot-modulators) and the CV and
+// Mixer pages with every trigger's fields. Needs
 // AppKit and a window server: run by hand (tests/layout/run_layout.sh), not by check.sh. Look at every PNG: clipped
 // text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
 // the Calibrate page's Output trim rows (`trimInteraction`); it prints `FAIL: <what>` and the harness exits non-zero.
@@ -47,9 +49,28 @@ MainActor.assumeIsolated {
   // M4 fixes (R21): the Calibrate page with no panel open shows "Calibrate a voice" (one row per active voice).
   var entries = voice
   entries.calibration.voice = nil
+  // M5: the dense Voice page as the plug-in sends it; a CV page with a Grid and an Input envelope and a square LFO; a
+  // Mixer with a Loop and a Gate envelope (hand-edited: the note shows) and generator routes.
+  let dense = load("snapshot-modulators")
+  var cvMod = cv
+  cvMod.instance.cv.mod.lfo[0].shape = "square"
+  cvMod.instance.cv.mod.env[0].trigger = "grid"
+  cvMod.instance.cv.mod.env[0].division = "1/16"
+  cvMod.instance.cv.mod.env[0].divisionKind = "triplet"
+  cvMod.instance.cv.routes += [RouteSettings(id: 13, source: "env1", dest: "cvLevel", index: 2, mode: "calibrated",
+                                             quantize: false, on: true, amount: 0.5, offset: 0, slewMs: 0)]
+  cvMod.mod.values = [4.9, -5, 10, 2.5]
+  var mixerMod = mixer
+  mixerMod.instance.mixer.mod.env[0].trigger = "loop"   // the Loop row's own line (the fixtures have none)
+  mixerMod.instance.mixer.mod.env[1].trigger = "gate"
+  mixerMod.instance.mixer.mod.lfo[1].polarity = "unipolar"
+  mixerMod.instance.mixer.routes += [RouteSettings(id: 14, source: "lfo2", dest: "mixer", index: 2, mode: "calibrated",
+                                                   quantize: false, on: true, amount: 1, offset: 0, slewMs: 0)]
+  mixerMod.mod.values = [0, 5, 0, 0]
   let pages: [(String, Snapshot, Int)] = [("voice", voice, 0), ("cv", cv, 0), ("mixer", mixer, 0), ("device", voice, 1),
                                           ("device-denied", denied, 1), ("calibrate", voice, 2), ("calibrate-refused", denied, 2),
-                                          ("calibrate-entries", entries, 2)]
+                                          ("calibrate-entries", entries, 2),
+                                          ("voice-dense", dense, 0), ("cv-mod", cvMod, 0), ("mixer-mod", mixerMod, 0)]
   for (name, snap, kind) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))

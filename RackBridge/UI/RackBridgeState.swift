@@ -224,6 +224,10 @@ final class RackBridgeState: ObservableObject {
   func editRoute(id: Int, _ f: RouteFields) { update { $0.editRoute(id: id, f, now: now()) } }
   func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
   func setMixerOutput(out: Int, on: Bool) { update { $0.setMixerOutput(out: out, on: on, now: now()) } }
+  /// M5: one field (or a few) of LFO / Env `index` of the active role.
+  func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields) {
+    update { $0.setModulator(kind: kind, index: index, f, now: now()) }
+  }
   func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
   func requestInputs() { update { $0.requestInputs(now: now()) } }
   func startInputTrim(input: Int, reference: Int) { update { $0.startInputTrim(input: input, reference: reference, now: now()) } }

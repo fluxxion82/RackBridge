@@ -139,22 +139,28 @@ struct NoticeList: View {
   static let maxHeight: CGFloat = 72
   /// The rows' laid-out height, measured inside the ScrollView (which sizes itself from it).
   @State private var rowsHeight: CGFloat = 0
+  /// The width the header gives the list, measured outside the ScrollView; the rows get exactly this width.
+  @State private var width: CGFloat = 0
 
   var body: some View {
     let notices = state.decodeError == nil ? (state.snapshot.map(Notices.list) ?? []) : []
     if !notices.isEmpty {
-      // Always a vertical ScrollView, as tall as its rows up to maxHeight: it proposes its own width to the rows, so
-      // their text wraps. A ViewThatFits here laid the rows out at their one-line width in Live (2026-11-04,
-      // render-order and sample-rate notices at 520 x 420): the header grew past the view and was clipped on both
-      // sides, the Restart audio button with it (not reproduced in an offscreen NSHostingView).
+      // A vertical ScrollView, as tall as its rows up to maxHeight. The rows get a fixed frame of the measured width,
+      // so their text wraps there whatever width the ScrollView proposes. In Live (2026-11-04, render-order and
+      // sample-rate notices at 520 x 420) the rows were laid out at their one-line width, first under a ViewThatFits
+      // (the header grew past the view and was clipped on both sides), then inside this ScrollView (83fe2a8: the
+      // header fit, the text ran past the right edge and the Restart audio button was out of view). Neither was
+      // reproduced in an offscreen NSHostingView.
       ScrollView(.vertical) {
         rows(notices)
+          .frame(width: width > 0 ? width : nil, alignment: .leading)
           .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
       }
       .scrollBounceBehavior(.basedOnSize)
       .frame(height: min(max(rowsHeight, 1), Self.maxHeight))
       // Never wider than offered (as the status pill).
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       .clipped()
     }
   }

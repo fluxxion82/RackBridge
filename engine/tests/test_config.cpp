@@ -644,13 +644,23 @@ TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls
   // Written normalised: a value out of range never reaches the text.
   InstanceState s;
   s.cv.mod.lfo[0].rateHz = std::numeric_limits<float>::infinity();
+  s.cv.mod.lfo[1].rateHz = 300.f;
   s.cv.mod.env[0].input = 0;
+  s.cv.mod.env[1].sustainPct = 250.f;
   const std::string text = toJson(s);
   CHECK(text.find("Infinity") == std::string::npos);
+  CHECK(text.find("\"rateHz\":null") == std::string::npos); // nlohmann's spelling of a non-finite number
+  CHECK(text.find("\"rateHz\":300") == std::string::npos);  // the text itself, not what a reader makes of it
+  CHECK(text.find("\"rateHz\":100.0") != std::string::npos);
+  CHECK(text.find("\"input\":0") == std::string::npos);
+  CHECK(text.find("\"sustain\":250") == std::string::npos);
+  CHECK(text.find("\"sustain\":100.0") != std::string::npos);
   const auto back = instanceStateFromJson(text, err);
   REQUIRE(back);
   CHECK(back->cv.mod.lfo[0].rateHz == 1.f);
+  CHECK(back->cv.mod.lfo[1].rateHz == 100.f);
   CHECK(back->cv.mod.env[0].input == 1);
+  CHECK(back->cv.mod.env[1].sustainPct == 100.f);
 }
 
 TEST_CASE("instance state (M5): generator names, the inputs a role's routes read, settings compared") {
@@ -678,11 +688,48 @@ TEST_CASE("instance state (M5): generator names, the inputs a role's routes read
   CHECK(inputsReadBy(routes, mod) == 0b0010);
   ModSettings other = mod;
   CHECK(sameModSettings(mod, other));
-  other.env[1].division.kind = DivisionKind::Dotted;
-  CHECK_FALSE(sameModSettings(mod, other));
-  other = mod;
-  other.lfo[1].resetOnNote = true;
-  CHECK_FALSE(sameModSettings(mod, other));
+  // Every field of every generator counts: one changed at a time reads as different.
+  const std::vector<void (*)(LfoSettings&)> lfoEdits = {
+      [](LfoSettings& l) { l.shape = LfoShape::Square; },
+      [](LfoSettings& l) { l.rateMode = LfoRateMode::Sync; },
+      [](LfoSettings& l) { l.rateHz = 2.f; },
+      [](LfoSettings& l) { l.division.base = DivisionBase::Eighth; },
+      [](LfoSettings& l) { l.division.kind = DivisionKind::Triplet; },
+      [](LfoSettings& l) { l.phaseDeg = 90.f; },
+      [](LfoSettings& l) { l.polarity = LfoPolarity::Unipolar; },
+      [](LfoSettings& l) { l.widthPct = 20.f; },
+      [](LfoSettings& l) { l.resetOnTransport = true; },
+      [](LfoSettings& l) { l.resetOnNote = true; }};
+  const std::vector<void (*)(EnvSettings&)> envEdits = {
+      [](EnvSettings& e) { e.trigger = EnvTrigger::Grid; },
+      [](EnvSettings& e) { e.attackMs = 11.f; },
+      [](EnvSettings& e) { e.decayMs = 301.f; },
+      [](EnvSettings& e) { e.releaseMs = 301.f; },
+      [](EnvSettings& e) { e.sustainPct = 71.f; },
+      [](EnvSettings& e) { e.curve = 0.5f; },
+      [](EnvSettings& e) { e.input = 2; },
+      [](EnvSettings& e) { e.thresholdV = 2.f; },
+      [](EnvSettings& e) { e.division.base = DivisionBase::Bar1; },
+      [](EnvSettings& e) { e.division.kind = DivisionKind::Dotted; },
+      [](EnvSettings& e) { e.resetOnTransport = true; }};
+  for (size_t i = 0; i < size_t(kLfos); ++i)
+    for (size_t k = 0; k < lfoEdits.size(); ++k) {
+      other = mod;
+      lfoEdits[k](other.lfo[i]);
+      CAPTURE(i);
+      CAPTURE(k);
+      CHECK_FALSE(sameModSettings(mod, other));
+      CHECK_FALSE(sameModSettings(other, mod));
+    }
+  for (size_t i = 0; i < size_t(kEnvelopes); ++i)
+    for (size_t k = 0; k < envEdits.size(); ++k) {
+      other = mod;
+      envEdits[k](other.env[i]);
+      CAPTURE(i);
+      CAPTURE(k);
+      CHECK_FALSE(sameModSettings(mod, other));
+      CHECK_FALSE(sameModSettings(other, mod));
+    }
   InstanceState st;
   CHECK(mutableRoleMod(st) == nullptr);   // Clock
   st.role = Role::Mixer;

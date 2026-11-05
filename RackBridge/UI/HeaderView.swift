@@ -132,44 +132,29 @@ struct StatusPill: View {
   }
 }
 
-/// One line per notice; a notice that asks for a restart carries the button. At most `maxHeight` tall: more
-/// notices scroll, so the page below keeps its room down to the minimum editor size (420 x 320).
+/// One line per notice; a notice that asks for a restart carries the button. At most `maxHeight` tall, so the page
+/// below keeps its room down to the minimum editor size (420 x 320): rows past that are cut off (each row's tooltip
+/// is its full text).
 struct NoticeList: View {
   @EnvironmentObject var state: RackBridgeState
   static let maxHeight: CGFloat = 72
-  /// The rows' laid-out height, measured inside the ScrollView (which sizes itself from it).
-  @State private var rowsHeight: CGFloat = 0
-  /// The width the header gives the list, measured outside the ScrollView; the rows get exactly this width.
-  @State private var width: CGFloat = 0
 
   var body: some View {
     let notices = state.decodeError == nil ? (state.snapshot.map(Notices.list) ?? []) : []
     if !notices.isEmpty {
-      // A vertical ScrollView, as tall as its rows up to maxHeight. The rows get a fixed frame of the measured width,
-      // so their text wraps there whatever width the ScrollView proposes. In Live (2026-11-04, render-order and
-      // sample-rate notices at 520 x 420) the rows were laid out at their one-line width, first under a ViewThatFits
-      // (the header grew past the view and was clipped on both sides), then inside this ScrollView (83fe2a8: the
-      // header fit, the text ran past the right edge and the Restart audio button was out of view). Neither was
-      // reproduced in an offscreen NSHostingView.
-      ScrollView(.vertical) {
-        rows(notices)
-          .frame(width: width > 0 ? width : nil, alignment: .leading)
-          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+      // Plain rows, no ScrollView and no ViewThatFits. In Live's plug-in windows (2026-11-04, render-order and
+      // sample-rate notices at 520 x 420) a ViewThatFits laid the rows out at their one-line width (the header grew
+      // past the view and was clipped on both sides), and inside a ScrollView the text was drawn about 6 % wider than
+      // its laid-out frame, so it ran past the right edge (83fe2a8, c389c55). The same text outside the ScrollView
+      // wrapped correctly in Live; offscreen, all three versions looked right.
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(notices) { NoticeRow(notice: $0) }
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .frame(height: min(max(rowsHeight, 1), Self.maxHeight))
-      // Never wider than offered (as the status pill).
-      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+      .frame(minWidth: 0, maxWidth: .infinity, maxHeight: Self.maxHeight, alignment: .topLeading)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxHeight: Self.maxHeight, alignment: .top)
       .clipped()
     }
-  }
-
-  private func rows(_ notices: [Notice]) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      ForEach(notices) { NoticeRow(notice: $0) }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -178,17 +163,21 @@ struct NoticeRow: View {
   let notice: Notice
 
   var body: some View {
+    // The text in a frame as wide as the row allows: the most flexible child, so the icon and the button are sized
+    // first and the text wraps in what is left. With a Spacer instead, Live laid the text out at its one-line width
+    // and pushed the button out of view (not offscreen).
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: icon).foregroundStyle(color)
       Text(notice.text)
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(notice.text)
       if notice.action == .restartAudio {
-        Spacer(minLength: 4)
         Button("Restart audio") { state.send(.restart) }
           .controlSize(.small)
           .disabled(state.busy != nil)
+          .fixedSize()
       }
     }
   }

@@ -147,7 +147,7 @@ struct EditorCore: Equatable {
   /// plus velocity and mod, the CV role's eight slots. Not `test` (the test level has its own command).
   static let knownSignals: Set<String> = Set(
     [Signal.clock, Signal.run, Signal.reset, Signal.velocity, Signal.mod]
-      + (1...VoiceSettings.maxVoices).flatMap { [Signal.pitch($0), Signal.gate($0)] }
+      + (1...VoiceSettings.maxVoices).flatMap { [Signal.pitch($0), Signal.gate($0), Signal.aux($0)] }
       + (1...CvSettings.slotCount).map { Signal.cv($0) })
 
   /// Picks `port` for `signal` (a `Signal` id); nothing when it is already chosen, the signal is not one the
@@ -322,10 +322,12 @@ struct EditorCore: Equatable {
   // MARK: - Routes and inputs (M4)
 
   /// Adds a route; nothing without a snapshot, without a source, destination and index, for a destination the active
-  /// role does not offer (`RouteText.destinations`), or past the plug-in's counts (8 per Voice or CV, 4 per Mixer output).
+  /// role does not offer (`RouteText.destinations`), past the plug-in's counts (8 per Voice or CV, 4 per Mixer output),
+  /// or (M5) for a Gate envelope outside a Voice (route_commands.h admit).
   mutating func addRoute(_ f: RouteFields, now: Date) -> [Effect] {
-    guard let s = snapshot, s.instanceId != 0, let source = f.source, (1...RouteLimits.inputs).contains(source), let dest = f.dest,
-          let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)) else { return [] }
+    guard let s = snapshot, s.instanceId != 0, let source = f.source, (1...RouteLimits.sources).contains(source), let dest = f.dest,
+          let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)),
+          !Self.readsGateOutsideVoice(source, s) else { return [] }
     let routes = RouteText.routes(s)
     if dest == "mixer" {
       if routes.filter({ $0.index == index }).count >= RouteLimits.perMixerOutput { return [] }
@@ -342,8 +344,8 @@ struct EditorCore: Equatable {
     guard let s = snapshot, let r = RouteText.routes(s).first(where: { $0.id == id }) else { return [] }
     let same = { (a: Double, b: Double) in Float(a) == Float(b) }
     var c = RouteFields()
-    if let v = f.source, v != r.input {
-      guard (1...RouteLimits.inputs).contains(v) else { return [] }
+    if let v = f.source, v != r.sourceId {
+      guard (1...RouteLimits.sources).contains(v), !Self.readsGateOutsideVoice(v, s) else { return [] }
       c.source = v
     }
     let dest = f.dest ?? r.dest
@@ -365,6 +367,70 @@ struct EditorCore: Equatable {
     if let v = f.slewMs.map(RouteUnit.clampedSlew), !same(v, r.slewMs) { c.slewMs = v }
     if c.isEmpty { return [] }
     return send(.editRoute(id: id, c), now: now)
+  }
+
+  /// M5 (route_commands.h admit): a route source that is a Gate envelope while the role is not Voice (a hand-edited state).
+  private static func readsGateOutsideVoice(_ source: Int, _ s: Snapshot) -> Bool {
+    guard let e = RouteSourceId.env(source) else { return false }
+    return s.instance.role != "voice" && RouteText.modulators(s).env[e - 1].trigger == "gate"
+  }
+
+  // MARK: - Modulators (M5)
+
+  /// Edits LFO or Env `index` of the active role: only the kind's fields that differ from the snapshot's (numbers clamped
+  /// as the plug-in clamps them, compared at the float precision it keeps; names checked against the plug-in's) are
+  /// sent. Nothing without an instance slot, for the Clock role, for an index outside 1...2, for an unknown name or a
+  /// non-finite number, for the Gate trigger outside a Voice (route_commands.h setModulator), or when nothing changes.
+  mutating func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, now: Date) -> [Effect] {
+    guard let s = snapshot, s.instanceId != 0, ["voice", "cv", "mixer"].contains(s.instance.role),
+          (1...ModulatorSettings.count).contains(index) else { return [] }
+    let same = { (a: Double, b: Double) in Float(a) == Float(b) }
+    func name(_ v: String?, _ current: String, _ list: [Choice]) -> String?? {
+      guard let v, v != current else { return .some(nil) }
+      return list.contains(where: { $0.id == v }) ? .some(v) : nil   // nil: refused
+    }
+    func number(_ v: Double?, _ current: Double, _ range: ClosedRange<Double>) -> Double?? {
+      guard let v else { return .some(nil) }
+      guard let c = ModulatorLimits.clamped(v, range) else { return nil }
+      return .some(same(c, current) ? nil : c)
+    }
+    let mod = RouteText.modulators(s)
+    var c = ModulatorFields()
+    switch kind {
+    case .lfo:
+      let l = mod.lfo[index - 1]
+      guard let shape = name(f.shape, l.shape, ModulatorChoices.shapes),
+            let rateMode = name(f.rateMode, l.rateMode, ModulatorChoices.rateModes),
+            let division = name(f.division, l.division, ModulatorChoices.divisions),
+            let divisionKind = name(f.divisionKind, l.divisionKind, ModulatorChoices.divisionKinds),
+            let polarity = name(f.polarity, l.polarity, ModulatorChoices.polarities),
+            let rateHz = number(f.rateHz, l.rateHz, ModulatorLimits.rateHz),
+            let phase = number(f.phase, l.phase, ModulatorLimits.phase),
+            let width = number(f.width, l.width, ModulatorLimits.width) else { return [] }
+      (c.shape, c.rateMode, c.division, c.divisionKind, c.polarity) = (shape, rateMode, division, divisionKind, polarity)
+      (c.rateHz, c.phase, c.width) = (rateHz, phase, width)
+      if let v = f.resetOnTransport, v != l.resetOnTransport { c.resetOnTransport = v }
+      if let v = f.resetOnNote, v != l.resetOnNote { c.resetOnNote = v }
+    case .env:
+      let e = mod.env[index - 1]
+      guard let trigger = name(f.trigger, e.trigger, ModulatorChoices.triggers),
+            let division = name(f.division, e.division, ModulatorChoices.divisions),
+            let divisionKind = name(f.divisionKind, e.divisionKind, ModulatorChoices.divisionKinds),
+            let attackMs = number(f.attackMs, e.attackMs, ModulatorLimits.envMs),
+            let decayMs = number(f.decayMs, e.decayMs, ModulatorLimits.envMs),
+            let releaseMs = number(f.releaseMs, e.releaseMs, ModulatorLimits.envMs),
+            let sustain = number(f.sustain, e.sustain, ModulatorLimits.sustain),
+            let curve = number(f.curve, e.curve, ModulatorLimits.curve),
+            let thresholdV = number(f.thresholdV, e.thresholdV, ModulatorLimits.thresholdV) else { return [] }
+      if trigger == "gate", s.instance.role != "voice" { return [] }
+      if let v = f.input, !(1...RouteLimits.inputs).contains(v) { return [] }
+      (c.trigger, c.division, c.divisionKind) = (trigger, division, divisionKind)
+      (c.attackMs, c.decayMs, c.releaseMs, c.sustain, c.curve, c.thresholdV) = (attackMs, decayMs, releaseMs, sustain, curve, thresholdV)
+      if let v = f.input, v != e.input { c.input = v }
+      if let v = f.resetOnTransport, v != e.resetOnTransport { c.resetOnTransport = v }
+    }
+    if c.isEmpty { return [] }
+    return send(.setModulator(kind: kind, index: index, c), now: now)
   }
 
   /// Removes route `id` of the active role; nothing for an unknown id.

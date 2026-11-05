@@ -83,6 +83,14 @@ final class CommandTests: XCTestCase {
     XCTAssertFalse(EditorCommand.requestInputs.restartsAudio)
     XCTAssertEqual(EditorCommand.requestInputs.busyText, "Restarting audio…")
     XCTAssertTrue(RouteFields().isEmpty)
+    // M5: setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
+    XCTAssertEqual(text(.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square", rateHz: 2.5, resetOnNote: true))),
+                   #"{"cmd":"setModulator","index":2,"kind":"lfo","rateHz":2.5,"resetOnNote":true,"schema":1,"shape":"square"}"#)
+    XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/8", trigger: "grid", sustain: .nan, input: 3))),
+                   #"{"cmd":"setModulator","division":"1\/8","index":1,"input":3,"kind":"env","schema":1,"trigger":"grid"}"#)
+    XCTAssertFalse(EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields()).restartsAudio)
+    XCTAssertEqual(EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields()).busyText, "")
+    XCTAssertTrue(ModulatorFields().isEmpty)
     XCTAssertTrue(Choices.roles.contains(Choice(id: "mixer", title: "Mixer")))
   }
 

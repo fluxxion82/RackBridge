@@ -20,10 +20,13 @@ final class SignalsTests: XCTestCase {
     XCTAssertEqual(Signal.title("gate 1"), "gate 1", "an id the editor does not know is shown as is")
     XCTAssertEqual(Signal.title("pitch0"), "pitch0")
     XCTAssertEqual(Signal.title("cv9"), "cv9")
+    XCTAssertEqual(Signal.aux(2), "aux2")              // M5
+    XCTAssertEqual(Signal.title("aux2"), "Aux 2")
+    XCTAssertEqual(Signal.title("aux5"), "aux5")
   }
 
   func testContinuousSignalsNeedAnEs8Output() {
-    for id in ["pitch1", "pitch4", "velocity", "mod", "cv1", "cv8"] { XCTAssertTrue(Signal.continuous(id), id) }
+    for id in ["pitch1", "pitch4", "velocity", "mod", "cv1", "cv8", "aux1", "aux4"] { XCTAssertTrue(Signal.continuous(id), id) }
     for id in ["clock", "run", "reset", "gate1", "gate4", "test", "table1"] { XCTAssertFalse(Signal.continuous(id), id) }
   }
 

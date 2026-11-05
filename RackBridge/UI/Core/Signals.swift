@@ -1,7 +1,7 @@
 import Foundation
 
 /// A signal id as the plug-in names it in `setPort`, `portErrors` and the port table's owners (`RackBridge.mm`,
-/// `WantedPorts`): `clock`, `run`, `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `velocity`, `mod`; `cv1`–`cv8`;
+/// `WantedPorts`): `clock`, `run`, `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `aux1`–`aux4` (M5), `velocity`, `mod`; `cv1`–`cv8`;
 /// `test` (the Calibrate page's level). `table1`–`table4` are not ports: they key a voice's calibration-table
 /// error in `portErrors`.
 enum Signal {
@@ -13,15 +13,17 @@ enum Signal {
   static let test = "test"
   static func pitch(_ voice: Int) -> String { "pitch\(voice)" }
   static func gate(_ voice: Int) -> String { "gate\(voice)" }
+  /// M5: a voice's Aux output (the `Voice aux` destination).
+  static func aux(_ voice: Int) -> String { "aux\(voice)" }
   static func cv(_ slot: Int) -> String { "cv\(slot)" }
   static func table(_ voice: Int) -> String { "table\(voice)" }
 
-  /// A signal that carries a level (pitch, velocity, mod, cv): an ES-8 output only. A gate signal may use either.
+  /// A signal that carries a level (pitch, velocity, mod, cv, aux): an ES-8 output only. A gate signal may use either.
   static func continuous(_ id: String) -> Bool {
-    id.hasPrefix("pitch") || id == velocity || id == mod || id.hasPrefix("cv")
+    id.hasPrefix("pitch") || id == velocity || id == mod || id.hasPrefix("cv") || id.hasPrefix("aux")
   }
 
-  /// "Pitch 1", "Gate 3", "CV 5", "Table 2", "Clock"; an id the editor does not know is returned as is.
+  /// "Pitch 1", "Gate 3", "Aux 2", "CV 5", "Table 2", "Clock"; an id the editor does not know is returned as is.
   static func title(_ id: String) -> String {
     switch id {
     case clock: return "Clock"
@@ -32,7 +34,7 @@ enum Signal {
     case test: return "Test"
     default: break
     }
-    for (prefix, word, max) in [("pitch", "Pitch", 4), ("gate", "Gate", 4), ("table", "Table", 4), ("cv", "CV", 8)] {
+    for (prefix, word, max) in [("pitch", "Pitch", 4), ("gate", "Gate", 4), ("aux", "Aux", 4), ("table", "Table", 4), ("cv", "CV", 8)] {
       if let n = numbered(id, prefix: prefix, max: max) { return "\(word) \(n)" }
     }
     return id

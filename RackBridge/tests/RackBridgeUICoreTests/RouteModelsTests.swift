@@ -53,7 +53,7 @@ final class RouteModelsTests: XCTestCase {
   func testDestinationsPerRole() {
     var s = voice(voices: 2)
     XCTAssertEqual(RouteText.destinations(s).map(\.id),
-                   ["pitch.0", "pitch.1", "pitch.2", "fine.0", "fine.1", "fine.2"])
+                   ["pitch.0", "pitch.1", "pitch.2", "fine.0", "fine.1", "fine.2", "aux.0", "aux.1", "aux.2"])
     s.instance.role = "cv"
     XCTAssertEqual(RouteText.destinations(s).map(\.id), (1...8).map { "cvLevel.\($0)" })
     s.instance.role = "mixer"
@@ -80,7 +80,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(m.rows[2].note, "voice 3 is not active")
     XCTAssertEqual(m.rows[3].note, "ES-8 in 4 has no device input")
     XCTAssertTrue(m.canAdd)
-    XCTAssertEqual(m.sources.map(\.id), ["1", "2", "3", "4"])
+    XCTAssertEqual(m.sources.map(\.id), ["1", "2", "3", "4", "5", "6", "7", "8"])
     XCTAssertEqual(ModSection.newRoute(s), RouteFields(source: 1, dest: "pitch", index: 0))
     s.instance.voice.routes = (1...8).map { route($0, "pitch", 0) }
     m = ModSection(s)
@@ -114,6 +114,68 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(ModSection(s).inputsLine?.text, "Inputs need microphone access: Retry on the Device page.")
     s.instance.voice.routes[0].on = false
     XCTAssertNil(ModSection(s).inputsLine, "no route on: nothing to say")
+  }
+
+  // MARK: - M5
+
+  func testGeneratorSourcesAndTheAuxDestination() {
+    var s = voice(voices: 2)
+    s.inputs.channels = [13, 14, 15, 0]
+    s.instance.voice.slots[1].auxPort = "es8.out4"
+    s.instance.voice.routes = [
+      RouteSettings(id: 1, source: "lfo2", dest: "pitch", index: 0, mode: "calibrated", quantize: false, on: true,
+                    amount: 0.02, offset: 0, slewMs: 0),
+      RouteSettings(id: 2, source: "env1", dest: "aux", index: 2, mode: "calibrated", quantize: false, on: true,
+                    amount: 1, offset: 0, slewMs: 0),
+      RouteSettings(id: 3, source: "env2", dest: "aux", index: 1, mode: "calibrated", quantize: false, on: true,
+                    amount: 1, offset: 0, slewMs: 0),
+      RouteSettings(id: 4, source: "lfo1", dest: "aux", index: 3, mode: "calibrated", quantize: false, on: true,
+                    amount: 1, offset: 0, slewMs: 0),
+    ]
+    s.instance.voice.mod.env[1].trigger = "input"
+    s.instance.voice.mod.env[1].input = 4
+    let m = ModSection(s)
+    XCTAssertEqual(m.sources.map(\.title), ["ES-8 in 1 (Clarett 13)", "ES-8 in 2 (Clarett 14)", "ES-8 in 3 (Clarett 15)",
+                                            "ES-8 in 4 (not mapped)", "LFO 1", "LFO 2", "Env 1", "Env 2"])
+    XCTAssertEqual(m.rows.map(\.source), ["LFO 2", "Env 1", "Env 2", "LFO 1"])
+    XCTAssertEqual(m.rows.map(\.destination), ["Pitch · all voices", "Aux · voice 2", "Aux · voice 1", "Aux · voice 3"])
+    XCTAssertEqual(m.rows.map(\.unit), [.semitones, .volts, .volts, .volts])
+    XCTAssertEqual(m.rows.map(\.note), [nil, nil, "Env 2's ES-8 in 4 has no device input", "voice 3 is not active"])
+    XCTAssertEqual(RouteText.shortSource(5), "LFO 1")
+    XCTAssertEqual(RouteText.shortSource(8), "Env 2")
+    XCTAssertEqual(RouteText.shortSource(2), "In 2")
+    XCTAssertEqual(RouteText.sourceTitle(0, s), "?")
+    XCTAssertEqual(RouteSettings(source: "env2").sourceId, 8)
+    XCTAssertEqual(RouteSettings(source: "es8.in3").sourceId, 3)
+    XCTAssertEqual(RouteSettings(source: "lfo9").sourceId, 0)
+    XCTAssertEqual(RouteText.inputsRead(s), [4], "Env 2 reads ES-8 in 4 for the route that reads it")
+    var t = s
+    t.instance.voice.routes[2].index = 1
+    t.instance.voice.slots[1].auxPort = nil
+    t.instance.voice.routes = [RouteSettings(id: 5, source: "env1", dest: "aux", index: 0)]
+    XCTAssertEqual(ModSection(t).rows[0].note, "no voice has an Aux port")
+    t.instance.voice.routes = [RouteSettings(id: 5, source: "env1", dest: "aux", index: 1)]
+    XCTAssertEqual(ModSection(t).rows[0].note, "voice 1 has no Aux port")
+    XCTAssertEqual(TrimPanelModel(s, input: 1, reference: 2).inputs.map(\.id), ["1", "2", "3", "4"], "the trim reads inputs only")
+  }
+
+  func testTheInputsLineFollowsTheInputsRead() {
+    var s = voice()
+    s.inputs.enabled = false
+    s.instance.voice.routes = [RouteSettings(id: 1, source: "lfo1", dest: "pitch", index: 0)]
+    XCTAssertNil(ModSection(s).inputsLine, "an LFO reads no input: nothing to turn on")
+    s.instance.voice.mod.env[0].trigger = "input"
+    s.instance.voice.routes = [RouteSettings(id: 1, source: "env1", dest: "pitch", index: 0)]
+    XCTAssertEqual(ModSection(s).inputsLine?.text, "Turning the inputs on (the audio restarts once)…")
+  }
+
+  func testAGateEnvelopeOutsideAVoiceReadsNothing() {
+    var s = voice()
+    s.instance.role = "cv"
+    s.instance.cv.mod.env[0].trigger = "gate"   // only a hand-edited state holds one
+    s.instance.cv.routes = [RouteSettings(id: 1, source: "env1", dest: "cvLevel", index: 1)]
+    s.instance.cv.slots[0].port = "es8.out3"
+    XCTAssertEqual(ModSection(s).rows[0].note, "Env 1 is a Gate envelope: 0 V outside a Voice")
   }
 
   func testMixerOutputs() {

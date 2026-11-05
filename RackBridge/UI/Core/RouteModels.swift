@@ -3,7 +3,8 @@ import Foundation
 // M4's editor logic, pure (design §3, §4, §7, §8): the routes' units, labels and destinations, the Mod section of the
 // Voice and CV pages, the Mixer page, the Device page's Inputs section and the Calibrate page's Trim inputs. Every
 // rule here follows the plug-in's: route_commands.h (the counts, trimRefusal's order), config.cpp (the names),
-// RackBridge.mm (what each command does), snapshot_json.h (what the snapshot says).
+// RackBridge.mm (what each command does), snapshot_json.h (what the snapshot says). M5 (its design §1, §5, §8): the
+// generator sources (LFO 1-2, Env 1-2) after the inputs, the Voice aux destination, and their notes.
 
 /// The plug-in's route limits (routes.h).
 enum RouteLimits {
@@ -14,6 +15,24 @@ enum RouteLimits {
   static let maxAmount = 2.0
   static let maxSlewMs = 10_000.0
   static let inputs = 4
+  /// M5: route sources 1...8 (routes.h `kRouteSources`): the inputs, then LFO 1, LFO 2, Env 1, Env 2.
+  static let sources = 8
+}
+
+/// M5: a route source by its number (routes.h `RouteSource`) and its state name (config.cpp routeSourceName).
+enum RouteSourceId {
+  static let names = ["es8.in1", "es8.in2", "es8.in3", "es8.in4", "lfo1", "lfo2", "env1", "env2"]
+
+  /// 1...8 for a known name, 0 otherwise.
+  static func of(_ name: String) -> Int { (names.firstIndex(of: name) ?? -1) + 1 }
+  /// The generator a source names, 1-based: LFO 1-2 (5, 6), Env 1-2 (7, 8); nil otherwise.
+  static func lfo(_ id: Int) -> Int? { (5...6).contains(id) ? id - 4 : nil }
+  static func env(_ id: Int) -> Int? { (7...8).contains(id) ? id - 6 : nil }
+}
+
+extension RouteSettings {
+  /// M5: the source's number 1...8 (`RouteFields.source`); 0 for a name this editor does not know.
+  var sourceId: Int { RouteSourceId.of(source) }
 }
 
 /// A destination's unit (design §3's table; routes.h `routeUnit`): what the offset is in and how far it goes.
@@ -82,14 +101,26 @@ enum RouteText {
     return "ES-8 in \(input) (\(device.isEmpty ? "input" : device) \(ch))"
   }
 
-  /// "In 2": the short source name for a route row.
-  static func shortSource(_ input: Int) -> String { "In \(input)" }
+  /// "In 2": the short source name for a route row; M5: "LFO 1", "Env 2" for the generators (`sourceTitle`).
+  static func shortSource(_ input: Int) -> String {
+    if let n = RouteSourceId.lfo(input) { return "LFO \(n)" }
+    if let n = RouteSourceId.env(input) { return "Env \(n)" }
+    return "In \(input)"
+  }
 
-  /// "Pitch · all voices", "Pitch · voice 2", "Fine · voice 1", "CV 3 level", "Out 2".
+  /// M5: any source by its number: an input as `source(_:channels:deviceName:)`, a generator "LFO 1" … "Env 2", "?"
+  /// for a source this editor does not know (0).
+  static func sourceTitle(_ id: Int, _ s: Snapshot) -> String {
+    if (1...RouteLimits.inputs).contains(id) { return source(id, channels: s.inputs.channels, deviceName: s.config.deviceName) }
+    if RouteSourceId.lfo(id) != nil || RouteSourceId.env(id) != nil { return shortSource(id) }
+    return "?"
+  }
+
+  /// "Pitch · all voices", "Pitch · voice 2", "Fine · voice 1", "Aux · voice 2", "CV 3 level", "Out 2".
   static func destination(dest: String, index: Int) -> String {
     switch dest {
-    case "pitch", "fine":
-      let word = dest == "pitch" ? "Pitch" : "Fine"
+    case "pitch", "fine", "aux":
+      let word = dest == "pitch" ? "Pitch" : dest == "fine" ? "Fine" : "Aux"
       return index == 0 ? "\(word) · all voices" : "\(word) · voice \(index)"
     case "cvLevel": return "CV \(index) level"
     case "mixer": return "Out \(index)"
@@ -97,13 +128,13 @@ enum RouteText {
     }
   }
 
-  /// The destinations a role's routes may name (config.cpp routeDestAllowed): Voice: pitch and fine, all voices or one
-  /// active voice; CV: the eight slots' levels; Mixer: the outputs it claims; Clock: none.
+  /// The destinations a role's routes may name (config.cpp routeDestAllowed): Voice: pitch, fine and (M5) aux, all voices
+  /// or one active voice; CV: the eight slots' levels; Mixer: the outputs it claims; Clock: none.
   static func destinations(_ s: Snapshot) -> [RouteDestination] {
     switch s.instance.role {
     case "voice":
       let n = s.instance.voice.voices
-      return ["pitch", "fine"].flatMap { d in (0...n).map { RouteDestination(dest: d, index: $0) } }
+      return ["pitch", "fine", "aux"].flatMap { d in (0...n).map { RouteDestination(dest: d, index: $0) } }
     case "cv":
       return (1...CvSettings.slotCount).map { RouteDestination(dest: "cvLevel", index: $0) }
     case "mixer":
@@ -121,6 +152,29 @@ enum RouteText {
     case "mixer": return s.instance.mixer.routes
     default: return []
     }
+  }
+
+  /// M5: the active role's generators (config.cpp roleMod); the defaults for Clock.
+  static func modulators(_ s: Snapshot) -> ModulatorSettings {
+    switch s.instance.role {
+    case "voice": return s.instance.voice.mod
+    case "cv": return s.instance.cv.mod
+    case "mixer": return s.instance.mixer.mod
+    default: return ModulatorSettings()
+    }
+  }
+
+  /// The ES-8 inputs 1...4 the active role's routes that are on read (config.cpp inputsReadBy): an input source, or (M5)
+  /// an envelope whose trigger is Input (its input). The Mod section's inputs line is about these.
+  static func inputsRead(_ s: Snapshot) -> Set<Int> {
+    let mod = modulators(s)
+    var read = Set<Int>()
+    for r in routes(s) where r.on {
+      let id = r.sourceId
+      if (1...RouteLimits.inputs).contains(id) { read.insert(id) }
+      if let e = RouteSourceId.env(id), mod.env[e - 1].trigger == "input" { read.insert(mod.env[e - 1].input) }
+    }
+    return read
   }
 }
 
@@ -141,7 +195,7 @@ struct RouteRow: Equatable, Identifiable {
 
   init(_ r: RouteSettings, _ s: Snapshot) {
     route = r
-    source = RouteText.source(r.input, channels: s.inputs.channels, deviceName: s.config.deviceName)
+    source = RouteText.sourceTitle(r.sourceId, s)
     destination = RouteText.destination(dest: r.dest, index: r.index)
     unit = RouteUnit.of(dest: r.dest, mode: r.mode)
     pitch = r.dest == "pitch"
@@ -151,12 +205,27 @@ struct RouteRow: Equatable, Identifiable {
 
   private static func note(_ r: RouteSettings, _ s: Snapshot) -> String? {
     if !r.on { return nil }
-    let ch = (1...4).contains(r.input) ? s.inputs.channels[r.input - 1] : 0
-    if ch < 1 { return "ES-8 in \(r.input) has no device input" }
+    let id = r.sourceId
+    let mod = RouteText.modulators(s)
+    if (1...RouteLimits.inputs).contains(id) || id == 0 {
+      let ch = (1...4).contains(r.input) ? s.inputs.channels[r.input - 1] : 0
+      if ch < 1 { return "ES-8 in \(r.input) has no device input" }
+    } else if let e = RouteSourceId.env(id) {
+      let env = mod.env[e - 1]
+      if env.trigger == "gate", s.instance.role != "voice" { return "Env \(e) is a Gate envelope: 0 V outside a Voice" }
+      if env.trigger == "input", s.inputs.channels.indices.contains(env.input - 1), s.inputs.channels[env.input - 1] < 1 {
+        return "Env \(e)'s ES-8 in \(env.input) has no device input"
+      }
+    }
     switch r.dest {
     case "pitch", "fine":
       if r.index > s.instance.voice.voices { return "voice \(r.index) is not active" }
       if r.index >= 1, s.instance.voice.slots[r.index - 1].pitchPort == nil { return "voice \(r.index) has no pitch port" }
+    case "aux":
+      let v = s.instance.voice
+      if r.index > v.voices { return "voice \(r.index) is not active" }
+      if r.index >= 1, v.slots[r.index - 1].auxPort == nil { return "voice \(r.index) has no Aux port" }
+      if r.index == 0, !v.slots.prefix(v.voices).contains(where: { $0.auxPort != nil }) { return "no voice has an Aux port" }
     case "cvLevel":
       if (1...CvSettings.slotCount).contains(r.index), s.instance.cv.slots[r.index - 1].port == nil {
         return "CV \(r.index) has no port"
@@ -172,7 +241,7 @@ struct RouteRow: Equatable, Identifiable {
 struct ModSection: Equatable {
   let rows: [RouteRow]
   let destinations: [RouteDestination]
-  /// (input, label) for the source menus.
+  /// (source number, label) for the source menus: the inputs, then (M5) LFO 1, LFO 2, Env 1, Env 2.
   let sources: [Choice]
   let canAdd: Bool
   /// Why Add is disabled; nil when enabled.
@@ -195,10 +264,16 @@ struct ModSection: Equatable {
       canAdd = !destinations.isEmpty
       addCaption = destinations.isEmpty ? "no destination" : nil
     }
-    inputsLine = routes.contains(where: \.on) ? InputsText.routesLine(s.inputs) : nil
+    inputsLine = RouteText.inputsRead(s).isEmpty ? nil : InputsText.routesLine(s.inputs)
   }
 
+  /// Every route source (M5): the four inputs, then the role's generators.
   static func sources(_ s: Snapshot) -> [Choice] {
+    (1...RouteLimits.sources).map { Choice(id: String($0), title: RouteText.sourceTitle($0, s)) }
+  }
+
+  /// The ES-8 inputs alone (the trim panel's input menu).
+  static func inputSources(_ s: Snapshot) -> [Choice] {
     (1...RouteLimits.inputs).map {
       Choice(id: String($0), title: RouteText.source($0, channels: s.inputs.channels, deviceName: s.config.deviceName))
     }
@@ -388,7 +463,7 @@ struct TrimPanelModel: Equatable {
 
   init(_ s: Snapshot, input: Int, reference: Int) {
     let t = s.trim
-    inputs = ModSection.sources(s)
+    inputs = ModSection.inputSources(s)
     references = (1...8).map { ($0, !(s.config.es5Enabled && $0 == PortRef.es5DataPort.index)) }
     running = [.waiting, .measuring].contains(t.phase)
     let refName = PortTable.displayName(PortRef(kind: .es8Out, index: reference).id)

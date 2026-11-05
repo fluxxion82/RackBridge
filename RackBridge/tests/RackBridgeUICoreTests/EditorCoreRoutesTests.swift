@@ -33,7 +33,7 @@ final class EditorCoreRoutesTests: XCTestCase {
                    .addRoute(RouteFields(source: 2, dest: "fine", index: 1)))
     XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "fine", index: 3), now: now).isEmpty, "voice 3 is not active")
     XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "cvLevel", index: 1), now: now).isEmpty, "not the Voice role's")
-    XCTAssertTrue(c.addRoute(RouteFields(source: 5, dest: "pitch", index: 0), now: now).isEmpty)
+    XCTAssertTrue(c.addRoute(RouteFields(source: 9, dest: "pitch", index: 0), now: now).isEmpty)
     XCTAssertTrue(c.addRoute(RouteFields(dest: "pitch", index: 0), now: now).isEmpty)
     c = core { s in s.instance.voice.routes = (1...8).map { RouteSettings(id: $0) } }
     XCTAssertTrue(c.addRoute(RouteFields(source: 1, dest: "pitch", index: 0), now: now).isEmpty, "eight at most")

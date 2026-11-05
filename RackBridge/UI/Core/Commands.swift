@@ -61,6 +61,8 @@ enum EditorCommand: Equatable {
   case cancelInputTrim
   /// Ends any trim run and clears what it showed (leaving the Calibrate page).
   case closeInputTrim
+  /// M5: one LFO or envelope of the active role (`index` 1...2); only the fields that change.
+  case setModulator(kind: ModulatorKind, index: Int, ModulatorFields)
 
   var name: String {
     switch self {
@@ -95,6 +97,7 @@ enum EditorCommand: Equatable {
     case .startInputTrim: return "startInputTrim"
     case .cancelInputTrim: return "cancelInputTrim"
     case .closeInputTrim: return "closeInputTrim"
+    case .setModulator: return "setModulator"
     }
   }
 
@@ -109,7 +112,8 @@ enum EditorCommand: Equatable {
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
-         .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim: return false
+         .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim,
+         .setModulator: return false
     }
   }
 
@@ -126,7 +130,7 @@ enum EditorCommand: Equatable {
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
-         .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim: return ""
+         .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim, .setModulator: return ""
     }
   }
 
@@ -195,6 +199,10 @@ enum EditorCommand: Equatable {
     case .startInputTrim(let input, let reference):
       o["input"] = input
       o["reference"] = reference
+    case .setModulator(let kind, let index, let f):
+      o["kind"] = kind.rawValue
+      o["index"] = index
+      f.write(into: &o)
     }
     return o
   }
@@ -208,9 +216,9 @@ enum EditorCommand: Equatable {
 /// A route's fields as `addRoute` and `editRoute` carry them (route_commands.h `RouteFields`): each one optional, only
 /// the ones set are sent. A non-finite number is left out (the plug-in refuses it, and JSONSerialization raises on NaN).
 struct RouteFields: Equatable {
-  /// ES-8 input 1...4.
+  /// 1...8: ES-8 input 1...4, LFO 1...2 (5, 6), Env 1...2 (7, 8) (route_commands.h, routes.h `RouteSource`).
   var source: Int? = nil
-  /// "pitch", "fine", "cvLevel" or "mixer".
+  /// "pitch", "fine", "aux" (M5), "cvLevel" or "mixer".
   var dest: String? = nil
   /// Voice 0...4 (0 = all voices), CV slot 1...8, ES-8 out 1...8.
   var index: Int? = nil
@@ -234,6 +242,52 @@ struct RouteFields: Equatable {
     if let amount, amount.isFinite { o["amount"] = amount }
     if let offset, offset.isFinite { o["offset"] = offset }
     if let slewMs, slewMs.isFinite { o["slewMs"] = slewMs }
+  }
+}
+
+/// M5: which of the role's generators `setModulator` edits.
+enum ModulatorKind: String, Equatable {
+  case lfo, env
+}
+
+/// M5: a generator's fields as `setModulator` carries them (route_commands.h `LfoFields`, `EnvFields`), named as the
+/// saved state names them; each optional, only the ones set are sent; a non-finite number is left out. The LFO's and the
+/// envelope's fields share this one struct (`division`, `divisionKind` and `resetOnTransport` are both's); the plug-in
+/// reads only the kind's.
+struct ModulatorFields: Equatable {
+  var shape: String? = nil
+  var rateMode: String? = nil
+  var rateHz: Double? = nil
+  var division: String? = nil
+  var divisionKind: String? = nil
+  var phase: Double? = nil
+  var polarity: String? = nil
+  var width: Double? = nil
+  var resetOnTransport: Bool? = nil
+  var resetOnNote: Bool? = nil
+  var trigger: String? = nil
+  var attackMs: Double? = nil
+  var decayMs: Double? = nil
+  var releaseMs: Double? = nil
+  var sustain: Double? = nil
+  var curve: Double? = nil
+  var input: Int? = nil
+  var thresholdV: Double? = nil
+
+  var isEmpty: Bool { self == ModulatorFields() }
+
+  func write(into o: inout [String: Any]) {
+    for (key, v) in [("shape", shape), ("rateMode", rateMode), ("division", division), ("divisionKind", divisionKind),
+                     ("polarity", polarity), ("trigger", trigger)] {
+      if let v { o[key] = v }
+    }
+    for (key, v) in [("rateHz", rateHz), ("phase", phase), ("width", width), ("attackMs", attackMs), ("decayMs", decayMs),
+                     ("releaseMs", releaseMs), ("sustain", sustain), ("curve", curve), ("thresholdV", thresholdV)] {
+      if let v, v.isFinite { o[key] = v }
+    }
+    if let resetOnTransport { o["resetOnTransport"] = resetOnTransport }
+    if let resetOnNote { o["resetOnNote"] = resetOnNote }
+    if let input { o["input"] = input }
   }
 }
 

@@ -307,6 +307,35 @@ TEST_CASE("route commands (M5): generator sources, the Voice aux destination and
   e.fields = {};
   e.fields.amount = 0.5;
   CHECK(editRoute(s, e) == "");                    // an edit of a route that reads another source is fine
+  // Decision 21: a route already reading the Gate envelope stays (it reads 0 V); it can be switched off, adjusted, or
+  // moved to another source, and an edit that keeps its source is not an edit onto it.
+  Route held;
+  held.id = 900;
+  held.source = uint8_t(RouteSource::Env1);
+  held.dest = RouteDest::CvLevel;
+  held.index = 2;
+  s.cv.routes.push_back(held);
+  e = EditArgs{};
+  e.id = 900;
+  e.fields.on = false;
+  CHECK(editRoute(s, e) == "");
+  CHECK_FALSE(s.cv.routes.back().on);
+  e.fields = {};
+  e.fields.amount = 0.25;
+  e.fields.offset = 1.0;
+  CHECK(editRoute(s, e) == "");
+  CHECK(s.cv.routes.back().amount == doctest::Approx(0.25));
+  CHECK(s.cv.routes.back().offset == doctest::Approx(1.0));
+  e.fields = {};
+  e.fields.source = int(RouteSource::Env1);        // naming the source it already reads changes nothing
+  CHECK(editRoute(s, e) == "");
+  e.fields.source = int(RouteSource::Lfo1);        // moving it off the Gate envelope
+  CHECK(editRoute(s, e) == "");
+  CHECK(s.cv.routes.back().source == uint8_t(RouteSource::Lfo1));
+  e.fields.source = int(RouteSource::Env1);        // and back onto it is an edit onto it
+  CHECK(editRoute(s, e) == "Env 1 is a Gate envelope: only a Voice instance has gates");
+  CHECK(s.cv.routes.back().source == uint8_t(RouteSource::Lfo1));
+  s.cv.routes.pop_back();
   s.role = Role::Voice;
   s.voice.mod.env[0].trigger = EnvTrigger::Gate;   // in a Voice, Env 1's copies follow the voices' gates
   f = pitch(int(RouteSource::Env1), 1);

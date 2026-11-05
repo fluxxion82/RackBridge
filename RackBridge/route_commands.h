@@ -264,10 +264,12 @@ inline std::string routeNoun(RouteDest d)
 }
 
 // "" when `r` (normalised in place) may stand in the role's list in place of the route with id `replacing` (0: a new
-// route), else why not. M5: a Voice's destinations are all per voice (pitch, fine, aux), so a Gate envelope's per-voice
-// copies always have a voice to give (part 1 decision 12); outside a Voice a Gate envelope reads 0 V, and only a
-// hand-edited state can hold one (setModulator refuses it), so a route that would read it is refused.
-inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing)
+// route; `previousSource` is that route's source before the edit), else why not. M5: a Voice's destinations are all
+// per voice (pitch, fine, aux), so a Gate envelope's per-voice copies always have a voice to give (part 1 decision 12);
+// outside a Voice a Gate envelope reads 0 V, and only a hand-edited state can hold one (setModulator refuses it), so a
+// new route reading it, or an edit that moves a route onto it, is refused. A route already reading it stays (it reads
+// 0 V) and its other fields can still be edited: switched off, adjusted (decision 21).
+inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, int previousSource = -1)
 {
   if (s.role == Role::Clock)
     return "the Clock role has no routes";
@@ -275,7 +277,8 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing)
     return routeNoun(r.dest) + " does not belong to the " + roleName(s.role) + " role";
   if (!normaliseRoute(r))
     return "index " + std::to_string(r.index) + " is out of range for " + routeNoun(r.dest);
-  if (const int e = envOfSource(r.source); e >= 0 && s.role != Role::Voice && roleMod(s).env[size_t(e)].trigger == EnvTrigger::Gate)
+  if (const int e = envOfSource(r.source); e >= 0 && (replacing == 0 || int(r.source) != previousSource) &&
+                                           s.role != Role::Voice && roleMod(s).env[size_t(e)].trigger == EnvTrigger::Gate)
     return "Env " + std::to_string(e + 1) + " is a Gate envelope: only a Voice instance has gates";
   const std::vector<Route>& list = roleRoutes(s);
   if (r.dest == RouteDest::Mixer)
@@ -323,7 +326,7 @@ inline std::string editRoute(InstanceState& s, const EditArgs& a)
     return "no route " + std::to_string(a.id);
   Route r = *it;
   detail::apply(r, a.fields);
-  if (std::string why = detail::admit(s, r, a.id); !why.empty())
+  if (std::string why = detail::admit(s, r, a.id, int(it->source)); !why.empty())
     return why;
   *it = r;
   return {};

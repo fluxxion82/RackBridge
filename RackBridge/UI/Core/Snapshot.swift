@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 4), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 5), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 4
+  static let supportedSchema = 5
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).
@@ -44,7 +44,8 @@ struct Snapshot: Codable, Equatable {
   var calibration = CalibrationStatus()
   /// Schema 4 (M4): the ES-8 inputs (SnapshotRoutes.swift).
   var inputs = InputsStatus()
-  /// Schema 4: this instance's routes at run time: clip lights and the routes the bank left out.
+  /// Schema 4: this instance's routes at run time: clip lights and the routes the bank left out; schema 5: the
+  /// generators' live values.
   var mod = ModStatus()
   /// Schema 4: this instance's input trim run.
   var trim = TrimRunStatus()
@@ -107,8 +108,8 @@ struct InstanceState: Codable, Equatable {
   }
 
   /// The port chosen for a signal id as the plug-in names it in `setPort` and `portErrors`: `clock`, `run`,
-  /// `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `velocity`, `mod`; `cv1`–`cv8`. nil when none is chosen or
-  /// the id is not one of these.
+  /// `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `aux1`–`aux4` (schema 5), `velocity`, `mod`; `cv1`–`cv8`. nil when
+  /// none is chosen or the id is not one of these.
   func port(for signal: String) -> String? {
     switch signal {
     case "clock": return clock.clockPort
@@ -125,6 +126,7 @@ struct InstanceState: Codable, Equatable {
     }
     if let i = index("pitch", voice.slots.count) { return voice.slots[i].pitchPort }
     if let i = index("gate", voice.slots.count) { return voice.slots[i].gatePort }
+    if let i = index("aux", voice.slots.count) { return voice.slots[i].auxPort }
     if let i = index("cv", cv.slots.count) { return cv.slots[i].port }
     return nil
   }
@@ -146,15 +148,17 @@ struct VoiceSettings: Codable, Equatable {
   var modPort: String? = nil
   /// "modwheel" or "aftertouch".
   var modSource: String = "modwheel"
-  /// Schema 4: the pitch and fine routes.
+  /// Schema 4: the pitch and fine routes (schema 5: and the Aux routes).
   var routes: [RouteSettings] = []
+  /// Schema 5: the Voice role's LFOs and envelopes.
+  var mod = ModulatorSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case mode, legato, voices, slots, velocityPort, velocityRange, modPort, modSource, routes
+    case mode, legato, voices, slots, velocityPort, velocityRange, modPort, modSource, routes, mod
   }
 }
 
-/// One voice: its pitch and gate ports and its calibration table.
+/// One voice: its pitch and gate ports, its calibration table and (schema 5) its Aux port.
 struct VoiceSlot: Codable, Equatable {
   var pitchPort: String? = nil
   var gatePort: String? = nil
@@ -163,9 +167,11 @@ struct VoiceSlot: Codable, Equatable {
   /// The port the table was measured on (its sidecar's output, "es8.out3"); nil for Linear, an imported table or a
   /// sidecar that names none.
   var tableOutput: String? = nil
+  /// Schema 5: the voice's Aux output (an ES-8 out), the `Voice aux` destination; nil when none is chosen.
+  var auxPort: String? = nil
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case pitchPort, gatePort, table, tableOutput
+    case pitchPort, gatePort, table, tableOutput, auxPort
   }
 }
 
@@ -176,9 +182,11 @@ struct CvSettings: Codable, Equatable {
   var slots: [CvSlot] = Array(repeating: CvSlot(), count: CvSettings.slotCount)
   /// Schema 4: the slot level routes.
   var routes: [RouteSettings] = []
+  /// Schema 5: the CV role's LFOs and envelopes.
+  var mod = ModulatorSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case slots, routes
+    case slots, routes, mod
   }
 }
 
@@ -576,6 +584,7 @@ extension VoiceSettings {
     modPort = c.lenientOptionalString(.modPort)
     modSource = c.lenientString(.modSource, modSource)
     routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
+    mod = c.lenient(.mod, ModulatorSettings())
   }
 }
 
@@ -587,6 +596,7 @@ extension VoiceSlot {
     gatePort = c.lenientOptionalString(.gatePort)
     table = c.lenientString(.table, table)
     tableOutput = c.lenientOptionalString(.tableOutput)
+    auxPort = c.lenientOptionalString(.auxPort)
   }
 }
 
@@ -596,6 +606,7 @@ extension CvSettings {
     self.init()
     slots = c.lenient(.slots, LenientSlots<CvSlot>()).fitted(CvSettings.slotCount, CvSlot())
     routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
+    mod = c.lenient(.mod, ModulatorSettings())
   }
 }
 

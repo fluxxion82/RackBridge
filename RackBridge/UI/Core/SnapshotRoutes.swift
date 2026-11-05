@@ -2,14 +2,15 @@ import Foundation
 
 // Schema 4 (M4): the routes in the instance state, the Mixer role, the ES-8 inputs, the routes' clip lights and the
 // input trim run, as `rackbridge::plugin::snapshotJson()` writes them (RackBridge/snapshot_json.h). Lenient like the rest
-// of the snapshot (Snapshot.swift): a missing or wrong-typed key falls back to the plug-in's default.
+// of the snapshot (Snapshot.swift): a missing or wrong-typed key falls back to the plug-in's default. Schema 5 (M5): the
+// generator sources and the Aux destination in the routes, the Mixer's generators, their live values in `mod`.
 
 /// A route as the instance state keeps it (`instance.voice.routes`, `instance.cv.routes`, `instance.mixer.routes`).
 struct RouteSettings: Codable, Equatable, Identifiable {
   var id: Int = 0
-  /// "es8.in1" ... "es8.in4".
+  /// "es8.in1" ... "es8.in4"; schema 5: "lfo1", "lfo2", "env1", "env2".
   var source: String = "es8.in1"
-  /// "pitch", "fine", "cvLevel" or "mixer".
+  /// "pitch", "fine", "aux" (schema 5), "cvLevel" or "mixer".
   var dest: String = "pitch"
   /// Voice 0...4 (0 = all voices), CV slot 1...8, ES-8 out 1...8.
   var index: Int = 0
@@ -38,9 +39,11 @@ struct MixerSettings: Codable, Equatable {
   /// ES-8 outs 1...8, ascending.
   var outputs: [Int] = []
   var routes: [RouteSettings] = []
+  /// Schema 5: the Mixer role's LFOs and envelopes.
+  var mod = ModulatorSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case outputs, routes
+    case outputs, routes, mod
   }
 }
 
@@ -111,9 +114,12 @@ struct ModStatus: Codable, Equatable {
   var outputClips: [Bool] = Array(repeating: false, count: 8)
   /// Routes the last published bank left out (a Mixer output whose claim failed, a count exceeded).
   var dropped: Int = 0
+  /// Schema 5: LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle (a Gate envelope: its highest voice);
+  /// nil when the bridge has none (no bank: the Clock role, no slot, the device stopped). Always 4 when set.
+  var values: [Double]? = nil
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case routeClips, outputClips, dropped
+    case routeClips, outputClips, dropped, values
   }
 }
 
@@ -184,6 +190,7 @@ extension MixerSettings {
     self.init()
     outputs = c.lenient(.outputs, LenientArray<Int>.empty).values.filter { (1...8).contains($0) }
     routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
+    mod = c.lenient(.mod, ModulatorSettings())
   }
 }
 
@@ -237,6 +244,9 @@ extension ModStatus {
     routeClips = c.lenient(.routeClips, LenientArray<Int>.empty).values
     outputClips = c.lenient(.outputClips, LenientSlots<Bool>()).slotted(outputClips)
     dropped = c.lenientInt(.dropped)
+    // Four numbers or nothing: a short array, or one with a non-number, shows no values rather than wrong ones.
+    let v = c.lenient(.values, LenientDoubles())
+    values = v.values.count >= 4 && v.values.prefix(4).allSatisfy({ $0 != nil }) ? v.values.prefix(4).map { $0 ?? 0 } : nil
   }
 }
 

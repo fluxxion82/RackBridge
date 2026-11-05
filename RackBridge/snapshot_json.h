@@ -1,6 +1,6 @@
 #pragma once
 
-// The editor's snapshot (kMsgTagSnapshot, schema 4) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
+// The editor's snapshot (kMsgTagSnapshot, schema 5) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
 // (RackBridge.mm, main thread) fills SnapshotData from the instance, the bridge's status, config and registry;
 // snapshotJson() is a pure function of it, so the golden test (tests/snapshot_golden.cpp, run by
 // tests/run_snapshot_golden.sh from check.sh --plugin) pins the exact bytes the plug-in sends, and the Swift
@@ -35,18 +35,48 @@ struct SnapshotData {
     std::string reason;
   };
   // A route (schema 4, M4) as the instance state keeps it, with the state's stable names (config.h): source
-  // "es8.in1".."es8.in4", dest "pitch", "fine", "cvLevel", "mixer", mode "calibrated" or "raw".
+  // "es8.in1".."es8.in4" and (schema 5, M5) "lfo1", "lfo2", "env1", "env2"; dest "pitch", "fine", "aux" (schema 5),
+  // "cvLevel", "mixer"; mode "calibrated" or "raw".
   struct Route {
     int id{0};
     std::string source{"es8.in1"};
     std::string dest{"pitch"};
-    int index{0};                              // voice 0..4 (0 = all voices), CV slot 1..8, ES-8 out 1..8
+    int index{0};                              // voice 0..4 (0 = all voices; pitch, fine, aux), CV slot 1..8, ES-8 out 1..8
     std::string mode{"calibrated"};
     bool quantize{false};
     bool on{true};
     double amount{1.0};
     double offset{0.0};                        // in the destination's unit (design §3)
     double slewMs{0.0};
+  };
+  // A role's generators (schema 5, M5 design §4, §5), with the state's keys and names (config.cpp modJson): phase in
+  // degrees, width and sustain in percent.
+  struct Lfo {
+    std::string shape{"sine"};                 // lfoShapeName()
+    std::string rateMode{"free"};              // "free", "sync"
+    double rateHz{1.0};
+    std::string division{"1/4"};               // divisionBaseName()
+    std::string divisionKind{"straight"};      // divisionKindName()
+    double phase{0.0};
+    std::string polarity{"bipolar"};           // "bipolar", "unipolar"
+    double width{50.0};
+    bool resetOnTransport{false};
+    bool resetOnNote{false};
+  };
+  struct Env {
+    std::string trigger{"loop"};               // envTriggerName()
+    double attackMs{10.0}, decayMs{300.0}, releaseMs{300.0};
+    double sustain{70.0};
+    double curve{0.0};
+    int input{1};                              // ES-8 in 1..4
+    double thresholdV{1.0};
+    std::string division{"1/4"};
+    std::string divisionKind{"straight"};
+    bool resetOnTransport{false};
+  };
+  struct Modulators {                          // "mod" in instance.voice, .cv, .mixer
+    std::array<Lfo, 2> lfo{};
+    std::array<Env, 2> env{};
   };
   struct Instance {   // "instance": the persisted InstanceState plus labelFollowsTrack
     int version{2};
@@ -55,8 +85,14 @@ struct SnapshotData {
     bool labelFollowsTrack{true};
     std::optional<std::string> clockPort, runPort, resetPort;   // instance.clock.*; null when none
     // table "" = Linear. tableOutput (schema 3): the port the table's sidecar says it was measured on ("es8.out3"),
-    // null for Linear, an imported table (no sidecar) or a sidecar that names no output.
-    struct VoiceSlot { std::optional<std::string> pitchPort, gatePort; std::string table; std::optional<std::string> tableOutput; };
+    // null for Linear, an imported table (no sidecar) or a sidecar that names no output. auxPort (schema 5): the voice's
+    // Aux output, null when none is chosen.
+    struct VoiceSlot {
+      std::optional<std::string> pitchPort, gatePort;
+      std::string table;
+      std::optional<std::string> tableOutput;
+      std::optional<std::string> auxPort;
+    };
     struct Voice {    // instance.voice
       std::string mode{"mono"};                // voiceModeName()
       bool legato{false};
@@ -67,13 +103,16 @@ struct SnapshotData {
       std::optional<std::string> modPort;
       std::string modSource{"modwheel"};       // modSourceName()
       std::vector<Route> routes;               // schema 4
+      Modulators mod;                          // schema 5
     } voice;
     struct CvSlot { std::optional<std::string> port; std::string range{"0to5"}; double slewMs{5.0}; };   // range: cvRangeName()
     std::array<CvSlot, 8> cv{};                // instance.cv.slots
     std::vector<Route> cvRoutes;               // instance.cv.routes (schema 4)
+    Modulators cvMod;                          // instance.cv.mod (schema 5)
     struct Mixer {                             // instance.mixer (schema 4)
       std::vector<int> outputs;                // the ES-8 outputs 1..8 the Mixer claims, ascending
       std::vector<Route> routes;
+      Modulators mod;                          // schema 5
     } mixer;
   };
   struct Bridge {     // "bridge" (bridge::BridgeStatus)
@@ -225,6 +264,10 @@ struct SnapshotData {
     std::array<bool, 8> outputClips{};       // the ES-8 outputs whose routed value clamped within the last second
     int dropped{0};                          // routes the last bank built left out (buildBank, normaliseBank),
                                              // published or not (Busy, the same bank)
+    // Schema 5 (M5 design §8, the value bars): LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle
+    // (Bridge::modulatorVolts; a Gate envelope shows its highest voice); null when the bridge has none (no bank: the
+    // Clock role, no slot, the device stopped).
+    std::optional<std::array<double, 4>> values;
   } mod;
 
   // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
@@ -248,7 +291,7 @@ struct SnapshotData {
 };
 
 // UTF-8 JSON, keys sorted (nlohmann's default object), no whitespace, doubles with a fraction ("44100.0");
-// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 4.
+// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 5.
 std::string snapshotJson(const SnapshotData& s);
 
 }  // namespace rackbridge::plugin

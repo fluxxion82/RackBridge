@@ -31,6 +31,37 @@ json routesJson(const std::vector<SnapshotData::Route>& routes)
   return a;
 }
 
+// {"lfo": [two], "env": [two]}, the keys of the saved state (config.cpp modJson).
+json modulatorsJson(const SnapshotData::Modulators& m)
+{
+  json lfo = json::array();
+  for (const SnapshotData::Lfo& l : m.lfo)
+    lfo.push_back({{"shape", l.shape},
+                   {"rateMode", l.rateMode},
+                   {"rateHz", l.rateHz},
+                   {"division", l.division},
+                   {"divisionKind", l.divisionKind},
+                   {"phase", l.phase},
+                   {"polarity", l.polarity},
+                   {"width", l.width},
+                   {"resetOnTransport", l.resetOnTransport},
+                   {"resetOnNote", l.resetOnNote}});
+  json env = json::array();
+  for (const SnapshotData::Env& e : m.env)
+    env.push_back({{"trigger", e.trigger},
+                   {"attackMs", e.attackMs},
+                   {"decayMs", e.decayMs},
+                   {"releaseMs", e.releaseMs},
+                   {"sustain", e.sustain},
+                   {"curve", e.curve},
+                   {"input", e.input},
+                   {"thresholdV", e.thresholdV},
+                   {"division", e.division},
+                   {"divisionKind", e.divisionKind},
+                   {"resetOnTransport", e.resetOnTransport}});
+  return {{"lfo", std::move(lfo)}, {"env", std::move(env)}};
+}
+
 json inputsJson(const SnapshotData::Inputs& in)
 {
   json j;
@@ -138,7 +169,7 @@ json calibrationJson(const SnapshotData::Calibration& c)
 std::string snapshotJson(const SnapshotData& s)
 {
   json j;
-  j["schema"] = 4;
+  j["schema"] = 5;
   j["instanceId"] = s.instanceId;
   j["hostSampleRate"] = s.hostSampleRate;
   j["hostBlockSize"] = s.hostBlockSize;
@@ -161,19 +192,22 @@ std::string snapshotJson(const SnapshotData& s)
   json slots = json::array();
   for (const auto& v : s.instance.voice.slots)
     slots.push_back({{"pitchPort", optionalString(v.pitchPort)}, {"gatePort", optionalString(v.gatePort)}, {"table", v.table},
-                     {"tableOutput", optionalString(v.tableOutput)}});
+                     {"tableOutput", optionalString(v.tableOutput)}, {"auxPort", optionalString(v.auxPort)}});
   voice["slots"] = std::move(slots);
   voice["velocityPort"] = optionalString(s.instance.voice.velocityPort);
   voice["velocityRange"] = s.instance.voice.velocityRange;
   voice["modPort"] = optionalString(s.instance.voice.modPort);
   voice["modSource"] = s.instance.voice.modSource;
   voice["routes"] = routesJson(s.instance.voice.routes);
+  voice["mod"] = modulatorsJson(s.instance.voice.mod);
   inst["voice"] = std::move(voice);
   json cvSlots = json::array();
   for (const auto& c : s.instance.cv)
     cvSlots.push_back({{"port", optionalString(c.port)}, {"range", c.range}, {"slewMs", c.slewMs}});
-  inst["cv"] = {{"slots", std::move(cvSlots)}, {"routes", routesJson(s.instance.cvRoutes)}};
-  inst["mixer"] = {{"outputs", s.instance.mixer.outputs}, {"routes", routesJson(s.instance.mixer.routes)}};
+  inst["cv"] = {{"slots", std::move(cvSlots)}, {"routes", routesJson(s.instance.cvRoutes)}, {"mod", modulatorsJson(s.instance.cvMod)}};
+  inst["mixer"] = {{"outputs", s.instance.mixer.outputs},
+                   {"routes", routesJson(s.instance.mixer.routes)},
+                   {"mod", modulatorsJson(s.instance.mixer.mod)}};
   j["instance"] = std::move(inst);
   json errors = json::object();
   for (const auto& [signal, reason] : s.portErrors)
@@ -225,7 +259,10 @@ std::string snapshotJson(const SnapshotData& s)
   j["calibrations"] = s.calibrations;
   j["calibration"] = calibrationJson(s.calibration);
   j["inputs"] = inputsJson(s.inputs);
-  j["mod"] = {{"routeClips", s.mod.routeClips}, {"outputClips", s.mod.outputClips}, {"dropped", s.mod.dropped}};
+  j["mod"] = {{"routeClips", s.mod.routeClips},
+              {"outputClips", s.mod.outputClips},
+              {"dropped", s.mod.dropped},
+              {"values", s.mod.values ? json(*s.mod.values) : json(nullptr)}};
   j["trim"] = trimJson(s.trim);
 
   json ports = json::array();

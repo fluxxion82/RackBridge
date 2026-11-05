@@ -1,5 +1,5 @@
 // Golden test for the editor snapshot: plugin::snapshotJson() (RackBridge/snapshot_json.cpp, the code the plug-in
-// runs) must produce exactly the bytes of the six committed fixtures that the Swift decoder's tests read
+// runs) must produce exactly the bytes of the eight committed fixtures that the Swift decoder's tests read
 // (tests/RackBridgeUICoreTests/Fixtures). Any change to a key, a type (an integer written as a double) or the
 // ordering fails here; update the fixtures deliberately with
 //   RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh
@@ -60,7 +60,7 @@ SnapshotData running()
   v.legato = true;
   v.voices = 3;
   v.slots[0].pitchPort = "es8.out3";
-  v.slots[1] = {"es8.out2", "es5.gate2", "out2 Cwejman VCO-6 green", "es8.out3"};   // measured on out 3: the orange note
+  v.slots[1] = {"es8.out2", "es5.gate2", "out2 Cwejman VCO-6 green", "es8.out3", "es8.out6"};   // measured on out 3: the orange note
   v.slots[2].pitchPort = "es8.out4";
   v.velocityPort = "es8.out5";
   v.velocityRange = "8v";
@@ -173,10 +173,44 @@ SnapshotData running()
   s.instance.cvRoutes = {cv};
   SnapshotData::Route m;
   m.id = 2;
+  m.source = "env2";   // schema 5: a generator source
   m.dest = "mixer";
   m.index = 2;
   m.slewMs = 5.0;
-  s.instance.mixer = {{2, 6}, {m}};
+  s.instance.mixer = {{2, 6}, {m}, {}};
+  // Schema 5 (M5): every role's generators kept while the role is Clock, each key off its default somewhere; an Aux
+  // route on voice 2 (whose Aux port is ES-8 out 6). No values: the Clock role has no bank.
+  SnapshotData::Route x;
+  x.id = 11;
+  x.source = "env1";
+  x.dest = "aux";
+  x.index = 2;
+  x.amount = 0.5;
+  s.instance.voice.routes.push_back(x);
+  SnapshotData::Lfo& vl = s.instance.voice.mod.lfo[0];
+  vl.shape = "square";
+  vl.rateMode = "sync";
+  vl.rateHz = 2.5;
+  vl.division = "1/8";
+  vl.divisionKind = "dotted";
+  vl.phase = 90.0;
+  vl.polarity = "unipolar";
+  vl.width = 25.0;
+  vl.resetOnTransport = true;
+  vl.resetOnNote = true;
+  SnapshotData::Env& ve = s.instance.voice.mod.env[0];
+  ve.trigger = "gate";
+  ve.attackMs = 5.0;
+  ve.decayMs = 120.0;
+  ve.releaseMs = 800.0;
+  ve.sustain = 40.0;
+  ve.curve = 0.5;
+  s.instance.cvMod.env[1] = {"input", 1.0, 2000.0, 50.0, 100.0, -1.0, 3, -2.5, "2bars", "triplet", false};
+  s.instance.mixer.mod.lfo[1].shape = "smoothRandom";
+  s.instance.mixer.mod.lfo[1].rateHz = 0.05;
+  s.instance.mixer.mod.env[0].trigger = "grid";
+  s.instance.mixer.mod.env[0].division = "4bars";
+  s.instance.mixer.mod.env[0].resetOnTransport = true;
   SnapshotData::Inputs& in = s.inputs;
   in.allowed = true;
   in.enabled = true;
@@ -243,7 +277,7 @@ SnapshotData voiceRunning()
   SnapshotData s = noDevice();
   s.instance.role = "voice";
   s.instance.label = "Bass";
-  s.instance.voice.slots[0] = {"es8.out1", "es5.gate1", "VCO-6 green 2026-10-29", "es8.out1"};
+  s.instance.voice.slots[0] = {"es8.out1", "es5.gate1", "VCO-6 green 2026-10-29", "es8.out1", std::nullopt};
   s.bridge.state = "running";
   s.bridge.device = "Clarett 8Pre";
   s.bridge.sampleRate = 48000;
@@ -375,6 +409,74 @@ SnapshotData inputsFailed()
   return s;
 }
 
+// Schema 5 (M5): the dense Voice page (design §11: four modulator rows and eight routes at 420 x 320). "Lead" (id 3), two
+// voices, each with an Aux port (voice 2's claim failed), every generator set: LFO 1 a synced dotted 1/8 triangle, LFO 2
+// a free unipolar smooth random, Env 1 on the voices' gates, Env 2 on ES-8 in 2; eight routes from all four kinds of
+// source onto pitch, fine and the Aux outputs; the live values at the last cycle; the inputs on, in 2 trimmed.
+SnapshotData modulators()
+{
+  SnapshotData s = voiceRunning();
+  s.instanceId = 3;
+  s.instance.label = "Lead";
+  s.instance.labelFollowsTrack = false;
+  s.calibration.holder.reset();
+  SnapshotData::Instance::Voice& v = s.instance.voice;
+  v.voices = 2;
+  v.mode = "poly";
+  v.slots[0] = {"es8.out1", "es5.gate1", "", std::nullopt, "es8.out3"};
+  v.slots[1] = {"es8.out2", "es5.gate2", "", std::nullopt, "es8.out4"};
+  s.portErrors = {{"aux2", "taken by Drums é (cv1)"}};
+  s.ports[0].owner = SnapshotData::Owner{3, "Lead", "voice", "pitch1"};
+  s.ports[1].owner = SnapshotData::Owner{3, "Lead", "voice", "pitch2"};
+  s.ports[2].owner = SnapshotData::Owner{3, "Lead", "voice", "aux1"};
+  s.ports[3].owner = SnapshotData::Owner{2, "Drums é", "cv", "cv1"};
+  s.ports[8].owner = SnapshotData::Owner{3, "Lead", "voice", "gate1"};
+  s.ports[9].owner = SnapshotData::Owner{3, "Lead", "voice", "gate2"};
+  SnapshotData::Modulators& m = v.mod;
+  m.lfo[0].shape = "triangle";
+  m.lfo[0].rateMode = "sync";
+  m.lfo[0].division = "1/8";
+  m.lfo[0].divisionKind = "dotted";
+  m.lfo[1].shape = "smoothRandom";
+  m.lfo[1].rateHz = 0.25;
+  m.lfo[1].polarity = "unipolar";
+  m.lfo[1].phase = 180.0;
+  m.env[0].trigger = "gate";
+  m.env[0].attackMs = 2.0;
+  m.env[0].decayMs = 450.0;
+  m.env[0].sustain = 60.0;
+  m.env[0].releaseMs = 1200.0;
+  m.env[0].curve = 0.75;
+  m.env[1].trigger = "input";
+  m.env[1].input = 2;
+  m.env[1].thresholdV = 2.5;
+  m.env[1].attackMs = 0.5;
+  m.env[1].decayMs = 30000.0;
+  const auto route = [](int id, const char* source, const char* dest, int index, double amount) {
+    SnapshotData::Route r;
+    r.id = id;
+    r.source = source;
+    r.dest = dest;
+    r.index = index;
+    r.amount = amount;
+    return r;
+  };
+  v.routes = {route(1, "lfo1", "fine", 0, 0.25),   route(2, "lfo2", "pitch", 0, 0.02), route(3, "env1", "aux", 0, 1.0),
+              route(4, "env2", "aux", 2, -0.5),    route(5, "es8.in1", "pitch", 1, 1.0), route(6, "env1", "pitch", 2, 0.1),
+              route(7, "es8.in2", "fine", 2, 2.0), route(8, "lfo1", "aux", 1, 1.0)};
+  v.routes[5].quantize = true;
+  v.routes[6].on = false;
+  v.routes[7].offset = 5.0;
+  v.routes[7].slewMs = 20.0;
+  s.inputs.enabled = true;
+  s.inputs.on = true;
+  s.inputs.meters[1] = {3.0, 2.75, false, true, true, {"Lead"}};
+  s.inputs.trims[1] = SnapshotData::Inputs::Trim{10.31, 0.006, "es8.out2", "2026-11-03T10:00:00", {0.4, -0.2}};
+  s.mod.values = std::array<double, 4>{{-2.5, 7.25, 6.0, 0.0}};
+  s.mod.routeClips = {8};
+  return s;
+}
+
 bool readFile(const std::string& path, std::string& out)
 {
   std::ifstream f(path, std::ios::binary);
@@ -438,5 +540,6 @@ int main(int argc, char** argv)
   ok = check(dir, "snapshot-capture-failed.json", calibrationCaptureFailed(), write) && ok;
   ok = check(dir, "snapshot-routes.json", routesDenied(), write) && ok;
   ok = check(dir, "snapshot-inputs-failed.json", inputsFailed(), write) && ok;
+  ok = check(dir, "snapshot-modulators.json", modulators(), write) && ok;
   return ok ? 0 : 1;
 }

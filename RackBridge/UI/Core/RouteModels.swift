@@ -232,6 +232,15 @@ struct RouteRow: Equatable, Identifiable {
       }
     default: break
     }
+    // A Gate envelope's copy for a voice follows that voice's gate output (bv.gate): none, and it reads 0 V there.
+    if let e = RouteSourceId.env(id), mod.env[e - 1].trigger == "gate", s.instance.role == "voice",
+       ["pitch", "fine", "aux"].contains(r.dest) {
+      let v = s.instance.voice
+      if r.index >= 1, v.slots[r.index - 1].gatePort == nil { return "voice \(r.index) has no gate port: Env \(e) reads 0 V" }
+      if r.index == 0, !v.slots.prefix(v.voices).contains(where: { $0.gatePort != nil }) {
+        return "no voice has a gate port: Env \(e) reads 0 V"
+      }
+    }
     return nil
   }
 }
@@ -243,6 +252,8 @@ struct ModSection: Equatable {
   let destinations: [RouteDestination]
   /// (source number, label) for the source menus: the inputs, then (M5) LFO 1, LFO 2, Env 1, Env 2.
   let sources: [Choice]
+  /// The sources greyed in those menus (`disabledSources`).
+  let disabledSources: Set<Int>
   let canAdd: Bool
   /// Why Add is disabled; nil when enabled.
   let addCaption: String?
@@ -254,6 +265,7 @@ struct ModSection: Equatable {
     rows = routes.map { RouteRow($0, s) }
     destinations = RouteText.destinations(s)
     sources = ModSection.sources(s)
+    disabledSources = ModSection.disabledSources(s)
     if s.instanceId == 0 {
       canAdd = false
       addCaption = "no instance slot"
@@ -270,6 +282,14 @@ struct ModSection: Equatable {
   /// Every route source (M5): the four inputs, then the role's generators.
   static func sources(_ s: Snapshot) -> [Choice] {
     (1...RouteLimits.sources).map { Choice(id: String($0), title: RouteText.sourceTitle($0, s)) }
+  }
+
+  /// M5 (route_commands.h admit, decision 21): the sources no route may be added on or moved onto: Env N while it is a
+  /// Gate envelope outside a Voice (a hand-edited state; a route already reading it keeps it). Greyed in the menus.
+  static func disabledSources(_ s: Snapshot) -> Set<Int> {
+    guard s.instance.role != "voice" else { return [] }
+    let mod = RouteText.modulators(s)
+    return Set((1...ModulatorSettings.count).filter { mod.env[$0 - 1].trigger == "gate" }.map { $0 + 6 })
   }
 
   /// The ES-8 inputs alone (the trim panel's input menu).

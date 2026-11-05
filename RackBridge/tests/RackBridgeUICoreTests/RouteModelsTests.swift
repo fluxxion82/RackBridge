@@ -176,6 +176,25 @@ final class RouteModelsTests: XCTestCase {
     s.instance.cv.routes = [RouteSettings(id: 1, source: "env1", dest: "cvLevel", index: 1)]
     s.instance.cv.slots[0].port = "es8.out3"
     XCTAssertEqual(ModSection(s).rows[0].note, "Env 1 is a Gate envelope: 0 V outside a Voice")
+    // Greyed in the source menus (route_commands.h admit: no new route or edit onto it), Env 2 (Loop) still offered.
+    XCTAssertEqual(ModSection(s).disabledSources, [7])
+    XCTAssertEqual(ModSection.disabledSources(s), [7])
+    s.instance.role = "voice"
+    s.instance.voice.mod.env[0].trigger = "gate"
+    XCTAssertEqual(ModSection.disabledSources(s), [], "a Voice has gates")
+  }
+
+  /// Tasks 11-12 review nit 3: a Gate envelope routed onto a voice without a gate port reads 0 V there.
+  func testAGateEnvelopeOntoAVoiceWithoutAGatePort() {
+    var s = voice()
+    s.instance.voice.slots[0].gatePort = "es8.out2"
+    s.instance.voice.slots[1].pitchPort = "es8.out3"
+    s.instance.voice.mod.env[1].trigger = "gate"
+    s.instance.voice.routes = [RouteSettings(id: 1, source: "env2", dest: "pitch", index: 2),
+                               RouteSettings(id: 2, source: "env2", dest: "pitch", index: 1),
+                               RouteSettings(id: 3, source: "env1", dest: "pitch", index: 2)]
+    let m = ModSection(s)
+    XCTAssertEqual(m.rows.map(\.note), ["voice 2 has no gate port: Env 2 reads 0 V", nil, nil])
   }
 
   func testMixerOutputs() {

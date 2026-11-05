@@ -6,9 +6,12 @@ import SwiftUI
 struct ModulatorsSectionView: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
+  /// The page's role ("voice", "cv", "mixer"): the rows' edits carry it (ModulatorOrigin), so a draft that commits
+  /// after the role changed under the page is discarded.
+  let page: String
 
   var body: some View {
-    let m = ModulatorsSection(snapshot)
+    let m = ModulatorsSection(snapshot, page: page)
     Section {
       ForEach(m.lfos) { LfoRowView(row: $0) }
       ForEach(m.envs) { EnvRowView(row: $0) }
@@ -22,7 +25,8 @@ struct ModulatorsSectionView: View {
 }
 
 /// A menu of named choices with the current one marked: `Menu` buttons, not a menu `Picker` (PortMenu's reason:
-/// a disabled option stays disabled inside Live's window). An id the editor does not know shows as is.
+/// a disabled option stays disabled inside Live's window). An id the editor does not know shows as is. A disabled choice
+/// stays disabled when it is the current one (a hand-edited Gate envelope outside a Voice: decision 24), still marked.
 struct ChoiceMenu: View {
   let title: String
   let choices: [(choice: Choice, enabled: Bool)]
@@ -45,7 +49,7 @@ struct ChoiceMenu: View {
     Menu(current) {
       ForEach(choices, id: \.choice.id) { c in
         Button { pick(c.choice.id) } label: { MenuChoiceLabel(title: c.choice.title, marked: c.choice.id == selected) }
-          .disabled(!c.enabled && c.choice.id != selected)
+          .disabled(!c.enabled)
       }
     }
     .fixedSize()
@@ -60,7 +64,7 @@ struct LfoRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: LfoRow
 
-  private func set(_ f: ModulatorFields) { state.setModulator(kind: .lfo, index: row.index, f) }
+  private func set(_ f: ModulatorFields) { state.setModulator(kind: .lfo, index: row.index, f, origin: row.origin) }
 
   var body: some View {
     let l = row.settings
@@ -87,13 +91,16 @@ struct LfoRowView: View {
         }
         .disabled(!row.rateEnabled)
         .help("Free rate, 0.01–100 Hz")
-        Text("Hz").foregroundStyle(.secondary).fixedSize()
+        UnitLabel("Hz").disabled(!row.rateEnabled)
+        // Small, as the menus of the other secondary lines (line 3, the envelopes' trigger lines).
         ChoiceMenu("\(row.title) division", ModulatorChoices.divisions, selected: l.division) { set(ModulatorFields(division: $0)) }
+          .controlSize(.small)
           .disabled(!row.divisionEnabled)
           .help("Synced to Live's song position (bars of four beats)")
         ChoiceMenu("\(row.title) division kind", ModulatorChoices.divisionKinds, selected: l.divisionKind) {
           set(ModulatorFields(divisionKind: $0))
         }
+        .controlSize(.small)
         .disabled(!row.divisionEnabled)
       }
       .font(.callout)
@@ -102,22 +109,24 @@ struct LfoRowView: View {
           NumberField(title: "Phase", accessibilityTitle: "\(row.title) phase", value: l.phase, width: 44) { set(ModulatorFields(phase: $0)) }
         }
         .help("Phase offset, 0–360°: where a reset (free) or the bar line (synced) starts the cycle")
-        Text("°").foregroundStyle(.secondary)
+        UnitLabel("°")
         ChoiceMenu("\(row.title) polarity", ModulatorChoices.polarities, selected: l.polarity) { set(ModulatorFields(polarity: $0)) }
         FieldCaption("Width") {
           NumberField(title: "Width", accessibilityTitle: "\(row.title) width", value: l.width, width: 40) { set(ModulatorFields(width: $0)) }
         }
         .disabled(!row.widthEnabled)
         .help("Square: the high part of the cycle, 5–95 %")
-        Text("%").foregroundStyle(.secondary)
+        UnitLabel("%").disabled(!row.widthEnabled)
         Toggle("Start", isOn: Binding(get: { l.resetOnTransport }, set: { set(ModulatorFields(resetOnTransport: $0)) }))
           .toggleStyle(.checkbox)
           .disabled(!row.resetOnTransportEnabled)
+          .accessibilityLabel("\(row.title) restart when Live starts")
           .help("Free: the phase restarts when Live starts")
         if row.resetOnNoteShown {
           Toggle("Note", isOn: Binding(get: { l.resetOnNote }, set: { set(ModulatorFields(resetOnNote: $0)) }))
             .toggleStyle(.checkbox)
             .disabled(!row.resetOnNoteEnabled)
+            .accessibilityLabel("\(row.title) restart on a note")
             .help("Free: a note that raises a gate restarts the phase (legato notes do not)")
         }
       }
@@ -135,7 +144,7 @@ struct EnvRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: EnvRow
 
-  private func set(_ f: ModulatorFields) { state.setModulator(kind: .env, index: row.index, f) }
+  private func set(_ f: ModulatorFields) { state.setModulator(kind: .env, index: row.index, f, origin: row.origin) }
 
   var body: some View {
     let e = row.settings
@@ -169,7 +178,7 @@ struct EnvRowView: View {
         }
         .disabled(!row.releaseEnabled)
         .help("Release, 0.5 ms – 30 s (Gate and Input)")
-        Text("ms").foregroundStyle(.secondary)
+        UnitLabel("ms")
         FieldCaption("Curve") {
           NumberField(title: "Curve", accessibilityTitle: "\(row.title) curve", value: e.curve, width: 40) { set(ModulatorFields(curve: $0)) }
         }
@@ -181,20 +190,20 @@ struct EnvRowView: View {
         HStack(alignment: .lastTextBaseline, spacing: 6) {
           ChoiceMenu("\(row.title) input", (1...RouteLimits.inputs).map { Choice(id: String($0), title: "ES-8 in \($0)") },
                      selected: String(e.input)) { if let n = Int($0) { set(ModulatorFields(input: n)) } }
-          Text("above").foregroundStyle(.secondary)
+          UnitLabel("above")
           FieldCaption("Threshold") {
             NumberField(title: "V", accessibilityTitle: "\(row.title) threshold", value: e.thresholdV, width: 48) {
               set(ModulatorFields(thresholdV: $0))
             }
           }
           .help("Threshold, −10…+10 V; it falls 0.2 V below")
-          Text("V").foregroundStyle(.secondary)
+          UnitLabel("V")
         }
         .font(.callout)
         .controlSize(.small)
       case .grid:
         HStack(spacing: 6) {
-          Text("Every").foregroundStyle(.secondary)
+          UnitLabel("Every")
           ChoiceMenu("\(row.title) division", ModulatorChoices.divisions, selected: e.division) { set(ModulatorFields(division: $0)) }
           ChoiceMenu("\(row.title) division kind", ModulatorChoices.divisionKinds, selected: e.divisionKind) {
             set(ModulatorFields(divisionKind: $0))
@@ -205,6 +214,7 @@ struct EnvRowView: View {
       case .loop:
         Toggle("Restart when Live starts", isOn: Binding(get: { e.resetOnTransport }, set: { set(ModulatorFields(resetOnTransport: $0)) }))
           .toggleStyle(.checkbox)
+          .accessibilityLabel("\(row.title) restart when Live starts")
           .font(.callout)
           .controlSize(.small)
       case .none:
@@ -220,6 +230,19 @@ struct EnvRowView: View {
       }
     }
     .padding(.vertical, 2)
+  }
+}
+
+/// A field's unit beside it ("Hz", "%"), secondary, dimmed with the field when it is disabled (a Text does not dim on
+/// its own; task 13 review).
+struct UnitLabel: View {
+  let text: String
+  @Environment(\.isEnabled) private var enabled
+
+  init(_ text: String) { self.text = text }
+
+  var body: some View {
+    Text(text).foregroundStyle(enabled ? .secondary : .tertiary).fixedSize()
   }
 }
 

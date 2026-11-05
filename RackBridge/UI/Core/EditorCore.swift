@@ -381,9 +381,13 @@ struct EditorCore: Equatable {
   /// as the plug-in clamps them, compared at the float precision it keeps; names checked against the plug-in's) are
   /// sent. Nothing without an instance slot, for the Clock role, for an index outside 1...2, for an unknown name or a
   /// non-finite number, for the Gate trigger outside a Voice (route_commands.h setModulator), or when nothing changes.
-  mutating func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, now: Date) -> [Effect] {
+  /// `origin`: the role and slot of the row the edit comes from; nothing when the snapshot no longer shows them (a
+  /// draft committed after a state load changed the role or the slot: it belongs to a generator no longer shown).
+  mutating func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil,
+                             now: Date) -> [Effect] {
     guard let s = snapshot, s.instanceId != 0, ["voice", "cv", "mixer"].contains(s.instance.role),
           (1...ModulatorSettings.count).contains(index) else { return [] }
+    if let origin, origin != ModulatorOrigin(s) { return [] }
     let same = { (a: Double, b: Double) in Float(a) == Float(b) }
     func name(_ v: String?, _ current: String, _ list: [Choice]) -> String?? {
       guard let v, v != current else { return .some(nil) }

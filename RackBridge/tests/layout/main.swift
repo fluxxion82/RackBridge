@@ -339,4 +339,74 @@ struct RangeSlider: View {
 
 MainActor.assumeIsolated { sliderCloseFlushAfterRangeChange() }
 print("slider close flush after a range change checked")
+
+// MARK: - Codex gate D 4 (M5 fixes): a Modulators draft and a change of role
+
+/// The dense Voice page in an off-screen panel, LFO 2's rate (free, so enabled: the only enabled "Hz" field) focused
+/// and "7" typed into it without Return. `then` gets the state; afterwards the panel goes. The commands the editor
+/// sent, as JSON objects, are returned; nil when there is no field editor offscreen.
+@MainActor func modulatorDraft(_ base: Snapshot, then: (RackBridgeState) -> Void) -> [[String: Any]]? {
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+  })
+  st.applySnapshot(try! JSONEncoder().encode(base))
+  let size = CGSize(width: 520, height: 2400)
+  let host = NSHostingView(rootView: AnyView(RackBridgeRootView(state: st).frame(width: size.width, height: size.height)))
+  host.frame = NSRect(origin: .zero, size: size)
+  let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  host.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    panel.contentView = nil
+    spin(0.2)
+    panel.orderOut(nil)
+  }
+  let rates = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "Hz" && $0.isEnabled }
+  guard rates.count == 1 else {
+    fail("found \(rates.count) enabled rate fields on the dense Voice page, not 1 (LFO 2)")
+    return nil
+  }
+  panel.makeFirstResponder(rates[0])
+  spin(0.1)
+  guard let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === rates[0] else { return nil }
+  editor.selectAll(nil)
+  editor.insertText("7", replacementRange: editor.selectedRange())
+  spin(0.1)
+  if !sent.isEmpty { fail("typing the LFO 2 rate sent \(sent) before any commit") }
+  then(st)
+  spin(0.3)
+  panel.contentView = nil   // the fields' onDisappear: a draft still open commits now
+  spin(0.2)
+  return sent
+}
+
+MainActor.assumeIsolated {
+  let voice = load("snapshot-modulators")
+  // 1. A state load switches the role to CV under the open draft: the Voice page goes, and its field's commit must
+  //    not edit the CV role's LFO 2.
+  var cv = voice
+  cv.instance.role = "cv"
+  if let sent = modulatorDraft(voice, then: { $0.applySnapshot(try! JSONEncoder().encode(cv)) }) {
+    let mods = sent.filter { $0["cmd"] as? String == "setModulator" }
+    if !mods.isEmpty { fail("after a state load to CV the Voice draft sent \(mods)") }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; the Modulators draft across a state load is unverified offscreen")
+  }
+  // 2. An explicit role switch: the draft applies first, to the Voice LFO it was typed for, then setRole goes out.
+  if let sent = modulatorDraft(voice, then: { $0.setRole("cv") }) {
+    let cmds = sent.map { $0["cmd"] as? String ?? "?" }
+    if cmds != ["setModulator", "setRole"] { fail("the role switch sent \(cmds), not [setModulator, setRole]") }
+    if let m = sent.first, m["index"] as? Int != 2 || m["rateHz"] as? Double != 7 || m["kind"] as? String != "lfo" {
+      fail("the flushed draft sent \(m), not LFO 2 at 7 Hz")
+    }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; the Modulators draft before a role switch is unverified offscreen")
+  }
+}
+print("modulator drafts across a role change checked")
 exit(failures == 0 ? 0 : 1)

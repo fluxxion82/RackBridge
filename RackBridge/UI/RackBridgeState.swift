@@ -185,7 +185,12 @@ final class RackBridgeState: ObservableObject {
   func send(_ command: EditorCommand) { update { $0.send(command, now: now()) } }
   func commitLabel() { update { $0.commitLabel() } }
   func setPort(_ signal: String, _ port: String?) { update { $0.setPort(signal, port, now: now()) } }
-  func setRole(_ role: String) { update { $0.setRole(role, now: now()) } }
+  /// The typed drafts apply first, to the role they were typed for (Codex gate D 4): once the switch lands, the
+  /// fields' own commits would find another role and be discarded.
+  func setRole(_ role: String) {
+    if let s = snapshot, s.instance.role != role { pendingDrafts.flush() }
+    update { $0.setRole(role, now: now()) }
+  }
   func setVoice(mode: String?, legato: Bool?, voices: Int?, velocityRange: String?, modSource: String?) {
     update { $0.setVoice(mode: mode, legato: legato, voices: voices, velocityRange: velocityRange, modSource: modSource, now: now()) }
   }
@@ -224,9 +229,10 @@ final class RackBridgeState: ObservableObject {
   func editRoute(id: Int, _ f: RouteFields) { update { $0.editRoute(id: id, f, now: now()) } }
   func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
   func setMixerOutput(out: Int, on: Bool) { update { $0.setMixerOutput(out: out, on: on, now: now()) } }
-  /// M5: one field (or a few) of LFO / Env `index` of the active role.
-  func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields) {
-    update { $0.setModulator(kind: kind, index: index, f, now: now()) }
+  /// M5: one field (or a few) of LFO / Env `index` of the active role; `origin` is the role and slot of the row the
+  /// edit comes from (a stale one is discarded: EditorCore.setModulator).
+  func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil) {
+    update { $0.setModulator(kind: kind, index: index, f, origin: origin, now: now()) }
   }
   func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
   func requestInputs() { update { $0.requestInputs(now: now()) } }

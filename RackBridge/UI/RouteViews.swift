@@ -11,7 +11,7 @@ struct ModSectionView: View {
     let m = ModSection(snapshot)
     Section {
       ForEach(m.rows) { row in
-        RouteRowView(row: row, destinations: m.destinations, sources: m.sources)
+        RouteRowView(row: row, destinations: m.destinations, sources: m.sources, disabledSources: m.disabledSources)
       }
       HStack(spacing: 8) {
         Button("Add route") {
@@ -46,6 +46,8 @@ struct RouteRowView: View {
   let row: RouteRow
   let destinations: [RouteDestination]
   let sources: [Choice]
+  /// Greyed in the source menu (ModSection.disabledSources: a Gate envelope outside a Voice), even when current.
+  let disabledSources: Set<Int>
 
   var body: some View {
     let r = row.route
@@ -61,6 +63,7 @@ struct RouteRowView: View {
             Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id))) } label: {
               MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.sourceId)
             }
+            .disabled(disabledSources.contains(Int(c.id) ?? 0))
           }
         } label: {
           Text(RouteText.shortSource(r.sourceId))
@@ -148,6 +151,8 @@ struct ClipLight: View {
 struct FieldCaption<Content: View>: View {
   let caption: String
   let content: Content
+  /// M5 fixes: a disabled field's caption dims with its value (a Text does not on its own).
+  @Environment(\.isEnabled) private var enabled
 
   init(_ caption: String, @ViewBuilder content: () -> Content) {
     self.caption = caption
@@ -156,7 +161,7 @@ struct FieldCaption<Content: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 1) {
-      Text(caption).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+      Text(caption).font(.caption2).foregroundStyle(enabled ? .secondary : .tertiary).accessibilityHidden(true)
       content
     }
   }
@@ -216,9 +221,10 @@ struct MixerView: View {
     let s = state.snapshot ?? Snapshot()
     let outputs = MixerModel.outputs(s)
     let sources = ModSection.sources(s)
+    let disabledSources = ModSection.disabledSources(s)
     let destinations = RouteText.destinations(s)
     Form {
-      ModulatorsSectionView(snapshot: s)   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
+      ModulatorsSectionView(snapshot: s, page: "mixer")   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
       Section {
         ForEach(outputs) { o in
           HStack(spacing: 8) {
@@ -241,7 +247,7 @@ struct MixerView: View {
             Label(e, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red)
           }
           ForEach(o.routes) { row in
-            RouteRowView(row: row, destinations: destinations, sources: sources)
+            RouteRowView(row: row, destinations: destinations, sources: sources, disabledSources: disabledSources)
               .padding(.leading, 16)
           }
         }

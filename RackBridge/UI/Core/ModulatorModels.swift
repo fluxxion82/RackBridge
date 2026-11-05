@@ -62,9 +62,28 @@ struct ModulatorValueBar: Equatable {
   }
 }
 
+/// The role and instance slot a Modulators row was drawn for. Its edits carry it: a field's typed draft commits when
+/// the field goes (`NumberField`'s onDisappear, or the close flush), which can be after a state load changed the role
+/// or the slot, and `EditorCore.setModulator` then discards it instead of editing the new role's generator of the same
+/// index (Codex gate D 4). The role is the page's (`ModulatorsSection(_:page:)`), not the snapshot's: a page reads the
+/// live snapshot, and SwiftUI can draw the outgoing page once more with the new snapshot before it removes it (the
+/// layout harness saw a Voice row commit with a CV origin that way).
+struct ModulatorOrigin: Equatable {
+  let instanceId: Int
+  let role: String
+
+  init(instanceId: Int, role: String) {
+    self.instanceId = instanceId
+    self.role = role
+  }
+
+  init(_ s: Snapshot) { self.init(instanceId: s.instanceId, role: s.instance.role) }
+}
+
 /// One LFO row: its settings and which fields apply.
 struct LfoRow: Equatable, Identifiable {
   let index: Int
+  let origin: ModulatorOrigin
   var id: String { "lfo\(index)" }
   var title: String { "LFO \(index)" }
   let settings: LfoSettings
@@ -87,6 +106,7 @@ struct EnvRow: Equatable, Identifiable {
   enum Extra: Equatable { case loop, input, grid, none }
 
   let index: Int
+  let origin: ModulatorOrigin
   var id: String { "env\(index)" }
   var title: String { "Env \(index)" }
   let settings: EnvSettings
@@ -101,7 +121,7 @@ struct EnvRow: Equatable, Identifiable {
   let bar: ModulatorValueBar
 
   static func == (a: EnvRow, b: EnvRow) -> Bool {
-    a.index == b.index && a.settings == b.settings && a.triggers.map(\.choice) == b.triggers.map(\.choice)
+    a.index == b.index && a.origin == b.origin && a.settings == b.settings && a.triggers.map(\.choice) == b.triggers.map(\.choice)
       && a.triggers.map(\.enabled) == b.triggers.map(\.enabled) && a.sustainEnabled == b.sustainEnabled
       && a.releaseEnabled == b.releaseEnabled && a.extra == b.extra && a.note == b.note && a.bar == b.bar
   }
@@ -111,6 +131,8 @@ struct EnvRow: Equatable, Identifiable {
 struct ModulatorsSection: Equatable {
   let lfos: [LfoRow]
   let envs: [EnvRow]
+  /// The role and slot the rows were drawn for (every row's edits carry it).
+  let origin: ModulatorOrigin
   /// The fields take input (an instance slot; the page disables itself otherwise).
   let editable: Bool
   let footer: String
@@ -118,15 +140,18 @@ struct ModulatorsSection: Equatable {
   /// The help text under the section (the units of design §3, vibrato's amounts, 4/4 bars).
   static let footerText = "LFOs give −5…+5 V (bipolar) or 0…+10 V, envelopes 0…+10 V: route them in the Mod section like an input (onto calibrated pitch 1 V is 12 semitones, so vibrato is amount 0.01–0.05). Synced divisions count 4/4 bars."
 
-  init(_ s: Snapshot) {
+  /// `page`: the role of the page drawing the section ("voice", "cv", "mixer"); the snapshot's role when nil.
+  init(_ s: Snapshot, page: String? = nil) {
     let voice = s.instance.role == "voice"
     let mod = RouteText.modulators(s)
     let values = s.mod.values?.count == 4 ? s.mod.values : nil
+    let origin = ModulatorOrigin(instanceId: s.instanceId, role: page ?? s.instance.role)
+    self.origin = origin
     lfos = (1...ModulatorSettings.count).map { n in
       let l = mod.lfo[n - 1]
       let free = l.rateMode != "sync"
       let uni = l.polarity == "unipolar"
-      return LfoRow(index: n, settings: l, rateEnabled: free, divisionEnabled: !free, widthEnabled: l.shape == "square",
+      return LfoRow(index: n, origin: origin, settings: l, rateEnabled: free, divisionEnabled: !free, widthEnabled: l.shape == "square",
                     resetOnTransportEnabled: free, resetOnNoteShown: voice, resetOnNoteEnabled: free,
                     bar: ModulatorValueBar(volts: values?[n - 1], low: uni ? 0 : -5, high: uni ? 10 : 5))
     }
@@ -134,7 +159,7 @@ struct ModulatorsSection: Equatable {
       let e = mod.env[n - 1]
       let held = e.trigger == "gate" || e.trigger == "input"
       let extra: EnvRow.Extra = e.trigger == "loop" ? .loop : e.trigger == "input" ? .input : e.trigger == "grid" ? .grid : .none
-      return EnvRow(index: n, settings: e,
+      return EnvRow(index: n, origin: origin, settings: e,
                     triggers: ModulatorChoices.triggers.map { ($0, $0.id != "gate" || voice) },
                     sustainEnabled: held, releaseEnabled: held, extra: extra,
                     note: e.trigger == "gate" && !voice ? "A Gate envelope reads 0 V outside a Voice: pick another trigger." : nil,

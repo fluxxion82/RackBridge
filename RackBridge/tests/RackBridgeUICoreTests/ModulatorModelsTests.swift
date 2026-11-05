@@ -95,6 +95,36 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(ModulatorValueBar(volts: 5, low: 0, high: 10).text, "+5.00 V")
   }
 
+  /// Codex gate D 4: a field's typed draft commits when its view goes (onDisappear), possibly after a state load has
+  /// changed the role or the instance under it. The row's origin (the role and instance it was drawn for) rides with
+  /// the edit, and a commit whose origin is no longer the snapshot's is discarded instead of editing the new role's
+  /// generator of the same index.
+  func testAnEditFromARowOfAnotherRoleOrInstanceIsDiscarded() {
+    var c = core { _ in }   // Voice, instance 3
+    let voice = ModulatorsSection(c.snapshot!).origin
+    XCTAssertEqual(voice, ModulatorOrigin(instanceId: 3, role: "voice"))
+    XCTAssertEqual(ModulatorsSection(c.snapshot!).lfos[1].origin, voice)
+    XCTAssertEqual(ModulatorsSection(c.snapshot!).envs[0].origin, voice)
+    XCTAssertEqual(sent(c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), origin: voice, now: now)),
+                   .setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3)))
+    // A state load switches the role to CV while a Voice LFO's rate draft is open: the draft's commit is stale.
+    _ = c.receive(try! JSONEncoder().encode(snapshot("cv")), now: now)
+    XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), origin: voice, now: now).isEmpty)
+    XCTAssertTrue(c.setModulator(kind: .env, index: 2, ModulatorFields(attackMs: 40), origin: voice, now: now).isEmpty)
+    // The outgoing Voice page drawn once more with the CV snapshot keeps its own role.
+    let redrawn = ModulatorsSection(c.snapshot!, page: "voice").lfos[0].origin
+    XCTAssertEqual(redrawn, voice)
+    XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), origin: redrawn, now: now).isEmpty)
+    let cv = ModulatorsSection(c.snapshot!, page: "cv").origin
+    XCTAssertEqual(sent(c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), origin: cv, now: now)),
+                   .setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3)), "the CV row's own edit goes out")
+    // The same role in another instance slot is another instance's generator.
+    var other = snapshot("cv")
+    other.instanceId = 4
+    _ = c.receive(try! JSONEncoder().encode(other), now: now)
+    XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), origin: cv, now: now).isEmpty)
+  }
+
   func testSetModulatorSendsOnlyWhatChanges() {
     var c = core { _ in }
     XCTAssertEqual(sent(c.setModulator(kind: .lfo, index: 1, ModulatorFields(shape: "square", rateHz: 1), now: now)),

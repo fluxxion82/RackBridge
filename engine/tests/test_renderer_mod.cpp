@@ -160,8 +160,7 @@ TEST_CASE("generators: a synced LFO follows the instance's own Transports (no cl
   CHECK(t.at(1, 36096) == doctest::Approx(-0.25));               // the locate: a quarter into the cycle
   CHECK(t.at(1, 36096 + 12000) == doctest::Approx(0.0).epsilon(1e-6));   // a quarter beat on at 60 BPM: the middle
   CHECK(t.at(1, 36096 + 24000) == doctest::Approx(0.25));        // half a beat on: three quarters into the cycle
-  CHECK(t.r->clockCount() == 0);
-  CHECK(t.r->stats().lateAnchors == 0);   // a route entry's anchors are not a clock's
+  CHECK(t.r->clockCount() == 0);   // lateAnchors: "a route entry's late Transports are not lateAnchors" below
 }
 
 TEST_CASE("generators: Grid fires on the song's quarters; a transport that goes quiet stops it, a synced LFO runs on") {
@@ -664,4 +663,264 @@ TEST_CASE("generators: a running Transport still pending at a suspension keeps t
     CHECK(t.at(1, 6527) == doctest::Approx(-1.0 / 512));
     CHECK(t.at(1, 6528) == doctest::Approx(hostStop ? -0.5 : 0.0));   // Live's stop and start resets; the hold's end does not
   }
+}
+
+// ---- Phase B fixes (batch B) ----
+namespace {
+// A free saw LFO 1 (a 512-frame cycle, the output is the phase - 0.5) that restarts on a transport start, onto out 1.
+RouteBank resettingSaw() {
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;
+  b.mod.lfo[0].resetOnTransport = true;
+  return b;
+}
+Command holdStop(int64_t due) {   // the io core's stop for a suspended slot: no host numbers, kTransportHold
+  Command c = transport(0.0, 120.0, false, due);
+  c.flags = kTransportHold;
+  return c;
+}
+Command lease(uint32_t id, uint16_t mask, uint32_t revision) {
+  Command c;
+  c.type = CommandType::SetLease;
+  c.instanceId = id;
+  c.portMask = mask;
+  c.revision = revision;
+  return c;
+}
+Command cv(uint32_t id, int port, float value, uint32_t revision) {
+  Command c;
+  c.type = CommandType::SetCv;
+  c.instanceId = id;
+  c.port = out(port);
+  c.value = value;
+  c.revision = revision;
+  return c;
+}
+double saw(int64_t frames) { return double(frames % 512) / 512.0 - 0.5; }   // resettingSaw()'s output `frames` after a reset
+}  // namespace
+
+TEST_CASE("generators: a liveness expiry keeps Live's running state: expiry, holds, then the lift is not a start") {
+  // docs/plans/2026-11-03-m4-fixes.md, "Notes for M5" 1-2: the process watchdog suspends a slot Live stopped calling only
+  // after the liveness window has expired, so the expiry must not clear Live's running state.
+  for (const bool hostStop : {false, true}) {
+    CAPTURE(hostStop);
+    Timeline t;
+    RouteBank b = resettingSaw();
+    REQUIRE(normaliseBank(b) == 0);
+    t.r->setRoutes(kId, &b);
+    t.r->setLivenessFrames(12000);
+    // Live plays at 120 BPM from frame 0. Live stops calling the device at 4096 (no more Transports): the window expires
+    // at 16097. The watchdog suspends the slot at 17920 (the io core's stop every cycle) and Live calls the device again
+    // at 23296, still playing. The variant: Live's own stop reaches the ring at 20480, before the lift.
+    t.onCycle = [&](int64_t s) {
+      if (s < 4096 || s >= 23296) t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, true, s));
+      if (hostStop && s == 20480) t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, false, s));
+      if (s >= 17920 && s < 23296) t.r->applyNow(holdStop(s));
+    };
+    t.cycles(100);
+    CHECK(t.at(1, 23295) == doctest::Approx(saw(23295)));
+    CHECK(t.at(1, 23296) == doctest::Approx(hostStop ? -0.5 : saw(23296)));   // a start resets the phase; the lift does not
+    CHECK(t.at(1, 23552) == doctest::Approx(hostStop ? saw(256) : saw(23552)));   // ... once: the next Transport is no start
+  }
+}
+
+TEST_CASE("generators: a stop and a start in one frame: Live's stop then a start is a start; a hold's stop then a running one is not") {
+  for (const bool host : {true, false}) {
+    CAPTURE(host);
+    Timeline t;
+    RouteBank b = resettingSaw();
+    REQUIRE(normaliseBank(b) == 0);
+    t.r->setRoutes(kId, &b);
+    // Live plays at 120 BPM from frame 0, a Transport per cycle. Cycle 25 (6400) gets two late Transports (an io stall), so
+    // both apply at its first frame: a stop (Live's own, or one holdTransports() marked) and then a running one.
+    t.onCycle = [&](int64_t s) {
+      if (s != 25 * kFrames) {
+        t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, true, s));
+        return;
+      }
+      t.r->queueCommand(host ? transport(beatAt(s - 100, 0, 120.0), 120.0, false, s - 100) : holdStop(s - 100));
+      t.r->queueCommand(transport(beatAt(s - 50, 0, 120.0), 120.0, true, s - 50));
+    };
+    t.cycles(28);
+    CHECK(t.at(1, 6399) == doctest::Approx(saw(6399)));
+    CHECK(t.at(1, 6400) == doctest::Approx(host ? -0.5 : saw(6400)));
+    CHECK(t.at(1, 6401) == doctest::Approx(host ? saw(1) : saw(6401)));
+  }
+}
+
+TEST_CASE("generators: a recall (resetState) keeps the transport anchor: a synced LFO stays on the beat, the recall is no start") {
+  Timeline t;
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
+  b.mixerOutputs = 0b11;
+  b.count = 2;
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateMode = LfoRateMode::Sync;   // a quarter: 24000 frames at 120 BPM
+  b.mod.lfo[1] = resettingSaw().mod.lfo[0];
+  REQUIRE(normaliseBank(b) == 0);
+  RouteBank recall = b;
+  recall.resetState = true;
+  t.r->setLivenessFrames(1'000'000);   // the gap without Transports below never times out
+  // Live plays at 120 BPM from frame 0; Transports in cycles 0-9, none in 10-21, again from cycle 22 (5632). The recall
+  // lands at 2816 (cycle 11), with no Transport near it.
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) t.r->setRoutes(kId, &b);
+    if (s == 11 * kFrames) t.r->setRoutes(kId, &recall);
+    if (s < 10 * kFrames || s >= 22 * kFrames) t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, true, s));
+  };
+  t.cycles(26);
+  CHECK(t.at(1, 4000) == doctest::Approx(4000.0 / 24000 - 0.5));   // the synced LFO on the song's beat, from the kept anchor
+  CHECK(t.at(2, 3456) == doctest::Approx(saw(3456 - 2816)));       // the free LFO restarted at the recall
+  CHECK(t.at(2, 5632) == doctest::Approx(saw(5632 - 2816)));       // the next Transport is not a start
+}
+
+TEST_CASE("generators: a Transport before the instance's first bank is not kept; the next one is a start") {
+  Timeline t;
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
+  b.mixerOutputs = 0b11;
+  b.count = 2;
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateMode = LfoRateMode::Sync;
+  b.mod.lfo[1] = resettingSaw().mod.lfo[0];
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setLivenessFrames(1'000'000);
+  t.r->queueCommand(transport(0.0, 120.0, true, 0));   // Live plays from frame 0; no bank yet
+  t.cycles(1);
+  t.r->setRoutes(kId, &b);   // at 256
+  t.onCycle = [&](int64_t s) { if (s >= 10 * kFrames) t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, true, s)); };
+  t.cycles(13);
+  // Stopped until 2560: the synced saw runs from phase 0 at the default 120 BPM from the bank, not on the song's beat.
+  CHECK(t.at(1, 2000) == doctest::Approx((2000.0 - 256) / 24000 - 0.5));
+  CHECK(t.at(2, 2559) == doctest::Approx(saw(2559 - 256)));
+  CHECK(t.at(2, 2560) == doctest::Approx(-0.5));   // the first Transport kept is a start
+  CHECK(t.at(1, 3000) == doctest::Approx(3000.0 / 24000 - 0.5));   // and on the song's beat from there
+}
+
+TEST_CASE("generators: a route entry's late Transports are not lateAnchors; a clock entry's are") {
+  Timeline t;
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.mod.lfo[0].rateMode = LfoRateMode::Sync;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) { if (s > 0) t.r->queueCommand(transport(beatAt(s - 100, 0, 120.0), 120.0, true, s - 100)); };
+  t.cycles(4);   // three late Transports for the route-only instance
+  CHECK(t.r->stats().lateAnchors == 0);
+  CHECK(t.r->stats().late == 0);
+  Command cp;   // instance 9: a clock entry on ES-8 out 8
+  cp.type = CommandType::ClockPorts;
+  cp.instanceId = 9;
+  cp.flags = 1;
+  cp.port = out(8);
+  cp.pulseWidthMs = 5.0;
+  t.r->applyNow(cp);
+  REQUIRE(t.r->clockCount() == 1);
+  Command late = transport(0.0, 120.0, true, t.sample - 100);
+  late.instanceId = 9;
+  t.r->queueCommand(late);
+  t.onCycle = nullptr;
+  t.cycles(1);
+  CHECK(t.r->stats().lateAnchors == 1);   // the counter works: only the clock's late anchor counts
+}
+
+TEST_CASE("generators: an input's trim hold does not fade a generator route; generators step while the instance is held") {
+  Timeline t;
+  RouteBank b = resettingSaw();
+  b.mod.lfo[0].resetOnTransport = false;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.held = 0b1111;   // a trim run on every input: not a generator's input
+  // The instance held (suspended) in cycles 4-12 (1024-3327): 2304 frames, four and a half LFO cycles.
+  t.onCycle = [&](int64_t s) { t.r->holdRoutes(kId, s >= 4 * kFrames && s < 13 * kFrames); };
+  t.cycles(20);
+  CHECK(t.at(1, 600) == doctest::Approx(saw(600)));    // faded in, whatever the inputs' holds
+  CHECK(t.at(1, 1024 + kFade + 10) == 0.f);            // held: faded out
+  CHECK(t.at(1, 3328 + kFade + 100) == doctest::Approx(saw(3328 + kFade + 100)));   // lifted: back on the running phase
+}
+
+TEST_CASE("generators: a stale Aux binding fades to 0 V and holds there, yields to the newer grant's level, fences the old") {
+  Timeline t;
+  const uint16_t mask = uint16_t((1u << 2) | (1u << 4) | (1u << 5) | (1u << 8));   // the voices' gates and Aux ports
+  t.r->applyNow(lease(kId, mask, 2));
+  RouteBank b = voices();
+  b.revision = 2;
+  b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Lfo1, 0.f);
+  b.routes[0].offset = 3.f;   // a constant 3 V
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.cycles(4);
+  CHECK(t.last(5) == doctest::Approx(0.3));
+  t.r->applyNow(lease(kId, mask, 3));   // a re-grant that keeps out 5: the bank (revision 2) is stale
+  t.cycles(4);
+  CHECK(t.last(5) == 0.f);              // faded out and held at 0 V
+  t.r->applyNow(cv(kId, 5, 0.2f, 3));   // a level of the newer grant: the Aux yields, the level is written
+  t.cycles(1);
+  CHECK(t.last(5) == doctest::Approx(0.2));
+  t.r->applyNow(cv(kId, 5, 0.1f, 2));   // one of the old grant: fenced
+  t.cycles(1);
+  CHECK(t.last(5) == doctest::Approx(0.2));
+}
+
+TEST_CASE("generators: a calibrating voice holds its pitch output only, not its Aux") {
+  Timeline t;
+  RouteBank b = voices();
+  b.voice[0].out = 0;
+  b.voice[0].calibrating = true;
+  b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Lfo1, 0.f);
+  b.routes[0].offset = 3.f;
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.cycles(4);
+  CHECK(t.last(5) == doctest::Approx(0.3));
+}
+
+TEST_CASE("generators: a Silence and a lease shrink that drops the gate port lower the gate: the Gate envelope releases") {
+  for (const bool silence : {true, false}) {
+    CAPTURE(silence);
+    Timeline t;
+    const uint16_t mask = uint16_t((1u << 2) | (1u << 4) | (1u << 5) | (1u << 8));
+    t.r->applyNow(lease(kId, mask, 2));
+    RouteBank b = voices();
+    b.revision = 2;
+    b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Env1);
+    b.count = 1;
+    REQUIRE(normaliseBank(b) == 0);
+    RouteBank shrunk = b;
+    shrunk.revision = 3;
+    t.onCycle = [&](int64_t s) {
+      if (s == 0) {
+        Command g = gate(out(3), true, 100);
+        g.revision = 2;
+        t.r->queueCommand(g);
+      }
+      if (s != 8 * kFrames) return;
+      if (silence) {
+        t.r->silenceInstance(kId);
+      } else {
+        t.r->applyNow(lease(kId, uint16_t(mask & ~(1u << 2)), 3));   // the gate port (out 3) leaves the lease
+        t.r->setRoutes(kId, &shrunk);
+      }
+    };
+    t.r->setRoutes(kId, &b);
+    t.cycles(12);
+    CHECK(t.at(5, 2047) == doctest::Approx(0.5));   // sustaining
+    CHECK(t.at(5, 2048 + 48) == 0.f);               // released over 1 ms
+  }
+}
+
+TEST_CASE("generators: an all-voices route onto the Aux reaches only the bank's voices") {
+  Timeline t;
+  RouteBank b = voices();
+  b.voices = 1;   // voice 2's Aux (out 6) still named
+  b.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Lfo1, 0.f);
+  b.routes[0].offset = 3.f;
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.cycles(4);
+  CHECK(t.last(5) == doctest::Approx(0.3));
+  CHECK(t.last(6) == 0.f);
 }

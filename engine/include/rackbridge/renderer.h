@@ -93,9 +93,12 @@ struct RouteInputs {
 // stepped once per frame before the routes, from the bank's settings: a route whose source is a generator reads its
 // volts (always delivered: it fades only for being off or held). Each route entry keeps its instance's transport: every
 // Transport of the instance (the producer sends one per host block, whatever the role) is applied to it at its due
-// sample, as to a clock entry, and a running one that no Transport refreshes for livenessFrames is stopped (M1's rule).
-// The io core's stop for a suspended slot (kTransportHold: no host numbers) stops it at its last numbers and tempo, and
-// so does a running Transport still pending then, which holdTransports() stops and marks (Live did not stop).
+// sample, as to a clock entry, and a running one that no Transport refreshes for livenessFrames is stopped and held
+// (M1's rule, as modTransportHold: Live stopped calling the device, it did not stop, so the first running Transport after
+// it is not a start; the process watchdog's suspension comes after the window). The io core's stop for a suspended slot
+// (kTransportHold: no host numbers) stops and holds it at its last numbers and tempo, and so does a running Transport
+// still pending then, which holdTransports() stops and marks (Live did not stop). Only Live's own stop (a stopped
+// Transport without the mark) ends a hold, and a running one applied after it in the same frame is still a start.
 // A bank swap keeps the generators' state (an edit keeps phase and stage); a bank with resetState (a recall) restarts
 // them (phase 0, the seed, envelopes idle), and so does a new entry (a first bank, a device restart). An Input envelope
 // reads its ES-8 input's trimmed volts; an input that is not delivered, or that a trim run holds, reads low.
@@ -103,8 +106,9 @@ struct RouteInputs {
 // whose level is a gate at 5 V, or an ES-5 gate whose bit is set, and the instance owns that port's level; read after the
 // frame's commands and rises, so an edge is seen at the sample its SetGate lands, and a retrigger's 1 ms low gap is a
 // fall and a new rise. A Gate envelope runs one copy per voice on that voice's gate; a route reading it onto a voice
-// destination (pitch, fine, aux) takes that voice's copy, each voice through its own chain state when the route reaches
-// all voices; onto any other destination it reads 0 V (no gates outside a voice). Any voice's gate rising restarts an
+// destination (pitch, fine, aux) takes that voice's copy; onto any other destination it reads 0 V (no gates outside a
+// voice). Any envelope route onto all voices' pitch, fine or aux runs one chain state per voice (a Gate envelope's voice
+// copies, any other trigger's shared copy), so a trigger change keeps each voice's slew and fade. Any voice's gate rising restarts an
 // LFO with resetOnNote. A voice's Aux port (the bank's aux) binds like a Mixer output and is written as one:
 // mixerLevel() of its sum, the output's level unused, 0 V through its trim with nothing routed.
 class Renderer {
@@ -249,8 +253,9 @@ private:
     uint32_t clips{0};                                         // this render's
     std::array<RouteState, kRouteBankCapacity> state{};
     std::array<uint64_t, kRouteBankCapacity> key{};            // the route each state belongs to (routeKey())
-    // M5: voices 2..4 of a route that takes each voice's Gate envelope onto all voices (voice 1 uses `state`). Only a
-    // Voice bank has such routes, at most kMaxRoutesPerInstance of them, packed at the front (normaliseBank).
+    // M5: voices 2..4 of a route that takes an envelope (any trigger) onto all voices' pitch, fine or aux (voice 1 uses
+    // `state`). Only a Voice bank has such routes; it has no Mixer routes, so its at most kMaxRoutesPerInstance routes
+    // sit at indices 0..kMaxRoutesPerInstance-1 (normaliseBank keeps the routes in order).
     std::array<std::array<RouteState, kRouteVoices - 1>, kMaxRoutesPerInstance> voiceState{};
     uint8_t gates{0};                                          // M5: bit v = voice v+1's gate at the previous frame
     // M5: the instance's transport and generators, and the generators' volts this frame (stepModulators()).
@@ -271,12 +276,12 @@ private:
   void stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // every route one frame; sums_ per output
   void resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING;           // M5: generators restarted (phase 0, seeds, idle)
   void stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // M5: every bank's generators one frame
+  bool gateHigh(uint32_t id, int ordinal) const noexcept RB_NONBLOCKING;   // M5: the instance's gate on that port is high
   float routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING;   // a bound output through the algebra
   std::array<RouteEntry, kMaxClocks> routes_{};
   std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)
   std::array<uint64_t, kRouteBankCapacity> keyScratch_{};
   std::array<std::array<RouteState, kRouteVoices - 1>, kMaxRoutesPerInstance> voiceScratch_{};
-  bool gateHigh(uint32_t id, int ordinal) const noexcept RB_NONBLOCKING;   // M5: the instance's gate on that port is high
   std::array<Binding, 8> bindings_{};
   std::array<uint64_t, 8> bindingOwner_{};                     // the binding of the last render (instance, kind, slot): a change restarts outFade_
   std::array<uint32_t, 8> liveTo_{};                           // this frame: bits of the bound entry's routes that add to the output (c != 0)

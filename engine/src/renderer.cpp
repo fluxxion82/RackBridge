@@ -294,8 +294,12 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       // M5: the instance's generators keep its transport whatever its role (design §6). Not counted in `accepted`, which
       // stays the clock entry's (lateAnchors counts a clock's late anchors only).
       if (RouteEntry* re = routeEntryOf(c.instanceId)) {
-        if (c.flags & kTransportHold) modTransportHold(re->transport);   // the io core's stop: no host numbers, the last tempo stays
-        else modTransportAccept(re->transport, TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_});
+        if (c.flags & kTransportHold) {
+          modTransportHold(re->transport);   // the io core's stop: no host numbers, the last tempo stays
+        } else if (modTransportAccept(re->transport, TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_}) &&
+                   c.running == 0) {
+          re->transport.wasRunning = false;   // Live's own stop: a start in the same frame is still a start (as the clock's)
+        }
       }
       ClockEntry* e = entryOf(c.instanceId);
       if (!e) { accepted = false; break; }   // no clock entry: ignored, not counted
@@ -476,7 +480,9 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
   for (RouteEntry& e : routes_) {
     if (e.id == 0 || !e.bank) continue;
     const RouteBank& b = *e.bank;
-    if (e.transport.live && s - e.transport.lastSample > livenessFrames_) modTransportStop(e.transport);   // M1's liveness rule
+    // M1's liveness rule, as a hold: Live stopped calling the device, it did not stop (the process watchdog's suspension
+    // comes after the window, M4 fixes "Notes for M5"), so the first running Transport after it is not a start.
+    if (e.transport.live && s - e.transport.lastSample > livenessFrames_) modTransportHold(e.transport);
     const ModClock c = modClockAt(e.transport, s, sampleRate_);
     uint8_t gates = 0;
     for (int v = 0; v < kRouteVoices; ++v)
@@ -681,7 +687,10 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
         for (int v = first; v <= last; ++v) {
           RouteState* st = &e.state[size_t(i)];
           if (all && v > 0) {
-            if (i >= kMaxRoutesPerInstance) break;   // not a Voice bank's route (normaliseBank packs those first)
+            // voiceState covers bank indices 0..kMaxRoutesPerInstance-1: a Voice bank has no Mixer routes (its
+            // mixerOutputs is 0), so normaliseBank leaves its at most kMaxRoutesPerInstance routes there. A voice route
+            // further on (a hand-made bank with Mixer routes ahead of it) runs voice 1's chain alone.
+            if (i >= kMaxRoutesPerInstance) break;
             st = &e.voiceState[size_t(i)][size_t(v - 1)];
           }
           const double x = e.envVolts[size_t(m)][size_t(perVoice ? v : 0)];

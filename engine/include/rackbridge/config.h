@@ -117,7 +117,8 @@ struct InstanceState {
 };
 
 // M4 (part 2): the routes as the instance state keeps them (design §3). Main thread.
-// The destinations a role's routes may name: Voice: VoicePitch, VoiceFine; Cv: CvLevel; Mixer: Mixer; Clock: none.
+// The destinations a role's routes may name: Voice: VoicePitch, VoiceFine, VoiceAux (M5); Cv: CvLevel; Mixer: Mixer;
+// Clock: none.
 bool routeDestAllowed(Role r, RouteDest d);
 // Each route normaliseRoute()d, then dropped, in order: one normaliseRoute refuses, one whose destination the role
 // does not allow, one whose id repeats an earlier one's, one past the count (Voice and CV: kMaxRoutesPerInstance in
@@ -127,9 +128,10 @@ int normaliseRoutes(Role r, std::vector<Route>& routes);
 // The active role's own list (Voice, CV, Mixer); an empty list for Clock.
 const std::vector<Route>& roleRoutes(const InstanceState& s);
 std::vector<Route>* mutableRoleRoutes(InstanceState& s);   // nullptr for Clock
-// Stable names in the state and the snapshot: "es8.in1".."es8.in4" (0 for any other name); "pitch", "fine", "cvLevel",
-// "mixer"; "calibrated", "raw".
-std::string routeSourceName(int input);
+// Stable names in the state and the snapshot: "es8.in1".."es8.in4" and (M5) "lfo1", "lfo2", "env1", "env2" for the
+// RouteSource values 1..8 ("" for any other value; 0 from any other name); "pitch", "fine", "cvLevel", "mixer", "aux"
+// (M5); "calibrated", "raw". An M4 build drops a route with an M5 name on load (design §7, accepted).
+std::string routeSourceName(int source);
 int routeSourceFromName(const std::string& name);
 const char* routeDestName(RouteDest d);
 std::optional<RouteDest> routeDestFromName(const std::string& name);

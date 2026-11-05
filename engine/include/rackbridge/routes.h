@@ -2,11 +2,14 @@
 // M4 routes (design §3, §5): an ES-8 input's trimmed volts added to a destination the instance owns, evaluated per
 // sample in the output IO cycle (Renderer). This header is the pure part: the route record and its units, the
 // per-route chain (x amount + offset -> quantize with hysteresis -> slew -> fade gain), the bank main publishes for
-// one instance (its routes and the destinations they reach), and the output algebra of design §3.
+// one instance (its routes and the destinations they reach), and the output algebra of design §3. M5 (design §3, §7):
+// a route's source is an ES-8 input or one of the instance's generators (modulators.h), and a voice gains an Aux
+// output, the destination VoiceAux; the bank carries the generators' settings and each voice's gate and Aux ports.
 // Threads: normaliseRoute() and normaliseBank() on main (no allocation, so tests may call them anywhere); every
 // RB_NONBLOCKING function on the io thread.
 #include <array>
 #include <cstdint>
+#include "rackbridge/modulators.h"
 #include "rackbridge/nonblocking.h"
 #include "rackbridge/pitch.h"
 #include "rackbridge/role_types.h"
@@ -24,9 +27,19 @@ inline constexpr double kQuantizeHysteresis = 0.15;  // semitones past the half-
 inline constexpr double kMaxRouteAmount = 2.0;
 inline constexpr double kMaxRouteSlewMs = 10000.0;
 
-enum class RouteDest : uint8_t { None = 0, VoicePitch = 1, VoiceFine = 2, CvLevel = 3, Mixer = 4 };
+enum class RouteDest : uint8_t { None = 0, VoicePitch = 1, VoiceFine = 2, CvLevel = 3, Mixer = 4, VoiceAux = 5 };
 enum class PitchMode : uint8_t { Calibrated = 0, Raw = 1 };
 enum class RouteUnit : uint8_t { Semitones = 0, Volts = 1, Cents = 2, Percent = 3 };
+
+// M5: a route's source (design §7). The ES-8 inputs keep M4's values 1..4, so every M4 path (the state's names, the
+// commands, the editor's decode, the renderer's key) reads an input route as before; the instance's generators follow.
+// Route::source holds one of these values as a byte.
+enum class RouteSource : uint8_t { None = 0, In1 = 1, In2 = 2, In3 = 3, In4 = 4, Lfo1 = 5, Lfo2 = 6, Env1 = 7, Env2 = 8 };
+inline constexpr int kRouteSources = 8;   // the highest valid value
+constexpr bool isInputSource(uint8_t s) noexcept RB_NONBLOCKING { return s >= 1 && s <= kEs8Inputs; }
+// The generator a source names, 0-based; -1 for any other source.
+constexpr int lfoOfSource(uint8_t s) noexcept RB_NONBLOCKING { return s == 5 ? 0 : (s == 6 ? 1 : -1); }
+constexpr int envOfSource(uint8_t s) noexcept RB_NONBLOCKING { return s == 7 ? 0 : (s == 8 ? 1 : -1); }
 
 // A destination's unit (design §3's table): a contribution is volts x perVolt x amount + offset, in `unit`. span is
 // what a 10 V input step moves at amount 1 (10 x perVolt): a route's slewMs is the time it takes to cross it.
@@ -37,16 +50,16 @@ struct UnitInfo {
   double span{10.0};
 };
 // VoicePitch Calibrated: semitones, 12/V, +-120; VoicePitch Raw: volts, 1/V, +-10; VoiceFine: cents, 100/V, +-1200;
-// CvLevel: percent of the slot's range, 10/V, +-100; Mixer: volts, 1/V, +-10. None reads as volts.
+// CvLevel: percent of the slot's range, 10/V, +-100; Mixer and VoiceAux (M5): volts, 1/V, +-10. None reads as volts.
 UnitInfo routeUnit(uint8_t dest, uint8_t mode) noexcept RB_NONBLOCKING;
 inline UnitInfo routeUnit(RouteDest d, PitchMode m) noexcept RB_NONBLOCKING { return routeUnit(uint8_t(d), uint8_t(m)); }
 
 // One route of an instance (design §3). Trivially copyable: it rides in a RouteBank.
 struct Route {
   uint16_t id{0};                          // stable within the instance (saved state); 0 = empty
-  uint8_t source{1};                       // ES-8 input 1..4
+  uint8_t source{1};                       // a RouteSource: ES-8 input 1..4, LFO 1..2 (5, 6), envelope 1..2 (7, 8)
   RouteDest dest{RouteDest::None};
-  uint8_t index{0};                        // VoicePitch, VoiceFine: voice 1..4, 0 = all voices; CvLevel: slot 1..8; Mixer: ES-8 out 1..8
+  uint8_t index{0};                        // VoicePitch, VoiceFine, VoiceAux: voice 1..4, 0 = all voices; CvLevel: slot 1..8; Mixer: ES-8 out 1..8
   PitchMode mode{PitchMode::Calibrated};   // VoicePitch only
   bool quantize{false};                    // whole semitones with hysteresis: a Calibrated VoicePitch route only
   bool on{true};
@@ -58,7 +71,7 @@ struct Route {
 // Main. Clamps amount to +-kMaxRouteAmount, offset to +-maxOffset and slewMs to [0, kMaxRouteSlewMs]; a non-finite
 // amount reads 1, offset and slew 0; quantize is cleared on anything but a Calibrated VoicePitch route; a mode other
 // than Raw on VoicePitch reads Calibrated, and on another destination Calibrated. False (the route is unusable: the
-// bank drops it) for id 0, a source outside 1..4, an unknown destination or None, or an index outside its
+// bank drops it) for id 0, a source outside 1..kRouteSources, an unknown destination or None, or an index outside its
 // destination's range.
 bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING;
 
@@ -73,7 +86,7 @@ float routeFloat(double v, double bound) noexcept RB_NONBLOCKING;
 
 // One instance's routes and the outputs they reach, as main builds it from the instance's claims (design §3). The
 // Renderer reads it on the io thread while it is published (IoCore::publishRoutes: main never writes the buffer the io
-// thread uses). Trivially copyable, about 2.5 KB.
+// thread uses). Trivially copyable, about 2.8 KB.
 struct RouteBank {
   uint32_t generation{0};   // the bridge generation the ports were claimed under (RoleSettings::generation)
   uint32_t revision{0};     // the lease they were granted under: an output this revision does not lease gets nothing
@@ -84,6 +97,8 @@ struct RouteBank {
     bool useTable{false};
     bool calibrating{false};                  // M3: the calibrator owns the pitch; its routes are held at zero
     std::array<float, kTableNotes> table{};   // CalibrationTable::filled().cv when useTable
+    int8_t gate{-1};                          // M5: the voice's gate port, a port ordinal 0..15 (portOrdinal: ES-8 outs, then ES-5 gates); -1: none
+    int8_t aux{-1};                           // M5: the voice's Aux port, ES-8 out index 0..7; -1: none
   };
   std::array<Voice, kRouteVoices> voice{};
   struct Cv {
@@ -92,11 +107,13 @@ struct RouteBank {
   };
   std::array<Cv, kRouteCvSlots> cv{};
   uint8_t mixerOutputs{0};                    // bit i: ES-8 out i+1 is this Mixer's
+  ModSettings mod{};                          // M5: the instance's LFOs and envelopes (design §7: settings ride in the bank)
   std::array<Route, kRouteBankCapacity> routes{};
   int count{0};
 };
 
-// Main. voices clamped to 0..4, an out outside -1..7 reads -1, every route normalised; then, in order, a route is
+// Main. voices clamped to 0..4, an out or aux outside -1..7 and a gate outside -1..15 read -1, the generators'
+// settings normalised (normaliseMod), every route normalised; then, in order, a route is
 // dropped when normaliseRoute refuses it, its id repeats an earlier one's, it is a Mixer route on an output the bank
 // does not mix, or it would exceed its count (Mixer: 4 per output; any other: 8 in all). The kept routes stay in
 // order, packed at the front. Returns how many were dropped.
@@ -145,7 +162,7 @@ float pitchLinear(double note, const OutputSums& s, float scale, float offset, b
 // CV slot: the slot's level plus percent of its range, clamped to the range, then the output trim, clamped.
 float cvSlotLevel(double level, const OutputSums& s, CvRangeMode range, float scale, float offset,
                   bool& clipped) noexcept RB_NONBLOCKING;
-// Mixer: scale x volts / 10 + offset, clamped.
+// Mixer, and a voice's Aux output (M5, design §3: "as the Mixer"): scale x volts / 10 + offset, clamped.
 float mixerLevel(const OutputSums& s, float scale, float offset, bool& clipped) noexcept RB_NONBLOCKING;
 
 }  // namespace rackbridge

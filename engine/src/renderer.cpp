@@ -526,6 +526,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
         case RouteDest::Mixer:
           if (r.index >= 1 && r.index <= 8) reach(r.index - 1, Bind::Mixer, 0);
           break;
+        case RouteDest::VoiceAux: break;   // M5: bound in a later task
         case RouteDest::None: break;
       }
       routeOuts_[size_t(k)][size_t(i)] = outs;
@@ -562,6 +563,7 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
           case RouteDest::VoiceFine: s.notes += c / 100.0; break;
           case RouteDest::CvLevel: s.percent += c; break;
           case RouteDest::Mixer: s.volts += c; break;
+          case RouteDest::VoiceAux: break;   // M5: summed in a later task
           case RouteDest::None: break;
         }
       }

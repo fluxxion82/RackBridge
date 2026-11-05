@@ -282,7 +282,7 @@ std::optional<Role> roleFromName(const std::string& n) {
 
 bool routeDestAllowed(Role r, RouteDest d) {
   switch (r) {
-    case Role::Voice: return d == RouteDest::VoicePitch || d == RouteDest::VoiceFine;
+    case Role::Voice: return d == RouteDest::VoicePitch || d == RouteDest::VoiceFine || d == RouteDest::VoiceAux;
     case Role::Cv: return d == RouteDest::CvLevel;
     case Role::Mixer: return d == RouteDest::Mixer;
     case Role::Clock: return false;
@@ -349,9 +349,19 @@ std::vector<Route>* mutableRoleRoutes(InstanceState& s) {
   return nullptr;
 }
 
-std::string routeSourceName(int input) { return "es8.in" + std::to_string(input); }
+std::string routeSourceName(int source) {
+  if (isInputSource(uint8_t(source))) return "es8.in" + std::to_string(source);
+  switch (RouteSource(source)) {
+    case RouteSource::Lfo1: return "lfo1";
+    case RouteSource::Lfo2: return "lfo2";
+    case RouteSource::Env1: return "env1";
+    case RouteSource::Env2: return "env2";
+    default: break;
+  }
+  return "";
+}
 int routeSourceFromName(const std::string& n) {
-  for (int i = 1; i <= kEs8Inputs; ++i)
+  for (int i = 1; i <= kRouteSources; ++i)
     if (n == routeSourceName(i)) return i;
   return 0;
 }
@@ -361,6 +371,7 @@ const char* routeDestName(RouteDest d) {
     case RouteDest::VoiceFine: return "fine";
     case RouteDest::CvLevel: return "cvLevel";
     case RouteDest::Mixer: return "mixer";
+    case RouteDest::VoiceAux: return "aux";
     case RouteDest::None: break;
   }
   return "";
@@ -370,6 +381,7 @@ std::optional<RouteDest> routeDestFromName(const std::string& n) {
   if (n == "fine") return RouteDest::VoiceFine;
   if (n == "cvLevel") return RouteDest::CvLevel;
   if (n == "mixer") return RouteDest::Mixer;
+  if (n == "aux") return RouteDest::VoiceAux;
   return std::nullopt;
 }
 const char* pitchModeName(PitchMode m) { return m == PitchMode::Raw ? "raw" : "calibrated"; }

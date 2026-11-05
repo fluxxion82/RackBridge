@@ -90,8 +90,10 @@ TEST_CASE("routes: normaliseRoute clamps fields and refuses what cannot route") 
   CHECK(f.slewMs == 0.f);
   Route bad = route(0, RouteDest::Mixer, 1);
   CHECK_FALSE(normaliseRoute(bad));            // id 0 is an empty slot
-  bad = route(1, RouteDest::Mixer, 1, 5);
-  CHECK_FALSE(normaliseRoute(bad));            // ES-8 has inputs 1..4
+  bad = route(1, RouteDest::Mixer, 1, 9);
+  CHECK_FALSE(normaliseRoute(bad));            // sources 1..8: four inputs, two LFOs, two envelopes (M5)
+  bad = route(1, RouteDest::Mixer, 1, 0);
+  CHECK_FALSE(normaliseRoute(bad));
   bad = route(1, RouteDest::Mixer, 9);
   CHECK_FALSE(normaliseRoute(bad));
   bad = route(1, RouteDest::CvLevel, 0);
@@ -341,4 +343,62 @@ TEST_CASE("routes: a NaN reaching the algebra writes 0 and lights the clip") {
   clipped = false;
   CHECK(cvSlotLevel(0.25, p, CvRangeMode::Zero5, 1.f, 0.f, clipped) == 0.f);
   CHECK(clipped);
+}
+
+TEST_CASE("routes (M5): the sources widen past the inputs, and a voice's Aux output is volts") {
+  CHECK(isInputSource(1));
+  CHECK(isInputSource(4));
+  CHECK_FALSE(isInputSource(5));
+  CHECK_FALSE(isInputSource(0));
+  CHECK(lfoOfSource(uint8_t(RouteSource::Lfo1)) == 0);
+  CHECK(lfoOfSource(uint8_t(RouteSource::Lfo2)) == 1);
+  CHECK(lfoOfSource(uint8_t(RouteSource::Env1)) == -1);
+  CHECK(envOfSource(uint8_t(RouteSource::Env1)) == 0);
+  CHECK(envOfSource(uint8_t(RouteSource::Env2)) == 1);
+  CHECK(envOfSource(3) == -1);
+  const UnitInfo aux = routeUnit(RouteDest::VoiceAux, PitchMode::Raw);
+  CHECK(aux.unit == RouteUnit::Volts);
+  CHECK(aux.perVolt == 1.0);
+  CHECK(aux.maxOffset == 10.0);
+  for (uint8_t src = 1; src <= kRouteSources; ++src) {
+    Route r = route(1, RouteDest::VoiceAux, 0, src);
+    r.mode = PitchMode::Raw;
+    r.quantize = true;
+    r.offset = 30.f;
+    REQUIRE(normaliseRoute(r));
+    CHECK(r.mode == PitchMode::Calibrated);
+    CHECK_FALSE(r.quantize);
+    CHECK(r.offset == 10.f);
+  }
+  Route bad = route(1, RouteDest::VoiceAux, 5, 7);
+  CHECK_FALSE(normaliseRoute(bad));   // voices 1..4, 0 = all
+  bool clipped = false;
+  OutputSums s;
+  s.volts = 4.0;
+  CHECK(mixerLevel(s, 1.f, 0.f, clipped) == doctest::Approx(0.4f));   // the Aux output's algebra
+}
+
+TEST_CASE("routes (M5): normaliseBank cleans the gate and Aux ports and the generators' settings") {
+  RouteBank b;
+  b.voices = 2;
+  b.voice[0].gate = 15;    // ES-5 gate 8
+  b.voice[1].gate = 16;
+  b.voice[2].aux = 7;
+  b.voice[3].aux = 8;
+  b.voice[3].gate = -2;
+  b.mod.lfo[0].rateHz = 500.f;
+  b.mod.env[1].trigger = EnvTrigger(9);
+  for (int i = 0; i < 9; ++i) b.routes[size_t(i)] = route(uint16_t(i + 1), i % 2 ? RouteDest::VoiceAux : RouteDest::VoicePitch, 0, uint8_t(5 + i % 4));
+  b.count = 9;
+  CHECK(normaliseBank(b) == 1);   // an Aux route counts in the instance's eight
+  CHECK(b.count == 8);
+  CHECK(b.voice[0].gate == 15);
+  CHECK(b.voice[1].gate == -1);
+  CHECK(b.voice[2].aux == 7);
+  CHECK(b.voice[3].aux == -1);
+  CHECK(b.voice[3].gate == -1);
+  CHECK(b.mod.lfo[0].rateHz == 100.f);
+  CHECK(b.mod.env[1].trigger == EnvTrigger::Loop);
+  CHECK(b.routes[1].dest == RouteDest::VoiceAux);
+  CHECK(b.routes[1].source == uint8_t(RouteSource::Lfo2));
 }

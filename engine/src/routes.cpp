@@ -22,17 +22,19 @@ UnitInfo routeUnit(uint8_t dest, uint8_t mode) noexcept RB_NONBLOCKING {
                                                : UnitInfo{RouteUnit::Semitones, 12.0, 120.0, 120.0};
     case RouteDest::VoiceFine: return UnitInfo{RouteUnit::Cents, 100.0, 1200.0, 1000.0};
     case RouteDest::CvLevel: return UnitInfo{RouteUnit::Percent, 10.0, 100.0, 100.0};
-    case RouteDest::Mixer: return UnitInfo{RouteUnit::Volts, 1.0, 10.0, 10.0};
+    case RouteDest::Mixer:
+    case RouteDest::VoiceAux: return UnitInfo{RouteUnit::Volts, 1.0, 10.0, 10.0};
     case RouteDest::None: break;
   }
   return UnitInfo{};
 }
 
 bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING {
-  if (r.id == 0 || r.source < 1 || r.source > kEs8Inputs) return false;
+  if (r.id == 0 || r.source < 1 || r.source > kRouteSources) return false;
   switch (r.dest) {
     case RouteDest::VoicePitch:
     case RouteDest::VoiceFine:
+    case RouteDest::VoiceAux:
       if (r.index > kRouteVoices) return false;   // 0 = all voices
       break;
     case RouteDest::CvLevel:
@@ -59,7 +61,12 @@ float routeFloat(double v, double bound) noexcept RB_NONBLOCKING {
 
 int normaliseBank(RouteBank& b) noexcept RB_NONBLOCKING {
   b.voices = b.voices < 0 ? 0 : (b.voices > kRouteVoices ? kRouteVoices : b.voices);
-  for (RouteBank::Voice& v : b.voice) if (v.out < -1 || v.out > 7) v.out = -1;
+  for (RouteBank::Voice& v : b.voice) {
+    if (v.out < -1 || v.out > 7) v.out = -1;
+    if (v.aux < -1 || v.aux > 7) v.aux = -1;
+    if (v.gate < -1 || v.gate > 15) v.gate = -1;
+  }
+  normaliseMod(b.mod);
   for (RouteBank::Cv& c : b.cv) if (c.out < -1 || c.out > 7) c.out = -1;
   const int n = b.count < 0 ? 0 : (b.count > kRouteBankCapacity ? kRouteBankCapacity : b.count);
   int kept = 0, others = 0;

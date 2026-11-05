@@ -513,6 +513,40 @@ TEST_CASE("normaliseRoutes: the role's destinations, unique ids and the counts")
   CHECK(mutableRoleRoutes(st) == nullptr);
 }
 
+TEST_CASE("instance state (M5): generator sources and the Voice aux destination round-trip by name") {
+  for (int src = 1; src <= kRouteSources; ++src) CHECK(routeSourceFromName(routeSourceName(src)) == src);
+  CHECK(routeSourceName(1) == "es8.in1");
+  CHECK(routeSourceName(5) == "lfo1");
+  CHECK(routeSourceName(8) == "env2");
+  CHECK(routeSourceName(9).empty());
+  CHECK(routeSourceName(0).empty());
+  CHECK(routeSourceFromName("lfo3") == 0);
+  CHECK(routeDestName(RouteDest::VoiceAux) == std::string("aux"));
+  CHECK(routeDestFromName("aux") == RouteDest::VoiceAux);
+  CHECK(routeDestAllowed(Role::Voice, RouteDest::VoiceAux));
+  CHECK_FALSE(routeDestAllowed(Role::Cv, RouteDest::VoiceAux));
+  CHECK_FALSE(routeDestAllowed(Role::Mixer, RouteDest::VoiceAux));
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.routes = {route(1, RouteDest::VoiceAux, 2, uint8_t(RouteSource::Env1)), route(2, RouteDest::VoicePitch, 0, uint8_t(RouteSource::Lfo2)),
+                    route(3, RouteDest::VoiceFine, 1, 3)};
+  s.cv.routes = {route(4, RouteDest::CvLevel, 1, uint8_t(RouteSource::Lfo1)), route(5, RouteDest::VoiceAux, 1, 1)};
+  const std::string text = toJson(s);
+  CHECK(text.find(R"("source":"env1")") != std::string::npos);
+  CHECK(text.find(R"("dest":"aux")") != std::string::npos);
+  CHECK(text.find(R"("source":"lfo2")") != std::string::npos);
+  std::string err;
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  REQUIRE(back->voice.routes.size() == 3);
+  CHECK(back->voice.routes[0].dest == RouteDest::VoiceAux);
+  CHECK(back->voice.routes[0].source == uint8_t(RouteSource::Env1));
+  CHECK(back->voice.routes[1].source == uint8_t(RouteSource::Lfo2));
+  CHECK(back->voice.routes[2].source == 3);
+  REQUIRE(back->cv.routes.size() == 1);   // an Aux route in a CV list is not the role's: never written
+  CHECK(back->cv.routes[0].source == uint8_t(RouteSource::Lfo1));
+}
+
 TEST_CASE("studio config: the inputs switch defaults on and round-trips") {
   StudioConfig c;
   CHECK(c.inputsAllowed);

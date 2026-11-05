@@ -72,6 +72,7 @@ struct ClockSettings { std::optional<PortId> clockPort, runPort, resetPort; };
 struct VoiceSlot {
   std::optional<PortId> pitchPort, gatePort;
   std::string table;   // a calibration library name; "" = Linear 1 V/oct
+  std::optional<PortId> auxPort;   // M5 (design §1): the voice's Aux output ("aux<n>", an ES-8 out), the VoiceAux destination
 };
 struct VoiceSettings {
   static constexpr int kMaxVoices = 4;

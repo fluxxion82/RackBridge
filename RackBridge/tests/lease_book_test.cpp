@@ -190,6 +190,23 @@ TEST_CASE("wants (M4): the Mixer role claims its outputs as mix<n>; the trim run
   CHECK(wantedPorts(s, 0, 9).ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}});   // out of range: none
 }
 
+TEST_CASE("wants (M5): each active voice's Aux port after its gate; an ES-5 gate is refused") {
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.voices = 3;
+  s.voice.slots[0].pitchPort = out(1); s.voice.slots[0].gatePort = gate(1); s.voice.slots[0].auxPort = out(5);
+  s.voice.slots[1].auxPort = gate(2);                      // a continuous signal: needs an ES-8 output
+  s.voice.slots[2].auxPort = out(1);                       // voice 1's pitch port
+  s.voice.slots[3].auxPort = out(8);                       // voice 4: not active with voices == 3
+  s.voice.velocityPort = out(5);                           // the Aux port of voice 1 holds it
+  const Wants w = wantedPorts(s, 0);
+  CHECK(w.ports == std::vector<Held>{{"pitch1", out(1)}, {"gate1", gate(1)}, {"aux1", out(5)}});
+  CHECK(w.errors == Errors{{"aux2", "needs an ES-8 output"}, {"aux3", "same port as pitch1"}, {"velocity", "same port as aux1"}});
+  CHECK(rackbridge::plugin::continuousSignal("aux1"));
+  s.role = Role::Cv;                                       // another role: the voices' ports are not wanted
+  CHECK(wantedPorts(s, 0).ports.empty());
+}
+
 TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice port") {
   const std::vector<Held> voice = {{"pitch1", out(1)}, {"gate1", gate(1)}};
   std::vector<Held> withReference = voice;

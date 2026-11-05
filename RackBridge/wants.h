@@ -1,6 +1,7 @@
 #pragma once
 // The (signal, port) pairs an instance wants in the registry, from its state: the active role's signals in a fixed
-// order, plus the Calibrate page's test level and (M4) the input trim run's reference output. Pure (main thread, under
+// order, plus the Calibrate page's test level and (M4) the input trim run's reference output. M5: each active voice's
+// Aux output ("aux<n>", after its gate; a continuous signal, so an ES-8 output only). Pure (main thread, under
 // mStateMutex; tests/lease_book_test.cpp covers it), so PushRoleSettings and PushTestLevel may call it every OnIdle. Two things are refused here rather than claimed: a
 // continuous signal (pitch, velocity, mod, cv) on an ES-5 gate, which carries 0 or 5 V only (a loaded state may
 // carry one; setPort refuses it at the source), and a port wanted twice within the instance (the later signal
@@ -21,7 +22,7 @@ struct Wants {
 };
 
 inline bool continuousSignal(const std::string& id) {
-  return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0;
+  return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0 || id.rfind("aux", 0) == 0;
 }
 
 // testOut: the Calibrate page's armed output (1..8), 0 when off. referenceOut (M4): the input trim run's reference
@@ -45,6 +46,7 @@ inline Wants wantedPorts(const InstanceState& s, int testOut, int referenceOut =
       for (int v = 0; v < s.voice.voices && v < VoiceSettings::kMaxVoices; ++v) {
         add("pitch" + std::to_string(v + 1), s.voice.slots[size_t(v)].pitchPort);
         add("gate" + std::to_string(v + 1), s.voice.slots[size_t(v)].gatePort);
+        add("aux" + std::to_string(v + 1), s.voice.slots[size_t(v)].auxPort);   // M5: the voice's Aux output, in volts
       }
       add("velocity", s.voice.velocityPort);
       add("mod", s.voice.modPort);

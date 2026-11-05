@@ -693,6 +693,7 @@ std::string toJson(const InstanceState& s) {
     o["pitchPort"] = portJson(sl.pitchPort);
     o["gatePort"] = portJson(sl.gatePort);
     o["table"] = sl.table;
+    o["auxPort"] = portJson(sl.auxPort);   // M5: an additive key, the version stays 2
     vslots.push_back(o);
   }
   json v;
@@ -775,6 +776,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           vs.slots[i].pitchPort = portFrom(o, "pitchPort", vs.slots[i].pitchPort);
           vs.slots[i].gatePort = portFrom(o, "gatePort", vs.slots[i].gatePort);
           readString(o, "table", vs.slots[i].table, true);
+          vs.slots[i].auxPort = portFrom(o, "auxPort", vs.slots[i].auxPort);
         }
       vs.routes = routesFrom(v, Role::Voice);
       vs.mod = modFrom(v);

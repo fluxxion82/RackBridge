@@ -229,6 +229,9 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
     CHECK(portEditCause(other, out(1), out(2), 1) == nullptr);
   CHECK(voicePortSignal("pitch4"));
   CHECK(voicePortSignal("gate1"));
+  CHECK(voicePortSignal("aux2"));   // M5: a voice's Aux port, like velocity and mod
+  CHECK(std::string(portEditCause("aux1", std::nullopt, out(5), 1)) == kVoicesChanged);
+  CHECK_FALSE(voicePortSignal("aux5"));
   CHECK_FALSE(voicePortSignal("pitch"));
   int voices = 2;   // a run on voice 2
   for (const int next : {1, 2}) {

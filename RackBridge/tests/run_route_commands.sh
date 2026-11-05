@@ -8,5 +8,5 @@ mkdir -p tests/build
 clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
   -Wall -Wextra -Wpedantic -Wshadow -Werror -I . -I ../engine/include -I ../engine/third_party -I ../bridge/include \
   tests/route_commands_test.cpp ../engine/src/config.cpp ../engine/src/routes.cpp ../engine/src/pitch.cpp \
-  ../engine/src/ports.cpp ../engine/src/input_trim.cpp -o tests/build/route_commands_test
+  ../engine/src/ports.cpp ../engine/src/input_trim.cpp ../engine/src/modulators.cpp -o tests/build/route_commands_test
 tests/build/route_commands_test

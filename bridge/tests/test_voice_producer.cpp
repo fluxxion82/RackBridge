@@ -266,6 +266,7 @@ TEST_CASE("sameSettings compares every field but the serial") {
     CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort = out(8); }));
     CHECK(differs([v](RoleSettings& c) { c.voice[v].pitchPort.reset(); }));
     CHECK(differs([v](RoleSettings& c) { c.voice[v].useTable = true; }));
+    CHECK(differs([v](RoleSettings& c) { c.voice[v].auxPort = out(6); }));   // M5: the bank reads it
   }
   CHECK(differs([](RoleSettings& c) { c.velocityPort = out(7); }));
   CHECK(differs([](RoleSettings& c) { c.velocityRange = VelocityRange::V8; }));
@@ -280,6 +281,17 @@ TEST_CASE("sameSettings compares every field but the serial") {
   CHECK(sameSettings(a, b));
   a.voice[0].useTable = b.voice[0].useTable = true;
   CHECK_FALSE(sameSettings(a, b));
+}
+
+TEST_CASE("handOver (M5): an Aux port change alone hands the voices over without a resync") {
+  RoleSettings a = voiceSettings(2);
+  RoleSettings b = a;
+  b.voice[1].auxPort = out(6);
+  b.revision = a.revision + 1;    // a new claim always comes with a new grant
+  CHECK_FALSE(sameSettings(a, b));
+  CHECK(handOver(a, b));          // the producers never read the Aux port: nothing they hold changes
+  b.voice[1].gatePort = out(7);
+  CHECK_FALSE(handOver(a, b));    // a gate port change still resyncs
 }
 
 TEST_CASE("sortByOffset orders a block's events stably; a bend delivered before the block's notes lands after them") {

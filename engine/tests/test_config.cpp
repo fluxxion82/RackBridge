@@ -689,6 +689,31 @@ TEST_CASE("instance state (M5): generator names, the inputs a role's routes read
   CHECK(mutableRoleMod(st) == &st.mixer.mod);
 }
 
+TEST_CASE("instance state (M5): a voice's Aux port round-trips per slot; an M4 slot has none") {
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.voices = 2;
+  s.voice.slots[0].auxPort = PortId{PortKind::Es8Out, 3};
+  s.voice.slots[1].auxPort = PortId{PortKind::Es5Gate, 2};   // wants.h refuses it (a continuous signal); the state keeps it
+  const std::string text = toJson(s);
+  CHECK(text.find(R"("auxPort":"es8.out3")") != std::string::npos);
+  CHECK(text.find(R"("auxPort":null)") != std::string::npos);   // slots 3 and 4
+  std::string err;
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  CHECK(back->voice.slots[0].auxPort == PortId{PortKind::Es8Out, 3});
+  CHECK(back->voice.slots[1].auxPort == PortId{PortKind::Es5Gate, 2});
+  CHECK_FALSE(back->voice.slots[2].auxPort.has_value());
+  const auto m4 = instanceStateFromJson(
+      R"({"version":2,"role":"voice","voice":{"slots":[{"pitchPort":"es8.out1","gatePort":"es5.gate1","table":""}]}})", err);
+  REQUIRE(m4);
+  CHECK(m4->voice.slots[0].pitchPort == PortId{PortKind::Es8Out, 1});
+  CHECK_FALSE(m4->voice.slots[0].auxPort.has_value());
+  const auto junk = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"slots":[{"auxPort":"es8.out9"}]}})", err);
+  REQUIRE(junk);
+  CHECK_FALSE(junk->voice.slots[0].auxPort.has_value());   // an unknown port name reads none, as pitchPort's
+}
+
 TEST_CASE("studio config: the inputs switch defaults on and round-trips") {
   StudioConfig c;
   CHECK(c.inputsAllowed);

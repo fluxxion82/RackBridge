@@ -271,14 +271,14 @@ inline const char* runCheck(bool voiceRole, int voices, int voice, const std::op
 
 // ---- the invalidation epoch at the edit (design §13) ----------------------------------------------------------
 
-// The signals a calibration run depends on through the voices: pitch1-4, gate1-4, velocity and mod. The Clock
+// The signals a calibration run depends on through the voices: pitch1-4, gate1-4, velocity, mod and (M5) aux1-4. The Clock
 // role's clock, run and reset and the CV slots' cv1-8 are no voice's (a run spans the Voice role only, and a role
 // change bumps on its own); the Output-trim Test claim is never a setPort signal.
 inline bool voicePortSignal(const std::string& signal)
 {
   if (signal == "velocity" || signal == "mod")
     return true;
-  for (const std::string prefix : {"pitch", "gate"})
+  for (const std::string prefix : {"pitch", "gate", "aux"})
     if (signal.size() == prefix.size() + 1 && signal.compare(0, prefix.size(), prefix) == 0 && signal.back() >= '1' &&
         signal.back() < '1' + VoiceSettings::kMaxVoices)   // PortSlot's limit
       return true;

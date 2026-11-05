@@ -191,10 +191,17 @@ bool sameFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOC
     if (a.voice[v].calibrating != b.voice[v].calibrating) return false;
   return true;
 }
+// M5: the Aux ports, which only the route bank reads. Not part of sameExceptFlags: a new Aux claim (always a new grant)
+// hands the voices over like a revision change, without the resync that lowers every gate.
+bool sameAux(const RoleSettings& a, const RoleSettings& b) {
+  for (size_t v = 0; v < a.voice.size(); ++v)
+    if (a.voice[v].auxPort != b.voice[v].auxPort) return false;
+  return true;
+}
 }  // namespace
 
 bool sameSettings(const RoleSettings& a, const RoleSettings& b) {
-  return a.revision == b.revision && sameExceptFlags(a, b) && sameFlags(a, b);
+  return a.revision == b.revision && sameExceptFlags(a, b) && sameFlags(a, b) && sameAux(a, b);
 }
 
 bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONBLOCKING {

@@ -128,4 +128,49 @@ double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NO
 // between frames: the phase carries on (design §4: an edit never resets it).
 double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn) noexcept RB_NONBLOCKING;
 
+// Envelope state (design §5), one per instance and envelope, or one per voice for a Gate envelope in a Voice instance.
+// The stages run on a linear position u (0..1); the output is 10 V x envCurve(u, curve), so the curve shapes every stage
+// the same way: with curve +1 a rise starts slowly and a fall starts fast (an analogue decay), with -1 the reverse.
+enum class EnvStage : uint8_t { Idle = 0, Attack, Decay, Sustain, Release };
+struct EnvState {
+  double u{0.0};
+  EnvStage stage{EnvStage::Idle};
+  double releaseStep{0.0};   // per frame, fixed when the release began: a release takes releaseMs from any level
+  bool high{false};          // Gate, Input: the trigger's level at the previous frame (Input with its hysteresis)
+  int64_t grid{0};           // Grid: the last grid point (floor(beat / division)) seen
+  bool gridPrimed{false};
+  double gridDiv{0.0};       // Grid: the division (beats) `grid` counts in
+  double gridBeat{0.0};      // Grid: the song position at the previous frame
+  EnvTrigger trigger{EnvTrigger::Loop};   // the trigger at the previous frame (a change takes over from there)
+  bool stepped{false};       // a frame has run: the first frame is not a trigger change
+  double end{0.0};           // the sustain position, envCurveInverse(sustainPct / 100, curve), cached for the two below
+  float endSustainPct{0.f};
+  float endCurve{0.f};
+  bool haveEnd{false};
+};
+// What one frame of an envelope reads besides the transport.
+struct EnvInputs {
+  bool gate{false};          // Gate: the voice's gate (false for a shared copy: no gates outside a Voice's voice routes)
+  bool inputValid{false};    // Input: the ES-8 input delivered, not held by a trim run (otherwise it reads low)
+  double inputVolts{0.0};    // Input: its trimmed volts (a non-finite value reads low)
+};
+// The output fraction at linear position u (0..1): (e^(k u) - 1) / (e^k - 1), k = kEnvCurveK x curve; u itself at curve 0.
+double envCurve(double u, double curve) noexcept RB_NONBLOCKING;
+double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING;   // the u whose envCurve is v (0..1)
+// One frame. The trigger first: Loop starts when idle (at the first frame, and again when its decay ends) and, with
+// resetOnTransport, at the transport's start; Gate and Input start when their level rises (Input: above thresholdV) and
+// release when it falls (Input: below thresholdV - kEnvHysteresisV); Grid starts at every grid point of the song
+// position (beat / division crossing a whole number) while Live plays, the point at or just before the start, a
+// locate or a step back included (any step back of a frame's worth of beats or more, so a loop of any length fires at
+// its start when that is a point; a smaller one, reporting jitter, is ignored); a division edit rebases the grid at the
+// current position (the next point of the new division fires, the edit itself never does). A trigger change (an edit,
+// a bank swap) takes over from the running stage and level: Gate and Input read their level at once, without an edge
+// (low: a release from the current level; high: the stage runs on and sustains while it stays high), Loop and Grid let
+// the stage run on (Loop restarts when the decay ends, Grid waits for its next point). A start restarts the attack
+// from the current level (no jump to 0). Then one frame of the stage: the attack rises at 1 / (attackMs x rate / 1000)
+// per frame to u = 1 (from 0 it takes attackMs), the decay falls in decayMs to the sustain level (Gate, Input) or to 0
+// (Loop, Grid: Loop then attacks again, Grid idles), the sustain holds (following an edit of the level), the release
+// falls in releaseMs from wherever it began. Returns the volts.
+double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvInputs& in) noexcept RB_NONBLOCKING;
+
 }  // namespace rackbridge

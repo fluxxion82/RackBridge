@@ -165,4 +165,124 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
   return volts;
 }
 
+double envCurve(double u, double curve) noexcept RB_NONBLOCKING {
+  const double x = clampTo(u, 0.0, 1.0);
+  const double k = kEnvCurveK * curve;
+  if (!(std::fabs(k) > 1e-6)) return x;
+  return std::expm1(k * x) / std::expm1(k);
+}
+
+double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING {
+  const double x = clampTo(v, 0.0, 1.0);
+  const double k = kEnvCurveK * curve;
+  if (!(std::fabs(k) > 1e-6)) return x;
+  return clampTo(std::log1p(x * std::expm1(k)) / k, 0.0, 1.0);
+}
+
+namespace {
+double stageFrames(float ms, double sampleRate) noexcept RB_NONBLOCKING {
+  const double f = double(ms) * sampleRate / 1000.0;
+  return f >= 1.0 ? f : 1.0;
+}
+constexpr double kStageEps = 1e-9;   // a stage ends within this of its target: whole-frame stage lengths despite rounding
+}  // namespace
+
+double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvInputs& in) noexcept RB_NONBLOCKING {
+  const bool sustains = e.trigger == EnvTrigger::Gate || e.trigger == EnvTrigger::Input;
+  // A trigger change takes over from the running stage and level (decision 8): no edge, the new trigger's level now.
+  const bool changed = s.stepped && s.trigger != e.trigger;
+  s.trigger = e.trigger;
+  s.stepped = true;
+  bool attack = false, release = false;
+  switch (e.trigger) {
+    case EnvTrigger::Loop:
+      attack = s.stage == EnvStage::Idle || (e.resetOnTransport && c.started);
+      break;
+    case EnvTrigger::Gate:
+    case EnvTrigger::Input: {
+      bool high = in.gate;
+      if (e.trigger == EnvTrigger::Input) {
+        const bool ok = in.inputValid && std::isfinite(in.inputVolts);
+        const bool wasHigh = s.high && !changed;   // a change reads the input afresh: above the threshold
+        high = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));
+      }
+      if (changed) {
+        release = !high;   // low: released from the current level; high: the stage runs on and sustains
+      } else {
+        attack = high && !s.high;
+        release = !high && s.high;
+      }
+      s.high = high;
+      break;
+    }
+    case EnvTrigger::Grid: {
+      if (!c.running) { s.gridPrimed = false; break; }
+      const double div = divisionBeats(e.division);
+      if (changed || (s.gridPrimed && div != s.gridDiv)) {
+        // A trigger change or a division edit: the grid counts from the current position in the new division, so its
+        // next point fires and the change itself never does.
+        s.grid = int64_t(std::floor(c.beat / div + kStageEps));
+      } else if (!s.gridPrimed || c.started || c.jumped || c.beat <= s.gridBeat - c.beatsPerFrame) {
+        // A start, a locate, or a step back of a frame's worth of beats or more (a loop wrap, however short): a grid
+        // point between the previous frame's position and this one fires now. A smaller step back (reporting jitter)
+        // is ignored, so a point is never fired twice for it.
+        s.grid = int64_t(std::floor((c.beat - c.beatsPerFrame) / div + kStageEps));
+      }
+      s.gridPrimed = true;
+      s.gridDiv = div;
+      s.gridBeat = c.beat;
+      const int64_t g = int64_t(std::floor(c.beat / div + kStageEps));
+      if (g > s.grid) {
+        attack = true;
+        s.grid = g;
+      }
+      break;
+    }
+  }
+  if (attack) {
+    s.stage = EnvStage::Attack;
+  } else if (release && s.stage != EnvStage::Idle) {
+    s.stage = EnvStage::Release;
+    s.releaseStep = s.u / stageFrames(e.releaseMs, c.sampleRate);
+  }
+  if (sustains && (!s.haveEnd || s.endSustainPct != e.sustainPct || s.endCurve != e.curve)) {   // an edit, or the first frame
+    s.end = envCurveInverse(double(e.sustainPct) / 100.0, double(e.curve));
+    s.endSustainPct = e.sustainPct;
+    s.endCurve = e.curve;
+    s.haveEnd = true;
+  }
+  const double end = sustains ? s.end : 0.0;
+  if (s.stage == EnvStage::Sustain && !sustains) s.stage = EnvStage::Decay;   // the trigger changed under a held level
+  switch (s.stage) {
+    case EnvStage::Idle:
+      s.u = 0.0;
+      break;
+    case EnvStage::Attack:
+      s.u += 1.0 / stageFrames(e.attackMs, c.sampleRate);
+      if (s.u >= 1.0 - kStageEps) {
+        s.u = 1.0;
+        s.stage = EnvStage::Decay;
+      }
+      break;
+    case EnvStage::Decay:
+      s.u -= (1.0 - end) / stageFrames(e.decayMs, c.sampleRate);
+      if (s.u <= end + kStageEps) {
+        s.u = end;
+        s.stage = sustains ? EnvStage::Sustain : (e.trigger == EnvTrigger::Loop ? EnvStage::Attack : EnvStage::Idle);
+      }
+      break;
+    case EnvStage::Sustain:
+      s.u = end;
+      break;
+    case EnvStage::Release:
+      s.u -= s.releaseStep;
+      if (s.u <= kStageEps || !(s.releaseStep > 0.0)) {
+        s.u = 0.0;
+        s.stage = EnvStage::Idle;
+      }
+      break;
+  }
+  return 10.0 * envCurve(s.u, double(e.curve));
+}
+
 }  // namespace rackbridge

@@ -1,0 +1,363 @@
+// M5 envelopes, the pure part (design §5, §10): stages, curve, retrigger, every trigger kind, the hysteresis.
+#include "doctest/doctest.h"
+#include "rackbridge/modulators.h"
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <vector>
+using namespace rackbridge;
+
+namespace {
+constexpr double kRate = 48000.0;
+EnvSettings adsr(EnvTrigger t, float a, float d, float s, float r) {
+  EnvSettings e;
+  e.trigger = t;
+  e.attackMs = a;
+  e.decayMs = d;
+  e.sustainPct = s;
+  e.releaseMs = r;
+  return e;
+}
+// n frames from a fresh state, the inputs per frame from `in` (no transport unless `clock` gives one).
+std::vector<double> run(const EnvSettings& e, int n, const std::function<EnvInputs(int)>& in,
+                        const std::function<ModClock(int)>& clock = nullptr) {
+  EnvState s;
+  std::vector<double> v;
+  for (int f = 0; f < n; ++f) {
+    ModClock c;
+    c.sampleRate = kRate;
+    if (clock) c = clock(f);
+    v.push_back(stepEnv(s, e, c, in(f)));
+  }
+  return v;
+}
+EnvInputs gate(bool on) {
+  EnvInputs i;
+  i.gate = on;
+  return i;
+}
+EnvInputs input(double volts, bool valid = true) {
+  EnvInputs i;
+  i.inputValid = valid;
+  i.inputVolts = volts;
+  return i;
+}
+}  // namespace
+
+TEST_CASE("envelope: the curve maps the linear position, and back") {
+  CHECK(envCurve(0.5, 0.0) == 0.5);
+  CHECK(envCurve(0.0, 1.0) == 0.0);
+  CHECK(envCurve(1.0, 1.0) == doctest::Approx(1.0));
+  CHECK(envCurve(0.5, 1.0) == doctest::Approx(std::expm1(2.5) / std::expm1(5.0)));   // exp: a slow start
+  CHECK(envCurve(0.5, -1.0) > 0.9);                                                  // log: a fast start
+  for (double c : {-1.0, -0.3, 0.0, 0.4, 1.0})
+    for (double v : {0.0, 0.1, 0.5, 0.93, 1.0}) CHECK(envCurve(envCurveInverse(v, c), c) == doctest::Approx(v));
+  CHECK(envCurve(2.0, 0.0) == 1.0);   // clamped
+}
+
+TEST_CASE("envelope: a gate's ADSR, linear: stage times and levels") {
+  // attack 10 ms (480 frames), decay 20 ms (960), sustain 50 %, release 40 ms (1920); the gate high for 5000 frames.
+  const EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+  const std::vector<double> v = run(e, 8000, [](int f) { return gate(f < 5000); });
+  CHECK(v[0] == doctest::Approx(10.0 / 480));
+  CHECK(v[239] == doctest::Approx(5.0));
+  CHECK(v[478] < 10.0);
+  CHECK(v[479] == 10.0);                       // the 480th frame of the attack
+  CHECK(v[479 + 480] == doctest::Approx(7.5)); // half the decay: half way to the sustain level
+  CHECK(v[479 + 959] > 5.0);
+  CHECK(v[479 + 960] == doctest::Approx(5.0));
+  CHECK(v[4999] == doctest::Approx(5.0));      // sustain while the gate is high
+  CHECK(v[5000 + 959] == doctest::Approx(2.5));
+  CHECK(v[5000 + 1918] > 0.0);
+  CHECK(v[5000 + 1919] == 0.0);                // the release's 1920th frame
+  CHECK(v[7999] == 0.0);
+}
+
+TEST_CASE("envelope: the curve shapes every stage, ends on the same levels and keeps the stage times") {
+  for (float curve : {-1.f, 0.6f, 1.f}) {
+    EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+    e.curve = curve;
+    const std::vector<double> v = run(e, 8000, [](int f) { return gate(f < 5000); });
+    CHECK(v[479] == doctest::Approx(10.0));
+    CHECK(v[239] == doctest::Approx(10.0 * envCurve(0.5, curve)));
+    CHECK(v[479 + 960] == doctest::Approx(5.0));   // the sustain level is the output's, whatever the curve
+    CHECK(v[5000 + 1919] == 0.0);
+    if (curve > 0) CHECK(v[239] < 5.0);   // exp: the attack starts slowly...
+    if (curve > 0) CHECK(v[5000 + 959] < 2.5);   // ... and the release falls fast first
+    if (curve < 0) CHECK(v[239] > 5.0);
+  }
+}
+
+TEST_CASE("envelope: a retrigger restarts the attack from the current level; legato keeps it running") {
+  for (float curve : {0.f, 1.f}) {
+    EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+    e.curve = curve;
+    // High 0..2999, low 3000..3959 (half the release), high again from 3960.
+    const std::vector<double> v = run(e, 6000, [](int f) { return gate(f < 3000 || f >= 3960); });
+    CHECK(v[3959] == doctest::Approx(10.0 * envCurve(envCurveInverse(0.5, curve) * (1.0 - 960.0 / 1920), curve)));
+    CHECK(v[3960] > v[3959]);                                       // rising at once, no jump to 0
+    CHECK(v[3960] - v[3959] < 10.0 * 2.0 / 480 + 1e-9);             // one attack frame, not a jump to 10 V
+    double peak = 0.0;
+    int at = 0;
+    for (int f = 3960; f < 6000; ++f) if (v[size_t(f)] > peak) { peak = v[size_t(f)]; at = f; }
+    CHECK(peak == doctest::Approx(10.0));
+    CHECK(at < 3960 + 480);                                          // from part way up: shorter than a full attack
+    CHECK(v[5999] == doctest::Approx(5.0));
+  }
+  // The voice producer's retrigger: the gate low for 1 ms (48 frames) inside a held note counts as a new rise.
+  const EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+  const std::vector<double> v = run(e, 4000, [](int f) { return gate(!(f >= 2000 && f < 2048)); });
+  CHECK(v[2047] < 5.0);                       // releasing in the gap
+  CHECK(v[2048] > v[2047]);                   // attacking again
+  CHECK(*std::max_element(v.begin() + 2048, v.end()) == doctest::Approx(10.0));
+  // Legato (no gate edge): nothing restarts.
+  const std::vector<double> l = run(e, 4000, [](int) { return gate(true); });
+  CHECK(l[3999] == doctest::Approx(5.0));
+}
+
+TEST_CASE("envelope: Loop cycles attack + decay to 0 V, ignoring sustain and release") {
+  const EnvSettings e = adsr(EnvTrigger::Loop, 10.f, 10.f, 80.f, 5000.f);
+  const std::vector<double> v = run(e, 3000, [](int) { return gate(false); });
+  CHECK(v[0] == doctest::Approx(10.0 / 480));   // it starts at the first frame
+  CHECK(v[479] == 10.0);
+  CHECK(v[959] == 0.0);                         // decay to 0, not to 80 %
+  CHECK(v[960] == doctest::Approx(10.0 / 480)); // and again: a 960-frame cycle
+  CHECK(v[960 + 479] == 10.0);
+  CHECK(v[1919] == 0.0);
+  // Reset on transport start: the attack restarts from the current level at the start frame.
+  EnvSettings r = e;
+  r.resetOnTransport = true;
+  const std::vector<double> w = run(r, 1000, [](int) { return gate(false); }, [](int f) {
+    ModClock c;
+    c.sampleRate = kRate;
+    c.running = f >= 700;
+    c.started = f == 700;
+    return c;
+  });
+  CHECK(w[699] < w[698]);                       // decaying
+  CHECK(w[700] > w[699]);                       // attacking from there
+  CHECK(w[700] - w[699] == doctest::Approx(10.0 / 480));
+}
+
+TEST_CASE("envelope: Grid fires on the song position's grid while Live plays, at the start and after a locate") {
+  const EnvSettings e = [] {
+    EnvSettings x = adsr(EnvTrigger::Grid, 1.f, 10.f, 50.f, 300.f);   // 48 + 480 frames
+    x.division = NoteDivision{DivisionBase::Quarter, DivisionKind::Straight};
+    return x;
+  }();
+  // 120 BPM from beat 0 at frame 0: a quarter every 24000 frames; stopped from 60000; a locate to beat 10 at 80000.
+  ModTransport m;
+  TransportState t;
+  t.tempo = 120.0;
+  t.running = true;
+  REQUIRE(modTransportAccept(m, t));
+  const std::vector<double> v = run(e, 100000, [](int) { return gate(false); }, [&](int f) {
+    if (f == 60000) { TransportState x = m.t; x.ppq = 2.5; x.running = false; x.atSample = 60000; modTransportAccept(m, x); }
+    if (f == 70000) { TransportState x = m.t; x.ppq = 2.5; x.running = true; x.atSample = 70000; modTransportAccept(m, x); }
+    if (f == 80000) { TransportState x = m.t; x.ppq = 10.0; x.atSample = 80000; modTransportAccept(m, x); }
+    return modClockAt(m, f, kRate);
+  });
+  CHECK(v[0] == doctest::Approx(10.0 / 48));    // beat 0 at the start: fires
+  CHECK(v[47] == 10.0);
+  CHECK(v[47 + 480] == 0.0);
+  CHECK(v[23999] == 0.0);
+  CHECK(v[24000] == doctest::Approx(10.0 / 48));
+  CHECK(v[48047] == 10.0);
+  // Stopped at 60000 (beat 2.5), started again at 70000 from 2.5: no point at the start, the next at beat 3 (frame 82000
+  // had the song run on, but the locate to beat 10 at 80000 fires there instead: a grid point).
+  CHECK(std::all_of(v.begin() + 60000, v.begin() + 80000, [](double x) { return x == 0.0; }));
+  CHECK(v[80000] == doctest::Approx(10.0 / 48));
+  CHECK(v[99999] == 0.0);   // the next point, beat 11, is at frame 104000: past the run
+}
+
+TEST_CASE("envelope: Input fires above the threshold and releases 0.2 V below it; a lost input reads low") {
+  EnvSettings e = adsr(EnvTrigger::Input, 1.f, 1.f, 100.f, 1.f);   // a gate follower: 48 frames each way
+  e.thresholdV = 1.f;
+  // 0 V, 1.05 V from 100, 0.9 V from 300 (inside the hysteresis), 0.79 V from 500, 1.1 V from 700, lost from 900.
+  const std::vector<double> v = run(e, 1200, [](int f) {
+    if (f < 100) return input(0.0);
+    if (f < 300) return input(1.05);
+    if (f < 500) return input(0.9);
+    if (f < 700) return input(0.79);
+    if (f < 900) return input(1.1);
+    return input(5.0, false);
+  });
+  CHECK(v[99] == 0.0);
+  CHECK(v[100] > 0.0);
+  CHECK(v[299] == 10.0);
+  CHECK(v[499] == 10.0);   // 0.9 V: still above 1.0 - 0.2
+  CHECK(v[500] < 10.0);    // 0.79 V: released
+  CHECK(v[699] == 0.0);
+  CHECK(v[899] == 10.0);
+  CHECK(v[900] < 10.0);    // lost: low
+  CHECK(v[1199] == 0.0);
+  // A negative threshold works the same way.
+  e.thresholdV = -2.f;
+  const std::vector<double> n = run(e, 400, [](int f) { return input(f < 100 ? -3.0 : (f < 200 ? -1.9 : -2.1)); });
+  CHECK(n[99] == 0.0);
+  CHECK(n[199] == 10.0);
+  CHECK(n[399] == 10.0);   // -2.1 V: above -2.2
+}
+
+TEST_CASE("envelope: edits keep the stage and the level; a trigger change takes over from there") {
+  EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+  EnvState s;
+  ModClock c;
+  c.sampleRate = kRate;
+  double v = 0.0;
+  for (int f = 0; f < 240; ++f) v = stepEnv(s, e, c, gate(true));
+  CHECK(v == doctest::Approx(5.0));
+  e.attackMs = 20.f;   // half way up: the rest at the new rate
+  CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(5.0 + 10.0 / 960));
+  for (int f = 0; f < 5000; ++f) v = stepEnv(s, e, c, gate(true));
+  CHECK(v == doctest::Approx(5.0));
+  e.sustainPct = 30.f;   // the held level follows
+  CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(3.0));
+  CHECK(s.stage == EnvStage::Sustain);
+  e.curve = 0.5f;   // so does a curve edit (the cached sustain position follows sustain and curve)
+  CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(3.0));
+  e.trigger = EnvTrigger::Loop;   // a held level under Loop decays to 0 V and the loop starts
+  stepEnv(s, e, c, gate(true));
+  CHECK(s.stage == EnvStage::Decay);
+  for (int f = 0; f < 20000 && s.stage != EnvStage::Attack; ++f) stepEnv(s, e, c, gate(false));
+  CHECK(s.stage == EnvStage::Attack);
+  CHECK(s.u == 0.0);
+}
+
+TEST_CASE("envelope: a trigger change reads the new trigger at once: low releases from the running level, high sustains") {
+  // A Loop (10 ms attack, 10 ms decay: 480 frames each) stopped 700 frames in, 220 frames into its decay, then changed.
+  EnvSettings loop = adsr(EnvTrigger::Loop, 10.f, 10.f, 50.f, 20.f);   // release 960 frames, sustain 50 %
+  const double u699 = 1.0 - 220.0 / 480;
+  auto after = [&](EnvTrigger to, const EnvInputs& in, int n) {
+    EnvState s;
+    ModClock c;
+    c.sampleRate = kRate;
+    for (int f = 0; f < 700; ++f) stepEnv(s, loop, c, in);
+    EnvSettings e = loop;
+    e.trigger = to;
+    std::vector<double> v;
+    for (int f = 0; f < n; ++f) v.push_back(stepEnv(s, e, c, in));
+    return v;
+  };
+  // Gate with no gate, Input below its threshold, Input lost: released from the loop's level over the release time.
+  for (const auto& [to, in] : {std::pair{EnvTrigger::Gate, gate(false)}, std::pair{EnvTrigger::Input, input(0.0)},
+                               std::pair{EnvTrigger::Input, input(5.0, false)}}) {
+    const std::vector<double> v = after(to, in, 2000);
+    CHECK(v[0] == doctest::Approx(10.0 * (u699 - u699 / 960)));   // one release frame from where the loop stood
+    CHECK(v[958] > 0.0);
+    CHECK(v[959] == 0.0);                                          // the release's 960th frame
+    CHECK(v[1999] == 0.0);                                         // and it stays there (no sustain without a gate)
+  }
+  // Gate held, Input above its threshold: the decay runs on to the sustain level and holds; no attack.
+  for (const auto& [to, in] : {std::pair{EnvTrigger::Gate, gate(true)}, std::pair{EnvTrigger::Input, input(2.0)}}) {
+    const std::vector<double> v = after(to, in, 2000);
+    CHECK(v[0] == doctest::Approx(10.0 * (u699 - 0.5 / 480)));    // one decay frame towards 50 %
+    CHECK(v[1999] == doctest::Approx(5.0));
+  }
+  // Gate held, then changed to Grid with Live stopped: the stage runs on (down to 0 V) and waits for a grid point.
+  EnvState s;
+  ModClock c;
+  c.sampleRate = kRate;
+  EnvSettings g = adsr(EnvTrigger::Gate, 10.f, 10.f, 50.f, 20.f);
+  for (int f = 0; f < 2000; ++f) stepEnv(s, g, c, gate(true));
+  REQUIRE(s.stage == EnvStage::Sustain);
+  g.trigger = EnvTrigger::Grid;
+  CHECK(stepEnv(s, g, c, gate(true)) == doctest::Approx(5.0 - 10.0 / 480));
+  for (int f = 0; f < 5000; ++f) stepEnv(s, g, c, gate(true));
+  CHECK(s.stage == EnvStage::Idle);
+}
+
+namespace {
+TransportState transport(double ppq, double tempo, int64_t at) {   // running
+  TransportState t;
+  t.ppq = ppq;
+  t.tempo = tempo;
+  t.running = true;
+  t.atSample = at;
+  return t;
+}
+// The frames at which a Grid envelope starts an attack over n frames of `clock`.
+std::vector<int> gridFires(const EnvSettings& e, int n, const std::function<ModClock(int)>& clock) {
+  EnvState s;
+  std::vector<int> at;
+  for (int f = 0; f < n; ++f) {
+    const EnvStage before = s.stage;
+    stepEnv(s, e, clock(f), EnvInputs{});
+    if (s.stage == EnvStage::Attack && before != EnvStage::Attack) at.push_back(f);
+  }
+  return at;
+}
+}  // namespace
+
+TEST_CASE("envelope: a Grid division edit or a change to Grid rebases the grid: the next point fires, the change never does") {
+  // 120 BPM from beat 16 at frame 0 (a quarter is 24000 frames); 1 ms attack and decay.
+  EnvSettings e = adsr(EnvTrigger::Grid, 1.f, 1.f, 50.f, 300.f);
+  ModTransport m;
+  TransportState t;
+  t.ppq = 16.0;
+  t.tempo = 120.0;
+  t.running = true;
+  REQUIRE(modTransportAccept(m, t));
+  // 1/4, then 8 bars at beat 16.25 (frame 6000): the next point is beat 32 (frame 384000), not 32 x 17 = beat 544.
+  EnvState s;
+  std::vector<int> fires;
+  for (int f = 0; f < 400000; ++f) {
+    if (f == 6000) e.division = NoteDivision{DivisionBase::Bars8, DivisionKind::Straight};
+    const EnvStage before = s.stage;
+    stepEnv(s, e, modClockAt(m, f, kRate), EnvInputs{});
+    if (s.stage == EnvStage::Attack && before != EnvStage::Attack) fires.push_back(f);
+  }
+  CHECK(fires == std::vector<int>{0, 384000});   // beat 16 at the start; then beat 32
+  // 8 bars, then 1/16 at beat 33.1 (frame 2400 from beat 33): nothing at the edit, then every sixteenth from 33.25.
+  ModTransport m2;
+  t.ppq = 33.0;
+  REQUIRE(modTransportAccept(m2, t));
+  EnvState s2;
+  EnvSettings f8 = e;
+  std::vector<int> fires2;
+  for (int f = 0; f < 20000; ++f) {
+    if (f == 2400) f8.division = NoteDivision{DivisionBase::Sixteenth, DivisionKind::Straight};
+    const EnvStage before = s2.stage;
+    stepEnv(s2, f8, modClockAt(m2, f, kRate), EnvInputs{});
+    if (s2.stage == EnvStage::Attack && before != EnvStage::Attack) fires2.push_back(f);
+  }
+  CHECK(fires2 == std::vector<int>{6000, 12000, 18000});   // beats 33.25, 33.5, 33.75
+  // A Loop changed to Grid (1/4) at beat 33.1 (frame 2400 from beat 33): the loop's stage runs out, nothing fires until
+  // beat 34 (frame 24000).
+  ModTransport m3;
+  REQUIRE(modTransportAccept(m3, t));
+  EnvState s3;
+  EnvSettings l = adsr(EnvTrigger::Loop, 1.f, 1.f, 50.f, 300.f);
+  std::vector<int> fires3;
+  for (int f = 0; f < 30000; ++f) {
+    if (f == 2400) l.trigger = EnvTrigger::Grid;
+    const EnvStage before = s3.stage;
+    stepEnv(s3, l, modClockAt(m3, f, kRate), EnvInputs{});
+    if (f >= 2400 && s3.stage == EnvStage::Attack && before != EnvStage::Attack) fires3.push_back(f);
+  }
+  CHECK(fires3 == std::vector<int>{24000});
+}
+
+TEST_CASE("envelope: Grid fires at every pass of a short loop; a step back under a frame (jitter) never fires twice") {
+  // A 1/32 triplet (1/12 beat: 2000 frames at 120 BPM) inside a loop of the same length from beat 0: every pass starts
+  // on a grid point and fires there.
+  EnvSettings e = adsr(EnvTrigger::Grid, 1.f, 1.f, 50.f, 300.f);
+  e.division = NoteDivision{DivisionBase::ThirtySecond, DivisionKind::Triplet};
+  ModTransport m;
+  const std::vector<int> loop = gridFires(e, 8000, [&](int f) {
+    if (f % 2000 == 0) modTransportAccept(m, transport(0.0, 120.0, f));
+    return modClockAt(m, f, kRate);
+  });
+  CHECK(loop == std::vector<int>{0, 2000, 4000, 6000});
+  // Quarters; a re-anchor at frame 24001 puts the song half a frame behind the previous frame's position (just under
+  // beat 1, which fired at 24000): ignored, beat 1 does not fire again.
+  e.division = NoteDivision{};
+  ModTransport q;
+  const double bpf = 120.0 / (60.0 * kRate);
+  const std::vector<int> jitter = gridFires(e, 50000, [&](int f) {
+    if (f == 0) modTransportAccept(q, transport(0.0, 120.0, 0));
+    if (f == 24001) modTransportAccept(q, transport(1.0 - 0.5 * bpf, 120.0, 24001));
+    return modClockAt(q, f, kRate);
+  });
+  CHECK(jitter == std::vector<int>{0, 24000, 48002});   // beat 2, half a frame later than without the re-anchor
+}

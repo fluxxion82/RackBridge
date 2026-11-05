@@ -350,3 +350,61 @@ class Loopback(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Modulators(unittest.TestCase):
+    """M5: the LFO, envelope and Aux cases (design §10)."""
+
+    def cases(self, cfg=OWNER_LIKE, ch2=False):
+        return {c["name"]: c for c in hil_cases.all_cases(ch2, cfg) if c["group"] == "mod"}
+
+    def test_the_four_cases_are_valid_on_out_1(self):
+        cases = self.cases()
+        self.assertEqual(sorted(cases), ["aux-level", "env-gate", "lfo-free", "lfo-sync"])
+        self.assertEqual(hil_cases.validate(list(cases.values()), False)[0], [])
+        for c in cases.values():
+            self.assertEqual(c["needs"], ["ch1"], c["name"])
+            self.assertEqual(hil_cases.payload_ports(c["envelope"]), ["es8.out1"] if c["envelope"]["role"] == "mixer"
+                             else ["es5.gate1", "es8.out1"], c["name"])
+        bad = dict(cases["env-gate"], envelope=hil_cases.aux_env([]))
+        bad["envelope"]["voice"]["slots"][0]["auxPort"] = "es8.out5"
+        self.assertIn("env-gate: port es8.out5 not allowed", hil_cases.validate([bad], False)[0])
+
+    def test_lfo_period_and_amplitude_through_the_trim(self):
+        cfg = dict(OWNER_LIKE, es8OutScale=[1.02, 1, 1, 1, 1, 1, 1, 1], es8OutOffset=[-0.001, 0, 0, 0, 0, 0, 0, 0])
+        cases = self.cases(cfg)
+        free, sync = cases["lfo-free"], cases["lfo-sync"]
+        evs = {name: c["checks"][0]["eval"] for name, c in (("free", free), ("sync", sync))}
+        self.assertEqual(evs["free"][0], {"period": 0.5})
+        self.assertEqual(evs["sync"][0], {"period": 0.6}, "1/4 at 100 BPM")
+        self.assertAlmostEqual(evs["free"][1]["extremes"]["max"], hil_cases.hm.out_volts(0.25, 1.02, -0.001), places=5)
+        self.assertAlmostEqual(evs["free"][1]["extremes"]["min"], hil_cases.hm.out_volts(-0.25, 1.02, -0.001), places=5)
+        self.assertEqual(free["envelope"]["mixer"]["routes"][0]["source"], "lfo1")
+        self.assertEqual(free["envelope"]["mixer"]["mod"]["lfo"][0]["rateHz"], 2.0)
+        self.assertEqual(sync["envelope"]["mixer"]["mod"]["lfo"][0]["division"], "1/4")
+        self.assertEqual([e["transport"] for e in sync["timeline"] if "transport" in e],
+                         [{"playing": True, "tempo": 100, "ppq": 0}])
+        self.assertFalse(any("transport" in e for e in free["timeline"]), "a free LFO needs no transport")
+        for c in (free, sync):
+            k = c["checks"][0]
+            self.assertTrue(k["free_running"])
+            self.assertGreaterEqual(hil_measure_divs() * k["timebase"] / k["eval"][0]["period"], 4, c["name"])
+
+    def test_envelope_times_and_the_aux_levels(self):
+        cases = self.cases()
+        k = cases["env-gate"]["checks"][0]
+        self.assertEqual([ev["interval"]["expect"] for ev in k["eval"]], [0.08, 0.16])
+        env = cases["env-gate"]["envelope"]
+        self.assertEqual(env["voice"]["mod"]["env"][0]["trigger"], "gate")
+        self.assertEqual(env["voice"]["routes"][0]["dest"], "aux")
+        notes = [e["midi"][0] for e in cases["env-gate"]["timeline"] if "midi" in e]
+        self.assertEqual(notes, [0x90, 0x80])
+        exp = {k["id"]: k["expect"] for k in cases["aux-level"]["checks"] if k["kind"] == "dc"}
+        self.assertEqual(exp, {"none": 0.0, "p25": 2.5, "m25": -2.5})
+        states = [e["state"] for e in cases["aux-level"]["timeline"] if "state" in e]
+        self.assertEqual([s["voice"]["routes"][0]["offset"] for s in states], [2.5, -2.5])
+        self.assertEqual(cases["aux-level"]["envelope"]["voice"]["routes"], [])
+
+
+def hil_measure_divs():
+    return hil_cases.hm.DIVS_H

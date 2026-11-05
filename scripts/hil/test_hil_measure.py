@@ -131,6 +131,47 @@ class Waveforms(unittest.TestCase):
         r = hm.rise_time(t, v)
         self.assertAlmostEqual(r, 0.1, delta=hm.tol_slew(0.1, 0.02))
 
+    def test_extremes_and_interval(self):
+        # M5: a 2 Hz sine of +-2.5 V seen free running at 0.2 s/div, and a 100 ms attack and 200 ms decay of 0..5 V.
+        t, v = resample(lambda s: 2.5 * math.sin(2 * math.pi * 2.0 * s / RATE), 0.2, t0=0.0)
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.2, "scale": 1.0, "offset": 0.0,
+               "trigger": {"source": "CHAN1", "level": 0.0}, "eval": [{"period": 0.5}, {"extremes": {"max": 2.5, "min": -2.5}}]}
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        self.assertTrue(hm.evaluate(chk, data)["pass"])
+        chk["eval"] = [{"extremes": {"max": 3.0, "min": -2.5}}]
+        self.assertFalse(hm.evaluate(chk, data)["pass"])
+        a, d = int(0.1 * RATE), int(0.2 * RATE)
+
+        def env(s):
+            if s < 0:
+                return 0.0
+            if s < a:
+                return 5.0 * s / a
+            return max(0.0, 5.0 * (1 - (s - a) / d))
+        t, v = resample(env, 0.05, t0=-0.05)
+        chk = {"kind": "capture", "ch": 1, "timebase": 0.05, "scale": 1.0, "offset": 0.0,
+               "trigger": {"source": "CHAN1", "level": 0.5},
+               "eval": [{"interval": {"from": [0.5, 1], "to": [4.5, 1], "expect": 0.08}},
+                        {"interval": {"from": [4.5, -1], "to": [0.5, -1], "expect": 0.16}}]}
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        r = hm.evaluate(chk, data)
+        self.assertTrue(r["pass"], r)
+        chk["eval"] = [{"interval": {"from": [0.5, 1], "to": [4.5, 1], "expect": 0.1}}]
+        self.assertFalse(hm.evaluate(chk, data)["pass"], "a 100 ms attack is 80 ms from 10 % to 90 %")
+        chk["eval"] = [{"interval": {"from": [5.5, 1], "to": [4.5, 1], "expect": 0.08}}]
+        self.assertFalse(hm.evaluate(chk, data)["pass"], "a level the trace never crosses")
+        # The same envelope through an ES-8 gain of 0.92 and a 30 mV offset: the nominal levels miss (87 ms for 80), the
+        # levels mapped through the channel's transfer find 80 and 160 ms again.
+        t, v = resample(lambda s: 0.92 * env(s) + 0.03, 0.05, t0=-0.05)
+        data = {"waveforms": {"CHAN1": {"times_s": t, "voltages_v": v}}}
+        chk["eval"] = [{"interval": {"from": [0.5, 1], "to": [4.5, 1], "expect": 0.08}},
+                       {"interval": {"from": [4.5, -1], "to": [0.5, -1], "expect": 0.16}}]
+        r = hm.evaluate(chk, data)
+        self.assertFalse(r["pass"], r)
+        self.assertAlmostEqual(r["parts"][0]["measured"], 0.0870, delta=0.001)
+        r = hm.evaluate(chk, data, {"transfers": {"1": {"g": 0.92, "b": 0.03, "u_b": 0.0, "u_g": 0.0}}})
+        self.assertTrue(r["pass"], r)
+
     def test_clock_jitter(self):
         period = int(round(0.125 * RATE))
         width = int(0.005 * RATE)

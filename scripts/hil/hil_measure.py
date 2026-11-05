@@ -721,6 +721,30 @@ def _eval_capture_part(check, ev, data, ctx):
             tol = tol_slew(ev["rise_time"], tb, k)
             return _res(abs(m - ev["rise_time"]) <= tol, m, ev["rise_time"], tol, "")
         return _res(m < ev["rise_max"], m, ev["rise_max"], None, "upper bound")
+    if "extremes" in ev:
+        # M5: a waveform's highest and lowest point on screen (an LFO's amplitude), each within the DC tolerance of the
+        # check's scale and offset.
+        x = ev["extremes"]
+        hi, lo = max(v), min(v)
+        tol = tol_dc_abs(check["scale"], check["offset"], k)
+        ok = abs(hi - x["max"]) <= tol and abs(lo - x["min"]) <= tol
+        return _res(ok, {"max": hi, "min": lo}, {"max": x["max"], "min": x["min"]}, tol, "screen maximum and minimum")
+    if "interval" in ev:
+        # M5: the time from the first crossing of one level to the next crossing of another after it (an envelope's
+        # attack or decay between its 10 % and 90 % levels), each [level, direction +1 rising / -1 falling]. The levels
+        # are volts at the jack; the channel's measured transfer (when the run has one) maps them onto the scope's
+        # volts first, as for a DC level, so the ES-8's gain and offset do not move the crossings.
+        x = ev["interval"]
+        tr = channel_transfer(ctx, check["ch"])
+        (la, da), (lb, db) = x["from"], x["to"]
+        la, lb = transferred(la, tr), transferred(lb, tr)
+        ta = cross_time(t, v, la, None, da)
+        tb_ = cross_time(t, v, lb, ta, db) if ta is not None else None
+        if ta is None or tb_ is None:
+            return _res(False, None, x["expect"], None, "no crossing (%s V: %s, %s V: %s)" % (la, ta, lb, tb_))
+        tol = tol_slew(x["expect"], tb, k)
+        m = tb_ - ta
+        return _res(abs(m - x["expect"]) <= tol, m, x["expect"], tol, "%g V to %g V" % (la, lb))
     if "order" in ev:
         o = ev["order"]
         w1, w2 = _wf(data, o["first"]), _wf(data, o["then"])

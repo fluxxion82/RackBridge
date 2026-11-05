@@ -1027,8 +1027,10 @@ def ch2_cases(cfg):
 
 def route_json(rid, dest, index, amount=1.0, offset=0.0, mode="calibrated", source=1, slew_ms=0.0, on=True,
                quantize=False):
-    """A route as the instance state keeps it (engine/src/config.cpp routeJson)."""
-    return {"id": rid, "source": "es8.in%d" % source, "dest": dest, "index": index, "mode": mode,
+    """A route as the instance state keeps it (engine/src/config.cpp routeJson). source: ES-8 in 1-4, or (M5) a source
+    name ("lfo1", "env2")."""
+    return {"id": rid, "source": source if isinstance(source, str) else "es8.in%d" % source, "dest": dest, "index": index,
+            "mode": mode,
             "quantize": quantize, "on": on, "amount": float(amount), "offset": float(offset), "slewMs": float(slew_ms)}
 
 
@@ -1127,6 +1129,87 @@ def loopback_cases(ch2, cfg):
     return out
 
 
+# ---- M5: the modulators (docs/plans/2026-11-03-m5-lfo-envelope.md, Task 14) ----
+#
+# CH1 on ES-8 out 1, as every case. The LFO cases put LFO 1 onto a Mixer output (out 1) at amount 0.5, so the +-5 V
+# wave is +-2.5 V at the jack (inside the ES-8's swing); the envelope cases put Env 1 onto voice 1's Aux output (out 1)
+# at amount 0.5 (0..5 V). Expectations go through out 1's trim (mixerLevel: scale x volts / 10 + offset). The rates,
+# times and levels are those of engine/src/modulators.cpp (stepLfo, stepEnv): a free 2 Hz sine has a 0.5 s period; a
+# synced 1/4 at 100 BPM a 0.6 s one; a linear attack (curve 0) from 0 to 10 V crosses 10 % to 90 % in 0.8 x attackMs, a
+# decay to 0 V (sustain 0) 90 % to 10 % in 0.8 x decayMs.
+
+LFO_TB = 0.2   # s/div: 2.4 s on screen, at least four periods of either LFO
+
+
+def lfo_env(lfo, amount=0.5):
+    """A Mixer on ES-8 out 1 carrying LFO 1 x amount."""
+    env = mixer_env([1], [route_json(1, "mixer", 1, amount=amount, source="lfo1")])
+    env["mixer"]["mod"] = {"lfo": [lfo]}
+    return env
+
+
+def aux_env(routes, envs=None):
+    """A Voice whose voice 1 has its gate on ES-5 gate 1 and its Aux output on ES-8 out 1 (no pitch port)."""
+    env = voice_env([{"pitchPort": None, "gatePort": "es5.gate1", "table": "", "auxPort": "es8.out1"}])
+    env["voice"]["routes"] = list(routes)
+    if envs:
+        env["voice"]["mod"] = {"env": list(envs)}
+    return env
+
+
+def mod_cases(cfg):
+    """lfo-free, lfo-sync, env-gate and aux-level (design §10)."""
+    sc, so = out1_trim(cfg)
+    out = []
+    amp_hi, amp_lo = hm.out_volts(0.25, sc, so), hm.out_volts(-0.25, sc, so)   # +-5 V x 0.5, through the trim
+
+    def lfo_case(name, lfo, period, tempo=None):
+        tl = Timeline()
+        if tempo:
+            tl.transport(200, True, tempo, 0)
+        tl.mark(1000, "arm")
+        tl.mark(1100, "read")
+        checks = [capture("lfo", "arm", "read", LFO_TB, ("CHAN1", "POS", 0.0), 1.0, 0.0,
+                          [{"period": round(period, 9)}, {"extremes": {"max": _r(amp_hi), "min": _r(amp_lo)}}],
+                          free_running=True)]
+        return _case(name, "mod", lfo_env(lfo), tl, checks,
+                     transport={"playing": False, "tempo": tempo or 120, "ppq": 0})
+
+    out.append(lfo_case("lfo-free", {"shape": "sine", "rateMode": "free", "rateHz": 2.0}, 0.5))
+    # Synced: the period follows the song position (1/4 = one beat), not a rate.
+    out.append(lfo_case("lfo-sync", {"shape": "sine", "rateMode": "sync", "division": "1/4", "rateHz": 7.0}, 0.6, tempo=100))
+
+    # env-gate: a Gate envelope (attack 100 ms, decay 200 ms to sustain 0) onto voice 1's Aux, one note.
+    attack, decay = 0.1, 0.2
+    lo10, hi90 = hm.out_volts(0.05, sc, so), hm.out_volts(0.45, sc, so)   # 10 % and 90 % of 5 V at the jack
+    tl = Timeline()
+    tl.mark(200, "arm")
+    tl.note(300, 60, length_ms=600)
+    tl.mark(1100, "read")
+    tb = 0.05
+    checks = [capture("ad", "arm", "read", tb, ("CHAN1", "POS", _r(lo10)), 1.0, -2.5,
+                      [{"interval": {"from": [_r(lo10), 1], "to": [_r(hi90), 1], "expect": _r(0.8 * attack)}},
+                       {"interval": {"from": [_r(hi90), -1], "to": [_r(lo10), -1], "expect": _r(0.8 * decay)}}],
+                      position=pos_at_div(tb, 1))]
+    gate_env = {"trigger": "gate", "attackMs": 1000 * attack, "decayMs": 1000 * decay, "sustain": 0.0,
+                "releaseMs": 50.0, "curve": 0.0}
+    out.append(_case("env-gate", "mod", aux_env([route_json(1, "aux", 1, amount=0.5, source="env1")], [gate_env]), tl,
+                     checks))
+
+    # aux-level: the Aux output with no route writes 0 V through its trim; a route at amount 0 is its offset alone
+    # (+2.5 V, then -2.5 V by a state load), in volts as a Mixer output.
+    tl = Timeline()
+    tl.mark(500, "none")
+    tl.state(600, aux_env([route_json(1, "aux", 1, amount=0.0, offset=2.5, source="lfo1")]))
+    tl.mark(1000, "p25")
+    tl.state(1100, aux_env([route_json(1, "aux", 0, amount=0.0, offset=-2.5, source="lfo1")]))
+    tl.mark(1500, "m25")
+    checks = [dc("none", "none", hm.out_volts(0.0, sc, so)), dc("p25", "p25", hm.out_volts(0.25, sc, so)),
+              dc("m25", "m25", hm.out_volts(-0.25, sc, so))]
+    out.append(_case("aux-level", "mod", aux_env([]), tl, checks))
+    return out
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg), transfer_case(ch2), swing_case(ch2)]
@@ -1137,10 +1220,11 @@ def all_cases(ch2, cfg):
     cases += clock_cases(cfg)
     cases += ch2_cases(cfg)
     cases += loopback_cases(ch2, cfg)
+    cases += mod_cases(cfg)
     return prepare_transfers(cases, ch2)
 
 
-GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2", "loopback"]
+GROUP_ORDER = ["sanity", "pitch", "gate", "cv", "poly", "clock", "ch2", "loopback", "mod"]
 
 
 def select(cases, name):
@@ -1161,7 +1245,7 @@ def payload_ports(env):
     out = []
     v = env.get("voice") or {}
     for s in v.get("slots") or []:
-        out += [s.get("pitchPort"), s.get("gatePort")]
+        out += [s.get("pitchPort"), s.get("gatePort"), s.get("auxPort")]   # M5: a voice's Aux output
     out += [v.get("velocityPort"), v.get("modPort")]
     for s in (env.get("cv") or {}).get("slots") or []:
         out.append(s.get("port"))

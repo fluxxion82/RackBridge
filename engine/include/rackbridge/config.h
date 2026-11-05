@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "rackbridge/hardware_map.h"
+#include "rackbridge/modulators.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/role_types.h"
 #include "rackbridge/routes.h"
@@ -82,7 +83,8 @@ struct VoiceSettings {
   VelocityRange velocityRange{VelocityRange::V5};
   std::optional<PortId> modPort;
   ModSource modSource{ModSource::ModWheel};
-  std::vector<Route> routes;         // M4: VoicePitch and VoiceFine routes, at most kMaxRoutesPerInstance (normaliseRoutes)
+  std::vector<Route> routes;         // M4: VoicePitch and VoiceFine routes (M5: and VoiceAux), at most kMaxRoutesPerInstance (normaliseRoutes)
+  ModSettings mod;                   // M5: the instance's LFOs and envelopes (design §7)
 };
 struct CvSlot {
   std::optional<PortId> port;
@@ -94,6 +96,7 @@ struct CvSettings {
   static constexpr double kMaxSlewMs = 10000.0;
   std::array<CvSlot, kSlots> slots{};
   std::vector<Route> routes;         // M4: CvLevel routes, at most kMaxRoutesPerInstance (normaliseRoutes)
+  ModSettings mod;                   // M5
 };
 // M4: the Mixer role (design §1, §3). Each claimed ES-8 output (signal "mix<n>", role "mixer") carries the sum of its
 // routes: scale x sum / 10 + offset, clamped. It sends nothing on the render ring; the renderer writes its outputs from
@@ -102,6 +105,7 @@ struct MixerSettings {
   static constexpr int kOutputs = 8;
   std::array<bool, kOutputs> outputs{};   // ES-8 out i+1 is claimed
   std::vector<Route> routes;              // Mixer routes, at most kMaxRoutesPerMixerOutput per output (normaliseRoutes)
+  ModSettings mod;                        // M5
 };
 
 // Per-instance state, stored in the host's plug-in state chunk next to the host parameters. Every role's settings
@@ -128,6 +132,16 @@ int normaliseRoutes(Role r, std::vector<Route>& routes);
 // The active role's own list (Voice, CV, Mixer); an empty list for Clock.
 const std::vector<Route>& roleRoutes(const InstanceState& s);
 std::vector<Route>* mutableRoleRoutes(InstanceState& s);   // nullptr for Clock
+// M5: the active role's generators (Voice, CV, Mixer); defaults for Clock, nullptr from the mutable one.
+const ModSettings& roleMod(const InstanceState& s);
+ModSettings* mutableRoleMod(InstanceState& s);
+// M5: the ES-8 inputs a list of routes reads, bit i = input i+1 (design §5: an Input envelope reads its input like a
+// route and turns the input path on as an input route does): every route that is on and names an input, and every route
+// that is on and names an envelope whose trigger is Input (that envelope's input).
+uint8_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod);
+// M5: field by field (the structs have padding: never memcmp them). The plug-in's sameBank() compares a bank's generators
+// with it, so an edit republishes the bank.
+bool sameModSettings(const ModSettings& a, const ModSettings& b);
 // Stable names in the state and the snapshot: "es8.in1".."es8.in4" and (M5) "lfo1", "lfo2", "env1", "env2" for the
 // RouteSource values 1..8 ("" for any other value; 0 from any other name); "pitch", "fine", "cvLevel", "mixer", "aux"
 // (M5); "calibrated", "raw". An M4 build drops a route with an M5 name on load (design §7, accepted).
@@ -160,5 +174,18 @@ const char* modSourceName(ModSource s);                     // "modwheel", "afte
 std::optional<ModSource> modSourceFromName(const std::string& name);
 const char* cvRangeName(CvRangeMode m);                     // "pm5", "0to5", "0to10", "pm10"
 std::optional<CvRangeMode> cvRangeFromName(const std::string& name);
+// M5: the generators' names in the state, the snapshot and the commands. An unknown enum byte gets the default's name.
+const char* lfoShapeName(LfoShape s);                       // "sine", "triangle", "sawUp", "sawDown", "square", "random", "smoothRandom"
+std::optional<LfoShape> lfoShapeFromName(const std::string& name);
+const char* lfoRateModeName(LfoRateMode m);                 // "free", "sync"
+std::optional<LfoRateMode> lfoRateModeFromName(const std::string& name);
+const char* lfoPolarityName(LfoPolarity p);                 // "bipolar", "unipolar"
+std::optional<LfoPolarity> lfoPolarityFromName(const std::string& name);
+const char* envTriggerName(EnvTrigger t);                   // "loop", "gate", "input", "grid"
+std::optional<EnvTrigger> envTriggerFromName(const std::string& name);
+const char* divisionBaseName(DivisionBase b);               // "8bars", "4bars", "2bars", "1bar", "1/2", "1/4", "1/8", "1/16", "1/32"
+std::optional<DivisionBase> divisionBaseFromName(const std::string& name);
+const char* divisionKindName(DivisionKind k);               // "straight", "dotted", "triplet"
+std::optional<DivisionKind> divisionKindFromName(const std::string& name);
 
 }  // namespace rackbridge

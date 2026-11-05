@@ -1,6 +1,7 @@
 #include "rackbridge/config.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include "nlohmann/json.hpp"
 
@@ -349,6 +350,60 @@ std::vector<Route>* mutableRoleRoutes(InstanceState& s) {
   return nullptr;
 }
 
+const ModSettings& roleMod(const InstanceState& s) {
+  static const ModSettings kNone;
+  switch (s.role) {
+    case Role::Voice: return s.voice.mod;
+    case Role::Cv: return s.cv.mod;
+    case Role::Mixer: return s.mixer.mod;
+    case Role::Clock: break;
+  }
+  return kNone;
+}
+
+ModSettings* mutableRoleMod(InstanceState& s) {
+  switch (s.role) {
+    case Role::Voice: return &s.voice.mod;
+    case Role::Cv: return &s.cv.mod;
+    case Role::Mixer: return &s.mixer.mod;
+    case Role::Clock: break;
+  }
+  return nullptr;
+}
+
+uint8_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod) {
+  uint8_t mask = 0;
+  for (const Route& r : routes) {
+    if (!r.on) continue;
+    if (isInputSource(r.source)) mask = uint8_t(mask | (1u << (r.source - 1)));
+    const int n = envOfSource(r.source);
+    if (n >= 0 && mod.env[size_t(n)].trigger == EnvTrigger::Input) {
+      const int in = mod.env[size_t(n)].input;
+      if (in >= 1 && in <= kEs8Inputs) mask = uint8_t(mask | (1u << (in - 1)));
+    }
+  }
+  return mask;
+}
+
+bool sameModSettings(const ModSettings& a, const ModSettings& b) {
+  const auto sameDiv = [](NoteDivision x, NoteDivision y) { return x.base == y.base && x.kind == y.kind; };
+  for (size_t i = 0; i < a.lfo.size(); ++i) {
+    const LfoSettings &x = a.lfo[i], &y = b.lfo[i];
+    if (x.shape != y.shape || x.rateMode != y.rateMode || x.rateHz != y.rateHz || !sameDiv(x.division, y.division) ||
+        x.phaseDeg != y.phaseDeg || x.polarity != y.polarity || x.widthPct != y.widthPct ||
+        x.resetOnTransport != y.resetOnTransport || x.resetOnNote != y.resetOnNote)
+      return false;
+  }
+  for (size_t i = 0; i < a.env.size(); ++i) {
+    const EnvSettings &x = a.env[i], &y = b.env[i];
+    if (x.trigger != y.trigger || x.attackMs != y.attackMs || x.decayMs != y.decayMs || x.releaseMs != y.releaseMs ||
+        x.sustainPct != y.sustainPct || x.curve != y.curve || x.input != y.input || x.thresholdV != y.thresholdV ||
+        !sameDiv(x.division, y.division) || x.resetOnTransport != y.resetOnTransport)
+      return false;
+  }
+  return true;
+}
+
 std::string routeSourceName(int source) {
   if (isInputSource(uint8_t(source))) return "es8.in" + std::to_string(source);
   switch (RouteSource(source)) {
@@ -446,6 +501,102 @@ std::optional<Route> routeFrom(const json& o) {
   return r;
 }
 
+// M5: the generators. Written normalised; read field by field (a missing or wrongly typed field keeps its default, a
+// number is clamped), then normalised. Arrays shorter than two leave the rest at their defaults.
+void readFloat(const json& j, const char* key, double lo, double hi, float& out) {
+  double v = double(out);
+  readDouble(j, key, lo, hi, v);
+  out = float(v);
+}
+
+json lfoJson(const LfoSettings& l) {
+  json o;
+  o["shape"] = lfoShapeName(l.shape);
+  o["rateMode"] = lfoRateModeName(l.rateMode);
+  o["rateHz"] = double(l.rateHz);
+  o["division"] = divisionBaseName(l.division.base);
+  o["divisionKind"] = divisionKindName(l.division.kind);
+  o["phase"] = double(l.phaseDeg);
+  o["polarity"] = lfoPolarityName(l.polarity);
+  o["width"] = double(l.widthPct);
+  o["resetOnTransport"] = l.resetOnTransport;
+  o["resetOnNote"] = l.resetOnNote;
+  return o;
+}
+
+json envJson(const EnvSettings& e) {
+  json o;
+  o["trigger"] = envTriggerName(e.trigger);
+  o["attackMs"] = double(e.attackMs);
+  o["decayMs"] = double(e.decayMs);
+  o["releaseMs"] = double(e.releaseMs);
+  o["sustain"] = double(e.sustainPct);
+  o["curve"] = double(e.curve);
+  o["input"] = e.input;
+  o["thresholdV"] = double(e.thresholdV);
+  o["division"] = divisionBaseName(e.division.base);
+  o["divisionKind"] = divisionKindName(e.division.kind);
+  o["resetOnTransport"] = e.resetOnTransport;
+  return o;
+}
+
+json modJson(ModSettings m) {
+  normaliseMod(m);   // what a reader would clamp is never written
+  json lfo = json::array(), env = json::array();
+  for (const LfoSettings& l : m.lfo) lfo.push_back(lfoJson(l));
+  for (const EnvSettings& e : m.env) env.push_back(envJson(e));
+  json o;
+  o["lfo"] = lfo;
+  o["env"] = env;
+  return o;
+}
+
+void readDivision(const json& o, NoteDivision& d) {
+  readEnum(o, "division", divisionBaseFromName, d.base);
+  readEnum(o, "divisionKind", divisionKindFromName, d.kind);
+}
+
+ModSettings modFrom(const json& parent) {
+  ModSettings m;
+  auto it = parent.find("mod");
+  if (it == parent.end() || !it->is_object()) return m;
+  if (auto a = it->find("lfo"); a != it->end() && a->is_array())
+    for (size_t i = 0; i < m.lfo.size() && i < a->size(); ++i) {
+      const json& o = (*a)[i];
+      if (!o.is_object()) continue;
+      LfoSettings& l = m.lfo[i];
+      readEnum(o, "shape", lfoShapeFromName, l.shape);
+      readEnum(o, "rateMode", lfoRateModeFromName, l.rateMode);
+      readFloat(o, "rateHz", kLfoMinHz, kLfoMaxHz, l.rateHz);
+      readDivision(o, l.division);
+      readFloat(o, "phase", 0.0, 360.0, l.phaseDeg);
+      readEnum(o, "polarity", lfoPolarityFromName, l.polarity);
+      readFloat(o, "width", kLfoMinWidth, kLfoMaxWidth, l.widthPct);
+      readBool(o, "resetOnTransport", l.resetOnTransport);
+      readBool(o, "resetOnNote", l.resetOnNote);
+    }
+  if (auto a = it->find("env"); a != it->end() && a->is_array())
+    for (size_t i = 0; i < m.env.size() && i < a->size(); ++i) {
+      const json& o = (*a)[i];
+      if (!o.is_object()) continue;
+      EnvSettings& e = m.env[i];
+      readEnum(o, "trigger", envTriggerFromName, e.trigger);
+      readFloat(o, "attackMs", kEnvMinMs, kEnvMaxMs, e.attackMs);
+      readFloat(o, "decayMs", kEnvMinMs, kEnvMaxMs, e.decayMs);
+      readFloat(o, "releaseMs", kEnvMinMs, kEnvMaxMs, e.releaseMs);
+      readFloat(o, "sustain", 0.0, 100.0, e.sustainPct);
+      readFloat(o, "curve", -1.0, 1.0, e.curve);
+      int input = e.input;
+      readInt(o, "input", 1, kEs8Inputs, input);
+      e.input = uint8_t(input);
+      readFloat(o, "thresholdV", -kEnvMaxThresholdV, kEnvMaxThresholdV, e.thresholdV);
+      readDivision(o, e.division);
+      readBool(o, "resetOnTransport", e.resetOnTransport);
+    }
+  normaliseMod(m);
+  return m;
+}
+
 std::vector<Route> routesFrom(const json& parent, Role role) {
   std::vector<Route> routes;
   auto it = parent.find("routes");
@@ -493,6 +644,43 @@ std::optional<CvRangeMode> cvRangeFromName(const std::string& n) {
   return std::nullopt;
 }
 
+namespace {
+// An enum's names in value order: the name of a byte outside the table is the first (the default's).
+template <typename E, size_t N>
+const char* enumName(E e, const char* const (&names)[N]) {
+  const size_t i = size_t(e);
+  return i < N ? names[i] : names[0];
+}
+template <typename E, size_t N>
+std::optional<E> enumFromName(const std::string& n, const char* const (&names)[N]) {
+  for (size_t i = 0; i < N; ++i)
+    if (n == names[i]) return E(i);
+  return std::nullopt;
+}
+constexpr const char* kLfoShapeNames[] = {"sine", "triangle", "sawUp", "sawDown", "square", "random", "smoothRandom"};
+constexpr const char* kLfoRateModeNames[] = {"free", "sync"};
+constexpr const char* kLfoPolarityNames[] = {"bipolar", "unipolar"};
+constexpr const char* kEnvTriggerNames[] = {"loop", "gate", "input", "grid"};
+constexpr const char* kDivisionBaseNames[] = {"8bars", "4bars", "2bars", "1bar", "1/2", "1/4", "1/8", "1/16", "1/32"};
+constexpr const char* kDivisionKindNames[] = {"straight", "dotted", "triplet"};
+}  // namespace
+
+const char* lfoShapeName(LfoShape s) { return enumName(s, kLfoShapeNames); }
+std::optional<LfoShape> lfoShapeFromName(const std::string& n) { return enumFromName<LfoShape>(n, kLfoShapeNames); }
+const char* lfoRateModeName(LfoRateMode m) { return enumName(m, kLfoRateModeNames); }
+std::optional<LfoRateMode> lfoRateModeFromName(const std::string& n) { return enumFromName<LfoRateMode>(n, kLfoRateModeNames); }
+const char* lfoPolarityName(LfoPolarity p) { return enumName(p, kLfoPolarityNames); }
+std::optional<LfoPolarity> lfoPolarityFromName(const std::string& n) { return enumFromName<LfoPolarity>(n, kLfoPolarityNames); }
+const char* envTriggerName(EnvTrigger t) { return enumName(t, kEnvTriggerNames); }
+std::optional<EnvTrigger> envTriggerFromName(const std::string& n) { return enumFromName<EnvTrigger>(n, kEnvTriggerNames); }
+// The default division is a quarter: its name stands in for an unknown byte.
+const char* divisionBaseName(DivisionBase b) {
+  return size_t(b) < std::size(kDivisionBaseNames) ? kDivisionBaseNames[size_t(b)] : "1/4";
+}
+std::optional<DivisionBase> divisionBaseFromName(const std::string& n) { return enumFromName<DivisionBase>(n, kDivisionBaseNames); }
+const char* divisionKindName(DivisionKind k) { return enumName(k, kDivisionKindNames); }
+std::optional<DivisionKind> divisionKindFromName(const std::string& n) { return enumFromName<DivisionKind>(n, kDivisionKindNames); }
+
 std::string toJson(const InstanceState& s) {
   json c;
   c["clockPort"] = portJson(s.clock.clockPort);
@@ -534,6 +722,8 @@ std::string toJson(const InstanceState& s) {
   dropCrossRoleDuplicateIds(s.role, voiceRoutes, cvRoutes, mixerRoutes);   // what a reader would drop is never written
   v["routes"] = routesJson(Role::Voice, voiceRoutes);
   cv["routes"] = routesJson(Role::Cv, cvRoutes);
+  v["mod"] = modJson(s.voice.mod);   // M5: additive keys, the version stays 2 (design §7)
+  cv["mod"] = modJson(s.cv.mod);
 
   json mixOuts = json::array();
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
@@ -541,6 +731,7 @@ std::string toJson(const InstanceState& s) {
   json mixer;
   mixer["outputs"] = mixOuts;
   mixer["routes"] = routesJson(Role::Mixer, mixerRoutes);
+  mixer["mod"] = modJson(s.mixer.mod);
 
   json j;
   j["version"] = s.version;
@@ -586,6 +777,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           readString(o, "table", vs.slots[i].table, true);
         }
       vs.routes = routesFrom(v, Role::Voice);
+      vs.mod = modFrom(v);
     }
     if (j.contains("cv") && j["cv"].is_object())
       if (auto it = j["cv"].find("slots"); it != j["cv"].end() && it->is_array())
@@ -596,7 +788,10 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           readEnum(o, "range", cvRangeFromName, s.cv.slots[i].range);
           readDouble(o, "slewMs", 0.0, CvSettings::kMaxSlewMs, s.cv.slots[i].slewMs);
         }
-    if (j.contains("cv") && j["cv"].is_object()) s.cv.routes = routesFrom(j["cv"], Role::Cv);
+    if (j.contains("cv") && j["cv"].is_object()) {
+      s.cv.routes = routesFrom(j["cv"], Role::Cv);
+      s.cv.mod = modFrom(j["cv"]);
+    }
     if (j.contains("mixer") && j["mixer"].is_object()) {
       const json& m = j["mixer"];
       if (auto it = m.find("outputs"); it != m.end() && it->is_array())
@@ -605,6 +800,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           if (intInRange(o, 1, MixerSettings::kOutputs, n)) s.mixer.outputs[size_t(n - 1)] = true;
         }
       s.mixer.routes = routesFrom(m, Role::Mixer);
+      s.mixer.mod = modFrom(m);
     }
     dropCrossRoleDuplicateIds(s.role, s.voice.routes, s.cv.routes, s.mixer.routes);
     return s;

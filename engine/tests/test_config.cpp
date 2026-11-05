@@ -547,6 +547,148 @@ TEST_CASE("instance state (M5): generator sources and the Voice aux destination 
   CHECK(back->cv.routes[0].source == uint8_t(RouteSource::Lfo1));
 }
 
+TEST_CASE("instance state (M5): every role's generators round-trip with stable names") {
+  InstanceState s;
+  s.role = Role::Cv;
+  LfoSettings& l = s.voice.mod.lfo[1];
+  l.shape = LfoShape::SmoothRandom;
+  l.rateMode = LfoRateMode::Sync;
+  l.rateHz = 0.25f;
+  l.division = NoteDivision{DivisionBase::Sixteenth, DivisionKind::Triplet};
+  l.phaseDeg = 90.f;
+  l.polarity = LfoPolarity::Unipolar;
+  l.widthPct = 30.f;
+  l.resetOnTransport = true;
+  l.resetOnNote = true;
+  EnvSettings& e = s.voice.mod.env[0];
+  e.trigger = EnvTrigger::Gate;
+  e.attackMs = 2.5f;
+  e.decayMs = 120.f;
+  e.releaseMs = 900.f;
+  e.sustainPct = 40.f;
+  e.curve = 0.75f;
+  s.cv.mod.env[1].trigger = EnvTrigger::Input;
+  s.cv.mod.env[1].input = 3;
+  s.cv.mod.env[1].thresholdV = -1.5f;
+  s.mixer.mod.env[0].trigger = EnvTrigger::Grid;
+  s.mixer.mod.env[0].division = NoteDivision{DivisionBase::Bars2, DivisionKind::Dotted};
+  s.mixer.mod.env[0].resetOnTransport = true;
+  s.mixer.mod.lfo[0].shape = LfoShape::Square;
+  const std::string text = toJson(s);
+  CHECK(text.find(R"("shape":"smoothRandom")") != std::string::npos);
+  CHECK(text.find(R"("division":"1/16")") != std::string::npos);
+  CHECK(text.find(R"("divisionKind":"triplet")") != std::string::npos);
+  CHECK(text.find(R"("trigger":"grid")") != std::string::npos);
+  CHECK(text.find(R"("version":2)") != std::string::npos);   // additive keys: the version stays 2
+  std::string err;
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  const LfoSettings& bl = back->voice.mod.lfo[1];
+  CHECK(bl.shape == LfoShape::SmoothRandom);
+  CHECK(bl.rateMode == LfoRateMode::Sync);
+  CHECK(bl.rateHz == 0.25f);
+  CHECK(bl.division.base == DivisionBase::Sixteenth);
+  CHECK(bl.division.kind == DivisionKind::Triplet);
+  CHECK(bl.phaseDeg == 90.f);
+  CHECK(bl.polarity == LfoPolarity::Unipolar);
+  CHECK(bl.widthPct == 30.f);
+  CHECK(bl.resetOnTransport);
+  CHECK(bl.resetOnNote);
+  CHECK(back->voice.mod.lfo[0].shape == LfoShape::Sine);   // untouched: the defaults
+  const EnvSettings& be = back->voice.mod.env[0];
+  CHECK(be.trigger == EnvTrigger::Gate);
+  CHECK(be.attackMs == 2.5f);
+  CHECK(be.decayMs == 120.f);
+  CHECK(be.releaseMs == 900.f);
+  CHECK(be.sustainPct == 40.f);
+  CHECK(be.curve == 0.75f);
+  CHECK(back->cv.mod.env[1].trigger == EnvTrigger::Input);
+  CHECK(back->cv.mod.env[1].input == 3);
+  CHECK(back->cv.mod.env[1].thresholdV == -1.5f);
+  CHECK(back->mixer.mod.env[0].trigger == EnvTrigger::Grid);
+  CHECK(back->mixer.mod.env[0].division.base == DivisionBase::Bars2);
+  CHECK(back->mixer.mod.env[0].division.kind == DivisionKind::Dotted);
+  CHECK(back->mixer.mod.env[0].resetOnTransport);
+  CHECK(back->mixer.mod.lfo[0].shape == LfoShape::Square);
+  CHECK(&roleMod(*back) == &back->cv.mod);
+}
+
+TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls back field by field") {
+  std::string err;
+  const auto m4 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":2,"routes":[]}})", err);
+  REQUIRE(m4);
+  CHECK(m4->voice.mod.lfo[0].rateHz == 1.f);
+  CHECK(m4->voice.mod.env[1].trigger == EnvTrigger::Loop);
+  const auto junk = instanceStateFromJson(R"({"role":"mixer","mixer":{"mod":{
+      "lfo":[{"shape":"wobble","rateMode":7,"rateHz":1e9,"phase":-30,"width":"wide","division":"1/3","divisionKind":"dotted"},
+             "not an object"],
+      "env":[{"trigger":"gate","attackMs":0,"releaseMs":-1,"sustain":250,"curve":-9,"input":9,"thresholdV":40}]}}})", err);
+  REQUIRE(junk);
+  const LfoSettings& l = junk->mixer.mod.lfo[0];
+  CHECK(l.shape == LfoShape::Sine);
+  CHECK(l.rateMode == LfoRateMode::Free);
+  CHECK(l.rateHz == 100.f);
+  CHECK(l.phaseDeg == 0.f);
+  CHECK(l.widthPct == 50.f);
+  CHECK(l.division.base == DivisionBase::Quarter);
+  CHECK(l.division.kind == DivisionKind::Dotted);
+  const EnvSettings& e = junk->mixer.mod.env[0];
+  CHECK(e.trigger == EnvTrigger::Gate);   // kept outside a Voice: it reads 0 V there (design §5)
+  CHECK(e.attackMs == 0.5f);
+  CHECK(e.releaseMs == 0.5f);
+  CHECK(e.sustainPct == 100.f);
+  CHECK(e.curve == -1.f);
+  CHECK(e.input == 1);
+  CHECK(e.thresholdV == 10.f);
+  CHECK(junk->mixer.mod.env[1].trigger == EnvTrigger::Loop);
+  // Written normalised: a value out of range never reaches the text.
+  InstanceState s;
+  s.cv.mod.lfo[0].rateHz = std::numeric_limits<float>::infinity();
+  s.cv.mod.env[0].input = 0;
+  const std::string text = toJson(s);
+  CHECK(text.find("Infinity") == std::string::npos);
+  const auto back = instanceStateFromJson(text, err);
+  REQUIRE(back);
+  CHECK(back->cv.mod.lfo[0].rateHz == 1.f);
+  CHECK(back->cv.mod.env[0].input == 1);
+}
+
+TEST_CASE("instance state (M5): generator names, the inputs a role's routes read, settings compared") {
+  for (int i = 0; i <= int(LfoShape::SmoothRandom); ++i) CHECK(lfoShapeFromName(lfoShapeName(LfoShape(i))) == LfoShape(i));
+  for (int i = 0; i <= int(EnvTrigger::Grid); ++i) CHECK(envTriggerFromName(envTriggerName(EnvTrigger(i))) == EnvTrigger(i));
+  for (int i = 0; i <= int(DivisionBase::ThirtySecond); ++i)
+    CHECK(divisionBaseFromName(divisionBaseName(DivisionBase(i))) == DivisionBase(i));
+  for (int i = 0; i <= int(DivisionKind::Triplet); ++i)
+    CHECK(divisionKindFromName(divisionKindName(DivisionKind(i))) == DivisionKind(i));
+  CHECK(lfoRateModeFromName("sync") == LfoRateMode::Sync);
+  CHECK(lfoPolarityFromName("unipolar") == LfoPolarity::Unipolar);
+  CHECK(lfoShapeName(LfoShape(40)) == std::string("sine"));
+  CHECK(divisionBaseName(DivisionBase(40)) == std::string("1/4"));
+  CHECK_FALSE(envTriggerFromName("Gate"));   // names are exact
+  ModSettings mod;
+  mod.env[0].trigger = EnvTrigger::Input;
+  mod.env[0].input = 3;
+  mod.env[1].input = 4;   // a Loop envelope: reads nothing
+  std::vector<Route> routes = {route(1, RouteDest::Mixer, 1, 2), route(2, RouteDest::Mixer, 1, uint8_t(RouteSource::Env1)),
+                               route(3, RouteDest::Mixer, 1, uint8_t(RouteSource::Env2)), route(4, RouteDest::Mixer, 1, 4),
+                               route(5, RouteDest::Mixer, 1, uint8_t(RouteSource::Lfo1))};
+  routes[3].on = false;
+  CHECK(inputsReadBy(routes, mod) == 0b0110);   // in 2 by a route, in 3 by Env 1's trigger; in 4's route is off
+  routes[1].on = false;
+  CHECK(inputsReadBy(routes, mod) == 0b0010);
+  ModSettings other = mod;
+  CHECK(sameModSettings(mod, other));
+  other.env[1].division.kind = DivisionKind::Dotted;
+  CHECK_FALSE(sameModSettings(mod, other));
+  other = mod;
+  other.lfo[1].resetOnNote = true;
+  CHECK_FALSE(sameModSettings(mod, other));
+  InstanceState st;
+  CHECK(mutableRoleMod(st) == nullptr);   // Clock
+  st.role = Role::Mixer;
+  CHECK(mutableRoleMod(st) == &st.mixer.mod);
+}
+
 TEST_CASE("studio config: the inputs switch defaults on and round-trips") {
   StudioConfig c;
   CHECK(c.inputsAllowed);

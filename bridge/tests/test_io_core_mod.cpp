@@ -1,6 +1,8 @@
 // M5: the io core hands every instance's Transports to its route generators, not only a clock's (design §6).
+#include <atomic>
 #include <cmath>
 #include <limits>
+#include <thread>
 #include <vector>
 #include "doctest/doctest.h"
 #include "io_core_fixture.h"
@@ -151,4 +153,60 @@ TEST_CASE("io core (M5): a non-finite input sample reads low for an Input envelo
   CHECK(peakInvalid == 0.f);                   // not finite: low, the envelope never starts
   CHECK(last == doctest::Approx(0.5));         // 0 V, finite: high, sustaining at 5 V
   CHECK(io->counters().nonFinite == 6u * kFrames);   // the routes' zero substitution and its count stay (M4)
+}
+
+TEST_CASE("io core (M5): modulatorVolts is false for a retiring (zombie) slot, which keeps its id and last values") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  RouteBank b = gridMixer();
+  b.mod.lfo[0].shape = LfoShape::Square;
+  REQUIRE(r.io->publishRoutes(a, b) == RoutePublish::Pushed);
+  r.run();
+  std::array<float, kLfos + kEnvelopes> v{};
+  REQUIRE(r.io->modulatorVolts(a, v));
+  CHECK_FALSE(r.io->retire(a, std::chrono::nanoseconds(0)));   // no io cycle acknowledges: a zombie
+  v.fill(7.f);
+  CHECK_FALSE(r.io->modulatorVolts(a, v));
+  CHECK(v[0] == 7.f);   // untouched
+}
+
+TEST_CASE("io core (M5): modulatorVolts never returns another instance's or a cleared publication across release and reuse") {
+  // An io thread renders without pause; main retires instances and reuses their slot; a reader reads the retired ids.
+  // Even instances run two square LFOs (exactly +-5 V); odd ones, on the same slot, two saws. Any true read of an even id
+  // must hold +-5 V in both: a cleared publication (0 V) or the next instance's (a saw) is a stale read.
+  Rig r;
+  std::atomic<bool> stop{false};
+  std::atomic<uint32_t> target{0};
+  std::atomic<uint64_t> reads{0}, stale{0};
+  std::thread ioThread([&] { while (!stop.load(std::memory_order_relaxed)) r.run(); });
+  std::thread reader([&] {
+    std::array<float, kLfos + kEnvelopes> v{};
+    while (!stop.load(std::memory_order_relaxed)) {
+      const uint32_t id = target.load(std::memory_order_relaxed);
+      if (id == 0 || !r.io->modulatorVolts(id, v)) continue;
+      reads.fetch_add(1, std::memory_order_relaxed);
+      if (std::fabs(v[0]) != 5.f || std::fabs(v[1]) != 5.f) stale.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  RouteBank square = gridMixer();
+  square.mod.lfo[0].shape = square.mod.lfo[1].shape = LfoShape::Square;
+  square.mod.lfo[0].rateHz = square.mod.lfo[1].rateHz = 93.75f;
+  RouteBank sawBank = square;
+  sawBank.mod.lfo[0].shape = sawBank.mod.lfo[1].shape = LfoShape::SawUp;
+  bool ok = true;
+  for (int i = 0; i < 60 && ok; ++i) {
+    const uint32_t id = r.io->allocate();
+    ok = id != 0 && r.io->publishRoutes(id, i % 2 == 0 ? square : sawBank) == RoutePublish::Pushed;
+    std::array<float, kLfos + kEnvelopes> v{};
+    for (int spin = 0; ok && spin < 100000 && !r.io->modulatorVolts(id, v); ++spin) std::this_thread::yield();
+    if (i % 2 == 0) target.store(id, std::memory_order_relaxed);
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+    ok = ok && r.io->retire(id, std::chrono::seconds(2));
+  }
+  stop.store(true);
+  ioThread.join();
+  reader.join();
+  REQUIRE(ok);
+  MESSAGE("true reads: " << reads.load());
+  CHECK(stale.load() == 0);
 }

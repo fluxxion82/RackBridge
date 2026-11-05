@@ -312,9 +312,10 @@ public:
   // name the previous bank's routes by the new bank's indices (one take; a taker that reordered its routes discards it).
   uint32_t takeRouteClips(uint32_t id) noexcept;
   // M5: the instance's LFO 1, LFO 2, Env 1 and Env 2 in volts, as the io thread rendered them at its last cycle's last
-  // frame (Renderer::modValues: a Gate envelope reads its highest voice). False, `out` untouched, for id 0, a stale id, or
-  // an instance the renderer holds no bank for. Any thread, nothing consumed; each value is whole, the four together may
-  // straddle a cycle (a meter's read).
+  // frame (Renderer::modValues: a Gate envelope reads its highest voice). False, `out` untouched, for id 0, a stale id, a
+  // slot that is retiring (a zombie keeps its id and last values) or an instance the renderer holds no bank for, and for
+  // a read that overlapped the instance's release, retirement or its slot's reuse (it reads, then revalidates). Any
+  // thread, nothing consumed; each value is whole, the four together may straddle a cycle (a meter's read).
   bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept;
   // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).

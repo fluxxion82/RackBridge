@@ -796,7 +796,17 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                 mGate.active() ? 1 : 0, b.suspended(id) ? 1 : 0,
                 mHavePublishedBank ? mPublishedBank.generation : 0u, mHavePublishedBank ? mPublishedBank.revision : 0u,
                 mClaimRevision, b.leaseRevision(id), mRoutesDirty ? 1 : 0);
-  return line;
+  std::string out = line;
+  // C18 diagnostics: an instance Live never disposes of (set reload, New Live Set). The editor flag and whether its
+  // view is still in a window (a VST3 host closes the view through removed(), which clears the flag), and on the
+  // VST3 the component's reference count: Live's own references plus one per IPlugView not yet released.
+  out += std::string(" editor=") + (mEditorOpen.load() ? "1" : "0");
+  if (mEditorOpen.load())
+    out += std::string(" inWindow=") + ([[(RackBridgeViewController*) mViewController view] window] != nil ? "1" : "0");
+#if defined VST3_API
+  out += " refs=" + std::to_string(getRefCount());
+#endif
+  return out;
 }
 
 // The order on the control ring, for one pass: a SetLease that shrinks the lease to the (signal, port) pairs we keep
@@ -2324,6 +2334,8 @@ void* RackBridge::OpenWindow(void* pParent)
   [platformParent addSubview:vc.view];
 
   OnUIOpen();
+  if (mLogSnapshots)
+    appendSnapshotLog(HostLine("open", SteadyClock::now()));   // C18 diagnostics
 
   return vc.view;
 }
@@ -2340,6 +2352,8 @@ void RackBridge::CloseWindow()
   const MainEntry entry(mIdleTicks);
   if (mRetired.load())
     return;
+  if (mLogSnapshots)
+    appendSnapshotLog(HostLine("close", SteadyClock::now()));   // C18 diagnostics: the host closed the view
   CloseEditor();
 }
 

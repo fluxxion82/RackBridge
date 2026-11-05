@@ -538,8 +538,12 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
     for (int n = 0; n < kLfos; ++n) v.lfo[size_t(n)] = float(e.lfoVolts[size_t(n)]);
     for (int n = 0; n < kEnvelopes; ++n) {
       double x = e.envVolts[size_t(n)][0];
-      if (e.bank->mod.env[size_t(n)].trigger == EnvTrigger::Gate)
-        for (double c : e.envVolts[size_t(n)]) x = std::max(x, c);
+      if (e.bank->mod.env[size_t(n)].trigger == EnvTrigger::Gate) {
+        // Routes read a Gate envelope as 0 V off a voice destination, and a bank without voices has none: the retained
+        // copies of a role switched away from Voice are not shown.
+        if (e.bank->voices > 0) for (double c : e.envVolts[size_t(n)]) x = std::max(x, c);
+        else x = 0.0;
+      }
       v.env[size_t(n)] = float(x);
     }
   }

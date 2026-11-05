@@ -575,6 +575,25 @@ TEST_CASE("generators: modValues reads the last rendered frame; a Gate envelope 
   CHECK_FALSE(t.r->modValues(kId).live);
 }
 
+TEST_CASE("generators: modValues shows 0 V for a Gate envelope once the bank has no voices, as routes read it") {
+  Timeline t;
+  RouteBank b = voices();
+  b.mod.env[0].releaseMs = 1000.f;
+  b.mod.env[0].sustainPct = 100.f;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) { if (s == 0) t.r->queueCommand(gate(out(3), true, 100)); };
+  t.cycles(4);
+  CHECK(t.r->modValues(kId).env[0] == doctest::Approx(10.0));   // sustain 100 %
+  RouteBank m = mixer(RouteSource::Env1);   // the role switched: Env 1 is still a Gate envelope, no voices
+  m.mod.env[0] = b.mod.env[0];
+  REQUIRE(normaliseBank(m) == 0);
+  t.r->setRoutes(kId, &m);
+  t.onCycle = nullptr;
+  t.cycles(4);   // the retained voice copy is still releasing
+  CHECK(t.r->modValues(kId).env[0] == 0.f);
+}
+
 TEST_CASE("generators: the io core's stop (kTransportHold) keeps the last tempo; a host's stop brings its own") {
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);

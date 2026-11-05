@@ -507,10 +507,12 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
       EnvInputs ei;
       if (es.trigger == EnvTrigger::Input) {
         const int i = es.input - 1;
+        // A non-finite sample reads low: here when the io core substituted 0 V for it (in.nonFinite, the whole cycle),
+        // in stepEnv when one arrives as it is.
         const bool delivered = i >= 0 && i < kEs8Inputs && (in.valid & (1u << i)) && in.volts[size_t(i)] != nullptr &&
-                               !(in.held & (1u << i));
+                               !(in.held & (1u << i)) && !(in.nonFinite & (1u << i));
         ei.inputValid = delivered;
-        ei.inputVolts = delivered ? double(in.volts[size_t(i)][f]) : 0.0;   // a non-finite sample reads low (stepEnv)
+        ei.inputVolts = delivered ? double(in.volts[size_t(i)][f]) : 0.0;
       }
       e.envVolts[size_t(n)][0] = stepEnv(e.env[size_t(n)][0], es, c, ei);
     }

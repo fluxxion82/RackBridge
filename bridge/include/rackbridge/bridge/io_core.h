@@ -51,7 +51,8 @@
 // |V| held for kMeterHoldSeconds, mean V of the cycle, a clip count of the cycles with a raw sample at
 // kTrimClipFraction). The volts go to the renderer with
 // the delivered and held masks (the holds below). A cycle whose client runs with inputs on and
-// delivers fewer than the mapped ones counts one inputLost; replaced non-finite samples count in nonFinite.
+// delivers fewer than the mapped ones counts one inputLost; replaced non-finite samples count in nonFinite, and an input
+// that had one is marked in RouteInputs::nonFinite for the cycle (M5: its Input envelopes read low; routes read the 0 V).
 // Route banks: two buffers per slot. publishRoutes() (main) copies a bank into the buffer the io thread does not use and
 // pushes a SetRoutes naming it; only one publication is in flight per slot (Busy until the io thread acknowledged the
 // last). The io thread, at that SetRoutes' drain: of the epoch's generation, it hands the buffer to the renderer

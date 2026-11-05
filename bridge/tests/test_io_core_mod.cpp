@@ -1,8 +1,10 @@
 // M5: the io core hands every instance's Transports to its route generators, not only a clock's (design §6).
 #include <cmath>
+#include <limits>
 #include <vector>
 #include "doctest/doctest.h"
 #include "io_core_fixture.h"
+#include "io_cycle_fixture.h"
 using namespace iocorefix;
 
 namespace {
@@ -107,4 +109,46 @@ TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not 
   REQUIRE(r.io->modulatorVolts(a, v));
   const double beat = double(r.sample - 1 - from) * 90.0 / (60.0 * kRate);
   CHECK(v[0] == doctest::Approx(5.0 * (2.0 * (beat - std::floor(beat)) - 1.0)));
+}
+
+TEST_CASE("io core (M5): a non-finite input sample reads low for an Input envelope (threshold -1 V), end to end from the HAL") {
+  // runIoCycle -> IoCore::render -> the renderer. ES-8 in 1..4 on device inputs 13..16 of one 20-channel stream.
+  auto io = std::make_unique<IoCore>();
+  io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  io->publishEpoch(kGen, kFrames);
+  iofix::Client c(kChans, kFrames);
+  c.st.plan = planInputs({20}, {true}, {{12, 13, 14, 15}});
+  REQUIRE(c.st.plan.on);
+  c.render = [&](const CycleInfo& cy, const InputBlock& in, float* const* chans, int n) { io->render(cy, in, chans, n); };
+  const uint32_t a = io->allocate();
+  RouteBank b = gridMixer();
+  EnvSettings& e = b.mod.env[0];
+  e.trigger = EnvTrigger::Input;
+  e.input = 1;
+  e.thresholdV = -1.f;   // 0 V is high: a NaN substituted by 0 V would trigger it
+  e.sustainPct = 50.f;
+  e.releaseMs = 1.f;
+  REQUIRE(io->publishRoutes(a, b) == RoutePublish::Pushed);
+  // Cycles 0-5: every sample of in 1 is NaN (the HAL's invalid samples); cycles 6-9: 0 V.
+  float peakInvalid = 0.f, last = 0.f;
+  for (int k = 0; k < 10; ++k) {
+    iofix::HalBuffers out({{UInt32(kChans), UInt32(kFrames)}});
+    iofix::HalBuffers in({{20, UInt32(kFrames)}});
+    for (UInt32 f = 0; f < UInt32(kFrames); ++f)
+      for (UInt32 ch = 0; ch < 20; ++ch) in.set(0, f, ch, ch == 12 && k < 6 ? std::numeric_limits<float>::quiet_NaN() : 0.f);
+    const double sample = 1000.0 + double(k) * kFrames;
+    const AudioTimeStamp now = iofix::nowTs(kAudioTimeStampHostTimeValid, 1'000'000 + UInt64(k) * 1'000'000);
+    const AudioTimeStamp outT = iofix::outTs(sample, iofix::kOutFlags, 1.0, 2'000'000 + UInt64(k) * 1'000'000);
+    const AudioTimeStamp inT = iofix::inTs(sample - 600.0);
+    const IoCycleResult r = c.runDuplex(&now, in.abl, &inT, &outT, out.abl);
+    REQUIRE(r.rendered);
+    REQUIRE((r.input.valid & 1) != 0);   // delivered: the input is there, its samples are not finite
+    for (UInt32 f = 0; f < UInt32(kFrames); ++f) {
+      if (k < 6) peakInvalid = std::max(peakInvalid, std::fabs(out.at(0, f, 0)));
+      last = out.at(0, f, 0);
+    }
+  }
+  CHECK(peakInvalid == 0.f);                   // not finite: low, the envelope never starts
+  CHECK(last == doctest::Approx(0.5));         // 0 V, finite: high, sustaining at 5 V
+  CHECK(io->counters().nonFinite == 6u * kFrames);   // the routes' zero substitution and its count stay (M4)
 }

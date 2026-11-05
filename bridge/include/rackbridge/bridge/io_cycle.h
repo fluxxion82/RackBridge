@@ -70,7 +70,8 @@ struct IoCycleResult {
 //     finds its buffer in inInputData (a list of one buffer counts as the enabled stream alone only when the plan
 //     enables exactly one stream, else no input is read from it), that buffer has data and exactly the output's frame count (the HAL's, before
 //     any clamp) of float32 frames (mDataByteSize == halFrames x channels x 4). A delivered input's frames are copied
-//     into st.inScratch, non-finite samples as 0 (counted). An input that fails is lost for this cycle; a bad input
+//     into st.inScratch, non-finite samples as 0 (counted, and the input's bit set in nonFiniteInputs: M5's Input
+//     envelopes read such an input low for the cycle, design decision 8). An input that fails is lost for this cycle; a bad input
 //     never makes the cycle bad (the output renders regardless).
 //  3. render(cycle, input, scratch, nChans), then interleave the scratch into the HAL buffers in order with a running
 //     channel base: a buffer with null mData or no channels is skipped but advances the base; a buffer that

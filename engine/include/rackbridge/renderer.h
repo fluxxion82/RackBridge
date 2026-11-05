@@ -20,6 +20,9 @@ struct RouteInputs {
   uint8_t valid{0};   // bit i: ES-8 input i+1 delivered this cycle
   uint8_t held{0};    // bit i: a trim run measures input i+1: routes reading it fade to zero (design §7)
   uint8_t heldOutputs{0};   // bit o: ES-8 out o+1's routes fade to zero (a calibrating voice's pitch output, design §5)
+  // M5: bit i: ES-8 input i+1 carried a non-finite sample this cycle (the io core hands it on as 0 V, which the routes
+  // read); an Input envelope on it reads low for the whole cycle (decision 8: not finite reads low).
+  uint8_t nonFinite{0};
 };
 
 // io-thread object. Threads, per public function:
@@ -101,7 +104,8 @@ struct RouteInputs {
 // Transport without the mark) ends a hold, and a running one applied after it in the same frame is still a start.
 // A bank swap keeps the generators' state (an edit keeps phase and stage); a bank with resetState (a recall) restarts
 // them (phase 0, the seed, envelopes idle), and so does a new entry (a first bank, a device restart). An Input envelope
-// reads its ES-8 input's trimmed volts; an input that is not delivered, or that a trim run holds, reads low.
+// reads its ES-8 input's trimmed volts; an input that is not delivered, that a trim run holds, or that carried a
+// non-finite sample this cycle (RouteInputs::nonFinite) reads low.
 // Gates (M5, design §5, §7): a voice's gate is high at a frame when its port (the bank's gate ordinal) is an ES-8 output
 // whose level is a gate at 5 V, or an ES-5 gate whose bit is set, and the instance owns that port's level; read after the
 // frame's commands and rises, so an edge is seen at the sample its SetGate lands, and a retrigger's 1 ms low gap is a

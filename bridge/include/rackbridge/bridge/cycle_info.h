@@ -26,6 +26,7 @@ struct InputBlock {
   uint8_t mapped{0};       // bit i: ES-8 input i+1 has a device channel in the client's plan
   uint8_t valid{0};        // bit i: delivered and validated this cycle; a mapped input without its bit is lost
   uint32_t nonFinite{0};   // samples replaced by 0 this cycle
+  uint8_t nonFiniteInputs{0};   // M5: bit i: input i+1 had at least one of them (an Input envelope reads it low this cycle)
 };
 
 // Render callback: io thread, the cycle's inputs, and one float pointer per device output channel (scratch,

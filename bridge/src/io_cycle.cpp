@@ -134,10 +134,12 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
       if (uint64_t(b.mDataByteSize) != uint64_t(halFrames) * stride * sizeof(float)) continue;   // float32, the output's frames
       const float* src = static_cast<const float*>(b.mData);
       float* dst = st.inScratch[i];
+      bool bad = false;
       for (int f = 0; f < frames; ++f) {
         const float x = src[size_t(f) * stride + tap->offset];
-        if (std::isfinite(x)) dst[f] = x; else { dst[f] = 0.f; ++in.nonFinite; }
+        if (std::isfinite(x)) dst[f] = x; else { dst[f] = 0.f; ++in.nonFinite; bad = true; }
       }
+      if (bad) in.nonFiniteInputs = uint8_t(in.nonFiniteInputs | (1u << i));
       in.chans[size_t(i)] = dst;
       in.valid = uint8_t(in.valid | (1u << i));
     }

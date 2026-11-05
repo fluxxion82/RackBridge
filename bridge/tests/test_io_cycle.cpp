@@ -339,6 +339,7 @@ TEST_CASE("io cycle (M4): a duplex cycle copies ES-8 in 1..4 out of the input li
   CHECK(c.lastInput.mapped == 0x0f);
   CHECK(c.lastInput.valid == 0x0f);
   CHECK(c.lastInput.nonFinite == 2);
+  CHECK(c.lastInput.nonFiniteInputs == 0b1010);   // M5: in 2 and in 4 had one each
   CHECK(r.input.valid == 0x0f);
   REQUIRE(c.lastInput.chans[0] == c.inPtrs[0]);
   for (UInt32 f = 0; f < 16; ++f) {

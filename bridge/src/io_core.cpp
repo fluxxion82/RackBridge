@@ -510,6 +510,7 @@ void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, uint32
     if (clipped) ++meter.clips;
     out.volts[size_t(i)] = x;
     out.valid = uint8_t(out.valid | (1u << i));
+    out.nonFinite = uint8_t(out.nonFinite | (input.nonFiniteInputs & (1u << i)));   // M5: an Input envelope reads it low
   }
 }
 

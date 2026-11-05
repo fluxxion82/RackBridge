@@ -553,3 +553,115 @@ TEST_CASE("generators: two voices on one Aux port: the first voice's chain alone
   CHECK(t.at(5, 2048) == doctest::Approx(1.0 / 48));    // voice 1's attack alone
   CHECK(t.at(5, 4095) == doctest::Approx(0.5));         // both sustaining at 5 V: 5 V, not 10
 }
+
+TEST_CASE("generators: modValues reads the last rendered frame; a Gate envelope reads its highest voice") {
+  Timeline t;
+  CHECK_FALSE(t.r->modValues(kId).live);   // no bank: nothing to show
+  RouteBank b = voices();
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;
+  b.mod.env[1].attackMs = 10.f;   // Env 2: a Loop
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) { if (s == 0) t.r->queueCommand(gate(kEs5Gate1, true, 100)); };   // voice 2 only
+  t.cycles(1);
+  const Renderer::ModValues v = t.r->modValues(kId);
+  CHECK(v.live);
+  CHECK(v.lfo[0] == doctest::Approx(5.0 * (2.0 * 255.0 / 512 - 1.0)));   // frame 255's saw
+  CHECK(v.lfo[1] == doctest::Approx(5.0 * std::sin(2.0 * 3.14159265358979 * 255.0 / 48000)));   // LFO 2: 1 Hz sine
+  CHECK(v.env[0] == doctest::Approx(5.0));   // voice 2's copy, sustaining; voice 1's is at 0 V
+  CHECK(v.env[1] == doctest::Approx(10.0 * 256.0 / 480));
+  CHECK_FALSE(t.r->modValues(kId + 1).live);
+  t.r->setRoutes(kId, nullptr);
+  CHECK_FALSE(t.r->modValues(kId).live);
+}
+
+TEST_CASE("generators: the io core's stop (kTransportHold) keeps the last tempo; a host's stop brings its own") {
+  Timeline t;
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateMode = LfoRateMode::Sync;   // a quarter
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  // 60 BPM from beat 0 until 4096; then the io core's stop for a suspended slot every cycle (no host numbers: ppq 0,
+  // 120 BPM, the flag) until 8192; then a host's stop at 90 BPM.
+  t.onCycle = [&](int64_t s) {
+    if (s < 16 * kFrames) {
+      t.r->queueCommand(transport(beatAt(s, 0, 60.0), 60.0, true, s));
+    } else if (s < 32 * kFrames) {
+      Command hold = transport(0.0, 120.0, false, s);
+      hold.flags = kTransportHold;
+      t.r->applyNow(hold);
+    } else {
+      t.r->queueCommand(transport(7.0, 90.0, false, s));
+    }
+  };
+  t.cycles(40);
+  // The saw moves 10 V per cycle (1.0 at the output): a quarter is 48000 frames at 60 BPM, 32000 at 90.
+  CHECK(double(t.at(1, 4000) - t.at(1, 500)) == doctest::Approx(3500.0 / 48000).epsilon(1e-4));    // running
+  CHECK(double(t.at(1, 8000) - t.at(1, 4200)) == doctest::Approx(3800.0 / 48000).epsilon(1e-4));   // held: 60 BPM, not 120
+  CHECK(double(t.at(1, 10000) - t.at(1, 8300)) == doctest::Approx(1700.0 / 32000).epsilon(1e-4));  // the host's stop: 90
+}
+
+TEST_CASE("generators: the end of a suspension is not a transport start; a host's stop and start is") {
+  for (const bool host : {false, true}) {
+    CAPTURE(host);
+    Timeline t;
+    RouteBank b = mixer(RouteSource::Lfo1);
+    b.mod.lfo[0].shape = LfoShape::SawUp;
+    b.mod.lfo[0].rateHz = 93.75f;   // free: a 512-frame cycle
+    b.mod.lfo[0].resetOnTransport = true;
+    REQUIRE(normaliseBank(b) == 0);
+    t.r->setRoutes(kId, &b);
+    // Live plays at 120 BPM from frame 0. Cycles 16-24: the io core's stop for a suspended slot every cycle (Live plays
+    // on underneath) or, the variant, Live's own stop; from cycle 25 (frame 6400) Live's running Transport again.
+    t.onCycle = [&](int64_t s) {
+      if (s < 16 * kFrames || s >= 25 * kFrames) {
+        t.r->queueCommand(transport(beatAt(s, 0, 120.0), 120.0, true, s));
+      } else if (host) {
+        t.r->queueCommand(transport(beatAt(16 * kFrames, 0, 120.0), 120.0, false, s));
+      } else {
+        Command hold = transport(0.0, 120.0, false, s);
+        hold.flags = kTransportHold;
+        t.r->applyNow(hold);
+      }
+    };
+    t.cycles(28);
+    // The saw at the output is p - 0.5; 6400 frames is 12.5 cycles.
+    CHECK(t.at(1, 6399) == doctest::Approx(-1.0 / 512));
+    CHECK(t.at(1, 6400) == doctest::Approx(host ? -0.5 : 0.0));   // a start resets the phase; the hold's end does not
+    CHECK(t.at(1, 6401) == doctest::Approx(host ? -0.5 + 1.0 / 512 : 1.0 / 512));
+  }
+}
+
+TEST_CASE("generators: a running Transport still pending at a suspension keeps the hold; a host's stop during it ends it") {
+  for (const bool hostStop : {false, true}) {
+    CAPTURE(hostStop);
+    Timeline t;
+    RouteBank b = mixer(RouteSource::Lfo1);
+    b.mod.lfo[0].shape = LfoShape::SawUp;
+    b.mod.lfo[0].rateHz = 93.75f;   // free: a 512-frame cycle
+    b.mod.lfo[0].resetOnTransport = true;
+    REQUIRE(normaliseBank(b) == 0);
+    t.r->setRoutes(kId, &b);
+    // Live plays at 120 BPM, every Transport due 128 frames into its cycle (a positive trim). Cycles 16-24 the slot is
+    // suspended, each cycle as the io core does it: the drained Transport queued, holdTransports(), its own stop now.
+    // Cycle 16's running Transport is still pending when the suspension stops it; the variant drains Live's own stop at
+    // cycle 20. From cycle 25 Live's running Transport again (the first lands at 6528).
+    t.onCycle = [&](int64_t s) {
+      const int64_t due = s + 128;
+      const bool suspended = s >= 16 * kFrames && s < 25 * kFrames;
+      if (!suspended || s == 16 * kFrames) t.r->queueCommand(transport(beatAt(due, 0, 120.0), 120.0, true, due));
+      if (hostStop && s == 20 * kFrames) t.r->queueCommand(transport(beatAt(due, 0, 120.0), 120.0, false, due));
+      if (!suspended) return;
+      t.r->holdTransports(kId);
+      Command hold = transport(0.0, 120.0, false, s);
+      hold.flags = kTransportHold;
+      t.r->applyNow(hold);
+    };
+    t.cycles(28);
+    // The saw at the output is p - 0.5, from the start at 128; 6400 frames on is 12.5 cycles.
+    CHECK(t.at(1, 6527) == doctest::Approx(-1.0 / 512));
+    CHECK(t.at(1, 6528) == doctest::Approx(hostStop ? -0.5 : 0.0));   // Live's stop and start resets; the hold's end does not
+  }
+}

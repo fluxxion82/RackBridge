@@ -25,7 +25,7 @@ struct RouteInputs {
 // io-thread object. Threads, per public function:
 //   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(),
 //                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7),
-//                                 setRoutes(), holdRoutes(), routeClips(), outputClips() (M4)
+//                                 setRoutes(), holdRoutes(), routeClips(), outputClips() (M4), modValues() (M5)
 //   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
 //                                 dropInstance(), silenceInstance()
 //   only while the device is stopped: setHardwareMap(), setSampleRate(), setLivenessFrames(), reset(), resetStats()
@@ -94,6 +94,8 @@ struct RouteInputs {
 // volts (always delivered: it fades only for being off or held). Each route entry keeps its instance's transport: every
 // Transport of the instance (the producer sends one per host block, whatever the role) is applied to it at its due
 // sample, as to a clock entry, and a running one that no Transport refreshes for livenessFrames is stopped (M1's rule).
+// The io core's stop for a suspended slot (kTransportHold: no host numbers) stops it at its last numbers and tempo, and
+// so does a running Transport still pending then, which holdTransports() stops and marks (Live did not stop).
 // A bank swap keeps the generators' state (an edit keeps phase and stage); a bank with resetState (a recall) restarts
 // them (phase 0, the seed, envelopes idle), and so does a new entry (a first bank, a device restart). An Input envelope
 // reads its ES-8 input's trimmed volts; an input that is not delivered, or that a trim run holds, reads low.
@@ -140,6 +142,7 @@ public:
   // leaves a gate stuck high and never changes a CV level. Any single thread that may call dropInstance().
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
+                                                                       // M5: a running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
@@ -155,6 +158,14 @@ public:
   void setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOCKING;
   void holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING;   // the io core, every cycle: the slot's suspension
   uint32_t routeClips(uint32_t id) const noexcept RB_NONBLOCKING;    // the last render's: bit i = the bank's route i
+  // M5: the instance's generators at the last rendered frame, in volts (the editor's live value bars, through the io
+  // core). A Gate envelope reads its highest voice copy. live: the instance has a bank (otherwise all zero).
+  struct ModValues {
+    std::array<float, kLfos> lfo{};
+    std::array<float, kEnvelopes> env{};
+    bool live{false};
+  };
+  ModValues modValues(uint32_t id) const noexcept RB_NONBLOCKING;
   uint8_t outputClips() const noexcept RB_NONBLOCKING { return outputClips_; }   // the last render's: bit i = ES-8 out i+1
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
   void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises

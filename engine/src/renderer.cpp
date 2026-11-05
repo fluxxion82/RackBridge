@@ -242,7 +242,10 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
 void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   for (int i = 0; i < nPending_; ++i)
-    if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport) pending_[i].running = 0;
+    if (pending_[i].instanceId == id && pending_[i].type == CommandType::Transport && pending_[i].running) {
+      pending_[i].running = 0;
+      pending_[i].flags = uint8_t(pending_[i].flags | kTransportHold);   // M5: Live did not stop: a route entry keeps its hold
+    }
 }
 
 bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
@@ -290,8 +293,10 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
     case CommandType::Transport: {
       // M5: the instance's generators keep its transport whatever its role (design §6). Not counted in `accepted`, which
       // stays the clock entry's (lateAnchors counts a clock's late anchors only).
-      if (RouteEntry* re = routeEntryOf(c.instanceId))
-        modTransportAccept(re->transport, TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_});
+      if (RouteEntry* re = routeEntryOf(c.instanceId)) {
+        if (c.flags & kTransportHold) modTransportHold(re->transport);   // the io core's stop: no host numbers, the last tempo stays
+        else modTransportAccept(re->transport, TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_});
+      }
       ClockEntry* e = entryOf(c.instanceId);
       if (!e) { accepted = false; break; }   // no clock entry: ignored, not counted
       // Only an accepted transport refreshes the liveness window; a rejected one changes nothing. A stopped
@@ -514,6 +519,23 @@ uint32_t Renderer::routeClips(uint32_t id) const noexcept RB_NONBLOCKING {
   if (id == 0) return 0;
   for (const RouteEntry& e : routes_) if (e.id == id) return e.clips;
   return 0;
+}
+
+Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKING {
+  ModValues v;
+  if (id == 0) return v;
+  for (const RouteEntry& e : routes_) {
+    if (e.id != id || !e.bank) continue;
+    v.live = true;
+    for (int n = 0; n < kLfos; ++n) v.lfo[size_t(n)] = float(e.lfoVolts[size_t(n)]);
+    for (int n = 0; n < kEnvelopes; ++n) {
+      double x = e.envVolts[size_t(n)][0];
+      if (e.bank->mod.env[size_t(n)].trigger == EnvTrigger::Gate)
+        for (double c : e.envVolts[size_t(n)]) x = std::max(x, c);
+      v.env[size_t(n)] = float(x);
+    }
+  }
+  return v;
 }
 
 void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflicts) noexcept RB_NONBLOCKING {

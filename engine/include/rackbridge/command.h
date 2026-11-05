@@ -47,11 +47,16 @@ constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t =
 // whose calibration levels main invalidated since it stamped invalidationStamp (an abort), instead of applying it;
 // the renderer ignores the bit), bit2 a voice's pitch (M4: ppq carries the fractional note, pitchNote(), the value was
 // computed from, so the renderer can add calibrated route semitones before the table). SetGate: bit0 retrigger (the
-// gate goes low at dueSample and high again 1 ms later, counted at the device rate by the renderer).
+// gate goes low at dueSample and high again 1 ms later, counted at the device rate by the renderer). Transport (M5):
+// bit0 the io core's own stop for a suspended slot, which carries no host numbers (ppq and tempo are the defaults), a
+// running Transport the renderer's holdTransports() stopped while it was pending, and a deactivated plug-in's stop
+// while Live plays (BlockProducer): Live did not stop. The clock ignores the bit; a route entry's generators stop at
+// their last numbers (the last tempo, design §9) and stay held.
 inline constexpr uint8_t kSetCvRaw = 1;
 inline constexpr uint8_t kSetCvCalibration = 2;
 inline constexpr uint8_t kSetCvPitch = 4;
 inline constexpr uint8_t kSetGateRetrigger = 1;
+inline constexpr uint8_t kTransportHold = 1;
 
 // Trivially copyable, standard layout (default member initializers make it non-trivial, which is fine
 // for the ring). The bridge fills instanceId when it moves a command from an instance's ring to the renderer

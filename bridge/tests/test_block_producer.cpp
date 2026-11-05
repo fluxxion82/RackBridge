@@ -3,6 +3,7 @@
 #include "doctest/doctest.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/block_producer.h"
+#include <array>
 #include <vector>
 
 using namespace rackbridge;
@@ -345,16 +346,26 @@ TEST_CASE("block producer: the Transport runs only while playing and active, eve
   CHECK(t->instanceId == kId);
   CHECK(t->generation == kGeneration);
 
+  CHECK(t->flags == 0);
+
   in.playing = false;
   t = find(out = p.process(in), CommandType::Transport);
   REQUIRE(t);
   CHECK(t->running == 0);
+  CHECK(t->flags == 0);   // the host's stop
 
   in.playing = true;
   in.active = false;   // the host deactivated the plug-in but keeps calling
   t = find(out = p.process(in), CommandType::Transport);
   REQUIRE(t);
   CHECK(t->running == 0);
+  CHECK(t->flags == kTransportHold);   // M5: Live did not stop: the generators keep their hold
+
+  in.playing = false;   // deactivated and Live stopped: the host's stop
+  t = find(out = p.process(in), CommandType::Transport);
+  REQUIRE(t);
+  CHECK(t->flags == 0);
+  in.playing = true;
 
   in.active = true;
   in.offline = true;
@@ -587,4 +598,61 @@ TEST_CASE("block producer end to end: before-host order, the stamp of the curren
   CHECK(offs == std::vector<int>{0, 300, 0, 0, 300});
   CHECK(r.io->counters().dropped == 0);
   CHECK(r.io->counters().unanchored == 0);
+}
+
+TEST_CASE("block producer end to end (M5): a deactivation's stops keep the generators' hold; Live's own stop ends it") {
+  for (const bool liveStops : {false, true}) {
+    CAPTURE(liveStops);
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    // LFO 1 onto ES-8 out 1: a free saw at 30 Hz (3.2 V a 512-frame cycle) that a transport start resets.
+    RouteBank b;
+    b.generation = kGen;
+    b.mixerOutputs = 0b1;
+    Route x;
+    x.id = 1;
+    x.source = uint8_t(RouteSource::Lfo1);
+    x.dest = RouteDest::Mixer;
+    x.index = 1;
+    b.routes[0] = x;
+    b.count = 1;
+    b.mod.lfo[0].shape = LfoShape::SawUp;
+    b.mod.lfo[0].rateHz = 30.f;
+    b.mod.lfo[0].resetOnTransport = true;
+    REQUIRE(r.io->publishRoutes(id, b) == RoutePublish::Pushed);
+    CycleInfo prev = r.run();
+    BlockProducer p;
+    RenderRing& ring = r.io->renderRing(id);
+    const int64_t from = r.sample;
+    std::array<float, kLfos + kEnvelopes> v{};
+    std::vector<float> saw;
+    // Each cycle Live renders a block (after-host) at 120 BPM from `from`. Cycles 4-9 the plug-in is deactivated:
+    // OnActivate(false) suspends the slot and Live keeps calling with active = false, still playing (or, the variant,
+    // stopped); from cycle 10 it is active again and Live plays.
+    for (int i = 0; i < 12; ++i) {
+      const bool inactive = i >= 4 && i < 10;
+      if (i == 4) r.io->setSuspended(id, true);
+      if (i == 10) r.io->setSuspended(id, false);
+      BlockInput in = hostBlock(r, id, kFrames, !(inactive && liveStops), r.nanos + 10, stampOf(prev));
+      in.ppq = double(r.sample - from) * 120.0 / (60.0 * kRate);
+      in.active = !inactive;
+      push(p, ring, in);
+      prev = r.run();
+      REQUIRE(r.io->modulatorVolts(id, v));
+      saw.push_back(v[0]);
+    }
+    // Free running, the saw's last frame moves 3.2 V a cycle (wrapping at 5 V); a start at cycle 10's first frame puts
+    // that frame's saw at 511 / 1600 of a period.
+    for (int i = 1; i < 10; ++i) {
+      CAPTURE(i);
+      const double step = double(saw[size_t(i)] - saw[size_t(i - 1)]);
+      CHECK(step == doctest::Approx(step > 0 ? 3.2 : -6.8).epsilon(1e-4));
+    }
+    if (liveStops) {
+      CHECK(saw[10] == doctest::Approx(5.0 * (2.0 * 511.0 / 1600 - 1.0)).epsilon(1e-4));   // Live's start resets
+    } else {
+      const double step = double(saw[10] - saw[9]);   // the reactivation is not a start
+      CHECK(step == doctest::Approx(step > 0 ? 3.2 : -6.8).epsilon(1e-4));
+    }
+  }
 }

@@ -69,7 +69,8 @@ struct BlockInput {
   bool offline{false};         // GetRenderingOffline()
   bool resetPending{false};    // OnReset/OnActivate(true) since the last block: re-send ClockConfig, offset and identity cleared
   bool playing{false};         // the host's transport runs
-  bool active{true};           // the host has the plug-in activated (a deactivated plug-in sends a stopped Transport)
+  bool active{true};           // the host has the plug-in activated (a deactivated plug-in sends a stopped Transport,
+                               // M5: marked kTransportHold while Live plays)
   double ppq{0.0};
   double tempo{120.0};
   ClockRate rate{ClockRate::Ppqn24};

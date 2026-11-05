@@ -208,6 +208,8 @@ public:
   // nothing is consumed, so every instance reads them; route clips are each instance's own word, taken by it alone.
   bool readInputs(InputsSnapshot& out) const { return io_.readInputs(out); }   // non-consuming: any instance, any thread
   uint32_t takeRouteClips(uint32_t id) { return io_.takeRouteClips(id); }
+  // M5: the instance's generators as last rendered (IoCore::modulatorVolts): LFO 1, LFO 2, Env 1, Env 2 in volts.
+  bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const { return io_.modulatorVolts(id, out); }
   // The holds (IoCore's class comment, design §5, §7): a trim run holds its input, a calibration its voice's pitch
   // output; the routes there fade to zero, and holdSettled(ticket) says when the io thread acknowledged the fade (and a
   // fence's frames). The trim run's raw cycles are recorded while it is armed (IoCore::armTrimStats; the run's worker

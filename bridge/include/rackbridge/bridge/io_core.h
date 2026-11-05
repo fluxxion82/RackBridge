@@ -310,6 +310,11 @@ public:
   // set before the io thread installed a new one stay in the word, so the first take after routesAcknowledged() may
   // name the previous bank's routes by the new bank's indices (one take; a taker that reordered its routes discards it).
   uint32_t takeRouteClips(uint32_t id) noexcept;
+  // M5: the instance's LFO 1, LFO 2, Env 1 and Env 2 in volts, as the io thread rendered them at its last cycle's last
+  // frame (Renderer::modValues: a Gate envelope reads its highest voice). False, `out` untouched, for id 0, a stale id, or
+  // an instance the renderer holds no bank for. Any thread, nothing consumed; each value is whole, the four together may
+  // straddle a cycle (a meter's read).
+  bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept;
   // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
   void setInputTrim(int input, double gain, double offset, bool trimmed) noexcept;
@@ -429,6 +434,9 @@ private:
     std::atomic<uint32_t> routeAck{0};
     std::atomic<int8_t> routeActive{-1};
     std::atomic<uint32_t> routeClips{0};   // sticky, takeRouteClips()
+    // M5: the generators' volts after the last render (modulatorVolts()); io thread writes, any thread reads.
+    std::array<std::atomic<float>, kLfos + kEnvelopes> modVolts{};
+    std::atomic<bool> modLive{false};
   };
   static constexpr uint64_t pack(Phase p, uint32_t id) noexcept { return (uint64_t(p) << 32) | id; }
   static constexpr uint32_t idOf(uint64_t st) noexcept { return uint32_t(st); }

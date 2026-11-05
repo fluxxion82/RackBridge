@@ -1,0 +1,110 @@
+// M5: the io core hands every instance's Transports to its route generators, not only a clock's (design §6).
+#include <cmath>
+#include <vector>
+#include "doctest/doctest.h"
+#include "io_core_fixture.h"
+using namespace iocorefix;
+
+namespace {
+// A Mixer bank on ES-8 out 1: Env 1, a Grid envelope on the quarters (1 ms attack, 1 ms decay), onto it at amount 1.
+RouteBank gridMixer() {
+  RouteBank b;
+  b.generation = kGen;
+  b.mixerOutputs = 0b1;
+  Route x;
+  x.id = 1;
+  x.source = uint8_t(RouteSource::Env1);
+  x.dest = RouteDest::Mixer;
+  x.index = 1;
+  b.routes[0] = x;
+  b.count = 1;
+  b.mod.env[0].trigger = EnvTrigger::Grid;
+  b.mod.env[0].attackMs = 1.f;
+  b.mod.env[0].decayMs = 1.f;
+  return b;
+}
+}  // namespace
+
+TEST_CASE("io core (M5): an instance without a clock entry keeps its transport for its generators") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  REQUIRE(r.io->publishRoutes(a, gridMixer()) == RoutePublish::Pushed);
+  r.run();   // the bank lands at this cycle's drain
+  // The producer's Transport every cycle, due at the cycle's first sample: 120 BPM from beat 0 at `from`. A quarter is
+  // 24000 frames: the second grid point lands in cycle 46 (23552 frames on) at frame 448.
+  const int64_t from = r.sample;
+  float second = 0.f;
+  int firedCycle = -1, firedFrame = -1;
+  for (int i = 0; i < 60; ++i) {
+    Command t = transport(a, true, r.sample);
+    t.ppq = double(r.sample - from) * 120.0 / (60.0 * kRate);
+    REQUIRE(r.io->renderRing(a).push(t));
+    r.run();
+    if (i < 2) continue;   // the first point (beat 0) fires inside the 10 ms fade-in
+    for (int f = 0; f < kFrames; ++f)
+      if (firedCycle < 0 && r.at(0, f) > 0.f) { firedCycle = i; firedFrame = f; }
+    if (i == 46) second = r.at(0, 448 + 47);
+  }
+  CHECK(firedCycle == 46);
+  CHECK(firedFrame == 448);
+  CHECK(second == doctest::Approx(1.0));   // 10 V at the attack's end
+  CHECK(r.io->clockCount() == 0);
+  CHECK(r.io->counters().lateAnchors == 0);
+}
+
+TEST_CASE("io core (M5): the generators' volts after each cycle, for the editor; none without a bank or after a start") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  std::array<float, kLfos + kEnvelopes> v{};
+  r.run();
+  CHECK_FALSE(r.io->modulatorVolts(a, v));   // no bank yet
+  RouteBank b = gridMixer();
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;               // a 512-frame cycle: the cycle's last frame is the saw's top
+  REQUIRE(r.io->publishRoutes(a, b) == RoutePublish::Pushed);
+  r.run();
+  REQUIRE(r.io->modulatorVolts(a, v));
+  CHECK(v[0] == doctest::Approx(5.0 - 10.0 / 512));
+  CHECK(v[2] == 0.f);                         // Env 1: Grid, no transport: idle
+  CHECK_FALSE(r.io->modulatorVolts(0, v));
+  CHECK_FALSE(r.io->modulatorVolts(a + IoCore::kMaxInstances, v));   // a stale id on the same slot
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a start forgets every bank
+  CHECK_FALSE(r.io->modulatorVolts(a, v));
+}
+
+TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not at the stop's 120 BPM; the lift brings the song back") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  RouteBank b = gridMixer();
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateMode = LfoRateMode::Sync;   // a quarter
+  REQUIRE(r.io->publishRoutes(a, b) == RoutePublish::Pushed);
+  r.run();
+  // Live plays at 90 BPM from beat 0 at `from`: the producer's Transport every cycle.
+  const int64_t from = r.sample;
+  auto play = [&] {
+    Command t = transport(a, true, r.sample);
+    t.tempo = 90.0;
+    t.ppq = double(r.sample - from) * 90.0 / (60.0 * kRate);
+    REQUIRE(r.io->renderRing(a).push(t));
+    r.run();
+  };
+  for (int i = 0; i < 4; ++i) play();
+  // Bypassed: no Transport, the io core stops the instance every cycle. The LFO runs on at 90 BPM: 512 frames move the
+  // saw by 10 V x 512 x 1.5 / 48000 = 0.16 V (0.2133 V at 120 BPM).
+  r.io->setSuspended(a, true);
+  std::array<float, kLfos + kEnvelopes> v{};
+  std::vector<float> held;
+  for (int i = 0; i < 6; ++i) {
+    r.run();
+    REQUIRE(r.io->modulatorVolts(a, v));
+    held.push_back(v[0]);
+  }
+  for (size_t i = 1; i < held.size(); ++i) CHECK(double(held[i] - held[i - 1]) == doctest::Approx(0.16).epsilon(1e-4));
+  // Lifted: the next Transport puts the phase back on the song's position (the cycle's last frame).
+  r.io->setSuspended(a, false);
+  play();
+  REQUIRE(r.io->modulatorVolts(a, v));
+  const double beat = double(r.sample - 1 - from) * 90.0 / (60.0 * kRate);
+  CHECK(v[0] == doctest::Approx(5.0 * (2.0 * (beat - std::floor(beat)) - 1.0)));
+}

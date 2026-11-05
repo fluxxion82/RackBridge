@@ -79,12 +79,19 @@ bool modTransportAccept(ModTransport& m, const TransportState& t) noexcept RB_NO
   m.have = true;
   m.live = t.running;
   m.lastSample = t.atSample;
+  if (m.held && t.running) m.wasRunning = true;   // the end of a hold, Live still playing: not a start (a jump at most)
+  m.held = false;
   return true;
 }
 
 void modTransportStop(ModTransport& m) noexcept RB_NONBLOCKING {
   m.t.running = false;
   m.live = false;
+}
+
+void modTransportHold(ModTransport& m) noexcept RB_NONBLOCKING {
+  m.held = m.held || m.t.running;   // one per cycle while suspended: the first decides
+  modTransportStop(m);
 }
 
 ModClock modClockAt(ModTransport& m, int64_t s, double sampleRate) noexcept RB_NONBLOCKING {

@@ -67,6 +67,7 @@ BlockOutput BlockProducer::process(const BlockInput& in) noexcept RB_NONBLOCKING
     t.ppq = in.ppq;
     t.tempo = in.tempo;
     t.running = (in.playing && in.active) ? 1 : 0;
+    if (in.playing && !in.active) t.flags = kTransportHold;   // M5: a deactivation's stop, Live plays on: the generators keep their hold
   }
 
   // Generation-0 blocks advance too: an epoch opening between two halves of a cycle keeps the second right. No

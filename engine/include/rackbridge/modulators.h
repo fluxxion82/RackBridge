@@ -89,12 +89,17 @@ struct ModTransport {
   bool wasRunning{false};    // the previous frame's view
   double lastBeat{0.0};
   bool haveLast{false};
+  bool held{false};          // stopped by modTransportHold while running: the next running Transport is not a start
 };
 // false, and nothing changes, for a running transport outside ClockGenerator's operating domain (tempo outside
 // [kMinTempo, kMaxTempo], non-finite ppq or |ppq| > 1e12, |atSample| > kMaxSampleMagnitude); a stopped one is always
 // accepted and keeps the previous numbers where its own are out of domain.
 bool modTransportAccept(ModTransport& m, const TransportState& t) noexcept RB_NONBLOCKING;
 void modTransportStop(ModTransport& m) noexcept RB_NONBLOCKING;   // the liveness timeout: stopped at the last numbers
+// The io core's stop for a suspended slot, or a running Transport stopped while pending (kTransportHold): stopped at the
+// last numbers as modTransportStop, but Live did not stop: if it was running, the first running Transport accepted
+// after it is not a start (no resetOnTransport), and a host's stopped one after it ends the hold (a later start is one).
+void modTransportHold(ModTransport& m) noexcept RB_NONBLOCKING;
 
 // One frame of the transport, for every generator of the instance.
 struct ModClock {

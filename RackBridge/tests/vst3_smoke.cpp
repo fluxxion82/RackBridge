@@ -535,6 +535,26 @@ int main(int argc, char** argv) {
     ctx.state |= ProcessContext::kPlaying;
     for (int block = 0; block < 8; ++block) runBlock(&notes);
   }
+  // M5: a Voice with an Aux port, a synced triangle LFO and a Gate envelope, routed onto the pitch and the Aux output;
+  // the state keeps all of it (additive keys, version 2) and the blocks render with the transport playing.
+  {
+    Stream mod = envelope2(
+        "{\"version\":2,\"role\":\"voice\",\"label\":\"Lead\",\"voice\":{\"voices\":1,\"mode\":\"mono\",\"slots\":"
+        "[{\"pitchPort\":\"es8.out1\",\"gatePort\":\"es5.gate1\",\"table\":\"\",\"auxPort\":\"es8.out3\"}],"
+        "\"routes\":[{\"id\":1,\"source\":\"lfo1\",\"dest\":\"pitch\",\"index\":0,\"amount\":0.02},"
+        "{\"id\":2,\"source\":\"env1\",\"dest\":\"aux\",\"index\":1}],"
+        "\"mod\":{\"lfo\":[{\"shape\":\"triangle\",\"rateMode\":\"sync\",\"division\":\"1/8\"}],"
+        "\"env\":[{\"trigger\":\"gate\",\"attackMs\":5,\"sustain\":40}]}}}");
+    CHECK_HOST(component->setState(&mod) == kResultOk);
+    const Stream s = stateOf(component);
+    CHECK_HOST(contains(s.bytes, "\"auxPort\":\"es8.out3\""));
+    CHECK_HOST(contains(s.bytes, "\"source\":\"lfo1\""));
+    CHECK_HOST(contains(s.bytes, "\"dest\":\"aux\""));
+    CHECK_HOST(contains(s.bytes, "\"shape\":\"triangle\""));
+    CHECK_HOST(contains(s.bytes, "\"trigger\":\"gate\""));
+    CHECK_HOST(contains(s.bytes, "\"sustain\":40.0"));
+    for (int block = 0; block < 8; ++block) runBlock(&notes);
+  }
   // The CV role: CV 1 on es8.out3 at 75 %.
   {
     Stream cv = envelope2(

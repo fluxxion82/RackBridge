@@ -241,6 +241,29 @@ std::vector<plugin::SnapshotData::Route> snapshotRoutes(const std::vector<Route>
   return v;
 }
 
+// M5 (schema 5): a role's generators as the snapshot shows them (the state's keys and names, config.cpp modJson).
+plugin::SnapshotData::Modulators snapshotModulators(const ModSettings& m)
+{
+  plugin::SnapshotData::Modulators o;
+  for (size_t i = 0; i < o.lfo.size(); ++i)
+  {
+    const LfoSettings& l = m.lfo[i];
+    o.lfo[i] = {lfoShapeName(l.shape),          lfoRateModeName(l.rateMode),        double(l.rateHz),
+                divisionBaseName(l.division.base), divisionKindName(l.division.kind), double(l.phaseDeg),
+                lfoPolarityName(l.polarity),    double(l.widthPct),                 l.resetOnTransport,
+                l.resetOnNote};
+  }
+  for (size_t i = 0; i < o.env.size(); ++i)
+  {
+    const EnvSettings& e = m.env[i];
+    o.env[i] = {envTriggerName(e.trigger),  double(e.attackMs), double(e.decayMs),
+                double(e.releaseMs),        double(e.sustainPct), double(e.curve),
+                int(e.input),               double(e.thresholdV), divisionBaseName(e.division.base),
+                divisionKindName(e.division.kind), e.resetOnTransport};
+  }
+  return o;
+}
+
 // A main-thread entry the destructor waits for (OnIdle, OnMessage, OpenWindow, CloseWindow, OnUIOpen): counted in
 // `n` for its whole span, the count raised before the caller reads mRetired (both seq_cst; the destructor stores the
 // flag, then waits for the count: mInFlight's pattern), so an entry either finishes before the destructor retires the
@@ -1000,6 +1023,7 @@ bool RackBridge::PushRoleSettings()
       bridge::RoleSettings::Voice& bv = built.voice[size_t(v)];
       bv.pitchPort = Claimed("pitch" + std::to_string(v + 1));
       bv.gatePort = Claimed("gate" + std::to_string(v + 1));
+      bv.auxPort = Claimed("aux" + std::to_string(v + 1));   // M5: only the route bank reads it (buildBank)
       // The calibration panel's voice (mCal: main-only, like this function): the VoiceProducer emits nothing for it
       // while the calibrator drives its pitch port, and resyncs it when the flag clears (M3 design §4.3).
       bv.calibrating = mCal.muted && mCal.voice == v + 1;
@@ -1286,6 +1310,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   d.lastCycleOffset = mLastCycleOffset.load(std::memory_order_relaxed);   // the cycle offset the last block was stamped with
   d.commandError = mCommandError;
   bool clockWanted = false;
+  bool clockRole = false;
   std::array<std::string, VoiceSettings::kMaxVoices> tables{};   // the slots' table names, for tableOutput below
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -1305,7 +1330,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     v.voices = vs.voices;
     for (size_t i = 0; i < v.slots.size(); ++i)
     {
-      v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt};
+      v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt,
+                    portString(vs.slots[i].auxPort)};
       tables[i] = vs.slots[i].table;
     }
     v.velocityPort = portString(vs.velocityPort);
@@ -1324,6 +1350,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
       if (mState.mixer.outputs[size_t(i)])
         d.instance.mixer.outputs.push_back(i + 1);
     d.instance.mixer.routes = snapshotRoutes(mState.mixer.routes);
+    // M5 (schema 5): every role's generators, as the state keeps them.
+    v.mod = snapshotModulators(vs.mod);
+    d.instance.cvMod = snapshotModulators(mState.cv.mod);
+    d.instance.mixer.mod = snapshotModulators(mState.mixer.mod);
+    clockRole = mState.role == Role::Clock;
     d.portErrors = mPortErrors;
     // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
     // current, the claim refused, the ring full), so the page can always switch it off.
@@ -1386,6 +1417,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
         d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
+  // M5 (design §8, schema 5): the generators' values for the value bars, from the io thread's last cycle; none while the
+  // bridge holds no bank for this instance (no slot, the device stopped) and never for the Clock role (no routes).
+  std::array<float, kLfos + kEnvelopes> mv{};
+  if (!clockRole && b.modulatorVolts(d.instanceId, mv))
+    d.mod.values = std::array<double, 4>{{double(mv[0]), double(mv[1]), double(mv[2]), double(mv[3])}};
   FillTrimSnapshot(d);              // M4: the trim run
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
@@ -1473,6 +1509,8 @@ std::optional<PortId>* RackBridge::PortSlot(const std::string& signal)
     return &mState.voice.slots[size_t(v - 1)].pitchPort;
   if (const int v = numbered("gate", VoiceSettings::kMaxVoices))
     return &mState.voice.slots[size_t(v - 1)].gatePort;
+  if (const int v = numbered("aux", VoiceSettings::kMaxVoices))   // M5: a voice's Aux output (an ES-8 output: wants.h)
+    return &mState.voice.slots[size_t(v - 1)].auxPort;
   if (const int i = numbered("cv", CvSettings::kSlots))
     return &mState.cv.slots[size_t(i - 1)].port;
   return nullptr;
@@ -1942,6 +1980,20 @@ std::string RackBridge::HandleCommand(const std::string& text)
       return cmd + ": " + why;
     if (remove)
       mClips.forgetRoute(*remove);   // its clip light goes with it (main, as PollInputs)
+    mRoutesDirty = true;
+  }
+  else if (cmd == "setModulator")
+  {
+    // M5 (route_commands.h setModulator): the active role's LFO or envelope, validated in full before anything changes.
+    // The bank carries the generators (PushRoutes from OnIdle; sameBank compares them), so an edit keeps the phase and
+    // the stage (design §4, §7); an Input envelope a route reads asks for the inputs there (ServiceInputs, inputsRead).
+    std::string err;
+    const std::optional<plugin::routes::ModulatorArgs> a = plugin::routes::parseSetModulator(j, err);
+    if (!a)
+      return err;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (const std::string why = plugin::routes::setModulator(mState, *a); !why.empty())
+      return "setModulator: " + why;
     mRoutesDirty = true;
   }
   else if (cmd == "setMixerOutput")

@@ -433,16 +433,22 @@ void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOC
   }
   stateScratch_ = e->state;
   keyScratch_ = e->key;
+  voiceScratch_ = e->voiceState;
   const int n = std::min(std::max(bank->count, 0), kRouteBankCapacity);
   for (int i = 0; i < kRouteBankCapacity; ++i) {
     e->state[size_t(i)] = RouteState{};
+    if (i < kMaxRoutesPerInstance) e->voiceState[size_t(i)].fill(RouteState{});
     e->key[size_t(i)] = 0;
     if (i >= n) continue;
     const uint64_t k = routeKey(bank->routes[size_t(i)]);
     e->key[size_t(i)] = k;
     if (bank->resetState) continue;
     for (int j = 0; j < kRouteBankCapacity; ++j)
-      if (keyScratch_[size_t(j)] == k) { e->state[size_t(i)] = stateScratch_[size_t(j)]; break; }
+      if (keyScratch_[size_t(j)] == k) {
+        e->state[size_t(i)] = stateScratch_[size_t(j)];
+        if (i < kMaxRoutesPerInstance && j < kMaxRoutesPerInstance) e->voiceState[size_t(i)] = voiceScratch_[size_t(j)];
+        break;
+      }
   }
   e->bank = bank;
 }
@@ -454,15 +460,39 @@ void Renderer::resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING {
   for (auto& v : e.envVolts) v.fill(0.0);
 }
 
+bool Renderer::gateHigh(uint32_t id, int o) const noexcept RB_NONBLOCKING {
+  if (o < 0 || o > 15 || id == 0 || levelOwner_[size_t(o)] != id) return false;   // another instance's gate is not this voice's
+  if (o >= 8) return (es5Gates_ & (1u << (o - 8))) != 0;
+  const Level& L = out_[size_t(o)];
+  return L.gate && L.level > 0.25;   // setGate: 0.5 high, 0 low
+}
+
 void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING {
   for (RouteEntry& e : routes_) {
     if (e.id == 0 || !e.bank) continue;
     const RouteBank& b = *e.bank;
     if (e.transport.live && s - e.transport.lastSample > livenessFrames_) modTransportStop(e.transport);   // M1's liveness rule
     const ModClock c = modClockAt(e.transport, s, sampleRate_);
-    for (int n = 0; n < kLfos; ++n) e.lfoVolts[size_t(n)] = stepLfo(e.lfo[size_t(n)], b.mod.lfo[size_t(n)], c, false);
+    uint8_t gates = 0;
+    for (int v = 0; v < kRouteVoices; ++v)
+      if (gateHigh(e.id, b.voice[size_t(v)].gate)) gates = uint8_t(gates | (1u << v));
+    const bool noteOn = (gates & ~e.gates) != 0;   // a gate rising: a note-on, or a retrigger's rise after its gap
+    e.gates = gates;
+    for (int n = 0; n < kLfos; ++n) e.lfoVolts[size_t(n)] = stepLfo(e.lfo[size_t(n)], b.mod.lfo[size_t(n)], c, noteOn);
     for (int n = 0; n < kEnvelopes; ++n) {
       const EnvSettings& es = b.mod.env[size_t(n)];
+      if (es.trigger == EnvTrigger::Gate) {   // one copy per voice, each on its own gate
+        // A trigger change to Gate: every voice's copy takes over from the shared one (its stage and level), then reads
+        // its own gate (stepEnv: low releases, high runs on).
+        if (e.env[size_t(n)][0].stepped && e.env[size_t(n)][0].trigger != EnvTrigger::Gate)
+          for (int v = 1; v < kRouteVoices; ++v) e.env[size_t(n)][size_t(v)] = e.env[size_t(n)][0];
+        for (int v = 0; v < kRouteVoices; ++v) {
+          EnvInputs gv;
+          gv.gate = (gates & (1u << v)) != 0;
+          e.envVolts[size_t(n)][size_t(v)] = stepEnv(e.env[size_t(n)][size_t(v)], es, c, gv);
+        }
+        continue;
+      }
       EnvInputs ei;
       if (es.trigger == EnvTrigger::Input) {
         const int i = es.input - 1;
@@ -520,6 +550,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     if (e.id == 0 || !e.bank) continue;
     const RouteBank& b = *e.bank;
     for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].out, k, Bind::Pitch, v, conflicts);
+    for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].aux, k, Bind::Aux, v, conflicts);
     for (int c = 0; c < kRouteCvSlots; ++c) tryBind(b.cv[size_t(c)].out, k, Bind::Cv, c, conflicts);
     for (int o = 0; o < 8; ++o) if (b.mixerOutputs & (1u << o)) tryBind(o, k, Bind::Mixer, 0, conflicts);
   }
@@ -562,7 +593,13 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
         case RouteDest::Mixer:
           if (r.index >= 1 && r.index <= 8) reach(r.index - 1, Bind::Mixer, 0);
           break;
-        case RouteDest::VoiceAux: break;   // M5: bound in a later task
+        case RouteDest::VoiceAux:
+          if (r.index == 0) {
+            for (int v = 0; v < b.voices && v < kRouteVoices; ++v) reach(b.voice[size_t(v)].aux, Bind::Aux, v);
+          } else if (r.index <= kRouteVoices) {
+            reach(b.voice[size_t(r.index - 1)].aux, Bind::Aux, r.index - 1);
+          }
+          break;
         case RouteDest::None: break;
       }
       routeOuts_[size_t(k)][size_t(i)] = outs;
@@ -570,6 +607,26 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     }
   }
 }
+
+namespace {
+// One route's contribution into an output's sums, by destination (design §3: routes onto one destination add).
+void addTo(OutputSums& s, const Route& r, double c) noexcept RB_NONBLOCKING {
+  switch (r.dest) {
+    case RouteDest::VoicePitch: if (r.mode == PitchMode::Raw) s.volts += c; else s.notes += c; break;
+    case RouteDest::VoiceFine: s.notes += c / 100.0; break;
+    case RouteDest::CvLevel: s.percent += c; break;
+    case RouteDest::Mixer:
+    case RouteDest::VoiceAux: s.volts += c; break;   // M5: the Aux output is summed in volts, as the Mixer
+    case RouteDest::None: break;
+  }
+}
+bool voiceDest(RouteDest d) noexcept RB_NONBLOCKING {
+  return d == RouteDest::VoicePitch || d == RouteDest::VoiceFine || d == RouteDest::VoiceAux;
+}
+int voicePort(const RouteBank& b, RouteDest d, int v) noexcept RB_NONBLOCKING {
+  return d == RouteDest::VoiceAux ? b.voice[size_t(v)].aux : b.voice[size_t(v)].out;
+}
+}  // namespace
 
 void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING {
   sums_.fill(OutputSums{});
@@ -581,6 +638,40 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
     const int n = std::min(std::max(b.count, 0), kRouteBankCapacity);
     for (int i = 0; i < n; ++i) {
       const Route& r = b.routes[size_t(i)];
+      const UnitInfo u = routeUnit(r.dest, r.mode);
+      const double slew = routeSlew_[size_t(k)][size_t(i)];
+      const uint8_t outs = routeOuts_[size_t(k)][size_t(i)];
+      const int m = envOfSource(r.source);
+      const bool perVoice = m >= 0 && b.mod.env[size_t(m)].trigger == EnvTrigger::Gate;
+      if (m >= 0 && voiceDest(r.dest)) {
+        // M5: an envelope onto a voice destination runs one chain per voice: voice `index` alone, or (all voices) every
+        // voice 1..4, each through its own chain state and onto its own output only, while the bank has that voice (a
+        // voice the bank drops keeps stepping, so it comes back on its chain's present level, not a frozen one). A Gate
+        // envelope gives each voice its own copy, any other trigger every voice the shared one; the chains run either
+        // way, so a trigger change to or from Gate carries on each voice's own slew and fade instead of stepping onto
+        // another voice's. A voice adds only through its own binding: should two voices share a port (claims keep them
+        // apart), the first binds it and it alone writes there, as for M4's pitch.
+        const bool all = r.index == 0;
+        const int first = all ? 0 : r.index - 1;
+        const int last = all ? kRouteVoices - 1 : std::min(r.index - 1, kRouteVoices - 1);
+        const int voices = std::min(b.voices, kRouteVoices);
+        const bool sound = r.on && !e.held;
+        for (int v = first; v <= last; ++v) {
+          RouteState* st = &e.state[size_t(i)];
+          if (all && v > 0) {
+            if (i >= kMaxRoutesPerInstance) break;   // not a Voice bank's route (normaliseBank packs those first)
+            st = &e.voiceState[size_t(i)][size_t(v - 1)];
+          }
+          const double x = e.envVolts[size_t(m)][size_t(perVoice ? v : 0)];
+          const double c = stepRoute(*st, r, u, true, x, slew, fadeStep_, sound);
+          const int o = voicePort(b, r.dest, v);
+          if (c == 0.0 || (all && v >= voices) || o < 0 || o > 7 || !(outs & (1u << o))) continue;
+          if (bindings_[size_t(o)].slot != v) continue;   // a port two voices share: the first voice's binding, its chain alone
+          liveTo_[size_t(o)] |= 1u << i;
+          addTo(sums_[size_t(o)], r, c);
+        }
+        continue;
+      }
       bool valid = false, inputHeld = false;
       double sample = 0.0;
       if (isInputSource(r.source)) {
@@ -588,31 +679,21 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
         valid = (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
         sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
         inputHeld = (in.held & (1u << src)) != 0;
-      } else if (const int n = lfoOfSource(r.source); n >= 0) {   // M5: a generator is always delivered
+      } else if (const int l = lfoOfSource(r.source); l >= 0) {   // M5: a generator is always delivered
         valid = true;
-        sample = e.lfoVolts[size_t(n)];
-      } else if (const int m = envOfSource(r.source); m >= 0) {
+        sample = e.lfoVolts[size_t(l)];
+      } else if (m >= 0) {
         valid = true;
-        sample = e.envVolts[size_t(m)][0];
+        sample = perVoice ? 0.0 : e.envVolts[size_t(m)][0];   // a Gate envelope off a voice destination: no gate, 0 V
       }
       const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum (rev3 M3)
       const bool sound = r.on && !e.held && valid && !inputHeld;
-      const double c = stepRoute(e.state[size_t(i)], r, routeUnit(r.dest, r.mode), valid, volts, routeSlew_[size_t(k)][size_t(i)],
-                                 fadeStep_, sound);
-      const uint8_t outs = routeOuts_[size_t(k)][size_t(i)];
+      const double c = stepRoute(e.state[size_t(i)], r, u, valid, volts, slew, fadeStep_, sound);
       if (c == 0.0 || outs == 0) continue;
       for (int o = 0; o < 8; ++o) {
         if (!(outs & (1u << o))) continue;
         liveTo_[size_t(o)] |= 1u << i;
-        OutputSums& s = sums_[size_t(o)];
-        switch (r.dest) {
-          case RouteDest::VoicePitch: if (r.mode == PitchMode::Raw) s.volts += c; else s.notes += c; break;
-          case RouteDest::VoiceFine: s.notes += c / 100.0; break;
-          case RouteDest::CvLevel: s.percent += c; break;
-          case RouteDest::Mixer: s.volts += c; break;
-          case RouteDest::VoiceAux: break;   // M5: summed in a later task
-          case RouteDest::None: break;
-        }
+        addTo(sums_[size_t(o)], r, c);
       }
     }
   }
@@ -625,9 +706,10 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   // The output's own fade: a voice's pitch only while its level is a note of the algebra the bank names (a table level
   // is raw, a Linear one is not: rev3 I1) and the voice is not calibrating; none while the binding is stale.
   const bool notePath = bd.kind == Bind::Pitch && L.source == kNoteLevel && L.raw == b.voice[bd.slot].useTable;
+  const bool sumOnly = bd.kind == Bind::Mixer || bd.kind == Bind::Aux;   // M5: a voice's Aux output is written as a Mixer's
   const bool engaged = !(heldOutputs_ & (1u << i)) && !bd.stale &&
                        (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
-                                               : bd.kind == Bind::Mixer || (!L.raw && !L.gate));
+                                               : sumOnly || (!L.raw && !L.gate));
   double& g = outFade_[size_t(i)];
   // A stale Mixer binding yields to the new grant: once a command of a grant after the bank's (the one in force, or an
   // earlier re-grant that kept the port while the bank stayed stale; an instance's revisions only grow) has set the
@@ -636,7 +718,7 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   // the output stays the Mixer's, at 0, until the bank is republished (Codex E1). A stale voice pitch or CV slot needs
   // no such test: its level is the base its routes add to, and they add (fading out) only while that level is still of
   // the binding's kind (a note of its algebra, a plain CV level), else M3 below.
-  const bool yielded = bd.stale && bd.kind == Bind::Mixer && levelOwner_[size_t(i)] == routes_[size_t(bd.entry)].id &&
+  const bool yielded = bd.stale && sumOnly && levelOwner_[size_t(i)] == routes_[size_t(bd.entry)].id &&
                        levelRevision_[size_t(i)] > b.revision;
   const double goal = engaged ? 1.0 : 0.0;
   g = yielded ? 0.0 : std::fabs(g - goal) <= fadeStep_ * (1.0 + 1e-9) ? goal : g + (goal > g ? fadeStep_ : -fadeStep_);
@@ -650,7 +732,7 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   // Nothing reaches a pitch or CV output now (an empty bank, every route faded out, the output's fade at zero): its
   // M3 value below, bit for bit, saturated notes and non-identity trims included. A Mixer output has no other value.
   // A stale Mixer that yielded writes the output's level instead, until the bank is republished.
-  if (routed || (bd.kind == Bind::Mixer && !yielded)) switch (bd.kind) {
+  if (routed || (sumOnly && !yielded)) switch (bd.kind) {
     case Bind::Pitch:
       if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)
@@ -663,6 +745,7 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
       if (routed) clipped = clamp;
       return v;
     case Bind::Mixer:
+    case Bind::Aux:
       v = mixerLevel(s, scale, offset, clamp);
       if (routed) clipped = clamp;
       return v;

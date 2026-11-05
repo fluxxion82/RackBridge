@@ -82,10 +82,40 @@ struct Timeline {
     }
   }
   float at(int port, int64_t frame) const { return rec[size_t(port - 1)][size_t(frame)]; }
+  float last(int port) const { return rec[size_t(port - 1)].back(); }
 };
 // The producer's Transport for a cycle starting at `start`: Live's song position there, at a fixed tempo from beat 0 at
 // frame `from` (running) or held at `ppq` (stopped).
 double beatAt(int64_t s, int64_t from, double tempo) { return double(s - from) * tempo / (60.0 * kRate); }
+// A voice's gate as the voice producer sends it: on an ES-8 output or an ES-5 gate, due at a sample.
+Command gate(PortId port, bool on, int64_t due, bool retrigger = false, uint32_t id = kId) {
+  Command c;
+  c.type = CommandType::SetGate;
+  c.instanceId = id;
+  c.port = port;
+  c.value = on ? 1.f : 0.f;
+  c.flags = retrigger ? kSetGateRetrigger : 0;
+  c.dueSample = due;
+  return c;
+}
+const PortId kEs5Gate1{PortKind::Es5Gate, 1};
+// A Voice bank, two voices: voice 1's gate on ES-8 out 3 (ordinal 2) and its Aux on out 5; voice 2's gate on ES-5 gate 1
+// (ordinal 8) and its Aux on out 6. Env 1 is a Gate envelope: 1 ms attack, decay and release, sustain 50 %.
+RouteBank voices() {
+  RouteBank b;
+  b.voices = 2;
+  b.voice[0].gate = 2;
+  b.voice[0].aux = 4;
+  b.voice[1].gate = 8;
+  b.voice[1].aux = 5;
+  EnvSettings& e = b.mod.env[0];
+  e.trigger = EnvTrigger::Gate;
+  e.attackMs = 1.f;
+  e.decayMs = 1.f;
+  e.sustainPct = 50.f;
+  e.releaseMs = 1.f;
+  return b;
+}
 }  // namespace
 
 TEST_CASE("generators: a free LFO onto a Mixer output writes its volts / 10, after the fades") {
@@ -235,4 +265,291 @@ TEST_CASE("generators: a Loop envelope onto a CV slot sweeps it 0-100 % at amoun
   CHECK(t.at(2, 1919) == doctest::Approx(0.0));
   CHECK(t.at(2, 1920 + 479) == doctest::Approx(1.0));
   CHECK(t.r->outputClips() == 0);
+}
+
+TEST_CASE("generators: a Gate envelope runs per voice on that voice's gate, onto that voice's Aux output") {
+  Timeline t;
+  RouteBank b = voices();
+  b.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1);   // all voices: each its own copy and output
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) {
+    if (s == 768) {
+      t.r->queueCommand(gate(out(3), true, 1000));      // voice 1 on at 1000 (an ES-8 gate)
+      t.r->queueCommand(gate(kEs5Gate1, true, 2000));   // voice 2 on at 2000 (an ES-5 gate)
+      t.r->queueCommand(gate(out(3), false, 3000));     // voice 1 off at 3000
+    }
+  };
+  t.cycles(16);
+  CHECK(t.at(5, 999) == 0.f);
+  CHECK(t.at(5, 1000) == doctest::Approx(1.0 / 48));    // the edge at the sample the gate command lands
+  CHECK(t.at(5, 1047) == doctest::Approx(1.0));
+  CHECK(t.at(5, 2999) == doctest::Approx(0.5));
+  CHECK(t.at(5, 3047) == 0.f);                          // released over 1 ms
+  CHECK(t.at(6, 1999) == 0.f);                          // voice 2's copy waits for its own gate
+  CHECK(t.at(6, 2047) == doctest::Approx(1.0));
+  CHECK(t.at(6, 4095) == doctest::Approx(0.5));         // still held
+}
+
+TEST_CASE("generators: a retrigger's 1 ms gap restarts the attack from where it was; legato keeps it running") {
+  Timeline t;
+  RouteBank b = voices();
+  b.mod.env[0].attackMs = 10.f;    // 480 frames: slow enough to see the restart
+  b.mod.env[0].releaseMs = 100.f;
+  b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Env1);
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) t.r->queueCommand(gate(out(3), true, 512));
+    if (s == 1792) t.r->queueCommand(gate(out(3), true, 2000, true));   // a new note on the same voice: retrigger
+  };
+  t.cycles(16);
+  CHECK(t.at(5, 1999) == doctest::Approx(0.5));         // sustaining
+  CHECK(t.at(5, 2047) < t.at(5, 2000));                 // the gap: the gate is low, the release runs
+  CHECK(t.at(5, 2047) > 0.4f);                          // ... from 5 V, not from 0
+  CHECK(t.at(5, 2048) > t.at(5, 2047));                 // the rise 48 frames on (1 ms): the attack from that level
+  float peak = 0.f;
+  for (int f = 2048; f < 2048 + 480; ++f) peak = std::max(peak, t.at(5, f));
+  CHECK(peak == doctest::Approx(1.0));                  // a full peak within one attack
+  CHECK(t.at(5, 4095) == doctest::Approx(0.5));
+}
+
+TEST_CASE("generators: a single-voice route takes that voice's copy; a Gate envelope outside a voice reads 0 V") {
+  Timeline t;
+  RouteBank b = voices();
+  b.routes[0] = route(1, RouteDest::VoiceAux, 2, RouteSource::Env1);   // voice 2 only
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  RouteBank m = mixer(RouteSource::Env1);   // a Mixer (no voices) whose Env 1 is a Gate envelope (hand-edited state)
+  m.mixerOutputs = 0b100;
+  m.routes[0].index = 3;
+  m.mod.env[0].trigger = EnvTrigger::Gate;
+  REQUIRE(normaliseBank(m) == 0);
+  t.r->setRoutes(kId, &b);
+  t.r->setRoutes(7, &m);
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) {
+      t.r->queueCommand(gate(out(3), true, 300));      // voice 1
+      t.r->queueCommand(gate(kEs5Gate1, true, 600));   // voice 2
+      t.r->queueCommand(gate(out(4), true, 300, false, 7));   // a gate the Mixer instance happens to drive
+    }
+  };
+  t.cycles(8);
+  CHECK(t.at(6, 599) == 0.f);
+  CHECK(t.at(6, 647) == doctest::Approx(1.0));          // voice 2's own copy
+  CHECK(t.at(5, 2047) == 0.f);                          // voice 1's Aux: no route reaches it (0 V through its trim)
+  CHECK(t.at(3, 2047) == 0.f);                          // the Mixer's Gate envelope: 0 V
+}
+
+TEST_CASE("generators: a voice's gate rising restarts an LFO with resetOnNote; another instance's gate does not") {
+  Timeline t;
+  RouteBank b = voices();
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;
+  b.mod.lfo[0].resetOnNote = true;
+  b.mod.lfo[1] = b.mod.lfo[0];
+  b.mod.lfo[1].resetOnNote = false;
+  b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Lfo1);
+  b.routes[1] = route(2, RouteDest::VoiceAux, 2, RouteSource::Lfo2);
+  b.count = 2;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) {
+    if (s == 512) {
+      t.r->queueCommand(gate(kEs5Gate1, true, 700, false, 9));   // instance 9 on voice 2's gate port: not this voice's
+      t.r->queueCommand(gate(kEs5Gate1, false, 800, false, 9));
+      t.r->queueCommand(gate(out(3), true, 1000));               // voice 1's gate rises at 1000
+    }
+  };
+  t.cycles(8);
+  CHECK(t.at(5, 800) == doctest::Approx(-0.5 + (800 % 512) / 512.0));   // instance 9's gate changed nothing
+  CHECK(t.at(5, 1000) == doctest::Approx(-0.5));                         // restarted at phase 0
+  CHECK(t.at(5, 1001) == doctest::Approx(-0.5 + 1.0 / 512));
+  CHECK(t.at(6, 1000) == doctest::Approx(-0.5 + (1000 % 512) / 512.0)); // LFO 2 without the option runs on
+}
+
+TEST_CASE("generators: a voice's Aux port binds like a Mixer output: 0 V through its trim, its level unused, leases kept") {
+  Timeline t;
+  HardwareMap m;
+  for (int i = 0; i < 8; ++i) m.es8OutChannel[size_t(i)] = i;
+  m.es5Enabled = false;
+  m.es8OutScale[4] = 1.02f;
+  m.es8OutOffset[4] = 0.01f;
+  t.r->setHardwareMap(m);
+  Command level;
+  level.type = CommandType::SetCv;
+  level.instanceId = kId;
+  level.port = out(5);
+  level.value = 0.3f;
+  t.r->applyNow(level);
+  t.cycles(1);
+  CHECK(t.at(5, 255) == doctest::Approx(0.3f * 1.02f + 0.01f));   // before the bank: the level
+  RouteBank b = voices();
+  b.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Lfo1, 0.f);   // amount 0: adds nothing
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.cycles(4);
+  CHECK(t.last(5) == doctest::Approx(0.01f));   // the Aux output: scale x 0 + offset, the level unused
+  // A lease that leaves out 5 to another instance: the bank's revision no longer leases it, nothing binds.
+  Command lease;
+  lease.type = CommandType::SetLease;
+  lease.instanceId = 8;
+  lease.portMask = 1u << 4;
+  lease.revision = 3;
+  t.r->applyNow(lease);
+  Command theirs = level;
+  theirs.instanceId = 8;
+  theirs.revision = 3;
+  theirs.value = 0.2f;
+  t.r->applyNow(theirs);
+  t.cycles(1);
+  CHECK(t.last(5) == doctest::Approx(0.2f * 1.02f + 0.01f));   // the grant's holder writes its level: the Aux yields
+  CHECK(t.r->outputClips() == 0);
+}
+
+TEST_CASE("generators: a trigger change through a bank swap takes over from the running level: low gates and inputs release") {
+  Timeline t;
+  // A Voice (voice 1's gate on out 3, Aux on out 5; voice 2's gate on ES-5 gate 1, Aux on out 6) whose Env 1 loops
+  // (10 ms attack, decay and release: 480 frames each; sustain 30 %), one route per voice's Aux; and a Mixer (instance
+  // 7, out 1) with the same Loop as its Env 1.
+  RouteBank loop = voices();
+  EnvSettings& e = loop.mod.env[0];
+  e.trigger = EnvTrigger::Loop;
+  e.attackMs = e.decayMs = e.releaseMs = 10.f;
+  e.sustainPct = 30.f;
+  loop.routes[0] = route(1, RouteDest::VoiceAux, 1, RouteSource::Env1);
+  loop.routes[1] = route(2, RouteDest::VoiceAux, 2, RouteSource::Env1);
+  loop.count = 2;
+  REQUIRE(normaliseBank(loop) == 0);
+  RouteBank gated = loop;
+  gated.mod.env[0].trigger = EnvTrigger::Gate;
+  RouteBank mixLoop = mixer(RouteSource::Env1);
+  mixLoop.mod.env[0] = loop.mod.env[0];
+  REQUIRE(normaliseBank(mixLoop) == 0);
+  RouteBank mixInput = mixLoop;
+  mixInput.mod.env[0].trigger = EnvTrigger::Input;   // ES-8 in 1 at 0 V: below its 1 V threshold
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) {
+      t.r->setRoutes(kId, &loop);
+      t.r->setRoutes(7, &mixLoop);
+      t.r->queueCommand(gate(kEs5Gate1, true, 100));   // voice 2's gate, held throughout
+    }
+    if (s == 3 * kFrames) {   // 288 frames into the loop's decay: 4 V
+      t.r->setRoutes(kId, &gated);
+      t.r->setRoutes(7, &mixInput);
+      t.r->queueCommand(gate(out(3), true, 1300));   // voice 1's gate from 1300
+    }
+    if (s == 9 * kFrames) t.r->setRoutes(kId, &loop);   // voice 1 sustaining: back to Loop
+  };
+  t.cycles(10);
+  // Loop -> Gate: voice 1 (no gate) releases from 4 V over 10 ms and stays at 0 V; voice 2 (held) runs on down to the
+  // sustain level and holds it, without a new attack.
+  CHECK(t.at(5, 767) == doctest::Approx(0.4));
+  CHECK(t.at(5, 768) == doctest::Approx(0.4 * (1.0 - 1.0 / 480)));
+  CHECK(t.at(5, 1247) == 0.f);
+  CHECK(t.at(5, 1299) == 0.f);
+  CHECK(t.at(6, 767) == doctest::Approx(0.4));
+  CHECK(t.at(6, 768) == doctest::Approx(0.4 - 0.7 / 480));
+  CHECK(t.at(6, 1299) == doctest::Approx(0.3));
+  // Loop -> Input with the input low: released the same way.
+  CHECK(t.at(1, 768) == doctest::Approx(0.4 * (1.0 - 1.0 / 480)));
+  CHECK(t.at(1, 1247) == 0.f);
+  CHECK(t.at(1, 2559) == 0.f);
+  // Gate (held, sustaining) -> Loop: the held level decays to 0 V and the loop restarts there.
+  CHECK(t.at(5, 2303) == doctest::Approx(0.3));
+  CHECK(t.at(5, 2304) == doctest::Approx(0.3 - 1.0 / 480));
+  CHECK(t.at(5, 2447) == 0.f);
+  CHECK(t.at(5, 2448) == doctest::Approx(1.0 / 480));
+  CHECK(t.at(6, 2448) == doctest::Approx(1.0 / 480));   // voice 2 reads the shared copy again
+}
+
+TEST_CASE("generators: a trigger change to or from Gate carries each voice's own slew: no step onto another voice's") {
+  Timeline t;
+  // One all-voices route onto the Aux (voice 1 on out 5, voice 2 on out 6) with a 100 ms slew: 1/480 V a frame, 1/4800
+  // at the output. Voice 1's gate is high from 100, voice 2's stays low; Gate -> Loop at 3072, Loop -> Gate at 5120.
+  RouteBank gated = voices();
+  gated.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1);
+  gated.routes[0].slewMs = 100.f;
+  gated.count = 1;
+  REQUIRE(normaliseBank(gated) == 0);
+  RouteBank loop = gated;
+  loop.mod.env[0].trigger = EnvTrigger::Loop;
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) {
+      t.r->setRoutes(kId, &gated);
+      t.r->queueCommand(gate(out(3), true, 100));
+    }
+    if (s == 12 * kFrames) t.r->setRoutes(kId, &loop);
+    if (s == 20 * kFrames) t.r->setRoutes(kId, &gated);
+  };
+  t.cycles(24);
+  constexpr double kStep = 1.0 / 4800;
+  CHECK(t.at(5, 3071) == doctest::Approx(0.5));   // voice 1 sustaining at 5 V
+  CHECK(t.at(6, 3071) == 0.f);                    // voice 2 idle
+  // Gate -> Loop: both voices read the shared copy (voice 1's, decaying), each from its own slewed level.
+  CHECK(t.at(5, 3072) == doctest::Approx(0.5 - kStep));
+  CHECK(t.at(6, 3072) == doctest::Approx(kStep));   // not voice 1's 0.5
+  // Loop -> Gate: voice 2's chain carries on from where the Loop left it.
+  CHECK(std::fabs(double(t.at(6, 5120)) - double(t.at(6, 5119))) <= kStep * 1.001);
+  CHECK(std::fabs(double(t.at(5, 5120)) - double(t.at(5, 5119))) <= kStep * 1.001);
+}
+
+TEST_CASE("generators: a voice the bank drops keeps its chain stepping: 2 -> 1 -> 2 brings it back on its present level") {
+  Timeline t;
+  // One all-voices route onto the Aux (voice 1 on out 5, voice 2 on out 6) from Env 1, an Input envelope on ES-8 in 1
+  // (1 ms attack, sustain 100 %, 1 ms release), at amount 0.5 with a 1000 ms slew: 1/4800 V a frame. In 1 is high until
+  // 30720. The bank drops voice 2 at 25600 (both at 5 V) and brings it back at 61440, after voice 1's chain has slewed
+  // down to 0 V (24000 frames).
+  RouteBank two = voices();
+  two.mod.env[0].trigger = EnvTrigger::Input;
+  two.mod.env[0].sustainPct = 100.f;
+  two.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1, 0.5f);
+  two.routes[0].slewMs = 1000.f;
+  two.count = 1;
+  REQUIRE(normaliseBank(two) == 0);
+  RouteBank one = two;
+  one.voices = 1;
+  one.voice[1].gate = -1;   // as buildBank leaves a dropped voice: unbound (its Aux port included)
+  one.voice[1].aux = -1;
+  t.in[0] = [](int64_t s) { return s < 30720 ? 3.0 : 0.0; };
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) t.r->setRoutes(kId, &two);
+    if (s == 100 * kFrames) t.r->setRoutes(kId, &one);
+    if (s == 240 * kFrames) t.r->setRoutes(kId, &two);
+  };
+  t.cycles(250);
+  CHECK(t.at(5, 25599) == doctest::Approx(0.5));   // both voices at 5 V
+  CHECK(t.at(6, 25599) == doctest::Approx(0.5));
+  CHECK(t.at(6, 25600) == 0.f);                    // voice 2 dropped: nothing reaches its Aux
+  CHECK(t.at(5, 61439) == 0.f);                    // voice 1 slewed down to 0 V
+  float worst = 0.f;
+  for (int64_t f = 61440; f < 250 * kFrames; ++f) worst = std::max(worst, std::fabs(t.at(6, f)));
+  CHECK(worst == 0.f);   // voice 2 back on its chain's 0 V, not on the 5 V it had when the bank dropped it
+}
+
+TEST_CASE("generators: two voices on one Aux port: the first voice's chain alone writes it, at 0 V or not") {
+  Timeline t;
+  // Both voices' Aux on out 5 (the claims never allow it; a bank can name it): one all-voices route from the Gate
+  // envelope. Voice 2's gate is high from 100, voice 1's from 2048.
+  RouteBank b = voices();
+  b.voice[1].aux = 4;
+  b.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1);
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) {
+    if (s == 0) {
+      t.r->queueCommand(gate(kEs5Gate1, true, 100));   // voice 2
+      t.r->queueCommand(gate(out(3), true, 2048));     // voice 1
+    }
+  };
+  t.cycles(16);
+  float worst = 0.f;
+  for (int64_t f = 0; f < 2048; ++f) worst = std::max(worst, std::fabs(t.at(5, f)));
+  CHECK(worst == 0.f);                                  // voice 1 at 0 V: voice 2's 5 V never reaches voice 1's port
+  CHECK(t.at(5, 2048) == doctest::Approx(1.0 / 48));    // voice 1's attack alone
+  CHECK(t.at(5, 4095) == doctest::Approx(0.5));         // both sustaining at 5 V: 5 V, not 10
 }

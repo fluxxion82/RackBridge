@@ -548,3 +548,95 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   CHECK(conflictZero == 30);   // two banks on out 6: neither drives it
   CHECK(r.leaseRevision(1) == 3);
 }
+
+TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO shape and trigger, gates, the Aux outputs") {
+  auto renderer = std::make_unique<Renderer>();
+  auto banks = std::make_unique<std::array<RouteBank, 2>>();
+  auto data = std::make_unique<std::array<std::array<float, kFrames>, kChans>>();
+  auto inputs = std::make_unique<std::array<std::array<float, kFrames>, 4>>();
+  std::array<float*, kChans> chans{};
+  for (int i = 0; i < kChans; ++i) chans[i] = (*data)[i].data();
+  Renderer& r = *renderer;
+  HardwareMap map;
+  for (int i = 0; i < 8; ++i) map.es8OutChannel[i] = 10 + i;
+  r.setSampleRate(48000.0);
+  r.setHardwareMap(map);
+  r.setLivenessFrames(12000);
+  // Bank 0: a Voice, two voices (gates on ES-8 out 3 and ES-5 gate 1, Aux on outs 5 and 6, pitch on outs 1 and 2), a
+  // Gate envelope onto every voice's Aux and a synced LFO onto the pitch; bank 1: a Mixer on outs 7, 8 with the rest.
+  RouteBank& v = (*banks)[0];
+  v.voices = 2;
+  v.voice[0].out = 0;
+  v.voice[0].gate = 2;
+  v.voice[0].aux = 4;
+  v.voice[1].out = 1;
+  v.voice[1].gate = 8;
+  v.voice[1].aux = 5;
+  v.mod.env[0].trigger = EnvTrigger::Gate;
+  v.mod.env[0].attackMs = 2.f;
+  v.mod.env[0].releaseMs = 20.f;
+  v.mod.env[0].curve = 0.7f;
+  v.mod.lfo[0].rateMode = LfoRateMode::Sync;
+  v.mod.lfo[0].resetOnNote = true;
+  auto add = [](RouteBank& b, uint16_t id, RouteDest d, uint8_t index, RouteSource source) {
+    Route x; x.id = id; x.dest = d; x.index = index; x.source = uint8_t(source); x.slewMs = 5.f; x.amount = 0.5f;
+    b.routes[size_t(b.count++)] = x;
+  };
+  add(v, 1, RouteDest::VoiceAux, 0, RouteSource::Env1);
+  add(v, 2, RouteDest::VoicePitch, 0, RouteSource::Lfo1);
+  add(v, 3, RouteDest::VoiceFine, 2, RouteSource::Env1);
+  RouteBank& m = (*banks)[1];
+  m.mixerOutputs = 0b1100'0000;
+  m.mod.lfo[1].shape = LfoShape::SmoothRandom;
+  m.mod.env[0].trigger = EnvTrigger::Input;
+  m.mod.env[0].input = 2;
+  m.mod.env[1].trigger = EnvTrigger::Grid;
+  m.mod.env[1].division = NoteDivision{DivisionBase::Sixteenth, DivisionKind::Triplet};
+  add(m, 1, RouteDest::Mixer, 7, RouteSource::Lfo1);
+  add(m, 2, RouteDest::Mixer, 7, RouteSource::Lfo2);
+  add(m, 3, RouteDest::Mixer, 8, RouteSource::Env1);
+  add(m, 4, RouteDest::Mixer, 8, RouteSource::Env2);
+  add(m, 5, RouteDest::Mixer, 8, RouteSource::In3);
+  REQUIRE(normaliseBank(v) == 0);
+  REQUIRE(normaliseBank(m) == 0);
+  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {PortKind::Es8Out, 1}; p.flags = kSetCvPitch;
+  Command q = p; q.port = {PortKind::Es8Out, 2};
+  Command g1; g1.type = CommandType::SetGate; g1.instanceId = 1; g1.port = {PortKind::Es8Out, 3};
+  Command g2 = g1; g2.port = {PortKind::Es5Gate, 1};
+
+  float sum = 0.f;
+  AllocationProbe probe;
+  {
+    for (int b = 0; b < kBuffers; ++b) {
+      const int64_t start = int64_t(b) * kFrames;
+      for (int i = 0; i < 4; ++i)
+        for (int f = 0; f < kFrames; ++f) (*inputs)[size_t(i)][size_t(f)] = float(3.0 * std::sin(0.0007 * double(start + f) * (i + 1)));
+      if (b == 0) { r.setRoutes(1, &v); r.setRoutes(2, &m); }
+      if (b % 40 == 20) {   // every shape and trigger in turn, republished in place (test only)
+        m.mod.lfo[0].shape = LfoShape((b / 40) % 7);
+        v.mod.lfo[0].rateMode = (b / 40) % 2 ? LfoRateMode::Free : LfoRateMode::Sync;
+        r.setRoutes(1, &v);
+        r.setRoutes(2, &m);
+      }
+      if (b == 150) { v.resetState = true; r.setRoutes(1, &v); v.resetState = false; }
+      if (b < 200 || b > 260) {   // the transports go quiet for a while: the liveness timeout stops them
+        Command t1 = transport(1, 0.25 * b, b % 100 < 80, 0); t1.dueSample = start;
+        Command t2 = t1; t2.instanceId = 2;
+        r.queueCommand(t1);
+        r.queueCommand(t2);
+      }
+      p.ppq = 60.0; p.value = linearPitch(p.ppq); p.dueSample = start; r.queueCommand(p);
+      q.ppq = 64.0; q.value = linearPitch(q.ppq); q.dueSample = start; r.queueCommand(q);
+      g1.value = b % 6 < 3 ? 1.f : 0.f; g1.flags = b % 12 == 1 ? kSetGateRetrigger : 0; g1.dueSample = start + 7; r.queueCommand(g1);
+      g2.value = b % 10 < 4 ? 1.f : 0.f; g2.dueSample = start + 100; r.queueCommand(g2);
+      RouteInputs in;
+      for (int i = 0; i < 4; ++i) in.volts[size_t(i)] = (*inputs)[size_t(i)].data();
+      in.valid = b % 13 == 7 ? uint8_t(0b1101) : uint8_t(0x0f);
+      in.held = b % 17 == 3 ? uint8_t(0b0010) : uint8_t(0);
+      r.render(start, kFrames, chans.data(), kChans, in);
+      for (int f = 0; f < kFrames; f += 32) sum += std::fabs(chans[14][f]) + std::fabs(chans[16][f]) + std::fabs(chans[17][f]);
+    }
+  }
+  CHECK(probe.count() == 0);
+  CHECK(sum > 0.f);
+}

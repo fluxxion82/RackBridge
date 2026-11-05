@@ -42,7 +42,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(l2.rateEnabled)
     XCTAssertFalse(l2.divisionEnabled)
     XCTAssertTrue(l2.resetOnNoteEnabled)
-    // The bars: LFO 1 bipolar at -2.5 V sits at a quarter, LFO 2 unipolar at 7.25 V; Env 1 at 6 V, Env 2 at 0 V.
+    // The bars: LFO 1 bipolar at -2.5 V sits at a quarter, LFO 2 unipolar at 7.25 V; Env 1 at 6 V, Env 2 at 9.25 V.
     XCTAssertEqual(l1.bar, ModulatorValueBar(volts: -2.5, low: -5, high: 5))
     XCTAssertEqual(l1.bar.fraction, 0.25)
     XCTAssertEqual(l1.bar.zero, 0.5)
@@ -51,7 +51,7 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(l2.bar.zero, 0)
     let e1 = m.envs[0], e2 = m.envs[1]
     XCTAssertEqual(e1.bar.fraction, 0.6)
-    XCTAssertEqual(e2.bar.text, "0.00 V")
+    XCTAssertEqual(e2.bar.text, "+9.25 V")
     XCTAssertTrue(e1.sustainEnabled, "a Gate envelope holds")
     XCTAssertTrue(e1.releaseEnabled)
     XCTAssertEqual(e1.extra, .none)

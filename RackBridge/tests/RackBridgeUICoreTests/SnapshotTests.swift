@@ -542,8 +542,12 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(v.routes.filter { $0.dest == "aux" }.map(\.index), [0, 2, 1])
     XCTAssertEqual(v.routes[4].input, 1)
     XCTAssertEqual(v.routes[0].input, 0, "a generator source is no input")
-    XCTAssertEqual(m.mod.values, [-2.5, 7.25, 6, 0])
+    XCTAssertEqual(m.mod.values, [-2.5, 7.25, 6, 9.25])
     XCTAssertEqual(m.mod.routeClips, [8])
+    // In 1 read by route 5, in 2 by Env 2 (Input): both name "Lead", as the plug-in's readers list does.
+    XCTAssertEqual(m.inputs.meters.prefix(2).map(\.readers), [["Lead"], ["Lead"]])
+    XCTAssertEqual(m.inputs.meters.prefix(2).map(\.delivered), [true, true])
+    XCTAssertEqual(try Fixture.snapshot(Fixture.calibration).mod.values, [2.5, 2.5, 6.25, 6.25], "a running Voice has a bank")
     let r = try Fixture.snapshot(Fixture.running)
     XCTAssertNil(r.mod.values, "the Clock role has no bank")
     XCTAssertEqual(r.instance.voice.slots[1].auxPort, "es8.out6")

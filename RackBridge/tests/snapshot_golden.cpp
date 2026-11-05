@@ -289,6 +289,9 @@ SnapshotData voiceRunning()
   s.calibrations = {"VCO-6 green 2026-10-29"};
   s.calibration.inputs = inputDevices();
   s.calibration.holder = SnapshotData::Calibration::Holder{1, 1, "Bass"};   // this instance holds the run
+  // Schema 5: a running Voice has a route bank (PushRoutes publishes one with no routes), so the plug-in sends its four
+  // generators' values: the default LFOs (1 Hz sines) alike, the default Loop envelopes alike.
+  s.mod.values = std::array<double, 4>{{2.5, 2.5, 6.25, 6.25}};
   return s;
 }
 
@@ -470,9 +473,12 @@ SnapshotData modulators()
   v.routes[7].slewMs = 20.0;
   s.inputs.enabled = true;
   s.inputs.on = true;
+  // In 1 delivered and read by route 5 (Lead), as inputsRead names it; in 2 read by Env 2 (route 7 is off) at 2.75 V,
+  // above Env 2's 2.5 V threshold: the envelope is in its 30 s decay from 10 V towards its 7 V sustain.
+  s.inputs.meters[0] = {1.5, 1.25, false, true, false, {"Lead"}};
   s.inputs.meters[1] = {3.0, 2.75, false, true, true, {"Lead"}};
   s.inputs.trims[1] = SnapshotData::Inputs::Trim{10.31, 0.006, "es8.out2", "2026-11-03T10:00:00", {0.4, -0.2}};
-  s.mod.values = std::array<double, 4>{{-2.5, 7.25, 6.0, 0.0}};
+  s.mod.values = std::array<double, 4>{{-2.5, 7.25, 6.0, 9.25}};
   s.mod.routeClips = {8};
   return s;
 }

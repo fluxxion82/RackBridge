@@ -288,6 +288,10 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       }
       break;
     case CommandType::Transport: {
+      // M5: the instance's generators keep its transport whatever its role (design §6). Not counted in `accepted`, which
+      // stays the clock entry's (lateAnchors counts a clock's late anchors only).
+      if (RouteEntry* re = routeEntryOf(c.instanceId))
+        modTransportAccept(re->transport, TransportState{c.ppq, c.tempo, c.running != 0, c.dueSample, sampleRate_});
       ClockEntry* e = entryOf(c.instanceId);
       if (!e) { accepted = false; break; }   // no clock entry: ignored, not counted
       // Only an accepted transport refreshes the liveness window; a rejected one changes nothing. A stopped
@@ -423,6 +427,9 @@ void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOC
     if (!e) return;   // cannot happen: one entry per bridge slot, as the clocks
     *e = RouteEntry{};
     e->id = id;
+    resetModulators(*e);
+  } else if (bank->resetState) {
+    resetModulators(*e);   // a recall: the generators restart; the transport stays the instance's
   }
   stateScratch_ = e->state;
   keyScratch_ = e->key;
@@ -438,6 +445,35 @@ void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOC
       if (keyScratch_[size_t(j)] == k) { e->state[size_t(i)] = stateScratch_[size_t(j)]; break; }
   }
   e->bank = bank;
+}
+
+void Renderer::resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING {
+  for (int n = 0; n < kLfos; ++n) resetLfo(e.lfo[size_t(n)], lfoSeed(e.id, n));
+  for (auto& copies : e.env) copies.fill(EnvState{});
+  e.lfoVolts.fill(0.0);
+  for (auto& v : e.envVolts) v.fill(0.0);
+}
+
+void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING {
+  for (RouteEntry& e : routes_) {
+    if (e.id == 0 || !e.bank) continue;
+    const RouteBank& b = *e.bank;
+    if (e.transport.live && s - e.transport.lastSample > livenessFrames_) modTransportStop(e.transport);   // M1's liveness rule
+    const ModClock c = modClockAt(e.transport, s, sampleRate_);
+    for (int n = 0; n < kLfos; ++n) e.lfoVolts[size_t(n)] = stepLfo(e.lfo[size_t(n)], b.mod.lfo[size_t(n)], c, false);
+    for (int n = 0; n < kEnvelopes; ++n) {
+      const EnvSettings& es = b.mod.env[size_t(n)];
+      EnvInputs ei;
+      if (es.trigger == EnvTrigger::Input) {
+        const int i = es.input - 1;
+        const bool delivered = i >= 0 && i < kEs8Inputs && (in.valid & (1u << i)) && in.volts[size_t(i)] != nullptr &&
+                               !(in.held & (1u << i));
+        ei.inputValid = delivered;
+        ei.inputVolts = delivered ? double(in.volts[size_t(i)][f]) : 0.0;   // a non-finite sample reads low (stepEnv)
+      }
+      e.envVolts[size_t(n)][0] = stepEnv(e.env[size_t(n)][0], es, c, ei);
+    }
+  }
 }
 
 void Renderer::holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING {
@@ -545,11 +581,22 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
     const int n = std::min(std::max(b.count, 0), kRouteBankCapacity);
     for (int i = 0; i < n; ++i) {
       const Route& r = b.routes[size_t(i)];
-      const int src = r.source - 1;
-      const bool valid = src >= 0 && src < kEs8Inputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
-      const double sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
+      bool valid = false, inputHeld = false;
+      double sample = 0.0;
+      if (isInputSource(r.source)) {
+        const int src = r.source - 1;
+        valid = (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
+        sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
+        inputHeld = (in.held & (1u << src)) != 0;
+      } else if (const int n = lfoOfSource(r.source); n >= 0) {   // M5: a generator is always delivered
+        valid = true;
+        sample = e.lfoVolts[size_t(n)];
+      } else if (const int m = envOfSource(r.source); m >= 0) {
+        valid = true;
+        sample = e.envVolts[size_t(m)][0];
+      }
       const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum (rev3 M3)
-      const bool sound = r.on && !e.held && valid && !(in.held & (1u << src));
+      const bool sound = r.on && !e.held && valid && !inputHeld;
       const double c = stepRoute(e.state[size_t(i)], r, routeUnit(r.dest, r.mode), valid, volts, routeSlew_[size_t(k)][size_t(i)],
                                  fadeStep_, sound);
       const uint8_t outs = routeOuts_[size_t(k)][size_t(i)];
@@ -718,6 +765,7 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
       if ((e.portFlags & 4) && o.reset != e.last.reset) setClockGate(e, e.resetPort, o.reset);
       e.last = o;   // the entry owns the gates it drives: dropClockPorts() lowers only those still its own
     }
+    stepModulators(s, f, inputs);   // M5: the generators, after the frame's commands (a Transport, a gate) and before the routes
     stepRoutes(f, inputs);
     writeFrame(f, chans, nChans);
   }

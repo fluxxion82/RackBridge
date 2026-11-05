@@ -88,6 +88,15 @@ struct RouteInputs {
 // starts at 0). A clamp in the algebra with a nonzero sum sets the output's bit in outputClips() and, in routeClips()
 // of the bank's instance, the bits of the routes that added something to that output in that frame (per render, the io
 // core accumulates them).
+//
+// Generators (M5, design §6, §7; modulators.h). Every instance with a bank has its two LFOs and two envelopes here,
+// stepped once per frame before the routes, from the bank's settings: a route whose source is a generator reads its
+// volts (always delivered: it fades only for being off or held). Each route entry keeps its instance's transport: every
+// Transport of the instance (the producer sends one per host block, whatever the role) is applied to it at its due
+// sample, as to a clock entry, and a running one that no Transport refreshes for livenessFrames is stopped (M1's rule).
+// A bank swap keeps the generators' state (an edit keeps phase and stage); a bank with resetState (a recall) restarts
+// them (phase 0, the seed, envelopes idle), and so does a new entry (a first bank, a device restart). An Input envelope
+// reads its ES-8 input's trimmed volts; an input that is not delivered, or that a trim run holds, reads low.
 class Renderer {
 public:
   static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
@@ -116,7 +125,7 @@ public:
   // a Silence (the io thread applies it at the drain, through silenceInstance) and a SetRoutes (through setRoutes).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
-  void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock entry
+  void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
   // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
   // its CV levels hold (a slew in flight freezes where it is), its clock entry (ports, config) stays, and it keeps
   // owning its ports. IoCore calls it every cycle for a suspended slot, next to holdTransports(): an export never
@@ -130,10 +139,11 @@ public:
   // M4: the same, with this cycle's ES-8 inputs (the overload above renders with none delivered).
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING;
   // M4, io thread. The instance's routes from now on: the bank is read until it is replaced, the instance is dropped or
-  // the renderer is reset, so the caller keeps it unchanged until then. Null removes them. A route keeps its state
-  // (slew, quantizer, fade) across banks while its id, source, destination, index and mode stay the same and the new
-  // bank does not ask resetState; any other route starts afresh at its first valid sample and fades in. One entry per
-  // instance, like the clocks (kMaxClocks).
+  // the renderer is reset, so the caller keeps it unchanged until then. Null removes them (and the generators). A route
+  // keeps its state (slew, quantizer, fade) across banks while its id, source, destination, index and mode stay the same
+  // and the new bank does not ask resetState; any other route starts afresh at its first valid sample and fades in. M5:
+  // the generators keep their state across banks unless the new bank asks resetState. One entry per instance, like the
+  // clocks (kMaxClocks).
   void setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOCKING;
   void holdRoutes(uint32_t id, bool held) noexcept RB_NONBLOCKING;   // the io core, every cycle: the slot's suspension
   uint32_t routeClips(uint32_t id) const noexcept RB_NONBLOCKING;    // the last render's: bit i = the bank's route i
@@ -220,6 +230,12 @@ private:
     uint32_t clips{0};                                         // this render's
     std::array<RouteState, kRouteBankCapacity> state{};
     std::array<uint64_t, kRouteBankCapacity> key{};            // the route each state belongs to (routeKey())
+    // M5: the instance's transport and generators, and the generators' volts this frame (stepModulators()).
+    ModTransport transport{};
+    std::array<LfoState, kLfos> lfo{};
+    std::array<std::array<EnvState, kRouteVoices>, kEnvelopes> env{};      // [n][0]: the shared copy
+    std::array<double, kLfos> lfoVolts{};
+    std::array<std::array<double, kRouteVoices>, kEnvelopes> envVolts{};
   };
   enum class Bind : uint8_t { None = 0, Pitch, Cv, Mixer };
   // slot: the voice or CV slot (0-based). stale: the bank was built under an older grant of the lease that still holds
@@ -230,6 +246,8 @@ private:
   void bindRoutes() noexcept RB_NONBLOCKING;                   // once per render: bindings_, the routes' outputs and steps
   void tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflicts) noexcept RB_NONBLOCKING;
   void stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // every route one frame; sums_ per output
+  void resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING;           // M5: generators restarted (phase 0, seeds, idle)
+  void stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // M5: every bank's generators one frame
   float routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING;   // a bound output through the algebra
   std::array<RouteEntry, kMaxClocks> routes_{};
   std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)

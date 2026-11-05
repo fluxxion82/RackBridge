@@ -80,11 +80,12 @@ void normaliseMod(ModSettings& m) noexcept RB_NONBLOCKING;
 // The instance's transport as its generators see it (design §6): the anchor of its latest accepted Transport command
 // (song position and tempo at a device sample, as the Clock role's ClockGenerator keeps it), and what the previous frame
 // saw. The Renderer keeps one per route entry, applies every Transport of the instance to it at its due sample and
-// stops it when the liveness window times out (no Transport for livenessFrames: treated as stopped).
+// holds it when the liveness window times out (no Transport for livenessFrames: modTransportHold, stopped at the last
+// numbers, but Live did not stop, so the next running Transport is not a start).
 struct ModTransport {
   TransportState t{};        // t.sampleRate is unused: modClockAt() takes the device rate
   bool have{false};          // a Transport was accepted
-  bool live{false};          // the last accepted one was running and the liveness window has not timed out
+  bool live{false};          // the last accepted one was running and the liveness window has not timed out (then held)
   int64_t lastSample{0};     // its due sample
   bool wasRunning{false};    // the previous frame's view
   double lastBeat{0.0};
@@ -95,10 +96,11 @@ struct ModTransport {
 // [kMinTempo, kMaxTempo], non-finite ppq or |ppq| > 1e12, |atSample| > kMaxSampleMagnitude); a stopped one is always
 // accepted and keeps the previous numbers where its own are out of domain.
 bool modTransportAccept(ModTransport& m, const TransportState& t) noexcept RB_NONBLOCKING;
-void modTransportStop(ModTransport& m) noexcept RB_NONBLOCKING;   // the liveness timeout: stopped at the last numbers
-// The io core's stop for a suspended slot, or a running Transport stopped while pending (kTransportHold): stopped at the
-// last numbers as modTransportStop, but Live did not stop: if it was running, the first running Transport accepted
-// after it is not a start (no resetOnTransport), and a host's stopped one after it ends the hold (a later start is one).
+void modTransportStop(ModTransport& m) noexcept RB_NONBLOCKING;   // stopped at the last numbers (modTransportHold's stop)
+// The liveness timeout (design §13, Phase B), the io core's stop for a suspended slot, or a running Transport stopped
+// while pending (kTransportHold): stopped at the last numbers as modTransportStop, but Live did not stop: if it was
+// running, the first running Transport accepted after it is not a start (no resetOnTransport), and a host's stopped one
+// after it ends the hold (a later start is one).
 void modTransportHold(ModTransport& m) noexcept RB_NONBLOCKING;
 
 // One frame of the transport, for every generator of the instance.
@@ -120,6 +122,7 @@ struct LfoState {
   int64_t cycle{0};          // the cycle the random values belong to: wraps plus the phase offset's carry
   uint64_t rng{0};           // random and smooth random: splitmix64 state
   double from{0.0}, to{0.0}; // random: the cycle's value is `to`; smooth random goes from `from` to `to` over the cycle (-1..1)
+  double start{0.0};         // smooth random: the output phase its glide began at (0, or where a reset fell in the cycle)
   bool primed{false};        // the random values are drawn at the first frame
 };
 // The seed of an instance's LFO: fixed per instance id and LFO index, so a test repeats it (design §4).
@@ -129,8 +132,9 @@ void resetLfo(LfoState& s, uint64_t seed) noexcept RB_NONBLOCKING;   // phase 0,
 double lfoWave(const LfoState& s, const LfoSettings& l, double y) noexcept RB_NONBLOCKING;
 // One frame: the phase at this frame (a reset first: noteOn with resetOnNote, the transport's start with
 // resetOnTransport, both to phase 0 and a new cycle, so random draws a new value and smooth random glides to one from
-// the level it had; synced while running: beat / division, except that a step back across a cycle's start smaller than
-// one frame's worth of beats, reporting jitter, holds the cycle at its start), the value in volts, then the phase moved
+// the level it had, over what is left of the cycle after the offset; synced while running: beat / division, except that
+// a step back across a cycle's start (the offset included) smaller than one frame's worth of beats, reporting jitter,
+// holds the cycle at its start), the value in volts, then the phase moved
 // on one frame (free: rateHz / rate; synced while stopped: the last tempo's beats / division). Settings may change
 // between frames: the phase carries on (design §4: an edit never resets it).
 double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn) noexcept RB_NONBLOCKING;
@@ -144,8 +148,8 @@ struct EnvState {
   EnvStage stage{EnvStage::Idle};
   double releaseStep{0.0};   // per frame, fixed when the release began: a release takes releaseMs from any level
   double settleStep{0.0};    // Decay towards the sustain level from either side, per frame, fixed when it began (a high
-                             // trigger's takeover, a sustain edit above the level): decayMs from any level; 0: the
-                             // decay's own rate, (1 - sustain position) / decay frames
+                             // trigger's takeover, a sustain edit while sustaining or above a decaying level): decayMs
+                             // from any level; 0: the decay's own rate, (1 - sustain position) / decay frames
   bool high{false};          // Gate, Input: the trigger's level at the previous frame (Input with its hysteresis)
   int64_t grid{0};           // Grid: the last grid point (floor(beat / division)) seen
   bool gridPrimed{false};
@@ -181,8 +185,9 @@ double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING;   // the
 // point). A start restarts the attack from the current level (no jump to 0). Then one frame of the stage: the attack
 // rises at 1 / (attackMs x rate / 1000) per frame to u = 1 (from 0 it takes attackMs), the decay falls in decayMs to
 // the sustain level (Gate, Input) or to 0 (Loop, Grid: Loop then attacks again, Grid idles), and below the sustain
-// level (a sustain edit upwards) rises to it in decayMs, the sustain holds (following an edit of the level), the
-// release falls in releaseMs from wherever it began. Returns the volts.
+// level (a sustain edit upwards) rises to it in decayMs, the sustain holds (an edit of the level moves to the new one
+// in decayMs from the held level, up or down, without a retrigger; a curve edit keeps the held level), the release falls
+// in releaseMs from wherever it began. Returns the volts.
 double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvInputs& in) noexcept RB_NONBLOCKING;
 
 }  // namespace rackbridge

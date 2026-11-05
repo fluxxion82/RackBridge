@@ -121,7 +121,9 @@ void resetLfo(LfoState& s, uint64_t seed) noexcept RB_NONBLOCKING {
 
 namespace {
 double smoothAt(const LfoState& s, double y) noexcept RB_NONBLOCKING {
-  return s.from + (s.to - s.from) * (1.0 - std::cos(kPi * y)) * 0.5;
+  // The glide's progress from where it began (a reset part way through the cycle) to the cycle's end.
+  const double x = s.start < 1.0 ? clampTo((y - s.start) / (1.0 - s.start), 0.0, 1.0) : 1.0;
+  return s.from + (s.to - s.from) * (1.0 - std::cos(kPi * x)) * 0.5;
 }
 }  // namespace
 
@@ -143,19 +145,25 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
   const double div = divisionBeats(l.division);
   const double off = double(l.phaseDeg) / 360.0;
   const double offset = off >= 1.0 ? 0.0 : off;
-  bool reset = false;
+  bool reset = false, hold = false;
   double glideFrom = 0.0;
   if (synced && c.running) {
     const double total = c.beat / div;
     const double whole = std::floor(total);
-    if (whole < double(s.wraps) && !c.started && !c.jumped && double(s.wraps) * div - c.beat < c.beatsPerFrame) {
-      // A step back across the cycle's start smaller than one frame's worth of beats (a re-anchor's jitter, Grid's
-      // rule, decision 8): the cycle stays at its start, so random draws no value for it twice.
-      s.p = 0.0;
+    double p = total - whole;
+    if (p >= 1.0) p = 0.0;   // rounding at the top edge
+    // The cycle of the output phase (offset included), counted as below.
+    const int64_t effCycle = int64_t(whole) + (p + offset >= 1.0 ? 1 : 0);
+    if (s.primed && effCycle < s.cycle && !c.started && !c.jumped &&
+        (double(s.cycle) - offset) * div - c.beat < c.beatsPerFrame) {
+      // A step back across the (offset) cycle's start smaller than one frame's worth of beats (a re-anchor's jitter,
+      // Grid's rule, decision 8): the cycle stays at its start, so random draws no value for it twice.
+      hold = true;
+      s.wraps = offset > 0.0 ? s.cycle - 1 : s.cycle;
+      s.p = offset > 0.0 ? 1.0 - offset : 0.0;
     } else {
       s.wraps = int64_t(whole);
-      s.p = total - whole;
-      if (s.p >= 1.0) s.p = 0.0;   // rounding at the top edge
+      s.p = p;
     }
   } else if ((noteOn && l.resetOnNote) || (c.started && l.resetOnTransport)) {
     // A reset starts a new cycle (decision 4: a new random value at each cycle's start); smooth random glides to it
@@ -170,16 +178,19 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
   double y = s.p + offset;
   const int64_t carry = y >= 1.0 ? 1 : 0;
   y -= double(carry);
-  const int64_t cycle = s.wraps + carry;
+  const int64_t cycle = hold ? s.cycle : s.wraps + carry;
+  if (hold) y = 0.0;   // at the held cycle's start exactly (p + offset may round below 1)
   if (!s.primed) {
     s.from = uniform(s.rng);
     s.to = uniform(s.rng);
     s.cycle = cycle;
+    s.start = 0.0;
     s.primed = true;
   } else if (reset || cycle != s.cycle) {   // a new cycle (or a jump to another one): the next random value
     s.from = reset ? glideFrom : s.to;
     s.to = uniform(s.rng);
     s.cycle = cycle;
+    s.start = reset ? y : 0.0;   // a reset glides from here over what is left of the cycle: never a step
   }
   const double w = lfoWave(s, l, y);
   const double volts = l.polarity == LfoPolarity::Unipolar ? 5.0 * w + 5.0 : 5.0 * w;
@@ -281,14 +292,23 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
     s.releaseStep = s.u / stageFrames(e.releaseMs, c.sampleRate);
     s.settleStep = 0.0;
   }
+  const double decayFrames = stageFrames(e.decayMs, c.sampleRate);
   if (sustains && (!s.haveEnd || s.endSustainPct != e.sustainPct || s.endCurve != e.curve)) {   // an edit, or the first frame
+    const bool levelEdit = s.haveEnd && s.endSustainPct != e.sustainPct;
+    const float held = s.endSustainPct;
     s.end = envCurveInverse(double(e.sustainPct) / 100.0, double(e.curve));
     s.endSustainPct = e.sustainPct;
     s.endCurve = e.curve;
     s.haveEnd = true;
+    if (levelEdit && s.stage == EnvStage::Sustain) {
+      // A sustain edit while sustaining: from the level it held (in the current curve) to the new one in decayMs, as a
+      // takeover does; no retrigger. A curve edit alone keeps the held level (u moves to the new curve's position).
+      s.u = envCurveInverse(double(held) / 100.0, double(e.curve));
+      s.stage = EnvStage::Decay;
+      s.settleStep = std::fabs(s.u - s.end) / decayFrames;
+    }
   }
   const double end = sustains ? s.end : 0.0;
-  const double decayFrames = stageFrames(e.decayMs, c.sampleRate);
   if (settle && (s.stage == EnvStage::Decay || s.stage == EnvStage::Release || s.stage == EnvStage::Idle)) {
     // A high trigger's takeover: from the current level to the sustain level in decayMs, from above or below; never a
     // jump and never a synthesised attack.

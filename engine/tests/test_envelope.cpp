@@ -211,10 +211,11 @@ TEST_CASE("envelope: edits keep the stage and the level; a trigger change takes 
   CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(5.0 + 10.0 / 960));
   for (int f = 0; f < 5000; ++f) v = stepEnv(s, e, c, gate(true));
   CHECK(v == doctest::Approx(5.0));
-  e.sustainPct = 30.f;   // the held level follows
+  e.sustainPct = 30.f;   // the held level follows, over the decay time (960 frames)
+  for (int f = 0; f < 959; ++f) stepEnv(s, e, c, gate(true));
   CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(3.0));
   CHECK(s.stage == EnvStage::Sustain);
-  e.curve = 0.5f;   // so does a curve edit (the cached sustain position follows sustain and curve)
+  e.curve = 0.5f;   // a curve edit keeps the held level (the cached sustain position follows sustain and curve)
   CHECK(stepEnv(s, e, c, gate(true)) == doctest::Approx(3.0));
   e.trigger = EnvTrigger::Loop;   // a held level under Loop decays to 0 V and the loop starts
   stepEnv(s, e, c, gate(true));
@@ -553,4 +554,32 @@ TEST_CASE("envelope: a takeover by a high trigger during a release or from idle 
   EnvSettings l = g;
   l.trigger = EnvTrigger::Loop;
   CHECK(stepEnv(s, l, c, input(2.0)) == doctest::Approx(10.0 * (u100 - 1.0 / 480)));
+}
+
+TEST_CASE("envelope: a sustain edit while sustaining moves to the new level over the decay time, without a retrigger") {
+  // Gate held, 10 ms attack, 20 ms decay (960 frames), sustain 50 %: down to 30 % and up to 80 %.
+  for (float to : {30.f, 80.f}) {
+    CAPTURE(to);
+    EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
+    EnvState s;
+    ModClock c;
+    c.sampleRate = kRate;
+    for (int f = 0; f < 3000; ++f) stepEnv(s, e, c, gate(true));
+    REQUIRE(s.stage == EnvStage::Sustain);
+    e.sustainPct = to;
+    const double step = (5.0 - 0.1 * double(to)) / 960;
+    std::vector<double> v;
+    bool attacked = false;
+    for (int f = 0; f < 2000; ++f) {
+      v.push_back(stepEnv(s, e, c, gate(true)));
+      attacked = attacked || s.stage == EnvStage::Attack;
+    }
+    CHECK_FALSE(attacked);
+    CHECK(v[0] == doctest::Approx(5.0 - step));
+    CHECK(maxStep(v, 5.0) <= std::fabs(step) + 1e-9);
+    CHECK(v[958] != doctest::Approx(0.1 * double(to)));
+    CHECK(v[959] == doctest::Approx(0.1 * double(to)));
+    CHECK(v[1999] == doctest::Approx(0.1 * double(to)));
+    CHECK(s.stage == EnvStage::Sustain);
+  }
 }

@@ -357,3 +357,56 @@ TEST_CASE("modulators: a reset starts a new random cycle: random draws a value, 
   CHECK(maxStep <= 5.0 * 3.1416 / 65536);
   CHECK(v[20000 + 65536] == doctest::Approx(5.0 * s.from).epsilon(1e-12));   // the new cycle ended on its own value
 }
+
+TEST_CASE("modulators: a smooth random reset never steps, whatever the phase offset") {
+  // A 512-frame cycle; notes at 1000, 1300 and 2050. After a reset the glide runs from the level it had to a new value
+  // over what is left of the cycle ((1 - offset) x 512 frames): a cosine across at most 10 V over that, never a step.
+  for (float deg : {0.f, 90.f, 180.f, 270.f}) {
+    CAPTURE(deg);
+    LfoSettings sm = lfo(LfoShape::SmoothRandom);
+    sm.resetOnNote = true;
+    sm.phaseDeg = deg;
+    LfoState s;
+    resetLfo(s, lfoSeed(4, 1));
+    std::vector<double> v;
+    for (int f = 0; f < 4096; ++f) v.push_back(stepLfo(s, sm, freeClock(), f == 1000 || f == 1300 || f == 2050));
+    double maxStep = 0.0;
+    for (size_t f = 1; f < v.size(); ++f) maxStep = std::max(maxStep, std::fabs(v[f] - v[f - 1]));
+    const double left = (1.0 - double(deg) / 360.0) * 512.0;
+    CHECK(maxStep <= 5.0 * 3.1416 / left);
+    CHECK(std::fabs(v[1000] - v[999]) <= 5.0 * 3.1416 / left);   // the reset itself
+  }
+}
+
+TEST_CASE("modulators: synced random jitter is judged at the offset cycle's start") {
+  // Quarters at 120 BPM from beat 0 with a phase offset: the random cycle starts where beat + offset crosses a whole
+  // quarter (90 degrees: beat 0.75, frame 18000; 180: 0.5, 12000; 270: 0.25, 6000). A re-anchor a frame later puts the
+  // song half a frame behind that start: no new value for it; the next start comes 1.5 frames late, as the song is.
+  const double bpf = 120.0 / (60.0 * kRate);
+  for (float deg : {90.f, 180.f, 270.f}) {
+    CAPTURE(deg);
+    const double startBeat = 1.0 - double(deg) / 360.0;
+    const int64_t startFrame = int64_t(startBeat * 24000.0);
+    for (LfoShape shape : {LfoShape::Random, LfoShape::SmoothRandom}) {
+      LfoSettings l = lfo(shape);
+      l.rateMode = LfoRateMode::Sync;
+      l.phaseDeg = deg;
+      ModTransport m;
+      LfoState s;
+      resetLfo(s, lfoSeed(1, 0));
+      REQUIRE(modTransportAccept(m, transport(0.0, 120.0, true, 0)));
+      std::vector<double> v;
+      for (int64_t f = 0; f < 50000; ++f) {
+        if (f == startFrame + 1) REQUIRE(modTransportAccept(m, transport(startBeat - 0.5 * bpf, 120.0, true, startFrame + 1)));
+        v.push_back(stepLfo(s, l, modClockAt(m, f, kRate), false));
+      }
+      if (shape == LfoShape::Random) {
+        CHECK(changesAt(v) == std::vector<size_t>{size_t(startFrame), size_t(startFrame + 24002)});
+      } else {
+        double maxStep = 0.0;
+        for (size_t f = 1; f < v.size(); ++f) maxStep = std::max(maxStep, std::fabs(v[f] - v[f - 1]));
+        CHECK(maxStep <= 5.0 * 3.1416 / 24000);
+      }
+    }
+  }
+}

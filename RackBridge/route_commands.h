@@ -3,7 +3,9 @@
 // M4's plug-in side, its pure parts (design §3, §4, §7, §8): the route commands' payloads and their rules against the
 // instance state, the route bank main publishes (built from the settings the render thread holds), the inputs'
 // enable decision (the microphone included), the process-wide list of which instances read which input, the clip
-// lights' hold, and the input trim run's refusals and stored record. RackBridge.mm (main thread; the readers list
+// lights' hold, and the input trim run's refusals and stored record. M5 (its design §4, §5, §7, §8): the generator
+// sources and the Voice aux destination in the route commands, setModulator, and the generators, gates and Aux ports
+// in the bank. RackBridge.mm (main thread; the readers list
 // from any instance's main) calls them from HandleCommand, OnIdle, PushRoutes and BuildSnapshot;
 // tests/route_commands_test.cpp tests them with plain clang++ (tests/run_route_commands.sh, part of check.sh --plugin):
 // the commands arrive through OnMessage, which no automated host reaches (M2 errata, Task 16).
@@ -15,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <ctime>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -27,6 +30,7 @@
 #include "rackbridge/bridge/role_settings.h"
 #include "rackbridge/config.h"
 #include "rackbridge/input_trim.h"
+#include "rackbridge/modulators.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/routes.h"
 
@@ -47,8 +51,8 @@ inline constexpr const char* kSaveFailed = "saveFailed";         // Bridge::save
 // optional (only what changes).
 struct RouteFields
 {
-  std::optional<int> source;          // ES-8 input 1..4
-  std::optional<RouteDest> dest;      // "pitch", "fine", "cvLevel", "mixer"
+  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8)
+  std::optional<RouteDest> dest;      // "pitch", "fine", "aux" (M5), "cvLevel", "mixer"
   std::optional<int> index;           // voice 0..4 (0 = all), CV slot 1..8, ES-8 out 1..8
   std::optional<PitchMode> mode;      // "calibrated", "raw"
   std::optional<bool> quantize, on;
@@ -63,10 +67,10 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
   const std::string p = std::string(cmd) + ": ";
   if (j.contains("source"))
   {
-    f.source = cal::integerIn(j["source"], 1, kEs8Inputs);
+    f.source = cal::integerIn(j["source"], 1, kRouteSources);
     if (!f.source)
     {
-      error = p + "\"source\" must be an integer 1-4";
+      error = p + "\"source\" must be an integer 1-8";
       return false;
     }
   }
@@ -76,7 +80,7 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
       f.dest = routeDestFromName(j["dest"].get<std::string>());
     if (!f.dest)
     {
-      error = p + "\"dest\" must be \"pitch\", \"fine\", \"cvLevel\" or \"mixer\"";
+      error = p + "\"dest\" must be \"pitch\", \"fine\", \"aux\", \"cvLevel\" or \"mixer\"";
       return false;
     }
   }
@@ -126,7 +130,7 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
 
 }  // namespace detail
 
-// addRoute {source: 1-4, dest, index, mode?, quantize?, on?, amount?, offset?, slewMs?}
+// addRoute {source: 1-8, dest, index, mode?, quantize?, on?, amount?, offset?, slewMs?}
 inline std::optional<RouteFields> parseAddRoute(const nlohmann::json& j, std::string& error)
 {
   RouteFields f;
@@ -252,16 +256,27 @@ inline void apply(Route& r, const RouteFields& f)
   if (f.slewMs) r.slewMs = routeFloat(*f.slewMs, kMaxRouteSlewMs);
 }
 
+// "a pitch route", "an aux route".
+inline std::string routeNoun(RouteDest d)
+{
+  const std::string name = routeDestName(d);
+  return (name.front() == 'a' ? "an " : "a ") + name + " route";
+}
+
 // "" when `r` (normalised in place) may stand in the role's list in place of the route with id `replacing` (0: a new
-// route), else why not.
+// route), else why not. M5: a Voice's destinations are all per voice (pitch, fine, aux), so a Gate envelope's per-voice
+// copies always have a voice to give (part 1 decision 12); outside a Voice a Gate envelope reads 0 V, and only a
+// hand-edited state can hold one (setModulator refuses it), so a route that would read it is refused.
 inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing)
 {
   if (s.role == Role::Clock)
     return "the Clock role has no routes";
   if (!routeDestAllowed(s.role, r.dest))
-    return std::string("a ") + routeDestName(r.dest) + " route does not belong to the " + roleName(s.role) + " role";
+    return routeNoun(r.dest) + " does not belong to the " + roleName(s.role) + " role";
   if (!normaliseRoute(r))
-    return "index " + std::to_string(r.index) + " is out of range for a " + routeDestName(r.dest) + " route";
+    return "index " + std::to_string(r.index) + " is out of range for " + routeNoun(r.dest);
+  if (const int e = envOfSource(r.source); e >= 0 && s.role != Role::Voice && roleMod(s).env[size_t(e)].trigger == EnvTrigger::Gate)
+    return "Env " + std::to_string(e + 1) + " is a Gate envelope: only a Voice instance has gates";
   const std::vector<Route>& list = roleRoutes(s);
   if (r.dest == RouteDest::Mixer)
   {
@@ -342,29 +357,246 @@ inline int setMixerOutput(InstanceState& s, int out, bool on)
 }
 
 // The ES-8 inputs the active role's routes that are on read: bit i = input i+1. Design §4: the first one asks for the
-// inputs; the readers list shows it.
+// inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
+// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow.
 inline uint8_t inputsRead(const InstanceState& s)
 {
-  uint8_t mask = 0;
-  for (const Route& r : roleRoutes(s))
-    if (r.on && r.source >= 1 && r.source <= kEs8Inputs)
-      mask = uint8_t(mask | (1u << (r.source - 1)));
-  return mask;
+  return inputsReadBy(roleRoutes(s), roleMod(s));
+}
+
+// ---- the modulators (M5 design §4, §5, §8; main, under mStateMutex) ------------------------------------------
+
+// setModulator's LFO fields, each optional (only what changes); the numbers already clamped to their ranges (in double:
+// a finite 1e300 lands on the bound, never on the float's inf and from there on the default).
+struct LfoFields
+{
+  std::optional<LfoShape> shape;
+  std::optional<LfoRateMode> rateMode;
+  std::optional<double> rateHz;                 // kLfoMinHz..kLfoMaxHz
+  std::optional<DivisionBase> division;
+  std::optional<DivisionKind> divisionKind;
+  std::optional<double> phase;                  // degrees 0..360
+  std::optional<LfoPolarity> polarity;
+  std::optional<double> width;                  // percent kLfoMinWidth..kLfoMaxWidth
+  std::optional<bool> resetOnTransport, resetOnNote;
+};
+struct EnvFields
+{
+  std::optional<EnvTrigger> trigger;
+  std::optional<double> attackMs, decayMs, releaseMs;   // kEnvMinMs..kEnvMaxMs
+  std::optional<double> sustain;                         // percent 0..100
+  std::optional<double> curve;                           // -1..+1
+  std::optional<int> input;                              // ES-8 in 1..4
+  std::optional<double> thresholdV;                      // +-kEnvMaxThresholdV
+  std::optional<DivisionBase> division;
+  std::optional<DivisionKind> divisionKind;
+  std::optional<bool> resetOnTransport;
+};
+struct ModulatorArgs
+{
+  bool env{false};   // kind "env" (else "lfo")
+  int index{1};      // 1..2
+  LfoFields lfo;     // kind "lfo"
+  EnvFields envelope;   // kind "env"
+};
+
+namespace detail {
+
+// A key of `j` read into `out` by `fromName` (config.h's *FromName); false and `error` for anything but one of the
+// names, which the text lists in order.
+template <class E, class FromName>
+inline bool readName(const nlohmann::json& j, const char* key, FromName fromName, std::initializer_list<const char*> names,
+                     std::optional<E>& out, std::string& error)
+{
+  if (!j.contains(key))
+    return true;
+  if (j[key].is_string())
+    out = fromName(j[key].get<std::string>());
+  if (out)
+    return true;
+  std::string list;
+  size_t i = 0;
+  for (const char* n : names)
+  {
+    list += std::string(i == 0 ? "" : (i + 1 == names.size() ? " or " : ", ")) + "\"" + n + "\"";
+    ++i;
+  }
+  error = std::string("setModulator: \"") + key + "\" must be " + list;
+  return false;
+}
+// A finite number clamped to [lo, hi] in double.
+inline bool readClamped(const nlohmann::json& j, const char* key, double lo, double hi, std::optional<double>& out,
+                        std::string& error)
+{
+  if (!j.contains(key))
+    return true;
+  const std::optional<double> v = cal::finiteNumber(j, key);
+  if (!v)
+  {
+    error = std::string("setModulator: \"") + key + "\" must be a finite number";
+    return false;
+  }
+  out = std::clamp(*v, lo, hi);
+  return true;
+}
+inline bool readFlag(const nlohmann::json& j, const char* key, std::optional<bool>& out, std::string& error)
+{
+  if (!j.contains(key))
+    return true;
+  if (!j[key].is_boolean())
+  {
+    error = std::string("setModulator: \"") + key + "\" must be a boolean";
+    return false;
+  }
+  out = j[key].get<bool>();
+  return true;
+}
+inline bool readDivision(const nlohmann::json& j, std::optional<DivisionBase>& base, std::optional<DivisionKind>& kind,
+                         std::string& error)
+{
+  return readName(j, "division", divisionBaseFromName, {"8bars", "4bars", "2bars", "1bar", "1/2", "1/4", "1/8", "1/16", "1/32"},
+                  base, error) &&
+         readName(j, "divisionKind", divisionKindFromName, {"straight", "dotted", "triplet"}, kind, error);
+}
+
+}  // namespace detail
+
+// setModulator {kind: "lfo"|"env", index: 1-2, and at least one of the kind's settings, named as the saved state names
+// them (config.cpp modJson): LFO shape, rateMode, rateHz, division, divisionKind, phase, polarity, width,
+// resetOnTransport, resetOnNote; envelope trigger, attackMs, decayMs, releaseMs, sustain, curve, input, thresholdV,
+// division, divisionKind, resetOnTransport}. Numbers are clamped to their ranges, not refused; other keys are ignored.
+inline std::optional<ModulatorArgs> parseSetModulator(const nlohmann::json& j, std::string& error)
+{
+  ModulatorArgs a;
+  const std::string kind = j.contains("kind") && j["kind"].is_string() ? j["kind"].get<std::string>() : std::string();
+  if (kind != "lfo" && kind != "env")
+  {
+    error = "setModulator: \"kind\" must be \"lfo\" or \"env\"";
+    return std::nullopt;
+  }
+  a.env = kind == "env";
+  const std::optional<int> index = j.contains("index") ? cal::integerIn(j["index"], 1, 2) : std::nullopt;
+  if (!index)
+  {
+    error = "setModulator: \"index\" must be an integer 1-2";
+    return std::nullopt;
+  }
+  a.index = *index;
+  using detail::readClamped;
+  using detail::readFlag;
+  using detail::readName;
+  bool ok = true;
+  if (!a.env)
+  {
+    LfoFields& l = a.lfo;
+    ok = readName(j, "shape", lfoShapeFromName, {"sine", "triangle", "sawUp", "sawDown", "square", "random", "smoothRandom"},
+                  l.shape, error) &&
+         readName(j, "rateMode", lfoRateModeFromName, {"free", "sync"}, l.rateMode, error) &&
+         readClamped(j, "rateHz", kLfoMinHz, kLfoMaxHz, l.rateHz, error) &&
+         detail::readDivision(j, l.division, l.divisionKind, error) &&
+         readClamped(j, "phase", 0.0, 360.0, l.phase, error) &&
+         readName(j, "polarity", lfoPolarityFromName, {"bipolar", "unipolar"}, l.polarity, error) &&
+         readClamped(j, "width", kLfoMinWidth, kLfoMaxWidth, l.width, error) &&
+         readFlag(j, "resetOnTransport", l.resetOnTransport, error) && readFlag(j, "resetOnNote", l.resetOnNote, error);
+    if (ok && !l.shape && !l.rateMode && !l.rateHz && !l.division && !l.divisionKind && !l.phase && !l.polarity && !l.width &&
+        !l.resetOnTransport && !l.resetOnNote)
+    {
+      error = "setModulator: no LFO setting given";
+      ok = false;
+    }
+  }
+  else
+  {
+    EnvFields& e = a.envelope;
+    ok = readName(j, "trigger", envTriggerFromName, {"loop", "gate", "input", "grid"}, e.trigger, error) &&
+         readClamped(j, "attackMs", kEnvMinMs, kEnvMaxMs, e.attackMs, error) &&
+         readClamped(j, "decayMs", kEnvMinMs, kEnvMaxMs, e.decayMs, error) &&
+         readClamped(j, "releaseMs", kEnvMinMs, kEnvMaxMs, e.releaseMs, error) &&
+         readClamped(j, "sustain", 0.0, 100.0, e.sustain, error) && readClamped(j, "curve", -1.0, 1.0, e.curve, error) &&
+         readClamped(j, "thresholdV", -kEnvMaxThresholdV, kEnvMaxThresholdV, e.thresholdV, error) &&
+         detail::readDivision(j, e.division, e.divisionKind, error) &&
+         readFlag(j, "resetOnTransport", e.resetOnTransport, error);
+    if (ok && j.contains("input"))
+    {
+      e.input = cal::integerIn(j["input"], 1, kEs8Inputs);
+      if (!e.input)
+      {
+        error = "setModulator: \"input\" must be an integer 1-4";
+        ok = false;
+      }
+    }
+    if (ok && !e.trigger && !e.attackMs && !e.decayMs && !e.releaseMs && !e.sustain && !e.curve && !e.input &&
+        !e.thresholdV && !e.division && !e.divisionKind && !e.resetOnTransport)
+    {
+      error = "setModulator: no envelope setting given";
+      ok = false;
+    }
+  }
+  return ok ? std::optional<ModulatorArgs>(a) : std::nullopt;
+}
+
+// setModulator on the active role's generators (design §8: an edit never resets a phase or a stage; the bank that
+// carries it keeps the generator's state). "" on success, else the refusal (the caller prefixes "setModulator: "), and
+// nothing changed. Design §5: the Gate trigger is offered in a Voice only.
+inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
+{
+  ModSettings* m = mutableRoleMod(s);
+  if (!m)
+    return "the Clock role has no modulators";
+  if (a.env && a.envelope.trigger == EnvTrigger::Gate && s.role != Role::Voice)
+    return "the Gate trigger needs a Voice instance (its voices' gates)";
+  if (!a.env)
+  {
+    const LfoFields& f = a.lfo;
+    LfoSettings& l = m->lfo[size_t(a.index - 1)];
+    if (f.shape) l.shape = *f.shape;
+    if (f.rateMode) l.rateMode = *f.rateMode;
+    if (f.rateHz) l.rateHz = float(*f.rateHz);
+    if (f.division) l.division.base = *f.division;
+    if (f.divisionKind) l.division.kind = *f.divisionKind;
+    if (f.phase) l.phaseDeg = float(*f.phase);
+    if (f.polarity) l.polarity = *f.polarity;
+    if (f.width) l.widthPct = float(*f.width);
+    if (f.resetOnTransport) l.resetOnTransport = *f.resetOnTransport;
+    if (f.resetOnNote) l.resetOnNote = *f.resetOnNote;
+    normaliseLfo(l);
+  }
+  else
+  {
+    const EnvFields& f = a.envelope;
+    EnvSettings& e = m->env[size_t(a.index - 1)];
+    if (f.trigger) e.trigger = *f.trigger;
+    if (f.attackMs) e.attackMs = float(*f.attackMs);
+    if (f.decayMs) e.decayMs = float(*f.decayMs);
+    if (f.releaseMs) e.releaseMs = float(*f.releaseMs);
+    if (f.sustain) e.sustainPct = float(*f.sustain);
+    if (f.curve) e.curve = float(*f.curve);
+    if (f.input) e.input = uint8_t(*f.input);
+    if (f.thresholdV) e.thresholdV = float(*f.thresholdV);
+    if (f.division) e.division.base = *f.division;
+    if (f.divisionKind) e.division.kind = *f.divisionKind;
+    if (f.resetOnTransport) e.resetOnTransport = *f.resetOnTransport;
+    normaliseEnv(e);
+  }
+  return {};
 }
 
 // ---- the route bank (main, PushRoutes) ------------------------------------------------------------------------
 
 // The bank for the settings the render thread holds (`settings`: the RoleSettings last pushed, of the lease in force:
-// its ports, tables and the calibrating voice), the active role's routes and the Mixer's claimed outputs (bit i: the
-// instance holds "mix<i+1>"). normaliseBank() last; `dropped` is its count (a Mixer route on an output whose claim
-// failed, a route past a count). A route of a voice or slot with no port stays in the bank and adds nothing.
-inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, uint8_t mixerClaims,
-                           bool resetState, int& dropped)
+// its ports, tables and the calibrating voice), the active role's routes and generators (M5: `mod`, read with the
+// routes) and the Mixer's claimed outputs (bit i: the instance holds "mix<i+1>"). normaliseBank() last; `dropped` is its
+// count (a Mixer route on an output whose claim failed, a route past a count). A route of a voice or slot with no port
+// stays in the bank and adds nothing. M5: each active voice's gate port (a port ordinal: the renderer reads that port's
+// gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
+inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
+                           uint8_t mixerClaims, bool resetState, int& dropped)
 {
   RouteBank b;
   b.generation = settings.generation;
   b.revision = settings.revision;
   b.resetState = resetState;
+  b.mod = mod;
   const auto es8Index = [](const std::optional<PortId>& p) {
     return p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
   };
@@ -376,6 +608,8 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
       const bridge::RoleSettings::Voice& sv = settings.voice[size_t(v)];
       RouteBank::Voice& bv = b.voice[size_t(v)];
       bv.out = v < settings.voices ? es8Index(sv.pitchPort) : int8_t(-1);
+      bv.gate = v < settings.voices && sv.gatePort ? int8_t(portOrdinal(*sv.gatePort)) : int8_t(-1);
+      bv.aux = v < settings.voices ? es8Index(sv.auxPort) : int8_t(-1);
       bv.useTable = sv.useTable;
       bv.calibrating = sv.calibrating;
       if (sv.useTable)
@@ -399,16 +633,18 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
 }
 
 // Two banks the renderer would treat alike: every field but resetState (a recall's flag rides the next publication
-// whatever it holds). Field by field: the struct has padding.
+// whatever it holds). Field by field: the struct has padding. M5: the voices' gate and Aux ports and the generators
+// (sameModSettings), so a setModulator edit republishes the bank.
 inline bool sameBank(const RouteBank& a, const RouteBank& b)
 {
   if (a.generation != b.generation || a.revision != b.revision || a.voices != b.voices || a.mixerOutputs != b.mixerOutputs ||
-      a.count != b.count)
+      a.count != b.count || !sameModSettings(a.mod, b.mod))
     return false;
   for (size_t v = 0; v < a.voice.size(); ++v)
   {
     const RouteBank::Voice &x = a.voice[v], &y = b.voice[v];
-    if (x.out != y.out || x.useTable != y.useTable || x.calibrating != y.calibrating || (x.useTable && x.table != y.table))
+    if (x.out != y.out || x.useTable != y.useTable || x.calibrating != y.calibrating || (x.useTable && x.table != y.table) ||
+        x.gate != y.gate || x.aux != y.aux)
       return false;
   }
   for (size_t i = 0; i < a.cv.size(); ++i)
@@ -443,6 +679,7 @@ inline std::vector<uint16_t> clippedIds(const RouteBank& bank, uint32_t bits)
 struct RouteCapture
 {
   std::vector<Route> routes;
+  ModSettings mod;   // M5: the role's generators, from the same state as the routes
   uint32_t recalls{0};
 };
 template <class Mutex, class Read>

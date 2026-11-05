@@ -45,8 +45,10 @@ TEST_CASE("route commands: payloads") {
   CHECK_FALSE(a->offset);
   const std::pair<const char*, const char*> bad[] = {
       {R"({"dest":"pitch","index":1})", "addRoute: needs \"source\", \"dest\" and \"index\""},
-      {R"({"source":5,"dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-4"},
-      {R"({"source":1,"dest":"volume","index":1})", "addRoute: \"dest\" must be \"pitch\", \"fine\", \"cvLevel\" or \"mixer\""},
+      {R"({"source":9,"dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-8"},
+      {R"({"source":0,"dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-8"},
+      {R"({"source":1,"dest":"volume","index":1})",
+       "addRoute: \"dest\" must be \"pitch\", \"fine\", \"aux\", \"cvLevel\" or \"mixer\""},
       {R"({"source":1,"dest":"pitch","index":9})", "addRoute: \"index\" must be an integer 0-8"},
       {R"({"source":1,"dest":"pitch","index":1,"mode":"fast"})", "addRoute: \"mode\" must be \"calibrated\" or \"raw\""},
       {R"({"source":1,"dest":"pitch","index":1,"quantize":1})", "addRoute: \"quantize\" must be a boolean"},
@@ -58,6 +60,10 @@ TEST_CASE("route commands: payloads") {
     CHECK_FALSE(parseAddRoute(parse(text), e));
     CHECK(e == why);
   }
+  const auto g = parseAddRoute(parse(R"({"source":8,"dest":"aux","index":2})"), e);   // M5: Env 2 onto voice 2's Aux
+  REQUIRE(g);
+  CHECK(g->source == 8);
+  CHECK(g->dest == RouteDest::VoiceAux);
   const auto ed = parseEditRoute(parse(R"({"id":7,"on":true})"), e);
   REQUIRE(ed);
   CHECK(ed->id == 7);
@@ -216,7 +222,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
   std::vector<Route> routes = {Route{1, 1, RouteDest::VoicePitch, 1}, Route{2, 2, RouteDest::VoiceFine, 0},
                                Route{3, 1, RouteDest::CvLevel, 1}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, 0, true, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, 0, true, dropped);
   CHECK(dropped == 1);   // the CV route
   CHECK(b.generation == 4);
   CHECK(b.revision == 9);
@@ -232,23 +238,23 @@ TEST_CASE("route commands: the bank from the settings in force") {
   CHECK(b.count == 2);
   CHECK(b.routes[1].id == 2);
 
-  RouteBank c = buildBank(st, routes, 0, false, dropped);
+  RouteBank c = buildBank(st, routes, ModSettings{}, 0, false, dropped);
   CHECK(sameBank(b, c));   // resetState aside
   c.routes[0].amount = 0.5f;
   CHECK_FALSE(sameBank(b, c));
   bridge::RoleSettings st2 = st;
   st2.revision = 10;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, 0, false, dropped)));
   st2 = st;
   st2.voice[0].table[3] = 0.5f;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, 0, false, dropped)));
 
   bridge::RoleSettings mx;
   mx.generation = 4;
   mx.revision = 9;
   mx.role = Role::Mixer;
   std::vector<Route> mixer = {Route{1, 1, RouteDest::Mixer, 2}, Route{2, 3, RouteDest::Mixer, 4}};
-  const RouteBank m = buildBank(mx, mixer, 0b0010, false, dropped);   // out 4's claim failed
+  const RouteBank m = buildBank(mx, mixer, ModSettings{}, 0b0010, false, dropped);   // out 4's claim failed
   CHECK(m.mixerOutputs == 0b0010);
   CHECK(m.count == 1);
   CHECK(dropped == 1);
@@ -258,9 +264,212 @@ TEST_CASE("route commands: the bank from the settings in force") {
 
   bridge::RoleSettings clock;
   clock.generation = 4;
-  const RouteBank empty = buildBank(clock, routes, 0, false, dropped);
+  const RouteBank empty = buildBank(clock, routes, ModSettings{}, 0, false, dropped);
   CHECK(empty.count == 0);
   CHECK(dropped == 3);
+}
+
+TEST_CASE("route commands (M5): generator sources, the Voice aux destination and the Gate envelope's role") {
+  InstanceState s = voiceState();
+  uint16_t id = 0;
+  RouteFields f = pitch(int(RouteSource::Lfo1), 0);
+  CHECK(addRoute(s, f, id) == "");                 // LFO 1 onto every voice's pitch
+  f.source = int(RouteSource::Env2);
+  f.dest = RouteDest::VoiceAux;
+  f.index = 2;
+  CHECK(addRoute(s, f, id) == "");                 // Env 2 onto voice 2's Aux
+  CHECK(s.voice.routes[1].dest == RouteDest::VoiceAux);
+  CHECK(s.voice.routes[1].mode == PitchMode::Calibrated);
+  f.index = 5;
+  CHECK(addRoute(s, f, id) == "index 5 is out of range for an aux route");
+  EditArgs e;
+  e.id = 2;
+  e.fields.quantize = true;                        // only a Calibrated pitch route quantizes
+  CHECK(editRoute(s, e) == "");
+  CHECK_FALSE(s.voice.routes[1].quantize);
+  s.role = Role::Cv;
+  f = RouteFields{};
+  f.source = int(RouteSource::Lfo2);
+  f.dest = RouteDest::VoiceAux;
+  f.index = 1;
+  CHECK(addRoute(s, f, id) == "an aux route does not belong to the cv role");
+  f.dest = RouteDest::CvLevel;
+  CHECK(addRoute(s, f, id) == "");
+  // A Gate envelope outside a Voice exists only in a hand-edited state (setModulator refuses it): a route reading it
+  // would read 0 V (part 1 decision 12), so a new one, or an edit onto it, is refused with the reason.
+  s.cv.mod.env[0].trigger = EnvTrigger::Gate;
+  f.source = int(RouteSource::Env1);
+  CHECK(addRoute(s, f, id) == "Env 1 is a Gate envelope: only a Voice instance has gates");
+  e = EditArgs{};
+  e.id = s.cv.routes[0].id;
+  e.fields.source = int(RouteSource::Env1);
+  CHECK(editRoute(s, e) == "Env 1 is a Gate envelope: only a Voice instance has gates");
+  e.fields = {};
+  e.fields.amount = 0.5;
+  CHECK(editRoute(s, e) == "");                    // an edit of a route that reads another source is fine
+  s.role = Role::Voice;
+  s.voice.mod.env[0].trigger = EnvTrigger::Gate;   // in a Voice, Env 1's copies follow the voices' gates
+  f = pitch(int(RouteSource::Env1), 1);
+  CHECK(addRoute(s, f, id) == "");
+}
+
+TEST_CASE("route commands (M5): setModulator's payload, its refusals and its clamps") {
+  std::string e;
+  const auto l = parseSetModulator(parse(R"({"kind":"lfo","index":2,"shape":"square","rateMode":"sync","division":"1/8",
+      "divisionKind":"dotted","rateHz":1e300,"phase":-30,"polarity":"unipolar","width":99,"resetOnNote":true})"), e);
+  REQUIRE(l);
+  CHECK_FALSE(l->env);
+  CHECK(l->index == 2);
+  CHECK(l->lfo.shape == LfoShape::Square);
+  CHECK(l->lfo.rateMode == LfoRateMode::Sync);
+  CHECK(l->lfo.division == DivisionBase::Eighth);
+  CHECK(l->lfo.divisionKind == DivisionKind::Dotted);
+  CHECK(l->lfo.rateHz == 100.0);      // clamped in double: 1e300 is the bound, not inf (the M4 fix E rule)
+  CHECK(l->lfo.phase == 0.0);
+  CHECK(l->lfo.polarity == LfoPolarity::Unipolar);
+  CHECK(l->lfo.width == 95.0);
+  CHECK(l->lfo.resetOnNote == true);
+  CHECK_FALSE(l->lfo.resetOnTransport);
+  const auto v = parseSetModulator(parse(R"({"kind":"env","index":1,"trigger":"input","attackMs":0,"decayMs":1e9,
+      "releaseMs":250,"sustain":101,"curve":-3,"input":3,"thresholdV":-12.5,"division":"2bars","divisionKind":"triplet",
+      "resetOnTransport":true})"), e);
+  REQUIRE(v);
+  CHECK(v->env);
+  CHECK(v->envelope.trigger == EnvTrigger::Input);
+  CHECK(v->envelope.attackMs == 0.5);
+  CHECK(v->envelope.decayMs == 30000.0);
+  CHECK(v->envelope.releaseMs == 250.0);
+  CHECK(v->envelope.sustain == 100.0);
+  CHECK(v->envelope.curve == -1.0);
+  CHECK(v->envelope.input == 3);
+  CHECK(v->envelope.thresholdV == -10.0);
+  CHECK(v->envelope.division == DivisionBase::Bars2);
+  CHECK(v->envelope.divisionKind == DivisionKind::Triplet);
+  CHECK(v->envelope.resetOnTransport == true);
+  const std::pair<const char*, const char*> bad[] = {
+      {R"({"index":1,"shape":"sine"})", "setModulator: \"kind\" must be \"lfo\" or \"env\""},
+      {R"({"kind":"lfo","index":3,"shape":"sine"})", "setModulator: \"index\" must be an integer 1-2"},
+      {R"({"kind":"lfo","index":1})", "setModulator: no LFO setting given"},
+      {R"({"kind":"env","index":1,"shape":"sine"})", "setModulator: no envelope setting given"},
+      {R"({"kind":"lfo","index":1,"shape":"saw"})",
+       "setModulator: \"shape\" must be \"sine\", \"triangle\", \"sawUp\", \"sawDown\", \"square\", \"random\" or \"smoothRandom\""},
+      {R"({"kind":"lfo","index":1,"rateMode":"tempo"})", "setModulator: \"rateMode\" must be \"free\" or \"sync\""},
+      {R"({"kind":"lfo","index":1,"polarity":1})", "setModulator: \"polarity\" must be \"bipolar\" or \"unipolar\""},
+      {R"({"kind":"lfo","index":1,"division":"1/64"})",
+       "setModulator: \"division\" must be \"8bars\", \"4bars\", \"2bars\", \"1bar\", \"1/2\", \"1/4\", \"1/8\", \"1/16\" or \"1/32\""},
+      {R"({"kind":"lfo","index":1,"divisionKind":"swing"})",
+       "setModulator: \"divisionKind\" must be \"straight\", \"dotted\" or \"triplet\""},
+      {R"({"kind":"lfo","index":1,"rateHz":"fast"})", "setModulator: \"rateHz\" must be a finite number"},
+      {R"({"kind":"lfo","index":1,"resetOnNote":1})", "setModulator: \"resetOnNote\" must be a boolean"},
+      {R"({"kind":"env","index":1,"trigger":"note"})", "setModulator: \"trigger\" must be \"loop\", \"gate\", \"input\" or \"grid\""},
+      {R"({"kind":"env","index":1,"input":5})", "setModulator: \"input\" must be an integer 1-4"},
+      {R"({"kind":"env","index":1,"sustain":null})", "setModulator: \"sustain\" must be a finite number"},
+  };
+  for (const auto& [text, why] : bad)
+  {
+    e.clear();
+    CHECK_FALSE(parseSetModulator(parse(text), e));
+    CHECK(e == why);
+  }
+}
+
+TEST_CASE("route commands (M5): setModulator edits the active role's generator, Gate only in a Voice") {
+  InstanceState s = voiceState();
+  std::string e;
+  auto args = [&](const char* text) {
+    const auto a = parseSetModulator(parse(text), e);
+    REQUIRE(a);
+    return *a;
+  };
+  CHECK(setModulator(s, args(R"({"kind":"lfo","index":2,"shape":"triangle","rateHz":0.001})")) == "");
+  CHECK(s.voice.mod.lfo[1].shape == LfoShape::Triangle);
+  CHECK(s.voice.mod.lfo[1].rateHz == float(kLfoMinHz));
+  CHECK(s.voice.mod.lfo[0].shape == LfoShape::Sine);              // the other LFO is untouched
+  CHECK(setModulator(s, args(R"({"kind":"lfo","index":2,"phase":90.5})")) == "");
+  CHECK(s.voice.mod.lfo[1].shape == LfoShape::Triangle);          // only the fields given change
+  CHECK(s.voice.mod.lfo[1].phaseDeg == 90.5f);
+  CHECK(setModulator(s, args(R"({"kind":"env","index":1,"trigger":"gate","sustain":40})")) == "");
+  CHECK(s.voice.mod.env[0].trigger == EnvTrigger::Gate);
+  CHECK(s.voice.mod.env[0].sustainPct == 40.f);
+  CHECK(s.cv.mod.env[0].trigger == EnvTrigger::Loop);            // every role keeps its own generators
+  s.role = Role::Cv;
+  CHECK(setModulator(s, args(R"({"kind":"env","index":1,"trigger":"gate"})")) ==
+        "the Gate trigger needs a Voice instance (its voices' gates)");
+  CHECK(s.cv.mod.env[0].trigger == EnvTrigger::Loop);            // a refused command changes nothing
+  CHECK(setModulator(s, args(R"({"kind":"env","index":1,"trigger":"grid","division":"1bar"})")) == "");
+  CHECK(s.cv.mod.env[0].division.base == DivisionBase::Bar1);
+  s.role = Role::Mixer;
+  CHECK(setModulator(s, args(R"({"kind":"env","index":2,"trigger":"input","input":4,"thresholdV":2.5})")) == "");
+  CHECK(s.mixer.mod.env[1].input == 4);
+  CHECK(s.mixer.mod.env[1].thresholdV == 2.5f);
+  s.role = Role::Clock;
+  CHECK(setModulator(s, args(R"({"kind":"lfo","index":1,"shape":"sine"})")) == "the Clock role has no modulators");
+}
+
+TEST_CASE("route commands (M5): the inputs read include an Input envelope's that a route reads") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  s.mixer.routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::Mixer, 1}};
+  CHECK(inputsRead(s) == 0);                       // Env 2 is a Loop
+  s.mixer.mod.env[1].trigger = EnvTrigger::Input;
+  s.mixer.mod.env[1].input = 3;
+  CHECK(inputsRead(s) == 0b0100);                  // design §5: it turns the input path on like an input route
+  s.mixer.routes[0].on = false;
+  CHECK(inputsRead(s) == 0);
+  s.mixer.routes[0].on = true;
+  s.mixer.mod.env[0].trigger = EnvTrigger::Input;  // an Input envelope no route reads reads nothing
+  s.mixer.mod.env[0].input = 1;
+  CHECK(inputsRead(s) == 0b0100);
+}
+
+TEST_CASE("route commands (M5): the bank carries the generators, each active voice's gate and Aux port") {
+  bridge::RoleSettings st;
+  st.generation = 4;
+  st.revision = 9;
+  st.role = Role::Voice;
+  st.voices = 2;
+  st.voice[0].pitchPort = out(3);
+  st.voice[0].gatePort = PortId{PortKind::Es5Gate, 2};   // ordinal 9: ES-8 outs are 0-7, ES-5 gates 8-15
+  st.voice[0].auxPort = out(6);
+  st.voice[1].gatePort = out(4);
+  st.voice[2].gatePort = out(7);                          // voice 3 is not active
+  st.voice[2].auxPort = out(8);
+  ModSettings mod;
+  mod.lfo[0].shape = LfoShape::SawDown;
+  mod.env[1].trigger = EnvTrigger::Gate;
+  mod.env[1].attackMs = 1e9f;                             // normaliseBank clamps what a stale state may hold
+  const std::vector<Route> routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::VoiceAux, 1}};
+  int dropped = -1;
+  const RouteBank b = buildBank(st, routes, mod, 0, false, dropped);
+  CHECK(dropped == 0);
+  CHECK(b.voice[0].gate == 9);
+  CHECK(b.voice[0].aux == 5);
+  CHECK(b.voice[1].gate == 3);
+  CHECK(b.voice[1].aux == -1);
+  CHECK(b.voice[2].gate == -1);
+  CHECK(b.voice[2].aux == -1);
+  CHECK(b.mod.lfo[0].shape == LfoShape::SawDown);
+  CHECK(b.mod.env[1].trigger == EnvTrigger::Gate);
+  CHECK(b.mod.env[1].attackMs == float(kEnvMaxMs));
+  CHECK(b.count == 1);
+  CHECK(sameBank(b, buildBank(st, routes, mod, 0, true, dropped)));
+  ModSettings edited = mod;
+  edited.lfo[1].phaseDeg = 45.f;                          // an edit of any generator republishes the bank
+  CHECK_FALSE(sameBank(b, buildBank(st, routes, edited, 0, false, dropped)));
+  bridge::RoleSettings moved = st;
+  moved.voice[0].auxPort = out(7);
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, 0, false, dropped)));
+  moved = st;
+  moved.voice[1].gatePort.reset();
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, 0, false, dropped)));
+  bridge::RoleSettings cv;
+  cv.generation = 4;
+  cv.role = Role::Cv;
+  cv.voice[0].gatePort = out(1);                          // a CV bank names no voice ports, but carries its generators
+  const RouteBank c = buildBank(cv, {}, mod, 0, false, dropped);
+  CHECK(c.voice[0].gate == -1);
+  CHECK(c.mod.lfo[0].shape == LfoShape::SawDown);
 }
 
 TEST_CASE("route commands: the inputs' enable decision") {
@@ -396,7 +605,7 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
   std::vector<Route> routes = {Route{1, 1, RouteDest::CvLevel, 1}, Route{2, 2, RouteDest::VoicePitch, 1},
                                Route{3, 3, RouteDest::CvLevel, 4}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, 0b1, false, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, 0b1, false, dropped);
   CHECK(dropped == 1);   // the pitch route
   CHECK(b.cv[0].out == 3);
   CHECK(b.cv[0].range == CvRangeMode::Pm5);
@@ -410,26 +619,26 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
 
   bridge::RoleSettings other = st;
   other.cv[3].port = out(7);
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, 0, false, dropped)));
   other = st;
   other.cv[0].range = CvRangeMode::Zero10;
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, 0, false, dropped)));
 
   bridge::RoleSettings vs;
   vs.role = Role::Voice;
   vs.voices = 1;
   vs.voice[0].pitchPort = out(2);
   const std::vector<Route> pitchRoutes = {Route{1, 1, RouteDest::VoicePitch, 1}};
-  const RouteBank v = buildBank(vs, pitchRoutes, 0, false, dropped);
+  const RouteBank v = buildBank(vs, pitchRoutes, ModSettings{}, 0, false, dropped);
   vs.voice[0].calibrating = true;
-  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, 0, false, dropped)));
+  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, ModSettings{}, 0, false, dropped)));
 
   bridge::RoleSettings mx;
   mx.role = Role::Mixer;
   const std::vector<Route> mixRoutes = {Route{1, 1, RouteDest::Mixer, 1}};
-  const RouteBank m = buildBank(mx, mixRoutes, 0b1, false, dropped);
-  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, 0b11, false, dropped)));
-  CHECK(sameBank(m, buildBank(mx, mixRoutes, 0b1, true, dropped)));
+  const RouteBank m = buildBank(mx, mixRoutes, ModSettings{}, 0b1, false, dropped);
+  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, 0b11, false, dropped)));
+  CHECK(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, 0b1, true, dropped)));
 }
 
 TEST_CASE("route commands: the trim run's refusals in order, and its record") {

@@ -1113,6 +1113,7 @@ bool RackBridge::PushRoutes()
       plugin::routes::captureRoutes(mStateMutex, mRoutesRecalls, [&](plugin::routes::RouteCapture& c) {
         wanted = WantedPorts().ports;
         c.routes = roleRoutes(mState);
+        c.mod = roleMod(mState);   // M5: the generators ride in the bank (setModulator republishes through sameBank)
       });
   const uint32_t gen = b.generation();
   if (gen == 0)
@@ -1135,7 +1136,8 @@ bool RackBridge::PushRoutes()
       mixerClaims = uint8_t(mixerClaims | (1u << i));
   const bool recall = mRecalls.owed(captured);
   int dropped = 0;
-  const RouteBank bank = plugin::routes::buildBank(mLastSettings, captured.routes, mixerClaims, recall, dropped);
+  const RouteBank bank =
+      plugin::routes::buildBank(mLastSettings, captured.routes, captured.mod, mixerClaims, recall, dropped);
   mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
   if (mHavePublishedBank && !recall && plugin::routes::sameBank(bank, mPublishedBank))
   {

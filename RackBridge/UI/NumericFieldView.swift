@@ -366,12 +366,28 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
   /// after the opening (takes the keyboard back).
   func controlTextDidEndEditing(_ obj: Notification) {
     guard let model, !model.ended else { return }
-    if !model.touched, let w = window, Date().timeIntervalSince(openedAt) < KnobTypeInNSTextField.grace,
-       !(w.firstResponder is NSText) {
-      retakeSoon()
+    if !model.touched, window != nil, Date().timeIntervalSince(openedAt) < KnobTypeInNSTextField.grace {
+      // Where the keyboard went is known only after the resignation (the field editor is still first responder here):
+      // decided a main-queue turn later, for this opening only.
+      let g = generation
+      DispatchQueue.main.async { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, self.generation == g, let model = self.model, !model.ended else { return }
+          if let w = self.window, !(w.firstResponder is NSText) {
+            self.takeKeyboard()   // SwiftUI's focus pass, not the user: take it back
+          } else {
+            self.end(model)       // another text field took it, or the field left its window
+          }
+        }
+      }
       return
     }
-    generation += 1   // nothing queued for this opening may take the keyboard back
+    end(model)
+  }
+
+  /// Applies and closes; nothing queued for this opening takes the keyboard back afterwards.
+  private func end(_ model: KnobTypeInModel) {
+    generation += 1
     model.finish()
   }
 

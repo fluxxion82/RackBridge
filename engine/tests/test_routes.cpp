@@ -402,3 +402,42 @@ TEST_CASE("routes (M5): normaliseBank cleans the gate and Aux ports and the gene
   CHECK(b.routes[1].dest == RouteDest::VoiceAux);
   CHECK(b.routes[1].source == uint8_t(RouteSource::Lfo2));
 }
+
+// Fix H8 (the M6 Live checklist, Note 6): the clip test is strict (> full scale), so +-10 V reaches the rails unclipped
+// through an untrimmed output; a trim that scales or offsets past a rail clips (the rig's ES-8 out 2: scale 1.00806,
+// offset +0.00202, so +10 V asks for 1.0101 of full scale and clamps; E13 step 4 uses Depth 9).
+TEST_CASE("routes: a Mixer output at +-10 V clips only when its trim pushes it past a rail") {
+  OutputSums s;
+  bool clipped = false;
+  s.volts = 10.0;
+  CHECK(mixerLevel(s, 1.f, 0.f, clipped) == 1.f);
+  CHECK_FALSE(clipped);
+  s.volts = -10.0;
+  CHECK(mixerLevel(s, 1.f, 0.f, clipped) == -1.f);
+  CHECK_FALSE(clipped);
+  s.volts = 10.0;
+  CHECK(mixerLevel(s, 1.008f, 0.f, clipped) == 1.f);
+  CHECK(clipped);
+  clipped = false;
+  s.volts = -10.0;
+  CHECK(mixerLevel(s, 1.008f, 0.f, clipped) == -1.f);
+  CHECK(clipped);
+  clipped = false;
+  s.volts = 10.0;
+  CHECK(mixerLevel(s, 1.f, 0.002f, clipped) == 1.f);   // an offset over the upper rail
+  CHECK(clipped);
+  clipped = false;
+  s.volts = -10.0;
+  CHECK(mixerLevel(s, 1.f, -0.002f, clipped) == -1.f);   // and under the lower one
+  CHECK(clipped);
+  clipped = false;
+  CHECK(mixerLevel(s, 1.f, 0.002f, clipped) == doctest::Approx(-0.998f));   // the same offset at the other rail: inside
+  CHECK_FALSE(clipped);
+  s.volts = 10.0;
+  CHECK(mixerLevel(s, 1.00806f, 0.00202f, clipped) == 1.f);   // the rig's ES-8 out 2
+  CHECK(clipped);
+  clipped = false;
+  s.volts = 9.0;
+  CHECK(mixerLevel(s, 1.00806f, 0.00202f, clipped) == doctest::Approx(0.9 * 1.00806 + 0.00202));   // Depth 9: no clip
+  CHECK_FALSE(clipped);
+}

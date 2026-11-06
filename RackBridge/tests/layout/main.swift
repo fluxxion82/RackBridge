@@ -2030,6 +2030,40 @@ MainActor.assumeIsolated {
 }
 print("the panel dot's tick cost checked")
 
+// MARK: - Fix H8 (the Live checklist, Note 4): a held Trigger button lets go when its view leaves the window
+// This proves the release cleanup (the VST3 window closing on Escape while Trigger is held), not that Escape reaches Live
+// while the button is held: that stays the by-hand check (E9 step 2).
+
+MainActor.assumeIsolated {
+  let size = NSRect(x: 0, y: 0, width: 120, height: 40)
+  let panel = InertPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  let container = NSView(frame: size)
+  let button = TriggerMouseNSView(frame: NSRect(x: 10, y: 10, width: 60, height: 20))
+  var downs = 0, ups = 0
+  button.down = { downs += 1 }
+  button.up = { ups += 1 }
+  container.addSubview(button)
+  panel.contentView = container
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  spin(0.1)
+  let press = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 40, y: 20), modifierFlags: [],
+                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                                 eventNumber: 0, clickCount: 1, pressure: 1)!
+  button.mouseDown(with: press)
+  if !button.holding || downs != 1 { fail("H8: the Trigger press did not hold (holding \(button.holding), downs \(downs))") }
+  button.removeFromSuperview()   // the window closing (Escape on the VST3) takes the view out of its window
+  spin(0.05)
+  if button.holding || ups != 1 { fail("H8: the held Trigger did not let go when its view left the window (ups \(ups))") }
+  panel.contentView = button   // back in a window and out again: no second release
+  panel.contentView = nil
+  if ups != 1 { fail("H8: the Trigger let go \(ups) times") }
+  if panel.isKeyWindow { fail("H8: the test panel became key") }
+  panel.orderOut(nil)
+}
+print("the Trigger button's release on leaving the window checked")
+
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   var t = s

@@ -296,6 +296,55 @@ struct KnobWheel {
   }
 }
 
+/// Fix E (review 17-18 #7; amends design §10.2's "each wheel step is one undo step"): the wheel's steps over a knob as one
+/// undo step per gesture. A trackpad's phased scroll that began over the knob is one, from its first step to its end (its
+/// coasting is ignored anyway); a mouse wheel's notches are one until it rests for `idle`. `take` says when the knob opens
+/// the editor's gesture (`EditorCore.beginGesture`) and when it closes it; `idleEnds` closes a mouse wheel's at rest.
+struct WheelGrouping: Equatable {
+  enum Action: Equatable { case none, begin, end }
+  static let idle: TimeInterval = 0.5
+  private(set) var open = false
+  private var lastStep: TimeInterval = 0
+
+  init() {}
+
+  /// One wheel event, as `KnobWheel` judged it, at `now` (seconds, a monotonic clock).
+  mutating func take(_ e: KnobWheel.Event, _ verdict: KnobWheel.Verdict, now: TimeInterval) -> Action {
+    guard verdict != .pass, !e.momentum else { return .none }
+    switch e.phase {
+    case .ended:
+      guard open else { return .none }
+      open = false
+      return .end
+    case .mayBegin:
+      return .none
+    case .began, .changed:
+      guard verdict == .turn, !open else { return .none }
+      open = true
+      return .begin
+    case .none:
+      guard verdict == .turn else { return .none }
+      lastStep = now
+      if open { return .none }
+      open = true
+      return .begin
+    }
+  }
+
+  /// A mouse wheel's group at `now`: true (the knob closes it) once no notch came for `idle`.
+  mutating func idleEnds(now: TimeInterval) -> Bool {
+    guard open, now - lastStep >= WheelGrouping.idle else { return false }
+    open = false
+    return true
+  }
+
+  /// The pointer left, the knob went or was disabled: true when a group was open (the knob closes it).
+  mutating func stop() -> Bool {
+    defer { open = false }
+    return open
+  }
+}
+
 /// M6: a knob drag's edits at most every `interval` (about 30 Hz), the last one always sent on release (review A1). The
 /// view feeds every value the drag reaches; `tick` sends a value held back once the interval has passed (the drag paused).
 struct EditCoalescer {

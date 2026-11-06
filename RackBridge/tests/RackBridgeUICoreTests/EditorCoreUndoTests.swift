@@ -178,4 +178,75 @@ final class EditorCoreUndoTests: XCTestCase {
     receive(&c, s, at: 3.5)
     XCTAssertNil(c.restoring, "the window passed")
   }
+
+  /// Fix E (Codex gate 5 #1): a snapshot the editor cannot read disables it; ⌘Z and ⇧⌘Z then send nothing (the stale
+  /// snapshot's state is no base for a restore) and keep the history for when a good one comes.
+  func testUndoAndRedoWaitWhileTheSnapshotCannotBeRead() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 4), now: t0.addingTimeInterval(0.2))
+    s.instance.voice.mod.lfo[0].rateHz = 4
+    receive(&c, s, at: 0.3)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.4)).count, 1)   // one undone: redo has a step too
+    s.restoreSerial = 1
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.45)
+    _ = c.receive(Data("{not json".utf8), now: t0.addingTimeInterval(0.5))
+    XCTAssertFalse(c.editable)
+    XCTAssertTrue(c.undo(now: t0.addingTimeInterval(0.6)).isEmpty, "no restore from a snapshot the editor could not read")
+    XCTAssertTrue(c.redo(now: t0.addingTimeInterval(0.6)).isEmpty)
+    XCTAssertEqual(c.history.done.count, 1, "kept")
+    XCTAssertEqual(c.history.undone.count, 1, "kept")
+    XCTAssertTrue(c.historyTakesKeys, "the keys stay the editor's meanwhile (they beep)")
+    receive(&c, s, at: 0.7)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.8)).count, 1, "a good snapshot again: undo works")
+  }
+
+  /// Fix E (review 17-18 #5): the keys are the host's only with nothing done and nothing undone.
+  func testTheKeysAreTheHostsOnlyWithAnEmptyHistory() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    XCTAssertFalse(c.historyTakesKeys)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    XCTAssertTrue(c.historyTakesKeys, "something to undo; ⇧⌘Z with nothing to redo beeps")
+    _ = c.undo(now: t0.addingTimeInterval(0.2))
+    XCTAssertFalse(c.history.canUndo)
+    XCTAssertTrue(c.historyTakesKeys, "everything undone: one ⌘Z too many beeps, Live's set stays as it is")
+  }
+
+  /// Fix E (review 17-18 #8): a restore the plug-in refused (not stale, not a partial apply) undid nothing: its step goes
+  /// back, so the next ⌘Z tries it again instead of skipping it. A partial apply keeps the move.
+  func testARefusedRestorePutsItsStepBack() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    let edited = c.history
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.2)).count, 1)
+    var refused = s
+    refused.restoreSerial = 1
+    refused.commandError = "restoreModulation: Gate trigger is for Voice roles only"
+    receive(&c, refused, at: 0.21)
+    XCTAssertNil(c.restoring)
+    XCTAssertEqual(c.history, edited, "the step is back on the undo stack")
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.3)).count, 1, "and ⌘Z tries it again")
+    var partial = s
+    partial.restoreSerial = 2
+    partial.instance.voice.mod.lfo[0].rateHz = 1
+    partial.commandError = "restoreModulation: route 4 left out: Out 2 is not claimed"
+    receive(&c, partial, at: 0.31)
+    XCTAssertFalse(c.history.canUndo, "applied with a route left out: the undo stands")
+    XCTAssertTrue(c.history.canRedo)
+    XCTAssertTrue(EditorCore.restoreRefused("restoreModulation: " + "the instance state was loaded since this edit was made: discarded"))
+    XCTAssertFalse(EditorCore.restoreRefused("setModulator: shape: unknown"))
+  }
 }

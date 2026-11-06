@@ -35,8 +35,31 @@ enum EditKeyAction: Equatable {
 
   /// M6 (design §10.2): ⌘Z / ⇧⌘Z go to the editor's own history when no editable field of the editor is being edited
   /// (a field's own undo stays consumed: its undo manager is the host's). The view hands the key on to the host when the
-  /// history has nothing to send.
-  static func goesToHistory(_ action: EditKeyAction, editingField: Bool) -> Bool {
-    (action == .undo || action == .redo) && !editingField
+  /// history has nothing to send. Fix E (Codex gate 5 #2): only when the focus is this editor's, or nobody's in a window
+  /// holding this editor alone: an editable text outside the editor (the host's, a sibling's) and another editor in the
+  /// same window keep their own ⌘Z.
+  static func goesToHistory(_ action: EditKeyAction, focus: EditFocus) -> Bool {
+    guard action == .undo || action == .redo else { return false }
+    switch focus {
+    case .ownField(let editable): return !editable
+    case .own: return true
+    case .foreignText, .otherEditor: return false
+    case .nobody(let soleEditor): return soleEditor
+    }
   }
+}
+
+/// Fix E (Codex gate 5 #2): where the keyboard focus of the editor's window is, as `EditorRootView` sees it from its
+/// first responder.
+enum EditFocus: Equatable {
+  /// A text view inside this editor (a field's editor when `editable`; selectable text otherwise).
+  case ownField(editable: Bool)
+  /// Another view inside this editor (a knob, the page).
+  case own
+  /// An editable text outside every editor in the window (the host's, or a sibling view's field).
+  case foreignText
+  /// A view inside another editor in the same window.
+  case otherEditor
+  /// The window, or a host view that is neither (`soleEditor`: this editor is the window's only one).
+  case nobody(soleEditor: Bool)
 }

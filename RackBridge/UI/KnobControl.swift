@@ -34,7 +34,11 @@ struct KnobControl: View {
   @EnvironmentObject private var state: RackBridgeState
   @Environment(\.isEnabled) private var enabled
   @Environment(\.editEpoch) private var epoch
+  @Environment(\.restoreEpoch) private var restoreEpoch
   @State private var drag: KnobDrag?
+  /// Fix E (Codex gate 5 #3): true while SwiftUI runs the drag gesture; it resets on its own when SwiftUI cancels the
+  /// gesture, which then calls no `onEnded`.
+  @GestureState private var gestureActive = false
   /// A drag that a state load cut off (`abandonEdits`): it sends nothing more until it is released.
   @State private var abandoned = false
   @State private var coalescer = EditCoalescer()
@@ -45,6 +49,9 @@ struct KnobControl: View {
   @State private var scrollMonitor: Any?
   @State private var travel = ScrollTravel()
   @State private var wheelGate = KnobWheel()
+  /// Fix E (review 17-18 #7): the wheel's steps of one gesture are one undo step; the editor's gesture id it opened.
+  @State private var wheelGroup = WheelGrouping()
+  @State private var wheelGesture: Int?
   @State private var anchor = KnobAnchor()
   @State private var live = KnobLive()
   @State private var flushToken: Int?
@@ -117,7 +124,13 @@ struct KnobControl: View {
       if held.settled(snapshot: v, now: Date()) { held.clear() }
     }
     .onChange(of: enabled) { _, on in
-      if !on { stopScrolling() }
+      if !on {
+        stopScrolling()
+        dragGone()   // disabled mid-drag: the drag ends here
+      }
+    }
+    .onChange(of: gestureActive) { _, active in
+      if !active { dragGone() }   // after onEnded this finds nothing; after a cancel it ends the drag
     }
     .onChange(of: context) { _, _ in
       coalescer = EditCoalescer()   // a held-back edit of the old unit: its tick finds nothing
@@ -129,6 +142,14 @@ struct KnobControl: View {
       typing = false   // the type-in goes; its draft (typed in the old unit) is dropped by `typedIn`
     }
     .onChange(of: epoch) { _, _ in abandonEdits() }
+    .onChange(of: restoreEpoch) { _, _ in
+      // Fix E (review 17-18 #4): an undo or redo was applied: the value held after a release is no longer what the knob
+      // should show (the snapshot that acknowledged the restore is); a drag in progress keeps its own.
+      if !held.dragging {
+        held.clear()
+        coalescer = EditCoalescer(interval: coalescer.interval)
+      }
+    }
     .onAppear {
       anchor.onWheel = { e, lines, fine in wheel(e, lines: lines, fine: fine) }
       if flushToken == nil { flushToken = state.pendingDrafts.register { finishDrag() } }
@@ -145,6 +166,7 @@ struct KnobControl: View {
 
   private var dragGesture: some Gesture {
     DragGesture(minimumDistance: 2)
+      .updating($gestureActive) { _, active, _ in active = true }
       .onChanged { g in
         guard enabled, !abandoned else { return }
         if drag == nil { state.beginEditGesture() }   // the drag's edits of this field are one undo step (Codex plan round 1 #8)
@@ -202,6 +224,18 @@ struct KnobControl: View {
     state.endEditGesture()
   }
 
+  /// Fix E (Codex gate 5 #3): the drag gesture is over without `onEnded` (SwiftUI cancelled it) or the knob was disabled
+  /// mid-drag: the drag ends as the close flush ends it (its last value goes out, its undo step closes, the coalescer's
+  /// tick finds nothing), and a drag a state load cut off stops being abandoned, so the next one is taken.
+  private func dragGone() {
+    finishDrag()
+    if drag != nil {
+      drag = nil
+      state.endEditGesture()
+    }
+    abandoned = false
+  }
+
   /// A state load (the editor's `editEpoch` moved, Codex plan round 1 #3): what the knob holds belongs to the settings
   /// before it. The held value and a value the coalescer holds back are dropped unsent (the scheduled tick then finds
   /// nothing), and a drag in progress sends nothing more until it is released (unlike a change of `context`, where the
@@ -247,7 +281,21 @@ struct KnobControl: View {
   /// repeated the first step after every snapshot).
   private func wheel(_ e: KnobWheel.Event, lines: Double, fine: Bool) -> Bool {
     guard live.enabled, let scale = live.scale else { return false }
-    switch wheelGate.take(e) {
+    let verdict = wheelGate.take(e)
+    let now = ProcessInfo.processInfo.systemUptime
+    switch wheelGroup.take(e, verdict, now: now) {
+    case .begin:
+      state.beginEditGesture()
+      wheelGesture = state.core.gesture
+    case .end: endWheelGroup()
+    case .none: break
+    }
+    if e.phase == .none, wheelGroup.open {
+      DispatchQueue.main.asyncAfter(deadline: .now() + WheelGrouping.idle + 0.02) {
+        if wheelGroup.idleEnds(now: ProcessInfo.processInfo.systemUptime) { endWheelGroup() }
+      }
+    }
+    switch verdict {
     case .pass: return false
     case .swallow: return true
     case .turn:
@@ -260,6 +308,13 @@ struct KnobControl: View {
   private func stopScrolling() {
     if let m = scrollMonitor { NSEvent.removeMonitor(m) }
     scrollMonitor = nil
+    if wheelGroup.stop() { endWheelGroup() }
+  }
+
+  /// Closes the undo step the wheel opened, unless a drag has opened another since.
+  private func endWheelGroup() {
+    if let g = wheelGesture, state.core.gesture == g { state.endEditGesture() }
+    wheelGesture = nil
   }
 }
 
@@ -313,6 +368,17 @@ extension EnvironmentValues {
     get { self[EditEpochKey.self] }
     set { self[EditEpochKey.self] = newValue }
   }
+
+  /// Fix E (review 17-18 #4): the last restore the plug-in acknowledged (`Snapshot.restoreSerial`, set at the page root):
+  /// on a change the knobs drop a value they hold after a release, so an undo inside the held value's second shows at once.
+  var restoreEpoch: Int {
+    get { self[RestoreEpochKey.self] }
+    set { self[RestoreEpochKey.self] = newValue }
+  }
+}
+
+private struct RestoreEpochKey: EnvironmentKey {
+  static let defaultValue = 0
 }
 
 /// The knob face's own NSView (Codex plan round 1 #11), so the scroll monitor can tell an event over this knob in its

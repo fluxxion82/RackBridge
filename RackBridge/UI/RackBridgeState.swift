@@ -1,3 +1,6 @@
+#if canImport(AppKit)
+import AppKit
+#endif
 import SwiftUI
 
 /// UI-side state. The plug-in owns everything; this object mirrors what it pushes (the snapshot, the host
@@ -21,6 +24,10 @@ final class RackBridgeState: ObservableObject {
   @Published private(set) var disclosure = ModulatorDisclosure()
   /// M6 (design §8.3): counts the route rows' "show the source" clicks; the pages scroll to the opened row on a change.
   @Published private(set) var revealSerial = 0
+
+  /// Fix E (review 17-18 #2): called when the editor sends an edit its history records (and when a knob's drag begins):
+  /// the view controller makes the plug-in window key there, so ⌘Z goes to the editor's monitor, not to Live.
+  var onEdit: (() -> Void)?
 
   /// The rate parameter's display texts (from the plug-in, falling back to `ClockRateNames.fallback`).
   var rateNames = ClockRateNames.fallback
@@ -244,27 +251,30 @@ final class RackBridgeState: ObservableObject {
     update { $0.setModulator(kind: kind, index: index, f, origin: origin, now: now()) }
   }
   /// M6 (Codex plan round 1 #8): a knob drag begins or ends: its edits of one field are one undo step.
-  func beginEditGesture() { update { $0.beginGesture(); return [] } }
-  func endEditGesture() { update { $0.endGesture(); return [] } }
-  /// M6 (design §10.2): ⌘Z and ⇧⌘Z in the editor; true when the editor took the key (an edit undone or redone, or one
-  /// that cannot go while busy). False only with nothing to undo (redo): the key is then the host's (Live's Undo).
-  @discardableResult func undo() -> Bool {
-    var taken = false
-    update { core in
-      let e = core.undo(now: now())
-      taken = !e.isEmpty || core.history.canUndo
-      return e
-    }
-    return taken
+  func beginEditGesture() {
+    update { $0.beginGesture(); return [] }
+    onEdit?()   // ⌘Z during the drag is the editor's too
   }
+  func endEditGesture() { update { $0.endGesture(); return [] } }
+  /// M6 (design §10.2): ⌘Z and ⇧⌘Z in the editor; true when the editor took the key. Fix E (review 17-18 #5): false only
+  /// with an empty history (nothing done, nothing undone): the key is then the host's (Live's Undo). A key that finds
+  /// nothing to undo (or redo) in a history that is not empty, or comes while the editor takes no input, beeps.
+  @discardableResult func undo() -> Bool { historyKey { $0.undo(now: now()) } }
 
-  @discardableResult func redo() -> Bool {
+  @discardableResult func redo() -> Bool { historyKey { $0.redo(now: now()) } }
+
+  private func historyKey(_ step: (inout EditorCore) -> [EditorCore.Effect]) -> Bool {
     var taken = false
+    var sent = false
     update { core in
-      let e = core.redo(now: now())
-      taken = !e.isEmpty || core.history.canRedo
+      let e = step(&core)
+      sent = !e.isEmpty
+      taken = sent || core.historyTakesKeys
       return e
     }
+    #if canImport(AppKit)
+    if taken && !sent { NSSound.beep() }
+    #endif
     return taken
   }
 
@@ -297,6 +307,7 @@ final class RackBridgeState: ObservableObject {
       switch effect {
       case .send(let command):
         sendCommand(command.payload(stamp: core.editStamp))   // M6: an edit carries the state it was made against
+        if command.takesStamp { onEdit?() }
       case .schedule(let serial, let delay):
         Task { @MainActor [weak self] in
           try? await Task.sleep(for: .seconds(delay))

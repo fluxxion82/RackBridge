@@ -1222,4 +1222,191 @@ MainActor.assumeIsolated {
   }
 }
 print("open rows' bodies and the Trigger button in the page checked")
+
+// MARK: - Fix E (review 17-18 #2, Codex gate 5 #2, #3): who gets ⌘Z, the window made key by an edit, a drag that ends unseen
+
+/// LFO 1's Rate as a knob sending through the state (`setModulator`), as the rows send; `off` disables it.
+final class RateKnobModel: ObservableObject { @Published var off = false }
+struct RateKnob: View {
+  @ObservedObject var st: RackBridgeState
+  @ObservedObject var model: RateKnobModel
+  var body: some View {
+    KnobControl(title: "Rate", value: st.snapshot?.instance.voice.mod.lfo[0].rateHz ?? 1, scale: .lfoRate(default: 1), format: .hertz) {
+      st.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: $0))
+    }
+    .environmentObject(st)
+    .disabled(model.off)
+  }
+}
+
+/// A ⌘Z (or ⇧⌘Z) key-down in `panel`.
+@MainActor func commandZ(_ panel: NSWindow, shift: Bool = false) -> NSEvent {
+  NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.command, .shift] : [.command],
+                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                   characters: "z", charactersIgnoringModifiers: shift ? "Z" : "z", isARepeat: false, keyCode: 6)!
+}
+
+/// A view that takes the keyboard focus (a stand-in for a focused control).
+final class FocusableView: NSView { override var acceptsFirstResponder: Bool { true } }
+
+MainActor.assumeIsolated {
+  // 1. Review 17-18 #2: Live's clicks leave its plug-in window not key, so ⌘Z went to Live's main window. A knob's drag, and
+  //    an edit it sends (here a wheel line), make the window key, as the view controller wires it (state.onEdit).
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+  })
+  st.applySnapshot(try! JSONEncoder().encode(load("snapshot-modulators")))
+  let model = RateKnobModel()
+  let size = NSRect(x: 0, y: 0, width: 300, height: 160)
+  let root = EditorRootView(frame: NSRect(x: 0, y: 40, width: 300, height: 120))
+  var undos: [Bool] = []
+  root.onUndo = { redo in undos.append(redo); return redo ? st.redo() : st.undo() }
+  var edits = 0
+  st.onEdit = { [weak root] in
+    edits += 1
+    root?.editorEdited()
+  }
+  let knobHost = NSHostingView(rootView: RateKnob(st: st, model: model).frame(width: 300, height: 120))
+  knobHost.frame = root.bounds
+  root.addSubview(knobHost)
+  let sibling = NSTextField(frame: NSRect(x: 10, y: 8, width: 120, height: 24))   // the host's field beside the editor
+  let container = NSView(frame: size)
+  container.addSubview(root)
+  container.addSubview(sibling)
+  let panel = OffscreenPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = container
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  container.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    st.onEdit = nil
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  guard let face = knobFaces(knobHost).first else { fail("no Rate knob"); return }
+  let r = face.convert(face.bounds, to: nil)
+  let c = NSPoint(x: r.midX, y: r.midY)
+  if panel.isKeyWindow { fail("the ⌘Z panel was key before any edit") }
+  mouse(panel, .leftMouseDown, c)
+  mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + 4))
+  let atDragStart = edits
+  for i in 2...3 { mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 4)) }
+  mouse(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y + 12))
+  spin(0.2)
+  if atDragStart < 1 { fail("a knob's drag did not ask for the key window as it began: ⌘Z during it would go to the host") }
+  let afterDrag = edits
+  if let wheel = face.anchor?.onWheel {
+    _ = wheel(KnobWheel.Event(location: .zero, time: 500), 1, false)
+    spin(0.1)
+    if edits <= afterDrag { fail("a wheel line's edit did not ask for the key window") }
+  }
+  // makeKey takes no effect here (this harness's app is never active): whether the window became key is Live's to show.
+  if !panel.isKeyWindow { print("note: the panel cannot become key offscreen; the edits asked for it \(edits) times") }
+  if !sent.contains(where: { $0["cmd"] as? String == "setModulator" }) { fail("the Rate knob sent \(sent), no setModulator") }
+  // 2. ⌘Z with the focus in the editor (or nobody's, the editor alone in the window) goes to the history.
+  panel.makeFirstResponder(nil)
+  if !root.performEditKey(commandZ(panel)) || undos != [false] { fail("⌘Z with the focus nobody's went \(undos), not to the history") }
+  // 3. Codex gate 5 #2: an editable field beside the editor (the host's) keeps its ⌘Z.
+  undos = []
+  panel.makeFirstResponder(sibling)
+  spin(0.1)
+  if (panel.firstResponder as? NSTextView)?.isEditable == true {
+    if root.performEditKey(commandZ(panel)) || !undos.isEmpty { fail("⌘Z in the host's field beside the editor went to the editor's history") }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor for the sibling field offscreen; its ⌘Z is unverified")
+  }
+  // 4. A second editor in the same window: the one holding the focus takes ⌘Z, the other passes; nobody's focus: neither.
+  let other = EditorRootView(frame: NSRect(x: 150, y: 0, width: 150, height: 40))
+  let otherFocus = FocusableView(frame: other.bounds)
+  other.addSubview(otherFocus)
+  var otherUndos = 0
+  other.onUndo = { _ in otherUndos += 1; return true }
+  container.addSubview(other)
+  undos = []
+  panel.makeFirstResponder(otherFocus)
+  if root.performEditKey(commandZ(panel)) || !undos.isEmpty { fail("⌘Z with another editor's view focused went to this editor") }
+  if !other.performEditKey(commandZ(panel)) || otherUndos != 1 { fail("⌘Z with its own view focused did not reach the other editor") }
+  panel.makeFirstResponder(nil)
+  if root.performEditKey(commandZ(panel)) || other.performEditKey(commandZ(panel)) { fail("⌘Z with two editors and the focus nobody's was taken") }
+  other.removeFromSuperview()
+  // 5. Codex gate 5 #3: a drag SwiftUI cancels (no onEnded; its gesture state resets) ends its undo grouping, so a later
+  //    edit is a step of its own. The one way found to have SwiftUI cancel a press offscreen: after a click delivered
+  //    through the app's queue (this harness's app is never active), it cancels the next press about 1.4 s in (seen first
+  //    on the Trigger button: its gesture state reset without onEnded). The knob held still for two seconds.
+  let empty = NSPoint(x: 280, y: 150)
+  let t = ProcessInfo.processInfo.systemUptime
+  for (type, dt) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.01)] {
+    NSApp.postEvent(NSEvent.mouseEvent(with: type, location: empty, modifierFlags: [], timestamp: t + dt, windowNumber: panel.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+  }
+  while let e = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: Date().addingTimeInterval(0.05), inMode: .default,
+                                dequeue: true) {
+    NSApp.sendEvent(e)
+  }
+  spin(0.3)
+  mouse(panel, .leftMouseDown, c)
+  for i in 1...3 { mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y - Double(i) * 4)) }
+  if st.core.gesture == nil { fail("a drag on the Rate knob opened no undo grouping") }
+  spin(2)
+  let cancelledOpen = st.core.gesture != nil
+  mouse(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y - 12))
+  spin(0.2)
+  if cancelledOpen {
+    // Either SwiftUI did not cancel this time (then the mouse-up's onEnded closes it now) or the cancel left it open.
+    if st.core.gesture == nil { print("NOT REPRODUCIBLE: SwiftUI did not cancel the held drag; the cancel path is unverified") }
+    else { fail("a drag SwiftUI cancelled left its undo grouping open: later edits would merge into it") }
+  }
+  // Disabled mid-drag: the grouping ends too.
+  mouse(panel, .leftMouseDown, c)
+  for i in 1...3 { mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 4)) }
+  model.off = true
+  spin(0.2)
+  if st.core.gesture != nil { fail("a drag whose knob was disabled left its undo grouping open") }
+  mouse(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y + 12))
+  model.off = false
+  spin(0.2)
+}
+print("⌘Z ownership, the key window after an edit and a cut-off drag checked")
+
+// MARK: - Fix E (review 17-18 #4): an applied undo drops the value a knob holds after its last edit
+
+/// A knob whose edits no snapshot answers (the value stays), under `restoreEpoch`.
+final class HeldKnobModel: ObservableObject {
+  @Published var epoch = 0
+  var sent: [Double] = []
+}
+struct HeldKnob: View {
+  @ObservedObject var model: HeldKnobModel
+  var body: some View {
+    KnobControl(title: "Attack", value: 10, scale: .envTime(default: 10), format: .milliseconds) { model.sent.append($0) }
+      .environment(\.restoreEpoch, model.epoch)
+  }
+}
+
+MainActor.assumeIsolated {
+  // A wheel line holds the knob at its new value for a second (no snapshot shows it yet). An undo acknowledged meanwhile
+  // (the restore serial moves) puts the snapshot's value back on the knob: the next line steps from 10 ms again, not on
+  // from the held value.
+  let model = HeldKnobModel()
+  let (panel, host) = offscreenPanel(HeldKnob(model: model), size: CGSize(width: 200, height: 120))
+  defer {
+    panel.contentView = nil
+    panel.orderOut(nil)
+  }
+  guard let wheel = knobFaces(host).first?.anchor?.onWheel else { fail("no wheel handler on the held knob"); return }
+  _ = wheel(KnobWheel.Event(location: .zero, time: 600), 1, false)
+  spin(0.05)
+  model.epoch += 1
+  spin(0.1)
+  _ = wheel(KnobWheel.Event(location: .zero, time: 601), 1, false)
+  spin(0.05)
+  if model.sent.count != 2 || model.sent[1] != model.sent[0] {
+    fail("after an acknowledged undo the knob stepped on from its held value: sent \(model.sent), not the same step from 10 ms twice")
+  }
+}
+print("a knob's held value across an applied undo checked")
 exit(failures == 0 ? 0 : 1)

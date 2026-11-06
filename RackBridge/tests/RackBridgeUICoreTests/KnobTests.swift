@@ -205,4 +205,27 @@ final class KnobTests: XCTestCase {
                    "not the gesture's event (a key, a timer): the keyboard's state")
     XCTAssertEqual(GestureModifiers.flags(event: Keys?.none, eventIsMouse: true, global: Keys.option), Keys.option, "no current event")
   }
+
+  /// Fix E (review 17-18 #7): a trackpad scroll over a knob is one undo step from its start to its end; a mouse wheel's
+  /// notches one until it rests half a second; another gesture's events and coasting open nothing.
+  func testTheWheelsStepsGroupPerGesture() {
+    var g = WheelGrouping()
+    func ev(_ p: KnobWheel.Phase, momentum: Bool = false) -> KnobWheel.Event { KnobWheel.Event(phase: p, momentum: momentum, location: .zero, time: 0) }
+    XCTAssertEqual(g.take(ev(.mayBegin), .swallow, now: 0), .none)
+    XCTAssertEqual(g.take(ev(.began), .turn, now: 0.01), .begin)
+    XCTAssertEqual(g.take(ev(.changed), .turn, now: 0.02), .none, "the same gesture")
+    XCTAssertEqual(g.take(ev(.changed), .turn, now: 3), .none, "however long it pauses")
+    XCTAssertEqual(g.take(ev(.ended), .swallow, now: 3.1), .end)
+    XCTAssertEqual(g.take(ev(.changed, momentum: true), .swallow, now: 3.2), .none, "its coasting")
+    XCTAssertEqual(g.take(ev(.changed), .pass, now: 4), .none, "a gesture that began elsewhere")
+    XCTAssertEqual(g.take(ev(.none), .turn, now: 10), .begin, "a mouse wheel's first notch")
+    XCTAssertEqual(g.take(ev(.none), .turn, now: 10.3), .none)
+    XCTAssertFalse(g.idleEnds(now: 10.6), "0.3 s since the last notch")
+    XCTAssertTrue(g.idleEnds(now: 10.81), "rested half a second")
+    XCTAssertFalse(g.idleEnds(now: 11), "closed once")
+    XCTAssertEqual(g.take(ev(.none), .pass, now: 12), .none, "a notch the page kept")
+    XCTAssertEqual(g.take(ev(.none), .turn, now: 12.1), .begin)
+    XCTAssertTrue(g.stop(), "the pointer left: closed")
+    XCTAssertFalse(g.stop())
+  }
 }

@@ -92,6 +92,10 @@ struct EditorCore: Equatable {
     let state: ModulationState
     let serial: Int
     let at: Date
+    /// Fix E (review 17-18 #8): the history before the undo or redo moved it, and as it left it: a restore the plug-in
+    /// refused puts the step back (when nothing moved the history since).
+    var historyBefore = EditHistory()
+    var historyAfter = EditHistory()
   }
 
   init() {}
@@ -545,10 +549,10 @@ struct EditorCore: Equatable {
   /// against.
   var editStamp: EditStamp? { snapshot.map { EditStamp(role: $0.instance.role, stateLoads: $0.stateLoads) } }
 
-  /// ⌘Z: restores the state before the newest edit (`restoreModulation`); nothing while busy or with nothing to undo (the
-  /// caller then lets the host have the key when the history is empty).
+  /// ⌘Z: restores the state before the newest edit (`restoreModulation`); nothing while the editor takes no input (busy,
+  /// or a snapshot it could not read: fix E, Codex gate 5 #1; the history is kept) or with nothing to undo.
   mutating func undo(now: Date) -> [Effect] {
-    guard busy == nil, let current = modulationState, history.canUndo else { return [] }
+    guard editable, let current = modulationState, history.canUndo else { return [] }
     var h = history
     guard let target = h.undo(current: current) else { return [] }
     return restore(target, history: h, now: now)
@@ -556,11 +560,15 @@ struct EditorCore: Equatable {
 
   /// ⇧⌘Z: restores the state the newest undo replaced.
   mutating func redo(now: Date) -> [Effect] {
-    guard busy == nil, let current = modulationState, history.canRedo else { return [] }
+    guard editable, let current = modulationState, history.canRedo else { return [] }
     var h = history
     guard let target = h.redo(current: current) else { return [] }
     return restore(target, history: h, now: now)
   }
+
+  /// Fix E (review 17-18 #5): ⌘Z and ⇧⌘Z are the editor's while its history holds anything, done or undone; only an empty
+  /// one hands them to the host (Live's Undo). One key too many beeps instead of changing the set.
+  var historyTakesKeys: Bool { history.canUndo || history.canRedo }
 
   /// A knob drag begins (its edits of one field are one undo step until `endGesture`) or ends.
   mutating func beginGesture() {
@@ -576,9 +584,9 @@ struct EditorCore: Equatable {
     let c = EditorCommand.restoreModulation(target, serial: serial)
     let effects = send(c, now: now)
     if effects.contains(.send(c)) {
+      restoring = Restoring(state: target, serial: serial, at: now, historyBefore: history, historyAfter: h)
       history = h
       restoreSerial = serial
-      restoring = Restoring(state: target, serial: serial, at: now)
     }
     return effects
   }
@@ -604,7 +612,19 @@ struct EditorCore: Equatable {
     }
     if let r = restoring, s.restoreSerial == r.serial || now.timeIntervalSince(r.at) > Self.restoreWindow {
       restoring = nil
+      // Fix E (review 17-18 #8): the acknowledging snapshot carries the restore's refusal: nothing was undone, so the step
+      // goes back where it was (a partial restore, its left-out routes named, was applied and keeps the move).
+      if s.restoreSerial == r.serial, let why = s.commandError, EditorCore.restoreRefused(why), history == r.historyAfter {
+        history = r.historyBefore
+      }
     }
+  }
+
+  /// A `restoreModulation` refusal (not the note of one applied with routes left out: "route N left out: …").
+  static func restoreRefused(_ commandError: String) -> Bool {
+    let prefix = "restoreModulation: "
+    guard commandError.hasPrefix(prefix) else { return false }
+    return commandError.dropFirst(prefix.count).range(of: #"^route \d+ left out: "#, options: .regularExpression) == nil
   }
 
   /// Clears the label draft and returns the `setLabel` it calls for, if any.

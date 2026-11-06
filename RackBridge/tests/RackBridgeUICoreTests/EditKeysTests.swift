@@ -20,10 +20,20 @@ final class EditKeysTests: XCTestCase {
 
   /// M6 (design §10.2): undo and redo go to the editor's history unless a field is being edited.
   func testUndoGoesToTheHistoryOutsideAField() {
-    XCTAssertTrue(EditKeyAction.goesToHistory(.undo, editingField: false))
-    XCTAssertTrue(EditKeyAction.goesToHistory(.redo, editingField: false))
-    XCTAssertFalse(EditKeyAction.goesToHistory(.undo, editingField: true), "a field's undo stays consumed")
-    XCTAssertFalse(EditKeyAction.goesToHistory(.paste, editingField: false))
+    XCTAssertTrue(EditKeyAction.goesToHistory(.undo, focus: .own))
+    XCTAssertTrue(EditKeyAction.goesToHistory(.redo, focus: .own))
+    XCTAssertTrue(EditKeyAction.goesToHistory(.undo, focus: .ownField(editable: false)), "selectable text of ours")
+    XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .ownField(editable: true)), "a field's undo stays consumed")
+    XCTAssertFalse(EditKeyAction.goesToHistory(.paste, focus: .own))
+  }
+
+  /// Fix E (Codex gate 5 #2): an editable text of the host or a sibling view, or another editor in the window, keeps ⌘Z;
+  /// a focus that is nobody's goes to the history only in a window holding this editor alone.
+  func testUndoOutsideTheEditorStaysWhereTheFocusIs() {
+    XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .foreignText))
+    XCTAssertFalse(EditKeyAction.goesToHistory(.redo, focus: .otherEditor))
+    XCTAssertTrue(EditKeyAction.goesToHistory(.undo, focus: .nobody(soleEditor: true)))
+    XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .nobody(soleEditor: false)))
   }
 
   func testEverythingElseIsLeftToTheHost() {

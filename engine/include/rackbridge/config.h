@@ -69,6 +69,30 @@ enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2, Mixer = 3 };
 
 struct ClockSettings { std::optional<PortId> clockPort, runPort, resetPort; };
 
+// M6 (owner decision 7, review A7): a role's generators as a new instance has them, and what a missing key reads. Every
+// role: LFO 1 a 1 Hz sine, LFO 2 a 0.25 Hz triangle. Voice: Env 1 follows the voices' gates (A 10, D 300, S 70 %,
+// R 300 ms), Env 2 loops at A 200 / D 800 ms. CV and Mixer: Env 1 loops at A 200 / D 800, Env 2 at A 500 / D 2000 ms.
+// Clock: the settings' own defaults (it has no generators). A saved state keeps whatever it wrote.
+inline ModSettings defaultModSettings(Role r) {
+  ModSettings m;
+  if (r == Role::Clock) return m;
+  m.lfo[1].shape = LfoShape::Triangle;
+  m.lfo[1].rateHz = 0.25f;
+  const auto loop = [](EnvSettings& e, float attackMs, float decayMs) {
+    e.trigger = EnvTrigger::Loop;
+    e.attackMs = attackMs;
+    e.decayMs = decayMs;
+  };
+  if (r == Role::Voice) {
+    m.env[0].trigger = EnvTrigger::Gate;
+    loop(m.env[1], 200.f, 800.f);
+  } else {
+    loop(m.env[0], 200.f, 800.f);
+    loop(m.env[1], 500.f, 2000.f);
+  }
+  return m;
+}
+
 struct VoiceSlot {
   std::optional<PortId> pitchPort, gatePort;
   std::string table;   // a calibration library name; "" = Linear 1 V/oct
@@ -85,7 +109,7 @@ struct VoiceSettings {
   std::optional<PortId> modPort;
   ModSource modSource{ModSource::ModWheel};
   std::vector<Route> routes;         // M4: VoicePitch and VoiceFine routes (M5: and VoiceAux), at most kMaxRoutesPerInstance (normaliseRoutes)
-  ModSettings mod;                   // M5: the instance's LFOs and envelopes (design §7)
+  ModSettings mod{defaultModSettings(Role::Voice)};   // M5: the instance's LFOs and envelopes (design §7); M6: the role's defaults
 };
 struct CvSlot {
   std::optional<PortId> port;
@@ -97,7 +121,7 @@ struct CvSettings {
   static constexpr double kMaxSlewMs = 10000.0;
   std::array<CvSlot, kSlots> slots{};
   std::vector<Route> routes;         // M4: CvLevel routes, at most kMaxRoutesPerInstance (normaliseRoutes)
-  ModSettings mod;                   // M5
+  ModSettings mod{defaultModSettings(Role::Cv)};   // M5; M6: the role's defaults
 };
 // M4: the Mixer role (design §1, §3). Each claimed ES-8 output (signal "mix<n>", role "mixer") carries the sum of its
 // routes: scale x sum / 10 + offset, clamped. It sends nothing on the render ring; the renderer writes its outputs from
@@ -106,7 +130,7 @@ struct MixerSettings {
   static constexpr int kOutputs = 8;
   std::array<bool, kOutputs> outputs{};   // ES-8 out i+1 is claimed
   std::vector<Route> routes;              // Mixer routes, at most kMaxRoutesPerMixerOutput per output (normaliseRoutes)
-  ModSettings mod;                        // M5
+  ModSettings mod{defaultModSettings(Role::Mixer)};   // M5; M6: the role's defaults
 };
 
 // Per-instance state, stored in the host's plug-in state chunk next to the host parameters. Every role's settings

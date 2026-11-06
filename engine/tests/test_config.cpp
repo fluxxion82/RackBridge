@@ -613,6 +613,51 @@ TEST_CASE("instance state (M5): every role's generators round-trip with stable n
   CHECK(&roleMod(*back) == &back->cv.mod);
 }
 
+TEST_CASE("instance state (M6): new instances and missing keys take the role's generator defaults; saved values stay") {
+  // Owner decision 7 (review A7): in a Voice, Env 1 follows the gates; elsewhere both envelopes loop, slower; LFO 2 is not
+  // LFO 1.
+  const ModSettings voice = defaultModSettings(Role::Voice), cv = defaultModSettings(Role::Cv);
+  CHECK(voice.env[0].trigger == EnvTrigger::Gate);
+  CHECK(voice.env[0].attackMs == 10.f);
+  CHECK(voice.env[0].sustainPct == 70.f);
+  CHECK(voice.env[1].trigger == EnvTrigger::Loop);
+  CHECK(voice.env[1].attackMs == 200.f);
+  CHECK(voice.env[1].decayMs == 800.f);
+  CHECK(cv.env[0].trigger == EnvTrigger::Loop);
+  CHECK(cv.env[0].attackMs == 200.f);
+  CHECK(cv.env[0].decayMs == 800.f);
+  CHECK(cv.env[1].attackMs == 500.f);
+  CHECK(cv.env[1].decayMs == 2000.f);
+  for (const ModSettings& m : {voice, cv, defaultModSettings(Role::Mixer)}) {
+    CHECK(m.lfo[0].shape == LfoShape::Sine);
+    CHECK(m.lfo[0].rateHz == 1.f);
+    CHECK(m.lfo[1].shape == LfoShape::Triangle);
+    CHECK(m.lfo[1].rateHz == 0.25f);
+  }
+  CHECK(sameModSettings(defaultModSettings(Role::Mixer), cv));
+  CHECK(sameModSettings(defaultModSettings(Role::Clock), ModSettings{}));
+  // A new instance's settings are the defaults.
+  const InstanceState fresh;
+  CHECK(sameModSettings(fresh.voice.mod, voice));
+  CHECK(sameModSettings(fresh.cv.mod, cv));
+  CHECK(sameModSettings(fresh.mixer.mod, cv));
+  // A state without "mod" (M4), or with keys missing, takes them; a saved M5 state keeps every value it wrote.
+  std::string err;
+  const auto m4 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":1},"cv":{}})", err);
+  REQUIRE(m4);
+  CHECK(sameModSettings(m4->voice.mod, voice));
+  CHECK(sameModSettings(m4->cv.mod, cv));
+  const auto partial = instanceStateFromJson(R"({"role":"voice","voice":{"mod":{"env":[{"attackMs":50.0}]}}})", err);
+  REQUIRE(partial);
+  CHECK(partial->voice.mod.env[0].trigger == EnvTrigger::Gate);   // missing: the Voice default
+  CHECK(partial->voice.mod.env[0].attackMs == 50.f);
+  InstanceState saved;
+  saved.voice.mod = ModSettings{};   // an M5 instance: both envelopes Loop 10 / 300, LFO 2 a 1 Hz sine
+  const auto back = instanceStateFromJson(toJson(saved), err);
+  REQUIRE(back);
+  CHECK(sameModSettings(back->voice.mod, ModSettings{}));
+}
+
 TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls back field by field") {
   std::string err;
   const auto m4 = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":2,"routes":[]}})", err);

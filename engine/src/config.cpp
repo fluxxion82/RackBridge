@@ -556,8 +556,8 @@ void readDivision(const json& o, NoteDivision& d) {
   readEnum(o, "divisionKind", divisionKindFromName, d.kind);
 }
 
-ModSettings modFrom(const json& parent) {
-  ModSettings m;
+// A missing "mod", object or key keeps `m`'s value: the role's defaults (M6).
+ModSettings modFrom(const json& parent, ModSettings m) {
   auto it = parent.find("mod");
   if (it == parent.end() || !it->is_object()) return m;
   if (auto a = it->find("lfo"); a != it->end() && a->is_array())
@@ -779,7 +779,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           vs.slots[i].auxPort = portFrom(o, "auxPort", vs.slots[i].auxPort);
         }
       vs.routes = routesFrom(v, Role::Voice);
-      vs.mod = modFrom(v);
+      vs.mod = modFrom(v, defaultModSettings(Role::Voice));
     }
     if (j.contains("cv") && j["cv"].is_object())
       if (auto it = j["cv"].find("slots"); it != j["cv"].end() && it->is_array())
@@ -792,7 +792,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
         }
     if (j.contains("cv") && j["cv"].is_object()) {
       s.cv.routes = routesFrom(j["cv"], Role::Cv);
-      s.cv.mod = modFrom(j["cv"]);
+      s.cv.mod = modFrom(j["cv"], defaultModSettings(Role::Cv));
     }
     if (j.contains("mixer") && j["mixer"].is_object()) {
       const json& m = j["mixer"];
@@ -802,7 +802,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
           if (intInRange(o, 1, MixerSettings::kOutputs, n)) s.mixer.outputs[size_t(n - 1)] = true;
         }
       s.mixer.routes = routesFrom(m, Role::Mixer);
-      s.mixer.mod = modFrom(m);
+      s.mixer.mod = modFrom(m, defaultModSettings(Role::Mixer));
     }
     dropCrossRoleDuplicateIds(s.role, s.voice.routes, s.cv.routes, s.mixer.routes);
     return s;

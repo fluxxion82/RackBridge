@@ -9,10 +9,10 @@ struct ModSectionView: View {
 
   var body: some View {
     let m = ModSection(snapshot)
+    let sources = ModSection.addSources(snapshot)
     Section {
       ForEach(m.rows) { row in
-        RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: m.sources,
-                     disabledSources: m.disabledSources)
+        RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
       }
       HStack(spacing: 8) {
         AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerOut: nil)
@@ -68,9 +68,9 @@ struct RouteRowView: View {
   /// after a state load is discarded, Codex plan round 1 #3).
   let origin: ModulatorOrigin
   let destinations: [RouteDestination]
-  let sources: [Choice]
-  /// Greyed in the source menu (ModSection.disabledSources: a Gate envelope outside a Voice), even when current.
-  let disabledSources: Set<Int>
+  /// Fix H2: Add route's menu (`ModSection.addSources`: generators first, with their summaries, greyed as there); the
+  /// row's own source stays enabled (`ModSection.rowSources`).
+  let sources: [(choice: Choice, enabled: Bool)]
 
   var body: some View {
     let r = row.route
@@ -85,11 +85,12 @@ struct RouteRowView: View {
           .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
-          ForEach(sources) { c in
+          ForEach(ModSection.rowSources(sources, current: r.sourceId), id: \.choice.id) { item in
+            let c = item.choice
             Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id)), origin: origin) } label: {
               MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.sourceId)
             }
-            .disabled(disabledSources.contains(Int(c.id) ?? 0))
+            .disabled(!item.enabled)
           }
         } label: {
           Text(row.sourceSummary).lineLimit(1)
@@ -204,8 +205,7 @@ struct MixerView: View {
   var body: some View {
     let s = state.snapshot ?? Snapshot()
     let outputs = MixerModel.outputs(s)
-    let sources = ModSection.sources(s)
-    let disabledSources = ModSection.disabledSources(s)
+    let sources = ModSection.addSources(s)
     let destinations = RouteText.destinations(s)
     ModulatorScroll { Form {
       ModulatorsSectionView(snapshot: s, page: "mixer")   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
@@ -235,7 +235,7 @@ struct MixerView: View {
           }
           ForEach(o.routes) { row in
             RouteRowView(row: row, origin: ModulatorOrigin(instanceId: s.instanceId, role: "mixer", stateLoads: s.stateLoads),
-                         destinations: destinations, sources: sources, disabledSources: disabledSources)
+                         destinations: destinations, sources: sources)
               .padding(.leading, 16)
           }
         }

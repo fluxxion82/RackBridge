@@ -432,6 +432,12 @@ struct ModSection: Equatable {
     return order.map { (Choice(id: String($0), title: RouteText.sourceSummary($0, s)), !off.contains($0)) }
   }
 
+  /// Fix H2 (the Live checklist, E8): a route row's source menu, the same as Add route's (`addSources`: generators first,
+  /// each with its summary, the same greying), except that the row's current source stays enabled.
+  static func rowSources(_ add: [(choice: Choice, enabled: Bool)], current: Int) -> [(choice: Choice, enabled: Bool)] {
+    add.map { ($0.choice, $0.enabled || Int($0.choice.id) == current) }
+  }
+
   /// The ES-8 inputs alone (the trim panel's input menu).
   static func inputSources(_ s: Snapshot) -> [Choice] {
     (1...RouteLimits.inputs).map {

@@ -347,6 +347,28 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(ModSection.disabledSources(s), [], "a Voice has gates")
   }
 
+  /// Fix H2 (E8): a route row's source menu is Add route's (generators first, with their summaries, the same greying),
+  /// with the row's own source enabled.
+  func testARouteRowsSourceMenuIsAddRoutesWithItsCurrentSourceEnabled() throws {
+    var s = try Fixture.snapshot(Fixture.modulators)
+    for role in ["voice", "cv", "mixer"] {
+      s.instance.role = role
+      s.instance.cv.mod.env[0].trigger = "gate"     // hand-edited: Env 1 greyed outside a Voice
+      s.instance.mixer.mod.env[0].trigger = "gate"
+      s.instance.voice.mod.env[0].trigger = "gate"
+      let add = ModSection.addSources(s)
+      let row = ModSection.rowSources(add, current: 5)
+      XCTAssertEqual(row.map(\.choice.title), add.map(\.choice.title), role)
+      XCTAssertEqual(row.map(\.choice.id), ["5", "6", "7", "8", "1", "2", "3", "4"], role)
+      XCTAssertEqual(row.map(\.enabled), add.map(\.enabled), "\(role): LFO 1 is current and enabled anyway")
+      XCTAssertEqual(row[2].enabled, role == "voice", "\(role): Env 1 (a Gate envelope) greyed outside a Voice")
+      let onEnv1 = ModSection.rowSources(add, current: 7)
+      XCTAssertTrue(onEnv1[2].enabled, "\(role): the current source stays selectable")
+      XCTAssertEqual(onEnv1.filter { !$0.enabled }.count, 0, role)
+    }
+    XCTAssertTrue(ModSection.addSources(s)[0].choice.title.hasPrefix("LFO 1 · "), "with its summary")
+  }
+
   /// Tasks 11-12 review nit 3: a Gate envelope routed onto a voice without a gate port reads 0 V there.
   func testAGateEnvelopeOntoAVoiceWithoutAGatePort() {
     var s = voice()

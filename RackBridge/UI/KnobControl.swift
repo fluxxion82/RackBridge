@@ -82,9 +82,19 @@ struct KnobControl: View {
       })
       .simultaneousGesture(TapGesture(count: 1).onEnded {
         // Fix H6: the second click of a double-click (or any click while the type-in is open) does not focus the knob.
-        guard enabled, !typing, (NSApp.currentEvent?.clickCount ?? 1) < 2 else { return }
-        if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
-        if KnobControl.gestureFlags().contains(.option) { discrete(scale.defaultValue) } else { focused = true }
+        // Review M1: `clickCount` only from a mouse event (AppKit raises on any other; inside Live the current event may
+        // be the last key), and the focus a main-queue turn later, skipped when the double tap has opened the type-in
+        // meanwhile (whichever of the two taps SwiftUI ends first).
+        guard enabled, !typing, !KnobControl.secondClick() else { return }
+        if KnobControl.gestureFlags().contains(.option) {
+          discrete(scale.defaultValue)
+        } else {
+          DispatchQueue.main.async {
+            guard !typing else { return }
+            if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
+            focused = true
+          }
+        }
       })
       .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
         discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? 10 : 1))
@@ -192,6 +202,13 @@ struct KnobControl: View {
         if let s = coalescer.end(v) { send(s) }
         state.endEditGesture()
       }
+  }
+
+  /// The click being handled is the second (or later) of a multiple click: from the current event only when it is one of
+  /// the left button's (`clickCount` raises on any other event type).
+  static func secondClick() -> Bool {
+    guard let e = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(e.type) else { return false }
+    return e.clickCount >= 2
   }
 
   /// Shift (the owner's) or ⌘ (Live's) makes a drag or the wheel ten times finer.

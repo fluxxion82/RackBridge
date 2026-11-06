@@ -196,13 +196,19 @@ final class KnobTypeInModel {
   private(set) var draft: String? {
     didSet { if (draft == nil) != (oldValue == nil) { onDraft?(draft != nil) } }
   }
-  private var ended = false
+  /// Return, Escape or a lost keyboard closed the type-in: nothing may take the keyboard for it any more.
+  private(set) var ended = false
+  /// A key or a click reached the box (a later loss of the keyboard is the user's: it applies and closes).
+  var touched = false
   weak var field: NSTextField?
 
   /// What the field shows when nothing is typed.
   var text: String { format.text(value) }
 
-  func edited(_ text: String) { draft = NumericDraft.edited(text, value: value, format: format) }
+  func edited(_ text: String) {
+    touched = true
+    draft = NumericDraft.edited(text, value: value, format: format)
+  }
 
   /// Sends the typed value, if any (text that is not a number sends nothing: the field restores).
   func apply() {
@@ -215,17 +221,26 @@ final class KnobTypeInModel {
   /// A state load: the typed text belongs to the settings before it.
   func discard() {
     draft = nil
-    field?.stringValue = text
-    field?.currentEditor()?.selectAll(nil)
+    show(text)
+  }
+
+  /// Puts `t` in the field, through its editor while it is being edited (the field keeps the keyboard), all selected.
+  private func show(_ t: String) {
+    if let editor = field?.currentEditor() {
+      editor.string = t
+      editor.selectAll(nil)
+    } else {
+      field?.stringValue = t
+    }
   }
 
   func stepBy(_ n: Int) {
+    touched = true
     let from = NumericDraft.committed(draft, format: format) ?? value
     draft = nil
     let v = step(from, n)
     commit(v)
-    field?.stringValue = format.text(v)
-    field?.currentEditor()?.selectAll(nil)
+    show(format.text(v))
   }
 
   func cancel() {
@@ -274,53 +289,100 @@ private struct KnobTypeInRepresentable: NSViewRepresentable {
     f.model = model
     model.field = f
     f.placeholderString = title
-    if model.draft == nil, f.stringValue != model.text {   // a new value while nothing is typed (a step, a snapshot)
-      f.stringValue = model.text
-      f.currentEditor()?.selectAll(nil)
+    if model.draft == nil, (f.currentEditor()?.string ?? f.stringValue) != model.text {   // a new value, nothing typed
+      if let editor = f.currentEditor() {
+        editor.string = model.text
+        editor.selectAll(nil)
+      } else {
+        f.stringValue = model.text
+      }
     }
   }
 }
 
-/// The type-in's AppKit field: takes its window's keyboard as it enters the window, and again when the window becomes key.
+/// The type-in's AppKit field: takes its window's keyboard as it enters the window, and again when the window becomes key,
+/// while its type-in is open. Fix H (review M1, Codex gate H1): every request is tied to this opening (`generation`): a
+/// retry still queued when Return, Escape or a lost keyboard closed the box does nothing, so a finished type-in never
+/// takes the keyboard back from the field the user moved to. A loss of the keyboard before any key or click reached the
+/// box, within `grace` of the opening and not to another text field, is SwiftUI's own focus pass (the knob's focus going)
+/// and is answered by taking the keyboard back instead of closing (review m5).
 final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
   var model: KnobTypeInModel?
+  /// How the field asks for its window to become key (the layout harness records it: its panels never become key).
+  @MainActor static var requestKey: (NSWindow) -> Void = { $0.makeKey() }
+  static let grace: TimeInterval = 0.4
   private var keyObserver: NSObjectProtocol?
+  private var generation = 0
+  private var openedAt = Date.distantPast
 
   deinit {
     if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
   }
 
+  /// The type-in is open and may take the keyboard.
+  private var open: Bool { window != nil && !(model?.ended ?? true) }
+
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    generation += 1
     if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     keyObserver = nil
     guard let w = window else { return }
+    openedAt = Date()
     takeKeyboard()
-    // Once more after SwiftUI's own focus pass for this update (the knob's focus going), which runs after this.
-    DispatchQueue.main.async { [weak self] in self?.takeKeyboard() }
+    retakeSoon()   // once more after SwiftUI's own focus pass for this update (the knob's focus going)
     keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) {
       [weak self] _ in MainActor.assumeIsolated { self?.takeKeyboard() }
     }
   }
 
-  /// The window key, this field first responder (its text selected), unless it is already being edited.
+  override func mouseDown(with event: NSEvent) {
+    model?.touched = true
+    super.mouseDown(with: event)
+  }
+
+  /// A retry on the next main-queue turn, for this opening only.
+  private func retakeSoon() {
+    let g = generation
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.generation == g else { return }
+        self.takeKeyboard()
+      }
+    }
+  }
+
+  /// The window key, this field first responder (its text selected), unless it is already being edited; nothing once
+  /// the type-in has closed.
   func takeKeyboard() {
-    guard let w = window else { return }
-    if !w.isKeyWindow { w.makeKey() }
+    guard open, let w = window else { return }
+    if !w.isKeyWindow { KnobTypeInNSTextField.requestKey(w) }
     if currentEditor() == nil || w.firstResponder !== currentEditor() { w.makeFirstResponder(self) }
   }
 
   func controlTextDidChange(_ obj: Notification) { model?.edited(stringValue) }
 
-  /// The field editor resigned: a click elsewhere, the window closing. Applies and closes.
-  func controlTextDidEndEditing(_ obj: Notification) { model?.finish() }
+  /// The field editor resigned: a click elsewhere, the window closing (applies and closes), or SwiftUI's focus pass right
+  /// after the opening (takes the keyboard back).
+  func controlTextDidEndEditing(_ obj: Notification) {
+    guard let model, !model.ended else { return }
+    if !model.touched, let w = window, Date().timeIntervalSince(openedAt) < KnobTypeInNSTextField.grace,
+       !(w.firstResponder is NSText) {
+      retakeSoon()
+      return
+    }
+    generation += 1   // nothing queued for this opening may take the keyboard back
+    model.finish()
+  }
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     guard let model else { return false }
     switch selector {
     case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)):
+      generation += 1
       model.finish()
     case #selector(NSResponder.cancelOperation(_:)):
+      generation += 1
       model.cancel()
     case #selector(NSResponder.moveUp(_:)): model.stepBy(1)
     case #selector(NSResponder.moveDown(_:)): model.stepBy(-1)

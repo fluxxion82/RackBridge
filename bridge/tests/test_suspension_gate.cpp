@@ -1,8 +1,11 @@
 // SuspensionGate (suspension_gate.h): the host sequences that suspend and resume an instance's clock.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/io_core.h"
+#include "rackbridge/bridge/process_watchdog.h"
 #include "rackbridge/bridge/suspension_gate.h"
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -145,6 +148,46 @@ TEST_CASE("suspension gate: the watchdog's arm during an offline render changes 
   CHECK(g.armed());
   CHECK(name(g.onBlock(false)) == "lift");
   CHECK(name(g.onBlock(false)) == "none");
+}
+
+TEST_CASE("suspension gate: the lift after an offline render waits for real-time blocks covering the watchdog's timeout") {
+  // M6 Phase 0, L14 step 7. Live's freeze (snapshots log, 2026-11-05 09:44:49): offline passes, then three real-time
+  // blocks of 512 frames, then no call at all (the track is frozen). Each lift after the render brought the routes back for
+  // the watchdog's 0.25 s (CH2 +2.5 V for about 0.3 s) before the stall suspended them again.
+  using rackbridge::bridge::ProcessWatchdog;
+  constexpr int kBlock = 512;
+  constexpr double kRate = 44100.0;
+  const int64_t need = SuspensionGate::offlineLiftFrames(kBlock, kRate);
+  CHECK(need == 11025);   // the watchdog's timeout at this block size and rate: 0.25 s
+  CHECK(need == int64_t(std::ceil(std::chrono::duration<double>(ProcessWatchdog::timeout(kBlock, kRate)).count() * kRate)));
+  CHECK(SuspensionGate::offlineLiftFrames(8192, 44100.0) == 4 * 8192);   // four host blocks when they are longer
+  CHECK(SuspensionGate::offlineLiftFrames(0, 0.0) == 12000);             // unknown: 0.25 s at 48 kHz
+  SuspensionGate g;
+  CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK(name(g.onActivate(true)) == "none");
+  for (int i = 0; i < 100; ++i) CHECK(name(g.onBlock(true, kBlock, need)) == "suspend");
+  CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK(name(g.onActivate(true)) == "none");
+  for (int i = 0; i < 3; ++i) CHECK(name(g.onBlock(false, kBlock, need)) == "none");   // the freeze's last calls: no lift
+  g.armAfterStall();                                                                    // the watchdog's stall (already suspended)
+  // Unfreeze: Live calls in real time again. The lift comes once the real-time frames since the render reach `need`:
+  // 3 blocks above, then 18 more (21 x 512 = 10752 < 11025), and the 22nd block lifts.
+  for (int i = 0; i < 18; ++i) CHECK(name(g.onBlock(false, kBlock, need)) == "none");
+  CHECK(name(g.onBlock(false, kBlock, need)) == "lift");
+  CHECK(name(g.onBlock(false, kBlock, need)) == "none");
+  // An export's lift waits the same way; a new offline block starts the count again.
+  for (int i = 0; i < 4; ++i) CHECK(name(g.onBlock(true, kBlock, need)) == "suspend");
+  for (int i = 0; i < 10; ++i) CHECK(name(g.onBlock(false, kBlock, need)) == "none");
+  CHECK(name(g.onBlock(true, kBlock, need)) == "suspend");
+  for (int i = 0; i < 21; ++i) CHECK(name(g.onBlock(false, kBlock, need)) == "none");
+  CHECK(name(g.onBlock(false, kBlock, need)) == "lift");
+  // An activation or a watchdog arm without an offline block still lifts on the first real-time block (bypass, a
+  // re-activation while playing, Live's device activator).
+  CHECK(name(g.onActivate(false)) == "suspend");
+  CHECK(name(g.onActivate(true)) == "none");
+  CHECK(name(g.onBlock(false, kBlock, need)) == "lift");
+  g.armAfterStall();
+  CHECK(name(g.onBlock(false, kBlock, need)) == "lift");
 }
 
 namespace {

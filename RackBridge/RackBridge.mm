@@ -458,8 +458,10 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // that count before it checks the epoch, either sees this bump or stamps a count the io thread finds moved (Task 8).
   if (in.offline)
     InvalidateCalibration(plugin::cal::kRenderedOffline);
+  // M6 (Phase 0, L14): after an offline block the lift also waits for real-time blocks covering the process watchdog's
+  // timeout: Live's freeze calls a frozen track's device a few times in real time after its render and then stops.
   bool lifted = false;
-  switch (mGate.onBlock(in.offline))
+  switch (mGate.onBlock(in.offline, nFrames, bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate())))
   {
     case bridge::SuspensionGate::Action::Suspend:
       b.setSuspended(id, true);

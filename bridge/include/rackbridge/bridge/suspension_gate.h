@@ -11,7 +11,11 @@
 //    activation would let the io thread run the clock on the last transport until the first offline block
 //    re-suspends.
 //  - The first real-time block of an activation, and the first real-time block after an offline block, lift on the
-//    render thread, while the instance is active. A real-time block that arrives while the instance is inactive
+//    render thread, while the instance is active. M6 (Phase 0, L14): after an offline block the lift also waits until
+//    real-time blocks have covered offlineLiftFrames (the process watchdog's timeout in frames) since the last offline
+//    block. Live's freeze renders offline, then calls a frozen track's device for a few real-time blocks and stops: a
+//    lift on the first of them brought the routes back for the watchdog's timeout before its stall suspended them
+//    again. A host that keeps calling (after an export, an unfreeze) lifts once that much audio has played. A real-time block that arrives while the instance is inactive
 //    lifts nothing and leaves the next block armed. So the clock resumes on the first real-time block after an
 //    activation, a bypass or an export (VST3 and AU's offline toggle without an activation alike), with no idle
 //    tick: a re-activation while Live keeps playing (a buffer-size or sample-rate change) holds no Transport.
@@ -20,8 +24,9 @@
 // which starts unsuspended):
 //   onActivate(true)    A = true (seq_cst), W = true                       -> None
 //   onActivate(false)   A = false (seq_cst)                                -> Suspend
-//   onBlock(offline)    W = true                                           -> Suspend
-//   onBlock(real time)  if A (seq_cst load) and W exchanged true -> false  -> Lift, otherwise None
+//   onBlock(offline)    W = true, owed = liftFrames                        -> Suspend
+//   onBlock(real time)  owed -= frames; if owed > 0                        -> None
+//                       else if A (seq_cst load) and W exchanged true -> false -> Lift, otherwise None
 //   armAfterStall()     W = true (seq_cst)                                 -> (the caller suspended first)
 //
 // The process watchdog (process_watchdog.h, M4 fixes R19): a host that stops calling process() without a deactivation
@@ -51,6 +56,7 @@
 // Threads: onActivate() on the main thread; onBlock() on the render thread (noexcept RB_NONBLOCKING: atomics only,
 // no allocation); active() from any thread.
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"
 
@@ -69,10 +75,26 @@ public:
     return Action::Suspend;
   }
 
-  Action onBlock(bool offline) noexcept RB_NONBLOCKING {
+  // M6: the real-time frames a lift after an offline block waits for: the process watchdog's timeout in frames,
+  // max(0.25 s, four host blocks) (process_watchdog.h); 0.25 s at 48 kHz while the rate is unknown.
+  static int64_t offlineLiftFrames(int hostBlockFrames, double sampleRate) noexcept RB_NONBLOCKING {
+    const double rate = sampleRate > 0.0 && sampleRate < 1e7 ? sampleRate : 48000.0;
+    const int64_t minimum = int64_t(std::ceil(0.25 * rate));
+    const int64_t blocks = hostBlockFrames > 0 ? 4 * int64_t(hostBlockFrames) : 0;
+    return blocks > minimum ? blocks : minimum;
+  }
+
+  // frames: this block's length; liftFrames: offlineLiftFrames() for the host's block size and rate (0: lift on the
+  // first real-time block after an offline one, as before M6). Render thread only, as the owed count it keeps.
+  Action onBlock(bool offline, int frames = 0, int64_t liftFrames = 0) noexcept RB_NONBLOCKING {
     if (offline) {
+      owedFrames_ = liftFrames > 0 ? liftFrames : 0;
       awaitingRealtime_.store(true, std::memory_order_relaxed);
       return Action::Suspend;
+    }
+    if (owedFrames_ > 0) {
+      owedFrames_ -= frames > 0 ? frames : 0;
+      if (owedFrames_ > 0) return Action::None;   // W stays set: the block that covers the rest lifts
     }
     // W stays set while inactive, so a block arriving while deactivated does not consume it.
     if (awaitingRealtime_.load(std::memory_order_relaxed) && active_.load(std::memory_order_seq_cst) &&
@@ -100,6 +122,7 @@ public:
 private:
   std::atomic<bool> active_{true};
   std::atomic<bool> awaitingRealtime_{false};   // the next real-time block starts a run (after an activation or an offline block)
+  int64_t owedFrames_{0};                       // M6: real-time frames still owed before a lift after an offline block (render thread)
 };
 
 const char* suspensionActionName(SuspensionGate::Action a) noexcept;   // "none", "suspend", "lift" (logs, tests)

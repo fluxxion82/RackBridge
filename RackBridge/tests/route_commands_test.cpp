@@ -3,6 +3,7 @@
 #include "route_commands.h"
 #include "rackbridge/renderer.h"
 #include <atomic>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -1293,6 +1294,242 @@ TEST_CASE("route commands: a bank serves the recall its routes were read with, n
   }
   loads.join();
   CHECK(mismatched == 0);
+}
+
+TEST_CASE("route commands (M6): the snapshot's state-load count is read with the state it describes") {
+  // Codex plan round 1 #2: BuildSnapshot read the count before it took mStateMutex for the state, so an AU restore in
+  // between published the loaded settings with the old count, and the editor's undo history stayed live against them.
+  // A mutex whose lock lets a load land first (the AU's state thread winning the race) shows the pairing.
+  struct LoadFirst
+  {
+    std::mutex m;
+    std::function<void()> before;
+    void lock()
+    {
+      if (before)
+      {
+        const std::function<void()> f = std::move(before);
+        before = nullptr;
+        f();
+      }
+      m.lock();
+    }
+    void unlock() { m.unlock(); }
+  };
+  LoadFirst stateMutex;
+  std::atomic<uint32_t> recalls{0};
+  int state = 0;   // which load the state came from
+  stateMutex.before = [&] {   // UnserializeState: the state and its count
+    state = 1;
+    recalls.fetch_add(1, std::memory_order_release);
+  };
+  int seen = -1;
+  const uint32_t n = readWithRecalls(stateMutex, recalls, [&] { seen = state; });
+  CHECK(seen == 1);
+  CHECK(n == 1);   // the load the state came from
+  // The first draft's order, for the record: the count, then the state: a load in between pairs load 2's state with
+  // load 1's count.
+  stateMutex.before = [&] {
+    state = 2;
+    recalls.fetch_add(1, std::memory_order_release);
+  };
+  const uint32_t early = recalls.load(std::memory_order_acquire);
+  {
+    std::lock_guard<LoadFirst> lock(stateMutex);
+    seen = state;
+  }
+  CHECK(early == 1);
+  CHECK(seen == 2);
+}
+
+TEST_CASE("route commands (M6): an edit made before a state load the editor had not seen is refused (Codex plan round 2 #1)") {
+  // The editor stamps the edit with the snapshot it showed: Voice, load count 1. A restore lands between the command's
+  // creation and its handling (count 2, another state); the check, in the scope that would edit, refuses it.
+  InstanceState s = voiceState();
+  uint32_t recalls = 1;
+  const json edit = parse(R"({"cmd":"setModulator","kind":"env","index":1,"attackMs":50,"expectRole":"voice","expectStateLoads":1})");
+  CHECK(staleEdit(edit, s.role, recalls) == "");   // handled before the restore: it goes
+  s = voiceState();                                 // the restore: the state and its count, under the mutex
+  s.voice.mod.env[0].attackMs = 7.f;
+  ++recalls;
+  CHECK(staleEdit(edit, s.role, recalls) == kStaleEdit);
+  std::string err;
+  const auto a = parseSetModulator(edit, err);
+  REQUIRE(a);
+  if (staleEdit(edit, s.role, recalls).empty())
+    REQUIRE(setModulator(s, *a) == "");
+  CHECK(s.voice.mod.env[0].attackMs == 7.f);        // the loaded value stands
+  s.role = Role::Cv;
+  CHECK(staleEdit(parse(R"({"expectRole":"voice","expectStateLoads":2})"), s.role, recalls) == kStaleEdit);   // another role
+  CHECK(staleEdit(parse(R"({"cmd":"removeRoute","id":1})"), s.role, recalls) == "");   // unstamped: not checked
+  CHECK(staleEdit(parse(R"({"expectStateLoads":"2"})"), s.role, recalls) == kStaleEdit);
+}
+
+TEST_CASE("route commands (M6): restoreModulation puts the role's generators and routes back as a whole (round 3)") {
+  // The editor's undo: a state captured from a snapshot. Kept ids keep their place; a removed route comes back under its
+  // id; a route the state has and the restore has not goes (the caller fades it); a fading id is not reused.
+  InstanceState s = voiceState();
+  uint16_t id = 0;
+  RouteFields f = pitch(5, 0);
+  f.on = true;
+  REQUIRE(addRoute(s, f, id) == "");   // 1
+  REQUIRE(addRoute(s, f, id) == "");   // 2
+  const json undo = parse(R"({"cmd":"restoreModulation",
+      "generators":[{"kind":"lfo","index":1,"shape":"square","rateHz":3},{"kind":"env","index":2,"trigger":"input","input":3}],
+      "routes":[{"id":1,"source":5,"dest":"pitch","index":0,"on":true,"amount":0.5},
+                {"id":4,"source":6,"dest":"aux","index":1,"on":false,"offset":2}]})");
+  std::string err;
+  const std::optional<RestoreArgs> a = parseRestoreModulation(undo, err);
+  REQUIRE(a);
+  std::vector<Route> removed;
+  std::string note;
+  REQUIRE(restoreModulation(s, *a, {}, removed, note) == "");
+  CHECK(note.empty());
+  CHECK(s.voice.mod.lfo[0].shape == LfoShape::Square);
+  CHECK(s.voice.mod.lfo[0].rateHz == 3.f);
+  CHECK(s.voice.mod.env[1].trigger == EnvTrigger::Input);
+  REQUIRE(s.voice.routes.size() == 2);
+  CHECK(s.voice.routes[0].id == 1);
+  CHECK(s.voice.routes[0].amount == 0.5f);
+  CHECK(s.voice.routes[1].id == 4);                // back under its own id
+  CHECK(s.voice.routes[1].offset == 2.f);
+  REQUIRE(removed.size() == 1);
+  CHECK(removed[0].id == 2);                       // gone from the state: faded out by the caller
+  // A fading id is retired: the route comes back under a new one, never 2 or 4 or 1.
+  const json back = parse(R"({"generators":[],"routes":[{"id":2,"source":5,"dest":"pitch","index":0}]})");
+  REQUIRE(restoreModulation(s, *parseRestoreModulation(back, err), {2}, removed, note) == "");
+  REQUIRE(s.voice.routes.size() == 1);
+  CHECK(s.voice.routes[0].id == 5);
+  CHECK(removed.size() == 2);
+  // A generator the role refuses refuses the whole restore: nothing changed.
+  s.role = Role::Cv;
+  const InstanceState kept = s;
+  const json gate = parse(R"({"generators":[{"kind":"env","index":1,"trigger":"gate"}],"routes":[]})");
+  CHECK(restoreModulation(s, *parseRestoreModulation(gate, err), {}, removed, note) ==
+        "Env 1: the Gate trigger needs a Voice instance (its voices' gates)");
+  CHECK(toJson(s) == toJson(kept));
+  // A Mixer route onto a released output is left out and named; the rest applies.
+  InstanceState m;
+  m.role = Role::Mixer;
+  m.mixer.outputs[0] = true;
+  const json mix = parse(R"({"generators":[],"routes":[{"id":7,"source":5,"dest":"mixer","index":1},{"id":8,"source":5,"dest":"mixer","index":2}]})");
+  note.clear();
+  REQUIRE(restoreModulation(m, *parseRestoreModulation(mix, err), {}, removed, note) == "");
+  CHECK(m.mixer.routes.size() == 1);
+  CHECK(note == "route 8 left out: ES-8 out 2 is not one of the Mixer's outputs");
+  m.role = Role::Clock;
+  CHECK(restoreModulation(m, *parseRestoreModulation(mix, err), {}, removed, note) == "the Clock role has no modulators");
+  // Payloads.
+  const std::pair<const char*, const char*> bad[] = {
+      {R"({"routes":[]})", "restoreModulation: needs \"generators\" and \"routes\" (arrays)"},
+      {R"({"generators":[{"kind":"x","index":1}],"routes":[]})", "restoreModulation: \"kind\" must be \"lfo\" or \"env\""},
+      {R"({"generators":[],"routes":[{"source":5,"dest":"pitch","index":0}]})", "restoreModulation: a route needs \"id\" (an integer 1-65535)"},
+      {R"({"generators":[],"routes":[{"id":3,"dest":"pitch","index":0}]})", "restoreModulation: a route needs \"source\", \"dest\" and \"index\""},
+  };
+  for (const auto& [text, why] : bad)
+  {
+    err.clear();
+    CHECK_FALSE(parseRestoreModulation(parse(text), err));
+    CHECK(err == why);
+  }
+}
+
+TEST_CASE("route commands (M6): a restore keeps a loaded Gate envelope outside a Voice and the routes reading it (Codex plan round 3 #5)") {
+  // The loader keeps a hand-edited CV state's Gate envelope (it reads 0 V; the editor warns). Undoing an unrelated LFO edit
+  // restores every generator: the unchanged Gate must not refuse the whole undo, and the route already reading it stays.
+  // A restore that brings in a Gate, or a new route reading it, is still refused (left out).
+  InstanceState s;
+  s.role = Role::Cv;
+  s.cv.mod.env[0].trigger = EnvTrigger::Gate;
+  Route r3 = Route{3, 7, RouteDest::CvLevel, 1};   // Env 1 -> CV 1 level, as loaded
+  s.cv.routes.push_back(r3);
+  std::string err;
+  const json undo = parse(R"({"serial":4,"generators":[{"kind":"lfo","index":1,"rateHz":2},{"kind":"env","index":1,"trigger":"gate","attackMs":20}],
+                              "routes":[{"id":3,"source":7,"dest":"cvLevel","index":1},{"id":9,"source":7,"dest":"cvLevel","index":2}]})");
+  const std::optional<RestoreArgs> a = parseRestoreModulation(undo, err);
+  REQUIRE(a);
+  CHECK(a->serial == 4);
+  std::vector<Route> removed;
+  std::string note;
+  REQUIRE(restoreModulation(s, *a, {}, removed, note) == "");
+  CHECK(s.cv.mod.lfo[0].rateHz == 2.f);
+  CHECK(s.cv.mod.env[0].trigger == EnvTrigger::Gate);   // kept as loaded
+  CHECK(s.cv.mod.env[0].attackMs == 20.f);
+  REQUIRE(s.cv.routes.size() == 1);
+  CHECK(s.cv.routes[0].id == 3);                        // the loaded route stays
+  CHECK(note == "route 9 left out: Env 1 is a Gate envelope: only a Voice instance has gates");   // a new one does not
+  const json gate2 = parse(R"({"generators":[{"kind":"env","index":2,"trigger":"gate"}],"routes":[]})");
+  CHECK(restoreModulation(s, *parseRestoreModulation(gate2, err), {}, removed, note) ==
+        "Env 2: the Gate trigger needs a Voice instance (its voices' gates)");   // a Gate brought in: refused
+  CHECK(parseRestoreModulation(parse(R"({"generators":[],"routes":[]})"), err)->serial == 0);   // no serial: 0
+}
+
+TEST_CASE("route commands (M6): repeated restores never cut an audible route, rendered (Codex plan round 3 #2)") {
+  // Out 1 full with routes 1-4 (+1 V each). Restore [2,3,4,5], then [2,3,4,6], then [3,4,7], publishing a bank between
+  // restores (PushRoutes: bankRoutes of the last bank). 5 and 6 never reached a bank (deferred): they do not retire, so
+  // they never take a place from 2, which must fade out on the last restore, not drop.
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  RouteFields f;
+  f.source = int(RouteSource::Lfo1);
+  f.dest = RouteDest::Mixer;
+  f.index = 1;
+  f.on = true;
+  f.amount = 0.0;
+  f.offset = 1.0;
+  uint16_t id = 0;
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");
+  bridge::RoleSettings st;
+  st.role = Role::Mixer;
+  FadingRoutes fading;
+  int dropped = 0;
+  Out1 o;
+  std::vector<RouteBank> banks;
+  uint32_t seq = 0;   // the slots' sequences (fix B: published(seq) replaces the clock)
+  banks.reserve(8);   // the renderer keeps a pointer to the bank in force
+  const auto publish = [&] {
+    const std::vector<Route> carried = banks.empty() ? std::vector<Route>{} : bankRoutes(banks.back());
+    banks.push_back(buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), ModSettings{}, 0b1, false, dropped));
+    CHECK(dropped == 0);   // the selection kept the count: the bank's normalisation dropped nothing
+    o.r->setRoutes(5, &banks.back());
+    fading.published(++seq);
+  };
+  const auto restore = [&](const char* routes) {
+    std::string err;
+    const json j = json::parse(std::string(R"({"generators":[],"routes":)") + routes + "}");
+    std::vector<Route> removed;
+    std::string note;
+    REQUIRE(restoreModulation(s, *parseRestoreModulation(j, err), fading.ids(), removed, note) == "");
+    for (const Route& r : removed)
+      fading.retire(r, bankRoutes(banks.back()));   // as RackBridge.mm
+  };
+  const std::string r = R"("source":5,"dest":"mixer","index":1,"on":true,"amount":0,"offset":1)";
+  const auto list = [&](std::initializer_list<int> ids) {
+    std::string t = "[";
+    for (int i : ids) t += (t.size() > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(i) + "," + r + "}";
+    return t + "]";
+  };
+  publish();
+  o.cycles(4);
+  REQUIRE(o.rec.back() == doctest::Approx(0.4f));
+  restore(list({2, 3, 4, 5}).c_str());
+  publish();
+  o.cycles(1);
+  restore(list({2, 3, 4, 6}).c_str());
+  publish();
+  o.cycles(1);
+  CHECK(fading.ids() == std::vector<uint16_t>{1});   // 5 never reached a bank: it did not retire
+  restore(list({3, 4, 7}).c_str());
+  publish();
+  const size_t at = o.rec.size();
+  o.cycles(4);
+  double worst = 0.0;
+  for (size_t k = at; k < o.rec.size(); ++k) worst = std::max(worst, std::fabs(double(o.rec[k]) - double(o.rec[k - 1])));
+  CHECK(worst < 0.1 / 480 * 1.5);                    // no step: 2 fades out (and 1 has gone) instead of dropping
+  CHECK(std::any_of(banks.back().routes.begin(), banks.back().routes.begin() + banks.back().count,
+                    [](const Route& x) { return x.id == 2 && !x.on; }));
 }
 
 TEST_CASE("route commands: Retry restarts once a requested input that is not active, and asks otherwise") {

@@ -26,6 +26,12 @@ struct Snapshot: Codable, Equatable {
   var lastBlockFrames: Int = 0
   /// The offset within Live's IO cycle the last block was stamped with (the IO cycle identity rule).
   var lastCycleOffset: Int = 0
+  /// M6: state loads and presets since the plug-in loaded (RackBridge mRoutesRecalls): a change ends the editor's undo
+  /// history (design §10.2).
+  var stateLoads: Int = 0
+  /// M6 (Codex plan round 3 #1): the serial of the last `restoreModulation` the plug-in handled (applied or refused),
+  /// with the state it left: the editor's undo takes this snapshot's state as the restore's result. Missing reads 0.
+  var restoreSerial: Int = 0
   /// Why the last command was refused; nil after a valid one.
   var commandError: String? = nil
   var instance = InstanceState()
@@ -51,7 +57,7 @@ struct Snapshot: Codable, Equatable {
   var trim = TrimRunStatus()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, commandError, instance
+    case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, stateLoads, restoreSerial, commandError, instance
     case portErrors, bridge, config, ports, devices, producer, test, calibrations
     case calibration
     case inputs, mod, trim
@@ -493,6 +499,8 @@ extension Snapshot {
     hostBlockSize = c.lenientInt(.hostBlockSize)
     lastBlockFrames = c.lenientInt(.lastBlockFrames)
     lastCycleOffset = c.lenientInt(.lastCycleOffset)
+    stateLoads = c.lenientInt(.stateLoads)
+    restoreSerial = c.lenientInt(.restoreSerial)
     commandError = c.lenientOptionalString(.commandError)
     instance = c.lenient(.instance, InstanceState())
     portErrors = c.lenient(.portErrors, LenientStringMap.empty).values

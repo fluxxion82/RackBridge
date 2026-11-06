@@ -426,6 +426,8 @@ SnapshotData modulators()
 {
   SnapshotData s = voiceRunning();
   s.instanceId = 3;
+  s.stateLoads = 2;   // M6
+  s.restoreSerial = 7;
   s.instance.label = "Lead";
   s.instance.labelFollowsTrack = false;
   s.calibration.holder.reset();

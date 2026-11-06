@@ -361,6 +361,7 @@ private:
   void MarkStateDirty();
   // Main: plugin::routes::savedState and the load count under mStateMutex; `lastLoad` (if given): mLastLoadSaved.
   rackbridge::plugin::routes::SavedStamp SavedState(std::string* lastLoad = nullptr) const;
+  uint32_t mRestoreSerial{0};   // under mStateMutex: the last restoreModulation's serial, applied or refused (snapshot restoreSerial)
   std::string mLastLoadSaved;   // under mStateMutex: the saved state the last state load left (Codex plan round 2 #6)
   bool mInputsAsking{false};                         // the inputs' microphone prompt is up
   bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry

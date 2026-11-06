@@ -187,6 +187,8 @@ std::string snapshotJson(const SnapshotData& s)
   j["hostBlockSize"] = s.hostBlockSize;
   j["lastBlockFrames"] = s.lastBlockFrames;
   j["lastCycleOffset"] = s.lastCycleOffset;
+  j["stateLoads"] = s.stateLoads;
+  j["restoreSerial"] = s.restoreSerial;
   j["commandError"] = s.commandError.empty() ? json(nullptr) : json(s.commandError);
 
   json inst;

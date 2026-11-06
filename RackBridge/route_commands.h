@@ -923,6 +923,152 @@ inline RouteCapture captureRoutes(Mutex& stateMutex, const std::atomic<uint32_t>
   read(c);   // the routes and the wants, from the state the count belongs to
   return c;
 }
+// M6 (Codex plan round 1 #2): what BuildSnapshot reads of the instance state (`read`) and the state-load count (the
+// snapshot's "stateLoads": the editor ends its undo history and its drafts at a change), in ONE mStateMutex scope, as
+// captureRoutes: the count returned is exactly the load the state `read` saw came from.
+template <class Mutex, class Read>
+inline uint32_t readWithRecalls(Mutex& stateMutex, const std::atomic<uint32_t>& recalls, Read&& read)
+{
+  std::lock_guard<Mutex> lock(stateMutex);
+  read();
+  return recalls.load(std::memory_order_acquire);
+}
+// M6 (Codex plan round 2 #1): an editor edit made against a state the instance no longer has (a state load whose
+// snapshot had not reached the editor when it sent the edit, or an undo sent then) is refused, so it never edits the
+// loaded state: the payload's "expectRole" and "expectStateLoads" (EditStamp; a command without them is not checked)
+// against the role and the load count, read under mStateMutex in the scope that then edits. "" when it may go.
+inline constexpr const char* kStaleEdit = "the instance state was loaded since this edit was made: discarded";
+inline std::string staleEdit(const nlohmann::json& j, Role role, uint32_t recalls)
+{
+  if (j.contains("expectStateLoads"))
+  {
+    const nlohmann::json& n = j["expectStateLoads"];
+    if (!n.is_number_integer() || n.get<int64_t>() != int64_t(recalls))
+      return kStaleEdit;
+  }
+  if (j.contains("expectRole") && (!j["expectRole"].is_string() || j["expectRole"].get<std::string>() != roleName(role)))
+    return kStaleEdit;
+  return {};
+}
+// M6 (fable round 1 #3, round 3): the editor's undo and redo restore the active role's modulation state as a whole: the
+// four generators (each as setModulator takes it, every field) and the routes (each with its id and every field), as the
+// editor's history captured them from a snapshot.
+struct RestoreArgs
+{
+  std::vector<ModulatorArgs> generators;
+  std::vector<std::pair<uint16_t, RouteFields>> routes;
+  uint32_t serial{0};   // Codex plan round 3 #1: the editor's correlation id, which the snapshot gives back (restoreSerial)
+};
+// restoreModulation {serial?, generators: [{kind, index, fields} ...], routes: [{id, source, dest, index, fields} ...]}.
+inline std::optional<RestoreArgs> parseRestoreModulation(const nlohmann::json& j, std::string& error)
+{
+  const auto prefixed = [&](const std::string& why) {
+    const std::string p = "setModulator: ";
+    error = "restoreModulation: " + (why.rfind(p, 0) == 0 ? why.substr(p.size()) : why);
+  };
+  if (!j.contains("generators") || !j["generators"].is_array() || !j.contains("routes") || !j["routes"].is_array())
+  {
+    error = "restoreModulation: needs \"generators\" and \"routes\" (arrays)";
+    return std::nullopt;
+  }
+  RestoreArgs a;
+  if (j.contains("serial"))
+  {
+    const std::optional<int> serial = cal::integerIn(j["serial"], 0, 2147483647);
+    if (!serial)
+    {
+      error = "restoreModulation: \"serial\" must be an integer 0-2147483647";
+      return std::nullopt;
+    }
+    a.serial = uint32_t(*serial);
+  }
+  for (const nlohmann::json& g : j["generators"])
+  {
+    std::string why;
+    const std::optional<ModulatorArgs> m = g.is_object() ? parseSetModulator(g, why) : std::nullopt;
+    if (!m)
+    {
+      prefixed(why.empty() ? "a generator must be an object" : why);
+      return std::nullopt;
+    }
+    a.generators.push_back(*m);
+  }
+  for (const nlohmann::json& r : j["routes"])
+  {
+    const std::optional<int> id = r.is_object() && r.contains("id") ? cal::integerIn(r["id"], 1, 65535) : std::nullopt;
+    RouteFields f;
+    if (!id || !detail::readFields(r, "restoreModulation", f, error))
+    {
+      if (!id)
+        error = "restoreModulation: a route needs \"id\" (an integer 1-65535)";
+      return std::nullopt;
+    }
+    if (!f.source || !f.dest || !f.index)
+    {
+      error = "restoreModulation: a route needs \"source\", \"dest\" and \"index\"";
+      return std::nullopt;
+    }
+    a.routes.emplace_back(uint16_t(*id), f);
+  }
+  return a;
+}
+// Restores `a` on the active role. The generators are all or nothing (setModulator's rules; a refusal changes nothing).
+// The routes replace the role's list in their order: a route keeps its id (a route the state has keeps its running
+// state through the bank's route key when its source, destination, index and mode are the same) unless that id is
+// fading out (`reserved`: FadingRoutes::ids) or already taken in the list: then a new one (nextRouteId, never a fading
+// or a replaced route's id). A route admit() refuses (its Mixer output released, the count full) is left out and named
+// in `note`; the rest still apply. `removed`: the state's routes whose ids are no longer in the list (the caller retires
+// them: only one a bank carried fades). "" on success (`note` may still name routes left out), else the refusal, and
+// nothing changed. Codex plan round 3 #5: what the state already holds, as the loader allows it, is kept: a Gate envelope
+// outside a Voice that is Gate now stays (its trigger is not reapplied), and a route the state has under the same id and
+// source passes as an edit of it (admit's `replacing`); a Gate or a route reading one that the restore brings in is still
+// refused.
+inline std::string restoreModulation(InstanceState& s, const RestoreArgs& a, const std::vector<uint16_t>& reserved,
+                                     std::vector<Route>& removed, std::string& note)
+{
+  if (s.role == Role::Clock)
+    return "the Clock role has no modulators";
+  InstanceState c = s;
+  for (ModulatorArgs g : a.generators)
+  {
+    if (g.env && g.envelope.trigger == EnvTrigger::Gate && roleMod(c).env[size_t(g.index - 1)].trigger == EnvTrigger::Gate)
+      g.envelope.trigger.reset();   // Gate already: kept as loaded, even outside a Voice
+    if (std::string why = setModulator(c, g); !why.empty())
+      return (g.env ? "Env " : "LFO ") + std::to_string(g.index) + ": " + why;
+  }
+  std::vector<Route>* list = mutableRoleRoutes(c);
+  const std::vector<Route> before = *list;
+  std::vector<uint16_t> taken = reserved;   // no new id is a fading route's or one the restore keeps
+  for (const Route& r : before)
+    taken.push_back(r.id);
+  for (const auto& entry : a.routes)
+    taken.push_back(entry.first);
+  list->clear();
+  for (const auto& entry : a.routes)
+  {
+    const uint16_t id = entry.first;
+    Route r;
+    detail::apply(r, entry.second);
+    const bool fading = std::find(reserved.begin(), reserved.end(), id) != reserved.end();
+    const bool used = std::any_of(list->begin(), list->end(), [&](const Route& o) { return o.id == id; });
+    r.id = fading || used ? nextRouteId(c, taken) : id;
+    taken.push_back(r.id);
+    const auto was = std::find_if(before.begin(), before.end(), [&](const Route& o) { return o.id == r.id; });
+    const std::string why = was != before.end() ? detail::admit(c, r, r.id, int(was->source)) : detail::admit(c, r, 0);
+    if (!why.empty())
+    {
+      note += (note.empty() ? "" : "; ") + ("route " + std::to_string(id) + " left out: " + why);
+      continue;
+    }
+    list->push_back(r);
+  }
+  removed.clear();
+  for (const Route& r : before)
+    if (std::none_of(list->begin(), list->end(), [&](const Route& o) { return o.id == r.id; }))
+      removed.push_back(r);
+  s = std::move(c);
+  return {};
+}
 // Main only. served: the count the last pushed bank served (its resetState was set when the count it captured was not).
 struct RecallBook
 {

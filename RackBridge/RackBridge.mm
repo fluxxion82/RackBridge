@@ -1330,9 +1330,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bool clockWanted = false;
   bool clockRole = false;
   std::array<std::string, VoiceSettings::kMaxVoices> tables{};   // the slots' table names, for tableOutput below
-  {
-    std::lock_guard<std::mutex> lock(mStateMutex);
+  // M6: the state-load count with the state, in one mStateMutex scope (route_commands.h readWithRecalls): the editor
+  // ends its undo history and its drafts when it moves.
+  d.stateLoads = plugin::routes::readWithRecalls(mStateMutex, mRoutesRecalls, [&] {
     // ClockWanted() inline: it takes mStateMutex itself. Claimed() reads mLease (main-only, no mutex).
+    d.restoreSerial = mRestoreSerial;   // M6: with the state the restore left
     clockWanted = mState.role == Role::Clock && (Claimed("clock") || Claimed("run") || Claimed("reset"));
     d.instance.version = mState.version;
     d.instance.role = roleName(mState.role);
@@ -1378,7 +1380,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     // current, the claim refused, the ring full), so the page can always switch it off.
     if (mTestOut != 0)
       d.test = plugin::SnapshotData::Test{mTestOut, mTestVolts, mTestDirty};
-  }
+  });
 
   const bridge::BridgeStatus st = b.status();
   plugin::SnapshotData::Bridge& bd = d.bridge;
@@ -2010,6 +2012,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (cmd == "removeRoute" && !(remove = plugin::routes::parseRemoveRoute(j, err)))
       return err;
     std::lock_guard<std::mutex> lock(mStateMutex);
+    // M6: an edit made against a state since loaded over (the editor had not seen the load) is refused here, in the
+    // scope that edits (Codex plan round 2 #1).
+    if (const std::string why = plugin::routes::staleEdit(j, mState.role, mRoutesRecalls.load(std::memory_order_acquire)); !why.empty())
+      return cmd + ": " + why;
     // M6 (owner decision 5): a removed route fades out in the bank first (FadingRoutes).
     std::optional<Route> gone;
     if (remove)
@@ -2038,9 +2044,40 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!a)
       return err;
     std::lock_guard<std::mutex> lock(mStateMutex);
+    if (const std::string why = plugin::routes::staleEdit(j, mState.role, mRoutesRecalls.load(std::memory_order_acquire)); !why.empty())
+      return "setModulator: " + why;   // M6: made against a state since loaded over (Codex plan round 2 #1)
     if (const std::string why = plugin::routes::setModulator(mState, *a); !why.empty())
       return "setModulator: " + why;
     mRoutesDirty = true;
+  }
+  else if (cmd == "restoreModulation")
+  {
+    // M6 (fable round 1 #3, round 3): the editor's undo and redo: the active role's generators and routes as a whole,
+    // stamped like an edit (a state loaded since refuses it). Routes it no longer has fade out (FadingRoutes); one it
+    // leaves out (a released Mixer output) is named in commandError, the rest applied.
+    std::string err;
+    const std::optional<plugin::routes::RestoreArgs> a = plugin::routes::parseRestoreModulation(j, err);
+    if (!a)
+      return err;
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    // Codex plan round 3 #1: the editor's serial, applied or refused; the snapshot gives it back with the state the restore
+    // left (read in the same mStateMutex scope), and the editor takes that state, whatever was left out or renumbered.
+    mRestoreSerial = a->serial;
+    if (const std::string why = plugin::routes::staleEdit(j, mState.role, mRoutesRecalls.load(std::memory_order_acquire)); !why.empty())
+      return "restoreModulation: " + why;
+    std::vector<Route> removed;
+    std::string note;
+    if (const std::string why = plugin::routes::restoreModulation(mState, *a, mFading.ids(), removed, note); !why.empty())
+      return "restoreModulation: " + why;
+    const std::vector<Route> carried = mHavePublishedBank ? plugin::routes::bankRoutes(mPublishedBank) : std::vector<Route>{};
+    for (const Route& r : removed)
+    {
+      mClips.forgetRoute(r.id);
+      mFading.retire(r, carried);   // only a route a bank carried fades (Codex plan round 3 #2)
+    }
+    mRoutesDirty = true;
+    if (!note.empty())
+      return "restoreModulation: " + note;   // applied; the routes it names were left out
   }
   else if (cmd == "triggerEnvelope")
   {

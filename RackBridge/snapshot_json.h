@@ -160,6 +160,8 @@ struct SnapshotData {
   int hostBlockSize{0};       // GetBlockSize() (VST3 maxSamplesPerBlock)
   int lastBlockFrames{0};     // nFrames of the last ProcessBlock (0 before the first)
   int lastCycleOffset{0};     // the cycle offset the last block was stamped with
+  uint32_t stateLoads{0};     // M6: state loads and presets since the plug-in loaded (the editor's undo history ends at one)
+  uint32_t restoreSerial{0};  // M6: the last restoreModulation's serial (applied or refused), read with the state it left
   std::string commandError;   // why the last command was refused; "" is written as null
   Instance instance;
   std::vector<std::pair<std::string, std::string>> portErrors;   // signal -> reason ("portErrors" object)

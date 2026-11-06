@@ -158,33 +158,24 @@ struct EnvRowView: View {
         ModulatorValueBarView(bar: row.bar, title: row.title)
           .frame(maxWidth: .infinity, alignment: .trailing)
       }
-      // Each box with its name above it (FieldCaption), as on the LFO rows.
-      HStack(alignment: .lastTextBaseline, spacing: 4) {
-        FieldCaption("Attack") {
-          NumberField(title: "A", accessibilityTitle: "\(row.title) attack", value: e.attackMs, width: 50) { set(ModulatorFields(attackMs: $0)) }
+      // M6 Phase A (the knob spike, tested in Live before the rows are rebuilt): the times, sustain and curve as knobs.
+      HStack(alignment: .top, spacing: 10) {
+        KnobControl(title: "Attack", value: e.attackMs, scale: .envTime(default: 10), format: .milliseconds) {
+          set(ModulatorFields(attackMs: $0))
         }
-        .help("Attack, 0.5 ms – 30 s")
-        FieldCaption("Decay") {
-          NumberField(title: "D", accessibilityTitle: "\(row.title) decay", value: e.decayMs, width: 50) { set(ModulatorFields(decayMs: $0)) }
+        KnobControl(title: "Decay", value: e.decayMs, scale: .envTime(default: 300), format: .milliseconds) {
+          set(ModulatorFields(decayMs: $0))
         }
-        .help("Decay, 0.5 ms – 30 s")
-        FieldCaption("Sustain") {
-          NumberField(title: "S", accessibilityTitle: "\(row.title) sustain", value: e.sustain, width: 40) { set(ModulatorFields(sustain: $0)) }
+        KnobControl(title: "Sustain", value: e.sustain, scale: .sustain(), format: .percent,
+                    help: "Percent of 10 V (Gate and Input).") { set(ModulatorFields(sustain: $0)) }
+          .disabled(!row.sustainEnabled)
+        KnobControl(title: "Release", value: e.releaseMs, scale: .envTime(default: 300), format: .milliseconds,
+                    help: "Gate and Input.") { set(ModulatorFields(releaseMs: $0)) }
+          .disabled(!row.releaseEnabled)
+        KnobControl(title: "Curve", value: e.curve, scale: .curve, format: .curve, help: "Every stage alike.") {
+          set(ModulatorFields(curve: $0))
         }
-        .disabled(!row.sustainEnabled)
-        .help("Sustain, percent of 10 V (Gate and Input)")
-        FieldCaption("Release") {
-          NumberField(title: "R", accessibilityTitle: "\(row.title) release", value: e.releaseMs, width: 50) { set(ModulatorFields(releaseMs: $0)) }
-        }
-        .disabled(!row.releaseEnabled)
-        .help("Release, 0.5 ms – 30 s (Gate and Input)")
-        UnitLabel("ms")
-        FieldCaption("Curve") {
-          NumberField(title: "Curve", accessibilityTitle: "\(row.title) curve", value: e.curve, width: 40) { set(ModulatorFields(curve: $0)) }
-        }
-        .help("Curve, −1 (log) … 0 (linear) … +1 (exp), every stage alike")
       }
-      .font(.callout)
       switch row.extra {
       case .input:
         HStack(alignment: .lastTextBaseline, spacing: 6) {

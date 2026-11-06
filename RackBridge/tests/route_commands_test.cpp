@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 #include "route_commands.h"
+#include "rackbridge/renderer.h"
 #include <atomic>
 #include <future>
 #include <mutex>
@@ -30,6 +31,36 @@ InstanceState voiceState()
   s.voice.voices = 2;
   return s;
 }
+
+// M6: a renderer whose ES-8 out N is device channel N - 1 (identity trims), rendering 256-frame cycles; out 1's samples.
+struct Out1
+{
+  std::unique_ptr<Renderer> r{std::make_unique<Renderer>()};
+  int64_t sample{0};
+  std::vector<float> rec;
+  Out1()
+  {
+    r->setSampleRate(48000.0);
+    HardwareMap m;
+    for (int i = 0; i < 8; ++i)
+      m.es8OutChannel[size_t(i)] = i;
+    m.es5Enabled = false;
+    r->setHardwareMap(m);
+  }
+  void cycles(int n)
+  {
+    std::vector<std::vector<float>> buf(8, std::vector<float>(256, 0.f));
+    std::vector<float*> ptrs;
+    for (auto& b : buf)
+      ptrs.push_back(b.data());
+    for (int c = 0; c < n; ++c)
+    {
+      r->render(sample, 256, ptrs.data(), 8, RouteInputs{});
+      rec.insert(rec.end(), buf[0].begin(), buf[0].end());
+      sample += 256;
+    }
+  }
+};
 }  // namespace
 
 TEST_CASE("route commands: payloads") {
@@ -98,8 +129,8 @@ TEST_CASE("route commands: add, edit and remove against the active role") {
   CHECK(addRoute(s, pitch(1, 1), id) == "");
   CHECK(id == 1);
   REQUIRE(s.voice.routes.size() == 1);
-  CHECK(s.voice.routes[0].amount == 1.f);   // the defaults
-  CHECK(s.voice.routes[0].on);
+  CHECK(s.voice.routes[0].amount == 0.f);   // M6 (fable round 1 #6): born at depth 0, so On moves nothing yet
+  CHECK_FALSE(s.voice.routes[0].on);        // M6: born off
   RouteFields f = pitch(2, 0);
   f.quantize = true;
   f.offset = 500;   // clamped to the unit's +-120 semitones
@@ -184,6 +215,7 @@ TEST_CASE("route commands: the Mixer's outputs and routes") {
   EditArgs e;
   e.id = 1;
   e.fields.index = 5;   // moves to out 5: out 3 keeps three
+  e.fields.on = true;   // M6: born off; switched on with the move
   CHECK(editRoute(s, e) == "");
   f.index = 3;
   CHECK(addRoute(s, f, id) == "");
@@ -499,6 +531,271 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   const RouteBank c = buildBank(cv, {}, mod, 0, false, dropped);
   CHECK(c.voice[0].gate == -1);
   CHECK(c.mod.lfo[0].shape == LfoShape::SawDown);
+}
+
+TEST_CASE("route commands (M6): a new route is born off, so it reads no input and moves nothing until switched on") {
+  InstanceState s = voiceState();
+  uint16_t id = 0;
+  REQUIRE(addRoute(s, pitch(1, 0), id) == "");   // ES-8 in 1 onto every voice's pitch: the old default
+  CHECK_FALSE(s.voice.routes[0].on);
+  CHECK(s.voice.routes[0].amount == 0.f);        // and at depth 0: switching it on moves nothing until it is raised
+  CHECK(inputsRead(s) == 0);                     // the inputs stay off: no restart, no latch
+  RouteFields on = pitch(2, 1);
+  on.on = true;                                  // a payload that asks for on gets it
+  REQUIRE(addRoute(s, on, id) == "");
+  CHECK(s.voice.routes[1].on);
+  CHECK(inputsRead(s) == 0b0010);
+  EditArgs e;
+  e.id = s.voice.routes[0].id;
+  e.fields.on = true;                            // committed: now it reads ES-8 in 1
+  REQUIRE(editRoute(s, e) == "");
+  CHECK(inputsRead(s) == 0b0011);
+}
+
+TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
+  std::string e;
+  const auto a = parseTriggerEnvelope(parse(R"({"index":2,"on":true})"), e);
+  REQUIRE(a);
+  CHECK(a->index == 2);
+  CHECK(a->on);
+  const std::pair<const char*, const char*> bad[] = {
+      {R"({"on":true})", "triggerEnvelope: \"index\" must be an integer 1-2"},
+      {R"({"index":3,"on":true})", "triggerEnvelope: \"index\" must be an integer 1-2"},
+      {R"({"index":1})", "triggerEnvelope: \"on\" must be a boolean"},
+      {R"({"index":1,"on":1})", "triggerEnvelope: \"on\" must be a boolean"},
+  };
+  for (const auto& [text, why] : bad)
+  {
+    e.clear();
+    CHECK_FALSE(parseTriggerEnvelope(parse(text), e));
+    CHECK(e == why);
+  }
+  InstanceState s = voiceState();   // Voice: Env 1 Gate, Env 2 Loop (M6 defaults)
+  uint8_t held = 0;
+  CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "");
+  CHECK(held == 0b01);
+  CHECK(triggerEnvelope(s, TriggerArgs{2, true}, held) == "Env 2 is a Loop envelope: the Trigger button is for Gate and Input");
+  CHECK(held == 0b01);
+  s.voice.mod.env[1].trigger = EnvTrigger::Input;
+  CHECK(triggerEnvelope(s, TriggerArgs{2, true}, held) == "");
+  CHECK(held == 0b11);
+  s.voice.mod.env[1].trigger = EnvTrigger::Grid;   // changed while held: the release is still taken
+  CHECK(triggerEnvelope(s, TriggerArgs{2, false}, held) == "");
+  CHECK(held == 0b01);
+  CHECK(triggerEnvelope(s, TriggerArgs{1, false}, held) == "");
+  CHECK(held == 0);
+  s.role = Role::Clock;
+  CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "the Clock role has no modulators");
+  CHECK(triggerEnvelope(s, TriggerArgs{1, false}, held) == "");   // a release is never refused
+  s.role = Role::Cv;
+  s.cv.mod.env[0].trigger = EnvTrigger::Gate;     // only a hand-edited state: no gates outside a Voice
+  CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "Env 1 is a Gate envelope: only a Voice instance has gates");
+}
+
+TEST_CASE("route commands (M6): a removed route fades out in the bank before it leaves") {
+  using Clock = FadingRoutes::Clock;
+  const Clock::time_point t0{};
+  InstanceState s = voiceState();
+  uint16_t id = 0;
+  RouteFields on = pitch(5, 0);
+  on.on = true;
+  REQUIRE(addRoute(s, on, id) == "");
+  REQUIRE(addRoute(s, on, id) == "");
+  FadingRoutes fading;
+  CHECK(fading.empty());
+  const Route removed = s.voice.routes[0];
+  REQUIRE(removeRoute(s, removed.id) == "");
+  fading.add(removed);
+  CHECK(s.voice.routes.size() == 1);             // the state, the snapshot and the count no longer see it
+  std::vector<Route> bank = fading.withFading(roleRoutes(s), s.role);
+  REQUIRE(bank.size() == 2);
+  CHECK(bank[1].id == removed.id);
+  CHECK_FALSE(bank[1].on);                       // carried switched off: the renderer fades it over 10 ms
+  CHECK(bank[1].source == removed.source);       // the same route key, so its state (and fade) carries on
+  CHECK_FALSE(fading.expire(t0 + std::chrono::seconds(10)));   // not published yet: no clock runs
+  fading.published(t0);
+  CHECK_FALSE(fading.expire(t0 + FadingRoutes::kHold - std::chrono::milliseconds(1)));
+  CHECK(fading.expire(t0 + FadingRoutes::kHold));   // held long enough: drop it, republish
+  CHECK(fading.empty());
+  CHECK(fading.withFading(roleRoutes(s), s.role).size() == 1);
+  // A full list leaves no room: the fading route is dropped at once (as before M6); so is one whose id came back.
+  for (int i = 0; i < 7; ++i) REQUIRE(addRoute(s, on, id) == "");
+  REQUIRE(s.voice.routes.size() == 8);
+  const Route last = s.voice.routes.back();
+  REQUIRE(removeRoute(s, last.id) == "");
+  fading.add(last);
+  REQUIRE(addRoute(s, on, id, fading.ids()) == "");   // Codex plan round 1 #7: a fading route's id is not handed out
+  CHECK(id == last.id + 1);
+  const std::vector<Route> published = [&] {   // what the last bank carried: the seven, and `last` before it went
+    std::vector<Route> v;
+    for (const Route& r : roleRoutes(s))
+      if (r.id != id) v.push_back(r);
+    v.push_back(last);
+    return v;
+  }();
+  bank = fading.withFading(roleRoutes(s), s.role, published);
+  REQUIRE(bank.size() == 8);                     // full: the fading route keeps its place, the new one waits
+  CHECK(bank.back().id == last.id);
+  CHECK_FALSE(bank.back().on);
+  CHECK(std::none_of(bank.begin(), bank.end(), [&](const Route& r) { return r.id == id; }));
+  fading.published(t0);
+  REQUIRE(fading.expire(t0 + FadingRoutes::kHold));
+  bank = fading.withFading(roleRoutes(s), s.role, published);
+  CHECK(bank.size() == 8);
+  CHECK(bank.back().id == id);                   // the fade done: the new route joins the next bank
+  fading.add(last);
+  fading.clear();
+  CHECK(fading.empty());
+}
+
+TEST_CASE("route commands (M6): only a route a bank carried retires; the bank never exceeds the count (Codex plan round 3 #2)") {
+  // A route removed before any bank carried it (deferred, or added and removed between banks) has nothing to fade:
+  // retiring it would take a place from an audible route. And whatever the entries, the selection keeps the count.
+  Route a = Route{1, 5, RouteDest::Mixer, 1};
+  Route b = Route{2, 5, RouteDest::Mixer, 1};
+  Route c = Route{3, 5, RouteDest::Mixer, 1};
+  Route d = Route{4, 5, RouteDest::Mixer, 1};
+  Route e = Route{5, 5, RouteDest::Mixer, 1};
+  const std::vector<Route> published = {a, b, c, d};
+  FadingRoutes f;
+  f.retire(e, published);
+  CHECK(f.empty());                              // never carried: nothing to fade
+  Route moved = a;
+  moved.index = 2;
+  f.retire(moved, published);
+  CHECK(f.empty());                              // another key than the bank carried
+  f.retire(d, published);
+  CHECK(f.ids() == std::vector<uint16_t>{4});
+  // Four carried routes and one fading entry on out 1 (a hand-built overflow): carried first, the count held.
+  f.clear();
+  Route old = Route{9, 5, RouteDest::Mixer, 1};
+  f.add(old);
+  const std::vector<Route> out = f.withFading({a, b, c, d}, Role::Mixer, published);
+  CHECK(out.size() == 4);
+  CHECK(std::none_of(out.begin(), out.end(), [](const Route& r) { return r.id == 9; }));
+}
+
+TEST_CASE("route commands (M6): a route removed and replaced at once fades out, rendered (Codex plan round 1 #7)") {
+  // A Mixer's out 1 full (four routes of +1 V each: amount 0, offset 1). Remove the highest id and add another source at
+  // once: the new route must not take the removed one's id (the renderer would lose its state and drop it at once), and
+  // the full output must keep the removed route fading in the bank (the new one waits for the fade).
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  RouteFields f;
+  f.source = int(RouteSource::Lfo1);
+  f.dest = RouteDest::Mixer;
+  f.index = 1;
+  f.on = true;
+  f.amount = 0.0;
+  f.offset = 1.0;
+  uint16_t id = 0;
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");
+  bridge::RoleSettings st;
+  st.role = Role::Mixer;
+  FadingRoutes fading;
+  int dropped = 0;
+  Out1 o;
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, 0b1, false, dropped);
+  o.r->setRoutes(5, &b0);
+  o.cycles(4);
+  CHECK(o.rec.back() == doctest::Approx(0.4f));   // 4 V
+  const Route removed = s.mixer.routes.back();
+  REQUIRE(removeRoute(s, removed.id) == "");
+  fading.add(removed);
+  f.source = int(RouteSource::Lfo2);
+  REQUIRE(addRoute(s, f, id, fading.ids()) == "");
+  CHECK(id != removed.id);
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  CHECK(dropped == 0);
+  o.r->setRoutes(5, &b1);
+  fading.published(FadingRoutes::Clock::time_point{});
+  const size_t at = o.rec.size();
+  o.cycles(2);   // 512 frames: the 10 ms fade (480 frames) runs from 4 V down to 3 V
+  CHECK(o.rec[at] > 0.399f);                                  // no step: the removed route is still there
+  CHECK(o.rec[at + 240] == doctest::Approx(0.35f).epsilon(0.01));   // half-way down its fade
+  CHECK(o.rec.back() == doctest::Approx(0.3f));
+  REQUIRE(fading.expire(FadingRoutes::Clock::time_point{} + FadingRoutes::kHold));
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b1, false, dropped);
+  REQUIRE(b2.count == 4);
+  CHECK(b2.routes[3].id == id);
+  o.r->setRoutes(5, &b2);
+  o.cycles(4);
+  CHECK(o.rec.back() == doctest::Approx(0.4f));   // the new route faded in
+}
+
+TEST_CASE("route commands (M6): a route moved onto a full output waits for the fade there, rendered (Codex plan round 2 #3)") {
+  // Out 1 full (four +1 V routes), out 2 one. Remove one of out 1's and, before the next bank, move out 2's route onto
+  // out 1 (legal in the state: out 1 holds three). The moved route is not what the last bank carried (its destination
+  // changed), so it waits for the fade like a new route; the removed route keeps its place and fades.
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  s.mixer.outputs[1] = true;
+  RouteFields f;
+  f.source = int(RouteSource::Lfo1);
+  f.dest = RouteDest::Mixer;
+  f.index = 1;
+  f.on = true;
+  f.amount = 0.0;
+  f.offset = 1.0;
+  uint16_t id = 0;
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");
+  f.index = 2;
+  uint16_t moved = 0;
+  REQUIRE(addRoute(s, f, moved) == "");
+  bridge::RoleSettings st;
+  st.role = Role::Mixer;
+  FadingRoutes fading;
+  int dropped = 0;
+  Out1 o;
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role), ModSettings{}, 0b11, false, dropped);
+  o.r->setRoutes(5, &b0);
+  o.cycles(4);
+  CHECK(o.rec.back() == doctest::Approx(0.4f));
+  const Route removed = s.mixer.routes[3];
+  REQUIRE(removeRoute(s, removed.id) == "");
+  fading.add(removed);
+  EditArgs e;
+  e.id = moved;
+  e.fields.index = 1;
+  REQUIRE(editRoute(s, e) == "");
+  const std::vector<Route> b1Routes = fading.withFading(roleRoutes(s), s.role, bankRoutes(b0));
+  CHECK(std::any_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == removed.id && !r.on; }));
+  CHECK(std::none_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == moved; }));   // waits
+  const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, 0b11, false, dropped);
+  CHECK(dropped == 0);
+  o.r->setRoutes(5, &b1);
+  fading.published(FadingRoutes::Clock::time_point{});
+  const size_t at = o.rec.size();
+  o.cycles(2);
+  CHECK(o.rec[at] > 0.399f);   // no step on out 1: the removed route still fades there
+  CHECK(o.rec.back() == doctest::Approx(0.3f));
+  REQUIRE(fading.expire(FadingRoutes::Clock::time_point{} + FadingRoutes::kHold));
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b11, false, dropped);
+  CHECK(b2.count == 4);
+  o.r->setRoutes(5, &b2);
+  o.cycles(4);
+  CHECK(o.rec.back() == doctest::Approx(0.4f));   // the moved route faded in on out 1
+}
+
+TEST_CASE("route commands (M6): a state load lets the Trigger buttons go; a retried press does not outlive it") {
+  // Codex plan round 1 #4: a press whose push was refused (the control ring full) is retried by OnIdle; a load counted
+  // meanwhile (its bank releases the buttons in the renderer) must not see it pushed again after that bank.
+  InstanceState s = voiceState();
+  TriggerButtons b;
+  b.mask(1);                                              // the press, under load count 1
+  REQUIRE(triggerEnvelope(s, TriggerArgs{1, true}, b.held) == "");
+  CHECK(b.mask(1) == 0b01);                               // its push (refused: owed)
+  CHECK(b.mask(2) == 0);                                  // a load counted since: the retry pushes the release
+  CHECK(b.held == 0);
+  b.mask(2);                                              // a new press under the new count holds
+  REQUIRE(triggerEnvelope(s, TriggerArgs{1, true}, b.held) == "");
+  CHECK(b.mask(2) == 0b01);
+  REQUIRE(triggerEnvelope(s, TriggerArgs{1, false}, b.held) == "");   // a release is always taken
+  CHECK(b.mask(2) == 0);
 }
 
 TEST_CASE("route commands: the inputs' enable decision") {

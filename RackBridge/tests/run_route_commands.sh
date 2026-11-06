@@ -1,12 +1,14 @@
 #!/bin/bash
 # The route commands' pure parts (tests/route_commands_test.cpp): RackBridge/route_commands.h is header-only, but it
 # calls the engine's route and state functions, so the engine sources they live in are compiled with it, under ASan
-# and UBSan like the calibration commands' test. No plug-in build, bridge, device or microphone.
+# and UBSan like the calibration commands' test; M6: with the renderer, which renders the fading removal's bank. No
+# plug-in build, bridge, device or microphone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p tests/build
 clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
   -Wall -Wextra -Wpedantic -Wshadow -Werror -I . -I ../engine/include -I ../engine/third_party -I ../bridge/include \
   tests/route_commands_test.cpp ../engine/src/config.cpp ../engine/src/routes.cpp ../engine/src/pitch.cpp \
-  ../engine/src/ports.cpp ../engine/src/input_trim.cpp ../engine/src/modulators.cpp -o tests/build/route_commands_test
+  ../engine/src/ports.cpp ../engine/src/input_trim.cpp ../engine/src/modulators.cpp ../engine/src/renderer.cpp \
+  ../engine/src/es5.cpp ../engine/src/clock_generator.cpp -o tests/build/route_commands_test
 tests/build/route_commands_test

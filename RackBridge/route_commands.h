@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <ctime>
@@ -225,10 +226,12 @@ inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::stri
 
 // ---- the routes against the instance state (main, under mStateMutex) -----------------------------------------
 
-// The id a new route gets: one past the largest id of any role's routes, or, when that is 65535, the smallest unused.
-inline uint16_t nextRouteId(const InstanceState& s)
+// The id a new route gets: one past the largest id of any role's routes and of `reserved` (M6: the routes still fading
+// out, FadingRoutes::ids, whose ids must not come back while the renderer fades them), or, when that is 65535, the
+// smallest unused.
+inline uint16_t nextRouteId(const InstanceState& s, const std::vector<uint16_t>& reserved = {})
 {
-  std::vector<uint16_t> ids;
+  std::vector<uint16_t> ids = reserved;
   for (const std::vector<Route>* v : {&s.voice.routes, &s.cv.routes, &s.mixer.routes})
     for (const Route& r : *v)
       ids.push_back(r.id);
@@ -238,7 +241,7 @@ inline uint16_t nextRouteId(const InstanceState& s)
   for (uint32_t id = 1; id <= 65535; ++id)
     if (std::find(ids.begin(), ids.end(), uint16_t(id)) == ids.end())
       return uint16_t(id);
-  return 0;   // unreachable: at most 48 routes exist (8 Voice, 8 CV, 32 Mixer)
+  return 0;   // unreachable: at most 48 routes exist (8 Voice, 8 CV, 32 Mixer) and a few fading
 }
 
 namespace detail {
@@ -302,12 +305,14 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, i
 }  // namespace detail
 
 // addRoute on the active role's list. "" and `id` set on success; else the refusal (the caller prefixes
-// "addRoute: "), and nothing changed.
-inline std::string addRoute(InstanceState& s, const RouteFields& f, uint16_t& id)
+// "addRoute: "), and nothing changed. `reserved`: ids not to hand out (M6: FadingRoutes::ids).
+inline std::string addRoute(InstanceState& s, const RouteFields& f, uint16_t& id, const std::vector<uint16_t>& reserved = {})
 {
-  Route r;   // the defaults: amount 1, offset 0, no slew, on, Calibrated, not quantized
+  Route r;   // the defaults: offset 0, no slew, Calibrated, not quantized (M6: off and at amount 0, below)
+  r.on = false;   // M6 (owner decision 5): born off: it reads no input and moves nothing until the editor switches it on
+  r.amount = 0.f;   // M6 (fable round 1 #6): and at depth 0, so switching it on moves nothing until the depth is raised
   detail::apply(r, f);
-  r.id = nextRouteId(s);
+  r.id = nextRouteId(s, reserved);
   if (std::string why = detail::admit(s, r, 0); !why.empty())
     return why;
   mutableRoleRoutes(s)->push_back(r);
@@ -342,6 +347,180 @@ inline std::string removeRoute(InstanceState& s, uint16_t id)
   if (!list || it == list->end())
     return "no route " + std::to_string(id);
   list->erase(it);
+  return {};
+}
+
+// M6 (owner decision 5, review B4): a removed route fades out before it leaves the rack. removeRoute takes it out of the
+// state at once (the snapshot, the saved state and the eight-route count never see it again); PushRoutes keeps it in
+// the bank, switched off, so the renderer fades it over 10 ms on the same route key (id, source, destination, index,
+// mode), and drops it kHold after the first bank that carried it was pushed. Codex plan round 1 #7: its id is not handed
+// out again meanwhile (addRoute's `reserved`), and it keeps its place in the bank when the role's count is full again:
+// a route the last bank did not carry on the same key (a new one, born off, an undone removal, or, Codex plan round 2
+// #3, one moved onto another output or source) waits for the fade instead. A state load or a role change drops them
+// (clear). Main only.
+struct FadingRoutes
+{
+  using Clock = std::chrono::steady_clock;
+  static constexpr Clock::duration kHold = std::chrono::milliseconds(50);   // the 10 ms fade, an io cycle, margin
+
+  // A route a bank carried, removed from the state: it fades.
+  void add(Route r)
+  {
+    r.on = false;
+    entries.push_back(Entry{r, std::nullopt});
+  }
+  // A route removed from the state (removeRoute, a restore): it fades only when the last pushed bank (`published`:
+  // bankRoutes) carried it on the same route key; one no bank carried (deferred, or added and removed between banks)
+  // has nothing to fade and would only take an audible route's place (Codex plan round 3 #2).
+  void retire(const Route& r, const std::vector<Route>& published)
+  {
+    if (std::any_of(published.begin(), published.end(), [&](const Route& p) { return sameKey(p, r); }))
+      add(r);
+  }
+  static bool sameKey(const Route& a, const Route& b)
+  {
+    return a.id == b.id && a.source == b.source && a.dest == b.dest && a.index == b.index && a.mode == b.mode;
+  }
+  // The routes the next bank carries, within the role's count (Voice, CV: eight in all; Mixer: four per output): the
+  // state's routes the last bank carried on the same route key (`published`: its routes, bankRoutes; the renderer's key
+  // is id, source, destination, index and mode), then the fading routes, then the state's other routes, each only while
+  // there is room (Codex plan round 3 #2: the selection itself keeps the count, so the bank's normalisation never drops
+  // a route), in the state's order; one there is no room for waits for the next bank (`expire` asks for it once a fade
+  // is done). The fading routes go last in the list.
+  std::vector<Route> withFading(const std::vector<Route>& routes, Role role, const std::vector<Route>& published = {}) const
+  {
+    const auto carried = [&](const Route& r) {
+      return std::any_of(published.begin(), published.end(), [&](const Route& p) { return sameKey(p, r); });
+    };
+    const auto inState = [&](const Route& f) { return std::any_of(routes.begin(), routes.end(), [&](const Route& r) { return r.id == f.id; }); };
+    const auto room = [&](const std::vector<Route>& in, const Route& r) {
+      const auto n = role == Role::Mixer ? std::count_if(in.begin(), in.end(), [&](const Route& o) { return o.index == r.index; })
+                                         : std::ptrdiff_t(in.size());
+      return n < (role == Role::Mixer ? kMaxRoutesPerMixerOutput : kMaxRoutesPerInstance);
+    };
+    std::vector<Route> taken;   // what the count already holds: the carried routes, then the fading ones
+    std::vector<uint16_t> kept;
+    for (const Route& r : routes)
+      if (carried(r) && room(taken, r))
+      {
+        taken.push_back(r);
+        kept.push_back(r.id);
+      }
+    std::vector<Route> fading;
+    for (const Entry& e : entries)
+      if (!inState(e.route) && room(taken, e.route))
+      {
+        taken.push_back(e.route);
+        fading.push_back(e.route);
+      }
+    std::vector<Route> out;
+    for (const Route& r : routes)
+      if (std::find(kept.begin(), kept.end(), r.id) != kept.end())
+        out.push_back(r);
+      else if (!carried(r) && room(taken, r))
+      {
+        taken.push_back(r);
+        out.push_back(r);
+      }
+    out.insert(out.end(), fading.begin(), fading.end());
+    return out;
+  }
+  // The fading routes' ids (addRoute's `reserved`).
+  std::vector<uint16_t> ids() const
+  {
+    std::vector<uint16_t> v;
+    for (const Entry& e : entries)
+      v.push_back(e.route.id);
+    return v;
+  }
+  // A bank carrying them was pushed at `now`: each route not yet published starts its hold.
+  void published(Clock::time_point now)
+  {
+    for (Entry& e : entries)
+      if (!e.since)
+        e.since = now;
+  }
+  // Drops the routes held kHold since their first publication; true when any went (republish the bank).
+  bool expire(Clock::time_point now)
+  {
+    const size_t before = entries.size();
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.since && now - *e.since >= kHold; }),
+                  entries.end());
+    return entries.size() != before;
+  }
+  void clear() { entries.clear(); }   // a state load, a role change: nothing of the old list fades on
+  bool empty() const { return entries.empty(); }
+
+private:
+  struct Entry
+  {
+    Route route;
+    std::optional<Clock::time_point> since;
+  };
+  std::vector<Entry> entries;
+};
+
+// M6 (owner decision 8): the Trigger button of an envelope. {index: 1-2, on: bool}.
+struct TriggerArgs
+{
+  int index{1};
+  bool on{false};
+};
+inline std::optional<TriggerArgs> parseTriggerEnvelope(const nlohmann::json& j, std::string& error)
+{
+  const std::optional<int> index = j.contains("index") ? cal::integerIn(j["index"], 1, kEnvelopes) : std::nullopt;
+  if (!index)
+  {
+    error = "triggerEnvelope: \"index\" must be an integer 1-2";
+    return std::nullopt;
+  }
+  if (!j.contains("on") || !j["on"].is_boolean())
+  {
+    error = "triggerEnvelope: \"on\" must be a boolean";
+    return std::nullopt;
+  }
+  return TriggerArgs{*index, j["on"].get<bool>()};
+}
+// Codex plan round 1 #4: the Trigger buttons main holds (bit n: envelope n+1) and the state-load count they were pressed
+// under (RackBridge mRoutesRecalls, read in the press's mStateMutex scope). A state load lets them go: the recall's bank
+// releases them in the renderer (resetState), and a press still owed to the control ring (a refused push OnIdle
+// retries) must not hold the loaded state's envelopes after that bank. A release is always taken. Main only.
+struct TriggerButtons
+{
+  uint8_t held{0};
+  uint32_t recalls{0};
+  // The mask to push (or to press onto) at load count `recallsNow`: a load counted since the presses lets them all go.
+  uint8_t mask(uint32_t recallsNow)
+  {
+    if (recallsNow != recalls)
+    {
+      held = 0;
+      recalls = recallsNow;
+    }
+    return held;
+  }
+};
+// The buttons held (bit n: envelope n+1) after a press or a release on the active role. A press needs a Gate envelope in
+// a Voice or an Input envelope; a release is always taken (the trigger may have changed while the button was held). ""
+// on success, else the refusal (the caller prefixes "triggerEnvelope: "), and `held` unchanged. The caller pushes the
+// whole mask (CommandType::ModTrigger).
+inline std::string triggerEnvelope(const InstanceState& s, const TriggerArgs& a, uint8_t& held)
+{
+  const uint8_t bit = uint8_t(1u << (a.index - 1));
+  if (!a.on)
+  {
+    held = uint8_t(held & ~bit);
+    return {};
+  }
+  if (s.role == Role::Clock)
+    return "the Clock role has no modulators";
+  const EnvTrigger t = roleMod(s).env[size_t(a.index - 1)].trigger;
+  const std::string name = "Env " + std::to_string(a.index);
+  if (t == EnvTrigger::Gate && s.role != Role::Voice)
+    return name + " is a Gate envelope: only a Voice instance has gates";
+  if (t != EnvTrigger::Gate && t != EnvTrigger::Input)
+    return name + " is a " + (t == EnvTrigger::Loop ? "Loop" : "Grid") + " envelope: the Trigger button is for Gate and Input";
+  held = uint8_t(held | bit);
   return {};
 }
 
@@ -661,6 +840,15 @@ inline bool sameBank(const RouteBank& a, const RouteBank& b)
       return false;
   }
   return true;
+}
+
+// M6: a bank's routes (FadingRoutes::withFading's `published`: what the last pushed bank carried, on which keys).
+inline std::vector<Route> bankRoutes(const RouteBank& bank)
+{
+  std::vector<Route> v;
+  for (int i = 0; i < bank.count && i < kRouteBankCapacity; ++i)
+    v.push_back(bank.routes[size_t(i)]);
+  return v;
 }
 
 // The route ids behind a takeRouteClips() word: bit i is the bank's route i.

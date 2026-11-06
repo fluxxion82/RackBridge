@@ -2040,6 +2040,17 @@ MainActor.assumeIsolated {
     spin(0.2)
     if a.sent != [47] { fail("H6: after an early focus loss a typed 47 sent \(a.sent)") }
   }
+  // 9b. A user's click on an empty part of the editor right after the opening (within 0.1 s, before any key) is a blur, not
+  //     SwiftUI's focus pass: the box closes and does not take the keyboard back (Codex confirmation H2).
+  a.sent = []
+  if open(faces[0], "Attack (an early click elsewhere)", settle: 0.02) {
+    let empty = NSPoint(x: 250, y: 6)   // the left editor's bottom-right corner: no control there
+    clickThroughApp(panel, .leftMouseDown, empty, clicks: 1)
+    clickThroughApp(panel, .leftMouseUp, empty, clicks: 1)
+    spin(0.4)
+    if openTypeIns() != 0 || typeIn() != nil { fail("H6: after an early click elsewhere the type-in stayed open or took the keyboard back (\(responder()))") }
+    if !a.sent.isEmpty { fail("H6: an early click elsewhere sent \(a.sent) with nothing typed") }
+  }
   // 10. Another editor's type-in in the same window: not ours (its ⌘Z and Escape are not ours to take).
   doubleClickThroughApp(panel, centre(otherFace))
   if let f = typeIn(), f.isDescendant(of: root2) {

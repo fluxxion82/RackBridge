@@ -36,10 +36,50 @@ import AppKit
 /// This is a click gesture recognizer on this view (it sees clicks on every subview): inside Live neither a local
 /// mouse-down monitor nor `NSApp.currentEvent` in `hitTest` sees the click (checked 2026-11-04). The recognizer
 /// fires at mouse-up; a click into another field has given it the focus by then and is left alone.
+/// Fix H round 3 (Codex confirmation H2): a recognizer that never recognizes: it notes each press (left or right button)
+/// on the editor's views, where and when, then fails, so the press reaches its view untouched. A gesture recognizer sees
+/// the editor's clicks inside Live, where a local monitor and `NSApp.currentEvent` do not (see `EditorRootView`).
+final class PointerDownRecorder: NSGestureRecognizer {
+  struct Press {
+    let time: TimeInterval
+    weak var window: NSWindow?
+    let location: NSPoint
+  }
+  /// The last press on any editor (main thread only).
+  @MainActor static var last: Press?
+
+  override init(target: Any?, action: Selector?) {
+    super.init(target: target, action: action)
+    delaysPrimaryMouseButtonEvents = false
+    delaysSecondaryMouseButtonEvents = false
+  }
+
+  required init?(coder: NSCoder) { fatalError("not used") }
+  convenience init() { self.init(target: nil, action: nil) }
+
+  override func mouseDown(with event: NSEvent) { note(event) }
+  override func rightMouseDown(with event: NSEvent) { note(event) }
+  override func otherMouseDown(with event: NSEvent) { note(event) }
+
+  private func note(_ event: NSEvent) {
+    PointerDownRecorder.last = Press(time: ProcessInfo.processInfo.systemUptime, window: view?.window, location: event.locationInWindow)
+    state = .failed
+  }
+
+  /// A press in `view`'s window, outside `view`, since `since` (system uptime).
+  @MainActor static func pressOutside(_ view: NSView, since: TimeInterval) -> Bool {
+    guard let p = last, let w = view.window, p.window === w, p.time >= since else { return false }
+    return !view.convert(view.bounds, to: nil).contains(p.location)
+  }
+}
+
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
   /// M6: ⌘Z (false) or ⇧⌘Z (true) outside a field; true when the editor's history took the key.
   var onUndo: ((Bool) -> Bool)?
+  /// Fix H round 3 (Codex confirmation H2): records every press in the editor, so a type-in can tell a user's click
+  /// elsewhere from SwiftUI's own focus pass (`PointerDownRecorder`).
+  private let pressRecorder = PointerDownRecorder()
   private lazy var clickRecognizer: NSClickGestureRecognizer = {
     let r = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
     r.delaysPrimaryMouseButtonEvents = false   // the click still reaches the view under it, as before
@@ -68,6 +108,7 @@ final class EditorRootView: NSView {
       wasInWindow = true
       startKeyMonitor()
       if !gestureRecognizers.contains(clickRecognizer) { addGestureRecognizer(clickRecognizer) }
+      if !gestureRecognizers.contains(pressRecorder) { addGestureRecognizer(pressRecorder) }
     } else {
       stopKeyMonitor()
       if wasInWindow { onDetach?() }

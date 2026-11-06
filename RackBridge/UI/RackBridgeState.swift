@@ -232,7 +232,10 @@ final class RackBridgeState: ObservableObject {
 
   // M4
   func addRoute(_ f: RouteFields) { update { $0.addRoute(f, now: now()) } }
-  func editRoute(id: Int, _ f: RouteFields) { update { $0.editRoute(id: id, f, now: now()) } }
+  /// `origin`: the route row's role, slot and state-load count (M6: an edit drawn before a state load is discarded).
+  func editRoute(id: Int, _ f: RouteFields, origin: ModulatorOrigin? = nil) {
+    update { $0.editRoute(id: id, f, origin: origin, now: now()) }
+  }
   func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
   func setMixerOutput(out: Int, on: Bool) { update { $0.setMixerOutput(out: out, on: on, now: now()) } }
   /// M5: one field (or a few) of LFO / Env `index` of the active role; `origin` is the role and slot of the row the

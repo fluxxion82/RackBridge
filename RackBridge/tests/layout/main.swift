@@ -669,6 +669,43 @@ MainActor.assumeIsolated {
   } else {
     print("NOT REPRODUCIBLE: no field editor; the Modulators draft before a role switch is unverified offscreen")
   }
+  // 3. Codex plan round 2 #2: a same-role recall (the state-load count moves, the field stays) drops the open draft;
+  //    a new one typed after it applies at the editor's close flush, through the field's current commit.
+  var recalled = voice
+  recalled.stateLoads += 1
+  recalled.instance.voice.mod.env[1].thresholdV = 2
+  if let sent = modulatorDraft(voice, then: { st in
+    st.applySnapshot(try! JSONEncoder().encode(recalled))
+    spin(0.2)
+    guard let panel = NSApp.windows.first(where: { $0 is OffscreenPanel && $0.isVisible }),
+          let editor = panel.firstResponder as? NSTextView else {
+      fail("no field editor after the recall")
+      return
+    }
+    editor.selectAll(nil)
+    editor.insertText("8", replacementRange: editor.selectedRange())
+    spin(0.1)
+    st.pendingDrafts.flush()   // the close flush (RackBridge::CloseEditor), before the views go
+    spin(0.1)
+  }) {
+    let mods = sent.filter { $0["cmd"] as? String == "setModulator" }
+    if mods.contains(where: { $0["thresholdV"] as? Double == 7 }) { fail("the draft typed before the recall was applied: \(mods)") }
+    if !mods.contains(where: { $0["thresholdV"] as? Double == 8 && $0["expectStateLoads"] as? Int == recalled.stateLoads }) {
+      fail("the draft typed after the recall was lost at the close flush: \(sent)")
+    }
+  } else {
+    print("NOT REPRODUCIBLE: no field editor; the Modulators draft after a recall is unverified offscreen")
+  }
+  // 4. Codex plan round 3 #4: an unmounted page keeps none of its fields' and knobs' close-flush callbacks alive.
+  final class WeakBox { weak var box: LatestCallback?; init(_ b: LatestCallback) { box = b } }
+  var made: [WeakBox] = []
+  LatestCallback.made = { made.append(WeakBox($0)) }
+  autoreleasepool { _ = modulatorDraft(voice, then: { _ in }) }
+  LatestCallback.made = nil
+  spin(1.5)
+  let alive = made.filter { $0.box != nil }.count
+  if made.isEmpty { fail("the dense Voice page made no close-flush callbacks: the check saw nothing") }
+  if alive > 0 { fail("\(alive) close-flush callbacks outlived their page") }
 }
 print("modulator drafts across a role change checked")
 

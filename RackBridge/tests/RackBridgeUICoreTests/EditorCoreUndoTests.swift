@@ -94,6 +94,24 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertEqual(c.editStamp, EditStamp(role: "cv", stateLoads: 1), "edits go out stamped with the snapshot's state")
   }
 
+  /// Codex plan round 1 #3: an edit from a row drawn before a state load (a draft committed after it, a drag's last
+  /// value) carries the old load count and is discarded: it would overwrite the loaded value and become an entry.
+  func testAnEditDrawnBeforeAStateLoadIsDiscarded() {
+    var c = EditorCore()
+    receive(&c, snapshot([lfo4]), at: 0)
+    let before = ModulatorOrigin(instanceId: 3, role: "voice", stateLoads: 0)
+    XCTAssertEqual(ModulatorsSection(snapshot([lfo4])).origin, before, "the rows carry the count")
+    receive(&c, snapshot([lfo4], stateLoads: 1), at: 0.25)
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 50), origin: before, now: t0).isEmpty)
+    XCTAssertTrue(c.editRoute(id: 4, RouteFields(amount: 0.1), origin: before, now: t0).isEmpty, "a route's draft too")
+    XCTAssertFalse(c.history.canUndo)
+    let after = ModulatorOrigin(snapshot([lfo4], stateLoads: 1))
+    XCTAssertEqual(c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 50), origin: after, now: t0),
+                   [.send(.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 50)))])
+    XCTAssertEqual(c.editRoute(id: 4, RouteFields(amount: 0.1), origin: after, now: t0),
+                   [.send(.editRoute(id: 4, RouteFields(amount: 0.1)))])
+  }
+
   /// Codex plan round 3 #1: the snapshot that acknowledges a restore's serial is what was applied, whatever was left out
   /// (a released Mixer output's route) or renumbered; edits after it go by that state, not the one asked for.
   func testTheAcknowledgedStateIsTheRestoresResult() {

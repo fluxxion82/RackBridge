@@ -57,6 +57,7 @@ struct ContentView: View {
         }
       }
       .disabled(!state.editable)
+      .environment(\.editEpoch, state.snapshot?.stateLoads ?? 0)   // M6: a state load drops the knobs' and fields' drafts
     }
     .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, minHeight: 320, idealHeight: 420, maxHeight: .infinity)
     .background(.windowBackground)   // the plug-in view is transparent; hosts differ in what shows through

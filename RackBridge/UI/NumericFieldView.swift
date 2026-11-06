@@ -5,7 +5,21 @@ import SwiftUI
 /// restores the value); ↑ / ↓ step it when `step` is given (Shift: ten steps; held, they repeat; a step while typing steps
 /// from the typed value); Escape drops the typed text. Text typed and not applied yet shows under an accent tint, not
 /// orange (review B3: orange is for warnings). An optional caption sits above the field. The close flush applies a typed
-/// value before the plug-in drops the editor's delegate (`PendingDrafts`).
+/// value before the plug-in drops the editor's delegate (`PendingDrafts`). A state load drops the typed text unapplied
+/// (`editEpoch`: it was typed against the settings before the load).
+/// M6 (Codex plan round 2 #2): a callback registered once (the close flush) that runs the view's current closure: a
+/// SwiftUI view's closure keeps the view value it was made from, so the view refreshes `run` when what it sends with
+/// changes (a state load's new edit origin). Main thread only.
+final class LatestCallback {
+  var run: (() -> Void)?
+  /// Test hook (the layout harness only; nil otherwise): told of each box made, so the harness can hold it weakly and
+  /// check that none outlives an unmounted page (Codex plan round 3 #4: `run` captures the view, whose state holds the
+  /// box, so the view clears it on disappear).
+  @MainActor static var made: ((LatestCallback) -> Void)?
+
+  @MainActor init() { LatestCallback.made?(self) }
+}
+
 struct NumericFieldView: View {
   @EnvironmentObject var state: RackBridgeState
   /// What VoiceOver says, and the prompt of an empty field.
@@ -22,8 +36,12 @@ struct NumericFieldView: View {
   /// Return applied the value, the field lost focus or Escape was pressed (a knob's type-in closes).
   var onEnd: (() -> Void)? = nil
 
+  @Environment(\.editEpoch) private var epoch
   @State private var draft: String?
   @State private var draftToken: Int?
+  /// The close flush's apply (Codex plan round 2 #2): refreshed when the state-load count moves, so a draft typed after
+  /// a same-role recall (the field stays) is applied through the current `commit`, whose origin the editor accepts.
+  @State private var flush = LatestCallback()
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -70,13 +88,22 @@ struct NumericFieldView: View {
         .accessibilityValue(format.text(value))
     }
     .onAppear {
-      if draftToken == nil { draftToken = state.pendingDrafts.register { apply() } }
+      flush.run = { apply() }
+      if draftToken == nil {
+        let box = flush
+        draftToken = state.pendingDrafts.register { box.run?() }
+      }
       if autofocus { focused = true }
+    }
+    .onChange(of: epoch) { _, _ in
+      draft = nil
+      flush.run = { apply() }
     }
     .onDisappear {
       apply()
       if let token = draftToken { state.pendingDrafts.unregister(token) }
       draftToken = nil
+      flush.run = nil   // the closure holds this view, whose state holds the box: break the cycle (Codex plan round 3 #4)
     }
   }
 

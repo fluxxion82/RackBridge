@@ -11,7 +11,8 @@ struct ModSectionView: View {
     let m = ModSection(snapshot)
     Section {
       ForEach(m.rows) { row in
-        RouteRowView(row: row, destinations: m.destinations, sources: m.sources, disabledSources: m.disabledSources)
+        RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: m.sources,
+                     disabledSources: m.disabledSources)
       }
       HStack(spacing: 8) {
         AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerOut: nil)
@@ -65,6 +66,9 @@ struct AddRouteMenu: View {
 struct RouteRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: RouteRow
+  /// The page's role, the slot and the state-load count the row was drawn at: its edits carry it (M6: a draft committed
+  /// after a state load is discarded, Codex plan round 1 #3).
+  let origin: ModulatorOrigin
   let destinations: [RouteDestination]
   let sources: [Choice]
   /// Greyed in the source menu (ModSection.disabledSources: a Gate envelope outside a Voice), even when current.
@@ -77,14 +81,14 @@ struct RouteRowView: View {
     let unit = "\(r.dest) \(r.mode) \(r.sourceId) \(d.bipolar)"
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 6) {
-        Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0)) }))
+        Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0), origin: origin) }))
           .labelsHidden()
           .toggleStyle(.checkbox)
           .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
           ForEach(sources) { c in
-            Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id))) } label: {
+            Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id)), origin: origin) } label: {
               MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.sourceId)
             }
             .disabled(disabledSources.contains(Int(c.id) ?? 0))
@@ -105,7 +109,7 @@ struct RouteRowView: View {
         Image(systemName: "arrow.right").foregroundStyle(.secondary)
         Menu {
           ForEach(destinations) { dest in
-            Button { state.editRoute(id: r.id, RouteFields(dest: dest.dest, index: dest.index)) } label: {
+            Button { state.editRoute(id: r.id, RouteFields(dest: dest.dest, index: dest.index), origin: origin) } label: {
               MenuChoiceLabel(title: dest.title, marked: dest.dest == r.dest && dest.index == r.index)
             }
           }
@@ -123,24 +127,24 @@ struct RouteRowView: View {
       HStack(alignment: .top, spacing: 12) {
         KnobControl(title: "Depth", value: d.depth(amount: r.amount), scale: d.scale, format: d.format,
                     help: "Amount \(RouteUnit.amountText(r.amount)) of the source's \(Int(d.peak)) V peak.\(row.clip ? " Clipped within the last second." : "")",
-                    alert: row.clip, context: unit) { state.editRoute(id: r.id, RouteFields(amount: d.amount(depth: $0))) }
+                    alert: row.clip, context: unit) { state.editRoute(id: r.id, RouteFields(amount: d.amount(depth: $0)), origin: origin) }
         KnobControl(title: "Offset", value: r.offset, scale: d.offsetScale, format: d.offsetFormat, context: unit) {
-          state.editRoute(id: r.id, RouteFields(offset: $0))
+          state.editRoute(id: r.id, RouteFields(offset: $0), origin: origin)
         }
         NumericFieldView(title: "Route \(r.id) slew", caption: "Slew", value: r.slewMs, format: .milliseconds, width: 72,
                          step: { RouteRowView.slewScale.stepped($0, by: $1) },
-                         commit: { state.editRoute(id: r.id, RouteFields(slewMs: $0)) })
+                         commit: { state.editRoute(id: r.id, RouteFields(slewMs: $0), origin: origin) })
           .help("Slew, 0–\(Int(RouteLimits.maxSlewMs)) ms; 0 follows the source at once")
       }
       if row.pitch {
         HStack(spacing: 8) {
-          Picker("Mode", selection: Binding(get: { r.mode }, set: { state.editRoute(id: r.id, RouteFields(mode: $0)) })) {
+          Picker("Mode", selection: Binding(get: { r.mode }, set: { state.editRoute(id: r.id, RouteFields(mode: $0), origin: origin) })) {
             ForEach(Choices.pitchModes) { Text($0.title).tag($0.id) }
           }
           .labelsHidden()
           .fixedSize()
           .help("Calibrated: semitones before the voice's table. Raw: volts after it.")
-          Toggle("Quantize", isOn: Binding(get: { r.quantize }, set: { state.editRoute(id: r.id, RouteFields(quantize: $0)) }))
+          Toggle("Quantize", isOn: Binding(get: { r.quantize }, set: { state.editRoute(id: r.id, RouteFields(quantize: $0), origin: origin) }))
             .toggleStyle(.checkbox)
             .disabled(r.mode == "raw")
             .help("Whole semitones, with hysteresis (Calibrated only)")
@@ -224,7 +228,8 @@ struct MixerView: View {
             Label(e, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red)
           }
           ForEach(o.routes) { row in
-            RouteRowView(row: row, destinations: destinations, sources: sources, disabledSources: disabledSources)
+            RouteRowView(row: row, origin: ModulatorOrigin(instanceId: s.instanceId, role: "mixer", stateLoads: s.stateLoads),
+                         destinations: destinations, sources: sources, disabledSources: disabledSources)
               .padding(.leading, 16)
           }
         }

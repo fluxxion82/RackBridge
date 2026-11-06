@@ -373,9 +373,12 @@ struct EditorCore: Equatable {
 
   /// Edits route `id` of the active role: only the fields that differ from the snapshot's (numbers clamped as the
   /// plug-in does, compared at the float precision it keeps them in) are sent; nothing when none do, for an unknown
-  /// id, or for a destination the role does not offer.
-  mutating func editRoute(id: Int, _ f: RouteFields, now: Date) -> [Effect] {
+  /// id, or for a destination the role does not offer. `origin`: the role, slot and state-load count of the row the edit
+  /// comes from; nothing when the snapshot no longer shows them (a draft committed after a state load: the same id
+  /// may name a loaded route, Codex plan round 1 #3).
+  mutating func editRoute(id: Int, _ f: RouteFields, origin: ModulatorOrigin? = nil, now: Date) -> [Effect] {
     guard let s = snapshot, let r = RouteText.routes(s).first(where: { $0.id == id }) else { return [] }
+    if let origin, origin != ModulatorOrigin(s) { return [] }
     let same = { (a: Double, b: Double) in Float(a) == Float(b) }
     var c = RouteFields()
     if let v = f.source, v != r.sourceId {

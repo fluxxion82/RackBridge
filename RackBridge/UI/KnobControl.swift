@@ -33,7 +33,10 @@ struct KnobControl: View {
 
   @EnvironmentObject private var state: RackBridgeState
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.editEpoch) private var epoch
   @State private var drag: KnobDrag?
+  /// A drag that a state load cut off (`abandonEdits`): it sends nothing more until it is released.
+  @State private var abandoned = false
   @State private var coalescer = EditCoalescer()
   @State private var held = HeldValue()
   @State private var typing = false
@@ -125,6 +128,7 @@ struct KnobControl: View {
       }
       typing = false   // the type-in goes; its draft (typed in the old unit) is dropped by `typedIn`
     }
+    .onChange(of: epoch) { _, _ in abandonEdits() }
     .onAppear {
       anchor.onWheel = { e, lines, fine in wheel(e, lines: lines, fine: fine) }
       if flushToken == nil { flushToken = state.pendingDrafts.register { finishDrag() } }
@@ -142,7 +146,8 @@ struct KnobControl: View {
   private var dragGesture: some Gesture {
     DragGesture(minimumDistance: 2)
       .onChanged { g in
-        guard enabled else { return }
+        guard enabled, !abandoned else { return }
+        if drag == nil { state.beginEditGesture() }   // the drag's edits of this field are one undo step (Codex plan round 1 #8)
         var d = drag ?? KnobDrag(from: held.shown(snapshot: value, now: Date()))
         let v = d.moved(dy: -g.translation.height, fine: KnobControl.fine(KnobControl.gestureFlags()), scale: scale)
         drag = d
@@ -156,10 +161,12 @@ struct KnobControl: View {
         }
       }
       .onEnded { _ in
+        abandoned = false
         guard let v = held.value, drag != nil else { return }
         drag = nil
         release(v)
         if let s = coalescer.end(v) { send(s) }
+        state.endEditGesture()
       }
   }
 
@@ -192,6 +199,23 @@ struct KnobControl: View {
     drag = nil
     release(v)
     if let last = coalescer.end(v) { live.send(last) }
+    state.endEditGesture()
+  }
+
+  /// A state load (the editor's `editEpoch` moved, Codex plan round 1 #3): what the knob holds belongs to the settings
+  /// before it. The held value and a value the coalescer holds back are dropped unsent (the scheduled tick then finds
+  /// nothing), and a drag in progress sends nothing more until it is released (unlike a change of `context`, where the
+  /// drag goes on in the new unit: here the value it started from was overwritten by the load). An open type-in's draft
+  /// is the field's to drop (`NumericFieldView`). The close flush, the timers and the scroll monitor send through `live`,
+  /// refreshed at each render with the new origin, so nothing needs remaking (fix A).
+  private func abandonEdits() {
+    if drag != nil {
+      abandoned = true
+      state.endEditGesture()
+    }
+    drag = nil
+    held.clear()
+    coalescer = EditCoalescer(interval: coalescer.interval)
   }
 
   /// A key, a scroll, a reset, a typed value or an accessibility step: one edit, sent at once.
@@ -274,6 +298,20 @@ extension KnobWheel.Event {
     self.init(phase: phase, momentum: !e.momentumPhase.isEmpty,
               location: e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? NSEvent.mouseLocation,
               time: e.timestamp)
+  }
+}
+
+/// M6 (Codex plan round 1 #3): the state-load count the editor shows (`Snapshot.stateLoads`, set at the page root). A
+/// knob or a numeric field drops what it holds unsent when it moves: a typed draft, a held value, a drag's held-back
+/// value belong to the settings before the load.
+private struct EditEpochKey: EnvironmentKey {
+  static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+  var editEpoch: Int {
+    get { self[EditEpochKey.self] }
+    set { self[EditEpochKey.self] = newValue }
   }
 }
 

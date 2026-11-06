@@ -48,17 +48,22 @@ enum ModulatorLimits {
 /// or the slot, and `EditorCore.setModulator` then discards it instead of editing the new role's generator of the same
 /// index (Codex gate D 4). The role is the page's (`ModulatorsSection(_:page:)`), not the snapshot's: a page reads the
 /// live snapshot, and SwiftUI can draw the outgoing page once more with the new snapshot before it removes it (the
-/// layout harness saw a Voice row commit with a CV origin that way).
+/// layout harness saw a Voice row commit with a CV origin that way). M6 (Codex plan round 1 #3): and the state-load
+/// count the row was drawn at (`Snapshot.stateLoads`): a draft typed, or a drag's last value sent, after a preset or a set
+/// loaded over the instance is discarded too, instead of overwriting the loaded value; route rows carry one as well
+/// (`EditorCore.editRoute`).
 struct ModulatorOrigin: Equatable {
   let instanceId: Int
   let role: String
+  let stateLoads: Int
 
-  init(instanceId: Int, role: String) {
+  init(instanceId: Int, role: String, stateLoads: Int = 0) {
     self.instanceId = instanceId
     self.role = role
+    self.stateLoads = stateLoads
   }
 
-  init(_ s: Snapshot) { self.init(instanceId: s.instanceId, role: s.instance.role) }
+  init(_ s: Snapshot) { self.init(instanceId: s.instanceId, role: s.instance.role, stateLoads: s.stateLoads) }
 }
 
 /// One LFO row: its settings, which controls show, the collapsed line.
@@ -154,7 +159,7 @@ struct ModulatorsSection: Equatable {
     let voice = s.instance.role == "voice"
     let mod = RouteText.modulators(s)
     let values = s.mod.values?.count == 4 ? s.mod.values : nil
-    let origin = ModulatorOrigin(instanceId: s.instanceId, role: page ?? s.instance.role)
+    let origin = ModulatorOrigin(instanceId: s.instanceId, role: page ?? s.instance.role, stateLoads: s.stateLoads)
     self.origin = origin
     let defaults = ModulatorDefaults.settings(role: origin.role)
     lfos = (1...ModulatorSettings.count).map { n in

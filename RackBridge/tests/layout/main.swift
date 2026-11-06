@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ObjectiveC
 import SwiftUI
 
 // Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (M6: 600 x 560)
@@ -963,15 +964,14 @@ MainActor.assumeIsolated {
   let start = Date()
   let horizon = 0.2
   v.update(until: start.addingTimeInterval(horizon)) { t in ShapePoint(x: min(1, t.timeIntervalSince(start) / horizon), y: 0.5) }
-  let face = v.subviews.first { $0 is PanelDotFace }
-  let before = face?.frame.minX ?? -1
+  let before = v.dotFrame?.minX ?? -1
   spin(horizon + 0.15)
   NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
   spin(0.05)
-  let after = face?.frame.minX ?? -1
-  // x = 1: 4 pt inset, 92 pt across, less the dot's radius.
-  let end = 4 + 92 - PanelDotFace.radius
-  if face == nil || abs(after - end) > 1 { fail("the dot uncovered after its horizon sits at x \(after) (was \(before)), not \(end)") }
+  let after = v.dotFrame?.minX ?? -1
+  // x = 1: 4 pt inset, 92 pt across, less the dot's radius (fix H7: the dot is a sublayer).
+  let end = 4 + 92 - PanelDotNSView.radius
+  if v.dotFrame == nil || abs(after - end) > 1 { fail("the dot uncovered after its horizon sits at x \(after) (was \(before)), not \(end)") }
   if v.animating { fail("the dot animates past its horizon") }
   panel.contentView = nil
   panel.orderOut(nil)
@@ -1929,6 +1929,106 @@ MainActor.assumeIsolated {
   }
 }
 print("the knobs' type-in keyboard checked")
+
+// MARK: - Fix H7 (the Live checklist, Note 2): a tick of the open panel's dot costs no layout or redraw of the page
+// Last: it swaps NSView's draw(_:) for a counting one. Its panel never becomes key (InertPanel). Before the fix (the dot an
+// NSView): 25 ticks drew the dot 25 times, no hosting-view layout (scratchpad/m6/fixh/h7-before.log).
+
+/// A panel that never becomes key or main: ordered in off every screen, it takes no focus from the owner's apps.
+final class InertPanel: NSPanel {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// Counts its layout and draw passes.
+final class CountingHost<V: View>: NSHostingView<V> {
+  var layouts = 0
+  var draws = 0
+  override func layout() { layouts += 1; super.layout() }
+  override func draw(_ dirtyRect: NSRect) { draws += 1; super.draw(dirtyRect) }
+}
+
+/// Every `draw(_:)` of any view in the process, by class name (the test swizzles NSView's).
+nonisolated(unsafe) var drawsByClass: [String: Int] = [:]
+extension NSView {
+  @objc func h7CountingDraw(_ r: NSRect) {
+    drawsByClass[String(describing: type(of: self)), default: 0] += 1
+    h7CountingDraw(r)   // the original (swapped)
+  }
+}
+
+/// Where the test's dot is: the driver moves it.
+final class DotDriver { var x = 0.1 }
+
+MainActor.assumeIsolated {
+  if let a = class_getInstanceMethod(NSView.self, #selector(NSView.draw(_:))),
+     let b = class_getInstanceMethod(NSView.self, #selector(NSView.h7CountingDraw(_:))) { method_exchangeImplementations(a, b) }
+  let driver = DotDriver()
+  let st = RackBridgeState()
+  st.applySnapshot(try! JSONEncoder().encode({ () -> Snapshot in var s = Snapshot(); s.instanceId = 2; s.instance.role = "voice"; return s }()))
+  // An open-row-like page: the panel's Canvas with the dot over it, among texts and a knob, so a layout pass has work.
+  let page = VStack(alignment: .leading, spacing: 6) {
+    Text("LFO 1  Sine 1.00 Hz  → Fine").font(.caption)
+    Canvas { g, size in g.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(.accentColor)) }
+      .frame(height: 56)
+      .overlay { PanelDot(until: nil) { [driver] _ in ShapePoint(x: driver.x, y: 0.5) } }
+    HStack { ForEach(0..<6) { i in Text("Knob \(i)").font(.caption2) } }
+    Text("Drag, scroll or double-click a knob; Option-click for its default.").font(.caption)
+  }.padding(8).environmentObject(st)
+  let size = NSRect(x: 0, y: 0, width: 400, height: 180)
+  let host = CountingHost(rootView: AnyView(page.frame(width: 400, height: 180)))
+  host.frame = size
+  let panel = InertPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  host.layoutSubtreeIfNeeded()
+  spin(0.5)
+  guard let dotView = descendants(host).compactMap({ $0 as? PanelDotNSView }).first else {
+    fail("H7: no panel dot"); return
+  }
+  if panel.isKeyWindow { fail("H7: the test panel became key") }
+  @MainActor func run(_ name: String, ticks: Int, move: Bool) -> (layouts: Int, draws: Int, moved: Int, byClass: [String: Int]) {
+    spin(0.2)
+    host.layouts = 0
+    host.draws = 0
+    drawsByClass = [:]
+    var moved = 0
+    for _ in 0..<ticks {
+      if move { driver.x = driver.x >= 0.9 ? 0.1 : driver.x + 0.02 }
+      let before = dotView.dotFrame?.origin
+      dotView.tick()
+      if dotView.dotFrame?.origin != before { moved += 1 }
+      spin(0.04)   // a 25 Hz tick's interval: the run loop commits in between
+      panel.displayIfNeeded()   // the display pass an on-screen window gets each frame (offscreen, none runs by itself)
+    }
+    spin(0.1)
+    let r = (host.layouts, host.draws, moved, drawsByClass)
+    print("H7 \(name): \(ticks) ticks, dot moved \(moved), host layout() \(r.0), host draw \(r.1), draws by class \(r.3.sorted { $0.key < $1.key })")
+    return r
+  }
+  // The dot is a sublayer of a layer-backed view whose layer follows its flipped geometry: y = 0.9 (near the top) sits
+  // near the view's top in view coordinates.
+  if dotView.layer?.isGeometryFlipped != true { fail("H7: the dot view's layer is not geometry-flipped: the dot would sit upside down") }
+  drawsByClass = [:]
+  dotView.needsDisplay = true
+  panel.displayIfNeeded()
+  host.needsLayout = true
+  host.layoutSubtreeIfNeeded()
+  if host.layouts < 1 { fail("H7: the layout counter sees nothing") }
+  let moving = run("dot moving", ticks: 25, move: true)
+  _ = run("ticks, dot still", ticks: 25, move: false)
+  _ = run("no ticks", ticks: 0, move: false)
+  if moving.moved != 25 { fail("H7: the driver moved the dot \(moving.moved) times, not 25") }
+  if moving.layouts > 0 { fail("H7: 25 dot ticks ran \(moving.layouts) layout passes of the hosting view") }
+  let draws = moving.byClass.values.reduce(0, +) + moving.draws
+  if draws > 1 { fail("H7: 25 dot ticks drew \(draws) times (\(moving.byClass)): a tick should only move a layer") }
+  panel.contentView = nil
+  panel.orderOut(nil)
+}
+print("the panel dot's tick cost checked")
 
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {

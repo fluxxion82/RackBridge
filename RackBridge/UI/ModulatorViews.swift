@@ -793,26 +793,58 @@ struct PanelDot: NSViewRepresentable {
 }
 
 /// `PanelDot`'s view: transparent, takes no clicks, holds the dot; the layout harness finds it to check where the panels
-/// animate.
+/// animate. Fix H7 (the Live checklist, Note 2: the moving dot cost 8–9 % of a core): the dot is a sublayer of this
+/// layer-backed view, never redrawn, its moves without implicit animation and without frame notifications, so a tick
+/// changes one layer's position (offscreen, each tick had redrawn the dot's NSView: `scratchpad/m6/fixh/h7-before.log`).
 final class PanelDotNSView: NSView {
   private var position: (Date) -> ShapePoint? = { _ in nil }
   private var until: Date?
   private var timer: Timer?
   private var occlusion: NSObjectProtocol?
-  private let dot = PanelDotFace(frame: NSRect(x: 0, y: 0, width: 2 * PanelDotFace.radius, height: 2 * PanelDotFace.radius))
+  private let dot = CALayer()
   static let interval: TimeInterval = 1.0 / 25
+  static let radius: CGFloat = 3.5
   /// Its timer is running (the layout harness's check).
   var animating: Bool { timer != nil }
+  /// Where the dot is drawn, in this view's coordinates; nil while hidden (the layout harness's check).
+  var dotFrame: NSRect? { dot.isHidden ? nil : dot.frame }
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    addSubview(dot)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .never
+    postsFrameChangedNotifications = false
+    postsBoundsChangedNotifications = false
+    let r = PanelDotNSView.radius
+    dot.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
+    dot.cornerRadius = r
+    dot.isHidden = true
+    dot.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull(), "contents": NSNull()]
+    layer?.addSublayer(dot)
+    colourDot()
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
   override var isFlipped: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() { colourDot() }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    colourDot()
+  }
+
+  /// The label colour of the view's appearance (light or dark).
+  private func colourDot() {
+    var c = NSColor.labelColor.cgColor
+    effectiveAppearance.performAsCurrentDrawingAppearance { c = NSColor.labelColor.cgColor }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    dot.backgroundColor = c
+    CATransaction.commit()
+  }
 
   func update(until: Date?, position: @escaping (Date) -> ShapePoint?) {
     self.until = until
@@ -828,13 +860,16 @@ final class PanelDotNSView: NSView {
 
   /// Puts the dot where it is now (hidden without a position); past `until`, stops the timer.
   func tick() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     if let p = position(Date()) {
       let c = panelPoint(p, bounds.size, 4)
-      dot.setFrameOrigin(NSPoint(x: c.x - PanelDotFace.radius, y: c.y - PanelDotFace.radius))
+      dot.position = c   // the backing layer of a flipped view is geometry-flipped: view coordinates (harness-checked)
       dot.isHidden = false
     } else {
       dot.isHidden = true
     }
+    CATransaction.commit()
     if timer != nil, !(until.map { $0 > Date() } ?? false) { reschedule() }   // past the horizon: this was the last frame
   }
 
@@ -877,12 +912,3 @@ final class PanelDotNSView: NSView {
   }
 }
 
-/// The open panel's dot, drawn once; `PanelDotNSView` moves it.
-final class PanelDotFace: NSView {
-  static let radius: CGFloat = 3.5
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  override func draw(_ dirtyRect: NSRect) {
-    NSColor.labelColor.setFill()
-    NSBezierPath(ovalIn: bounds).fill()
-  }
-}

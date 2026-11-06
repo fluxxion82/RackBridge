@@ -118,8 +118,32 @@ double routeFadeStep(double sampleRate) noexcept RB_NONBLOCKING {
 
 double stepRoute(RouteState& s, const Route& r, const UnitInfo& u, bool valid, double volts, double slewStep, double fadeStep,
                  bool sound) noexcept RB_NONBLOCKING {
+  // M6: the amount and offset in force ramp to the route's over the fade's frames (fadeStep = 1 / frames).
+  if (!s.ramped || !(fadeStep > 0.0) || fadeStep >= 1.0) {
+    s.amount = r.amount;
+    s.offset = r.offset;
+    s.amountTo = r.amount;
+    s.offsetTo = r.offset;
+    s.rampLeft = 0;
+    s.ramped = true;
+  } else if (r.amount != s.amountTo || r.offset != s.offsetTo) {
+    const double frames = std::round(1.0 / fadeStep);
+    s.amountTo = r.amount;
+    s.offsetTo = r.offset;
+    s.amountStep = (double(r.amount) - s.amount) / frames;
+    s.offsetStep = (double(r.offset) - s.offset) / frames;
+    s.rampLeft = int32_t(frames);
+  }
+  if (s.rampLeft > 0) {
+    s.amount += s.amountStep;
+    s.offset += s.offsetStep;
+    if (--s.rampLeft == 0) {
+      s.amount = s.amountTo;
+      s.offset = s.offsetTo;
+    }
+  }
   if (valid) {
-    double x = routeInput(r, u, volts);
+    double x = volts * u.perVolt * s.amount + s.offset;   // routeInput, with the amount and offset in force
     if (r.quantize) x = quantizeSemitones(x, s.held, s.haveHeld);
     s.target = x;
     if (!s.primed) { s.value = x; s.primed = true; }

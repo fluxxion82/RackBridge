@@ -575,6 +575,102 @@ TEST_CASE("generators: modValues reads the last rendered frame; a Gate envelope 
   CHECK_FALSE(t.r->modValues(kId).live);
 }
 
+TEST_CASE("generators: modValues carries each LFO's output phase and each envelope's stage and position (M6)") {
+  Timeline t;
+  RouteBank b = mixer(RouteSource::Lfo1);
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;   // a 512-frame cycle
+  b.mod.lfo[0].phaseDeg = 90.f;
+  b.mod.env[0].attackMs = 1.f;    // Env 1: a Loop of 48 + 48 frames
+  b.mod.env[0].decayMs = 1.f;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.cycles(4);   // frames 0..1023
+  const Renderer::ModValues v = t.r->modValues(kId);
+  CHECK(v.lfoPhase[0] == doctest::Approx(1023.0 / 512 + 0.25 - 2.0));
+  CHECK(v.lfoPhase[1] == doctest::Approx(1023.0 / 48000));   // LFO 2: 1 Hz from phase 0
+  CHECK(v.lfoRate[0] == doctest::Approx(93.75));               // cycles per second (Codex plan round 1 #6)
+  CHECK(v.lfoRate[1] == doctest::Approx(1.0));
+  // Env 1 as a pure run of the same settings: the stage and the linear position at frame 1023.
+  EnvState e;
+  ModClock c;
+  c.sampleRate = kRate;
+  for (int f = 0; f < 1024; ++f) stepEnv(e, b.mod.env[0], c, EnvInputs{});
+  CHECK(v.envStage[0] == e.stage);
+  CHECK(v.envPhase[0] == doctest::Approx(e.u));
+  CHECK(v.env[0] == doctest::Approx(10.0 * e.u));
+}
+
+TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, its trim undone (M6: output readouts)") {
+  Timeline t;
+  HardwareMap m;
+  for (int i = 0; i < 7; ++i) m.es8OutChannel[size_t(i)] = i;
+  m.es8OutChannel[7] = -1;                // out 8 not mapped
+  m.es8OutScale[1] = 1.02f;               // out 2 trimmed
+  m.es8OutOffset[1] = 0.003f;
+  m.es5Enabled = true;                    // out 7 carries the ES-5 word
+  t.r->setHardwareMap(m);
+  RouteBank b = mixer(RouteSource::Lfo1);   // a Mixer on out 1: LFO 1 at amount 0 plus 3 V offset
+  b.routes[0].amount = 0.f;
+  b.routes[0].offset = 3.f;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(kId, &b);
+  t.onCycle = [&](int64_t s) {
+    if (s != 0) return;
+    Command cv;
+    cv.type = CommandType::SetCv;
+    cv.instanceId = kId + 1;
+    cv.port = out(2);
+    cv.value = 0.25f;   // +2.5 V
+    t.r->queueCommand(cv);
+  };
+  t.cycles(4);
+  const std::array<float, 8> v = t.r->outputVolts();
+  CHECK(v[0] == doctest::Approx(3.0).epsilon(1e-5));
+  CHECK(v[1] == doctest::Approx(2.5).epsilon(1e-5));   // the trim undone: the volts the output is meant to carry
+  CHECK(v[2] == 0.f);
+  CHECK(std::isnan(v[6]));                            // the ES-5 word: no volts
+  CHECK(std::isnan(v[7]));                            // not mapped
+}
+
+TEST_CASE("generators: the Trigger command holds a Gate envelope's every voice copy high; a Silence or a recall drops it (M6)") {
+  Timeline t;
+  RouteBank b = voices();
+  b.routes[0] = route(1, RouteDest::VoiceAux, 0, RouteSource::Env1);   // all voices onto their Aux (outs 5 and 6)
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  RouteBank recall = b;
+  recall.resetState = true;
+  t.r->setRoutes(kId, &b);
+  const auto trigger = [&](uint8_t held) {
+    Command c;
+    c.type = CommandType::ModTrigger;
+    c.instanceId = kId;
+    c.flags = held;   // bit n: envelope n + 1's button held
+    return c;
+  };
+  t.onCycle = [&](int64_t s) {   // the route's own fade-in (10 ms) is over by cycle 4
+    if (s == 4 * kFrames) t.r->applyNow(trigger(0b01));
+    if (s == 8 * kFrames) t.r->applyNow(trigger(0b00));
+    if (s == 10 * kFrames) t.r->applyNow(trigger(0b01));
+    if (s == 12 * kFrames) t.r->silenceInstance(kId);    // a suspension: the button's hold goes with the gates
+    if (s == 14 * kFrames) t.r->applyNow(trigger(0b01));
+    if (s == 16 * kFrames) t.r->setRoutes(kId, &recall);   // a state load: the editor's button state is stale
+  };
+  t.cycles(19);
+  CHECK(t.at(5, 4 * kFrames - 1) == 0.f);
+  CHECK(t.at(5, 4 * kFrames + 47) == doctest::Approx(1.0));   // voice 1's copy: 10 V at the attack's end
+  CHECK(t.at(6, 4 * kFrames + 47) == doctest::Approx(1.0));   // voice 2's copy too
+  CHECK(t.at(5, 8 * kFrames - 1) == doctest::Approx(0.5));    // sustaining
+  CHECK(t.at(5, 8 * kFrames + 47) == 0.f);                    // released over 1 ms
+  CHECK(t.at(5, 12 * kFrames - 1) == doctest::Approx(0.5));
+  CHECK(t.at(5, 12 * kFrames + 47) == 0.f);                   // the Silence released it
+  CHECK(t.at(5, 16 * kFrames - 1) == doctest::Approx(0.5));
+  CHECK(t.at(5, 19 * kFrames - 1) == 0.f);                    // the recall let go (held, it would be back at 0.5)
+  CHECK_FALSE(t.r->queueCommand(trigger(0b01)));             // a control command: never queued
+  CHECK(t.r->stats().dropped == 1u);
+}
+
 TEST_CASE("generators: modValues shows 0 V for a Gate envelope once the bank has no voices, as routes read it") {
   Timeline t;
   RouteBank b = voices();

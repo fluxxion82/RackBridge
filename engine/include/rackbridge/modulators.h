@@ -125,6 +125,8 @@ struct LfoState {
   double from{0.0}, to{0.0}; // random: the cycle's value is `to`; smooth random goes from `from` to `to` over the cycle (-1..1)
   double start{0.0};         // smooth random: the output phase its glide began at (0, or where a reset fell in the cycle)
   bool primed{false};        // the random values are drawn at the first frame
+  double y{0.0};             // M6: the output phase (offset included, 0..1) the last frame read: the editor's phase cursor
+  double hz{0.0};            // M6: the rate the last frame moved on at, in cycles per second (free: rateHz; synced: the tempo's)
 };
 // The seed of an instance's LFO: fixed per instance id and LFO index, so a test repeats it (design §4).
 uint64_t lfoSeed(uint32_t instanceId, int lfo) noexcept RB_NONBLOCKING;
@@ -169,6 +171,7 @@ struct EnvInputs {
   bool gate{false};          // Gate: the voice's gate (false for a shared copy: no gates outside a Voice's voice routes)
   bool inputValid{false};    // Input: the ES-8 input delivered, not held by a trim run (otherwise it reads low)
   double inputVolts{0.0};    // Input: its trimmed volts (a non-finite value reads low)
+  bool manual{false};        // M6: the editor's Trigger button is held: a Gate or an Input envelope reads high
 };
 // M6: the frames an Input envelope's comparator must read the other level, consecutively, before it counts:
 // kEnvInputDebounceMs at the rate, at least 1 (24 at 48 kHz, 22 at 44.1 kHz).
@@ -188,7 +191,8 @@ double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING;   // the
 // a bank swap) takes over from the running stage and level: Gate and Input read their level at once, without an edge
 // (low: a release from the current level; high: an attack runs on, a decay, a release or idle moves from the current
 // level to the sustain level in decayMs, from above or below, and sustains while it stays high; the next real edge
-// counts as usual), Loop and Grid let the stage run on (Loop restarts when the decay ends, Grid waits for its next
+// counts as usual; M6: with in.manual a Gate or an Input envelope reads high, the gate or the input aside), Loop and
+// Grid let the stage run on (Loop restarts when the decay ends, Grid waits for its next
 // point). A start restarts the attack from the current level (no jump to 0). Then one frame of the stage: the attack
 // rises at 1 / (attackMs x rate / 1000) per frame to u = 1 (from 0 it takes attackMs), the decay falls in decayMs to
 // the sustain level (Gate, Input) or to 0 (Loop, Grid: Loop then attacks again, Grid idles), and below the sustain

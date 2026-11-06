@@ -127,6 +127,13 @@ struct RouteState {
   double held{0.0};       // the quantizer's note
   bool haveHeld{false};
   bool primed{false};     // value started at the first valid sample (a new route never slews up from 0)
+  // M6 (fable round 1 #2): the amount and offset in force, which move to the route's over kRouteFadeMs when an edit
+  // changes them (a knob dragged at 30 Hz), so an edit ramps instead of stepping. A new route starts at its own.
+  double amount{0.0}, offset{0.0};
+  double amountStep{0.0}, offsetStep{0.0};
+  float amountTo{0.f}, offsetTo{0.f};   // the route's values the ramp runs to
+  int32_t rampLeft{0};                  // frames of the ramp still to run
+  bool ramped{false};                   // amount and offset taken from the route at least once
 };
 
 // x = volts x perVolt x amount + offset.
@@ -138,7 +145,8 @@ double quantizeSemitones(double x, double& held, bool& haveHeld) noexcept RB_NON
 double routeSlewStep(const UnitInfo& u, double slewMs, double sampleRate) noexcept RB_NONBLOCKING;
 double routeFadeStep(double sampleRate) noexcept RB_NONBLOCKING;
 // One frame of the chain. valid: the route's input delivered this frame (volts is its trimmed sample); while it is not,
-// the target holds. sound: the gain's target is 1 (else 0). Returns the contribution, value x gain, in the unit.
+// the target holds. sound: the gain's target is 1 (else 0). Returns the contribution, value x gain, in the unit. M6: x
+// uses the amount and offset in force (RouteState), which ramp to the route's over the fade's frames after an edit.
 double stepRoute(RouteState& s, const Route& r, const UnitInfo& u, bool valid, double volts, double slewStep, double fadeStep,
                  bool sound) noexcept RB_NONBLOCKING;
 

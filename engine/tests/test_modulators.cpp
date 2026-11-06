@@ -204,6 +204,44 @@ TEST_CASE("modulators: the phase offset shifts the cycle; a reset starts it at t
   CHECK(stepLfo(s, l, freeClock(), true) == doctest::Approx(5.0));
 }
 
+TEST_CASE("modulators: stepLfo records the output phase it read, the offset included (M6: the editor's phase cursor)") {
+  LfoSettings l = lfo(LfoShape::SawUp);
+  l.phaseDeg = 90.f;
+  LfoState s;
+  resetLfo(s, 1);
+  const ModClock c = freeClock();
+  stepLfo(s, l, c, false);
+  CHECK(s.y == doctest::Approx(0.25));
+  for (int f = 1; f < 384; ++f) stepLfo(s, l, c, false);
+  CHECK(s.y == doctest::Approx(383.0 / 512 + 0.25));   // frame 383
+  stepLfo(s, l, c, false);
+  CHECK(s.y == doctest::Approx(0.0));                  // frame 384 wraps
+}
+
+TEST_CASE("modulators: stepLfo records its rate in cycles per second, free and synced (M6: the editor's phase cursor)") {
+  // Codex plan round 1 #6: a synced 1/16 at 120 BPM runs at 8 Hz, two cycles between two 4 Hz snapshots, so the editor
+  // cannot tell its speed from two phases: the engine publishes the rate.
+  LfoSettings l = lfo(LfoShape::Sine);
+  LfoState s;
+  resetLfo(s, 1);
+  ModClock c = freeClock();
+  stepLfo(s, l, c, false);
+  CHECK(s.hz == doctest::Approx(93.75));
+  l.rateMode = LfoRateMode::Sync;
+  l.division = NoteDivision{DivisionBase::Sixteenth, DivisionKind::Straight};
+  c.running = true;
+  c.beatsPerFrame = 120.0 / 60.0 / kRate;
+  c.beat = 10.0;
+  stepLfo(s, l, c, false);
+  CHECK(s.hz == doctest::Approx(8.0));
+  c.running = false;   // stopped: the last tempo's rate, as the phase moves on
+  stepLfo(s, l, c, false);
+  CHECK(s.hz == doctest::Approx(8.0));
+  l.division = NoteDivision{DivisionBase::Eighth, DivisionKind::Dotted};   // 0.75 beats: 2.67 Hz
+  stepLfo(s, l, c, false);
+  CHECK(s.hz == doctest::Approx(8.0 / 3.0));
+}
+
 TEST_CASE("modulators: a rate edit carries the phase on") {
   LfoSettings l = lfo(LfoShape::SawUp, 10.0);
   LfoState s;

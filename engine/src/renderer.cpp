@@ -34,7 +34,7 @@ static bool dueInRange(const Command& c) noexcept RB_NONBLOCKING {
 
 bool Renderer::queueCommand(const Command& c) noexcept RB_NONBLOCKING {
   if (nPending_ >= kMaxPending || !dueInRange(c)) { dropped_.fetch_add(1, std::memory_order_relaxed); return false; }
-  if (c.type == CommandType::Silence || c.type == CommandType::SetRoutes) {   // applied at the drain by the io thread, never queued
+  if (c.type == CommandType::Silence || c.type == CommandType::SetRoutes || c.type == CommandType::ModTrigger) {   // applied at the drain, never queued
     dropped_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
@@ -220,6 +220,7 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
 
 void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
+  if (RouteEntry* re = routeEntryOf(id)) re->manual = 0;   // M6: the Trigger buttons go with the gates
   int keep = 0;
   for (int i = 0; i < nPending_; ++i)
     if (!(pending_[i].instanceId == id && isDeadline(pending_[i].type))) pending_[keep++] = pending_[i];
@@ -389,30 +390,40 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       break;
     case CommandType::SetRoutes:   // the io thread hands the bank over itself (setRoutes); here it is a no-op
       break;
+    case CommandType::ModTrigger:   // M6: the editor's Trigger buttons, the whole state (no entry yet: nothing to hold)
+      if (RouteEntry* re = routeEntryOf(c.instanceId)) re->manual = uint8_t(c.flags & ((1u << kEnvelopes) - 1));
+      break;
     case CommandType::None: break;
   }
   return accepted;
 }
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
+  constexpr float kNoVolts = std::numeric_limits<float>::quiet_NaN();
   for (int i = 0; i < 8; ++i) {
     const int ch = map_.es8OutChannel[size_t(i)];
+    outputVolts_[size_t(i)] = kNoVolts;
     if (ch < 0 || ch >= nChans) continue;
     if (map_.es5Enabled && i == 6) { chans[ch][f] = es5::leftWord(es5Gates_, 0, 0); continue; }   // the ES-5 word: never trimmed
     const Level& L = out_[size_t(i)];
+    bool raw = L.raw;
+    float v = 0.f;
     if (bindings_[size_t(i)].kind != Bind::None) {   // M4: a route bank's output (the class comment)
       bool clipped = false;
-      const float v = routedLevel(i, L, clipped);
+      v = routedLevel(i, L, clipped, raw);
       if (clipped) {
         outputClips_ = uint8_t(outputClips_ | (1u << i));
         routes_[size_t(bindings_[size_t(i)].entry)].clips |= liveTo_[size_t(i)];   // only the routes that add something
       }
-      chans[ch][f] = v;
-      continue;
+    } else {
+      const float level = float(L.level);   // the one cast to float
+      v = std::min(1.f, std::max(-1.f, L.raw ? level : level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)]));
     }
-    const float level = float(L.level);   // the one cast to float
-    const float v = L.raw ? level : level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)];
-    chans[ch][f] = std::min(1.f, std::max(-1.f, v));
+    chans[ch][f] = v;
+    // M6: the volts the output is meant to carry: the trim undone (a raw level is written untrimmed), x 10 V.
+    const double scale = double(map_.es8OutScale[size_t(i)]);
+    const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(map_.es8OutOffset[size_t(i)])) / scale;
+    outputVolts_[size_t(i)] = float(fraction / kFsPerVolt);
   }
 }
 
@@ -439,6 +450,7 @@ void Renderer::setRoutes(uint32_t id, const RouteBank* bank) noexcept RB_NONBLOC
     resetModulators(*e);
   } else if (bank->resetState) {
     resetModulators(*e);   // a recall: the generators restart; the transport stays the instance's
+    e->manual = 0;         // M6: and the Trigger buttons, whose state the editor drew before the load, let go
   }
   stateScratch_ = e->state;
   keyScratch_ = e->key;
@@ -500,11 +512,13 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
         for (int v = 0; v < kRouteVoices; ++v) {
           EnvInputs gv;
           gv.gate = (gates & (1u << v)) != 0;
+          gv.manual = (e.manual & (1u << n)) != 0;   // M6: the Trigger button: every voice copy
           e.envVolts[size_t(n)][size_t(v)] = stepEnv(e.env[size_t(n)][size_t(v)], es, c, gv);
         }
         continue;
       }
       EnvInputs ei;
+      ei.manual = (e.manual & (1u << n)) != 0;   // M6: the Trigger button (an Input envelope; Loop and Grid ignore it)
       if (es.trigger == EnvTrigger::Input) {
         const int i = es.input - 1;
         // A non-finite sample reads low: here when the io core substituted 0 V for it (in.nonFinite, the whole cycle),
@@ -535,16 +549,28 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
   for (const RouteEntry& e : routes_) {
     if (e.id != id || !e.bank) continue;
     v.live = true;
-    for (int n = 0; n < kLfos; ++n) v.lfo[size_t(n)] = float(e.lfoVolts[size_t(n)]);
+    for (int n = 0; n < kLfos; ++n) {
+      v.lfo[size_t(n)] = float(e.lfoVolts[size_t(n)]);
+      v.lfoPhase[size_t(n)] = float(e.lfo[size_t(n)].y);
+      v.lfoRate[size_t(n)] = float(e.lfo[size_t(n)].hz);
+    }
     for (int n = 0; n < kEnvelopes; ++n) {
       double x = e.envVolts[size_t(n)][0];
+      int copy = 0;   // M6: the copy whose stage and position go with the value (-1: none, idle at 0)
       if (e.bank->mod.env[size_t(n)].trigger == EnvTrigger::Gate) {
         // Routes read a Gate envelope as 0 V off a voice destination, and a bank without voices has none: the retained
         // copies of a role switched away from Voice are not shown.
-        if (e.bank->voices > 0) for (double c : e.envVolts[size_t(n)]) x = std::max(x, c);
-        else x = 0.0;
+        if (e.bank->voices > 0) {
+          for (int c = 1; c < kRouteVoices; ++c)
+            if (e.envVolts[size_t(n)][size_t(c)] > x) { x = e.envVolts[size_t(n)][size_t(c)]; copy = c; }
+        } else {
+          x = 0.0;
+          copy = -1;
+        }
       }
       v.env[size_t(n)] = float(x);
+      v.envStage[size_t(n)] = copy >= 0 ? e.env[size_t(n)][size_t(copy)].stage : EnvStage::Idle;
+      v.envPhase[size_t(n)] = copy >= 0 ? float(e.env[size_t(n)][size_t(copy)].u) : 0.f;
     }
   }
   return v;
@@ -736,7 +762,8 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
   }
 }
 
-float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING {
+float Renderer::routedLevel(int i, const Level& L, bool& clipped, bool& raw) noexcept RB_NONBLOCKING {
+  raw = L.raw;
   const Binding& bd = bindings_[size_t(i)];
   const RouteBank& b = *routes_[size_t(bd.entry)].bank;
   const float scale = map_.es8OutScale[size_t(i)], offset = map_.es8OutOffset[size_t(i)];
@@ -772,17 +799,20 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NO
   if (routed || (sumOnly && !yielded)) switch (bd.kind) {
     case Bind::Pitch:
       if (!notePath) break;   // not a note, or not of the bank's algebra: written as before, below
+      raw = b.voice[bd.slot].useTable;   // M6 (outputVolts): a table's fraction is written untrimmed
       v = b.voice[bd.slot].useTable ? pitchThroughTable(b.voice[bd.slot].table, L.note, s, scale, clamp)
                                     : pitchLinear(L.note, s, scale, offset, clamp);
       if (routed) clipped = clamp;
       return v;
     case Bind::Cv:
       if (L.raw || L.gate) break;
+      raw = false;
       v = cvSlotLevel(L.level, s, b.cv[bd.slot].range, scale, offset, clamp);
       if (routed) clipped = clamp;
       return v;
     case Bind::Mixer:
     case Bind::Aux:
+      raw = false;
       v = mixerLevel(s, scale, offset, clamp);
       if (routed) clipped = clamp;
       return v;

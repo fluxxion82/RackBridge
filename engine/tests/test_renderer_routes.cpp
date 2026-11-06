@@ -501,6 +501,37 @@ TEST_CASE("routes timeline: a route keeps its state across banks by its key; a c
   CHECK(t.at(2, 1792) == doctest::Approx(1.0 / 480.0).epsilon(0.01));   // a recall: faded in again from zero
 }
 
+TEST_CASE("routes timeline: an amount or offset edit ramps over 10 ms instead of stepping (M6, fable round 1 #2)") {
+  // A knob dragged at 30 Hz republishes the route with a new amount each time; the route keeps its key, so its state
+  // carries, and the amount in force moves to the new one over kRouteFadeMs: no step on a pitch CV.
+  Timeline t;
+  t.in[0] = [](int64_t) { return 5.0; };
+  RouteBank b;
+  b.mixerOutputs = 0b1;
+  b.routes[0] = route(1, RouteDest::Mixer, 1);   // 5 V x 1: out 1 at 0.5 (full scale 10 V)
+  b.count = 1;
+  REQUIRE(normaliseBank(b) == 0);
+  t.r->setRoutes(5, &b);
+  t.cycles(4);
+  REQUIRE(t.last(1) == doctest::Approx(0.5));
+  b.routes[0].amount = 0.5f;                       // the edit: 2.5 V
+  t.r->setRoutes(5, &b);
+  t.cycles(3);
+  const int64_t e = 4 * kFrames;
+  double worst = 0.0;
+  for (int64_t f = e; f < e + kFade + 8; ++f) worst = std::max(worst, std::fabs(double(t.at(1, f)) - double(t.at(1, f - 1))));
+  CHECK(worst < 0.25 / kFade * 1.01);              // no sample moves more than one ramp step
+  CHECK(t.at(1, e + kFade / 2 - 1) == doctest::Approx(0.375).epsilon(0.01));   // half-way
+  CHECK(t.at(1, e + kFade) == doctest::Approx(0.25));
+  b.routes[0].offset = 2.f;                        // an offset edit ramps the same way: 2.5 V + 2 V
+  t.r->setRoutes(5, &b);
+  t.cycles(3);
+  const int64_t o = 7 * kFrames;
+  CHECK(t.at(1, o) < 0.26f);
+  CHECK(t.at(1, o + kFade / 2 - 1) == doctest::Approx(0.35).epsilon(0.01));
+  CHECK(t.last(1) == doctest::Approx(0.45));
+}
+
 TEST_CASE("routes timeline: ES-8 out 7 carrying the ES-5 word never binds; dropInstance and reset forget the routes") {
   Timeline t(true);
   t.in[0] = [](int64_t) { return 1.0; };

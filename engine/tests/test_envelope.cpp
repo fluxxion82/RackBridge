@@ -250,6 +250,33 @@ TEST_CASE("envelope: Input's debounce: a level change counts after 0.5 ms; a 1 m
   CHECK(w[300] < 5.0);
 }
 
+TEST_CASE("envelope: the Trigger button (manual) holds a Gate or an Input envelope high, whatever the gate or the input") {
+  // M6 (owner decision 8): pressed, a Gate envelope's gate and an Input envelope's level read high; released, low (the
+  // gate or the input decide again).
+  const EnvSettings g = adsr(EnvTrigger::Gate, 1.f, 1.f, 50.f, 1.f);   // 48 frames each way
+  const auto manual = [](bool on, EnvInputs i = EnvInputs{}) {
+    i.manual = on;
+    return i;
+  };
+  const std::vector<double> v = run(g, 1200, [&](int f) { return manual(f >= 100 && f < 1000); });
+  CHECK(v[99] == 0.0);
+  CHECK(v[100] == doctest::Approx(10.0 / 48));
+  CHECK(v[147] == doctest::Approx(10.0));
+  CHECK(v[999] == doctest::Approx(5.0));
+  CHECK(v[1047] == 0.0);
+  // A gate that is already high keeps it high after the button is released.
+  const std::vector<double> held = run(g, 600, [&](int f) { return manual(f < 300, gate(f >= 200)); });
+  CHECK(held[599] == doctest::Approx(5.0));
+  // Input: high while pressed even with the input lost; released, the input decides at once (lost: low).
+  EnvSettings in = g;
+  in.trigger = EnvTrigger::Input;
+  const std::vector<double> w = run(in, 1200, [&](int f) { return manual(f >= 100 && f < 1000, input(0.0, false)); });
+  CHECK(w[147] == doctest::Approx(10.0));
+  CHECK(w[999] == doctest::Approx(5.0));
+  CHECK(w[1000] < 5.0);
+  CHECK(w[1047] == 0.0);
+}
+
 TEST_CASE("envelope: edits keep the stage and the level; a trigger change takes over from there") {
   EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 20.f, 50.f, 40.f);
   EnvState s;

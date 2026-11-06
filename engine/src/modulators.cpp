@@ -192,11 +192,13 @@ double stepLfo(LfoState& s, const LfoSettings& l, const ModClock& c, bool noteOn
     s.cycle = cycle;
     s.start = reset ? y : 0.0;   // a reset glides from here over what is left of the cycle: never a step
   }
+  s.y = y;   // M6: the editor's phase cursor
   const double w = lfoWave(s, l, y);
   const double volts = l.polarity == LfoPolarity::Unipolar ? 5.0 * w + 5.0 : 5.0 * w;
   // On one frame (synced and running, the next frame reads the song position again; the step matters when it stops).
   const double inc = synced ? c.beatsPerFrame / div : double(l.rateHz) / c.sampleRate;
   s.p += std::isfinite(inc) && inc > 0.0 ? inc : 0.0;
+  s.hz = std::isfinite(inc) && inc > 0.0 ? inc * c.sampleRate : 0.0;   // M6: the editor's cursor speed (Codex plan round 1 #6)
   if (s.p >= 1.0) {
     const double whole = std::floor(s.p);
     s.p -= whole;
@@ -246,8 +248,11 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
       break;
     case EnvTrigger::Gate:
     case EnvTrigger::Input: {
-      bool high = in.gate;
-      if (e.trigger == EnvTrigger::Input) {
+      bool high = in.gate || in.manual;   // M6: the Trigger button holds a Gate envelope high
+      if (e.trigger == EnvTrigger::Input && in.manual) {
+        high = true;      // M6: held high by the button; released, the input's level counts as usual (a lost one at once)
+        s.inputRun = 0;
+      } else if (e.trigger == EnvTrigger::Input) {
         const bool ok = in.inputValid && std::isfinite(in.inputVolts);
         const bool wasHigh = s.high && !changed;   // a change reads the input afresh: above the threshold
         const bool level = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));

@@ -26,7 +26,7 @@ struct RouteInputs {
 };
 
 // io-thread object. Threads, per public function:
-//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(),
+//   IOProc only:                  queueCommand(), applyNow(), holdTransports(), render(), outputVolts() (M6),
 //                                 leaseRevision(), clockRevision() (IoCore publishes both per slot, Task 7),
 //                                 setRoutes(), holdRoutes(), routeClips(), outputClips() (M4), modValues() (M5)
 //   IOProc, or any single thread while the device is stopped (Task 13 calls it from main):
@@ -140,7 +140,9 @@ public:
                                                // Clamped to [kMinSampleRate, kMaxSampleRate]; NaN, inf and <= 0 are ignored.
   void setLivenessFrames(int64_t frames);      // default 12000 (0.25 s at 48 kHz)
   // Both drop (dropped++) a command whose |dueSample| exceeds kMaxSampleMagnitude (2^53). queueCommand also drops
-  // a Silence (the io thread applies it at the drain, through silenceInstance) and a SetRoutes (through setRoutes).
+  // a Silence (the io thread applies it at the drain, through silenceInstance), a SetRoutes (through setRoutes) and a
+  // ModTrigger (M6: a control command; applyNow holds the instance's envelopes' Trigger buttons as it says, while the
+  // instance has a route entry; a Silence, a recall and a new entry let go of them).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
@@ -172,9 +174,21 @@ public:
     std::array<float, kLfos> lfo{};
     std::array<float, kEnvelopes> env{};
     bool live{false};
+    // M6: where each generator is, for the editor's shape panels (it interpolates between snapshots): an LFO's output
+    // phase (0..1, the offset included, LfoState::y) and its rate in cycles per second (LfoState::hz: a synced LFO can
+    // run several cycles between two snapshots), an envelope's stage and its linear position u (0..1; the volts are
+    // 10 x envCurve(u, curve)), both of the voice copy `env` reads.
+    std::array<float, kLfos> lfoPhase{};
+    std::array<float, kLfos> lfoRate{};
+    std::array<float, kEnvelopes> envPhase{};
+    std::array<EnvStage, kEnvelopes> envStage{};
   };
   ModValues modValues(uint32_t id) const noexcept RB_NONBLOCKING;
   uint8_t outputClips() const noexcept RB_NONBLOCKING { return outputClips_; }   // the last render's: bit i = ES-8 out i+1
+  // M6: each ES-8 output at the last rendered frame, in volts (the editor's output readouts): the sample written with
+  // the output's trim undone (a raw level, a calibration table's, as written), x 10 V; NaN for an output not mapped to a
+  // channel and for ES-8 out 7 while it carries the ES-5 word.
+  std::array<float, 8> outputVolts() const noexcept RB_NONBLOCKING { return outputVolts_; }
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
   void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises
   // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
@@ -262,6 +276,7 @@ private:
     // sit at indices 0..kMaxRoutesPerInstance-1 (normaliseBank keeps the routes in order).
     std::array<std::array<RouteState, kRouteVoices - 1>, kMaxRoutesPerInstance> voiceState{};
     uint8_t gates{0};                                          // M5: bit v = voice v+1's gate at the previous frame
+    uint8_t manual{0};                                         // M6: bit n = envelope n+1's Trigger button held (ModTrigger)
     // M5: the instance's transport and generators, and the generators' volts this frame (stepModulators()).
     ModTransport transport{};
     std::array<LfoState, kLfos> lfo{};
@@ -281,7 +296,8 @@ private:
   void resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING;           // M5: generators restarted (phase 0, seeds, idle)
   void stepModulators(int64_t s, int f, const RouteInputs& in) noexcept RB_NONBLOCKING;   // M5: every bank's generators one frame
   bool gateHigh(uint32_t id, int ordinal) const noexcept RB_NONBLOCKING;   // M5: the instance's gate on that port is high
-  float routedLevel(int i, const Level& L, bool& clipped) noexcept RB_NONBLOCKING;   // a bound output through the algebra
+  // A bound output through the algebra; raw (M6): the value is a raw fraction (a calibration table's), written untrimmed.
+  float routedLevel(int i, const Level& L, bool& clipped, bool& raw) noexcept RB_NONBLOCKING;
   std::array<RouteEntry, kMaxClocks> routes_{};
   std::array<RouteState, kRouteBankCapacity> stateScratch_{};   // setRoutes()'s copy of the old states (not on the stack)
   std::array<uint64_t, kRouteBankCapacity> keyScratch_{};
@@ -295,6 +311,7 @@ private:
   std::array<double, 8> outFade_{};
   double fadeStep_{1.0 / 480.0};
   uint8_t outputClips_{0};
+  std::array<float, 8> outputVolts_{};                         // M6: the last frame's volts per ES-8 out (outputVolts())
   uint8_t heldOutputs_{0};                                     // this render's RouteInputs::heldOutputs
 
   HardwareMap map_{};

@@ -35,7 +35,10 @@ namespace rackbridge {
 // (Renderer::setRoutes) and acknowledges the sequence. portMask: the buffer (0 or 1); invalidationStamp: the
 // publication's sequence; revision: the lease the bank was built under (the renderer adds a route to an output only
 // while that grant leases it). Never queued (the renderer drops a queued one, like Silence); applyNow ignores it.
-enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate, SetLease, Silence, SetRoutes };
+// ModTrigger (control ring, M6): the editor's Trigger buttons, as a whole: flags bit n = envelope n+1's button is held
+// (a Gate envelope's every voice copy and an Input envelope read high while it is). Applied at drain time (applyNow);
+// never queued. Each press and release sends the whole state, so a lost command never leaves a button stuck.
+enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts, SetCv, SetGate, SetLease, Silence, SetRoutes, ModTrigger };
 
 enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtySecond = 8, Ppqn24 = 24, Ppqn48 = 48 };
 

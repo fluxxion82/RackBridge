@@ -1817,6 +1817,12 @@ MainActor.assumeIsolated { sectionDone("the collapsed lines' summaries checked")
 
 @MainActor func returnToPanel(_ w: NSWindow) { keyToPanel(w, "\r", keyCode: 36) }
 
+/// A host control that takes the keyboard when clicked (a stand-in for a host's own control beside the editor).
+final class FocusTakingView: NSView {
+  override var acceptsFirstResponder: Bool { true }
+  override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
+}
+
 /// A field editor whose paste is the harness's ("12"), never the owner's pasteboard.
 final class SpyFieldEditor: NSTextView {
   var pastes = 0
@@ -1826,8 +1832,21 @@ final class SpyFieldEditor: NSTextView {
   }
 }
 
-/// The H6 panel: the type-in fields get `SpyFieldEditor` as their field editor.
+/// The H6 panel: the type-in fields get `SpyFieldEditor` as their field editor. It is never key (canBecomeKey false), but
+/// after a request for the key window it reads as key (`seemsKey`) until the test lets it resign, so the type-in's
+/// "only while the window is key" rule can be exercised.
 final class TypeInPanel: OffscreenPanel {
+  var seemsKey = false
+  override var isKeyWindow: Bool { seemsKey }
+  override func makeKey() {
+    keyRequests += 1
+    seemsKey = true
+  }
+  /// The window resigns key, as AppKit tells it (the notification), without having been key.
+  func seemToResignKey() {
+    seemsKey = false
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: self)
+  }
   let spy: SpyFieldEditor = {
     let t = SpyFieldEditor()
     t.isFieldEditor = true
@@ -1887,6 +1906,9 @@ MainActor.assumeIsolated {
   let container = NSView(frame: size)
   container.addSubview(root)
   container.addSubview(root2)
+  // A host control beside the editors, outside both roots, that takes the keyboard on a click (not a text field).
+  let hostControl = FocusTakingView(frame: NSRect(x: 2, y: 2, width: 30, height: 12))
+  container.addSubview(hostControl)
   let panel = TypeInPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
   panel.contentView = container
   let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
@@ -1911,6 +1933,7 @@ MainActor.assumeIsolated {
     return String(describing: type(of: r))
   }
   @MainActor func open(_ face: NSView, _ name: String, settle: Double = 0.3) -> Bool {
+    panel.seemsKey = false   // as after the user went elsewhere: each opening asks for the key window once
     let asked = keyRequests
     doubleClickThroughApp(panel, centre(face), settle: settle)
     if settle == 0 { spin(0.3) }
@@ -2065,6 +2088,48 @@ MainActor.assumeIsolated {
     spin(0.4)
     if openTypeIns() != 0 || typeIn() != nil { fail("H6: after an early click elsewhere the type-in stayed open or took the keyboard back (\(responder()))") }
     if !a.sent.isEmpty { fail("H6: an early click elsewhere sent \(a.sent) with nothing typed") }
+  }
+  // 9c. The window resigns key before the opening's queued retake runs (SwiftUI's focus pass took the keyboard first):
+  //     no retake, and the box closes (Codex confirmation H3).
+  if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
+    _ = name
+    panel.seemsKey = false
+    let model = KnobTypeInModel()
+    model.value = 10
+    model.format = .milliseconds
+    var ended = 0
+    model.onEnd = { ended += 1 }
+    let field = KnobTypeInNSTextField(frame: NSRect(x: 150, y: 190, width: 60, height: 19))
+    field.model = model
+    field.delegate = field
+    model.field = field
+    field.stringValue = model.text
+    let asked = keyRequests
+    root.addSubview(field)          // the opening: one request for the key window, the keyboard, a retake queued
+    panel.makeFirstResponder(nil)   // SwiftUI's focus pass takes the keyboard away (its decision queued too)
+    panel.seemToResignKey()         // and the user goes elsewhere: before the main queue runs either
+    spin(0.3)
+    if keyRequests != asked + 1 { fail("H6: the type-in asked for the key window \(keyRequests - asked) times, not once") }
+    if field.currentEditor() != nil { fail("H6: the type-in took the keyboard back after its window resigned key") }
+    if ended != 1 { fail("H6: after the window resigned key the type-in ended \(ended) times, not once (it should close)") }
+    field.removeFromSuperview()
+    panel.makeFirstResponder(nil)
+    spin(0.1)
+  }
+  // 9d. An early click (within 0.1 s of the opening) on a host control beside the editor, outside its root: the box
+  //     closes, applies, and does not take the keyboard back from that control (Codex confirmation H3).
+  a.sent = []
+  if open(faces[0], "Attack (an early click on a host control)", settle: 0.02) {
+    let r = hostControl.convert(hostControl.bounds, to: nil)
+    let p = NSPoint(x: r.midX, y: r.midY)
+    clickThroughApp(panel, .leftMouseDown, p, clicks: 1)
+    clickThroughApp(panel, .leftMouseUp, p, clicks: 1)
+    spin(0.4)
+    if panel.firstResponder !== hostControl { fail("H6: after an early click on a host control the keyboard is with \(responder()), not the control") }
+    if openTypeIns() != 0 { fail("H6: an early click on a host control left the type-in open") }
+    if !a.sent.isEmpty { fail("H6: an early click on a host control sent \(a.sent) with nothing typed") }
+    panel.makeFirstResponder(nil)
+    spin(0.1)
   }
   // 10. Another editor's type-in in the same window: not ours (its ⌘Z and Escape are not ours to take).
   doubleClickThroughApp(panel, centre(otherFace))

@@ -437,51 +437,115 @@ struct EnvRowView: View {
 /// M6 (design §10.1): the Trigger button, momentary. Pressed, the envelope reads high (a Gate envelope's every voice
 /// copy, an Input envelope whatever its input); released, low. Fix D (Codex gate 3 #1, review 13-14 #3): one press for
 /// the mouse and VoiceOver (`TriggerPress`, kept by `TriggerPressBox`): the mouse holds it until it lets go, inside the
-/// button or not, or the gesture is cancelled (`@GestureState` resets then, and SwiftUI calls no `onEnded`); VoiceOver
-/// presses it for half a second (a cancellable timer that releases only its own press). Disabled or gone while held
-/// (the row collapses, the trigger changes, the page changes), it releases. A state load (`editEpoch`) releases it too
-/// (Codex confirmation of fix D #1): the plug-in lets its buttons go at a load, so a press kept here would make the next
-/// activation (VoiceOver's, or the pointer taking over a pulse) send nothing while the envelope stays released. The
-/// release it sends is harmless where the plug-in let go already, and lets go of a press made after the load whose
-/// snapshot had not arrived yet; a hand still on the button presses again as it moves.
+/// button or not; VoiceOver presses it for half a second (a cancellable timer that releases only its own press).
+/// Disabled or gone while held (the row collapses, the trigger changes, the page changes), it releases. A state load
+/// (`editEpoch`) releases it too (Codex confirmation of fix D #1): the plug-in lets its buttons go at a load, so a press
+/// kept here would make the next activation (VoiceOver's, or the pointer taking over a pulse) send nothing while the
+/// envelope stays released. The release it sends is harmless where the plug-in let go already, and lets go of a press
+/// made after the load whose snapshot had not arrived yet; a hand still on the button presses again as it moves.
+/// Fix F (gate E: in Live a hold never fired, three builds running, and its mouse-up collapsed the row): the pointer is
+/// AppKit's, not a SwiftUI gesture's. `TriggerMouseArea`, a clear view over the drawn button (the panel dot's pattern),
+/// takes the mouse-down itself (also the click that activates a window not key), so nothing in Live's window can cancel
+/// the press or hand its mouse-up to the row's line.
 struct TriggerButton: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
   let title: String
   @Environment(\.isEnabled) private var enabled
   @Environment(\.editEpoch) private var epoch
-  @GestureState private var down = false
   @StateObject private var press = TriggerPressBox()
 
   var body: some View {
     let _ = { press.send = { [weak state, index] on in state?.triggerEnvelope(index: index, on: on) } }()
     let pressed = press.held != nil
-    // A button drawn as its label (the knob's reason, review 1-5 #2): the click that activates a plug-in window that is
-    // not key reaches the gesture, which a plain gesture on a Text loses.
-    Button(action: {}) {
-      Text("Trigger")
-        .padding(.horizontal, 10)
-        .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 5).fill(pressed ? Color.accentColor : Color.secondary.opacity(0.2)))
-        .foregroundStyle(pressed ? Color.white : (enabled ? Color.primary : Color.secondary))
-        .contentShape(Rectangle())
+    Text("Trigger")
+      .padding(.horizontal, 10)
+      .padding(.vertical, 2)
+      .background(RoundedRectangle(cornerRadius: 5).fill(pressed ? Color.accentColor : Color.secondary.opacity(0.2)))
+      .foregroundStyle(pressed ? Color.white : (enabled ? Color.primary : Color.secondary))
+      .overlay {
+        TriggerMouseArea(help: "Hold to hold the envelope's trigger high: hear and tune it without playing",
+                         down: { [enabled, press] in if enabled, press.held != .pointer { press.press(.pointer) } },
+                         up: { [press] in press.release() })
+      }
+      .onChange(of: enabled) { _, on in if !on { press.release() } }
+      .onChange(of: epoch) { _, _ in press.release() }   // a state load: the plug-in let it go
+      .onDisappear { press.release() }
+      .accessibilityElement()
+      .accessibilityLabel("\(title) trigger")
+      .accessibilityHint("Holds the trigger for half a second")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityRespondsToUserInteraction(enabled)
+      .accessibilityAction { if enabled { press.pulse() } }
+  }
+}
+
+/// Fix F: the Trigger button's pointer, an AppKit view over it. `down` runs at the mouse-down and again at each drag
+/// (a hand still on the button after a state load presses again); `up` at the mouse-up wherever it lands, or when the
+/// view leaves its window while held.
+struct TriggerMouseArea: NSViewRepresentable {
+  let help: String
+  let down: () -> Void
+  let up: () -> Void
+
+  func makeNSView(context: Context) -> TriggerMouseNSView {
+    let v = TriggerMouseNSView()
+    updateNSView(v, context: context)
+    return v
+  }
+
+  func updateNSView(_ v: TriggerMouseNSView, context: Context) {
+    v.down = down
+    v.up = up
+    v.toolTip = help
+  }
+
+  static func dismantleNSView(_ v: TriggerMouseNSView, coordinator: ()) { v.letGo() }
+}
+
+/// `TriggerMouseArea`'s view: clear, the whole button's hit area, out of VoiceOver's way (the SwiftUI button is the
+/// element). It handles its mouse events itself and passes none on. AppKit sends the drags and the mouse-up to the view
+/// that took the mouse-down; a local monitor catches a mouse-up delivered elsewhere all the same.
+final class TriggerMouseNSView: NSView {
+  var down: () -> Void = {}
+  var up: () -> Void = {}
+  /// The left button went down here and has not come up (the layout harness's check).
+  private(set) var holding = false
+  private var monitor: Any?
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override var mouseDownCanMoveWindow: Bool { false }
+  override func isAccessibilityElement() -> Bool { false }
+
+  override func mouseDown(with event: NSEvent) {
+    holding = true
+    if monitor == nil {
+      monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] e in
+        MainActor.assumeIsolated { self?.letGo() }
+        return e
+      }
     }
-    .buttonStyle(LabelOnlyButtonStyle())
-    .simultaneousGesture(DragGesture(minimumDistance: 0)
-      .updating($down) { _, d, _ in d = true }
-      .onChanged { _ in if enabled, press.held != .pointer { press.press(.pointer) } }
-      .onEnded { _ in press.release() })
-    .onChange(of: down) { _, d in if !d { press.release() } }   // a cancelled gesture (no onEnded) resets `down`
-    .onChange(of: enabled) { _, on in if !on { press.release() } }
-    .onChange(of: epoch) { _, _ in press.release() }   // a state load: the plug-in let it go
-    .onDisappear { press.release() }
-    .help("Hold to hold the envelope's trigger high: hear and tune it without playing")
-    .accessibilityElement()
-    .accessibilityLabel("\(title) trigger")
-    .accessibilityHint("Holds the trigger for half a second")
-    .accessibilityAddTraits(.isButton)
-    .accessibilityRespondsToUserInteraction(enabled)
-    .accessibilityAction { if enabled { press.pulse() } }
+    down()
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    if holding { down() }
+  }
+
+  override func mouseUp(with event: NSEvent) { letGo() }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { letGo() }
+  }
+
+  /// The hold ends: `up`, once.
+  func letGo() {
+    if let m = monitor { NSEvent.removeMonitor(m) }
+    monitor = nil
+    guard holding else { return }
+    holding = false
+    up()
   }
 }
 

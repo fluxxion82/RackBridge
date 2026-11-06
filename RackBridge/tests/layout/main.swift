@@ -1208,17 +1208,43 @@ MainActor.assumeIsolated {
       x += 6
     }
     guard let at else { fail("\(name): no Trigger button on the trigger line"); continue }
-    spin(0.5)
-    sent = []
-    mouse(panel, .leftMouseDown, at)
-    spin(2)
-    let held = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
-    mouse(panel, .leftMouseUp, at)
-    spin(0.2)
-    let all = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
-    if held != ["triggerEnvelope true"] { fail("\(name): Trigger held two seconds in the page sent \(held), not on") }
-    if all != ["triggerEnvelope true", "triggerEnvelope false"] { fail("\(name): Trigger held and released in the page sent \(all), not on then off") }
-    if st.disclosure.expanded != open { fail("\(name): releasing Trigger left the row \(st.disclosure.expanded ?? "collapsed")") }
+    // Fix F (gate E: in Live a hold never fired and its mouse-up collapsed the row): the window delivers the press to
+    // Trigger's own AppKit view, which nothing in the page covers, across the button (`at` is within 6 pt of its left end).
+    let ons = { sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" } }
+    if let frame = panel.contentView?.superview {   // the window's own view: its hitTest takes window points, as AppKit's
+      for dx in [0.0, 10, 20, 30] {
+        let hit = frame.hitTest(NSPoint(x: at.x + dx, y: at.y))
+        if !(hit is TriggerMouseNSView) {
+          fail("\(name): the window gives a press \(Int(dx)) pt into the Trigger to \(hit.map { String(describing: type(of: $0)).prefix(60) } ?? "nothing"), not Trigger's AppKit view")
+        }
+      }
+    }
+    // Held two seconds, real mouse events sent to the window: on at once and alone for the whole hold (looked at every
+    // half second), off only at the release, the row open.
+    for route in ["the window", "the app's queue"] {
+      spin(0.5)
+      if route == "the app's queue" {
+        // Fix E's lead: after a click that came through the app's queue, SwiftUI cancelled the next press ~1.4 s in.
+        mouseThroughApp(panel, .leftMouseDown, at, flags: [])
+        mouseThroughApp(panel, .leftMouseUp, at, flags: [])
+        spin(0.3)
+      }
+      sent = []
+      if route == "the window" { mouse(panel, .leftMouseDown, at) } else { mouseThroughApp(panel, .leftMouseDown, at, flags: []) }
+      var during: [String] = []
+      for _ in 0..<4 {
+        spin(0.5)
+        if ons() != ["triggerEnvelope true"] { during = ons(); break }
+      }
+      if route == "the window" { mouse(panel, .leftMouseUp, at) } else { mouseThroughApp(panel, .leftMouseUp, at, flags: []) }
+      spin(0.2)
+      if !during.isEmpty || ons().first != "triggerEnvelope true" {
+        fail("\(name): Trigger held two seconds through \(route) sent \(during.isEmpty ? ons() : during) during the hold, not on alone")
+      }
+      if ons() != ["triggerEnvelope true", "triggerEnvelope false"] { fail("\(name): Trigger held and released through \(route) sent \(ons()), not on then off") }
+      if st.disclosure.expanded != open { fail("\(name): releasing Trigger through \(route) left the row \(st.disclosure.expanded ?? "collapsed")") }
+      st.revealModulator(open)
+    }
   }
 }
 print("open rows' bodies and the Trigger button in the page checked")

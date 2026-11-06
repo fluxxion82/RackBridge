@@ -746,6 +746,97 @@ MainActor.assumeIsolated {
 }
 print("trigger button in a window not key checked")
 
+// MARK: - Codex confirmation of fix D #1: a state load lets the Trigger button's press go
+
+/// The Trigger button under the page root's `editEpoch` (as `ContentView` sets it from the snapshot).
+struct TriggerUnderEpoch: View {
+  @ObservedObject var st: RackBridgeState
+  var body: some View {
+    TriggerButton(index: 1, title: "Env 1").environmentObject(st).environment(\.editEpoch, st.snapshot?.stateLoads ?? 0)
+  }
+}
+
+/// The SwiftUI accessibility element labelled `label` under `root`, if SwiftUI built one offscreen.
+@MainActor func axElement(_ root: Any, _ label: String, depth: Int = 0) -> NSAccessibilityProtocol? {
+  guard depth < 40, let e = root as? NSAccessibilityProtocol else { return nil }
+  if e.accessibilityLabel() == label { return e }
+  for c in e.accessibilityChildren() ?? [] {
+    if let hit = axElement(c, label, depth: depth + 1) { return hit }
+  }
+  return nil
+}
+
+MainActor.assumeIsolated {
+  // The plug-in lets the buttons go at a state load (RackBridge mTrigger.mask(recalls)). A press the editor still thought
+  // held kept the next activation from sending `on` again: the button looked pressed, the envelope stayed released.
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+  })
+  var snap = load("snapshot-modulators")   // a Voice; Env 1 is a Gate envelope
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  let size = CGSize(width: 160, height: 60)
+  let (panel, host) = offscreenPanel(TriggerUnderEpoch(st: st), size: size)
+  let ons = { sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" } }
+  let c = NSPoint(x: size.width / 2, y: size.height / 2)
+  // The pointer holds it across a recall: the recall lets it go (off, harmless where the plug-in let it go already), and
+  // the hand still on it presses again.
+  mouse(panel, .leftMouseDown, c)
+  snap.stateLoads += 1
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  spin(0.1)
+  mouse(panel, .leftMouseDragged, NSPoint(x: c.x + 3, y: c.y))
+  spin(0.1)
+  if ons() != ["triggerEnvelope true", "triggerEnvelope false", "triggerEnvelope true"] {
+    fail("Trigger held across a recall sent \(ons()), not on, off at the recall, then on again")
+  }
+  mouse(panel, .leftMouseUp, NSPoint(x: c.x + 3, y: c.y))
+  spin(0.1)
+  if ons().last != "triggerEnvelope false" { fail("Trigger released after a recall sent \(ons())") }
+  // VoiceOver: a pulse, a recall, a second activation before the pulse ends: on again; then a pointer press: its own.
+  sent = []
+  if let ax = axElement(host, "Env 1 trigger") {
+    _ = ax.accessibilityPerformPress()
+    spin(0.05)
+    snap.stateLoads += 1
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    spin(0.05)
+    _ = ax.accessibilityPerformPress()
+    spin(0.05)
+    if ons() != ["triggerEnvelope true", "triggerEnvelope false", "triggerEnvelope true"] {
+      fail("VoiceOver's Trigger across a recall sent \(ons()), not on, off at the recall, then on again")
+    }
+    snap.stateLoads += 1
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    spin(0.05)
+    sent = []
+    mouse(panel, .leftMouseDown, c)
+    if ons() != ["triggerEnvelope true"] { fail("a pointer press after a recall during a pulse sent \(ons()), not on") }
+    mouse(panel, .leftMouseUp, c)
+    spin(0.6)   // the old pulse's timer: nothing more
+    if ons() != ["triggerEnvelope true", "triggerEnvelope false"] { fail("the pointer's press after a recall sent \(ons())") }
+  } else {
+    print("note: no accessibility element offscreen; VoiceOver's Trigger across a recall checked on the button's box")
+    // What the view does instead, on its box: VoiceOver's action is `pulse()`, the recall's handler `release()`.
+    var said: [Bool] = []
+    let box = TriggerPressBox()
+    box.send = { said.append($0) }
+    box.pulse()
+    box.release()   // the recall
+    box.pulse()     // before the first pulse would have ended
+    if said != [true, false, true] { fail("a VoiceOver pulse, a recall, a pulse sent \(said), not on, off, on") }
+    box.release()   // another recall
+    box.press(.pointer)
+    spin(0.6)
+    if said != [true, false, true, false, true] || box.held != .pointer {
+      fail("a pointer press after a recall during a pulse sent \(said) and holds \(String(describing: box.held))")
+    }
+  }
+  panel.contentView = nil
+  panel.orderOut(nil)
+}
+print("trigger button across a state load checked")
+
 // MARK: - M6 Task 14 (fix A carry-forward: 60 pt knob columns): LFO 1's open row keeps its lines' places
 
 /// The dense Voice page with LFO 1 open in an off-screen panel: where each knob named `title` sits (window points, top
@@ -856,4 +947,34 @@ MainActor.assumeIsolated {
   }
 }
 print("the panels' animation checked")
+
+// MARK: - Codex confirmation of fix D #2: a window uncovered after the dot's horizon shows the dot where it stopped
+
+MainActor.assumeIsolated {
+  // Covered (here: off every screen, so no timer runs) while the dot still moved; uncovered after its horizon passed: the
+  // occlusion change must put the dot at its last place, though no timer starts.
+  let panel = OffscreenPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  let v = PanelDotNSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+  panel.contentView = v
+  panel.orderFrontRegardless()
+  let start = Date()
+  let horizon = 0.2
+  v.update(until: start.addingTimeInterval(horizon)) { t in ShapePoint(x: min(1, t.timeIntervalSince(start) / horizon), y: 0.5) }
+  let face = v.subviews.first { $0 is PanelDotFace }
+  let before = face?.frame.minX ?? -1
+  spin(horizon + 0.15)
+  NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+  spin(0.05)
+  let after = face?.frame.minX ?? -1
+  // x = 1: 4 pt inset, 92 pt across, less the dot's radius.
+  let end = 4 + 92 - PanelDotFace.radius
+  if face == nil || abs(after - end) > 1 { fail("the dot uncovered after its horizon sits at x \(after) (was \(before)), not \(end)") }
+  if v.animating { fail("the dot animates past its horizon") }
+  panel.contentView = nil
+  panel.orderOut(nil)
+}
+print("the panel's dot after an uncover checked")
 exit(failures == 0 ? 0 : 1)

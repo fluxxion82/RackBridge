@@ -398,12 +398,17 @@ struct EnvRowView: View {
 /// the mouse and VoiceOver (`TriggerPress`, kept by `TriggerPressBox`): the mouse holds it until it lets go, inside the
 /// button or not, or the gesture is cancelled (`@GestureState` resets then, and SwiftUI calls no `onEnded`); VoiceOver
 /// presses it for half a second (a cancellable timer that releases only its own press). Disabled or gone while held
-/// (the row collapses, the trigger changes, the page changes), it releases.
+/// (the row collapses, the trigger changes, the page changes), it releases. A state load (`editEpoch`) releases it too
+/// (Codex confirmation of fix D #1): the plug-in lets its buttons go at a load, so a press kept here would make the next
+/// activation (VoiceOver's, or the pointer taking over a pulse) send nothing while the envelope stays released. The
+/// release it sends is harmless where the plug-in let go already, and lets go of a press made after the load whose
+/// snapshot had not arrived yet; a hand still on the button presses again as it moves.
 struct TriggerButton: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
   let title: String
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.editEpoch) private var epoch
   @GestureState private var down = false
   @StateObject private var press = TriggerPressBox()
 
@@ -427,6 +432,7 @@ struct TriggerButton: View {
       .onEnded { _ in press.release() })
     .onChange(of: down) { _, d in if !d { press.release() } }   // a cancelled gesture (no onEnded) resets `down`
     .onChange(of: enabled) { _, on in if !on { press.release() } }
+    .onChange(of: epoch) { _, _ in press.release() }   // a state load: the plug-in let it go
     .onDisappear { press.release() }
     .help("Hold to hold the envelope's trigger high: hear and tune it without playing")
     .accessibilityElement()
@@ -684,9 +690,17 @@ final class PanelDotNSView: NSView {
     if let w = window {
       occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w,
                                                          queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.reschedule() }
+        MainActor.assumeIsolated { self?.shownChanged() }
       }
     }
+    shownChanged()
+  }
+
+  /// The window came or went, or was covered or uncovered: the dot goes where it is now before the timer is decided
+  /// (Codex confirmation of fix D #2: uncovered after its horizon, no timer runs and the dot stayed where the cover
+  /// found it).
+  private func shownChanged() {
+    tick()
     reschedule()
   }
 

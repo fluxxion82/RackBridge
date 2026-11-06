@@ -1670,3 +1670,45 @@ TEST_CASE("route commands: a trim run's hold is released by its own token across
   CHECK(refused.take(busy, 3, 1, 1, 9) == 0);
   CHECK_FALSE(refused.held());
 }
+
+// Fix H3: the editor's size kept with the set. The pure parts: one word packs both halves, and a state's
+// "editorSize" is read only as two integers within iPlug2's limits (config.h: 420 x 320 to 4096 x 4096).
+TEST_CASE("editor size: packed as one word, read from a state only when valid") {
+  const EditorLimits limits{420, 4096, 320, 4096};
+  for (EditorSize s : {EditorSize{600, 560}, EditorSize{520, 421}, EditorSize{4096, 4096}, EditorSize{420, 320}})
+    CHECK(unpackEditorSize(packEditorSize(s)) == s);
+  CHECK(editorSizeFromJson(json::parse(R"({"editorSize":[520,421]})"), limits) == EditorSize{520, 421});
+  CHECK(editorSizeFromJson(json::parse(R"({"editorSize":[420,320]})"), limits) == EditorSize{420, 320});
+  CHECK(editorSizeFromJson(json::parse(R"({"editorSize":[4096,4096]})"), limits) == EditorSize{4096, 4096});
+  for (const char* junk : {R"({})", R"({"editorSize":null})", R"({"editorSize":[520]})", R"({"editorSize":[520,421,1]})",
+                           R"({"editorSize":[-520,421]})", R"({"editorSize":[520,-1]})", R"({"editorSize":[419,421]})",
+                           R"({"editorSize":[520,319]})", R"({"editorSize":[4097,421]})", R"({"editorSize":[520,99999999999]})",
+                           R"({"editorSize":["520","421"]})", R"({"editorSize":[520.5,421]})", R"({"editorSize":{"w":520}})",
+                           R"([520,421])"}) {
+    INFO(junk);
+    CHECK_FALSE(editorSizeFromJson(json::parse(junk), limits).has_value());
+  }
+  CHECK(limits.clamped({100, 100}) == EditorSize{420, 320});
+  CHECK(limits.clamped({5000, 9000}) == EditorSize{4096, 4096});
+  CHECK(limits.admits({600, 560}));
+  CHECK_FALSE(limits.admits({419, 560}));
+}
+
+TEST_CASE("editor size: a save on another thread never pairs a new width with an old height") {
+  std::atomic<uint64_t> size{packEditorSize({600, 560})};
+  std::atomic<bool> stop{false};
+  std::atomic<int> torn{0};
+  std::thread reader([&] {
+    while (!stop.load()) {
+      const EditorSize s = unpackEditorSize(size.load());
+      if (s.height != s.width - 40) ++torn;   // every pair set below keeps height = width - 40
+    }
+  });
+  for (int i = 0; i < 200000; ++i) {
+    const int w = 420 + i % 3000;
+    size.store(packEditorSize({w, w - 40}));
+  }
+  stop.store(true);
+  reader.join();
+  CHECK(torn.load() == 0);
+}

@@ -19,6 +19,7 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
+#include <atomic>
 #include <vector>
 
 using namespace Steinberg;
@@ -567,6 +570,126 @@ int main(int argc, char** argv) {
     CHECK_HOST(std::abs(plainOf(5) - 75.0) < 1e-6);
     for (int block = 0; block < 8; ++block) runBlock();
     ctx.state &= ~ProcessContext::kPlaying;
+  }
+
+  // Fix H3 (the Live checklist, E18 step 4): the editor's size is kept with the set. iPlug2's VST3 view reports
+  // GetEditorWidth/Height from getSize, which the host calls before it attaches the view, so a restored size must be
+  // in place right after setState. No view is attached here (no window): a load while an editor is open does not
+  // resize it (the loaded size is the next open's), which only the Live checklist sees.
+  {
+    auto sizeOf = [](IPlugView* v) {
+      ViewRect r{};
+      CHECK_HOST(v->getSize(&r) == kResultOk);
+      return std::make_pair(r.getWidth(), r.getHeight());
+    };
+    auto resize = [](IPlugView* v, int32 w, int32 h) {
+      ViewRect r(0, 0, w, h);
+      CHECK_HOST(v->onSize(&r) == kResultOk);
+    };
+    auto sizeIn = [](const Stream& s) {   // "editorSize":[w,h] in a state's JSON; {-1, -1} when missing
+      const std::string hay(s.bytes.begin(), s.bytes.end());
+      const auto at = hay.find("\"editorSize\":[");
+      if (at == std::string::npos) return std::make_pair(-1, -1);
+      int w = -1, h = -1;
+      if (std::sscanf(hay.c_str() + at + 14, "%d,%d", &w, &h) != 2) return std::make_pair(-1, -1);
+      return std::make_pair(w, h);
+    };
+    const auto deflt = std::make_pair(600, 560);
+    IPlugView* view = controller->createView(ViewType::kEditor);
+    CHECK_HOST(view != nullptr);
+    CHECK_HOST(sizeOf(view) == deflt);
+    CHECK_HOST(sizeIn(stateOf(component)) == deflt);   // every state carries it
+    resize(view, 520, 421);
+    CHECK_HOST(sizeOf(view) == std::make_pair(520, 421));
+    Stream sized = stateOf(component);
+    CHECK_HOST(sizeIn(sized) == std::make_pair(520, 421));
+
+    // Below the minimum, past the maximum (config.h: 420 x 320 to 4096 x 4096): clamped, and checkSizeConstraint tells
+    // the host the same size the view keeps.
+    ViewRect small(0, 0, 300, 200);
+    CHECK_HOST(view->checkSizeConstraint(&small) == kResultOk);
+    CHECK_HOST(small.getWidth() == 420 && small.getHeight() == 320);
+    resize(view, 300, 200);
+    CHECK_HOST(sizeOf(view) == std::make_pair(420, 320));
+    CHECK_HOST(sizeIn(stateOf(component)) == std::make_pair(420, 320));
+    resize(view, 9000, 5000);
+    CHECK_HOST(sizeOf(view) == std::make_pair(4096, 4096));
+
+    // A fresh instance given the sized state reports its size before any attach.
+    IComponent* fresh = nullptr;
+    for (int32 i = 0; i < factory->countClasses(); ++i) {
+      PClassInfo info{};
+      factory->getClassInfo(i, &info);
+      if (!std::strcmp(info.category, kVstAudioEffectClass))
+        factory->createInstance(info.cid, IComponent::iid, (void**)&fresh);
+    }
+    CHECK_HOST(fresh && fresh->initialize(nullptr) == kResultOk);
+    IEditController* freshController = nullptr;
+    CHECK_HOST(fresh->queryInterface(IEditController::iid, (void**)&freshController) == kResultOk);
+    IPlugView* freshView = freshController->createView(ViewType::kEditor);
+    CHECK_HOST(freshView != nullptr);
+    CHECK_HOST(sizeOf(freshView) == deflt);
+    sized.pos = 0;
+    CHECK_HOST(fresh->setState(&sized) == kResultOk);
+    CHECK_HOST(sizeOf(freshView) == std::make_pair(520, 421));
+    CHECK_HOST(sizeIn(stateOf(fresh)) == std::make_pair(520, 421));
+
+    // A rejected or truncated state leaves the size as it was.
+    Stream junkState;
+    junkState.write((void*)junk, (int32)sizeof junk);
+    junkState.pos = 0;
+    fresh->setState(&junkState);
+    CHECK_HOST(sizeOf(freshView) == std::make_pair(520, 421));
+    Stream cut;
+    cut.write(sized.bytes.data(), (int32)sized.bytes.size() - 20);   // the parameter trailer cut short
+    cut.pos = 0;
+    fresh->setState(&cut);
+    CHECK_HOST(sizeOf(freshView) == std::make_pair(520, 421));
+    CHECK_HOST(sizeIn(stateOf(fresh)) == std::make_pair(520, 421));
+    Stream badPayload = envelope2("{\"version\":2,\"role\":\"cv\",\"editorSize\":[700,700]");   // not JSON: refused
+    fresh->setState(&badPayload);   // the instance state refused, the parameters loaded: the size stays
+    CHECK_HOST(sizeOf(freshView) == std::make_pair(520, 421));
+
+    // A legacy state (no key) and junk sizes give the default.
+    Stream legacy = envelope2("{\"version\":2,\"role\":\"cv\",\"label\":\"Mod\"}");
+    CHECK_HOST(fresh->setState(&legacy) == kResultOk);
+    CHECK_HOST(sizeOf(freshView) == deflt);
+    for (const char* junkSize : {"[-520,421]", "[520,99999]", "[\"520\",\"421\"]", "[520]", "null", "[300,200]", "[520.5,421]"}) {
+      sized.pos = 0;
+      CHECK_HOST(fresh->setState(&sized) == kResultOk);
+      CHECK_HOST(sizeOf(freshView) == std::make_pair(520, 421));
+      Stream bad = envelope2(std::string("{\"version\":2,\"role\":\"cv\",\"label\":\"Mod\",\"editorSize\":") + junkSize + "}");
+      CHECK_HOST(fresh->setState(&bad) == kResultOk);
+      if (sizeOf(freshView) != deflt) std::fprintf(stderr, "editorSize %s kept a size\n", junkSize);
+      CHECK_HOST(sizeOf(freshView) == deflt);
+    }
+
+    // Resizes on this (main) thread while another thread saves: every saved pair is one that was set (h = w - 40).
+    resize(view, 600, 560);
+    std::atomic<bool> stop{false};
+    std::atomic<int> torn{0}, saves{0};
+    std::thread saver([&] {
+      while (!stop.load()) {
+        Stream s;
+        if (component->getState(&s) != kResultOk) continue;
+        const auto wh = sizeIn(s);
+        if (wh.second != wh.first - 40) ++torn;
+        ++saves;
+      }
+    });
+    for (int i = 0; i < 20000 || saves.load() < 200; ++i)
+      resize(view, 460 + i % 1000, 420 + i % 1000);
+    stop.store(true);
+    saver.join();
+    if (torn.load() != 0) std::fprintf(stderr, "%d of %d saves paired sizes that were never set\n", torn.load(), saves.load());
+    CHECK_HOST(torn.load() == 0);
+
+    resize(view, 600, 560);
+    freshView->release();
+    freshController->release();
+    CHECK_HOST(fresh->terminate() == kResultOk);
+    fresh->release();
+    view->release();
   }
 
   runBlock();   // still renders silence after the state loads

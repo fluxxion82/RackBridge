@@ -125,6 +125,19 @@ private:
   // The label follows the host's track name (VST3 and AU) while true; persisted next to mState in the state payload.
   // An explicit non-empty setLabel clears it, an empty setLabel sets it again.
   bool mLabelFollowsTrack{true};
+  // Fix H3: the editor's size, kept with the set ("editorSize" in the state JSON). Both halves in one word
+  // (route_commands.h packEditorSize), so a save never pairs a new width with an old height: written by
+  // OnParentWindowResize (main) and a state load (any thread), read by SerializeState (any thread). iPlug2's own width
+  // and height (GetEditorWidth, which the VST3 view's getSize reports before the host attaches it) follow it on main only
+  // (ApplyEditorSize): OnParentWindowResize, a state load on main (the VST3's setState), OnIdle while no editor is open
+  // and OpenWindow (the AUv2 loads its state on a host thread). A load while an editor is open does not resize it: the
+  // loaded size is the next open's.
+  std::atomic<uint64_t> mEditorSize{rackbridge::plugin::routes::packEditorSize({PLUG_WIDTH, PLUG_HEIGHT})};
+  rackbridge::plugin::routes::EditorLimits EditorSizeLimits() const
+  {
+    return {GetMinWidth(), GetMaxWidth(), GetMinHeight(), GetMaxHeight()};   // config.h's, as checkSizeConstraint's
+  }
+  void ApplyEditorSize();   // main: iPlug2's size from mEditorSize
   // {signal, reason}; recomputed by every ApplyPorts (which retries the claims), so an error lasts exactly as long
   // as the port stays unavailable; PushRoleSettings adds a voice's table error ("table<n>"). Failed ports stay in
   // mState.

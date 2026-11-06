@@ -617,6 +617,8 @@ void RackBridge::OnIdle()
   const MainEntry tick(mIdleTicks);
   if (mRetired.load())
     return;
+  if (!mEditorOpen.load())
+    ApplyEditorSize();   // fix H3: a size the AUv2 loaded on its state thread, for the next open
   const auto now = SteadyClock::now();
   const uint32_t id = mInstanceId.load();
   if (id != 0)
@@ -2350,6 +2352,9 @@ bool RackBridge::SerializeState(IByteChunk& chunk) const
     if (j.is_object())
     {
       j["labelFollowsTrack"] = mLabelFollowsTrack;
+      // Fix H3: the editor's size, both halves from one load (mEditorSize).
+      const plugin::routes::EditorSize size = plugin::routes::unpackEditorSize(mEditorSize.load());
+      j["editorSize"] = json::array({size.width, size.height});
       payload = j.dump(-1, ' ', false, json::error_handler_t::replace);
     }
   }
@@ -2423,6 +2428,7 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   // Parse without committing.
   std::optional<InstanceState> loaded;
   bool follows = true;
+  std::optional<plugin::routes::EditorSize> loadedSize;   // fix H3: nullopt (legacy or junk): the default size
   // Versions 1 and 2 both carry an InstanceState JSON: instanceStateFromJson accepts both and normalises the
   // version, so a v1 set keeps its ports and label and the next save writes v2.
   if (known >= 0)
@@ -2440,6 +2446,7 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
       const json j = json::parse(payload, nullptr, false);
       if (j.is_object() && j.contains("labelFollowsTrack") && j["labelFollowsTrack"].is_boolean())
         follows = j["labelFollowsTrack"].get<bool>();
+      loadedSize = plugin::routes::editorSizeFromJson(j, EditorSizeLimits());
     }
     else
       DBGMSG("RackBridge: state payload rejected, keeping the current state: %s\n", error.c_str());
@@ -2470,7 +2477,8 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     if (pos < 0)
       return fail;   // unreachable after the length check; nothing of the instance state was committed
   }
-  if (loaded)
+  const bool accepted = loaded.has_value();   // fix H3: read after the commit below moves the state out
+  if (accepted)
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     // A preset or an undo that changes the role releases the test level, as setRole does; the pass mPortsDirty runs
@@ -2496,8 +2504,12 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // pass, never publishing them with the old mLastSettings (and spending the recall's resetState on that bank).
     // VST3 and APP load on main, between OnIdle ticks: the order is moot there, and kept the same.
     mPortsDirty.store(true);
+    // Fix H3: the set's editor size (the default for a state saved without one); only with an accepted payload.
+    mEditorSize.store(plugin::routes::packEditorSize(loadedSize.value_or(plugin::routes::EditorSize{PLUG_WIDTH, PLUG_HEIGHT})));
   }
-  else
+  if (accepted && [NSThread isMainThread])
+    ApplyEditorSize();   // the VST3's setState: before the host's getSize on the next attach
+  if (!accepted)
   {
     // The parameters alone were loaded (the instance state refused, or of an unknown version): still a state load,
     // which always ends a run (design §13), under the same mutex.
@@ -2551,6 +2563,7 @@ void* RackBridge::OpenWindow(void* pParent)
   // Open before the first vc.view access: that loads the view, and viewDidLoad sends kMsgTagRequestSnapshot, which
   // PushSnapshot would drop while mEditorOpen is false.
   mEditorOpen.store(true);
+  ApplyEditorSize();   // fix H3: a size loaded on the AUv2's state thread since the last idle tick
   vc.view.frame = MAKERECT(0.f, 0.f, (float) GetEditorWidth(), (float) GetEditorHeight());
   [platformParent addSubview:vc.view];
 
@@ -2619,8 +2632,21 @@ void RackBridge::CloseEditor()
 
 void RackBridge::OnParentWindowResize(int width, int height)
 {
+  // Fix H3 (the Live checklist, E18 step 4): iPlug2's VST3 onSize only calls this, so the size was never kept. Clamped to
+  // the limits the view's checkSizeConstraint gave the host (config.h's, ConstrainEditorResize), it becomes iPlug2's size
+  // (the next getSize) and the one the next save writes.
+  ConstrainEditorResize(width, height);
+  SetEditorSize(width, height);
+  mEditorSize.store(plugin::routes::packEditorSize({width, height}));
   auto* vc = (RackBridgeViewController*) mViewController;
   vc.view.frame = MAKERECT(0.f, 0.f, (float) width, (float) height);
+}
+
+void RackBridge::ApplyEditorSize()
+{
+  const plugin::routes::EditorSize size = plugin::routes::unpackEditorSize(mEditorSize.load());
+  if (size.width != GetEditorWidth() || size.height != GetEditorHeight())
+    SetEditorSize(size.width, size.height);
 }
 
 // AUv3 only

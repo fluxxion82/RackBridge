@@ -1396,4 +1396,54 @@ inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const In
   return t;
 }
 
+// ---- the editor's size (fix H3: kept with the set) -------------------------------------------------------------
+// The size rides in the state's JSON as "editorSize":[w,h] (SerializeState). It is written on main (OnParentWindowResize)
+// and by a state load on any thread, read by SerializeState on any thread: one atomic word holds both halves, so a save
+// never pairs a new width with an old height. The limits are iPlug2's (config.h's PLUG_MIN/MAX, SetSizeConstraints), the
+// same the VST3 view's checkSizeConstraint clamps to.
+
+struct EditorSize {
+  int width = 0;
+  int height = 0;
+  bool operator==(const EditorSize& o) const { return width == o.width && height == o.height; }
+  bool operator!=(const EditorSize& o) const { return !(*this == o); }
+};
+
+struct EditorLimits {
+  int minWidth, maxWidth, minHeight, maxHeight;
+  bool admits(EditorSize s) const {
+    return s.width >= minWidth && s.width <= maxWidth && s.height >= minHeight && s.height <= maxHeight;
+  }
+  EditorSize clamped(EditorSize s) const {
+    return {std::clamp(s.width, minWidth, maxWidth), std::clamp(s.height, minHeight, maxHeight)};
+  }
+};
+
+inline uint64_t packEditorSize(EditorSize s)
+{
+  return (uint64_t(uint32_t(s.width)) << 32) | uint64_t(uint32_t(s.height));
+}
+
+inline EditorSize unpackEditorSize(uint64_t v) { return {int(int32_t(uint32_t(v >> 32))), int(int32_t(uint32_t(v)))}; }
+
+// The size a state's JSON object carries: two integers within the limits; nullopt for a legacy state (no key) or junk
+// (not an array of two integers, negative, past the limits, strings, floats).
+inline std::optional<EditorSize> editorSizeFromJson(const nlohmann::json& j, const EditorLimits& limits)
+{
+  if (!j.is_object())
+    return std::nullopt;
+  const auto it = j.find("editorSize");
+  if (it == j.end() || !it->is_array() || it->size() != 2)
+    return std::nullopt;
+  const nlohmann::json& w = (*it)[0];
+  const nlohmann::json& h = (*it)[1];
+  if (!w.is_number_integer() || !h.is_number_integer())
+    return std::nullopt;
+  const int64_t wv = w.get<int64_t>();
+  const int64_t hv = h.get<int64_t>();
+  if (wv < limits.minWidth || wv > limits.maxWidth || hv < limits.minHeight || hv > limits.maxHeight)
+    return std::nullopt;
+  return EditorSize{int(wv), int(hv)};
+}
+
 }  // namespace rackbridge::plugin::routes

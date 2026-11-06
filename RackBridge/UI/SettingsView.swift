@@ -48,14 +48,14 @@ struct SettingsView: View {
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
 
       Section {
-        LabeledContent("Bridge", value: StatusText.statusLine(s.bridge))
-        LabeledContent("Live", value: StatusText.sampleRate(s.hostSampleRate))
-        LabeledContent("Blocks", value: StatusText.blockLine(s))
+        StatusRow("Bridge", StatusText.statusLine(s.bridge))
+        StatusRow("Live", StatusText.sampleRate(s.hostSampleRate))
+        StatusRow("Blocks", StatusText.blockLine(s))
         if s.bridge.restartRequested || s.bridge.rewinds > 0 {
-          LabeledContent("Rewinds", value: "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
+          StatusRow("Rewinds", "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
         }
         if let e = s.bridge.lastEviction {
-          LabeledContent("Last eviction", value: "\(PortTable.displayName(e.port)) from \(e.label): \(e.reason)")
+          StatusRow("Last eviction", "\(PortTable.displayName(e.port)) from \(e.label): \(e.reason)")
         }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 8) {
           ForEach(StatusText.counters(s.bridge)) { c in
@@ -78,5 +78,30 @@ struct SettingsView: View {
       }
     }
     .formStyle(.grouped)
+  }
+}
+
+/// Fix F (gate E): a status line, its name and its value. Not a LabeledContent: Live lays one out on a single line at its
+/// full width, and the bridge's status line then widened the page past a 420 pt window. The value wraps in what the
+/// name leaves (the layout that holds in Live: memory note live-swiftui-layout-debugging).
+struct StatusRow: View {
+  let title: String
+  let value: String
+
+  init(_ title: String, _ value: String) {
+    self.title = title
+    self.value = value
+  }
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(title).fixedSize()
+      Text(value)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.trailing)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+    .accessibilityElement(children: .combine)
   }
 }

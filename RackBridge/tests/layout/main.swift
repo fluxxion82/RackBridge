@@ -1435,4 +1435,73 @@ MainActor.assumeIsolated {
   }
 }
 print("a knob's held value across an applied undo checked")
+
+// MARK: - Fix F (gate E): every section of every page fits 420 pt as Live lays it out
+
+/// A LabeledContent as Live's plug-in window laid it out (gate E's AX frames at 420 pt: Voice 1's Gate menu at x = 421,
+/// its readout clipped at the left): the label and the content side by side, each at its one-line width, where this
+/// harness's Form stacks them under each other once they do not fit.
+struct LiveLabeledContent: LabeledContentStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) { configuration.label }.fixedSize()
+      Spacer(minLength: 0)
+      configuration.content.fixedSize()
+    }
+  }
+}
+
+MainActor.assumeIsolated {
+  // Every page, whole (each of its sections), alone at 396 pt with Live's LabeledContent: Live draws text about 6 % wider
+  // than this harness (memory note: live-swiftui-layout-debugging), so each row's one-line width must stay within 94 % of
+  // what 420 pt gives it. (The page alone: the editor's root holds 420 pt at least. The header alone for the same reason.)
+  // The fix E check above covers the modulator rows' states; here each page shows its modulators' section open.
+  let running = load("snapshot-running")   // a Clock
+  var voice = running
+  voice.instance.role = "voice"
+  voice.instance.voice.voices = 2
+  var entries = voice
+  entries.calibration.voice = nil
+  var cv = running
+  cv.instance.role = "cv"
+  var mixer = running
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputs = [2, 6, 7]
+  mixer.portErrors["mix7"] = "ES-5 data"
+  var voiceErrors = load("snapshot-modulators")   // every voice line's error and caption under it
+  voiceErrors.portErrors[Signal.pitch(1)] = "taken by Drums"
+  voiceErrors.portErrors[Signal.aux(2)] = "ES-5 data"
+  let width: CGFloat = 396
+  var found: [String] = []
+  let pages: [(String, Snapshot, () -> AnyView)] = [
+    ("Header", voice, { AnyView(HeaderView(page: .constant(.role))) }),
+    ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView(page: .constant(.role))) }),
+    ("Voice (errors)", voiceErrors, { AnyView(VoiceView(page: .constant(.role))) }),
+    ("Voice", voice, { AnyView(VoiceView(page: .constant(.role))) }),
+    ("CV", cv, { AnyView(CvView()) }), ("Mixer", mixer, { AnyView(MixerView()) }), ("Clock", running, { AnyView(ClockView()) }),
+    ("Ports", running, { AnyView(PortsView()) }),
+    ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
+    ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
+    ("Calibrate (panel)", voice, { AnyView(CalibrateView()) }), ("Calibrate (entries)", entries, { AnyView(CalibrateView()) }),
+    ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
+    ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
+  ]
+  for (name, snap, make) in pages {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    st.revealModulator("lfo1")   // the modulators' section open, every row collapsed
+    st.toggleModulator("lfo1")
+    let view = make().environmentObject(st).labeledContentStyle(LiveLabeledContent()).environment(\.menusInert, true)
+    let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    panel.contentView = nil
+    spin(0.05)
+    panel.orderOut(nil)
+  }
+  for line in found { fail(line) }
+  print("pages checked at 420 pt with Live's widths: \(pages.count)")
+}
+print("every page's sections at 420 pt with Live's widths checked")
 exit(failures == 0 ? 0 : 1)

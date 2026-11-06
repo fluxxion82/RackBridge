@@ -31,31 +31,42 @@ struct VoiceView: View {
 
       Section {
         ForEach(1...v.voices, id: \.self) { n in
-          LabeledContent {
+          // Fix F (gate E): one row of three plain lines. As a LabeledContent (the name and the readout beside the
+          // Pitch and Gate menus) Live laid it out on one line at its full width, which at 420 pt widened the page past
+          // the window (Gate at x = 421, the labels clipped at the left); this harness's Form stacked it instead. Each
+          // line keeps more than 6 % of 420 pt free (Live's wider text; the layout harness's every-page check).
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text("Voice \(n)").fixedSize()
+              // M6 (design §11, review B1): what the voice's pitch and Aux outputs carry.
+              if let line = OutputVolts.voiceLine(n, s) {
+                Text(line)
+                  .font(.caption)
+                  .monospacedDigit()
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .frame(maxWidth: .infinity, alignment: .trailing)
+              }
+            }
             HStack(spacing: 8) {
               Text("Pitch").foregroundStyle(.secondary)
               PortMenu(signal: Signal.pitch(n), snapshot: s)
               Text("Gate").foregroundStyle(.secondary)
               PortMenu(signal: Signal.gate(n), snapshot: s)
             }
-          } label: {
-            Text("Voice \(n)")
-            // M6 (design §11, review B1): what the voice's pitch and Aux outputs carry.
-            if let line = OutputVolts.voiceLine(n, s) { Text(line).monospacedDigit() }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
+            // a long table name pushed the row's labels out) at both editor sizes. M5: the Aux port leads that line
+            // (beside pitch and gate it pushed the row past 420 pt). The table menu gives way (capped, shortened).
+            HStack(spacing: 8) {
+              Text("Aux").foregroundStyle(.secondary)
+              PortMenu(signal: Signal.aux(n), snapshot: s)
+                .help("The voice's Aux output: the Voice aux route destination, in volts (0 V when no route reaches it)")
+              TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
+              CalibrateButton(voice: n, snapshot: s, page: $page)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
           }
-          // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
-          // a long table name pushed the row's labels out) at both editor sizes. M5: the Aux port leads that line (beside
-          // pitch and gate it pushed the row past 420 pt). A plain row aligned right, not a LabeledContent(""): with Aux
-          // and a long table name the content no longer fitted beside the empty label, and the Form stacked it under an
-          // empty line (the layout harness, both widths).
-          HStack(spacing: 8) {
-            Text("Aux").foregroundStyle(.secondary)
-            PortMenu(signal: Signal.aux(n), snapshot: s)
-              .help("The voice's Aux output: the Voice aux route destination, in volts (0 V when no route reaches it)")
-            TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
-            CalibrateButton(voice: n, snapshot: s, page: $page)
-          }
-          .frame(maxWidth: .infinity, alignment: .trailing)
           // The pitch port's own error line (below) says why; the caption would repeat it.
           if s.portErrors[Signal.pitch(n)] == nil, let caption = VoiceCalibration.button(s, voice: n).caption {
             Text("Calibrate voice \(n): \(caption)")
@@ -76,26 +87,26 @@ struct VoiceView: View {
               .foregroundStyle(.red)
           }
         }
-        LabeledContent("Velocity") {
-          HStack(spacing: 8) {
-            PortMenu(signal: Signal.velocity, snapshot: s)
-            Picker("Range", selection: Binding(get: { v.velocityRange }, set: { setVoice(velocityRange: $0) })) {
-              ForEach(Choices.velocityRanges) { Text($0.title).tag($0.id) }
-            }
-            .labelsHidden()
-            .fixedSize()
+        // Fix F: plain rows (the name in what the line leaves, the controls at their size), not LabeledContents: the
+        // layout that holds in Live (memory note: live-swiftui-layout-debugging).
+        HStack(spacing: 8) {
+          Text("Velocity").frame(maxWidth: .infinity, alignment: .leading)
+          PortMenu(signal: Signal.velocity, snapshot: s)
+          Picker("Range", selection: Binding(get: { v.velocityRange }, set: { setVoice(velocityRange: $0) })) {
+            ForEach(Choices.velocityRanges) { Text($0.title).tag($0.id) }
           }
+          .labelsHidden()
+          .fixedSize()
         }
         PortErrorLine(signal: Signal.velocity, snapshot: s)
-        LabeledContent("Mod") {
-          HStack(spacing: 8) {
-            PortMenu(signal: Signal.mod, snapshot: s)
-            Picker("Source", selection: Binding(get: { v.modSource }, set: { setVoice(modSource: $0) })) {
-              ForEach(Choices.modSources) { Text($0.title).tag($0.id) }
-            }
-            .labelsHidden()
-            .fixedSize()
+        HStack(spacing: 8) {
+          Text("Mod").frame(maxWidth: .infinity, alignment: .leading)
+          PortMenu(signal: Signal.mod, snapshot: s)
+          Picker("Source", selection: Binding(get: { v.modSource }, set: { setVoice(modSource: $0) })) {
+            ForEach(Choices.modSources) { Text($0.title).tag($0.id) }
           }
+          .labelsHidden()
+          .fixedSize()
         }
         PortErrorLine(signal: Signal.mod, snapshot: s)
       } header: {

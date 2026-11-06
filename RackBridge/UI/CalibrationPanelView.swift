@@ -43,7 +43,9 @@ struct CalibrationPanelView: View {
   }
 
   @ViewBuilder private var listen: some View {
-    HStack {
+    // Fix F (gate E): the button under the menu, aligned right. Beside it, the line's one-line width (the menu is as wide
+    // as its longest input) passed what Live's wider text leaves of 420 pt (the layout harness's every-page check).
+    VStack(alignment: .trailing, spacing: 6) {
       Picker("Listen on", selection: $state.calibrationDrafts.selection) {
         if chosen == nil { Text("Choose an input").tag("") }
         ForEach(model.choices) { Text($0.title).tag($0.id) }

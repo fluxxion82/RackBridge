@@ -171,7 +171,18 @@ struct OutputTrimRow: View {
     // M4 fixes: one Form row per output (the trim and its caption lines), so the Form's rows do not change with the
     // snapshot's per-output state.
     VStack(alignment: .leading, spacing: 4) {
-      LabeledContent {
+      // Fix F (gate E): the name and the trim on a line, the controls on the next, aligned right; not a LabeledContent,
+      // which Live lays out on one line at its full width (about 420 pt here, wider than a 420 pt window). Each line
+      // keeps more than 6 % of 420 pt free (Live's wider text; the layout harness's every-page check).
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("Out \(out)").fixedSize()
+          Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(fit == nil ? Color.secondary : Color.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         HStack(spacing: 8) {
           Menu(armed.map { Self.levelText($0) + (pending ? "…" : "") } ?? "Test") {
             Button("+5 V") { state.setTestLevel(out: out, volts: 5) }
@@ -217,12 +228,7 @@ struct OutputTrimRow: View {
           }
           .disabled(fit == nil)
         }
-      } label: {
-        Text("Out \(out)")
-        Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
-          .monospacedDigit()
-          .lineLimit(1)
-          .foregroundStyle(fit == nil ? Color.secondary : Color.primary)
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
       .disabled(es5Data)
       // Also for an edit made in another editor, shown here at the next push: a fit from the old readings is dropped.

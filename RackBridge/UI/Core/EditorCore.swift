@@ -578,6 +578,15 @@ struct EditorCore: Equatable {
   /// one hands them to the host (Live's Undo). One key too many beeps instead of changing the set.
   var historyTakesKeys: Bool { history.canUndo || history.canRedo }
 
+  /// ⌘Z (`redo` false) or ⇧⌘Z: what it sends, and whether the editor took the key (false: the host's). Judged on the
+  /// history the key found (fix H4, review m3): a key that only drained no-op entries is taken (it beeps: `taken` and
+  /// nothing sent), and the next, with the history empty, is the host's.
+  mutating func historyKey(redo: Bool, now: Date) -> (effects: [Effect], taken: Bool) {
+    let held = historyTakesKeys
+    let effects = redo ? self.redo(now: now) : undo(now: now)
+    return (effects, !effects.isEmpty || held || historyTakesKeys)
+  }
+
   /// A knob drag begins (its edits of one field are one undo step until `endGesture`) or ends.
   mutating func beginGesture() {
     gestures += 1
@@ -618,15 +627,17 @@ struct EditorCore: Equatable {
       }
       historyScope = scope
     }
-    history.settle()   // fix H4: the edits sent so far are in this snapshot (commands are handled before it is built)
     if let r = restoring, s.restoreSerial == r.serial || now.timeIntervalSince(r.at) > Self.restoreWindow {
       restoring = nil
       // Fix E (review 17-18 #8): the acknowledging snapshot carries the restore's refusal: nothing was undone, so the step
-      // goes back where it was (a partial restore, its left-out routes named, was applied and keeps the move).
-      if s.restoreSerial == r.serial, let why = s.commandError, EditorCore.restoreRefused(why), history == r.historyAfter {
+      // goes back where it was (a partial restore, its left-out routes named, was applied and keeps the move). Fix H round 2
+      // (Codex gate H1, review m2): compared without the entries' `settled` marks, which a snapshot in between moves.
+      if s.restoreSerial == r.serial, let why = s.commandError, EditorCore.restoreRefused(why),
+         history.sameSteps(as: r.historyAfter) {
         history = r.historyBefore
       }
     }
+    history.settle()   // fix H4: the edits sent so far are in this snapshot (commands are handled before it is built)
   }
 
   /// A `restoreModulation` refusal (not the note of one applied with routes left out: "route N left out: …").

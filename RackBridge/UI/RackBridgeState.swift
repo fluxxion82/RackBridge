@@ -259,19 +259,17 @@ final class RackBridgeState: ObservableObject {
   /// M6 (design §10.2): ⌘Z and ⇧⌘Z in the editor; true when the editor took the key. Fix E (review 17-18 #5): false only
   /// with an empty history (nothing done, nothing undone): the key is then the host's (Live's Undo). A key that finds
   /// nothing to undo (or redo) in a history that is not empty, or comes while the editor takes no input, beeps.
-  @discardableResult func undo() -> Bool { historyKey { $0.undo(now: now()) } }
+  @discardableResult func undo() -> Bool { historyKey(redo: false) }
 
-  @discardableResult func redo() -> Bool { historyKey { $0.redo(now: now()) } }
+  @discardableResult func redo() -> Bool { historyKey(redo: true) }
 
-  private func historyKey(_ step: (inout EditorCore) -> [EditorCore.Effect]) -> Bool {
+  private func historyKey(redo: Bool) -> Bool {
     var taken = false
     var sent = false
     update { core in
-      // Fix H4: judged on the history the key found: a ⌘Z that only drained no-op entries beeps; the next is the host's.
-      let held = core.historyTakesKeys
-      let e = step(&core)
+      let (e, t) = core.historyKey(redo: redo, now: now())   // fix H4: judged on the history the key found
       sent = !e.isEmpty
-      taken = sent || held || core.historyTakesKeys
+      taken = t
       return e
     }
     #if canImport(AppKit)

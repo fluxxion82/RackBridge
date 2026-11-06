@@ -86,6 +86,12 @@ struct EditHistory: Equatable {
     if done.count > EditHistory.limit { done.removeFirst(done.count - EditHistory.limit) }
   }
 
+  /// The same steps, done and undone, whatever their `settled` marks (fix H round 2: the refused-restore check).
+  func sameSteps(as other: EditHistory) -> Bool {
+    func plain(_ e: [Entry]) -> [Entry] { e.map { var x = $0; x.settled = false; return x } }
+    return plain(done) == plain(other.done) && plain(undone) == plain(other.undone)
+  }
+
   /// A snapshot arrived: every recorded edit has reached the state the editor reads (fix H4).
   mutating func settle() {
     for i in done.indices where !done[i].settled { done[i].settled = true }

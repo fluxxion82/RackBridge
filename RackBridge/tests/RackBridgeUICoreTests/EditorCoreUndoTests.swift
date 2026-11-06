@@ -311,6 +311,55 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertFalse(c.historyTakesKeys)
   }
 
+  /// Fix H round 2 (Codex gate H1, review m2): two edits with no snapshot between them, then a refused undo: the stacks go
+  /// back as they were, though the acknowledging snapshot settles the entries.
+  func testARefusedRestoreOfUnsettledEditsPutsTheStacksBack() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(phase: 90), now: t0.addingTimeInterval(0.01))
+    XCTAssertEqual(c.history.done.count, 2)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(0.02)).count, 1, "unsettled: not skipped")
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    s.instance.voice.mod.lfo[0].phase = 90
+    s.restoreSerial = 1
+    s.commandError = "restoreModulation: Gate trigger is for Voice roles only"
+    receive(&c, s, at: 0.1)
+    XCTAssertEqual(c.history.done.count, 2, "the refused step is back on the undo stack")
+    XCTAssertFalse(c.history.canRedo)
+    XCTAssertTrue(c.history.done.allSatisfy(\.settled), "and settled by that snapshot")
+  }
+
+  /// Review m3: the key's verdict. A ⌘Z that only drains no-op entries is taken (a beep, nothing sent); the next, with the
+  /// history empty, is the host's.
+  func testTheKeyAfterADrainIsTheHosts() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    XCTAssertFalse(c.historyKey(redo: false, now: t0).taken, "an empty history: the host's")
+    c.beginGesture()
+    _ = c.setModulator(kind: .lfo, index: 2, ModulatorFields(rateHz: 4), now: t0)
+    s.instance.voice.mod.lfo[1].rateHz = 4
+    receive(&c, s, at: 0.1)
+    _ = c.setModulator(kind: .lfo, index: 2, ModulatorFields(rateHz: 1), now: t0.addingTimeInterval(0.2))
+    s.instance.voice.mod.lfo[1].rateHz = 1
+    receive(&c, s, at: 0.3)
+    c.endGesture()
+    let drain = c.historyKey(redo: false, now: t0.addingTimeInterval(1))
+    XCTAssertTrue(drain.effects.isEmpty)
+    XCTAssertTrue(drain.taken, "the key that drained is taken (it beeps)")
+    XCTAssertFalse(c.historyKey(redo: false, now: t0.addingTimeInterval(1.1)).taken, "the next is the host's")
+    XCTAssertFalse(c.historyKey(redo: true, now: t0.addingTimeInterval(1.2)).taken)
+    _ = c.setModulator(kind: .lfo, index: 2, ModulatorFields(rateHz: 2), now: t0.addingTimeInterval(2))
+    s.instance.voice.mod.lfo[1].rateHz = 2
+    receive(&c, s, at: 2.1)
+    let real = c.historyKey(redo: false, now: t0.addingTimeInterval(3))
+    XCTAssertEqual(real.effects.count, 1)
+    XCTAssertTrue(real.taken)
+    XCTAssertTrue(c.historyKey(redo: false, now: t0.addingTimeInterval(3.1)).taken, "nothing left to undo, redo held: beeps")
+  }
+
   /// Fix E (review 17-18 #8): a restore the plug-in refused (not stale, not a partial apply) undid nothing: its step goes
   /// back, so the next ⌘Z tries it again instead of skipping it. A partial apply keeps the move.
   func testARefusedRestorePutsItsStepBack() {

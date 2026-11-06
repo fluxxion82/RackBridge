@@ -1,14 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// M6 (review A1): a knob with Live's conventions. Drag up or down (Shift or ⌘: fine, ⌘ as in Live); scroll over it
-/// (a trackpad's momentum after the fingers lift is ignored: the knob does not coast); click it and press
-/// ↑ / ↓ (Shift: ten steps); Option-click returns it to its default (the tick on its ring); double-click types a value
-/// into the shared field (`NumericFieldView`). The name sits above, the readout with its unit below; the help tag gives
-/// the range and the default. VoiceOver adjusts it a step at a time. A drag's edits go out at most every 1/30 s and the
-/// final value on release (`EditCoalescer`); while it is held, and after it until a snapshot shows its value, it shows
-/// its own value, so a stale 4 Hz snapshot never yanks it back (`HeldValue`). The editor's close flush ends a drag that is
-/// still held (`PendingDrafts`: on VST3 the delegate goes before the views disappear). Drawn with a `Canvas`: SwiftUI on
+/// M6 (review A1): a knob with Live's conventions. Drag up or down (Shift or ⌘: fine, ⌘ as in Live; pressed or
+/// released mid-drag, the speed changes from there, `KnobDrag`); scroll over it (the hand's direction, natural scrolling
+/// or not; a trackpad's momentum after the fingers lift is ignored: the knob does not coast; a scroll of the page that
+/// carries the knob under the pointer stays the page's, `KnobWheel`); click it and press ↑ / ↓ (Shift: ten steps);
+/// Option-click returns it to its default (the tick on its ring); double-click types a value into the shared field
+/// (`NumericFieldView`; Return applies it and closes the field). The name sits above, the readout with its unit below,
+/// in a column of fixed width; the help tag gives the range and the default. VoiceOver adjusts it a step at a time. A
+/// drag's edits go out at most every 1/30 s and the final value on release (`EditCoalescer`); while it is held, and
+/// after it until a snapshot shows its value, it shows its own value, so a stale 4 Hz snapshot never yanks it back
+/// (`HeldValue`). The editor's close flush ends a drag that is still held (`PendingDrafts`: on VST3 the delegate goes
+/// before the views disappear). The face is a button's label, so the click that activates a window that is not key
+/// reaches it (fix A, review 1-5 #2: SwiftUI gives that click only to a control). Drawn with a `Canvas`: SwiftUI on
 /// macOS has no knob.
 struct KnobControl: View {
   let title: String
@@ -23,43 +27,50 @@ struct KnobControl: View {
 
   @EnvironmentObject private var state: RackBridgeState
   @Environment(\.isEnabled) private var enabled
-  @State private var dragStart: Double?
+  @State private var drag: KnobDrag?
   @State private var coalescer = EditCoalescer()
   @State private var held = HeldValue()
   @State private var typing = false
   @State private var scrollMonitor: Any?
   @State private var travel = ScrollTravel()
+  @State private var wheelGate = KnobWheel()
   @State private var anchor = KnobAnchor()
+  @State private var live = KnobLive()
   @State private var flushToken: Int?
   @FocusState private var focused: Bool
 
   var body: some View {
     let shown = held.shown(snapshot: value, now: Date())
+    let _ = { live.value = value; live.scale = scale; live.send = send; live.enabled = enabled }()   // read by later closures
     VStack(spacing: 2) {
       Text(title).font(.caption2).foregroundStyle(enabled ? .secondary : .tertiary).fixedSize()
-      KnobFace(position: scale.position(shown), defaultPosition: scale.position(scale.defaultValue),
-               bipolar: scale.taper == .bipolar, enabled: enabled, focused: focused)
-        .frame(width: size, height: size)
-        .background(KnobAnchorView(anchor: anchor, onDetach: { stopScrolling() }))
-        .contentShape(Circle())
-        .focusable(enabled)
-        .focused($focused)
-        .focusEffectDisabled()   // the face draws its own ring
-        .gesture(dragGesture)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { if enabled { typing = true } })
-        .simultaneousGesture(TapGesture(count: 1).onEnded {
-          guard enabled else { return }
-          if NSEvent.modifierFlags.contains(.option) { discrete(scale.defaultValue) } else { focused = true }
-        })
-        .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
-          discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? 10 : 1))
-          return .handled
-        }
-        .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
-          discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? -10 : -1))
-          return .handled
-        }
-        .onHover { inside in inside && enabled ? startScrolling() : stopScrolling() }
+      Button(action: {}) {
+        KnobFace(position: scale.position(shown), defaultPosition: scale.position(scale.defaultValue),
+                 bipolar: scale.taper == .bipolar, enabled: enabled, focused: focused)
+          .frame(width: size, height: size)
+          .background(KnobAnchorView(anchor: anchor, onDetach: { stopScrolling() }))
+          .contentShape(Circle())
+      }
+      .buttonStyle(LabelOnlyButtonStyle())
+      .focusable(enabled)
+      .focused($focused)
+      .focusEffectDisabled()   // the face draws its own ring
+      .simultaneousGesture(dragGesture)
+      .simultaneousGesture(TapGesture(count: 2).onEnded { if enabled { typing = true } })
+      .simultaneousGesture(TapGesture(count: 1).onEnded {
+        guard enabled else { return }
+        if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
+        if NSEvent.modifierFlags.contains(.option) { discrete(scale.defaultValue) } else { focused = true }
+      })
+      .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
+        discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? 10 : 1))
+        return .handled
+      }
+      .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
+        discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? -10 : -1))
+        return .handled
+      }
+      .onHover { inside in inside && enabled ? startScrolling() : stopScrolling() }
       if typing {
         NumericFieldView(title: title, value: shown, format: format, width: max(size + 24, 56),
                          step: { scale.stepped($0, by: $1) }, autofocus: true,
@@ -73,11 +84,13 @@ struct KnobControl: View {
           .fixedSize()
       }
     }
+    .frame(width: max(size + 24, 56))   // review 1-5 #7: the type-in's width; a readout's width never moves the knobs beside it
     .help("\(title): \(format.text(scale.lower)) – \(format.text(scale.upper)), default \(format.text(scale.defaultValue)). Drag, scroll or ↑/↓ (Shift or ⌘: fine); double-click to type; Option-click for the default.\(help.isEmpty ? "" : " " + help)")
-    .accessibilityElement(children: .ignore)
+    .accessibilityElement(children: typing ? .contain : .ignore)   // review 1-5 #10: an open type-in stays reachable
     .accessibilityLabel(title)
     .accessibilityValue(format.text(shown))
     .accessibilityAdjustableAction { direction in
+      guard enabled else { return }
       switch direction {
       case .increment: discrete(scale.stepped(shown, by: 1))
       case .decrement: discrete(scale.stepped(shown, by: -1))
@@ -91,12 +104,14 @@ struct KnobControl: View {
       if !on { stopScrolling() }
     }
     .onAppear {
+      anchor.onWheel = { e, lines, fine in wheel(e, lines: lines, fine: fine) }
       if flushToken == nil { flushToken = state.pendingDrafts.register { finishDrag() } }
     }
     .onDisappear {
       stopScrolling()
       finishDrag()   // torn down mid-drag
       held.clear()
+      anchor.onWheel = nil   // it holds this view, whose state holds the anchor
       if let token = flushToken { state.pendingDrafts.unregister(token) }
       flushToken = nil
     }
@@ -106,21 +121,21 @@ struct KnobControl: View {
     DragGesture(minimumDistance: 2)
       .onChanged { g in
         guard enabled else { return }
-        let start = dragStart ?? held.shown(snapshot: value, now: Date())
-        if dragStart == nil { dragStart = start }
-        let v = scale.dragged(from: start, dy: -g.translation.height, fine: KnobControl.fine(NSEvent.modifierFlags))
+        var d = drag ?? KnobDrag(from: held.shown(snapshot: value, now: Date()))
+        let v = d.moved(dy: -g.translation.height, fine: KnobControl.fine(NSEvent.modifierFlags), scale: scale)
+        drag = d
         held.hold(v)
         if let s = coalescer.change(v, now: Date()) {
           send(s)
         } else {
           DispatchQueue.main.asyncAfter(deadline: .now() + coalescer.interval) {
-            if let p = coalescer.tick(now: Date()) { send(p) }
+            if let p = coalescer.tick(now: Date()) { live.send(p) }
           }
         }
       }
       .onEnded { _ in
-        guard let v = held.value, dragStart != nil else { return }
-        dragStart = nil
+        guard let v = held.value, drag != nil else { return }
+        drag = nil
         release(v)
         if let s = coalescer.end(v) { send(s) }
       }
@@ -133,8 +148,8 @@ struct KnobControl: View {
   /// scheduled at the timeout, so a refused edit or a snapshot that does not move gives way on time (fable round 1 #8).
   private func release(_ v: Double) {
     held.release(v, now: Date())
-    DispatchQueue.main.asyncAfter(deadline: .now() + HeldValue.timeout + 0.05) {
-      if held.settled(snapshot: value, now: Date()) { held.clear() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + HeldValue.timeout + 0.05) { [live] in
+      if held.settled(snapshot: live.value, now: Date()) { held.clear() }
     }
   }
 
@@ -143,33 +158,47 @@ struct KnobControl: View {
   /// tick finds nothing held back (Codex plan round 1 #12).
   private func finishDrag() {
     guard held.dragging, let v = held.value else { return }
-    dragStart = nil
+    drag = nil
     release(v)
-    if let last = coalescer.end(v) { send(last) }
+    if let last = coalescer.end(v) { live.send(last) }
   }
 
   /// A key, a scroll, a reset, a typed value or an accessibility step: one edit, sent at once.
   private func discrete(_ v: Double) {
     release(v)
-    send(v)
+    live.send(v)
   }
 
   /// The scroll wheel over the knob: SwiftUI on macOS has no scroll-wheel event for a plain view, so a local monitor
   /// lives while the pointer is over the knob and takes the wheel's events from the page's ScrollView meanwhile. It
   /// takes only an event in the knob's own window over the knob itself (`KnobAnchor`; any other passes on untouched: an
-  /// overlapping window, the host's included, keeps its scrolling), and goes when the pointer leaves, the knob is
-  /// disabled, leaves its window or disappears (Codex plan round 1 #11). Small deltas add up (`ScrollTravel`).
+  /// overlapping window, the host's included, keeps its scrolling), and of those only what `KnobWheel` gives the knob
+  /// (a page scroll that carried the knob under the pointer stays the page's); it goes when the pointer leaves, the knob
+  /// is disabled, leaves its window or disappears (Codex plan round 1 #11). Small deltas add up (`ScrollTravel`).
   private func startScrolling() {
     guard scrollMonitor == nil else { return }
     travel.reset()
-    scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
-      guard anchor.contains(e) else { return e }
-      guard e.momentumPhase.isEmpty else { return nil }   // a flick's coasting: taken from the page, not turned (fable #9)
-      let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 10 : e.scrollingDeltaY
-      guard dy != 0 else { return nil }
-      let from = held.shown(snapshot: value, now: Date())
-      if let v = travel.scroll(from, lines: dy, fine: KnobControl.fine(e.modifierFlags), scale: scale) { discrete(v) }
-      return nil
+    wheelGate = KnobWheel(hoverAt: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+    scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [anchor] e in
+      guard anchor.contains(e), let wheel = anchor.onWheel else { return e }
+      let lines = KnobWheel.lines(deltaX: e.scrollingDeltaX, deltaY: e.scrollingDeltaY, precise: e.hasPreciseScrollingDeltas,
+                                  inverted: e.isDirectionInvertedFromDevice)
+      return wheel(KnobWheel.Event(e), lines, KnobControl.fine(e.modifierFlags)) ? nil : e
+    }
+  }
+
+  /// One wheel event over the face, `lines` up; true: taken from the page. The monitor that calls it was made when the
+  /// pointer arrived, so what it reads of the knob comes from `live` (fix A, Codex gate 1 #1: a value kept from then
+  /// repeated the first step after every snapshot).
+  private func wheel(_ e: KnobWheel.Event, lines: Double, fine: Bool) -> Bool {
+    guard live.enabled, let scale = live.scale else { return false }
+    switch wheelGate.take(e) {
+    case .pass: return false
+    case .swallow: return true
+    case .turn:
+      let from = held.shown(snapshot: live.value, now: Date())
+      if lines != 0, let v = travel.scroll(from, lines: lines, fine: fine, scale: scale) { discrete(v) }
+      return true
     }
   }
 
@@ -179,10 +208,51 @@ struct KnobControl: View {
   }
 }
 
+/// A knob's inputs as of its last render (fix A, Codex gate 1 #1, review 1-5 #1). A closure made earlier (the scroll
+/// monitor, made when the pointer arrived; the timers; the close flush) keeps the view value it was made from, so it
+/// reads the value, the scale, `send` (its edit origin) and whether the knob is enabled here, as the close flush reads
+/// `CurrentReadout`. Main thread only.
+final class KnobLive {
+  var value = 0.0
+  var scale: KnobScale?
+  var send: (Double) -> Void = { _ in }
+  var enabled = false
+}
+
+/// A button drawn as its label alone (no pressed dimming): the button only makes a custom view a control, so the click
+/// that activates a window that is not key reaches its gestures (the knob's face; review 1-5 #2).
+struct LabelOnlyButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+extension KnobWheel.Event {
+  /// A scroll-wheel event's phase, coasting, pointer (screen points) and time.
+  init(_ e: NSEvent) {
+    let phase: KnobWheel.Phase
+    if e.phase.contains(.mayBegin) {
+      phase = .mayBegin
+    } else if e.phase.contains(.began) {
+      phase = .began
+    } else if e.phase.contains(.changed) || e.phase.contains(.stationary) {
+      phase = .changed
+    } else if e.phase.contains(.ended) || e.phase.contains(.cancelled) {
+      phase = .ended
+    } else {
+      phase = .none
+    }
+    self.init(phase: phase, momentum: !e.momentumPhase.isEmpty,
+              location: e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? NSEvent.mouseLocation,
+              time: e.timestamp)
+  }
+}
+
 /// The knob face's own NSView (Codex plan round 1 #11), so the scroll monitor can tell an event over this knob in its
 /// window from any other. Main thread only.
 final class KnobAnchor {
   weak var view: NSView?
+  /// The knob's handling of one wheel event over its face (its travel in lines, fine); true: taken from the page.
+  /// Set while the knob is mounted (the layout harness calls it directly: it cannot hover offscreen).
+  var onWheel: ((KnobWheel.Event, Double, Bool) -> Bool)?
 
   /// `e` happened in the knob's window, over the knob.
   func contains(_ e: NSEvent) -> Bool {
@@ -197,25 +267,29 @@ private struct KnobAnchorView: NSViewRepresentable {
   let anchor: KnobAnchor
   let onDetach: () -> Void
 
-  func makeNSView(context: Context) -> AnchorView {
-    let v = AnchorView()
+  func makeNSView(context: Context) -> KnobAnchorNSView {
+    let v = KnobAnchorNSView()
     v.onDetach = onDetach
+    v.anchor = anchor
     anchor.view = v
     return v
   }
 
-  func updateNSView(_ v: AnchorView, context: Context) {
+  func updateNSView(_ v: KnobAnchorNSView, context: Context) {
     v.onDetach = onDetach
+    v.anchor = anchor
     anchor.view = v
   }
+}
 
-  final class AnchorView: NSView {
-    var onDetach: (() -> Void)?
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if window == nil { onDetach?() }
-    }
+/// The knob face's NSView (`KnobAnchorView`); the layout harness finds a knob's frame and its anchor through it.
+final class KnobAnchorNSView: NSView {
+  var onDetach: (() -> Void)?
+  var anchor: KnobAnchor?
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { onDetach?() }
   }
 }
 

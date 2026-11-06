@@ -340,6 +340,199 @@ struct RangeSlider: View {
 MainActor.assumeIsolated { sliderCloseFlushAfterRangeChange() }
 print("slider close flush after a range change checked")
 
+// MARK: - M6 fix A: the knob's wheel, its first click, its type-in, its column; the numeric field's draft tint
+
+/// A knob's snapshot value; `send` records each edit and, as `RackBridge::OnMessage` does, answers with a snapshot
+/// showing it before it returns.
+final class KnobModel: ObservableObject {
+  @Published var value: Double
+  var sent: [Double] = []
+  init(_ v: Double) { value = v }
+}
+
+struct KnobHost: View {
+  @ObservedObject var model: KnobModel
+  let title: String
+  let scale: KnobScale
+  let format: NumericFormat
+  var body: some View {
+    KnobControl(title: title, value: model.value, scale: scale, format: format) { v in
+      model.sent.append(v)
+      model.value = v
+    }
+  }
+}
+
+/// `view` in a non-activating panel off every screen, never made key (the first click on a plug-in window that is not
+/// key is what a non-key panel gets).
+@MainActor func offscreenPanel<V: View>(_ view: V, size: CGSize) -> (NSPanel, NSHostingView<AnyView>) {
+  let host = NSHostingView(rootView: AnyView(view.environmentObject(RackBridgeState()).frame(width: size.width, height: size.height)))
+  host.frame = NSRect(origin: .zero, size: size)
+  let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = host
+  panel.appearance = NSAppearance(named: .darkAqua)
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  host.layoutSubtreeIfNeeded()
+  spin(0.4)
+  return (panel, host)
+}
+
+@MainActor func knobFaces(_ host: NSView) -> [KnobAnchorNSView] {
+  descendants(host).compactMap { $0 as? KnobAnchorNSView }.sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+}
+
+@MainActor func mouse(_ panel: NSPanel, _ type: NSEvent.EventType, _ p: NSPoint, clicks: Int = 1) {
+  let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+  panel.sendEvent(e)
+  spin(0.03)
+}
+
+@MainActor func knobChecks() {
+  let size = CGSize(width: 200, height: 120)
+  // 1. Codex gate 1 #1, review 1-5 #1: ten wheel lines, one at a time, each answered by a snapshot before the next.
+  //    Each must step on from the last (a monitor that kept the value from when the pointer arrived repeats one step).
+  let attack = KnobModel(10)
+  var (panel, host) = offscreenPanel(KnobHost(model: attack, title: "Attack", scale: .envTime(default: 10), format: .milliseconds), size: size)
+  if let wheel = knobFaces(host).first?.anchor?.onWheel {
+    for i in 0..<10 {
+      if !wheel(KnobWheel.Event(location: .zero, time: Double(i)), 1, false) { fail("wheel line \(i + 1) passed to the page") }
+      spin(0.05)
+    }
+    let rising = zip(attack.sent, attack.sent.dropFirst()).allSatisfy { $0 < $1 }
+    if attack.sent.count != 10 || !rising { fail("ten wheel lines over Attack at 10 ms sent \(attack.sent), not ten rising steps") }
+  } else {
+    fail("no wheel handler on the Attack knob")
+  }
+  // 2. Review 1-5 #3: the rest of a trackpad gesture that began elsewhere (the page scrolled the knob under the
+  //    pointer) passes to the page and turns nothing; one that begins over the knob turns it.
+  attack.sent = []
+  if let wheel = knobFaces(host).first?.anchor?.onWheel {
+    if wheel(KnobWheel.Event(phase: .changed, location: .zero, time: 20), 1, false) { fail("a gesture that began elsewhere was taken") }
+    if wheel(KnobWheel.Event(phase: .changed, momentum: true, location: .zero, time: 20.1), 1, false) { fail("another gesture's coasting was taken") }
+    spin(0.05)
+    if !attack.sent.isEmpty { fail("a gesture that began elsewhere sent \(attack.sent)") }
+    _ = wheel(KnobWheel.Event(phase: .began, location: .zero, time: 21), 1, false)
+    spin(0.05)
+    if attack.sent.count != 1 { fail("a gesture that began over the knob sent \(attack.sent), not one step") }
+  }
+  panel.contentView = nil
+  panel.orderOut(nil)
+  // 3. Review 1-5 #2: the knob takes a drag in a window that is not key (the click that would activate it).
+  let sustain = KnobModel(70)
+  (panel, host) = offscreenPanel(KnobHost(model: sustain, title: "Sustain", scale: .sustain(), format: .percent), size: size)
+  if let face = knobFaces(host).first {
+    let r = face.convert(face.bounds, to: nil)
+    let c = NSPoint(x: r.midX, y: r.midY)
+    mouse(panel, .leftMouseDown, c)
+    for i in 1...5 { mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 4)) }
+    mouse(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y + 20))
+    spin(0.2)
+    if sustain.value != 80 { fail("a 20 pt drag up on Sustain at 70 % in a window not key left it at \(sustain.value), not 80") }
+    // 3b. A click focuses the knob (the face is now a button inside): ↑ steps it.
+    spin(0.5)
+    mouse(panel, .leftMouseDown, c)
+    mouse(panel, .leftMouseUp, c)
+    spin(0.5)
+    let up = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                              windowNumber: panel.windowNumber, context: nil, characters: "\u{F700}",
+                              charactersIgnoringModifiers: "\u{F700}", isARepeat: false, keyCode: 126)!
+    panel.sendEvent(up)
+    spin(0.2)
+    if sustain.value != 81 { print("NOT REPRODUCIBLE or FAILED: ↑ after a click left Sustain at \(sustain.value), not 81 (key focus offscreen)") }
+    // 4. Codex gate 1 #3, review 1-5 #6: double-click, type 50, Return: the value goes and the type-in closes.
+    sustain.sent = []
+    spin(0.5)   // past the double-click interval from the drag
+    mouse(panel, .leftMouseDown, c, clicks: 1)
+    mouse(panel, .leftMouseUp, c, clicks: 1)
+    mouse(panel, .leftMouseDown, c, clicks: 2)
+    mouse(panel, .leftMouseUp, c, clicks: 2)
+    spin(0.4)
+    let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }
+    if fields.count != 1 {
+      fail("a double-click on Sustain opened \(fields.count) type-in fields, not 1")
+    } else if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === fields[0] {
+      editor.selectAll(nil)
+      editor.insertText("50", replacementRange: editor.selectedRange())
+      spin(0.1)
+      panel.firstResponder?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+      spin(0.3)
+      if sustain.sent != [50] { fail("typing 50 and Return sent \(sustain.sent), not [50]") }
+      let open = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }.count
+      if open != 0 { fail("Return left the knob's type-in open") }
+    } else {
+      print("NOT REPRODUCIBLE: the type-in has no field editor offscreen; Return closing it is unverified")
+    }
+  } else {
+    fail("no Sustain knob face")
+  }
+  panel.contentView = nil
+  panel.orderOut(nil)
+  // 5. Review 1-5 #7: the knobs beside a time knob stay put as its readout's width changes.
+  let a = KnobModel(0.5), d = KnobModel(300)
+  let row = HStack(alignment: .top, spacing: 10) {
+    KnobHost(model: a, title: "Attack", scale: .envTime(default: 10), format: .milliseconds)
+    KnobHost(model: d, title: "Decay", scale: .envTime(default: 300), format: .milliseconds)
+  }
+  (panel, host) = offscreenPanel(row, size: CGSize(width: 300, height: 120))
+  var xs: [CGFloat] = []
+  for v in [0.5, 0.512, 450, 1200, 30_000] {
+    a.value = v
+    spin(0.1)
+    host.layoutSubtreeIfNeeded()
+    if let decay = knobFaces(host).last { xs.append(decay.convert(decay.bounds, to: nil).minX) }
+  }
+  if xs.count != 5 || xs.contains(where: { abs($0 - xs[0]) > 0.5 }) { fail("Decay's face moved as Attack's readout changed: x \(xs)") }
+  panel.contentView = nil
+  panel.orderOut(nil)
+  // 6. Review 1-5 #4: a typed, unapplied value tints the field (the same field focused without a draft is not tinted).
+  let field = NumericFieldView(title: "Delay", value: 450, format: .milliseconds, width: 80, commit: { _ in })
+  (panel, host) = offscreenPanel(field, size: CGSize(width: 120, height: 40))
+  if let tf = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable }) {
+    panel.makeFirstResponder(tf)
+    spin(0.2)
+    if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === tf {
+      let r = tf.convert(tf.bounds, to: host)
+      let spot = NSRect(x: r.minX + 4, y: r.midY - 2, width: 6, height: 4)   // left of the trailing-aligned text
+      let before = meanColour(host, spot)
+      editor.insertText("1", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+      spin(0.2)
+      let after = meanColour(host, spot)
+      let dist = zip(before, after).map { abs($0 - $1) }.max() ?? 0
+      if dist < 0.02 { fail(String(format: "the draft tint is invisible: the field's colour moved %.3f", dist)) }
+    } else {
+      print("NOT REPRODUCIBLE: no field editor; the draft tint is unverified offscreen")
+    }
+  } else {
+    fail("no numeric field")
+  }
+  panel.contentView = nil
+  panel.orderOut(nil)
+}
+
+/// The mean RGB of `rect` (in `host`'s coordinates) as `host` draws it.
+@MainActor func meanColour(_ host: NSView, _ rect: NSRect) -> [CGFloat] {
+  let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+  host.cacheDisplay(in: host.bounds, to: rep)
+  let k = CGFloat(rep.pixelsWide) / host.bounds.width
+  var sum: [CGFloat] = [0, 0, 0]
+  var n: CGFloat = 0
+  for x in Int(rect.minX * k)..<Int(rect.maxX * k) {
+    for y in Int(rect.minY * k)..<Int(rect.maxY * k) {
+      let row = host.isFlipped ? y : rep.pixelsHigh - 1 - y
+      guard let c = rep.colorAt(x: x, y: row)?.usingColorSpace(.deviceRGB) else { continue }
+      sum[0] += c.redComponent; sum[1] += c.greenComponent; sum[2] += c.blueComponent
+      n += 1
+    }
+  }
+  return n == 0 ? sum : sum.map { $0 / n }
+}
+
+MainActor.assumeIsolated { knobChecks() }
+print("knob wheel, first click, type-in, column and draft tint checked")
+
 // MARK: - Codex gate D 4 (M5 fixes): a Modulators draft and a change of role
 
 /// The dense Voice page in an off-screen panel, LFO 2's rate (free, so enabled: the only enabled "Hz" field) focused

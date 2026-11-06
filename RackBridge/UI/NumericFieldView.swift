@@ -3,7 +3,7 @@ import SwiftUI
 /// M6 (review D1): the editor's one numeric field. A value's readout with its unit (`NumericFormat`); type a value, with
 /// or without a unit, and press Return (leaving the field and the editor closing apply it too; text that is not a number
 /// restores the value); ↑ / ↓ step it when `step` is given (Shift: ten steps; held, they repeat; a step while typing steps
-/// from the typed value); Escape drops the typed text. Text typed and not applied yet shows on a tinted background, not
+/// from the typed value); Escape drops the typed text. Text typed and not applied yet shows under an accent tint, not
 /// orange (review B3: orange is for warnings). An optional caption sits above the field. The close flush applies a typed
 /// value before the plug-in drops the editor's delegate (`PendingDrafts`).
 struct NumericFieldView: View {
@@ -19,7 +19,7 @@ struct NumericFieldView: View {
   /// Focus the field when it appears (a knob's type-in).
   var autofocus = false
   let commit: (Double) -> Void
-  /// The field lost focus or Escape was pressed (a knob's type-in closes).
+  /// Return applied the value, the field lost focus or Escape was pressed (a knob's type-in closes).
   var onEnd: (() -> Void)? = nil
 
   @State private var draft: String?
@@ -39,9 +39,13 @@ struct NumericFieldView: View {
         .monospacedDigit()
         .multilineTextAlignment(.trailing)
         .frame(width: width)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(draft == nil ? 0 : 0.18)))
+        .overlay(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(draft == nil ? 0 : 0.18))
+          .allowsHitTesting(false))   // fix A, review 1-5 #4: over the field (a rounded-border field paints its own fill)
         .focused($focused)
-        .onSubmit { apply() }
+        .onSubmit {
+          apply()
+          onEnd?()   // fix A, Codex gate 1 #3: Return closes a knob's type-in
+        }
         .onExitCommand {
           draft = nil
           onEnd?()

@@ -6,7 +6,9 @@ import Foundation
 /// the rest linearly; a bipolar knob (curve, a route's depth and offset) has a detent at its centre for a drag (keys and
 /// the wheel step through it).
 enum KnobTaper: Equatable {
-  case linear, log, bipolar
+  /// `bipolarFine` (round 3, a route's pitch depth): cubic about the centre, so small values (a vibrato) take a usable
+  /// share of the travel; the detent as `bipolar`.
+  case linear, log, bipolar, bipolarFine
 }
 
 struct KnobScale: Equatable {
@@ -16,19 +18,28 @@ struct KnobScale: Equatable {
   let taper: KnobTaper
   /// A linear or bipolar knob's smallest change (0: continuous); a log knob keeps three significant digits.
   let resolution: Double
+  /// What a typed value may reach (round 3: a route's depth past its ring, up to the amount's clamp); the range by default.
+  let typedLower: Double
+  let typedUpper: Double
 
   /// Points of vertical drag for the whole range.
   static let travel = 200.0
   /// Bipolar: within this much of the travel from the centre a drag reads the centre.
   static let detent = 0.02
 
-  init(_ range: ClosedRange<Double>, default d: Double, taper: KnobTaper = .linear, resolution: Double = 0) {
+  init(_ range: ClosedRange<Double>, default d: Double, taper: KnobTaper = .linear, resolution: Double = 0,
+       typed: ClosedRange<Double>? = nil) {
     lower = range.lowerBound
     upper = range.upperBound
     self.taper = taper
     self.resolution = resolution
     defaultValue = min(max(d, range.lowerBound), range.upperBound)
+    typedLower = min(typed?.lowerBound ?? lower, lower)
+    typedUpper = max(typed?.upperBound ?? upper, upper)
   }
+
+  /// Drawn from the top (a bipolar or fine bipolar knob).
+  var isBipolar: Bool { taper == .bipolar || taper == .bipolarFine }
 
   /// Envelope attack, decay and release: 0.5 ms … 30 s, log (modulators.h kEnvMinMs, kEnvMaxMs).
   static func envTime(default d: Double) -> KnobScale { KnobScale(0.5...30_000, default: d, taper: .log) }
@@ -38,23 +49,33 @@ struct KnobScale: Equatable {
   static func width(default d: Double = 50) -> KnobScale { KnobScale(5...95, default: d, resolution: 1) }
   static func sustain(default d: Double = 70) -> KnobScale { KnobScale(0...100, default: d, resolution: 1) }
   static let curve = KnobScale(-1...1, default: 0, taper: .bipolar, resolution: 0.01)
-  /// A bipolar knob over ±`limit` (a route's depth or offset in its destination's unit), detent at 0.
-  static func bipolar(limit: Double, resolution: Double, default d: Double = 0) -> KnobScale {
-    KnobScale(-limit...limit, default: d, taper: .bipolar, resolution: resolution)
+  /// A bipolar knob over ±`limit` (a route's depth or offset in its destination's unit), detent at 0; `typedLimit`: what
+  /// the type-in reaches (the ring's limit when nil); `taper` `.bipolarFine` for a pitch depth.
+  static func bipolar(limit: Double, resolution: Double, default d: Double = 0, typedLimit: Double? = nil,
+                      taper: KnobTaper = .bipolar) -> KnobScale {
+    KnobScale(-limit...limit, default: d, taper: taper, resolution: resolution,
+              typed: typedLimit.map { -$0...$0 })
   }
 
   func clamped(_ v: Double) -> Double { v.isFinite ? min(max(v, lower), upper) : defaultValue }
 
   /// The value as it is sent and shown: clamped, three significant digits (log) or on the resolution (linear, bipolar).
-  func rounded(_ v: Double) -> Double {
-    let c = clamped(v)
+  func rounded(_ v: Double) -> Double { onResolution(clamped(v), clamp: clamped) }
+
+  /// A typed value: clamped to what the type-in reaches (`typedLower`…`typedUpper`), on the resolution.
+  func typed(_ v: Double) -> Double {
+    let clamp = { (x: Double) in x.isFinite ? min(max(x, typedLower), typedUpper) : defaultValue }
+    return onResolution(clamp(v), clamp: clamp)
+  }
+
+  private func onResolution(_ c: Double, clamp: (Double) -> Double) -> Double {
     switch taper {
-    case .log: return clamped(NumericFormat.significant(c))
-    case .linear, .bipolar:
+    case .log: return clamp(NumericFormat.significant(c))
+    case .linear, .bipolar, .bipolarFine:
       guard resolution > 0 else { return c }
       // On multiples of the resolution from 0; a fractional one by its inverse, so 0.1 comes out as 0.1.
       let k = (1 / resolution).rounded()
-      return clamped(resolution < 1 ? (c * k).rounded() / k : (c / resolution).rounded() * resolution)
+      return clamp(resolution < 1 ? (c * k).rounded() / k : (c / resolution).rounded() * resolution)
     }
   }
 
@@ -65,6 +86,9 @@ struct KnobScale: Equatable {
     switch taper {
     case .log: return log(c / lower) / log(upper / lower)
     case .linear, .bipolar: return (c - lower) / (upper - lower)
+    case .bipolarFine:
+      let half = (upper - lower) / 2, centre = (lower + upper) / 2
+      return 0.5 + 0.5 * cbrt((c - centre) / half)
     }
   }
 
@@ -78,18 +102,34 @@ struct KnobScale: Equatable {
     case .bipolar:
       let centre = (lower + upper) / 2
       return detent && abs(x - 0.5) <= KnobScale.detent ? centre : lower + x * (upper - lower)
+    case .bipolarFine:
+      let centre = (lower + upper) / 2, u = 2 * x - 1
+      return detent && abs(x - 0.5) <= KnobScale.detent ? centre : centre + (upper - lower) / 2 * u * u * u
     }
   }
 
   /// A drag from the value it started at, `dy` points upwards (negative: down), rounded.
   func dragged(from start: Double, dy: Double, fine: Bool) -> Double {
-    rounded(value(atPosition: position(start) + dy / KnobScale.travel * (fine ? 0.1 : 1)))
+    let scale = fine ? 0.1 : 1
+    let from = typed(start)
+    if from > upper || from < lower {
+      // Round 5 (fable round 2 #4): from past the ring (a typed or saved depth), the ring's span per travel from the value
+      // itself, then on the ring's taper once the drag has come inside it: never a jump to the ring's end.
+      let perPoint = (upper - lower) / KnobScale.travel * scale
+      let linear = from + dy * perPoint
+      let edge = from > upper ? upper : lower
+      if (from > upper && linear >= upper) || (from < lower && linear <= lower) { return typed(linear) }
+      let rest = dy - (edge - from) / perPoint
+      return rounded(value(atPosition: position(edge) + rest / KnobScale.travel * scale))
+    }
+    return rounded(value(atPosition: position(start) + dy / KnobScale.travel * scale))
   }
 
   /// `n` hundredths of the travel (an arrow key, an accessibility step; Shift on a key is ten), rounded. A step always
   /// moves a value that is not at the end of its range, even where rounding would hold it, and steps through a bipolar
   /// knob's centre (no detent: successive steps never fall back to it, Codex plan round 1 #10).
   func stepped(_ v: Double, by n: Int) -> Double {
+    if let o = beyondRing(typed(v), by: Double(n) / 100) { return o }
     let from = rounded(v)
     var to = rounded(value(atPosition: position(from) + Double(n) / 100, detent: false))
     if to == from, n != 0, taper != .log, resolution > 0 { to = rounded(from + Double(n.signum()) * resolution) }
@@ -99,7 +139,16 @@ struct KnobScale: Equatable {
   /// `lines` scroll-wheel lines upwards (a trackpad's points / 10), a hundredth of the travel each (Shift: a thousandth),
   /// through a bipolar knob's centre (no detent).
   func scrolled(_ v: Double, lines: Double, fine: Bool) -> Double {
-    rounded(value(atPosition: position(v) + lines / 100 * (fine ? 0.1 : 1), detent: false))
+    if let o = beyondRing(typed(v), by: lines / 100 * (fine ? 0.1 : 1)) { return o }
+    return rounded(value(atPosition: position(v) + lines / 100 * (fine ? 0.1 : 1), detent: false))
+  }
+
+  /// A value past the ring (a typed or saved one: a route's depth up to the amount's clamp) steps from itself, in its own
+  /// direction, by `fraction` of the ring's span, within what the type-in reaches; nil inside the ring (Codex plan round
+  /// 3 #3: ↑ on a 60 st depth must not jump to the ring's 24 st).
+  private func beyondRing(_ from: Double, by fraction: Double) -> Double? {
+    guard from > upper || from < lower else { return nil }
+    return typed(from + fraction * (upper - lower))
   }
 }
 
@@ -113,13 +162,18 @@ struct ScrollTravel: Equatable {
   /// the range they are dropped, so the travel never piles up past it).
   mutating func scroll(_ v: Double, lines: Double, fine: Bool, scale: KnobScale) -> Double? {
     let total = carry + lines
-    let from = scale.rounded(v)
+    let from = scale.typed(v)   // a value past the ring stays itself (Codex plan round 3 #3)
     let to = scale.scrolled(from, lines: total, fine: fine)
     guard to == from else {
       carry = 0
       return to
     }
-    carry = (from >= scale.upper && total > 0) || (from <= scale.lower && total < 0) ? 0 : total
+    // The travel is dropped only at an end it cannot pass: the ring's, or, for a value past the ring, the type-in's limit
+    // (Codex plan round 4 #1: small outward deltas past the ring add up).
+    let outside = from > scale.upper || from < scale.lower
+    let top = outside ? scale.typedUpper : scale.upper
+    let bottom = outside ? scale.typedLower : scale.lower
+    carry = (from >= top && total > 0) || (from <= bottom && total < 0) ? 0 : total
     return nil
   }
 

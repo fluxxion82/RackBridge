@@ -80,6 +80,106 @@ struct RouteUnit: Equatable {
   }
 }
 
+/// M6 (design §8.2, review A4): a route's amount shown and edited as a depth in its destination's unit; the stored
+/// amount is unchanged. depth = amount × the source's peak × the destination's unit per volt: the peak is 5 V for a bipolar
+/// LFO and 10 V for a unipolar LFO, an envelope or an ES-8 input; the unit per volt is the router's (routes.h `routeUnit`):
+/// calibrated pitch 12 st, raw pitch, Aux and Mixer 1 V, fine 100 ct, a CV level 10 %. A bipolar source swings both ways
+/// ("±1.20 st"; "∓1.20 st" inverted), a unipolar one from 0 to the depth ("+1.20 st", "−1.20 st").
+struct RouteDepth: Equatable {
+  let unit: RouteUnit
+  let dest: String
+  let mode: String
+  /// The source's peak in volts.
+  let peak: Double
+  /// A bipolar LFO.
+  let bipolar: Bool
+  let unitPerVolt: Double
+  /// The unit's step: 0.01 st, 1 ct, 0.01 V, 0.1 %; `decimals` to show it.
+  let resolution: Double
+  let decimals: Int
+
+  init(dest: String, mode: String, source: Int, _ s: Snapshot) {
+    unit = RouteUnit.of(dest: dest, mode: mode)
+    self.dest = dest
+    self.mode = mode
+    let lfo = RouteSourceId.lfo(source).map { RouteText.modulators(s).lfo[$0 - 1] }
+    bipolar = lfo.map { $0.polarity != "unipolar" } ?? false
+    peak = bipolar ? 5 : 10
+    unitPerVolt = RouteDepth.unitPerVolt(dest: dest, mode: mode)
+    switch unit.symbol {
+    case "ct": (resolution, decimals) = (1, 0)
+    case "%": (resolution, decimals) = (0.1, 1)
+    default: (resolution, decimals) = (0.01, 2)
+    }
+  }
+
+  init(_ r: RouteSettings, _ s: Snapshot) { self.init(dest: r.dest, mode: r.mode, source: r.sourceId, s) }
+
+  /// The router's unit per volt of a destination (routes.h routeUnit).
+  static func unitPerVolt(dest: String, mode: String) -> Double {
+    switch dest {
+    case "pitch": return mode == "raw" ? 1 : 12
+    case "fine": return 100
+    case "cvLevel": return 10
+    default: return 1
+    }
+  }
+
+  /// The depth of amount ±2 (the plug-in's limit): what the type-in reaches.
+  var typedLimit: Double { RouteLimits.maxAmount * peak * unitPerVolt }
+
+  /// The depth knob's ring (round 3, planner direction 1; fable round 1 #1): a musical range per destination, whatever
+  /// the source: calibrated pitch ±24 st, raw pitch ±2.4 V, fine ±200 ct, Aux and a Mixer output ±10 V, a CV level
+  /// ±100 %. A stored depth beyond it draws the knob pinned, with the true readout.
+  var knobLimit: Double {
+    switch dest {
+    case "pitch": return mode == "raw" ? 2.4 : 24
+    case "fine": return 200
+    case "cvLevel": return 100
+    default: return 10
+    }
+  }
+
+  /// Pitch depths turn on the fine taper (a vibrato of ±0.5 … 2 st would be under a tenth of a linear ring's travel).
+  var fineTaper: Bool { dest == "pitch" || dest == "fine" }
+
+  /// The depth of `amount`, on the unit's step (so a value sent reads back exactly).
+  func depth(amount: Double) -> Double {
+    let d = RouteUnit.clampedAmount(amount) * peak * unitPerVolt
+    return (d / resolution).rounded() * resolution
+  }
+
+  /// The amount a depth stores: depth / (peak × unit per volt), within ±2.
+  func amount(depth: Double) -> Double { RouteUnit.clampedAmount(depth / (peak * unitPerVolt)) }
+
+  /// The depth knob: bipolar over ±`knobLimit` (fine for pitch), a detent at 0, the unit's step; typed up to ±`typedLimit`.
+  var scale: KnobScale {
+    .bipolar(limit: knobLimit, resolution: resolution, typedLimit: typedLimit, taper: fineTaper ? .bipolarFine : .bipolar)
+  }
+  /// The offset knob: bipolar over ± the unit's maximum offset.
+  var offsetScale: KnobScale { .bipolar(limit: unit.maxOffset, resolution: resolution) }
+  var offsetFormat: NumericFormat { .signed(unit: unit.symbol, decimals: decimals) }
+
+  /// The depth's readout and what a user types: "±1.20 st" (or "∓" inverted) for a bipolar source, else signed; typed with
+  /// or without the unit, "±" and "∓" read as + and −.
+  var format: NumericFormat {
+    let signed = NumericFormat.signed(unit: unit.symbol, decimals: decimals)
+    let decimals = decimals, symbol = unit.symbol, bipolar = bipolar
+    return NumericFormat(units: signed.units, text: { v in
+      let k = pow(10, Double(decimals))
+      let r = (v * k).rounded() / k
+      if r == 0 { return String(format: "%.*f %@", decimals, 0.0, symbol) }
+      let sign = bipolar ? (r > 0 ? "±" : "∓") : (r > 0 ? "+" : "\u{2212}")
+      return sign + String(format: "%.*f %@", NumericFormat.shownDecimals(r, decimals), abs(r), symbol)
+    }, special: { t in
+      for (prefix, sign) in [("±", 1.0), ("∓", -1.0)] where t.hasPrefix(prefix) {
+        return signed.parse(String(t.dropFirst())).map { sign * $0 }
+      }
+      return nil
+    })
+  }
+}
+
 /// A destination a route can name: its id (`dest` and `index`, as the plug-in reads them) and its title.
 struct RouteDestination: Equatable, Hashable, Identifiable {
   let dest: String
@@ -106,6 +206,20 @@ enum RouteText {
     if let n = RouteSourceId.lfo(input) { return "LFO \(n)" }
     if let n = RouteSourceId.env(input) { return "Env \(n)" }
     return "In \(input)"
+  }
+
+  /// M6 (review A2, design §8.3): a source's one-line summary for the route rows and Add route's menu: "In 1 · +1.25 V"
+  /// (its volts while delivered, else "not read"), "LFO 1 · Sine 2.00 Hz", "Env 1 · Gate"; "?" for a source this editor
+  /// does not know.
+  static func sourceSummary(_ id: Int, _ s: Snapshot) -> String {
+    let mod = modulators(s)
+    if (1...RouteLimits.inputs).contains(id) {
+      let m = s.inputs.meters.indices.contains(id - 1) ? s.inputs.meters[id - 1] : InputMeterStatus()
+      return "In \(id) · " + (m.delivered ? CvVolts.text(m.volts) : "not read")
+    }
+    if let n = RouteSourceId.lfo(id) { return "LFO \(n) · " + ModulatorsSection.summary(mod.lfo[n - 1]) }
+    if let n = RouteSourceId.env(id) { return "Env \(n) · " + Choices.title(of: mod.env[n - 1].trigger, in: ModulatorChoices.triggers) }
+    return "?"
   }
 
   /// M5: any source by its number: an input as `source(_:channels:deviceName:)`, a generator "LFO 1" … "Env 2", "?"
@@ -192,9 +306,18 @@ struct RouteRow: Equatable, Identifiable {
   let clip: Bool
   /// Why the route adds nothing right now, if the snapshot shows it; nil otherwise.
   let note: String?
+  /// M6: the depth and offset in the destination's unit (design §8.2).
+  let depth: RouteDepth
+  /// M6: the source's summary on the source menu (design §8.3): "LFO 1 · Sine 2.00 Hz".
+  let sourceSummary: String
+  /// M6: the modulator row the source is ("lfo1" … "env2"; nil for an input): the row's arrow opens it (design §8.3).
+  let sourceRow: String?
 
   init(_ r: RouteSettings, _ s: Snapshot) {
     route = r
+    depth = RouteDepth(r, s)
+    sourceSummary = RouteText.sourceSummary(r.sourceId, s)
+    sourceRow = RouteSourceId.lfo(r.sourceId).map { "lfo\($0)" } ?? RouteSourceId.env(r.sourceId).map { "env\($0)" }
     source = RouteText.sourceTitle(r.sourceId, s)
     destination = RouteText.destination(dest: r.dest, index: r.index)
     unit = RouteUnit.of(dest: r.dest, mode: r.mode)
@@ -259,6 +382,10 @@ struct ModSection: Equatable {
   let addCaption: String?
   /// The inputs' state as it bears on the routes; nil while they are read.
   let inputsLine: PanelLine?
+  /// M6 (review E): the count beside Add route, "6 of 8".
+  let countText: String
+  /// M6 (review A8): the section's name.
+  static let title = "Routes"
 
   init(_ s: Snapshot) {
     let routes = RouteText.routes(s)
@@ -266,12 +393,13 @@ struct ModSection: Equatable {
     destinations = RouteText.destinations(s)
     sources = ModSection.sources(s)
     disabledSources = ModSection.disabledSources(s)
+    countText = "\(routes.count) of \(RouteLimits.perInstance)"
     if s.instanceId == 0 {
       canAdd = false
       addCaption = "no instance slot"
     } else if routes.count >= RouteLimits.perInstance {
       canAdd = false
-      addCaption = "at most \(RouteLimits.perInstance) routes"
+      addCaption = nil   // the count says it ("8 of 8")
     } else {
       canAdd = !destinations.isEmpty
       addCaption = destinations.isEmpty ? "no destination" : nil
@@ -292,6 +420,15 @@ struct ModSection: Equatable {
     return Set((1...ModulatorSettings.count).filter { mod.env[$0 - 1].trigger == "gate" }.map { $0 + 6 })
   }
 
+  /// M6 (design §8.1, amended in round 1): Add route's menu: every source with its summary (`RouteText.sourceSummary`),
+  /// the role's generators first (LFO 1, LFO 2, Env 1, Env 2), then the ES-8 inputs; the ones no route may be added on
+  /// greyed (`disabledSources`).
+  static func addSources(_ s: Snapshot) -> [(choice: Choice, enabled: Bool)] {
+    let off = disabledSources(s)
+    let order = Array(RouteLimits.inputs + 1...RouteLimits.sources) + Array(1...RouteLimits.inputs)
+    return order.map { (Choice(id: String($0), title: RouteText.sourceSummary($0, s)), !off.contains($0)) }
+  }
+
   /// The ES-8 inputs alone (the trim panel's input menu).
   static func inputSources(_ s: Snapshot) -> [Choice] {
     (1...RouteLimits.inputs).map {
@@ -299,17 +436,19 @@ struct ModSection: Equatable {
     }
   }
 
-  /// The route Add sends (the plug-in's defaults for the rest: amount 1, offset 0, no slew, on, Calibrated): ES-8 in 1
-  /// onto all voices' pitch (Voice), onto the first CV slot with a port (CV), onto `mixerOut` (Mixer); nil for Clock.
-  static func newRoute(_ s: Snapshot, mixerOut: Int? = nil) -> RouteFields? {
+  /// The route Add sends for `source` (M6, design §8.1: the source picked from Add route's menu; the plug-in's defaults
+  /// for the rest: offset 0, no slew, Calibrated, and born switched off at amount 0): onto all voices' pitch (Voice), onto
+  /// the first CV slot with a port (CV), onto `mixerOut` (Mixer); nil for Clock and a source outside 1...8.
+  static func newRoute(_ s: Snapshot, source: Int = 1, mixerOut: Int? = nil) -> RouteFields? {
+    guard (1...RouteLimits.sources).contains(source) else { return nil }
     switch s.instance.role {
-    case "voice": return RouteFields(source: 1, dest: "pitch", index: 0)
+    case "voice": return RouteFields(source: source, dest: "pitch", index: 0)
     case "cv":
       let slot = (s.instance.cv.slots.firstIndex { $0.port != nil } ?? 0) + 1
-      return RouteFields(source: 1, dest: "cvLevel", index: slot)
+      return RouteFields(source: source, dest: "cvLevel", index: slot)
     case "mixer":
       guard let out = mixerOut, s.instance.mixer.outputs.contains(out) else { return nil }
-      return RouteFields(source: 1, dest: "mixer", index: out)
+      return RouteFields(source: source, dest: "mixer", index: out)
     default: return nil
     }
   }
@@ -329,6 +468,8 @@ struct MixerOutputRow: Equatable, Identifiable {
   let clip: Bool
   let routes: [RouteRow]
   let canAdd: Bool
+  /// M6: the count beside its Add route, "3 of 4".
+  var countText: String { "\(routes.count) of \(RouteLimits.perMixerOutput)" }
 }
 
 /// The Mixer page (design §8): the eight ES-8 outputs, which the Mixer claims, and the routes onto each.

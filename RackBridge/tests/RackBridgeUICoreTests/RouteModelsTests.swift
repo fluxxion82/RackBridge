@@ -85,7 +85,8 @@ final class RouteModelsTests: XCTestCase {
     s.instance.voice.routes = (1...8).map { route($0, "pitch", 0) }
     m = ModSection(s)
     XCTAssertFalse(m.canAdd)
-    XCTAssertEqual(m.addCaption, "at most 8 routes")
+    XCTAssertNil(m.addCaption, "M6: the count says it")
+    XCTAssertEqual(m.countText, "8 of 8")
     s.instance.role = "cv"
     s.instance.cv.slots[3].port = "es8.out4"
     XCTAssertEqual(ModSection.newRoute(s), RouteFields(source: 1, dest: "cvLevel", index: 4))
@@ -95,6 +96,145 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertNil(ModSection.newRoute(s, mixerOut: 4))
     s.instanceId = 0
     XCTAssertEqual(ModSection(s).addCaption, "no instance slot")
+  }
+
+  /// M6 (design §8, review A2, A4, A8): depth in the destination's unit, the source's summary, Add route's menu of
+  /// sources, the count, the section's name.
+  func testDepthInTheDestinationsUnitAndTheSourcesSummary() throws {
+    let s = try Fixture.snapshot(Fixture.modulators)   // Voice; LFO 1 bipolar triangle, LFO 2 unipolar smooth random
+    let m = ModSection(s)
+    XCTAssertEqual(ModSection.title, "Routes")
+    XCTAssertEqual(m.countText, "8 of 8")
+    let fine = m.rows[0].depth   // LFO 1 -> Fine · all voices, amount 0.25
+    XCTAssertEqual(fine.depth(amount: 0.25), 125)
+    XCTAssertEqual(fine.format.text(125), "±125 ct")
+    XCTAssertEqual(fine.format.text(-125), "∓125 ct", "a bipolar source inverted")
+    // Round 3 (planner direction 1, fable round 1 #1): the knob spans a musical range per unit; the type-in reaches the
+    // amount's clamp (±2), past the ring (drawn pinned, read true).
+    XCTAssertEqual(fine.typedLimit, 1000)
+    XCTAssertEqual(fine.knobLimit, 200)
+    XCTAssertEqual(fine.scale, KnobScale.bipolar(limit: 200, resolution: 1, typedLimit: 1000, taper: .bipolarFine))
+    XCTAssertEqual(fine.scale.typed(750), 750, "typed: up to the amount's clamp")
+    XCTAssertEqual(fine.scale.typed(5000), 1000)
+    XCTAssertEqual(fine.scale.rounded(750), 200, "dragged: within the ring")
+    XCTAssertEqual(m.rows[1].depth.format.text(m.rows[1].depth.depth(amount: 0.02)), "+2.40 st", "unipolar LFO 2 onto pitch")
+    XCTAssertEqual(m.rows[3].depth.format.text(m.rows[3].depth.depth(amount: -0.5)), "−5.00 V", "Env 2 onto Aux")
+    XCTAssertEqual(m.rows[4].depth.depth(amount: 1), 120, "an input: 10 V × 12 st")
+    // Design §8.2's example: LFO 1 bipolar onto calibrated pitch at amount 0.02 is ±1.20 st, and back.
+    let vibrato = RouteDepth(dest: "pitch", mode: "calibrated", source: 5, s)
+    XCTAssertEqual(vibrato.depth(amount: 0.02), 1.2, accuracy: 1e-12)
+    XCTAssertEqual(vibrato.format.text(1.2), "±1.20 st")
+    XCTAssertEqual(vibrato.amount(depth: 1.2), 0.02, accuracy: 1e-12)
+    XCTAssertEqual(vibrato.amount(depth: 500), 2, "within ±2")
+    XCTAssertEqual(vibrato.format.parse("±1.2"), 1.2)
+    XCTAssertEqual(vibrato.format.parse("∓1.2 st"), -1.2)
+    XCTAssertEqual(vibrato.format.parse("-0.5"), -0.5)
+    XCTAssertEqual(vibrato.format.parse("0,75 st"), 0.75)
+    XCTAssertEqual(vibrato.offsetScale, KnobScale.bipolar(limit: 120, resolution: 0.01))
+    XCTAssertEqual(vibrato.knobLimit, 24)
+    XCTAssertEqual(vibrato.typedLimit, 120)
+    // A vibrato (±0.5 … 2 st) takes a usable share of the travel: the fine taper near the centre.
+    let travel = { (d: Double) in (vibrato.scale.position(d) - 0.5) * KnobScale.travel }
+    XCTAssertGreaterThan(travel(0.5), 20, "±0.5 st: over 20 pt of drag from the centre")
+    XCTAssertGreaterThan(travel(2), 40)
+    XCTAssertEqual(vibrato.scale.dragged(from: 0, dy: travel(1.2), fine: false), 1.2, accuracy: 0.011)
+    XCTAssertEqual(vibrato.scale.position(24), 1, accuracy: 1e-12)
+    XCTAssertEqual(vibrato.scale.value(atPosition: 0.25), -3, accuracy: 1e-9, "cubic: a quarter of the travel is 1/8 of the range")
+    XCTAssertEqual(vibrato.format.text(12.34), "±12.3 st", "one decimal from 10 (fable round 1 #14)")
+    // Round 4 (Codex plan round 3 #3): a saved or typed depth past the ring (an M5 route at amount 1 is ±60 st) steps from
+    // itself, in its own direction, a hundredth of the ring's span, within the type-in's limit; never back to the ring.
+    let sc = vibrato.scale
+    XCTAssertEqual(sc.stepped(60, by: 1), 60.48, "↑ adds")
+    XCTAssertEqual(sc.stepped(60, by: -1), 59.52, "↓ takes away, a step")
+    XCTAssertEqual(sc.stepped(-60, by: 1), -59.52)
+    XCTAssertEqual(sc.stepped(-60, by: -10), -64.8)
+    XCTAssertEqual(sc.stepped(120, by: 1), 120, "the type-in's limit")
+    XCTAssertEqual(sc.scrolled(60, lines: 1, fine: false), 60.48)
+    XCTAssertEqual(sc.scrolled(-60, lines: 1, fine: true), -59.95)
+    var wheel = ScrollTravel()
+    XCTAssertEqual(wheel.scroll(-60, lines: -1, fine: false, scale: sc), -60.48)
+    XCTAssertEqual(sc.stepped(10, by: 1), sc.rounded(sc.value(atPosition: sc.position(10) + 0.01, detent: false)), "inside: as before")
+    // Round 5 (fable round 2 #4): a drag from past the ring continues from the value (the ring's span per travel), then on
+    // the ring's taper once inside it; it never jumps to the ring's end.
+    XCTAssertEqual(sc.dragged(from: 60, dy: -10, fine: false), 57.6, accuracy: 1e-9, "not 24")
+    XCTAssertEqual(sc.dragged(from: 60, dy: 10, fine: false), 62.4, accuracy: 1e-9)
+    XCTAssertEqual(sc.dragged(from: -60, dy: 10, fine: true), -59.76, accuracy: 1e-9)
+    XCTAssertEqual(sc.dragged(from: 30, dy: -35, fine: false), 17.5, accuracy: 0.011, "25 pt to the ring's end, then 10 on its taper")
+    XCTAssertEqual(sc.dragged(from: 119, dy: 100, fine: false), 120, "the type-in's limit")
+    // Codex plan round 4 #1: past the ring, small outward wheel deltas add up too (0.1 fine lines: 0.0048 st each), and
+    // only the type-in's limit drops the travel.
+    let outward = { (from: Double, lines: Double) -> [Double?] in
+      var t = ScrollTravel()
+      var v = from
+      return (0..<3).map { _ in
+        let n = t.scroll(v, lines: lines, fine: true, scale: sc)
+        if let n { v = n }
+        return n
+      }
+    }
+    XCTAssertEqual(outward(60, 0.1), [nil, 60.01, nil], "60 st: up, after two events")
+    XCTAssertEqual(outward(-60, -0.1), [nil, -60.01, nil], "−60 st: down, after two events")
+    var top = ScrollTravel()
+    XCTAssertNil(top.scroll(120, lines: 0.1, fine: true, scale: sc))
+    XCTAssertEqual(top.carry, 0, "at the type-in's limit the travel does not pile up")
+    var bottom = ScrollTravel()
+    XCTAssertNil(bottom.scroll(-120, lines: -0.1, fine: true, scale: sc))
+    XCTAssertEqual(bottom.carry, 0)
+    XCTAssertEqual(vibrato.offsetFormat.text(1.5), "+1.50 st")
+    let raw = RouteDepth(dest: "pitch", mode: "raw", source: 1, s)
+    XCTAssertEqual(raw.format.text(raw.depth(amount: 0.25)), "+2.50 V")
+    XCTAssertEqual(raw.knobLimit, 2.4)
+    XCTAssertEqual(raw.scale.taper, .bipolarFine)
+    XCTAssertEqual(m.rows[3].depth.knobLimit, 10, "Aux: ±10 V")
+    XCTAssertEqual(m.rows[3].depth.scale.taper, .bipolar, "linear")
+    let level = RouteDepth(dest: "cvLevel", mode: "calibrated", source: 7, s)
+    XCTAssertEqual(level.knobLimit, 100)
+    XCTAssertEqual(level.format.text(level.depth(amount: 0.5)), "+50.0 %")
+    XCTAssertEqual(level.resolution, 0.1)
+    // The summaries (design §8.3) and the row the source is.
+    XCTAssertEqual(m.rows[0].sourceSummary, "LFO 1 · Triangle 1/8.")
+    XCTAssertEqual(m.rows[0].sourceRow, "lfo1")
+    XCTAssertEqual(m.rows[2].sourceSummary, "Env 1 · Gate")
+    XCTAssertEqual(m.rows[2].sourceRow, "env1")
+    XCTAssertNil(m.rows[4].sourceRow, "an input has no modulator row")
+    var t = s
+    t.inputs.meters[0].delivered = true
+    t.inputs.meters[0].volts = 1.25
+    t.inputs.meters[1].delivered = false
+    XCTAssertEqual(RouteText.sourceSummary(1, t), "In 1 · +1.25 V")
+    XCTAssertEqual(RouteText.sourceSummary(2, t), "In 2 · not read")
+    XCTAssertEqual(RouteText.sourceSummary(0, t), "?")
+    // Add route's menu (the generators first, then the inputs: planner decision, round 1) and the route it sends.
+    XCTAssertEqual(ModSection.addSources(t).map(\.choice.title),
+                   ["LFO 1 · Triangle 1/8.", "LFO 2 · Smooth random 0.25 Hz", "Env 1 · Gate", "Env 2 · Input",
+                    "In 1 · +1.25 V", "In 2 · not read", "In 3 · not read", "In 4 · not read"])
+    XCTAssertEqual(ModSection.addSources(t).map(\.choice.id), ["5", "6", "7", "8", "1", "2", "3", "4"])
+    XCTAssertEqual(ModSection.addSources(t).map(\.enabled), Array(repeating: true, count: 8))
+    XCTAssertEqual(ModSection.newRoute(t, source: 5), RouteFields(source: 5, dest: "pitch", index: 0))
+    XCTAssertNil(ModSection.newRoute(t, source: 9))
+    t.instance.role = "cv"
+    t.instance.cv.mod.env[0].trigger = "gate"   // hand-edited
+    XCTAssertEqual(ModSection.addSources(t).map(\.enabled), [true, true, false, true, true, true, true, true])
+    var mixer = Snapshot()
+    mixer.instance.role = "mixer"
+    mixer.instance.mixer.outputs = [2]
+    mixer.instance.mixer.routes = [route(1, "mixer", 2), route(2, "mixer", 2), route(3, "mixer", 2)]
+    XCTAssertEqual(MixerModel.outputs(mixer)[1].countText, "3 of 4")
+  }
+
+  /// M6 fix A carry-forward: a drag that starts past the ring (a depth of 30 st on the ±24 st ring) and switches fine
+  /// mode midway stays continuous: `KnobDrag` rebases at the value reached, which `dragged(from:)` takes past the ring.
+  func testFineSwitchWhileDraggingPastTheRingKeepsTheValue() throws {
+    let s = try Fixture.snapshot(Fixture.modulators)
+    let sc = RouteDepth(dest: "pitch", mode: "calibrated", source: 5, s).scale   // ±24 st ring, typed to ±120
+    var d = KnobDrag(from: 30)
+    XCTAssertEqual(d.moved(dy: -5, fine: false, scale: sc), 28.8, accuracy: 1e-9, "the ring's span per travel: 0.24 st a point")
+    XCTAssertEqual(d.moved(dy: -5, fine: true, scale: sc), 28.8, accuracy: 1e-9, "Shift pressed: no jump to the ring's end")
+    XCTAssertEqual(d.moved(dy: -15, fine: true, scale: sc), 28.56, accuracy: 1e-9, "ten fine points: 0.24 st")
+    XCTAssertEqual(d.moved(dy: -15, fine: false, scale: sc), 28.56, accuracy: 1e-9, "Shift released: still no jump")
+    let inside = d.moved(dy: -40, fine: false, scale: sc)
+    XCTAssertEqual(inside, 19.93, accuracy: 1e-9, "19 points to the ring's end, then 6 on its cubic taper")
+    XCTAssertEqual(d.moved(dy: -40, fine: true, scale: sc), inside, "a switch inside the ring keeps the value too")
   }
 
   func testModSectionInputsLine() {

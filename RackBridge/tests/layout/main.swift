@@ -390,6 +390,22 @@ struct KnobHost: View {
   spin(0.03)
 }
 
+/// A mouse event through the app's queue (posted, dequeued, sent), so it is `NSApp.currentEvent` while it is handled.
+@MainActor func mouseThroughApp(_ panel: NSPanel, _ type: NSEvent.EventType, _ p: NSPoint, flags: NSEvent.ModifierFlags) {
+  let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+  NSApp.postEvent(e, atStart: false)
+  let deadline = Date().addingTimeInterval(1)
+  while Date() < deadline {
+    // Only the left button's events: draining the rest (AppKit's own) lets the harness become the active app.
+    guard let got = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], until: Date().addingTimeInterval(0.05),
+                                    inMode: .default, dequeue: true) else { continue }
+    NSApp.sendEvent(got)
+    if got.type == type { break }
+  }
+  spin(0.03)
+}
+
 @MainActor func knobChecks() {
   let size = CGSize(width: 200, height: 120)
   // 1. Codex gate 1 #1, review 1-5 #1: ten wheel lines, one at a time, each answered by a snapshot before the next.
@@ -462,6 +478,45 @@ struct KnobHost: View {
       if sustain.sent != [50] { fail("typing 50 and Return sent \(sustain.sent), not [50]") }
       let open = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }.count
       if open != 0 { fail("Return left the knob's type-in open") }
+      // 4b. Fix C, gate A #7: Escape handed to the field editor as EditorRootView hands it (its keyDown, the event
+      //     never reaching the window) drops the typed text and closes the type-in.
+      sustain.sent = []
+      spin(0.5)
+      mouse(panel, .leftMouseDown, c, clicks: 1)
+      mouse(panel, .leftMouseUp, c, clicks: 1)
+      mouse(panel, .leftMouseDown, c, clicks: 2)
+      mouse(panel, .leftMouseUp, c, clicks: 2)
+      spin(0.4)
+      if let editor = panel.firstResponder as? NSTextView {
+        editor.selectAll(nil)
+        editor.insertText("20", replacementRange: editor.selectedRange())
+        spin(0.1)
+        let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}",
+                                   charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
+        editor.keyDown(with: esc)
+        spin(0.3)
+        if !sustain.sent.isEmpty { fail("Escape in the type-in sent \(sustain.sent), not nothing") }
+        let stillOpen = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable }.count
+        if stillOpen != 0 { fail("Escape left the knob's type-in open") }
+      } else {
+        print("NOT REPRODUCIBLE: the reopened type-in has no field editor offscreen; Escape is unverified")
+      }
+      // 4c. Fix C, gate A #6: Option-click resets from the click's own flags (a synthetic event's; the keyboard here
+      //     holds no key), dispatched as the app dispatches it, so it is NSApp.currentEvent.
+      sustain.sent = []
+      spin(0.6)
+      mouseThroughApp(panel, .leftMouseDown, c, flags: .option)
+      mouseThroughApp(panel, .leftMouseUp, c, flags: .option)
+      spin(0.6)
+      if sustain.sent.last != 70 { fail("Option-click on Sustain sent \(sustain.sent), not the default 70") }
+      // 4d. Fix C, gate A #2: a Shift-drag is fine from the drag's own flags: 20 pt up moves 70 % by 1, not 10.
+      spin(0.6)
+      mouseThroughApp(panel, .leftMouseDown, c, flags: .shift)
+      for i in 1...5 { mouseThroughApp(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 4), flags: .shift) }
+      mouseThroughApp(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y + 20), flags: .shift)
+      spin(0.3)
+      if sustain.value != 71 { fail("a 20 pt Shift-drag up on Sustain at 70 % left it at \(sustain.value), not 71") }
     } else {
       print("NOT REPRODUCIBLE: the type-in has no field editor offscreen; Return closing it is unverified")
     }

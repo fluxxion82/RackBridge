@@ -316,3 +316,15 @@ struct HeldValue: Equatable {
     return Float(snapshot) == Float(v) || now.timeIntervalSince(t) >= HeldValue.timeout
   }
 }
+
+/// Which modifier keys a knob gesture reads (fix C, Phase A gate #2 and #6): the flags of the mouse event being handled
+/// (the drag's, the click's), which carry the keys held when it happened, a real keyboard's or those of a synthetic
+/// event; the keyboard's state now (`NSEvent.modifierFlags`, which a synthetic event's flags never reach) only when the
+/// event being handled is not a mouse event or there is none. Generic over the flag type (AppKit's
+/// `NSEvent.ModifierFlags` in the view).
+enum GestureModifiers {
+  static func flags<F>(event: F?, eventIsMouse: Bool, global: F) -> F {
+    if let event, eventIsMouse { return event }
+    return global
+  }
+}

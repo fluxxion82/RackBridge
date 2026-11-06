@@ -181,4 +181,16 @@ final class KnobTests: XCTestCase {
     h.clear()
     XCTAssertNil(h.value)
   }
+
+  func testAGestureReadsItsOwnEventsModifiers() {
+    struct Keys: OptionSet { let rawValue: Int; static let shift = Keys(rawValue: 1); static let option = Keys(rawValue: 2) }
+    XCTAssertEqual(GestureModifiers.flags(event: Keys.shift, eventIsMouse: true, global: Keys()), Keys.shift,
+                   "a synthetic drag with Shift on the event only is fine")
+    XCTAssertEqual(GestureModifiers.flags(event: Keys.option, eventIsMouse: true, global: Keys()), Keys.option, "Option-click")
+    XCTAssertEqual(GestureModifiers.flags(event: Keys(), eventIsMouse: true, global: Keys.shift), Keys(),
+                   "the mouse event's own flags win over the keyboard's state")
+    XCTAssertEqual(GestureModifiers.flags(event: Keys(), eventIsMouse: false, global: Keys.shift), Keys.shift,
+                   "not the gesture's event (a key, a timer): the keyboard's state")
+    XCTAssertEqual(GestureModifiers.flags(event: Keys?.none, eventIsMouse: true, global: Keys.option), Keys.option, "no current event")
+  }
 }

@@ -60,7 +60,7 @@ struct KnobControl: View {
       .simultaneousGesture(TapGesture(count: 1).onEnded {
         guard enabled else { return }
         if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
-        if NSEvent.modifierFlags.contains(.option) { discrete(scale.defaultValue) } else { focused = true }
+        if KnobControl.gestureFlags().contains(.option) { discrete(scale.defaultValue) } else { focused = true }
       })
       .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
         discrete(scale.stepped(shown, by: press.modifiers.contains(.shift) ? 10 : 1))
@@ -122,7 +122,7 @@ struct KnobControl: View {
       .onChanged { g in
         guard enabled else { return }
         var d = drag ?? KnobDrag(from: held.shown(snapshot: value, now: Date()))
-        let v = d.moved(dy: -g.translation.height, fine: KnobControl.fine(NSEvent.modifierFlags), scale: scale)
+        let v = d.moved(dy: -g.translation.height, fine: KnobControl.fine(KnobControl.gestureFlags()), scale: scale)
         drag = d
         held.hold(v)
         if let s = coalescer.change(v, now: Date()) {
@@ -143,6 +143,15 @@ struct KnobControl: View {
 
   /// Shift (the owner's) or ⌘ (Live's) makes a drag or the wheel ten times finer.
   static func fine(_ flags: NSEvent.ModifierFlags) -> Bool { flags.contains(.shift) || flags.contains(.command) }
+
+  /// The modifier keys of the click or drag being handled (`GestureModifiers`): the current event's when it is one of
+  /// the left button's (a synthetic event's flags reach only the event, never `NSEvent.modifierFlags`), else the
+  /// keyboard's state. The wheel reads its own event's flags (`startScrolling`).
+  static func gestureFlags() -> NSEvent.ModifierFlags {
+    let e = NSApp.currentEvent
+    let mouse = e.map { [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains($0.type) } ?? false
+    return GestureModifiers.flags(event: e?.modifierFlags, eventIsMouse: mouse, global: NSEvent.modifierFlags)
+  }
 
   /// Let go at `v`: the knob shows its own value until a snapshot shows it or the timeout passes; one redraw is
   /// scheduled at the timeout, so a refused edit or a snapshot that does not move gives way on time (fable round 1 #8).

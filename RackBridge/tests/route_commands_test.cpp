@@ -592,6 +592,52 @@ TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
   CHECK(triggerEnvelope(s, TriggerArgs{1, true}, held) == "Env 1 is a Gate envelope: only a Voice instance has gates");
 }
 
+TEST_CASE("route commands (M6): a state load during a command is not the command's change (Codex plan round 2 #6)") {
+  // The AU's state thread loads another state between OnMessage's two reads; the command itself (a Trigger press, a
+  // refused edit) changed nothing, so the host is not told. A command that edits after the load is its change.
+  InstanceState s = voiceState();
+  uint32_t recalls = 1;
+  const SavedStamp before{savedState(s, false), recalls};
+  s.label = "Loaded";   // the load: the state and its count, under the mutex; it leaves its saved state behind
+  ++recalls;
+  const std::string lastLoad = savedState(s, false);
+  CHECK_FALSE(commandMovedState(before, SavedStamp{savedState(s, false), recalls}, lastLoad));
+  uint16_t id = 0;
+  REQUIRE(addRoute(s, pitch(1, 0), id) == "");   // an edit after the load
+  CHECK(commandMovedState(before, SavedStamp{savedState(s, false), recalls}, lastLoad));
+  // No load: the state before and after decide.
+  const SavedStamp quiet{savedState(s, false), recalls};
+  CHECK_FALSE(commandMovedState(quiet, quiet, lastLoad));
+  s.voice.slots[0].table = "VCO-6 green 2026-10-29";
+  CHECK(commandMovedState(quiet, SavedStamp{savedState(s, false), recalls}, lastLoad));
+}
+
+TEST_CASE("route commands (M6): the host is told the state changed when the saved state moved, whatever the command") {
+  // Codex plan round 1 #5: saveCalibration's "Save and use" assigns the voice's table with no setTable, so a list of
+  // command names missed it. The plug-in compares the saved state before and after each command.
+  InstanceState s = voiceState();
+  const std::string before = savedState(s, false);
+  CHECK(savedState(s, false) == before);
+  s.voice.slots[0].table = "VCO-6 green 2026-10-29";   // saveCalibration with use: the voice plays the saved table
+  CHECK(savedState(s, false) != before);
+  s = voiceState();
+  uint16_t id = 0;
+  REQUIRE(addRoute(s, pitch(1, 0), id) == "");
+  CHECK(savedState(s, false) != before);
+  const std::string added = savedState(s, false);
+  EditArgs bad;
+  bad.id = 99;
+  bad.fields.amount = 0.5;
+  CHECK(editRoute(s, bad) != "");                      // refused: nothing changed
+  CHECK(savedState(s, false) == added);
+  EditArgs same;
+  same.id = id;
+  same.fields.on = false;                              // the value it has
+  REQUIRE(editRoute(s, same) == "");
+  CHECK(savedState(s, false) == added);
+  CHECK(savedState(s, true) != added);                 // the label following the track is saved with the state
+}
+
 TEST_CASE("route commands (M6): a removed route fades out in the bank before it leaves") {
   using Clock = FadingRoutes::Clock;
   const Clock::time_point t0{};

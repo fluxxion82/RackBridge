@@ -460,6 +460,30 @@ private:
   std::vector<Entry> entries;
 };
 
+// M6 (owner decision 9, review C1): the saved instance state as SerializeState writes it (the label-follows flag rides
+// in it). The plug-in compares it before and after each editor command and tells the host the state changed
+// (RackBridge::MarkStateDirty) when it moved, so the host asks to save a set changed only in the editor. Every path that
+// edits the state counts, whatever the command (Codex plan round 1 #5: saveCalibration's "Save and use" assigns the
+// voice's table with no setTable); a refused or unchanged edit does not, nor the studio config (device, trims, ES-5,
+// inputs), the calibration library, test levels and the Trigger button, which are not the set's state.
+inline std::string savedState(const InstanceState& s, bool labelFollowsTrack)
+{
+  return toJson(s) + (labelFollowsTrack ? "\nlabelFollowsTrack" : "");
+}
+// Codex plan round 2 #6: the saved state with the state-load count, read in one mStateMutex scope.
+struct SavedStamp
+{
+  std::string state;
+  uint32_t recalls{0};
+};
+// Whether a command moved the saved state, from its stamps before and after. A state load that landed between the two
+// (the AU's state thread) is not the command's: the state after is compared with what the last load left (`lastLoad`,
+// read with `after` under the mutex), so a command that changed nothing, or was refused, never marks the set changed.
+inline bool commandMovedState(const SavedStamp& before, const SavedStamp& after, const std::string& lastLoad)
+{
+  return after.state != (after.recalls == before.recalls ? before.state : lastLoad);
+}
+
 // M6 (owner decision 8): the Trigger button of an envelope. {index: 1-2, on: bool}.
 struct TriggerArgs
 {

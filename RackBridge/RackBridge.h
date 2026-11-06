@@ -346,6 +346,21 @@ private:
   rackbridge::RouteBank mPublishedBank{};            // the last bank the io core took (Pushed): the compare, the clip ids
   bool mHavePublishedBank{false};
   int mBankDropped{0};                               // buildBank's count for the last bank built (snapshot mod.dropped)
+  // M6 (owner decision 5): removed routes the bank keeps, switched off, while they fade (main: HandleCommand, PushRoutes,
+  // OnIdle; a recall's bank clears them).
+  rackbridge::plugin::routes::FadingRoutes mFading;
+  // M6 (owner decision 8): the editor's Trigger buttons (bit n: Env n+1) with the state-load count they were pressed
+  // under, main; PushTrigger sends the whole mask as a ModTrigger on the control ring, and OnIdle retries a refused push
+  // (mTriggerDirty). A state load lets them go (TriggerButtons::mask; Codex plan round 1 #4).
+  rackbridge::plugin::routes::TriggerButtons mTrigger;
+  bool mTriggerDirty{false};
+  bool PushTrigger();
+  // M6 (owner decision 9): tells the host the instance state changed (VST3 IComponentHandler2::setDirty; AUv2 the
+  // PresentPreset notification). Main, after a command that moved the saved state (SavedState before and after it).
+  void MarkStateDirty();
+  // Main: plugin::routes::savedState and the load count under mStateMutex; `lastLoad` (if given): mLastLoadSaved.
+  rackbridge::plugin::routes::SavedStamp SavedState(std::string* lastLoad = nullptr) const;
+  std::string mLastLoadSaved;   // under mStateMutex: the saved state the last state load left (Codex plan round 2 #6)
   bool mInputsAsking{false};                         // the inputs' microphone prompt is up
   bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry
   bool mInputsRequested{false};                      // requestInputs (Retry, Turn on): wanted until the latch is on

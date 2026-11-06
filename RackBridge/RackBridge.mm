@@ -743,6 +743,11 @@ void RackBridge::OnIdle()
     // once the lease in force is current, and only a change.
     if (!portsPass && mSettingsDirty)
       PushRoleSettings();
+    // M6: a removed route that has faded leaves the bank; a refused Trigger push is retried.
+    if (mFading.expire(SteadyClock::now()))
+      mRoutesDirty = true;
+    if (mTriggerDirty)
+      PushTrigger();
     // M4: the route bank owed (a route edit, new settings, a recall; a pass publishes its own), once the settings are.
     if (!portsPass && mRoutesDirty)
       PushRoutes();
@@ -1161,9 +1166,13 @@ bool RackBridge::PushRoutes()
     if (const std::optional<PortId> p = Claimed("mix" + std::to_string(i + 1)); p && *p == PortId{PortKind::Es8Out, uint8_t(i + 1)})
       mixerClaims = uint8_t(mixerClaims | (1u << i));
   const bool recall = mRecalls.owed(captured);
+  if (recall)
+    mFading.clear();   // M6: a state load: nothing of the old routes fades on
   int dropped = 0;
-  const RouteBank bank =
-      plugin::routes::buildBank(mLastSettings, captured.routes, captured.mod, mixerClaims, recall, dropped);
+  // M6: the fading routes keep their place; a route the last bank did not carry waits for room (Codex plan round 1 #7).
+  const std::vector<Route> carried = mHavePublishedBank ? plugin::routes::bankRoutes(mPublishedBank) : std::vector<Route>{};
+  const RouteBank bank = plugin::routes::buildBank(mLastSettings, mFading.withFading(captured.routes, mLastSettings.role, carried),
+                                                   captured.mod, mixerClaims, recall, dropped);
   mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
   if (mHavePublishedBank && !recall && plugin::routes::sameBank(bank, mPublishedBank))
   {
@@ -1175,7 +1184,10 @@ bool RackBridge::PushRoutes()
     case bridge::RoutePublish::Pushed:
       mPublishedBank = bank;
       mHavePublishedBank = true;
+      mFading.published(SteadyClock::now());   // M6: the fading routes' hold starts with their first bank
       mRecalls.pushed(captured);   // exactly the load these routes came from; a later one is served by the next bank
+      if (recall && mTrigger.held != 0)
+        mTriggerDirty = true;   // M6: the bank let the buttons go; one pressed under the loaded state is pushed again
       mRoutesDirty = false;
       return true;
     case bridge::RoutePublish::Busy:   // the previous bank not acknowledged yet: routine, within a cycle
@@ -1421,9 +1433,22 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
   // M5 (design §8, schema 5): the generators' values for the value bars, from the io thread's last cycle; none while the
   // bridge holds no bank for this instance (no slot, the device stopped) and never for the Clock role (no routes).
-  std::array<float, kLfos + kEnvelopes> mv{};
-  if (!clockRole && b.modulatorVolts(d.instanceId, mv))
-    d.mod.values = std::array<double, 4>{{double(mv[0]), double(mv[1]), double(mv[2]), double(mv[3])}};
+  // M6 (schema 6): from the same publication, where each generator is (the shape panels' dots and cursors).
+  bridge::ModFrame mf;
+  if (!clockRole && b.modulatorFrame(d.instanceId, mf))
+  {
+    static constexpr const char* kStages[] = {"idle", "attack", "decay", "sustain", "release"};
+    const auto stage = [](uint8_t s) { return std::string(s < 5 ? kStages[s] : "idle"); };
+    d.mod.values = std::array<double, 4>{{double(mf.volts[0]), double(mf.volts[1]), double(mf.volts[2]), double(mf.volts[3])}};
+    d.mod.phases = std::array<double, 4>{{double(mf.phase[0]), double(mf.phase[1]), double(mf.phase[2]), double(mf.phase[3])}};
+    d.mod.stages = std::array<std::string, 2>{{stage(mf.stage[0]), stage(mf.stage[1])}};
+    d.mod.rates = std::array<double, 2>{{double(mf.rate[0]), double(mf.rate[1])}};   // the panels' cursor speed
+    d.mod.seq = mf.seq;   // the publication: a stalled io thread repeats it
+  }
+  // M6 (schema 6): each ES-8 output's volts at the io thread's last cycle (PollInputs' meters); none before a cycle.
+  for (size_t o = 0; o < d.mod.outputVolts.size(); ++o)
+    if (mInputsSnap.generation != 0 && std::isfinite(mInputsSnap.outputVolts[o]))
+      d.mod.outputVolts[o] = double(mInputsSnap.outputVolts[o]);
   FillTrimSnapshot(d);              // M4: the trim run
 
   for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
@@ -1568,6 +1593,13 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mTestOut = 0;
     mTestDirty = false;
     mPortsDirty.store(true);
+    // M6: nothing of the old role's routes fades on, and its Trigger buttons let go (OnIdle pushes the release).
+    mFading.clear();
+    if (mTrigger.held != 0)
+    {
+      mTrigger.held = 0;
+      mTriggerDirty = true;
+    }
   }
   else if (cmd == "setPort")
   {
@@ -1974,14 +2006,22 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (cmd == "removeRoute" && !(remove = plugin::routes::parseRemoveRoute(j, err)))
       return err;
     std::lock_guard<std::mutex> lock(mStateMutex);
+    // M6 (owner decision 5): a removed route fades out in the bank first (FadingRoutes).
+    std::optional<Route> gone;
+    if (remove)
+      for (const Route& r : roleRoutes(mState))
+        if (r.id == *remove)
+          gone = r;
     uint16_t added = 0;
-    const std::string why = add      ? plugin::routes::addRoute(mState, *add, added)
+    const std::string why = add      ? plugin::routes::addRoute(mState, *add, added, mFading.ids())
                             : edit   ? plugin::routes::editRoute(mState, *edit)
                                      : plugin::routes::removeRoute(mState, *remove);
     if (!why.empty())
       return cmd + ": " + why;
     if (remove)
       mClips.forgetRoute(*remove);   // its clip light goes with it (main, as PollInputs)
+    if (gone)
+      mFading.retire(*gone, mHavePublishedBank ? plugin::routes::bankRoutes(mPublishedBank) : std::vector<Route>{});   // only a route a bank carried fades
     mRoutesDirty = true;
   }
   else if (cmd == "setModulator")
@@ -1997,6 +2037,22 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (const std::string why = plugin::routes::setModulator(mState, *a); !why.empty())
       return "setModulator: " + why;
     mRoutesDirty = true;
+  }
+  else if (cmd == "triggerEnvelope")
+  {
+    // M6 (owner decision 8): the Trigger button, momentary: the whole mask goes to the io thread (control ring), which
+    // holds the envelope's gate (every voice copy of a Gate envelope) or its input high while the button is held.
+    std::string err;
+    const std::optional<plugin::routes::TriggerArgs> a = plugin::routes::parseTriggerEnvelope(j, err);
+    if (!a)
+      return err;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mTrigger.mask(mRoutesRecalls.load(std::memory_order_acquire));   // a load since the presses let them go
+      if (const std::string why = plugin::routes::triggerEnvelope(mState, *a, mTrigger.held); !why.empty())
+        return "triggerEnvelope: " + why;
+    }
+    PushTrigger();   // a refused push stays owed: OnIdle retries
   }
   else if (cmd == "setMixerOutput")
   {
@@ -2124,6 +2180,56 @@ std::string RackBridge::HandleCommand(const std::string& text)
   return {};
 }
 
+plugin::routes::SavedStamp RackBridge::SavedState(std::string* lastLoad) const
+{
+  std::lock_guard<std::mutex> lock(mStateMutex);
+  if (lastLoad)
+    *lastLoad = mLastLoadSaved;
+  return {plugin::routes::savedState(mState, mLabelFollowsTrack), mRoutesRecalls.load(std::memory_order_acquire)};
+}
+
+void RackBridge::MarkStateDirty()
+{
+#if defined VST3_API
+  // iPlug2 has no call for this (it reports parameter edits only): the component handler's IComponentHandler2.
+  if (Steinberg::Vst::IComponentHandler* handler = GetComponentHandler())
+  {
+    Steinberg::FUnknownPtr<Steinberg::Vst::IComponentHandler2> handler2(handler);
+    if (handler2)
+      handler2->setDirty(true);
+  }
+#elif defined AU_API
+  // iPlug2's only public AUv2 notification of a state change: kAudioUnitProperty_PresentPreset's listeners. Whether Live
+  // marks the set changed from it is checklist item C1's (M6 design §9).
+  InformHostOfPresetChange();
+#endif
+}
+
+bool RackBridge::PushTrigger()
+{
+  const uint32_t id = mInstanceId.load();
+  Bridge& b = Bridge::shared();
+  const uint32_t gen = b.generation();
+  if (id == 0 || gen == 0)
+  {
+    mTriggerDirty = false;   // no timeline: the renderer's entry for the next one starts released
+    return true;
+  }
+  Command c{};
+  c.type = CommandType::ModTrigger;
+  c.instanceId = id;
+  c.generation = gen;
+  c.flags = mTrigger.mask(mRoutesRecalls.load(std::memory_order_acquire));   // none once a state load let them go
+  if (!b.controlRing(id).push(c))
+  {
+    b.countPushFailure(id);
+    mTriggerDirty = true;   // OnIdle retries
+    return false;
+  }
+  mTriggerDirty = false;
+  return true;
+}
+
 bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
 {
   // Counted like an OnIdle tick (mIdleTicks): the AUv2's off-main disposal runs AbortCalibration on the host's thread
@@ -2135,9 +2241,16 @@ bool RackBridge::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pD
     return true;
   if (msgTag == kMsgTagCommand)
   {
-    // A refused command sets commandError for the snapshots that follow; the next valid command clears it.
+    // A refused command sets commandError for the snapshots that follow; the next valid command clears it. M6: when the
+    // saved state moved, whichever command moved it, the host is told (it then asks to save a set changed only here).
+    // A state load between the two reads is not the command's (route_commands.h commandMovedState).
+    const plugin::routes::SavedStamp before = SavedState();
     mCommandError = (pData && dataSize > 0) ? HandleCommand(std::string(static_cast<const char*>(pData), size_t(dataSize)))
                                             : std::string("malformed command: empty payload");
+    std::string lastLoad;
+    const plugin::routes::SavedStamp after = SavedState(&lastLoad);
+    if (plugin::routes::commandMovedState(before, after, lastLoad))
+      MarkStateDirty();
     PushSnapshot();
     return true;
   }
@@ -2319,6 +2432,7 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     }
     mState = std::move(*loaded);
     mLabelFollowsTrack = follows;
+    mLastLoadSaved = plugin::routes::savedState(mState, mLabelFollowsTrack);   // M6: a command's dirty check compares with it
     mPortErrors.clear();
     // M4 (design §3): the loaded routes restart (slew, quantizer) and fade in; the pass mPortsDirty runs publishes them.
     mRoutesRecalls.fetch_add(1, std::memory_order_release);
@@ -2427,6 +2541,11 @@ void RackBridge::CloseEditor()
   // the destructor's close (mDisposing): nothing is sent into a plug-in being destroyed.
   if (!mDisposing)
     [controller flushPendingEdits];
+  if (!mDisposing && mTrigger.held != 0)
+  {
+    mTrigger.held = 0;   // M6: nothing would show a held Trigger button: let go of it
+    PushTrigger();
+  }
   AbortCalibration("", true);
   EndTrim("", true);   // M4: nothing would show the trim run either
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController

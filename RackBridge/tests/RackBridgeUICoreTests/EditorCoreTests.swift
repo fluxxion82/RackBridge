@@ -122,12 +122,12 @@ final class EditorCoreTests: XCTestCase {
 
   func testAnUnreadableSnapshotDisablesTheEditorAndIsLoggedOnce() {
     var c = ready(label: "Kept")
-    let first = c.receive(Data(#"{"schema":6}"#.utf8))
-    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 6; this editor reads schema 5")])
-    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 6; this editor reads schema 5")
+    let first = c.receive(Data(#"{"schema":7}"#.utf8))
+    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 7; this editor reads schema 6")])
+    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 7; this editor reads schema 6")
     XCTAssertFalse(c.editable)
     XCTAssertEqual(c.snapshot?.instance.label, "Kept", "the last good snapshot stays (shown disabled)")
-    XCTAssertEqual(c.receive(Data(#"{"schema":6}"#.utf8)), [], "the same error is not logged every 250 ms")
+    XCTAssertEqual(c.receive(Data(#"{"schema":7}"#.utf8)), [], "the same error is not logged every 250 ms")
     XCTAssertEqual(c.receive(Data("nope".utf8)).count, 1, "a different one is")
     XCTAssertEqual(c.receive(payload()), [])
     XCTAssertNil(c.decodeError)

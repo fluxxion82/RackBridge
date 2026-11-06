@@ -40,7 +40,7 @@ enum Fixture {
 final class SnapshotTests: XCTestCase {
   func testDecodesThePlugInsRunningSnapshot() throws {
     let s = try Fixture.snapshot(Fixture.running)
-    XCTAssertEqual(s.schema, 5)
+    XCTAssertEqual(s.schema, 6)
     XCTAssertEqual(s.instanceId, 7)
     XCTAssertEqual(s.hostSampleRate, 48000)
     XCTAssertEqual(s.hostBlockSize, 512)
@@ -475,7 +475,7 @@ final class SnapshotTests: XCTestCase {
   /// others, and a channel too large for an Int is a bad element (no trap).
   func testSchema4ArraysKeepTheirIndices() throws {
     let json = """
-    {"schema":5,"inputs":{"channels":[13,1e300,"x",12.7],"meters":[{"peak":1},"bad",{"peak":3},{"peak":4}],
+    {"schema":6,"inputs":{"channels":[13,1e300,"x",12.7],"meters":[{"peak":1},"bad",{"peak":3},{"peak":4}],
      "trims":[null,{"gain":9},"x",{"gain":11}]},"mod":{"outputClips":[true,"x",true,false,false,false,false,false]}}
     """
     let s = try Snapshot.decode(Data(json.utf8))
@@ -487,7 +487,7 @@ final class SnapshotTests: XCTestCase {
 
   /// A schema-4 snapshot without `inputs`, `mod` or `trim` (or with them null) decodes them to their defaults.
   func testSchema4WithoutItsObjectsDecodesDefaults() throws {
-    for json in [#"{"schema":5}"#, #"{"schema":5,"inputs":null,"mod":null,"trim":null}"#] {
+    for json in [#"{"schema":6}"#, #"{"schema":6,"inputs":null,"mod":null,"trim":null}"#] {
       let s = try Snapshot.decode(Data(json.utf8))
       XCTAssertEqual(s.inputs, InputsStatus(), json)
       XCTAssertEqual(s.mod, ModStatus(), json)
@@ -498,7 +498,7 @@ final class SnapshotTests: XCTestCase {
   /// The schema-4 objects are lenient like the rest.
   func testSchema4IsLenient() throws {
     let json = """
-    {"schema":5,"instance":{"voice":{"routes":[{"id":"x","source":3,"amount":"big"},7]},"mixer":{"outputs":[0,3,9,"2"],"routes":{}}},
+    {"schema":6,"instance":{"voice":{"routes":[{"id":"x","source":3,"amount":"big"},7]},"mixer":{"outputs":[0,3,9,"2"],"routes":{}}},
      "inputs":{"allowed":"no","channels":[13,14],"meters":[{"peak":1}],"trims":"none"},
      "mod":{"routeClips":[1,"2",3],"outputClips":[true]},"trim":{"input":9,"reference":2.5,"phase":"warming","result":3}}
     """
@@ -576,7 +576,7 @@ final class SnapshotTests: XCTestCase {
   /// index's defaults, wrong-typed fields keep theirs, and `values` is four numbers or nothing.
   func testSchema5IsLenient() throws {
     let json = """
-    {"schema":5,"instance":{"voice":{"mod":{"lfo":[{"shape":3,"rateHz":"fast","width":20,"resetOnNote":"yes"}],
+    {"schema":6,"instance":{"voice":{"mod":{"lfo":[{"shape":3,"rateHz":"fast","width":20,"resetOnNote":"yes"}],
      "env":["x",{"trigger":"grid","input":9,"sustain":null}]},"slots":[{"auxPort":5}]},"cv":{"mod":null},"mixer":{"mod":[]}},
      "mod":{"values":[1,2,"x",4]}}
     """
@@ -596,8 +596,47 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.instance.cv.mod, ModulatorSettings())
     XCTAssertEqual(s.instance.mixer.mod, ModulatorSettings())
     XCTAssertNil(s.mod.values, "a value that is not a number shows none")
-    XCTAssertNil(try Snapshot.decode(Data(#"{"schema":5,"mod":{"values":[1,2,3]}}"#.utf8)).mod.values)
-    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":5,"mod":{"values":[1,2,3,4,5]}}"#.utf8)).mod.values, [1, 2, 3, 4])
+    XCTAssertNil(try Snapshot.decode(Data(#"{"schema":6,"mod":{"values":[1,2,3]}}"#.utf8)).mod.values)
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":6,"mod":{"values":[1,2,3,4,5]}}"#.utf8)).mod.values, [1, 2, 3, 4])
+  }
+
+  /// Schema 6 (M6): where the generators are and what each output carries.
+  func testDecodesTheSchema6Objects() throws {
+    let m = try Fixture.snapshot(Fixture.modulators)
+    XCTAssertEqual(m.mod.phases, [0.875, 0.375, 0.5, 0.25])
+    XCTAssertEqual(m.mod.stages, ["sustain", "decay"])
+    XCTAssertEqual(m.mod.rates, [2, 8], "cycles per second (Codex plan round 1 #6)")
+    XCTAssertEqual(m.mod.seq, 4242, "the publication's identity (Codex plan round 2 #5)")
+    XCTAssertEqual(m.mod.outputVolts, [0.5, -1.25, 3, 4.625, 0, 2.5, nil, 0])
+    let c = try Fixture.snapshot(Fixture.calibration)
+    XCTAssertEqual(c.mod.stages, ["attack", "attack"])
+    XCTAssertEqual(c.mod.rates, [1, 1])
+    XCTAssertEqual(c.mod.outputVolts[0], -0.75)
+    XCTAssertNil(c.mod.outputVolts[1], "not mapped")
+    let r = try Fixture.snapshot(Fixture.running)
+    XCTAssertNil(r.mod.phases, "the Clock role has no bank: no positions, as no values")
+    XCTAssertNil(r.mod.stages)
+    XCTAssertNil(r.mod.rates)
+    XCTAssertNil(r.mod.seq)
+    XCTAssertEqual(r.mod.outputVolts, Array(repeating: nil, count: 8))
+  }
+
+  /// Schema 6 is lenient: phases are four numbers or nothing, stages two names or nothing (an unknown one reads idle),
+  /// output volts keep their indices (a non-number is no volts) and are cut or padded to 8.
+  func testSchema6IsLenient() throws {
+    let json = #"{"schema":6,"mod":{"phases":[0.1,0.2,"x",0.4],"stages":["decay","wobble"],"rates":[1],"outputVolts":[1,"x",null,2.5]}}"#
+    let s = try Snapshot.decode(Data(json.utf8))
+    XCTAssertNil(s.mod.phases)
+    XCTAssertNil(s.mod.rates, "two numbers or nothing")
+    XCTAssertEqual(s.mod.stages, ["decay", "idle"])
+    XCTAssertEqual(s.mod.outputVolts, [1, nil, nil, 2.5, nil, nil, nil, nil])
+    let t = try Snapshot.decode(Data(#"{"schema":6,"mod":{"phases":[0,0.5,1,0.25,9],"stages":["release"],"outputVolts":7}}"#.utf8))
+    XCTAssertEqual(t.mod.phases, [0, 0.5, 1, 0.25])
+    XCTAssertNil(t.mod.stages)
+    XCTAssertNil(t.mod.rates, "absent")
+    XCTAssertNil(t.mod.seq)
+    XCTAssertNil(try Snapshot.decode(Data(#"{"schema":6,"mod":{"seq":"x"}}"#.utf8)).mod.seq, "a number or nothing")
+    XCTAssertEqual(t.mod.outputVolts, Array(repeating: nil, count: 8))
   }
 
   func testEveryCalibrationObjectIsNonNullInSomeFixture() throws {
@@ -627,7 +666,7 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testMissingOptionalKeysFallBackToThePlugInDefaults() throws {
-    let s = try Snapshot.decode(Data(#"{"schema":5,"instanceId":3}"#.utf8))
+    let s = try Snapshot.decode(Data(#"{"schema":6,"instanceId":3}"#.utf8))
     XCTAssertEqual(s.instanceId, 3)
     XCTAssertEqual(s.instance, InstanceState())
     XCTAssertTrue(s.instance.labelFollowsTrack)
@@ -652,7 +691,7 @@ final class SnapshotTests: XCTestCase {
 
   func testWrongTypedAndUnknownKeysAreTolerated() throws {
     let json = """
-    {"schema":5,"instanceId":"seven","future":{"x":1},"hostSampleRate":48000,"hostBlockSize":256.0,
+    {"schema":6,"instanceId":"seven","future":{"x":1},"hostSampleRate":48000,"hostBlockSize":256.0,
      "commandError":"setPort: unknown port \\"es9.out1\\"",
      "instance":{"label":42,"labelFollowsTrack":"yes","clock":{"clockPort":"es8.out2","runPort":7}},
      "portErrors":{"clock":"taken by X (clock)","run":3},
@@ -688,8 +727,12 @@ final class SnapshotTests: XCTestCase {
   }
 
   func testSchemaIsChecked() {
-    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":6,"instanceId":1}"#.utf8))) {
-      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(6))
+    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":7,"instanceId":1}"#.utf8))) {
+      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(7))
+    }
+    // An M5 plug-in's snapshot is refused, not half read (it has no generator positions or output volts).
+    XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":5,"instanceId":1}"#.utf8))) {
+      XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(5))
     }
     // An M4 plug-in's snapshot is refused, not half read (it has no generators, Aux ports or live values).
     XCTAssertThrowsError(try Snapshot.decode(Data(#"{"schema":4,"instanceId":1}"#.utf8))) {
@@ -714,27 +757,27 @@ final class SnapshotTests: XCTestCase {
       XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1))
     }
     // A fractional schema is not truncated to 5.
-    for bad in [#"{"schema":5.9}"#, #"{"schema":5.5,"instanceId":1}"#, #"{"schema":4.9}"#, #"{"schema":null}"#] {
+    for bad in [#"{"schema":6.9}"#, #"{"schema":6.5,"instanceId":1}"#, #"{"schema":4.9}"#, #"{"schema":null}"#] {
       XCTAssertThrowsError(try Snapshot.decode(Data(bad.utf8)), bad) {
         XCTAssertEqual($0 as? SnapshotError, .unsupportedSchema(-1), bad)
       }
     }
-    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":5}"#.utf8)).schema, 5)
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":6}"#.utf8)).schema, 6)
     XCTAssertThrowsError(try Snapshot.decode(Data("not json".utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .notJSON)
     }
     XCTAssertThrowsError(try Snapshot.decode(Data("[1,2]".utf8))) {
       XCTAssertEqual($0 as? SnapshotError, .notAnObject)
     }
-    XCTAssertEqual(SnapshotError.unsupportedSchema(6).description,
-                   "the plug-in sent snapshot schema 6; this editor reads schema 5")
+    XCTAssertEqual(SnapshotError.unsupportedSchema(7).description,
+                   "the plug-in sent snapshot schema 7; this editor reads schema 6")
   }
 
   /// Short, long and wrong-typed arrays: the slots are padded or cut to 4 / 8, a non-object slot is the default at its index, a
   /// short trim array keeps the identity, a wrong-typed trim element keeps its index's default.
   func testSchema2ArraysAreFitted() throws {
     let json = """
-    {"schema":5,
+    {"schema":6,
      "instance":{"voice":{"voices":2.0,"slots":[{"pitchPort":"es8.out1","table":7},"x",{"gatePort":"es5.gate1"}]},
                  "cv":{"slots":[{"port":"es8.out2","range":"pm5","slewMs":"slow"},1,{"port":"es8.out3"},3,4,5,6,7,{"port":"es8.out4"},{}]}},
      "config":{"es8OutScale":[1.01,1.02],"es8OutOffset":[0.01,"x",0.02,0,0,0,0,0,0.5]},
@@ -763,13 +806,13 @@ final class SnapshotTests: XCTestCase {
 
   func testVoicesAreClamped() throws {
     for (raw, want) in [("0", 1), ("9", 4), ("-3", 1), ("2", 2), ("4.0", 4)] {
-      let s = try Snapshot.decode(Data(#"{"schema":5,"instance":{"voice":{"voices":\#(raw)}}}"#.utf8))
+      let s = try Snapshot.decode(Data(#"{"schema":6,"instance":{"voice":{"voices":\#(raw)}}}"#.utf8))
       XCTAssertEqual(s.instance.voice.voices, want, raw)
     }
   }
 
   func testPendingTestLevelDecodes() throws {
-    let s = try Snapshot.decode(Data(#"{"schema":5,"test":{"out":1,"volts":2.5,"pending":true}}"#.utf8))
+    let s = try Snapshot.decode(Data(#"{"schema":6,"test":{"out":1,"volts":2.5,"pending":true}}"#.utf8))
     XCTAssertEqual(s.test, TestLevel(out: 1, volts: 2.5, pending: true))
   }
 
@@ -804,7 +847,7 @@ final class SnapshotTests: XCTestCase {
   /// wrong-typed sub-object fall back without failing the snapshot.
   func testCalibrationIsLenient() throws {
     let json = """
-    {"schema":5,"calibration":{"voice":7,"phase":"warming","asking":"yes","inputs":[{"device":"A","uid":"a","channels":["In 1",2]},3],
+    {"schema":6,"calibration":{"voice":7,"phase":"warming","asking":"yes","inputs":[{"device":"A","uid":"a","channels":["In 1",2]},3],
      "listen":{"uid":"a","channel":0,"peaks":[0.5,"x",-1]},"sweep":{"points":[[1,2],[3],"x",[4,5],[6,"y"]]},
      "result":"none","error":5,"holder":{"instanceId":3.0,"voice":2,"label":"Bass"},"library":{"name":"T","points":[[0,1]]}}}
     """
@@ -821,6 +864,6 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(c.holder, CalibrationHolder(instanceId: 3, voice: 2, label: "Bass"))
     XCTAssertEqual(c.library?.imported, true, "a missing imported reads true")
     XCTAssertEqual(c.library?.points, [CurvePoint(volts: 0, cents: 1)])
-    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":5,"calibration":"x"}"#.utf8)).calibration, CalibrationStatus())
+    XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":6,"calibration":"x"}"#.utf8)).calibration, CalibrationStatus())
   }
 }

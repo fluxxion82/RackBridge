@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 5), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 6), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 5
+  static let supportedSchema = 6
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).

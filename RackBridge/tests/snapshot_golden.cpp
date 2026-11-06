@@ -292,6 +292,12 @@ SnapshotData voiceRunning()
   // Schema 5: a running Voice has a route bank (PushRoutes publishes one with no routes), so the plug-in sends its four
   // generators' values: the default LFOs (1 Hz sines) alike, the default Loop envelopes alike.
   s.mod.values = std::array<double, 4>{{2.5, 2.5, 6.25, 6.25}};
+  // Schema 6: where the generators are (LFO phases, envelope positions and stages) and the outputs' volts.
+  s.mod.phases = std::array<double, 4>{{0.0625, 0.0625, 0.625, 0.625}};
+  s.mod.stages = std::array<std::string, 2>{{"attack", "attack"}};
+  s.mod.rates = std::array<double, 2>{{1.0, 1.0}};
+  s.mod.seq = 18u;
+  s.mod.outputVolts = {{-0.75, std::nullopt, 0.0, 0.0, 0.0, 0.0, std::nullopt, std::nullopt}};
   return s;
 }
 
@@ -480,6 +486,11 @@ SnapshotData modulators()
   s.inputs.trims[1] = SnapshotData::Inputs::Trim{10.31, 0.006, "es8.out2", "2026-11-03T10:00:00", {0.4, -0.2}};
   s.mod.values = std::array<double, 4>{{-2.5, 7.25, 6.0, 9.25}};
   s.mod.routeClips = {8};
+  s.mod.phases = std::array<double, 4>{{0.875, 0.375, 0.5, 0.25}};
+  s.mod.stages = std::array<std::string, 2>{{"sustain", "decay"}};
+  s.mod.rates = std::array<double, 2>{{2.0, 8.0}};   // LFO 2 synced at 8 Hz: two cycles between two snapshots
+  s.mod.seq = 4242u;
+  s.mod.outputVolts = {{0.5, -1.25, 3.0, 4.625, 0.0, 2.5, std::nullopt, 0.0}};
   return s;
 }
 

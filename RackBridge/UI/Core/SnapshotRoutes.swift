@@ -117,10 +117,28 @@ struct ModStatus: Codable, Equatable {
   /// Schema 5: LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle (a Gate envelope: its highest voice);
   /// nil when the bridge has none (no bank: the Clock role, no slot, the device stopped). Always 4 when set.
   var values: [Double]? = nil
+  /// Schema 6 (M6): from the same publication as `values`, nil with it. LFO 1, LFO 2: the output phase (0...1, the
+  /// offset included); Env 1, Env 2: the linear position u (0...1; the volts are 10 × the curve at u). Always 4 when set.
+  var phases: [Double]? = nil
+  /// Schema 6: Env 1 and Env 2's stage ("idle", "attack", "decay", "sustain", "release"; another name reads "idle").
+  /// Always 2 when set.
+  var stages: [String]? = nil
+  /// Schema 6: LFO 1 and LFO 2's rates in cycles per second (free: the rate; synced: the tempo's), nil with `values`.
+  /// The shape panels' cursor speed: a synced LFO can run whole cycles between two snapshots. Always 2 when set.
+  var rates: [Double]? = nil
+  /// Schema 6: the publication the positions were read from; the same number again is the same io frame (a stalled io
+  /// thread). Nil with `values`.
+  var seq: Int? = nil
+  /// Schema 6: each ES-8 output's volts at the io thread's last cycle (the trim undone); nil for an output not mapped,
+  /// the ES-5 word, or no cycle yet. Always 8.
+  var outputVolts: [Double?] = Array(repeating: nil, count: 8)
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case routeClips, outputClips, dropped, values
+    case routeClips, outputClips, dropped, values, phases, stages, rates, seq, outputVolts
   }
+
+  /// The envelope stages the plug-in names (modulators.h EnvStage).
+  static let stageNames = ["idle", "attack", "decay", "sustain", "release"]
 }
 
 /// The trim run's phase; `unknown` for a name this editor does not know.
@@ -247,6 +265,16 @@ extension ModStatus {
     // Four numbers or nothing: a short array, or one with a non-number, shows no values rather than wrong ones.
     let v = c.lenient(.values, LenientDoubles())
     values = v.values.count >= 4 && v.values.prefix(4).allSatisfy({ $0 != nil }) ? v.values.prefix(4).map { $0 ?? 0 } : nil
+    // Schema 6: four numbers or nothing, as `values`; two stages or nothing (an unknown name reads "idle").
+    let p = c.lenient(.phases, LenientDoubles())
+    phases = p.values.count >= 4 && p.values.prefix(4).allSatisfy({ $0 != nil }) ? p.values.prefix(4).map { $0 ?? 0 } : nil
+    let st = c.lenient(.stages, LenientArray<String>.empty).values
+    stages = st.count >= 2 ? st.prefix(2).map { ModStatus.stageNames.contains($0) ? $0 : "idle" } : nil
+    let r = c.lenient(.rates, LenientDoubles())   // two numbers or nothing
+    rates = r.values.count >= 2 && r.values.prefix(2).allSatisfy({ $0 != nil }) ? r.values.prefix(2).map { $0 ?? 0 } : nil
+    seq = try? c.decodeIfPresent(Int.self, forKey: .seq)
+    let ov = c.lenient(.outputVolts, LenientDoubles()).values   // by index; a non-number (null) is no volts
+    outputVolts = (0..<8).map { $0 < ov.count ? ov[$0] : nil }
   }
 }
 

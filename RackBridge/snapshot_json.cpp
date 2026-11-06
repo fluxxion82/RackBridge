@@ -1,5 +1,7 @@
 #include "snapshot_json.h"
 
+#include <cmath>
+
 #include "nlohmann/json.hpp"
 
 namespace rackbridge::plugin {
@@ -11,6 +13,16 @@ using json = nlohmann::json;
 json optionalString(const std::optional<std::string>& s) { return s ? json(*s) : json(nullptr); }
 
 json nullIfEmpty(const std::string& s) { return s.empty() ? json(nullptr) : json(s); }
+
+// M6: numbers or null, index for index; a non-finite number is null too (JSON has no NaN).
+template <size_t N>
+json optionalNumbers(const std::array<std::optional<double>, N>& a)
+{
+  json out = json::array();
+  for (const std::optional<double>& v : a)
+    out.push_back(v && std::isfinite(*v) ? json(*v) : json(nullptr));
+  return out;
+}
 
 // [[volts, cents], ...]
 json curve(const std::vector<std::pair<double, double>>& points)
@@ -169,7 +181,7 @@ json calibrationJson(const SnapshotData::Calibration& c)
 std::string snapshotJson(const SnapshotData& s)
 {
   json j;
-  j["schema"] = 5;
+  j["schema"] = 6;
   j["instanceId"] = s.instanceId;
   j["hostSampleRate"] = s.hostSampleRate;
   j["hostBlockSize"] = s.hostBlockSize;
@@ -262,7 +274,12 @@ std::string snapshotJson(const SnapshotData& s)
   j["mod"] = {{"routeClips", s.mod.routeClips},
               {"outputClips", s.mod.outputClips},
               {"dropped", s.mod.dropped},
-              {"values", s.mod.values ? json(*s.mod.values) : json(nullptr)}};
+              {"values", s.mod.values ? json(*s.mod.values) : json(nullptr)},
+              {"phases", s.mod.phases ? json(*s.mod.phases) : json(nullptr)},
+              {"stages", s.mod.stages ? json(*s.mod.stages) : json(nullptr)},
+              {"rates", s.mod.rates ? json(*s.mod.rates) : json(nullptr)},
+              {"seq", s.mod.seq ? json(*s.mod.seq) : json(nullptr)},
+              {"outputVolts", optionalNumbers(s.mod.outputVolts)}};
   j["trim"] = trimJson(s.trim);
 
   json ports = json::array();

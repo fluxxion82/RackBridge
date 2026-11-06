@@ -1,6 +1,6 @@
 #pragma once
 
-// The editor's snapshot (kMsgTagSnapshot, schema 5) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
+// The editor's snapshot (kMsgTagSnapshot, schema 6) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
 // (RackBridge.mm, main thread) fills SnapshotData from the instance, the bridge's status, config and registry;
 // snapshotJson() is a pure function of it, so the golden test (tests/snapshot_golden.cpp, run by
 // tests/run_snapshot_golden.sh from check.sh --plugin) pins the exact bytes the plug-in sends, and the Swift
@@ -268,6 +268,20 @@ struct SnapshotData {
     // (Bridge::modulatorVolts; a Gate envelope shows its highest voice); null when the bridge has none (no bank: the
     // Clock role, no slot, the device stopped).
     std::optional<std::array<double, 4>> values;
+    // Schema 6 (M6 design §6, the shape panels and the output readouts), from the same publication as `values`
+    // (Bridge::modulatorFrame) and null with it: LFO 1 and LFO 2's output phase (0..1, the offset included), Env 1 and
+    // Env 2's linear position u (0..1); the envelopes' stages ("idle", "attack", "decay", "sustain", "release"); LFO 1
+    // and LFO 2's rates in cycles per second (free: the rate; synced: the tempo's; Codex plan round 1 #6: a synced LFO
+    // can run whole cycles between two snapshots, which two phases cannot show).
+    std::optional<std::array<double, 4>> phases;
+    std::optional<std::array<std::string, 2>> stages;
+    std::optional<std::array<double, 2>> rates;
+    // The publication the positions were read from (ModFrame::seq): the same number again is the same io frame (Codex
+    // plan round 2 #5: a stalled io thread), null with `values`.
+    std::optional<uint32_t> seq;
+    // Each ES-8 output's volts at the io thread's last cycle (InputsSnapshot::outputVolts: the trim undone), the same in
+    // every instance's snapshot; null for an output not mapped, the ES-5 word, or no cycle since the start.
+    std::array<std::optional<double>, 8> outputVolts{};
   } mod;
 
   // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
@@ -291,7 +305,7 @@ struct SnapshotData {
 };
 
 // UTF-8 JSON, keys sorted (nlohmann's default object), no whitespace, doubles with a fraction ("44100.0");
-// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 5.
+// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 6.
 std::string snapshotJson(const SnapshotData& s);
 
 }  // namespace rackbridge::plugin

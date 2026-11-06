@@ -17,13 +17,14 @@ struct CalibrationPanelView: View {
       Text(model.patchHint)
         .font(.caption)
         .foregroundStyle(.secondary)
+        .fitsWidth()
       // Idle, asking, listening and aborted (Start listening takes the voice again, Cancel included). While sweeping
       // and at the result one line stands for it: the meter grid would push the progress, Cancel and Save below the
       // editor's fold (CalibrationPanelModel.showsListen).
       if model.showsListen {
         listen
       } else {
-        if let summary = model.listenSummary { Text(summary).font(.caption).foregroundStyle(.secondary) }
+        if let summary = model.listenSummary { Text(summary).font(.caption).foregroundStyle(.secondary).fitsWidth() }
         if let line = model.errorLine { PanelLineView(line: line) }
       }
       if model.stage == .listening { settings }
@@ -32,8 +33,7 @@ struct CalibrationPanelView: View {
       if model.stage == .aborted, !model.curve.isEmpty { CalibrationCurveView(points: model.curve) }
     } header: {
       HStack {
-        Text(model.title)
-        Spacer()
+        Text(model.title).fitsWidth(lines: 1)
         if model.stage != .sweeping && model.stage != .result {
           Button("Close") { state.closeCalibration() }
             .controlSize(.small)
@@ -56,10 +56,10 @@ struct CalibrationPanelView: View {
     }
     // An aborted panel's Start listening takes the voice again, so it needs what Calibrate… needs: say what is missing.
     if let caption = model.listenCaption {
-      Text("\(model.listenButtonTitle): \(caption)").font(.caption).foregroundStyle(.secondary)
+      Text("\(model.listenButtonTitle): \(caption)").font(.caption).foregroundStyle(.secondary).fitsWidth()
     }
     if model.choices.isEmpty {
-      Text("No input device found.").font(.caption).foregroundStyle(.secondary)
+      Text("No input device found.").font(.caption).foregroundStyle(.secondary).fitsWidth()
     }
     if let line = model.listenLine { PanelLineView(line: line) }
     if let line = model.errorLine { PanelLineView(line: line) }
@@ -105,7 +105,7 @@ struct CalibrationPanelView: View {
       }
       .disabled(!model.canStart || problem != nil)
       if let caption = problem ?? model.startCaption {
-        Text(caption).font(.caption).foregroundStyle(.secondary)
+        Text(caption).font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
     }
   }
@@ -124,12 +124,11 @@ struct CalibrationPanelView: View {
   @ViewBuilder private var sweep: some View {
     // Cancel on the progress line, above the curve: the run's stop control stays in view at 420x320 too.
     HStack {
-      if let line = model.progressLine { Text(line).monospacedDigit() }
-      Spacer(minLength: 8)
+      Text(model.progressLine ?? "").monospacedDigit().fitsWidth(ideal: 120, lines: 1)
       Button("Cancel") { state.cancelCalibration() }
         .disabled(!model.canCancel)
     }
-    if let line = model.driftLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+    if let line = model.driftLine { Text(line).font(.caption).foregroundStyle(.secondary).fitsWidth() }
     // The run's range, not the points' (which would rescale with every step); Start sent these drafts.
     CalibrationCurveView(points: model.curve,
                          volts: CurveScale.sweepVolts(lo: state.calibrationDrafts.lo, hi: state.calibrationDrafts.hi,
@@ -137,8 +136,8 @@ struct CalibrationPanelView: View {
   }
 
   @ViewBuilder private var result: some View {
-    ForEach(model.resultLines, id: \.self) { Text($0) }
-    ForEach(model.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+    ForEach(model.resultLines, id: \.self) { Text($0).fitsWidth() }
+    ForEach(model.warnings, id: \.self) { Text($0).foregroundStyle(.orange).fitsWidth() }
     // The name Start was given, editable: another instance's save or an import may have taken it since ("name in
     // use"), and the plug-in's Save takes another name for the same result.
     let name = state.calibrationDrafts.name
@@ -148,11 +147,15 @@ struct CalibrationPanelView: View {
     Text(nameProblem ?? "Saved under this name; change it if the name is in use.")
       .font(.caption)
       .foregroundStyle(.secondary)
-    HStack {
-      Button(model.saveAndUseTitle) { state.saveCalibration(use: true, name: name) }
-        .disabled(!model.canSave || nameProblem != nil)
-      Button("Save only") { state.saveCalibration(use: false, name: name) }
-        .disabled(!model.canSave || nameProblem != nil)
+      .fitsWidth()
+    // Fix G: Discard under the two saves; the three on one line asked for 340 pt, past what 420 pt leaves in Live.
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Button(model.saveAndUseTitle) { state.saveCalibration(use: true, name: name) }
+          .disabled(!model.canSave || nameProblem != nil)
+        Button("Save only") { state.saveCalibration(use: false, name: name) }
+          .disabled(!model.canSave || nameProblem != nil)
+      }
       Button("Discard", role: .destructive) { state.closeCalibration() }
     }
     // Below the actions, so Save and Discard sit nearer the top of the editor.
@@ -165,11 +168,14 @@ struct PanelLineView: View {
   let line: PanelLine
 
   var body: some View {
-    switch line.tone {
-    case .normal: Text(line.text)
-    case .secondary: Text(line.text).foregroundStyle(.secondary)
-    case .warning: Text(line.text).foregroundStyle(.orange)
-    case .error: Label(line.text, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+    Group {
+      switch line.tone {
+      case .normal: Text(line.text)
+      case .secondary: Text(line.text).foregroundStyle(.secondary)
+      case .warning: Text(line.text).foregroundStyle(.orange)
+      case .error: Label(line.text, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+      }
     }
+    .fitsWidth()   // fix G: wraps in the row, asks for no more
   }
 }

@@ -78,6 +78,7 @@ struct PortErrorLine: View {
       Label(PortTable.errorLine(port: snapshot.instance.port(for: signal), reason: error), systemImage: "exclamationmark.circle")
         .font(.caption)
         .foregroundStyle(.red)
+        .fitsWidth()
     }
   }
 }

@@ -18,7 +18,7 @@ struct ModSectionView: View {
         AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerOut: nil)
         Text(m.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         if let c = m.addCaption, !m.rows.isEmpty || c != "no destination" {
-          Text(c).font(.caption).foregroundStyle(.secondary)
+          Text(c).font(.caption).foregroundStyle(.secondary).fitsWidth(ideal: 120, lines: 1)
         }
       }
       if let line = m.inputsLine {
@@ -94,7 +94,9 @@ struct RouteRowView: View {
         } label: {
           Text(row.sourceSummary).lineLimit(1)
         }
-        .frame(maxWidth: 190, alignment: .leading)
+        // Fix G: with no width proposed the menus ask for 110 and 100 pt, not their titles' widths: the line at its ideal
+        // width stays inside 396 pt (Live laid lines out at that width).
+        .frame(minWidth: 0, idealWidth: 110, maxWidth: 190, alignment: .leading)
         .help(row.source)
         .accessibilityLabel("Route \(r.id) source")
         .accessibilityValue(row.sourceSummary)
@@ -114,7 +116,7 @@ struct RouteRowView: View {
         } label: {
           Text(row.destination).lineLimit(1)
         }
-        .frame(maxWidth: 150, alignment: .leading)
+        .frame(minWidth: 0, idealWidth: 100, maxWidth: 150, alignment: .leading)
         .accessibilityLabel("Route \(r.id) destination")
         .accessibilityValue(row.destination)
         Button { state.removeRoute(id: r.id) } label: { Image(systemName: "minus.circle") }
@@ -150,7 +152,7 @@ struct RouteRowView: View {
         .controlSize(.small)
       }
       if let note = row.note {
-        Text(note).font(.caption).foregroundStyle(.orange)
+        Text(note).font(.caption).foregroundStyle(.orange).fitsWidth()
       }
     }
     .padding(.vertical, 2)
@@ -225,9 +227,9 @@ struct MixerView: View {
               AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
             }
           }
-          if let c = o.caption { Text(c).font(.caption).foregroundStyle(.secondary) }
+          if let c = o.caption { Text(c).font(.caption).foregroundStyle(.secondary).fitsWidth() }
           if let e = o.error {
-            Label(e, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red)
+            Label(e, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.red).fitsWidth()
           }
           ForEach(o.routes) { row in
             RouteRowView(row: row, origin: ModulatorOrigin(instanceId: s.instanceId, role: "mixer", stateLoads: s.stateLoads),
@@ -278,8 +280,7 @@ struct InputsSectionView: View {
       ForEach(m.rows) { row in
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
-            Text(row.label).lineLimit(1)
-            Spacer(minLength: 4)
+            Text(row.label).fitsWidth(ideal: 120, lines: 1)
             ClipLight(on: row.clip)
             Text(row.volts)
               .monospacedDigit()
@@ -289,7 +290,7 @@ struct InputsSectionView: View {
           Text("\(row.trim) · \(row.readers)")
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(2)
+            .fitsWidth(lines: 2)
         }
         .accessibilityElement(children: .combine)
       }
@@ -353,7 +354,7 @@ struct TrimInputsSection: View {
         }
       }
       .disabled(m.running)
-      Text(m.patchLine).font(.caption).foregroundStyle(.secondary)
+      Text(m.patchLine).font(.caption).foregroundStyle(.secondary).fitsWidth()
       HStack(spacing: 8) {
         if m.running {
           Button("Cancel") { state.cancelInputTrim() }
@@ -366,7 +367,7 @@ struct TrimInputsSection: View {
       }
       .controlSize(.small)
       if !m.running, let c = m.startCaption {
-        Text("Start: \(c)").font(.caption).foregroundStyle(.secondary)
+        Text("Start: \(c)").font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
         PanelLineView(line: line).font(.caption)
@@ -375,8 +376,7 @@ struct TrimInputsSection: View {
       Text("Trim inputs")
     } footer: {
       Text("Patch a DMM-trimmed ES-8 output into the input; RackBridge holds that output for the run (about 5 s) and the routes reading the input at zero. An untrimmed input reads 10 V per full scale.")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .sectionFooter()
     }
     .disabled(snapshot.instanceId == 0)
     .onAppear {

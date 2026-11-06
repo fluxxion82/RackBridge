@@ -1504,4 +1504,134 @@ MainActor.assumeIsolated {
   print("pages checked at 420 pt with Live's widths: \(pages.count)")
 }
 print("every page's sections at 420 pt with Live's widths checked")
+
+// MARK: - Fix G (gate F): no page or row state asks for more width than the window gives it
+
+/// One hosting view for every measurement: a fresh one per row state left its graphs behind until AttributeGraph ran
+/// out of room (abort after ~130 pages).
+@MainActor let idealHost = NSHostingView(rootView: AnyView(EmptyView()))
+
+/// The width `view` asks for when nothing is proposed (SwiftUI's ideal size: the hosting view's intrinsic content size,
+/// what `sizeThatFits(.unspecified)` gives). Each text counts at its one-line width unless its frame caps its ideal width.
+/// With Live's LabeledContent (fix F): a grouped Form asks for 490 pt for any row with a label (a Toggle, a Stepper, a
+/// Picker, a LabeledContent) whatever it holds, which would hide every other row; with the label and the content side
+/// by side, each at its one-line width (as Live laid them out), each row asks for what it holds.
+@MainActor func idealWidth<V: View>(_ view: V) -> CGFloat {
+  idealHost.rootView = AnyView(view.labeledContentStyle(LiveLabeledContent()))
+  idealHost.layoutSubtreeIfNeeded()
+  let w = idealHost.intrinsicContentSize.width
+  idealHost.rootView = AnyView(EmptyView())
+  return w
+}
+
+/// `view` laid out at its ideal width, to `<out>/../ideal/<name>.png` (outside the PNG directory the page count reads):
+/// the line that sets the width is the one reaching both sides.
+@MainActor func renderIdeal<V: View>(_ view: V, _ name: String, width: CGFloat) {
+  let dir = URL(fileURLWithPath: out).deletingLastPathComponent().appendingPathComponent("ideal").path
+  try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+  render(view, "\(dir)/\(name.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: ",", with: "")).png",
+         size: CGSize(width: width, height: 2400))
+}
+
+MainActor.assumeIsolated {
+  // Gate F (Live, 420 pt): the page was laid out about 25 pt wider than the window and centred, the Routes and Modulators
+  // footers on one line clipped at both ends, with every row collapsed; the checks above passed. Those place the page at
+  // a width this harness proposes; a line Live lays out at its one-line width (a footer, a summary in a row) is never
+  // seen by them. So each page, alone, with the modulators' section open and every row collapsed, and each role page in
+  // every row state of the fix E check, must ask for no more than 396 pt (420 / 1.06, Live's wider text) when nothing
+  // is proposed, with Live's LabeledContent: then no line at its one-line width can push the page past 420 pt. (Not the
+  // header: its status line is a ViewThatFits, whose ideal width is its longest candidate's by design; Live lays it out
+  // at the window's width, gate F.) No click, so no menu can open; the guard counts any that does.
+  var menusOpened = 0
+  let menuGuard = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+    menusOpened += 1
+    let menu = n.object as? NSMenu
+    RunLoop.main.perform(inModes: [.eventTracking, .default, .common]) { menu?.cancelTrackingWithoutAnimation() }
+  }
+  defer {
+    NotificationCenter.default.removeObserver(menuGuard)
+    if menusOpened > 0 { fail("the ideal-width check opened \(menusOpened) real menus") }
+  }
+  let limit: CGFloat = 396
+  let running = load("snapshot-running")
+  var voice = running
+  voice.instance.role = "voice"
+  voice.instance.voice.voices = 2
+  var entries = voice
+  entries.calibration.voice = nil
+  var cv = running
+  cv.instance.role = "cv"
+  cv.instance.cv.routes += [RouteSettings(id: 11, source: "es8.in2", dest: "cvLevel", index: 1, mode: "calibrated",
+                                          quantize: false, on: true, amount: -1.5, offset: -100, slewMs: 2500),
+                            RouteSettings(id: 13, source: "env1", dest: "cvLevel", index: 2, mode: "calibrated",
+                                          quantize: false, on: true, amount: 0.5, offset: 0, slewMs: 0),
+                            RouteSettings(id: 15, source: "lfo2", dest: "cvLevel", index: 3, mode: "raw",
+                                          quantize: false, on: false, amount: 1, offset: 0, slewMs: 0)]
+  var mixer = running
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputs = [2, 6, 7]
+  mixer.instance.mixer.routes += [RouteSettings(id: 12, source: "es8.in3", dest: "mixer", index: 6, mode: "calibrated",
+                                                quantize: false, on: true, amount: 2, offset: -10, slewMs: 10000),
+                                  RouteSettings(id: 14, source: "lfo2", dest: "mixer", index: 2, mode: "calibrated",
+                                                quantize: false, on: true, amount: 1, offset: 0, slewMs: 0)]
+  mixer.portErrors["mix7"] = "ES-5 data"
+  var voiceErrors = load("snapshot-modulators")
+  voiceErrors.portErrors[Signal.pitch(1)] = "taken by Drums"
+  voiceErrors.portErrors[Signal.aux(2)] = "ES-5 data"
+  var voiceRaw = load("snapshot-modulators")
+  voiceRaw.instance.voice.routes[1].mode = "raw"
+  voiceRaw.instance.voice.routes[4].mode = "raw"
+  let rolePage: (Snapshot) -> AnyView = { s in
+    s.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) : s.instance.role == "cv" ? AnyView(CvView()) :
+      s.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(ClockView())
+  }
+  let pages: [(String, Snapshot, () -> AnyView)] = [
+    ("Voice (dense)", load("snapshot-modulators"), { rolePage(load("snapshot-modulators")) }),
+    ("Voice (errors)", voiceErrors, { rolePage(voiceErrors) }), ("Voice", voice, { rolePage(voice) }),
+    ("Voice (Raw routes)", voiceRaw, { rolePage(voiceRaw) }),
+    ("CV", cv, { rolePage(cv) }), ("Mixer", mixer, { rolePage(mixer) }), ("Clock", running, { AnyView(ClockView()) }),
+    ("Ports", running, { AnyView(PortsView()) }),
+    ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
+    ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
+    ("Calibrate (panel)", voice, { AnyView(CalibrateView()) }), ("Calibrate (entries)", entries, { AnyView(CalibrateView()) }),
+    ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
+    ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
+  ]
+  var found: [String] = []
+  for (name, snap, make) in pages {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    st.revealModulator("lfo1")   // the modulators' section open, every row collapsed
+    st.toggleModulator("lfo1")
+    let view = make().environmentObject(st).environment(\.menusInert, true)
+    let w = idealWidth(view)
+    if w > limit + 0.5 {
+      found.append("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(limit)) (420 pt in Live)")
+      renderIdeal(view.labeledContentStyle(LiveLabeledContent()), name, width: w)
+    }
+  }
+  // Every row state of the role pages (fix E's), each in a page built afresh so its ideal width is the state's own.
+  var states = 0
+  for (page, base) in [("Voice", load("snapshot-modulators")), ("CV", cv), ("Mixer", mixer)] {
+    for (name, snap, open, sectionOpen) in rowStates(base) {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      st.revealModulator(open ?? "lfo1")
+      if open == nil { st.toggleModulator("lfo1") }
+      if !sectionOpen { st.toggleModulatorsSection(routed: true) }
+      let view = rolePage(snap).environmentObject(st).environment(\.menusInert, true)
+      let w = idealWidth(view)
+      states += 1
+      if w > limit + 0.5 {
+        found.append("\(page), \(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(limit))")
+        if found.count <= 24 { renderIdeal(view.labeledContentStyle(LiveLabeledContent()), "\(page) \(name)", width: w) }
+      }
+    }
+  }
+  for line in found.prefix(24) { fail(line) }
+  if found.count > 24 { fail("… and \(found.count - 24) more pages or row states asking for more than \(Int(limit)) pt") }
+  print("ideal widths checked: \(pages.count) pages, \(states) row states")
+}
+print("every page's ideal width checked")
 exit(failures == 0 ? 0 : 1)

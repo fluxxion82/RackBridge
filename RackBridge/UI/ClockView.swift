@@ -19,7 +19,7 @@ struct ClockView: View {
         Text("Outputs")
       } footer: {
         if s.instanceId == 0 {
-          Text("This instance has no slot in the bridge and drives nothing.").font(.caption).foregroundStyle(.secondary)
+          Text("This instance has no slot in the bridge and drives nothing.").sectionFooter()
         }
       }
       .disabled(s.instanceId == 0)
@@ -34,6 +34,7 @@ struct ClockView: View {
         Text(StatusText.timingLine(trimMs: s.config.trimMs, bridge: s.bridge))
           .font(.caption)
           .foregroundStyle(.secondary)
+          .fitsWidth()
       }
     }
     .formStyle(.grouped)

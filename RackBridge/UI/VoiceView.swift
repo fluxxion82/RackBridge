@@ -44,8 +44,7 @@ struct VoiceView: View {
                   .font(.caption)
                   .monospacedDigit()
                   .foregroundStyle(.secondary)
-                  .lineLimit(1)
-                  .frame(maxWidth: .infinity, alignment: .trailing)
+                  .fitsWidth(ideal: 120, lines: 1, alignment: .trailing)
               }
             }
             HStack(spacing: 8) {
@@ -72,11 +71,13 @@ struct VoiceView: View {
             Text("Calibrate voice \(n): \(caption)")
               .font(.caption)
               .foregroundStyle(.secondary)
+              .fitsWidth()
           }
           if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1]) {
             Label(note, systemImage: "exclamationmark.triangle")
               .font(.caption)
               .foregroundStyle(.orange)
+              .fitsWidth()
           }
           PortErrorLine(signal: Signal.pitch(n), snapshot: s)
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
@@ -85,6 +86,7 @@ struct VoiceView: View {
             Label("Table \(n): \(e); the voice plays Linear", systemImage: "exclamationmark.circle")
               .font(.caption)
               .foregroundStyle(.red)
+              .fitsWidth()
           }
         }
         // Fix F: plain rows (the name in what the line leaves, the controls at their size), not LabeledContents: the
@@ -113,7 +115,7 @@ struct VoiceView: View {
         Text("Outputs")
       } footer: {
         if s.instanceId == 0 {
-          Text("This instance has no slot in the bridge and drives nothing.").font(.caption).foregroundStyle(.secondary)
+          Text("This instance has no slot in the bridge and drives nothing.").sectionFooter()
         }
       }
       .disabled(s.instanceId == 0)
@@ -129,6 +131,7 @@ struct VoiceView: View {
         Text("Note 60 = 0 V, 1 V per octave (Linear) · notes sounding \(s.producer.activeVoices) · dropped events \(StatusText.count(s.producer.overflow))")
           .font(.caption)
           .foregroundStyle(s.producer.overflow > 0 ? Color.red : Color.secondary)
+          .fitsWidth()
       }
 
       ModulatorsSectionView(snapshot: s, page: "voice")   // M5: the LFOs and envelopes, above the routes that read them
@@ -183,7 +186,8 @@ struct TableMenu: View {
     // Not fixedSize: a table name may be 64 bytes, wider than the card at 420 pt. Capped and shortened in the
     // middle (the date or run number at a default name's end stays); the full name is the accessibility value and
     // the tooltip.
-    .frame(maxWidth: Self.maxWidth, alignment: .trailing)
+    // Fix G: with no width proposed it asks for 80 pt, not its title's width (Live laid the line out at that width).
+    .frame(minWidth: 0, idealWidth: 80, maxWidth: Self.maxWidth, alignment: .trailing)
     .help(current)
     .accessibilityLabel("Table \(voice)")
     .accessibilityValue(current)

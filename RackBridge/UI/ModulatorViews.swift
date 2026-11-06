@@ -24,7 +24,7 @@ struct ModulatorsSectionView: View {
         ForEach(m.envs) { EnvRowView(row: $0, expanded: state.disclosure.expanded == $0.id).id($0.id) }
       } else {
         Button { state.toggleModulatorsSection(routed: m.routed) } label: {
-          Text(m.collapsedLine).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+          Text(m.collapsedLine).foregroundStyle(.secondary).fitsWidth().contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("Show the modulators")
@@ -97,17 +97,17 @@ struct ModulatorLineView<Thumbnail: View>: View {
         .frame(width: 10)
       Text(title).frame(width: 44, alignment: .leading)
       thumbnail.frame(width: 40, height: 16)
+      // Fix G (gate F): in Live the collapsed Env line's summary and routing ran into the right edge. The summary asks
+      // for little with no width proposed; the routing is sized first and is never `fixedSize`.
       Text(summary)
         .font(.caption)
         .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .fitsWidth(ideal: 60, lines: 1)
       Text(routedTo)
         .font(.caption)
         .foregroundStyle(routed ? .primary : .tertiary)
         .lineLimit(1)
-        .fixedSize()
+        .truncationMode(.middle)
         .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way (fable round 1 #12)
     }
     .accessibilityElement(children: .ignore)
@@ -361,7 +361,9 @@ struct EnvRowView: View {
         EnvPanelView(index: row.index, settings: e, compact: true)
       }
       if expanded {
-        HStack(spacing: 6) {
+        // Fix G: 4 pt apart: the Input line (trigger, input, "above", threshold, Trigger) at its ideal width was 338 pt,
+        // past the 336 pt a 396 pt page leaves a row.
+        HStack(spacing: 4) {
           ChoiceMenu("\(row.title) trigger", row.triggers, selected: e.trigger) { set(ModulatorFields(trigger: $0)) }
             .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an ES-8 input above a threshold. Grid: Live's song position.")
           switch row.extra {
@@ -412,8 +414,7 @@ struct EnvRowView: View {
             Text(EnvRow.fallCaption)
               .font(.caption)
               .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(width: 110, height: knobRowHeight, alignment: .leading)
+              .frame(width: 110, height: knobRowHeight, alignment: .leading)   // fix G: wraps in the frame, no fixedSize
           }
           KnobControl(title: "Curve", value: e.curve, scale: .curve, format: .curve, help: "Every stage alike.") {
             set(ModulatorFields(curve: $0))
@@ -424,8 +425,7 @@ struct EnvRowView: View {
           Text(note)
             .font(.caption)
             .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .fitsWidth()
         }
       }
     }
@@ -589,14 +589,31 @@ final class TriggerMouseNSView: NSView {
 }
 
 extension View {
-  /// Fix E (review 17-18 (b)3): a section's footer text, wrapped in the section's width: laid out at its one-line width
-  /// (as Live lays some views out) it widened the page.
+  /// Fix E (review 17-18 (b)3), fix G (gate F): a section's footer text, wrapped in the section's width (two lines at
+  /// 420 pt). In Live the Routes and Modulators footers were drawn on one line, clipped at both ends, the page laid out
+  /// wider than the window.
   func sectionFooter() -> some View {
     font(.caption)
       .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .fitsWidth()
   }
+
+  /// Fix G (gate F): a text in a page takes the width its row gives it and never asks for more. It wraps (or, with
+  /// `lines`, truncates after that many lines), and with no width proposed it asks for `ideal` points, not its one-line
+  /// width: Live laid lines out at that width and widened the page past the window. No `fixedSize`, no Spacer beside
+  /// it. The layout harness requires every page's ideal width to stay within 396 pt.
+  func fitsWidth(ideal: CGFloat = TextWidth.ideal, lines: Int? = nil, truncation: Text.TruncationMode = .tail,
+                 alignment: Alignment = .leading) -> some View {
+    lineLimit(lines)
+      .truncationMode(truncation)
+      .frame(minWidth: 0, idealWidth: ideal, maxWidth: .infinity, alignment: alignment)
+  }
+}
+
+/// Fix G: the width a page's text asks for when nothing is proposed (`fitsWidth`): a Form row keeps about 60 pt of
+/// margins and insets, so a line of its own within 240 pt leaves room under 396 pt.
+enum TextWidth {
+  static let ideal: CGFloat = 240
 }
 
 /// A field's unit beside it ("Hz", "%"), secondary, dimmed with the field when it is disabled (a Text does not dim on

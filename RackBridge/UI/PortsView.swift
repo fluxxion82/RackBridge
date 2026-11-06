@@ -30,11 +30,17 @@ struct PortsView: View {
           }
         }
         .textSelection(.enabled)
-        HStack(spacing: 12) {
-          ForEach(PortTable.Tint.legend, id: \.self) { t in
-            HStack(spacing: 4) {
-              RoundedRectangle(cornerRadius: 3).fill(t.color).frame(width: 12, height: 12)
-              Text(t.title)
+        // Fix G: the legend on two lines of three; on one line it asked for 345 pt, past what 420 pt leaves in Live.
+        let legend = PortTable.Tint.legend
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach([Array(legend.prefix(3)), Array(legend.dropFirst(3))], id: \.self) { line in
+            HStack(spacing: 12) {
+              ForEach(line, id: \.self) { t in
+                HStack(spacing: 4) {
+                  RoundedRectangle(cornerRadius: 3).fill(t.color).frame(width: 12, height: 12)
+                  Text(t.title)
+                }
+              }
             }
           }
         }
@@ -44,8 +50,7 @@ struct PortsView: View {
         Text("Ports")
       } footer: {
         Text("ES-8 outputs 1–8 and ES-5 gates 1–8 across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .sectionFooter()
       }
     }
     .formStyle(.grouped)

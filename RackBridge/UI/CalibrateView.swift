@@ -44,6 +44,7 @@ struct CalibrateView: View {
                   Text("Calibrate voice \(e.voice): \(caption)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fitsWidth()
                 }
               }
             }
@@ -51,8 +52,7 @@ struct CalibrateView: View {
             Text("Calibrate a voice")
           } footer: {
             Text("Opens the calibration panel here, as Calibrate… on the Voice page does. Leaving this page closes the panel and ends a run.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
+              .sectionFooter()
           }
         }
         Section {
@@ -60,6 +60,7 @@ struct CalibrateView: View {
             Text("No tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
               .font(.caption)
               .foregroundStyle(.secondary)
+              .fitsWidth()
           }
           ForEach(s.calibrations, id: \.self) { name in
             let selected = s.calibration.library?.name == name
@@ -79,7 +80,7 @@ struct CalibrateView: View {
             if !detail.imported, !detail.curve.isEmpty { CalibrationCurveView(points: detail.curve) }
             // By offset: two equal lines would repeat an id.
             ForEach(Array(detail.lines.enumerated()), id: \.offset) {
-              Text($0.element).font(.caption).foregroundStyle(.secondary)
+              Text($0.element).font(.caption).foregroundStyle(.secondary).fitsWidth()
             }
           }
           HStack {
@@ -94,8 +95,7 @@ struct CalibrateView: View {
           Text("Calibration tables")
         } footer: {
           Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page; Calibrate… (above, or on a voice row there) makes one. Select a table to see its curve.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .sectionFooter()
         }
 
         Section {
@@ -111,8 +111,7 @@ struct CalibrateView: View {
           Text("Output trim")
         } footer: {
           Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at +5 V and −5 V, type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot or a voice on Linear, not Test.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .sectionFooter()
         }
         .disabled(s.instanceId == 0)
 
@@ -242,20 +241,24 @@ struct OutputTrimRow: View {
         Text("Out \(out): waiting for the rack")
           .font(.caption)
           .foregroundStyle(.secondary)
+          .fitsWidth()
       }
       if es5Data {
         Text("Out \(out) carries the ES-5's data while the ES-5 is on.")
           .font(.caption)
           .foregroundStyle(.secondary)
+          .fitsWidth()
       } else if fitFailed {
         Text("These readings give a trim outside 0.9–1.1 / ±500 mV; check the DMM and the cable.")
           .font(.caption)
           .foregroundStyle(.red)
+          .fitsWidth()
       }
       if mine, let e = snapshot.portErrors[Signal.test] {
         Label(PortTable.errorLine(port: PortRef(kind: .es8Out, index: out).id, reason: e), systemImage: "exclamationmark.circle")
           .font(.caption)
           .foregroundStyle(.red)
+          .fitsWidth()
       }
     }
   }

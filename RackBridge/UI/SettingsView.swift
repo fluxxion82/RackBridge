@@ -40,9 +40,7 @@ struct SettingsView: View {
       } header: {
         Text("Audio device")
       } footer: {
-        Text("Shared by every RackBridge instance in this process. Live must use the same device.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        Text("Shared by every RackBridge instance in this process. Live must use the same device.").sectionFooter()
       }
 
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
@@ -73,8 +71,7 @@ struct SettingsView: View {
         Text("Status")
       } footer: {
         Text("Counts since the last device start; Restart audio clears them. Rewinds and evictions count since the plug-in loaded.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .sectionFooter()
       }
     }
     .formStyle(.grouped)
@@ -99,8 +96,7 @@ struct StatusRow: View {
       Text(value)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.trailing)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .fitsWidth(alignment: .trailing)   // fix G: wraps, asks for no more than the row leaves
     }
     .accessibilityElement(children: .combine)
   }

@@ -117,7 +117,7 @@ struct EnvRow: Equatable, Identifiable {
   let routed: Bool
   let volts: Double?
 
-  static let fallCaption = "Loop and Grid fall to 0 V after the decay"
+  static let fallCaption = "Loop and Grid fall to 0\u{00A0}V after the decay"   // review 13-14 #11: "0 V" never breaks
 
   /// The Sustain knob's help (design §9.2: a percent of the peak, the volts beside it): "70 % of the peak (7.0 V)".
   var sustainHelp: String { String(format: "%.0f %% of the peak (%.1f V).", settings.sustain, settings.sustain / 10) }

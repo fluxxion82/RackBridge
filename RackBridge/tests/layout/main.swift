@@ -693,6 +693,16 @@ MainActor.assumeIsolated {
   let all = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
   if pressed != ["triggerEnvelope true"] { fail("a press on Trigger in a window not key sent \(pressed), not [triggerEnvelope true]") }
   if all != ["triggerEnvelope true", "triggerEnvelope false"] { fail("a press and release on Trigger sent \(all), not on then off") }
+  // Fix D (Codex gate 3): the mouse leaves the button while held and lets go outside it: released.
+  sent = []
+  spin(0.3)
+  mouse(panel, .leftMouseDown, c)
+  mouse(panel, .leftMouseDragged, NSPoint(x: c.x + 60, y: c.y + 40))
+  mouse(panel, .leftMouseDragged, NSPoint(x: size.width + 200, y: size.height + 100))
+  mouse(panel, .leftMouseUp, NSPoint(x: size.width + 200, y: size.height + 100))
+  spin(0.1)
+  let outside = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
+  if outside != ["triggerEnvelope true", "triggerEnvelope false"] { fail("a press on Trigger let go outside it sent \(outside), not on then off") }
   if sent.contains(where: { $0["index"] as? Int != 1 }) { fail("Trigger sent \(sent), not Env 1") }
   panel.contentView = nil
   panel.orderOut(nil)
@@ -701,9 +711,9 @@ print("trigger button in a window not key checked")
 
 // MARK: - M6 Task 14 (fix A carry-forward: 60 pt knob columns): LFO 1's open row keeps its lines' places
 
-/// The dense Voice page with LFO 1 open in an off-screen panel: where each knob face sits (window points, top down) and
-/// its height. Only LFO 1's row has knobs on this page (the envelopes are closed; route knobs come in Phase D).
-@MainActor func lfo1Faces(_ snap: Snapshot) -> [NSRect] {
+/// The dense Voice page with LFO 1 open in an off-screen panel: where each knob named `title` sits (window points, top
+/// down). Fix D (Codex gate 4 #2): picked by name; the route rows' Depth and Offset knobs are on the page too.
+@MainActor func lfo1Knobs(_ snap: Snapshot, _ title: String) -> [NSRect] {
   let st = RackBridgeState()
   st.applySnapshot(try! JSONEncoder().encode(snap))
   st.revealModulator("lfo1")
@@ -714,25 +724,54 @@ print("trigger button in a window not key checked")
     spin(0.2)
     panel.orderOut(nil)
   }
-  return knobFaces(host).map { $0.convert($0.bounds, to: nil) }.map { NSRect(x: $0.minX, y: size.height - $0.maxY, width: $0.width, height: $0.height) }
+  return knobFaces(host).filter { $0.title == title }.map { $0.convert($0.bounds, to: nil) }
+    .map { NSRect(x: $0.minX, y: size.height - $0.maxY, width: $0.width, height: $0.height) }
 }
 
 MainActor.assumeIsolated {
   // Design §9.2: Width appearing (Square) must not move the timing line, and the Rate knob and the division menu swap in
-  // one place. The Phase knob is the lowest face in every case; its top must not move.
-  let dense = load("snapshot-modulators")   // LFO 1: a synced triangle
+  // one place. Fix D (review 13-14 #5): nor sideways, whatever the division's name.
+  let dense = load("snapshot-modulators")   // LFO 1: a synced triangle, 1/8.
   var square = dense
   square.instance.voice.mod.lfo[0].shape = "square"
   var free = dense
   free.instance.voice.mod.lfo[0].rateMode = "free"
   var squareFree = square
   squareFree.instance.voice.mod.lfo[0].rateMode = "free"
+  var longDivision = dense
+  longDivision.instance.voice.mod.lfo[0].division = "8bars"
+  longDivision.instance.voice.mod.lfo[0].divisionKind = "triplet"
+  var smooth = dense
+  smooth.instance.voice.mod.lfo[0].shape = "smoothRandom"
   var tops: [String: CGFloat] = [:]
-  for (name, snap) in [("synced triangle", dense), ("synced square", square), ("free triangle", free), ("free square", squareFree)] {
-    guard let phase = lfo1Faces(snap).max(by: { $0.minY < $1.minY }) else { fail("no knob on LFO 1's open row (\(name))"); continue }
-    tops[name] = phase.minY
+  var lefts: [String: CGFloat] = [:]
+  for (name, snap) in [("synced triangle", dense), ("synced square", square), ("free triangle", free), ("free square", squareFree),
+                       ("synced 8 bars T", longDivision), ("synced smooth random", smooth)] {
+    let phase = lfo1Knobs(snap, "Phase")
+    guard phase.count == 1 else { fail("found \(phase.count) Phase knobs on the dense Voice page with LFO 1 open (\(name)), not 1"); continue }
+    tops[name] = phase[0].minY
+    lefts[name] = phase[0].minX
   }
   if Set(tops.values).count > 1 { fail("LFO 1's Phase knob moves with the shape and the timing: \(tops.sorted { $0.key < $1.key })") }
+  if Set(lefts.values).count > 1 { fail("LFO 1's Phase knob moves sideways with the shape and the timing: \(lefts.sorted { $0.key < $1.key })") }
 }
 print("LFO 1's lines keep their places")
+
+// MARK: - Fix D (review 13-14 #1): only the open panel animates; the thumbnails are static
+
+MainActor.assumeIsolated {
+  for open in [nil, "lfo1", "env1"] as [String?] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(load("snapshot-modulators")))
+    if let open { st.revealModulator(open) } else { st.toggleModulatorsSection(routed: true); st.toggleModulatorsSection(routed: false) }
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 520, height: 2400))
+    let dots = descendants(host).compactMap { $0 as? PanelDotNSView }
+    if dots.count != (open == nil ? 0 : 1) { fail("\(open ?? "all collapsed"): \(dots.count) moving dots, not \(open == nil ? 0 : 1) (the thumbnails are static)") }
+    if dots.contains(where: { $0.animating }) { fail("\(open ?? "?"): a panel animates in a window off every screen") }
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+}
+print("the panels' animation checked")
 exit(failures == 0 ? 0 : 1)

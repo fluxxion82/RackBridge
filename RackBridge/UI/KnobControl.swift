@@ -50,7 +50,7 @@ struct KnobControl: View {
         KnobFace(position: scale.position(shown), defaultPosition: scale.position(scale.defaultValue),
                  bipolar: scale.isBipolar, enabled: enabled, focused: focused)
           .frame(width: size, height: size)
-          .background(KnobAnchorView(anchor: anchor, onDetach: { stopScrolling() }))
+          .background(KnobAnchorView(anchor: anchor, title: title, onDetach: { stopScrolling() }))
           .contentShape(Circle())
       }
       .buttonStyle(LabelOnlyButtonStyle())
@@ -276,27 +276,29 @@ final class KnobAnchor {
 /// knob's gestures) and reports leaving its window (the editor closing: the monitor goes).
 private struct KnobAnchorView: NSViewRepresentable {
   let anchor: KnobAnchor
+  let title: String
   let onDetach: () -> Void
 
   func makeNSView(context: Context) -> KnobAnchorNSView {
     let v = KnobAnchorNSView()
-    v.onDetach = onDetach
-    v.anchor = anchor
-    anchor.view = v
+    updateNSView(v, context: context)
     return v
   }
 
   func updateNSView(_ v: KnobAnchorNSView, context: Context) {
     v.onDetach = onDetach
     v.anchor = anchor
+    v.title = title
     anchor.view = v
   }
 }
 
-/// The knob face's NSView (`KnobAnchorView`); the layout harness finds a knob's frame and its anchor through it.
+/// The knob face's NSView (`KnobAnchorView`); the layout harness finds a knob's frame, its name and its anchor through it.
 final class KnobAnchorNSView: NSView {
   var onDetach: (() -> Void)?
   var anchor: KnobAnchor?
+  /// The knob's name ("Phase", "Depth"): the layout harness picks a knob by it (fix D, Codex gate 4 #2).
+  var title = ""
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()

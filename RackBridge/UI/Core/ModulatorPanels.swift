@@ -41,6 +41,12 @@ struct DivisionChoice: Equatable, Identifiable {
   static let kinds = ["straight", "dotted", "triplet"]
   /// Straight, then dotted, then triplet, each from 8 bars to 1/32 (the menu draws a divider between the groups).
   static let all: [DivisionChoice] = kinds.flatMap { k in ModulatorChoices.divisions.map { DivisionChoice(division: $0.id, kind: k) } }
+  /// The longest titles ("8 bars T", "8 bars." …): the LFO row reserves the menu's width for them (fix D).
+  static let widest: [String] = {
+    let titles = all.map(\.title)
+    let longest = titles.map(\.count).max() ?? 0
+    return titles.filter { $0.count >= longest - 1 }
+  }()
 
   /// "1/8", "1/8." (dotted), "1/8T" (triplet); "2 bars", "2 bars.", "2 bars T". A division or kind this editor does not
   /// know shows as sent.
@@ -202,9 +208,10 @@ enum LfoWave {
 /// stage's end. Without rates (an older plug-in) an LFO moves at its free rate, or synced at the speed its last two
 /// snapshots show. An LFO sample is new when the snapshot's publication (`mod.seq`) moved on (Codex plan round 2 #5: a
 /// stalled io thread repeats the same publication, and the cursor then stops at the horizon); without one, by the rule
-/// below. Drawing only: nothing is sent. An envelope position a snapshot repeats keeps its time (it stands
-/// still); an LFO phase a snapshot repeats is a new sample when at least half a cycle passed (whole cycles went by), and
-/// keeps its time otherwise (the same publication again).
+/// below. Drawing only: nothing is sent. An envelope sample is new when the publication moved on too (Codex gate 3 #2),
+/// else when its position changed (a position a snapshot repeats keeps its time: it stands still); an LFO phase a
+/// snapshot repeats is a new sample when at least half a cycle passed (whole cycles went by), and keeps its time otherwise
+/// (the same publication again).
 struct ModulatorMotion: Equatable {
   struct LfoSample: Equatable {
     var phase: Double
@@ -219,11 +226,15 @@ struct ModulatorMotion: Equatable {
     var stage: String
     var u: Double
     var at: Date
+    /// The publication it came from (`mod.seq`; nil: the snapshot gave none).
+    var seq: Int? = nil
   }
 
   private(set) var lfo: [LfoSample?] = [nil, nil]
   private(set) var lfoPrevious: [LfoSample?] = [nil, nil]
   private(set) var env: [EnvSample?] = [nil, nil]
+  /// Each envelope's sample before the last (Codex gate 3 #3: the slope of an upward settle).
+  private(set) var envPrevious: [EnvSample?] = [nil, nil]
   /// Each LFO's values (volts) as the snapshots showed them, oldest first, at most `trackLength`: Random and Smooth random
   /// draw these.
   private(set) var tracks: [[Double]] = [[], []]
@@ -256,36 +267,64 @@ struct ModulatorMotion: Equatable {
         lfo[i]?.rate = rate
       }
       let stage = m.stages.map { $0.count == 2 ? $0[i] : "idle" } ?? "idle"
-      if env[i]?.stage != stage || env[i]?.u != phases[2 + i] {
-        env[i] = EnvSample(stage: stage, u: phases[2 + i], at: now)
+      // Codex gate 3 #2: a new publication is a fresh sample even where it repeats the position (a looping or
+      // retriggered envelope); the same publication again keeps its time. Without one, a repeated position does.
+      let envFresh: Bool
+      if let last = env[i], let a = last.seq, let b = m.seq {
+        envFresh = a != b
+      } else {
+        envFresh = env[i]?.stage != stage || env[i]?.u != phases[2 + i]
+      }
+      if envFresh {
+        envPrevious[i] = env[i]
+        env[i] = EnvSample(stage: stage, u: phases[2 + i], at: now, seq: m.seq)
       }
     }
   }
 
   private static func elapsed(_ since: Date, _ now: Date) -> Double { min(max(now.timeIntervalSince(since), 0), horizon) }
 
+  /// LFO `index` (1…2)'s speed in cycles per second from its sample `s`: the published rate; without one, the free rate,
+  /// or synced the speed its last two samples show.
+  private func lfoSpeed(_ index: Int, _ s: LfoSample, _ l: LfoSettings) -> Double {
+    if let r = s.rate { return r }
+    if l.rateMode == "sync" {
+      guard let p = lfoPrevious[index - 1], s.at > p.at else { return 0 }
+      var d = s.phase - p.phase
+      if d < 0 { d += 1 }
+      return d / s.at.timeIntervalSince(p.at)
+    }
+    return l.rateHz.isFinite ? min(max(l.rateHz, ModulatorLimits.rateHz.lowerBound), ModulatorLimits.rateHz.upperBound) : 0
+  }
+
   /// LFO `index` (1…2)'s output phase at `now`; nil before a snapshot with values.
   func lfoPhase(_ index: Int, _ l: LfoSettings, now: Date) -> Double? {
     guard (1...2).contains(index), let s = lfo[index - 1] else { return nil }
-    var speed = 0.0
-    if let r = s.rate {
-      speed = r
-    } else if l.rateMode == "sync" {
-      if let p = lfoPrevious[index - 1], s.at > p.at {
-        var d = s.phase - p.phase
-        if d < 0 { d += 1 }
-        speed = d / s.at.timeIntervalSince(p.at)
-      }
-    } else {
-      speed = l.rateHz.isFinite ? min(max(l.rateHz, ModulatorLimits.rateHz.lowerBound), ModulatorLimits.rateHz.upperBound) : 0
-    }
-    let y = s.phase + speed * ModulatorMotion.elapsed(s.at, now)
+    let y = s.phase + lfoSpeed(index, s, l) * ModulatorMotion.elapsed(s.at, now)
     return y - floor(y)
+  }
+
+  /// Review 13-14 #1: until when LFO `index`'s cursor moves (its sample's time plus the horizon; it may be past); nil when
+  /// it stands (no sample, no speed). The open panel redraws only until then.
+  func lfoMovesUntil(_ index: Int, _ l: LfoSettings) -> Date? {
+    guard (1...2).contains(index), let s = lfo[index - 1], lfoSpeed(index, s, l) != 0 else { return nil }
+    return s.at.addingTimeInterval(ModulatorMotion.horizon)
+  }
+
+  /// Review 13-14 #1: until when envelope `index`'s dot moves (its sample's time plus the horizon); nil when it stands (no
+  /// sample, sustain or idle, a stage at its end).
+  func envMovesUntil(_ index: Int, _ e: EnvSettings) -> Date? {
+    guard (1...2).contains(index), let s = env[index - 1] else { return nil }
+    let until = s.at.addingTimeInterval(ModulatorMotion.horizon)
+    return envPosition(index, e, now: s.at)?.u != envPosition(index, e, now: until)?.u ? until : nil
   }
 
   /// Envelope `index` (1…2)'s stage and linear position at `now`, moved on along its stage (attack: 1 / attack; decay: to
   /// the sustain level, or 0 for Loop and Grid, in the decay time; release: from the sustain level to 0 in the release
-  /// time) and held at the stage's end; nil before a snapshot with values.
+  /// time) and held at the stage's end; nil before a snapshot with values. Codex gate 3 #3: a decay below the sustain
+  /// level (the level was raised) settles upwards as the engine does (modulators.cpp: from where it is to the level in the
+  /// decay time, at a constant step): at the slope its last two samples show while both rise in the decay, else at
+  /// (level − u) / decay from this sample (the engine's step if the settle began here; never 0).
   func envPosition(_ index: Int, _ e: EnvSettings, now: Date) -> (stage: String, u: Double)? {
     guard (1...2).contains(index), let s = env[index - 1] else { return nil }
     let dt = ModulatorMotion.elapsed(s.at, now)
@@ -294,7 +333,12 @@ struct ModulatorMotion: Equatable {
     switch s.stage {
     case "attack": return (s.stage, min(s.u + dt / seconds(e.attackMs), 1))
     case "decay":
-      return (s.stage, s.u > end ? max(s.u - dt * (1 - end) / seconds(e.decayMs), end) : min(s.u + dt * (1 - end) / seconds(e.decayMs), end))
+      if s.u > end { return (s.stage, max(s.u - dt * (1 - end) / seconds(e.decayMs), end)) }
+      var up = (end - s.u) / seconds(e.decayMs)
+      if let p = envPrevious[index - 1], p.stage == "decay", p.u < s.u, s.at > p.at {
+        up = (s.u - p.u) / s.at.timeIntervalSince(p.at)
+      }
+      return (s.stage, min(s.u + dt * up, end))
     case "release": return (s.stage, max(s.u - dt * max(end, s.u) / seconds(e.releaseMs), 0))
     default: return (s.stage, s.u)
     }
@@ -321,5 +365,41 @@ struct ModulatorDisclosure: Equatable {
   mutating func reveal(_ row: String) {
     expanded = row
     sectionChoice = true
+  }
+}
+
+/// M6 (design §10.1; Codex gate 3 #1, review 13-14 #3): the Trigger button's one press, whoever presses it: the pointer
+/// (held until the mouse lets go or the gesture is cancelled) or VoiceOver (a half-second pulse its timer ends). Any
+/// release ends either (the row collapsing, the view going). Each change of press moves `generation`; a pulse's timer
+/// carries the generation it was set for and releases only that press, so an early release or a newer press is never
+/// cut short by an older timer. The view sends `on` for a press that returns true and `off` for a release that does.
+struct TriggerPress: Equatable {
+  enum By: Equatable { case pointer, accessibility }
+  /// Who holds it; nil: released.
+  private(set) var held: By?
+  private(set) var generation = 0
+
+  /// A press: true when the trigger goes high now. VoiceOver while the pointer holds it changes nothing; VoiceOver again
+  /// during its pulse restarts the pulse (a new generation, the trigger still high); the pointer takes over a pulse.
+  mutating func press(_ by: By) -> Bool {
+    if held == .pointer && by == .accessibility { return false }
+    let wasHeld = held != nil
+    held = by
+    generation += 1
+    return !wasHeld
+  }
+
+  /// A release: true when the trigger goes low now (it was held).
+  mutating func release() -> Bool {
+    guard held != nil else { return false }
+    held = nil
+    generation += 1
+    return true
+  }
+
+  /// The pulse's timer for generation `g` fired: true when it releases (VoiceOver's press of that generation still holds).
+  mutating func timerFired(_ g: Int) -> Bool {
+    guard g == generation, held == .accessibility else { return false }
+    return release()
   }
 }

@@ -186,6 +186,112 @@ final class ModulatorPanelsTests: XCTestCase {
     XCTAssertEqual(m.tracks[1], [2, 2])
   }
 
+  /// Codex gate 3 #2: a looping or retriggered envelope can publish the same stage and position on successive
+  /// publications. A new publication (`mod.seq`) is a fresh sample even where its position repeats; the same publication
+  /// again keeps its time.
+  func testAnEnvelopesNewPublicationIsFreshWhereItsPositionRepeats() {
+    var m = ModulatorMotion()
+    var loop = EnvSettings()
+    loop.trigger = "loop"
+    loop.attackMs = 1000
+    var s = mod([0, 0, 0.2, 0], stages: ["attack", "idle"])
+    s.seq = 10
+    m.observe(s, now: t0)
+    s.seq = 11
+    m.observe(s, now: t0.addingTimeInterval(0.25))
+    XCTAssertEqual(m.env[0]?.at, t0.addingTimeInterval(0.25), "a new publication, the same position: fresh")
+    XCTAssertEqual(m.envPosition(1, loop, now: t0.addingTimeInterval(0.3))!.u, 0.25, accuracy: 1e-9,
+                   "on from the new sample, not held at the horizon of the first")
+    m.observe(s, now: t0.addingTimeInterval(0.5))
+    XCTAssertEqual(m.env[0]?.at, t0.addingTimeInterval(0.25), "the same publication again keeps its time")
+    s.seq = nil
+    m.observe(s, now: t0.addingTimeInterval(0.75))
+    XCTAssertEqual(m.env[0]?.at, t0.addingTimeInterval(0.25), "no publication id: a repeated position keeps its time")
+  }
+
+  /// Codex gate 3 #3: a held Gate envelope at 70 % whose sustain is raised to 100 %: the engine enters Decay and rises from
+  /// where it is to the new level in the decay time (modulators.cpp: `settleStep = (end - u) / decayFrames`). The panel
+  /// moves it up at that rate from the first sample, then at the slope two samples measure, and stops at the level.
+  func testDecaySettlesUpwardsToARaisedSustain() {
+    var m = ModulatorMotion()
+    var gate = EnvSettings()
+    gate.trigger = "gate"
+    gate.sustain = 100
+    gate.decayMs = 300
+    XCTAssertEqual(EnvShape(gate).end, 1, accuracy: 1e-12)
+    var s = mod([0, 0, 0.6, 0], stages: ["decay", "idle"])
+    s.seq = 1
+    m.observe(s, now: t0)
+    XCTAssertEqual(m.envPosition(1, gate, now: t0.addingTimeInterval(0.1))!.u, 0.6 + 0.4 / 0.3 * 0.1, accuracy: 1e-9,
+                   "up from 0.6 to 1 in the decay time")
+    XCTAssertEqual(m.envPosition(1, gate, now: t0.addingTimeInterval(0.4))!.u, 1, accuracy: 1e-12, "stopped at the level")
+    s.seq = 2
+    s.phases = [0, 0, 0.7, 0]
+    m.observe(s, now: t0.addingTimeInterval(0.25))   // the engine is slower than the first estimate: 0.4 per second
+    XCTAssertEqual(m.envPosition(1, gate, now: t0.addingTimeInterval(0.35))!.u, 0.7 + 0.4 * 0.1, accuracy: 1e-9,
+                   "the slope the two samples show")
+    // Downwards, the decay's own rate (1 - level) / decay, to a lowered level.
+    gate.sustain = 25
+    let end = EnvShape(gate).end
+    s.seq = 3
+    s.phases = [0, 0, 0.9, 0]
+    m.observe(s, now: t0.addingTimeInterval(1))
+    XCTAssertEqual(m.envPosition(1, gate, now: t0.addingTimeInterval(1.05))!.u, 0.9 - (1 - end) / 0.3 * 0.05, accuracy: 1e-9)
+  }
+
+  /// Review 13-14 #1: a panel's dot moves only until its sample's horizon, and not at all where it stands (no sample, a
+  /// rate of 0, a held stage): the open panel's timer stops there.
+  func testThePanelsMoveOnlyUntilTheHorizon() {
+    var m = ModulatorMotion()
+    var free = LfoSettings()
+    free.rateHz = 1
+    var gate = EnvSettings()
+    gate.trigger = "gate"
+    XCTAssertNil(m.lfoMovesUntil(1, free), "no sample")
+    XCTAssertNil(m.envMovesUntil(1, gate))
+    var s = mod([0.1, 0.5, 0.2, 0.7], stages: ["attack", "sustain"])
+    s.rates = [1, 0]
+    s.seq = 1
+    m.observe(s, now: t0)
+    XCTAssertEqual(m.lfoMovesUntil(1, free), t0.addingTimeInterval(ModulatorMotion.horizon))
+    XCTAssertNil(m.lfoMovesUntil(2, free), "a published rate of 0 stands")
+    XCTAssertEqual(m.envMovesUntil(1, gate), t0.addingTimeInterval(ModulatorMotion.horizon), "an attack moves")
+    XCTAssertNil(m.envMovesUntil(2, gate), "a sustain stands")
+    s.stages = ["attack", "idle"]
+    s.phases = [0.1, 0.5, 1, 0]
+    s.seq = 2
+    m.observe(s, now: t0.addingTimeInterval(1))
+    XCTAssertNil(m.envMovesUntil(1, gate), "an attack at its end stands (its decay comes with the next sample)")
+    XCTAssertNil(m.envMovesUntil(2, gate), "idle stands")
+  }
+
+  /// Codex gate 3 #1, review 13-14 #3: one press, whoever presses it. VoiceOver's half-second pulse released early (the
+  /// row collapsed) leaves its timer nothing to do; a timer never releases a newer press; a VoiceOver press while the
+  /// mouse holds the button changes nothing (the mouse lets go).
+  func testOneTriggerPressWhoeverPressesIt() {
+    var p = TriggerPress()
+    XCTAssertTrue(p.press(.accessibility), "VoiceOver: on")
+    let pulse = p.generation
+    XCTAssertTrue(p.release(), "the row collapses during the pulse: off at once")
+    XCTAssertFalse(p.timerFired(pulse), "the pulse's timer then sends nothing")
+    XCTAssertTrue(p.press(.accessibility))
+    let first = p.generation
+    XCTAssertTrue(p.release())
+    XCTAssertTrue(p.press(.pointer), "a new press before the old timer fires")
+    XCTAssertFalse(p.timerFired(first), "the old timer leaves the new press held")
+    XCTAssertEqual(p.held, .pointer)
+    XCTAssertFalse(p.press(.accessibility), "VoiceOver while the mouse holds it: nothing")
+    XCTAssertEqual(p.held, .pointer, "still the mouse's: no pulse timer takes it")
+    XCTAssertTrue(p.release())
+    XCTAssertFalse(p.release(), "released once")
+    XCTAssertTrue(p.press(.accessibility))
+    let a = p.generation
+    XCTAssertFalse(p.press(.accessibility), "a second VoiceOver press during the pulse: still on")
+    XCTAssertFalse(p.timerFired(a), "and the pulse runs from the second press")
+    XCTAssertTrue(p.timerFired(p.generation))
+    XCTAssertNil(p.held)
+  }
+
   func testOneRowOpenAtATimeAndTheSectionsRule() {
     var d = ModulatorDisclosure()
     XCTAssertFalse(d.sectionOpen(routed: false), "closed while no route reads a modulator")
@@ -242,7 +348,7 @@ final class ModulatorPanelsTests: XCTestCase {
     var c = EditorCore()
     _ = c.receive(try Fixture.data(Fixture.modulators), now: t0)
     XCTAssertEqual(c.motion.lfo[0], ModulatorMotion.LfoSample(phase: 0.875, at: t0, rate: 2, seq: 4242))
-    XCTAssertEqual(c.motion.env[1], ModulatorMotion.EnvSample(stage: "decay", u: 0.25, at: t0))
+    XCTAssertEqual(c.motion.env[1], ModulatorMotion.EnvSample(stage: "decay", u: 0.25, at: t0, seq: 4242))
     XCTAssertEqual(c.motion.tracks[1], [7.25])
   }
 }

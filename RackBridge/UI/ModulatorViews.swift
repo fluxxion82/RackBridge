@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The modulators section of the Voice, CV and Mixer pages (M5 design §8; M6 design §6, §7, §9), above the routes. Titled
@@ -111,8 +112,19 @@ struct ModulatorLineView<Thumbnail: View>: View {
     .buttonStyle(.plain)
     .help("\(title): \(summary) \(routedTo)")
     .accessibilityLabel(title)
-    .accessibilityValue("\(summary), \(routedTo)")
+    .accessibilityValue("\(summary), \(ModulatorLineView.spoken(routedTo))")
     .accessibilityHint(expanded ? "Collapses the row" : "Expands the row")
+  }
+
+  /// Review 13-14 #8: the routing as VoiceOver says it: "→ Fine · all voices +1" → "routed to Fine, all voices, and 1 more".
+  static func spoken(_ routedTo: String) -> String {
+    var t = routedTo
+    if t.hasPrefix("→ ") { t = "routed to " + t.dropFirst(2) }
+    t = t.replacingOccurrences(of: " · ", with: ", ")
+    if let r = t.range(of: #" \+(\d+)$"#, options: .regularExpression) {
+      t.replaceSubrange(r, with: ", and \(t[r].dropFirst(2)) more")
+    }
+    return t
   }
 }
 
@@ -179,12 +191,40 @@ struct DivisionMenu: View {
 }
 
 /// The height of a knob row (name, face, readout): a line holding a knob only sometimes keeps it (design §9.2: no jump).
-/// The knob's own height: the name's line, 2, the 36 pt face, 2, the 11 pt readout's line (fix A's readout font; the
-/// layout harness checks that Width appearing does not move LFO 1's timing line).
+/// The knob's own height: the name's line, 2, the 36 pt face, 2, the 11 pt readout's line (fix A's readout font). The
+/// LFO row no longer needs it (fix D: its knobs are always laid out, hidden when not shown).
 let knobRowHeight: CGFloat = 67
 
+extension View {
+  /// Fix D (review 13-14 #5): laid out whether shown or not, so a line keeps its height and its controls' places whatever
+  /// the fonts (design §9.2: no jump); hidden, it is invisible, disabled and out of VoiceOver's and the mouse's way.
+  func shown(_ on: Bool) -> some View {
+    opacity(on ? 1 : 0)
+      .disabled(!on)
+      .accessibilityHidden(!on)
+      .allowsHitTesting(on)
+  }
+}
+
+/// Fix D (review 13-14 #5): reserves a menu's widest title beside the menu, so the controls after it stay put whatever
+/// the current choice (the same control measures it, so Live's fonts measure it too).
+struct MenuWidthReserve: View {
+  let titles: [String]
+
+  var body: some View {
+    ZStack(alignment: .leading) {
+      ForEach(titles, id: \.self) { Menu($0) {}.fixedSize() }
+    }
+    .hidden()
+    .accessibilityHidden(true)
+  }
+}
+
 /// One LFO (design §7, §9): its line; open, the waveform panel, then shape, polarity and (Square) Width; Free or Sync with
-/// the Rate knob or the division menu in the same place, and Phase; the resets.
+/// the Rate knob or the division menu in the same place, and Phase; the resets. Fix D (review 13-14 #5): Width, the Rate
+/// knob and the division menu are always laid out (one hidden), and the Shape and division menus reserve their widest
+/// title, so neither line's height nor any control's place moves with the shape, the timing or the division (Width still
+/// moves with the polarity's name: its reserve would leave Width too little slack at 420 for Live's wider text).
 struct LfoRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: LfoRow
@@ -204,17 +244,18 @@ struct LfoRowView: View {
         // Shape: what the wave is. Width shows for Square only; the line keeps a knob's height either way.
         HStack(alignment: .center, spacing: 10) {
           FieldCaption("Shape") {
-            ChoiceMenu("\(row.title) shape", ModulatorChoices.shapes, selected: l.shape) { set(ModulatorFields(shape: $0)) }
+            ZStack(alignment: .leading) {
+              MenuWidthReserve(titles: ModulatorChoices.shapes.map(\.title))
+              ChoiceMenu("\(row.title) shape", ModulatorChoices.shapes, selected: l.shape) { set(ModulatorFields(shape: $0)) }
+            }
           }
-          FieldCaption("Polarity") {
+          FieldCaption("Polarity") {   // no reserve: Width keeps its slack at 420 for Live's wider text
             ChoiceMenu("\(row.title) polarity", ModulatorChoices.polarities, selected: l.polarity) { set(ModulatorFields(polarity: $0)) }
           }
-          if row.widthShown {
-            KnobControl(title: "Width", value: l.width, scale: .width(default: row.defaults.width), format: .percent,
-                        help: "Square: the high part of the cycle.") { set(ModulatorFields(width: $0)) }
-          }
+          KnobControl(title: "Width", value: l.width, scale: .width(default: row.defaults.width), format: .percent,
+                      help: "Square: the high part of the cycle.") { set(ModulatorFields(width: $0)) }
+            .shown(row.widthShown)
         }
-        .frame(minHeight: knobRowHeight)
         // Timing: free or synced; the rate knob and the division menu swap in place (design §9.2).
         HStack(alignment: .center, spacing: 10) {
           Picker("\(row.title) timing", selection: Binding(get: { l.rateMode }, set: { set(ModulatorFields(rateMode: $0)) })) {
@@ -223,19 +264,20 @@ struct LfoRowView: View {
           .labelsHidden()
           .pickerStyle(.segmented)
           .fixedSize()
-          Group {
-            if row.free {
-              KnobControl(title: "Rate", value: l.rateHz, scale: .lfoRate(default: row.defaults.rateHz), format: .hertz,
-                          help: "Free rate.") { set(ModulatorFields(rateHz: $0)) }
-            } else {
-              FieldCaption("Sync") {
+          ZStack(alignment: .leading) {
+            KnobControl(title: "Rate", value: l.rateHz, scale: .lfoRate(default: row.defaults.rateHz), format: .hertz,
+                        help: "Free rate.") { set(ModulatorFields(rateHz: $0)) }
+              .shown(row.free)
+            FieldCaption("Sync") {
+              ZStack(alignment: .leading) {
+                MenuWidthReserve(titles: DivisionChoice.widest)
                 DivisionMenu(title: "\(row.title) division", division: l.division, kind: l.divisionKind) { d, k in
                   set(ModulatorFields(division: d, divisionKind: k))
                 }
               }
             }
+            .shown(!row.free)
           }
-          .frame(minWidth: 64, minHeight: knobRowHeight)
           KnobControl(title: "Phase", value: l.phase, scale: .phase(default: row.defaults.phase), format: .degrees,
                       help: "Where a reset (free) or the bar line (synced) starts the cycle.") { set(ModulatorFields(phase: $0)) }
         }
@@ -352,16 +394,22 @@ struct EnvRowView: View {
 }
 
 /// M6 (design §10.1): the Trigger button, momentary. Pressed, the envelope reads high (a Gate envelope's every voice
-/// copy, an Input envelope whatever its input); released, low. Gone while held (the row collapses, the trigger changes,
-/// the page changes), it releases. VoiceOver presses it for half a second.
+/// copy, an Input envelope whatever its input); released, low. Fix D (Codex gate 3 #1, review 13-14 #3): one press for
+/// the mouse and VoiceOver (`TriggerPress`, kept by `TriggerPressBox`): the mouse holds it until it lets go, inside the
+/// button or not, or the gesture is cancelled (`@GestureState` resets then, and SwiftUI calls no `onEnded`); VoiceOver
+/// presses it for half a second (a cancellable timer that releases only its own press). Disabled or gone while held
+/// (the row collapses, the trigger changes, the page changes), it releases.
 struct TriggerButton: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
   let title: String
   @Environment(\.isEnabled) private var enabled
-  @State private var pressed = false
+  @GestureState private var down = false
+  @StateObject private var press = TriggerPressBox()
 
   var body: some View {
+    let _ = { press.send = { [weak state, index] on in state?.triggerEnvelope(index: index, on: on) } }()
+    let pressed = press.held != nil
     // A button drawn as its label (the knob's reason, review 1-5 #2): the click that activates a plug-in window that is
     // not key reaches the gesture, which a plain gesture on a Text loses.
     Button(action: {}) {
@@ -374,27 +422,58 @@ struct TriggerButton: View {
     }
     .buttonStyle(LabelOnlyButtonStyle())
     .simultaneousGesture(DragGesture(minimumDistance: 0)
-      .onChanged { _ in
-        guard enabled, !pressed else { return }
-        pressed = true
-        state.triggerEnvelope(index: index, on: true)
-      }
-      .onEnded { _ in release() })
-    .onDisappear { release() }
+      .updating($down) { _, d, _ in d = true }
+      .onChanged { _ in if enabled, press.held != .pointer { press.press(.pointer) } }
+      .onEnded { _ in press.release() })
+    .onChange(of: down) { _, d in if !d { press.release() } }   // a cancelled gesture (no onEnded) resets `down`
+    .onChange(of: enabled) { _, on in if !on { press.release() } }
+    .onDisappear { press.release() }
     .help("Hold to hold the envelope's trigger high: hear and tune it without playing")
     .accessibilityElement()
     .accessibilityLabel("\(title) trigger")
+    .accessibilityHint("Holds the trigger for half a second")
     .accessibilityAddTraits(.isButton)
-    .accessibilityAction {
-      state.triggerEnvelope(index: index, on: true)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { state.triggerEnvelope(index: index, on: false) }
-    }
+    .accessibilityRespondsToUserInteraction(enabled)
+    .accessibilityAction { if enabled { press.pulse() } }
+  }
+}
+
+/// The Trigger button's press (`TriggerPress`) and VoiceOver's pulse timer, outliving the view's value copies; `send`
+/// is refreshed at each render (the envelope's index, the state). Main thread only.
+@MainActor final class TriggerPressBox: ObservableObject {
+  @Published private var model = TriggerPress()
+  var held: TriggerPress.By? { model.held }
+  var send: (Bool) -> Void = { _ in }
+  private var pulseTimer: DispatchWorkItem?
+  static let pulse: TimeInterval = 0.5
+
+  func press(_ by: TriggerPress.By) {
+    pulseTimer?.cancel()
+    pulseTimer = nil
+    if model.press(by) { send(true) }
   }
 
-  private func release() {
-    guard pressed else { return }
-    pressed = false
-    state.triggerEnvelope(index: index, on: false)
+  /// VoiceOver's press: high for `pulse`, then low unless released or pressed again meanwhile.
+  func pulse() {
+    if model.press(.accessibility) { send(true) }
+    guard model.held == .accessibility else { return }
+    pulseTimer?.cancel()
+    let g = model.generation
+    let item = DispatchWorkItem { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.model.timerFired(g) else { return }
+        self.pulseTimer = nil
+        self.send(false)
+      }
+    }
+    pulseTimer = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + TriggerPressBox.pulse, execute: item)
+  }
+
+  func release() {
+    pulseTimer?.cancel()
+    pulseTimer = nil
+    if model.release() { send(false) }
   }
 }
 
@@ -416,12 +495,10 @@ private func panelPoint(_ p: ShapePoint, _ size: CGSize, _ inset: CGFloat) -> CG
   CGPoint(x: inset + CGFloat(p.x) * (size.width - 2 * inset), y: inset + CGFloat(1 - p.y) * (size.height - 2 * inset))
 }
 
-/// The panels' timeline: redrawn at 30 Hz to move the dot between snapshots (`ModulatorMotion`).
-private let panelTimeline = AnimationTimelineSchedule(minimumInterval: 1.0 / 30)
-
 /// M6 (design §6): an LFO's panel: its wave over one cycle from the reset point (the phase offset), the zero line, and a
 /// cursor at the live phase moving on between snapshots. Random and Smooth random draw the values the last snapshots
-/// showed (steps or a line), the newest at the right. `compact`: the collapsed line's thumbnail.
+/// showed (steps or a line), the newest at the right. `compact`: the collapsed line's thumbnail. Fix D (review 13-14 #1):
+/// the drawing and a thumbnail's dot redraw per snapshot only; the open panel's moving cursor is `PanelDot`'s.
 struct LfoPanelView: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
@@ -431,46 +508,49 @@ struct LfoPanelView: View {
 
   var body: some View {
     let motion = state.motion
+    let now = Date()
     let wave = LfoWave.points(settings, n: compact ? 32 : 96)
     let track = motion.tracks.indices.contains(index - 1) ? motion.tracks[index - 1] : []
-    TimelineView(panelTimeline) { t in
-      Canvas { g, size in
-        let inset: CGFloat = compact ? 2 : 4
-        if !compact {
-          g.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.08)))
-        }
-        let zero = settings.polarity == "unipolar" ? 0.0 : 0.5
-        var axis = Path()
-        axis.move(to: panelPoint(ShapePoint(x: 0, y: zero), size, inset))
-        axis.addLine(to: panelPoint(ShapePoint(x: 1, y: zero), size, inset))
-        g.stroke(axis, with: .color(.secondary.opacity(0.35)), lineWidth: 0.5)
-        var line = Path()
-        var dot: ShapePoint?
-        if let wave {
-          line.addLines(wave.map { panelPoint($0, size, inset) })
-          if let phase = motion.lfoPhase(index, settings, now: t.date) { dot = LfoWave.cursor(settings, phase: phase) }
-        } else if track.count > 1 {
-          let ys = track.map { LfoWave.spanFraction(volts: $0, polarity: settings.polarity) }
-          let step = 1.0 / Double(ModulatorMotion.trackLength - 1)
-          let x0 = 1 - Double(ys.count - 1) * step
-          for (i, y) in ys.enumerated() {
-            let p = panelPoint(ShapePoint(x: x0 + Double(i) * step, y: y), size, inset)
-            if i == 0 { line.move(to: p) } else if settings.shape == "random" {
-              line.addLine(to: CGPoint(x: p.x, y: line.currentPoint?.y ?? p.y))
-              line.addLine(to: p)
-            } else {
-              line.addLine(to: p)
-            }
+    let moving = !compact && wave != nil
+    Canvas { g, size in
+      let inset: CGFloat = compact ? 2 : 4
+      if !compact {
+        g.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.08)))
+      }
+      let zero = settings.polarity == "unipolar" ? 0.0 : 0.5
+      var axis = Path()
+      axis.move(to: panelPoint(ShapePoint(x: 0, y: zero), size, inset))
+      axis.addLine(to: panelPoint(ShapePoint(x: 1, y: zero), size, inset))
+      g.stroke(axis, with: .color(.secondary.opacity(0.35)), lineWidth: 0.5)
+      var line = Path()
+      var dot: ShapePoint?
+      if let wave {
+        line.addLines(wave.map { panelPoint($0, size, inset) })
+        if !moving, let phase = motion.lfoPhase(index, settings, now: now) { dot = LfoWave.cursor(settings, phase: phase) }
+      } else if track.count > 1 {
+        let ys = track.map { LfoWave.spanFraction(volts: $0, polarity: settings.polarity) }
+        let step = 1.0 / Double(ModulatorMotion.trackLength - 1)
+        let x0 = 1 - Double(ys.count - 1) * step
+        for (i, y) in ys.enumerated() {
+          let p = panelPoint(ShapePoint(x: x0 + Double(i) * step, y: y), size, inset)
+          if i == 0 { line.move(to: p) } else if settings.shape == "random" {
+            line.addLine(to: CGPoint(x: p.x, y: line.currentPoint?.y ?? p.y))
+            line.addLine(to: p)
+          } else {
+            line.addLine(to: p)
           }
-          dot = ShapePoint(x: 1, y: ys.last!)
-        } else if let v = volts {
-          dot = ShapePoint(x: 1, y: LfoWave.spanFraction(volts: v, polarity: settings.polarity))
         }
-        g.stroke(line, with: .color(.accentColor), lineWidth: compact ? 1 : 1.5)
-        if let dot {
-          let c = panelPoint(dot, size, inset)
-          let r: CGFloat = compact ? 2 : 3.5
-          g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.primary))
+        dot = ShapePoint(x: 1, y: ys.last!)
+      } else if let v = volts {
+        dot = ShapePoint(x: 1, y: LfoWave.spanFraction(volts: v, polarity: settings.polarity))
+      }
+      g.stroke(line, with: .color(.accentColor), lineWidth: compact ? 1 : 1.5)
+      if let dot { panelDot(g, panelPoint(dot, size, inset), compact: compact) }
+    }
+    .overlay {
+      if moving {
+        PanelDot(until: motion.lfoMovesUntil(index, settings)) { [settings] t in
+          motion.lfoPhase(index, settings, now: t).flatMap { LfoWave.cursor(settings, phase: $0) }
         }
       }
     }
@@ -482,7 +562,7 @@ struct LfoPanelView: View {
 
 /// M6 (design §6): an envelope's panel: its stages from the settings on a compressed time scale (0.5 ms and 30 s both
 /// visible), the curve applied, a dot at the live stage and level moving on between snapshots along its stage.
-/// `compact`: the collapsed line's thumbnail.
+/// `compact`: the collapsed line's thumbnail. Fix D (review 13-14 #1): as the LFO's, the open panel's dot is `PanelDot`'s.
 struct EnvPanelView: View {
   @EnvironmentObject var state: RackBridgeState
   let index: Int
@@ -491,32 +571,149 @@ struct EnvPanelView: View {
 
   var body: some View {
     let motion = state.motion
+    let now = Date()
     let shape = EnvShape(settings)
     let points = shape.points(perStage: compact ? 8 : 24)
-    TimelineView(panelTimeline) { t in
-      Canvas { g, size in
-        let inset: CGFloat = compact ? 2 : 4
-        if !compact {
-          g.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.08)))
-          for r in [shape.attack, shape.decay] + [shape.sustain, shape.release].compactMap({ $0 }) where r.lowerBound > 0 {
-            var tick = Path()
-            tick.move(to: panelPoint(ShapePoint(x: r.lowerBound, y: 0), size, inset))
-            tick.addLine(to: panelPoint(ShapePoint(x: r.lowerBound, y: 1), size, inset))
-            g.stroke(tick, with: .color(.secondary.opacity(0.2)), lineWidth: 0.5)
-          }
+    Canvas { g, size in
+      let inset: CGFloat = compact ? 2 : 4
+      if !compact {
+        g.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4), with: .color(.secondary.opacity(0.08)))
+        for r in [shape.attack, shape.decay] + [shape.sustain, shape.release].compactMap({ $0 }) where r.lowerBound > 0 {
+          var tick = Path()
+          tick.move(to: panelPoint(ShapePoint(x: r.lowerBound, y: 0), size, inset))
+          tick.addLine(to: panelPoint(ShapePoint(x: r.lowerBound, y: 1), size, inset))
+          g.stroke(tick, with: .color(.secondary.opacity(0.2)), lineWidth: 0.5)
         }
-        var line = Path()
-        line.addLines(points.map { panelPoint($0, size, inset) })
-        g.stroke(line, with: .color(.accentColor), lineWidth: compact ? 1 : 1.5)
-        if let p = motion.envPosition(index, settings, now: t.date) {
-          let c = panelPoint(shape.dot(stage: p.stage, u: p.u), size, inset)
-          let r: CGFloat = compact ? 2 : 3.5
-          g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.primary))
+      }
+      var line = Path()
+      line.addLines(points.map { panelPoint($0, size, inset) })
+      g.stroke(line, with: .color(.accentColor), lineWidth: compact ? 1 : 1.5)
+      if compact, let p = motion.envPosition(index, settings, now: now) {
+        panelDot(g, panelPoint(shape.dot(stage: p.stage, u: p.u), size, inset), compact: true)
+      }
+    }
+    .overlay {
+      if !compact {
+        PanelDot(until: motion.envMovesUntil(index, settings)) { [settings] t in
+          motion.envPosition(index, settings, now: t).map { shape.dot(stage: $0.stage, u: $0.u) }
         }
       }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Env \(index) shape")
-    .accessibilityValue(motion.envPosition(index, settings, now: Date()).map { "\($0.stage), \(CvVolts.text(10 * EnvShape.level($0.u, curve: shape.curve)))" } ?? "no value")
+    .accessibilityValue(motion.envPosition(index, settings, now: now).map { "\($0.stage), \(CvVolts.text(10 * EnvShape.level($0.u, curve: shape.curve)))" } ?? "no value")
+  }
+}
+
+/// A panel's dot (`compact`: the thumbnail's, smaller) centred on `c`.
+private func panelDot(_ g: GraphicsContext, _ c: CGPoint, compact: Bool) {
+  let r: CGFloat = compact ? 2 : 3.5
+  g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.primary))
+}
+
+/// Fix D (review 13-14 #1): the open panel's moving dot, an AppKit view over the panel's Canvas. A SwiftUI
+/// `TimelineView` tick updated the whole page (about 6 % of a core on the dense Voice page, whatever the panel's size);
+/// this view's timer only moves a small dot view (its layer: nothing is redrawn), at 25 Hz, and only while the dot moves
+/// (until `until`: its sample's horizon, `ModulatorMotion.lfoMovesUntil` / `envMovesUntil`) and its window is on screen
+/// and not occluded. Each snapshot hands it a new `position` (unit coordinates at a time) and `until`.
+struct PanelDot: NSViewRepresentable {
+  let until: Date?
+  let position: (Date) -> ShapePoint?
+
+  func makeNSView(context: Context) -> PanelDotNSView {
+    let v = PanelDotNSView()
+    v.update(until: until, position: position)
+    return v
+  }
+
+  func updateNSView(_ v: PanelDotNSView, context: Context) { v.update(until: until, position: position) }
+
+  static func dismantleNSView(_ v: PanelDotNSView, coordinator: ()) { v.update(until: nil, position: { _ in nil }) }
+}
+
+/// `PanelDot`'s view: transparent, takes no clicks, holds the dot; the layout harness finds it to check where the panels
+/// animate.
+final class PanelDotNSView: NSView {
+  private var position: (Date) -> ShapePoint? = { _ in nil }
+  private var until: Date?
+  private var timer: Timer?
+  private var occlusion: NSObjectProtocol?
+  private let dot = PanelDotFace(frame: NSRect(x: 0, y: 0, width: 2 * PanelDotFace.radius, height: 2 * PanelDotFace.radius))
+  static let interval: TimeInterval = 1.0 / 25
+  /// Its timer is running (the layout harness's check).
+  var animating: Bool { timer != nil }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    addSubview(dot)
+  }
+
+  required init?(coder: NSCoder) { fatalError("not used") }
+
+  override var isFlipped: Bool { true }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func update(until: Date?, position: @escaping (Date) -> ShapePoint?) {
+    self.until = until
+    self.position = position
+    tick()
+    reschedule()
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    tick()
+  }
+
+  /// Puts the dot where it is now (hidden without a position); past `until`, stops the timer.
+  func tick() {
+    if let p = position(Date()) {
+      let c = panelPoint(p, bounds.size, 4)
+      dot.setFrameOrigin(NSPoint(x: c.x - PanelDotFace.radius, y: c.y - PanelDotFace.radius))
+      dot.isHidden = false
+    } else {
+      dot.isHidden = true
+    }
+    if timer != nil, !(until.map { $0 > Date() } ?? false) { reschedule() }   // past the horizon: this was the last frame
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if let o = occlusion { NotificationCenter.default.removeObserver(o) }
+    occlusion = nil
+    if let w = window {
+      occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w,
+                                                         queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.reschedule() }
+      }
+    }
+    reschedule()
+  }
+
+  /// Runs the timer while the dot moves and the window shows; stops it otherwise.
+  private func reschedule() {
+    let visible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+    let moving = until.map { $0 > Date() } ?? false
+    if visible && moving {
+      guard timer == nil else { return }
+      let t = Timer(timeInterval: PanelDotNSView.interval, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.tick() }
+      }
+      RunLoop.main.add(t, forMode: .common)
+      timer = t
+    } else {
+      timer?.invalidate()
+      timer = nil
+    }
+  }
+}
+
+/// The open panel's dot, drawn once; `PanelDotNSView` moves it.
+final class PanelDotFace: NSView {
+  static let radius: CGFloat = 3.5
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.labelColor.setFill()
+    NSBezierPath(ovalIn: bounds).fill()
   }
 }

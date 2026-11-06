@@ -73,6 +73,8 @@ struct RouteRowView: View {
   var body: some View {
     let r = row.route
     let d = row.depth
+    // Fix D (Codex gate 4 #1): the knobs' unit: a change drops what they hold in the old one.
+    let unit = "\(r.dest) \(r.mode) \(r.sourceId) \(d.bipolar)"
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 6) {
         Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0)) }))
@@ -121,8 +123,8 @@ struct RouteRowView: View {
       HStack(alignment: .top, spacing: 12) {
         KnobControl(title: "Depth", value: d.depth(amount: r.amount), scale: d.scale, format: d.format,
                     help: "Amount \(RouteUnit.amountText(r.amount)) of the source's \(Int(d.peak)) V peak.\(row.clip ? " Clipped within the last second." : "")",
-                    alert: row.clip) { state.editRoute(id: r.id, RouteFields(amount: d.amount(depth: $0))) }
-        KnobControl(title: "Offset", value: r.offset, scale: d.offsetScale, format: d.offsetFormat) {
+                    alert: row.clip, context: unit) { state.editRoute(id: r.id, RouteFields(amount: d.amount(depth: $0))) }
+        KnobControl(title: "Offset", value: r.offset, scale: d.offsetScale, format: d.offsetFormat, context: unit) {
           state.editRoute(id: r.id, RouteFields(offset: $0))
         }
         NumericFieldView(title: "Route \(r.id) slew", caption: "Slew", value: r.slewMs, format: .milliseconds, width: 72,

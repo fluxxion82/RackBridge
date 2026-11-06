@@ -104,6 +104,18 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(g.moved(dy: 40, fine: true, scale: t), a, "no movement: no change when the modifier goes down")
   }
 
+  /// Fix D (Codex gate 4 #1): the knob's unit changed under a drag (a route's destination or mode): the drag goes on from
+  /// the new unit's value from where the hand is, with no jump and nothing of the old unit kept.
+  func testADragRebasedOnANewUnitGoesOnFromThere() {
+    let s = KnobScale.sustain()
+    var d = KnobDrag(from: 50)
+    XCTAssertEqual(d.moved(dy: 20, fine: false, scale: s), 60)
+    d.rebase(30)
+    XCTAssertEqual(d.value, 30)
+    XCTAssertEqual(d.moved(dy: 20, fine: false, scale: s), 30, "the hand has not moved since")
+    XCTAssertEqual(d.moved(dy: 30, fine: false, scale: s), 35, "ten more points: five steps from the new value")
+  }
+
   /// Review 1-5 #3: a knob takes a trackpad gesture only if it began over the knob, and a mouse wheel only once the
   /// pointer has moved since the page last scrolled or the wheel has rested for `settle`; the page keeps the rest.
   func testWheelTakesOnlyGesturesThatBeganOverTheKnob() {

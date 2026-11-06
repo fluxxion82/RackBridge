@@ -757,6 +757,51 @@ MainActor.assumeIsolated {
 }
 print("LFO 1's lines keep their places")
 
+// MARK: - Fix D (Codex gate 4 #1): the Depth knob's held value across a change of its conversion
+
+/// The editRoute amounts sent for route `id`, in order.
+func amounts(_ sent: [[String: Any]], id: Int) -> [Double] {
+  sent.filter { $0["cmd"] as? String == "editRoute" && $0["id"] as? Int == id }.compactMap { $0["amount"] as? Double }
+}
+
+MainActor.assumeIsolated {
+  // Route 2: LFO 2 (unipolar, a 10 V peak) → pitch, calibrated, amount 0.02: +2.40 st. One wheel line up holds the knob
+  // at its new depth (in semitones) until a snapshot shows it; the route's mode changes to Raw meanwhile (another
+  // editor, a recall): the same amount is now +0.20 V. One line down must step from +0.20 V, not from the held semitones
+  // read as volts (2.41 V: amount 0.24, twelve times the depth, on a step down).
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+  })
+  var snap = load("snapshot-modulators")
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  let size = CGSize(width: 520, height: 2400)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: size)
+  defer {
+    panel.contentView = nil
+    spin(0.2)
+    panel.orderOut(nil)
+  }
+  let depths = knobFaces(host).filter { $0.title == "Depth" }.sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+  guard depths.count == 8, let wheel = depths[1].anchor?.onWheel else {
+    fail("found \(depths.count) Depth knobs on the dense Voice page, not 8 with a wheel handler")
+    return
+  }
+  _ = wheel(KnobWheel.Event(location: .zero, time: 200), 1, false)
+  spin(0.1)
+  guard let up = amounts(sent, id: 2).last, up > 0.02 else { fail("a wheel line up on route 2's Depth sent \(amounts(sent, id: 2))"); return }
+  snap.instance.voice.routes[1].mode = "raw"
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  spin(0.1)
+  _ = wheel(KnobWheel.Event(location: .zero, time: 201), -1, false)
+  spin(0.1)
+  let after = amounts(sent, id: 2)
+  if after.count != 2 || !(after[1] < 0.02) {
+    fail("a wheel line down on route 2's Depth after its mode went Raw sent \(after.dropFirst()), not an amount under 0.02 (+0.20 V)")
+  }
+}
+print("the Depth knob across a change of its unit checked")
+
 // MARK: - Fix D (review 13-14 #1): only the open panel animates; the thumbnails are static
 
 MainActor.assumeIsolated {

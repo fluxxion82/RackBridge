@@ -25,6 +25,10 @@ struct KnobControl: View {
   var help: String = ""
   /// M6 (design §11, review B3): the readout in red (a route that clipped within the last second).
   var alert = false
+  /// Fix D (Codex gate 4 #1): what the value's unit depends on (a route's destination, pitch mode, source and polarity).
+  /// When it changes, what the knob holds in the old unit goes: the held value, a drag's held-back edit (the drag goes on
+  /// from the new value), an open type-in and its draft (never applied in the new unit).
+  var context = ""
   let send: (Double) -> Void
 
   @EnvironmentObject private var state: RackBridgeState
@@ -33,6 +37,8 @@ struct KnobControl: View {
   @State private var coalescer = EditCoalescer()
   @State private var held = HeldValue()
   @State private var typing = false
+  /// The `context` the type-in opened in: its draft applies only while that holds.
+  @State private var typedIn = ""
   @State private var scrollMonitor: Any?
   @State private var travel = ScrollTravel()
   @State private var wheelGate = KnobWheel()
@@ -58,7 +64,11 @@ struct KnobControl: View {
       .focused($focused)
       .focusEffectDisabled()   // the face draws its own ring
       .simultaneousGesture(dragGesture)
-      .simultaneousGesture(TapGesture(count: 2).onEnded { if enabled { typing = true } })
+      .simultaneousGesture(TapGesture(count: 2).onEnded {
+        guard enabled else { return }
+        typedIn = context
+        typing = true
+      })
       .simultaneousGesture(TapGesture(count: 1).onEnded {
         guard enabled else { return }
         if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
@@ -76,7 +86,8 @@ struct KnobControl: View {
       if typing {
         NumericFieldView(title: title, value: shown, format: format, width: max(size + 24, 56),
                          step: { scale.stepped($0, by: $1) }, autofocus: true,
-                         commit: { discrete(scale.typed($0)) }, onEnd: { typing = false })   // round 3: past the ring
+                         commit: { v in if typedIn == context { discrete(scale.typed(v)) } },   // round 3: past the ring
+                         onEnd: { typing = false })
           .controlSize(.mini)
       } else {
         Text(format.text(shown))
@@ -104,6 +115,15 @@ struct KnobControl: View {
     }
     .onChange(of: enabled) { _, on in
       if !on { stopScrolling() }
+    }
+    .onChange(of: context) { _, _ in
+      coalescer = EditCoalescer()   // a held-back edit of the old unit: its tick finds nothing
+      held.clear()
+      if drag != nil {
+        drag?.rebase(value)
+        held.hold(value)
+      }
+      typing = false   // the type-in goes; its draft (typed in the old unit) is dropped by `typedIn`
     }
     .onAppear {
       anchor.onWheel = { e, lines, fine in wheel(e, lines: lines, fine: fine) }

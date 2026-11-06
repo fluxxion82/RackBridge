@@ -209,6 +209,14 @@ struct KnobDrag: Equatable {
     value = scale.dragged(from: start, dy: dy - origin, fine: f)
     return value
   }
+
+  /// Fix D (Codex gate 4 #1): the knob's unit changed under the drag (a route's destination, mode or source): it goes on
+  /// from `v`, the value in the new unit, from where the hand is now.
+  mutating func rebase(_ v: Double) {
+    start = v
+    value = v
+    origin = lastDy
+  }
 }
 
 /// M6 fix A (review 1-5 #3, #8): which scroll-wheel events over a knob turn it. The knob's monitor lives while the

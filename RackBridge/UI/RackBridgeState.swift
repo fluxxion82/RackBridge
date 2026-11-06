@@ -17,6 +17,8 @@ final class RackBridgeState: ObservableObject {
   /// Plain values by parameter index (RackBridge-Shared.h), as the plug-in last reported them (or the defaults
   /// before it did).
   @Published private(set) var params: [Int: Double] = RackBridgeState.defaults
+  /// M6 (design §7): which modulator row is open and whether the section is, for this editor's session (not saved).
+  @Published private(set) var disclosure = ModulatorDisclosure()
 
   /// The rate parameter's display texts (from the plug-in, falling back to `ClockRateNames.fallback`).
   var rateNames = ClockRateNames.fallback
@@ -85,6 +87,8 @@ final class RackBridgeState: ObservableObject {
     set { update { $0.trimDraft = newValue; return [] } }
   }
   var trimShown: Double { core.trimShown }
+  /// M6 (design §6): the generators' positions as the snapshots brought them; the shape panels move on from there.
+  var motion: ModulatorMotion { core.motion }
 
   // MARK: - From the plug-in
 
@@ -234,6 +238,12 @@ final class RackBridgeState: ObservableObject {
   func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil) {
     update { $0.setModulator(kind: kind, index: index, f, origin: origin, now: now()) }
   }
+  /// M6: an envelope's Trigger button pressed (on) or released.
+  func triggerEnvelope(index: Int, on: Bool) { update { $0.triggerEnvelope(index: index, on: on, now: now()) } }
+  /// M6 (design §7): a modulator row's line clicked; the section's title clicked; a route's source asked for (§8.3).
+  func toggleModulator(_ id: String) { disclosure.toggle(id) }
+  func toggleModulatorsSection(routed: Bool) { disclosure.toggleSection(routed: routed) }
+  func revealModulator(_ id: String) { disclosure.reveal(id) }
   func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
   func requestInputs() { update { $0.requestInputs(now: now()) } }
   func startInputTrim(input: Int, reference: Int) { update { $0.startInputTrim(input: input, reference: reference, now: now()) } }

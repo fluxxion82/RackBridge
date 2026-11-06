@@ -5,7 +5,8 @@ import SwiftUI
 // Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (520 x 420)
 // and minimum (420 x 320) sizes, and tall (2400 pt: the whole page), to PNGs in the output directory, from the golden
 // snapshot fixtures. M5: the dense Voice page (four modulator rows, eight routes; snapshot-modulators) and the CV and
-// Mixer pages with every trigger's fields. Needs
+// Mixer pages with every trigger's fields. M6 Phase C: the collapsed rows, and each kind of row open (`-lfo1`, `-env1`
+// …: the page with that row expanded, as a click on its line does). Needs
 // AppKit and a window server: run by hand (tests/layout/run_layout.sh), not by check.sh. Look at every PNG: clipped
 // text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
 // the Calibrate page's Output trim rows (`trimInteraction`); it prints `FAIL: <what>` and the harness exits non-zero.
@@ -67,13 +68,25 @@ MainActor.assumeIsolated {
   mixerMod.instance.mixer.routes += [RouteSettings(id: 14, source: "lfo2", dest: "mixer", index: 2, mode: "calibrated",
                                                    quantize: false, on: true, amount: 1, offset: 0, slewMs: 0)]
   mixerMod.mod.values = [0, 5, 0, 0]
-  let pages: [(String, Snapshot, Int)] = [("voice", voice, 0), ("cv", cv, 0), ("mixer", mixer, 0), ("device", voice, 1),
-                                          ("device-denied", denied, 1), ("calibrate", voice, 2), ("calibrate-refused", denied, 2),
-                                          ("calibrate-entries", entries, 2),
-                                          ("voice-dense", dense, 0), ("cv-mod", cvMod, 0), ("mixer-mod", mixerMod, 0)]
-  for (name, snap, kind) in pages {
+  // M6 Phase C: a square free LFO (Width shows) and a synced one, a Gate (Trigger button), an Input (threshold and
+  // button), a Grid and a Loop envelope, a hand-edited Gate envelope outside a Voice (the note).
+  var squareFree = dense
+  squareFree.instance.voice.mod.lfo[0].shape = "square"
+  squareFree.instance.voice.mod.lfo[0].rateMode = "free"
+  squareFree.instance.voice.mod.lfo[0].width = 25
+  let pages: [(String, Snapshot, Int, String?)] = [
+    ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
+    ("device-denied", denied, 1, nil), ("calibrate", voice, 2, nil), ("calibrate-refused", denied, 2, nil),
+    ("calibrate-entries", entries, 2, nil),
+    ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
+    ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
+    ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
+    ("cv-mod-env1", cvMod, 0, "env1"), ("mixer-mod-env1", mixerMod, 0, "env1"), ("mixer-mod-env2", mixerMod, 0, "env2"),
+  ]
+  for (name, snap, kind, open) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
+    if let open { st.revealModulator(open) }
     for (w, h, tag) in [(520.0, 420.0, "520"), (420.0, 320.0, "420"), (520.0, 2400.0, "tall520"), (420.0, 2400.0, "tall420")] {
       let size = CGSize(width: w, height: h)
       switch kind {
@@ -590,15 +603,16 @@ print("knob wheel, first click, type-in, column and draft tint checked")
 
 // MARK: - Codex gate D 4 (M5 fixes): a Modulators draft and a change of role
 
-/// The dense Voice page in an off-screen panel, LFO 2's rate (free, so enabled: the only enabled "Hz" field) focused
-/// and "7" typed into it without Return. `then` gets the state; afterwards the panel goes. The commands the editor
-/// sent, as JSON objects, are returned; nil when there is no field editor offscreen.
+/// The dense Voice page in an off-screen panel, Env 2's row open (M6: an Input envelope; its threshold is the row's only
+/// field, "Threshold"), and "7" typed into it without Return. `then` gets the state; afterwards the panel goes. The
+/// commands the editor sent, as JSON objects, are returned; nil when there is no field editor offscreen.
 @MainActor func modulatorDraft(_ base: Snapshot, then: (RackBridgeState) -> Void) -> [[String: Any]]? {
   var sent: [[String: Any]] = []
   let st = RackBridgeState(sendCommand: { data in
     if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
   })
   st.applySnapshot(try! JSONEncoder().encode(base))
+  st.revealModulator("env2")
   let size = CGSize(width: 520, height: 2400)
   let host = NSHostingView(rootView: AnyView(RackBridgeRootView(state: st).frame(width: size.width, height: size.height)))
   host.frame = NSRect(origin: .zero, size: size)
@@ -614,9 +628,9 @@ print("knob wheel, first click, type-in, column and draft tint checked")
     spin(0.2)
     panel.orderOut(nil)
   }
-  let rates = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "Hz" && $0.isEnabled }
+  let rates = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "Threshold" && $0.isEnabled }
   guard rates.count == 1 else {
-    fail("found \(rates.count) enabled rate fields on the dense Voice page, not 1 (LFO 2)")
+    fail("found \(rates.count) enabled threshold fields on the dense Voice page, not 1 (Env 2)")
     return nil
   }
   panel.makeFirstResponder(rates[0])
@@ -625,7 +639,7 @@ print("knob wheel, first click, type-in, column and draft tint checked")
   editor.selectAll(nil)
   editor.insertText("7", replacementRange: editor.selectedRange())
   spin(0.1)
-  if !sent.isEmpty { fail("typing the LFO 2 rate sent \(sent) before any commit") }
+  if !sent.isEmpty { fail("typing the Env 2 threshold sent \(sent) before any commit") }
   then(st)
   spin(0.3)
   panel.contentView = nil   // the fields' onDisappear: a draft still open commits now
@@ -636,7 +650,7 @@ print("knob wheel, first click, type-in, column and draft tint checked")
 MainActor.assumeIsolated {
   let voice = load("snapshot-modulators")
   // 1. A state load switches the role to CV under the open draft: the Voice page goes, and its field's commit must
-  //    not edit the CV role's LFO 2.
+  //    not edit the CV role's Env 2.
   var cv = voice
   cv.instance.role = "cv"
   if let sent = modulatorDraft(voice, then: { $0.applySnapshot(try! JSONEncoder().encode(cv)) }) {
@@ -645,16 +659,80 @@ MainActor.assumeIsolated {
   } else {
     print("NOT REPRODUCIBLE: no field editor; the Modulators draft across a state load is unverified offscreen")
   }
-  // 2. An explicit role switch: the draft applies first, to the Voice LFO it was typed for, then setRole goes out.
+  // 2. An explicit role switch: the draft applies first, to the Voice envelope it was typed for, then setRole goes out.
   if let sent = modulatorDraft(voice, then: { $0.setRole("cv") }) {
     let cmds = sent.map { $0["cmd"] as? String ?? "?" }
     if cmds != ["setModulator", "setRole"] { fail("the role switch sent \(cmds), not [setModulator, setRole]") }
-    if let m = sent.first, m["index"] as? Int != 2 || m["rateHz"] as? Double != 7 || m["kind"] as? String != "lfo" {
-      fail("the flushed draft sent \(m), not LFO 2 at 7 Hz")
+    if let m = sent.first, m["index"] as? Int != 2 || m["thresholdV"] as? Double != 7 || m["kind"] as? String != "env" {
+      fail("the flushed draft sent \(m), not Env 2's threshold at 7 V")
     }
   } else {
     print("NOT REPRODUCIBLE: no field editor; the Modulators draft before a role switch is unverified offscreen")
   }
 }
 print("modulator drafts across a role change checked")
+
+// MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
+
+/// The Trigger button alone, centred in a non-key panel (the plug-in window that is not key): a press and a release
+/// must send `triggerEnvelope` on, then off. A plain gesture on a Text loses that first click (review 1-5 #2).
+MainActor.assumeIsolated {
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+  })
+  st.applySnapshot(try! JSONEncoder().encode(load("snapshot-modulators")))   // a Voice; Env 1 is a Gate envelope
+  let size = CGSize(width: 160, height: 60)
+  let (panel, _) = offscreenPanel(TriggerButton(index: 1, title: "Env 1").environmentObject(st), size: size)
+  let c = NSPoint(x: size.width / 2, y: size.height / 2)
+  mouse(panel, .leftMouseDown, c)
+  spin(0.1)
+  let pressed = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
+  mouse(panel, .leftMouseUp, c)
+  spin(0.1)
+  let all = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
+  if pressed != ["triggerEnvelope true"] { fail("a press on Trigger in a window not key sent \(pressed), not [triggerEnvelope true]") }
+  if all != ["triggerEnvelope true", "triggerEnvelope false"] { fail("a press and release on Trigger sent \(all), not on then off") }
+  if sent.contains(where: { $0["index"] as? Int != 1 }) { fail("Trigger sent \(sent), not Env 1") }
+  panel.contentView = nil
+  panel.orderOut(nil)
+}
+print("trigger button in a window not key checked")
+
+// MARK: - M6 Task 14 (fix A carry-forward: 60 pt knob columns): LFO 1's open row keeps its lines' places
+
+/// The dense Voice page with LFO 1 open in an off-screen panel: where each knob face sits (window points, top down) and
+/// its height. Only LFO 1's row has knobs on this page (the envelopes are closed; route knobs come in Phase D).
+@MainActor func lfo1Faces(_ snap: Snapshot) -> [NSRect] {
+  let st = RackBridgeState()
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  st.revealModulator("lfo1")
+  let size = CGSize(width: 420, height: 2400)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: size)
+  defer {
+    panel.contentView = nil
+    spin(0.2)
+    panel.orderOut(nil)
+  }
+  return knobFaces(host).map { $0.convert($0.bounds, to: nil) }.map { NSRect(x: $0.minX, y: size.height - $0.maxY, width: $0.width, height: $0.height) }
+}
+
+MainActor.assumeIsolated {
+  // Design §9.2: Width appearing (Square) must not move the timing line, and the Rate knob and the division menu swap in
+  // one place. The Phase knob is the lowest face in every case; its top must not move.
+  let dense = load("snapshot-modulators")   // LFO 1: a synced triangle
+  var square = dense
+  square.instance.voice.mod.lfo[0].shape = "square"
+  var free = dense
+  free.instance.voice.mod.lfo[0].rateMode = "free"
+  var squareFree = square
+  squareFree.instance.voice.mod.lfo[0].rateMode = "free"
+  var tops: [String: CGFloat] = [:]
+  for (name, snap) in [("synced triangle", dense), ("synced square", square), ("free triangle", free), ("free square", squareFree)] {
+    guard let phase = lfo1Faces(snap).max(by: { $0.minY < $1.minY }) else { fail("no knob on LFO 1's open row (\(name))"); continue }
+    tops[name] = phase.minY
+  }
+  if Set(tops.values).count > 1 { fail("LFO 1's Phase knob moves with the shape and the timing: \(tops.sorted { $0.key < $1.key })") }
+}
+print("LFO 1's lines keep their places")
 exit(failures == 0 ? 0 : 1)

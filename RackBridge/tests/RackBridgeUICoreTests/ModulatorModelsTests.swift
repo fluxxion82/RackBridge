@@ -33,28 +33,20 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(m.envs.map(\.title), ["Env 1", "Env 2"])
     XCTAssertTrue(m.editable)
     let l1 = m.lfos[0], l2 = m.lfos[1]
-    XCTAssertFalse(l1.rateEnabled, "synced: the rate is greyed")
-    XCTAssertTrue(l1.divisionEnabled)
-    XCTAssertFalse(l1.resetOnTransportEnabled, "synced: the song position sets the phase (part 1 decision 5)")
+    XCTAssertFalse(l1.free, "synced: the division menu in the rate knob's place")
+    XCTAssertFalse(l1.resetOnPlayEnabled, "synced: the song position sets the phase (part 1 decision 5)")
     XCTAssertFalse(l1.resetOnNoteEnabled)
     XCTAssertTrue(l1.resetOnNoteShown, "a Voice has gates")
-    XCTAssertFalse(l1.widthEnabled, "a triangle has no width")
-    XCTAssertTrue(l2.rateEnabled)
-    XCTAssertFalse(l2.divisionEnabled)
+    XCTAssertFalse(l1.widthShown, "a triangle has no width")
+    XCTAssertTrue(l2.free)
     XCTAssertTrue(l2.resetOnNoteEnabled)
-    // The bars: LFO 1 bipolar at -2.5 V sits at a quarter, LFO 2 unipolar at 7.25 V; Env 1 at 6 V, Env 2 at 9.25 V.
-    XCTAssertEqual(l1.bar, ModulatorValueBar(volts: -2.5, low: -5, high: 5))
-    XCTAssertEqual(l1.bar.fraction, 0.25)
-    XCTAssertEqual(l1.bar.zero, 0.5)
-    XCTAssertEqual(l1.bar.text, "-2.50 V")
-    XCTAssertEqual(l2.bar.fraction, 0.725)
-    XCTAssertEqual(l2.bar.zero, 0)
+    // M6: the values ride with the rows for the panels (M5's bars are gone, review B2).
+    XCTAssertEqual(l2.volts, 7.25)
     let e1 = m.envs[0], e2 = m.envs[1]
-    XCTAssertEqual(e1.bar.fraction, 0.6)
-    XCTAssertEqual(e2.bar.text, "+9.25 V")
-    XCTAssertTrue(e1.sustainEnabled, "a Gate envelope holds")
-    XCTAssertTrue(e1.releaseEnabled)
-    XCTAssertEqual(e1.extra, .none)
+    XCTAssertEqual(e1.volts, 6)
+    XCTAssertEqual(e2.volts, 9.25)
+    XCTAssertTrue(e1.held, "a Gate envelope holds")
+    XCTAssertEqual(e1.extra, .gate, "a Gate envelope's line: the Trigger button")
     XCTAssertEqual(e2.extra, .input)
     XCTAssertEqual(e1.triggers.map(\.choice.id), ["loop", "gate", "input", "grid"])
     XCTAssertEqual(e1.triggers.map(\.enabled), [true, true, true, true])
@@ -67,6 +59,7 @@ final class ModulatorModelsTests: XCTestCase {
     let m = ModulatorsSection(try Fixture.snapshot(Fixture.modulators))
     XCTAssertEqual(m.title, "Voice modulators")
     XCTAssertTrue(m.routed)
+    XCTAssertEqual(m.collapsedLine, "LFO 1, LFO 2, Env 1, Env 2 · 4 routed")
     XCTAssertEqual(m.lfos.map(\.summary), ["Triangle 1/8.", "Smooth random 0.25 Hz"])
     XCTAssertEqual(m.envs.map(\.summary), ["Gate · A 2.00 ms · D 450 ms · S 60 % · R 1.20 s",
                                            "Input 2 · A 0.50 ms · D 30.0 s · S 70 % · R 300 ms"])
@@ -104,18 +97,17 @@ final class ModulatorModelsTests: XCTestCase {
     s.instance.cv.mod.env[0].trigger = "loop"
     s.instance.cv.mod.env[1].trigger = "grid"
     var m = ModulatorsSection(s)
-    XCTAssertTrue(m.lfos[0].widthEnabled)
-    XCTAssertTrue(m.lfos[0].rateEnabled)
-    XCTAssertTrue(m.lfos[0].resetOnTransportEnabled)
+    XCTAssertTrue(m.lfos[0].widthShown)
+    XCTAssertTrue(m.lfos[0].free)
+    XCTAssertTrue(m.lfos[0].resetOnPlayEnabled)
     XCTAssertFalse(m.lfos[0].resetOnNoteShown, "no gates outside a Voice")
-    XCTAssertFalse(m.envs[0].sustainEnabled, "Loop decays to 0 V")
-    XCTAssertFalse(m.envs[0].releaseEnabled)
+    XCTAssertFalse(m.envs[0].held, "Loop falls to 0 V: no sustain, no release")
     XCTAssertEqual(m.envs[0].extra, .loop)
     XCTAssertEqual(m.envs[1].extra, .grid)
-    XCTAssertFalse(m.envs[1].sustainEnabled)
+    XCTAssertFalse(m.envs[1].held)
     XCTAssertEqual(m.envs[0].triggers.map(\.enabled), [true, false, true, true], "Gate is offered in a Voice only")
-    XCTAssertNil(m.lfos[0].bar.fraction, "no values: no bar")
-    XCTAssertEqual(m.lfos[0].bar.text, "—")
+    XCTAssertNil(m.lfos[0].volts, "no values")
+    XCTAssertEqual(m.collapsedLine, "LFO 1, LFO 2, Env 1, Env 2 · none routed")
     s.instance.cv.mod.env[1].trigger = "gate"   // a hand-edited state
     m = ModulatorsSection(s)
     XCTAssertEqual(m.envs[1].note, "A Gate envelope reads 0 V outside a Voice: pick another trigger.")
@@ -123,13 +115,6 @@ final class ModulatorModelsTests: XCTestCase {
     s.instanceId = 0
     XCTAssertFalse(ModulatorsSection(s).editable)
     XCTAssertTrue(ModulatorsSection.footerText.contains("4/4"), "the help says bars count four beats")
-  }
-
-  func testValueBarsClampAndCentre() {
-    XCTAssertEqual(ModulatorValueBar(volts: 7, low: -5, high: 5).fraction, 1)
-    XCTAssertEqual(ModulatorValueBar(volts: -12, low: 0, high: 10).fraction, 0)
-    XCTAssertNil(ModulatorValueBar(volts: .nan, low: 0, high: 10).fraction)
-    XCTAssertEqual(ModulatorValueBar(volts: 5, low: 0, high: 10).text, "+5.00 V")
   }
 
   /// Codex gate D 4: a field's typed draft commits when its view goes (onDisappear), possibly after a state load has

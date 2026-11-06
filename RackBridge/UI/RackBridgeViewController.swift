@@ -207,6 +207,10 @@ final class EditorRootView: NSView {
   private var wasInSuperview = false
   private var wasInWindow = false
   private var keyMonitor: Any?
+  /// An Escape keyDown this view took for a field (`performEditKey`): its keyUp is taken too, so Live sees neither.
+  private var escapeTaken = false
+  /// While an Escape taken for a field is being handed to its field editor (`cancelOperation`).
+  private var deliveringEscape = false
 
   override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
@@ -231,9 +235,12 @@ final class EditorRootView: NSView {
 
   private func startKeyMonitor() {
     guard keyMonitor == nil else { return }
-    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-      guard let self, self.performEditKey(event) else { return event }
-      return nil
+    // Key events do reach a local monitor inside Live (C24's Cmd-V; only clicks never do, hence the recognizer),
+    // and a monitor runs as the app dispatches the event, before the window and its key handling see it.
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+      guard let self else { return event }
+      let taken = event.type == .keyUp ? self.takeEscapeUp(event) : self.performEditKey(event)
+      return taken ? nil : event
     }
   }
 
@@ -254,6 +261,21 @@ final class EditorRootView: NSView {
       v = view.superview
     }
     window.makeFirstResponder(nil)
+  }
+
+  /// The keyUp of an Escape taken for a field (the type-in has closed by now, so the field is no test).
+  private func takeEscapeUp(_ event: NSEvent) -> Bool {
+    guard escapeTaken, event.charactersIgnoringModifiers == "\u{1B}" else { return false }
+    escapeTaken = false
+    return true
+  }
+
+  /// M6 gate A #7: Escape handed to one of our fields (`performEditKey`) that nothing below took (a field without an
+  /// `onExitCommand`) stops here instead of reaching Live's window, which closes on it. Any other cancel goes on up
+  /// the responder chain as before.
+  override func cancelOperation(_ sender: Any?) {   // not super: forwarded as an unanswered action would be
+    if deliveringEscape { return }
+    nextResponder?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
   }
 
   /// True when `event` was an editing shortcut for a text view of this view and was consumed.
@@ -278,6 +300,14 @@ final class EditorRootView: NSView {
     case .selectAll: text.selectAll(nil)
     case .undo, .redo: break   // consumed: no undo history of our own (see the type's comment)
     case .copy: break
+    case .cancel:
+      // The field editor gets the key as the window would give it (an input method's composition is cancelled
+      // first), so the field's `onExitCommand` runs (a knob's type-in drops the draft and closes); the event never
+      // reaches the window, the host's key handling or its responders.
+      deliveringEscape = true
+      text.keyDown(with: event)
+      deliveringEscape = false
+      escapeTaken = true
     }
     return true
   }

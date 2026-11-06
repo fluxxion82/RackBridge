@@ -29,4 +29,12 @@ final class EditKeysTests: XCTestCase {
     XCTAssertNil(action(""))
     XCTAssertNil(action("vv"))
   }
+
+  func testEscapeAloneCancelsTheField() {
+    XCTAssertEqual(action("\u{1B}", command: false), .cancel, "Live closes its plug-in window on Escape")
+    XCTAssertNil(action("\u{1B}"), "Cmd-Escape is the host's")
+    XCTAssertNil(action("\u{1B}", command: false, shift: true))
+    XCTAssertNil(action("\u{1B}", command: false, option: true))
+    XCTAssertNil(action("\u{1B}", command: false, control: true))
+  }
 }

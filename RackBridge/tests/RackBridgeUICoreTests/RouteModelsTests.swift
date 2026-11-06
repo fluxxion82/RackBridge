@@ -403,6 +403,27 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertTrue(MixerModel.outputs(s)[0].canAdd)
   }
 
+  /// Fix H1 (E17 step 4a): the count and Add route only beside an output the Mixer holds without an error.
+  func testMixerRouteControlsOnlyBesideAnUnrefusedClaim() {
+    var s = Snapshot()
+    s.instanceId = 2
+    s.instance.role = "mixer"
+    s.instance.mixer.outputs = [1, 2, 3]
+    s.instance.mixer.routes = [route(1, "mixer", 2), route(2, "mixer", 3), route(3, "mixer", 3), route(4, "mixer", 3),
+                               route(5, "mixer", 3)]
+    s.portErrors["mix2"] = "taken by Voice (Pitch 1)"
+    let rows = MixerModel.outputs(s)
+    XCTAssertTrue(MixerModel.showsRouteControls(for: rows[0]), "claimed, no error: count and Add route")
+    XCTAssertTrue(rows[0].canAdd)
+    XCTAssertFalse(MixerModel.showsRouteControls(for: rows[1]), "refused: neither, only the error line")
+    XCTAssertNotNil(rows[1].error)
+    XCTAssertEqual(rows[1].routes.count, 1, "the refused output's existing route keeps its row (and remove)")
+    XCTAssertFalse(MixerModel.showsRouteControls(for: rows[3]), "not claimed: neither")
+    XCTAssertTrue(MixerModel.showsRouteControls(for: rows[2]), "full: the count shows")
+    XCTAssertEqual(rows[2].countText, "4 of 4")
+    XCTAssertFalse(rows[2].canAdd, "full: Add route greyed")
+  }
+
   func testInputsModel() throws {
     let s = try Fixture.snapshot(Fixture.running)
     let m = InputsModel(s)

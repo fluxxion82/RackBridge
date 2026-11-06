@@ -505,6 +505,13 @@ struct MixerOutputRow: Equatable, Identifiable {
   var countText: String { "\(routes.count) of \(RouteLimits.perMixerOutput)" }
 }
 
+extension MixerModel {
+  /// Fix H1 (the Live checklist, E17 step 4a): the count and Add route beside an output show only while the Mixer holds
+  /// it: claimed and the claim not refused. A refused claim's red error line is the row's only content, as for its volts
+  /// (fix E); its routes' rows (and their remove buttons) stay. At full capacity both show, Add route greyed (`canAdd`).
+  static func showsRouteControls(for o: MixerOutputRow) -> Bool { o.claimed && o.error == nil }
+}
+
 /// The Mixer page (design §8): the eight ES-8 outputs, which the Mixer claims, and the routes onto each.
 enum MixerModel {
   static func outputs(_ s: Snapshot) -> [MixerOutputRow] {

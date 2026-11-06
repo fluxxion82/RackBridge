@@ -223,8 +223,10 @@ struct MixerView: View {
                 Text(v).monospacedDigit().foregroundStyle(o.clip ? Color.red : Color.secondary)
                   .help(o.clip ? "Clipped: the sum hit the output's limit" : "What the output carries")
               }
-              Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-              AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
+              if MixerModel.showsRouteControls(for: o) {   // fix H1: not beside a refused claim's error
+                Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
+              }
             }
           }
           if let c = o.caption { Text(c).font(.caption).foregroundStyle(.secondary).fitsWidth() }

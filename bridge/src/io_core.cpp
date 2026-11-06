@@ -157,6 +157,7 @@ void InputsSeqLock::write(const InputsSnapshot& s) noexcept RB_NONBLOCKING {
     in_[i].flags.store(uint8_t((s.in[i].delivered ? 1u : 0u) | (s.in[i].trimmed ? 2u : 0u)), std::memory_order_relaxed);
   }
   for (size_t o = 0; o < outClips_.size(); ++o) outClips_[o].store(s.outputClips[o], std::memory_order_relaxed);
+  for (size_t o = 0; o < outVolts_.size(); ++o) outVolts_[o].store(s.outputVolts[o], std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_release);
   seq_.store(v + 2, std::memory_order_relaxed);   // even: stable
 }
@@ -177,6 +178,7 @@ bool InputsSeqLock::tryRead(InputsSnapshot& out, int maxSpins) const noexcept RB
       s.in[i].trimmed = (f & 2u) != 0;
     }
     for (size_t o = 0; o < outClips_.size(); ++o) s.outputClips[o] = outClips_[o].load(std::memory_order_relaxed);
+    for (size_t o = 0; o < outVolts_.size(); ++o) s.outputVolts[o] = outVolts_[o].load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (seq_.load(std::memory_order_relaxed) == a) { out = s; return true; }
   }
@@ -245,6 +247,13 @@ void IoCore::forgetRoutes(Slot& s) noexcept {
 }
 
 bool IoCore::modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept {
+  ModFrame f;
+  if (!modulatorFrame(id, f)) return false;
+  out = f.volts;
+  return true;
+}
+
+bool IoCore::modulatorFrame(uint32_t id, ModFrame& out) const noexcept {
   // The slot Live under this id (a zombie keeps its id and its last publication: refused here), then the publication
   // read whole under this id (mod_publication.h): the id in its tag, validated across the read, keeps out a release's
   // clear, a reused slot's new instance and a cycle written meanwhile.
@@ -711,11 +720,20 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     // freed and reused), and a Retiring slot's reads are refused anyway, so the io thread and main never write it at once.
     if (phaseOf(st) != Phase::Live) continue;
     const Renderer::ModValues mv = renderer_.modValues(id);
-    std::array<float, ModPublication::kValues> volts{};
-    for (int n = 0; n < kLfos; ++n) volts[size_t(n)] = mv.lfo[size_t(n)];
-    for (int n = 0; n < kEnvelopes; ++n) volts[size_t(kLfos + n)] = mv.env[size_t(n)];
-    modPublish(slot.mod, id, volts, mv.live);
+    ModFrame frame;
+    for (int n = 0; n < kLfos; ++n) {
+      frame.volts[size_t(n)] = mv.lfo[size_t(n)];
+      frame.phase[size_t(n)] = mv.lfoPhase[size_t(n)];
+      frame.rate[size_t(n)] = mv.lfoRate[size_t(n)];
+    }
+    for (int n = 0; n < kEnvelopes; ++n) {
+      frame.volts[size_t(kLfos + n)] = mv.env[size_t(n)];
+      frame.phase[size_t(kLfos + n)] = mv.envPhase[size_t(n)];
+      frame.stage[size_t(n)] = uint8_t(mv.envStage[size_t(n)]);
+    }
+    modPublish(slot.mod, id, frame, mv.live);
   }
+  meters_.outputVolts = renderer_.outputVolts();   // M6: the outputs' volts at this cycle's last frame
   meters_.generation = ep.generation;
   ++meters_.cycle;
   inputsLock_.write(meters_);   // one write: every reader sees one cycle's meters and counts

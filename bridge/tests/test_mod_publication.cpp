@@ -33,6 +33,46 @@ TEST_CASE("mod publication: a read returns the instance's own whole, live public
   CHECK(out == kUntouched);
 }
 
+TEST_CASE("mod publication: a frame carries the phases and the envelopes' stages with the volts, whole (M6)") {
+  ModPublication p;
+  ModFrame f;
+  f.volts = kSaws;
+  f.phase = {0.25f, 0.5f, 0.75f, 1.f};
+  f.stage = {uint8_t(EnvStage::Decay), uint8_t(EnvStage::Release)};
+  f.rate = {8.f, 0.25f};
+  modPublish(p, kA, f, true);
+  ModFrame out;
+  REQUIRE(modRead(p, kA, out, [](size_t) {}));
+  CHECK(out.volts == kSaws);
+  CHECK(out.phase == f.phase);
+  CHECK(out.stage == f.stage);
+  CHECK(out.rate == f.rate);
+  // Codex plan round 2 #5: the read carries the publication's identity, so the editor can tell a new cycle's frame from
+  // the same one read again (a stalled io thread).
+  ModFrame again;
+  REQUIRE(modRead(p, kA, again, [](size_t) {}));
+  CHECK(again.seq == out.seq);
+  CHECK(out.seq != 0);
+  modPublish(p, kA, f, true);   // the next cycle, the same values
+  REQUIRE(modRead(p, kA, again, [](size_t) {}));
+  CHECK(again.seq != out.seq);
+  // The volts-only write (M5's) publishes zero phases and idle stages; the volts-only read still works.
+  modPublish(p, kA, kSquares, true);
+  REQUIRE(modRead(p, kA, out, [](size_t) {}));
+  CHECK(out.phase == std::array<float, ModPublication::kValues>{});
+  CHECK(out.stage == std::array<uint8_t, size_t(kEnvelopes)>{});
+  Volts v = kUntouched;
+  REQUIRE(modRead(p, kA, v, [](size_t) {}));
+  CHECK(v == kSquares);
+  // A write in the middle of a frame's read fails it, whichever load it lands after.
+  for (size_t k = 0; k < kPoints; ++k) {
+    CAPTURE(k);
+    modPublish(p, kA, f, true);
+    ModFrame torn;
+    CHECK_FALSE(modRead(p, kA, torn, [&](size_t at) { if (at == k) modPublish(p, kA, kSquares, true); }));
+  }
+}
+
 TEST_CASE("mod publication: a release and a reuse during a read never pass (the cleared zeros, then the new instance live)") {
   // Codex gate D: the reader reads the cleared zeros, the old identity still validates, then the reused slot's
   // instance publishes live. Here at every interleaving point: the release's clear, then B's first cycle.

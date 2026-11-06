@@ -93,6 +93,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include "rackbridge/bridge/cycle_info.h"
 #include "rackbridge/bridge/mod_publication.h"
 #include "rackbridge/bridge/nonblocking.h"
@@ -135,6 +136,13 @@ struct InputsSnapshot {
   uint64_t cycle{0};                         // io cycles published since the last device start (0: none yet)
   std::array<InputMeter, 4> in{};
   std::array<uint32_t, 8> outputClips{};     // per ES-8 out: cycles whose routed value clamped, since the last start
+  // M6: per ES-8 out, the volts at the cycle's last frame (Renderer::outputVolts: the trim undone); NaN for an output not
+  // mapped, the ES-5 word, and in the blank snapshot (nothing rendered since the start).
+  std::array<float, 8> outputVolts{kNoOutputVolts};
+  static constexpr std::array<float, 8> kNoOutputVolts{
+      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
+      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
+      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
 };
 // The single-writer seqlock behind readInputs() (TimingSeqLock's pattern): the io thread writes once per cycle (main
 // while no render runs: prepare(), reclaim()); any thread reads, bounded.
@@ -153,6 +161,7 @@ private:
   std::atomic<uint64_t> cycle_{0};
   std::array<In, 4> in_{};
   std::array<std::atomic<uint32_t>, 8> outClips_{};
+  std::array<std::atomic<float>, 8> outVolts_{};   // M6
 };
 // M4: the armed input's raw statistics of one cycle (the trim run's stream, armTrimStats()).
 struct InputCycleStats {
@@ -319,6 +328,9 @@ public:
   // id, mod_publication.h, validated across the read). Any thread, nothing consumed; the four come from one cycle (a
   // read that meets a cycle's write retries, bounded: false when every try met one).
   bool modulatorVolts(uint32_t id, std::array<float, kLfos + kEnvelopes>& out) const noexcept;
+  // M6: the same publication whole: the volts, each LFO's output phase, each envelope's linear position and stage
+  // (Renderer::ModValues), for the editor's shape panels. Same rules and threads as modulatorVolts.
+  bool modulatorFrame(uint32_t id, ModFrame& out) const noexcept;
   // M4: input 1..4's trim, applied from the next cycle (any thread; out of range is ignored). A gain or offset that is
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
   void setInputTrim(int input, double gain, double offset, bool trimmed) noexcept;

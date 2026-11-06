@@ -76,6 +76,38 @@ TEST_CASE("io core (M5): the generators' volts after each cycle, for the editor;
   CHECK_FALSE(r.io->modulatorVolts(a, v));
 }
 
+TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; the outputs' volts with the meters") {
+  Rig r;
+  InputsSnapshot in;
+  REQUIRE(r.io->readInputs(in));
+  for (float v : in.outputVolts) CHECK(std::isnan(v));   // nothing rendered since the start: no volts
+  const uint32_t a = r.io->allocate();
+  RouteBank b = gridMixer();
+  b.routes[0].source = uint8_t(RouteSource::Lfo1);
+  b.routes[0].amount = 0.f;
+  b.routes[0].offset = 3.f;                   // out 1: 3 V
+  b.mod.lfo[0].shape = LfoShape::SawUp;
+  b.mod.lfo[0].rateHz = 93.75f;               // a 512-frame cycle
+  b.mod.env[1].attackMs = 1.f;                // Env 2: a Loop
+  REQUIRE(r.io->publishRoutes(a, b) == RoutePublish::Pushed);
+  r.run();
+  r.run();
+  ModFrame f;
+  REQUIRE(r.io->modulatorFrame(a, f));
+  CHECK(f.phase[0] == doctest::Approx(std::fmod(double(2 * kFrames - 1) / 512, 1.0)));
+  CHECK(f.rate[0] == doctest::Approx(93.75));     // cycles per second (Codex plan round 1 #6)
+  CHECK(f.rate[1] == doctest::Approx(1.0));       // LFO 2: the default 1 Hz
+  CHECK(f.stage[0] == uint8_t(EnvStage::Idle));   // Env 1: Grid, no transport
+  CHECK(f.stage[1] != uint8_t(EnvStage::Idle));   // Env 2: looping
+  std::array<float, kLfos + kEnvelopes> v{};
+  REQUIRE(r.io->modulatorVolts(a, v));
+  CHECK(v == f.volts);
+  CHECK_FALSE(r.io->modulatorFrame(0, f));
+  REQUIRE(r.io->readInputs(in));
+  CHECK(in.outputVolts[0] == doctest::Approx(3.0).epsilon(1e-5));
+  CHECK(in.outputVolts[1] == 0.f);
+}
+
 TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not at the stop's 120 BPM; the lift brings the song back") {
   Rig r;
   const uint32_t a = r.io->allocate();

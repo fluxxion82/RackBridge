@@ -621,6 +621,34 @@ TEST_CASE("generators: the io core's stop (kTransportHold) keeps the last tempo;
   CHECK(double(t.at(1, 10000) - t.at(1, 8300)) == doctest::Approx(1700.0 / 32000).epsilon(1e-4));  // the host's stop: 90
 }
 
+TEST_CASE("generators: resetOnTransport ticked while Live is stopped resets at the very first start (M6 Phase 0, L6)") {
+  // L6 step 1 recorded one Play out of five without a reset. The snapshots log of that run shows the engine's LFO phase
+  // restarting at every Play with Start ticked (the one in doubt fell 24 ms after a natural wrap), and the scope's start
+  // marker (CH1's first rising beat edge) came about a second after Live's start on that Play. This pins the engine side:
+  // the setting arrives in a bank swap while Live is stopped (the editor's tick), and the first start after it resets.
+  for (const int startCycle : {11, 40}) {   // the start one cycle after the tick, or long after it
+    CAPTURE(startCycle);
+    Timeline t;
+    RouteBank b = mixer(RouteSource::Lfo1);
+    b.mod.lfo[0].shape = LfoShape::SawUp;
+    b.mod.lfo[0].rateHz = 93.75f;   // free: a 512-frame cycle
+    REQUIRE(normaliseBank(b) == 0);
+    RouteBank ticked = b;
+    ticked.mod.lfo[0].resetOnTransport = true;
+    t.r->setRoutes(kId, &b);
+    const int64_t start = int64_t(startCycle) * kFrames + 100;   // Live starts 100 frames into a cycle
+    t.onCycle = [&](int64_t s) {
+      if (s == 10 * kFrames) t.r->setRoutes(kId, &ticked);       // the tick: a bank swap while stopped
+      if (s <= start) t.r->queueCommand(transport(0.0, 120.0, false, s));   // Live's stopped Transport every block
+      if (s + kFrames > start) t.r->queueCommand(transport(beatAt(std::max(s, start), start, 120.0), 120.0, true, std::max(s, start)));
+    };
+    t.cycles(startCycle + 4);
+    CHECK(t.at(1, start - 1) != doctest::Approx(-0.5));
+    CHECK(t.at(1, start) == doctest::Approx(-0.5));                    // phase 0 at the start's sample
+    CHECK(t.at(1, start + 256) == doctest::Approx(0.0));               // half a cycle later
+  }
+}
+
 TEST_CASE("generators: the end of a suspension is not a transport start; a host's stop and start is") {
   for (const bool host : {false, true}) {
     CAPTURE(host);

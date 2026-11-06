@@ -22,7 +22,7 @@ enum EditorPage: String, CaseIterable, Identifiable {
 /// width; Voice: voices, ports, tables, pitch parameters, routes; CV: the eight slots, routes; Mixer: its outputs and
 /// their routes), Ports (who holds what), Device (audio device, ES-5, trim, restart, the ES-8 inputs, statistics) and
 /// Calibrate (tables, output trim, test level, input trim). Sized for
-/// PLUG_WIDTH x PLUG_HEIGHT (520 x 420, config.h); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
+/// PLUG_WIDTH x PLUG_HEIGHT (600 x 560, config.h; M6); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
 /// (420 x 320) still works.
 struct ContentView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -59,7 +59,7 @@ struct ContentView: View {
       .disabled(!state.editable)
       .environment(\.editEpoch, state.snapshot?.stateLoads ?? 0)   // M6: a state load drops the knobs' and fields' drafts
     }
-    .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity, minHeight: 320, idealHeight: 420, maxHeight: .infinity)
+    .frame(minWidth: 420, idealWidth: 600, maxWidth: .infinity, minHeight: 320, idealHeight: 560, maxHeight: .infinity)
     .background(.windowBackground)   // the plug-in view is transparent; hosts differ in what shows through
     .overlay {
       if let text = state.busy { BusyOverlay(text: text) }

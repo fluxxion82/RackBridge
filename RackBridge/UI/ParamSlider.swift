@@ -35,7 +35,10 @@ struct ParamSlider: View {
           .monospacedDigit()
           .multilineTextAlignment(.trailing)
           .frame(width: 72)
-          .foregroundStyle(draft == nil ? .primary : Color.orange)
+          // M6 (review B3): a draft is tinted, as NumericFieldView's; orange is for warnings. An overlay (fix A): a
+          // rounded-border field paints its own fill over a background.
+          .overlay(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(draft == nil ? 0 : 0.18))
+            .allowsHitTesting(false))
           .focused($focused)
           .onSubmit { commit() }
           .onChange(of: focused) { _, f in if !f { commit() } }

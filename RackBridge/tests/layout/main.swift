@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import SwiftUI
 
-// Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (520 x 420)
-// and minimum (420 x 320) sizes, and tall (2400 pt: the whole page), to PNGs in the output directory, from the golden
+// Offscreen layout harness for the editor pages (M4, Task 14): renders each page at the plug-in's default (M6: 600 x 560)
+// and minimum (420 x 320) sizes, and tall (2400 pt: the whole page; M6: 600 and 420 wide), to PNGs in the output directory, from the golden
 // snapshot fixtures. M5: the dense Voice page (four modulator rows, eight routes; snapshot-modulators) and the CV and
 // Mixer pages with every trigger's fields. M6 Phase C: the collapsed rows, and each kind of row open (`-lfo1`, `-env1`
 // …: the page with that row expanded, as a click on its line does). Needs
@@ -87,7 +87,7 @@ MainActor.assumeIsolated {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
     if let open { st.revealModulator(open) }
-    for (w, h, tag) in [(520.0, 420.0, "520"), (420.0, 320.0, "420"), (520.0, 2400.0, "tall520"), (420.0, 2400.0, "tall420")] {
+    for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420"), (600.0, 2400.0, "tall600"), (420.0, 2400.0, "tall420")] {
       let size = CGSize(width: w, height: h)
       switch kind {
       case 1: render(SettingsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)

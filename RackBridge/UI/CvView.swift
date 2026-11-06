@@ -18,7 +18,7 @@ struct CvView: View {
           if s.instanceId == 0 {
             Text("This instance has no slot in the bridge and drives nothing.")
           }
-          Text("Each slot is the host parameter \"CV n\": automate it or map a Live device to it. The slew (0–\(Int(CvSlew.maxMs)) ms) smooths steps on the rack; Live applies automation once per block.")
+          Text("Each slot is the host parameter \"CV n\": automate it or map a Live device to it.")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -32,15 +32,12 @@ struct CvView: View {
   }
 }
 
-/// One CV slot: the port, the range and the slew on a row, the claim error under it, then the value slider with
-/// the volts the range gives it.
+/// One CV slot: the port, the range and the slew on a row (with what the output carries under the slot's name, M6),
+/// the claim error under it, then the value slider with the volts the range gives it.
 struct CvSlotRow: View {
   @EnvironmentObject var state: RackBridgeState
   let slot: Int
   let snapshot: Snapshot
-  @State private var slewDraft: String?
-  @State private var draftToken: Int?
-  @FocusState private var slewFocused: Bool
 
   private var settings: CvSlot { snapshot.instance.cv.slots[slot - 1] }
 
@@ -48,7 +45,7 @@ struct CvSlotRow: View {
     let c = settings
     let param = Int(kParamCv1) + slot - 1
     let signal = Signal.cv(slot)
-    LabeledContent(Signal.title(signal)) {
+    LabeledContent {
       HStack(spacing: 8) {
         PortMenu(signal: signal, snapshot: snapshot)
         Picker("Range", selection: Binding(get: { c.range }, set: { state.setCvSlot(slot: slot, range: $0, slewMs: nil) })) {
@@ -57,48 +54,22 @@ struct CvSlotRow: View {
         }
         .labelsHidden()
         .fixedSize()
-        // A text equal to the committed value is no draft: the field editor writes the restored text back after
-        // a refused entry, which would otherwise show the committed value orange (T37).
-        TextField("Slew", text: Binding(get: { slewDraft ?? String(format: "%g", c.slewMs) },
-                                        set: { slewDraft = $0 == String(format: "%g", c.slewMs) ? nil : $0 }),
-                  prompt: Text("ms"))
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .frame(width: 64)
-          .multilineTextAlignment(.trailing)
-          .foregroundStyle(slewDraft == nil ? .primary : Color.orange)
-          .focused($slewFocused)
-          .onSubmit { commitSlew() }
-          .onChange(of: slewFocused) { _, focused in
-            if !focused { commitSlew() }
-          }
-          // A page change flushes the drafts before the switch (ContentView), the editor's close too; leaving
-          // the page by other ways still commits here (T37).
-          .onAppear {
-            if draftToken == nil { draftToken = state.pendingDrafts.register { commitSlew() } }
-          }
-          .onDisappear {
-            commitSlew()
-            if let token = draftToken { state.pendingDrafts.unregister(token) }
-            draftToken = nil
-          }
-          .accessibilityLabel("\(Signal.title(signal)) slew")
-          .help("Slew in milliseconds, 0–\(Int(CvSlew.maxMs)); 0 steps. Return or leaving the field applies it.")
-        Text("ms").foregroundStyle(.secondary)
+        // M6 (review D1, C3): the shared field: the slew with its unit, ↑ / ↓, a tinted draft (not orange); a page
+        // change and the editor's close apply a typed value (PendingDrafts), as before.
+        NumericFieldView(title: "\(Signal.title(signal)) slew", value: c.slewMs, format: .milliseconds, width: 76,
+                         step: { CvSlotRow.slewScale.stepped($0, by: $1) },
+                         commit: { state.setCvSlot(slot: slot, range: nil, slewMs: $0) })
+          .help("The slot's own slew, 0–\(Int(CvSlew.maxMs)) ms (0 steps), after its routes' slews.")
       }
+    } label: {
+      Text(Signal.title(signal))
+      if let v = OutputVolts.text(port: c.port, snapshot) { Text(v).monospacedDigit() }   // M6: what the jack carries
     }
     PortErrorLine(signal: signal, snapshot: snapshot)
     ParamSlider(param: param, title: Signal.title(signal), readout: .cv(range: c.range))
       .labelsHidden()
   }
 
-  /// Return, focus loss, a page change or the editor's close: a number within 0–`CvSlew.maxMs` is sent (the core
-  /// drops it when it equals the slot's slew; the flush's closure may hold an older snapshot); anything else
-  /// (empty, units, out of range) restores the field.
-  private func commitSlew() {
-    guard let d = slewDraft else { return }
-    slewDraft = nil
-    guard let v = OutputTrimFit.reading(d), (0...CvSlew.maxMs).contains(v) else { return }
-    state.setCvSlot(slot: slot, range: nil, slewMs: v)
-  }
+  /// The slew field's ↑ / ↓: 0…10 s, 100 ms a step (Shift: 1 s).
+  static let slewScale = KnobScale(0...CvSlew.maxMs, default: 5, resolution: 1)
 }

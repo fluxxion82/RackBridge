@@ -24,7 +24,9 @@ struct SettingsView: View {
           HStack(spacing: 8) {
             Text(StatusText.trim(state.trimShown))
               .monospacedDigit()
-              .foregroundStyle(state.trimDraft == nil ? .primary : Color.orange)
+              .padding(.horizontal, 3)
+              // M6 (review B3): a trim not yet applied is tinted, as a typed draft; orange is for warnings.
+              .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(state.trimDraft == nil ? 0 : 0.18)))
             Stepper("Trim", value: Binding(get: { state.trimShown }, set: { state.trimDraft = TrimMs.clamped($0) }),
                     in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
               .labelsHidden()

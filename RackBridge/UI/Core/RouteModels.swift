@@ -387,7 +387,7 @@ struct ModSection: Equatable {
   /// M6 (review A8): the section's name.
   static let title = "Routes"
   /// M6 (review D3): the section's one-line footers.
-  static let voiceFooter = "Depth is in the destination's unit: st on Calibrated pitch, V on Raw pitch and Aux, ct on Fine. A new route starts off."
+  static let voiceFooter = "Depth in st (Calibrated pitch), V (Raw pitch, Aux) or ct (Fine). A new route starts off."
   static let cvFooter = "Depth is a percent of the slot's range. A new route starts off."
 
   init(_ s: Snapshot) {
@@ -457,6 +457,29 @@ struct ModSection: Equatable {
   }
 }
 
+/// M6 (design §11, review B1): what an ES-8 output carries, at the io thread's last cycle (`mod.outputVolts`, the trim
+/// undone), beside the port a page owns: a CV slot, a voice's pitch and Aux, a Mixer output.
+enum OutputVolts {
+  /// The volts on `port` ("es8.out3"); nil for no port, an ES-5 port, or no reading (not mapped, the ES-5 word, no cycle).
+  static func volts(port: String?, _ s: Snapshot) -> Double? {
+    guard let p = port, p.hasPrefix("es8.out"), let n = Int(p.dropFirst(7)), (1...8).contains(n),
+          s.mod.outputVolts.indices.contains(n - 1) else { return nil }
+    return s.mod.outputVolts[n - 1]
+  }
+
+  /// "+2.37 V", or nil.
+  static func text(port: String?, _ s: Snapshot) -> String? { volts(port: port, s).map { CvVolts.text($0) } }
+
+  /// A voice's line under its name: "pitch +0.50 V · aux +3.00 V" (what it has a reading for); nil for neither.
+  static func voiceLine(_ voice: Int, _ s: Snapshot) -> String? {
+    guard (1...VoiceSettings.maxVoices).contains(voice) else { return nil }
+    let slot = s.instance.voice.slots[voice - 1]
+    let parts = [text(port: slot.pitchPort, s).map { "pitch \($0)" }, text(port: slot.auxPort, s).map { "aux \($0)" }]
+    let line = parts.compactMap { $0 }.joined(separator: " · ")
+    return line.isEmpty ? nil : line
+  }
+}
+
 /// One output of the Mixer page.
 struct MixerOutputRow: Equatable, Identifiable {
   let out: Int
@@ -471,6 +494,8 @@ struct MixerOutputRow: Equatable, Identifiable {
   let clip: Bool
   let routes: [RouteRow]
   let canAdd: Bool
+  /// M6 (design §11): what the output carries while claimed ("+2.37 V"); red while it clipped (`clip`).
+  let volts: String?
   /// M6: the count beside its Add route, "3 of 4".
   var countText: String { "\(routes.count) of \(RouteLimits.perMixerOutput)" }
 }
@@ -486,12 +511,14 @@ enum MixerModel {
       // A refused claim (another instance holds the output) keeps the switch on, as every refused port keeps its
       // choice (the plug-in claims it once it is free), but adds no route meanwhile (M4 fixes).
       let error = s.portErrors["mix\(out)"].map { PortTable.errorLine(port: port, reason: $0) }
+      // M6 (review E): the ES-5 said once: the claim's error says it when there is one.
       return MixerOutputRow(out: out, claimed: claimed, enabled: !es5 || claimed,
-                            caption: es5 ? "Out \(out) carries the ES-5's data while the ES-5 is on." : nil,
+                            caption: es5 && error == nil ? "Out \(out) carries the ES-5's data while the ES-5 is on." : nil,
                             error: error,
                             clip: s.mod.outputClips.indices.contains(out - 1) && s.mod.outputClips[out - 1],
                             routes: routes,
-                            canAdd: s.instanceId != 0 && claimed && error == nil && routes.count < RouteLimits.perMixerOutput)
+                            canAdd: s.instanceId != 0 && claimed && error == nil && routes.count < RouteLimits.perMixerOutput,
+                            volts: claimed ? OutputVolts.text(port: port, s) : nil)
     }
   }
 }

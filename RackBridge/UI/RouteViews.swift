@@ -218,7 +218,11 @@ struct MixerView: View {
             .disabled(!o.enabled)
             Spacer(minLength: 4)
             if o.claimed {
-              ClipLight(on: o.clip)
+              // M6 (design §11, review B1, B3): what the output carries, red while it clipped (the dot went).
+              if let v = o.volts {
+                Text(v).monospacedDigit().foregroundStyle(o.clip ? Color.red : Color.secondary)
+                  .help(o.clip ? "Clipped: the sum hit the output's limit" : "What the output carries")
+              }
               Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
               AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
             }
@@ -243,7 +247,7 @@ struct MixerView: View {
           if s.instanceId == 0 {
             Text("This instance has no slot in the bridge and drives nothing.")
           }
-          Text("Each output is the sum of its routes in volts (1 V in, or 1 V of a modulator, = 1 V x amount, plus the offset), through the output's trim, within ±10 V.")
+          Text("Each output is the sum of its routes' depths and offsets in volts, through the output's trim, within ±10 V.")
         }
         .font(.caption)
         .foregroundStyle(.secondary)

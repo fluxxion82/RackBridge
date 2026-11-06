@@ -237,6 +237,20 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(d.moved(dy: -40, fine: true, scale: sc), inside, "a switch inside the ring keeps the value too")
   }
 
+  /// M6 (design §11, review B1): the outputs' volts beside the ports a page owns.
+  func testTheOutputsVoltsBesideTheirPorts() throws {
+    let s = try Fixture.snapshot(Fixture.modulators)   // outputVolts 0.5, -1.25, 3, 4.625, 0, 2.5, null, 0
+    XCTAssertEqual(OutputVolts.text(port: "es8.out1", s), "+0.50 V")
+    XCTAssertEqual(OutputVolts.text(port: "es8.out2", s), "-1.25 V")
+    XCTAssertNil(OutputVolts.text(port: "es8.out7", s), "the ES-5 word")
+    XCTAssertNil(OutputVolts.text(port: "es5.gate1", s))
+    XCTAssertNil(OutputVolts.text(port: nil, s))
+    XCTAssertNil(OutputVolts.text(port: "es8.out9", s))
+    XCTAssertEqual(OutputVolts.voiceLine(1, s), "pitch +0.50 V · aux +3.00 V")
+    XCTAssertEqual(OutputVolts.voiceLine(2, s), "pitch -1.25 V · aux +4.63 V")
+    XCTAssertNil(OutputVolts.voiceLine(3, s), "no ports")
+  }
+
   func testModSectionInputsLine() {
     var s = voice()
     s.instance.voice.routes = [route(1, "pitch", 0)]
@@ -355,10 +369,15 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(rows[1].canAdd, "four per output")
     XCTAssertFalse(rows[0].canAdd, "not claimed")
     XCTAssertTrue(rows[6].enabled, "claimed (a loaded state): it can still be released")
-    XCTAssertEqual(rows[6].caption, "Out 7 carries the ES-5's data while the ES-5 is on.")
+    XCTAssertNil(rows[6].caption, "M6: the error says it once")
     XCTAssertNotNil(rows[6].error)
     s.instance.mixer.outputs = [2]
     XCTAssertFalse(MixerModel.outputs(s)[6].enabled)
+    s.portErrors = [:]
+    XCTAssertEqual(MixerModel.outputs(s)[6].caption, "Out 7 carries the ES-5's data while the ES-5 is on.", "no error: the caption")
+    s.mod.outputVolts[1] = 2.375
+    XCTAssertEqual(MixerModel.outputs(s)[1].volts, "+2.38 V", "M6: what a claimed output carries")
+    XCTAssertNil(MixerModel.outputs(s)[0].volts, "not claimed")
   }
 
   func testMixerRefusedOutputKeepsItsSwitchButAddsNoRoute() {

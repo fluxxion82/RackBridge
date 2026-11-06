@@ -142,8 +142,8 @@ struct CalibrateView: View {
   }
 }
 
-/// One ES-8 output: the test level menu, the two readings, Fit and Apply; the trim in force (or the fit, orange,
-/// until it is applied) under the output's name. Out 7 is greyed while the ES-5 is on (it carries the ES-5's data).
+/// One ES-8 output: the test level menu, the two readings, Fit and Apply; the trim in force (or the fit, marked
+/// "pending" until it is applied: M6, review B3) under the output's name. Out 7 is greyed while the ES-5 is on (it carries the ES-5's data).
 /// The two readings live in the state (`RackBridgeState.trimReading`, the host's UserDefaults: M4 fixes), so they
 /// stay after Apply's restart, across page visits and editor sessions.
 struct OutputTrimRow: View {
@@ -219,16 +219,16 @@ struct OutputTrimRow: View {
         }
       } label: {
         Text("Out \(out)")
-        Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))")
+        Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
           .monospacedDigit()
           .lineLimit(1)
-          .foregroundStyle(fit == nil ? Color.secondary : Color.orange)
+          .foregroundStyle(fit == nil ? Color.secondary : Color.primary)
       }
       .disabled(es5Data)
       // Also for an edit made in another editor, shown here at the next push: a fit from the old readings is dropped.
       .onChange(of: reading.vPlus) { readingChanged() }
       .onChange(of: reading.vMinus) { readingChanged() }
-      // The fit stays (orange) until the config shows it; a refused apply leaves it.
+      // The fit stays (pending) until the config shows it; a refused apply leaves it.
       .onChange(of: scale) { _, new in if let f = fit, f.scale == new, f.offset == offset { fit = nil } }
       .onChange(of: offset) { _, new in if let f = fit, f.offset == new, f.scale == scale { fit = nil } }
       .onChange(of: focused) { _, new in if new != nil { onFieldFocus() } }

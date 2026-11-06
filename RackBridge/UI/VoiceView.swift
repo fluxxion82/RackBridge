@@ -31,13 +31,17 @@ struct VoiceView: View {
 
       Section {
         ForEach(1...v.voices, id: \.self) { n in
-          LabeledContent("Voice \(n)") {
+          LabeledContent {
             HStack(spacing: 8) {
               Text("Pitch").foregroundStyle(.secondary)
               PortMenu(signal: Signal.pitch(n), snapshot: s)
               Text("Gate").foregroundStyle(.secondary)
               PortMenu(signal: Signal.gate(n), snapshot: s)
             }
+          } label: {
+            Text("Voice \(n)")
+            // M6 (design §11, review B1): what the voice's pitch and Aux outputs carry.
+            if let line = OutputVolts.voiceLine(n, s) { Text(line).monospacedDigit() }
           }
           // The table and Calibrate… on a line of their own: beside the pitch and gate menus the button clipped (and
           // a long table name pushed the row's labels out) at both editor sizes. M5: the Aux port leads that line (beside

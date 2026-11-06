@@ -1,0 +1,163 @@
+import XCTest
+@testable import RackBridgeUICore
+
+/// M6 (design §10.2, round 3): EditorCore records the modulation state before every modulator and route edit it sends;
+/// ⌘Z / ⇧⌘Z restore it whole (`restoreModulation`, stamped); a drag is one step; the history ends at another instance,
+/// role or state load; with nothing to undo the key is the host's.
+final class EditorCoreUndoTests: XCTestCase {
+  private let t0 = Date(timeIntervalSinceReferenceDate: 11_000)
+
+  private func snapshot(_ routes: [RouteSettings], role: String = "voice", stateLoads: Int = 0) -> Snapshot {
+    var s = Snapshot()
+    s.instanceId = 3
+    s.instance.role = role
+    s.bridge.state = .running
+    s.stateLoads = stateLoads
+    if role == "voice" { s.instance.voice.routes = routes } else { s.instance.cv.routes = routes }
+    return s
+  }
+
+  private func receive(_ c: inout EditorCore, _ s: Snapshot, at t: TimeInterval) {
+    _ = c.receive(try! JSONEncoder().encode(s), now: t0.addingTimeInterval(t))
+  }
+
+  private let lfo4 = RouteSettings(id: 4, source: "lfo1", dest: "aux", index: 1, amount: 0.5)
+
+  func testAModulatorEditUndoesAndRedoesAndADragIsOneStep() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    let start = ModulationState(s)
+    XCTAssertTrue(c.undo(now: t0).isEmpty, "nothing to undo: the key is the host's")
+    c.beginGesture()   // a knob drag (Codex plan round 1 #8)
+    _ = c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 20), now: t0)
+    s.instance.voice.mod.env[0].attackMs = 20
+    receive(&c, s, at: 0.1)
+    _ = c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: 30), now: t0.addingTimeInterval(1.5))
+    c.endGesture()
+    XCTAssertEqual(c.history.done.count, 1, "a drag of one field is one step, however long it pauses")
+    s.instance.voice.mod.env[0].attackMs = 30
+    receive(&c, s, at: 1.6)
+    let afterDrag = ModulationState(s)
+    _ = c.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square"), now: t0.addingTimeInterval(2))
+    s.instance.voice.mod.lfo[1].shape = "square"
+    receive(&c, s, at: 2.1)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(3)), [.send(.restoreModulation(afterDrag, serial: 1))])
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(3)), [.send(.restoreModulation(start, serial: 2))],
+                   "right after the first, unacknowledged: the state it asked for stands for the snapshot")
+    XCTAssertTrue(c.undo(now: t0.addingTimeInterval(3)).isEmpty)
+    XCTAssertEqual(c.redo(now: t0.addingTimeInterval(3)), [.send(.restoreModulation(afterDrag, serial: 3))])
+    XCTAssertEqual(c.history.done.count, 1, "an undo or redo is not recorded as an edit")
+    _ = c.send(.setLabel("Bass"), now: t0)   // not an edit the history knows
+    XCTAssertEqual(c.history.undone.count, 1)
+    _ = c.send(.restart, now: t0)
+    XCTAssertTrue(c.undo(now: t0).isEmpty, "not while busy")
+    XCTAssertEqual(c.history.done.count, 1, "kept for later")
+  }
+
+  /// A route added, edited and removed is undone by restoring the state: no inverse, no id to wait for.
+  func testRouteEditsUndoByState() {
+    var c = EditorCore()
+    receive(&c, snapshot([lfo4]), at: 0)
+    let f = RouteFields(source: 6, dest: "pitch", index: 0)
+    XCTAssertEqual(c.addRoute(f, now: t0), [.send(.addRoute(f))])
+    XCTAssertTrue(c.history.canUndo, "recorded at once: the state before it")
+    let added = RouteSettings(id: 7, source: "lfo2", dest: "pitch", index: 0, on: false, amount: 0)
+    receive(&c, snapshot([lfo4, added]), at: 0.25)
+    XCTAssertEqual(c.removeRoute(id: 4, now: t0.addingTimeInterval(1)), [.send(.removeRoute(id: 4))])
+    receive(&c, snapshot([added]), at: 1.25)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(2)), [.send(.restoreModulation(ModulationState(snapshot([lfo4, added])), serial: 1))],
+                   "the removed route back with its id and fields")
+    var ack = snapshot([lfo4, added])
+    ack.restoreSerial = 1
+    receive(&c, ack, at: 2.25)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(3)), [.send(.restoreModulation(ModulationState(snapshot([lfo4])), serial: 2))],
+                   "the add undone")
+  }
+
+  func testAnotherInstanceRoleOrStateLoadEndsTheHistory() {
+    var c = EditorCore()
+    receive(&c, snapshot([lfo4]), at: 0)
+    _ = c.editRoute(id: 4, RouteFields(on: false), now: t0)
+    receive(&c, snapshot([lfo4]), at: 0.25)
+    XCTAssertTrue(c.history.canUndo, "the same scope keeps it")
+    receive(&c, snapshot([lfo4], stateLoads: 1), at: 0.5)
+    XCTAssertFalse(c.history.canUndo, "a state load (or a preset) ends it")
+    _ = c.editRoute(id: 4, RouteFields(on: false), now: t0)
+    receive(&c, snapshot([], role: "cv", stateLoads: 1), at: 1)
+    XCTAssertFalse(c.history.canUndo, "a role change ends it")
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    var other = snapshot([], role: "cv", stateLoads: 1)
+    other.instanceId = 4
+    receive(&c, other, at: 1.5)
+    XCTAssertFalse(c.history.canUndo, "another instance ends it")
+    XCTAssertEqual(c.editStamp, EditStamp(role: "cv", stateLoads: 1), "edits go out stamped with the snapshot's state")
+  }
+
+  /// Codex plan round 3 #1: the snapshot that acknowledges a restore's serial is what was applied, whatever was left out
+  /// (a released Mixer output's route) or renumbered; edits after it go by that state, not the one asked for.
+  func testTheAcknowledgedStateIsTheRestoresResult() {
+    var c = EditorCore()
+    var s = snapshot([], role: "mixer")
+    s.instance.mixer.outputs = [2]
+    let r6 = RouteSettings(id: 6, source: "lfo1", dest: "mixer", index: 2, amount: 0.5)
+    s.instance.mixer.routes = [r6]
+    receive(&c, s, at: 0)
+    let asked = ModulationState(s)   // rate 1, route 6
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 2), now: t0)
+    s.instance.mixer.mod.lfo[0].rateHz = 2
+    s.instance.mixer.outputs = []    // out 2 released: route 6 went with it
+    s.instance.mixer.routes = []
+    receive(&c, s, at: 0.5)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(1)), [.send(.restoreModulation(asked, serial: 1))])
+    var applied = s                  // the plug-in restored rate 1 and left route 6 out
+    applied.instance.mixer.mod.lfo[0].rateHz = 1
+    applied.restoreSerial = 1
+    receive(&c, applied, at: 1.01)
+    XCTAssertNil(c.restoring, "acknowledged: its state is the result")
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0.addingTimeInterval(1.1))
+    var three = applied
+    three.instance.mixer.mod.lfo[0].rateHz = 3
+    receive(&c, three, at: 1.15)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 4), now: t0.addingTimeInterval(1.2))
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(1.3)), [.send(.restoreModulation(ModulationState(three), serial: 2))],
+                   "back to 3, as applied, not to the state the first undo asked for")
+    // Renumbered: asked for route 4, the plug-in gave it id 9 (4 was fading); later edits name 9.
+    var d = EditorCore()
+    var v = snapshot([lfo4])
+    receive(&d, v, at: 0)
+    _ = d.removeRoute(id: 4, now: t0)
+    v.instance.voice.routes = []
+    receive(&d, v, at: 0.1)
+    _ = d.undo(now: t0.addingTimeInterval(0.2))
+    var back = lfo4
+    back.id = 9
+    v.instance.voice.routes = [back]
+    v.restoreSerial = 1
+    receive(&d, v, at: 0.21)
+    XCTAssertNil(d.restoring)
+    XCTAssertEqual(d.editRoute(id: 9, RouteFields(amount: 0.25), now: t0.addingTimeInterval(0.3)),
+                   [.send(.editRoute(id: 9, RouteFields(amount: 0.25)))])
+    XCTAssertEqual(d.undo(now: t0.addingTimeInterval(0.4)), [.send(.restoreModulation(ModulationState(v), serial: 2))],
+                   "the edit of route 9 undone onto the state with 9")
+  }
+
+  /// Without an acknowledgement (a dropped message) the state asked for gives way after the window; a reopened editor's
+  /// serials start past the plug-in's.
+  func testARestoreGivesWayAfterTheWindow() {
+    var c = EditorCore()
+    var s = snapshot([])
+    s.restoreSerial = 40   // a previous editor's restores
+    receive(&c, s, at: 0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    var first = s
+    first.instance.voice.mod.lfo[0].rateHz = 1
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(1)), [.send(.restoreModulation(ModulationState(first), serial: 41))])
+    receive(&c, s, at: 1.05)   // a snapshot from before the restore: serial 40
+    XCTAssertNotNil(c.restoring, "not acknowledged yet")
+    receive(&c, s, at: 3.5)
+    XCTAssertNil(c.restoring, "the window passed")
+  }
+}

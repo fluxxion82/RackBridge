@@ -18,6 +18,14 @@ final class EditKeysTests: XCTestCase {
     XCTAssertEqual(action("V"), .paste, "Caps Lock")
   }
 
+  /// M6 (design §10.2): undo and redo go to the editor's history unless a field is being edited.
+  func testUndoGoesToTheHistoryOutsideAField() {
+    XCTAssertTrue(EditKeyAction.goesToHistory(.undo, editingField: false))
+    XCTAssertTrue(EditKeyAction.goesToHistory(.redo, editingField: false))
+    XCTAssertFalse(EditKeyAction.goesToHistory(.undo, editingField: true), "a field's undo stays consumed")
+    XCTAssertFalse(EditKeyAction.goesToHistory(.paste, editingField: false))
+  }
+
   func testEverythingElseIsLeftToTheHost() {
     XCTAssertNil(action("v", command: false), "plain typing")
     XCTAssertNil(action("v", shift: true), "Shift-Cmd-V")

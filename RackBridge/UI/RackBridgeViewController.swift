@@ -63,6 +63,11 @@ import SwiftUI
     root.onDetach = { [weak self] in
       self?.delegated?.sendArbitraryMsgFromUI(msgTag: kMsgTagEditorDetached, ctrlTag: kNoCtrlTag, msg: nil)
     }
+    // M6 (design §10.2): ⌘Z / ⇧⌘Z outside a field: the editor's own history (nothing once the delegate is dropped).
+    root.onUndo = { [weak self] redo in
+      guard let self, self.delegated != nil else { return false }
+      return redo ? self.state.redo() : self.state.undo()
+    }
     self.view = root
   }
   #endif
@@ -187,9 +192,11 @@ import SwiftUI
 /// (a SwiftUI TextField's field editor) is first responder of this window, Cmd-X, V and A are performed on it and
 /// Cmd-Z / Shift-Cmd-Z are consumed and do nothing: the field editor's undo manager comes through the text field from
 /// the window (the host's, and its delegate's), so it may be the host's own history, and neither the field editor's
-/// delegate nor the window's is ours to give it a private one. Cmd-C is performed on any selectable text view inside
-/// this view (read-only selectable text included; copying edits nothing). Every other event passes on untouched, so
-/// the host's shortcuts work when no field of ours is edited.
+/// delegate nor the window's is ours to give it a private one. M6 (design §10.2): while no editable field of ours is
+/// edited, Cmd-Z / Shift-Cmd-Z in the editor's window go to `onUndo` (the editor's own history of modulator and route
+/// edits), through the same monitor that takes Escape; when it has nothing to send they pass on to the host. Cmd-C is
+/// performed on any selectable text view inside this view (read-only selectable text included; copying edits nothing).
+/// Every other event passes on untouched, so the host's shortcuts work when no field of ours is edited.
 ///
 /// A mouse-down inside this view that lands outside every text field ends the edit of a field of ours (T37: a click
 /// on an empty part of the editor left the slew draft focused and uncommitted): the window's first responder is
@@ -199,6 +206,8 @@ import SwiftUI
 /// fires at mouse-up; a click into another field has given it the focus by then and is left alone.
 final class EditorRootView: NSView {
   var onDetach: (() -> Void)?
+  /// M6: ⌘Z (false) or ⇧⌘Z (true) outside a field; true when the editor's history took the key.
+  var onUndo: ((Bool) -> Bool)?
   private lazy var clickRecognizer: NSClickGestureRecognizer = {
     let r = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
     r.delaysPrimaryMouseButtonEvents = false   // the click still reaches the view under it, as before
@@ -280,13 +289,17 @@ final class EditorRootView: NSView {
 
   /// True when `event` was an editing shortcut for a text view of this view and was consumed.
   private func performEditKey(_ event: NSEvent) -> Bool {
-    guard let window, event.window === window, let text = window.firstResponder as? NSTextView,
-          text.isDescendant(of: self) else { return false }
+    guard let window, event.window === window else { return false }
     let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
     guard let action = EditKeyAction.action(characters: event.charactersIgnoringModifiers,
                                             command: flags.contains(.command), shift: flags.contains(.shift),
                                             option: flags.contains(.option), control: flags.contains(.control))
     else { return false }
+    let field = (window.firstResponder as? NSTextView).flatMap { $0.isDescendant(of: self) ? $0 : nil }
+    if EditKeyAction.goesToHistory(action, editingField: field?.isEditable ?? false) {
+      return onUndo?(action == .redo) ?? false   // false (nothing to undo): the host's, as before
+    }
+    guard let text = field else { return false }
     if action == .copy {
       guard text.isSelectable else { return false }
       text.copy(nil)
@@ -298,7 +311,7 @@ final class EditorRootView: NSView {
     case .cut: text.cut(nil)
     case .paste: text.paste(nil)
     case .selectAll: text.selectAll(nil)
-    case .undo, .redo: break   // consumed: no undo history of our own (see the type's comment)
+    case .undo, .redo: break   // consumed: a field's own undo would be the host's (see the type's comment)
     case .copy: break
     case .cancel:
       // The field editor gets the key as the window would give it (an input method's composition is cancelled

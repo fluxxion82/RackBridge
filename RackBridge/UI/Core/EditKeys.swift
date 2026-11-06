@@ -32,4 +32,11 @@ enum EditKeyAction: Equatable {
     default: return nil
     }
   }
+
+  /// M6 (design §10.2): ⌘Z / ⇧⌘Z go to the editor's own history when no editable field of the editor is being edited
+  /// (a field's own undo stays consumed: its undo manager is the host's). The view hands the key on to the host when the
+  /// history has nothing to send.
+  static func goesToHistory(_ action: EditKeyAction, editingField: Bool) -> Bool {
+    (action == .undo || action == .redo) && !editingField
+  }
 }

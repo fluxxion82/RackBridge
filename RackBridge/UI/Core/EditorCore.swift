@@ -64,6 +64,35 @@ struct EditorCore: Equatable {
   /// M6 (design §6): the generators' positions with the time each snapshot brought them; the shape panels move on from
   /// there between snapshots.
   private(set) var motion = ModulatorMotion()
+  /// M6 (design §10.2; round 3): the editor's own undo of modulator and route edits (Live's Undo sees host parameters
+  /// only): the modulation state before each edit (`EditHistory`).
+  private(set) var history = EditHistory()
+  /// The instance, role and state-load count the history belongs to; a snapshot with another clears it.
+  private var historyScope: HistoryScope?
+  /// After an undo or a redo: the state it asked for, the editor's view of the state until the snapshot that acknowledges
+  /// its serial arrives (`Snapshot.restoreSerial`: that snapshot's state is what the plug-in applied, routes left out or
+  /// renumbered included; Codex plan round 3 #1), so a second ⌘Z right after the first captures the right state.
+  /// `restoreWindow` is the fallback when no acknowledgement comes (a dropped message).
+  private(set) var restoring: Restoring?
+  static let restoreWindow: TimeInterval = 2
+  /// The last restore serial sent; the next is past it and past the plug-in's (a reopened editor never reuses one).
+  private var restoreSerial = 0
+  /// The knob gesture (one drag, press to release) the edits being sent belong to, nil between drags: one gesture's
+  /// edits of one field are one undo step (Codex plan round 1 #8).
+  private(set) var gesture: Int?
+  private var gestures = 0
+
+  struct HistoryScope: Equatable {
+    let instanceId: Int
+    let role: String
+    let stateLoads: Int
+  }
+
+  struct Restoring: Equatable {
+    let state: ModulationState
+    let serial: Int
+    let at: Date
+  }
 
   init() {}
 
@@ -83,6 +112,7 @@ struct EditorCore: Equatable {
       if s != snapshot { snapshot = s }
       decodeError = nil
       motion.observe(s.mod, now: now)
+      followHistory(s, now: now)
       if s.calibration.phase == .listen, let l = s.calibration.listen, l.state == "silent" {
         let input = ListenInput(uid: l.uid, channel: l.channel)
         if silentSince == nil || silentInput != input { silentSince = now }
@@ -338,7 +368,7 @@ struct EditorCore: Equatable {
     } else if routes.count >= RouteLimits.perInstance {
       return []
     }
-    return send(.addRoute(f), now: now)
+    return sendRecorded(.addRoute(f), now: now)
   }
 
   /// Edits route `id` of the active role: only the fields that differ from the snapshot's (numbers clamped as the
@@ -370,7 +400,7 @@ struct EditorCore: Equatable {
     if let v = f.offset.map(unit.clampedOffset), !same(v, r.offset) { c.offset = v }
     if let v = f.slewMs.map(RouteUnit.clampedSlew), !same(v, r.slewMs) { c.slewMs = v }
     if c.isEmpty { return [] }
-    return send(.editRoute(id: id, c), now: now)
+    return sendRecorded(.editRoute(id: id, c), now: now)
   }
 
   /// M5 (route_commands.h admit): a route source that is a Gate envelope while the role is not Voice (a hand-edited state).
@@ -438,7 +468,7 @@ struct EditorCore: Equatable {
       if let v = f.resetOnTransport, v != e.resetOnTransport { c.resetOnTransport = v }
     }
     if c.isEmpty { return [] }
-    return send(.setModulator(kind: kind, index: index, c), now: now)
+    return sendRecorded(.setModulator(kind: kind, index: index, c), now: now)
   }
 
   /// M6 (design §10.1): an envelope's Trigger button (`index` 1...2). A press goes out for a Gate envelope in a Voice or an
@@ -457,7 +487,7 @@ struct EditorCore: Equatable {
   /// Removes route `id` of the active role; nothing for an unknown id.
   mutating func removeRoute(id: Int, now: Date) -> [Effect] {
     guard let s = snapshot, RouteText.routes(s).contains(where: { $0.id == id }) else { return [] }
-    return send(.removeRoute(id: id), now: now)
+    return sendRecorded(.removeRoute(id: id), now: now)
   }
 
   /// Claims or releases a Mixer output; nothing when the state already says so, or for out 7 while the ES-5 is on.
@@ -500,6 +530,78 @@ struct EditorCore: Equatable {
     guard let s = snapshot, s.trim.input != nil else { return [] }
     if busy != nil { return [.send(.closeInputTrim)] }
     return send(.closeInputTrim, now: now)
+  }
+
+  // MARK: - Undo (M6)
+
+  /// The modulation state the editor goes by: the one an undo or redo asked for until it is acknowledged, else the
+  /// snapshot's.
+  var modulationState: ModulationState? { restoring?.state ?? snapshot.map(ModulationState.init) }
+
+  /// The stamp an edit goes out with (Codex plan round 2 #1): the role and state-load count of the snapshot it was made
+  /// against.
+  var editStamp: EditStamp? { snapshot.map { EditStamp(role: $0.instance.role, stateLoads: $0.stateLoads) } }
+
+  /// ⌘Z: restores the state before the newest edit (`restoreModulation`); nothing while busy or with nothing to undo (the
+  /// caller then lets the host have the key when the history is empty).
+  mutating func undo(now: Date) -> [Effect] {
+    guard busy == nil, let current = modulationState, history.canUndo else { return [] }
+    var h = history
+    guard let target = h.undo(current: current) else { return [] }
+    return restore(target, history: h, now: now)
+  }
+
+  /// ⇧⌘Z: restores the state the newest undo replaced.
+  mutating func redo(now: Date) -> [Effect] {
+    guard busy == nil, let current = modulationState, history.canRedo else { return [] }
+    var h = history
+    guard let target = h.redo(current: current) else { return [] }
+    return restore(target, history: h, now: now)
+  }
+
+  /// A knob drag begins (its edits of one field are one undo step until `endGesture`) or ends.
+  mutating func beginGesture() {
+    gestures += 1
+    gesture = gestures
+  }
+
+  mutating func endGesture() { gesture = nil }
+
+  /// Sends the restore unrecorded, under a new serial; the history moves only once it went out.
+  private mutating func restore(_ target: ModulationState, history h: EditHistory, now: Date) -> [Effect] {
+    let serial = max(restoreSerial, snapshot?.restoreSerial ?? 0) + 1
+    let c = EditorCommand.restoreModulation(target, serial: serial)
+    let effects = send(c, now: now)
+    if effects.contains(.send(c)) {
+      history = h
+      restoreSerial = serial
+      restoring = Restoring(state: target, serial: serial, at: now)
+    }
+    return effects
+  }
+
+  /// Sends an edit and, when it went out, records the state it was made against.
+  private mutating func sendRecorded(_ c: EditorCommand, now: Date) -> [Effect] {
+    guard let before = modulationState else { return [] }
+    let effects = send(c, now: now)
+    if effects.contains(.send(c)) { history.record(before: before, key: EditKey.of(c), gesture: gesture) }
+    return effects
+  }
+
+  /// A snapshot arrived: another instance, role or state load ends the history; the snapshot that acknowledges a
+  /// restore's serial ends `restoring` (its state, not the one asked for, is what the next edit or undo goes by).
+  private mutating func followHistory(_ s: Snapshot, now: Date) {
+    let scope = HistoryScope(instanceId: s.instanceId, role: s.instance.role, stateLoads: s.stateLoads)
+    if historyScope != scope {
+      if historyScope != nil {
+        history.clear()
+        restoring = nil
+      }
+      historyScope = scope
+    }
+    if let r = restoring, s.restoreSerial == r.serial || now.timeIntervalSince(r.at) > Self.restoreWindow {
+      restoring = nil
+    }
   }
 
   /// Clears the label draft and returns the `setLabel` it calls for, if any.

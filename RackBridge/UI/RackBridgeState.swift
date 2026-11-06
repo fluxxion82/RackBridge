@@ -240,6 +240,31 @@ final class RackBridgeState: ObservableObject {
   func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil) {
     update { $0.setModulator(kind: kind, index: index, f, origin: origin, now: now()) }
   }
+  /// M6 (Codex plan round 1 #8): a knob drag begins or ends: its edits of one field are one undo step.
+  func beginEditGesture() { update { $0.beginGesture(); return [] } }
+  func endEditGesture() { update { $0.endGesture(); return [] } }
+  /// M6 (design §10.2): ⌘Z and ⇧⌘Z in the editor; true when the editor took the key (an edit undone or redone, or one
+  /// that cannot go while busy). False only with nothing to undo (redo): the key is then the host's (Live's Undo).
+  @discardableResult func undo() -> Bool {
+    var taken = false
+    update { core in
+      let e = core.undo(now: now())
+      taken = !e.isEmpty || core.history.canUndo
+      return e
+    }
+    return taken
+  }
+
+  @discardableResult func redo() -> Bool {
+    var taken = false
+    update { core in
+      let e = core.redo(now: now())
+      taken = !e.isEmpty || core.history.canRedo
+      return e
+    }
+    return taken
+  }
+
   /// M6: an envelope's Trigger button pressed (on) or released.
   func triggerEnvelope(index: Int, on: Bool) { update { $0.triggerEnvelope(index: index, on: on, now: now()) } }
   /// M6 (design §7): a modulator row's line clicked; the section's title clicked; a route's source asked for (§8.3).
@@ -268,7 +293,7 @@ final class RackBridgeState: ObservableObject {
     for effect in effects {
       switch effect {
       case .send(let command):
-        sendCommand(command.payload)
+        sendCommand(command.payload(stamp: core.editStamp))   // M6: an edit carries the state it was made against
       case .schedule(let serial, let delay):
         Task { @MainActor [weak self] in
           try? await Task.sleep(for: .seconds(delay))

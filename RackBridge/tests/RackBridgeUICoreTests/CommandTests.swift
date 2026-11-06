@@ -110,6 +110,18 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(routes[0]["on"] as? Bool, false)
     XCTAssertEqual(routes[0]["offset"] as? Double, 1)
     XCTAssertFalse(EditorCommand.restoreModulation(ModulationState(mod: m, routes: []), serial: 1).restartsAudio)
+    // M6 (Codex plan round 2 #1): an edit the history records, and a restore, carries the state it was made against.
+    let stamp = EditStamp(role: "voice", stateLoads: 2)
+    XCTAssertEqual(String(decoding: EditorCommand.removeRoute(id: 4).payload(stamp: stamp), as: UTF8.self),
+                   #"{"cmd":"removeRoute","expectRole":"voice","expectStateLoads":2,"id":4,"schema":1}"#)
+    XCTAssertEqual(String(decoding: EditorCommand.setLabel("x").payload(stamp: stamp), as: UTF8.self),
+                   #"{"cmd":"setLabel","label":"x","schema":1}"#)
+    for c in [EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 2)),
+              .addRoute(RouteFields(source: 1, dest: "pitch", index: 0)), .editRoute(id: 1, RouteFields(on: true)),
+              .restoreModulation(ModulationState(mod: m, routes: []), serial: 1)] {
+      XCTAssertTrue(c.takesStamp, c.name)
+    }
+    XCTAssertFalse(EditorCommand.triggerEnvelope(index: 1, on: true).takesStamp)
     // M5: setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
     XCTAssertEqual(text(.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square", rateHz: 2.5, resetOnNote: true))),
                    #"{"cmd":"setModulator","index":2,"kind":"lfo","rateHz":2.5,"resetOnNote":true,"schema":1,"shape":"square"}"#)

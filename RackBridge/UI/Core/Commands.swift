@@ -225,9 +225,33 @@ enum EditorCommand: Equatable {
   }
 
   /// UTF-8 JSON with sorted keys.
-  var payload: Data {
-    (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+  var payload: Data { payload(stamp: nil) }
+
+  /// M6 (Codex plan round 2 #1): an edit of the saved state the history records, and an undo or redo
+  /// (`restoreModulation`), carries the state the editor made it against, `expectRole` and `expectStateLoads`: the
+  /// plug-in refuses it when its state moved on meanwhile (a state load whose snapshot had not reached the editor yet),
+  /// checked under its state mutex right before the edit. Other commands carry none.
+  func payload(stamp: EditStamp?) -> Data {
+    var o = object
+    if let stamp, takesStamp {
+      o["expectRole"] = stamp.role
+      o["expectStateLoads"] = stamp.stateLoads
+    }
+    return (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data("{}".utf8)
   }
+
+  var takesStamp: Bool {
+    switch self {
+    case .setModulator, .addRoute, .editRoute, .removeRoute, .restoreModulation: return true
+    default: return false
+    }
+  }
+}
+
+/// M6 (Codex plan round 2 #1): the role and state-load count of the snapshot an edit was made against.
+struct EditStamp: Equatable {
+  let role: String
+  let stateLoads: Int
 }
 
 /// A route's fields as `addRoute` and `editRoute` carry them (route_commands.h `RouteFields`): each one optional, only

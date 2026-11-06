@@ -12,11 +12,52 @@ import SwiftUI
 // text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
 // the Calibrate page's Output trim rows (`trimInteraction`); it prints `FAIL: <what>` and the harness exits non-zero.
 // Usage: layout <output dir> <fixtures dir>
+//
+// Fix H round 2 (review M2, Codex gate H1): this harness runs on the owner's machine and must take no focus. Every window
+// it makes is an `OffscreenPanel` / `OffscreenWindow`: never key, never main; `makeKey` and `makeKeyAndOrderFront` are
+// counted (`keyRequests`), not performed. Key events go to a panel through `panel.sendEvent` (the first responder gets
+// them in a window that is not key). After every section `sectionDone` checks that no window of this app is key, that
+// the app is not active and not frontmost. Code that asks for the key window is checked through the count.
+
+/// The editor code's requests for a key window, counted by the harness's windows instead of performed.
+nonisolated(unsafe) var keyRequests = 0
+
+/// A titled panel AppKit leaves where it is put (a titled window ordered in is otherwise moved onto a screen), which
+/// never becomes key or main.
+class OffscreenPanel: NSPanel {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+  override func makeKey() { keyRequests += 1 }
+  override func makeKeyAndOrderFront(_ sender: Any?) {
+    keyRequests += 1
+    orderFrontRegardless()
+  }
+  override func makeMain() {}
+}
+
+/// A panel the editor code takes for the key window (it then skips `makeKey`), for the checks that need that path; it
+/// is no more key than any other `OffscreenPanel`.
+final class SeeminglyKeyPanel: OffscreenPanel {
+  override var isKeyWindow: Bool { true }
+}
+
+/// The bitmap renders' window: never ordered in, never key or main.
+final class OffscreenWindow: NSWindow {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+  override func makeKey() { keyRequests += 1 }
+  override func makeKeyAndOrderFront(_ sender: Any?) { keyRequests += 1 }
+  override func makeMain() {}
+}
+
+/// H7, H8: the inert panels of the later sections are the same panels.
+typealias InertPanel = OffscreenPanel
 @MainActor
 func render<V: View>(_ view: V, _ path: String, size: CGSize) {
   let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
   host.frame = NSRect(origin: .zero, size: size)
-  let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
   win.contentView = host
   win.appearance = NSAppearance(named: .darkAqua)
   host.layoutSubtreeIfNeeded()
@@ -112,6 +153,16 @@ print("rendered")
 var failures = 0
 func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
 
+/// The end of a section: its line, then no focus taken (no key window of this app, the app neither active nor frontmost).
+@MainActor func sectionDone(_ line: String) {
+  print(line)
+  if let w = NSApp.keyWindow { fail("after \"\(line)\": a harness window is key (\(type(of: w)))") }
+  if NSApp.isActive { fail("after \"\(line)\": the harness app is active") }
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+    fail("after \"\(line)\": the harness app is frontmost")
+  }
+}
+
 @MainActor func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
 @MainActor func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap { descendants($0) } }
@@ -132,10 +183,6 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
   return (scroll, fields.sorted { top($0) < top($1) }[out - 1])
 }
 
-/// A titled panel AppKit leaves where it is put (a titled window ordered in is otherwise moved onto a screen).
-final class OffscreenPanel: NSPanel {
-  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-}
 
 /// Hosts `CalibrateView` for `st` at 420 x 320 in a non-activating panel off every screen, never made key.
 @MainActor func trimPanel(_ st: RackBridgeState) -> (NSPanel, NSHostingView<AnyView>) {
@@ -234,7 +281,7 @@ final class OffscreenPanel: NSPanel {
   } else {
     fail("no V+ field for out 3 in the second editor")
   }
-  if NSWorkspace.shared.frontmostApplication?.processIdentifier != frontBefore { fail("the frontmost application changed") }
+  _ = frontBefore   // the owner may switch apps meanwhile: `sectionDone` checks this app never comes to the front
   panel.orderOut(nil)
   panel2.orderOut(nil)
   for out in [3, 6] {
@@ -250,7 +297,7 @@ MainActor.assumeIsolated {
   entries.calibration.voice = nil
   trimInteraction(entries)
 }
-print("trim interaction checked")
+MainActor.assumeIsolated { sectionDone("trim interaction checked") }
 
 // MARK: - Codex review (M4 fixes): a slider's typed draft reaches the host when the editor closes
 
@@ -301,7 +348,7 @@ print("trim interaction checked")
 }
 
 MainActor.assumeIsolated { sliderCloseFlush() }
-print("slider close flush checked")
+MainActor.assumeIsolated { sectionDone("slider close flush checked") }
 /// The same close, after the CV range changed under the mounted slider (0-5 V to +-10 V): the flush must parse the
 /// typed 3 with the range now showing (65 %, +3 V), not the one the slider first appeared with (60 %).
 final class RangeModel: ObservableObject { @Published var range = "0to5" }
@@ -352,7 +399,7 @@ struct RangeSlider: View {
 }
 
 MainActor.assumeIsolated { sliderCloseFlushAfterRangeChange() }
-print("slider close flush after a range change checked")
+MainActor.assumeIsolated { sectionDone("slider close flush after a range change checked") }
 
 // MARK: - M6 fix A: the knob's wheel, its first click, its type-in, its column; the numeric field's draft tint
 
@@ -600,7 +647,7 @@ struct KnobHost: View {
 }
 
 MainActor.assumeIsolated { knobChecks() }
-print("knob wheel, first click, type-in, column and draft tint checked")
+MainActor.assumeIsolated { sectionDone("knob wheel, first click, type-in, column and draft tint checked") }
 
 // MARK: - Codex gate D 4 (M5 fixes): a Modulators draft and a change of role
 
@@ -708,7 +755,7 @@ MainActor.assumeIsolated {
   if made.isEmpty { fail("the dense Voice page made no close-flush callbacks: the check saw nothing") }
   if alive > 0 { fail("\(alive) close-flush callbacks outlived their page") }
 }
-print("modulator drafts across a role change checked")
+MainActor.assumeIsolated { sectionDone("modulator drafts across a role change checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 
@@ -745,7 +792,7 @@ MainActor.assumeIsolated {
   panel.contentView = nil
   panel.orderOut(nil)
 }
-print("trigger button in a window not key checked")
+MainActor.assumeIsolated { sectionDone("trigger button in a window not key checked") }
 
 // MARK: - Codex confirmation of fix D #1: a state load lets the Trigger button's press go
 
@@ -836,7 +883,7 @@ MainActor.assumeIsolated {
   panel.contentView = nil
   panel.orderOut(nil)
 }
-print("trigger button across a state load checked")
+MainActor.assumeIsolated { sectionDone("trigger button across a state load checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward: 60 pt knob columns): LFO 1's open row keeps its lines' places
 
@@ -884,7 +931,7 @@ MainActor.assumeIsolated {
   if Set(tops.values).count > 1 { fail("LFO 1's Phase knob moves with the shape and the timing: \(tops.sorted { $0.key < $1.key })") }
   if Set(lefts.values).count > 1 { fail("LFO 1's Phase knob moves sideways with the shape and the timing: \(lefts.sorted { $0.key < $1.key })") }
 }
-print("LFO 1's lines keep their places")
+MainActor.assumeIsolated { sectionDone("LFO 1's lines keep their places") }
 
 // MARK: - Fix D (Codex gate 4 #1): the Depth knob's held value across a change of its conversion
 
@@ -929,7 +976,7 @@ MainActor.assumeIsolated {
     fail("a wheel line down on route 2's Depth after its mode went Raw sent \(after.dropFirst()), not an amount under 0.02 (+0.20 V)")
   }
 }
-print("the Depth knob across a change of its unit checked")
+MainActor.assumeIsolated { sectionDone("the Depth knob across a change of its unit checked") }
 
 // MARK: - Fix D (review 13-14 #1): only the open panel animates; the thumbnails are static
 
@@ -947,7 +994,7 @@ MainActor.assumeIsolated {
     panel.orderOut(nil)
   }
 }
-print("the panels' animation checked")
+MainActor.assumeIsolated { sectionDone("the panels' animation checked") }
 
 // MARK: - Codex confirmation of fix D #2: a window uncovered after the dot's horizon shows the dot where it stopped
 
@@ -976,7 +1023,7 @@ MainActor.assumeIsolated {
   panel.contentView = nil
   panel.orderOut(nil)
 }
-print("the panel's dot after an uncover checked")
+MainActor.assumeIsolated { sectionDone("the panel's dot after an uncover checked") }
 
 // MARK: - Fix E (review 17-18 #1, gate C step 4): no row state lays a page out wider than the window
 
@@ -1082,7 +1129,7 @@ MainActor.assumeIsolated {
   if found.count > 16 { fail("… and \(found.count - 16) more row states past the window") }
   print("row states checked at 420, 400 and 396 pt: \(states)")
 }
-print("page widths across the row states checked")
+MainActor.assumeIsolated { sectionDone("page widths across the row states checked") }
 
 // MARK: - Fix E (gate C step 3): a press anywhere in an open row's body leaves the row open; Trigger fires in the page
 
@@ -1247,7 +1294,7 @@ MainActor.assumeIsolated {
     }
   }
 }
-print("open rows' bodies and the Trigger button in the page checked")
+MainActor.assumeIsolated { sectionDone("open rows' bodies and the Trigger button in the page checked") }
 
 // MARK: - Fix E (review 17-18 #2, Codex gate 5 #2, #3): who gets ⌘Z, the window made key by an edit, a drag that ends unseen
 
@@ -1317,6 +1364,7 @@ MainActor.assumeIsolated {
   let r = face.convert(face.bounds, to: nil)
   let c = NSPoint(x: r.midX, y: r.midY)
   if panel.isKeyWindow { fail("the ⌘Z panel was key before any edit") }
+  let keyAsked = keyRequests
   mouse(panel, .leftMouseDown, c)
   mouse(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + 4))
   let atDragStart = edits
@@ -1330,8 +1378,8 @@ MainActor.assumeIsolated {
     spin(0.1)
     if edits <= afterDrag { fail("a wheel line's edit did not ask for the key window") }
   }
-  // makeKey takes no effect here (this harness's app is never active): whether the window became key is Live's to show.
-  if !panel.isKeyWindow { print("note: the panel cannot become key offscreen; the edits asked for it \(edits) times") }
+  // The harness's panels never become key (they take no focus from the owner): the requests are counted instead.
+  if keyRequests <= keyAsked { fail("the edits never asked for the key window (makeKey)") }
   if !sent.contains(where: { $0["cmd"] as? String == "setModulator" }) { fail("the Rate knob sent \(sent), no setModulator") }
   // 2. ⌘Z with the focus in the editor (or nobody's, the editor alone in the window) goes to the history.
   panel.makeFirstResponder(nil)
@@ -1396,7 +1444,7 @@ MainActor.assumeIsolated {
   model.off = false
   spin(0.2)
 }
-print("⌘Z ownership, the key window after an edit and a cut-off drag checked")
+MainActor.assumeIsolated { sectionDone("⌘Z ownership, the key window after an edit and a cut-off drag checked") }
 
 // MARK: - Fix E (review 17-18 #4): an applied undo drops the value a knob holds after its last edit
 
@@ -1434,7 +1482,7 @@ MainActor.assumeIsolated {
     fail("after an acknowledged undo the knob stepped on from its held value: sent \(model.sent), not the same step from 10 ms twice")
   }
 }
-print("a knob's held value across an applied undo checked")
+MainActor.assumeIsolated { sectionDone("a knob's held value across an applied undo checked") }
 
 // MARK: - Fix F (gate E): every section of every page fits 420 pt as Live lays it out
 
@@ -1503,7 +1551,7 @@ MainActor.assumeIsolated {
   for line in found { fail(line) }
   print("pages checked at 420 pt with Live's widths: \(pages.count)")
 }
-print("every page's sections at 420 pt with Live's widths checked")
+MainActor.assumeIsolated { sectionDone("every page's sections at 420 pt with Live's widths checked") }
 
 // MARK: - Fix G (gate F): no page or row state asks for more width than the window gives it
 
@@ -1633,7 +1681,7 @@ MainActor.assumeIsolated {
   if found.count > 24 { fail("… and \(found.count - 24) more pages or row states asking for more than \(Int(limit)) pt") }
   print("ideal widths checked: \(pages.count) pages, \(states) row states")
 }
-print("every page's ideal width checked")
+MainActor.assumeIsolated { sectionDone("every page's ideal width checked") }
 
 // MARK: - Fix H5 (the Live checklist, Note 3): a collapsed line's summary never paints over its routing caption
 
@@ -1641,7 +1689,7 @@ print("every page's ideal width checked")
 @MainActor func bitmap<V: View>(_ view: V, size: CGSize, dark: Bool) -> NSBitmapImageRep {
   let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
   host.frame = NSRect(origin: .zero, size: size)
-  let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
   win.contentView = host
   win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
   host.layoutSubtreeIfNeeded()
@@ -1717,11 +1765,12 @@ MainActor.assumeIsolated {
   if control != 0 { fail("H5: the summary paints over its caption even drawn as laid out (\(control) px)") }
   print("collapsed lines' summaries against their captions checked: \(checked)")
 }
-print("the collapsed lines' summaries checked")
+MainActor.assumeIsolated { sectionDone("the collapsed lines' summaries checked") }
 
 // MARK: - Fix H6 (the Live checklist, Note 1): a knob's type-in takes the keyboard on a double-click
-// ORCHESTRATOR-RUN: the type-in makes its window key (as it must in Live), so this section takes key status on the machine
-// it runs on; run the harness only with nobody using the machine.
+// The panel never becomes key (it takes no focus from the owner): the type-in's request for the key window is counted
+// (`keyRequests`), its first responder is checked in the panel, keys go to the panel (`panel.sendEvent`), and the clicks
+// through the app's queue (so the knob's taps see them as the current event).
 
 /// A mouse event with `clicks` through the app's queue (posted, dequeued, sent: `NSApp.currentEvent` while handled).
 @MainActor func clickThroughApp(_ w: NSWindow, _ type: NSEvent.EventType, _ p: NSPoint, clicks: Int) {
@@ -1735,38 +1784,58 @@ print("the collapsed lines' summaries checked")
     NSApp.sendEvent(got)
     if got.type == type { break }
   }
-  spin(0.02)
 }
 
-@MainActor func doubleClickThroughApp(_ w: NSWindow, _ p: NSPoint) {
+/// A double-click through the app's queue; `settle`: run the main queue a little after it.
+@MainActor func doubleClickThroughApp(_ w: NSWindow, _ p: NSPoint, settle: Double = 0.3) {
   clickThroughApp(w, .leftMouseDown, p, clicks: 1)
   clickThroughApp(w, .leftMouseUp, p, clicks: 1)
   clickThroughApp(w, .leftMouseDown, p, clicks: 2)
   clickThroughApp(w, .leftMouseUp, p, clicks: 2)
+  if settle > 0 { spin(settle) }
 }
 
-/// A key's down and up through the app's queue.
-@MainActor func keyThroughApp(_ w: NSWindow, _ chars: String, keyCode: UInt16, flags: NSEvent.ModifierFlags = []) {
-  for type in [NSEvent.EventType.keyDown, .keyUp] {
-    let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                             windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
-                             isARepeat: false, keyCode: keyCode)!
-    NSApp.postEvent(e, atStart: false)
-    let deadline = Date().addingTimeInterval(1)
-    while Date() < deadline {
-      guard let got = NSApp.nextEvent(matching: [.keyDown, .keyUp], until: Date().addingTimeInterval(0.05), inMode: .default,
-                                      dequeue: true) else { continue }
-      NSApp.sendEvent(got)
-      if got.type == type { break }
-    }
-  }
-  spin(0.03)
+/// A key event for `w`.
+@MainActor func keyEvent(_ w: NSWindow, _ type: NSEvent.EventType, _ chars: String, keyCode: UInt16,
+                         flags: NSEvent.ModifierFlags = []) -> NSEvent {
+  NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                   windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                   isARepeat: false, keyCode: keyCode)!
 }
 
-/// Types `digits` through the app's queue.
-@MainActor func typeThroughApp(_ w: NSWindow, _ digits: String) {
+/// A key's down and up sent to the panel (its first responder gets them; the panel is not key).
+@MainActor func keyToPanel(_ w: NSWindow, _ chars: String, keyCode: UInt16, flags: NSEvent.ModifierFlags = []) {
+  w.sendEvent(keyEvent(w, .keyDown, chars, keyCode: keyCode, flags: flags))
+  w.sendEvent(keyEvent(w, .keyUp, chars, keyCode: keyCode, flags: flags))
+}
+
+/// Types `digits` into the panel.
+@MainActor func typeToPanel(_ w: NSWindow, _ digits: String) {
   let codes: [Character: UInt16] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25]
-  for ch in digits { keyThroughApp(w, String(ch), keyCode: codes[ch] ?? 0) }
+  for ch in digits { keyToPanel(w, String(ch), keyCode: codes[ch] ?? 0) }
+}
+
+@MainActor func returnToPanel(_ w: NSWindow) { keyToPanel(w, "\r", keyCode: 36) }
+
+/// A field editor whose paste is the harness's ("12"), never the owner's pasteboard.
+final class SpyFieldEditor: NSTextView {
+  var pastes = 0
+  override func paste(_ sender: Any?) {
+    pastes += 1
+    insertText("12", replacementRange: selectedRange())
+  }
+}
+
+/// The H6 panel: the type-in fields get `SpyFieldEditor` as their field editor.
+final class TypeInPanel: OffscreenPanel {
+  let spy: SpyFieldEditor = {
+    let t = SpyFieldEditor()
+    t.isFieldEditor = true
+    return t
+  }()
+  override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+    object is KnobTypeInNSTextField ? spy : super.fieldEditor(createFlag, for: object)
+  }
 }
 
 final class TypeInPage: ObservableObject {
@@ -1818,7 +1887,7 @@ MainActor.assumeIsolated {
   let container = NSView(frame: size)
   container.addSubview(root)
   container.addSubview(root2)
-  let panel = OffscreenPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  let panel = TypeInPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
   panel.contentView = container
   let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
   panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
@@ -1832,114 +1901,161 @@ MainActor.assumeIsolated {
   }
   let faces = knobFaces(host)
   guard faces.count == 2, let otherFace = knobFaces(host2).first else { fail("H6: the knobs are missing"); return }
-  func centre(_ f: NSView) -> NSPoint { let r = f.convert(f.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
+  @MainActor func centre(_ f: NSView) -> NSPoint { let r = f.convert(f.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
   @MainActor func typeIn() -> KnobTypeInNSTextField? {
     (panel.firstResponder as? NSTextView).flatMap { ($0.delegate as AnyObject?) as? KnobTypeInNSTextField }
   }
-  @MainActor func open(_ face: NSView, _ name: String) -> Bool {
-    doubleClickThroughApp(panel, centre(face))
-    spin(0.3)
-    guard let f = typeIn(), f.isDescendant(of: face.window!.contentView!) else {
-      fail("H6: a double-click on \(name) left the keyboard with \(panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nobody"), not its type-in")
+  @MainActor func responder() -> String {
+    guard let r = panel.firstResponder else { return "nobody" }
+    if let t = r as? NSTextView, let d = t.delegate as? NSTextField { return "the field editor of \(type(of: d)) \"\(d.placeholderString ?? "")\"" }
+    return String(describing: type(of: r))
+  }
+  @MainActor func open(_ face: NSView, _ name: String, settle: Double = 0.3) -> Bool {
+    let asked = keyRequests
+    doubleClickThroughApp(panel, centre(face), settle: settle)
+    if settle == 0 { spin(0.3) }
+    guard let f = typeIn(), f.isDescendant(of: container) else {
+      fail("H6: a double-click on \(name) left the keyboard with \(responder()), not its type-in")
       return false
     }
+    if keyRequests == asked { fail("H6: the type-in on \(name) never asked for the key window") }
     return true
   }
   @MainActor func openTypeIns() -> Int { descendants(container).compactMap { $0 as? KnobTypeInNSTextField }.count }
-  @MainActor func esc(_ type: NSEvent.EventType) -> NSEvent {
-    NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                     windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
-                     isARepeat: false, keyCode: 53)!
-  }
-  if panel.isKeyWindow { fail("H6: the panel was key before the double-click") }
-  // 1. E4 step 9: the window not key; double-click Attack; type 50, Return: Attack gets 50, the name and Fine stay.
+  if panel.isKeyWindow || NSApp.keyWindow != nil { fail("H6: a harness window is key") }
+  // 1. E4 step 9: double-click Attack; type 50, Return: Attack gets 50, the name and Fine stay.
   if open(faces[0], "Attack") {
-    typeThroughApp(panel, "50")
-    keyThroughApp(panel, "\r", keyCode: 36)
+    typeToPanel(panel, "50")
+    returnToPanel(panel)
     spin(0.2)
     if a.sent != [50] { fail("H6: typing 50 and Return into Attack's type-in sent \(a.sent), not [50]") }
     if page.name != "Bass" || !page.fineSent.isEmpty { fail("H6: the keys reached the name (\(page.name)) or Fine (\(page.fineSent))") }
     if openTypeIns() != 0 { fail("H6: Return left the type-in open") }
   }
-  // 2. E1's sequence: Return, then at once a double-click on the next knob.
-  if open(faces[1], "Decay right after a Return") {
-    typeThroughApp(panel, "70")
-    keyThroughApp(panel, "\r", keyCode: 36)
-    spin(0.2)
-    if b.sent.last != 70 { fail("H6: Decay right after Attack's Return got \(b.sent), not 70") }
+  // 2. E1's sequence: Return, and in the same turn a double-click on the next knob (no wait between them).
+  if open(faces[0], "Attack (before the quick double-click)") {
+    typeToPanel(panel, "60")
+    returnToPanel(panel)
+    if open(faces[1], "Decay at once after Attack's Return", settle: 0) {
+      typeToPanel(panel, "70")
+      returnToPanel(panel)
+      spin(0.2)
+      if a.sent.last != 60 || b.sent != [70] { fail("H6: Return then at once Decay: Attack \(a.sent), Decay \(b.sent), not …60 and [70]") }
+      if page.name != "Bass" || !page.fineSent.isEmpty { fail("H6: the quick sequence reached the name or Fine") }
+    }
   }
-  // 3. Escape down and up as the key monitor hands them: cancels, reaches nobody, sends nothing.
+  // 3. A finished type-in never takes the keyboard back (Codex gate H1): Return, then the name field takes the keyboard in
+  //    the same turn; after the queued retries the name field still has it.
+  if open(faces[0], "Attack (stale retry)") {
+    typeToPanel(panel, "61")
+    returnToPanel(panel)
+    if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
+      panel.makeFirstResponder(name)
+      spin(0.3)
+      if (panel.firstResponder as? NSTextView)?.delegate as AnyObject? !== name {
+        fail("H6: after Return the finished type-in took the keyboard back from the name field (\(responder()))")
+      }
+    }
+    panel.makeFirstResponder(nil)
+    spin(0.2)
+  }
+  // 4. Escape down and up through the editor's key monitor: cancels, both phases taken (never Live's), nothing sent.
   a.sent = []
   if open(faces[0], "Attack (Escape)") {
-    typeThroughApp(panel, "20")
-    if !root.performEditKey(esc(.keyDown)) { fail("H6: Escape in the type-in was not taken") }
+    typeToPanel(panel, "20")
+    if !root.monitored(keyEvent(panel, .keyDown, "\u{1B}", keyCode: 53)) { fail("H6: the monitor passed Escape's key-down on") }
+    if !root.monitored(keyEvent(panel, .keyUp, "\u{1B}", keyCode: 53)) { fail("H6: the monitor passed Escape's key-up on") }
     spin(0.2)
     if !a.sent.isEmpty { fail("H6: Escape in the type-in sent \(a.sent)") }
     if openTypeIns() != 0 { fail("H6: Escape left the type-in open") }
   }
-  // 4. ⌘Z inside the box does nothing (consumed, not the editor's history); ⌘A selects the typed text.
-  if open(faces[0], "Attack (⌘Z, ⌘A)") {
-    typeThroughApp(panel, "33")
+  // 5. ⌘Z inside the box does nothing (consumed, not the history); ⌘A selects; ⌘V pastes (the spy's text, not the
+  //    owner's pasteboard); then a blur applies and closes.
+  if open(faces[0], "Attack (⌘Z, ⌘A, ⌘V, blur)") {
+    typeToPanel(panel, "3")
     let before = undos
-    if !root.performEditKey(commandZ(panel)) { fail("H6: ⌘Z inside the type-in passed on (to the host)") }
+    if !root.monitored(commandZ(panel)) { fail("H6: ⌘Z inside the type-in passed on (to the host)") }
     if undos != before { fail("H6: ⌘Z inside the type-in ran the editor's undo") }
-    let selectAll = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime,
-                                     windowNumber: panel.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a",
-                                     isARepeat: false, keyCode: 0)!
-    if !root.performEditKey(selectAll) { fail("H6: ⌘A in the type-in was not taken") }
+    if !root.monitored(keyEvent(panel, .keyDown, "a", keyCode: 0, flags: .command)) { fail("H6: ⌘A in the type-in was not taken") }
     if let t = panel.firstResponder as? NSTextView, t.selectedRange().length != (t.string as NSString).length {
       fail("H6: ⌘A selected \(t.selectedRange()) of \"\(t.string)\"")
     }
-    // (Paste is the same monitor path; not driven here: it would write the owner's pasteboard.)
-    // 5. Blur: the keyboard goes elsewhere: the typed value applies and the box closes.
+    let pastes = panel.spy.pastes
+    if !root.monitored(keyEvent(panel, .keyDown, "v", keyCode: 9, flags: .command)) { fail("H6: ⌘V in the type-in was not taken") }
+    if panel.spy.pastes != pastes + 1 { fail("H6: ⌘V did not paste into the type-in") }
     panel.makeFirstResponder(nil)
     spin(0.2)
-    if a.sent.last != 33 { fail("H6: leaving the type-in sent \(a.sent), not 33") }
+    if a.sent.last != 12 { fail("H6: leaving the type-in after the paste sent \(a.sent), not 12") }
     if openTypeIns() != 0 { fail("H6: leaving the type-in left it open") }
   }
-  // 6. The editor closing mid-edit (the close flush) applies the typed value.
+  // 6. ↑, Shift-↑ step from the value, each sent, the box open with the keyboard; a typed value then applies.
+  a.sent = []
+  if open(faces[0], "Attack (arrows)") {
+    keyToPanel(panel, "\u{F700}", keyCode: 126)
+    spin(0.1)
+    keyToPanel(panel, "\u{F700}", keyCode: 126, flags: .shift)
+    spin(0.1)
+    if a.sent.count != 2 || !(a.sent[0] > 12 && a.sent[1] > a.sent[0]) { fail("H6: ↑ then Shift-↑ sent \(a.sent), not two rising steps") }
+    if typeIn() == nil { fail("H6: a step cost the type-in the keyboard (\(responder()))") }
+    typeToPanel(panel, "40")
+    returnToPanel(panel)
+    spin(0.2)
+    if a.sent.last != 40 { fail("H6: a value typed after the steps sent \(a.sent), not …40") }
+  }
+  // 7. The editor closing mid-edit (the close flush) applies the typed value.
   if open(faces[1], "Decay (close flush)") {
-    typeThroughApp(panel, "25")
+    typeToPanel(panel, "25")
     st.pendingDrafts.flush()
     spin(0.1)
     if b.sent.last != 25 { fail("H6: the close flush sent \(b.sent), not 25") }
     panel.makeFirstResponder(nil)
     spin(0.2)
   }
-  // 7. A state load mid-edit drops the typed text: Return then sends nothing.
+  // 8. A state load mid-edit drops the typed text, and the box keeps the keyboard: a value typed afterwards applies.
   a.sent = []
   if open(faces[0], "Attack (recall)") {
-    typeThroughApp(panel, "45")
+    typeToPanel(panel, "45")
     page.epoch += 1
     spin(0.2)
-    keyThroughApp(panel, "\r", keyCode: 36)
+    if typeIn() == nil { fail("H6: the state load cost the type-in the keyboard (\(responder()))") }
+    returnToPanel(panel)
     spin(0.2)
     if !a.sent.isEmpty { fail("H6: a typed value survived a state load: sent \(a.sent)") }
+    if open(faces[0], "Attack (after the recall)") {
+      typeToPanel(panel, "46")
+      returnToPanel(panel)
+      spin(0.2)
+      if a.sent != [46] { fail("H6: after the recall a typed 46 sent \(a.sent)") }
+    }
   }
-  // 8. Another editor's type-in in the same window: not ours (its ⌘Z is not ours to consume, nor its Escape).
+  // 9. SwiftUI's focus pass right after the opening (the keyboard taken away before any key): the box stays open and
+  //    takes it back (review m5); later, a loss of the keyboard closes it.
+  a.sent = []
+  if open(faces[0], "Attack (early focus loss)", settle: 0.08) {   // well inside the type-in's grace after its opening
+    panel.makeFirstResponder(nil)
+    spin(0.2)
+    if openTypeIns() != 1 || typeIn() == nil { fail("H6: an early loss of the keyboard closed the type-in or kept the keyboard away (\(responder()))") }
+    typeToPanel(panel, "47")
+    returnToPanel(panel)
+    spin(0.2)
+    if a.sent != [47] { fail("H6: after an early focus loss a typed 47 sent \(a.sent)") }
+  }
+  // 10. Another editor's type-in in the same window: not ours (its ⌘Z and Escape are not ours to take).
   doubleClickThroughApp(panel, centre(otherFace))
-  spin(0.3)
   if let f = typeIn(), f.isDescendant(of: root2) {
     if root.focus() != .otherEditor { fail("H6: another editor's type-in reads as \(root.focus()) to this editor") }
-    if root.performEditKey(commandZ(panel)) { fail("H6: this editor took ⌘Z from another editor's type-in") }
-    if root.performEditKey(esc(.keyDown)) { fail("H6: this editor took Escape from another editor's type-in") }
+    if root.monitored(commandZ(panel)) { fail("H6: this editor took ⌘Z from another editor's type-in") }
+    if root.monitored(keyEvent(panel, .keyDown, "\u{1B}", keyCode: 53)) { fail("H6: this editor took Escape from another editor's type-in") }
     if root2.focus() != .ownField(editable: true) { fail("H6: the other editor does not see its own type-in") }
   } else {
-    fail("H6: a double-click on the other editor's knob did not give it the keyboard")
+    fail("H6: a double-click on the other editor's knob did not give it the keyboard (\(responder()))")
   }
 }
-print("the knobs' type-in keyboard checked")
+MainActor.assumeIsolated { sectionDone("the knobs' type-in keyboard checked") }
 
 // MARK: - Fix H7 (the Live checklist, Note 2): a tick of the open panel's dot costs no layout or redraw of the page
-// Last: it swaps NSView's draw(_:) for a counting one. Its panel never becomes key (InertPanel). Before the fix (the dot an
+// Near the end: it swaps NSView's and CALayer's draw, invalidation and display methods for counting ones. Its panel never becomes key (InertPanel). Before the fix (the dot an
 // NSView): 25 ticks drew the dot 25 times, no hosting-view layout (scratchpad/m6/fixh/h7-before.log).
-
-/// A panel that never becomes key or main: ordered in off every screen, it takes no focus from the owner's apps.
-final class InertPanel: NSPanel {
-  override var canBecomeKey: Bool { false }
-  override var canBecomeMain: Bool { false }
-  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
-}
 
 /// Counts its layout and draw passes.
 final class CountingHost<V: View>: NSHostingView<V> {
@@ -1949,21 +2065,43 @@ final class CountingHost<V: View>: NSHostingView<V> {
   override func draw(_ dirtyRect: NSRect) { draws += 1; super.draw(dirtyRect) }
 }
 
-/// Every `draw(_:)` of any view in the process, by class name (the test swizzles NSView's).
+/// Every draw, invalidation and layer display in the process while counting, by what and class (the test swaps NSView's
+/// and CALayer's methods: an override of `draw(_:)` that skips super still needs an invalidation or a layer display).
 nonisolated(unsafe) var drawsByClass: [String: Int] = [:]
+nonisolated(unsafe) var counting = false
+func countDraw(_ what: String, _ o: AnyObject) {
+  if counting { drawsByClass["\(what) \(String(describing: type(of: o)))", default: 0] += 1 }
+}
 extension NSView {
-  @objc func h7CountingDraw(_ r: NSRect) {
-    drawsByClass[String(describing: type(of: self)), default: 0] += 1
-    h7CountingDraw(r)   // the original (swapped)
-  }
+  @objc func h7CountingDraw(_ r: NSRect) { countDraw("draw", self); h7CountingDraw(r) }   // the originals (swapped)
+  @objc func h7CountingSetNeedsDisplay(_ flag: Bool) { if flag { countDraw("needsDisplay", self) }; h7CountingSetNeedsDisplay(flag) }
+  @objc func h7CountingSetNeedsDisplayIn(_ r: NSRect) { countDraw("needsDisplayIn", self); h7CountingSetNeedsDisplayIn(r) }
+  @objc func h7CountingUpdateLayer() { countDraw("updateLayer", self); h7CountingUpdateLayer() }
+}
+extension CALayer {
+  @objc func h7CountingLayerDisplay() { countDraw("layer display", self); h7CountingLayerDisplay() }
+  @objc func h7CountingLayerSetNeedsDisplay() { countDraw("layer needsDisplay", self); h7CountingLayerSetNeedsDisplay() }
+  @objc func h7CountingLayerDraw(_ ctx: CGContext) { countDraw("layer draw", self); h7CountingLayerDraw(ctx) }
 }
 
 /// Where the test's dot is: the driver moves it.
-final class DotDriver { var x = 0.1 }
+final class DotDriver {
+  var x = 0.1
+  var y = 0.5
+}
 
 MainActor.assumeIsolated {
-  if let a = class_getInstanceMethod(NSView.self, #selector(NSView.draw(_:))),
-     let b = class_getInstanceMethod(NSView.self, #selector(NSView.h7CountingDraw(_:))) { method_exchangeImplementations(a, b) }
+  func swap(_ c: AnyClass, _ original: Selector, _ counting: Selector) {
+    if let a = class_getInstanceMethod(c, original), let b = class_getInstanceMethod(c, counting) { method_exchangeImplementations(a, b) }
+    else { fail("H7: cannot instrument \(original)") }
+  }
+  swap(NSView.self, #selector(NSView.draw(_:)), #selector(NSView.h7CountingDraw(_:)))
+  swap(NSView.self, NSSelectorFromString("setNeedsDisplay:"), #selector(NSView.h7CountingSetNeedsDisplay(_:)))
+  swap(NSView.self, #selector(NSView.setNeedsDisplay(_:)), #selector(NSView.h7CountingSetNeedsDisplayIn(_:)))
+  swap(NSView.self, #selector(NSView.updateLayer), #selector(NSView.h7CountingUpdateLayer))
+  swap(CALayer.self, #selector(CALayer.display), #selector(CALayer.h7CountingLayerDisplay))
+  swap(CALayer.self, #selector(CALayer.setNeedsDisplay as (CALayer) -> () -> Void), #selector(CALayer.h7CountingLayerSetNeedsDisplay))
+  swap(CALayer.self, #selector(CALayer.draw(in:)), #selector(CALayer.h7CountingLayerDraw(_:)))
   let driver = DotDriver()
   let st = RackBridgeState()
   st.applySnapshot(try! JSONEncoder().encode({ () -> Snapshot in var s = Snapshot(); s.instanceId = 2; s.instance.role = "voice"; return s }()))
@@ -1972,7 +2110,7 @@ MainActor.assumeIsolated {
     Text("LFO 1  Sine 1.00 Hz  → Fine").font(.caption)
     Canvas { g, size in g.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(.accentColor)) }
       .frame(height: 56)
-      .overlay { PanelDot(until: nil) { [driver] _ in ShapePoint(x: driver.x, y: 0.5) } }
+      .overlay { PanelDot(until: nil) { [driver] _ in ShapePoint(x: driver.x, y: driver.y) } }
     HStack { ForEach(0..<6) { i in Text("Knob \(i)").font(.caption2) } }
     Text("Drag, scroll or double-click a knob; Option-click for its default.").font(.caption)
   }.padding(8).environmentObject(st)
@@ -1995,6 +2133,8 @@ MainActor.assumeIsolated {
     host.layouts = 0
     host.draws = 0
     drawsByClass = [:]
+    counting = true
+    defer { counting = false }
     var moved = 0
     for _ in 0..<ticks {
       if move { driver.x = driver.x >= 0.9 ? 0.1 : driver.x + 0.02 }
@@ -2012,12 +2152,25 @@ MainActor.assumeIsolated {
   // The dot is a sublayer of a layer-backed view whose layer follows its flipped geometry: y = 0.9 (near the top) sits
   // near the view's top in view coordinates.
   if dotView.layer?.isGeometryFlipped != true { fail("H7: the dot view's layer is not geometry-flipped: the dot would sit upside down") }
+  driver.y = 0.9
+  dotView.tick()
+  if let f = dotView.dotFrame {
+    let top = 4 + (1 - 0.9) * (dotView.bounds.height - 8)   // panelPoint's y for 0.9, in the flipped view
+    if abs(f.midY - top) > 0.5 { fail("H7: the dot for y 0.9 sits at y \(f.midY) in its view, not \(top) (upside down?)") }
+  } else {
+    fail("H7: the dot is hidden")
+  }
+  driver.y = 0.5
+  dotView.tick()
+  host.layouts = 0
   drawsByClass = [:]
+  counting = true
   dotView.needsDisplay = true
   panel.displayIfNeeded()
+  counting = false
   host.needsLayout = true
   host.layoutSubtreeIfNeeded()
-  if host.layouts < 1 { fail("H7: the layout counter sees nothing") }
+  if host.layouts < 1 || drawsByClass.isEmpty { fail("H7: the counters see nothing (layouts \(host.layouts), draws \(drawsByClass))") }
   let moving = run("dot moving", ticks: 25, move: true)
   _ = run("ticks, dot still", ticks: 25, move: false)
   _ = run("no ticks", ticks: 0, move: false)
@@ -2028,7 +2181,7 @@ MainActor.assumeIsolated {
   panel.contentView = nil
   panel.orderOut(nil)
 }
-print("the panel dot's tick cost checked")
+MainActor.assumeIsolated { sectionDone("the panel dot's tick cost checked") }
 
 // MARK: - Fix H8 (the Live checklist, Note 4): a held Trigger button lets go when its view leaves the window
 // This proves the release cleanup (the VST3 window closing on Escape while Trigger is held), not that Escape reaches Live
@@ -2062,7 +2215,7 @@ MainActor.assumeIsolated {
   if panel.isKeyWindow { fail("H8: the test panel became key") }
   panel.orderOut(nil)
 }
-print("the Trigger button's release on leaving the window checked")
+MainActor.assumeIsolated { sectionDone("the Trigger button's release on leaving the window checked") }
 
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {

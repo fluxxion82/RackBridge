@@ -80,9 +80,14 @@ final class EditorRootView: NSView {
     // and a monitor runs as the app dispatches the event, before the window and its key handling see it.
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
       guard let self else { return event }
-      let taken = event.type == .keyUp ? self.takeEscapeUp(event) : self.performEditKey(event)
-      return taken ? nil : event
+      return self.monitored(event) ? nil : event
     }
+  }
+
+  /// What the key monitor does with a key-down or key-up: true when the editor took it (the layout harness drives it:
+  /// a local monitor cannot be driven offscreen).
+  func monitored(_ event: NSEvent) -> Bool {
+    event.type == .keyUp ? takeEscapeUp(event) : performEditKey(event)
   }
 
   private func stopKeyMonitor() {

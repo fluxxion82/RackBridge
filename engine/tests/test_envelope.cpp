@@ -182,11 +182,12 @@ TEST_CASE("envelope: Input fires above the threshold and releases 0.2 V below it
     if (f < 900) return input(1.1);
     return input(5.0, false);
   });
-  CHECK(v[99] == 0.0);
-  CHECK(v[100] > 0.0);
+  CHECK(v[122] == 0.0);    // M6: a level change counts after 24 frames (kEnvInputDebounceMs at 48 kHz)
+  CHECK(v[123] > 0.0);
   CHECK(v[299] == 10.0);
   CHECK(v[499] == 10.0);   // 0.9 V: still above 1.0 - 0.2
-  CHECK(v[500] < 10.0);    // 0.79 V: released
+  CHECK(v[522] == 10.0);
+  CHECK(v[523] < 10.0);    // 0.79 V for 24 frames: released
   CHECK(v[699] == 0.0);
   CHECK(v[899] == 10.0);
   CHECK(v[900] < 10.0);    // lost: low
@@ -197,6 +198,56 @@ TEST_CASE("envelope: Input fires above the threshold and releases 0.2 V below it
   CHECK(n[99] == 0.0);
   CHECK(n[199] == 10.0);
   CHECK(n[399] == 10.0);   // -2.1 V: above -2.2
+}
+
+TEST_CASE("envelope: Input ignores a converter's ringing: a band-limited step to just above the release level holds") {
+  // M6 Phase 0, L9 step 4: ES-8 in 3 read +0.86 V after a step down from +1.92 V, the release level is 0.8 V, and the
+  // envelope released. The input's samples ring after a step (the ES-8's converters are linear-phase: the M5 run's input
+  // meter peaked at 2.092 V on a 0 -> 1.917 V step and at 2.013 V on a 0.86 -> 1.918 V step, 9 % of the step), so the
+  // step down undershoots to about 0.76 V for a sample or two. The comparator must disagree for 0.5 ms
+  // (kEnvInputDebounceMs, 24 frames at 48 kHz) before it counts.
+  EnvSettings e = adsr(EnvTrigger::Input, 1.f, 1.f, 50.f, 1.f);
+  e.thresholdV = 1.f;
+  const std::vector<double> ring = {0.76, 0.90, 0.83, 0.88, 0.845, 0.87};   // the first lobes after the step, then 0.86 V
+  const std::vector<double> v = run(e, 3000, [&](int f) {
+    if (f < 1000) return input(1.92);
+    const size_t k = size_t(f - 1000);
+    return input(k < ring.size() ? ring[k] : 0.86);
+  });
+  CHECK(v[999] == doctest::Approx(5.0));
+  CHECK(v[1000] == doctest::Approx(5.0));
+  CHECK(v[2999] == doctest::Approx(5.0));   // held: 0.86 V is above 1.0 - 0.2
+}
+
+TEST_CASE("envelope: Input's debounce: a level change counts after 0.5 ms; a 1 ms gate gap still retriggers; a lost input is low at once") {
+  EnvSettings e = adsr(EnvTrigger::Input, 1.f, 1.f, 50.f, 1.f);   // 48 frames each way
+  e.thresholdV = 1.f;
+  CHECK(envInputDebounceFrames(48000.0) == 24);
+  CHECK(envInputDebounceFrames(44100.0) == 22);
+  CHECK(envInputDebounceFrames(1000.0) == 1);   // never under a frame
+  // 0 V; 5 V from 100; a 1 ms gap (0 V, 48 frames) from 1000; 5 V from 1048; 0.7 V from 2000; lost from 3000 (5 V).
+  const std::vector<double> v = run(e, 3200, [](int f) {
+    if (f < 100) return input(0.0);
+    if (f < 1000) return input(5.0);
+    if (f < 1048) return input(0.0);
+    if (f < 2000) return input(5.0);
+    if (f < 3000) return input(0.7);
+    return input(5.0, false);
+  });
+  CHECK(v[122] == 0.0);                       // 23 frames above: not yet
+  CHECK(v[123] > 0.0);                        // the 24th: the attack starts
+  CHECK(v[999] == doctest::Approx(5.0));
+  CHECK(v[1022] == doctest::Approx(5.0));     // the gap: 23 frames low, still held
+  CHECK(v[1023] < 5.0);                       // the 24th: released
+  CHECK(v[1048 + 22] < 5.0);                  // high again, not yet counted
+  CHECK(v[1048 + 23 + 47] == doctest::Approx(10.0));   // a new attack from the release's level reaches 10 V
+  CHECK(v[2022] == doctest::Approx(5.0));
+  CHECK(v[2023] < 5.0);                       // 0.7 V for 0.5 ms: released
+  CHECK(v[2999] == 0.0);
+  // A lost input reads low at once (design §9), with no debounce.
+  const std::vector<double> w = run(e, 400, [](int f) { return f < 300 ? input(5.0) : input(5.0, false); });
+  CHECK(w[299] == doctest::Approx(5.0));
+  CHECK(w[300] < 5.0);
 }
 
 TEST_CASE("envelope: edits keep the stage and the level; a trigger change takes over from there") {
@@ -518,8 +569,9 @@ TEST_CASE("envelope: a takeover by a high trigger during a release or from idle 
   CHECK(v[479] == doctest::Approx(5.0));
   CHECK(v[2999] == doctest::Approx(5.0));
   CHECK(maxStep(std::vector<double>(v.begin(), v.begin() + 3000), 10.0 * uR) <= 10.0 * (0.5 - uR) / 480 + 1e-9);
-  CHECK(v[3000] == doctest::Approx(5.0 - 5.0 / 1920));   // the fall: released from 5 V
-  CHECK(v[4000] > v[3999]);                              // the rise: attacking
+  CHECK(v[3022] == doctest::Approx(5.0));                // M6: the fall counts after 24 frames
+  CHECK(v[3023] == doctest::Approx(5.0 - 5.0 / 1920));   // the fall: released from 5 V
+  CHECK(v[4023] > v[4022]);                              // the rise (after 24 frames): attacking
   CHECK(*std::max_element(v.begin() + 4000, v.end()) == doctest::Approx(10.0));
   CHECK(v[5999] == doctest::Approx(5.0));
   // Idle (the gate low for long), then Input with the input high: from 0 V up to 5 V over the decay time.
@@ -531,9 +583,9 @@ TEST_CASE("envelope: a takeover by a high trigger during a release or from idle 
   CHECK(v[0] == doctest::Approx(10.0 * 0.5 / 480));
   CHECK(v[479] == doctest::Approx(5.0));
   CHECK(v[999] == doctest::Approx(5.0));
-  CHECK(v[1000] < 5.0);                                   // released
+  CHECK(v[1023] < 5.0);                                   // released (M6: after 24 frames)
   CHECK(v[2999] == 0.0);
-  CHECK(v[3000] == doctest::Approx(10.0 / 480));          // a real rise attacks
+  CHECK(v[3023] == doctest::Approx(10.0 / 480));          // a real rise attacks
   // A sustain edit above the decaying level: it rises to the new level, never jumps.
   s = EnvState{};
   EnvSettings e = adsr(EnvTrigger::Gate, 10.f, 10.f, 20.f, 40.f);

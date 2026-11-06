@@ -233,10 +233,10 @@ TEST_CASE("generators: an Input envelope follows its trimmed input with the hyst
   t.onCycle = [&](int64_t s) { t.held = s >= 5120 ? 0b100 : 0; };   // a trim run takes in 3 from 5120
   t.cycles(28);
   CHECK(t.at(1, 1023) == 0.f);
-  CHECK(t.at(1, 1024 + 47) == doctest::Approx(1.0));    // 10 V at the attack's end
+  CHECK(t.at(1, 1024 + 23 + 47) == doctest::Approx(1.0));   // 10 V at the attack's end (M6: counted after 24 frames)
   CHECK(t.at(1, 2047) == doctest::Approx(0.5));         // the sustain level
   CHECK(t.at(1, 3071) == doctest::Approx(0.5));         // 1.85 V: still above 2.0 - 0.2
-  CHECK(t.at(1, 3072 + 47) == 0.f);                     // 1.7 V: released over 1 ms
+  CHECK(t.at(1, 3072 + 23 + 47) == 0.f);                // 1.7 V for 24 frames: released over 1 ms
   CHECK(t.at(1, 5119) == doctest::Approx(0.5));         // high again
   CHECK(t.at(1, 5120 + 47) == 0.f);                     // held by the trim run: low, released
 }

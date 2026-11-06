@@ -20,6 +20,7 @@ inline constexpr double kLfoMinWidth = 5.0, kLfoMaxWidth = 95.0;  // square widt
 inline constexpr double kEnvMinMs = 0.5, kEnvMaxMs = 30000.0;    // attack, decay, release
 inline constexpr double kEnvMaxThresholdV = 10.0;                // input trigger threshold, +-
 inline constexpr double kEnvHysteresisV = 0.2;                   // design §5: fixed
+inline constexpr double kEnvInputDebounceMs = 0.5;               // M6: an input level change counts after this long (converter ringing)
 inline constexpr double kEnvCurveK = 5.0;                        // curve +1: (e^(5u) - 1) / (e^5 - 1)
 inline constexpr double kModJumpBeats = 0.125;                   // a song position step larger than this is a locate (ClockGenerator's rule)
 
@@ -151,6 +152,7 @@ struct EnvState {
                              // trigger's takeover, a sustain edit while sustaining or above a decaying level): decayMs
                              // from any level; 0: the decay's own rate, (1 - sustain position) / decay frames
   bool high{false};          // Gate, Input: the trigger's level at the previous frame (Input with its hysteresis)
+  int32_t inputRun{0};       // Input (M6): consecutive frames the comparator has read the other level (the debounce)
   int64_t grid{0};           // Grid: the last grid point (floor(beat / division)) seen
   bool gridPrimed{false};
   double gridDiv{0.0};       // Grid: the division (beats) `grid` counts in
@@ -168,12 +170,17 @@ struct EnvInputs {
   bool inputValid{false};    // Input: the ES-8 input delivered, not held by a trim run (otherwise it reads low)
   double inputVolts{0.0};    // Input: its trimmed volts (a non-finite value reads low)
 };
+// M6: the frames an Input envelope's comparator must read the other level, consecutively, before it counts:
+// kEnvInputDebounceMs at the rate, at least 1 (24 at 48 kHz, 22 at 44.1 kHz).
+int32_t envInputDebounceFrames(double sampleRate) noexcept RB_NONBLOCKING;
 // The output fraction at linear position u (0..1): (e^(k u) - 1) / (e^k - 1), k = kEnvCurveK x curve; u itself at curve 0.
 double envCurve(double u, double curve) noexcept RB_NONBLOCKING;
 double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING;   // the u whose envCurve is v (0..1)
 // One frame. The trigger first: Loop starts when idle (at the first frame, and again when its decay ends) and, with
 // resetOnTransport, at the transport's start; Gate and Input start when their level rises (Input: above thresholdV) and
-// release when it falls (Input: below thresholdV - kEnvHysteresisV); Grid starts at every grid point of the song
+// release when it falls (Input: below thresholdV - kEnvHysteresisV; M6: an Input level change counts once the comparator
+// has read it for envInputDebounceFrames consecutive frames, so a converter's ringing after a step never flips it, while
+// an input not delivered or not finite reads low at once); Grid starts at every grid point of the song
 // position (beat crossing a whole number of divisions, within 1e-9 beat) while Live plays, the point at or just before
 // the start, a locate or a step back included (any step back of a frame's worth of beats or more, so a loop of any length fires at
 // its start when that is a point; a smaller one, reporting jitter, is ignored); a division edit rebases the grid at the

@@ -219,6 +219,11 @@ double envCurveInverse(double v, double curve) noexcept RB_NONBLOCKING {
   return clampTo(std::log1p(x * std::expm1(k)) / k, 0.0, 1.0);
 }
 
+int32_t envInputDebounceFrames(double sampleRate) noexcept RB_NONBLOCKING {
+  const double f = std::round(kEnvInputDebounceMs * sampleRate / 1000.0);
+  return f >= 1.0 && f < 1e6 ? int32_t(f) : 1;
+}
+
 namespace {
 double stageFrames(float ms, double sampleRate) noexcept RB_NONBLOCKING {
   const double f = double(ms) * sampleRate / 1000.0;
@@ -245,7 +250,18 @@ double stepEnv(EnvState& s, const EnvSettings& e, const ModClock& c, const EnvIn
       if (e.trigger == EnvTrigger::Input) {
         const bool ok = in.inputValid && std::isfinite(in.inputVolts);
         const bool wasHigh = s.high && !changed;   // a change reads the input afresh: above the threshold
-        high = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));
+        const bool level = ok && (wasHigh ? in.inputVolts >= double(e.thresholdV) - kEnvHysteresisV : in.inputVolts > double(e.thresholdV));
+        if (!ok || changed || level == s.high) {
+          // Lost or not finite: low at once (design §9); a trigger change reads the level at once (decision 8); the same
+          // level: the debounce starts over.
+          high = level;
+          s.inputRun = 0;
+        } else if (++s.inputRun >= envInputDebounceFrames(c.sampleRate)) {
+          high = level;   // the other level for kEnvInputDebounceMs: it counts (M6 Phase 0, L9)
+          s.inputRun = 0;
+        } else {
+          high = s.high;  // not yet: a converter's ringing after a step lasts a few samples
+        }
       }
       if (changed) {
         release = !high;   // low: released from the current level

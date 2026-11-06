@@ -98,6 +98,7 @@ struct RouteRowView: View {
         // Fix G: with no width proposed the menus ask for 110 and 100 pt, not their titles' widths: the line at its ideal
         // width stays inside 396 pt (Live laid lines out at that width).
         .frame(minWidth: 0, idealWidth: 110, maxWidth: 190, alignment: .leading)
+        .clipped()   // fix H5: nothing drawn past its frame (Live draws text wider than it lays it out)
         .help(row.source)
         .accessibilityLabel("Route \(r.id) source")
         .accessibilityValue(row.sourceSummary)

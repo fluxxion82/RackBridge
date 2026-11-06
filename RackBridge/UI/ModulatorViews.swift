@@ -81,6 +81,8 @@ struct DisclosureHeader: View {
 /// the row's body (the panel, the menus, the knobs, the Trigger button, the gaps between them) is outside it, so no press
 /// there reaches the disclosure. VoiceOver sees the line as one button.
 struct ModulatorLineView<Thumbnail: View>: View {
+  /// Fix H5: the layout harness's seam (`textDrawScale`); 1 in the plug-in.
+  @Environment(\.textDrawScale) private var drawScale
   let title: String
   let summary: String
   let routedTo: String
@@ -98,16 +100,22 @@ struct ModulatorLineView<Thumbnail: View>: View {
       Text(title).frame(width: 44, alignment: .leading)
       thumbnail.frame(width: 40, height: 16)
       // Fix G (gate F): in Live the collapsed Env line's summary and routing ran into the right edge. The summary asks
-      // for little with no width proposed; the routing is sized first and is never `fixedSize`.
+      // for little with no width proposed; the routing is sized first and is never `fixedSize`. Fix H5 (the Live
+      // checklist, Note 3): both are clipped to their frames: Live draws text wider than it lays it out, and at 420 pt the
+      // Env summary ran over "not routed".
       Text(summary)
         .font(.caption)
         .foregroundStyle(.secondary)
+        .scaleEffect(x: drawScale, y: 1, anchor: .leading)
         .fitsWidth(ideal: 60, lines: 1)
+        .clipped()
       Text(routedTo)
         .font(.caption)
         .foregroundStyle(routed ? .primary : .tertiary)
         .lineLimit(1)
         .truncationMode(.middle)
+        .scaleEffect(x: drawScale, y: 1, anchor: .leading)
+        .clipped()
         .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way (fable round 1 #12)
     }
     .accessibilityElement(children: .ignore)
@@ -189,6 +197,20 @@ extension EnvironmentValues {
   var menusInert: Bool {
     get { self[MenusInertKey.self] }
     set { self[MenusInertKey.self] = newValue }
+  }
+}
+
+/// Fix H5: the layout harness's seam. Live draws text about 6 % wider than SwiftUI measures it offscreen (memory note:
+/// live-swiftui-layout-debugging); with `textDrawScale` 1.06 the collapsed line's texts are drawn that much wider than
+/// laid out, so a bitmap check sees what Live would paint past their frames. Never set in the plug-in.
+private struct TextDrawScaleKey: EnvironmentKey {
+  static let defaultValue: CGFloat = 1
+}
+
+extension EnvironmentValues {
+  var textDrawScale: CGFloat {
+    get { self[TextDrawScaleKey.self] }
+    set { self[TextDrawScaleKey.self] = newValue }
   }
 }
 

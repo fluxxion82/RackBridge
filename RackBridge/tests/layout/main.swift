@@ -1634,4 +1634,98 @@ MainActor.assumeIsolated {
   print("ideal widths checked: \(pages.count) pages, \(states) row states")
 }
 print("every page's ideal width checked")
+
+// MARK: - Fix H5 (the Live checklist, Note 3): a collapsed line's summary never paints over its routing caption
+
+/// `view` drawn at `size` in `appearance` to a bitmap.
+@MainActor func bitmap<V: View>(_ view: V, size: CGSize, dark: Bool) -> NSBitmapImageRep {
+  let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
+  host.frame = NSRect(origin: .zero, size: size)
+  let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  win.contentView = host
+  win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+  host.layoutSubtreeIfNeeded()
+  spin(0.05)
+  let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+  host.cacheDisplay(in: host.bounds, to: rep)
+  win.contentView = nil
+  return rep
+}
+
+@MainActor func differs(_ a: NSColor?, _ b: NSColor?) -> Bool {
+  guard let a = a?.usingColorSpace(.deviceRGB), let b = b?.usingColorSpace(.deviceRGB) else { return false }
+  return abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent) > 0.03
+}
+
+/// A collapsed modulator line at `width`, its texts drawn `scale` times wider than laid out: the pixels the summary
+/// paints inside the routing caption's frame (the line drawn without its summary shows where the caption is).
+@MainActor func summaryOverCaption(title: String, summary: String, routedTo: String, routed: Bool, width: CGFloat,
+                                   scale: CGFloat, dark: Bool) -> (pixels: Int, captionX: CGFloat) {
+  func line(_ s: String) -> some View {
+    ModulatorLineView(title: title, summary: s, routedTo: routedTo, routed: routed, expanded: false, toggle: {}) {
+      Color.gray.opacity(0.3)
+    }
+    .environment(\.textDrawScale, scale)
+  }
+  let size = CGSize(width: width, height: 20)
+  let with = bitmap(line(summary), size: size, dark: dark)
+  let without = bitmap(line(""), size: size, dark: dark)
+  let k = CGFloat(with.pixelsWide) / width
+  // The caption is the line's last item: the first painted column after the thumbnail (10 + 6 + 44 + 6 + 40 pt) in the
+  // line without its summary.
+  let background = without.colorAt(x: Int(110 * k), y: 2)
+  var first: Int?
+  for x in Int(112 * k)..<without.pixelsWide where first == nil {
+    for y in 0..<without.pixelsHigh where differs(without.colorAt(x: x, y: y), background) { first = x; break }
+  }
+  guard let cx = first else { return (-1, -1) }
+  var n = 0
+  for x in cx..<with.pixelsWide {
+    for y in 0..<with.pixelsHigh where differs(with.colorAt(x: x, y: y), without.colorAt(x: x, y: y)) { n += 1 }
+  }
+  return (n, CGFloat(cx) / k)
+}
+
+MainActor.assumeIsolated {
+  // Live draws text about 6 % wider than this harness measures (memory note); the line truncates the summary to its frame,
+  // and before fix H5 nothing clipped what was drawn past it. At a Form row's width at 396 pt (420 / 1.06) and around it,
+  // light and dark, both envelopes and both LFOs, routed and not.
+  let voice = load("snapshot-modulators")
+  var cases: [(String, String, String, Bool)] = []
+  for env in [voice, withLongEnvelopes(voice)] {
+    let m = ModulatorsSection(env)
+    for r in m.envs { cases.append((r.title, r.summary, r.routedTo, r.routed)) }
+    for r in m.lfos { cases.append((r.title, r.summary, r.routedTo, r.routed)) }
+  }
+  cases.append(("Env 1", "Input 3 · A 1.00 s · D 10.0 s · S 100 % · R 10.0 s", "not routed", false))
+  cases.append(("Env 2", "Gate · A 20.0 ms · D 300 ms · S 40 % · R 600 ms", "→ Aux · voice 1 +2", true))
+  var checked = 0
+  var control = 0
+  for (title, summary, routedTo, routed) in cases {
+    for width in [300.0, 320.0, 336.0, 350.0] {
+      for dark in [false, true] {
+        let r = summaryOverCaption(title: title, summary: summary, routedTo: routedTo, routed: routed, width: width, scale: 1.06, dark: dark)
+        checked += 1
+        if r.pixels < 0 { fail("H5: no routing caption found in \(title) at \(Int(width)) pt"); continue }
+        if r.pixels > 0 {
+          fail("H5: \(title)'s summary paints \(r.pixels) px over its caption (x ≥ \(Int(r.captionX))) at \(Int(width)) pt\(dark ? ", dark" : ""): \"\(summary)\" / \"\(routedTo)\"")
+        }
+        control += summaryOverCaption(title: title, summary: summary, routedTo: routedTo, routed: routed, width: width, scale: 1, dark: dark).pixels
+      }
+    }
+  }
+  if control != 0 { fail("H5: the summary paints over its caption even drawn as laid out (\(control) px)") }
+  print("collapsed lines' summaries against their captions checked: \(checked)")
+}
+print("the collapsed lines' summaries checked")
+
+/// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
+func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
+  var t = s
+  t.instance.voice.mod.env[0].trigger = "input"
+  t.instance.voice.mod.env[0].attackMs = 1000
+  t.instance.voice.mod.env[1].trigger = "gate"
+  t.instance.voice.mod.env[1].releaseMs = 10000
+  return t
+}
 exit(failures == 0 ? 0 : 1)

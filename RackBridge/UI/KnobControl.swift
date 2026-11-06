@@ -76,11 +76,13 @@ struct KnobControl: View {
       .simultaneousGesture(dragGesture)
       .simultaneousGesture(TapGesture(count: 2).onEnded {
         guard enabled else { return }
+        focused = false   // fix H6: the type-in takes the keyboard; the knob's focus must not race it
         typedIn = context
         typing = true
       })
       .simultaneousGesture(TapGesture(count: 1).onEnded {
-        guard enabled else { return }
+        // Fix H6: the second click of a double-click (or any click while the type-in is open) does not focus the knob.
+        guard enabled, !typing, (NSApp.currentEvent?.clickCount ?? 1) < 2 else { return }
         if let w = anchor.view?.window, !w.isKeyWindow { w.makeKey() }   // ↑ / ↓ come here, not to the host
         if KnobControl.gestureFlags().contains(.option) { discrete(scale.defaultValue) } else { focused = true }
       })
@@ -94,11 +96,11 @@ struct KnobControl: View {
       }
       .onHover { inside in inside && enabled ? startScrolling() : stopScrolling() }
       if typing {
-        NumericFieldView(title: title, value: shown, format: format, width: max(size + 24, 56),
-                         step: { scale.stepped($0, by: $1) }, autofocus: true,
-                         commit: { v in if typedIn == context { discrete(scale.typed(v)) } },   // round 3: past the ring
-                         onEnd: { typing = false })
-          .controlSize(.mini)
+        // Fix H6: an AppKit field that takes the keyboard itself (the SwiftUI field's focus lost to the knob's in Live).
+        KnobTypeInField(title: title, value: shown, format: format, width: max(size + 24, 56),
+                        step: { scale.stepped($0, by: $1) },
+                        commit: { v in if typedIn == context { discrete(scale.typed(v)) } },   // round 3: past the ring
+                        onEnd: { typing = false })
       } else {
         Text(format.text(shown))
           .font(.system(size: 11))   // fable round 1 #8: the readout is the feedback while a hand is on the knob (11 pt; .caption is 10 on macOS)

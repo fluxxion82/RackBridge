@@ -1719,6 +1719,217 @@ MainActor.assumeIsolated {
 }
 print("the collapsed lines' summaries checked")
 
+// MARK: - Fix H6 (the Live checklist, Note 1): a knob's type-in takes the keyboard on a double-click
+// ORCHESTRATOR-RUN: the type-in makes its window key (as it must in Live), so this section takes key status on the machine
+// it runs on; run the harness only with nobody using the machine.
+
+/// A mouse event with `clicks` through the app's queue (posted, dequeued, sent: `NSApp.currentEvent` while handled).
+@MainActor func clickThroughApp(_ w: NSWindow, _ type: NSEvent.EventType, _ p: NSPoint, clicks: Int) {
+  let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+  NSApp.postEvent(e, atStart: false)
+  let deadline = Date().addingTimeInterval(1)
+  while Date() < deadline {
+    guard let got = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: Date().addingTimeInterval(0.05),
+                                    inMode: .default, dequeue: true) else { continue }
+    NSApp.sendEvent(got)
+    if got.type == type { break }
+  }
+  spin(0.02)
+}
+
+@MainActor func doubleClickThroughApp(_ w: NSWindow, _ p: NSPoint) {
+  clickThroughApp(w, .leftMouseDown, p, clicks: 1)
+  clickThroughApp(w, .leftMouseUp, p, clicks: 1)
+  clickThroughApp(w, .leftMouseDown, p, clicks: 2)
+  clickThroughApp(w, .leftMouseUp, p, clicks: 2)
+}
+
+/// A key's down and up through the app's queue.
+@MainActor func keyThroughApp(_ w: NSWindow, _ chars: String, keyCode: UInt16, flags: NSEvent.ModifierFlags = []) {
+  for type in [NSEvent.EventType.keyDown, .keyUp] {
+    let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                             isARepeat: false, keyCode: keyCode)!
+    NSApp.postEvent(e, atStart: false)
+    let deadline = Date().addingTimeInterval(1)
+    while Date() < deadline {
+      guard let got = NSApp.nextEvent(matching: [.keyDown, .keyUp], until: Date().addingTimeInterval(0.05), inMode: .default,
+                                      dequeue: true) else { continue }
+      NSApp.sendEvent(got)
+      if got.type == type { break }
+    }
+  }
+  spin(0.03)
+}
+
+/// Types `digits` through the app's queue.
+@MainActor func typeThroughApp(_ w: NSWindow, _ digits: String) {
+  let codes: [Character: UInt16] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25]
+  for ch in digits { keyThroughApp(w, String(ch), keyCode: codes[ch] ?? 0) }
+}
+
+final class TypeInPage: ObservableObject {
+  @Published var name = "Bass"
+  @Published var fine = 0.0
+  @Published var epoch = 0
+  var fineSent: [Double] = []
+}
+
+/// The header's name field and a Fine field earlier on the page than two knobs (E1, E4 step 9).
+struct TypeInPageView: View {
+  @ObservedObject var page: TypeInPage
+  let a: KnobModel
+  let b: KnobModel
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      TextField("Name", text: $page.name).frame(width: 140)
+      NumericFieldView(title: "Fine", value: page.fine, format: .signed(unit: "ct", decimals: 0), width: 70) { v in
+        page.fineSent.append(v)
+        page.fine = v
+      }
+      HStack(spacing: 10) {
+        KnobHost(model: a, title: "Attack", scale: .envTime(default: 10), format: .milliseconds)
+        KnobHost(model: b, title: "Decay", scale: .envTime(default: 300), format: .milliseconds)
+      }
+    }
+    .padding(8)
+    .environment(\.editEpoch, page.epoch)
+  }
+}
+
+MainActor.assumeIsolated {
+  let page = TypeInPage()
+  let a = KnobModel(10), b = KnobModel(300), other = KnobModel(40)
+  let st = RackBridgeState()
+  let size = NSRect(x: 0, y: 0, width: 520, height: 220)
+  let root = EditorRootView(frame: NSRect(x: 0, y: 0, width: 260, height: 220))
+  var undos = 0
+  root.onUndo = { _ in undos += 1; return true }
+  let host = NSHostingView(rootView: TypeInPageView(page: page, a: a, b: b).environmentObject(st).frame(width: 260, height: 220))
+  host.frame = root.bounds
+  root.addSubview(host)
+  // A second editor in the same window (another plug-in's): its field is not ours.
+  let root2 = EditorRootView(frame: NSRect(x: 260, y: 0, width: 260, height: 220))
+  let host2 = NSHostingView(rootView: KnobHost(model: other, title: "Sustain", scale: .sustain(), format: .percent)
+    .environmentObject(RackBridgeState()).frame(width: 260, height: 220))
+  host2.frame = root2.bounds
+  root2.addSubview(host2)
+  let container = NSView(frame: size)
+  container.addSubview(root)
+  container.addSubview(root2)
+  let panel = OffscreenPanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = container
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  container.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  let faces = knobFaces(host)
+  guard faces.count == 2, let otherFace = knobFaces(host2).first else { fail("H6: the knobs are missing"); return }
+  func centre(_ f: NSView) -> NSPoint { let r = f.convert(f.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
+  @MainActor func typeIn() -> KnobTypeInNSTextField? {
+    (panel.firstResponder as? NSTextView).flatMap { ($0.delegate as AnyObject?) as? KnobTypeInNSTextField }
+  }
+  @MainActor func open(_ face: NSView, _ name: String) -> Bool {
+    doubleClickThroughApp(panel, centre(face))
+    spin(0.3)
+    guard let f = typeIn(), f.isDescendant(of: face.window!.contentView!) else {
+      fail("H6: a double-click on \(name) left the keyboard with \(panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nobody"), not its type-in")
+      return false
+    }
+    return true
+  }
+  @MainActor func openTypeIns() -> Int { descendants(container).compactMap { $0 as? KnobTypeInNSTextField }.count }
+  @MainActor func esc(_ type: NSEvent.EventType) -> NSEvent {
+    NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                     windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                     isARepeat: false, keyCode: 53)!
+  }
+  if panel.isKeyWindow { fail("H6: the panel was key before the double-click") }
+  // 1. E4 step 9: the window not key; double-click Attack; type 50, Return: Attack gets 50, the name and Fine stay.
+  if open(faces[0], "Attack") {
+    typeThroughApp(panel, "50")
+    keyThroughApp(panel, "\r", keyCode: 36)
+    spin(0.2)
+    if a.sent != [50] { fail("H6: typing 50 and Return into Attack's type-in sent \(a.sent), not [50]") }
+    if page.name != "Bass" || !page.fineSent.isEmpty { fail("H6: the keys reached the name (\(page.name)) or Fine (\(page.fineSent))") }
+    if openTypeIns() != 0 { fail("H6: Return left the type-in open") }
+  }
+  // 2. E1's sequence: Return, then at once a double-click on the next knob.
+  if open(faces[1], "Decay right after a Return") {
+    typeThroughApp(panel, "70")
+    keyThroughApp(panel, "\r", keyCode: 36)
+    spin(0.2)
+    if b.sent.last != 70 { fail("H6: Decay right after Attack's Return got \(b.sent), not 70") }
+  }
+  // 3. Escape down and up as the key monitor hands them: cancels, reaches nobody, sends nothing.
+  a.sent = []
+  if open(faces[0], "Attack (Escape)") {
+    typeThroughApp(panel, "20")
+    if !root.performEditKey(esc(.keyDown)) { fail("H6: Escape in the type-in was not taken") }
+    spin(0.2)
+    if !a.sent.isEmpty { fail("H6: Escape in the type-in sent \(a.sent)") }
+    if openTypeIns() != 0 { fail("H6: Escape left the type-in open") }
+  }
+  // 4. ⌘Z inside the box does nothing (consumed, not the editor's history); ⌘A selects the typed text.
+  if open(faces[0], "Attack (⌘Z, ⌘A)") {
+    typeThroughApp(panel, "33")
+    let before = undos
+    if !root.performEditKey(commandZ(panel)) { fail("H6: ⌘Z inside the type-in passed on (to the host)") }
+    if undos != before { fail("H6: ⌘Z inside the type-in ran the editor's undo") }
+    let selectAll = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: panel.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a",
+                                     isARepeat: false, keyCode: 0)!
+    if !root.performEditKey(selectAll) { fail("H6: ⌘A in the type-in was not taken") }
+    if let t = panel.firstResponder as? NSTextView, t.selectedRange().length != (t.string as NSString).length {
+      fail("H6: ⌘A selected \(t.selectedRange()) of \"\(t.string)\"")
+    }
+    // (Paste is the same monitor path; not driven here: it would write the owner's pasteboard.)
+    // 5. Blur: the keyboard goes elsewhere: the typed value applies and the box closes.
+    panel.makeFirstResponder(nil)
+    spin(0.2)
+    if a.sent.last != 33 { fail("H6: leaving the type-in sent \(a.sent), not 33") }
+    if openTypeIns() != 0 { fail("H6: leaving the type-in left it open") }
+  }
+  // 6. The editor closing mid-edit (the close flush) applies the typed value.
+  if open(faces[1], "Decay (close flush)") {
+    typeThroughApp(panel, "25")
+    st.pendingDrafts.flush()
+    spin(0.1)
+    if b.sent.last != 25 { fail("H6: the close flush sent \(b.sent), not 25") }
+    panel.makeFirstResponder(nil)
+    spin(0.2)
+  }
+  // 7. A state load mid-edit drops the typed text: Return then sends nothing.
+  a.sent = []
+  if open(faces[0], "Attack (recall)") {
+    typeThroughApp(panel, "45")
+    page.epoch += 1
+    spin(0.2)
+    keyThroughApp(panel, "\r", keyCode: 36)
+    spin(0.2)
+    if !a.sent.isEmpty { fail("H6: a typed value survived a state load: sent \(a.sent)") }
+  }
+  // 8. Another editor's type-in in the same window: not ours (its ⌘Z is not ours to consume, nor its Escape).
+  doubleClickThroughApp(panel, centre(otherFace))
+  spin(0.3)
+  if let f = typeIn(), f.isDescendant(of: root2) {
+    if root.focus() != .otherEditor { fail("H6: another editor's type-in reads as \(root.focus()) to this editor") }
+    if root.performEditKey(commandZ(panel)) { fail("H6: this editor took ⌘Z from another editor's type-in") }
+    if root.performEditKey(esc(.keyDown)) { fail("H6: this editor took Escape from another editor's type-in") }
+    if root2.focus() != .ownField(editable: true) { fail("H6: the other editor does not see its own type-in") }
+  } else {
+    fail("H6: a double-click on the other editor's knob did not give it the keyboard")
+  }
+}
+print("the knobs' type-in keyboard checked")
+
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   var t = s

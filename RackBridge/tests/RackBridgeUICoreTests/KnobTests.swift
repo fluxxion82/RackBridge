@@ -220,12 +220,29 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(g.take(ev(.changed), .pass, now: 4), .none, "a gesture that began elsewhere")
     XCTAssertEqual(g.take(ev(.none), .turn, now: 10), .begin, "a mouse wheel's first notch")
     XCTAssertEqual(g.take(ev(.none), .turn, now: 10.3), .none)
-    XCTAssertFalse(g.idleEnds(now: 10.6), "0.3 s since the last notch")
-    XCTAssertTrue(g.idleEnds(now: 10.81), "rested half a second")
-    XCTAssertFalse(g.idleEnds(now: 11), "closed once")
+    XCTAssertFalse(g.idleEnds(now: 10.6, group: g.group), "0.3 s since the last notch")
+    XCTAssertTrue(g.idleEnds(now: 10.81, group: g.group), "rested half a second")
+    XCTAssertFalse(g.idleEnds(now: 11, group: g.group), "closed once")
     XCTAssertEqual(g.take(ev(.none), .pass, now: 12), .none, "a notch the page kept")
     XCTAssertEqual(g.take(ev(.none), .turn, now: 12.1), .begin)
     XCTAssertTrue(g.stop(), "the pointer left: closed")
     XCTAssertFalse(g.stop())
+  }
+
+  /// Codex gate 5c: a mouse notch's idle callback still queued when the pointer leaves, returns and starts a trackpad
+  /// gesture must not close that gesture's group (it would split one gesture into several undo steps).
+  func testAStaleWheelIdleCallbackLeavesALaterTrackpadGestureOpen() {
+    var g = WheelGrouping()
+    func ev(_ p: KnobWheel.Phase) -> KnobWheel.Event { KnobWheel.Event(phase: p, location: .zero, time: 0) }
+    XCTAssertEqual(g.take(ev(.none), .turn, now: 10), .begin, "a mouse notch")
+    let notchGroup = g.group
+    XCTAssertTrue(g.stop(), "the pointer left")
+    XCTAssertEqual(g.take(ev(.mayBegin), .swallow, now: 10.1), .none)
+    XCTAssertEqual(g.take(ev(.began), .turn, now: 10.2), .begin, "back, a trackpad gesture")
+    XCTAssertEqual(g.take(ev(.changed), .turn, now: 10.3), .none)
+    XCTAssertFalse(g.idleEnds(now: 10.52, group: notchGroup), "the notch's queued callback")
+    XCTAssertFalse(g.idleEnds(now: 10.52, group: g.group), "nor any idle check: a phased group ends at its end")
+    XCTAssertEqual(g.take(ev(.changed), .turn, now: 10.6), .none, "still one gesture")
+    XCTAssertEqual(g.take(ev(.ended), .swallow, now: 10.7), .end)
   }
 }

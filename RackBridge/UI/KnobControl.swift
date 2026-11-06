@@ -291,8 +291,9 @@ struct KnobControl: View {
     case .none: break
     }
     if e.phase == .none, wheelGroup.open {
+      let group = wheelGroup.group
       DispatchQueue.main.asyncAfter(deadline: .now() + WheelGrouping.idle + 0.02) {
-        if wheelGroup.idleEnds(now: ProcessInfo.processInfo.systemUptime) { endWheelGroup() }
+        if wheelGroup.idleEnds(now: ProcessInfo.processInfo.systemUptime, group: group) { endWheelGroup() }
       }
     }
     switch verdict {

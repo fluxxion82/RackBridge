@@ -304,6 +304,11 @@ struct WheelGrouping: Equatable {
   enum Action: Equatable { case none, begin, end }
   static let idle: TimeInterval = 0.5
   private(set) var open = false
+  /// The open group's (or the last one's) number; a queued idle check names the group it was queued for (Codex gate
+  /// 5c: a mouse notch's check, still queued after the pointer left and came back, closed a later trackpad gesture's).
+  private(set) var group = 0
+  /// The open group is a mouse wheel's (it ends at rest), not a phased gesture's (it ends at its end).
+  private var mouse = false
   private var lastStep: TimeInterval = 0
 
   init() {}
@@ -319,21 +324,32 @@ struct WheelGrouping: Equatable {
     case .mayBegin:
       return .none
     case .began, .changed:
-      guard verdict == .turn, !open else { return .none }
-      open = true
-      return .begin
+      guard verdict == .turn else { return .none }
+      mouse = false
+      if open { return .none }
+      return begin()
     case .none:
       guard verdict == .turn else { return .none }
       lastStep = now
-      if open { return .none }
-      open = true
-      return .begin
+      if open {
+        mouse = true
+        return .none
+      }
+      mouse = true
+      return begin()
     }
   }
 
-  /// A mouse wheel's group at `now`: true (the knob closes it) once no notch came for `idle`.
-  mutating func idleEnds(now: TimeInterval) -> Bool {
-    guard open, now - lastStep >= WheelGrouping.idle else { return false }
+  private mutating func begin() -> Action {
+    open = true
+    group &+= 1
+    return .begin
+  }
+
+  /// A mouse wheel's group at `now`, checked by a callback queued for `group`: true (the knob closes it) once no notch
+  /// came for `idle`. A phased gesture's group, or a later group than the callback's, stays open.
+  mutating func idleEnds(now: TimeInterval, group: Int) -> Bool {
+    guard open, mouse, group == self.group, now - lastStep >= WheelGrouping.idle else { return false }
     open = false
     return true
   }

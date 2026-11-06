@@ -31,7 +31,9 @@
 #define PLUG_DOES_MPE 0
 #define PLUG_DOES_STATE_CHUNKS 1
 #define PLUG_HAS_UI 1
-#define PLUG_WIDTH 600    // M6 (review D5): the Voice page has five sections; the minimum stays 420 x 320
+// M6 (review D5): the Voice page has five sections; the minimum stays 420 x 320.
+// No comment after the number: iPlug2's parse_config.py reads it as an int.
+#define PLUG_WIDTH 600
 #define PLUG_HEIGHT 560
 #define PLUG_FPS 30
 #define PLUG_SHARED_RESOURCES 0

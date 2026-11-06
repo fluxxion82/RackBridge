@@ -345,6 +345,7 @@ private:
   rackbridge::plugin::routes::RecallBook mRecalls;   // the count the last pushed bank served (read with its routes)
   rackbridge::RouteBank mPublishedBank{};            // the last bank the io core took (Pushed): the compare, the clip ids
   bool mHavePublishedBank{false};
+  uint32_t mPublishedSeq{0};                          // M6: its sequence (Bridge::publishRoutes): the fading routes wait on it
   int mBankDropped{0};                               // buildBank's count for the last bank built (snapshot mod.dropped)
   // M6 (owner decision 5): removed routes the bank keeps, switched off, while they fade (main: HandleCommand, PushRoutes,
   // OnIdle; a recall's bank clears them).

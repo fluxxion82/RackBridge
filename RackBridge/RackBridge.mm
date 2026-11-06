@@ -743,8 +743,9 @@ void RackBridge::OnIdle()
     // once the lease in force is current, and only a change.
     if (!portsPass && mSettingsDirty)
       PushRoleSettings();
-    // M6: a removed route that has faded leaves the bank; a refused Trigger push is retried.
-    if (mFading.expire(SteadyClock::now()))
+    // M6: a removed route leaves the bank once the io thread rendered its fade (Codex gate 2 #2: counted by the io core,
+    // not in time from the push); a refused Trigger push is retried.
+    if (mFading.expire([&b, id](uint32_t seq) { return b.routeFadeSettled(id, seq); }))
       mRoutesDirty = true;
     if (mTriggerDirty)
       PushTrigger();
@@ -1174,17 +1175,20 @@ bool RackBridge::PushRoutes()
   const RouteBank bank = plugin::routes::buildBank(mLastSettings, mFading.withFading(captured.routes, mLastSettings.role, carried),
                                                    captured.mod, mixerClaims, recall, dropped);
   mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
-  if (mHavePublishedBank && !recall && plugin::routes::sameBank(bank, mPublishedBank))
+  // M6 (Codex gate 2 #1): the same bank as published: the routes retired since wait on it (bankOwed).
+  if (!plugin::routes::bankOwed(mFading, bank, mHavePublishedBank ? &mPublishedBank : nullptr, mPublishedSeq, recall))
   {
     mRoutesDirty = false;
     return true;
   }
-  switch (b.publishRoutes(id, bank))
+  uint32_t seq = 0;
+  switch (b.publishRoutes(id, bank, &seq))
   {
     case bridge::RoutePublish::Pushed:
       mPublishedBank = bank;
+      mPublishedSeq = seq;
       mHavePublishedBank = true;
-      mFading.published(SteadyClock::now());   // M6: the fading routes' hold starts with their first bank
+      mFading.published(seq);   // M6: the fading routes wait on their first bank's fade (Bridge::routeFadeSettled)
       mRecalls.pushed(captured);   // exactly the load these routes came from; a later one is served by the next bank
       if (recall && mTrigger.held != 0)
         mTriggerDirty = true;   // M6: the bank let the buttons go; one pressed under the loaded state is pushed again
@@ -2335,6 +2339,16 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
   // The whole payload (envelope and parameter trailer) is validated before anything is committed: a valid JSON
   // envelope followed by a truncated trailer changes neither the instance state, the parameters nor the ports
   // (UnserializeParams would set the parameters it can read and stop half way).
+#if defined AU_API
+  // M6 (review 6-12 #3): the AUv2's dirty notification is kAudioUnitProperty_PresentPreset (MarkStateDirty), and iPlug2
+  // answers a write of that property, and SetState's first step, with RestorePreset: the one factory preset, the state
+  // MakeDefaultPreset recorded at construction. A host that wrote the property back after each editor edit would reset
+  // the instance every time. That preset's chunk is refused here (0: RestorePreset reports failure and changes nothing
+  // else); a saved set still loads, from SetState's own chunk right after. Choosing "Empty" from an AU preset menu no
+  // longer resets the instance.
+  if (const IPreset* preset = GetPreset(0); preset && &chunk == &preset->mChunk)
+    return 0;
+#endif
   const int fail = chunk.Size();
   uint8_t version = 0;
   int pos = chunk.Get(&version, startPos);

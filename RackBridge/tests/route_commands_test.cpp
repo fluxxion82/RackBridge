@@ -6,6 +6,9 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <chrono>
+#include <cmath>
+#include "rackbridge/bridge/io_core.h"
 
 using nlohmann::json;
 using namespace rackbridge;
@@ -639,8 +642,10 @@ TEST_CASE("route commands (M6): the host is told the state changed when the save
 }
 
 TEST_CASE("route commands (M6): a removed route fades out in the bank before it leaves") {
-  using Clock = FadingRoutes::Clock;
-  const Clock::time_point t0{};
+  // Codex gate 2 #2: a route leaves once the io thread has rendered the bank that switched it off for a whole fade
+  // (`settled`: Bridge::routeFadeSettled, here a stand-in for the io core's count).
+  uint32_t faded = 0;
+  const auto settled = [&](uint32_t seq) { return int32_t(faded - seq) >= 0; };
   InstanceState s = voiceState();
   uint16_t id = 0;
   RouteFields on = pitch(5, 0);
@@ -658,10 +663,11 @@ TEST_CASE("route commands (M6): a removed route fades out in the bank before it 
   CHECK(bank[1].id == removed.id);
   CHECK_FALSE(bank[1].on);                       // carried switched off: the renderer fades it over 10 ms
   CHECK(bank[1].source == removed.source);       // the same route key, so its state (and fade) carries on
-  CHECK_FALSE(fading.expire(t0 + std::chrono::seconds(10)));   // not published yet: no clock runs
-  fading.published(t0);
-  CHECK_FALSE(fading.expire(t0 + FadingRoutes::kHold - std::chrono::milliseconds(1)));
-  CHECK(fading.expire(t0 + FadingRoutes::kHold));   // held long enough: drop it, republish
+  CHECK_FALSE(fading.expire([](uint32_t) { return true; }));   // not published yet: no bank to wait on
+  fading.published(1);                           // pushed as the slot's sequence 1
+  CHECK_FALSE(fading.expire(settled));           // not yet rendered for a fade
+  faded = 1;
+  CHECK(fading.expire(settled));                 // rendered: drop it, republish
   CHECK(fading.empty());
   CHECK(fading.withFading(roleRoutes(s), s.role).size() == 1);
   // A full list leaves no room: the fading route is dropped at once (as before M6); so is one whose id came back.
@@ -684,8 +690,10 @@ TEST_CASE("route commands (M6): a removed route fades out in the bank before it 
   CHECK(bank.back().id == last.id);
   CHECK_FALSE(bank.back().on);
   CHECK(std::none_of(bank.begin(), bank.end(), [&](const Route& r) { return r.id == id; }));
-  fading.published(t0);
-  REQUIRE(fading.expire(t0 + FadingRoutes::kHold));
+  fading.published(2);
+  REQUIRE_FALSE(fading.expire(settled));
+  faded = 2;
+  REQUIRE(fading.expire(settled));
   bank = fading.withFading(roleRoutes(s), s.role, published);
   CHECK(bank.size() == 8);
   CHECK(bank.back().id == id);                   // the fade done: the new route joins the next bank
@@ -706,12 +714,17 @@ TEST_CASE("route commands (M6): only a route a bank carried retires; the bank ne
   FadingRoutes f;
   f.retire(e, published);
   CHECK(f.empty());                              // never carried: nothing to fade
+  // Review 6-12 #2: matched by id, not key: a route edited (here moved to out 2) and removed before the next bank fades
+  // as the bank carried it (out 1, on), which is what the renderer still plays.
   Route moved = a;
   moved.index = 2;
+  moved.on = false;
   f.retire(moved, published);
-  CHECK(f.empty());                              // another key than the bank carried
+  REQUIRE(f.ids() == std::vector<uint16_t>{1});
+  const std::vector<Route> fadingOut = f.withFading({b, c, d}, Role::Mixer, published);
+  CHECK(std::any_of(fadingOut.begin(), fadingOut.end(), [](const Route& r) { return r.id == 1 && r.index == 1 && !r.on; }));
   f.retire(d, published);
-  CHECK(f.ids() == std::vector<uint16_t>{4});
+  CHECK(f.ids() == std::vector<uint16_t>{1, 4});
   // Four carried routes and one fading entry on out 1 (a hand-built overflow): carried first, the count held.
   f.clear();
   Route old = Route{9, 5, RouteDest::Mixer, 1};
@@ -756,13 +769,13 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
-  fading.published(FadingRoutes::Clock::time_point{});
+  fading.published(1);
   const size_t at = o.rec.size();
   o.cycles(2);   // 512 frames: the 10 ms fade (480 frames) runs from 4 V down to 3 V
   CHECK(o.rec[at] > 0.399f);                                  // no step: the removed route is still there
   CHECK(o.rec[at + 240] == doctest::Approx(0.35f).epsilon(0.01));   // half-way down its fade
   CHECK(o.rec.back() == doctest::Approx(0.3f));
-  REQUIRE(fading.expire(FadingRoutes::Clock::time_point{} + FadingRoutes::kHold));
+  REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
   const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b1, false, dropped);
   REQUIRE(b2.count == 4);
   CHECK(b2.routes[3].id == id);
@@ -814,17 +827,180 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, 0b11, false, dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
-  fading.published(FadingRoutes::Clock::time_point{});
+  fading.published(1);
   const size_t at = o.rec.size();
   o.cycles(2);
   CHECK(o.rec[at] > 0.399f);   // no step on out 1: the removed route still fades there
   CHECK(o.rec.back() == doctest::Approx(0.3f));
-  REQUIRE(fading.expire(FadingRoutes::Clock::time_point{} + FadingRoutes::kHold));
+  REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
   const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b11, false, dropped);
   CHECK(b2.count == 4);
   o.r->setRoutes(5, &b2);
   o.cycles(4);
   CHECK(o.rec.back() == doctest::Approx(0.4f));   // the moved route faded in on out 1
+}
+
+TEST_CASE("route commands (M6): an off route removed from a full bank starts its fade on the unchanged bank (Codex gate 2 #1)") {
+  // Review 6-12 #1 (its probe): Mixer out 1 holds four routes, the last one off (born off). Removing it leaves a bank
+  // equal to the one published (its fading copy is that same off route, last), so PushRoutes publishes nothing; the
+  // fade must still wait on the published bank and end, or the entry holds a place forever and a route added later
+  // never reaches the renderer.
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  RouteFields f;
+  f.source = int(RouteSource::Lfo1);
+  f.dest = RouteDest::Mixer;
+  f.index = 1;
+  uint16_t id = 0;
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");   // born off
+  s.mixer.routes[0].on = true;
+  bridge::RoleSettings st;
+  st.role = Role::Mixer;
+  FadingRoutes fading;
+  int dropped = 0;
+  uint32_t faded = 0;
+  const auto settled = [&](uint32_t seq) { return int32_t(faded - seq) >= 0; };
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, 0b1, false, dropped);
+  REQUIRE(b0.count == 4);
+  REQUIRE(bankOwed(fading, b0, nullptr, 0, false));
+  fading.published(1);   // pushed as sequence 1
+  const Route gone = s.mixer.routes.back();
+  REQUIRE(removeRoute(s, gone.id) == "");
+  fading.retire(gone, bankRoutes(b0));   // as HandleCommand does
+  REQUIRE_FALSE(fading.empty());
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  REQUIRE(sameBank(b1, b0));
+  CHECK_FALSE(bankOwed(fading, b1, &b0, 1, false));   // the same bank: nothing to publish...
+  CHECK_FALSE(fading.expire(settled));                // ...and its fade waits on bank 1, not yet rendered
+  faded = 1;
+  CHECK(fading.expire(settled));                      // bank 1 rendered for a fade: the place frees
+  CHECK(fading.empty());
+  REQUIRE(addRoute(s, f, id, fading.ids()) == "");    // a route added onto the full output and switched on
+  EditArgs e;
+  e.id = id;
+  e.fields.on = true;
+  e.fields.amount = 1.0;
+  REQUIRE(editRoute(s, e) == "");
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  CHECK(bankOwed(fading, b2, &b0, 1, false));         // it reaches the renderer
+  REQUIRE(b2.count == 4);
+  CHECK(std::any_of(b2.routes.begin(), b2.routes.begin() + b2.count, [&](const Route& r) { return r.id == id && r.on; }));
+  CHECK(bankOwed(fading, b0, &b0, 1, true));          // a recall's bank is always published
+}
+
+namespace {
+// M6 (Codex gate 2 #2): the io core as the plug-in drives it: banks through IoCore::publishRoutes, cycles through its
+// io-thread entry (ES-8 out N on channel N - 1, 48 kHz); out 1's samples. A 0-frame cycle drains and renders nothing.
+struct Io
+{
+  std::unique_ptr<bridge::IoCore> io{std::make_unique<bridge::IoCore>()};
+  uint32_t id{0};
+  int64_t sample{10000};
+  std::vector<float> rec;
+  Io()
+  {
+    HardwareMap m;
+    for (int i = 0; i < 8; ++i)
+      m.es8OutChannel[size_t(i)] = i;
+    m.es5Enabled = false;
+    io->prepare(bridge::IoCore::StartParams{48000.0, m, 0});
+    io->publishEpoch(7, 256);
+    id = io->allocate();
+  }
+  void cycle(int frames)
+  {
+    std::vector<std::vector<float>> buf(8, std::vector<float>(size_t(std::max(frames, 1)), 0.f));
+    std::vector<float*> ptrs;
+    for (auto& b : buf)
+      ptrs.push_back(b.data());
+    bridge::CycleInfo c;
+    c.outputSample = sample;
+    c.frames = frames;
+    io->render(c, ptrs.data(), 8);
+    rec.insert(rec.end(), buf[0].begin(), buf[0].begin() + frames);
+    sample += frames;
+  }
+};
+}  // namespace
+
+TEST_CASE("route commands (M6): a removed route leaves once the io thread rendered its fade, however late (Codex gate 2 #2)") {
+  // Out 1 full (four +1 V routes). Remove one: the bank that switches it off is published, then the io thread stalls
+  // past any wall-clock hold, takes it with no frames rendered, and takes the next edit's bank in the same cycle. The
+  // route must stay (fading) until those banks have rendered a whole fade, and leave only then: no step on out 1.
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.mixer.outputs[0] = true;
+  RouteFields f;
+  f.source = int(RouteSource::Lfo1);
+  f.dest = RouteDest::Mixer;
+  f.index = 1;
+  f.on = true;
+  f.amount = 0.0;
+  f.offset = 1.0;
+  uint16_t id = 0;
+  for (int i = 0; i < 4; ++i)
+    REQUIRE(addRoute(s, f, id) == "");
+  bridge::RoleSettings st;
+  st.role = Role::Mixer;
+  st.generation = 7;
+  ModSettings mod;
+  FadingRoutes fading;
+  Io io;
+  RouteBank published;
+  uint32_t publishedSeq = 0;
+  bool have = false;
+  const auto settled = [&](uint32_t seq) { return io.io->routeFadeSettled(io.id, seq); };
+  const auto push = [&] {   // PushRoutes' steps
+    int dropped = 0;
+    const std::vector<Route> carried = have ? bankRoutes(published) : std::vector<Route>{};
+    const RouteBank b = buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), mod, 0b1, false, dropped);
+    CHECK(dropped == 0);
+    if (!bankOwed(fading, b, have ? &published : nullptr, publishedSeq, false))
+      return false;
+    uint32_t seq = 0;
+    REQUIRE(io.io->publishRoutes(io.id, b, &seq) == bridge::RoutePublish::Pushed);
+    published = b;
+    publishedSeq = seq;
+    have = true;
+    fading.published(seq);
+    return true;
+  };
+  REQUIRE(push());
+  for (int i = 0; i < 4; ++i)
+    io.cycle(256);
+  REQUIRE(io.rec.back() == doctest::Approx(0.4f));
+  const Route gone = s.mixer.routes.back();
+  REQUIRE(removeRoute(s, gone.id) == "");
+  fading.retire(gone, bankRoutes(published));
+  REQUIRE(push());
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));   // the io thread stalls longer than a 50 ms hold
+  CHECK_FALSE(fading.expire(settled));
+  io.cycle(0);                                   // it takes the bank and acknowledges it; nothing rendered yet
+  CHECK_FALSE(fading.expire(settled));
+  mod.lfo[0].rateHz = 2.f;                       // another edit before the next render
+  REQUIRE(push());
+  CHECK(std::any_of(published.routes.begin(), published.routes.begin() + published.count,
+                    [&](const Route& r) { return r.id == gone.id && !r.on; }));   // still fading in it
+  io.cycle(0);                                   // both banks taken in one cycle
+  CHECK_FALSE(fading.expire(settled));
+  const size_t at = io.rec.size();
+  io.cycle(256);
+  CHECK_FALSE(fading.expire(settled));           // 256 of the fade's 481 frames
+  io.cycle(256);
+  CHECK(fading.expire(settled));
+  REQUIRE(push());                               // the bank without it
+  CHECK(std::none_of(published.routes.begin(), published.routes.begin() + published.count,
+                     [&](const Route& r) { return r.id == gone.id; }));
+  io.cycle(256);
+  io.cycle(256);
+  CHECK(io.rec[at] > 0.399f);                    // no step: it faded from 4 V to 3 V
+  double worst = 0.0;
+  for (size_t k = at; k < io.rec.size(); ++k)
+    worst = std::max(worst, std::fabs(double(io.rec[k]) - double(io.rec[k - 1])));
+  CHECK(worst < 0.1 / 480 * 1.5);
+  CHECK(io.rec.back() == doctest::Approx(0.3f));
 }
 
 TEST_CASE("route commands (M6): a state load lets the Trigger buttons go; a retried press does not outlive it") {

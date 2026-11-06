@@ -353,16 +353,15 @@ inline std::string removeRoute(InstanceState& s, uint16_t id)
 // M6 (owner decision 5, review B4): a removed route fades out before it leaves the rack. removeRoute takes it out of the
 // state at once (the snapshot, the saved state and the eight-route count never see it again); PushRoutes keeps it in
 // the bank, switched off, so the renderer fades it over 10 ms on the same route key (id, source, destination, index,
-// mode), and drops it kHold after the first bank that carried it was pushed. Codex plan round 1 #7: its id is not handed
+// mode), and drops it once the io thread has rendered the first bank that carried it for a whole fade (Codex gate 2 #2:
+// counted in rendered frames by the io core, Bridge::routeFadeSettled, never in wall-clock time from the push, so a late
+// io thread or a bank following at once cannot cut it). Codex plan round 1 #7: its id is not handed
 // out again meanwhile (addRoute's `reserved`), and it keeps its place in the bank when the role's count is full again:
 // a route the last bank did not carry on the same key (a new one, born off, an undone removal, or, Codex plan round 2
 // #3, one moved onto another output or source) waits for the fade instead. A state load or a role change drops them
 // (clear). Main only.
 struct FadingRoutes
 {
-  using Clock = std::chrono::steady_clock;
-  static constexpr Clock::duration kHold = std::chrono::milliseconds(50);   // the 10 ms fade, an io cycle, margin
-
   // A route a bank carried, removed from the state: it fades.
   void add(Route r)
   {
@@ -370,12 +369,15 @@ struct FadingRoutes
     entries.push_back(Entry{r, std::nullopt});
   }
   // A route removed from the state (removeRoute, a restore): it fades only when the last pushed bank (`published`:
-  // bankRoutes) carried it on the same route key; one no bank carried (deferred, or added and removed between banks)
-  // has nothing to fade and would only take an audible route's place (Codex plan round 3 #2).
+  // bankRoutes) carried it; one no bank carried (deferred, or added and removed between banks) has nothing to fade and
+  // would only take an audible route's place (Codex plan round 3 #2). Matched by id (review 6-12 #2): what fades is the
+  // version that bank carried, which the renderer plays, so a route edited (another key) and removed before the next
+  // bank still fades rather than stepping out.
   void retire(const Route& r, const std::vector<Route>& published)
   {
-    if (std::any_of(published.begin(), published.end(), [&](const Route& p) { return sameKey(p, r); }))
-      add(r);
+    const auto it = std::find_if(published.begin(), published.end(), [&](const Route& p) { return p.id == r.id; });
+    if (it != published.end())
+      add(*it);
   }
   static bool sameKey(const Route& a, const Route& b)
   {
@@ -433,18 +435,21 @@ struct FadingRoutes
       v.push_back(e.route.id);
     return v;
   }
-  // A bank carrying them was pushed at `now`: each route not yet published starts its hold.
-  void published(Clock::time_point now)
+  // The bank of sequence `seq` (Bridge::publishRoutes) carries them: pushed now, or already published and unchanged
+  // (bankOwed). Each route not yet published waits on that bank.
+  void published(uint32_t seq)
   {
     for (Entry& e : entries)
-      if (!e.since)
-        e.since = now;
+      if (!e.seq)
+        e.seq = seq;
   }
-  // Drops the routes held kHold since their first publication; true when any went (republish the bank).
-  bool expire(Clock::time_point now)
+  // Drops the routes whose bank the io thread has rendered for a whole fade (`settled(seq)`: Bridge::routeFadeSettled);
+  // true when any went (republish the bank).
+  template <class Settled>
+  bool expire(Settled settled)
   {
     const size_t before = entries.size();
-    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.since && now - *e.since >= kHold; }),
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.seq && settled(*e.seq); }),
                   entries.end());
     return entries.size() != before;
   }
@@ -455,7 +460,7 @@ private:
   struct Entry
   {
     Route route;
-    std::optional<Clock::time_point> since;
+    std::optional<uint32_t> seq;   // the first bank that carried it (published())
   };
   std::vector<Entry> entries;
 };
@@ -864,6 +869,18 @@ inline bool sameBank(const RouteBank& a, const RouteBank& b)
       return false;
   }
   return true;
+}
+
+// M6 (Codex gate 2 #1, review 6-12 #1): PushRoutes' compare. True: publish `bank` (it differs from the bank last
+// published, `published`, nullptr for none, or serves a recall), then FadingRoutes::published(its sequence) on Pushed.
+// False: it is the published bank (sequence `publishedSeq`), fading routes included, as when the removed route was
+// already off and last in the list; the routes retired since then wait on that bank, or they would never expire.
+inline bool bankOwed(FadingRoutes& fading, const RouteBank& bank, const RouteBank* published, uint32_t publishedSeq, bool recall)
+{
+  if (!published || recall || !sameBank(bank, *published))
+    return true;
+  fading.published(publishedSeq);
+  return false;
 }
 
 // M6: a bank's routes (FadingRoutes::withFading's `published`: what the last pushed bank carried, on which keys).

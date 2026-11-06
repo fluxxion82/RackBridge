@@ -1944,20 +1944,35 @@ MainActor.assumeIsolated {
       if page.name != "Bass" || !page.fineSent.isEmpty { fail("H6: the quick sequence reached the name or Fine") }
     }
   }
-  // 3. A finished type-in never takes the keyboard back (Codex gate H1): Return, then the name field takes the keyboard in
-  //    the same turn; after the queued retries the name field still has it.
-  if open(faces[0], "Attack (stale retry)") {
-    typeToPanel(panel, "61")
-    returnToPanel(panel)
-    if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
-      panel.makeFirstResponder(name)
-      spin(0.3)
-      if (panel.firstResponder as? NSTextView)?.delegate as AnyObject? !== name {
-        fail("H6: after Return the finished type-in took the keyboard back from the name field (\(responder()))")
-      }
+  // 3. A finished type-in never takes the keyboard back (Codex gate H1, confirmation H2): a type-in field put in the window,
+  //    finished (Return) and the name field given the keyboard, all before the main queue runs the opening's queued
+  //    retry; once it has run, the name field still has the keyboard. (Before 356c8d0 the retry took it back.)
+  if let name = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Name" }) {
+    let model = KnobTypeInModel()
+    model.value = 10
+    model.format = .milliseconds
+    var ended = 0
+    model.onEnd = { ended += 1 }
+    let field = KnobTypeInNSTextField(frame: NSRect(x: 150, y: 190, width: 60, height: 19))
+    field.model = model
+    field.delegate = field
+    model.field = field
+    field.stringValue = model.text
+    root.addSubview(field)   // takes the keyboard and queues its retry: the main queue does not run before the checks
+    if let editor = field.currentEditor() as? NSTextView {
+      _ = field.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    } else {
+      fail("H6: a type-in put in the window did not take the keyboard")
     }
+    panel.makeFirstResponder(name)
+    spin(0.3)   // the queued retry runs here
+    if ended != 1 { fail("H6: Return ended the type-in \(ended) times, not once") }
+    if (panel.firstResponder as? NSTextView)?.delegate as AnyObject? !== name {
+      fail("H6: the finished type-in's queued retry took the keyboard back from the name field (\(responder()))")
+    }
+    field.removeFromSuperview()
     panel.makeFirstResponder(nil)
-    spin(0.2)
+    spin(0.1)
   }
   // 4. Escape down and up through the editor's key monitor: cancels, both phases taken (never Live's), nothing sent.
   a.sent = []

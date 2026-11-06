@@ -54,7 +54,7 @@ final class CommandTests: XCTestCase {
   }
 
   /// M4: the route, Mixer, inputs and trim commands as `RackBridge::HandleCommand` (route_commands.h) reads them.
-  func testM4Payloads() {
+  func testM4Payloads() throws {
     XCTAssertEqual(text(.addRoute(RouteFields(source: 2, dest: "pitch", index: 0))),
                    #"{"cmd":"addRoute","dest":"pitch","index":0,"schema":1,"source":2}"#)
     XCTAssertEqual(text(.addRoute(RouteFields(source: 1, dest: "pitch", index: 1, mode: "raw", quantize: false, on: false,
@@ -83,6 +83,33 @@ final class CommandTests: XCTestCase {
     XCTAssertFalse(EditorCommand.requestInputs.restartsAudio)
     XCTAssertEqual(EditorCommand.requestInputs.busyText, "Restarting audio…")
     XCTAssertTrue(RouteFields().isEmpty)
+    // M6: the Trigger button, pressed and released.
+    XCTAssertEqual(text(.triggerEnvelope(index: 1, on: true)), #"{"cmd":"triggerEnvelope","index":1,"on":true,"schema":1}"#)
+    XCTAssertEqual(text(.triggerEnvelope(index: 2, on: false)), #"{"cmd":"triggerEnvelope","index":2,"on":false,"schema":1}"#)
+    XCTAssertFalse(EditorCommand.triggerEnvelope(index: 1, on: true).restartsAudio)
+    // M6 (fable round 1 #3): undo and redo restore the role's modulation state as a whole.
+    var m = ModulatorSettings()
+    m.lfo[1].shape = "square"
+    let r = RouteSettings(id: 4, source: "lfo2", dest: "aux", index: 1, on: false, amount: 0.5, offset: 1)
+    let o = EditorCommand.restoreModulation(ModulationState(mod: m, routes: [r]), serial: 12).object
+    XCTAssertEqual(o["cmd"] as? String, "restoreModulation")
+    XCTAssertEqual(o["serial"] as? Int, 12, "the snapshot that acknowledges it carries it back")
+    let generators = try XCTUnwrap(o["generators"] as? [[String: Any]])
+    XCTAssertEqual(generators.count, 4, "LFO 1, LFO 2, Env 1, Env 2, every field")
+    XCTAssertEqual(generators[1]["kind"] as? String, "lfo")
+    XCTAssertEqual(generators[1]["index"] as? Int, 2)
+    XCTAssertEqual(generators[1]["shape"] as? String, "square")
+    XCTAssertEqual(generators[2]["kind"] as? String, "env")
+    XCTAssertEqual(generators[2]["attackMs"] as? Double, 10)
+    XCTAssertEqual(generators[2]["trigger"] as? String, "loop")
+    let routes = try XCTUnwrap(o["routes"] as? [[String: Any]])
+    XCTAssertEqual(routes.count, 1)
+    XCTAssertEqual(routes[0]["id"] as? Int, 4)
+    XCTAssertEqual(routes[0]["source"] as? Int, 6)
+    XCTAssertEqual(routes[0]["dest"] as? String, "aux")
+    XCTAssertEqual(routes[0]["on"] as? Bool, false)
+    XCTAssertEqual(routes[0]["offset"] as? Double, 1)
+    XCTAssertFalse(EditorCommand.restoreModulation(ModulationState(mod: m, routes: []), serial: 1).restartsAudio)
     // M5: setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
     XCTAssertEqual(text(.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square", rateHz: 2.5, resetOnNote: true))),
                    #"{"cmd":"setModulator","index":2,"kind":"lfo","rateHz":2.5,"resetOnNote":true,"schema":1,"shape":"square"}"#)

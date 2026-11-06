@@ -63,6 +63,13 @@ enum EditorCommand: Equatable {
   case closeInputTrim
   /// M5: one LFO or envelope of the active role (`index` 1...2); only the fields that change.
   case setModulator(kind: ModulatorKind, index: Int, ModulatorFields)
+  /// M6: an envelope's Trigger button (`index` 1...2), momentary: on while pressed (a Gate envelope's every voice and an
+  /// Input envelope read high), off on release. The plug-in refuses a press on a Loop or Grid envelope, never a release.
+  case triggerEnvelope(index: Int, on: Bool)
+  /// M6 (fable round 1 #3): the editor's undo and redo: the active role's generators and routes as a whole
+  /// (`EditHistory`), every field; the plug-in matches the routes by id. `serial` correlates it with the snapshot that
+  /// acknowledges it (`Snapshot.restoreSerial`, Codex plan round 3 #1): that snapshot's state is what was applied.
+  case restoreModulation(ModulationState, serial: Int)
 
   var name: String {
     switch self {
@@ -98,6 +105,8 @@ enum EditorCommand: Equatable {
     case .cancelInputTrim: return "cancelInputTrim"
     case .closeInputTrim: return "closeInputTrim"
     case .setModulator: return "setModulator"
+    case .triggerEnvelope: return "triggerEnvelope"
+    case .restoreModulation: return "restoreModulation"
     }
   }
 
@@ -113,7 +122,7 @@ enum EditorCommand: Equatable {
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
          .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim,
-         .setModulator: return false
+         .setModulator, .triggerEnvelope, .restoreModulation: return false
     }
   }
 
@@ -130,7 +139,8 @@ enum EditorCommand: Equatable {
     case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
-         .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim, .setModulator: return ""
+         .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim, .setModulator,
+         .triggerEnvelope, .restoreModulation: return ""
     }
   }
 
@@ -203,6 +213,13 @@ enum EditorCommand: Equatable {
       o["kind"] = kind.rawValue
       o["index"] = index
       f.write(into: &o)
+    case .triggerEnvelope(let index, let on):
+      o["index"] = index
+      o["on"] = on
+    case .restoreModulation(let m, let serial):
+      o["serial"] = serial
+      o["generators"] = m.generatorObjects
+      o["routes"] = m.routeObjects
     }
     return o
   }

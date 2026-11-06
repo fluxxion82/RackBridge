@@ -30,6 +30,7 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <chrono>
 #include <vector>
 
 using namespace Steinberg;
@@ -668,21 +669,25 @@ int main(int argc, char** argv) {
     resize(view, 600, 560);
     std::atomic<bool> stop{false};
     std::atomic<int> torn{0}, saves{0};
+    std::atomic<int> failedSaves{0};
     std::thread saver([&] {
       while (!stop.load()) {
         Stream s;
-        if (component->getState(&s) != kResultOk) continue;
+        if (component->getState(&s) != kResultOk) { ++failedSaves; continue; }
         const auto wh = sizeIn(s);
         if (wh.second != wh.first - 40) ++torn;
         ++saves;
       }
     });
-    for (int i = 0; i < 20000 || saves.load() < 200; ++i)
+    // At least 20000 resizes and 200 saves, but never past 10 s (a getState that keeps failing would never count a save).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; (i < 20000 || saves.load() < 200) && std::chrono::steady_clock::now() < deadline; ++i)
       resize(view, 460 + i % 1000, 420 + i % 1000);
     stop.store(true);
     saver.join();
     if (torn.load() != 0) std::fprintf(stderr, "%d of %d saves paired sizes that were never set\n", torn.load(), saves.load());
     CHECK_HOST(torn.load() == 0);
+    CHECK_HOST(failedSaves.load() == 0 && saves.load() >= 200);
 
     resize(view, 600, 560);
     freshView->release();

@@ -2507,8 +2507,10 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // Fix H3: the set's editor size (the default for a state saved without one); only with an accepted payload.
     mEditorSize.store(plugin::routes::packEditorSize(loadedSize.value_or(plugin::routes::EditorSize{PLUG_WIDTH, PLUG_HEIGHT})));
   }
-  if (accepted && [NSThread isMainThread])
-    ApplyEditorSize();   // the VST3's setState: before the host's getSize on the next attach
+  // The VST3's setState: in iPlug2's size before the host's getSize on the next attach. Not while an editor is open (review
+  // m1): its window keeps its size, and getSize keeps reporting it; CloseEditor applies the loaded size for the next open.
+  if (accepted && [NSThread isMainThread] && !mEditorOpen.load())
+    ApplyEditorSize();
   if (!accepted)
   {
     // The parameters alone were loaded (the instance state refused, or of an unknown version): still a state load,
@@ -2614,6 +2616,7 @@ void RackBridge::CloseEditor()
   EndTrim("", true);   // M4: nothing would show the trim run either
   CocoaEditorDelegate::CloseWindow();      // forgets mViewController
   mEditorOpen.store(false);
+  ApplyEditorSize();   // fix H3: a size loaded while the editor was open is the next open's (and the next getSize's)
   // Dropped before the release, as the off-main dispose does: a controller something else still holds sends
   // nothing to this plug-in once it is closed (or freed).
   [controller dropEditorDelegate];

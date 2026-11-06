@@ -126,6 +126,114 @@ struct ScrollTravel: Equatable {
   mutating func reset() { carry = 0 }
 }
 
+/// M6 fix A (Codex gate 1 #2): one drag of a knob. A modifier pressed or released mid-drag (Shift or ⌘: fine) changes
+/// the speed from where the drag is: each change starts a new stretch from the value reached, so the value never
+/// jumps (applying the new speed to the whole translation would). `dy` is the drag's translation upwards since
+/// mouse-down.
+struct KnobDrag: Equatable {
+  /// The value the current stretch started from.
+  private(set) var start: Double
+  /// The value the drag has reached (what the view holds and sends).
+  private(set) var value: Double
+  /// The translation the current stretch started at, and the last one seen.
+  private var origin = 0.0
+  private var lastDy = 0.0
+  private var fine: Bool?
+
+  init(from v: Double) {
+    start = v
+    value = v
+  }
+
+  mutating func moved(dy: Double, fine f: Bool, scale: KnobScale) -> Double {
+    if let was = fine, was != f {
+      start = value
+      origin = lastDy
+    }
+    fine = f
+    lastDy = dy
+    value = scale.dragged(from: start, dy: dy - origin, fine: f)
+    return value
+  }
+}
+
+/// M6 fix A (review 1-5 #3, #8): which scroll-wheel events over a knob turn it. The knob's monitor lives while the
+/// pointer is over the knob, and AppKit also reports hovering when the page scrolls a knob under a still pointer, so:
+/// a trackpad (or Magic Mouse) gesture is the knob's only if it began (or may begin) over the knob; one that began
+/// elsewhere, and its coasting, pass to the page. The coasting of a gesture the knob took is swallowed: it neither
+/// turns the knob nor scrolls the page. A mouse wheel (no phases) is the knob's once the pointer has moved since the
+/// page last took a notch, or the wheel has rested `settle` since; until then the page keeps scrolling. A knob that is
+/// not hovered by the pointer's own move (`init()`) takes the first notch.
+struct KnobWheel {
+  enum Phase: Equatable { case none, mayBegin, began, changed, ended }
+  enum Verdict: Equatable { case turn, swallow, pass }
+
+  struct Event {
+    var phase: Phase = .none
+    /// A coasting event after the fingers lifted.
+    var momentum = false
+    /// The pointer, in screen points.
+    var location: CGPoint
+    /// Seconds (an event's timestamp).
+    var time: TimeInterval
+  }
+
+  /// How long a mouse wheel rests after a notch the page took before a still pointer's knob takes the wheel.
+  static let settle: TimeInterval = 0.3
+  /// How far the pointer moves (points) before it counts as moved.
+  static let moved: CGFloat = 1
+
+  /// A phased gesture: it began over the knob (true) or elsewhere (false, nil).
+  private var gesture: Bool?
+  private var armed = false
+  /// The last notch the page kept: where the pointer was, and when.
+  private var passed: (location: CGPoint, time: TimeInterval)?
+
+  init() {}
+
+  /// Hovering began with the pointer at `location` at `time`: it may have moved there, or the page may have scrolled the
+  /// knob under it; as if the page had just taken a notch there.
+  init(hoverAt location: CGPoint, time: TimeInterval) {
+    passed = (location, time)
+  }
+
+  mutating func take(_ e: Event) -> Verdict {
+    if e.momentum { return gesture == true ? .swallow : .pass }
+    switch e.phase {
+    case .mayBegin:
+      gesture = true
+      return .swallow
+    case .began:
+      gesture = true
+      return .turn
+    case .changed:
+      return gesture == true ? .turn : .pass
+    case .ended:
+      return gesture == true ? .swallow : .pass   // kept for the coasting that follows
+    case .none:
+      gesture = nil
+      if armed { return .turn }
+      if let p = passed, e.time - p.time < KnobWheel.settle,
+         hypot(e.location.x - p.location.x, e.location.y - p.location.y) <= KnobWheel.moved {
+        passed = (p.location, e.time)
+        return .pass
+      }
+      armed = true
+      return .turn
+    }
+  }
+
+  /// An event's travel in wheel lines, upwards as the hand moves (the fingers, or the wheel's top, away from the user),
+  /// whether or not natural scrolling inverts it (`inverted`: `NSEvent.isDirectionInvertedFromDevice`). A mouse's Shift
+  /// makes its notches horizontal (deltaY 0): they count too; a trackpad's sideways swipe does not. A trackpad's points
+  /// are tenths of a line.
+  static func lines(deltaX: CGFloat, deltaY: CGFloat, precise: Bool, inverted: Bool) -> Double {
+    let raw = deltaY != 0 || precise ? deltaY : deltaX
+    let hand = Double(inverted ? -raw : raw)
+    return precise ? hand / 10 : hand
+  }
+}
+
 /// M6: a knob drag's edits at most every `interval` (about 30 Hz), the last one always sent on release (review A1). The
 /// view feeds every value the drag reaches; `tick` sends a value held back once the interval has passed (the drag paused).
 struct EditCoalescer {

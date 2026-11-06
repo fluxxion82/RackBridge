@@ -33,12 +33,27 @@ struct NumericFormat {
     return (v * scale).rounded() / scale
   }
 
-  /// Envelope times, in ms: "0.50 ms", "45.0 ms", "450 ms", "1.20 s", "30.0 s"; typed "450", "450 ms", "1.2 s".
+  /// `r` (already at three significant digits) with the decimals its three digits need, trailing zeros past `minimum`
+  /// dropped: with 2, 0.512 is "0.512", 0.51 is "0.51", 0.5 is "0.50" (fix A, Codex gate 1 #4: the readout shows what a
+  /// log knob sends).
+  static func digits(_ r: Double, minimum: Int) -> String {
+    let needed = r == 0 || !r.isFinite ? 0 : max(0, 2 - Int(floor(log10(abs(r)))))
+    var s = String(format: "%.*f", max(minimum, needed), r)
+    var extra = max(0, needed - minimum)
+    while extra > 0, s.hasSuffix("0") {
+      s.removeLast()
+      extra -= 1
+    }
+    return s
+  }
+
+  /// Envelope times, in ms: "0.50 ms", "0.512 ms", "45.0 ms", "450 ms", "1.20 s", "30.0 s"; typed "450", "450 ms",
+  /// "1.2 s".
   static let milliseconds = NumericFormat(units: [Unit(symbol: "ms", factor: 1), Unit(symbol: "s", factor: 1000)],
                                           text: { v in
     let r = significant(v)
     switch r {
-    case ..<10: return String(format: "%.2f ms", r)
+    case ..<10: return digits(r, minimum: 2) + " ms"
     case ..<100: return String(format: "%.1f ms", r)
     case ..<1000: return String(format: "%.0f ms", r)
     case ..<10_000: return String(format: "%.2f s", r / 1000)
@@ -46,12 +61,12 @@ struct NumericFormat {
     }
   })
 
-  /// LFO rates: "0.015 Hz", "0.25 Hz", "5.00 Hz", "12.5 Hz", "100 Hz"; typed "5", "5 Hz".
+  /// LFO rates: "0.015 Hz", "0.0123 Hz", "0.125 Hz", "5.00 Hz", "12.5 Hz", "100 Hz"; typed "5", "5 Hz".
   static let hertz = NumericFormat(units: [Unit(symbol: "hz", factor: 1)], text: { v in
     let r = significant(v)
     switch r {
-    case ..<0.1: return String(format: "%.3f Hz", r)
-    case ..<10: return String(format: "%.2f Hz", r)
+    case ..<0.1: return digits(r, minimum: 3) + " Hz"
+    case ..<10: return digits(r, minimum: 2) + " Hz"
     case ..<100: return String(format: "%.1f Hz", r)
     default: return String(format: "%.0f Hz", r)
     }

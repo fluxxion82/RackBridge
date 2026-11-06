@@ -83,6 +83,70 @@ final class KnobTests: XCTestCase {
     XCTAssertEqual(u.scroll(70, lines: 3, fine: false, scale: s), 73, "a whole step moves at once")
   }
 
+  /// Codex gate 1 #2: Shift (or ⌘) pressed or released during a drag changes the speed from there on; the value
+  /// never jumps (each modifier change starts a new stretch of the drag from the value it reached).
+  func testFineModeChangedMidDragKeepsTheValue() {
+    let s = KnobScale.sustain()
+    var d = KnobDrag(from: 50)
+    XCTAssertEqual(d.moved(dy: 20, fine: false, scale: s), 60)
+    XCTAssertEqual(d.moved(dy: 21, fine: true, scale: s), 60, "Shift pressed: one more point is a tenth of a step")
+    XCTAssertEqual(d.moved(dy: 31, fine: true, scale: s), 61, "ten fine points: one step")
+    XCTAssertEqual(d.moved(dy: 33, fine: false, scale: s), 62, "Shift released: two points are a step")
+    XCTAssertEqual(d.moved(dy: 43, fine: false, scale: s), 67)
+    XCTAssertEqual(d.moved(dy: 3, fine: false, scale: s), 47, "back down at the normal speed")
+    XCTAssertEqual(d.value, 47)
+    var f = KnobDrag(from: 50)
+    XCTAssertEqual(f.moved(dy: 10, fine: true, scale: s), 51, "a drag that starts fine")
+    XCTAssertEqual(f.moved(dy: 20, fine: false, scale: s), 56)
+    let t = KnobScale.envTime(default: 10)
+    var g = KnobDrag(from: 100)
+    let a = g.moved(dy: 40, fine: false, scale: t)
+    XCTAssertEqual(g.moved(dy: 40, fine: true, scale: t), a, "no movement: no change when the modifier goes down")
+  }
+
+  /// Review 1-5 #3: a knob takes a trackpad gesture only if it began over the knob, and a mouse wheel only once the
+  /// pointer has moved since the page last scrolled or the wheel has rested for `settle`; the page keeps the rest.
+  func testWheelTakesOnlyGesturesThatBeganOverTheKnob() {
+    let p = CGPoint(x: 100, y: 100)
+    func ev(_ phase: KnobWheel.Phase, momentum: Bool = false, at q: CGPoint = p, _ t: TimeInterval) -> KnobWheel.Event {
+      KnobWheel.Event(phase: phase, momentum: momentum, location: q, time: t)
+    }
+    // The page scrolled the knob under a still pointer mid-gesture: the rest of the gesture and its coasting pass on.
+    var w = KnobWheel(hoverAt: p, time: 10)
+    XCTAssertEqual(w.take(ev(.changed, 10.01)), .pass)
+    XCTAssertEqual(w.take(ev(.ended, 10.02)), .pass)
+    XCTAssertEqual(w.take(ev(.began, momentum: true, 10.03)), .pass)
+    XCTAssertEqual(w.take(ev(.changed, momentum: true, 10.04)), .pass)
+    // A gesture that begins over the knob turns it; its coasting is swallowed (neither turns nor scrolls the page).
+    XCTAssertEqual(w.take(ev(.mayBegin, 11)), .swallow)
+    XCTAssertEqual(w.take(ev(.began, 11.01)), .turn)
+    XCTAssertEqual(w.take(ev(.changed, 11.02)), .turn)
+    XCTAssertEqual(w.take(ev(.ended, 11.03)), .swallow)
+    XCTAssertEqual(w.take(ev(.changed, momentum: true, 11.04)), .swallow)
+    // A mouse wheel under a still pointer: the page keeps the notches until the wheel rests.
+    var m = KnobWheel(hoverAt: p, time: 20)
+    XCTAssertEqual(m.take(ev(.none, 20.1)), .pass)
+    XCTAssertEqual(m.take(ev(.none, 20.35)), .pass, "0.25 s after the last notch: still the page's")
+    XCTAssertEqual(m.take(ev(.none, 20.7)), .turn, "rested 0.35 s: the knob's")
+    XCTAssertEqual(m.take(ev(.none, 20.75)), .turn, "and stays the knob's while hovered")
+    // The pointer moved onto the knob (or within it) since the last notch the page took: the knob's at once.
+    var n = KnobWheel(hoverAt: CGPoint(x: 90, y: 100), time: 30)
+    XCTAssertEqual(n.take(ev(.none, 30.05)), .turn)
+    // Not hovered by the pointer's own move (a knob mounted under it): the first notch is the knob's.
+    var fresh = KnobWheel()
+    XCTAssertEqual(fresh.take(ev(.none, 40)), .turn)
+  }
+
+  /// Review 1-5 #8: the wheel follows the hand (fingers or the wheel's top moving away: up), natural scrolling or not;
+  /// Shift turns a mouse's notches horizontal, which still turn the knob (finely); a trackpad's points are tenths.
+  func testWheelLinesFollowTheHand() {
+    XCTAssertEqual(KnobWheel.lines(deltaX: 0, deltaY: 1, precise: false, inverted: false), 1)
+    XCTAssertEqual(KnobWheel.lines(deltaX: 0, deltaY: -1, precise: false, inverted: true), 1, "natural scrolling")
+    XCTAssertEqual(KnobWheel.lines(deltaX: 1, deltaY: 0, precise: false, inverted: false), 1, "Shift-wheel on a mouse")
+    XCTAssertEqual(KnobWheel.lines(deltaX: 20, deltaY: 0, precise: true, inverted: false), 0, "a trackpad's sideways swipe")
+    XCTAssertEqual(KnobWheel.lines(deltaX: 0, deltaY: -15, precise: true, inverted: true), 1.5)
+  }
+
   func testCoalescerSendsAtMostThirtyTimesASecondAndAlwaysTheLast() {
     var c = EditCoalescer()
     let t0 = Date(timeIntervalSince1970: 1000)

@@ -44,6 +44,22 @@ final class NumericFormatTests: XCTestCase {
     XCTAssertEqual(v.parse("2.5"), 2.5)
   }
 
+  /// Codex gate 1 #4, review 1-5 #9: a time or a rate reads at the three significant digits the log knob sends,
+  /// never fewer decimals than its range's padding.
+  func testTimesAndRatesShowThreeSignificantDigits() {
+    let ms = NumericFormat.milliseconds
+    XCTAssertEqual(ms.text(0.512), "0.512 ms")
+    XCTAssertEqual(ms.text(0.51), "0.51 ms", "padding kept, no trailing zero added")
+    XCTAssertEqual(ms.text(0.5), "0.50 ms")
+    XCTAssertEqual(ms.text(0.9996), "1.00 ms")
+    let hz = NumericFormat.hertz
+    XCTAssertEqual(hz.text(0.125), "0.125 Hz")
+    XCTAssertEqual(hz.text(0.0123), "0.0123 Hz")
+    XCTAssertEqual(hz.text(0.01), "0.010 Hz")
+    XCTAssertEqual(hz.text(0.0999), "0.0999 Hz")
+    XCTAssertEqual(hz.text(1.25), "1.25 Hz")
+  }
+
   func testCurveReadsLogLinExp() {
     let f = NumericFormat.curve
     XCTAssertEqual(f.text(0), "lin")

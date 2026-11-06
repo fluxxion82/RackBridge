@@ -62,6 +62,9 @@ struct EditHistory: Equatable {
     let key: String?
     /// The gesture the edit came from (`EditorCore.beginGesture`: one knob drag); nil for a discrete edit.
     var gesture: Int?
+    /// Fix H4: a snapshot arrived since the entry's last edit went out (`settle`), so the current state includes it; an
+    /// entry whose edit is still in flight is never taken for a no-op.
+    var settled = false
   }
 
   static let limit = 100
@@ -75,26 +78,44 @@ struct EditHistory: Equatable {
   /// An edit went out from state `before`.
   mutating func record(before: ModulationState, key: String?, gesture: Int?) {
     undone.removeAll()
-    if let key, let gesture, let last = done.last, last.key == key, last.gesture == gesture { return }   // the drag goes on
+    if let key, let gesture, let last = done.last, last.key == key, last.gesture == gesture {   // the drag goes on
+      done[done.count - 1].settled = false
+      return
+    }
     done.append(Entry(before: before, after: nil, key: key, gesture: gesture))
     if done.count > EditHistory.limit { done.removeFirst(done.count - EditHistory.limit) }
   }
 
-  /// ⌘Z with the state now `current`: the state to restore (nil: nothing to undo).
-  mutating func undo(current: ModulationState) -> ModulationState? {
-    guard var e = done.popLast() else { return nil }
-    e.after = current
-    undone.append(e)
-    return e.before
+  /// A snapshot arrived: every recorded edit has reached the state the editor reads (fix H4).
+  mutating func settle() {
+    for i in done.indices where !done[i].settled { done[i].settled = true }
   }
 
-  /// ⇧⌘Z with the state now `current`: the state the undo replaced (nil: nothing to redo).
+  /// ⌘Z with the state now `current`: the state to restore (nil: nothing to undo). Fix H4 (the Live checklist, E14
+  /// step 3): a settled entry whose state before equals `current` would change nothing (a drag that came back to where
+  /// it started); it is dropped and the next one tried, so ⌘Z never seems to do nothing while a real step is left. An
+  /// all-no-op stack is drained and nil returned.
+  mutating func undo(current: ModulationState) -> ModulationState? {
+    while var e = done.popLast() {
+      if e.settled && e.before == current { continue }
+      e.after = current
+      undone.append(e)
+      return e.before
+    }
+    return nil
+  }
+
+  /// ⇧⌘Z with the state now `current`: the state the undo replaced (nil: nothing to redo). Fix H4: entries that would
+  /// change nothing are dropped, as for undo.
   mutating func redo(current: ModulationState) -> ModulationState? {
-    guard var e = undone.popLast(), let after = e.after else { return nil }
-    e.before = current
-    e.gesture = nil   // never coalesces with the next edit
-    done.append(e)
-    return after
+    while var e = undone.popLast() {
+      guard let after = e.after, after != current else { continue }
+      e.before = current
+      e.gesture = nil   // never coalesces with the next edit
+      done.append(e)
+      return after
+    }
+    return nil
   }
 
   mutating func clear() {

@@ -221,6 +221,96 @@ final class EditorCoreUndoTests: XCTestCase {
     XCTAssertTrue(c.historyTakesKeys, "everything undone: one ⌘Z too many beeps, Live's set stays as it is")
   }
 
+  /// Fix H4 (E14 step 3): a drag that came back to its start leaves an entry that undo skips; with only such entries
+  /// left the stacks drain (nothing sent) and the keys are the host's again. Re-picking the current shape sends nothing
+  /// and records nothing.
+  func testUndoSkipsAndDrainsStepsThatChangeNothing() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(shape: s.instance.voice.mod.lfo[0].shape), now: t0).isEmpty)
+    XCTAssertFalse(c.historyTakesKeys, "the current shape again: nothing to undo")
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    let edited = ModulationState(s)
+    let start = s.instance.voice.mod.env[0].attackMs
+    c.beginGesture()   // a drag out and back to where it started
+    _ = c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: start + 40), now: t0.addingTimeInterval(0.2))
+    s.instance.voice.mod.env[0].attackMs = start + 40
+    receive(&c, s, at: 0.3)
+    _ = c.setModulator(kind: .env, index: 1, ModulatorFields(attackMs: start), now: t0.addingTimeInterval(0.4))
+    s.instance.voice.mod.env[0].attackMs = start
+    receive(&c, s, at: 0.5)
+    c.endGesture()
+    XCTAssertEqual(c.history.done.count, 2, "the drag is recorded (no pruning at gesture end)")
+    XCTAssertEqual(ModulationState(s), edited)
+    let undo = c.undo(now: t0.addingTimeInterval(1))
+    XCTAssertEqual(undo.count, 1, "one ⌘Z skips the drag and undoes the rate")
+    guard case .send(.restoreModulation(let target, _)) = undo.first else { return XCTFail("no restore") }
+    XCTAssertEqual(target.mod.lfo[0].rateHz, 1)
+    XCTAssertFalse(c.history.canUndo)
+    // An all-no-op stack: a drag out and back only.
+    var d = EditorCore()
+    var t = snapshot([])
+    receive(&d, t, at: 0)
+    d.beginGesture()
+    _ = d.setModulator(kind: .lfo, index: 2, ModulatorFields(rateHz: 4), now: t0)
+    t.instance.voice.mod.lfo[1].rateHz = 4
+    receive(&d, t, at: 0.1)
+    _ = d.setModulator(kind: .lfo, index: 2, ModulatorFields(rateHz: 1), now: t0.addingTimeInterval(0.2))
+    t.instance.voice.mod.lfo[1].rateHz = 1
+    receive(&d, t, at: 0.3)
+    d.endGesture()
+    XCTAssertTrue(d.historyTakesKeys)
+    XCTAssertTrue(d.undo(now: t0.addingTimeInterval(1)).isEmpty, "nothing that changes anything: nothing sent")
+    XCTAssertFalse(d.history.canUndo)
+    XCTAssertFalse(d.history.canRedo)
+    XCTAssertFalse(d.historyTakesKeys, "drained: the next ⌘Z is the host's")
+    // The same for redo: an undone step whose state came back by other means.
+    var r = EditorCore()
+    var u = snapshot([])
+    receive(&r, u, at: 0)
+    _ = r.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    u.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&r, u, at: 0.1)
+    XCTAssertEqual(r.undo(now: t0.addingTimeInterval(0.2)).count, 1)
+    u.restoreSerial = 1   // acknowledged; then the rate is set to 3 again by a host automation, not the editor
+    receive(&r, u, at: 0.3)
+    XCTAssertTrue(r.redo(now: t0.addingTimeInterval(0.4)).isEmpty, "redo would change nothing")
+    XCTAssertFalse(r.historyTakesKeys, "drained")
+  }
+
+  /// H4: a refused restore after skipped no-ops puts the stacks back as they were (no-op entries included).
+  func testARefusedRestoreAfterSkippingKeepsTheStacks() {
+    var c = EditorCore()
+    var s = snapshot([])
+    receive(&c, s, at: 0)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 3), now: t0)
+    s.instance.voice.mod.lfo[0].rateHz = 3
+    receive(&c, s, at: 0.1)
+    c.beginGesture()
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(phase: 90), now: t0.addingTimeInterval(0.2))
+    s.instance.voice.mod.lfo[0].phase = 90
+    receive(&c, s, at: 0.3)
+    _ = c.setModulator(kind: .lfo, index: 1, ModulatorFields(phase: 0), now: t0.addingTimeInterval(0.4))
+    s.instance.voice.mod.lfo[0].phase = 0
+    receive(&c, s, at: 0.5)
+    c.endGesture()
+    let before = c.history
+    XCTAssertEqual(before.done.count, 2)
+    XCTAssertEqual(c.undo(now: t0.addingTimeInterval(1)).count, 1)
+    var refused = s
+    refused.restoreSerial = 1
+    refused.commandError = "restoreModulation: Gate trigger is for Voice roles only"
+    receive(&c, refused, at: 1.1)
+    XCTAssertEqual(c.history, before, "both stacks as they were")
+    var loaded = refused   // a state load in between: the scope change clears the history, and that wins
+    loaded.stateLoads = 1
+    receive(&c, loaded, at: 1.2)
+    XCTAssertFalse(c.historyTakesKeys)
+  }
+
   /// Fix E (review 17-18 #8): a restore the plug-in refused (not stale, not a partial apply) undid nothing: its step goes
   /// back, so the next ⌘Z tries it again instead of skipping it. A partial apply keeps the move.
   func testARefusedRestorePutsItsStepBack() {

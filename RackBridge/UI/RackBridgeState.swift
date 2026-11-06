@@ -267,9 +267,11 @@ final class RackBridgeState: ObservableObject {
     var taken = false
     var sent = false
     update { core in
+      // Fix H4: judged on the history the key found: a ⌘Z that only drained no-op entries beeps; the next is the host's.
+      let held = core.historyTakesKeys
       let e = step(&core)
       sent = !e.isEmpty
-      taken = sent || core.historyTakesKeys
+      taken = sent || held || core.historyTakesKeys
       return e
     }
     #if canImport(AppKit)

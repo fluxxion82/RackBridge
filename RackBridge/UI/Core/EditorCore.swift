@@ -551,18 +551,26 @@ struct EditorCore: Equatable {
 
   /// ⌘Z: restores the state before the newest edit (`restoreModulation`); nothing while the editor takes no input (busy,
   /// or a snapshot it could not read: fix E, Codex gate 5 #1; the history is kept) or with nothing to undo.
+  /// Fix H4: entries that would change nothing are skipped; when only such entries were left the stack is kept drained
+  /// (nothing sent), so the next ⌘Z with an empty history is the host's.
   mutating func undo(now: Date) -> [Effect] {
     guard editable, let current = modulationState, history.canUndo else { return [] }
     var h = history
-    guard let target = h.undo(current: current) else { return [] }
+    guard let target = h.undo(current: current) else {
+      history = h
+      return []
+    }
     return restore(target, history: h, now: now)
   }
 
-  /// ⇧⌘Z: restores the state the newest undo replaced.
+  /// ⇧⌘Z: restores the state the newest undo replaced (no-op entries skipped and drained, as for undo).
   mutating func redo(now: Date) -> [Effect] {
     guard editable, let current = modulationState, history.canRedo else { return [] }
     var h = history
-    guard let target = h.redo(current: current) else { return [] }
+    guard let target = h.redo(current: current) else {
+      history = h
+      return []
+    }
     return restore(target, history: h, now: now)
   }
 
@@ -610,6 +618,7 @@ struct EditorCore: Equatable {
       }
       historyScope = scope
     }
+    history.settle()   // fix H4: the edits sent so far are in this snapshot (commands are handled before it is built)
     if let r = restoring, s.restoreSerial == r.serial || now.timeIntervalSince(r.at) > Self.restoreWindow {
       restoring = nil
       // Fix E (review 17-18 #8): the acknowledging snapshot carries the restore's refusal: nothing was undone, so the step

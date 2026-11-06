@@ -53,6 +53,43 @@ final class EditHistoryTests: XCTestCase {
     XCTAssertFalse(h.canUndo)
   }
 
+  /// Fix H4 (E14 step 3): an entry that would change nothing (its state before is the current state) is dropped on the
+  /// way, by undo and by redo; an all-no-op stack drains to empty.
+  func testUndoAndRedoSkipEntriesThatChangeNothing() {
+    var h = EditHistory()
+    h.record(before: state(attack: 10), key: nil, gesture: nil)
+    h.record(before: state(attack: 20), key: nil, gesture: nil)   // the newer: a no-op against the state now (20)
+    var inFlight = h
+    XCTAssertEqual(inFlight.undo(current: state(attack: 20)), state(attack: 20), "unsettled (no snapshot since): not skipped")
+    h.settle()
+    XCTAssertEqual(h.undo(current: state(attack: 20)), state(attack: 10), "one undo restores the older")
+    XCTAssertFalse(h.canUndo)
+    XCTAssertEqual(h.undone.count, 1, "the no-op is gone, not kept for redo")
+    XCTAssertEqual(h.redo(current: state(attack: 10)), state(attack: 20))
+    var all = EditHistory()
+    all.record(before: state(attack: 5), key: nil, gesture: nil)
+    all.record(before: state(attack: 5), key: "env1.attackMs", gesture: 3)
+    all.settle()
+    XCTAssertNil(all.undo(current: state(attack: 5)), "only no-ops: nothing to undo")
+    XCTAssertFalse(all.canUndo)
+    XCTAssertFalse(all.canRedo, "drained, both stacks empty")
+    var redo = EditHistory()
+    redo.record(before: state(attack: 1), key: nil, gesture: nil)
+    redo.record(before: state(attack: 2), key: nil, gesture: nil)
+    redo.settle()
+    XCTAssertEqual(redo.undo(current: state(attack: 3)), state(attack: 2))
+    XCTAssertEqual(redo.undo(current: state(attack: 2)), state(attack: 1))
+    // The state came back to 3 by other means (the undone entries' "after" states are 3 and 2): redo of the newest
+    // undone (after 2) changes something; with the state at 2 it would not, and the next is tried.
+    XCTAssertEqual(redo.redo(current: state(attack: 2)), state(attack: 3), "after 2 == current: skipped; after 3 restored")
+    XCTAssertFalse(redo.canRedo)
+    var noRedo = EditHistory()
+    noRedo.record(before: state(attack: 1), key: nil, gesture: nil)
+    _ = noRedo.undo(current: state(attack: 4))
+    XCTAssertNil(noRedo.redo(current: state(attack: 4)), "the only redo would change nothing")
+    XCTAssertFalse(noRedo.canRedo)
+  }
+
   /// A route added and removed is just a state: undo brings the routes back as they were, ids included; no id to wait
   /// for, no inverse to build.
   func testRoutesComeBackWithTheState() {

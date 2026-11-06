@@ -200,6 +200,15 @@ final class KnobTypeInModel {
   private(set) var ended = false
   /// A key or a click reached the box (a later loss of the keyboard is the user's: it applies and closes).
   var touched = false
+  /// Fix H round 5 (Codex confirmation H4): the opening has happened (its one request for the key window made). It lives
+  /// on the model, so a field that re-enters a window (a re-parent) never asks again.
+  var activated = false
+  /// The window resigned key or a press landed elsewhere in it since the opening: the keyboard is the user's to move.
+  /// Kept across re-entries.
+  var interrupted = false
+  /// The opening's times (wall clock; system uptime, the press recorder's clock).
+  var openedAt = Date.distantPast
+  var openedUptime: TimeInterval = 0
   weak var field: NSTextField?
 
   /// What the field shows when nothing is typed.
@@ -317,19 +326,18 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
   static let grace: TimeInterval = 0.4
   private var keyObserver: NSObjectProtocol?
   private var resignObserver: NSObjectProtocol?
+  private var closeObserver: NSObjectProtocol?
   private var pressMonitor: Any?
+  /// Observers or the press monitor are installed (the layout harness's check).
+  var watching: Bool { pressMonitor != nil || keyObserver != nil || resignObserver != nil || closeObserver != nil }
   /// The opening (moves at each window entry) and every cancellation (moves too): a pending request runs only while its
   /// value holds.
   private var generation = 0
-  private var openedAt = Date.distantPast
-  /// The opening's time on the press recorder's clock (system uptime).
-  private var openedUptime: TimeInterval = 0
-  /// The window resigned key or a press landed elsewhere in it since the opening: the keyboard is the user's to move.
-  private var interrupted = false
 
   deinit {
     if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+    if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     if let pressMonitor { NSEvent.removeMonitor(pressMonitor) }
   }
 
@@ -337,12 +345,15 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
     super.viewDidMoveToWindow()
     generation += 1
     stopWatching()
-    guard let w = window else { return }
-    openedAt = Date()
-    openedUptime = ProcessInfo.processInfo.systemUptime
-    interrupted = false
+    // An ended box asks for nothing and watches nothing, wherever it goes.
+    guard let w = window, let model, !model.ended else { return }
     resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: w, queue: .main) {
       [weak self] _ in MainActor.assumeIsolated { self?.interrupt() }
+    }
+    // A window closed while something still holds it and this field (no detach follows): the close ends the box as the
+    // editor's close does, its typed value applied (Codex confirmation H4).
+    closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) {
+      [weak self] _ in MainActor.assumeIsolated { self?.windowClosing() }
     }
     keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) {
       [weak self] _ in MainActor.assumeIsolated { self?.retake() }
@@ -351,10 +362,26 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
       MainActor.assumeIsolated { self?.pressed(e) }
       return e
     }
-    // The opening: the one request for the key window, and the keyboard.
-    if !w.isKeyWindow { KnobTypeInNSTextField.requestKey(w) }
-    w.makeFirstResponder(self)
-    retakeSoon()   // once more after SwiftUI's own focus pass for this update (the knob's focus going)
+    if !model.activated {
+      // The opening: the one request for the key window in the box's life, and the keyboard.
+      model.activated = true
+      model.openedAt = Date()
+      model.openedUptime = ProcessInfo.processInfo.systemUptime
+      if !w.isKeyWindow { KnobTypeInNSTextField.requestKey(w) }
+      w.makeFirstResponder(self)
+    }
+    // Once more after SwiftUI's own focus pass for this update (the knob's focus going); after a re-entry, the only way
+    // back to the keyboard, under the strict rules (`mayRetake`), never the key window.
+    retakeSoon()
+  }
+
+  /// The field's window is closing: nothing pending runs, the box ends with its typed value applied, nothing watched.
+  private func windowClosing() {
+    generation += 1
+    stopWatching()
+    guard let model, !model.ended else { return }
+    model.finish()
+    abortEditing()   // the field editor goes; its end of editing finds the box ended
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -370,23 +397,25 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
 
   /// Cancels every pending request; nothing takes the keyboard back for this opening any more.
   private func interrupt() {
-    interrupted = true
+    model?.interrupted = true
     generation += 1
   }
 
   private func stopWatching() {
     if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+    if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     if let pressMonitor { NSEvent.removeMonitor(pressMonitor) }
     keyObserver = nil
     resignObserver = nil
+    closeObserver = nil
     pressMonitor = nil
   }
 
   /// Taking the keyboard back is allowed: the window key, the box open, nothing the user did elsewhere since the opening.
   private var mayRetake: Bool {
-    guard let w = window, w.isKeyWindow, let model, !model.ended else { return false }
-    return !interrupted && !PointerDownRecorder.pressOutside(self, since: openedUptime)
+    guard let w = window, w.isKeyWindow, let model, !model.ended, model.activated else { return false }
+    return !model.interrupted && !PointerDownRecorder.pressOutside(self, since: model.openedUptime)
   }
 
   /// The keyboard back to this field (never the key window), when allowed and it is not already being edited here.
@@ -412,7 +441,7 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
   /// after the opening (the box takes the keyboard back, when allowed).
   func controlTextDidEndEditing(_ obj: Notification) {
     guard let model, !model.ended else { return }
-    if !model.touched, Date().timeIntervalSince(openedAt) < KnobTypeInNSTextField.grace, mayRetake {
+    if !model.touched, Date().timeIntervalSince(model.openedAt) < KnobTypeInNSTextField.grace, mayRetake {
       // Where the keyboard went is known only after the resignation (the field editor is still first responder here):
       // decided a main-queue turn later.
       let g = generation

@@ -2131,6 +2131,75 @@ MainActor.assumeIsolated {
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
+  // 9e. Re-parenting (Codex confirmation H4): an ended type-in that re-enters a window asks for nothing; an open one that
+  //     re-enters never asks for the key window again (at most the keyboard, under the retake rules).
+  do {
+    let model = KnobTypeInModel()
+    model.value = 10
+    model.format = .milliseconds
+    let field = KnobTypeInNSTextField(frame: NSRect(x: 150, y: 190, width: 60, height: 19))
+    field.model = model
+    field.delegate = field
+    model.field = field
+    field.stringValue = model.text
+    panel.seemsKey = false
+    let asked = keyRequests
+    root.addSubview(field)   // the opening: one request
+    spin(0.1)
+    field.removeFromSuperview()
+    panel.seemsKey = false   // the user went elsewhere meanwhile
+    root.addSubview(field)   // re-entered while open
+    spin(0.2)
+    if keyRequests != asked + 1 { fail("H6: an open type-in that re-entered its window asked for the key window again (\(keyRequests - asked) requests)") }
+    if field.currentEditor() != nil { fail("H6: an open type-in re-entered a window that is not key and took the keyboard") }
+    model.cancel()           // ended (Escape)
+    field.removeFromSuperview()
+    panel.seemsKey = false
+    root.addSubview(field)   // an ended box re-enters
+    spin(0.2)
+    if keyRequests != asked + 1 { fail("H6: an ended type-in that re-entered its window asked for the key window") }
+    if field.currentEditor() != nil || field.watching { fail("H6: an ended type-in that re-entered its window took the keyboard or watches it") }
+    field.removeFromSuperview()
+    panel.makeFirstResponder(nil)
+    spin(0.1)
+  }
+  // 9f. A window closed while both it and the field are still held (Codex confirmation H4): the box ends with its typed
+  //     value applied, no monitor or observer is left, and nothing asks for the key window.
+  do {
+    var sent: [Double] = []
+    let model = KnobTypeInModel()
+    model.value = 10
+    model.format = .milliseconds
+    model.commit = { sent.append($0) }
+    var ended = 0
+    model.onEnd = { ended += 1 }
+    let field = KnobTypeInNSTextField(frame: NSRect(x: 10, y: 10, width: 60, height: 19))
+    field.model = model
+    field.delegate = field
+    model.field = field
+    field.stringValue = model.text
+    let held = TypeInPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: [.titled, .nonactivatingPanel],
+                           backing: .buffered, defer: false)
+    held.isReleasedWhenClosed = false
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
+    held.contentView = content
+    held.setFrameOrigin(NSPoint(x: screens.maxX + 2400, y: screens.maxY + 2400))
+    held.orderFrontRegardless()
+    content.addSubview(field)   // the opening
+    if let editor = field.currentEditor() as? NSTextView {
+      editor.selectAll(nil)
+      editor.insertText("33", replacementRange: editor.selectedRange())
+    } else {
+      fail("H6: the held window's type-in has no field editor")
+    }
+    let asked = keyRequests
+    held.close()
+    spin(0.2)
+    if sent != [33] || ended != 1 { fail("H6: closing the held window sent \(sent) and ended the box \(ended) times, not [33] once") }
+    if field.watching { fail("H6: closing the held window left the type-in's monitor or observers installed") }
+    if keyRequests != asked { fail("H6: closing the held window asked for the key window") }
+    withExtendedLifetime((held, field)) {}
+  }
   // 10. Another editor's type-in in the same window: not ours (its ⌘Z and Escape are not ours to take).
   doubleClickThroughApp(panel, centre(otherFace))
   if let f = typeIn(), f.isDescendant(of: root2) {

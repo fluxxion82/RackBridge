@@ -23,6 +23,8 @@ struct KnobControl: View {
   var size: CGFloat = 36
   /// Extra help text after the range and the default (what the knob does).
   var help: String = ""
+  /// M6 (design §11, review B3): the readout in red (a route that clipped within the last second).
+  var alert = false
   let send: (Double) -> Void
 
   @EnvironmentObject private var state: RackBridgeState
@@ -46,7 +48,7 @@ struct KnobControl: View {
       Text(title).font(.caption2).foregroundStyle(enabled ? .secondary : .tertiary).fixedSize()
       Button(action: {}) {
         KnobFace(position: scale.position(shown), defaultPosition: scale.position(scale.defaultValue),
-                 bipolar: scale.taper == .bipolar, enabled: enabled, focused: focused)
+                 bipolar: scale.isBipolar, enabled: enabled, focused: focused)
           .frame(width: size, height: size)
           .background(KnobAnchorView(anchor: anchor, onDetach: { stopScrolling() }))
           .contentShape(Circle())
@@ -74,18 +76,18 @@ struct KnobControl: View {
       if typing {
         NumericFieldView(title: title, value: shown, format: format, width: max(size + 24, 56),
                          step: { scale.stepped($0, by: $1) }, autofocus: true,
-                         commit: { discrete(scale.rounded($0)) }, onEnd: { typing = false })
+                         commit: { discrete(scale.typed($0)) }, onEnd: { typing = false })   // round 3: past the ring
           .controlSize(.mini)
       } else {
         Text(format.text(shown))
           .font(.system(size: 11))   // fable round 1 #8: the readout is the feedback while a hand is on the knob (11 pt; .caption is 10 on macOS)
           .monospacedDigit()
-          .foregroundStyle(enabled ? .primary : .tertiary)
+          .foregroundStyle(alert ? AnyShapeStyle(Color.red) : enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
           .fixedSize()
       }
     }
     .frame(width: max(size + 24, 56))   // review 1-5 #7: the type-in's width; a readout's width never moves the knobs beside it
-    .help("\(title): \(format.text(scale.lower)) – \(format.text(scale.upper)), default \(format.text(scale.defaultValue)). Drag, scroll or ↑/↓ (Shift or ⌘: fine); double-click to type; Option-click for the default.\(help.isEmpty ? "" : " " + help)")
+    .help("\(title): \(format.text(scale.lower)) – \(format.text(scale.upper)), default \(format.text(scale.defaultValue))\(scale.typedUpper > scale.upper ? "; type up to \(format.text(scale.typedUpper))" : ""). Drag, scroll or ↑/↓ (Shift or ⌘: fine); double-click to type; Option-click for the default.\(help.isEmpty ? "" : " " + help)")
     .accessibilityElement(children: typing ? .contain : .ignore)   // review 1-5 #10: an open type-in stays reachable
     .accessibilityLabel(title)
     .accessibilityValue(format.text(shown))

@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The Mod section of the Voice and CV pages (M4 design §8): the active role's routes from the ES-8 inputs and (M5) the
-/// role's LFOs and envelopes, Add, and a line on the inputs' state while a route reads one. Everything it shows and
-/// enables comes from `ModSection` (UI/Core).
+/// The Routes section of the Voice and CV pages (M4 design §8; M6 design §8): the active role's routes from the ES-8
+/// inputs and the role's LFOs and envelopes, Add route (a menu of sources, M6) with the count, and a line on the inputs'
+/// state while a route reads one. Everything it shows and enables comes from `ModSection` (UI/Core).
 struct ModSectionView: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -14,11 +14,8 @@ struct ModSectionView: View {
         RouteRowView(row: row, destinations: m.destinations, sources: m.sources, disabledSources: m.disabledSources)
       }
       HStack(spacing: 8) {
-        Button("Add route") {
-          if let f = ModSection.newRoute(snapshot) { state.addRoute(f) }
-        }
-        .controlSize(.small)
-        .disabled(!m.canAdd)
+        AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerOut: nil)
+        Text(m.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         if let c = m.addCaption, !m.rows.isEmpty || c != "no destination" {
           Text(c).font(.caption).foregroundStyle(.secondary)
         }
@@ -27,11 +24,9 @@ struct ModSectionView: View {
         PanelLineView(line: line).font(.caption)
       }
     } header: {
-      Text("Mod")
+      Text(ModSection.title)
     } footer: {
-      Text(snapshot.instance.role == "cv"
-           ? "Each route adds an ES-8 input or a modulator to a slot's level: 1 V in = 10 % of the slot's range x amount, plus the offset; the sum stays within the range."
-           : "Each route adds an ES-8 input or a modulator to a voice's pitch (Calibrated: 1 V in = 12 semitones x amount, through the voice's table; Raw: volts after it), its fine tune (1 V = 100 cents) or its Aux output (volts). Switch a route off for a 10 ms fade.")
+      Text(snapshot.instance.role == "cv" ? ModSection.cvFooter : ModSection.voiceFooter)
         .font(.caption)
         .foregroundStyle(.secondary)
     }
@@ -39,8 +34,34 @@ struct ModSectionView: View {
   }
 }
 
-/// One route: on, source, destination, clip light and remove on the first line; amount, offset and slew on the second;
-/// a pitch route's mode and quantize on a third (both lines fit 420 pt this way). A note says why it adds nothing.
+/// M6 (design §8.1): Add route as a menu of the role's sources, each with its summary ("LFO 1 · Sine 2.00 Hz"). The route
+/// is born pointing at that source, onto the role's first destination (`mixerOut` on the Mixer page), switched off.
+struct AddRouteMenu: View {
+  @EnvironmentObject var state: RackBridgeState
+  let snapshot: Snapshot
+  let enabled: Bool
+  let mixerOut: Int?
+
+  var body: some View {
+    Menu("Add route") {
+      ForEach(ModSection.addSources(snapshot), id: \.choice.id) { c in
+        Button(c.choice.title) {
+          if let n = Int(c.choice.id), let f = ModSection.newRoute(snapshot, source: n, mixerOut: mixerOut) { state.addRoute(f) }
+        }
+        .disabled(!c.enabled)
+      }
+    }
+    .controlSize(.small)
+    .fixedSize()
+    .disabled(!enabled)
+    .help("A new route starts switched off: set its depth, then switch it on")
+  }
+}
+
+/// One route (M6 design §8): on, the source (its summary, and for a modulator an arrow that opens its row), the
+/// destination and remove on the first line; the Depth and Offset knobs in the destination's unit and the slew on the
+/// second (the depth's readout red while the route clipped within the last second); a pitch route's mode and quantize
+/// on a third. A note says why it adds nothing.
 struct RouteRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: RouteRow
@@ -51,13 +72,14 @@ struct RouteRowView: View {
 
   var body: some View {
     let r = row.route
+    let d = row.depth
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 6) {
         Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0)) }))
           .labelsHidden()
           .toggleStyle(.checkbox)
           .accessibilityLabel("Route \(r.id) on")
-          .help("Off: the route's contribution fades out over 10 ms (and in again when switched on).")
+          .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
           ForEach(sources) { c in
             Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id))) } label: {
@@ -66,51 +88,48 @@ struct RouteRowView: View {
             .disabled(disabledSources.contains(Int(c.id) ?? 0))
           }
         } label: {
-          Text(RouteText.shortSource(r.sourceId))
+          Text(row.sourceSummary).lineLimit(1)
         }
-        .fixedSize()
+        .frame(maxWidth: 190, alignment: .leading)
         .help(row.source)
         .accessibilityLabel("Route \(r.id) source")
-        .accessibilityValue(row.source)
+        .accessibilityValue(row.sourceSummary)
+        if let id = row.sourceRow {
+          Button { state.revealModulator(id) } label: { Image(systemName: "arrow.up.forward.circle") }
+            .buttonStyle(.borderless)
+            .help("Show \(RouteText.shortSource(r.sourceId)) in the modulators")
+            .accessibilityLabel("Show \(RouteText.shortSource(r.sourceId))")
+        }
         Image(systemName: "arrow.right").foregroundStyle(.secondary)
         Menu {
-          ForEach(destinations) { d in
-            Button { state.editRoute(id: r.id, RouteFields(dest: d.dest, index: d.index)) } label: {
-              MenuChoiceLabel(title: d.title, marked: d.dest == r.dest && d.index == r.index)
+          ForEach(destinations) { dest in
+            Button { state.editRoute(id: r.id, RouteFields(dest: dest.dest, index: dest.index)) } label: {
+              MenuChoiceLabel(title: dest.title, marked: dest.dest == r.dest && dest.index == r.index)
             }
           }
         } label: {
           Text(row.destination).lineLimit(1)
         }
-        .frame(maxWidth: 170, alignment: .leading)
+        .frame(maxWidth: 150, alignment: .leading)
         .accessibilityLabel("Route \(r.id) destination")
         .accessibilityValue(row.destination)
-        Spacer(minLength: 4)
-        ClipLight(on: row.clip)
         Button { state.removeRoute(id: r.id) } label: { Image(systemName: "minus.circle") }
           .buttonStyle(.borderless)
-          .help("Remove the route (its contribution leaves at once; switch it off first for a fade)")
+          .help("Remove the route: it fades out over 10 ms")
           .accessibilityLabel("Remove route \(r.id)")
       }
-      // Each box with its name above it (M4 fixes: the prompt showed only while a box was empty).
-      HStack(alignment: .lastTextBaseline, spacing: 6) {
-        FieldCaption("Amount") {
-          NumberField(title: "Amount", accessibilityTitle: "Route \(r.id) amount", value: r.amount, width: 52) { state.editRoute(id: r.id, RouteFields(amount: $0)) }
+      HStack(alignment: .top, spacing: 12) {
+        KnobControl(title: "Depth", value: d.depth(amount: r.amount), scale: d.scale, format: d.format,
+                    help: "Amount \(RouteUnit.amountText(r.amount)) of the source's \(Int(d.peak)) V peak.\(row.clip ? " Clipped within the last second." : "")",
+                    alert: row.clip) { state.editRoute(id: r.id, RouteFields(amount: d.amount(depth: $0))) }
+        KnobControl(title: "Offset", value: r.offset, scale: d.offsetScale, format: d.offsetFormat) {
+          state.editRoute(id: r.id, RouteFields(offset: $0))
         }
-        .help("x amount, −2 to +2")
-        Text("x").foregroundStyle(.secondary)
-        FieldCaption("Offset") {
-          NumberField(title: "Offset", accessibilityTitle: "Route \(r.id) offset", value: r.offset, width: 60) { state.editRoute(id: r.id, RouteFields(offset: $0)) }
-        }
-        .help("Offset in \(row.unit.symbol), within ±\(String(format: "%g", row.unit.maxOffset))")
-        Text(row.unit.symbol).foregroundStyle(.secondary)
-        FieldCaption("Slew") {
-          NumberField(title: "Slew", accessibilityTitle: "Route \(r.id) slew", value: r.slewMs, width: 56) { state.editRoute(id: r.id, RouteFields(slewMs: $0)) }
-        }
-        .help("Slew in milliseconds, 0–\(Int(RouteLimits.maxSlewMs)); 0 follows the input at once")
-        Text("ms").foregroundStyle(.secondary)
+        NumericFieldView(title: "Route \(r.id) slew", caption: "Slew", value: r.slewMs, format: .milliseconds, width: 72,
+                         step: { RouteRowView.slewScale.stepped($0, by: $1) },
+                         commit: { state.editRoute(id: r.id, RouteFields(slewMs: $0)) })
+          .help("Slew, 0–\(Int(RouteLimits.maxSlewMs)) ms; 0 follows the source at once")
       }
-      .font(.callout)
       if row.pitch {
         HStack(spacing: 8) {
           Picker("Mode", selection: Binding(get: { r.mode }, set: { state.editRoute(id: r.id, RouteFields(mode: $0)) })) {
@@ -132,6 +151,9 @@ struct RouteRowView: View {
     }
     .padding(.vertical, 2)
   }
+
+  /// The slew field's ↑ / ↓: 0…10 s, 100 ms a step (Shift: 1 s).
+  static let slewScale = KnobScale(0...RouteLimits.maxSlewMs, default: 0, resolution: 1)
 }
 
 /// A route's or an output's clip light: red while it clamped within the last second.
@@ -167,50 +189,6 @@ struct FieldCaption<Content: View>: View {
   }
 }
 
-/// A number typed into a field: Return or leaving the field sends it; anything that is not a number restores the
-/// field (OutputTrimFit.reading). The core sends nothing when the value does not change.
-struct NumberField: View {
-  @EnvironmentObject var state: RackBridgeState
-  let title: String
-  /// What VoiceOver says; the title when nil.
-  var accessibilityTitle: String? = nil
-  let value: Double
-  let width: CGFloat
-  let commit: (Double) -> Void
-  @State private var draft: String?
-  @State private var draftToken: Int?
-  @FocusState private var focused: Bool
-
-  var body: some View {
-    // The committed value's own text is no draft (the field editor writes it back after a refused entry, T37).
-    TextField(title, text: Binding(get: { draft ?? String(format: "%g", value) },
-                                   set: { draft = $0 == String(format: "%g", value) ? nil : $0 }), prompt: Text(title))
-      .labelsHidden()
-      .textFieldStyle(.roundedBorder)
-      .frame(width: width)
-      .multilineTextAlignment(.trailing)
-      .foregroundStyle(draft == nil ? .primary : Color.orange)
-      .focused($focused)
-      .onSubmit { commitDraft() }
-      .onChange(of: focused) { _, f in if !f { commitDraft() } }
-      .onAppear {
-        if draftToken == nil { draftToken = state.pendingDrafts.register { commitDraft() } }
-      }
-      .onDisappear {
-        commitDraft()
-        if let token = draftToken { state.pendingDrafts.unregister(token) }
-        draftToken = nil
-      }
-      .accessibilityLabel(accessibilityTitle ?? title)
-  }
-
-  private func commitDraft() {
-    guard let d = draft else { return }
-    draft = nil
-    if let v = OutputTrimFit.reading(d) { commit(v) }
-  }
-}
-
 /// The Mixer role (M4 design §1, §8): the eight ES-8 outputs, which ones the Mixer claims, and the routes onto each
 /// (four at most). Each claimed output carries the sum of its routes.
 struct MixerView: View {
@@ -223,7 +201,7 @@ struct MixerView: View {
     let sources = ModSection.sources(s)
     let disabledSources = ModSection.disabledSources(s)
     let destinations = RouteText.destinations(s)
-    Form {
+    ModulatorScroll { Form {
       ModulatorsSectionView(snapshot: s, page: "mixer")   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
       Section {
         ForEach(outputs) { o in
@@ -235,11 +213,8 @@ struct MixerView: View {
             Spacer(minLength: 4)
             if o.claimed {
               ClipLight(on: o.clip)
-              Button("Add route") {
-                if let f = ModSection.newRoute(s, mixerOut: o.out) { state.addRoute(f) }
-              }
-              .controlSize(.small)
-              .disabled(!o.canAdd)
+              Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+              AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
             }
           }
           if let c = o.caption { Text(c).font(.caption).foregroundStyle(.secondary) }
@@ -268,7 +243,7 @@ struct MixerView: View {
       }
       .disabled(s.instanceId == 0)
     }
-    .formStyle(.grouped)
+    .formStyle(.grouped) }
     .confirmationDialog("Release Out \(releasing ?? 0)?",
                         isPresented: Binding(get: { releasing != nil }, set: { if !$0 { releasing = nil } })) {
       Button("Release and remove its routes", role: .destructive) {

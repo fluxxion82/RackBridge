@@ -44,7 +44,7 @@ enum ModulatorLimits {
 }
 
 /// The role and instance slot a Modulators row was drawn for. Its edits carry it: a field's typed draft commits when
-/// the field goes (`NumberField`'s onDisappear, or the close flush), which can be after a state load changed the role
+/// the field goes (M6: `NumericFieldView`'s onDisappear, or the close flush), which can be after a state load changed the role
 /// or the slot, and `EditorCore.setModulator` then discards it instead of editing the new role's generator of the same
 /// index (Codex gate D 4). The role is the page's (`ModulatorsSection(_:page:)`), not the snapshot's: a page reads the
 /// live snapshot, and SwiftUI can draw the outgoing page once more with the new snapshot before it removes it (the

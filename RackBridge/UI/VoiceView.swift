@@ -15,7 +15,7 @@ struct VoiceView: View {
     let v = s.instance.voice
     let octave = Int(kParamOctave)
     let bend = Int(kParamBendRange)
-    Form {
+    ModulatorScroll { Form {
       Section("Voices") {
         Picker("Mode", selection: Binding(get: { v.mode }, set: { setVoice(mode: $0) })) {
           ForEach(Choices.voiceModes) { Text($0.title).tag($0.id) }
@@ -119,7 +119,7 @@ struct VoiceView: View {
       ModulatorsSectionView(snapshot: s, page: "voice")   // M5: the LFOs and envelopes, above the routes that read them
       ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs (M5: and the modulators)
     }
-    .formStyle(.grouped)
+    .formStyle(.grouped) }
   }
 
   /// One `setVoice` key; the core sends only what differs from the snapshot.

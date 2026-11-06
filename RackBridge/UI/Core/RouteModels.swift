@@ -386,6 +386,9 @@ struct ModSection: Equatable {
   let countText: String
   /// M6 (review A8): the section's name.
   static let title = "Routes"
+  /// M6 (review D3): the section's one-line footers.
+  static let voiceFooter = "Depth is in the destination's unit: st on Calibrated pitch, V on Raw pitch and Aux, ct on Fine. A new route starts off."
+  static let cvFooter = "Depth is a percent of the slot's range. A new route starts off."
 
   init(_ s: Snapshot) {
     let routes = RouteText.routes(s)

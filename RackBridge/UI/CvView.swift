@@ -6,7 +6,7 @@ struct CvView: View {
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    Form {
+    ModulatorScroll { Form {
       Section {
         ForEach(1...CvSettings.slotCount, id: \.self) { n in
           CvSlotRow(slot: n, snapshot: s)
@@ -28,7 +28,7 @@ struct CvView: View {
       ModulatorsSectionView(snapshot: s, page: "cv")   // M5: the LFOs and envelopes, above the routes that read them
       ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs (M5: and the modulators)
     }
-    .formStyle(.grouped)
+    .formStyle(.grouped) }
   }
 }
 

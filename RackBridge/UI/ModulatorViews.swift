@@ -19,8 +19,8 @@ struct ModulatorsSectionView: View {
     let open = state.disclosure.sectionOpen(routed: m.routed)
     Section {
       if open {
-        ForEach(m.lfos) { LfoRowView(row: $0, expanded: state.disclosure.expanded == $0.id) }
-        ForEach(m.envs) { EnvRowView(row: $0, expanded: state.disclosure.expanded == $0.id) }
+        ForEach(m.lfos) { LfoRowView(row: $0, expanded: state.disclosure.expanded == $0.id).id($0.id) }
+        ForEach(m.envs) { EnvRowView(row: $0, expanded: state.disclosure.expanded == $0.id).id($0.id) }
       } else {
         Button { state.toggleModulatorsSection(routed: m.routed) } label: {
           Text(m.collapsedLine).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -34,6 +34,21 @@ struct ModulatorsSectionView: View {
       if open { Text(m.footer).font(.caption).foregroundStyle(.secondary) }
     }
     .disabled(!m.editable)
+  }
+}
+
+/// M6 (design §8.3): a page whose route rows can ask for their modulator: on `revealSerial` it scrolls to the row that
+/// opened (each row carries its id: "lfo1" … "env2").
+struct ModulatorScroll<Content: View>: View {
+  @EnvironmentObject var state: RackBridgeState
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      content.onChange(of: state.revealSerial) { _, _ in
+        if let id = state.disclosure.expanded { withAnimation { proxy.scrollTo(id, anchor: .top) } }
+      }
+    }
   }
 }
 

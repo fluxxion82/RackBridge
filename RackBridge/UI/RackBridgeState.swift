@@ -19,6 +19,8 @@ final class RackBridgeState: ObservableObject {
   @Published private(set) var params: [Int: Double] = RackBridgeState.defaults
   /// M6 (design §7): which modulator row is open and whether the section is, for this editor's session (not saved).
   @Published private(set) var disclosure = ModulatorDisclosure()
+  /// M6 (design §8.3): counts the route rows' "show the source" clicks; the pages scroll to the opened row on a change.
+  @Published private(set) var revealSerial = 0
 
   /// The rate parameter's display texts (from the plug-in, falling back to `ClockRateNames.fallback`).
   var rateNames = ClockRateNames.fallback
@@ -243,7 +245,10 @@ final class RackBridgeState: ObservableObject {
   /// M6 (design §7): a modulator row's line clicked; the section's title clicked; a route's source asked for (§8.3).
   func toggleModulator(_ id: String) { disclosure.toggle(id) }
   func toggleModulatorsSection(routed: Bool) { disclosure.toggleSection(routed: routed) }
-  func revealModulator(_ id: String) { disclosure.reveal(id) }
+  func revealModulator(_ id: String) {
+    disclosure.reveal(id)
+    revealSerial += 1
+  }
   func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
   func requestInputs() { update { $0.requestInputs(now: now()) } }
   func startInputTrim(input: Int, reference: Int) { update { $0.startInputTrim(input: input, reference: reference, now: now()) } }

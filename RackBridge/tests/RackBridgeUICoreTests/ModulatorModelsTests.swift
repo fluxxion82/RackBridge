@@ -71,6 +71,8 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(m.lfos[1].defaults.rateHz, 0.25)
     XCTAssertEqual(m.envs[0].sustainHelp, "60 % of the peak (6.0 V).")
     XCTAssertEqual(ModulatorChoices.polarities.map(\.title), ["Bipolar ±5 V", "Unipolar 0–10 V"])
+    XCTAssertEqual(ModulatorChoices.polarities.map { ModulatorChoices.polarityLabels[$0.id] }, ["±5 V", "0–10 V"],
+                   "fix E: the menu's label is the range alone, for every polarity")
     var s = snapshot("cv")
     s.instance.cv.mod.env[0].trigger = "grid"
     s.instance.cv.mod.env[0].division = "1/16"

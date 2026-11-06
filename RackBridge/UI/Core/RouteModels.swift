@@ -467,14 +467,19 @@ enum OutputVolts {
     return s.mod.outputVolts[n - 1]
   }
 
-  /// "+2.37 V", or nil.
-  static func text(port: String?, _ s: Snapshot) -> String? { volts(port: port, s).map { CvVolts.text($0) } }
+  /// "+2.37 V", or nil. Fix E (review 17-18 #6): nil while the plug-in refused `signal`'s claim of the port (it reports
+  /// it in `portErrors`): what the port carries then is another instance's output.
+  static func text(port: String?, signal: String? = nil, _ s: Snapshot) -> String? {
+    if let signal, s.portErrors[signal] != nil { return nil }
+    return volts(port: port, s).map { CvVolts.text($0) }
+  }
 
   /// A voice's line under its name: "pitch +0.50 V · aux +3.00 V" (what it has a reading for); nil for neither.
   static func voiceLine(_ voice: Int, _ s: Snapshot) -> String? {
     guard (1...VoiceSettings.maxVoices).contains(voice) else { return nil }
     let slot = s.instance.voice.slots[voice - 1]
-    let parts = [text(port: slot.pitchPort, s).map { "pitch \($0)" }, text(port: slot.auxPort, s).map { "aux \($0)" }]
+    let parts = [text(port: slot.pitchPort, signal: Signal.pitch(voice), s).map { "pitch \($0)" },
+                 text(port: slot.auxPort, signal: Signal.aux(voice), s).map { "aux \($0)" }]
     let line = parts.compactMap { $0 }.joined(separator: " · ")
     return line.isEmpty ? nil : line
   }
@@ -518,7 +523,7 @@ enum MixerModel {
                             clip: s.mod.outputClips.indices.contains(out - 1) && s.mod.outputClips[out - 1],
                             routes: routes,
                             canAdd: s.instanceId != 0 && claimed && error == nil && routes.count < RouteLimits.perMixerOutput,
-                            volts: claimed ? OutputVolts.text(port: port, s) : nil)
+                            volts: claimed && error == nil ? OutputVolts.text(port: port, s) : nil)
     }
   }
 }

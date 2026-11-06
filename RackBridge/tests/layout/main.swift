@@ -977,4 +977,249 @@ MainActor.assumeIsolated {
   panel.orderOut(nil)
 }
 print("the panel's dot after an uncover checked")
+
+// MARK: - Fix E (review 17-18 #1, gate C step 4): no row state lays a page out wider than the window
+
+/// `snap` with its active role's generators changed by `f`.
+func withMod(_ snap: Snapshot, _ f: (inout ModulatorSettings) -> Void) -> Snapshot {
+  var s = snap
+  switch s.instance.role {
+  case "cv": f(&s.instance.cv.mod)
+  case "mixer": f(&s.instance.mixer.mod)
+  default: f(&s.instance.voice.mod)
+  }
+  return s
+}
+
+/// Every state a role page's modulator rows can show: the section closed, open with every row collapsed, each LFO open
+/// in each shape, polarity and timing, each envelope open with each trigger (a Gate one outside a Voice: the note).
+func rowStates(_ base: Snapshot) -> [(name: String, snap: Snapshot, open: String?, sectionOpen: Bool)] {
+  var out: [(String, Snapshot, String?, Bool)] = [("section closed", base, nil, false), ("rows collapsed", base, nil, true)]
+  for n in 0..<2 {
+    for shape in ModulatorChoices.shapes.map(\.id) {
+      for polarity in ModulatorChoices.polarities.map(\.id) {
+        for rate in ModulatorChoices.rateModes.map(\.id) {
+          let s = withMod(base) { m in
+            m.lfo[n].shape = shape
+            m.lfo[n].polarity = polarity
+            m.lfo[n].rateMode = rate
+          }
+          out.append(("LFO \(n + 1) \(shape) \(polarity) \(rate)", s, "lfo\(n + 1)", true))
+        }
+      }
+    }
+    for trigger in ModulatorChoices.triggers.map(\.id) {
+      out.append(("Env \(n + 1) \(trigger)", withMod(base) { $0.env[n].trigger = trigger }, "env\(n + 1)", true))
+    }
+  }
+  return out
+}
+
+/// The views of `host` reaching past its window's width `width` (window points), as one line each.
+@MainActor func pastTheWindow(_ host: NSView, width: CGFloat) -> [String] {
+  descendants(host).compactMap { v in
+    let r = v.convert(v.bounds, to: nil)
+    guard r.width > 0, r.minX < -0.5 || r.maxX > width + 0.5 else { return nil }
+    return "\(String(describing: type(of: v)).prefix(60)) x \(Int(r.minX))…\(Int(r.maxX))"
+  }
+}
+
+MainActor.assumeIsolated {
+  // At 420 pt (the editor's minimum) and 400 pt, no view of the page may reach past the window, whatever row is open. Live
+  // draws text about 6 % wider than this harness (memory note: live-swiftui-layout-debugging), so a page must also fit at
+  // 396 pt (420 / 1.06): every line then keeps at least 6 % of its width free at 420, its text's 6 % included. The whole
+  // editor (header and page) at 420 too.
+  var voiceRaw = load("snapshot-modulators")   // routes of every kind: Raw pitch from an input and from an LFO too
+  voiceRaw.instance.voice.routes[1].mode = "raw"
+  voiceRaw.instance.voice.routes[4].mode = "raw"
+  var cv = load("snapshot-running")
+  cv.instance.role = "cv"
+  cv.instance.cv.routes += [RouteSettings(id: 11, source: "es8.in2", dest: "cvLevel", index: 1, mode: "calibrated",
+                                          quantize: false, on: true, amount: -1.5, offset: -100, slewMs: 2500),
+                            RouteSettings(id: 13, source: "env1", dest: "cvLevel", index: 2, mode: "calibrated",
+                                          quantize: false, on: true, amount: 0.5, offset: 0, slewMs: 0),
+                            RouteSettings(id: 15, source: "lfo2", dest: "cvLevel", index: 3, mode: "raw",
+                                          quantize: false, on: false, amount: 1, offset: 0, slewMs: 0)]
+  var mixer = load("snapshot-running")
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputs = [2, 6, 7]
+  mixer.instance.mixer.routes += [RouteSettings(id: 12, source: "es8.in3", dest: "mixer", index: 6, mode: "calibrated",
+                                                quantize: false, on: true, amount: 2, offset: -10, slewMs: 10000),
+                                  RouteSettings(id: 14, source: "lfo2", dest: "mixer", index: 2, mode: "calibrated",
+                                                quantize: false, on: true, amount: 1, offset: 0, slewMs: 0)]
+  mixer.portErrors["mix7"] = "ES-5 data"
+  var found: [String] = []
+  var states = 0
+  // The Raw routes' page differs from the dense one in its routes only: its rows collapsed suffice. The whole editor: Voice.
+  for (page, base, everyRow) in [("Voice", load("snapshot-modulators"), true), ("Voice, Raw routes", voiceRaw, false), ("CV", cv, true),
+                                 ("Mixer", mixer, true)] {
+    for (width, whole) in [(420.0, true), (420.0, false), (400.0, false), (396.0, false)] where !whole || page == "Voice" {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(base))
+      let pageView: AnyView = base.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
+        base.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
+      let view: AnyView = whole ? AnyView(RackBridgeRootView(state: st)) : AnyView(pageView.environmentObject(st))
+      let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+      for (name, snap, open, sectionOpen) in rowStates(base) where everyRow || open == nil {
+        st.applySnapshot(try! JSONEncoder().encode(snap))
+        st.revealModulator(open ?? "lfo1")
+        if open == nil { st.toggleModulator("lfo1") }
+        if !sectionOpen { st.toggleModulatorsSection(routed: true) }
+        host.layoutSubtreeIfNeeded()
+        spin(0.02)
+        states += 1
+        let past = pastTheWindow(host, width: width)
+        if !past.isEmpty {
+          found.append("\(page)\(whole ? " (whole editor)" : ""), \(name), at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))")
+        }
+      }
+      panel.contentView = nil
+      spin(0.05)
+      panel.orderOut(nil)
+    }
+  }
+  for line in found.prefix(16) { fail(line) }
+  if found.count > 16 { fail("… and \(found.count - 16) more row states past the window") }
+  print("row states checked at 420, 400 and 396 pt: \(states)")
+}
+print("page widths across the row states checked")
+
+// MARK: - Fix E (gate C step 3): a press anywhere in an open row's body leaves the row open; Trigger fires in the page
+
+/// A click at `p` (window points). On an AppKit control (a checkbox, the segmented picker, a field) its mouse-up waits in
+/// the app's queue, where the control's own tracking loop takes it; anywhere else (SwiftUI's views) both go to the window,
+/// as the other checks send them. (A SwiftUI click whose mouse-up came through the app's queue, or both through it, left
+/// SwiftUI cancelling the next press about 1.4 s in: this harness's app is never active.)
+@MainActor func click(_ panel: NSPanel, _ p: NSPoint) {
+  let t = ProcessInfo.processInfo.systemUptime
+  guard let root = panel.contentView, let hit = root.hitTest(root.convert(p, from: nil)), hit is NSControl || hit is NSText else {
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      panel.sendEvent(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+      spin(0.01)
+    }
+    return
+  }
+  let down = NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: t, windowNumber: panel.windowNumber,
+                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+  let up = NSEvent.mouseEvent(with: .leftMouseUp, location: p, modifierFlags: [], timestamp: t + 0.01, windowNumber: panel.windowNumber,
+                              context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+  NSApp.postEvent(up, atStart: false)
+  panel.sendEvent(down)
+  if let e = NSApp.nextEvent(matching: .leftMouseUp, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) {
+    NSApp.sendEvent(e)   // the control did not take it
+  }
+  spin(0.01)
+}
+
+MainActor.assumeIsolated {
+  // Gate C (an older build, in Live): holding Trigger did not fire and the mouse-up collapsed Env 1's row. The line's
+  // button is an overlay of the line alone (fix E), so nothing in the body can reach it: clicks on a grid over each open
+  // row's body (the panel, every menu, knob, checkbox, field, the Trigger button and the gaps between) must leave the row
+  // open; a click on the line itself must close it (the grid would otherwise prove nothing). Then Trigger, held two
+  // seconds in the page right after a click on it, sends on, and off only at the release, and the row stays open. The
+  // rows' menus are inert here (`menusInert`): a real menu opened from this offscreen window pops up on the owner's screen.
+  // Should one open all the same, it is closed at once and the check fails.
+  var menusOpened = 0
+  let menuGuard = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+    menusOpened += 1
+    let menu = n.object as? NSMenu
+    RunLoop.main.perform(inModes: [.eventTracking, .default, .common]) { menu?.cancelTrackingWithoutAnimation() }
+  }
+  defer {
+    NotificationCenter.default.removeObserver(menuGuard)
+    if menusOpened > 0 { fail("the open rows' check opened \(menusOpened) real menus") }
+  }
+  let dense = load("snapshot-modulators")
+  var squareFree = dense
+  squareFree.instance.voice.mod.lfo[0].shape = "square"
+  squareFree.instance.voice.mod.lfo[0].rateMode = "free"
+  var cvGrid = dense
+  cvGrid.instance.role = "cv"
+  cvGrid.instance.cv.mod.env[0].trigger = "grid"
+  var mixerLoop = dense
+  mixerLoop.instance.role = "mixer"
+  mixerLoop.instance.mixer.mod.env[0].trigger = "loop"
+  let width: CGFloat = 420, height: CGFloat = 2400
+  for (name, snap, open) in [("LFO 1, synced triangle", dense, "lfo1"), ("LFO 1, free square", squareFree, "lfo1"),
+                             ("Env 1, Gate", dense, "env1"), ("Env 2, Input", dense, "env2"), ("CV Env 1, Grid", cvGrid, "env1"),
+                             ("Mixer Env 1, Loop", mixerLoop, "env1")] {
+    var sent: [[String: Any]] = []
+    let st = RackBridgeState(sendCommand: { data in
+      if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
+    })
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    let page: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
+      snap.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
+    let (panel, host) = offscreenPanel(page.environmentObject(st).environment(\.menusInert, true), size: CGSize(width: width, height: height))
+    defer {
+      panel.contentView = nil
+      spin(0.1)
+      panel.orderOut(nil)
+    }
+    // The body's extent: from just under the line to the row's end (the page's height open less its height collapsed).
+    guard let doc = descendants(host).compactMap({ $0 as? NSScrollView }).first?.documentView else { fail("\(name): no page scroll view"); continue }
+    st.revealModulator(open)   // the section open, every row collapsed
+    st.toggleModulator(open)
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    let closed = doc.frame.height
+    st.revealModulator(open)
+    host.layoutSubtreeIfNeeded()
+    spin(0.3)
+    guard let dot = descendants(host).compactMap({ $0 as? PanelDotNSView }).first else { fail("\(name): no open panel"); continue }
+    let panelFrame = dot.convert(dot.bounds, to: nil)   // window points, y up
+    let trigger = open.hasPrefix("env")
+    let bodyTop = panelFrame.maxY + (trigger ? 6 + 24 + 6 : 6)   // an envelope's trigger line sits above its panel
+    let bodyBottom = bodyTop - (doc.frame.height - closed)
+    // The line closes the row (the chevron and the name, just above the body).
+    click(panel, NSPoint(x: 30, y: bodyTop + 8))
+    spin(0.1)
+    if st.disclosure.expanded != nil { fail("\(name): a click on the row's line left it open (\(st.disclosure.expanded ?? "nil")): the grid proves nothing") }
+    st.revealModulator(open)
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    var leaks: [String] = []
+    var y = bodyTop - 3
+    while y > bodyBottom + 3 {
+      var x: CGFloat = 6
+      while x < width - 20 {
+        click(panel, NSPoint(x: x, y: y))
+        if st.disclosure.expanded != open {
+          leaks.append("(\(Int(x)), \(Int(bodyTop - y)) pt into the body)")
+          st.revealModulator(open)
+          spin(0.05)
+        }
+        x += 28
+      }
+      y -= 16
+    }
+    if !leaks.isEmpty { fail("\(name): clicks in the open row's body toggled its disclosure at \(leaks.prefix(4).joined(separator: ", "))") }
+    // Trigger, held in the page: found along the trigger line, then pressed for a second and released.
+    guard trigger, snap.instance.role == "voice" else { continue }
+    st.applySnapshot(try! JSONEncoder().encode(snap))   // whatever the grid's clicks sent, the settings as they were
+    let lineY = panelFrame.maxY + 6 + 12
+    var at: NSPoint?
+    var x: CGFloat = 30
+    while at == nil, x < width - 30 {
+      sent = []
+      click(panel, NSPoint(x: x, y: lineY))
+      if sent.contains(where: { $0["cmd"] as? String == "triggerEnvelope" }) { at = NSPoint(x: x, y: lineY) }
+      x += 6
+    }
+    guard let at else { fail("\(name): no Trigger button on the trigger line"); continue }
+    spin(0.5)
+    sent = []
+    mouse(panel, .leftMouseDown, at)
+    spin(2)
+    let held = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
+    mouse(panel, .leftMouseUp, at)
+    spin(0.2)
+    let all = sent.map { "\($0["cmd"] as? String ?? "?") \($0["on"] as? Bool ?? false)" }
+    if held != ["triggerEnvelope true"] { fail("\(name): Trigger held two seconds in the page sent \(held), not on") }
+    if all != ["triggerEnvelope true", "triggerEnvelope false"] { fail("\(name): Trigger held and released in the page sent \(all), not on then off") }
+    if st.disclosure.expanded != open { fail("\(name): releasing Trigger left the row \(st.disclosure.expanded ?? "collapsed")") }
+  }
+}
+print("open rows' bodies and the Trigger button in the page checked")
 exit(failures == 0 ? 0 : 1)

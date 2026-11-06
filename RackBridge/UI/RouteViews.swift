@@ -27,9 +27,7 @@ struct ModSectionView: View {
     } header: {
       Text(ModSection.title)
     } footer: {
-      Text(snapshot.instance.role == "cv" ? ModSection.cvFooter : ModSection.voiceFooter)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      Text(snapshot.instance.role == "cv" ? ModSection.cvFooter : ModSection.voiceFooter).sectionFooter()
     }
     .disabled(snapshot.instanceId == 0)
   }
@@ -249,8 +247,7 @@ struct MixerView: View {
           }
           Text("Each output is the sum of its routes' depths and offsets in volts, through the output's trim, within ±10 V.")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .sectionFooter()
       }
       .disabled(s.instanceId == 0)
     }
@@ -309,9 +306,7 @@ struct InputsSectionView: View {
     } header: {
       Text("Inputs")
     } footer: {
-      Text(RouteText.inputsHint)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      Text(RouteText.inputsHint).sectionFooter()
     }
   }
 }

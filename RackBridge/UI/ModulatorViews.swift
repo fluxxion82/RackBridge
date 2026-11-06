@@ -32,7 +32,7 @@ struct ModulatorsSectionView: View {
     } header: {
       DisclosureHeader(title: m.title, open: open) { state.toggleModulatorsSection(routed: m.routed) }
     } footer: {
-      if open { Text(m.footer).font(.caption).foregroundStyle(.secondary) }
+      if open { Text(m.footer).sectionFooter() }
     }
     .disabled(!m.editable)
   }
@@ -76,6 +76,10 @@ struct DisclosureHeader: View {
 /// A modulator row's one line (design §7): a chevron, the name, a thumbnail of its shape with the live dot, the key values
 /// and where it is routed. A click opens or closes the row. Laid out without a Spacer (in Live an HStack with a Spacer laid
 /// its children out at their ideal width: HeaderView's NoticeRow): the summary takes what the line leaves and truncates; the routing never does.
+/// Fix E (review 17-18 (a)(iv), (b)3): the line is a plain row, not a Button's label (the layout that worked in Live,
+/// commit 3fdce20), and the button that opens and closes the row is a clear overlay of exactly the line's laid-out frame:
+/// the row's body (the panel, the menus, the knobs, the Trigger button, the gaps between them) is outside it, so no press
+/// there reaches the disclosure. VoiceOver sees the line as one button.
 struct ModulatorLineView<Thumbnail: View>: View {
   let title: String
   let summary: String
@@ -86,34 +90,39 @@ struct ModulatorLineView<Thumbnail: View>: View {
   @ViewBuilder let thumbnail: Thumbnail
 
   var body: some View {
-    Button(action: toggle) {
-      HStack(spacing: 6) {
-        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .frame(width: 10)
-        Text(title).frame(width: 44, alignment: .leading)
-        thumbnail.frame(width: 40, height: 16)
-        Text(summary)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        Text(routedTo)
-          .font(.caption)
-          .foregroundStyle(routed ? .primary : .tertiary)
-          .lineLimit(1)
-          .fixedSize()
-          .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way (fable round 1 #12)
-      }
-      .contentShape(Rectangle())
+    HStack(spacing: 6) {
+      Image(systemName: expanded ? "chevron.down" : "chevron.right")
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .frame(width: 10)
+      Text(title).frame(width: 44, alignment: .leading)
+      thumbnail.frame(width: 40, height: 16)
+      Text(summary)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(routedTo)
+        .font(.caption)
+        .foregroundStyle(routed ? .primary : .tertiary)
+        .lineLimit(1)
+        .fixedSize()
+        .layoutPriority(1)   // where it goes stays whole at 420 pt; the summary gives way (fable round 1 #12)
     }
-    .buttonStyle(.plain)
-    .help("\(title): \(summary) \(routedTo)")
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel(title)
     .accessibilityValue("\(summary), \(ModulatorLineView.spoken(routedTo))")
     .accessibilityHint(expanded ? "Collapses the row" : "Expands the row")
+    .accessibilityAddTraits(.isButton)
+    .accessibilityAction { toggle() }
+    .overlay {
+      // A button so the click that activates a plug-in window that is not key opens the row (review 1-5 #2).
+      Button(action: toggle) { Color.clear.contentShape(Rectangle()) }
+        .buttonStyle(.plain)
+        .accessibilityHidden(true)
+    }
+    .help("\(title): \(summary) \(routedTo)")
   }
 
   /// Review 13-14 #8: the routing as VoiceOver says it: "→ Fine · all voices +1" → "routed to Fine, all voices, and 1 more".
@@ -132,39 +141,61 @@ struct ModulatorLineView<Thumbnail: View>: View {
 /// a disabled option stays disabled inside Live's window). An id the editor does not know shows as is. A disabled choice
 /// stays disabled when it is the current one (a hand-edited Gate envelope outside a Voice: decision 24), still marked.
 struct ChoiceMenu: View {
+  @Environment(\.menusInert) private var inert
   let title: String
   let choices: [(choice: Choice, enabled: Bool)]
   let selected: String
+  /// Fix E: the menu's own label by choice id, shorter than the item's title (the polarity's range); VoiceOver and the
+  /// items keep the full title.
+  var labels: [String: String] = [:]
   let pick: (String) -> Void
 
-  init(_ title: String, _ choices: [Choice], selected: String, pick: @escaping (String) -> Void) {
-    self.init(title, choices.map { ($0, true) }, selected: selected, pick: pick)
+  init(_ title: String, _ choices: [Choice], selected: String, labels: [String: String] = [:], pick: @escaping (String) -> Void) {
+    self.init(title, choices.map { ($0, true) }, selected: selected, labels: labels, pick: pick)
   }
 
-  init(_ title: String, _ choices: [(choice: Choice, enabled: Bool)], selected: String, pick: @escaping (String) -> Void) {
+  init(_ title: String, _ choices: [(choice: Choice, enabled: Bool)], selected: String, labels: [String: String] = [:],
+       pick: @escaping (String) -> Void) {
     self.title = title
     self.choices = choices
     self.selected = selected
+    self.labels = labels
     self.pick = pick
   }
 
   var body: some View {
     let current = choices.first { $0.choice.id == selected }?.choice.title ?? selected
-    Menu(current) {
+    Menu(labels[selected] ?? current) {
       ForEach(choices, id: \.choice.id) { c in
         Button { pick(c.choice.id) } label: { MenuChoiceLabel(title: c.choice.title, marked: c.choice.id == selected) }
           .disabled(!c.enabled)
       }
     }
     .fixedSize()
+    .allowsHitTesting(!inert)
     .accessibilityLabel(title)
     .accessibilityValue(current)
+  }
+}
+
+/// Fix E: the layout harness's seam. A click there would open a real menu from its offscreen window, which AppKit pops
+/// up at the edge of the owner's screen; with `menusInert` the modulator rows' menus take no click (it falls to what is
+/// under them). Never set in the plug-in.
+private struct MenusInertKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  var menusInert: Bool {
+    get { self[MenusInertKey.self] }
+    set { self[MenusInertKey.self] = newValue }
   }
 }
 
 /// M6 (design §9.1): the one division menu in Live's notation (`1/8`, `1/8.`, `1/8T`), straight, dotted and triplet
 /// each a group; it sets both saved keys.
 struct DivisionMenu: View {
+  @Environment(\.menusInert) private var inert
   let title: String
   let division: String
   let kind: String
@@ -184,6 +215,7 @@ struct DivisionMenu: View {
       }
     }
     .fixedSize()
+    .allowsHitTesting(!inert)
     .help("Synced to Live's song position (bars of four beats)")
     .accessibilityLabel(title)
     .accessibilityValue(current)
@@ -223,8 +255,10 @@ struct MenuWidthReserve: View {
 /// One LFO (design §7, §9): its line; open, the waveform panel, then shape, polarity and (Square) Width; Free or Sync with
 /// the Rate knob or the division menu in the same place, and Phase; the resets. Fix D (review 13-14 #5): Width, the Rate
 /// knob and the division menu are always laid out (one hidden), and the Shape and division menus reserve their widest
-/// title, so neither line's height nor any control's place moves with the shape, the timing or the division (Width still
-/// moves with the polarity's name: its reserve would leave Width too little slack at 420 for Live's wider text).
+/// title, so neither line's height nor any control's place moves with the shape, the timing or the division. Fix E
+/// (review 17-18 #1): the polarity menu shows the range alone ("±5 V", "0–10 V") and reserves the wider, so Width stays
+/// put too, and the Shape line keeps more than 6 % of its width free at 420 pt (Live's wider text; the layout harness
+/// checks every row state at 396 pt).
 struct LfoRowView: View {
   @EnvironmentObject var state: RackBridgeState
   let row: LfoRow
@@ -249,8 +283,12 @@ struct LfoRowView: View {
               ChoiceMenu("\(row.title) shape", ModulatorChoices.shapes, selected: l.shape) { set(ModulatorFields(shape: $0)) }
             }
           }
-          FieldCaption("Polarity") {   // no reserve: Width keeps its slack at 420 for Live's wider text
-            ChoiceMenu("\(row.title) polarity", ModulatorChoices.polarities, selected: l.polarity) { set(ModulatorFields(polarity: $0)) }
+          FieldCaption("Polarity") {
+            ZStack(alignment: .leading) {
+              MenuWidthReserve(titles: ModulatorChoices.polarities.compactMap { ModulatorChoices.polarityLabels[$0.id] })
+              ChoiceMenu("\(row.title) polarity", ModulatorChoices.polarities, selected: l.polarity,
+                         labels: ModulatorChoices.polarityLabels) { set(ModulatorFields(polarity: $0)) }
+            }
           }
           KnobControl(title: "Width", value: l.width, scale: .width(default: row.defaults.width), format: .percent,
                       help: "Square: the high part of the cycle.") { set(ModulatorFields(width: $0)) }
@@ -301,6 +339,7 @@ struct LfoRowView: View {
       }
     }
     .padding(.vertical, 2)
+    .accessibilityElement(children: .contain)   // fix E: the row is no one element whose default action is its line's
   }
 }
 
@@ -355,7 +394,8 @@ struct EnvRowView: View {
         .controlSize(.small)
         .frame(height: 24, alignment: .leading)
         EnvPanelView(index: row.index, settings: e).frame(height: 56)
-        HStack(alignment: .top, spacing: 10) {
+        // Fix E: 8 pt apart, five 60 pt columns (332 pt) leave the line 6 % free at 420 pt like the text lines (the harness's 396 pt check).
+        HStack(alignment: .top, spacing: 8) {
           KnobControl(title: "Attack", value: e.attackMs, scale: .envTime(default: row.defaults.attackMs), format: .milliseconds) {
             set(ModulatorFields(attackMs: $0))
           }
@@ -390,6 +430,7 @@ struct EnvRowView: View {
       }
     }
     .padding(.vertical, 2)
+    .accessibilityElement(children: .contain)   // fix E: the row is no one element whose default action is its line's
   }
 }
 
@@ -480,6 +521,17 @@ struct TriggerButton: View {
     pulseTimer?.cancel()
     pulseTimer = nil
     if model.release() { send(false) }
+  }
+}
+
+extension View {
+  /// Fix E (review 17-18 (b)3): a section's footer text, wrapped in the section's width: laid out at its one-line width
+  /// (as Live lays some views out) it widened the page.
+  func sectionFooter() -> some View {
+    font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

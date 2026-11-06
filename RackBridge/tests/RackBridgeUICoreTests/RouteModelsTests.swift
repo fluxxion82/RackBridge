@@ -247,8 +247,17 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertNil(OutputVolts.text(port: nil, s))
     XCTAssertNil(OutputVolts.text(port: "es8.out9", s))
     XCTAssertEqual(OutputVolts.voiceLine(1, s), "pitch +0.50 V · aux +3.00 V")
-    XCTAssertEqual(OutputVolts.voiceLine(2, s), "pitch -1.25 V · aux +4.63 V")
+    XCTAssertEqual(OutputVolts.voiceLine(2, s), "pitch -1.25 V", "fix E: aux 2's claim was refused (out 4 is Drums'): no reading")
     XCTAssertNil(OutputVolts.voiceLine(3, s), "no ports")
+    XCTAssertNil(OutputVolts.text(port: "es8.out4", signal: Signal.aux(2), s))
+    XCTAssertEqual(OutputVolts.text(port: "es8.out4", signal: Signal.aux(1), s), "+4.63 V")
+    var m = s   // a Mixer whose claim of out 2 was refused shows the error, not the other instance's volts
+    m.instance.role = "mixer"
+    m.instance.mixer.outputs = [1, 2]
+    m.portErrors["mix2"] = "taken by Drums (cv1)"
+    let outs = MixerModel.outputs(m)
+    XCTAssertEqual(outs[0].volts, "+0.50 V")
+    XCTAssertNil(outs[1].volts)
   }
 
   func testModSectionInputsLine() {

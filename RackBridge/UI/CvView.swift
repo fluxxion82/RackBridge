@@ -20,8 +20,7 @@ struct CvView: View {
           }
           Text("Each slot is the host parameter \"CV n\": automate it or map a Live device to it.")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .sectionFooter()
       }
       .disabled(s.instanceId == 0)
 
@@ -63,7 +62,7 @@ struct CvSlotRow: View {
       }
     } label: {
       Text(Signal.title(signal))
-      if let v = OutputVolts.text(port: c.port, snapshot) { Text(v).monospacedDigit() }   // M6: what the jack carries
+      if let v = OutputVolts.text(port: c.port, signal: signal, snapshot) { Text(v).monospacedDigit() }   // M6: what the jack carries
     }
     PortErrorLine(signal: signal, snapshot: snapshot)
     ParamSlider(param: param, title: Signal.title(signal), readout: .cv(range: c.range))

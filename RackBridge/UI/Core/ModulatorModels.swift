@@ -16,6 +16,9 @@ enum ModulatorChoices {
   static let rateModes = [Choice(id: "free", title: "Free"), Choice(id: "sync", title: "Sync")]
   /// M6 (design §9.1): the concept and the range.
   static let polarities = [Choice(id: "bipolar", title: "Bipolar ±5 V"), Choice(id: "unipolar", title: "Unipolar 0–10 V")]
+  /// Fix E (review 17-18 #1): the polarity menu's own label, the range alone (its caption says "Polarity"; the items keep
+  /// the full names): the long names left the LFO's Shape line wider than the page at 420 pt.
+  static let polarityLabels = ["bipolar": "±5 V", "unipolar": "0–10 V"]
   static let triggers = [Choice(id: "loop", title: "Loop"), Choice(id: "gate", title: "Gate"),
                          Choice(id: "input", title: "Input"), Choice(id: "grid", title: "Grid")]
   /// A bar is four quarter notes whatever the set's meter (part 1 decision 3, design question 2).

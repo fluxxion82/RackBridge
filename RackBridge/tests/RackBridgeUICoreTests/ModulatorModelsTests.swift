@@ -61,6 +61,43 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertNil(e1.note)
   }
 
+  /// M6 (design §7, §9, review A2, C2): the collapsed line's summary, where each generator goes, the role's title, the
+  /// section's rule, the Trigger button and the role's default ticks.
+  func testTheCollapsedLinesAndTheSectionsRule() throws {
+    let m = ModulatorsSection(try Fixture.snapshot(Fixture.modulators))
+    XCTAssertEqual(m.title, "Voice modulators")
+    XCTAssertTrue(m.routed)
+    XCTAssertEqual(m.lfos.map(\.summary), ["Triangle 1/8.", "Smooth random 0.25 Hz"])
+    XCTAssertEqual(m.envs.map(\.summary), ["Gate · A 2.00 ms · D 450 ms · S 60 % · R 1.20 s",
+                                           "Input 2 · A 0.50 ms · D 30.0 s · S 70 % · R 300 ms"])
+    XCTAssertEqual(m.lfos.map(\.routedTo), ["→ Fine · all voices +1", "→ Pitch · all voices"])
+    XCTAssertEqual(m.envs.map(\.routedTo), ["→ Aux · all voices +1", "→ Aux · voice 2"])
+    XCTAssertEqual(m.envs.map(\.triggerButton), [true, true], "Gate in a Voice, Input")
+    XCTAssertEqual(m.lfos[0].volts, -2.5)
+    XCTAssertEqual(m.envs[0].defaults.trigger, "gate", "a Voice's Env 1 defaults to Gate")
+    XCTAssertEqual(m.lfos[1].defaults.rateHz, 0.25)
+    XCTAssertEqual(m.envs[0].sustainHelp, "60 % of the peak (6.0 V).")
+    XCTAssertEqual(ModulatorChoices.polarities.map(\.title), ["Bipolar ±5 V", "Unipolar 0–10 V"])
+    var s = snapshot("cv")
+    s.instance.cv.mod.env[0].trigger = "grid"
+    s.instance.cv.mod.env[0].division = "1/16"
+    s.instance.cv.mod.env[0].divisionKind = "triplet"
+    s.instance.cv.mod.env[1].trigger = "gate"   // hand-edited: no button outside a Voice
+    var c = ModulatorsSection(s)
+    XCTAssertEqual(c.title, "CV modulators")
+    XCTAssertFalse(c.routed, "no route reads a modulator: the section starts collapsed")
+    XCTAssertEqual(c.lfos.map(\.routedTo), ["not routed", "not routed"])
+    XCTAssertEqual(c.envs[0].summary, "Grid 1/16T · A 10.0 ms · D 300 ms")
+    XCTAssertEqual(c.envs.map(\.triggerButton), [false, false])
+    XCTAssertEqual(c.envs[0].defaults.attackMs, 200, "elsewhere Env 1 loops at 200 / 800 ms")
+    s.instance.cv.routes = [RouteSettings(id: 2, source: "lfo2", dest: "cvLevel", index: 3, on: false),
+                            RouteSettings(id: 5, source: "es8.in1", dest: "cvLevel", index: 1)]
+    c = ModulatorsSection(s)
+    XCTAssertTrue(c.routed, "a route that is off still reads it")
+    XCTAssertEqual(c.lfos[1].routedTo, "→ CV 3 level (off)")
+    XCTAssertEqual(ModulatorsSection(s, page: "mixer").title, "Mixer modulators")
+  }
+
   func testGreyedFieldsPerModeAndTrigger() {
     var s = snapshot("cv")
     s.instance.cv.mod.lfo[0].shape = "square"

@@ -61,6 +61,9 @@ struct EditorCore: Equatable {
   private var startSentAt: Date?
   static let startPendingWindow: TimeInterval = 2
   private var lastSerial = 0
+  /// M6 (design §6): the generators' positions with the time each snapshot brought them; the shape panels move on from
+  /// there between snapshots.
+  private(set) var motion = ModulatorMotion()
 
   init() {}
 
@@ -79,6 +82,7 @@ struct EditorCore: Equatable {
       let s = try Snapshot.decode(data)
       if s != snapshot { snapshot = s }
       decodeError = nil
+      motion.observe(s.mod, now: now)
       if s.calibration.phase == .listen, let l = s.calibration.listen, l.state == "silent" {
         let input = ListenInput(uid: l.uid, channel: l.channel)
         if silentSince == nil || silentInput != input { silentSince = now }
@@ -435,6 +439,19 @@ struct EditorCore: Equatable {
     }
     if c.isEmpty { return [] }
     return send(.setModulator(kind: kind, index: index, c), now: now)
+  }
+
+  /// M6 (design §10.1): an envelope's Trigger button (`index` 1...2). A press goes out for a Gate envelope in a Voice or an
+  /// Input envelope of a Voice, CV or Mixer instance (the plug-in refuses the rest), and not while busy. A release always
+  /// goes out, busy or not, whatever the trigger is now (cleanup, as closeCalibration: a button must never stay held; the
+  /// plug-in never refuses a release).
+  mutating func triggerEnvelope(index: Int, on: Bool, now: Date) -> [Effect] {
+    guard (1...ModulatorSettings.count).contains(index) else { return [] }
+    guard on else { return [.send(.triggerEnvelope(index: index, on: false))] }
+    guard let s = snapshot, s.instanceId != 0, ["voice", "cv", "mixer"].contains(s.instance.role) else { return [] }
+    let trigger = RouteText.modulators(s).env[index - 1].trigger
+    guard trigger == "input" || (trigger == "gate" && s.instance.role == "voice") else { return [] }
+    return send(.triggerEnvelope(index: index, on: true), now: now)
   }
 
   /// Removes route `id` of the active role; nothing for an unknown id.

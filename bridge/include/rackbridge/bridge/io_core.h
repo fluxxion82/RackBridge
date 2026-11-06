@@ -58,7 +58,13 @@
 // last). The io thread, at that SetRoutes' drain: of the epoch's generation, it hands the buffer to the renderer
 // (Renderer::setRoutes) and makes it the active one; of another generation it drops it; either way it then acknowledges
 // the sequence (release), after which main may write the other buffer. prepare(), reclaim() and freeSlot() forget the
-// slot's banks (the renderer behind them was reset or dropped the instance) and settle the acknowledgement. Every
+// slot's banks (the renderer behind them was reset or dropped the instance) and settle the acknowledgement. M6, the
+// fading removal (Codex gate 2 #2): each SetRoutes drained (taken or dropped) gets a deadline, the frames rendered before
+// its cycle plus a route fade's (kRouteFadeMs) plus one; after each render the io thread publishes the newest sequence
+// whose deadline passed (routeFadeSettled()), so main retires a switched-off route only once the renderer has faded it,
+// however late the io thread took its bank and however soon the next bank followed. Two pending entries per slot: the
+// front one's deadline is fixed and a newer sequence replaces the second (a delay, never a shortening), so a stream of
+// banks never starves the first. prepare(), reclaim() and freeSlot() settle every sequence (nothing is left to fade). Every
 // cycle, after the drains, the renderer holds a suspended slot's routes (holdRoutes); after the render each ES-8
 // output whose routed value clamped counts one more clip, and the slot's route clip bits are or-ed into a sticky word
 // its own instance takes (takeRouteClips()). Then the io thread publishes the meters and the clip counts in one
@@ -406,7 +412,17 @@ public:
   // M4, main (the caller serialises it with prepare(), reclaim(), retire() and release(): Bridge holds its mutex, so an
   // off-main AUv2 disposal's reclaim never meets a publication): the instance's route bank, published as the class comment says. The bank should be normalised
   // (normaliseBank); its generation and revision are the ones its ports were claimed and granted under.
-  RoutePublish publishRoutes(uint32_t id, const RouteBank& bank) noexcept;
+  // M6: `seq`, when given, receives the pushed bank's sequence (routeFadeSettled()); untouched unless Pushed.
+  RoutePublish publishRoutes(uint32_t id, const RouteBank& bank, uint32_t* seq = nullptr) noexcept;
+  // M6 (Codex gate 2 #2, the class comment): true once the bank of sequence `seq` (publishRoutes()) has been rendered for a
+  // whole route fade since the io thread took it, or once the renderer let every bank go (a start, a stop, the slot
+  // freed); an earlier sequence settles with a later one. True for id 0 and a stale id: nothing renders the instance.
+  // Any thread; sequences compared modulo 2^32.
+  bool routeFadeSettled(uint32_t id, uint32_t seq) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return true;
+    return int32_t(s.routeFaded.load(std::memory_order_acquire) - seq) >= 0;
+  }
   // Tests and diagnostics: the buffer the io thread uses for the slot of `id` (-1: none), and whether the last
   // publication was acknowledged. activeRoutes(): any thread; routesAcknowledged(): main (it reads main's own count).
   int activeRoutes(uint32_t id) const noexcept { return slots_[slotIndex(id)].routeActive.load(std::memory_order_acquire); }
@@ -450,6 +466,13 @@ private:
     std::atomic<uint32_t> routeAck{0};
     std::atomic<int8_t> routeActive{-1};
     std::atomic<uint32_t> routeClips{0};   // sticky, takeRouteClips()
+    // M6 (the class comment): routeFaded, the newest sequence whose fade the io thread rendered (routeFadeSettled());
+    // fadeQueue, the drained sequences awaiting their deadline (in holdRendered_ frames): the io thread's, main's only
+    // where it is the consumer (forgetRoutes()).
+    std::atomic<uint32_t> routeFaded{0};
+    struct FadePending { uint32_t seq; uint64_t deadline; };
+    std::array<FadePending, 2> fadeQueue{};
+    uint8_t fadeCount{0};
     // M5: the generators' volts after the last render (modulatorVolts()), tagged with the instance's id. The io thread
     // writes it while it sees the slot Live; main clears it only where it is the consumer (forgetRoutes()), so the two
     // never write at once. Any thread reads.

@@ -631,6 +631,18 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
   CHECK(v[2] == 0.f);
   CHECK(std::isnan(v[6]));                            // the ES-5 word: no volts
   CHECK(std::isnan(v[7]));                            // not mapped
+  // Codex gate 2 #3: a silenced render writes zeros, and the volts say so (the trim undone, as for any sample); the ES-5
+  // word's output and an unmapped one still read none. A reset forgets them: nothing rendered since.
+  t.r->setSilenced(true);
+  t.cycles(1);
+  const std::array<float, 8> s = t.r->outputVolts();
+  CHECK(s[0] == 0.f);
+  CHECK(s[1] == doctest::Approx(-0.003 / 1.02 * 10.0).epsilon(1e-5));   // sample 0 on a trimmed output
+  CHECK(std::isnan(s[6]));
+  CHECK(std::isnan(s[7]));
+  t.r->setSilenced(false);
+  t.r->reset();
+  for (float x : t.r->outputVolts()) CHECK(std::isnan(x));
 }
 
 TEST_CASE("generators: the Trigger command holds a Gate envelope's every voice copy high; a Silence or a recall drops it (M6)") {

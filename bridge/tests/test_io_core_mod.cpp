@@ -106,6 +106,58 @@ TEST_CASE("io core (M6): the editor's frame: phases and stages with the volts; t
   REQUIRE(r.io->readInputs(in));
   CHECK(in.outputVolts[0] == doctest::Approx(3.0).epsilon(1e-5));
   CHECK(in.outputVolts[1] == 0.f);
+  // Codex gate 2 #3: a silenced cycle publishes the zeros it wrote, not the last driven volts.
+  r.io->setSilenced(true);
+  r.run();
+  REQUIRE(r.io->readInputs(in));
+  CHECK(in.outputVolts[0] == 0.f);
+  CHECK(in.outputVolts[1] == 0.f);
+  r.io->setSilenced(false);
+}
+
+TEST_CASE("io core (M6): a bank's fade settles once the io thread rendered a whole fade with it, not when it was pushed") {
+  // Codex gate 2 #2: the fading removal retires a route only once the bank that switched it off has been rendered for
+  // kRouteFadeMs (481 frames at 48 kHz) since the io thread took it, however late the io thread takes it, and however
+  // soon the next bank follows.
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  RouteBank b = gridMixer();
+  uint32_t s1 = 0, s2 = 0, s3 = 0;
+  REQUIRE(r.io->publishRoutes(a, b, &s1) == RoutePublish::Pushed);
+  CHECK(s1 != 0);
+  CHECK_FALSE(r.io->routeFadeSettled(a, s1));   // the io thread stalls: nothing taken, nothing settles
+  r.run(true, 0);                               // taken and acknowledged at the drain; nothing rendered yet
+  REQUIRE(r.io->routesAcknowledged(a));
+  CHECK_FALSE(r.io->routeFadeSettled(a, s1));
+  b.routes[0].offset = 1.f;
+  REQUIRE(r.io->publishRoutes(a, b, &s2) == RoutePublish::Pushed);   // the next bank before the next render
+  CHECK(s2 == s1 + 1);
+  r.run(true, 0);                               // both banks taken, still nothing rendered
+  CHECK_FALSE(r.io->routeFadeSettled(a, s1));
+  r.run(true, 256);
+  CHECK_FALSE(r.io->routeFadeSettled(a, s1));   // 256 of 481 frames
+  r.run(true, 256);
+  CHECK(r.io->routeFadeSettled(a, s1));
+  CHECK(r.io->routeFadeSettled(a, s2));         // taken in the same cycle: its fade is as old
+  CHECK(r.io->routeFadeSettled(a, s1 - 1));     // an earlier sequence settles with a later one
+  // A stream of banks, one per 64-frame cycle, never starves the first: its deadline is fixed.
+  b.routes[0].offset = 2.f;
+  REQUIRE(r.io->publishRoutes(a, b, &s3) == RoutePublish::Pushed);
+  for (int i = 0; i < 7; ++i) {
+    r.run(true, 64);
+    CHECK_FALSE(r.io->routeFadeSettled(a, s3));
+    b.routes[0].offset = float(3 + i);
+    REQUIRE(r.io->publishRoutes(a, b) == RoutePublish::Pushed);
+  }
+  r.run(true, 64);                              // 512 frames since s3 was taken
+  CHECK(r.io->routeFadeSettled(a, s3));
+  // A start drops every bank: nothing is left to fade. Id 0 and a stale id have nothing rendering them.
+  REQUIRE(r.io->publishRoutes(a, b, &s3) == RoutePublish::Pushed);
+  CHECK_FALSE(r.io->routeFadeSettled(a, s3));
+  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  CHECK(r.io->routeFadeSettled(a, s3));
+  CHECK(r.io->routeFadeSettled(0, s3 + 5));
+  CHECK(r.io->routeFadeSettled(a + IoCore::kMaxInstances, s3 + 5));
 }
 
 TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not at the stop's 120 BPM; the lift brings the song back") {

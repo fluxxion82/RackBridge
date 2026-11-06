@@ -179,6 +179,7 @@ void Renderer::reset() noexcept RB_NONBLOCKING {
   bindingOwner_.fill(0);
   outFade_.fill(0.0);
   outputClips_ = 0;
+  outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());   // M6 (Codex gate 2 #3): nothing rendered since
   publishClockCount();
 }
 
@@ -875,6 +876,15 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   if (silenced_.load(std::memory_order_acquire)) {
     reset();
     for (int ch = 0; ch < nChans; ++ch) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
+    // M6 (Codex gate 2 #3): the readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for an
+    // unmapped output or the ES-5 word's).
+    for (int i = 0; i < 8; ++i) {
+      const int ch = map_.es8OutChannel[size_t(i)];
+      const double scale = double(map_.es8OutScale[size_t(i)]);
+      outputVolts_[size_t(i)] = ch < 0 || ch >= nChans || (map_.es5Enabled && i == 6) ? std::numeric_limits<float>::quiet_NaN()
+                              : scale == 0.0 ? 0.f
+                                             : float(-double(map_.es8OutOffset[size_t(i)]) / scale / kFsPerVolt);
+    }
     return true;
   }
   // Control commands carry dueSample 0, so they always apply at frame 0 and never count as late.

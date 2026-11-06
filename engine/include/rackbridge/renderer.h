@@ -187,10 +187,10 @@ public:
   uint8_t outputClips() const noexcept RB_NONBLOCKING { return outputClips_; }   // the last render's: bit i = ES-8 out i+1
   // M6: each ES-8 output at the last rendered frame, in volts (the editor's output readouts): the sample written with
   // the output's trim undone (a raw level, a calibration table's, as written), x 10 V; NaN for an output not mapped to a
-  // channel and for ES-8 out 7 while it carries the ES-5 word.
+  // channel and for ES-8 out 7 while it carries the ES-5 word. A silenced render reads the zeros it wrote; reset() reads NaN.
   std::array<float, 8> outputVolts() const noexcept RB_NONBLOCKING { return outputVolts_; }
   void setSilenced(bool on) noexcept { silenced_.store(on, std::memory_order_release); }
-  void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises
+  void reset() noexcept RB_NONBLOCKING;           // forget clock entries, leases, pending commands, levels, slews and rises (and the volts)
   // Zeroes the statistics. Called between runs, with no render in flight (relaxed stores; reset() keeps them).
   void resetStats() noexcept {
     late_.store(0, std::memory_order_relaxed);

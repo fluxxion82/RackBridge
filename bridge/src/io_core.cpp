@@ -219,7 +219,7 @@ bool IoCore::disarmTrimStats(uint32_t arm) noexcept {
   }
 }
 
-RoutePublish IoCore::publishRoutes(uint32_t id, const RouteBank& bank) noexcept {
+RoutePublish IoCore::publishRoutes(uint32_t id, const RouteBank& bank, uint32_t* seq) noexcept {
   if (!isLive(id)) return RoutePublish::NotLive;
   if (bank.generation == 0 || bank.generation != epoch().generation) return RoutePublish::Stale;
   Slot& s = slots_[slotIndex(id)];
@@ -236,11 +236,14 @@ RoutePublish IoCore::publishRoutes(uint32_t id, const RouteBank& bank) noexcept 
   c.invalidationStamp = s.routePushed + 1;
   if (!s.control.push(c)) return RoutePublish::Full;   // the ring's release publishes the bank's bytes with it
   ++s.routePushed;
+  if (seq) *seq = s.routePushed;
   return RoutePublish::Pushed;
 }
 
 void IoCore::forgetRoutes(Slot& s) noexcept {
   s.routeAck.store(s.routePushed, std::memory_order_release);
+  s.fadeCount = 0;   // M6: the renderer holds none of the slot's banks: every fade is over
+  s.routeFaded.store(s.routePushed, std::memory_order_release);
   s.routeActive.store(-1, std::memory_order_release);
   s.routeClips.store(0, std::memory_order_relaxed);
   modClear(s.mod);   // a seqlock write under id 0: a read that overlaps it fails, one after it finds no id
@@ -556,6 +559,9 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   uint32_t discarded = 0;   // popped in a rewind cycle and dropped
   const int64_t trim = trimFrames_.load(std::memory_order_relaxed);
   uint64_t drained = 0;
+  // M6: a route fade's frames from this cycle's first (the class comment); holdRendered_ counts the frames before it.
+  const double fadeRate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+  const uint64_t fadeDeadline = holdRendered_ + uint64_t(std::ceil(kRouteFadeMs * (fadeRate > 0.0 ? fadeRate : 48000.0) / 1000.0)) + 1;
   for (Slot& slot : slots_) {
     const uint64_t st = slot.state.load(std::memory_order_acquire);
     const uint32_t id = idOf(st);
@@ -586,6 +592,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         } else if (rewound) {
           ++discarded;
         }
+        // M6: its fade counts from this cycle (a newer sequence replaces the second entry: a delay, never a shortening).
+        slot.fadeQueue[slot.fadeCount < 2 ? slot.fadeCount++ : 1] = Slot::FadePending{c.invalidationStamp, fadeDeadline};
         slot.routeAck.store(c.invalidationStamp, std::memory_order_release);
         continue;
       }
@@ -719,6 +727,16 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     // M5: the editor's live value bars, only while Live: main clears the publication once the slot is Retired (or
     // freed and reused), and a Retiring slot's reads are refused anyway, so the io thread and main never write it at once.
     if (phaseOf(st) != Phase::Live) continue;
+    // M6: the banks rendered for a whole fade since they were taken (routeFadeSettled()).
+    if (slot.fadeCount > 0 && holdRendered_ >= slot.fadeQueue[0].deadline) {
+      uint32_t faded = 0;
+      while (slot.fadeCount > 0 && holdRendered_ >= slot.fadeQueue[0].deadline) {
+        faded = slot.fadeQueue[0].seq;
+        slot.fadeQueue[0] = slot.fadeQueue[1];
+        --slot.fadeCount;
+      }
+      slot.routeFaded.store(faded, std::memory_order_release);
+    }
     const Renderer::ModValues mv = renderer_.modValues(id);
     ModFrame frame;
     for (int n = 0; n < kLfos; ++n) {

@@ -203,7 +203,10 @@ public:
   // Main. The instance's route bank (IoCore::publishRoutes): Busy while the previous one is in flight (retry from
   // OnIdle), Stale when the bank's generation is not the running one's. Under the mutex: another instance's off-main
   // AUv2 disposal may stop the device and reclaim() the slots meanwhile (IoCore's main-thread serialisation).
-  RoutePublish publishRoutes(uint32_t id, const RouteBank& bank);
+  // M6: `seq` receives the pushed bank's sequence; routeFadeSettled(id, seq) (any thread) is true once the io thread has
+  // rendered that bank for a whole route fade (IoCore's class comment): the fading removal retires a route only then.
+  RoutePublish publishRoutes(uint32_t id, const RouteBank& bank, uint32_t* seq = nullptr);
+  bool routeFadeSettled(uint32_t id, uint32_t seq) const { return io_.routeFadeSettled(id, seq); }
   // Any thread. The inputs' meters and the outputs' clip counts, as the io thread last published them (IoCore::readInputs):
   // nothing is consumed, so every instance reads them; route clips are each instance's own word, taken by it alone.
   bool readInputs(InputsSnapshot& out) const { return io_.readInputs(out); }   // non-consuming: any instance, any thread

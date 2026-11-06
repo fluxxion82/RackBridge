@@ -320,9 +320,9 @@ bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
   return true;
 }
 
-RoutePublish Bridge::publishRoutes(uint32_t id, const RouteBank& bank) {
+RoutePublish Bridge::publishRoutes(uint32_t id, const RouteBank& bank, uint32_t* seq) {
   std::lock_guard<std::mutex> g(mutex_);
-  return io_.publishRoutes(id, bank);
+  return io_.publishRoutes(id, bank, seq);
 }
 
 bool Bridge::runningLocked() const { return client_.state() == ClientState::Running || fakeRunning_; }

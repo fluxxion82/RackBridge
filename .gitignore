@@ -16,3 +16,4 @@ engine/build*/
 bridge/build*/
 *.xcuserdatad/
 .claude/
+__pycache__/

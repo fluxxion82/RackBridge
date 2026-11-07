@@ -48,6 +48,8 @@ final class PointerDownRecorder: NSGestureRecognizer {
   }
   /// The last press on any editor (main thread only).
   @MainActor static var last: Press?
+  /// Fix I2: the press before `last`.
+  @MainActor static var previous: Press?
 
   override init(target: Any?, action: Selector?) {
     super.init(target: target, action: action)
@@ -63,6 +65,7 @@ final class PointerDownRecorder: NSGestureRecognizer {
   override func otherMouseDown(with event: NSEvent) { note(event) }
 
   private func note(_ event: NSEvent) {
+    PointerDownRecorder.previous = PointerDownRecorder.last
     PointerDownRecorder.last = Press(time: ProcessInfo.processInfo.systemUptime, window: view?.window, location: event.locationInWindow)
     state = .failed
   }
@@ -71,6 +74,16 @@ final class PointerDownRecorder: NSGestureRecognizer {
   @MainActor static func pressOutside(_ view: NSView, since: TimeInterval) -> Bool {
     guard let p = last, let w = view.window, p.window === w, p.time >= since else { return false }
     return !view.convert(view.bounds, to: nil).contains(p.location)
+  }
+
+  /// Fix I2 (recheck of fix H): whether the press before the one being handled in `view`'s window (`last`) landed on
+  /// `view` within the double-click interval; nil when no editor noted a press in that window (no `EditorRootView`
+  /// above `view`). AppKit counts clicks across views, so a click on another knob right after one on this knob arrives
+  /// as click 2: only this tells a double-click on one knob from quick clicks on two.
+  @MainActor static func pressBeforeWasOn(_ view: NSView) -> Bool? {
+    guard let w = view.window, let now = last, now.window === w else { return nil }
+    guard let before = previous, before.window === w, now.time - before.time <= NSEvent.doubleClickInterval else { return false }
+    return view.convert(view.bounds, to: nil).contains(before.location)
   }
 }
 

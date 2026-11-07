@@ -85,7 +85,9 @@ struct KnobControl: View {
         // Review M1: `clickCount` only from a mouse event (AppKit raises on any other; inside Live the current event may
         // be the last key), and the focus a main-queue turn later, skipped when the double tap has opened the type-in
         // meanwhile (whichever of the two taps SwiftUI ends first).
-        guard enabled, !typing, !KnobControl.secondClick() else { return }
+        // Fix I2: a second click only when the press before it was on this knob (a quick click on another knob is
+        // counted 2 by AppKit; it was dropped, so quick Option-clicks reset only the first knob).
+        guard enabled, !typing, !KnobControl.secondClick(on: anchor.view) else { return }
         if KnobControl.gestureFlags().contains(.option) {
           discrete(scale.defaultValue)
         } else {
@@ -204,11 +206,13 @@ struct KnobControl: View {
       }
   }
 
-  /// The click being handled is the second (or later) of a multiple click: from the current event only when it is one of
-  /// the left button's (`clickCount` raises on any other event type).
-  static func secondClick() -> Bool {
-    guard let e = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(e.type) else { return false }
-    return e.clickCount >= 2
+  /// The click being handled is the second (or later) of a multiple click on `face`: from the current event only when it
+  /// is one of the left button's (`clickCount` raises on any other event type), and (fix I2) only when the press before
+  /// it landed on `face` (`PointerDownRecorder.pressBeforeWasOn`; the count alone where no editor noted the presses).
+  static func secondClick(on face: NSView?) -> Bool {
+    guard let e = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(e.type), e.clickCount >= 2 else { return false }
+    guard let face, let sameKnob = PointerDownRecorder.pressBeforeWasOn(face) else { return true }
+    return sameKnob
   }
 
   /// Shift (the owner's) or ⌘ (Live's) makes a drag or the wheel ten times finer.

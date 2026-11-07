@@ -2508,6 +2508,90 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("Escape after a knob's drag or click checked") }
 
+// MARK: - Fix I2 (the Live checklist, recheck of fix H): quick Option-clicks on different knobs each reset their knob
+// In Live, Option-clicks on different knobs with no pause reset only the first: AppKit counts clicks across views, so a
+// click on another knob within the double-click interval arrives as click 2 (or 3), and the knob took it for the second
+// click of a double-click. A genuine double-click on one knob still opens its type-in once and is not a second tap.
+
+MainActor.assumeIsolated {
+  let a = KnobModel(500), b = KnobModel(900), c = KnobModel(2000)
+  let size = NSRect(x: 0, y: 0, width: 300, height: 120)
+  let root = EditorRootView(frame: size)
+  let host = NSHostingView(rootView: HStack(spacing: 10) {
+    KnobHost(model: a, title: "Attack", scale: .envTime(default: 10), format: .milliseconds)
+    KnobHost(model: b, title: "Decay", scale: .envTime(default: 300), format: .milliseconds)
+    KnobHost(model: c, title: "Release", scale: .envTime(default: 100), format: .milliseconds)
+    Spacer()
+  }.padding(8).environmentObject(RackBridgeState()).frame(width: 300, height: 120))
+  host.frame = root.bounds
+  root.addSubview(host)
+  let container = NSView(frame: size)
+  container.addSubview(root)
+  let panel = EscapePanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = container
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  container.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  let faces = knobFaces(host)
+  guard faces.count == 3 else { fail("I2: the knobs are missing"); return }
+  @MainActor func centre(_ f: NSView) -> NSPoint { let r = f.convert(f.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
+  @MainActor func typeIns() -> Int { descendants(container).compactMap { $0 as? KnobTypeInNSTextField }.count }
+  @MainActor func optionClick(_ face: NSView, clicks: Int) {
+    pressThroughApp(panel, .leftMouseDown, centre(face), clicks: clicks, flags: .option)
+    pressThroughApp(panel, .leftMouseUp, centre(face), clicks: clicks, flags: .option)
+  }
+  // 1. Option-clicks on Attack, Decay and Release with no pause, counted 1, 2, 3 as AppKit counts them.
+  for (i, face) in faces.enumerated() { optionClick(face, clicks: i + 1) }
+  spin(0.3)
+  if a.value != 10 || b.value != 300 || c.value != 100 {
+    fail("I2: quick Option-clicks on three knobs left Attack \(a.value), Decay \(b.value), Release \(c.value), not 10, 300, 100")
+  }
+  if typeIns() != 0 { fail("I2: quick clicks on different knobs opened \(typeIns()) type-in(s)") }
+  // 2. A genuine Option-double-click on Attack: one reset (its second click is no second tap), its type-in opens once.
+  spin(NSEvent.doubleClickInterval + 0.1)
+  a.value = 500
+  a.sent = []
+  spin(0.1)
+  optionClick(faces[0], clicks: 1)
+  optionClick(faces[0], clicks: 2)
+  spin(0.3)
+  if a.sent != [10] { fail("I2: an Option-double-click on Attack sent \(a.sent), not one reset to 10") }
+  if typeIns() != 1 { fail("I2: an Option-double-click on Attack left \(typeIns()) type-ins open, not 1") }
+  if typeIns() > 0 { _ = escapeThroughApp(root, panel) }
+  spin(0.2)
+  if typeIns() != 0 { fail("I2: Escape left Attack's type-in open") }
+  // 3. A click on an empty spot, then at once an Option-click on Release (counted 2): Release resets.
+  spin(NSEvent.doubleClickInterval + 0.1)
+  c.value = 2000
+  spin(0.1)
+  pressThroughApp(panel, .leftMouseDown, NSPoint(x: 290, y: 10))
+  pressThroughApp(panel, .leftMouseUp, NSPoint(x: 290, y: 10))
+  optionClick(faces[2], clicks: 2)
+  spin(0.3)
+  if c.value != 100 { fail("I2: an Option-click on Release right after a click elsewhere left it at \(c.value), not 100") }
+  if typeIns() != 0 { fail("I2: a click elsewhere then on Release opened a type-in") }
+  // 4. A click on Attack, then at once a double-click on Decay (counted 2 and 3): Decay's type-in opens, once.
+  spin(NSEvent.doubleClickInterval + 0.1)
+  pressThroughApp(panel, .leftMouseDown, centre(faces[0]))
+  pressThroughApp(panel, .leftMouseUp, centre(faces[0]))
+  for n in 2...3 {
+    pressThroughApp(panel, .leftMouseDown, centre(faces[1]), clicks: n)
+    pressThroughApp(panel, .leftMouseUp, centre(faces[1]), clicks: n)
+  }
+  spin(0.3)
+  if typeIns() != 1 { fail("I2: a double-click on Decay right after a click on Attack left \(typeIns()) type-ins open, not 1") }
+  if typeIns() > 0 { _ = escapeThroughApp(root, panel) }
+  spin(0.2)
+  if panel.isKeyWindow { fail("I2: the panel became key") }
+}
+MainActor.assumeIsolated { sectionDone("quick Option-clicks on different knobs checked") }
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   var t = s

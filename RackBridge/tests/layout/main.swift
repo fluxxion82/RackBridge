@@ -2078,6 +2078,24 @@ MainActor.assumeIsolated {
     spin(0.2)
     if a.sent != [47] { fail("H6: after an early focus loss a typed 47 sent \(a.sent)") }
   }
+  // 9a. Fix I1 (Codex gate I1): Escape while an untouched box is open but the keyboard is on a view of the editor that is
+  //     no text (SwiftUI's focus pass, its retake still queued): the box is cancelled and both Escape phases are taken
+  //     (never Live's, which would close the window), nothing sent, and the queued retake takes nothing back.
+  a.sent = []
+  if open(faces[0], "Attack (Escape during the focus pass)", settle: 0.08) {
+    let proxy = FocusableView(frame: NSRect(x: 240, y: 2, width: 10, height: 10))
+    root.addSubview(proxy)
+    panel.makeFirstResponder(proxy)   // the main queue does not run before Escape: the retake is still pending
+    if !root.monitored(keyEvent(panel, .keyDown, "\u{1B}", keyCode: 53)) { fail("H6/I1: Escape during the focus pass passed on to the host with the box open") }
+    if !root.monitored(keyEvent(panel, .keyUp, "\u{1B}", keyCode: 53)) { fail("H6/I1: Escape's key-up during the focus pass passed on") }
+    spin(0.3)
+    if openTypeIns() != 0 { fail("H6/I1: Escape during the focus pass left the box open") }
+    if typeIn() != nil { fail("H6/I1: the cancelled box's queued retake took the keyboard back") }
+    if !a.sent.isEmpty { fail("H6/I1: Escape during the focus pass sent \(a.sent)") }
+    proxy.removeFromSuperview()
+    panel.makeFirstResponder(nil)
+    spin(0.1)
+  }
   // 9b. A user's click on an empty part of the editor right after the opening (within 0.1 s, before any key) is a blur, not
   //     SwiftUI's focus pass: the box closes and does not take the keyboard back (Codex confirmation H2).
   a.sent = []
@@ -2478,7 +2496,7 @@ MainActor.assumeIsolated {
   // 2. A drag on Attack: the knob holds SwiftUI's focus afterwards; Escape is still the window's.
   drag(faces[0])
   if a.sent.isEmpty { fail("I1: the drag on Attack sent nothing") }
-  if !inEditor(panel.firstResponder) { print("NOT REPRODUCIBLE: the drag left the keyboard with \(responder()), not the knob") }
+  if !inEditor(panel.firstResponder) { fail("I1: the drag on Attack left the keyboard with \(responder()), not the knob (the fault's state)") }
   escapeIsLive("after a drag on Attack")
   // 3. A drag, then a click on an empty spot of the editor.
   drag(faces[0])
@@ -2494,8 +2512,8 @@ MainActor.assumeIsolated {
   let stepsBefore = b.sent.count
   keyToPanel(panel, "\u{F700}", keyCode: 126)
   spin(0.1)
-  if inEditor(panel.firstResponder), b.sent.count == stepsBefore { fail("I1: ↑ after a click on Decay did not step it") }
-  if !inEditor(panel.firstResponder) { print("NOT REPRODUCIBLE: a click on Decay left the keyboard with \(responder()); ↑ unverified") }
+  if !inEditor(panel.firstResponder) { fail("I1: a click on Decay left the keyboard with \(responder()), not the knob") }
+  if b.sent.count != stepsBefore + 1 || b.value <= 900 { fail("I1: ↑ after a click on Decay sent \(b.sent.count - stepsBefore) edits (value \(b.value)), not one step up") }
   escapeIsLive("after a click on Decay and ↑")
   // 5. ⌘Z after a knob drag still goes to the editor's history.
   drag(faces[0])

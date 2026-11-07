@@ -226,8 +226,16 @@ final class EditorRootView: NSView {
       return onUndo?(action == .redo) ?? false   // false (an empty history): the host's, as before
     }
     if action == .cancel, !(field?.isEditable ?? false) {
-      // Fix I1: no box of ours is being edited, so Escape is the host's. A knob's focus (or selected text) of ours goes
-      // first, so the window dispatches the key as it does with nothing of ours focused (Live closes on it).
+      // Fix I1 (Codex gate I1): a type-in of ours still open while its keyboard is away (SwiftUI's focus pass, a retake
+      // pending) takes Escape as if it had the keyboard: cancelled, both phases consumed, never the host's.
+      let open = EditorRootView.subviewsDeep(self).compactMap { $0 as? KnobTypeInNSTextField }.filter(\.isOpen)
+      if !open.isEmpty {
+        open.forEach { $0.cancelOpen() }
+        escapeTaken = true
+        return true
+      }
+      // Fix I1: no box of ours is open, so Escape is the host's. A knob's focus (or selected text) of ours goes first, so
+      // the window dispatches the key as it does with nothing of ours focused (Live closes on it).
       if EditKeyAction.escapeFreesFocus(focus()) { window.makeFirstResponder(nil) }
       return false
     }

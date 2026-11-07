@@ -460,6 +460,19 @@ final class KnobTypeInNSTextField: NSTextField, NSTextFieldDelegate {
     end(model)
   }
 
+  /// Fix I1 (Codex gate I1): the box is open (its keyboard possibly away for a moment, SwiftUI's focus pass with a retake
+  /// pending).
+  var isOpen: Bool { model.map { !$0.ended } ?? false }
+
+  /// Escape while the box is open but its field editor is not first responder (`EditorRootView`): drops the draft and
+  /// closes, as Escape in the box does; nothing pending takes the keyboard back.
+  func cancelOpen() {
+    guard let model, !model.ended else { return }
+    generation += 1
+    stopWatching()
+    model.cancel()
+  }
+
   /// Applies and closes; nothing pending for this opening takes the keyboard back afterwards.
   private func end(_ model: KnobTypeInModel) {
     generation += 1

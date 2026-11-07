@@ -2096,6 +2096,28 @@ MainActor.assumeIsolated {
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
+  // 9a2. Codex gate I2: the box's deferred blur pending while a host field outside the editors, or another editor in the
+  //      window, holds the keyboard: Escape is theirs (passed on), the box is not cancelled by it and then closes through
+  //      its own blur path, nothing sent.
+  for (label, target) in [("a host field", "host"), ("another editor", "other")] {
+    a.sent = []
+    guard open(faces[0], "Attack (Escape with the focus on \(label))", settle: 0.08) else { continue }
+    // A text field: a non-text taker looks like SwiftUI's focus pass, which the box takes the keyboard back from (H6).
+    let taker = NSTextField(frame: NSRect(x: 40, y: 2, width: 60, height: 19))
+    (target == "host" ? container : root2).addSubview(taker)
+    panel.makeFirstResponder(taker)   // our box's blur decision is still queued
+    let focusNow = root.focus()
+    if focusNow != .foreignText && focusNow != .otherEditor { print("NOT REPRODUCIBLE: \(label) did not take the keyboard (\(focusNow))") }
+    if root.monitored(keyEvent(panel, .keyDown, "\u{1B}", keyCode: 53)) { fail("H6/I2: this editor took Escape from \(label) while its box was closing") }
+    if root.monitored(keyEvent(panel, .keyUp, "\u{1B}", keyCode: 53)) { fail("H6/I2: this editor took Escape's key-up from \(label)") }
+    if descendants(container).compactMap({ $0 as? KnobTypeInNSTextField }).filter(\.isOpen).count != 1 { fail("H6/I2: Escape meant for \(label) cancelled our box") }
+    spin(0.3)
+    if openTypeIns() != 0 { fail("H6/I2: our box stayed open after \(label) took the keyboard") }
+    if !a.sent.isEmpty { fail("H6/I2: the untouched box sent \(a.sent)") }
+    taker.removeFromSuperview()
+    panel.makeFirstResponder(nil)
+    spin(0.1)
+  }
   // 9b. A user's click on an empty part of the editor right after the opening (within 0.1 s, before any key) is a blur, not
   //     SwiftUI's focus pass: the box closes and does not take the keyboard back (Codex confirmation H2).
   a.sent = []

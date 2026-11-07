@@ -17,3 +17,4 @@ bridge/build*/
 *.xcuserdatad/
 .claude/
 __pycache__/
+releases/

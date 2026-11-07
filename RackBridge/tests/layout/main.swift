@@ -2377,6 +2377,137 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the Trigger button's release on leaving the window checked") }
 
+// MARK: - Fix I1 (the Live checklist, recheck of fix H): Escape after a knob took a drag or a click is Live's
+// In Live, after a knob took a drag (Env 1 Attack) Escape no longer closed the plug-in window (VST3 and AU), and a click on
+// an empty spot did not bring it back. The drag's press gives the knob SwiftUI's focus (its key proxy becomes the window's
+// first responder) and nothing took it away. Before any knob drag Escape reaches the window with the window itself as
+// first responder, and Live closes it. Escape must reach the window that way whenever no text box of ours is being edited
+// (in an open type-in it stays the editor's: the H6 section's case 4). The panel records each Escape key-down that reaches
+// the window and the first responder then; presses go through the app's queue, as Live delivers them.
+
+/// A mouse event with `clicks` and `flags` through the app's queue (posted, dequeued, sent: `NSApp.currentEvent` while
+/// handled).
+@MainActor func pressThroughApp(_ w: NSWindow, _ type: NSEvent.EventType, _ p: NSPoint, clicks: Int = 1,
+                                flags: NSEvent.ModifierFlags = []) {
+  let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+  NSApp.postEvent(e, atStart: false)
+  let deadline = Date().addingTimeInterval(1)
+  while Date() < deadline {
+    // Only the left button's events: draining the rest (AppKit's own) lets the harness become the active app.
+    guard let got = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], until: Date().addingTimeInterval(0.05),
+                                    inMode: .default, dequeue: true) else { continue }
+    NSApp.sendEvent(got)
+    if got.type == type { break }
+  }
+  spin(0.03)
+}
+
+/// The I1 panel: notes the first responder at each Escape key-down that reaches the window (where Live's own handling
+/// is, or above it). It answers Escape itself (no beep on the owner's machine).
+final class EscapePanel: OffscreenPanel {
+  var escapes: [NSResponder?] = []
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == 53 { escapes.append(firstResponder) } else { super.keyDown(with: event) }
+  }
+  override func keyUp(with event: NSEvent) {
+    if event.keyCode != 53 { super.keyUp(with: event) }
+  }
+}
+
+/// Escape down and up as the app dispatches it: the editor's key monitor first, then the window; true when the editor
+/// took the key-down.
+@MainActor func escapeThroughApp(_ root: EditorRootView, _ panel: NSWindow) -> Bool {
+  let down = keyEvent(panel, .keyDown, "\u{1B}", keyCode: 53)
+  let took = root.monitored(down)
+  if !took { panel.sendEvent(down) }
+  let up = keyEvent(panel, .keyUp, "\u{1B}", keyCode: 53)
+  if !root.monitored(up) { panel.sendEvent(up) }
+  return took
+}
+
+MainActor.assumeIsolated {
+  let a = KnobModel(500), b = KnobModel(900)
+  let size = NSRect(x: 0, y: 0, width: 260, height: 120)
+  let root = EditorRootView(frame: size)
+  var undos = 0
+  root.onUndo = { _ in undos += 1; return true }
+  let host = NSHostingView(rootView: HStack(spacing: 10) {
+    KnobHost(model: a, title: "Attack", scale: .envTime(default: 10), format: .milliseconds)
+    KnobHost(model: b, title: "Decay", scale: .envTime(default: 300), format: .milliseconds)
+    Spacer()
+  }.padding(8).environmentObject(RackBridgeState()).frame(width: 260, height: 120))
+  host.frame = root.bounds
+  root.addSubview(host)
+  let container = NSView(frame: size)
+  container.addSubview(root)
+  let panel = EscapePanel(contentRect: size, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = container
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  container.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  let faces = knobFaces(host)
+  guard faces.count == 2 else { fail("I1: the knobs are missing"); return }
+  @MainActor func centre(_ f: NSView) -> NSPoint { let r = f.convert(f.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
+  @MainActor func inEditor(_ r: NSResponder?) -> Bool { (r as? NSView)?.isDescendant(of: root) ?? false }
+  @MainActor func responder() -> String { panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nobody" }
+  @MainActor func escapeIsLive(_ when: String) {
+    panel.escapes = []
+    if escapeThroughApp(root, panel) { fail("I1: \(when): the editor took Escape with no text box of ours edited"); return }
+    guard panel.escapes.count == 1 else { fail("I1: \(when): Escape reached the window \(panel.escapes.count) times, not once"); return }
+    if let r = panel.escapes[0], inEditor(r) {
+      fail("I1: \(when): Escape reached the window with the keyboard still on the editor's \(type(of: r)) (Live then keeps its window open)")
+    }
+  }
+  @MainActor func drag(_ face: NSView) {
+    let c = centre(face)
+    pressThroughApp(panel, .leftMouseDown, c)
+    for i in 1...4 { pressThroughApp(panel, .leftMouseDragged, NSPoint(x: c.x, y: c.y + Double(i) * 5)) }
+    pressThroughApp(panel, .leftMouseUp, NSPoint(x: c.x, y: c.y + 20))
+    spin(0.3)
+  }
+  // 1. Before any knob is touched: the window's.
+  escapeIsLive("before any knob was touched")
+  // 2. A drag on Attack: the knob holds SwiftUI's focus afterwards; Escape is still the window's.
+  drag(faces[0])
+  if a.sent.isEmpty { fail("I1: the drag on Attack sent nothing") }
+  if !inEditor(panel.firstResponder) { print("NOT REPRODUCIBLE: the drag left the keyboard with \(responder()), not the knob") }
+  escapeIsLive("after a drag on Attack")
+  // 3. A drag, then a click on an empty spot of the editor.
+  drag(faces[0])
+  pressThroughApp(panel, .leftMouseDown, NSPoint(x: 240, y: 20))
+  pressThroughApp(panel, .leftMouseUp, NSPoint(x: 240, y: 20))
+  spin(0.2)
+  escapeIsLive("after a drag on Attack and a click on an empty spot")
+  // 4. A click on Decay gives it the keyboard for ↑ / ↓: ↑ steps it; Escape afterwards is the window's.
+  spin(NSEvent.doubleClickInterval)
+  pressThroughApp(panel, .leftMouseDown, centre(faces[1]))
+  pressThroughApp(panel, .leftMouseUp, centre(faces[1]))
+  spin(0.3)
+  let stepsBefore = b.sent.count
+  keyToPanel(panel, "\u{F700}", keyCode: 126)
+  spin(0.1)
+  if inEditor(panel.firstResponder), b.sent.count == stepsBefore { fail("I1: ↑ after a click on Decay did not step it") }
+  if !inEditor(panel.firstResponder) { print("NOT REPRODUCIBLE: a click on Decay left the keyboard with \(responder()); ↑ unverified") }
+  escapeIsLive("after a click on Decay and ↑")
+  // 5. ⌘Z after a knob drag still goes to the editor's history.
+  drag(faces[0])
+  undos = 0
+  if !root.monitored(keyEvent(panel, .keyDown, "z", keyCode: 6, flags: .command)) || undos != 1 {
+    fail("I1: ⌘Z after a knob drag did not reach the editor's history (\(undos))")
+  }
+  escapeIsLive("after a drag on Attack and ⌘Z")
+  if keyRequests < 0 || panel.isKeyWindow { fail("I1: the panel became key") }
+}
+MainActor.assumeIsolated { sectionDone("Escape after a knob's drag or click checked") }
+
 /// H5: `s` with Env 1 an Input envelope and Env 2 a Gate one, their summaries at their longest.
 func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   var t = s

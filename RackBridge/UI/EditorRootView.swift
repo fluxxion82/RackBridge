@@ -28,7 +28,8 @@ import AppKit
 /// sends an edit (`editorEdited`, from the state's `onEdit` and a knob's drag): Cmd-Z right after a drag, a scroll or a
 /// menu choice is the editor's, not Live's (review 17-18 #2). Cmd-C is
 /// performed on any selectable text view inside this view (read-only selectable text included; copying edits nothing).
-/// Every other event passes on untouched, so the host's shortcuts work when no field of ours is edited.
+/// Every other event passes on untouched, so the host's shortcuts work when no field of ours is edited. Fix I1: Escape
+/// outside a box frees a knob's focus of ours first (`EditKeyAction.escapeFreesFocus`), then passes on.
 ///
 /// A mouse-down inside this view that lands outside every text field ends the edit of a field of ours (T37: a click
 /// on an empty part of the editor left the slew draft focused and uncommitted): the window's first responder is
@@ -210,6 +211,12 @@ final class EditorRootView: NSView {
         return field?.isEditable ?? false   // a field of ours: consumed (its undo would be the host's); elsewhere: theirs
       }
       return onUndo?(action == .redo) ?? false   // false (an empty history): the host's, as before
+    }
+    if action == .cancel, !(field?.isEditable ?? false) {
+      // Fix I1: no box of ours is being edited, so Escape is the host's. A knob's focus (or selected text) of ours goes
+      // first, so the window dispatches the key as it does with nothing of ours focused (Live closes on it).
+      if EditKeyAction.escapeFreesFocus(focus()) { window.makeFirstResponder(nil) }
+      return false
     }
     guard let text = field else { return false }
     if action == .copy {

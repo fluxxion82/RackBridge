@@ -36,6 +36,17 @@ final class EditKeysTests: XCTestCase {
     XCTAssertFalse(EditKeyAction.goesToHistory(.undo, focus: .nobody(soleEditor: false)))
   }
 
+  /// Fix I1 (recheck of fix H): Escape with the keyboard on a view of the editor that is no box being edited (a knob a drag
+  /// or a click focused, selectable text) frees it, so the window gets Escape as it does before any knob is touched.
+  func testEscapeOutsideABoxFreesTheEditorsFocus() {
+    XCTAssertTrue(EditKeyAction.escapeFreesFocus(.own), "a knob's focus")
+    XCTAssertTrue(EditKeyAction.escapeFreesFocus(.ownField(editable: false)), "selectable text of ours")
+    XCTAssertFalse(EditKeyAction.escapeFreesFocus(.ownField(editable: true)), "a box being edited takes Escape itself")
+    XCTAssertFalse(EditKeyAction.escapeFreesFocus(.foreignText))
+    XCTAssertFalse(EditKeyAction.escapeFreesFocus(.otherEditor))
+    XCTAssertFalse(EditKeyAction.escapeFreesFocus(.nobody(soleEditor: true)))
+  }
+
   func testEverythingElseIsLeftToTheHost() {
     XCTAssertNil(action("v", command: false), "plain typing")
     XCTAssertNil(action("v", shift: true), "Shift-Cmd-V")

@@ -47,6 +47,18 @@ enum EditKeyAction: Equatable {
     case .nobody(let soleEditor): return soleEditor
     }
   }
+
+  /// Fix I1 (the Live checklist, recheck of fix H): Escape while the keyboard is on a view of this editor that is no box
+  /// being edited (a knob that a drag or a click focused, selectable text) frees that focus before the window gets the
+  /// key, so it reaches the window as it does before any knob is touched (the window its own first responder), and Live
+  /// closes the window. With the knob's SwiftUI focus left in place Escape never reached Live, and nothing took it away.
+  /// A box being edited takes Escape itself (`cancel`); a focus outside the editor is not ours to free.
+  static func escapeFreesFocus(_ focus: EditFocus) -> Bool {
+    switch focus {
+    case .own, .ownField(editable: false): return true
+    case .ownField(editable: true), .foreignText, .otherEditor, .nobody: return false
+    }
+  }
 }
 
 /// Fix E (Codex gate 5 #2): where the keyboard focus of the editor's window is, as `EditorRootView` sees it from its

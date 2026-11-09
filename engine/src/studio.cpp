@@ -142,6 +142,40 @@ std::string freeDeviceId(const Studio& s) {
   return "dev" + std::to_string(highest + 1);
 }
 
+bool splitPortName(std::string_view name, std::string& module, std::string& word, int& jack) {
+  const size_t dot = name.find('.');
+  if (dot == std::string_view::npos || dot == 0 || name.find('.', dot + 1) != std::string_view::npos) return false;
+  const std::string_view mod = name.substr(0, dot), rest = name.substr(dot + 1);
+  for (char c : mod)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+  for (const char* w : {"out", "gate", "in"}) {
+    const std::string_view wv(w);
+    if (rest.size() <= wv.size() || rest.substr(0, wv.size()) != wv) continue;
+    const std::string_view digits = rest.substr(wv.size());
+    if (digits.size() > 2 || digits[0] == '0') return false;
+    int v = 0;
+    for (char c : digits) {
+      if (c < '0' || c > '9') return false;
+      v = v * 10 + (c - '0');
+    }
+    module.assign(mod);
+    word.assign(wv);
+    jack = v;
+    return true;
+  }
+  return false;
+}
+
+double inputPortVolts(const Studio& s, std::string_view inputPort) {
+  std::string module, word;
+  int jack = 0;
+  if (!splitPortName(inputPort, module, word, jack) || word != "in") return 10.0;
+  const StudioModule* m = findModule(s, module);
+  if (!m || jack > moduleInputs(*m)) return 10.0;
+  const double v = moduleInVolts(*m);
+  return v > 0.0 ? v : 10.0;
+}
+
 std::vector<size_t> matchDeviceName(const std::vector<std::string>& names, std::string_view want) {
   std::vector<size_t> exact, partial;
   const std::string w = lowered(want);

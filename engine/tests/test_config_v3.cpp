@@ -1,0 +1,298 @@
+#include "doctest/doctest.h"
+#include "nlohmann/json.hpp"
+#include "rackbridge/config.h"
+using namespace rackbridge;
+using json = nlohmann::json;
+
+namespace {
+
+// Topology A with Live on the Clarett: an ES-8 on USB, an ES-3 on its ADAT out, an ES-5 and two expanders.
+const char* kTopologyA = R"({
+  "version": 3, "trimMs": 0.5, "inputTrims": [], "inputsAllowed": true,
+  "devices": [ { "id": "dev1", "uid": "ES8-UID", "name": "ES-8" } ],
+  "liveDevice": { "uid": "CL-UID", "name": "Clarett 8Pre", "channel": 1 },
+  "modules": [
+    { "id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4] },
+    { "id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16] },
+    { "id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4 },
+    { "id": "esx8gt", "type": "esx8gt", "label": "ESX-8GT", "host": "es5", "header": 2 },
+    { "id": "esx8cv", "type": "esx8cv", "label": "ESX-8CV", "host": "es5", "header": 3, "range": "wide" }
+  ],
+  "outputTrims": { "es8.out1": { "scale": 1.005, "offset": 0.0005 }, "es3.out2": { "scale": 0.99, "offset": 0 } },
+  "deviceTrimMs": { "dev1": 0.4 },
+  "future": [1, 2]
+})";
+
+StudioConfig parse(const std::string& text) {
+  std::string err;
+  const auto c = studioConfigFromJson(text, err);
+  REQUIRE_MESSAGE(c.has_value(), err);
+  return *c;
+}
+
+}  // namespace
+
+TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
+  int fv = 0;
+  std::string err;
+  const auto c = studioConfigFromJson(R"({"version":2,"deviceName":"Clarett","es8OutDeviceChannels":[11,12,13,14,15,16,17,18],
+    "es5Enabled":true,"es8OutScale":[1.01,1,1,1,1,1,1,1],"es8OutOffset":[0,0,0,0,0,0,0,-0.002],"es8InDeviceChannels":[13,0,15,16],
+    "inputTrims":[{"deviceUid":"CL-UID","input":2,"gain":10.1,"offset":0.01,"reference":"es8.out2"}]})", err, &fv);
+  REQUIRE(c.has_value());
+  CHECK(fv == 2);
+  CHECK(c->origin == StudioOrigin::Migrated);
+  CHECK(c->studioRefused == "");
+  CHECK(studioError(c->studio) == "");
+  REQUIRE(c->studio.modules.size() == 2);
+  CHECK(c->studio.devices[0].name == "Clarett");
+  CHECK(c->studio.modules[0].ins == std::vector<int>{13, 0, 15, 16});
+  CHECK(c->studio.modules[1].id == "es5");
+  CHECK(c->outputTrims.size() == 2);
+  CHECK(c->outputTrims.at("es8.out1").scale == 1.01);
+  CHECK(c->outputTrims.at("es8.out8").offset == -0.002);
+  REQUIRE(c->inputTrims.size() == 1);
+  CHECK(c->inputTrims[0].inputPort == "es8.in2");
+  CHECK(c->inputTrims[0].input == 2);
+  // ES-5 off, odd maps, a v1 file without a version.
+  const StudioConfig off = parse(R"({"deviceName":"MOTU","es8OutDeviceChannels":[3,4,5,6,7,8,9,10],"es5Enabled":false})");
+  CHECK(off.origin == StudioOrigin::Migrated);
+  CHECK(off.version == 2);
+  REQUIRE(off.studio.modules.size() == 1);
+  CHECK(off.studio.modules[0].outs == std::vector<int>{3, 4, 5, 6, 7, 8, 9, 10});
+  CHECK(off.outputTrims.empty());
+  // A v2 file is written as M6 wrote it (phase A writes v3 only for an explicit studio).
+  const json back = json::parse(toJson(off));
+  CHECK(back["version"] == 2);
+  CHECK_FALSE(back.contains("modules"));
+  CHECK_FALSE(back.contains("outputTrims"));
+}
+
+TEST_CASE("config v3: an explicit studio is read, validated and its v2 view follows it") {
+  const StudioConfig c = parse(kTopologyA);
+  CHECK(c.origin == StudioOrigin::Explicit);
+  CHECK(c.studioRefused == "");
+  CHECK(c.version == 3);
+  REQUIRE(c.studio.modules.size() == 5);
+  CHECK(c.studio.modules[0].link == Es8Link::Usb);
+  CHECK(c.studio.modules[4].range == CvRange::Wide);
+  CHECK(c.studio.liveDevice.name == "Clarett 8Pre");
+  CHECK(c.outputTrims.at("es3.out2").scale == 0.99);
+  CHECK(c.deviceTrimMs.at("dev1") == 0.4);
+  CHECK(c.trimMs == 0.5);
+  // The v2 view (v2View, in memory only): the ES-8's channels on the device the ES-8 module names.
+  CHECK(c.deviceName == "ES-8");
+  CHECK(c.es8OutDeviceChannels == std::array<int, 8>{1, 2, 3, 4, 5, 6, 7, 8});
+  CHECK(c.es5Enabled);
+  CHECK(c.es8OutScale[0] == 1.005);
+}
+
+TEST_CASE("config v3: liveDevice defaults to es8's device") {
+  json j = json::parse(kTopologyA);
+  j.erase("liveDevice");
+  const StudioConfig c = parse(j.dump());
+  CHECK(c.studio.liveDevice.uid == "ES8-UID");
+  CHECK(c.studio.liveDevice.channel == 1);
+}
+
+TEST_CASE("config v3: an invalid studio is refused, never replaced (design §5.2)") {
+  json j = json::parse(kTopologyA);
+  j["modules"][1]["outs"][0] = 3;   // the ES-3 onto ES-8 out 3's channel
+  StudioConfig c = parse(j.dump());
+  CHECK(c.origin == StudioOrigin::Explicit);
+  CHECK(c.studioRefused == "device output 3 is mapped twice (ES-8 out 3 and ES-3 out 1)");
+  CHECK(c.studio.modules.size() == 5);   // kept as read: the Hardware page shows it
+  j = json::parse(kTopologyA);
+  j["modules"][1]["type"] = "esx8md";
+  c = parse(j.dump());
+  CHECK(c.studioRefused == "modules[1]: unknown type 'esx8md'");
+  j = json::parse(kTopologyA);
+  j["modules"][0]["outs"] = "1-8";
+  c = parse(j.dump());
+  CHECK(c.studioRefused == "modules[0]: \"outs\" is not an array");
+  j = json::parse(kTopologyA);
+  j["devices"] = json::object();
+  c = parse(j.dump());
+  CHECK(c.studioRefused == "\"devices\" is not an array");
+  CHECK(c.deviceName == "Clarett");   // a refused studio has no v2 view: the defaults (the file carries no v2 keys)
+}
+
+TEST_CASE("config v3: version 3 without modules reads as v2 (design §5.2)") {
+  json j = json::parse(kTopologyA);
+  for (const char* k : {"devices", "liveDevice", "modules", "outputTrims", "deviceTrimMs", "future"}) j.erase(k);
+  j["deviceName"] = "ES-8";
+  j["es8OutDeviceChannels"] = {1, 2, 3, 4, 5, 6, 7, 8};
+  const StudioConfig c = parse(j.dump());
+  CHECK(c.origin == StudioOrigin::Migrated);   // an older build rewrote it: no special recovery (owner 2026-11-09)
+  CHECK(c.studioRefused == "");
+  REQUIRE(c.studio.modules.size() == 2);   // synthesised from the v2 keys an older build kept
+  CHECK(c.studio.devices[0].name == "ES-8");
+  CHECK(c.studio.devices[0].uid == "");
+  CHECK(c.studio.modules[0].link == Es8Link::Usb);   // v0.1 played on the ES-8 itself (F7)
+}
+
+TEST_CASE("config v3: round trip of an explicit studio") {
+  StudioConfig c = parse(kTopologyA);
+  InputTrim es9;
+  es9.deviceUid = "ES8-UID";
+  es9.inputPort = "es8.in3";
+  es9.gain = 10.2;
+  REQUIRE(putInputTrim(c, es9));
+  InputTrim other;
+  other.deviceUid = "ES9-UID";
+  other.input = 0;
+  other.inputPort = "es9.in11";
+  other.gain = 9.9;
+  REQUIRE(putInputTrim(c, other));
+  CHECK(c.inputTrims[0].input == 3);   // filled from the es8 port name
+  CHECK(c.inputTrims[1].input == 0);
+  const std::string text = toJson(c);
+  const json j = json::parse(text);
+  CHECK(j["version"] == 3);
+  CHECK(j["modules"].size() == 5);
+  for (const char* k : {"deviceName", "es8OutDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset", "es8InDeviceChannels"})
+    CHECK_FALSE(j.contains(k));   // no legacy projection (design §5.3)
+  CHECK(j["modules"][2] == json{{"id", "es5"}, {"type", "es5"}, {"label", "ES-5"}, {"host", "es8"}, {"pair", 4}});
+  CHECK(j["inputTrims"][0]["input"] == 3);
+  CHECK(j["inputTrims"][0]["inputPort"] == "es8.in3");
+  CHECK_FALSE(j["inputTrims"][1].contains("input"));   // only es8.in1..4 carry the number
+  CHECK(j["inputTrims"][1]["inputPort"] == "es9.in11");
+  const StudioConfig back = parse(text);
+  CHECK(back.origin == StudioOrigin::Explicit);
+  CHECK(back.studioRefused == "");
+  REQUIRE(back.studio.modules.size() == c.studio.modules.size());
+  for (size_t i = 0; i < back.studio.modules.size(); ++i) {
+    const StudioModule &a = back.studio.modules[i], &b = c.studio.modules[i];
+    CHECK(a.id == b.id);
+    CHECK(a.type == b.type);
+    CHECK(a.label == b.label);
+    CHECK(a.device == b.device);
+    CHECK(a.link == b.link);
+    CHECK(a.outs == b.outs);
+    CHECK(a.ins == b.ins);
+    CHECK(a.host == b.host);
+    CHECK(a.pair == b.pair);
+    CHECK(a.header == b.header);
+    CHECK(a.range == b.range);
+  }
+  CHECK(back.outputTrims.size() == 2);
+  CHECK(back.deviceTrimMs.at("dev1") == 0.4);
+  REQUIRE(back.inputTrims.size() == 2);
+  CHECK(findInputTrim(back, "ES9-UID", std::string("es9.in11"))->gain == 9.9);
+  CHECK(findInputTrim(back, "ES8-UID", 3)->gain == 10.2);
+  CHECK(findInputTrim(back, "ES9-UID", 0) == nullptr);
+}
+
+TEST_CASE("config v3: a generic interface and an NTX-8CV: volts, the DC flag, strict reading, input trims by port volts") {
+  json j = json::parse(kTopologyA);
+  j["devices"].push_back({{"id", "dev2"}, {"uid", "MOTU-UID"}, {"name", "UltraLite-mk5"}});
+  j["devices"].push_back({{"id", "dev3"}, {"uid", "NTX-UID"}, {"name", "NTX-8CV"}});
+  j["modules"].push_back(json::parse(R"({ "id": "generic", "type": "generic", "label": "MOTU UltraLite", "device": "dev2",
+    "outs": [3,4,5,6,7,8,9,10], "ins": [1,2], "outVolts": 8.5, "inVolts": 5, "inDc": true })"));
+  j["modules"].push_back(json::parse(R"({ "id": "ntx8cv", "type": "ntx8cv", "label": "NTX-8CV", "device": "dev3",
+    "outs": [1,2,3,4,5,6,7,8] })"));
+  StudioConfig c = parse(j.dump());
+  CHECK(c.studioRefused == "");
+  REQUIRE(c.studio.modules.size() == 7);
+  const StudioModule& g = c.studio.modules[5];
+  CHECK(g.type == ModuleType::Generic);
+  CHECK(g.outVolts == 8.5);
+  CHECK(g.inVolts == 5.0);
+  CHECK(g.inDc);
+  CHECK(c.studio.modules[6].type == ModuleType::Ntx8Cv);
+  // Written for a generic interface only; volts not given are null.
+  c.studio.modules[5].inVolts = 0.0;
+  c.studio.modules[5].ins.clear();
+  c.studio.modules[5].inDc = false;
+  json w = json::parse(toJson(c));
+  CHECK(w["modules"][5]["outVolts"] == 8.5);
+  CHECK(w["modules"][5]["inVolts"].is_null());
+  CHECK(w["modules"][5]["inDc"] == false);
+  CHECK_FALSE(w["modules"][0].contains("outVolts"));
+  CHECK_FALSE(w["modules"][6].contains("inDc"));
+  const StudioConfig back = parse(w.dump());
+  CHECK(back.studioRefused == "");
+  CHECK(back.studio.modules[5].outVolts == 8.5);
+  CHECK(back.studio.modules[5].inVolts == 0.0);
+  CHECK_FALSE(back.studio.modules[5].inDc);
+  // Strict: a key of the wrong type refuses; a value out of range is studioError's text.
+  json bad = j;
+  bad["modules"][5]["outVolts"] = "8.5";
+  CHECK(parse(bad.dump()).studioRefused == "modules[5]: \"outVolts\" is not a number");
+  bad = j;
+  bad["modules"][5]["inDc"] = 1;
+  CHECK(parse(bad.dump()).studioRefused == "modules[5]: \"inDc\" is not a boolean");
+  bad = j;
+  bad["modules"][5]["outVolts"] = nullptr;
+  CHECK(parse(bad.dump()).studioRefused == "MOTU UltraLite: its outputs need volts at full scale from 1 to 20");
+  bad = j;
+  bad["modules"][0]["outVolts"] = 10;
+  CHECK(parse(bad.dump()).studioRefused == "ES-8: only an interface takes volts and a DC flag");
+  // Input trims: a new trim must fit its port (its volts / 2 .. x 2, putInputTrim); a stored one is kept by (device UID,
+  // port) within any input's bounds (kMinStoredGain..kMaxStoredGain), whatever the port's volts are now (Codex item 78).
+  c = parse(j.dump());
+  InputTrim t;
+  t.deviceUid = "MOTU-UID";
+  t.input = 0;
+  t.inputPort = "generic.in1";
+  t.gain = 5.1;   // a 5 V input
+  CHECK(putInputTrim(c, t));
+  t.gain = 10.5;  // beyond 2 x 5 V
+  CHECK_FALSE(putInputTrim(c, t));
+  t.inputPort = "es8.in1";
+  t.deviceUid = "ES8-UID";
+  t.gain = 3.0;   // a 10 V input: 5-20, as v0.1
+  CHECK_FALSE(putInputTrim(c, t));
+  CHECK(inputPortVolts(c.studio, "generic.in2") == 5.0);
+  CHECK(inputPortVolts(c.studio, "generic.in3") == 10.0);   // no such jack
+  CHECK(inputPortVolts(c.studio, "es9.in1") == 10.0);       // not in this studio
+  CHECK(inputTrimFits(10.0, 0.0, 10.0));
+  CHECK_FALSE(inputTrimFits(20.5, 0.0, 10.0));
+  json kept = json::parse(toJson(c));
+  kept["inputTrims"].push_back({{"deviceUid", "MOTU-UID"}, {"inputPort", "generic.in2"}, {"gain", 2.6}, {"offset", 0.0}});
+  CHECK(findInputTrim(parse(kept.dump()), "MOTU-UID", std::string("generic.in2"))->gain == 2.6);
+  kept["inputTrims"].push_back({{"deviceUid", "X-UID"}, {"inputPort", "generic.in1"}, {"gain", 40.5}, {"offset", 0.0}});
+  kept["inputTrims"].push_back({{"deviceUid", "Y-UID"}, {"inputPort", "generic.in1"}, {"gain", 0.4}, {"offset", 0.0}});
+  CHECK(findInputTrim(parse(kept.dump()), "X-UID", std::string("generic.in1")) == nullptr);   // beyond 20 V x 2: skipped
+  CHECK(findInputTrim(parse(kept.dump()), "Y-UID", std::string("generic.in1")) == nullptr);   // below 1 V / 2: skipped
+  // Interface A (MOTU-UID, 5 V) replaced by interface B (20 V) on the same module id: B's save and read keep A's trim,
+  // which does not fit B's port (10-40); B's own trim sits beside it; with A back, A's fits again and B's stays stored.
+  StudioConfig ab = parse(kept.dump());
+  ab.studio.devices[1].uid = "B-UID";
+  ab.studio.devices[1].name = "AudioFuse X8";
+  ab.studio.modules[5].inVolts = 20.0;
+  REQUIRE(studioError(ab.studio) == "");
+  ab = parse(toJson(ab));
+  REQUIRE(ab.studio.modules[5].inVolts == 20.0);
+  const InputTrim* fromA = findInputTrim(ab, "MOTU-UID", std::string("generic.in1"));
+  REQUIRE(fromA != nullptr);
+  CHECK(fromA->gain == 5.1);
+  CHECK_FALSE(inputTrimFits(fromA->gain, fromA->offset, inputPortVolts(ab.studio, "generic.in1")));
+  CHECK(findInputTrim(ab, "MOTU-UID", std::string("generic.in2"))->gain == 2.6);
+  t.deviceUid = "B-UID";
+  t.inputPort = "generic.in1";
+  t.gain = 20.4;
+  CHECK(putInputTrim(ab, t));
+  ab.studio.devices[1].uid = "MOTU-UID";
+  ab.studio.devices[1].name = "UltraLite-mk5";
+  ab.studio.modules[5].inVolts = 5.0;
+  ab = parse(toJson(ab));
+  fromA = findInputTrim(ab, "MOTU-UID", std::string("generic.in1"));
+  REQUIRE(fromA != nullptr);
+  CHECK(inputTrimFits(fromA->gain, fromA->offset, inputPortVolts(ab.studio, "generic.in1")));
+  CHECK(findInputTrim(ab, "B-UID", std::string("generic.in1"))->gain == 20.4);
+  // Removing the module keeps its trims (generic.in2 then reads 10 V, which 2.6 does not fit); re-adding it, they fit.
+  StudioConfig removed = ab;
+  const StudioModule generic = removed.studio.modules[5];
+  removed.studio.modules.erase(removed.studio.modules.begin() + 5);
+  REQUIRE(studioError(removed.studio) == "");
+  removed = parse(toJson(removed));
+  REQUIRE(removed.studio.modules.size() == 6);
+  CHECK(inputPortVolts(removed.studio, "generic.in2") == 10.0);
+  REQUIRE(findInputTrim(removed, "MOTU-UID", std::string("generic.in2")) != nullptr);
+  CHECK(findInputTrim(removed, "MOTU-UID", std::string("generic.in1"))->gain == 5.1);
+  CHECK(findInputTrim(removed, "B-UID", std::string("generic.in1"))->gain == 20.4);
+  removed.studio.modules.push_back(generic);
+  removed = parse(toJson(removed));
+  CHECK(inputTrimFits(2.6, 0.0, inputPortVolts(removed.studio, "generic.in2")));
+  CHECK(findInputTrim(removed, "MOTU-UID", std::string("generic.in2"))->gain == 2.6);
+}

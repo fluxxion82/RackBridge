@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "rackbridge/ports.h"
 #include "rackbridge/role_types.h"
 #include "rackbridge/routes.h"
+#include "rackbridge/studio.h"
 
 namespace rackbridge {
 
@@ -23,8 +25,10 @@ namespace rackbridge {
 // reference's own accuracy (its DMM trim) is the trim's limit, so its identity and trim are kept with it.
 struct InputTrim {
   std::string deviceUid;            // kAudioDevicePropertyDeviceUID of the device whose input this is
-  int input{1};                     // ES-8 input 1..4
-  double gain{10.0};                // volts per unit sample; kMinTrimGain..kMaxTrimGain
+  int input{1};                     // ES-8 input 1..4; M7: 0 for any other input port (written only for es8.in1..4)
+  std::string inputPort;            // M7 (design §5.1): the input port's name, the identity in v3 ("es8.in1", "es9.in11");
+                                    // "" in a trim made by M4-M6 code: putInputTrim() and the reader fill it from `input`
+  double gain{10.0};                // volts per unit sample; made: inputTrimFits for its port; stored: kMinStoredGain..kMaxStoredGain
   double offset{0.0};               // volts; within +-kMaxTrimOffset
   std::string reference;            // the reference output, portName(): "es8.out2"
   double referenceScale{1.0};       // its output trim (StudioConfig::es8OutScale/es8OutOffset) when the run measured
@@ -32,9 +36,26 @@ struct InputTrim {
   std::array<double, 2> checkMv{};  // the check residuals at -3 V and +3 V, millivolts
   std::string date;                 // ISO 8601, as the caller wrote it
   static constexpr double kMinTrimGain = 5.0, kMaxTrimGain = 20.0, kMaxTrimOffset = 1.0;
+  // Decision 56 (Codex item 78): a stored trim's gain on a generic interface's input (kMinGenericVolts / 2 .. kMaxGenericVolts
+  // x 2): kept by (deviceUid, inputPort) whatever its port's volts are now, applied only while it fits them (inputTrimFits).
+  static constexpr double kMinStoredGain = kMinGenericVolts / 2.0, kMaxStoredGain = kMaxGenericVolts * 2.0;
 };
 
+// Decision 56: a trim fits an input whose volts at full scale are `voltsFs` (10 on Expert Sleepers modules, a generic
+// interface's inVolts) when its gain is within voltsFs / 2 .. voltsFs x 2 (kMinTrimGain..kMaxTrimGain at 10 V) and its
+// offset within kMaxTrimOffset. Untrimmed, the input reads full scale 1.0 as voltsFs.
+bool inputTrimFits(double gain, double offset, double voltsFs);
+
+// M7 (design §5.2): where the studio of a loaded config came from. Migrated: a file without "modules" (v1/v2, or a
+// version 3 or later that an older build rewrote: read as v2, no special recovery), synthesised from its keys.
+// Explicit: a v3 file's "modules".
+enum class StudioOrigin : uint8_t { Migrated = 0, Explicit = 1 };
+
 // Per-studio settings, stored in ~/Library/Application Support/RackBridge/config.json.
+// M7, phase A: the studio (devices, modules, Live's device), the output trims by port name and the per-device trims
+// join the v2 fields. The v2 fields stay the view the M1-M6 code reads until phase B moves it onto the studio: the
+// reader sets them from the studio (v2View) when the studio is explicit and valid. A v3 file carries none of them (no
+// legacy projection, design §5.3); a migrated studio is written as M6 wrote it until phase B writes every studio as v3.
 struct StudioConfig {
   int version{2};
   std::string deviceName{"Clarett"};                      // CoreAudio device name: exact (case-insensitive) match first, then case-insensitive substring
@@ -54,13 +75,25 @@ struct StudioConfig {
   // that is on off); on, the first route that reads an input does (design §4). Studio-wide like the device: every
   // set and every instance sees it, and a set reload finds it as it was left.
   bool inputsAllowed{true};
+  // M7 (design §4, §5): the studio, where it came from, and why a v3 studio was refused ("" when it was not: an explicit
+  // studio that fails studioError() or does not parse is kept as read, and the bridge stays stopped with
+  // "config.json: studio refused: <studioRefused>"). Defaults: the studio the v2 defaults migrate to.
+  Studio studio{migratedStudio(LegacyKeys{})};
+  StudioOrigin origin{StudioOrigin::Migrated};
+  std::string studioRefused;
+  OutputTrims outputTrims;                        // per level or Cv12 output by name; absent = 1 / 0 (v3 "outputTrims")
+  std::map<std::string, double> deviceTrimMs;     // per studio device id, bounded like trimMs (v3 "deviceTrimMs", phase D)
+  LegacyKeys legacyKeys() const;                  // the v2 fields above as LegacyKeys
   HardwareMap hardwareMap() const;
 };
 
 // The trim stored for that device and ES-8 input (1..4), or null.
 const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, int input);
-// Replaces the entry for t's (deviceUid, input), or appends it. False (nothing changes) for an empty uid, an input
-// outside 1..4, or a gain or offset outside InputTrim's bounds or not finite.
+// M7: the trim stored for that device and input port ("es9.in11"), or null.
+const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, const std::string& inputPort);
+// Replaces the entry for t's (deviceUid, input port), or appends it. False (nothing changes) for an empty uid, no input
+// (inputPort not an input port name, and input outside 1..4), or a gain or offset outside InputTrim's bounds or not
+// finite. M7: an empty inputPort is filled from input ("es8.in<n>"), and input from an es8.in1..4 inputPort (else 0).
 bool putInputTrim(StudioConfig& c, const InputTrim& t);
 // Removes the entry for (deviceUid, input); false when there was none.
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);

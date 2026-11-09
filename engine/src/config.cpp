@@ -127,6 +127,17 @@ std::optional<PortId> portFrom(const json& j, const char* key, std::optional<Por
 
 }  // namespace
 
+LegacyKeys StudioConfig::legacyKeys() const {
+  LegacyKeys k;
+  k.deviceName = deviceName;
+  k.outs = es8OutDeviceChannels;
+  k.ins = es8InDeviceChannels;
+  k.es5Enabled = es5Enabled;
+  k.scale = es8OutScale;
+  k.offset = es8OutOffset;
+  return k;
+}
+
 HardwareMap StudioConfig::hardwareMap() const {
   HardwareMap m;
   for (size_t i = 0; i < es8OutDeviceChannels.size(); ++i)
@@ -143,15 +154,47 @@ HardwareMap StudioConfig::hardwareMap() const {
 
 namespace {
 
-bool trimUsable(const InputTrim& t) {
-  return !t.deviceUid.empty() && t.input >= 1 && t.input <= 4 && std::isfinite(t.gain) && t.gain >= InputTrim::kMinTrimGain &&
-         t.gain <= InputTrim::kMaxTrimGain && std::isfinite(t.offset) && std::fabs(t.offset) <= InputTrim::kMaxTrimOffset;
+// M7: the es8 jack an input port names (1..4), else 0.
+int es8Input(const std::string& port) {
+  std::string module, word;
+  int jack = 0;
+  return splitPortName(port, module, word, jack) && module == "es8" && word == "in" && jack >= 1 && jack <= 4 ? jack : 0;
 }
 
-json inputTrimJson(const InputTrim& t) {
+bool isInputPortName(const std::string& port) {
+  std::string module, word;
+  int jack = 0;
+  return splitPortName(port, module, word, jack) && word == "in";
+}
+
+// M7: inputPort from input when it is empty, input from an es8 inputPort (0 for any other port).
+void fillTrimIdentity(InputTrim& t) {
+  if (t.inputPort.empty() && t.input >= 1 && t.input <= 4) t.inputPort = "es8.in" + std::to_string(t.input);
+  t.input = es8Input(t.inputPort);
+}
+
+// Decision 56 (Codex item 78): storable by the port's name alone, never by the studio, so replacing, removing or re-adding
+// a module never drops another device's trim. A module id names its type: an Expert Sleepers input is always 10 V (v0.1's
+// 5-20); a generic interface's within any input's bounds (its volts may change). Whether a trim applies is its port's
+// (inputTrimFits with the port's volts): putInputTrim for a new trim, appliedInputTrim (Task 15 Step 3b) where it is used.
+bool trimUsable(const InputTrim& t) {
+  if (t.deviceUid.empty() || !isInputPortName(t.inputPort)) return false;
+  std::string module, word;
+  int jack = 0;
+  const bool generic = splitPortName(t.inputPort, module, word, jack) && validModuleId(module, ModuleType::Generic);
+  const double lo = generic ? InputTrim::kMinStoredGain : InputTrim::kMinTrimGain;
+  const double hi = generic ? InputTrim::kMaxStoredGain : InputTrim::kMaxTrimGain;
+  return std::isfinite(t.gain) && t.gain >= lo && t.gain <= hi && std::isfinite(t.offset) &&
+         std::fabs(t.offset) <= InputTrim::kMaxTrimOffset;
+}
+
+// v3 (design §5.1): inputPort is the identity; input only for es8.in1..4 (as the reader fills it). withPort false:
+// M6's v2 entry, byte for byte.
+json inputTrimJson(const InputTrim& t, bool withPort) {
   json o;
   o["deviceUid"] = t.deviceUid;
-  o["input"] = t.input;
+  if (t.input >= 1 && t.input <= 4) o["input"] = t.input;
+  if (withPort) o["inputPort"] = t.inputPort;
   o["gain"] = t.gain;
   o["offset"] = t.offset;
   o["reference"] = t.reference;
@@ -172,6 +215,8 @@ std::optional<InputTrim> inputTrimFrom(const json& o) {
   t.input = 0;
   readString(o, "deviceUid", t.deviceUid, false);
   readInt(o, "input", 1, 4, t.input);
+  readString(o, "inputPort", t.inputPort, false);   // M7: the identity when present; else input n is es8.in<n>
+  fillTrimIdentity(t);
   if (auto it = o.find("gain"); it != o.end() && it->is_number()) t.gain = it->get<double>();
   if (auto it = o.find("offset"); it != o.end() && it->is_number()) t.offset = it->get<double>();
   if (!trimUsable(t)) return std::nullopt;
@@ -189,44 +234,274 @@ std::optional<InputTrim> inputTrimFrom(const json& o) {
 }  // namespace
 
 const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, int input) {
+  if (input < 1 || input > 4) return nullptr;   // M7: entries of other input ports carry input 0
   for (const InputTrim& t : c.inputTrims)
     if (t.deviceUid == deviceUid && t.input == input) return &t;
   return nullptr;
 }
 
-bool putInputTrim(StudioConfig& c, const InputTrim& t) {
-  if (!trimUsable(t)) return false;
+const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceUid, const std::string& inputPort) {
+  for (const InputTrim& t : c.inputTrims)
+    if (t.deviceUid == deviceUid && t.inputPort == inputPort) return &t;
+  return nullptr;
+}
+
+bool inputTrimFits(double gain, double offset, double voltsFs) {
+  return std::isfinite(gain) && std::isfinite(offset) && std::isfinite(voltsFs) && gain >= voltsFs / 2.0 &&
+         gain <= voltsFs * 2.0 && std::fabs(offset) <= InputTrim::kMaxTrimOffset;
+}
+
+bool putInputTrim(StudioConfig& c, const InputTrim& in) {
+  InputTrim t = in;
+  fillTrimIdentity(t);
+  // A new trim must fit the port it was measured on (Decision 56); the stored ones are never checked against the studio.
+  if (!trimUsable(t) || !inputTrimFits(t.gain, t.offset, inputPortVolts(c.studio, t.inputPort))) return false;
   for (InputTrim& e : c.inputTrims)
-    if (e.deviceUid == t.deviceUid && e.input == t.input) { e = t; return true; }
+    if (e.deviceUid == t.deviceUid && e.inputPort == t.inputPort) { e = t; return true; }
   c.inputTrims.push_back(t);
   return true;
 }
 
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input) {
-  const auto it = std::find_if(c.inputTrims.begin(), c.inputTrims.end(),
-                               [&](const InputTrim& t) { return t.deviceUid == deviceUid && t.input == input; });
+  const auto it = std::find_if(c.inputTrims.begin(), c.inputTrims.end(), [&](const InputTrim& t) {
+    return input >= 1 && input <= 4 && t.deviceUid == deviceUid && t.input == input;
+  });
   if (it == c.inputTrims.end()) return false;
   c.inputTrims.erase(it);
   return true;
 }
 
+namespace {
+
+// ---- M7: the studio in config.json (design §4.1, §4.2, §5.1) -------------------------------------------------------
+
+json intsJson(const std::vector<int>& v) {
+  json a = json::array();
+  for (int x : v) a.push_back(x);
+  return a;
+}
+
+json studioModuleJson(const StudioModule& m) {
+  json o;
+  o["id"] = m.id;
+  o["type"] = moduleTypeInfo(m.type).id;
+  o["label"] = m.label;
+  switch (moduleTypeInfo(m.type).placement) {
+    case Placement::Device:
+      o["device"] = m.device;
+      if (m.type == ModuleType::Es8) o["link"] = m.link == Es8Link::Adat ? "adat" : "usb";
+      if (m.type == ModuleType::Es6 && m.es7) o["es7"] = true;
+      o["outs"] = intsJson(m.outs);
+      o["ins"] = intsJson(m.ins);
+      if (m.type == ModuleType::Generic) {   // design §4.5: volts not given are null
+        o["outVolts"] = m.outVolts != 0.0 ? json(m.outVolts) : json(nullptr);
+        o["inVolts"] = m.inVolts != 0.0 ? json(m.inVolts) : json(nullptr);
+        o["inDc"] = m.inDc;
+      }
+      break;
+    case Placement::HostPair:
+      o["host"] = m.host;
+      if (m.dataChannels.empty()) o["pair"] = m.pair;
+      else o["dataChannels"] = intsJson(m.dataChannels);
+      break;
+    case Placement::Header:
+      o["host"] = m.host;
+      o["header"] = m.header;
+      if (m.type == ModuleType::Esx8Cv) o["range"] = m.range == CvRange::Wide ? "wide" : "calibrated";
+      break;
+  }
+  return o;
+}
+
+void writeStudio(json& j, const StudioConfig& c) {
+  json devices = json::array();
+  for (const StudioDevice& d : c.studio.devices) devices.push_back(json{{"id", d.id}, {"uid", d.uid}, {"name", d.name}});
+  j["devices"] = devices;
+  j["liveDevice"] = json{{"uid", c.studio.liveDevice.uid}, {"name", c.studio.liveDevice.name}, {"channel", c.studio.liveDevice.channel}};
+  json modules = json::array();
+  for (const StudioModule& m : c.studio.modules) modules.push_back(studioModuleJson(m));
+  j["modules"] = modules;
+  json trims = json::object();
+  for (const auto& [name, t] : c.outputTrims)
+    trims[name] = json{{"scale", boundedOr(t.scale, kMinTrimScale, kMaxTrimScale, 1.0)},
+                       {"offset", boundedOr(t.offset, -kMaxTrimOffsetFs, kMaxTrimOffsetFs, 0.0)}};
+  j["outputTrims"] = trims;
+  json perDevice = json::object();
+  for (const auto& [id, ms] : c.deviceTrimMs) perDevice[id] = clampTrim(ms);
+  j["deviceTrimMs"] = perDevice;
+}
+
+// Strict where the lenient field rule would change the studio's meaning: a module or device entry that is not an
+// object, lacks its id or type, names an unknown type, or carries a key of the wrong type is an error (the studio is
+// refused, never repaired: design §5.2). Missing optional keys take their defaults; unknown keys are ignored.
+bool readInts(const json& o, const char* key, std::vector<int>& out, std::string& error, const std::string& where) {
+  auto it = o.find(key);
+  if (it == o.end()) return true;
+  if (!it->is_array()) { error = where + ": \"" + key + "\" is not an array"; return false; }
+  out.clear();
+  for (const json& v : *it) {
+    int x = 0;
+    if (!intInRange(v, 0, kMaxDeviceChannel, x)) { error = where + ": \"" + key + "\" holds a value that is not a channel"; return false; }
+    out.push_back(x);
+  }
+  return true;
+}
+
+bool readStrictString(const json& o, const char* key, std::string& out, std::string& error, const std::string& where) {
+  auto it = o.find(key);
+  if (it == o.end()) return true;
+  if (!it->is_string()) { error = where + ": \"" + key + "\" is not a string"; return false; }
+  out = it->get<std::string>();
+  return true;
+}
+
+bool readStrictInt(const json& o, const char* key, int lo, int hi, int& out, std::string& error, const std::string& where) {
+  auto it = o.find(key);
+  if (it == o.end()) return true;
+  if (!intInRange(*it, lo, hi, out)) { error = where + ": \"" + key + "\" is not an integer " + std::to_string(lo) + "-" + std::to_string(hi); return false; }
+  return true;
+}
+
+// Volts at full scale (design §4.5): a number, or null / absent for "not given" (0). The range is studioError's.
+bool readStrictVolts(const json& o, const char* key, double& out, std::string& error, const std::string& where) {
+  auto it = o.find(key);
+  if (it == o.end() || it->is_null()) return true;
+  if (!it->is_number()) { error = where + ": \"" + key + "\" is not a number"; return false; }
+  out = it->get<double>();
+  return true;
+}
+
+bool readStudio(const json& j, Studio& s, std::string& error) {
+  s = Studio{};
+  auto devs = j.find("devices");
+  if (devs == j.end() || !devs->is_array()) { error = "\"devices\" is not an array"; return false; }
+  for (size_t i = 0; i < devs->size(); ++i) {
+    const json& o = (*devs)[i];
+    const std::string where = "devices[" + std::to_string(i) + "]";
+    if (!o.is_object()) { error = where + " is not an object"; return false; }
+    StudioDevice d;
+    if (!readStrictString(o, "id", d.id, error, where) || !readStrictString(o, "uid", d.uid, error, where) ||
+        !readStrictString(o, "name", d.name, error, where))
+      return false;
+    s.devices.push_back(d);
+  }
+  auto mods = j.find("modules");
+  if (mods == j.end() || !mods->is_array()) { error = "\"modules\" is not an array"; return false; }
+  for (size_t i = 0; i < mods->size(); ++i) {
+    const json& o = (*mods)[i];
+    const std::string where = "modules[" + std::to_string(i) + "]";
+    if (!o.is_object()) { error = where + " is not an object"; return false; }
+    StudioModule m;
+    std::string type, link, range;
+    if (!readStrictString(o, "id", m.id, error, where) || !readStrictString(o, "type", type, error, where) ||
+        !readStrictString(o, "label", m.label, error, where))
+      return false;
+    const std::optional<ModuleType> t = moduleTypeFromId(type);
+    if (!t) { error = where + ": unknown type '" + type + "'"; return false; }
+    m.type = *t;
+    if (m.label.empty()) m.label = moduleTypeInfo(m.type).displayName;
+    if (!readStrictString(o, "device", m.device, error, where) || !readStrictString(o, "host", m.host, error, where) ||
+        !readStrictString(o, "link", link, error, where) || !readStrictString(o, "range", range, error, where) ||
+        !readInts(o, "outs", m.outs, error, where) || !readInts(o, "ins", m.ins, error, where) ||
+        !readInts(o, "dataChannels", m.dataChannels, error, where) || !readStrictInt(o, "pair", 0, 4, m.pair, error, where) ||
+        !readStrictInt(o, "header", 0, 6, m.header, error, where))
+      return false;
+    if (!link.empty()) {
+      if (link != "usb" && link != "adat") { error = where + ": \"link\" must be \"usb\" or \"adat\""; return false; }
+      m.link = link == "adat" ? Es8Link::Adat : Es8Link::Usb;
+    }
+    if (!range.empty()) {
+      if (range != "calibrated" && range != "wide") { error = where + ": \"range\" must be \"calibrated\" or \"wide\""; return false; }
+      m.range = range == "wide" ? CvRange::Wide : CvRange::Calibrated;
+    }
+    if (auto e7 = o.find("es7"); e7 != o.end()) {
+      if (!e7->is_boolean()) { error = where + ": \"es7\" is not a boolean"; return false; }
+      m.es7 = e7->get<bool>();
+    }
+    if (!readStrictVolts(o, "outVolts", m.outVolts, error, where) || !readStrictVolts(o, "inVolts", m.inVolts, error, where))
+      return false;
+    if (auto dc = o.find("inDc"); dc != o.end()) {
+      if (!dc->is_boolean()) { error = where + ": \"inDc\" is not a boolean"; return false; }
+      m.inDc = dc->get<bool>();
+    }
+    s.modules.push_back(m);
+  }
+  // Live's device: default the device of module es8, else the first device (design §4.1).
+  if (auto lv = j.find("liveDevice"); lv != j.end()) {
+    if (!lv->is_object()) { error = "\"liveDevice\" is not an object"; return false; }
+    if (!readStrictString(*lv, "uid", s.liveDevice.uid, error, "liveDevice") ||
+        !readStrictString(*lv, "name", s.liveDevice.name, error, "liveDevice") ||
+        !readStrictInt(*lv, "channel", 1, kMaxDeviceChannel, s.liveDevice.channel, error, "liveDevice"))
+      return false;
+  } else {
+    const StudioModule* es8 = findModule(s, "es8");
+    const StudioDevice* d = es8 ? findStudioDevice(s, es8->device) : (s.devices.empty() ? nullptr : &s.devices[0]);
+    if (d) s.liveDevice = LiveDevice{d->uid, d->name, 1};
+  }
+  return true;
+}
+
+void readOutputTrims(const json& j, OutputTrims& out) {
+  auto it = j.find("outputTrims");
+  if (it == j.end() || !it->is_object()) return;
+  for (const auto& [name, o] : it->items()) {
+    if (!o.is_object()) continue;
+    std::string module, word;
+    int jack = 0;
+    if (!splitPortName(name, module, word, jack) || word == "in") continue;
+    OutputTrim t;
+    readDouble(o, "scale", kMinTrimScale, kMaxTrimScale, t.scale);
+    readDouble(o, "offset", -kMaxTrimOffsetFs, kMaxTrimOffsetFs, t.offset);
+    out[name] = t;
+  }
+}
+
+void readDeviceTrims(const json& j, std::map<std::string, double>& out) {
+  auto it = j.find("deviceTrimMs");
+  if (it == j.end() || !it->is_object()) return;
+  for (const auto& [id, v] : it->items())
+    if (v.is_number() && std::isfinite(v.get<double>())) out[id] = clampTrim(v.get<double>());
+}
+
+void setLegacy(StudioConfig& c, const LegacyKeys& k) {
+  c.deviceName = k.deviceName;
+  c.es8OutDeviceChannels = k.outs;
+  c.es8InDeviceChannels = k.ins;
+  c.es5Enabled = k.es5Enabled;
+  c.es8OutScale = k.scale;
+  c.es8OutOffset = k.offset;
+}
+
+}  // namespace
+
 std::string toJson(const StudioConfig& c) {
+  // M7: an explicit studio is written as v3: its keys and none of v2's device keys (no legacy projection, design §5.3:
+  // a v0.1 build accepts version 3, takes its own device defaults and keeps trimMs, the es8 input trims and
+  // inputsAllowed); anything else as M6 wrote it (phase B writes every studio as v3).
+  const bool v3 = c.origin == StudioOrigin::Explicit;
   json j;
-  j["version"] = c.version;
-  j["deviceName"] = c.deviceName;
-  j["es8OutDeviceChannels"] = c.es8OutDeviceChannels;
-  j["es5Enabled"] = c.es5Enabled;
+  j["version"] = v3 ? std::max(c.version, 3) : c.version;
+  if (!v3) {
+    j["deviceName"] = c.deviceName;
+    j["es8OutDeviceChannels"] = c.es8OutDeviceChannels;
+    j["es5Enabled"] = c.es5Enabled;
+  }
   j["trimMs"] = clampTrim(c.trimMs);
-  j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
-  j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
-  json inputs = json::array();   // anything but a device input 1..64 is written 0, "not mapped", as the map reads it
-  for (int ch : c.es8InDeviceChannels) inputs.push_back(ch >= 1 && ch <= 64 ? ch : 0);
-  j["es8InDeviceChannels"] = inputs;
+  if (!v3) {
+    j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
+    j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
+    json inputs = json::array();   // anything but a device input 1..64 is written 0, "not mapped", as the map reads it
+    for (int ch : c.es8InDeviceChannels) inputs.push_back(ch >= 1 && ch <= 64 ? ch : 0);
+    j["es8InDeviceChannels"] = inputs;
+  }
   json trims = json::array();
-  for (const InputTrim& t : c.inputTrims)
-    if (trimUsable(t)) trims.push_back(inputTrimJson(t));   // what a reader would skip is never written
+  for (InputTrim t : c.inputTrims) {
+    fillTrimIdentity(t);
+    if (trimUsable(t) && (v3 || t.input != 0)) trims.push_back(inputTrimJson(t, v3));   // what a reader would skip is never written
+  }
   j["inputTrims"] = trims;
   j["inputsAllowed"] = c.inputsAllowed;
+  if (v3) writeStudio(j, c);
   return dumpSafe(j);
 }
 
@@ -235,7 +510,9 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
     const json j = json::parse(text);
     if (!j.is_object()) { error = "root is not a JSON object"; return std::nullopt; }
     StudioConfig c;
-    readVersion(j, c.version, fileVersion);
+    int fv = 1;
+    readVersion(j, c.version, &fv);
+    if (fileVersion) *fileVersion = fv;
     readString(j, "deviceName", c.deviceName, false);
     auto it = j.find("es8OutDeviceChannels");
     if (it != j.end() && it->is_array() && it->size() == c.es8OutDeviceChannels.size())
@@ -254,9 +531,25 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       }
     if (auto tr = j.find("inputTrims"); tr != j.end() && tr->is_array())
       for (const json& o : *tr)
-        if (const std::optional<InputTrim> t = inputTrimFrom(o); t && !findInputTrim(c, t->deviceUid, t->input))
-          c.inputTrims.push_back(*t);   // the first entry for a (device, input) wins
+        if (const std::optional<InputTrim> t = inputTrimFrom(o); t && !findInputTrim(c, t->deviceUid, t->inputPort))
+          c.inputTrims.push_back(*t);   // the first entry for a (device, input port) wins
     readBool(j, "inputsAllowed", c.inputsAllowed);
+    // M7 (design §5.2): the studio. A file of version 3 or later with "modules" is explicit; without, it is synthesised
+    // from the v2 keys (a version 3 or later without "modules" too: an older build rewrote it; no special recovery).
+    readDeviceTrims(j, c.deviceTrimMs);
+    if (fv >= 3 && j.contains("modules")) {
+      c.origin = StudioOrigin::Explicit;
+      readOutputTrims(j, c.outputTrims);
+      std::string why;
+      if (!readStudio(j, c.studio, why)) c.studioRefused = why;
+      else c.studioRefused = studioError(c.studio);
+      // The v2 view follows the studio (the M1-M6 code reads it until phase B); a refused studio keeps the defaults.
+      if (c.studioRefused.empty()) setLegacy(c, v2View(c.studio, c.outputTrims));
+    } else {
+      c.origin = StudioOrigin::Migrated;
+      c.studio = migratedStudio(c.legacyKeys());
+      c.outputTrims = migratedOutputTrims(c.legacyKeys());
+    }
     return c;
   } catch (const std::exception& e) {
     error = e.what();

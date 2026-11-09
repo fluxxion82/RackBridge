@@ -122,6 +122,14 @@ struct NamedDevice {
   std::string name;
 };
 
+// A port name's parts (design §4.4): "<moduleId>.<word><n>", word "out", "gate" or "in", n 1..99 without a leading
+// zero, moduleId of the generated form's characters (a-z, 0-9, '-'). False for anything else. No studio needed: the
+// state and config readers keep names they cannot resolve.
+bool splitPortName(std::string_view name, std::string& module, std::string& word, int& jack);
+// An input port's volts at full scale (Decision 56): its module's inVolts when the studio has that input and the volts
+// are given, else 10 (an Expert Sleepers input, or a name the studio does not resolve).
+double inputPortVolts(const Studio& s, std::string_view inputPort);
+
 // ---- v2 keys: migration (design §5.2) -------------------------------------------------------------------------------
 
 struct OutputTrim {

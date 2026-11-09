@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 mkdir -p tests/build
 clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
   -Wall -Wextra -Wpedantic -Wshadow -Werror -I . -I ../engine/include -I ../engine/third_party -I ../bridge/include \
-  tests/route_commands_test.cpp ../engine/src/config.cpp ../engine/src/routes.cpp ../engine/src/pitch.cpp \
+  tests/route_commands_test.cpp ../engine/src/config.cpp ../engine/src/studio.cpp ../engine/src/module_catalogue.cpp ../engine/src/routes.cpp ../engine/src/pitch.cpp \
   ../bridge/src/io_core.cpp ../engine/src/cycle_anchor.cpp \
   ../engine/src/ports.cpp ../engine/src/input_trim.cpp ../engine/src/modulators.cpp ../engine/src/renderer.cpp \
   ../engine/src/es5.cpp ../engine/src/clock_generator.cpp -o tests/build/route_commands_test

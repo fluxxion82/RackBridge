@@ -1,6 +1,7 @@
 // IoCore, the bridge's io-thread core, driven with fake cycles and scratch buffers; a second thread plays the io
 // (or the producer) role where a handshake is under test, so these run under TSan too.
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include <algorithm>
 #include <atomic>
@@ -83,7 +84,7 @@ TEST_CASE("io core: aliased or invalid ClockPorts are rejected on either ring") 
   alias.port2 = alias.port;
   REQUIRE(r.io->controlRing(id).push(alias));
   Command bad = clockPorts(id);
-  bad.port3 = PortId{PortKind::Es8Out, 9};
+  bad.port3 = PortId{V01Port::Es8Out, 9};
   REQUIRE(r.io->renderRing(id).push(bad));
   r.run();
   r.run();
@@ -100,7 +101,7 @@ TEST_CASE("io core: prepare() restarts the per-start counters; rewinds stay") {
   const uint32_t id = r.io->allocate();
   const CycleInfo c1 = r.run();
   Command bad = clockPorts(id);
-  bad.port3 = PortId{PortKind::Es8Out, 9};
+  bad.port3 = PortId{V01Port::Es8Out, 9};
   REQUIRE(r.io->controlRing(id).push(bad));                              // rejected
   REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   REQUIRE(r.io->renderRing(id).push(setCv(id, 1, 0.5f)));
@@ -132,7 +133,7 @@ TEST_CASE("io core: prepare() restarts the per-start counters; rewinds stay") {
   CHECK(before.rejected > 0);
   CHECK(before.drained > 0);
 
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   const IoCore::Counters after = r.io->counters();
   CHECK(after.late == 0);
   CHECK(after.lateAnchors == 0);
@@ -589,7 +590,7 @@ TEST_CASE("io core: a buffer-size republish never reopens an epoch the io thread
   CHECK(r.io->epoch().generation == 0);
   CHECK(r.io->epoch().bufferFrames == 0);
   CHECK_FALSE(r.io->republishBufferFrames(0, 512));
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a new start clears the request
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // a new start clears the request
   CHECK_FALSE(r.io->restartRequested());
 }
 
@@ -779,7 +780,7 @@ TEST_CASE("io core: the cached ClockConfig is cleared by a retirement, a release
     REQUIRE(r.io->renderRing(id).push(clockConfig(id, 20.0, r.sample)));
     r.run();
     REQUIRE(r.io->configCached(id));
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // no reclaim first: only prepare's clear
+    r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // no reclaim first: only prepare's clear
     r.io->publishEpoch(kGen, kFrames);
     const std::vector<int> pulses = claimAfterCachedConfig(r, id);
     REQUIRE(!pulses.empty());
@@ -1058,7 +1059,7 @@ TEST_CASE("io core: the calibration invalidation count survives a stop and a sta
   r.io->invalidateCalibrationLevels(id);
   REQUIRE(r.io->calibrationInvalidations(id) == 1);
   r.io->reclaim();
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   r.io->publishEpoch(kGen, kFrames);
   CHECK(r.io->calibrationInvalidations(id) == 1);
   Command stale = setCv(id, 1, 0.6f);
@@ -1123,7 +1124,7 @@ TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instanc
   Rig r;
   const uint32_t a = r.io->allocate();
   const uint32_t b = r.io->allocate();
-  Command lease = cmd(a, CommandType::SetLease); lease.portMask = 0x0003; lease.revision = 1;   // outs 1, 2
+  Command lease = cmd(a, CommandType::SetLease); lease.ports = maskPorts(0x0003); lease.revision = 1;   // outs 1, 2
   REQUIRE(r.io->controlRing(a).push(lease));
   Command c1 = setCv(a, 1, 0.4f); c1.revision = 1;
   Command c2 = setCv(a, 2, 0.4f); c2.revision = 1;
@@ -1137,7 +1138,7 @@ TEST_CASE("io core: a SetLease on the control ring zeroes the levels the instanc
   CHECK(r.io->counters().refused == 0);
   CHECK(r.io->leaseRevision(a) == 1);
   CHECK(r.io->leaseRevision(b) == 0);
-  lease.portMask = 0; lease.revision = 2;                   // a gives both up
+  lease.ports = maskPorts(0); lease.revision = 2;                   // a gives both up
   REQUIRE(r.io->controlRing(a).push(lease));
   REQUIRE(r.io->renderRing(b).push(setCv(b, 2, 0.7f)));   // same cycle: the control ring drains first, b's level lands
   r.run();
@@ -1183,7 +1184,7 @@ TEST_CASE("io core: a Silence is applied in ring order within one drain: a gate 
 TEST_CASE("io core: leaseRevision and clockRevision read 0 for id 0 and for a stale id whose slot was reused") {
   Rig r;
   const uint32_t old = r.io->allocate();
-  Command lease = cmd(old, CommandType::SetLease); lease.revision = 3; lease.portMask = 0x0007;
+  Command lease = cmd(old, CommandType::SetLease); lease.revision = 3; lease.ports = maskPorts(0x0007);
   REQUIRE(r.io->controlRing(old).push(lease));
   Command cp = clockPorts(old); cp.revision = 3;
   REQUIRE(r.io->controlRing(old).push(cp));
@@ -1203,7 +1204,7 @@ TEST_CASE("io core: leaseRevision and clockRevision read 0 for id 0 and for a st
   CHECK(r.io->clockRevision(0) == 0);
   CHECK(r.io->leaseRevision(fresh) == 0);                  // its own values: none until granted
   CHECK(r.io->clockRevision(fresh) == 0);
-  Command lease2 = cmd(fresh, CommandType::SetLease); lease2.revision = 5; lease2.portMask = 0x0007;
+  Command lease2 = cmd(fresh, CommandType::SetLease); lease2.revision = 5; lease2.ports = maskPorts(0x0007);
   REQUIRE(r.io->controlRing(fresh).push(lease2));
   Command cp2 = clockPorts(fresh); cp2.revision = 5;
   REQUIRE(r.io->controlRing(fresh).push(cp2));
@@ -1256,7 +1257,7 @@ TEST_CASE("io core: clockRevision reports the revision of the entry's last accep
 TEST_CASE("io core: reclaim clears the published lease and clock revisions of a live slot") {
   Rig r;
   const uint32_t a = r.io->allocate();
-  Command lease = cmd(a, CommandType::SetLease); lease.revision = 4; lease.portMask = 0x0007;   // outs 1, 2, 3
+  Command lease = cmd(a, CommandType::SetLease); lease.revision = 4; lease.ports = maskPorts(0x0007);   // outs 1, 2, 3
   REQUIRE(r.io->controlRing(a).push(lease));
   Command cp = clockPorts(a); cp.revision = 4;   // the fixture's clock ports are outs 1, 2, 3: inside the lease, the grant's revision
   REQUIRE(r.io->controlRing(a).push(cp));

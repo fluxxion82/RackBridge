@@ -73,7 +73,7 @@ TEST_CASE("io core (M5): the generators' volts after each cycle, for the editor;
   CHECK(v[2] == 0.f);                         // Env 1: Grid, no transport: idle
   CHECK_FALSE(r.io->modulatorVolts(0, v));
   CHECK_FALSE(r.io->modulatorVolts(a + IoCore::kMaxInstances, v));   // a stale id on the same slot
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a start forgets every bank
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // a start forgets every bank
   CHECK_FALSE(r.io->modulatorVolts(a, v));
 }
 
@@ -155,7 +155,7 @@ TEST_CASE("io core (M6): a bank's fade settles once the io thread rendered a who
   // A start drops every bank: nothing is left to fade. Id 0 and a stale id have nothing rendering them.
   REQUIRE(r.io->publishRoutes(a, b, &s3) == RoutePublish::Pushed);
   CHECK_FALSE(r.io->routeFadeSettled(a, s3));
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   CHECK(r.io->routeFadeSettled(a, s3));
   CHECK(r.io->routeFadeSettled(0, s3 + 5));
   CHECK(r.io->routeFadeSettled(a + IoCore::kMaxInstances, s3 + 5));
@@ -201,7 +201,7 @@ TEST_CASE("io core (M5): a suspension stops a synced LFO at the last tempo, not 
 TEST_CASE("io core (M5): a non-finite input sample reads low for an Input envelope (threshold -1 V), end to end from the HAL") {
   // runIoCycle -> IoCore::render -> the renderer. ES-8 in 1..4 on device inputs 13..16 of one 20-channel stream.
   auto io = std::make_unique<IoCore>();
-  io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   io->publishEpoch(kGen, kFrames);
   iofix::Client c(kChans, kFrames);
   c.st.plan = planInputs({20}, {true}, {{12, 13, 14, 15}});

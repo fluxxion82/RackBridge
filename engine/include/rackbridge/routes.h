@@ -107,26 +107,26 @@ struct RouteBank {
   bool resetState{false};   // a recall (state load, preset): every route restarts (slew and quantizer) and fades in
   int voices{0};            // "all voices" reaches voices 1..voices (0..4)
   struct Voice {
-    int8_t out{-1};                           // the voice's pitch port, ES-8 out index 0..7; -1: none
+    int16_t out{-1};                          // the voice's pitch port, a level port's ordinal (M7); -1: none
     bool useTable{false};
     bool calibrating{false};                  // M3: the calibrator owns the pitch; its routes are held at zero
     std::array<float, kTableNotes> table{};   // CalibrationTable::filled().cv when useTable
-    int8_t gate{-1};                          // M5: the voice's gate port, a port ordinal 0..15 (portOrdinal: ES-8 outs, then ES-5 gates); -1: none
-    int8_t aux{-1};                           // M5: the voice's Aux port, ES-8 out index 0..7; -1: none
+    int16_t gate{-1};                         // M5: the voice's gate port, a port ordinal (M7: any port, 0..kMaxPorts-1); -1: none
+    int16_t aux{-1};                          // M5: the voice's Aux port, a level port's ordinal (M7); -1: none
   };
   std::array<Voice, kRouteVoices> voice{};
   struct Cv {
-    int8_t out{-1};                           // the slot's port, ES-8 out index 0..7; -1: none
+    int16_t out{-1};                          // the slot's port, a level port's ordinal (M7); -1: none
     CvRangeMode range{CvRangeMode::Zero5};
   };
   std::array<Cv, kRouteCvSlots> cv{};
-  std::array<int8_t, kMixerOutputs> mixerOutput{{-1, -1, -1, -1, -1, -1, -1, -1}};   // M7: per output slot, the ES-8 out index 0..7 this Mixer holds there; -1: none
+  std::array<int16_t, kMixerOutputs> mixerOutput{{-1, -1, -1, -1, -1, -1, -1, -1}};   // M7: per output slot, the port ordinal this Mixer holds there; -1: none
   ModSettings mod{};                          // M5: the instance's LFOs and envelopes (design §7: settings ride in the bank)
   std::array<Route, kRouteBankCapacity> routes{};
   int count{0};
 };
 
-// Main. voices clamped to 0..4, an out, aux or Mixer output outside -1..7 and a gate outside -1..15 read -1, the
+// Main. voices clamped to 0..4, a port (out, aux, gate, a Mixer output) outside -1..kMaxPorts-1 reads -1, the
 // generators' settings normalised (normaliseMod), every route normalised; then, in order, a route is
 // dropped when normaliseRoute refuses it, its id repeats an earlier one's, it is a Mixer route on a slot the bank
 // does not mix, or it would exceed its count (Mixer: 4 per slot; any other: 8 in all). The kept routes stay in

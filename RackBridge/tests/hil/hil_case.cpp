@@ -1,6 +1,7 @@
 #include "hil_case.h"
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
+#include "rackbridge/v01_shape.h"
 #include "wants.h"
 #include <algorithm>
 #include <cmath>
@@ -246,8 +247,9 @@ std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>
     if (err.empty()) err = "not an instance state";
     return out;
   }
-  const plugin::Wants w = plugin::wantedPorts(*st, V01PortResolver{}, 0);   // M7: the rig's studio is the migrated one
-  for (const auto& [signal, port] : w.ports) out.push_back({signal, portName(port)});
+  // M7: the rig's studio is the migrated one (a v2 config): v0.1's names and ordinals.
+  const plugin::Wants w = plugin::wantedPorts(*st, v01Ports(), 0);
+  for (const auto& [signal, port] : w.ports) out.push_back({signal, v01Ports().table().output(portOrdinal(port))->name});
   for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
   return out;
 }

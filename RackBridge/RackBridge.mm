@@ -295,6 +295,8 @@ RackBridge::RackBridge(const InstanceInfo& info)
   {
     std::lock_guard<std::mutex> lock(mStateMutex);   // no other thread yet; taken anyway: every mState access is under it
     mState.label = kDefaultLabel;
+    mPortsEpoch = Bridge::shared().studioEpoch();   // M7: the studio the names resolve on (before the resolver: never older)
+    mPorts = Bridge::shared().ports();
   }
   // Snapshot logging (one line a second from OnIdle: NSLog, and ~/Library/Logs/RackBridge/snapshots.log): on with
   // RACKBRIDGE_LOG in the environment, or with an (empty) file <config dir>/log-snapshots. The file works where the
@@ -657,6 +659,18 @@ void RackBridge::OnIdle()
     // A new generation (start, restart, config change, automatic rate restart) began with a fresh renderer: the
     // claims are checked again (a reservation may have evicted them) and ClockPorts is re-sent. ProcessBlock
     // resends ClockConfig on its own when it sees the new generation.
+    // M7 (design §6.2): a new studio epoch: the names resolve on the new table (the bridge re-took our claims by name);
+    // the pass re-reads every want.
+    if (const uint32_t epoch = b.studioEpoch(); epoch != mPortsEpoch)
+    {
+      std::shared_ptr<const StudioPortResolver> ports = b.ports();
+      {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        mPortsEpoch = epoch;
+        mPorts = std::move(ports);
+      }
+      mPortsDirty.store(true);
+    }
     const uint32_t gen = b.generation();
     if (gen != mSeenGeneration)
     {
@@ -884,8 +898,9 @@ bool RackBridge::ApplyPorts()
   //    claimed, its error is shown, and the next pass tries it again.
   std::vector<Held> claimed;
   b.withRegistry([&](PortRegistry& reg) {
-    for (const PortId p : allPorts())
+    for (int k = 0; k < reg.size(); ++k)   // M7: the registry's ports, in ordinal order
     {
+      const PortId p(k);
       const auto o = reg.owner(p);
       if (!o || o->instanceId != id)
         continue;
@@ -962,7 +977,7 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
   c.type = CommandType::SetLease;
   c.instanceId = id;
   c.generation = gen;
-  c.portMask = plugin::LeaseBook::maskOf(covered);
+  c.ports = plugin::LeaseBook::maskOf(covered);
   c.revision = mClaimRevision + 1;
   if (!b.controlRing(id).push(c))
   {
@@ -1165,11 +1180,11 @@ bool RackBridge::PushRoutes()
     return true;
   }
   // M7: per slot, the output this instance holds as "mix<slot>" (an ES-8 out index until the ports become ordinals).
-  std::array<int8_t, kMixerOutputs> mixerClaims{};
+  std::array<int16_t, kMixerOutputs> mixerClaims{};
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
   {
     const std::optional<PortId> p = Claimed(plugin::mixerSignal(i + 1));
-    mixerClaims[size_t(i)] = p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
+    mixerClaims[size_t(i)] = p ? int16_t(portOrdinal(*p)) : int16_t(-1);
   }
   const bool recall = mRecalls.owed(captured);
   if (recall)
@@ -1242,7 +1257,7 @@ bool RackBridge::PushTestLevel()
   // for good, and a push before a refused shrink's retry would reach the output armed before. Until then the flag
   // stays and OnIdle tries again (the snapshot shows the level as pending).
   const std::optional<PortId> port = Claimed("test");
-  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(out)} || !LeaseCurrent(wanted))
+  if (!port || port != Es8Out(out) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;
@@ -1417,7 +1432,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.rewinds = st.rewinds;
   bd.registryRevision = st.registryRevision;
   if (st.lastEviction)
-    bd.lastEviction = plugin::SnapshotData::Eviction{portName(st.lastEviction->port), st.lastEviction->instanceId,
+    bd.lastEviction = plugin::SnapshotData::Eviction{st.lastEviction->portName, st.lastEviction->instanceId,
                                                      st.lastEviction->label, st.lastEviction->reason};
 
   const StudioConfig cfg = b.config();
@@ -1457,15 +1472,25 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.mod.seq = mf.seq;   // the publication: a stalled io thread repeats it
   }
   // M6 (schema 6): each ES-8 output's volts at the io thread's last cycle (PollInputs' meters); none before a cycle.
-  for (size_t o = 0; o < d.mod.outputVolts.size(); ++o)
-    if (mInputsSnap.generation != 0 && std::isfinite(mInputsSnap.outputVolts[o]))
-      d.mod.outputVolts[o] = double(mInputsSnap.outputVolts[o]);
+  for (size_t o = 0; o < d.mod.outputVolts.size(); ++o)   // M7: ES-8 out o+1, by its ordinal
+    if (const std::optional<PortId> p = Es8Out(int(o) + 1);
+        p && mInputsSnap.generation != 0 && std::isfinite(mInputsSnap.outputVolts[size_t(portOrdinal(*p))]))
+      d.mod.outputVolts[o] = double(mInputsSnap.outputVolts[size_t(portOrdinal(*p))]);
   FillTrimSnapshot(d);              // M4: the trim run
 
-  for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
+  // M7: the registry and the names of its epoch, under one lock.
+  using Named = std::pair<std::string, PortStatus>;
+  const std::vector<Named> named = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
+    std::vector<Named> v;
+    for (const PortStatus& p : reg.snapshot())
+      if (const TableOutput* t = ports.table().output(portOrdinal(p.id)))
+        v.emplace_back(t->name, p);
+    return v;
+  });
+  for (const auto& [name, p] : named)
   {
     plugin::SnapshotData::Port e;
-    e.id = portName(p.id);
+    e.id = name;
     if (p.owner)
       e.owner = plugin::SnapshotData::Owner{p.owner->instanceId, p.owner->label, p.owner->role, p.owner->signal};
     e.reserved = p.reserved;
@@ -1522,12 +1547,6 @@ std::string RackBridge::HostTrackName() const
   WDL_String s;
   const_cast<RackBridge*>(this)->GetTrackName(s);
   return std::string(s.Get());
-}
-
-const PortResolver& RackBridge::Ports() const
-{
-  static const V01PortResolver kV01;   // M7, phase B: v0.1's ports until the studio table resolves them (Task 6)
-  return kV01;
 }
 
 PortRef* RackBridge::PortSlot(const std::string& signal)
@@ -1950,7 +1969,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::tm local{};
     localtime_r(&now, &local);
     sc.date = plugin::cal::sidecarDate(local);
-    sc.outputPort = mCal.port.index;
+    // The ES-8 output the table was measured on, as v0.1 numbered it (1..8; 0 for any other port).
+    for (int n = 1; n <= kEs8Outs; ++n)
+      if (Es8Out(n) == mCal.port)
+        sc.outputPort = n;
     for (const auto& in : mCal.inputs)
       if (in.uid == mCal.runUid)
         sc.inputDevice = in.device;
@@ -2803,10 +2825,10 @@ void RackBridge::AbortCalibration(const std::string& reason, bool close)
   // M4 (Codex round 3 #2): the output hold goes before the measurement hold is given back, so no other run's hold
   // change follows it (its routes fade back in once a bank without the flag binds); an unacknowledged mute too.
   mCal.muteOwed = false;
-  if (mCal.routeHeldOut != 0)
+  if (mCal.routeHeldOut)
   {
-    b.setOutputHeld(mCal.routeHeldOut, false);
-    mCal.routeHeldOut = 0;
+    b.setOutputHeld(*mCal.routeHeldOut, false);
+    mCal.routeHeldOut.reset();
   }
   if (mCal.held)
   {
@@ -3025,8 +3047,8 @@ std::string RackBridge::TakeCalibration(int voice)
   // M4 (design §5, Codex round 1 #10): the voice's routes fade out first. Its pitch output is held (the io thread fades
   // every route reaching it); OnIdle sets the mute once the io thread acknowledged that, so the mute's grant (which
   // fences the old bank) and every calibration level (which needs the mute in force) come after the fade.
-  mCal.routeHeldOut = mCal.port.index;
-  mCal.routeHold = b.setOutputHeld(mCal.routeHeldOut, true);
+  mCal.routeHeldOut = mCal.port;
+  mCal.routeHold = b.setOutputHeld(mCal.port, true);
   mCal.muteOwed = true;
   ++mCal.session;
   mCal.inputs = CalibrationInputs();
@@ -3377,7 +3399,11 @@ void RackBridge::PollInputs()
   // The route clip bits are positions in the bank the io thread used; the bank last pushed is that one or the next
   // (one publication in flight at most): a light may land on a neighbour for one poll after an edit.
   const uint32_t bits = b.takeRouteClips(id);
-  mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
+  std::array<uint32_t, kEs8Outs> outputClips{};   // M7: the ES-8's outputs by v0.1 number, from their ordinals
+  for (int n = 1; n <= kEs8Outs; ++n)
+    if (const std::optional<PortId> p = Es8Out(n))
+      outputClips[size_t(n - 1)] = mInputsSnap.outputClips[size_t(portOrdinal(*p))];
+  mClips.update(mInputsSnap.generation, inputClips, outputClips,
                 plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
   uint32_t mask = 0;
   std::string label;
@@ -3549,7 +3575,7 @@ void RackBridge::ServiceTrim()
   if (!LeaseCurrent(wanted))
     return;
   const std::optional<PortId> ref = Claimed("reference");
-  if (!ref || *ref != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)})
+  if (!ref || ref != Es8Out(mTrim.reference))
   {
     std::string detail;
     {
@@ -3784,7 +3810,7 @@ bool RackBridge::FlushTrimLevel()
     wanted = WantedPorts().ports;
   }
   const std::optional<PortId> port = Claimed("reference");
-  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)} || !LeaseCurrent(wanted))
+  if (!port || port != Es8Out(mTrim.reference) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;

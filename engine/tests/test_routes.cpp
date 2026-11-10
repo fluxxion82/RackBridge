@@ -110,7 +110,7 @@ TEST_CASE("routes: normaliseRoute clamps fields and refuses what cannot route") 
 TEST_CASE("routes: normaliseBank keeps 8 routes per instance, 4 per Mixer output, unique ids, mixed outputs only") {
   RouteBank b;
   b.voices = 9;
-  b.voice[1].out = 12;
+  b.voice[1].out = 128;   // M7: ordinals 0..kMaxPorts-1
   b.cv[0].out = -4;
   for (int i = 0; i < 10; ++i) b.routes[size_t(i)] = route(uint16_t(i + 1), RouteDest::VoiceFine, 1);
   b.routes[2].id = 1;   // repeats route 1
@@ -383,9 +383,9 @@ TEST_CASE("routes (M5): normaliseBank cleans the gate and Aux ports and the gene
   RouteBank b;
   b.voices = 2;
   b.voice[0].gate = 15;    // ES-5 gate 8
-  b.voice[1].gate = 16;
+  b.voice[1].gate = 128;
   b.voice[2].aux = 7;
-  b.voice[3].aux = 8;
+  b.voice[3].aux = 128;
   b.voice[3].gate = -2;
   b.mod.lfo[0].rateHz = 500.f;
   b.mod.env[1].trigger = EnvTrigger(9);

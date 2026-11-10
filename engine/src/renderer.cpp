@@ -12,9 +12,35 @@ namespace rackbridge {
 static constexpr double kMaxSlewMs = 10000.0;
 static_assert(kMaxSlewMs == CvSettings::kMaxSlewMs, "keep in step with CvSettings::kMaxSlewMs");
 
-Renderer::Renderer() { riseAt_.fill(kNoRise); }
+Renderer::Renderer() {
+  riseAt_.fill(kNoRise);
+  outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());
+}
 
-void Renderer::setHardwareMap(const HardwareMap& m) { map_ = m; }
+void Renderer::setOutputTable(const DeviceOutputTable& t) {
+  table_ = t;
+  outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());
+  ports_ = std::min(std::max(t.ports, 0), kMaxPorts);
+  nLevelPorts_ = 0;
+  ownedChannel_.fill(false);
+  for (auto& e : es5Gates_)
+    for (auto& h : e) h.fill(-1);
+  for (int o = 0; o < ports_; ++o) {
+    const DeviceOutputTable::Port& p = table_.port[size_t(o)];
+    if (!p.here) continue;
+    if (p.kind == PortKind::Level && p.channel >= 0 && p.channel < kMaxDeviceChannel) {
+      levelPorts_[size_t(nLevelPorts_++)] = uint16_t(o);
+      ownedChannel_[size_t(p.channel)] = true;
+    } else if (p.kind == PortKind::Gate && p.es5 >= 0 && p.es5 < table_.es5Count && p.header >= 1 && p.header <= 6 && p.bit < 8) {
+      es5Gates_[size_t(p.es5)][size_t(p.header - 1)][p.bit] = int16_t(o);
+    }
+  }
+  for (int e = 0; e < std::min(table_.es5Count, kMaxModules); ++e) {
+    const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
+    if (x.left >= 0 && x.left < kMaxDeviceChannel) ownedChannel_[size_t(x.left)] = true;
+    if (x.rightUsed && x.right >= 0 && x.right < kMaxDeviceChannel) ownedChannel_[size_t(x.right)] = true;
+  }
+}
 void Renderer::setSampleRate(double sr) {
   if (!(sr > 0.0) || !std::isfinite(sr)) return;                          // not a rate: keep the current one
   sampleRate_ = std::min(kMaxSampleRate, std::max(kMinSampleRate, sr));   // the clock's operating domain
@@ -65,12 +91,12 @@ bool Renderer::collides(const Command& c, const ClockEntry& o) const noexcept RB
   return false;
 }
 
-void Renderer::dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLOCKING {
+void Renderer::dropClockPortsIn(ClockEntry& e, const PortSet& mask) noexcept RB_NONBLOCKING {
   const PortId ports[3] = {e.clockPort, e.runPort, e.resetPort};
   for (int i = 0; i < 3; ++i) {   // only a gate the entry still owns goes low: a port another instance took stays
     if (!(e.portFlags & (1u << i))) continue;
     const int o = portOrdinal(ports[i]);
-    if (o < 0 || !(mask & (1u << o))) continue;
+    if (o < 0 || !mask.test(o)) continue;
     if (levelOwner_[size_t(o)] == e.id) { setGate(ports[i], false); levelOwner_[size_t(o)] = 0; }
     e.portFlags = uint8_t(e.portFlags & ~(1u << i));
     e.revision = 0;   // the entry now drives fewer ports than that ClockPorts named: clockRevision() must not read as current
@@ -79,7 +105,7 @@ void Renderer::dropClockPortsIn(ClockEntry& e, uint16_t mask) noexcept RB_NONBLO
 }
 
 void Renderer::dropClockPorts(ClockEntry& e) noexcept RB_NONBLOCKING {
-  dropClockPortsIn(e, 0xffff);
+  dropClockPortsIn(e, PortSet::all());
   e.last = {};
 }
 
@@ -90,7 +116,7 @@ void Renderer::setClockGate(ClockEntry& e, PortId p, bool on) noexcept RB_NONBLO
     // A port changing hands cancels another instance's pending retrigger rise: it must not land inside the clock's gate.
     if (levelOwner_[size_t(o)] != e.id) riseAt_[size_t(o)] = kNoRise;
     levelOwner_[size_t(o)] = e.id;
-    if (o < 8) levelRevision_[size_t(o)] = e.revision;
+    if (!isGate(o)) levelRevision_[size_t(o)] = e.revision;
   }
 }
 
@@ -121,7 +147,7 @@ Renderer::Lease* Renderer::leaseOf(uint32_t id) noexcept RB_NONBLOCKING {
 const Renderer::Lease* Renderer::effectiveLease(uint32_t id) const noexcept RB_NONBLOCKING {
   if (id == 0) return nullptr;
   for (const Lease& L : leases_)
-    if (L.id == id) return (L.mask == 0 && L.revision == 0) ? nullptr : &L;   // the empty 0/0 entry is no lease
+    if (L.id == id) return (L.mask.none() && L.revision == 0) ? nullptr : &L;   // the empty 0/0 entry is no lease
   return nullptr;
 }
 
@@ -134,11 +160,11 @@ bool Renderer::portFenced(uint32_t sender, uint32_t revision, PortId p) const no
   if (o < 0) return false;
   for (const Lease& L : leases_) {
     if (L.id == 0 || L.id == sender) continue;
-    if (L.mask & (1u << o)) return true;              // leased to another instance
+    if (L.mask.test(o)) return true;                  // leased to another instance
   }
   const Lease* mine = effectiveLease(sender);
   if (!mine) return false;                            // no lease (or the empty one): any unleased port (M1, and the tests' default)
-  return revision != mine->revision || !(mine->mask & (1u << o));   // not the grant this command was built from
+  return revision != mine->revision || !mine->mask.test(o);   // not the grant this command was built from
 }
 
 bool Renderer::fenced(const Command& c) const noexcept RB_NONBLOCKING {
@@ -167,7 +193,7 @@ void Renderer::publishClockCount() noexcept RB_NONBLOCKING {
 
 void Renderer::reset() noexcept RB_NONBLOCKING {
   out_.fill(Level{});
-  es5Gates_ = 0;
+  gateBits_.clear();
   levelOwner_.fill(0);
   levelRevision_.fill(0);
   leases_.fill(Lease{});
@@ -178,18 +204,19 @@ void Renderer::reset() noexcept RB_NONBLOCKING {
   bindings_.fill(Binding{});
   bindingOwner_.fill(0);
   outFade_.fill(0.0);
-  outputClips_ = 0;
+  outputClips_.clear();
   outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());   // M6 (Codex gate 2 #3): nothing rendered since
   publishClockCount();
 }
 
 void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
-  if (portOrdinal(p) < 0) return;   // commands come from a queue; never trust the index
-  if (p.kind == PortKind::Es5Gate) {
-    const uint8_t bit = uint8_t(1u << (p.index - 1));
-    es5Gates_ = on ? uint8_t(es5Gates_ | bit) : uint8_t(es5Gates_ & ~bit);
+  const int o = portOrdinal(p);
+  if (o < 0 || o >= ports_) return;   // commands come from a queue; never trust the index
+  if (isGate(o)) {
+    if (on) gateBits_.set(o);
+    else gateBits_.reset(o);
   } else {
-    Level& L = out_[size_t(p.index - 1)];
+    Level& L = out_[size_t(o)];
     L.level = L.target = on ? 0.5 : 0.0;   // 5 V on a +-10 V output, trimmed like any level
     L.step = 0.0;
     L.raw = false;
@@ -199,8 +226,9 @@ void Renderer::setGate(PortId p, bool on) noexcept RB_NONBLOCKING {
 }
 
 void Renderer::clearLevel(int o) noexcept RB_NONBLOCKING {
-  if (o < 8) { out_[size_t(o)] = Level{}; levelRevision_[size_t(o)] = 0; }
-  else es5Gates_ = uint8_t(es5Gates_ & ~(1u << (o - 8)));
+  if (o < 0 || o >= kMaxPorts) return;
+  if (!isGate(o)) { out_[size_t(o)] = Level{}; levelRevision_[size_t(o)] = 0; }
+  else gateBits_.reset(o);
   riseAt_[size_t(o)] = kNoRise;
 }
 
@@ -209,7 +237,7 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   int keep = 0;
   for (int i = 0; i < nPending_; ++i) if (pending_[i].instanceId != id) pending_[keep++] = pending_[i];
   nPending_ = keep;
-  for (int o = 0; o < 16; ++o) {   // ordinal order: es8.out1..8 then es5.gate1..8; no allPorts(): it allocates
+  for (int o = 0; o < ports_; ++o) {   // ordinal order (M7: the table's ports)
     if (levelOwner_[size_t(o)] != id) continue;
     clearLevel(o);
     levelOwner_[size_t(o)] = 0;
@@ -230,11 +258,11 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
                                        // applies before silenceInstance for a suspended slot) lowers them through the clock; a
                                        // Silence alone leaves a running clock's run line high (lowered here, the loop's cached
                                        // outputs would still say "high" and the line would stay low until the next stop)
-  for (int o = 0; o < 16; ++o) {
+  for (int o = 0; o < ports_; ++o) {
     if (levelOwner_[size_t(o)] != id) continue;
     if (e && drivenBy(*e, portOfOrdinal(o))) continue;
     riseAt_[size_t(o)] = kNoRise;
-    if (o >= 8) { es5Gates_ = uint8_t(es5Gates_ & ~(1u << (o - 8))); continue; }
+    if (isGate(o)) { gateBits_.reset(o); continue; }
     Level& L = out_[size_t(o)];
     if (L.gate) setGate(portOfOrdinal(o), false);
     else { L.target = L.level; L.step = 0.0; }   // a slew in flight freezes: nothing moves while suspended
@@ -258,7 +286,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       // Policy: a non-finite value is dropped (the level and its owner stay as they were); a finite one is
       // clamped to full scale, [-1, 1]. Device samples are never NaN, inf or beyond full scale.
       // slewMs <= 0, non-finite, or shorter than one frame: the level jumps.
-      if (c.port.kind == PortKind::Es8Out && portOrdinal(c.port) >= 0 && std::isfinite(c.value)) {
+      if (portOrdinal(c.port) >= 0 && portOrdinal(c.port) < ports_ && !isGate(portOrdinal(c.port)) && std::isfinite(c.value)) {
         const int o = portOrdinal(c.port);
         Level& L = out_[size_t(o)];
         L.target = double(std::min(1.f, std::max(-1.f, c.value)));
@@ -276,7 +304,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       }
       break;
     case CommandType::SetGate:
-      if (portOrdinal(c.port) >= 0) {
+      if (portOrdinal(c.port) >= 0 && portOrdinal(c.port) < ports_) {
         const int o = portOrdinal(c.port);
         const bool on = c.value >= 0.5f;
         if (on && (c.flags & kSetGateRetrigger)) {
@@ -289,7 +317,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
           riseAt_[size_t(o)] = kNoRise;
         }
         levelOwner_[size_t(o)] = c.instanceId;
-        if (o < 8) levelRevision_[size_t(o)] = c.revision;
+        if (!isGate(o)) levelRevision_[size_t(o)] = c.revision;
       }
       break;
     case CommandType::Transport: {
@@ -349,13 +377,13 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       Lease* L = leaseOf(c.instanceId);
       // A new lease shrinks from every port (an unleased sender has no effectiveLease(): no entry, or the empty 0/0 one): what the sender drove
       // unleased outside the grant goes too.
-      const uint16_t previous = effectiveLease(c.instanceId) ? L->mask : uint16_t(0xffff);
+      const PortSet previous = effectiveLease(c.instanceId) ? L->mask : PortSet::all();
       if (!L) {
         for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
         if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }   // cannot happen: one lease per slot
         L->id = c.instanceId;
       }
-      const uint16_t leaving = uint16_t(previous & ~c.portMask);
+      const PortSet leaving = previous & ~c.ports;
       int keep = 0;   // every pending deadline of the sender from another grant goes: it was built from older settings
       for (int i = 0; i < nPending_; ++i) {
         const Command& p = pending_[i];
@@ -364,8 +392,8 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       }
       nPending_ = keep;
       if (ClockEntry* e = entryOf(c.instanceId)) dropClockPortsIn(*e, leaving);   // the entry stays; its flags there go
-      for (int o = 0; o < 16; ++o) {
-        if (!(leaving & (1u << o)) || levelOwner_[size_t(o)] != c.instanceId) continue;
+      for (int o = 0; o < ports_; ++o) {
+        if (!leaving.test(o) || levelOwner_[size_t(o)] != c.instanceId) continue;
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }
@@ -373,17 +401,17 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       // its clock entry's flags (the entry stays, its revision reads 0); a level or pending rise it owns there is
       // cleared. Owner guard: only what the other instance owns goes, the sender's own levels on the granted ports
       // stay. Another leased instance is never touched: its lease is its own to shrink, and an overlap fences both
-      // (portFenced) until it does. At most 16 x 16 steps, on the control path only.
+      // (portFenced) until it does. At most 16 x kMaxPorts steps, on the control path only.
       for (ClockEntry& e : clocks_)
-        if (e.id != 0 && e.id != c.instanceId && unleased(e.id)) dropClockPortsIn(e, c.portMask);
-      for (int o = 0; o < 16; ++o) {
-        if (!(c.portMask & (1u << o))) continue;
+        if (e.id != 0 && e.id != c.instanceId && unleased(e.id)) dropClockPortsIn(e, c.ports);
+      for (int o = 0; o < ports_; ++o) {
+        if (!c.ports.test(o)) continue;
         const uint32_t owner = levelOwner_[size_t(o)];
         if (owner == 0 || owner == c.instanceId || !unleased(owner)) continue;
         clearLevel(o);
         levelOwner_[size_t(o)] = 0;
       }
-      L->mask = c.portMask;
+      L->mask = c.ports;
       L->revision = c.revision;
       break;
     }
@@ -400,12 +428,16 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
 }
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
-  constexpr float kNoVolts = std::numeric_limits<float>::quiet_NaN();
-  for (int i = 0; i < 8; ++i) {
-    const int ch = map_.es8OutChannel[size_t(i)];
-    outputVolts_[size_t(i)] = kNoVolts;
-    if (ch < 0 || ch >= nChans) continue;
-    if (map_.es5Enabled && i == 6) { chans[ch][f] = es5::leftWord(es5Gates_, 0, 0); continue; }   // the ES-5 word: never trimmed
+  // M7: the level ports this renderer places on a channel (outputVolts_ of every other port stays NaN: setOutputTable,
+  // reset), then each ES-5 encoder's word from its headers' gate bits (phase B: header 1; never trimmed).
+  for (int k = 0; k < nLevelPorts_; ++k) {
+    const int i = levelPorts_[size_t(k)];
+    const DeviceOutputTable::Port& p = table_.port[size_t(i)];
+    const int ch = p.channel;
+    if (ch >= nChans) {
+      outputVolts_[size_t(i)] = std::numeric_limits<float>::quiet_NaN();
+      continue;
+    }
     const Level& L = out_[size_t(i)];
     bool raw = L.raw;
     float v = 0.f;
@@ -413,18 +445,45 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
       bool clipped = false;
       v = routedLevel(i, L, clipped, raw);
       if (clipped) {
-        outputClips_ = uint8_t(outputClips_ | (1u << i));
+        outputClips_.set(i);
         routes_[size_t(bindings_[size_t(i)].entry)].clips |= liveTo_[size_t(i)];   // only the routes that add something
       }
     } else {
       const float level = float(L.level);   // the one cast to float
-      v = std::min(1.f, std::max(-1.f, L.raw ? level : level * map_.es8OutScale[size_t(i)] + map_.es8OutOffset[size_t(i)]));
+      v = std::min(1.f, std::max(-1.f, L.raw ? level : level * p.scale + p.offset));
     }
-    chans[ch][f] = v;
+    // Decision 56: the engine's levels are nominal (volts x kFsPerVolt); the port's own full scale applies here, after
+    // the trim, and clamps there (v then reads back what the jack carries). A 10 V port's gain is exactly 1: nothing
+    // changes, bit for bit.
+    if (p.gain != 1.f) {
+      float d = v * p.gain;
+      if (d > 1.f || d < -1.f) {
+        d = d > 1.f ? 1.f : -1.f;
+        v = d / p.gain;
+        outputClips_.set(i);
+        if (bindings_[size_t(i)].kind != Bind::None) routes_[size_t(bindings_[size_t(i)].entry)].clips |= liveTo_[size_t(i)];
+      }
+      chans[ch][f] = d;
+    } else {
+      chans[ch][f] = v;
+    }
     // M6: the volts the output is meant to carry: the trim undone (a raw level is written untrimmed), x 10 V.
-    const double scale = double(map_.es8OutScale[size_t(i)]);
-    const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(map_.es8OutOffset[size_t(i)])) / scale;
+    const double scale = double(p.scale);
+    const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(p.offset)) / scale;
     outputVolts_[size_t(i)] = float(fraction / kFsPerVolt);
+  }
+  for (int e = 0; e < table_.es5Count; ++e) {
+    const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
+    uint8_t h[6] = {0, 0, 0, 0, 0, 0};
+    for (int k = 0; k < 6; ++k) {
+      if (x.header[size_t(k)] != HeaderKind::Gates) continue;
+      for (int b = 0; b < 8; ++b) {   // gate n in bit n-1 (design §2)
+        const int o = es5Gates_[size_t(e)][size_t(k)][size_t(b)];
+        if (o >= 0 && gateBits_.test(o)) h[k] = uint8_t(h[k] | (1u << b));
+      }
+    }
+    if (x.left >= 0 && x.left < nChans) chans[x.left][f] = es5::leftWord(h[0], h[1], h[2]);
+    if (x.rightUsed && x.right >= 0 && x.right < nChans) chans[x.right][f] = es5::rightWord(h[3], h[4], h[5]);
   }
 }
 
@@ -483,8 +542,8 @@ void Renderer::resetModulators(RouteEntry& e) noexcept RB_NONBLOCKING {
 }
 
 bool Renderer::gateHigh(uint32_t id, int o) const noexcept RB_NONBLOCKING {
-  if (o < 0 || o > 15 || id == 0 || levelOwner_[size_t(o)] != id) return false;   // another instance's gate is not this voice's
-  if (o >= 8) return (es5Gates_ & (1u << (o - 8))) != 0;
+  if (o < 0 || o >= ports_ || id == 0 || levelOwner_[size_t(o)] != id) return false;   // another instance's gate is not this voice's
+  if (isGate(o)) return gateBits_.test(o);
   const Level& L = out_[size_t(o)];
   return L.gate && L.level > 0.25;   // setGate: 0.5 high, 0 low
 }
@@ -524,7 +583,7 @@ void Renderer::stepModulators(int64_t s, int f, const RouteInputs& in) noexcept 
         const int i = es.input - 1;
         // A non-finite sample reads low: here when the io core substituted 0 V for it (in.nonFinite, the whole cycle),
         // in stepEnv when one arrives as it is.
-        const bool delivered = i >= 0 && i < kEs8Inputs && (in.valid & (1u << i)) && in.volts[size_t(i)] != nullptr &&
+        const bool delivered = i >= 0 && i < kRouteInputs && (in.valid & (1u << i)) && in.volts[size_t(i)] != nullptr &&
                                !(in.held & (1u << i)) && !(in.nonFinite & (1u << i));
         ei.inputValid = delivered;
         ei.inputVolts = delivered ? double(in.volts[size_t(i)][f]) : 0.0;
@@ -577,11 +636,13 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
   return v;
 }
 
-void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflicts) noexcept RB_NONBLOCKING {
-  if (out < 0 || out > 7) return;
-  if (map_.es5Enabled && out == 6) return;   // the ES-5 word owns ES-8 out 7
+void Renderer::tryBind(int out, int entry, Bind kind, int slot, PortSet& conflicts) noexcept RB_NONBLOCKING {
+  if (out < 0 || out >= ports_) return;
+  // M7: only a level this renderer writes binds (never a gate, an ES-5 data output, an unmapped or another device's port).
+  const DeviceOutputTable::Port& tp = table_.port[size_t(out)];
+  if (!tp.here || tp.kind != PortKind::Level || tp.channel < 0) return;
   const RouteEntry& e = routes_[size_t(entry)];
-  const PortId port{PortKind::Es8Out, uint8_t(out + 1)};
+  const PortId port(out);
   bool stale = false;
   if (portFenced(e.id, e.bank->revision, port)) {
     // Fenced under the bank's revision but not under the lease in force: a re-grant kept the port (rev3 I2). The bank
@@ -591,10 +652,10 @@ void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflic
     stale = true;
   }
   Binding& b = bindings_[size_t(out)];
-  if (conflicts & (1u << out)) return;
+  if (conflicts.test(out)) return;
   if (b.kind != Bind::None && b.entry != entry) {   // two banks name one output: neither drives it
     b = Binding{};
-    conflicts = uint8_t(conflicts | (1u << out));
+    conflicts.set(out);
     return;
   }
   if (b.kind != Bind::None) return;   // the same bank names it twice (two voices on one port): the first wins
@@ -603,8 +664,8 @@ void Renderer::tryBind(int out, int entry, Bind kind, int slot, uint8_t& conflic
 
 void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
   bindings_.fill(Binding{});
-  outputClips_ = 0;
-  uint8_t conflicts = 0;
+  outputClips_.clear();
+  PortSet conflicts;
   for (int k = 0; k < kMaxClocks; ++k) {
     RouteEntry& e = routes_[size_t(k)];
     e.clips = 0;
@@ -615,7 +676,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     for (int c = 0; c < kRouteCvSlots; ++c) tryBind(b.cv[size_t(c)].out, k, Bind::Cv, c, conflicts);
     for (int o = 0; o < kMixerOutputs; ++o) tryBind(b.mixerOutput[size_t(o)], k, Bind::Mixer, o, conflicts);   // M7: slot o
   }
-  for (int o = 0; o < 8; ++o) {
+  for (int o = 0; o < ports_; ++o) {
     const Binding& b = bindings_[size_t(o)];
     // The binding's instance, kind and slot (not its staleness): a change of any (a voice moved to another port of the
     // same instance, a port that turned from a voice into a CV slot) is a new binding, and it fades in.
@@ -633,11 +694,11 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     const int n = std::min(std::max(b.count, 0), kRouteBankCapacity);
     for (int i = 0; i < n; ++i) {
       const Route& r = b.routes[size_t(i)];
-      uint8_t outs = 0;
+      PortSet outs;
       auto reach = [&](int out, Bind kind, int slot) noexcept RB_NONBLOCKING {
-        if (out < 0 || out > 7) return;
+        if (out < 0 || out >= ports_) return;
         const Binding& bd = bindings_[size_t(out)];
-        if (bd.entry == k && bd.kind == kind && bd.slot == slot) outs = uint8_t(outs | (1u << out));
+        if (bd.entry == k && bd.kind == kind && bd.slot == slot) outs.set(out);
       };
       switch (r.dest) {
         case RouteDest::VoicePitch:
@@ -701,7 +762,7 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       const Route& r = b.routes[size_t(i)];
       const UnitInfo u = routeUnit(r.dest, r.mode);
       const double slew = routeSlew_[size_t(k)][size_t(i)];
-      const uint8_t outs = routeOuts_[size_t(k)][size_t(i)];
+      const PortSet& outs = routeOuts_[size_t(k)][size_t(i)];
       const int m = envOfSource(r.source);
       const bool perVoice = m >= 0 && b.mod.env[size_t(m)].trigger == EnvTrigger::Gate;
       if (m >= 0 && voiceDest(r.dest)) {
@@ -729,7 +790,7 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
           const double x = e.envVolts[size_t(m)][size_t(perVoice ? v : 0)];
           const double c = stepRoute(*st, r, u, true, x, slew, fadeStep_, sound);
           const int o = voicePort(b, r.dest, v);
-          if (c == 0.0 || (all && v >= voices) || o < 0 || o > 7 || !(outs & (1u << o))) continue;
+          if (c == 0.0 || (all && v >= voices) || !outs.test(o)) continue;
           if (bindings_[size_t(o)].slot != v) continue;   // a port two voices share: the first voice's binding, its chain alone
           liveTo_[size_t(o)] |= 1u << i;
           addTo(sums_[size_t(o)], r, c);
@@ -740,9 +801,9 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       double sample = 0.0;
       if (isInputSource(r.source)) {
         const int src = inputOfSource(r.source);   // M7: the device-local input
-        valid = src < kEs8Inputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
+        valid = src < kRouteInputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
         sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
-        inputHeld = src < kEs8Inputs && (in.held & (1u << src)) != 0;
+        inputHeld = src < kRouteInputs && (in.held & (1u << src)) != 0;
       } else if (const int l = lfoOfSource(r.source); l >= 0) {   // M5: a generator is always delivered
         valid = true;
         sample = e.lfoVolts[size_t(l)];
@@ -753,12 +814,13 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       const double volts = std::isfinite(sample) ? sample : 0.0;   // never a NaN in the quantizer or the sum (rev3 M3)
       const bool sound = r.on && !e.held && valid && !inputHeld;
       const double c = stepRoute(e.state[size_t(i)], r, u, valid, volts, slew, fadeStep_, sound);
-      if (c == 0.0 || outs == 0) continue;
-      for (int o = 0; o < 8; ++o) {
-        if (!(outs & (1u << o))) continue;
-        liveTo_[size_t(o)] |= 1u << i;
-        addTo(sums_[size_t(o)], r, c);
-      }
+      if (c == 0.0 || outs.none()) continue;
+      for (int w = 0; w < 2; ++w)
+        for (uint64_t bits = outs.w[size_t(w)]; bits != 0; bits &= bits - 1) {   // M7: each output the route reaches
+          const int o = w * 64 + __builtin_ctzll(bits);
+          liveTo_[size_t(o)] |= 1u << i;
+          addTo(sums_[size_t(o)], r, c);
+        }
     }
   }
 }
@@ -767,12 +829,12 @@ float Renderer::routedLevel(int i, const Level& L, bool& clipped, bool& raw) noe
   raw = L.raw;
   const Binding& bd = bindings_[size_t(i)];
   const RouteBank& b = *routes_[size_t(bd.entry)].bank;
-  const float scale = map_.es8OutScale[size_t(i)], offset = map_.es8OutOffset[size_t(i)];
+  const float scale = table_.port[size_t(i)].scale, offset = table_.port[size_t(i)].offset;
   // The output's own fade: a voice's pitch only while its level is a note of the algebra the bank names (a table level
   // is raw, a Linear one is not: rev3 I1) and the voice is not calibrating; none while the binding is stale.
   const bool notePath = bd.kind == Bind::Pitch && L.source == kNoteLevel && L.raw == b.voice[bd.slot].useTable;
   const bool sumOnly = bd.kind == Bind::Mixer || bd.kind == Bind::Aux;   // M5: a voice's Aux output is written as a Mixer's
-  const bool engaged = !(heldOutputs_ & (1u << i)) && !bd.stale &&
+  const bool engaged = !heldOutputs_.test(i) && !bd.stale &&
                        (bd.kind == Bind::Pitch ? (notePath && !b.voice[bd.slot].calibrating)
                                                : sumOnly || (!L.raw && !L.gate));
   double& g = outFade_[size_t(i)];
@@ -868,22 +930,20 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
 bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING {
   if (nFrames <= 0) return false;   // the HAL caller guarantees nFrames > 0; this only makes a broken call harmless
   // Channels we do not own are always zero (the HAL sums IOProc outputs; ours must add nothing there).
-  for (int ch = 0; ch < nChans; ++ch) {
-    bool mapped = false;
-    for (int i = 0; i < 8; ++i) if (map_.es8OutChannel[i] == ch) mapped = true;
-    if (!mapped) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
-  }
+  for (int ch = 0; ch < nChans; ++ch)
+    if (ch >= kMaxDeviceChannel || !ownedChannel_[size_t(ch)]) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
   if (silenced_.load(std::memory_order_acquire)) {
     reset();
     for (int ch = 0; ch < nChans; ++ch) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
-    // M6 (Codex gate 2 #3): the readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for an
-    // unmapped output or the ES-5 word's).
-    for (int i = 0; i < 8; ++i) {
-      const int ch = map_.es8OutChannel[size_t(i)];
-      const double scale = double(map_.es8OutScale[size_t(i)]);
-      outputVolts_[size_t(i)] = ch < 0 || ch >= nChans || (map_.es5Enabled && i == 6) ? std::numeric_limits<float>::quiet_NaN()
+    // M6 (Codex gate 2 #3): the readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for a
+    // port not written as a level).
+    for (int k = 0; k < nLevelPorts_; ++k) {
+      const int i = levelPorts_[size_t(k)];
+      const DeviceOutputTable::Port& p = table_.port[size_t(i)];
+      const double scale = double(p.scale);
+      outputVolts_[size_t(i)] = p.channel >= nChans ? std::numeric_limits<float>::quiet_NaN()
                               : scale == 0.0 ? 0.f
-                                             : float(-double(map_.es8OutOffset[size_t(i)]) / scale / kFsPerVolt);
+                                             : float(-double(p.offset) / scale / kFsPerVolt);
     }
     return true;
   }
@@ -903,12 +963,13 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
         lateAnchors_.fetch_add(1, std::memory_order_relaxed);   // accepted implies a clock entry
       ++next;
     }
-    for (int o = 0; o < 16; ++o) {   // retriggered gates whose gap has passed rise now
+    for (int o = 0; o < ports_; ++o) {   // retriggered gates whose gap has passed rise now
       if (riseAt_[size_t(o)] == kNoRise || riseAt_[size_t(o)] > s) continue;
       setGate(portOfOrdinal(o), true);
       riseAt_[size_t(o)] = kNoRise;
     }
-    for (Level& L : out_) {          // slews: at most one step per frame, snapping onto the target (the tolerance absorbs double rounding from a re-aimed ramp)
+    for (int o = 0; o < ports_; ++o) {   // slews: at most one step per frame, snapping onto the target (the tolerance absorbs double rounding from a re-aimed ramp)
+      Level& L = out_[size_t(o)];
       if (L.step <= 0.0 || L.level == L.target) continue;
       const double d = L.target - L.level;
       L.level = std::fabs(d) <= L.step * (1.0 + 1e-9) ? L.target : L.level + (d > 0.0 ? L.step : -L.step);

@@ -211,3 +211,37 @@ TEST_CASE("device output table: levels, the ES-5 encoder, trims and inputs") {
   CHECK(deviceOutputTable(a, StudioTable(a), "dev1", {}, d) == "ESX-8GT is not supported yet (the expander encoders come in phase C)");
   CHECK(d.ports == 0);
 }
+
+TEST_CASE("studio port resolver: names on the instance's device and the reasons it gives (design §6.3)") {
+  Studio s = topologyA();
+  s.modules.pop_back();   // phase B: no expander
+  s.devices.push_back({"dev2", "ES9-UID", "ES-9"});
+  StudioModule es9;
+  es9.id = "es9";
+  es9.type = ModuleType::Es9;
+  es9.label = "ES-9";
+  es9.device = "dev2";
+  es9.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  for (int i = 1; i <= 14; ++i) es9.ins.push_back(i);
+  s.modules.push_back(es9);
+  REQUIRE(studioError(s) == "");
+  const StudioPortResolver r(s, defaultInstanceDevice(s));
+  CHECK(r.device() == "dev1");
+  CHECK(r.output("es3.out1") == PortId(8));
+  std::string why;
+  CHECK_FALSE(r.output("es3-2.out1", &why).has_value());
+  CHECK(why == "not in this studio");
+  CHECK_FALSE(r.output("es9.out1", &why).has_value());
+  CHECK(why == "on ES-9; this instance plays on ES-8");
+  CHECK_FALSE(r.output("es3.out8", &why).has_value());
+  CHECK(why == "not mapped");
+  CHECK(r.output("es8.out7") == PortId(6));   // reserved (the ES-5's data), but a port: the registry refuses the claim
+  CHECK(r.input("es8.in2") == 1);
+  CHECK(r.input("es9.in1") == -1);
+  CHECK(r.carriesLevels(PortId(8)));
+  CHECK_FALSE(r.carriesLevels(PortId(16)));   // es5.gate1
+  CHECK_FALSE(r.carriesLevels(PortId(127)));
+  const StudioPortResolver nine(s, "dev2");
+  CHECK(nine.input("es9.in14") == 13);
+  CHECK(nine.output("es9.out8") == PortId(31));
+}

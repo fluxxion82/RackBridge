@@ -63,13 +63,13 @@ float routeFloat(double v, double bound) noexcept RB_NONBLOCKING {
 int normaliseBank(RouteBank& b) noexcept RB_NONBLOCKING {
   b.voices = b.voices < 0 ? 0 : (b.voices > kRouteVoices ? kRouteVoices : b.voices);
   for (RouteBank::Voice& v : b.voice) {
-    if (v.out < -1 || v.out > 7) v.out = -1;
-    if (v.aux < -1 || v.aux > 7) v.aux = -1;
-    if (v.gate < -1 || v.gate > 15) v.gate = -1;
+    if (v.out < -1 || v.out >= kMaxPorts) v.out = -1;   // M7: any port's ordinal
+    if (v.aux < -1 || v.aux >= kMaxPorts) v.aux = -1;
+    if (v.gate < -1 || v.gate >= kMaxPorts) v.gate = -1;
   }
   normaliseMod(b.mod);
-  for (RouteBank::Cv& c : b.cv) if (c.out < -1 || c.out > 7) c.out = -1;
-  for (int8_t& o : b.mixerOutput) if (o < -1 || o > 7) o = -1;
+  for (RouteBank::Cv& c : b.cv) if (c.out < -1 || c.out >= kMaxPorts) c.out = -1;
+  for (int16_t& o : b.mixerOutput) if (o < -1 || o >= kMaxPorts) o = -1;
   const int n = b.count < 0 ? 0 : (b.count > kRouteBankCapacity ? kRouteBankCapacity : b.count);
   int kept = 0, others = 0;
   int perOutput[kMixerOutputs] = {0, 0, 0, 0, 0, 0, 0, 0};

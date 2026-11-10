@@ -3,6 +3,7 @@
 // covers, its generation and revision), what the registry gave us (claimed), and the wants the last completed
 // ApplyPorts pass applied. Pure: nothing here touches the bridge or the registry (ApplyPorts does, and calls in), so
 // tests/lease_book_test.cpp drives the orders a full ring can produce. The protocol: design §9 and §14.
+#include "rackbridge/port_set.h"
 #include "rackbridge/ports.h"
 
 #include <algorithm>
@@ -52,9 +53,9 @@ public:
   const std::vector<Held>& leased() const { return leased_; }
   uint32_t revision() const { return revision_; }
   int fence() const { return fence_; }
-  static uint16_t maskOf(const std::vector<Held>& v) {
-    uint16_t m = 0;
-    for (const Held& h : v) m |= uint16_t(1u << portOrdinal(h.second));
+  static PortSet maskOf(const std::vector<Held>& v) {   // M7: the grant's ports (SetLease carries a PortSet)
+    PortSet m;
+    for (const Held& h : v) m.set(portOrdinal(h.second));
     return m;
   }
   // M3: the port a held set gives `signal`, if any (ApplyPorts' epoch cause: portLost only when the calibrated voice's

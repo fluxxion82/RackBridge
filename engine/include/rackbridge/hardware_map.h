@@ -1,5 +1,8 @@
 #pragma once
+// M7: v0.1's fixed studio shape (eight ES-8 outputs, an ES-5 on out 7, four inputs), kept for the tests written against
+// it and for v0.1's config keys; the renderer takes a DeviceOutputTable (v01OutputTable() builds the same one).
 #include <array>
+#include "rackbridge/device_output_table.h"
 
 namespace rackbridge {
 
@@ -16,5 +19,10 @@ struct HardwareMap {
   std::array<int, 4> es8InChannel{{-1, -1, -1, -1}};
   int es5Channel() const { return es8OutChannel[6]; }
 };
+
+// The migrated studio's table for this shape: ES-8 out n is ordinal n-1 (a level on es8OutChannel[n-1] with its trim;
+// out 7 written by the ES-5 encoder while es5Enabled), ES-5 gate n is ordinal 8+n-1 (header 1, bit n-1; ports only while
+// es5Enabled), inputs 0..3 on es8InChannel.
+DeviceOutputTable v01OutputTable(const HardwareMap& m);
 
 }  // namespace rackbridge

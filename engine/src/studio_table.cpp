@@ -112,6 +112,42 @@ int StudioTable::deviceInputIndex(std::string_view name, std::string_view device
   return in && in->device == device ? in->index : -1;
 }
 
+StudioPortResolver::StudioPortResolver(const Studio& studio, std::string device) : table_(studio), device_(std::move(device)) {
+  for (const StudioDevice& d : studio.devices) deviceNames_.emplace_back(d.id, d.name.empty() ? d.id : d.name);
+}
+
+std::optional<PortId> StudioPortResolver::output(const std::string& name, std::string* why) const {
+  const int o = table_.outputOrdinal(name);
+  const TableOutput* t = table_.output(o);
+  std::string reason;
+  if (!t) reason = "not in this studio";
+  else if (t->device != device_) {
+    std::string where = t->device, here = device_;
+    for (const auto& [id, n] : deviceNames_) {
+      if (id == t->device) where = n;
+      if (id == device_) here = n;
+    }
+    reason = "on " + where + "; this instance plays on " + here;
+  } else if (!t->available) reason = kNotMappedReason;
+  if (!reason.empty()) {
+    if (why) *why = reason;
+    return std::nullopt;
+  }
+  return PortId(o);
+}
+
+int StudioPortResolver::input(const std::string& name) const { return table_.deviceInputIndex(name, device_); }
+
+bool StudioPortResolver::carriesLevels(PortId p) const {
+  const TableOutput* t = table_.output(portOrdinal(p));
+  return t && t->kind != JackKind::Gate;
+}
+
+std::string defaultInstanceDevice(const Studio& s) {
+  if (const StudioModule* es8 = findModule(s, "es8"); es8 && !moduleDevice(s, *es8).empty()) return moduleDevice(s, *es8);
+  return s.devices.empty() ? std::string() : s.devices.front().id;
+}
+
 std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::string_view device, const OutputTrims& trims,
                               DeviceOutputTable& out) {
   out = DeviceOutputTable{};

@@ -149,7 +149,8 @@ Bridge::Bridge() {
   capture_ = std::make_unique<InputCapture>(noDevice_);
   std::lock_guard<std::mutex> g(mutex_);
   config_ = store_.load();
-  applyReservationsLocked();
+  syncMigratedStudio(config_);   // M7: phase B's v2 view (see setConfig)
+  rebuildStudioLocked();
   if (noDevice_) return;   // no HAL call at all: not even enumeration
   devices_ = listOutputDevices();
   auto* l = new DevicesListener;
@@ -467,7 +468,12 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
 }
 
 void Bridge::fakeStartLocked() {
-  io_.prepare(IoCore::StartParams{fakeRate_, config_.hardwareMap(), 0});
+  DeviceOutputTable table;
+  if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), ports_->device(), config_.outputTrims, table); !e.empty()) {
+    error_ = "config: " + e;
+    return;
+  }
+  io_.prepare(IoCore::StartParams{fakeRate_, table, 0});
   sampleRate_ = fakeRate_;
   deviceUid_ = "fake-device";
   applyInputTrimsLocked();
@@ -572,10 +578,11 @@ void Bridge::setConfig(const StudioConfig& c) {
   StudioConfig next = c;
   next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
   next.inputsAllowed = config_.inputsAllowed;   // the switch is setInputsAllowed's (same reason)
+  syncMigratedStudio(next);   // M7, phase B: the editor still edits the v2 fields; a migrated studio follows them
   store_.save(next);   // a failed save keeps the new settings for this session
   stopLocked();
   config_ = std::move(next);
-  applyReservationsLocked();
+  rebuildStudioLocked();   // M7: a new studio epoch (design §6.2)
   if (wantHardware_ > 0) startLocked();
 }
 
@@ -661,19 +668,51 @@ BridgeStatus Bridge::status() const {
   return s;
 }
 
+std::shared_ptr<const StudioPortResolver> Bridge::ports() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  return ports_;
+}
+
 void Bridge::applyReservationsLocked() {
-  auto reserve = [&](PortId p, const char* reason) {
-    if (std::optional<Claim> ev = registry_.reserve(p, reason)) {
-      ++evicted_;
-      lastEviction_ = Eviction{p, ev->instanceId, ev->label, reason};
+  // M7 (design §4.2, §4.4): from the table: a host output carrying an ES-5's data ("ES-5 data", v0.1's text), and an
+  // unavailable port ("not mapped"). The ports of absent modules do not exist (v0.1's "ES-5 disabled" goes).
+  const StudioTable& t = ports_->table();
+  for (int o = 0; o < registry_.size(); ++o) {
+    const TableOutput* out = t.output(o);
+    const std::string reason = !out ? std::string(kNotMappedReason) : !out->reserved.empty() ? out->reserved
+                               : !out->available ? std::string(kNotMappedReason) : std::string();
+    if (reason.empty()) {
+      registry_.unreserve(PortId(o));
+      continue;
     }
-  };
-  const PortId out7{PortKind::Es8Out, 7};
-  if (config_.es5Enabled) reserve(out7, "ES-5 data"); else registry_.unreserve(out7);
-  for (uint8_t gate = 1; gate <= uint8_t(kEs5Gates); ++gate) {
-    const PortId p{PortKind::Es5Gate, gate};
-    if (!config_.es5Enabled) reserve(p, "ES-5 disabled"); else registry_.unreserve(p);
+    if (std::optional<Claim> ev = registry_.reserve(PortId(o), reason)) {
+      ++evicted_;
+      lastEviction_ = Eviction{PortId(o), out ? out->name : std::string(), ev->instanceId, ev->label, reason};
+    }
   }
+}
+
+void Bridge::rebuildStudioLocked() {
+  // The old epoch's claims, by name, in instance order (then ordinal order within an instance).
+  struct Held { std::string name; Claim claim; };
+  std::vector<Held> held;
+  if (ports_)
+    for (const PortStatus& p : registry_.snapshot())
+      if (p.owner)
+        if (const TableOutput* t = ports_->table().output(portOrdinal(p.id))) held.push_back(Held{t->name, *p.owner});
+  std::stable_sort(held.begin(), held.end(), [](const Held& a, const Held& b) { return a.claim.instanceId < b.claim.instanceId; });
+  ports_ = std::make_shared<const StudioPortResolver>(config_.studio, defaultInstanceDevice(config_.studio));
+  registry_.reset(int(ports_->table().outputs().size()));
+  applyReservationsLocked();
+  for (const Held& h : held) {
+    const std::optional<PortId> p = ports_->output(h.name);
+    if (!p) continue;   // not in this studio (or not on the instances' device): the instance's pass shows it unresolved
+    if (registry_.claim(*p, h.claim) == ClaimResult::Reserved) {
+      ++evicted_;
+      lastEviction_ = Eviction{*p, h.name, h.claim.instanceId, h.claim.label, registry_.reservedReason(*p).value_or("reserved")};
+    }
+  }
+  studioEpoch_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void Bridge::startLocked() {
@@ -690,8 +729,16 @@ void Bridge::startLocked() {
     dev = findDevice(devices_, config_.deviceName);
   }
   if (!dev) { error_ = "device '" + config_.deviceName + "' not found"; return; }
-  const HardwareMap map = config_.hardwareMap();
-  if (const std::string e = hardwareMapError(map, dev->outputChannels); !e.empty()) { error_ = "config: " + e; return; }
+  // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
+  // what this device's renderer writes.
+  const std::string device = ports_->device();
+  const std::vector<DeviceFacts> facts{DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}};
+  if (const std::string e = studioError(config_.studio, facts); !e.empty()) { error_ = "config: " + e; return; }
+  DeviceOutputTable table;
+  if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), device, config_.outputTrims, table); !e.empty()) {
+    error_ = "config: " + e;
+    return;
+  }
   if (!lock_.tryLock()) { error_ = kLockHeld; return; }
   double rate = 0;
   if (!readNominalRate(dev->id, rate) || !(rate > 0.0)) {
@@ -704,12 +751,11 @@ void Bridge::startLocked() {
   // executing the onStateChange we replace below. Harmless when stopped (it only bumps the client's generation).
   client_.stop();
   // No IOProc runs: the io-owned objects are ours. Fresh timeline.
-  io_.prepare(IoCore::StartParams{rate, map, startTrimFrames(config_.trimMs, rate)});
+  io_.prepare(IoCore::StartParams{rate, table, startTrimFrames(config_.trimMs, rate)});
   client_.resetCounters();   // stopped just above: no IOProc, no overload listener
   // A render thread may still push: a failure landing between this store and the next read is simply counted in the new run.
   pushFailures_.store(0, std::memory_order_relaxed);
   sampleRate_ = rate;
-  applyReservationsLocked();
 
   // The token is fixed before the start, so an event from this very start carries it; the callback is installed
   // before client_.start(), whose work runs on the control queue, so no event can precede it. It reads no bridge
@@ -724,7 +770,7 @@ void Bridge::startLocked() {
   std::string err;
   InputRequest inputs;       // M4: the latch, and where the ES-8 inputs are (config es8InDeviceChannels)
   inputs.on = inputsEnabled_;
-  inputs.channels = map.es8InChannel;
+  for (int i = 0; i < InputBlock::kInputs && i < table.inputs; ++i) inputs.channels[size_t(i)] = table.inputChannel[size_t(i)];
   if (!client_.start(dev->id, [this](const CycleInfo& c, const InputBlock& in, float* const* chans, int n) { io_.render(c, in, chans, n); },
                      err, inputs)) {
     error_ = err.empty() ? client_.lastError() : err;

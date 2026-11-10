@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/config.h"
 #include <cmath>
 #include <limits>
@@ -732,9 +733,9 @@ TEST_CASE("instance state (M5): generator names, the inputs a role's routes read
                                route(3, RouteDest::Mixer, 1, uint8_t(RouteSource::Env2)), route(4, RouteDest::Mixer, 1, 4),
                                route(5, RouteDest::Mixer, 1, uint8_t(RouteSource::Lfo1))};
   routes[3].on = false;
-  CHECK(inputsReadBy(routes, mod, V01PortResolver{}) == 0b0110);   // in 2 by a route, in 3 by Env 1's trigger; in 4's route is off
+  CHECK(inputsReadBy(routes, mod, v01Ports()) == 0b0110);   // in 2 by a route, in 3 by Env 1's trigger; in 4's route is off
   routes[1].on = false;
-  CHECK(inputsReadBy(routes, mod, V01PortResolver{}) == 0b0010);
+  CHECK(inputsReadBy(routes, mod, v01Ports()) == 0b0010);
   ModSettings other = mod;
   CHECK(sameModSettings(mod, other));
   // Every field of every generator counts: one changed at a time reads as different.

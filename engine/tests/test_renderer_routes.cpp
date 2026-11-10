@@ -23,7 +23,7 @@ HardwareMap map(bool es5 = false) {
   m.es5Enabled = es5;
   return m;
 }
-PortId out(int n) { return PortId{PortKind::Es8Out, uint8_t(n)}; }
+PortId out(int n) { return PortId{V01Port::Es8Out, uint8_t(n)}; }
 Route route(uint16_t id, RouteDest d, uint8_t index, uint8_t source = 1, float amount = 1.f, float offset = 0.f) {
   Route r;
   r.id = id;
@@ -38,7 +38,7 @@ Command lease(uint32_t id, uint16_t mask, uint32_t revision) {
   Command c;
   c.type = CommandType::SetLease;
   c.instanceId = id;
-  c.portMask = mask;
+  c.ports = maskPorts(mask);
   c.revision = revision;
   return c;
 }
@@ -98,7 +98,7 @@ struct Timeline {
       }
       ri.valid = valid;
       ri.held = held;
-      ri.heldOutputs = heldOutputs;
+      ri.heldOutputs = maskPorts(heldOutputs);
       r->render(sample, kFrames, ptrs.data(), kChans, ri);
       for (int ch = 0; ch < kChans; ++ch) rec[size_t(ch)].insert(rec[size_t(ch)].end(), buf[size_t(ch)].begin(), buf[size_t(ch)].end());
       sample += kFrames;
@@ -132,7 +132,7 @@ TEST_CASE("routes timeline: a Mixer sums two inputs through its output trim, fad
   CHECK(t.at(3, kFade - 1) == doctest::Approx(full));
   CHECK(t.last(3) == doctest::Approx(full));
   CHECK(t.last(4) == 0.f);                // nothing else is driven
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   CHECK(t.r->routeClips(5) == 0);
 }
 
@@ -352,15 +352,15 @@ TEST_CASE("routes timeline: a CV slot adds percent of its range, clamps to it, a
   t.r->applyNow(level);
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.25));
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   t.in[1] = [](int64_t) { return 6.0; };             // + 3 V: past 5 V
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.5));
-  CHECK(t.r->outputClips() == 0b1'0000);
+  CHECK(t.r->outputClips() == maskPorts(0b1'0000));
   CHECK(t.r->routeClips(5) == 0b11);                 // both routes reach the clipped output
   t.in[1] = [](int64_t) { return 0.0; };
   t.cycles(1);
-  CHECK(t.r->outputClips() == 0);                    // per render
+  CHECK(t.r->outputClips() == maskPorts(0));                    // per render
   CHECK(t.r->routeClips(5) == 0);
 }
 
@@ -638,7 +638,7 @@ TEST_CASE("routes timeline: a clip lights only the routes that add something") {
   t.r->applyNow(cv(5, 5, 0.2f));
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.5));
-  CHECK(t.r->outputClips() == 0b1'0000);
+  CHECK(t.r->outputClips() == maskPorts(0b1'0000));
   CHECK(t.r->routeClips(5) == 0b001);
 }
 
@@ -661,7 +661,7 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
   t.cycles(2);
   CHECK(t.at(1, 300) == linearPitch(60.0));
   CHECK(t.at(2, 300) == 0.f);
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   t.cycles(2);
   CHECK(t.last(1) == doctest::Approx(linearPitch(72.0)));
   CHECK(t.last(2) == doctest::Approx(0.05));
@@ -709,7 +709,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   CHECK(ref.at(1, 512) == 0.5f);
   CHECK(t.at(1, 512) == 0.5f);                       // not 0.1 x 479/480: the gate, not the fading Mixer sum
   CHECK(std::equal(t.rec[0].begin() + 512, t.rec[0].end(), ref.rec[0].begin() + 512));
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   RouteBank empty;
   empty.revision = 4;
   t.r->setRoutes(5, &empty);

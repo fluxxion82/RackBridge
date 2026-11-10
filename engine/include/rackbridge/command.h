@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <type_traits>
+#include "rackbridge/port_set.h"
 #include "rackbridge/ports.h"
 
 namespace rackbridge {
@@ -12,8 +13,8 @@ namespace rackbridge {
 // a due sample already rendered applies at the next buffer start and counts as late. Control-ring
 // commands (producer: the main thread; ClockPorts, and a stop Transport on deactivation) have no
 // due time: they apply at the start of the next IO buffer.
-// SetLease (control ring, no due time): the ports the sender may drive from now on (portMask, bit i = port ordinal
-// i, portOrdinal()) and the revision of that grant. A new lease starts from all ports: an unleased instance (no
+// SetLease (control ring, no due time): the ports the sender may drive from now on (M7: `ports`, a PortSet of port
+// ordinals, portOrdinal()) and the revision of that grant. A new lease starts from all ports: an unleased instance (no
 // lease, or only the empty one: mask 0 and revision 0) is treated as leasing everything. The renderer zeroes the
 // levels the sender still owns on the ports that leave its lease (never another owner's level) and drops the
 // sender's clock flags and pending rises there; it drops every pending SetCv/SetGate of the sender whose revision is
@@ -69,8 +70,8 @@ struct Command {
   uint8_t flags{0};
   uint8_t running{0};        // Transport
   ClockRate rate{ClockRate::Ppqn24};   // ClockConfig, ClockPorts
-  uint16_t portMask{0};      // SetLease: bit i = port ordinal i (0..15); SetCv with kSetCvCalibration (M3): the stamp, the
-                             // low 16 bits of IoCore::suspensions(id) when main pushed it
+  uint16_t portMask{0};      // SetCv with kSetCvCalibration (M3): the stamp, the low 16 bits of IoCore::suspensions(id) when
+                             // main pushed it; SetRoutes: the buffer (M7: a SetLease's ports moved to `ports`)
   int32_t cycleOffset{0};    // frames from the IO cycle's first sample to this block's first sample (with hostNanos)
   uint32_t instanceId{0};
   uint32_t generation{0};    // bridge generation the producer saw
@@ -89,6 +90,7 @@ struct Command {
   // the level when the count moved since (an abort's invalidateCalibrationLevels). Ignored by every other command.
   // In the struct's former tail padding: sizeof(Command) is unchanged.
   uint32_t invalidationStamp{0};
+  PortSet ports{};           // M7: SetLease: the ports of the grant (design §6.4: Command grows by 16 bytes)
 };
 
 static_assert(std::is_trivially_copyable_v<Command>);

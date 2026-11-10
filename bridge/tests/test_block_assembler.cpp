@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/block_assembler.h"
 
@@ -249,7 +250,7 @@ TEST_CASE("block assembler: a role change's lease shrink lowers the sounding gat
   const auto lease = [&](uint32_t revision, uint16_t mask) {
     Command l = cmd(id, CommandType::SetLease);
     l.revision = revision;
-    l.portMask = mask;
+    l.ports = maskPorts(mask);
     REQUIRE(r.io->controlRing(id).push(l));
   };
   lease(2, 0x3);                         // outs 1 and 2
@@ -470,7 +471,7 @@ TEST_CASE("block assembler: a grant after the mute, before its gate-off is due u
   const auto lease = [&](uint32_t revision, uint16_t mask) {
     Command c = cmd(id, CommandType::SetLease);
     c.revision = revision;
-    c.portMask = mask;
+    c.ports = maskPorts(mask);
     REQUIRE(r.io->controlRing(id).push(c));
     r.run();   // the renderer takes the grant before any settings under it are pushed (PushRoleSettings' rule)
   };

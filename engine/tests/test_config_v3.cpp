@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "nlohmann/json.hpp"
 #include "rackbridge/config.h"
 using namespace rackbridge;
@@ -366,10 +367,10 @@ TEST_CASE("instance state v3: names are written with the numbers older readers t
   CHECK(back->mixer.mod.env[1].inputPort.str() == "es9.in2");
   CHECK(back->mixer.mod.env[1].input == 0);
   // What reads: an unresolved input reads nothing (V01PortResolver knows es8.in1..4 only).
-  CHECK(inputsReadBy(back->mixer.routes, back->mixer.mod, V01PortResolver{}) == 0);
+  CHECK(inputsReadBy(back->mixer.routes, back->mixer.mod, v01Ports()) == 0);
   Route c = a;
   c.input = PortName::from("es8.in4");
-  CHECK(inputsReadBy({c}, ModSettings{}, V01PortResolver{}) == 0b1000);
+  CHECK(inputsReadBy({c}, ModSettings{}, v01Ports()) == 0b1000);
 }
 
 TEST_CASE("instance state v3: a Mixer slot is found by its output's name when the slot key is missing") {

@@ -18,7 +18,7 @@ using namespace rackbridge::plugin::routes;
 
 namespace {
 json parse(const char* text) { return json::parse(text); }
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
 
 RouteFields pitch(int source, int voice)
 {
@@ -228,7 +228,7 @@ TEST_CASE("route commands: the Mixer's outputs and routes") {
   CHECK(s.mixer.routes.size() == 1);
   CHECK(s.mixer.routes[0].index == 5);
   CHECK(s.mixer.outputPorts[2].empty());
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0001);
+  CHECK(inputsRead(s, v01Ports()) == 0b0001);
 }
 
 TEST_CASE("route commands: the inputs the active role's routes read") {
@@ -236,11 +236,11 @@ TEST_CASE("route commands: the inputs the active role's routes read") {
   s.voice.routes = {Route{1, 2, RouteDest::VoicePitch, 1}, Route{2, 4, RouteDest::VoiceFine, 0}};
   s.voice.routes[1].on = false;
   s.cv.routes = {Route{3, 3, RouteDest::CvLevel, 1}};
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0010);   // a route switched off reads nothing; another role's routes neither
+  CHECK(inputsRead(s, v01Ports()) == 0b0010);   // a route switched off reads nothing; another role's routes neither
   s.role = Role::Cv;
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0100);
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);
   s.role = Role::Clock;
-  CHECK(inputsRead(s, V01PortResolver{}) == 0);
+  CHECK(inputsRead(s, v01Ports()) == 0);
 }
 
 TEST_CASE("route commands: the bank from the settings in force") {
@@ -259,7 +259,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
   std::vector<Route> routes = {Route{1, 1, RouteDest::VoicePitch, 1}, Route{2, 2, RouteDest::VoiceFine, 0},
                                Route{3, 1, RouteDest::CvLevel, 1}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0), true, V01PortResolver{}, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0), true, v01Ports(), dropped);
   CHECK(dropped == 1);   // the CV route
   CHECK(b.generation == 4);
   CHECK(b.revision == 9);
@@ -275,23 +275,23 @@ TEST_CASE("route commands: the bank from the settings in force") {
   CHECK(b.count == 2);
   CHECK(b.routes[1].id == 2);
 
-  RouteBank c = buildBank(st, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped);
+  RouteBank c = buildBank(st, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   CHECK(sameBank(b, c));   // resetState aside
   c.routes[0].amount = 0.5f;
   CHECK_FALSE(sameBank(b, c));
   bridge::RoleSettings st2 = st;
   st2.revision = 10;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
   st2 = st;
   st2.voice[0].table[3] = 0.5f;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings mx;
   mx.generation = 4;
   mx.revision = 9;
   mx.role = Role::Mixer;
   std::vector<Route> mixer = {Route{1, 1, RouteDest::Mixer, 2}, Route{2, 3, RouteDest::Mixer, 4}};
-  const RouteBank m = buildBank(mx, mixer, ModSettings{}, mixSlots(0b0010), false, V01PortResolver{}, dropped);   // out 4's claim failed
+  const RouteBank m = buildBank(mx, mixer, ModSettings{}, mixSlots(0b0010), false, v01Ports(), dropped);   // out 4's claim failed
   CHECK(m.mixerOutput == mixSlots(0b0010));
   CHECK(m.count == 1);
   CHECK(dropped == 1);
@@ -301,7 +301,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
 
   bridge::RoleSettings clock;
   clock.generation = 4;
-  const RouteBank empty = buildBank(clock, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped);
+  const RouteBank empty = buildBank(clock, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   CHECK(empty.count == 0);
   CHECK(dropped == 3);
 }
@@ -477,16 +477,16 @@ TEST_CASE("route commands (M5): the inputs read include an Input envelope's that
   s.role = Role::Mixer;
   s.mixer.outputPorts[0] = "es8.out1";
   s.mixer.routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::Mixer, 1}};
-  CHECK(inputsRead(s, V01PortResolver{}) == 0);                       // Env 2 is a Loop
+  CHECK(inputsRead(s, v01Ports()) == 0);                       // Env 2 is a Loop
   s.mixer.mod.env[1].trigger = EnvTrigger::Input;
   s.mixer.mod.env[1].input = 3;
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0100);                  // design §5: it turns the input path on like an input route
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);                  // design §5: it turns the input path on like an input route
   s.mixer.routes[0].on = false;
-  CHECK(inputsRead(s, V01PortResolver{}) == 0);
+  CHECK(inputsRead(s, v01Ports()) == 0);
   s.mixer.routes[0].on = true;
   s.mixer.mod.env[0].trigger = EnvTrigger::Input;  // an Input envelope no route reads reads nothing
   s.mixer.mod.env[0].input = 1;
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0100);
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);
 }
 
 TEST_CASE("route commands (M5): the bank carries the generators, each active voice's gate and Aux port") {
@@ -496,7 +496,7 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   st.role = Role::Voice;
   st.voices = 2;
   st.voice[0].pitchPort = out(3);
-  st.voice[0].gatePort = PortId{PortKind::Es5Gate, 2};   // ordinal 9: ES-8 outs are 0-7, ES-5 gates 8-15
+  st.voice[0].gatePort = PortId{V01Port::Es5Gate, 2};   // ordinal 9: ES-8 outs are 0-7, ES-5 gates 8-15
   st.voice[0].auxPort = out(6);
   st.voice[1].gatePort = out(4);
   st.voice[2].gatePort = out(7);                          // voice 3 is not active
@@ -507,7 +507,7 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   mod.env[1].attackMs = 1e9f;                             // normaliseBank clamps what a stale state may hold
   const std::vector<Route> routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::VoiceAux, 1}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, mod, mixSlots(0), false, V01PortResolver{}, dropped);
+  const RouteBank b = buildBank(st, routes, mod, mixSlots(0), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   CHECK(b.voice[0].gate == 9);
   CHECK(b.voice[0].aux == 5);
@@ -519,21 +519,21 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   CHECK(b.mod.env[1].trigger == EnvTrigger::Gate);
   CHECK(b.mod.env[1].attackMs == float(kEnvMaxMs));
   CHECK(b.count == 1);
-  CHECK(sameBank(b, buildBank(st, routes, mod, mixSlots(0), true, V01PortResolver{}, dropped)));
+  CHECK(sameBank(b, buildBank(st, routes, mod, mixSlots(0), true, v01Ports(), dropped)));
   ModSettings edited = mod;
   edited.lfo[1].phaseDeg = 45.f;                          // an edit of any generator republishes the bank
-  CHECK_FALSE(sameBank(b, buildBank(st, routes, edited, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st, routes, edited, mixSlots(0), false, v01Ports(), dropped)));
   bridge::RoleSettings moved = st;
   moved.voice[0].auxPort = out(7);
-  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, v01Ports(), dropped)));
   moved = st;
   moved.voice[1].gatePort.reset();
-  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, v01Ports(), dropped)));
   bridge::RoleSettings cv;
   cv.generation = 4;
   cv.role = Role::Cv;
   cv.voice[0].gatePort = out(1);                          // a CV bank names no voice ports, but carries its generators
-  const RouteBank c = buildBank(cv, {}, mod, mixSlots(0), false, V01PortResolver{}, dropped);
+  const RouteBank c = buildBank(cv, {}, mod, mixSlots(0), false, v01Ports(), dropped);
   CHECK(c.voice[0].gate == -1);
   CHECK(c.mod.lfo[0].shape == LfoShape::SawDown);
 }
@@ -544,17 +544,17 @@ TEST_CASE("route commands (M6): a new route is born off, so it reads no input an
   REQUIRE(addRoute(s, pitch(1, 0), id) == "");   // ES-8 in 1 onto every voice's pitch: the old default
   CHECK_FALSE(s.voice.routes[0].on);
   CHECK(s.voice.routes[0].amount == 0.f);        // and at depth 0: switching it on moves nothing until it is raised
-  CHECK(inputsRead(s, V01PortResolver{}) == 0);                     // the inputs stay off: no restart, no latch
+  CHECK(inputsRead(s, v01Ports()) == 0);                     // the inputs stay off: no restart, no latch
   RouteFields on = pitch(2, 1);
   on.on = true;                                  // a payload that asks for on gets it
   REQUIRE(addRoute(s, on, id) == "");
   CHECK(s.voice.routes[1].on);
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0010);
+  CHECK(inputsRead(s, v01Ports()) == 0b0010);
   EditArgs e;
   e.id = s.voice.routes[0].id;
   e.fields.on = true;                            // committed: now it reads ES-8 in 1
   REQUIRE(editRoute(s, e) == "");
-  CHECK(inputsRead(s, V01PortResolver{}) == 0b0011);
+  CHECK(inputsRead(s, v01Ports()) == 0b0011);
 }
 
 TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
@@ -758,7 +758,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   FadingRoutes fading;
   int dropped = 0;
   Out1 o;
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   o.r->setRoutes(5, &b0);
   o.cycles(4);
   CHECK(o.rec.back() == doctest::Approx(0.4f));   // 4 V
@@ -768,7 +768,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   f.source = int(RouteSource::Lfo2);
   REQUIRE(addRoute(s, f, id, fading.ids()) == "");
   CHECK(id != removed.id);
-  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
   fading.published(1);
@@ -778,7 +778,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   CHECK(o.rec[at + 240] == doctest::Approx(0.35f).epsilon(0.01));   // half-way down its fade
   CHECK(o.rec.back() == doctest::Approx(0.3f));
   REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(b2.count == 4);
   CHECK(b2.routes[3].id == id);
   o.r->setRoutes(5, &b2);
@@ -812,7 +812,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   FadingRoutes fading;
   int dropped = 0;
   Out1 o;
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role), ModSettings{}, mixSlots(0b11), false, V01PortResolver{}, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role), ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   o.r->setRoutes(5, &b0);
   o.cycles(4);
   CHECK(o.rec.back() == doctest::Approx(0.4f));
@@ -826,7 +826,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   const std::vector<Route> b1Routes = fading.withFading(roleRoutes(s), s.role, bankRoutes(b0));
   CHECK(std::any_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == removed.id && !r.on; }));
   CHECK(std::none_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == moved; }));   // waits
-  const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, mixSlots(0b11), false, V01PortResolver{}, dropped);
+  const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
   fading.published(1);
@@ -835,7 +835,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   CHECK(o.rec[at] > 0.399f);   // no step on out 1: the removed route still fades there
   CHECK(o.rec.back() == doctest::Approx(0.3f));
   REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b11), false, V01PortResolver{}, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   CHECK(b2.count == 4);
   o.r->setRoutes(5, &b2);
   o.cycles(4);
@@ -864,7 +864,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   int dropped = 0;
   uint32_t faded = 0;
   const auto settled = [&](uint32_t seq) { return int32_t(faded - seq) >= 0; };
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(b0.count == 4);
   REQUIRE(bankOwed(fading, b0, nullptr, 0, false));
   fading.published(1);   // pushed as sequence 1
@@ -872,7 +872,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   REQUIRE(removeRoute(s, gone.id) == "");
   fading.retire(gone, bankRoutes(b0));   // as HandleCommand does
   REQUIRE_FALSE(fading.empty());
-  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(sameBank(b1, b0));
   CHECK_FALSE(bankOwed(fading, b1, &b0, 1, false));   // the same bank: nothing to publish...
   CHECK_FALSE(fading.expire(settled));                // ...and its fade waits on bank 1, not yet rendered
@@ -885,7 +885,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   e.fields.on = true;
   e.fields.amount = 1.0;
   REQUIRE(editRoute(s, e) == "");
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(bankOwed(fading, b2, &b0, 1, false));         // it reaches the renderer
   REQUIRE(b2.count == 4);
   CHECK(std::any_of(b2.routes.begin(), b2.routes.begin() + b2.count, [&](const Route& r) { return r.id == id && r.on; }));
@@ -907,7 +907,7 @@ struct Io
     for (int i = 0; i < 8; ++i)
       m.es8OutChannel[size_t(i)] = i;
     m.es5Enabled = false;
-    io->prepare(bridge::IoCore::StartParams{48000.0, m, 0});
+    io->prepare(bridge::IoCore::StartParams{48000.0, v01OutputTable(m), 0});
     io->publishEpoch(7, 256);
     id = io->allocate();
   }
@@ -957,7 +957,7 @@ TEST_CASE("route commands (M6): a removed route leaves once the io thread render
   const auto push = [&] {   // PushRoutes' steps
     int dropped = 0;
     const std::vector<Route> carried = have ? bankRoutes(published) : std::vector<Route>{};
-    const RouteBank b = buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), mod, mixSlots(0b1), false, V01PortResolver{}, dropped);
+    const RouteBank b = buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), mod, mixSlots(0b1), false, v01Ports(), dropped);
     CHECK(dropped == 0);
     if (!bankOwed(fading, b, have ? &published : nullptr, publishedSeq, false))
       return false;
@@ -1155,7 +1155,7 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
   std::vector<Route> routes = {Route{1, 1, RouteDest::CvLevel, 1}, Route{2, 2, RouteDest::VoicePitch, 1},
                                Route{3, 3, RouteDest::CvLevel, 4}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(dropped == 1);   // the pitch route
   CHECK(b.cv[0].out == 3);
   CHECK(b.cv[0].range == CvRangeMode::Pm5);
@@ -1169,26 +1169,26 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
 
   bridge::RoleSettings other = st;
   other.cv[3].port = out(7);
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
   other = st;
   other.cv[0].range = CvRangeMode::Zero10;
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings vs;
   vs.role = Role::Voice;
   vs.voices = 1;
   vs.voice[0].pitchPort = out(2);
   const std::vector<Route> pitchRoutes = {Route{1, 1, RouteDest::VoicePitch, 1}};
-  const RouteBank v = buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped);
+  const RouteBank v = buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   vs.voice[0].calibrating = true;
-  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, V01PortResolver{}, dropped)));
+  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings mx;
   mx.role = Role::Mixer;
   const std::vector<Route> mixRoutes = {Route{1, 1, RouteDest::Mixer, 1}};
-  const RouteBank m = buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped);
-  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b11), false, V01PortResolver{}, dropped)));
-  CHECK(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), true, V01PortResolver{}, dropped)));
+  const RouteBank m = buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
+  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped)));
+  CHECK(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), true, v01Ports(), dropped)));
 }
 
 TEST_CASE("route commands: the trim run's refusals in order, and its record") {
@@ -1492,7 +1492,7 @@ TEST_CASE("route commands (M6): repeated restores never cut an audible route, re
   banks.reserve(8);   // the renderer keeps a pointer to the bank in force
   const auto publish = [&] {
     const std::vector<Route> carried = banks.empty() ? std::vector<Route>{} : bankRoutes(banks.back());
-    banks.push_back(buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), ModSettings{}, mixSlots(0b1), false, V01PortResolver{}, dropped));
+    banks.push_back(buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped));
     CHECK(dropped == 0);   // the selection kept the count: the bank's normalisation dropped nothing
     o.r->setRoutes(5, &banks.back());
     fading.published(++seq);

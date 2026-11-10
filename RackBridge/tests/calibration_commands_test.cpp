@@ -4,13 +4,13 @@
 
 using nlohmann::json;
 using rackbridge::PortId;
-using rackbridge::PortKind;
+using rackbridge::V01Port;
 using namespace rackbridge::plugin::cal;
 using Input = rackbridge::plugin::SnapshotData::Calibration::Input;
 
 namespace {
 json parse(const char* text) { return json::parse(text); }
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
 rackbridge::PortRef outName(int i) { return "es8.out" + std::to_string(i); }
 using rackbridge::PortRef;
 

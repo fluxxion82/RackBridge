@@ -68,7 +68,10 @@ struct Options {
   Clock::duration halfPeriod{};   // --square: 0.5 / hz, checked representable at parse time
   double bpm{120.0};
   ClockRate rate{ClockRate::Ppqn24};
-  PortId clockPort{PortKind::Es5Gate, 1}, runPort{PortKind::Es5Gate, 2}, resetPort{PortKind::Es5Gate, 3};
+  // M7: ports by name; runOnBridge resolves them on the bridge's studio (an ordinal is only valid for its epoch).
+  std::string clockPortName{"es5.gate1"}, runPortName{"es5.gate2"}, resetPortName{"es5.gate3"};
+  PortId clockPort, runPort, resetPort, squarePort;   // resolved
+  std::array<PortId, 8> chasePorts{};                 // resolved: es5.gate1..8
   uint32_t probeFrames{0};
   bool force{false};
 };
@@ -118,11 +121,10 @@ bool parse(int argc, char** argv, Options& o) {
       if (i + k >= argc) { std::fprintf(stderr, "%s needs %d argument(s)\n", a.c_str(), k); return false; }
       return true;
     };
-    auto port = [&](PortId& p) {
+    auto port = [&](std::string& p) {
       if (!need(1)) return false;
-      const auto parsed = parsePort(argv[++i]);
-      if (!parsed) { std::fprintf(stderr, "bad port '%s' (es8.out1..8, es5.gate1..8)\n", argv[i]); return false; }
-      p = *parsed;
+      p = argv[++i];
+      if (!isOutputPortName(p)) { std::fprintf(stderr, "bad port '%s' (a port name: es8.out1, es5.gate1, ...)\n", argv[i]); return false; }
       return true;
     };
     if (a == "--list") o.mode = Mode::List;
@@ -175,9 +177,9 @@ bool parse(int argc, char** argv, Options& o) {
       if (!r) { std::fprintf(stderr, "bad rate '%s'\n", argv[i]); return false; }
       o.rate = *r;
     }
-    else if (a == "--clock-port") { if (!port(o.clockPort)) return false; }
-    else if (a == "--run-port") { if (!port(o.runPort)) return false; }
-    else if (a == "--reset-port") { if (!port(o.resetPort)) return false; }
+    else if (a == "--clock-port") { if (!port(o.clockPortName)) return false; }
+    else if (a == "--run-port") { if (!port(o.runPortName)) return false; }
+    else if (a == "--reset-port") { if (!port(o.resetPortName)) return false; }
     else if (a == "--probe-buffer-size") {
       if (!need(1)) return false;
       o.mode = Mode::ProbeBuffer;
@@ -187,7 +189,7 @@ bool parse(int argc, char** argv, Options& o) {
     }
     else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return false; }
   }
-  if (o.mode == Mode::ClockRun && (o.clockPort == o.runPort || o.clockPort == o.resetPort || o.runPort == o.resetPort)) {
+  if (o.mode == Mode::ClockRun && (o.clockPortName == o.runPortName || o.clockPortName == o.resetPortName || o.runPortName == o.resetPortName)) {
     std::fprintf(stderr, "--clock-port, --run-port and --reset-port must be three different ports\n");
     return false;
   }
@@ -324,7 +326,7 @@ void produce(Bridge& b, uint32_t id, const Options& o, StopWait& stop) {
     while (!stop.stopped()) {
       if (auto c = stamped(b, id, CommandType::SetCv)) {
         high = !high;
-        c->port = PortId{PortKind::Es8Out, uint8_t(o.squareOut)};
+        c->port = o.squarePort;
         c->value = high ? o.amp : -o.amp;
         push(*c);
       }
@@ -335,10 +337,10 @@ void produce(Bridge& b, uint32_t id, const Options& o, StopWait& stop) {
     int step = 0;
     while (!stop.stopped()) {
       if (auto off = stamped(b, id, CommandType::SetGate)) {
-        off->port = PortId{PortKind::Es5Gate, uint8_t((step + 7) % 8 + 1)};
+        off->port = o.chasePorts[size_t((step + 7) % 8)];
         off->value = 0.f;
         Command on = *off;
-        on.port = PortId{PortKind::Es5Gate, uint8_t(step % 8 + 1)};
+        on.port = o.chasePorts[size_t(step % 8)];
         on.value = 1.f;
         push(*off);
         push(on);
@@ -384,10 +386,27 @@ bool pushClockPorts(Bridge& b, uint32_t id, const Options& o) {
   return true;
 }
 
-int runOnBridge(const Options& o) {
+int runOnBridge(const Options& given) {
   const auto configDir = ConfigStore::defaultDir();
   Bridge& b = Bridge::shared();
   const StudioConfig cfg = b.config();
+  // M7: the names resolved on the bridge's studio, for its instances' device.
+  Options o = given;
+  const std::shared_ptr<const StudioPortResolver> ports = b.ports();
+  const auto resolve = [&](const std::string& name, PortId& out) {
+    std::string why;
+    if (const std::optional<PortId> p = ports->output(name, &why)) { out = *p; return true; }
+    std::fprintf(stderr, "port %s: %s\n", name.c_str(), why.c_str());
+    return false;
+  };
+  bool resolved = true;
+  if (o.mode == Mode::ClockRun)
+    resolved = resolve(o.clockPortName, o.clockPort) && resolve(o.runPortName, o.runPort) && resolve(o.resetPortName, o.resetPort);
+  else if (o.mode == Mode::Square)
+    resolved = resolve("es8.out" + std::to_string(o.squareOut), o.squarePort);
+  else
+    for (int g = 0; g < 8 && resolved; ++g) resolved = resolve("es5.gate" + std::to_string(g + 1), o.chasePorts[size_t(g)]);
+  if (!resolved) return 2;
   if (o.deviceGiven && o.device != cfg.deviceName) {
     std::fprintf(stderr, "--device applies to --probe-buffer-size only; the bridge uses deviceName '%s' from %s\n", cfg.deviceName.c_str(),
                  (configDir / "config.json").c_str());
@@ -407,10 +426,10 @@ int runOnBridge(const Options& o) {
     role = "clock";
     wants = {{o.clockPort, "clock"}, {o.runPort, "run"}, {o.resetPort, "reset"}};
   } else if (o.mode == Mode::Square) {
-    wants = {{PortId{PortKind::Es8Out, uint8_t(o.squareOut)}, "square"}};
+    wants = {{o.squarePort, "square"}};
   } else {
     role = "gates";
-    for (uint8_t g = 1; g <= 8; ++g) wants.push_back({PortId{PortKind::Es5Gate, g}, "chase"});
+    for (const PortId g : o.chasePorts) wants.push_back({g, "chase"});
   }
   for (const Want& w : wants) {
     std::string why;
@@ -421,7 +440,8 @@ int runOnBridge(const Options& o) {
       return res;
     });
     if (r != ClaimResult::Ok) {
-      std::fprintf(stderr, "claim %s failed: %s%s%s\n", portName(w.port).c_str(), claimResultName(r), why.empty() ? "" : ": ", why.c_str());
+      const TableOutput* t = ports->table().output(portOrdinal(w.port));
+      std::fprintf(stderr, "claim %s failed: %s%s%s\n", t ? t->name.c_str() : "?", claimResultName(r), why.empty() ? "" : ": ", why.c_str());
       b.detach(id);
       return 1;
     }
@@ -438,7 +458,7 @@ int runOnBridge(const Options& o) {
   std::printf("bridge: device '%s' rate=%.0f buffer=%u generation=%u instance=%u\n", st0.deviceName.c_str(), st0.sampleRate,
               st0.bufferFrames, st0.generation, id);
   if (o.mode == Mode::ClockRun)
-    std::printf("clock: %.1f BPM, ports %s/%s/%s\n", o.bpm, portName(o.clockPort).c_str(), portName(o.runPort).c_str(), portName(o.resetPort).c_str());
+    std::printf("clock: %.1f BPM, ports %s/%s/%s\n", o.bpm, o.clockPortName.c_str(), o.runPortName.c_str(), o.resetPortName.c_str());
   else if (o.mode == Mode::Square)
     std::printf("square: es8.out%d %.2f Hz amp %.2f\n", o.squareOut, o.hz, double(o.amp));
   else

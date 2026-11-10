@@ -7,6 +7,7 @@
 #include <vector>
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/modulators.h"
+#include "rackbridge/port_resolver.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/role_types.h"
 #include "rackbridge/routes.h"
@@ -107,27 +108,6 @@ using PortRef = std::string;
 // A name the state may hold for an output ("<module>.out<n>", "<module>.gate<n>") or an input ("<module>.in<n>").
 bool isOutputPortName(const std::string& name);
 bool isInputPortName(const std::string& name);
-
-// M7: how main resolves the state's names for one instance on the current studio (wants, the route bank, the inputs
-// a route reads). Main thread; phase B's first implementation is V01PortResolver, then the studio table's.
-class PortResolver {
-public:
-  virtual ~PortResolver() = default;
-  // The claimable output port `name` resolves to on the instance's device; nullopt (and `why`: "not in this studio",
-  // "on ES-9; this instance plays on ES-8", design §6.3) otherwise.
-  virtual std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const = 0;
-  // The device-local input index (0-based) `name` resolves to on the instance's device, or -1.
-  virtual int input(const std::string& name) const = 0;
-  // The port carries any level (a level or Cv12 output); false for a gate bit (0 or 5 V only).
-  virtual bool carriesLevels(PortId p) const = 0;
-};
-// v0.1's fixed ports: parsePort(), and es8.in1..4 as inputs 0..3.
-class V01PortResolver final : public PortResolver {
-public:
-  std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const override;
-  int input(const std::string& name) const override;
-  bool carriesLevels(PortId p) const override;
-};
 
 struct ClockSettings { PortRef clockPort, runPort, resetPort; };
 
@@ -252,6 +232,9 @@ bool configWritesStudio(const StudioConfig& c);
 // M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
 // the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
 StudioConfig withMigratedStudio(StudioConfig c);
+// M7, phase B (until the editor edits the studio itself): a studio that is not explicit follows the v2 fields the editor
+// still edits (the device name, the ES-5, the output trims): its studio and output trims re-migrated, its origin kept.
+void syncMigratedStudio(StudioConfig& c);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.
 std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 

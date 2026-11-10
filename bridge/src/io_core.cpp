@@ -92,37 +92,66 @@ void IoCore::setInputTrim(int input, double gain, double offset, bool trimmed) n
   c.trimmed.store(ok && trimmed, std::memory_order_relaxed);
 }
 
-uint32_t IoCore::changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept {
-  uint64_t h = holds_.load(std::memory_order_acquire);
-  for (;;) {
-    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
-    if (seq == 0) seq = 1;
-    const uint8_t in = uint8_t(((h & 0x0fu) | inSet) & uint8_t(~inClear) & 0x0fu);
-    const uint8_t out = uint8_t((((h >> 8) & 0xffu) | outSet) & uint8_t(~outClear));
-    // A fence the io thread has not seen yet survives this publication (Codex round 4): its frames carry over as a max.
-    // Neither sequence was seen, so both start at the same cycle and the max is exact; a seen one already holds its
-    // deadline there. A sequence seen between the two loads below is carried needlessly: a delay, never a shortening.
-    const uint32_t pending = holdSeenPub_.load(std::memory_order_acquire) != uint32_t(h >> 40)
-                                 ? uint32_t((h >> 16) & kMaxFenceFrames) : 0u;
-    const uint32_t fence = std::max(std::min<uint32_t>(frames, kMaxFenceFrames), pending);
-    const uint64_t n = (uint64_t(seq) << 40) | (uint64_t(fence) << 16) | (uint64_t(out) << 8) | in;
-    if (holds_.compare_exchange_weak(h, n, std::memory_order_acq_rel, std::memory_order_acquire)) return seq;
+void IoCore::publishHolds(const HoldState& h) noexcept {
+  const uint32_t v = holdsVer_.load(std::memory_order_relaxed);
+  holdsVer_.store(v + 1, std::memory_order_relaxed);   // odd: write in progress
+  std::atomic_thread_fence(std::memory_order_release);
+  holdsSeq_.store(h.seq, std::memory_order_relaxed);
+  holdsFence_.store(h.fence, std::memory_order_relaxed);
+  holdsInputs_.store(h.inputs, std::memory_order_relaxed);
+  holdsOutputs_[0].store(h.outputs.w[0], std::memory_order_relaxed);
+  holdsOutputs_[1].store(h.outputs.w[1], std::memory_order_relaxed);
+  holdsVer_.store(v + 2, std::memory_order_release);
+}
+
+bool IoCore::readHolds(HoldState& out) const noexcept RB_NONBLOCKING {
+  for (int k = 0; k < 8; ++k) {   // a writer holds the words for a few stores: a retry or two at most
+    const uint32_t v1 = holdsVer_.load(std::memory_order_acquire);
+    if (v1 & 1u) continue;
+    HoldState h;
+    h.seq = holdsSeq_.load(std::memory_order_relaxed);
+    h.fence = holdsFence_.load(std::memory_order_relaxed);
+    h.inputs = holdsInputs_.load(std::memory_order_relaxed);
+    h.outputs.w[0] = holdsOutputs_[0].load(std::memory_order_relaxed);
+    h.outputs.w[1] = holdsOutputs_[1].load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (holdsVer_.load(std::memory_order_relaxed) == v1) {
+      out = h;
+      return true;
+    }
   }
+  return false;
+}
+
+uint32_t IoCore::changeHolds(uint32_t inSet, uint32_t inClear, const PortSet& outSet, const PortSet& outClear, uint32_t frames) noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  HoldState h = holdsMain_;
+  uint32_t seq = (h.seq + 1) & 0xFFFFFFu;
+  if (seq == 0) seq = 1;
+  // A fence the io thread has not seen yet survives this publication (Codex round 4): its frames carry over as a max.
+  // Neither sequence was seen, so both start at the same cycle and the max is exact; a seen one already holds its
+  // deadline there. A sequence seen meanwhile is carried needlessly: a delay, never a shortening.
+  const uint32_t pending = holdSeenPub_.load(std::memory_order_acquire) != h.seq ? h.fence : 0u;
+  h.fence = std::max(std::min<uint32_t>(frames, kMaxFenceFrames), pending);
+  h.inputs = (h.inputs | inSet) & ~inClear;
+  h.outputs = (h.outputs | outSet) & ~outClear;
+  h.seq = seq;
+  holdsMain_ = h;
+  publishHolds(h);
+  return seq;
 }
 
 void IoCore::resetHolds() noexcept {
   // Codex round 5: a start or a stop ends every run that held or fenced anything, so nothing carries forward: the
-  // masks and the fence frames go, and the sequence still advances (a CAS loop: another thread may change a hold).
-  // Batch B: the reset's sequence becomes the base; every ticket at or before it never settles (holdSettled()).
-  uint64_t h = holds_.load(std::memory_order_acquire);
-  for (;;) {
-    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
-    if (seq == 0) seq = 1;
-    if (holds_.compare_exchange_weak(h, uint64_t(seq) << 40, std::memory_order_acq_rel, std::memory_order_acquire)) {
-      holdBase_.store(seq, std::memory_order_release);
-      return;
-    }
-  }
+  // masks and the fence frames go, and the sequence still advances. Batch B: the reset's sequence becomes the base;
+  // every ticket at or before it never settles (holdSettled()).
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  uint32_t seq = (holdsMain_.seq + 1) & 0xFFFFFFu;
+  if (seq == 0) seq = 1;
+  holdsMain_ = HoldState{};
+  holdsMain_.seq = seq;
+  publishHolds(holdsMain_);
+  holdBase_.store(seq, std::memory_order_release);
 }
 
 void IoCore::clearHoldTrack() noexcept {
@@ -130,19 +159,30 @@ void IoCore::clearHoldTrack() noexcept {
   holdSeenPub_.store(0, std::memory_order_relaxed);
   holdRendered_ = holdDeadline_ = 0;
   holdQueueHead_ = holdQueueCount_ = 0;
+  holdsRead_ = HoldState{};
 }
 
 uint32_t IoCore::setInputHeld(int input, bool held) noexcept {
-  const uint8_t bit = input >= 1 && input <= InputBlock::kInputs ? uint8_t(1u << (input - 1)) : 0;
-  return held ? changeHolds(bit, 0, 0, 0, 0) : changeHolds(0, bit, 0, 0, 0);
+  const uint32_t bit = input >= 1 && input <= kRouteInputs ? 1u << (input - 1) : 0u;
+  return held ? changeHolds(bit, 0, PortSet{}, PortSet{}, 0) : changeHolds(0, bit, PortSet{}, PortSet{}, 0);
 }
 
-uint32_t IoCore::setOutputHeld(int out, bool held) noexcept {
-  const uint8_t bit = out >= 1 && out <= 8 ? uint8_t(1u << (out - 1)) : 0;
-  return held ? changeHolds(0, 0, bit, 0, 0) : changeHolds(0, 0, 0, bit, 0);
+uint32_t IoCore::setOutputHeld(PortId out, bool held) noexcept {
+  const PortSet bit = PortSet::of(portOrdinal(out));
+  return held ? changeHolds(0, 0, bit, PortSet{}, 0) : changeHolds(0, 0, PortSet{}, bit, 0);
 }
 
-uint32_t IoCore::holdFence(uint32_t frames) noexcept { return changeHolds(0, 0, 0, 0, frames); }
+uint32_t IoCore::inputHeld() const noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  return holdsMain_.inputs;
+}
+
+PortSet IoCore::outputHeld() const noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  return holdsMain_.outputs;
+}
+
+uint32_t IoCore::holdFence(uint32_t frames) noexcept { return changeHolds(0, 0, PortSet{}, PortSet{}, frames); }
 
 void InputsSeqLock::write(const InputsSnapshot& s) noexcept RB_NONBLOCKING {
   const uint32_t v = seq_.load(std::memory_order_relaxed);
@@ -398,7 +438,7 @@ void IoCore::prepare(const StartParams& p) {
   resetHolds();   // a start holds nothing and owes no fence: a run that held something ended with the restart
   clearHoldTrack();
   renderer_.setSampleRate(p.sampleRate);
-  renderer_.setHardwareMap(p.map);
+  renderer_.setOutputTable(p.table);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
   anchor_.reset();
   haveLastValid_ = false;
@@ -688,11 +728,13 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
 
   // 3. The holds this cycle renders with (read once), the inputs at the edge (M4), then render, then the clip flags.
   RouteInputs routeInputs;
-  const uint64_t holds = holds_.load(std::memory_order_acquire);
-  if (uint32_t(holds >> 40) != holdSeen_) {   // a new change: its deadline counts from this cycle; none is ever shortened
-    holdSeen_ = uint32_t(holds >> 40);
+  HoldState holds;
+  if (readHolds(holds)) holdsRead_ = holds;   // M7: a torn read renders this cycle with the last good one
+  else holds = holdsRead_;
+  if (holds.seq != holdSeen_) {   // a new change: its deadline counts from this cycle; none is ever shortened
+    holdSeen_ = holds.seq;
     const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
-    const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + ((holds >> 16) & kMaxFenceFrames);
+    const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + uint64_t(holds.fence);
     holdDeadline_ = std::max(holdDeadline_, holdRendered_ + need);   // the running maximum: nondecreasing along the FIFO
     if (holdQueueCount_ < kHoldQueue) {
       holdQueue_[(holdQueueHead_ + holdQueueCount_) % kHoldQueue] = HoldPending{holdSeen_, holdDeadline_};
@@ -702,8 +744,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     }
     holdSeenPub_.store(holdSeen_, std::memory_order_release);   // its frames are in the deadline: not carried again
   }
-  routeInputs.held = uint8_t(holds & 0x0fu);
-  routeInputs.heldOutputs = uint8_t(holds >> 8);
+  routeInputs.held = holds.inputs;
+  routeInputs.heldOutputs = holds.outputs;
   applyInputs(cycle, input, ep.generation, routeInputs);
   const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans, routeInputs);
   if (cycle.frames > 0) holdRendered_ += uint64_t(cycle.frames);
@@ -717,8 +759,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     --holdQueueCount_;
   }
   if (ack) holdAck_.store(ackSeq, std::memory_order_release);
-  const uint8_t oc = renderer_.outputClips();
-  for (int o = 0; o < 8; ++o) if (oc & (1u << o)) ++meters_.outputClips[size_t(o)];
+  const PortSet oc = renderer_.outputClips();
+  for (int o = 0; o < kMaxPorts; ++o) if (oc.test(o)) ++meters_.outputClips[size_t(o)];
   for (Slot& slot : slots_) {
     const uint64_t st = slot.state.load(std::memory_order_acquire);
     const uint32_t id = idOf(st);

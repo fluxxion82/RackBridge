@@ -140,20 +140,6 @@ bool isInputPortName(const std::string& name) {
   return splitPortName(name, module, word, jack) && word == "in";
 }
 
-std::optional<PortId> V01PortResolver::output(const std::string& name, std::string* why) const {
-  const std::optional<PortId> p = parsePort(name);
-  if (!p && why) *why = "not in this studio";
-  return p;
-}
-
-int V01PortResolver::input(const std::string& name) const {
-  std::string module, word;
-  int jack = 0;
-  return splitPortName(name, module, word, jack) && module == "es8" && word == "in" && jack >= 1 && jack <= kEs8Inputs ? jack - 1 : -1;
-}
-
-bool V01PortResolver::carriesLevels(PortId p) const { return p.kind == PortKind::Es8Out; }
-
 LegacyKeys StudioConfig::legacyKeys() const {
   LegacyKeys k;
   k.deviceName = deviceName;
@@ -503,6 +489,12 @@ StudioConfig withMigratedStudio(StudioConfig c) {
   c.origin = StudioOrigin::Migrated;
   c.studioRefused.clear();
   return c;
+}
+
+void syncMigratedStudio(StudioConfig& c) {
+  if (c.origin == StudioOrigin::Explicit) return;
+  c.studio = migratedStudio(c.legacyKeys());
+  c.outputTrims = migratedOutputTrims(c.legacyKeys());
 }
 
 std::string toJson(const StudioConfig& c) {

@@ -833,7 +833,7 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
 // envelope's input); a route whose input does not resolve stays in the state and is left out of the bank (inactive,
 // not counted in `dropped`), an envelope's unresolved input reads low (input 0).
 inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
-                           const std::array<int8_t, kMixerOutputs>& mixerClaims, bool resetState, const PortResolver& ports,
+                           const std::array<int16_t, kMixerOutputs>& mixerClaims, bool resetState, const PortResolver& ports,
                            int& dropped)
 {
   RouteBank b;
@@ -846,8 +846,9 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
     const int i = ports.input(envInputName(e));
     e.input = uint8_t(i >= 0 && i < kRouteInputs ? i + 1 : 0);
   }
-  const auto es8Index = [](const std::optional<PortId>& p) {
-    return p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
+  // M7: a level port's ordinal (a gate never carries a pitch, a CV or an Aux level), -1 none.
+  const auto levelPort = [&ports](const std::optional<PortId>& p) {
+    return p && ports.carriesLevels(*p) ? int16_t(portOrdinal(*p)) : int16_t(-1);
   };
   if (settings.role == Role::Voice)
   {
@@ -856,9 +857,9 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
     {
       const bridge::RoleSettings::Voice& sv = settings.voice[size_t(v)];
       RouteBank::Voice& bv = b.voice[size_t(v)];
-      bv.out = v < settings.voices ? es8Index(sv.pitchPort) : int8_t(-1);
-      bv.gate = v < settings.voices && sv.gatePort ? int8_t(portOrdinal(*sv.gatePort)) : int8_t(-1);
-      bv.aux = v < settings.voices ? es8Index(sv.auxPort) : int8_t(-1);
+      bv.out = v < settings.voices ? levelPort(sv.pitchPort) : int16_t(-1);
+      bv.gate = v < settings.voices && sv.gatePort ? int16_t(portOrdinal(*sv.gatePort)) : int16_t(-1);
+      bv.aux = v < settings.voices ? levelPort(sv.auxPort) : int16_t(-1);
       bv.useTable = sv.useTable;
       bv.calibrating = sv.calibrating;
       if (sv.useTable)
@@ -868,7 +869,7 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
   if (settings.role == Role::Cv)
     for (int i = 0; i < kRouteCvSlots; ++i)
     {
-      b.cv[size_t(i)].out = es8Index(settings.cv[size_t(i)].port);
+      b.cv[size_t(i)].out = levelPort(settings.cv[size_t(i)].port);
       b.cv[size_t(i)].range = settings.cv[size_t(i)].range;
     }
   if (settings.role == Role::Mixer)

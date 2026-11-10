@@ -15,6 +15,7 @@
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/port_registry.h"
+#include "rackbridge/studio_table.h"
 
 namespace rackbridge::bridge {
 
@@ -23,7 +24,8 @@ const char* clientStateName(ClientState s);   // "stopped", "running", "lost", "
 // A claim the bridge released because a reservation took its port (es5Enabled changed): the UI says
 // "your port was reserved for ES-5 data".
 struct Eviction {
-  PortId port;
+  PortId port;            // an ordinal of the studio epoch it happened in
+  std::string portName;   // M7: its name ("es8.out7"), what the snapshot shows
   uint32_t instanceId{0};
   std::string label;
   std::string reason;   // the reservation that won, e.g. "ES-5 data"
@@ -133,6 +135,12 @@ public:
   uint32_t calibrationInvalidations(uint32_t id) const { return io_.calibrationInvalidations(id); }
   void countPushFailure(uint32_t) { pushFailures_.fetch_add(1, std::memory_order_relaxed); }   // any thread
   template <typename F> auto withRegistry(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_); }
+  // M7 (design §6.2): the registry and the studio it is sized for, under one lock: names and ordinals of one epoch.
+  template <typename F> auto withStudio(F&& f) { std::lock_guard<std::mutex> g(mutex_); return f(registry_, *ports_); }
+  // M7: the current studio's resolver for the instances' device (design §8.2's default, defaultInstanceDevice) and the
+  // studio epoch it belongs to (moves at every rebuild of the table: setConfig). Any thread; immutable once published.
+  std::shared_ptr<const StudioPortResolver> ports() const;
+  uint32_t studioEpoch() const { return studioEpoch_.load(std::memory_order_acquire); }
   // Save (a failed save keeps the new settings for this session); stop; remap; start. The input trims are not taken
   // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
   void setConfig(const StudioConfig& c);
@@ -219,10 +227,10 @@ public:
   // output; the routes there fade to zero, and holdSettled(ticket) says when the io thread acknowledged the fade (and a
   // fence's frames). The trim run's raw cycles are recorded while it is armed (IoCore::armTrimStats; the run's worker
   // pops trimStats()). Main arms and holds (the AUv2's off-main disposal too); any thread reads.
-  uint32_t setOutputHeld(int out, bool held) { return io_.setOutputHeld(out, held); }
+  uint32_t setOutputHeld(PortId out, bool held) { return io_.setOutputHeld(out, held); }   // M7: an output port
   bool holdSettled(uint32_t ticket) const { return io_.holdSettled(ticket); }
-  uint8_t inputHeld() const { return io_.inputHeld(); }
-  uint8_t outputHeld() const { return io_.outputHeld(); }
+  uint32_t inputHeld() const { return io_.inputHeld(); }
+  PortSet outputHeld() const { return io_.outputHeld(); }
   // Main. The round trip from an ES-8 output's level to the io cycle that reads it back on an input, in device frames:
   // (output side + input side, as outputLatencySeconds() and inputLatencySeconds() count them) plus one buffer, with
   // every buffer term at the device's maximum buffer size (DeviceTiming::maxBufferFrames; unknown:
@@ -333,6 +341,10 @@ private:
   void stopLocked();
   void cleanupStoppedLocked();              // after the client stopped (or never started): every io-owned object back to main
   void applyReservationsLocked();
+  // M7 (design §6.2): a new table from config_.studio: a new epoch, the registry re-sized and the old claims re-taken
+  // by name in instance order (a claim whose name the new studio does not have, or now reserves, is dropped; a
+  // reserved one counts as an eviction), then the reservations.
+  void rebuildStudioLocked();
   void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
   bool runningLocked() const;               // the client runs, or the fake does
   bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
@@ -350,6 +362,8 @@ private:
   HardwareLock lock_{HardwareLock::defaultDir()};
   StudioConfig config_;
   PortRegistry registry_;
+  std::shared_ptr<const StudioPortResolver> ports_;   // M7: under mutex_ (rebuildStudioLocked), read by ports()
+  std::atomic<uint32_t> studioEpoch_{0};
   CoreAudioClient client_;
   IoCore io_;                               // slots, rings, renderer, anchor, epoch: see io_core.h for its threads
   std::array<bool, kMaxInstances> wantsHardware_{};   // per slot, under mutex_: that slot's instance called requestHardware

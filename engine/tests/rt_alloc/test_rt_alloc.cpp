@@ -141,11 +141,11 @@ Command transport(uint32_t id, double ppq, bool running, uint64_t hostNanos) {
   c.hostNanos = hostNanos; return c;
 }
 Command cv(uint32_t id, int ch, float v, uint64_t hostNanos, uint32_t revision = 0) {
-  Command c; c.type = CommandType::SetCv; c.instanceId = id; c.port = {PortKind::Es8Out, static_cast<uint8_t>(ch)};
+  Command c; c.type = CommandType::SetCv; c.instanceId = id; c.port = {V01Port::Es8Out, static_cast<uint8_t>(ch)};
   c.value = v; c.hostNanos = hostNanos; c.revision = revision; return c;
 }
 Command gate(uint32_t id, int g, bool on, uint64_t hostNanos, uint32_t revision = 0) {
-  Command c; c.type = CommandType::SetGate; c.instanceId = id; c.port = {PortKind::Es5Gate, static_cast<uint8_t>(g)};
+  Command c; c.type = CommandType::SetGate; c.instanceId = id; c.port = {V01Port::Es5Gate, static_cast<uint8_t>(g)};
   c.value = on ? 1.f : 0.f; c.hostNanos = hostNanos; c.revision = revision; return c;
 }
 uint8_t gatesOf(float v) { return uint8_t((int32_t(std::lround(double(v) * es5::kScale)) >> 16) & 0xff); }   // the ES-5 byte of an out-7 sample
@@ -221,7 +221,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
   {
     // Claim the clock (control command), then a Transport for instance 1.
     Command claim; claim.type = CommandType::ClockPorts; claim.instanceId = 1; claim.flags = 0x7; claim.rate = ClockRate::Ppqn24;
-    claim.pulseWidthMs = 5.0; claim.port = {PortKind::Es5Gate, 1}; claim.port2 = {PortKind::Es5Gate, 2}; claim.port3 = {PortKind::Es5Gate, 3};
+    claim.pulseWidthMs = 5.0; claim.port = {V01Port::Es5Gate, 1}; claim.port2 = {V01Port::Es5Gate, 2}; claim.port3 = {V01Port::Es5Gate, 3};
     r.applyNow(claim);
 
     constexpr uint64_t kCycleNanos = 10666667;   // 512 frames at 48 kHz
@@ -238,15 +238,15 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
       // are granted again. A silenced render resets the renderer, leases included: from the silenced renders at b == 200 to the
       // grant at 221 instance 1 has no lease and its commands pass as M1's.
       if (b == 1) {   // instance 2 leases its out 7 (ordinal 6), disjoint from instance 1's lease; dropInstance(2) at b == 100 clears it
-        Command lease2; lease2.type = CommandType::SetLease; lease2.instanceId = 2; lease2.portMask = 0x0040; lease2.revision = 7;
+        Command lease2; lease2.type = CommandType::SetLease; lease2.instanceId = 2; lease2.ports = maskPorts(0x0040); lease2.revision = 7;
         r.applyNow(lease2);
       }
       if (b % 13 == 0) {
         Command lease; lease.type = CommandType::SetLease; lease.instanceId = 1;
-        lease.portMask = 0x7f80; lease.revision = grant + 1; r.applyNow(lease);
+        lease.ports = maskPorts(0x7f80); lease.revision = grant + 1; r.applyNow(lease);
         Command straggler = cv(1, 1, 0.9f, 0, grant); straggler.dueSample = startSample + 1;
         if (!r.queueCommand(straggler)) ++fenced;
-        lease.portMask = 0x7fbf; lease.revision = grant + 2; r.applyNow(lease);
+        lease.ports = maskPorts(0x7fbf); lease.revision = grant + 2; r.applyNow(lease);
         grant += 2;
       }
 
@@ -370,7 +370,7 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
         Command raw = cv(1, 5, 0.25f, 0, grant); raw.dueSample = startSample + 3; raw.flags = kSetCvRaw; r.queueCommand(raw);
         Command rt = gate(1, 4 + b % 3, true, 0, grant); rt.dueSample = startSample + 7; rt.flags = kSetGateRetrigger; r.queueCommand(rt);
         if (b % 17 == 0) r.silenceInstance(1);
-        Command c2 = claim; c2.instanceId = 3; c2.flags = 0b001; c2.port = {PortKind::Es5Gate, 8}; c2.rate = ClockRate::Eighth;
+        Command c2 = claim; c2.instanceId = 3; c2.flags = 0b001; c2.port = {V01Port::Es5Gate, 8}; c2.rate = ClockRate::Eighth;
         if (b == 30 || b == 210) r.applyNow(c2);   // the second clock, on gate 8 only; claimed again after the silenced renders
         if (b >= 30 && b % 7 == 1) pushed += ring->push(transport(3, b * 0.5, true, hostNanos)) ? 1 : 0;
       }
@@ -498,12 +498,13 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   REQUIRE(normaliseBank(c) == 0);
   REQUIRE(normaliseBank(m) == 0);
   REQUIRE(normaliseBank(x) == 0);
-  Command grant; grant.type = CommandType::SetLease; grant.instanceId = 1; grant.portMask = 0b11;   // outs 1, 2
-  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {PortKind::Es8Out, 1}; p.flags = kSetCvPitch | kSetCvRaw;
-  Command q = p; q.port = {PortKind::Es8Out, 2}; q.flags = kSetCvPitch;
-  Command level; level.type = CommandType::SetCv; level.instanceId = 2; level.port = {PortKind::Es8Out, 4}; level.value = 0.25f;
+  Command grant; grant.type = CommandType::SetLease; grant.instanceId = 1; grant.ports = maskPorts(0b11);   // outs 1, 2
+  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {V01Port::Es8Out, 1}; p.flags = kSetCvPitch | kSetCvRaw;
+  Command q = p; q.port = {V01Port::Es8Out, 2}; q.flags = kSetCvPitch;
+  Command level; level.type = CommandType::SetCv; level.instanceId = 2; level.port = {V01Port::Es8Out, 4}; level.value = 0.25f;
 
-  uint32_t clips = 0, outClips = 0;
+  uint32_t clips = 0;
+  PortSet outClips;
   float sum = 0.f;
   int conflictZero = 0;
   AllocationProbe probe;
@@ -534,7 +535,7 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
       for (int i = 0; i < 4; ++i) in.volts[size_t(i)] = (*inputs)[size_t(i)].data();
       in.valid = b % 13 == 7 ? uint8_t(0b1010) : uint8_t(0x0f);
       in.held = b % 17 == 3 ? uint8_t(0b0100) : uint8_t(0);
-      in.heldOutputs = b % 23 >= 18 ? uint8_t(0b1001) : uint8_t(0);   // voice 1's pitch and the CV slot
+      in.heldOutputs = maskPorts(b % 23 >= 18 ? 0b1001u : 0u);   // voice 1's pitch and the CV slot
       r.render(start, kFrames, chans.data(), kChans, in);
       if (b >= 100 && b < 130) conflictZero += std::all_of(chans[15], chans[15] + kFrames, [](float s) { return s == 0.f; }) ? 1 : 0;
       clips |= r.routeClips(1) | r.routeClips(2) | r.routeClips(3);
@@ -545,7 +546,7 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   CHECK(probe.count() == 0);
   CHECK(sum > 0.f);
   CHECK(clips != 0);      // the CV slot at amount 2 runs past its range
-  CHECK(outClips != 0);
+  CHECK(outClips.any());
   CHECK(conflictZero == 30);   // two banks on out 6: neither drives it
   CHECK(r.leaseRevision(1) == 3);
 }
@@ -600,10 +601,10 @@ TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO sha
   add(m, 5, RouteDest::Mixer, 8, RouteSource::In3);
   REQUIRE(normaliseBank(v) == 0);
   REQUIRE(normaliseBank(m) == 0);
-  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {PortKind::Es8Out, 1}; p.flags = kSetCvPitch;
-  Command q = p; q.port = {PortKind::Es8Out, 2};
-  Command g1; g1.type = CommandType::SetGate; g1.instanceId = 1; g1.port = {PortKind::Es8Out, 3};
-  Command g2 = g1; g2.port = {PortKind::Es5Gate, 1};
+  Command p; p.type = CommandType::SetCv; p.instanceId = 1; p.port = {V01Port::Es8Out, 1}; p.flags = kSetCvPitch;
+  Command q = p; q.port = {V01Port::Es8Out, 2};
+  Command g1; g1.type = CommandType::SetGate; g1.instanceId = 1; g1.port = {V01Port::Es8Out, 3};
+  Command g2 = g1; g2.port = {V01Port::Es5Gate, 1};
 
   float sum = 0.f;
   AllocationProbe probe;

@@ -74,8 +74,10 @@
 //
 // Holds, io-acknowledged (design §5, §7): a held input's routes (a trim run's input) and a held output's routes (a
 // calibrating voice's pitch output) fade to zero over kRouteFadeMs. Main changes them with setInputHeld(),
-// setOutputHeld() or holdFence(); each change takes a ticket (one 64-bit word: a 24-bit sequence, 24 bits of fence
-// frames, the two masks).
+// setOutputHeld() or holdFence(); each change takes a ticket (a 24-bit sequence, the fence frames, the two masks). M7
+// (design §6.4): the publication is a seqlock of plain atomic words (a version, the sequence, the fence, the 32-bit input
+// mask, the two words of the output PortSet), written under holdsMutex_ (any thread but the io thread) and read by the
+// io thread with a bounded retry (a torn read renders the cycle with the last good one: a delay, never a shortening).
 // The io thread reads the word once per cycle, before the inputs, and renders the whole cycle with its masks. Each
 // sequence it sees gets a deadline: the frames rendered before its first cycle, plus the fade's frames, plus its fence
 // frames; the io thread acknowledges the latest sequence once it has rendered past every deadline it has seen (the
@@ -100,6 +102,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include "rackbridge/bridge/cycle_info.h"
 #include "rackbridge/bridge/mod_publication.h"
 #include "rackbridge/bridge/nonblocking.h"
@@ -141,14 +144,15 @@ struct InputsSnapshot {
   uint32_t generation{0};                    // the epoch's generation when published; 0: see above
   uint64_t cycle{0};                         // io cycles published since the last device start (0: none yet)
   std::array<InputMeter, 4> in{};
-  std::array<uint32_t, 8> outputClips{};     // per ES-8 out: cycles whose routed value clamped, since the last start
-  // M6: per ES-8 out, the volts at the cycle's last frame (Renderer::outputVolts: the trim undone); NaN for an output not
-  // mapped, the ES-5 word, and in the blank snapshot (nothing rendered since the start).
-  std::array<float, 8> outputVolts{kNoOutputVolts};
-  static constexpr std::array<float, 8> kNoOutputVolts{
-      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
-      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
-      std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
+  std::array<uint32_t, kMaxPorts> outputClips{};   // per output ordinal (M7): cycles whose routed value clamped, since the last start
+  // M6: per output ordinal (M7), the volts at the cycle's last frame (Renderer::outputVolts: the trim undone); NaN for a
+  // port not written as a level, and in the blank snapshot (nothing rendered since the start).
+  std::array<float, kMaxPorts> outputVolts{noOutputVolts()};
+  static constexpr std::array<float, kMaxPorts> noOutputVolts() {
+    std::array<float, kMaxPorts> a{};
+    for (float& v : a) v = std::numeric_limits<float>::quiet_NaN();
+    return a;
+  }
 };
 // The single-writer seqlock behind readInputs() (TimingSeqLock's pattern): the io thread writes once per cycle (main
 // while no render runs: prepare(), reclaim()); any thread reads, bounded.
@@ -166,8 +170,8 @@ private:
   std::atomic<uint32_t> generation_{0};
   std::atomic<uint64_t> cycle_{0};
   std::array<In, 4> in_{};
-  std::array<std::atomic<uint32_t>, 8> outClips_{};
-  std::array<std::atomic<float>, 8> outVolts_{};   // M6
+  std::array<std::atomic<uint32_t>, kMaxPorts> outClips_{};
+  std::array<std::atomic<float>, kMaxPorts> outVolts_{};   // M6; M7: per output ordinal
 };
 // M4: the armed input's raw statistics of one cycle (the trim run's stream, armTrimStats()).
 struct InputCycleStats {
@@ -227,7 +231,7 @@ public:
 
   struct StartParams {
     double sampleRate{48000.0};   // the device's nominal rate
-    HardwareMap map{};
+    DeviceOutputTable table{};    // M7: what the renderer writes (deviceOutputTable(); v01OutputTable() for v0.1's shape)
     int trimFrames{0};            // device frames added to every render-ring command's due sample
   };
 
@@ -341,8 +345,8 @@ public:
   // not finite reads as untrimmed (kUntrimmedGain, 0). trimmed: only for the meter (a stored trim, or the default).
   void setInputTrim(int input, double gain, double offset, bool trimmed) noexcept;
   // M4, the holds (the class comment). Any thread. Out of range changes nothing but still returns a new ticket.
-  uint32_t setInputHeld(int input, bool held) noexcept;   // input 1..4: the routes reading it fade to zero
-  uint32_t setOutputHeld(int out, bool held) noexcept;    // ES-8 out 1..8: the routes reaching it fade to zero
+  uint32_t setInputHeld(int input, bool held) noexcept;   // input 1..kRouteInputs (device-local, M7): the routes reading it fade to zero
+  uint32_t setOutputHeld(PortId out, bool held) noexcept; // M7: an output port: the routes reaching it fade to zero
   // No change; settles `frames` after the fade's. A value above kMaxFenceFrames (5.8 min at 48 kHz) is clamped to it:
   // a caller that needs more posts several, each after the previous settled (Bridge's release does).
   static constexpr uint32_t kMaxFenceFrames = 0xFFFFFFu;
@@ -363,8 +367,8 @@ public:
     if (((ticket - base) & 0xFFFFFFu) - 1u >= 0x7FFFFFu) return false;   // at or before the last reset
     return ((ack - ticket) & 0xFFFFFFu) < 0x800000u;
   }
-  uint8_t inputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) & 0x0fu); }
-  uint8_t outputHeld() const noexcept { return uint8_t(holds_.load(std::memory_order_relaxed) >> 8); }
+  uint32_t inputHeld() const noexcept;   // M7: bit i = device input i+1
+  PortSet outputHeld() const noexcept;
   // M4, the trim run's stream (main arms and disarms; the run's worker is the ring's only consumer). Arming input 1..4
   // (0 disarms) makes the io thread push one record per cycle for that input, stamped with the arm's sequence, which
   // the call returns (every call takes a new one, never 0): what the ring still holds from an earlier arm carries
@@ -518,11 +522,25 @@ private:
   InputsSnapshot meters_{};                 // what the next publication writes
   InputsSeqLock inputsLock_;
   void resetMeters() noexcept;              // main, no render: counts and holds restart, a blank snapshot is published
-  // The holds: (sequence << 40) | (fence frames << 16) | (output mask << 8) | input mask; holdAck_, the last sequence
-  // the io thread acknowledged; holdBase_, the sequence of the last resetHolds() (holdSettled()). holdSeen_,
-  // holdRendered_ (frames rendered since the start), holdDeadline_ (the largest deadline seen) and the FIFO of seen
-  // sequences awaiting their deadline: the io thread's (main's while no render runs).
-  std::atomic<uint64_t> holds_{0};
+  // The holds (M7, design §6.4): the writers' state under holdsMutex_, published through the seqlock words below;
+  // holdAck_, the last sequence the io thread acknowledged; holdBase_, the sequence of the last resetHolds()
+  // (holdSettled()). holdSeen_, holdsRead_ (the last consistent read), holdRendered_ (frames rendered since the start),
+  // holdDeadline_ (the largest deadline seen) and the FIFO of seen sequences awaiting their deadline: the io thread's
+  // (main's while no render runs).
+  struct HoldState {
+    uint32_t seq{0};
+    uint32_t fence{0};
+    uint32_t inputs{0};
+    PortSet outputs{};
+  };
+  mutable std::mutex holdsMutex_;
+  HoldState holdsMain_{};
+  std::atomic<uint32_t> holdsVer_{0};   // even: stable; odd: a write in progress
+  std::atomic<uint32_t> holdsSeq_{0}, holdsFence_{0}, holdsInputs_{0};
+  std::array<std::atomic<uint64_t>, 2> holdsOutputs_{};
+  HoldState holdsRead_{};
+  void publishHolds(const HoldState& h) noexcept;                     // under holdsMutex_
+  bool readHolds(HoldState& out) const noexcept RB_NONBLOCKING;      // io thread: bounded
   std::atomic<uint32_t> holdAck_{0};
   std::atomic<uint32_t> holdBase_{0};
   uint32_t holdSeen_{0};
@@ -533,7 +551,7 @@ private:
   size_t holdQueueHead_{0}, holdQueueCount_{0};
   void clearHoldTrack() noexcept;   // main, no render: nothing seen, nothing pending, nothing rendered
   std::atomic<uint32_t> holdSeenPub_{0};    // holdSeen_ as the io thread publishes it for changeHolds()' carry
-  uint32_t changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept;
+  uint32_t changeHolds(uint32_t inSet, uint32_t inClear, const PortSet& outSet, const PortSet& outClear, uint32_t frames) noexcept;
   void resetHolds() noexcept;   // prepare(), reclaim(): no mask, no fence, a new sequence; never carries an unseen fence
   std::atomic<uint32_t> inputLost_{0}, nonFinite_{0}, trimStatsOverruns_{0};
   std::atomic<uint64_t> trimArm_{0};        // (sequence << 8) | input (1..4 armed, 0 off): one load is coherent

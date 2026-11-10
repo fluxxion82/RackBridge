@@ -5,7 +5,7 @@
 
 using rackbridge::InstanceState;
 using rackbridge::PortId;
-using rackbridge::PortKind;
+using rackbridge::V01Port;
 using rackbridge::Role;
 using rackbridge::plugin::LeaseBook;
 using rackbridge::plugin::Wants;
@@ -14,8 +14,8 @@ using Held = LeaseBook::Held;
 using Errors = std::vector<std::pair<std::string, std::string>>;
 
 namespace {
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
-PortId gate(int i) { return {PortKind::Es5Gate, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
+PortId gate(int i) { return {V01Port::Es5Gate, uint8_t(i)}; }
 constexpr uint32_t kGen = 3;
 
 // M7: the state names its ports; the wants resolve them. v0.1's sixteen ports, by name, header-only for this test (the
@@ -30,7 +30,7 @@ struct TestPorts final : rackbridge::PortResolver {
     return std::nullopt;
   }
   int input(const std::string&) const override { return -1; }
-  bool carriesLevels(PortId p) const override { return p.kind == PortKind::Es8Out; }
+  bool carriesLevels(PortId p) const override { return p.ordinal < 8; }   // v0.1's ES-8 outputs (ordinals 0..7)
 };
 const TestPorts kPorts;
 std::string outName(int i) { return "es8.out" + std::to_string(i); }
@@ -55,7 +55,7 @@ TEST_CASE("lease book: a complete pass is current once the renderer reports its 
   b.granted(w, kGen, 2);                                 // mClaimRevision starts at 1 (Task 13): the first grant is 2
   CHECK_FALSE(b.current(w, kGen, 1));                    // the renderer still reports the previous revision
   CHECK(b.current(w, kGen, 2));
-  CHECK(LeaseBook::maskOf(w) == 0x0101);
+  CHECK(LeaseBook::maskOf(w) == (rackbridge::PortSet::of(0) | rackbridge::PortSet::of(8)));   // M7: a PortSet
   CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // the same wants again: nothing leaves ...
   CHECK_FALSE(b.grantDue(kGen));                         // ... and no grant is due
 }

@@ -139,7 +139,7 @@ TEST_CASE("status is a copy, and detach releases the instance's claims") {
   Bridge& b = noDeviceBridge();
   const uint32_t id = b.attach();
   REQUIRE(id != 0);
-  const PortId gate4{PortKind::Es5Gate, 4};
+  const PortId gate4{V01Port::Es5Gate, 4};
   CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(gate4, Claim{id, "test", "clock", "clock"}); }) == ClaimResult::Ok);
   BridgeStatus s = b.status();
   s.instances = 99;
@@ -150,38 +150,48 @@ TEST_CASE("status is a copy, and detach releases the instance's claims") {
   CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.owner(gate4); }).has_value());
 }
 
-TEST_CASE("reservations follow es5Enabled and evictions are reported") {
+TEST_CASE("reservations follow the studio's ES-5 and evictions are reported (M7: the gates of an absent ES-5 do not exist)") {
   Bridge& b = noDeviceBridge();
-  const PortId out7{PortKind::Es8Out, 7}, gate1{PortKind::Es5Gate, 1};
+  const PortId out7{V01Port::Es8Out, 7}, gate1{V01Port::Es5Gate, 1};
   StudioConfig cfg = b.config();
   REQUIRE(cfg.es5Enabled);
   CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }) == std::optional<std::string>("ES-5 data"));
   CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }).has_value());
+  const uint32_t epoch = b.studioEpoch();
 
   const uint32_t id = b.attach();
   REQUIRE(id != 0);
   REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(gate1, Claim{id, "Clock 1", "clock", "clock"}); }) == ClaimResult::Ok);
+  const PortId out2{V01Port::Es8Out, 2};
+  REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(out2, Claim{id, "Clock 1", "clock", "run"}); }) == ClaimResult::Ok);
   const uint32_t evictedBefore = b.status().evicted;
 
-  cfg.es5Enabled = false;
+  cfg.es5Enabled = false;   // the migrated studio loses module es5: its gates are no longer ports
   b.setConfig(cfg);
   BridgeStatus s = b.status();
-  CHECK(s.evicted == evictedBefore + 1);
-  REQUIRE(s.lastEviction.has_value());
-  CHECK(s.lastEviction->port == gate1);
-  CHECK(s.lastEviction->instanceId == id);
-  CHECK(s.lastEviction->label == "Clock 1");
-  CHECK(s.lastEviction->reason == "ES-5 disabled");
-  CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }) == std::optional<std::string>("ES-5 disabled"));
+  CHECK(b.studioEpoch() == epoch + 1);
+  CHECK(s.evicted == evictedBefore);   // a port that is gone is not an eviction: the instance shows its name unresolved
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.size(); }) == 8);
+  CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.owner(gate1); }).has_value());
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.owner(out2); })->signal == "run");   // re-taken by name
   CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }).has_value());
   CHECK_FALSE(b.config().es5Enabled);
   CHECK(ConfigStore(ConfigStore::defaultDir()).load().es5Enabled == false);   // saved
 
+  REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(out7, Claim{id, "Clock 1", "clock", "reset"}); }) == ClaimResult::Ok);
   cfg.es5Enabled = true;
   b.setConfig(cfg);
+  CHECK(b.withRegistry([&](PortRegistry& r) { return r.size(); }) == 16);
   CHECK_FALSE(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(gate1); }).has_value());
   CHECK(b.withRegistry([&](PortRegistry& r) { return r.reservedReason(out7); }) == std::optional<std::string>("ES-5 data"));
-  CHECK(b.status().evicted == evictedBefore + 1);   // nothing was claimed on out 7
+  s = b.status();
+  CHECK(s.evicted == evictedBefore + 1);   // out 7 was held: the ES-5's data took it
+  REQUIRE(s.lastEviction.has_value());
+  CHECK(s.lastEviction->port == out7);
+  CHECK(s.lastEviction->portName == "es8.out7");
+  CHECK(s.lastEviction->instanceId == id);
+  CHECK(s.lastEviction->label == "Clock 1");
+  CHECK(s.lastEviction->reason == "ES-5 data");
   b.detach(id);
 }
 
@@ -208,9 +218,9 @@ TEST_CASE("clock ports must be distinct where flagged; PortId{} is es8.out1, not
   Command c;
   c.type = CommandType::ClockPorts;
   c.flags = 7;
-  c.port = PortId{PortKind::Es5Gate, 1};
-  c.port2 = PortId{PortKind::Es5Gate, 2};
-  c.port3 = PortId{PortKind::Es5Gate, 3};
+  c.port = PortId{V01Port::Es5Gate, 1};
+  c.port2 = PortId{V01Port::Es5Gate, 2};
+  c.port3 = PortId{V01Port::Es5Gate, 3};
   CHECK(clockPortsValid(c));
   c.port2 = c.port;
   CHECK_FALSE(clockPortsValid(c));
@@ -220,11 +230,13 @@ TEST_CASE("clock ports must be distinct where flagged; PortId{} is es8.out1, not
   CHECK_FALSE(clockPortsValid(c));
   Command d;
   d.type = CommandType::ClockPorts;
-  d.flags = 3;                       // clock = PortId{} = es8.out1, run = es8.out1 too: an alias
+  d.flags = 3;                       // M7: PortId{} is no port at all
   CHECK_FALSE(clockPortsValid(d));
-  d.port2 = PortId{PortKind::Es8Out, 2};
+  d.port = d.port2 = PortId{V01Port::Es8Out, 1};   // clock and run on es8.out1: an alias
+  CHECK_FALSE(clockPortsValid(d));
+  d.port2 = PortId{V01Port::Es8Out, 2};
   CHECK(clockPortsValid(d));
-  d.port2 = PortId{PortKind::Es8Out, 9};   // not a port
+  d.port2 = PortId{V01Port::Es8Out, 9};   // not a port
   CHECK_FALSE(clockPortsValid(d));
   d.flags = 0;                       // a release carries no ports
   CHECK(clockPortsValid(d));
@@ -301,7 +313,7 @@ TEST_CASE("the trim a start applies: NaN and inf are 0, anything else is clamped
 
 TEST_CASE("status().registryRevision moves when another instance changes its ports without leaving") {
   Bridge& b = noDeviceBridge();
-  const PortId gate2{PortKind::Es5Gate, 2}, gate3{PortKind::Es5Gate, 3};
+  const PortId gate2{V01Port::Es5Gate, 2}, gate3{V01Port::Es5Gate, 3};
   const uint32_t a = b.attach();
   const uint32_t w = b.attach();
   REQUIRE(a != 0);
@@ -495,7 +507,7 @@ TEST_CASE("M4: route banks, meters and clips through the bridge without a device
   CHECK_FALSE(meters.in[0].delivered);
   CHECK(meters.outputClips[2] == 0);
   CHECK(b.takeRouteClips(m) == 0);
-  const PortId out3{PortKind::Es8Out, 3};
+  const PortId out3{V01Port::Es8Out, 3};
   CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(out3, Claim{m, "Mix", "mixer", "mix 3"}); }) == ClaimResult::Ok);
   CHECK(b.withRegistry([&](PortRegistry& r) { return r.claim(out3, Claim{v, "Lead", "voice", "pitch 1"}); }) == ClaimResult::Taken);
   CHECK(b.holdInput(m, 1, 1) == 0);               // stopped, and not the measurement holder: refused
@@ -531,10 +543,10 @@ TEST_CASE("M4: Retry and the holds without a device") {
   b.releaseInputWhenClear(a, 1);                  // nothing on record: the measurement hold goes back
   CHECK(b.calibrating() == 0);
   CHECK_FALSE(b.inputReleasePending());
-  const uint32_t t = b.setOutputHeld(3, true);
-  CHECK(b.outputHeld() == 0b100);
+  const uint32_t t = b.setOutputHeld(PortId(V01Port::Es8Out, 3), true);
+  CHECK(b.outputHeld() == maskPorts(0b100));
   CHECK_FALSE(b.holdSettled(t));                  // no io thread: nothing settles
-  b.setOutputHeld(3, false);
+  b.setOutputHeld(PortId(V01Port::Es8Out, 3), false);
   b.detach(a);
 }
 
@@ -712,7 +724,7 @@ TEST_CASE("M4: a calibration's late output-hold release never shortens a trim ru
   b.requestHardware(y);
   REQUIRE(b.fakeStart(48000.0, 512));
   REQUIRE(b.tryBeginCalibration(x, 1, "Cal"));
-  const uint32_t out = b.setOutputHeld(3, true);
+  const uint32_t out = b.setOutputHeld(PortId(V01Port::Es8Out, 3), true);
   cycleUntil(b, 512, [&] { return b.holdSettled(out); });
   b.endCalibration(x);                            // the teardown pauses here: ownership back, the output still held
   REQUIRE(b.tryBeginCalibration(y, 0, "Trim"));
@@ -721,7 +733,7 @@ TEST_CASE("M4: a calibration's late output-hold release never shortens a trim ru
   b.releaseInputWhenClear(y, 1);
   b.inputSourceGone(y, 1);                        // the fence of 2048 frames is posted now
   REQUIRE(b.fakeCycle(512));
-  b.setOutputHeld(3, false);                      // the teardown resumes
+  b.setOutputHeld(PortId(V01Port::Es8Out, 3), false);                      // the teardown resumes
   const uint64_t frames = 512 + cycleUntil(b, 512, [&] { return b.serviceInputRelease(); });
   CHECK(frames >= 2048 + 481);
   CHECK(b.inputHeld() == 0);
@@ -914,13 +926,13 @@ TEST_CASE("M4: the latch's restart and Retry's restart end an M3 calibration and
     }
     // An M3 calibration: its voice output held and settled.
     REQUIRE(b.tryBeginCalibration(x, 1, "Cal"));
-    const uint32_t out = b.setOutputHeld(3, true);
+    const uint32_t out = b.setOutputHeld(PortId(V01Port::Es8Out, 3), true);
     cycleUntil(b, 512, [&] { return b.holdSettled(out); });
     const uint32_t g0 = b.generation();
     CHECK((path == 0 ? b.setInputsEnabled(true) : b.retryInputs()));
     CHECK(b.generation() != g0);                  // the new generation ends the instance's run (the plug-in's rule)
     CHECK(b.status().inputsOn);
-    CHECK(b.outputHeld() == 0);
+    CHECK(b.outputHeld() == maskPorts(0));
     for (int i = 0; i < 4; ++i) REQUIRE(b.fakeCycle(512));
     CHECK_FALSE(b.holdSettled(out));              // its old ticket can never report a settled hold again
     b.endCalibration(x);
@@ -1134,4 +1146,45 @@ TEST_CASE("M4 part 2: a stale config copy keeps the inputs switch, and the switc
   CHECK_FALSE(b.setInputsAllowed(true, error));
   b.detach(x);
   b.setConfig(stale);
+}
+
+TEST_CASE("M7: an explicit studio's ports: the registry, the resolver and a level rendered by ordinal") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  StudioConfig c = saved;
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio = migratedStudio(c.legacyKeys());
+  c.studio.modules.insert(c.studio.modules.begin() + 1, es3);   // es8, es3, es5: es3.out2 is ordinal 9, the gates 16..23
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  CHECK(b.withRegistry([](PortRegistry& r) { return r.size(); }) == 24);
+  const std::shared_ptr<const StudioPortResolver> ports = b.ports();
+  REQUIRE(ports->output("es3.out2") == PortId(9));
+  CHECK(ports->output("es5.gate1") == PortId(16));
+  CHECK(b.withRegistry([](PortRegistry& r) { return r.reservedReason(PortId(6)); }) == std::optional<std::string>("ES-5 data"));
+  REQUIRE(b.fakeStart(48000.0, 64));
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  Command cv;
+  cv.type = CommandType::SetCv;
+  cv.instanceId = id;
+  cv.generation = b.generation();
+  cv.port = PortId(9);
+  cv.value = 0.25f;
+  REQUIRE(b.controlRing(id).push(cv));
+  for (int k = 0; k < 4; ++k) REQUIRE(b.fakeCycle(64));
+  InputsSnapshot snap;
+  REQUIRE(b.readInputs(snap));
+  CHECK(snap.outputVolts[9] == doctest::Approx(2.5));   // es3.out2 by its ordinal
+  CHECK(std::isnan(snap.outputVolts[6]));              // ES-8 out 7 carries the ES-5's data
+  b.detach(id);
+  b.fakeStop();
+  b.setConfig(saved);
+  CHECK(b.withRegistry([](PortRegistry& r) { return r.size(); }) == 16);
 }

@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 #include "rackbridge/device_output_table.h"
+#include "rackbridge/port_resolver.h"
 #include "rackbridge/studio.h"
 
 namespace rackbridge {
@@ -62,10 +63,31 @@ private:
   std::vector<TableInput> inputs_;
 };
 
+// M7 (design §6.3): the table's resolver for one instance, on `device` (a studio device id). An output resolves when the
+// table has it, it is available and on that device; an input when it is on that device (its device-local index).
+// Keeps a copy of the table and the device ids' labels for the texts.
+class StudioPortResolver final : public PortResolver {
+public:
+  StudioPortResolver() = default;
+  StudioPortResolver(const Studio& studio, std::string device);
+  std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const override;
+  int input(const std::string& name) const override;
+  bool carriesLevels(PortId p) const override;
+  const StudioTable& table() const { return table_; }
+  const std::string& device() const { return device_; }
+private:
+  StudioTable table_;
+  std::string device_;
+  std::vector<std::pair<std::string, std::string>> deviceNames_;   // studio device id -> its name
+};
+
+// The device an instance plays on (design §8.2's default): the device of module es8, else the first device; "" none.
+std::string defaultInstanceDevice(const Studio& s);
+
 // What the renderer of `device` writes (design §7.1): every output ordinal (ports of other devices written nowhere),
 // each level's trim from `trims` (bounded; absent = identity), the ES-5 encoders whose data is on this device and the
 // device's input channels. "" on success; else why the device cannot be rendered (`out` then holds no port). Phase B:
-// an ESX expander on the device is refused ("ESX-8GT needs RackBridge's expander encoders (phase C)").
+// an ESX expander on the device is refused ("<label> is not supported yet (the expander encoders come in phase C)").
 std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::string_view device, const OutputTrims& trims,
                               DeviceOutputTable& out);
 

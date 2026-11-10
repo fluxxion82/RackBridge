@@ -278,7 +278,8 @@ public:
   bool inputReleasePending() const;
 
   // ---- Tests only (RACKBRIDGE_NO_DEVICE): a device-free fake client ----
-  // fakeStart(rate, frames, maxFrames): a start without a device (io_.prepare, a new generation published; instances may
+  // fakeStart(rate, frames, maxFrames): true once the fake mode is on, then a start without a device unless the studio is
+  // refused (M7 review fix: then status().error says so and nothing starts) (io_.prepare, a new generation published; instances may
   // publish banks), device "fake-device" (its stored trims applied), maximum buffer size max(maxFrames, frames). Until
   // fakeStop() every start the bridge makes (setInputsEnabled, retryInputs, restart, serviceRestart, setConfig, a
   // requestHardware) starts the fake again, with the inputs on while the latch is on, unless fakeRefuseInputs(true) (then
@@ -358,8 +359,8 @@ private:
   // by name in instance order (a claim whose name the new studio does not have, or now reserves, is dropped; a
   // reserved one counts as an eviction), then the reservations.
   void rebuildStudioLocked();
-  void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
   std::string deviceInputNameLocked(int input) const;   // the port the instances' device's input n (1-based) carries; "" none
+  void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
   bool runningLocked() const;               // the client runs, or the fake does
   bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
   void fakeStartLocked();                   // tests: the fake device's start (fakeStart's parameters)

@@ -386,82 +386,6 @@ TEST_CASE("instance state v3: a Mixer slot is found by its output's name when th
   CHECK(s->mixer.routes[0].index == 3);
 }
 
-TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
-  // A migrated studio follows its v2 fields.
-  StudioConfig m;
-  setStudioDeviceName(m, "ES-8");
-  setStudioEs5(m, false);
-  setStudioOutputTrim(m, "es8.out2", 1.5, -0.01);   // the scale clamps to 1.1
-  CHECK(m.deviceName == "ES-8");
-  CHECK(m.studio.devices[0].name == "ES-8");
-  CHECK_FALSE(m.es5Enabled);
-  CHECK(m.studio.modules.size() == 1);
-  CHECK(m.es8OutScale[1] == doctest::Approx(1.1));
-  CHECK(m.outputTrims.at("es8.out2").offset == doctest::Approx(-0.01));
-  // An explicit studio: the module list and the trims change, the v2 view follows (v2View).
-  StudioConfig x = parse(kTopologyA);
-  x.studio.devices[0].uid = "ES8-UID";
-  setStudioDeviceName(x, "ES-8 (2)");
-  CHECK(x.studio.devices[0].name == "ES-8 (2)");
-  CHECK(x.studio.devices[0].uid == "");              // the name rule finds the new device; its UID is recorded then
-  CHECK(x.deviceName == "ES-8 (2)");
-  setStudioEs5(x, false);                             // the ES-5 and both expanders on it go
-  CHECK(x.studio.modules.size() == 2);
-  CHECK_FALSE(x.es5Enabled);
-  CHECK(studioError(x.studio) == "");
-  setStudioEs5(x, true);
-  REQUIRE(x.studio.modules.size() == 3);
-  CHECK(x.studio.modules[2].id == "es5");
-  CHECK(x.studio.modules[2].pair == 4);
-  setStudioOutputTrim(x, "es3.out2", 1.0, 0.0);      // the identity removes the entry
-  CHECK(x.outputTrims.count("es3.out2") == 0);
-  setStudioOutputTrim(x, "es8.out1", 0.95, 0.002);
-  CHECK(x.es8OutScale[0] == doctest::Approx(0.95));
-  // A UID the bridge recorded stays while the name does not change (syncMigratedStudio).
-  StudioConfig u;
-  u.studio.devices[0].uid = "CL-UID";
-  syncMigratedStudio(u);
-  CHECK(u.studio.devices[0].uid == "CL-UID");
-  setStudioDeviceName(u, "MOTU");
-  CHECK(u.studio.devices[0].uid == "");
-}
-
-TEST_CASE("config v3: device ids are never handed out twice in a file (review round 1: nextDeviceId)") {
-  StudioConfig c = parse(kTopologyA);
-  CHECK(c.studio.nextDeviceId == 2);   // missing: one past the highest
-  c.studio.devices.push_back(StudioDevice{freeDeviceId(c.studio), "ES9-UID", "ES-9"});
-  CHECK(c.studio.devices.back().id == "dev2");
-  StudioConfig back = parse(toJson(c));
-  CHECK(json::parse(toJson(c))["nextDeviceId"] == 3);
-  CHECK(back.studio.nextDeviceId == 3);
-  back.studio.devices.pop_back();   // dev2 removed: its id stays burned across a save and a reload
-  const Studio before = back.studio;
-  StudioConfig again = parse(toJson(back));
-  CHECK(again.studio.nextDeviceId == 3);
-  CHECK(freeDeviceId(again.studio) == "dev3");
-  // An apply whose draft forgot the mark keeps the previous one (the Hardware page's setStudio).
-  Studio draft = again.studio;
-  draft.nextDeviceId = 0;
-  CHECK(deviceIdMark(draft, &before) == 3);
-  // A migrated studio has dev1 only; an invalid mark reads as one past the highest.
-  CHECK(migratedStudio(LegacyKeys{}).nextDeviceId == 2);
-  json j = json::parse(kTopologyA);
-  j["nextDeviceId"] = "x";
-  CHECK(parse(j.dump()).studio.nextDeviceId == 2);
-  // Review round 2: dev999 handed out and removed: the mark is the exhaustion sentinel, never dev999 again.
-  StudioConfig full = parse(kTopologyA);
-  full.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
-  CHECK(freeDeviceId(full.studio) == "");
-  StudioConfig lastAdded = parse(kTopologyA);
-  lastAdded.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
-  StudioConfig removed = parse(toJson(lastAdded));
-  CHECK(removed.studio.nextDeviceId == kDeviceIdsExhausted);
-  removed.studio.devices.pop_back();
-  StudioConfig reloaded = parse(toJson(removed));
-  CHECK(reloaded.studio.nextDeviceId == kDeviceIdsExhausted);
-  CHECK(freeDeviceId(reloaded.studio) == "");
-}
-
 // ---- review fix batch A ---------------------------------------------------------------------------------------------
 
 TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Codex A1)") {
@@ -469,8 +393,8 @@ TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Code
   j["modules"][1]["type"] = "esx8md";   // the typed studio stops at modules[1]
   StudioConfig c = parse(j.dump());
   CHECK(c.studioRefused == "modules[1]: unknown type 'esx8md'");
-  REQUIRE_FALSE(c.studioJson.empty());
-  const json kept = json::parse(c.studioJson);
+  REQUIRE_FALSE(c.studioAsRead.empty());
+  const json kept = json::parse(c.studioAsRead);
   CHECK(kept["modules"].size() == 5);                       // the offending module and every one after it
   CHECK(kept["modules"][1]["type"] == "esx8md");
   CHECK(kept["liveDevice"]["name"] == "Clarett 8Pre");
@@ -481,7 +405,7 @@ TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Code
   j["modules"][1]["outs"][0] = 3;
   c = parse(j.dump());
   CHECK_FALSE(c.studioRefused.empty());
-  CHECK(c.studioJson.empty());
+  CHECK(c.studioAsRead.empty());
 }
 
 TEST_CASE("config v3 review fixes: explicit empty or misplaced keys refuse, absent ones take their defaults (Codex A2, A4)") {
@@ -535,7 +459,7 @@ TEST_CASE("config v3 review fixes: \"modules\" under a version below 3 is refuse
     const StudioConfig c = parse(j.dump());
     CHECK(c.origin == StudioOrigin::Explicit);
     CHECK(c.studioRefused == "\"modules\" needs \"version\" 3 or later");
-    CHECK_FALSE(c.studioJson.empty());
+    CHECK_FALSE(c.studioAsRead.empty());
   }
   j["version"] = 1001;
   const StudioConfig c = parse(j.dump());
@@ -611,4 +535,80 @@ TEST_CASE("instance state v3 review fixes: an envelope without an input stays wi
   k["cv"]["mod"]["env"][0].erase("inputPort");
   k["cv"]["mod"]["env"][0]["input"] = 2;   // an M6 state: the number
   CHECK(envInputName(instanceStateFromJson(k.dump(), err)->cv.mod.env[0]) == "es8.in2");
+}
+
+TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
+  // A migrated studio follows its v2 fields.
+  StudioConfig m;
+  setStudioDeviceName(m, "ES-8");
+  setStudioEs5(m, false);
+  setStudioOutputTrim(m, "es8.out2", 1.5, -0.01);   // the scale clamps to 1.1
+  CHECK(m.deviceName == "ES-8");
+  CHECK(m.studio.devices[0].name == "ES-8");
+  CHECK_FALSE(m.es5Enabled);
+  CHECK(m.studio.modules.size() == 1);
+  CHECK(m.es8OutScale[1] == doctest::Approx(1.1));
+  CHECK(m.outputTrims.at("es8.out2").offset == doctest::Approx(-0.01));
+  // An explicit studio: the module list and the trims change, the v2 view follows (v2View).
+  StudioConfig x = parse(kTopologyA);
+  x.studio.devices[0].uid = "ES8-UID";
+  setStudioDeviceName(x, "ES-8 (2)");
+  CHECK(x.studio.devices[0].name == "ES-8 (2)");
+  CHECK(x.studio.devices[0].uid == "");              // the name rule finds the new device; its UID is recorded then
+  CHECK(x.deviceName == "ES-8 (2)");
+  setStudioEs5(x, false);                             // the ES-5 and both expanders on it go
+  CHECK(x.studio.modules.size() == 2);
+  CHECK_FALSE(x.es5Enabled);
+  CHECK(studioError(x.studio) == "");
+  setStudioEs5(x, true);
+  REQUIRE(x.studio.modules.size() == 3);
+  CHECK(x.studio.modules[2].id == "es5");
+  CHECK(x.studio.modules[2].pair == 4);
+  setStudioOutputTrim(x, "es3.out2", 1.0, 0.0);      // the identity removes the entry
+  CHECK(x.outputTrims.count("es3.out2") == 0);
+  setStudioOutputTrim(x, "es8.out1", 0.95, 0.002);
+  CHECK(x.es8OutScale[0] == doctest::Approx(0.95));
+  // A UID the bridge recorded stays while the name does not change (syncMigratedStudio).
+  StudioConfig u;
+  u.studio.devices[0].uid = "CL-UID";
+  syncMigratedStudio(u);
+  CHECK(u.studio.devices[0].uid == "CL-UID");
+  setStudioDeviceName(u, "MOTU");
+  CHECK(u.studio.devices[0].uid == "");
+}
+
+TEST_CASE("config v3: device ids are never handed out twice in a file (review round 1: nextDeviceId)") {
+  StudioConfig c = parse(kTopologyA);
+  CHECK(c.studio.nextDeviceId == 2);   // missing: one past the highest
+  c.studio.devices.push_back(StudioDevice{freeDeviceId(c.studio), "ES9-UID", "ES-9"});
+  CHECK(c.studio.devices.back().id == "dev2");
+  StudioConfig back = parse(toJson(c));
+  CHECK(json::parse(toJson(c))["nextDeviceId"] == 3);
+  CHECK(back.studio.nextDeviceId == 3);
+  back.studio.devices.pop_back();   // dev2 removed: its id stays burned across a save and a reload
+  const Studio before = back.studio;
+  StudioConfig again = parse(toJson(back));
+  CHECK(again.studio.nextDeviceId == 3);
+  CHECK(freeDeviceId(again.studio) == "dev3");
+  // An apply whose draft forgot the mark keeps the previous one (the Hardware page's setStudio).
+  Studio draft = again.studio;
+  draft.nextDeviceId = 0;
+  CHECK(deviceIdMark(draft, &before) == 3);
+  // A migrated studio has dev1 only; an invalid mark reads as one past the highest.
+  CHECK(migratedStudio(LegacyKeys{}).nextDeviceId == 2);
+  json j = json::parse(kTopologyA);
+  j["nextDeviceId"] = "x";
+  CHECK(parse(j.dump()).studio.nextDeviceId == 2);
+  // Review round 2: dev999 handed out and removed: the mark is the exhaustion sentinel, never dev999 again.
+  StudioConfig full = parse(kTopologyA);
+  full.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
+  CHECK(freeDeviceId(full.studio) == "");
+  StudioConfig lastAdded = parse(kTopologyA);
+  lastAdded.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
+  StudioConfig removed = parse(toJson(lastAdded));
+  CHECK(removed.studio.nextDeviceId == kDeviceIdsExhausted);
+  removed.studio.devices.pop_back();
+  StudioConfig reloaded = parse(toJson(removed));
+  CHECK(reloaded.studio.nextDeviceId == kDeviceIdsExhausted);
+  CHECK(freeDeviceId(reloaded.studio) == "");
 }

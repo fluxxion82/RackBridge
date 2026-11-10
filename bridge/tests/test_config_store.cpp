@@ -331,7 +331,7 @@ TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refuse
   ConfigStore store(dir);
   const StudioConfig c = store.load();
   CHECK(c.studioRefused.rfind("config.json does not parse: ", 0) == 0);
-  CHECK(c.studioJson == broken);
+  CHECK(c.studioAsRead == broken);
   CHECK(slurp(dir / "config.json") == broken);
   CHECK_FALSE(std::filesystem::exists(dir / "config.json.broken"));
   CHECK_FALSE(store.save(c));
@@ -351,6 +351,6 @@ TEST_CASE("M7 config store review fixes: the recovery draft carries no per-devic
   c.studioRefused = "refused";
   const StudioConfig draft = store.migratedDraft(c);
   CHECK(draft.deviceTrimMs.empty());
-  CHECK(draft.studioJson.empty());
+  CHECK(draft.studioAsRead.empty());
   std::filesystem::remove_all(dir);
 }

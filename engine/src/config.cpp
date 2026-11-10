@@ -536,7 +536,7 @@ StudioConfig withMigratedStudio(StudioConfig c) {
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
   c.origin = StudioOrigin::Migrated;
   c.studioRefused.clear();
-  c.studioJson.clear();
+  c.studioAsRead.clear();
   return c;
 }
 
@@ -555,7 +555,7 @@ std::string studioStartError(const StudioConfig& c, const DeviceFacts& device) {
 }
 
 std::string studioEditRefusal(const StudioConfig& c) {
-  if (!c.studioJson.empty()) return c.studioRefused;
+  if (!c.studioAsRead.empty()) return c.studioRefused;
   return c.origin == StudioOrigin::Explicit ? studioError(c.studio) : std::string();
 }
 
@@ -689,7 +689,7 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       if (fv < 3 && !versionAboveCap(j)) why = "\"modules\" needs \"version\" 3 or later";
       if (!why.empty()) {
         c.studioRefused = why;
-        c.studioJson = studioKeysJson(j);
+        c.studioAsRead = studioKeysJson(j);
       } else if (read) {
         c.studioRefused = studioError(c.studio);
       }

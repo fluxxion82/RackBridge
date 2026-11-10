@@ -87,7 +87,7 @@ StudioConfig ConfigStore::load() {
       r.version = 3;
       r.origin = StudioOrigin::Explicit;
       r.studioRefused = "config.json does not parse: " + error;
-      r.studioJson = text;
+      r.studioAsRead = text;
       return r;
     }
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken

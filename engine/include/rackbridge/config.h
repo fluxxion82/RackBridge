@@ -88,7 +88,7 @@ struct StudioConfig {
   // holds what was read up to the fault, and this the rest, for the Hardware page's display and recovery. Such a refusal
   // is never recomputed by an edit (studioEditRefusal, Bridge::setConfig); a refusal with this empty is studioError()'s
   // over the complete `studio`, and an edit that makes the studio valid clears it. Never written.
-  std::string studioJson;
+  std::string studioAsRead;
   OutputTrims outputTrims;                        // per level or Cv12 output by name; absent = 1 / 0 (v3 "outputTrims")
   std::map<std::string, double> deviceTrimMs;     // per studio device id, bounded like trimMs (v3 "deviceTrimMs", phase D)
   LegacyKeys legacyKeys() const;                  // the v2 fields above as LegacyKeys
@@ -252,7 +252,7 @@ void setStudioDeviceName(StudioConfig& c, const std::string& name);
 // is not delivered, M4's input decision says so; v0.1 started there), everything else as for any studio.
 std::string studioStartError(const StudioConfig& c, const DeviceFacts& device);
 // The refusal an edited config carries (Bridge::setConfig): a refusal the reader made for a reason other than
-// studioError() (studioJson kept) stays; an explicit studio's is studioError() of the edited studio, so an edit that
+// studioError() (studioAsRead kept) stays; an explicit studio's is studioError() of the edited studio, so an edit that
 // breaks it refuses it and one that mends it clears it; a migrated studio is never refused (it is v0.1's: its start
 // reports what is wrong, and nothing writes it while studioError() fails).
 std::string studioEditRefusal(const StudioConfig& c);

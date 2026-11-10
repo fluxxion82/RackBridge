@@ -14,7 +14,7 @@ public:
   static std::filesystem::path userDir();
   // Creates the directory and writes defaults when config.json is missing; a file that is not a JSON object
   // is renamed to config.json.broken (replacing an older one) and defaults are written in its place; one that names
-  // "modules" (a hand-edited v3 studio) is refused instead and left as it is (studioRefused, studioJson its text). An
+  // "modules" (a hand-edited v3 studio) is refused instead and left as it is (studioRefused, studioAsRead its text). An
   // unreadable file or an unwritable directory yields the defaults without touching anything. A file whose
   // "version" is below 2 (M1's) loads as the normalised version 2 (identity trims, version 2) and the file is left
   // untouched: a save-back would be a read-modify-write that can overwrite another process's newer save (save()

@@ -480,13 +480,11 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   fakeFrames_ = bufferFrames;
   fakeMaxFrames_ = std::max(bufferFrames, maxFrames);
   fakeMode_ = true;
-  // Review fixes (Opus Task 6 #4, Tasks 7-9 #6): a refused studio never starts, the fake included; true only when it runs.
-  if (!config_.studioRefused.empty()) {
-    error_ = "config.json: studio refused: " + config_.studioRefused;
-    return false;
-  }
-  fakeStartLocked();
-  return fakeRunning_;
+  // Review fix (Opus Tasks 7-9 #6): a refused studio never starts, the fake included. True: the fake mode is on (the later
+  // plan's tests rely on it); whether the fake runs is generation() and status().error, as for any start.
+  if (!config_.studioRefused.empty()) error_ = "config.json: studio refused: " + config_.studioRefused;
+  else fakeStartLocked();
+  return true;
 }
 
 void Bridge::fakeStartLocked() {
@@ -505,10 +503,10 @@ void Bridge::fakeStartLocked() {
     fakePtrs_.clear();
     for (auto& b : fakeBuf_) fakePtrs_.push_back(b.data());
     for (auto& v : fakeIn_) v.assign(fakeMaxFrames_, 0.f);
+    error_.clear();   // review fix (Opus Tasks 7-9 #6): nothing fails from here: a fake that runs reports no earlier refusal
     fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
     fakeRunning_ = true;
   }
-  error_.clear();   // review fix (Opus Tasks 7-9 #6): a fake that runs reports no earlier refusal
   io_.publishEpoch(++fakeGeneration_, fakeFrames_);
 }
 
@@ -795,6 +793,17 @@ void Bridge::startLocked() {
     return;
   }
   const std::optional<DeviceInfo>& dev = found.device;
+  // Review fix (Opus Tasks 7-9 #2): a UID found by the name rule stays recorded only if this start succeeds (the device
+  // runs when startLocked returns); a failed start leaves the name rule for the next attempt.
+  struct KeepUidIfRunning {
+    Bridge* bridge;
+    StudioDevice* device;
+    bool found;
+    ~KeepUidIfRunning() {
+      if (found && !bridge->runningLocked()) device->uid.clear();
+    }
+  } keepUid{this, sd, sd->uid.empty()};
+  if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
   // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
   // what this device's renderer writes. Review fix (Opus Task 6 #1): a migrated studio is checked as v0.1 checked it
   // (studioStartError: its inputs are not range-checked; one past the device is not delivered, M4's input decision says so).
@@ -859,9 +868,6 @@ void Bridge::startLocked() {
   error_.clear();
   warning_.clear();   // the outputs are driven again: the last stop's warning no longer applies
   deviceName_ = dev->name;
-  // Review fix (Opus Tasks 7-9 #2): a UID found by the name rule is recorded only once the start succeeded (saved with
-  // the next save: from then on the UID is the identity); a failed start leaves the name rule for the next attempt.
-  if (sd->uid.empty()) sd->uid = dev->uid;
   // Last: an instance that sees the new epoch may push at once. Every start (and every teardown) gives the client
   // a new generation, so commands stamped before this start are dropped on the io thread.
   io_.publishEpoch(client_.generation(), t.bufferFrames);

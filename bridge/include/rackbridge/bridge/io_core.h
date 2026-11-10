@@ -120,8 +120,8 @@ enum class RenderOrder : uint8_t { Unknown = 0, AfterHost, BeforeHost };   // wh
 const char* renderOrderName(RenderOrder o);   // "unknown", "after-host", "before-host"
 
 // A ClockPorts command is valid when it has no unknown flag bits, every flagged port is a real port and the
-// flagged ports are pairwise distinct. Ports whose flag is clear are ignored (M7: PortId{} is "no port", never a
-// flagged one's value). flags == 0 (release) is always valid. io-thread safe.
+// flagged ports are pairwise distinct. Ports whose flag is clear are ignored: PortId{} is es8.out1, never
+// "no port". flags == 0 (release) is always valid. io-thread safe.
 bool clockPortsValid(const Command& c) noexcept RB_NONBLOCKING;
 
 using RenderRing = SpscRing<Command, 1024>;

@@ -20,6 +20,8 @@ struct DeviceInfo {
   uint32_t outputChannels{0};
   uint32_t inputChannels{0};
   std::vector<std::string> channelNames;   // per output channel, may be generic ("Out N")
+  std::vector<std::string> inputChannelNames;   // M7: per input channel, may be generic ("In N")
+  double nominalRate{0};                   // M7: kAudioDevicePropertyNominalSampleRate, 0 when unreadable
 };
 
 // Any non-real-time thread (allocates, makes HAL calls): the main thread and the bridge's device-list listener

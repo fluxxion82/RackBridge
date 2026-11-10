@@ -61,6 +61,15 @@ std::vector<DeviceInfo> listOutputDevices() {
       std::string n = stringProp(id, kAudioObjectPropertyElementName, kAudioObjectPropertyScopeOutput, c);
       d.channelNames.push_back(n.empty() ? "Out " + std::to_string(c) : n);
     }
+    d.inputChannelNames.reserve(d.inputChannels);   // M7: bridge_cli --list prints them (the hardware facts, Task 0)
+    for (uint32_t c = 1; c <= d.inputChannels; ++c) {
+      std::string n = stringProp(id, kAudioObjectPropertyElementName, kAudioObjectPropertyScopeInput, c);
+      d.inputChannelNames.push_back(n.empty() ? "In " + std::to_string(c) : n);
+    }
+    Float64 rate = 0;
+    UInt32 size = sizeof rate;
+    const AudioObjectPropertyAddress ra = addr(kAudioDevicePropertyNominalSampleRate);
+    if (AudioObjectGetPropertyData(id, &ra, 0, nullptr, &size, &rate) == noErr && std::isfinite(rate)) d.nominalRate = rate;
     out.push_back(std::move(d));
   }
   return out;

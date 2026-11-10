@@ -211,8 +211,9 @@ int listDevices() {
     const OSStatus st = getDeviceProp(d.id, kAudioDevicePropertyBufferFrameSize, buffer);
     std::printf("[%u] %s  outs=%u ins=%u  buffer=", d.id, d.name.c_str(), d.outputChannels, d.inputChannels);
     if (st == noErr) std::printf("%u", buffer); else std::printf("? (status %d)", int(st));
-    std::printf("  uid=%s\n", d.uid.c_str());
+    std::printf("  rate=%.0f  uid=%s\n", d.nominalRate, d.uid.c_str());
     for (size_t c = 0; c < d.channelNames.size(); ++c) std::printf("    out %2zu: %s\n", c + 1, d.channelNames[c].c_str());
+    for (size_t c = 0; c < d.inputChannelNames.size(); ++c) std::printf("    in  %2zu: %s\n", c + 1, d.inputChannelNames[c].c_str());
   }
   return 0;
 }

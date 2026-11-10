@@ -34,6 +34,7 @@
 #include "rackbridge/modulators.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/routes.h"
+#include "rackbridge/studio_table.h"
 
 namespace rackbridge::plugin::routes {
 
@@ -819,6 +820,20 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
     normaliseEnv(e);
   }
   return {};
+}
+
+// Review fix batch B (Codex #3): the stored trim of the instances' device's input `index` (0-based, device-local, the
+// meters' order): by the port that input carries in the table, as Bridge::applyInputTrimsLocked applies it (design §9.1:
+// trims by input port name). nullptr: no device, no such input, no trim. On the migrated studio input i is es8.in<i+1>.
+inline const InputTrim* deviceInputTrim(const StudioConfig& c, const std::string& deviceUid, const StudioPortResolver& ports, int index)
+{
+  if (deviceUid.empty() || index < 0)
+    return nullptr;
+  const std::vector<int> ins = ports.table().deviceInputs(ports.device());
+  if (size_t(index) >= ins.size())
+    return nullptr;
+  const TableInput* in = ports.table().input(ins[size_t(index)]);
+  return in ? findInputTrim(c, deviceUid, in->name) : nullptr;
 }
 
 // ---- the route bank (main, PushRoutes) ------------------------------------------------------------------------

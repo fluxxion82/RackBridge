@@ -3460,7 +3460,7 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
     const bridge::InputMeter& m = mInputsSnap.in[size_t(i)];
     in.meters[size_t(i)] = {double(m.peakVolts), double(m.volts), mClips.input(i, now), m.delivered, m.trimmed,
                             readers[size_t(i)]};
-    if (const InputTrim* t = st.deviceUid.empty() ? nullptr : findInputTrim(cfg, st.deviceUid, i + 1))
+    if (const InputTrim* t = plugin::routes::deviceInputTrim(cfg, st.deviceUid, Ports(), i))   // by the input's port (batch B)
       in.trims[size_t(i)] = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
   }
   for (const uint16_t rid : mClips.routes(now))

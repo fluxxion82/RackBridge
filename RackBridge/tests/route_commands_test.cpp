@@ -1751,3 +1751,36 @@ TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are in
   CHECK(m.count == 1);
   CHECK(dropped == 1);   // slot 3 (no claim, nothing unresolved) only
 }
+
+TEST_CASE("route commands batch B: the snapshot's trim of a device input is found by the port that input carries (Codex batch B #3)") {
+  StudioConfig c;
+  StudioModule es6;
+  es6.id = "es6";
+  es6.type = ModuleType::Es6;
+  es6.label = "ES-6";
+  es6.device = "dev1";
+  es6.ins = {1, 2, 3, 4, 5, 6};
+  c.studio.modules.insert(c.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  InputTrim six;
+  six.deviceUid = "U";
+  six.inputPort = "es6.in2";
+  six.gain = 10.5;
+  InputTrim eight = six;
+  eight.inputPort = "es8.in2";
+  eight.gain = 9.5;
+  REQUIRE(putInputTrim(c, six));
+  REQUIRE(putInputTrim(c, eight));
+  const StudioPortResolver ports(c.studio, "dev1");
+  const InputTrim* t = deviceInputTrim(c, "U", ports, 1);
+  REQUIRE(t);
+  CHECK(t->inputPort == "es6.in2");
+  CHECK(deviceInputTrim(c, "", ports, 1) == nullptr);
+  CHECK(deviceInputTrim(c, "U", ports, 99) == nullptr);
+  // The migrated studio: device input i is es8.in<i+1>, as v0.1's lookup by number.
+  StudioConfig m;
+  REQUIRE(putInputTrim(m, eight));
+  REQUIRE(deviceInputTrim(m, "U", v01Ports(), 1));
+  CHECK(deviceInputTrim(m, "U", v01Ports(), 1)->inputPort == "es8.in2");
+}

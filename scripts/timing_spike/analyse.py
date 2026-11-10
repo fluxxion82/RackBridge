@@ -623,6 +623,9 @@ def timeline_device(rows, rate, buffer_frames, tps):
         if r["now_valid"]:
             r_now[i] = (r["now_host_time"] - h0) * 1e6 / tps - ref[i]
             q[i] = (r["entry_host_time"] - r["now_host_time"]) * 1e6 / tps
+    # entry - now of EVERY cycle with a valid inNow, with or without a smooth reference (a short segment, an invalid output
+    # stamp): the outcome-3 override and the printed range use all of them.
+    q_every = [(r["entry_host_time"] - r["now_host_time"]) * 1e6 / tps for r in rows if r["now_valid"]]
     outside = [i for i in ana if not excluded[i]]
     outside_valid = [i for i in outside if r_now[i] is not None]
     episodes = []
@@ -667,13 +670,13 @@ def timeline_device(rows, rate, buffer_frames, tps):
     # Entry's residual (minus its median over the outside cycles) and now's, outside and inside the episodes.
     me = median([r_entry[i] for i in outside])
     inside = [i for ep in episodes for i in ep["rows"]]
+    out["entry_all"] = [r_entry[i] - me for i in ana]            # the headline: every eligible cycle, guards included
     out["entry_outside"] = [r_entry[i] - me for i in outside]
     out["entry_inside"] = [r_entry[i] - me for i in inside]
     out["now_outside"] = [r_now[i] - m for i in outside_valid]
     out["now_inside"] = [r_now[i] - m for i in inside if r_now[i] is not None]
-    qv = [q[i] for i in ana if q[i] is not None]
-    out["q"] = qv
-    out["q_negative"] = sum(1 for v in qv if v < 0)
+    out["q"] = q_every
+    out["q_negative"] = sum(1 for v in q_every if v < 0)
     return out
 
 
@@ -698,10 +701,13 @@ def timeline_validity(log):
         if len(rows) < MIN_CYCLE_SHARE * expect:
             why.append("%s: %d cycles, fewer than 95 %% of the %.0f that %g s implies" % (dev, len(rows), expect, seconds))
         end = log.end.get(dev) or {}
-        if end.get("dropped"):
-            why.append("%s: %d records dropped" % (dev, end["dropped"]))
-        if end and end.get("records") != len(rows):
-            why.append("%s: the footer says %s records, the log has %d" % (dev, end.get("records"), len(rows)))
+        if "records" not in end or "dropped" not in end:
+            why.append("%s: no well-formed # end footer (records and dropped)" % dev)
+        else:
+            if end["dropped"] != 0:
+                why.append("%s: %d records dropped" % (dev, end["dropped"]))
+            if end["records"] != len(rows):
+                why.append("%s: the footer says %s records, the log has %d" % (dev, end["records"], len(rows)))
         gaps = [r["cycle"] for i, r in enumerate(rows) if r["cycle"] != i]
         if gaps:
             why.append("%s: cycle numbers are not consecutive (first gap at row %d)" % (dev, gaps[0]))
@@ -749,7 +755,7 @@ def timeline_log(log):
     for dev in ("A", "B"):
         d = devs[dev]
         eo, ei = d["entry_outside"], d["entry_inside"]
-        allv = eo + ei
+        allv = d["entry_all"]
 
         def rms(v):
             return math.sqrt(sum(x * x for x in v) / len(v)) if v else float("nan")
@@ -768,12 +774,15 @@ def timeline_log(log):
         sh = [ep for ep in qual if ep["shifted"]]
         fo = [ep for ep in sh if ep["followed"]]
         lines.append(
-            "INNOW %s: entry jitter rms %.1f us, p-p %.1f us (fallback estimate); now residual rms %.1f us; T_now %.1f us, T_q %.1f us; "
+            "INNOW %s: entry jitter rms %.1f us, p-p %.1f us (standalone proxy); now residual rms %.1f us; T_now %.1f us, T_q %.1f us; "
             "episodes %d (%d qualified, %d shifted, %d of them followed); entry - now min %.1f us, negative in %d cycles; "
             "end steps: max %.1f us against buffer %.1f us (%d above, %d not measured)" % (
                 dev, rms(allv), pp(allv), rms(d["now_outside"] + d["now_inside"]), d["T_now"], d["T_q"], len(d["episodes"]),
                 len(qual), len(sh), len(fo), min(qs), d["q_negative"], max(measured) if measured else float("nan"),
                 d["buffer_us"], above, len(steps) - len(measured)))
+        lines.append("  %s the entry jitter is a standalone proxy: this tool's IOProc with Live closed. It does not measure Live's scheduling, "
+                     "the graph work before ProcessBlock or block splitting, so it is a lower bound on the fallback's jitter; the real "
+                     "number needs a measurement inside Live." % dev)
         lines.append("  %s entry residual outside episodes (%d cycles): rms %.1f us, p-p %.1f us; %s" % (
             dev, len(eo), rms(eo), pp(eo), pct(eo)))
         lines.append("  %s entry residual inside episodes (%d cycles): rms %.1f us, p-p %.1f us; %s" % (

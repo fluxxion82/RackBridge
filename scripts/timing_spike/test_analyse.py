@@ -699,7 +699,7 @@ if __name__ == "__main__":
 
 def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32, d_out_us=2000.0, mode="none", d_now_us=80.0,
                 q0_us=100.0, entry_jitter_us=0.0, clear_now_in_late=False, clear_now_dev=None, negative_cycle=None,
-                clear_after_period=None, complete=True, dropped=0, gap_at=None, seed=5):
+                clear_after_period=None, complete=True, dropped=0, gap_at=None, seed=5, entry_delay=None, break_at=None, drop_end=()):
     """A `--no-pulses` log built directly as a Log: both devices at `rate` and `buf` for `seconds`; device A's output stamps
     run 2 ms late (d_out_us) in n_late anchor periods of `late_cycles` cycles; inNow ("now") sits q0_us before the IOProc's
     entry. mode: "none" (now and entry ignore the late periods), "together" (both follow by d_out_us), "now_only" (now alone
@@ -737,15 +737,17 @@ def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32,
                 now += d_now_us * us
             if negative_cycle is not None and dev == "A" and i == negative_cycle:
                 entry = now - 10.0 * us
+            if entry_delay is not None and dev == "A" and i == entry_delay[0]:
+                entry += entry_delay[1] * us
             now_valid = not ((clear_now_in_late and late) or clear_now_dev == dev or (clear_after_period is not None and dev == "A"
                                                                                         and i == clear_after_period))
             rows.append({"cycle": i + (1 if gap_at is not None and dev == "A" and i >= gap_at else 0), "valid": True,
-                         "sample_time": float(i * buf), "host_time": int(round(out)), "scalar": 1.0, "scalar_valid": True,
+                         "sample_time": float(i * buf + (48 * sum(1 for b in (break_at or ()) if i >= b))), "host_time": int(round(out)), "scalar": 1.0, "scalar_valid": True,
                          "frames": buf, "started_k": -1, "started_frame": 0, "active_k": -1, "written": 0, "late": 0,
                          "now_valid": now_valid, "now_host_time": int(round(now)) if now_valid else 0,
                          "entry_host_time": int(round(entry))})
         log.rows[dev] = rows
-        log.end[dev] = {"records": n, "dropped": dropped if dev == "A" else 0}
+        log.end[dev] = {} if dev in drop_end else {"records": n, "dropped": dropped if dev == "A" else 0}
     log.end_complete = complete
     log.late_periods = late_periods
     log.late_cycles = late_cycles
@@ -925,6 +927,55 @@ class Timeline(unittest.TestCase):
             rep = io.StringIO()
             self.assertEqual(an.report([p], rep), "KEEP")      # the 9b report, unchanged
             self.assertIn("DECISION: KEEP", rep.getvalue())
+
+
+class TimelineFixes(unittest.TestCase):
+    def test_a_negative_in_a_short_segment_still_forces_outcome_3(self):
+        # Codex 9d item 1: an 8-cycle segment (two sample-time breaks) has no smooth reference; its cycles still count.
+        log = nopulse_log(seconds=120.0, n_late=3, break_at=(5000, 5008))
+        log.rows["A"][5003]["entry_host_time"] = log.rows["A"][5003]["now_host_time"] - int(10 * 24)
+        r = an.timeline_log(log)
+        self.assertEqual(r["outcome"], 3, r.get("reasons"))
+        self.assertEqual(r["devices"]["A"]["q_negative"], 1)
+        self.assertEqual([b[0] for b in r["devices"]["A"]["breaks"]], [5000, 5008])
+        clean = nopulse_log(seconds=120.0, n_late=3, break_at=(5000, 5008))
+        self.assertEqual(an.timeline_log(clean)["outcome"], 1)
+
+    def test_the_headline_entry_jitter_covers_the_guard_cycles(self):
+        # Codex 9d item 2: a 2 ms entry delay three cycles before an episode sits in the excluded guard.
+        base = nopulse_log(seconds=120.0, n_late=3)
+        first = base.late_periods[0] * base.late_cycles
+        r = an.timeline_log(nopulse_log(seconds=120.0, n_late=3, entry_delay=(first - 3, 2000.0)))
+        self.assertEqual(r["outcome"], 1, r.get("reasons"))
+        line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+        pp = float(line.split("p-p ")[1].split(" us")[0])
+        self.assertGreater(pp, 1900.0)
+        self.assertLess(r["devices"]["A"]["T_now"], 10.0)            # the thresholds still come from outside cycles only
+        self.assertLess(max(r["devices"]["A"]["entry_outside"]), 10.0)
+        quiet = an.timeline_log(nopulse_log(seconds=120.0, n_late=3))
+        self.assertLess(float([l for l in quiet["lines"] if l.startswith("INNOW A:")][0].split("p-p ")[1].split(" us")[0]), 10.0)
+
+    def test_both_device_footers_are_required(self):
+        for drop in (("A",), ("B",), ("A", "B")):
+            r = an.timeline_log(nopulse_log(seconds=60.0, n_late=2, drop_end=drop))
+            text = " | ".join(r["reasons"])
+            for d in drop:
+                self.assertIn("%s: no well-formed # end footer" % d, text)
+        # via the parser: only `# end,complete,1` is left, or a malformed per-device line
+        text = render_nopulse(nopulse_log(seconds=20.0, n_late=1))
+        stripped = "\n".join(l for l in text.splitlines() if not l.startswith("# end,A") and not l.startswith("# end,B")) + "\n"
+        self.assertIn("A: no well-formed # end footer", " ".join(an.timeline_log(an.parse_log(stripped))["reasons"]))
+        mangled = text.replace("# end,A,records,", "# end,A,rows,")
+        self.assertIn("A: no well-formed # end footer", " ".join(an.timeline_log(an.parse_log(mangled))["reasons"]))
+        nonzero = nopulse_log(seconds=60.0, n_late=2, dropped=2)
+        self.assertIn("A: 2 records dropped", " ".join(an.timeline_log(nonzero)["reasons"]))
+
+    def test_the_entry_jitter_is_labelled_a_standalone_proxy(self):
+        r = an.timeline_log(nopulse_log(seconds=120.0, n_late=3))
+        line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+        self.assertIn("standalone proxy", line)
+        self.assertNotIn("fallback estimate", line)
+        self.assertTrue(any("lower bound" in l and "inside Live" in l for l in r["lines"]))
 
 
 class ReferenceLine(unittest.TestCase):

@@ -4,7 +4,7 @@
 Two modes, both pure Python 3.9 (no device; `capture` needs the scope and imports it only when it runs):
 
   analyse.py capture --pulses 200 --out RUN.edges.csv
-      Drives the scope (scripts/hil/hil_scope.py): single-shot on CH1 rising, reads CH1 (device A's jack) and CH2
+      Drives the scope (scripts/hil/hil_scope.py): the HIL baseline, then single-shot on CH1 rising, reads CH1 (device A's jack) and CH2
       (device B's), takes each channel's first rising edge at half its swing (scripts/hil/hil_measure.py's `edges`) and
       appends `edge_a_s,edge_b_s` per pulse. Run it with the rigol-mcp virtualenv's python (README.md).
 
@@ -17,8 +17,11 @@ every run, the peak-to-peak of d = edge_B - edge_A is at most 0.5 ms and, over t
 most 0.5 ms, L being the reported jack-latency difference. The diagnostic line (RMS <= 25 us and peak-to-peak <= 50 us in
 every run) decides nothing in M7.
 
-A run is INCONCLUSIVE (exit 3), never KEEP or FALL BACK, when its data is not clean: a capture lacking an edge, a clipped or
-unreadable capture, a log whose audit fails (a pulse frame that disagrees with the twin, a short or late pulse, an invalid
+A run is INCONCLUSIVE (exit 3), never KEEP or FALL BACK, when its data is not clean. The principle: any capture that was
+armed and did not yield a checked edge pair counts against the run (a failed arm, a trigger that did not come within the
+pulse period, a scope error, a missing edge, an unreadable or clipped waveform); the edges file written by `capture` ends
+with a `# status,complete,...` line, and a file without it (an interrupted or failed capture) is inconclusive; a hand-made
+CSV for replay needs `report --replay`. A log whose audit fails (a pulse frame that disagrees with the twin, a short or late pulse, an invalid
 cycle, dropped ring records, missing cycle rows for either device, no completion summary).
 """
 
@@ -260,21 +263,30 @@ def audit_log(log, chk=None):
 # ---- the scope's edges ----
 
 def parse_edges(text):
-    """([(edge_a, edge_b)], counts) from CSV lines `edge_a_s,edge_b_s` (a header ignored). `# bad,<reason>,..` lines are
-    captures that saw a pulse but gave no usable pair (a missing edge, an unreadable or clipped waveform); `# skip,<reason>`
-    lines are captures that never saw one (no arm, no pulse). counts = {"bad": n, "skipped": n}."""
+    """([(edge_a, edge_b)], info) from CSV lines `edge_a_s,edge_b_s` (a header ignored). `# bad,<reason>,..` lines are
+    armed captures that gave no checked pair (a failed arm, no trigger in time, a scope error, a missing edge, an unreadable
+    or clipped waveform). The last `# status,<state>,k=v,..` line is what `capture` finished with (complete, incomplete,
+    failed, interrupted). info = {"bad": n, "status": state or None, "kept": n or None, "requested": n or None}."""
     pairs = []
-    counts = {"bad": 0, "skipped": 0}
+    info = {"bad": 0, "status": None, "kept": None, "requested": None}
     for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.lower().startswith("edge_a"):
             continue
         if line.startswith("#"):
-            kind = line[1:].strip().split(",", 1)[0].strip()
-            if kind == "bad":
-                counts["bad"] += 1
-            elif kind == "skip":
-                counts["skipped"] += 1
+            parts = [x.strip() for x in line[1:].split(",")]
+            if parts[0] == "bad":
+                info["bad"] += 1
+            elif parts[0] == "status" and len(parts) >= 2:
+                info["status"] = parts[1]
+                for kv in parts[2:]:
+                    if "=" in kv:
+                        k, v = kv.split("=", 1)
+                        if k in ("kept", "requested"):
+                            try:
+                                info[k] = int(v)
+                            except ValueError:
+                                pass
             continue
         cells = line.split(",")
         try:
@@ -286,7 +298,7 @@ def parse_edges(text):
         except ValueError:
             raise AnalyseError("edges line %d: want 'edge_a_s,edge_b_s'" % n)
         pairs.append((a, b))
-    return sorted(pairs), counts
+    return sorted(pairs), info
 
 
 def load_edges(text):
@@ -294,11 +306,12 @@ def load_edges(text):
     return parse_edges(text)[0]
 
 
-def run_stats(log, pairs, counts=None):
+def run_stats(log, pairs, info=None, replay=False):
     """Per-run statistics. d_k = edge_B - edge_A; mean and RMS (about the mean) over every pulse, peak-to-peak over those
     after the first second; L; mean(d) - L; each device's timestamp jitter; "problems" (see audit_log and the capture's
-    unreadable captures), which make the run inconclusive."""
-    counts = counts or {"bad": 0, "skipped": 0}
+    unreadable captures, an edges file that `capture` did not finish), which make the run inconclusive. info is parse_edges's
+    second value; without it (a direct call) the capture's own bookkeeping is not checked; `replay` waives only the status line."""
+    counts = info or {"bad": 0, "status": None, "kept": None, "requested": None}
     if len(pairs) < MIN_PULSES:
         raise AnalyseError("only %d pulses with both edges; need at least %d" % (len(pairs), MIN_PULSES))
     d = [b - a for a, b in pairs]
@@ -314,10 +327,16 @@ def run_stats(log, pairs, counts=None):
     chk = check_log(log)
     problems = audit_log(log, chk)
     if counts["bad"]:
-        problems.append("%d captures saw a pulse but gave no usable pair (missing edge, unreadable or clipped waveform)" % counts["bad"])
+        problems.append("%d armed captures gave no checked edge pair (failed arm, no trigger in time, scope error, missing edge, unreadable or clipped waveform)" % counts["bad"])
+    if info is not None and not replay:
+        if counts["status"] != "complete":
+            problems.append("the edges file has no 'complete' status (%s): the capture was interrupted or failed; a hand-made CSV needs --replay" %
+                            (counts["status"] or "no status line"))
+        elif counts["kept"] != len(pairs) or (counts["requested"] is not None and counts["kept"] != counts["requested"]):
+            problems.append("the edges file's status says %s kept of %s requested, it holds %d pairs" % (counts["kept"], counts["requested"], len(pairs)))
     return {"n": len(d), "mean": mean, "rms": rms, "p2p": p2p, "L": lat, "offset": mean - lat,
             "jitter": {dev: timestamp_jitter(log.rows[dev], tps) for dev in ("A", "B")}, "check": chk,
-            "problems": problems, "bad": counts["bad"], "skipped": counts["skipped"]}
+            "problems": problems, "bad": counts["bad"], "status": counts["status"]}
 
 
 def decide(stats):
@@ -360,7 +379,7 @@ def describe(name, s):
         c = s["check"][dev]
         lines.append("  log check %s: %d pulses, %d frame mismatches, %d short pulses, %d late" % (
             dev, c["pulses"], c["mismatches"], c["short"], c["late"]))
-    lines.append("  captures: %d usable, %d unusable, %d never saw a pulse" % (s["n"], s["bad"], s["skipped"]))
+    lines.append("  captures: %d usable, %d unusable; capture status %s" % (s["n"], s["bad"], s["status"] or "n/a"))
     for p in s["problems"]:
         lines.append("  PROBLEM: %s" % p)
     if s["n"] < EXPECTED_PULSES:
@@ -373,7 +392,7 @@ def edges_path(log_path):
     return base + ".edges.csv"
 
 
-def report(paths, out=None):
+def report(paths, out=None, replay=False):
     """Prints every run, the decision and the diagnostic; returns the verdict."""
     out = out or sys.stdout
     stats = []
@@ -382,8 +401,8 @@ def report(paths, out=None):
             with open(p) as f:
                 log = parse_log(f.read())
             with open(edges_path(p)) as f:
-                pairs, counts = parse_edges(f.read())
-            s = run_stats(log, pairs, counts)
+                pairs, info = parse_edges(f.read())
+            s = run_stats(log, pairs, info, replay)
         except (OSError, AnalyseError) as e:
             raise AnalyseError("%s: %s" % (p, e))
         s["name"] = os.path.basename(p)
@@ -411,73 +430,114 @@ def first_rising(wf):
 
 
 def is_clipped(wf, scale):
-    """True when a sample reaches the edge of the usable vertical window (offset 0, hm.WINDOW_DIVS divisions each way)."""
+    """True when a sample reaches the edge of the usable vertical window (offset 0, hm.WINDOW_DIVS divisions each way);
+    `scale` is the verified V/div."""
     limit = hm.WINDOW_DIVS * scale
     return max(wf["voltages_v"]) >= limit or min(wf["voltages_v"]) <= -limit
 
 
 def prepare_scope(scope, scale_a, scale_b):
-    """The HIL baseline on CH1 and CH2 (inversion off, DC, 20 MHz limit, 1x vernier off ...), read back and checked, then
-    each channel's scale at offset 0. Raises AnalyseError listing what the scope did not accept."""
+    """The HIL baseline on CH1 and CH2 (inversion off, DC, 20 MHz limit ...), read back and checked, then each channel's
+    scale at offset 0, read back and checked. Returns the verified (scale_a, scale_b). Raises AnalyseError on any mismatch."""
     got = scope.baseline([1, 2])
     bad = hil_scope.baseline_mismatches(got, [1, 2])
     if bad:
         raise AnalyseError("the scope's baseline did not take: " + "; ".join(bad))
-    scope.channel(1, scale_a, 0.0)
-    scope.channel(2, scale_b, 0.0)
+    verified = []
+    for ch, want in ((1, scale_a), (2, scale_b)):
+        try:
+            got_scale, got_offset = scope.channel(ch, want, 0.0)
+        except (TypeError, ValueError):
+            raise AnalyseError("CH%d: the scope did not report its scale and offset" % ch)
+        if not (math.isfinite(got_scale) and math.isfinite(got_offset)) or abs(got_scale - want) > 1e-3 * want or abs(got_offset) > 0.01 * want:
+            raise AnalyseError("CH%d: the scope did not take %g V/div at offset 0 (it reads %g V/div, offset %g V)" % (ch, want, got_scale, got_offset))
+        verified.append(got_scale)
+    return verified[0], verified[1]
 
 
-def capture(scope, pulses, out, timebase=2e-3, position=6e-3, trigger_level=1.0, scale_a=2.0, scale_b=5.0, timeout_s=900.0,
-            max_bad=MAX_BAD_CAPTURES, clock=time.monotonic, log=print):
-    """Single-shot captures until `pulses` pulses have both edges. Appends `edge_a_s,edge_b_s` to `out` (a file object).
+def capture(scope, pulses, out, timebase=2e-3, position=6e-3, trigger_level=1.0, scale_a=2.0, scale_b=5.0, period_ms=1000.0,
+            timeout_s=None, max_bad=MAX_BAD_CAPTURES, clock=time.monotonic, log=print):
+    """Single-shot captures until `pulses` pulses have both edges, appending `edge_a_s,edge_b_s` to `out` (a file object).
     Edge times are the capture's wall time since the first capture plus the edge's time in the capture, so differences are
     exact and the order and spacing of pulses are kept (peak-to-peak ignores the first second).
-    A capture that never saw a pulse (no arm, no stop) writes `# skip,<reason>`; one that saw a pulse but gave no pair
-    (a missing edge, an unreadable or clipped waveform) writes `# bad,<reason>` and makes the run inconclusive; after
-    `max_bad` of those the capture stops. Returns {"kept", "bad", "skipped"}."""
-    prepare_scope(scope, scale_a, scale_b)
-    out.write("# edge_a_s = CH1 (device A) rising edge, edge_b_s = CH2 (device B); timebase %g s/div\nedge_a_s,edge_b_s\n" % timebase)
-    start = clock()
-    counts = {"kept": 0, "bad": 0, "skipped": 0}
 
-    def skip(why):
-        counts["skipped"] += 1
-        out.write("# skip,%s\n" % why.replace("\n", " ").replace(",", ";"))
-        log("skipped: %s" % why)
+    The principle: every armed capture either yields a checked pair or counts against the run (`# bad,<reason>,..`): a
+    failed arm, no trigger within the pulse period (`period_ms`, the same as timing_spike's --period-ms: a device that
+    stopped pulsing), a scope error (ReplyError, transport), a missing edge, an unreadable or clipped waveform. The scope
+    arms free-running, so an acquisition that triggered while arming (state "captured") is inspected like any other.
+    After `max_bad` unusable captures, or `timeout_s` (default from the pulse count and period), the capture stops.
+    The file ends with `# status,<complete|incomplete|failed|interrupted>,...`; only `complete` (the requested count kept)
+    lets `report` use it. Returns {"kept", "bad"}; a configuration problem raises AnalyseError after the status is written."""
+    period_s = period_ms * 1e-3
+    if timeout_s is None:
+        timeout_s = pulses * (2.0 * period_s + 3.0) + 60.0
+    trigger_wait_s = 1.5 * period_s + 12.0 * timebase + 1.0
+    counts = {"kept": 0, "bad": 0}
+    out.write("# edge_a_s = CH1 (device A) rising edge, edge_b_s = CH2 (device B); timebase %g s/div; period %g ms\nedge_a_s,edge_b_s\n" %
+              (timebase, period_ms))
+    status = "interrupted"
 
     def bad(reason, why):
         counts["bad"] += 1
-        out.write("# bad,%s,%s\n" % (reason, why.replace("\n", " ").replace(",", ";")))
+        out.write("# bad,%s,%s\n" % (reason, str(why).replace("\n", " ").replace(",", ";")))
         log("UNUSABLE capture (%s): %s" % (reason, why))
 
-    while counts["kept"] < pulses and counts["bad"] < max_bad and clock() - start < timeout_s:
-        arm = scope.arm(timebase, position, "CHAN1", "POS", trigger_level)
-        if arm["state"] != "armed":
-            skip(arm.get("why") or "did not arm")
-            continue
-        if not scope.wait_stop(5.0):
-            skip("no pulse within 5 s (is timing_spike running?)")
-            continue
-        wall = clock() - start
-        wa = scope.waveform(1, timebase)
-        wb = scope.waveform(2, timebase)
-        if wa.get("invalid") or wb.get("invalid"):
-            bad("unreadable", wa.get("invalid") or wb.get("invalid"))
-            continue
-        if is_clipped(wa, scale_a) or is_clipped(wb, scale_b):
-            bad("clipped", "CH%s reaches the edge of the screen; raise --scale-%s" % (("1", "a") if is_clipped(wa, scale_a) else ("2", "b")))
-            continue
-        a, b = first_rising(wa), first_rising(wb)
-        if a is None or b is None:
-            which = "both" if a is None and b is None else ("a" if a is None else "b")
-            bad("missing_" + which, "no rising edge on %s in the window (widen --timebase/--position, or check the patch)" %
-                {"both": "CH1 and CH2", "a": "CH1", "b": "CH2"}[which])
-            continue
-        out.write("%.9f,%.9f\n" % (wall + a, wall + b))
+    try:
+        scale_a, scale_b = prepare_scope(scope, scale_a, scale_b)
+        start = clock()
+        status = "incomplete,timeout"
+        while counts["kept"] < pulses:
+            if counts["bad"] >= max_bad:
+                status = "incomplete,too_many_unusable_captures"
+                break
+            if clock() - start >= timeout_s:
+                break
+            try:
+                arm = scope.arm(timebase, position, "CHAN1", "POS", trigger_level, True)
+                if arm["state"] not in ("armed", "captured"):
+                    bad("arm_failed", arm.get("why") or arm["state"])
+                    continue
+                if arm["state"] == "armed" and not scope.wait_stop(trigger_wait_s):
+                    bad("no_trigger", "no pulse within %.1f s (the pulse period is %g ms): is timing_spike running, and --period-ms the same?" %
+                        (trigger_wait_s, period_ms))
+                    continue
+                wall = clock() - start
+                wa = scope.waveform(1, timebase)
+                wb = scope.waveform(2, timebase)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as e:      # ScopeReplyError, transport errors: an armed capture that gave nothing
+                bad("scope_error", "%s: %s" % (type(e).__name__, e))
+                continue
+            if wa.get("invalid") or wb.get("invalid"):
+                bad("unreadable", wa.get("invalid") or wb.get("invalid"))
+                continue
+            if is_clipped(wa, scale_a) or is_clipped(wb, scale_b):
+                which = ("1", "a") if is_clipped(wa, scale_a) else ("2", "b")
+                bad("clipped", "CH%s reaches the edge of the screen; raise --scale-%s" % which)
+                continue
+            a, b = first_rising(wa), first_rising(wb)
+            if a is None or b is None:
+                which = "both" if a is None and b is None else ("a" if a is None else "b")
+                bad("missing_" + which, "no rising edge on %s in the window (widen --timebase/--position, or check the patch)" %
+                    {"both": "CH1 and CH2", "a": "CH1", "b": "CH2"}[which])
+                continue
+            out.write("%.9f,%.9f\n" % (wall + a, wall + b))
+            out.flush()
+            counts["kept"] += 1
+            if counts["kept"] % 10 == 0:
+                log("%d of %d pulses" % (counts["kept"], pulses))
+        else:
+            status = "complete"
+    except AnalyseError as e:
+        status = "failed,%s" % str(e).replace("\n", " ").replace(",", ";")
+        raise
+    except BaseException:
+        status = "interrupted"
+        raise
+    finally:
+        out.write("# status,%s,kept=%d,bad=%d,requested=%d\n" % (status, counts["kept"], counts["bad"], pulses))
         out.flush()
-        counts["kept"] += 1
-        if counts["kept"] % 10 == 0:
-            log("%d of %d pulses" % (counts["kept"], pulses))
     return counts
 
 
@@ -487,39 +547,45 @@ def main(argv=None):
     c = sub.add_parser("capture", help="read pulse edges from the scope (CH1 = device A, CH2 = device B)")
     c.add_argument("--pulses", type=int, default=EXPECTED_PULSES)
     c.add_argument("--out", required=True, help="edges CSV to write (RUN.edges.csv beside RUN.log); must not exist")
+    c.add_argument("--period-ms", type=float, default=1000.0, help="timing_spike's --period-ms (default 1000): a trigger that does not come within 1.5 periods is an unusable capture")
     c.add_argument("--timebase", type=float, default=2e-3, help="s/div (window 12 divisions; default 2e-3)")
     c.add_argument("--position", type=float, default=6e-3, help="scope :TIM:OFFS, s; the trigger sits 6 * timebase - position after the window's left edge (default 6e-3: 6 ms)")
     c.add_argument("--trigger-level", type=float, default=1.0, help="CH1 trigger level, V (default 1.0)")
     c.add_argument("--scale-a", type=float, default=2.0, help="CH1 V/div, offset 0 (default 2.0: +-7.6 V usable, the Clarett's line out)")
     c.add_argument("--scale-b", type=float, default=5.0, help="CH2 V/div, offset 0 (default 5.0: +-19 V usable; the ES-8 reaches about +8.4 V)")
-    c.add_argument("--timeout", type=float, default=900.0, help="give up after this many seconds (default 900)")
+    c.add_argument("--timeout", type=float, default=None, help="give up after this many seconds (default from --pulses and --period-ms)")
     r = sub.add_parser("report", help="statistics, decision and diagnostic over timing_spike logs")
     r.add_argument("logs", nargs="+", help="RUN.log files; RUN.edges.csv must sit beside each")
+    r.add_argument("--replay", action="store_true", help="the edges files are hand-made CSVs without capture's status footer")
     args = ap.parse_args(argv)
     if args.cmd == "report":
         try:
-            return {"KEEP": 0, "FALL BACK": 1, "INCONCLUSIVE": 3}[report(args.logs)]
+            return {"KEEP": 0, "FALL BACK": 1, "INCONCLUSIVE": 3}[report(args.logs, replay=args.replay)]
         except AnalyseError as e:
             print("analyse: %s" % e, file=sys.stderr)
             return 2
     try:
         scope = hil_scope.Scope().open()
-    except (hil_scope.ScopeBusy, hil_scope.ScopeMissing) as e:
+    except Exception as e:      # ScopeBusy, ScopeMissing, anything the connection raises
         print("analyse: scope: %s" % e, file=sys.stderr)
         return 2
+    counts = None
     try:
         with open(args.out, "x") as f:
             counts = capture(scope, args.pulses, f, args.timebase, args.position, args.trigger_level, args.scale_a, args.scale_b,
-                             args.timeout)
+                             args.period_ms, args.timeout)
+    except FileExistsError:
+        print("analyse: %s exists; refusing to overwrite it" % args.out, file=sys.stderr)
+        return 2
     except AnalyseError as e:
         print("analyse: %s" % e, file=sys.stderr)
         return 2
     finally:
         scope.close()
-    print("captured %d pulses (%d unusable, %d never saw a pulse) into %s" % (counts["kept"], counts["bad"], counts["skipped"], args.out))
+    print("captured %d of %d pulses (%d unusable captures) into %s" % (counts["kept"], args.pulses, counts["bad"], args.out))
     if counts["bad"]:
         print("%d unusable captures: the report will call this run INCONCLUSIVE; fix the cause and repeat the run" % counts["bad"])
-    return 0 if counts["kept"] >= MIN_PULSES and not counts["bad"] else 1
+    return 0 if counts["kept"] == args.pulses and not counts["bad"] else 1
 
 
 if __name__ == "__main__":

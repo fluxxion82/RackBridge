@@ -317,7 +317,7 @@ class LogAudit(unittest.TestCase):
             with open(p, "w") as f:
                 f.write(synth_log(dropped=1))
             with open(an.edges_path(p), "w") as f:
-                f.write("edge_a_s,edge_b_s\n" + "".join("%.9f,%.9f\n" % ab for ab in edges_for(noisy(1.2 * MS))))
+                f.write(edges_text_for(noisy(1.2 * MS)))
             out = io.StringIO()
             self.assertEqual(an.report([p], out), "INCONCLUSIVE")
             self.assertIn("DECISION: INCONCLUSIVE", out.getvalue())
@@ -424,18 +424,24 @@ class Parsing(unittest.TestCase):
 
 
 class FakeScope:
-    """Just enough of hil_scope.Scope: every capture has A's rising edge at 0 and B's d later (None: B never rises)."""
+    """Just enough of hil_scope.Scope. Each arm() takes the next entry of `plan`: a float is B's delay after A's rising edge
+    (A's edge is at 0), None a capture without B's edge, "nopulse" an armed capture whose trigger never comes (wait_stop is
+    False), "error" a waveform read that raises, "captured" an acquisition that triggered while arming (its delay is the
+    next entry's). Once the plan is empty every arm sees no pulse (a device that stopped)."""
 
-    def __init__(self, ds, break_first=False, baseline_patch=None, amp_b=2.0, invert_b=False):
-        self.ds = list(ds)
+    def __init__(self, plan, arm_fail_first=False, baseline_patch=None, amp_b=2.0, readback=None):
+        self.plan = list(plan)
         self.cur = None
         self.armed = 0
-        self.break_first = break_first
+        self.arm_fail_first = arm_fail_first
         self.channels = []
         self.baselined = []
         self.baseline_patch = baseline_patch or {}
         self.amp_b = amp_b
-        self.invert_b = invert_b
+        self.readback = readback or {}
+        self.free_running = []
+        self.wait_timeouts = []
+        self.wait_calls = 0
 
     def baseline(self, channels):
         self.baselined.append(list(channels))
@@ -446,19 +452,30 @@ class FakeScope:
 
     def channel(self, ch, scale, offset):
         self.channels.append((ch, scale, offset))
+        return self.readback.get(ch, (scale, offset))
 
-    def arm(self, timebase, position, source, slope, level, **_):
+    def arm(self, timebase, position, source, slope, level, free_running=False, **_):
         assert (source, slope) == ("CHAN1", "POS")
+        self.free_running.append(free_running)
         self.armed += 1
-        if self.break_first and self.armed == 1:
+        self.state = "armed"
+        if self.arm_fail_first and self.armed == 1:
             return {"state": "invalid", "why": "did not arm"}
-        self.cur = self.ds.pop(0)
-        return {"state": "armed", "why": None}
+        entry = self.plan.pop(0) if self.plan else "nopulse"
+        if entry == "captured":
+            entry = self.plan.pop(0)
+            self.state = "captured"
+        self.cur = entry
+        return {"state": self.state, "why": None}
 
     def wait_stop(self, timeout):
-        return True
+        self.wait_calls += 1
+        self.wait_timeouts.append(timeout)
+        return self.cur != "nopulse"
 
     def waveform(self, ch, timebase=None, **_):
+        if self.cur == "error":
+            raise RuntimeError("malformed reply twice")
         n = 1200
         dt = 12 * timebase / n
         times = [-6e-3 + i * dt for i in range(n)]
@@ -471,80 +488,181 @@ class FakeScope:
         return {"times_s": times, "voltages_v": volts, "invalid": None}
 
 
+def run_capture(scope, pulses, **kw):
+    out = io.StringIO()
+    clock = iter(x * 0.25 for x in range(100000))
+    kw.setdefault("log", lambda m: None)
+    counts = an.capture(scope, pulses, out, clock=lambda: next(clock), **kw)
+    return counts, out.getvalue()
+
+
+def edges_text_for(d_values, status="complete", extra=""):
+    return ("edge_a_s,edge_b_s\n" + "".join("%.9f,%.9f\n" % ab for ab in edges_for(d_values)) + extra +
+            ("# status,%s,kept=%d,bad=0,requested=%d\n" % (status, len(d_values), len(d_values)) if status else ""))
+
+
+def verdict_for(edges_text, replay=False, **log_kw):
+    pairs, info = an.parse_edges(edges_text)
+    return an.decide([an.run_stats(an.parse_log(synth_log(**log_kw)), pairs, info, replay)])
+
+
 class Capture(unittest.TestCase):
-    def test_capture_writes_edge_pairs(self):
+    def test_capture_writes_edge_pairs_and_a_complete_status(self):
         ds = [1.2 * MS + 0.01 * MS * k for k in range(5)]
-        scope, out, clock = FakeScope(ds), io.StringIO(), iter(x * 0.25 for x in range(1000))
-        counts = an.capture(scope, 5, out, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual(counts, {"kept": 5, "bad": 0, "skipped": 0})
+        scope = FakeScope(ds)
+        counts, text = run_capture(scope, 5)
+        self.assertEqual(counts, {"kept": 5, "bad": 0})
         self.assertEqual(scope.channels, [(1, 2.0, 0.0), (2, 5.0, 0.0)])
         self.assertEqual(scope.baselined, [[1, 2]])
-        pairs = an.load_edges(out.getvalue())
-        self.assertEqual(len(pairs), 5)
+        self.assertEqual(set(scope.free_running), {True})
+        pairs, info = an.parse_edges(text)
+        self.assertEqual(info, {"bad": 0, "status": "complete", "kept": 5, "requested": 5})
         dt = 12 * 2e-3 / 1200
         for (a, b), d in zip(pairs, ds):
             self.assertAlmostEqual(b - a, d, delta=dt)      # the edge is found to within a point
         self.assertGreater(pairs[-1][0] - pairs[0][0], 1.0)
 
-    def test_a_failed_arm_is_skipped(self):
-        scope, out, clock = FakeScope([1.2 * MS] * 3, break_first=True), io.StringIO(), iter(x * 0.25 for x in range(1000))
-        counts = an.capture(scope, 3, out, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual(counts, {"kept": 3, "bad": 0, "skipped": 1})
-        self.assertEqual(an.parse_edges(out.getvalue())[1], {"bad": 0, "skipped": 1})
+    def test_a_failed_arm_is_an_unusable_capture(self):
+        counts, text = run_capture(FakeScope([1.2 * MS] * 30, arm_fail_first=True), 25)
+        self.assertEqual(counts, {"kept": 25, "bad": 1})
+        self.assertIn("# bad,arm_failed,did not arm", text)
+        pairs, info = an.parse_edges(text)
+        self.assertEqual(an.decide([an.run_stats(an.parse_log(synth_log()), pairs, info)])[2], "INCONCLUSIVE")
 
     def test_a_capture_without_an_edge_is_recorded_and_makes_the_run_inconclusive(self):
-        ds = [1.2 * MS if k % 2 == 0 else None for k in range(60)]      # B's edge missing on every second capture
-        scope, out, clock = FakeScope(ds), io.StringIO(), iter(x * 0.25 for x in range(10000))
-        counts = an.capture(scope, 25, out, max_bad=40, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual(counts["kept"], 25)
-        self.assertEqual(counts["bad"], 24)
-        pairs, ec = an.parse_edges(out.getvalue())
-        self.assertEqual(len(pairs), 25)
-        self.assertEqual(ec, {"bad": 24, "skipped": 0})
-        self.assertIn("# bad,missing_b,", out.getvalue())
-        s = an.run_stats(an.parse_log(synth_log()), pairs, ec)
-        self.assertEqual(s["p2p"] < 30 * US, True)       # what the kept pairs alone say: constant, would be KEEP
-        decision, diag, verdict = an.decide([s])
+        plan = [1.2 * MS if k % 2 == 0 else None for k in range(60)]      # B's edge missing on every second capture
+        counts, text = run_capture(FakeScope(plan), 25, max_bad=40)
+        self.assertEqual(counts, {"kept": 25, "bad": 24})
+        self.assertIn("# bad,missing_b,", text)
+        decision, diag, verdict = verdict_for(text)
         self.assertEqual(verdict, "INCONCLUSIVE")
-        self.assertTrue(decision.startswith("DECISION: INCONCLUSIVE"), decision)
-        self.assertIn("no usable pair", decision)
+        self.assertIn("no checked edge pair", decision)
 
-    def test_failures_to_arm_are_not_unusable_captures(self):
-        scope, out, clock = FakeScope([1.2 * MS] * 30, break_first=True), io.StringIO(), iter(x * 0.25 for x in range(10000))
-        counts = an.capture(scope, 25, out, clock=lambda: next(clock), log=lambda m: None)
-        pairs, ec = an.parse_edges(out.getvalue())
-        self.assertEqual((counts["bad"], counts["skipped"], ec), (0, 1, {"bad": 0, "skipped": 1}))
-        s = an.run_stats(an.parse_log(synth_log()), pairs, ec)
-        self.assertEqual(s["problems"], [])
+    def test_a_device_that_stops_pulsing_is_inconclusive(self):
+        # Codex round 2, item 1: 25 good pairs, then no trigger (CH1 stopped): used to end KEEP.
+        scope = FakeScope([1.2 * MS] * 25)
+        counts, text = run_capture(scope, 200, period_ms=1000.0, max_bad=5)
+        self.assertEqual(counts, {"kept": 25, "bad": 5})
+        self.assertEqual(text.count("# bad,no_trigger,"), 5)
+        self.assertIn("# status,incomplete,too_many_unusable_captures,kept=25,bad=5,requested=200", text)
+        self.assertGreaterEqual(min(scope.wait_timeouts), 1.5)     # from the pulse period, not a fixed 5 s
+        self.assertEqual(verdict_for(text)[2], "INCONCLUSIVE")
 
-    def test_capture_stops_after_too_many_unusable_captures(self):
-        scope, out, clock = FakeScope([None] * 50), io.StringIO(), iter(x * 0.25 for x in range(10000))
-        counts = an.capture(scope, 25, out, max_bad=5, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual((counts["kept"], counts["bad"]), (0, 5))
+    def test_the_trigger_wait_follows_the_pulse_period(self):
+        scope = FakeScope([1.2 * MS] * 3)
+        run_capture(scope, 3, period_ms=250.0)
+        self.assertAlmostEqual(scope.wait_timeouts[0], 1.5 * 0.25 + 12 * 2e-3 + 1.0)
+        scope = FakeScope([1.2 * MS] * 3)
+        run_capture(scope, 3, period_ms=4000.0)
+        self.assertAlmostEqual(scope.wait_timeouts[0], 6.0 + 12 * 2e-3 + 1.0)
+
+    def test_no_early_success_above_the_minimum(self):
+        counts, text = run_capture(FakeScope([1.2 * MS] * 40), 100, max_bad=3)
+        self.assertEqual(counts["kept"], 40)
+        self.assertNotIn("# status,complete", text)
+
+    def test_the_timeout_ends_the_capture_incomplete(self):
+        counts, text = run_capture(FakeScope([1.2 * MS] * 500), 300, timeout_s=20.0)      # the fake clock moves 0.25 s per call
+        self.assertLess(counts["kept"], 300)
+        self.assertIn("# status,incomplete,timeout,", text)
+        self.assertEqual(verdict_for(text)[2], "INCONCLUSIVE")
+
+    def test_an_acquisition_that_triggered_while_arming_is_inspected(self):
+        scope = FakeScope(["captured", 1.2 * MS, "captured", 1.25 * MS, 1.3 * MS])
+        counts, text = run_capture(scope, 3)
+        self.assertEqual(counts, {"kept": 3, "bad": 0})
+        self.assertEqual(scope.wait_calls, 1)                  # only the plainly armed capture waited
+        pairs, _ = an.parse_edges(text)
+        self.assertAlmostEqual(pairs[1][1] - pairs[1][0], 1.25 * MS, delta=12 * 2e-3 / 1200)
+
+    def test_a_scope_exception_is_recorded_and_the_run_is_inconclusive(self):
+        # Codex round 2, item 3: 25 good pairs followed by a waveform exception: used to end KEEP.
+        plan = [1.2 * MS] * 25 + ["error"] + [1.2 * MS] * 5
+        counts, text = run_capture(FakeScope(plan), 25 + 5)
+        self.assertEqual(counts, {"kept": 30, "bad": 1})
+        self.assertIn("# bad,scope_error,RuntimeError: malformed reply twice", text)
+        self.assertEqual(verdict_for(text)[2], "INCONCLUSIVE")
+
+    def test_an_interrupted_capture_leaves_an_interrupted_status(self):
+        class Interrupted(FakeScope):
+            def wait_stop(self, timeout):
+                raise KeyboardInterrupt
+        out = io.StringIO()
+        with self.assertRaises(KeyboardInterrupt):
+            an.capture(Interrupted([1.2 * MS] * 5), 5, out, log=lambda m: None)
+        self.assertIn("# status,interrupted,kept=0,bad=0,requested=5", out.getvalue())
+        self.assertEqual(an.parse_edges(out.getvalue())[1]["status"], "interrupted")
+
+    def test_an_edges_file_without_the_status_footer_is_inconclusive_unless_replayed(self):
+        text = edges_text_for(noisy(1.2 * MS), status=None)
+        decision, _, verdict = verdict_for(text)
+        self.assertEqual(verdict, "INCONCLUSIVE")
+        self.assertIn("no 'complete' status", decision)
+        self.assertEqual(verdict_for(text, replay=True)[2], "KEEP")
+        self.assertEqual(verdict_for(edges_text_for(noisy(1.2 * MS)))[2], "KEEP")
+        self.assertEqual(verdict_for(edges_text_for(noisy(1.2 * MS), status="failed"))[2], "INCONCLUSIVE")
+        self.assertEqual(verdict_for(edges_text_for(noisy(1.2 * MS), status="interrupted"))[2], "INCONCLUSIVE")
+
+    def test_a_status_that_disagrees_with_the_pairs_is_inconclusive(self):
+        text = edges_text_for(noisy(1.2 * MS)).replace("kept=200", "kept=250")
+        self.assertEqual(verdict_for(text)[2], "INCONCLUSIVE")
 
     def test_the_baseline_is_applied_and_checked_before_any_capture(self):
         scope = FakeScope([1.2 * MS] * 5, baseline_patch={"CH2": {"invert": "1"}})
+        out = io.StringIO()
         with self.assertRaises(an.AnalyseError) as cm:
-            an.capture(scope, 5, io.StringIO(), log=lambda m: None)
+            an.capture(scope, 5, out, log=lambda m: None)
         self.assertIn("CH2 invert 1 (want 0)", str(cm.exception))
-        self.assertEqual(scope.armed, 0)
-        self.assertEqual(scope.channels, [])
-        self.assertEqual(scope.baselined, [[1, 2]])
+        self.assertEqual((scope.armed, scope.channels, scope.baselined), (0, [], [[1, 2]]))
+        self.assertIn("# status,failed,", out.getvalue())
+        self.assertEqual(an.parse_edges(out.getvalue())[1]["status"], "failed")
 
-    def test_a_clipped_capture_is_unusable(self):
-        scope, out, clock = FakeScope([1.2 * MS] * 5, amp_b=19.5), io.StringIO(), iter(x * 0.25 for x in range(10000))
-        counts = an.capture(scope, 3, out, max_bad=2, clock=lambda: next(clock), log=lambda m: None)    # 5 V/div: limit 19 V
+    def test_scale_read_backs_are_verified_before_arming(self):
+        for rb in ({2: (1.0, 0.0)}, {1: (2.0, 0.5)}, {2: (float("nan"), 0.0)}):
+            scope = FakeScope([1.2 * MS] * 5, readback=rb)
+            out = io.StringIO()
+            with self.assertRaises(an.AnalyseError) as cm:
+                an.capture(scope, 5, out, log=lambda m: None)
+            self.assertIn("did not take", str(cm.exception))
+            self.assertEqual(scope.armed, 0)
+            self.assertIn("# status,failed,", out.getvalue())
+
+    def test_clipping_uses_the_verified_scale(self):
+        scope = FakeScope([1.2 * MS] * 5, amp_b=19.5, readback={2: (5.001, 0.0)})        # within tolerance: limit 19.0 V
+        counts, text = run_capture(scope, 3, max_bad=2)
         self.assertEqual((counts["kept"], counts["bad"]), (0, 2))
-        self.assertIn("# bad,clipped,", out.getvalue())
+        self.assertIn("# bad,clipped,", text)
 
     def test_default_scales_leave_headroom_for_the_es8(self):
         for amp in (8.4, 8.36):
-            scope, out, clock = FakeScope([1.2 * MS] * 3, amp_b=amp), io.StringIO(), iter(x * 0.25 for x in range(1000))
-            self.assertEqual(an.capture(scope, 3, out, clock=lambda: next(clock), log=lambda m: None)["kept"], 3)
+            counts, _ = run_capture(FakeScope([1.2 * MS] * 3, amp_b=amp), 3)
+            self.assertEqual(counts["kept"], 3)
 
     def test_first_rising_needs_a_swing(self):
         wf = {"times_s": [i * 1e-5 for i in range(100)], "voltages_v": [0.01 * (i % 2) for i in range(100)]}
         self.assertIsNone(an.first_rising(wf))
+
+    def test_main_capture_returns_nonzero_unless_every_pulse_was_kept(self):
+        class Factory:
+            def __init__(self, plan):
+                self.plan = plan
+
+            def open(self):
+                scope = FakeScope(self.plan)
+                scope.close = lambda: None
+                return scope
+
+        real = an.hil_scope.Scope
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for plan, want in (([1.2 * MS] * 20, 0), ([1.2 * MS] * 19, 1)):
+                    an.hil_scope.Scope = lambda plan=plan: Factory(plan)
+                    out = os.path.join(tmp, "e%d.csv" % want)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(an.main(["capture", "--pulses", "20", "--out", out, "--timeout", "200"]), want)
+                    self.assertTrue(os.path.exists(out))
+        finally:
+            an.hil_scope.Scope = real
 
 
 class Report(unittest.TestCase):
@@ -556,7 +674,7 @@ class Report(unittest.TestCase):
                 with open(p, "w") as f:
                     f.write(synth_log(seed=i))
                 with open(an.edges_path(p), "w") as f:
-                    f.write("edge_a_s,edge_b_s\n" + "".join("%.9f,%.9f\n" % ab for ab in edges_for(noisy(mean, seed=i))))
+                    f.write(edges_text_for(noisy(mean, seed=i)))
                 paths.append(p)
             out = io.StringIO()
             self.assertEqual(an.report(paths, out), "KEEP")

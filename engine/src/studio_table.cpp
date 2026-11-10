@@ -148,8 +148,8 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
   out = DeviceOutputTable{};
   if (int(table.outputs().size()) > kMaxPorts) return "at most " + std::to_string(kMaxPorts) + " output ports";
   for (const StudioModule& m : s.modules)
-    if (moduleTypeInfo(m.type).placement == Placement::Header && moduleDevice(s, m) == device)
-      return m.label + " is not supported yet (the expander encoders come in phase C)";
+    if (m.type == ModuleType::Esx8Cv && moduleDevice(s, m) == device)
+      return m.label + " is not supported yet (its encoder comes with the next task)";
   // The encoders whose data is on this device, in module order.
   std::vector<int> es5Modules;
   for (size_t mi = 0; mi < s.modules.size(); ++mi) {
@@ -160,7 +160,9 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
     e.left = int16_t(data[0] - 1);
     e.rightUsed = es5RightUsed(s, m);
     e.right = e.rightUsed ? int16_t(data[1] - 1) : int16_t(-1);
-    e.header[0] = HeaderKind::Gates;
+    e.header[0] = HeaderKind::Gates;   // the ES-5's own jacks
+    for (int h = 2; h <= 6; ++h)        // design §7.2: an ESX-8GT's gates, an ESX-8CV's multiplexer byte
+      if (const StudioModule* x = moduleOnHeader(s, m.id, h)) e.header[size_t(h - 1)] = x->type == ModuleType::Esx8Gt ? HeaderKind::Gates : HeaderKind::Cv;
     out.es5[size_t(out.es5Count++)] = e;
     es5Modules.push_back(int(mi));
   }

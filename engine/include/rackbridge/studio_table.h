@@ -83,8 +83,8 @@ private:
 
 // What the renderer of `device` writes (design §7.1): every output ordinal (ports of other devices written nowhere),
 // each level's trim from `trims` (bounded; absent = identity), the ES-5 encoders whose data is on this device and the
-// device's input channels. "" on success; else why the device cannot be rendered (`out` then holds no port). Phase B:
-// an ESX expander on the device is refused ("<label> is not supported yet (the expander encoders come in phase C)").
+// device's input channels. "" on success; else why the device cannot be rendered (`out` then holds no port). Phase C
+// adds the expanders: an ESX-8GT's header carries its gates, an ESX-8CV's its multiplexer byte.
 std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::string_view device, const OutputTrims& trims,
                               DeviceOutputTable& out);
 

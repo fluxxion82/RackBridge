@@ -206,10 +206,14 @@ TEST_CASE("device output table: levels, the ES-5 encoder, trims and inputs") {
   CHECK_FALSE(d.port[0].here);
   CHECK(d.es5Count == 0);
   CHECK(d.inputs == 0);
-  // Phase B refuses the expanders.
+  // Phase C: an ESX-8GT on header 2 is that header's gates.
   const Studio a = topologyA();
-  CHECK(deviceOutputTable(a, StudioTable(a), "dev1", {}, d) == "ESX-8GT is not supported yet (the expander encoders come in phase C)");
-  CHECK(d.ports == 0);
+  REQUIRE(deviceOutputTable(a, StudioTable(a), "dev1", {}, d) == "");
+  CHECK(d.es5[0].header[1] == HeaderKind::Gates);
+  CHECK(d.es5[0].header[2] == HeaderKind::None);
+  CHECK(d.port[31].es5 == 0);
+  CHECK(d.port[31].header == 2);
+  CHECK(d.port[31].bit == 7);
 }
 
 TEST_CASE("studio port resolver: names on the instance's device and the reasons it gives (design §6.3)") {

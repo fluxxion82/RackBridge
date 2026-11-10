@@ -246,7 +246,7 @@ std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>
     if (err.empty()) err = "not an instance state";
     return out;
   }
-  const plugin::Wants w = plugin::wantedPorts(*st, 0);
+  const plugin::Wants w = plugin::wantedPorts(*st, V01PortResolver{}, 0);   // M7: the rig's studio is the migrated one
   for (const auto& [signal, port] : w.ports) out.push_back({signal, portName(port)});
   for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
   return out;
@@ -283,7 +283,7 @@ bool readsInputs(const std::string& payload) {
   const auto st = instanceStateFromJson(payload, err);
   if (!st) return false;
   for (const Route& r : roleRoutes(*st))
-    if (r.on && r.source >= 1 && r.source <= kEs8Inputs) return true;
+    if (r.on && isInputSource(r.source)) return true;
   return false;
 }
 

@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/routes.h"
 #include <algorithm>
 #include <cmath>
@@ -90,8 +91,8 @@ TEST_CASE("routes: normaliseRoute clamps fields and refuses what cannot route") 
   CHECK(f.slewMs == 0.f);
   Route bad = route(0, RouteDest::Mixer, 1);
   CHECK_FALSE(normaliseRoute(bad));            // id 0 is an empty slot
-  bad = route(1, RouteDest::Mixer, 1, 9);
-  CHECK_FALSE(normaliseRoute(bad));            // sources 1..8: four inputs, two LFOs, two envelopes (M5)
+  bad = route(1, RouteDest::Mixer, 1, 29);
+  CHECK_FALSE(normaliseRoute(bad));            // sources 1..28: inputs 1..4, two LFOs, two envelopes (M5), inputs 5..24 (M7)
   bad = route(1, RouteDest::Mixer, 1, 0);
   CHECK_FALSE(normaliseRoute(bad));
   bad = route(1, RouteDest::Mixer, 9);
@@ -123,7 +124,7 @@ TEST_CASE("routes: normaliseBank keeps 8 routes per instance, 4 per Mixer output
   CHECK(b.routes[8].id == 0);    // cleared behind the kept ones
 
   RouteBank m;
-  m.mixerOutputs = 0b0000'0110;   // outs 2 and 3
+  mixWith(m, 0b0000'0110);   // outs 2 and 3
   int n = 0;
   for (int i = 0; i < 6; ++i) m.routes[size_t(n++)] = route(uint16_t(10 + i), RouteDest::Mixer, 2);
   m.routes[size_t(n++)] = route(30, RouteDest::Mixer, 3);
@@ -291,7 +292,7 @@ TEST_CASE("routes: every unit's offset bound and slew span (decision 9)") {
 
 TEST_CASE("routes: normaliseBank reads at most 32 routes, and a negative count as none") {
   RouteBank b;
-  b.mixerOutputs = 0xff;
+  mixWith(b, 0xff);
   for (int i = 0; i < kRouteBankCapacity; ++i) b.routes[size_t(i)] = route(uint16_t(i + 1), RouteDest::Mixer, uint8_t(i / 4 + 1));
   b.count = 40;
   CHECK(normaliseBank(b) == 0);   // there is nothing past the capacity to drop

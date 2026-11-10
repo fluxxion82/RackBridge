@@ -1,5 +1,6 @@
 // M4: the io core's input edge (trims, meters, counters, the trim run's stream) and the route banks' publication.
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include <algorithm>
 #include <atomic>
@@ -21,7 +22,7 @@ InputsSnapshot read(const Rig& r) {
 RouteBank mixer(int o, std::vector<int> sources, float offset = 0.f, uint32_t generation = kGen) {
   RouteBank b;
   b.generation = generation;
-  b.mixerOutputs = uint8_t(1u << (o - 1));
+  mixWith(b, 1u << (o - 1));
   for (int s : sources) {
     Route r;
     r.id = uint16_t(b.count + 1);

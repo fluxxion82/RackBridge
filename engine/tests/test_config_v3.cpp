@@ -296,3 +296,88 @@ TEST_CASE("config v3: a generic interface and an NTX-8CV: volts, the DC flag, st
   CHECK(inputTrimFits(2.6, 0.0, inputPortVolts(removed.studio, "generic.in2")));
   CHECK(findInputTrim(removed, "MOTU-UID", std::string("generic.in2"))->gain == 2.6);
 }
+
+// ---- M7 phase B: the instance state's persisted references (design §5.4) -------------------------------------------
+
+TEST_CASE("instance state v3: a v2 state's numbers read as the migrated modules' names") {
+  std::string err;
+  int fv = 0;
+  const auto s = instanceStateFromJson(R"({"version":2,"role":"mixer",
+    "voice":{"mod":{"env":[{"trigger":"input","input":3},{}]}},
+    "mixer":{"outputs":[2,6],"routes":[{"id":1,"source":"es8.in2","dest":"mixer","index":6},
+                                       {"id":2,"source":"lfo1","dest":"mixer","index":2}]}})", err, &fv);
+  REQUIRE(s.has_value());
+  CHECK(fv == 2);
+  CHECK(s->version == 3);
+  CHECK(s->mixer.outputPorts == std::array<PortRef, 8>{"", "es8.out2", "", "", "", "es8.out6", "", ""});
+  REQUIRE(s->mixer.routes.size() == 2);
+  CHECK(s->mixer.routes[0].index == 6);   // slot n holds es8.out<n>: the v2 index is the slot
+  CHECK(routeInputName(s->mixer.routes[0]) == "es8.in2");
+  CHECK(s->mixer.routes[1].source == uint8_t(RouteSource::Lfo1));
+  CHECK(s->voice.mod.env[0].inputPort.str() == "es8.in3");
+  CHECK(s->voice.mod.env[0].input == 3);
+}
+
+TEST_CASE("instance state v3: names are written with the numbers older readers take, and unresolved names are kept") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  s.clock.clockPort = "es3.out2";                     // a module this studio may not have
+  s.mixer.outputPorts[0] = "es8.out5";
+  s.mixer.outputPorts[2] = "es3-2.out4";
+  Route a;
+  a.id = 1;
+  a.source = uint8_t(RouteSource::In1);
+  a.input = PortName::from("es9.in11");
+  a.dest = RouteDest::Mixer;
+  a.index = 3;                                         // slot 3: es3-2.out4
+  Route b = a;
+  b.id = 2;
+  b.source = uint8_t(RouteSource::Env2);
+  b.input = {};
+  b.index = 1;                                         // slot 1: es8.out5
+  s.mixer.routes = {a, b};
+  s.mixer.mod.env[1].trigger = EnvTrigger::Input;
+  s.mixer.mod.env[1].inputPort = PortName::from("es9.in2");
+  s.mixer.mod.env[1].input = 0;
+  const json j = json::parse(toJson(s));
+  CHECK(j["version"] == 3);
+  CHECK(j["clock"]["clockPort"] == "es3.out2");
+  CHECK(j["mixer"]["outputs"] == json::array({5}));    // v0.1 reads the ES-8 outputs alone
+  CHECK(j["mixer"]["outputPorts"] == json::array({"es8.out5", nullptr, "es3-2.out4"}));
+  const json& r0 = j["mixer"]["routes"][0];
+  CHECK(r0["source"] == "es9.in11");
+  CHECK(r0["slot"] == 3);
+  CHECK(r0["output"] == "es3-2.out4");
+  CHECK(r0["index"] == 0);                             // not an ES-8 output: v0.1 drops the route
+  const json& r1 = j["mixer"]["routes"][1];
+  CHECK(r1["index"] == 5);                             // v0.1: a route on ES-8 out 5, which its outputs claim
+  CHECK(r1["output"] == "es8.out5");
+  CHECK(j["mixer"]["mod"]["env"][1]["inputPort"] == "es9.in2");
+  CHECK_FALSE(j["mixer"]["mod"]["env"][1].contains("input"));
+  std::string err;
+  const auto back = instanceStateFromJson(j.dump(), err);
+  REQUIRE(back.has_value());
+  CHECK(back->clock.clockPort == "es3.out2");
+  CHECK(back->mixer.outputPorts[2] == "es3-2.out4");
+  REQUIRE(back->mixer.routes.size() == 2);
+  CHECK(back->mixer.routes[0].index == 3);
+  CHECK(routeInputName(back->mixer.routes[0]) == "es9.in11");
+  CHECK(back->mixer.routes[1].index == 1);
+  CHECK(back->mixer.mod.env[1].inputPort.str() == "es9.in2");
+  CHECK(back->mixer.mod.env[1].input == 0);
+  // What reads: an unresolved input reads nothing (V01PortResolver knows es8.in1..4 only).
+  CHECK(inputsReadBy(back->mixer.routes, back->mixer.mod, V01PortResolver{}) == 0);
+  Route c = a;
+  c.input = PortName::from("es8.in4");
+  CHECK(inputsReadBy({c}, ModSettings{}, V01PortResolver{}) == 0b1000);
+}
+
+TEST_CASE("instance state v3: a Mixer slot is found by its output's name when the slot key is missing") {
+  std::string err;
+  const auto s = instanceStateFromJson(R"({"role":"mixer","mixer":{"outputPorts":["es3.out1","es3.out1","es8.out2"],
+    "routes":[{"id":1,"source":"lfo1","dest":"mixer","index":0,"output":"es8.out2"}]}})", err);
+  REQUIRE(s.has_value());
+  CHECK(s->mixer.outputPorts[1] == "");               // one output in one slot
+  REQUIRE(s->mixer.routes.size() == 1);
+  CHECK(s->mixer.routes[0].index == 3);
+}

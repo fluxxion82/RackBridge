@@ -6,6 +6,7 @@
 // macros, which may allocate; results are tallied in plain integers and checked afterwards.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
@@ -488,10 +489,10 @@ TEST_CASE("rt alloc: routes (M4) allocate nothing: banks, inputs, fades, the alg
   c.cv[0].out = 3;
   add(c, 1, RouteDest::CvLevel, 1, 4)->amount = 2.f;
   RouteBank& m = (*banks)[2];
-  m.mixerOutputs = 0b11'0000;
+  mixWith(m, 0b11'0000);
   for (uint16_t k = 0; k < 8; ++k) add(m, uint16_t(k + 1), RouteDest::Mixer, uint8_t(5 + k % 2), uint8_t(1 + k % 4));
   RouteBank& x = (*banks)[3];   // bank 3: another Mixer naming out 6, from b == 100 to 130: neither drives it
-  x.mixerOutputs = 0b10'0000;
+  mixWith(x, 0b10'0000);
   add(x, 1, RouteDest::Mixer, 6, 1);
   REQUIRE(normaliseBank(v) == 0);
   REQUIRE(normaliseBank(c) == 0);
@@ -586,7 +587,7 @@ TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO sha
   add(v, 2, RouteDest::VoicePitch, 0, RouteSource::Lfo1);
   add(v, 3, RouteDest::VoiceFine, 2, RouteSource::Env1);
   RouteBank& m = (*banks)[1];
-  m.mixerOutputs = 0b1100'0000;
+  mixWith(m, 0b1100'0000);
   m.mod.lfo[1].shape = LfoShape::SmoothRandom;
   m.mod.env[0].trigger = EnvTrigger::Input;
   m.mod.env[0].input = 2;

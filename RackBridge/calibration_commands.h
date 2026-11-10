@@ -296,8 +296,7 @@ inline const char* roleEditCause(Role from, Role to)
 // `voice` is the calibrated voice (1-based; 0 with no run). The text names what changed: portLost only for that
 // voice's own pitch port (fable round 2: "Voice 1's pitch port changed" would be wrong for voice 2's gate), else
 // voicesChanged.
-inline const char* portEditCause(const std::string& signal, const std::optional<PortId>& from,
-                                 const std::optional<PortId>& to, int voice)
+inline const char* portEditCause(const std::string& signal, const PortRef& from, const PortRef& to, int voice)
 {
   if (!voicePortSignal(signal) || from == to)
     return nullptr;

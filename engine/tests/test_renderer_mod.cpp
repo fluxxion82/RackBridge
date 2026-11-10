@@ -1,5 +1,6 @@
 // M5 generators through the Renderer: golden timelines with synthetic transport, inputs and gates (design §6, §7, §10).
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/renderer.h"
 #include <algorithm>
 #include <cmath>
@@ -28,7 +29,7 @@ Route route(uint16_t id, RouteDest d, uint8_t index, RouteSource source, float a
 // A Mixer bank on ES-8 out 1 with one route from `source`.
 RouteBank mixer(RouteSource source) {
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1, source);
   b.count = 1;
   return b;
@@ -167,7 +168,7 @@ TEST_CASE("generators: Grid fires on the song's quarters; a transport that goes 
   Timeline t;
   RouteBank b = mixer(RouteSource::Env1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo1);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.env[0].trigger = EnvTrigger::Grid;
   b.mod.env[0].attackMs = 1.f;    // 48 frames
@@ -322,7 +323,7 @@ TEST_CASE("generators: a single-voice route takes that voice's copy; a Gate enve
   b.count = 1;
   REQUIRE(normaliseBank(b) == 0);
   RouteBank m = mixer(RouteSource::Env1);   // a Mixer (no voices) whose Env 1 is a Gate envelope (hand-edited state)
-  m.mixerOutputs = 0b100;
+  mixWith(m, 0b100);
   m.routes[0].index = 3;
   m.mod.env[0].trigger = EnvTrigger::Gate;
   REQUIRE(normaliseBank(m) == 0);
@@ -908,7 +909,7 @@ TEST_CASE("generators: a recall (resetState) keeps the transport anchor: a synce
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.lfo[0].shape = LfoShape::SawUp;
   b.mod.lfo[0].rateMode = LfoRateMode::Sync;   // a quarter: 24000 frames at 120 BPM
@@ -934,7 +935,7 @@ TEST_CASE("generators: a Transport before the instance's first bank is not kept;
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.lfo[0].shape = LfoShape::SawUp;
   b.mod.lfo[0].rateMode = LfoRateMode::Sync;

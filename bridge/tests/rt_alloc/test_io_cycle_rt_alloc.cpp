@@ -5,6 +5,7 @@
 // counted; nothing in the region uses doctest's assertion macros (they may allocate).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "../io_core_fixture.h"
 #include "../io_cycle_fixture.h"
 #include "rackbridge/bridge/block_assembler.h"
@@ -287,7 +288,7 @@ TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks (M4) al
   const uint32_t a = r.io->allocate(), b = r.io->allocate();
   RouteBank mix;
   mix.generation = kGen;
-  mix.mixerOutputs = 0b11;
+  mixWith(mix, 0b11);
   RouteBank cvBank;
   cvBank.generation = kGen;
   cvBank.cv[0].out = 4;

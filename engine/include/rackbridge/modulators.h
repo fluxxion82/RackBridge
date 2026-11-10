@@ -10,6 +10,8 @@
 #include <cstdint>
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/nonblocking.h"
+#include "rackbridge/port_name.h"
+#include "rackbridge/studio_limits.h"
 
 namespace rackbridge {
 
@@ -60,7 +62,9 @@ struct EnvSettings {
   float releaseMs{300.f};
   float sustainPct{70.f};                   // 0..100 % of 10 V; Gate and Input only
   float curve{0.f};                         // -1 log .. 0 linear .. +1 exp
-  uint8_t input{1};                         // Input: ES-8 in 1..4
+  uint8_t input{1};                         // Input: ES-8 in 1..4. M7: in a bank, the device-local input 1..24 main resolved
+                                            // inputPort to (0: unresolved, reads low); in the state, es8.in<n>'s n, else 0
+  PortName inputPort{};                     // M7: Input: the input port's name, the persisted identity (design §5.4)
   float thresholdV{1.f};                    // Input: -kEnvMaxThresholdV..+kEnvMaxThresholdV, kEnvHysteresisV below to fall
   NoteDivision division{};                  // Grid
   bool resetOnTransport{false};             // Loop: the attack restarts (from the current level) at the sample Live starts
@@ -73,7 +77,7 @@ struct ModSettings {
 };
 
 // Main. Each field clamped to its range; a non-finite number, or an enum byte outside its values, reads its default.
-// phaseDeg is clamped to 0..360 (360 and 0 are the same phase), input to 1..4 (outside: 1).
+// phaseDeg is clamped to 0..360 (360 and 0 are the same phase), input to 0..24 (outside: 1; M7: 0 = unresolved).
 void normaliseLfo(LfoSettings& l) noexcept RB_NONBLOCKING;
 void normaliseEnv(EnvSettings& e) noexcept RB_NONBLOCKING;
 void normaliseMod(ModSettings& m) noexcept RB_NONBLOCKING;

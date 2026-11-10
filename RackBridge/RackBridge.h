@@ -104,7 +104,7 @@ private:
   std::string HandleCommand(const std::string& json);
   // Under mStateMutex: the mState field a setPort signal id names (clock, run, reset, pitch1-4, gate1-4, velocity,
   // mod, cv1-8), whatever the active role; nullptr for any other id.
-  std::optional<rackbridge::PortId>* PortSlot(const std::string& signal);
+  rackbridge::PortRef* PortSlot(const std::string& signal);   // M7: the state's name for that signal
   void OnMain(std::function<void()> fn);         // runs fn on the main thread; dropped once the plug-in is gone
   // Main: the table's sidecar, read once and cached in mSidecars (cleared wherever mTables is); nullptr for an
   // imported table, a missing one or one whose sidecar does not parse.
@@ -221,7 +221,9 @@ private:
   // M4: the input trim run's reference output (1..8, signal "reference"), 0 when none: set by TakeTrim, cleared by EndTrim.
   // Under mStateMutex like the test level (WantedPorts reads both).
   int mTrimRef{0};
-  rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, mTestOut, mTrimRef); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
+  rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, Ports(), mTestOut, mTrimRef); }
+  // M7: how this instance resolves the state's port names on the current studio (main thread).
+  const rackbridge::PortResolver& Ports() const;   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it
   // main (OnIdle): the armed test level as a raw SetCv on the control ring, once the claimed test port is the armed
@@ -381,7 +383,7 @@ private:
   bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry
   bool mInputsRequested{false};                      // requestInputs (Retry, Turn on): wanted until the latch is on
   uint64_t mInputsSession{0};                        // advanced by every request, Retry and the destructor
-  uint8_t mReadersMask{0};                           // what this instance last told sharedInputReaders()
+  uint32_t mReadersMask{0};                           // what this instance last told sharedInputReaders()
   std::string mReadersLabel;
   rackbridge::bridge::InputsSnapshot mInputsSnap{};  // PollInputs' last readInputs
   rackbridge::plugin::routes::ClipHold mClips;

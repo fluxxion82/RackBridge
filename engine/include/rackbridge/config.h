@@ -100,7 +100,36 @@ bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);
 
 enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2, Mixer = 3 };
 
-struct ClockSettings { std::optional<PortId> clockPort, runPort, resetPort; };
+// M7 (design §5.4, §6.1, §6.3): a port the instance state names, by its persisted name ("es8.out3"); "" = none. Names
+// are kept whether or not the current studio has the port (an unresolved name stays, is not claimed and is shown red);
+// main resolves them through a PortResolver.
+using PortRef = std::string;
+// A name the state may hold for an output ("<module>.out<n>", "<module>.gate<n>") or an input ("<module>.in<n>").
+bool isOutputPortName(const std::string& name);
+bool isInputPortName(const std::string& name);
+
+// M7: how main resolves the state's names for one instance on the current studio (wants, the route bank, the inputs
+// a route reads). Main thread; phase B's first implementation is V01PortResolver, then the studio table's.
+class PortResolver {
+public:
+  virtual ~PortResolver() = default;
+  // The claimable output port `name` resolves to on the instance's device; nullopt (and `why`: "not in this studio",
+  // "on ES-9; this instance plays on ES-8", design §6.3) otherwise.
+  virtual std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const = 0;
+  // The device-local input index (0-based) `name` resolves to on the instance's device, or -1.
+  virtual int input(const std::string& name) const = 0;
+  // The port carries any level (a level or Cv12 output); false for a gate bit (0 or 5 V only).
+  virtual bool carriesLevels(PortId p) const = 0;
+};
+// v0.1's fixed ports: parsePort(), and es8.in1..4 as inputs 0..3.
+class V01PortResolver final : public PortResolver {
+public:
+  std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const override;
+  int input(const std::string& name) const override;
+  bool carriesLevels(PortId p) const override;
+};
+
+struct ClockSettings { PortRef clockPort, runPort, resetPort; };
 
 // M6 (owner decision 7, review A7): a role's generators as a new instance has them, and what a missing key reads. Every
 // role: LFO 1 a 1 Hz sine, LFO 2 a 0.25 Hz triangle. Voice: Env 1 follows the voices' gates (A 10, D 300, S 70 %,
@@ -127,9 +156,9 @@ inline ModSettings defaultModSettings(Role r) {
 }
 
 struct VoiceSlot {
-  std::optional<PortId> pitchPort, gatePort;
+  PortRef pitchPort, gatePort;
   std::string table;   // a calibration library name; "" = Linear 1 V/oct
-  std::optional<PortId> auxPort;   // M5 (design §1): the voice's Aux output ("aux<n>", an ES-8 out), the VoiceAux destination
+  PortRef auxPort;     // M5 (design §1): the voice's Aux output ("aux<n>", a level output), the VoiceAux destination
 };
 struct VoiceSettings {
   static constexpr int kMaxVoices = 4;
@@ -137,15 +166,15 @@ struct VoiceSettings {
   VoiceMode mode{VoiceMode::Mono};
   bool legato{false};
   std::array<VoiceSlot, kMaxVoices> slots{};
-  std::optional<PortId> velocityPort;
+  PortRef velocityPort;
   VelocityRange velocityRange{VelocityRange::V5};
-  std::optional<PortId> modPort;
+  PortRef modPort;
   ModSource modSource{ModSource::ModWheel};
   std::vector<Route> routes;         // M4: VoicePitch and VoiceFine routes (M5: and VoiceAux), at most kMaxRoutesPerInstance (normaliseRoutes)
   ModSettings mod{defaultModSettings(Role::Voice)};   // M5: the instance's LFOs and envelopes (design §7); M6: the role's defaults
 };
 struct CvSlot {
-  std::optional<PortId> port;
+  PortRef port;
   CvRangeMode range{CvRangeMode::Zero5};
   double slewMs{5.0};                // 0 = step; bounded to [0, CvSettings::kMaxSlewMs]
 };
@@ -158,10 +187,11 @@ struct CvSettings {
 };
 // M4: the Mixer role (design §1, §3). Each claimed ES-8 output (signal "mix<n>", role "mixer") carries the sum of its
 // routes: scale x sum / 10 + offset, clamped. It sends nothing on the render ring; the renderer writes its outputs from
-// the instance's route bank alone.
+// the instance's route bank alone. M7 (design §5.4, §11.2): up to eight outputs, each any level port, in slots 1..8: a
+// Mixer route's index is its slot. A v0.1 state's outputs n (ES-8 out n) land in slot n, so its routes keep their index.
 struct MixerSettings {
-  static constexpr int kOutputs = 8;
-  std::array<bool, kOutputs> outputs{};   // ES-8 out i+1 is claimed
+  static constexpr int kOutputs = kMixerOutputs;
+  std::array<PortRef, kOutputs> outputPorts{};   // slot i+1's output port, "" = no output there
   std::vector<Route> routes;              // Mixer routes, at most kMaxRoutesPerMixerOutput per output (normaliseRoutes)
   ModSettings mod{defaultModSettings(Role::Mixer)};   // M5; M6: the role's defaults
 };
@@ -169,7 +199,7 @@ struct MixerSettings {
 // Per-instance state, stored in the host's plug-in state chunk next to the host parameters. Every role's settings
 // persist, so switching roles and back restores them.
 struct InstanceState {
-  int version{2};
+  int version{3};   // M7: 3 (names for the Mixer's outputs, its routes' outputs and the envelopes' inputs; older readers read the numbers)
   Role role{Role::Clock};
   std::string label;
   ClockSettings clock;
@@ -193,15 +223,21 @@ std::vector<Route>* mutableRoleRoutes(InstanceState& s);   // nullptr for Clock
 // M5: the active role's generators (Voice, CV, Mixer); defaults for Clock, nullptr from the mutable one.
 const ModSettings& roleMod(const InstanceState& s);
 ModSettings* mutableRoleMod(InstanceState& s);
-// M5: the ES-8 inputs a list of routes reads, bit i = input i+1 (design §5: an Input envelope reads its input like a
-// route and turns the input path on as an input route does): every route that is on and names an input, and every route
-// that is on and names an envelope whose trigger is Input (that envelope's input).
-uint8_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod);
+// M7: the input port a route reads ("" for a generator route): its name, or for a route made without one (a test, an
+// M6 caller) with source 1..4, "es8.in<source>". And an envelope's: inputPort, else es8.in<input> for input 1..4.
+std::string routeInputName(const Route& r);
+std::string envInputName(const EnvSettings& e);
+// M5: the inputs a list of routes reads, bit i = device-local input i (design §5: an Input envelope reads its input like
+// a route and turns the input path on as an input route does): every route that is on and names an input, and every route
+// that is on and names an envelope whose trigger is Input (that envelope's input). M7: resolved through `ports`; an
+// unresolved name reads nothing.
+uint32_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod, const PortResolver& ports);
 // M5: field by field (the structs have padding: never memcmp them). The plug-in's sameBank() compares a bank's generators
 // with it, so an edit republishes the bank.
 bool sameModSettings(const ModSettings& a, const ModSettings& b);
 // Stable names in the state and the snapshot: "es8.in1".."es8.in4" and (M5) "lfo1", "lfo2", "env1", "env2" for the
-// RouteSource values 1..8 ("" for any other value; 0 from any other name); "pitch", "fine", "cvLevel", "mixer", "aux"
+// RouteSource values 1..8 ("" for any other value; 0 from any other name; M7: an input route's state name is
+// routeInputName(), these numbers are the editor's wire); "pitch", "fine", "cvLevel", "mixer", "aux"
 // (M5); "calibrated", "raw". An M4 build drops a route with an M5 name on load (design §7, accepted).
 std::string routeSourceName(int source);
 int routeSourceFromName(const std::string& name);

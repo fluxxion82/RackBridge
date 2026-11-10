@@ -115,17 +115,44 @@ void readEnum(const json& j, const char* key, std::optional<E> (*fromName)(const
 
 std::string dumpSafe(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
-json portJson(const std::optional<PortId>& p) { return p ? json(portName(*p)) : json(nullptr); }
+json portJson(const PortRef& p) { return p.empty() ? json(nullptr) : json(p); }
 
-// Missing key: keep the default. Explicit null or an unknown name: no port.
-std::optional<PortId> portFrom(const json& j, const char* key, std::optional<PortId> def) {
+// Missing key: keep the default. Explicit null, or a string that is not an output port's name: no port. M7: a name of a
+// port this studio does not have is kept (design §5.4: unresolved references are kept).
+PortRef portFrom(const json& j, const char* key, const PortRef& def) {
   auto it = j.find(key);
   if (it == j.end()) return def;
-  if (!it->is_string()) return std::nullopt;
-  return parsePort(it->get<std::string>());
+  if (!it->is_string() || !isOutputPortName(it->get<std::string>())) return {};
+  return it->get<std::string>();
 }
 
 }  // namespace
+
+bool isOutputPortName(const std::string& name) {
+  std::string module, word;
+  int jack = 0;
+  return splitPortName(name, module, word, jack) && word != "in";
+}
+
+bool isInputPortName(const std::string& name) {
+  std::string module, word;
+  int jack = 0;
+  return splitPortName(name, module, word, jack) && word == "in";
+}
+
+std::optional<PortId> V01PortResolver::output(const std::string& name, std::string* why) const {
+  const std::optional<PortId> p = parsePort(name);
+  if (!p && why) *why = "not in this studio";
+  return p;
+}
+
+int V01PortResolver::input(const std::string& name) const {
+  std::string module, word;
+  int jack = 0;
+  return splitPortName(name, module, word, jack) && module == "es8" && word == "in" && jack >= 1 && jack <= kEs8Inputs ? jack - 1 : -1;
+}
+
+bool V01PortResolver::carriesLevels(PortId p) const { return p.kind == PortKind::Es8Out; }
 
 LegacyKeys StudioConfig::legacyKeys() const {
   LegacyKeys k;
@@ -159,12 +186,6 @@ int es8Input(const std::string& port) {
   std::string module, word;
   int jack = 0;
   return splitPortName(port, module, word, jack) && module == "es8" && word == "in" && jack >= 1 && jack <= 4 ? jack : 0;
-}
-
-bool isInputPortName(const std::string& port) {
-  std::string module, word;
-  int jack = 0;
-  return splitPortName(port, module, word, jack) && word == "in";
 }
 
 // M7: inputPort from input when it is empty, input from an es8 inputPort (0 for any other port).
@@ -599,6 +620,7 @@ int normaliseRoutes(Role r, std::vector<Route>& routes) {
   int perOutput[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   for (Route x : routes) {
     if (!normaliseRoute(x) || !routeDestAllowed(r, x.dest)) continue;
+    if (isInputSource(x.source) && routeInputName(x).empty()) continue;   // M7: an input route with no input to name
     if (std::any_of(kept.begin(), kept.end(), [&](const Route& k) { return k.id == x.id; })) continue;
     if (x.dest == RouteDest::Mixer) {
       if (perOutput[x.index - 1] >= kMaxRoutesPerMixerOutput) continue;
@@ -674,16 +696,28 @@ ModSettings* mutableRoleMod(InstanceState& s) {
   return nullptr;
 }
 
-uint8_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod) {
-  uint8_t mask = 0;
+std::string routeInputName(const Route& r) {
+  if (!isInputSource(r.source)) return {};
+  if (!r.input.empty()) return r.input.str();
+  return r.source <= kEs8Inputs ? "es8.in" + std::to_string(int(r.source)) : std::string();
+}
+
+std::string envInputName(const EnvSettings& e) {
+  if (!e.inputPort.empty()) return e.inputPort.str();
+  return e.input >= 1 && e.input <= kEs8Inputs ? "es8.in" + std::to_string(int(e.input)) : std::string();
+}
+
+uint32_t inputsReadBy(const std::vector<Route>& routes, const ModSettings& mod, const PortResolver& ports) {
+  uint32_t mask = 0;
+  const auto add = [&](const std::string& name) {
+    const int i = name.empty() ? -1 : ports.input(name);
+    if (i >= 0 && i < kRouteInputs) mask |= 1u << i;
+  };
   for (const Route& r : routes) {
     if (!r.on) continue;
-    if (isInputSource(r.source)) mask = uint8_t(mask | (1u << (r.source - 1)));
+    if (isInputSource(r.source)) add(routeInputName(r));
     const int n = envOfSource(r.source);
-    if (n >= 0 && mod.env[size_t(n)].trigger == EnvTrigger::Input) {
-      const int in = mod.env[size_t(n)].input;
-      if (in >= 1 && in <= kEs8Inputs) mask = uint8_t(mask | (1u << (in - 1)));
-    }
+    if (n >= 0 && mod.env[size_t(n)].trigger == EnvTrigger::Input) add(envInputName(mod.env[size_t(n)]));
   }
   return mask;
 }
@@ -700,7 +734,8 @@ bool sameModSettings(const ModSettings& a, const ModSettings& b) {
   for (size_t i = 0; i < a.env.size(); ++i) {
     const EnvSettings &x = a.env[i], &y = b.env[i];
     if (x.trigger != y.trigger || x.attackMs != y.attackMs || x.decayMs != y.decayMs || x.releaseMs != y.releaseMs ||
-        x.sustainPct != y.sustainPct || x.curve != y.curve || x.input != y.input || x.thresholdV != y.thresholdV ||
+        x.sustainPct != y.sustainPct || x.curve != y.curve || x.input != y.input || envInputName(x) != envInputName(y) ||
+        x.thresholdV != y.thresholdV ||
         !sameDiv(x.division, y.division) || x.resetOnTransport != y.resetOnTransport)
       return false;
   }
@@ -708,7 +743,7 @@ bool sameModSettings(const ModSettings& a, const ModSettings& b) {
 }
 
 std::string routeSourceName(int source) {
-  if (isInputSource(uint8_t(source))) return "es8.in" + std::to_string(source);
+  if (source >= 1 && source <= kEs8Inputs) return "es8.in" + std::to_string(source);
   switch (RouteSource(source)) {
     case RouteSource::Lfo1: return "lfo1";
     case RouteSource::Lfo2: return "lfo2";
@@ -719,7 +754,7 @@ std::string routeSourceName(int source) {
   return "";
 }
 int routeSourceFromName(const std::string& n) {
-  for (int i = 1; i <= kRouteSources; ++i)
+  for (int i = 1; i <= int(RouteSource::Env2); ++i)   // M7: the named values; inputs 5..24 are named by their ports
     if (n == routeSourceName(i)) return i;
   return 0;
 }
@@ -751,12 +786,23 @@ std::optional<PitchMode> pitchModeFromName(const std::string& n) {
 
 namespace {
 
-json routeJson(const Route& r) {
+// M7 (design §5.4): an input route writes its input port's name as "source"; a Mixer route its slot ("slot"), its
+// output's name ("output") and, for v0.1 readers, "index" as the ES-8 output number when that output is es8.out<n> (0
+// otherwise, which v0.1 drops).
+json routeJson(const Route& r, const MixerSettings* mixer) {
   json o;
   o["id"] = r.id;
-  o["source"] = routeSourceName(r.source);
+  o["source"] = isInputSource(r.source) ? routeInputName(r) : routeSourceName(r.source);
   o["dest"] = routeDestName(r.dest);
   o["index"] = r.index;
+  if (r.dest == RouteDest::Mixer && mixer) {
+    const PortRef& out = mixer->outputPorts[size_t(r.index - 1)];
+    std::string module, word;
+    int jack = 0;
+    o["index"] = splitPortName(out, module, word, jack) && module == "es8" && word == "out" && jack >= 1 && jack <= 8 ? jack : 0;
+    o["slot"] = r.index;
+    o["output"] = out;
+  }
   o["mode"] = pitchModeName(r.mode);
   o["quantize"] = r.quantize;
   o["on"] = r.on;
@@ -766,16 +812,18 @@ json routeJson(const Route& r) {
   return o;
 }
 
-json routesJson(Role role, std::vector<Route> routes) {
+json routesJson(Role role, std::vector<Route> routes, const MixerSettings* mixer = nullptr) {
   normaliseRoutes(role, routes);   // what a reader would drop is never written
   json a = json::array();
-  for (const Route& r : routes) a.push_back(routeJson(r));
+  for (const Route& r : routes) a.push_back(routeJson(r, mixer));
   return a;
 }
 
 // One route: the identity (id 1..65535, source, destination, index) must be there and valid, or the route is skipped;
-// the other fields fall back to their defaults one by one. normaliseRoutes() then applies the role's rules.
-std::optional<Route> routeFrom(const json& o) {
+// the other fields fall back to their defaults one by one. normaliseRoutes() then applies the role's rules. M7: a source
+// that names an input port keeps the name, resolved or not; a Mixer route takes its "slot", else the slot holding its
+// "output", else its "index" (a v0.1 state: slot n holds es8.out<n>).
+std::optional<Route> routeFrom(const json& o, const MixerSettings* mixer) {
   if (!o.is_object()) return std::nullopt;
   Route r;
   int id = 0, index = -1;
@@ -786,7 +834,20 @@ std::optional<Route> routeFrom(const json& o) {
   readString(o, "dest", dest, false);
   const std::optional<RouteDest> d = routeDestFromName(dest);
   r.source = uint8_t(routeSourceFromName(source));
-  if (id == 0 || index < 0 || r.source == 0 || !d) return std::nullopt;
+  if (isInputSource(r.source) || (r.source == 0 && isInputPortName(source))) {
+    r.source = uint8_t(RouteSource::In1);   // "an input": buildBank resolves the name to the device's index
+    r.input = PortName::from(source);
+  }
+  if (d == RouteDest::Mixer && mixer) {
+    int slot = 0;
+    readInt(o, "slot", 1, MixerSettings::kOutputs, slot);
+    std::string output;
+    readString(o, "output", output, false);
+    for (int k = 0; slot == 0 && !output.empty() && k < MixerSettings::kOutputs; ++k)
+      if (mixer->outputPorts[size_t(k)] == output) slot = k + 1;
+    if (slot != 0) index = slot;
+  }
+  if (id == 0 || index < 0 || r.source == 0 || !d || (isInputSource(r.source) && r.input.empty())) return std::nullopt;
   r.id = uint16_t(id);
   r.index = uint8_t(index);
   r.dest = *d;
@@ -835,7 +896,12 @@ json envJson(const EnvSettings& e) {
   o["releaseMs"] = double(e.releaseMs);
   o["sustain"] = double(e.sustainPct);
   o["curve"] = double(e.curve);
-  o["input"] = e.input;
+  // M7: the input's name; the number too while it is es8.in1..4 (an older reader keeps its default, input 1, otherwise).
+  const std::string in = envInputName(e);
+  std::string module, word;
+  int jack = 0;
+  if (splitPortName(in, module, word, jack) && module == "es8" && jack >= 1 && jack <= kEs8Inputs) o["input"] = jack;
+  o["inputPort"] = in;
   o["thresholdV"] = double(e.thresholdV);
   o["division"] = divisionBaseName(e.division.base);
   o["divisionKind"] = divisionKindName(e.division.kind);
@@ -892,6 +958,16 @@ ModSettings modFrom(const json& parent, ModSettings m) {
       int input = e.input;
       readInt(o, "input", 1, kEs8Inputs, input);
       e.input = uint8_t(input);
+      e.inputPort = PortName::from("es8.in" + std::to_string(input));   // M7: a v2 state's number is es8.in<n>
+      std::string port;
+      readString(o, "inputPort", port, false);
+      if (isInputPortName(port)) {
+        e.inputPort = PortName::from(port);
+        std::string module, word;
+        int jack = 0;
+        splitPortName(port, module, word, jack);
+        e.input = uint8_t(module == "es8" && jack >= 1 && jack <= kEs8Inputs ? jack : 0);
+      }
       readFloat(o, "thresholdV", -kEnvMaxThresholdV, kEnvMaxThresholdV, e.thresholdV);
       readDivision(o, e.division);
       readBool(o, "resetOnTransport", e.resetOnTransport);
@@ -900,12 +976,12 @@ ModSettings modFrom(const json& parent, ModSettings m) {
   return m;
 }
 
-std::vector<Route> routesFrom(const json& parent, Role role) {
+std::vector<Route> routesFrom(const json& parent, Role role, const MixerSettings* mixer = nullptr) {
   std::vector<Route> routes;
   auto it = parent.find("routes");
   if (it == parent.end() || !it->is_array()) return routes;
   for (const json& o : *it)
-    if (const std::optional<Route> r = routeFrom(o)) routes.push_back(*r);
+    if (const std::optional<Route> r = routeFrom(o, mixer)) routes.push_back(*r);
   normaliseRoutes(role, routes);
   return routes;
 }
@@ -1029,12 +1105,26 @@ std::string toJson(const InstanceState& s) {
   v["mod"] = modJson(s.voice.mod);   // M5: additive keys, the version stays 2 (design §7)
   cv["mod"] = modJson(s.cv.mod);
 
-  json mixOuts = json::array();
+  // M7 (design §5.4): the slots' names ("outputPorts", null for an empty slot, trailing ones left out) and, for v0.1
+  // readers, "outputs" as the ES-8 output numbers of the slots that hold es8.out<n>.
+  json mixOuts = json::array(), mixPorts = json::array();
+  int lastSlot = -1;
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
-    if (s.mixer.outputs[size_t(i)]) mixOuts.push_back(i + 1);
+    if (!s.mixer.outputPorts[size_t(i)].empty()) lastSlot = i;
+  std::vector<int> jacks;
+  for (int i = 0; i <= lastSlot; ++i) {
+    const PortRef& p = s.mixer.outputPorts[size_t(i)];
+    mixPorts.push_back(portJson(p));
+    std::string module, word;
+    int jack = 0;
+    if (splitPortName(p, module, word, jack) && module == "es8" && word == "out" && jack >= 1 && jack <= 8) jacks.push_back(jack);
+  }
+  std::sort(jacks.begin(), jacks.end());
+  for (int j : jacks) mixOuts.push_back(j);
   json mixer;
   mixer["outputs"] = mixOuts;
-  mixer["routes"] = routesJson(Role::Mixer, mixerRoutes);
+  mixer["outputPorts"] = mixPorts;
+  mixer["routes"] = routesJson(Role::Mixer, mixerRoutes, &s.mixer);
   mixer["mod"] = modJson(s.mixer.mod);
 
   json j;
@@ -1054,6 +1144,7 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
     if (!j.is_object()) { error = "root is not a JSON object"; return std::nullopt; }
     InstanceState s;
     readVersion(j, s.version, fileVersion);
+    s.version = std::max(s.version, 3);   // M7: the next save writes the names (and the numbers older readers take)
     readEnum(j, "role", roleFromName, s.role);
     readString(j, "label", s.label, true);
     if (j.contains("clock") && j["clock"].is_object()) {
@@ -1099,12 +1190,21 @@ std::optional<InstanceState> instanceStateFromJson(const std::string& text, std:
     }
     if (j.contains("mixer") && j["mixer"].is_object()) {
       const json& m = j["mixer"];
-      if (auto it = m.find("outputs"); it != m.end() && it->is_array())
-        for (const json& o : *it) {
+      if (auto it = m.find("outputPorts"); it != m.end() && it->is_array()) {   // M7: the slots by name
+        for (size_t i = 0; i < size_t(MixerSettings::kOutputs) && i < it->size(); ++i)
+          if ((*it)[i].is_string() && isOutputPortName((*it)[i].get<std::string>())) {
+            const std::string p = (*it)[i].get<std::string>();
+            bool dup = false;   // one output in one slot: a repeat stays empty
+            for (const PortRef& q : s.mixer.outputPorts) dup = dup || q == p;
+            if (!dup) s.mixer.outputPorts[i] = p;
+          }
+      } else if (auto o2 = m.find("outputs"); o2 != m.end() && o2->is_array()) {   // a v2 state: ES-8 out n in slot n
+        for (const json& o : *o2) {
           int n = 0;
-          if (intInRange(o, 1, MixerSettings::kOutputs, n)) s.mixer.outputs[size_t(n - 1)] = true;
+          if (intInRange(o, 1, MixerSettings::kOutputs, n)) s.mixer.outputPorts[size_t(n - 1)] = "es8.out" + std::to_string(n);
         }
-      s.mixer.routes = routesFrom(m, Role::Mixer);
+      }
+      s.mixer.routes = routesFrom(m, Role::Mixer, &s.mixer);
       s.mixer.mod = modFrom(m, defaultModSettings(Role::Mixer));
     }
     dropCrossRoleDuplicateIds(s.role, s.voice.routes, s.cv.routes, s.mixer.routes);

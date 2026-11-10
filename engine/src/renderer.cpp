@@ -613,7 +613,7 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
     for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].out, k, Bind::Pitch, v, conflicts);
     for (int v = 0; v < kRouteVoices; ++v) tryBind(b.voice[size_t(v)].aux, k, Bind::Aux, v, conflicts);
     for (int c = 0; c < kRouteCvSlots; ++c) tryBind(b.cv[size_t(c)].out, k, Bind::Cv, c, conflicts);
-    for (int o = 0; o < 8; ++o) if (b.mixerOutputs & (1u << o)) tryBind(o, k, Bind::Mixer, 0, conflicts);
+    for (int o = 0; o < kMixerOutputs; ++o) tryBind(b.mixerOutput[size_t(o)], k, Bind::Mixer, o, conflicts);   // M7: slot o
   }
   for (int o = 0; o < 8; ++o) {
     const Binding& b = bindings_[size_t(o)];
@@ -651,8 +651,8 @@ void Renderer::bindRoutes() noexcept RB_NONBLOCKING {
         case RouteDest::CvLevel:
           if (r.index >= 1 && r.index <= kRouteCvSlots) reach(b.cv[size_t(r.index - 1)].out, Bind::Cv, r.index - 1);
           break;
-        case RouteDest::Mixer:
-          if (r.index >= 1 && r.index <= 8) reach(r.index - 1, Bind::Mixer, 0);
+        case RouteDest::Mixer:   // M7: the route's slot, on the output the bank holds there
+          if (r.index >= 1 && r.index <= kMixerOutputs) reach(b.mixerOutput[size_t(r.index - 1)], Bind::Mixer, r.index - 1);
           break;
         case RouteDest::VoiceAux:
           if (r.index == 0) {
@@ -739,10 +739,10 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
       bool valid = false, inputHeld = false;
       double sample = 0.0;
       if (isInputSource(r.source)) {
-        const int src = r.source - 1;
-        valid = (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
+        const int src = inputOfSource(r.source);   // M7: the device-local input
+        valid = src < kEs8Inputs && (in.valid & (1u << src)) && in.volts[size_t(src)] != nullptr;
         sample = valid ? double(in.volts[size_t(src)][f]) : 0.0;
-        inputHeld = (in.held & (1u << src)) != 0;
+        inputHeld = src < kEs8Inputs && (in.held & (1u << src)) != 0;
       } else if (const int l = lfoOfSource(r.source); l >= 0) {   // M5: a generator is always delivered
         valid = true;
         sample = e.lfoVolts[size_t(l)];

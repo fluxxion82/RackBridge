@@ -7,6 +7,7 @@
 // case detaches what it attaches and restores the config it changes, and the order in the file is the order
 // doctest runs them (the first case is the one that sees the bridge fresh).
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/bridge/input_trimmer.h"
 #include <dlfcn.h>
@@ -484,7 +485,7 @@ TEST_CASE("M4: route banks, meters and clips through the bridge without a device
   REQUIRE(m != 0);
   RouteBank bank;
   bank.generation = 1;
-  bank.mixerOutputs = 0b100;
+  mixWith(bank, 0b100);
   CHECK(b.publishRoutes(m, bank) == RoutePublish::Stale);   // stopped: generation 0, nothing pushed
   CHECK(b.publishRoutes(0, bank) == RoutePublish::NotLive);
   InputsSnapshot meters;
@@ -565,7 +566,7 @@ template <typename F> uint64_t cycleUntil(Bridge& b, int frames, F done, int max
 RouteBank mixerBank(uint32_t generation) {
   RouteBank bank;
   bank.generation = generation;
-  bank.mixerOutputs = 0b1;
+  mixWith(bank, 0b1);
   bank.routes[0].id = 1;
   bank.routes[0].source = 1;
   bank.routes[0].dest = RouteDest::Mixer;

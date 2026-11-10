@@ -1,5 +1,6 @@
 // M4 routes through the Renderer: golden timelines driven by synthetic ES-8 input buffers (design §3, §5, §10).
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/es5.h"
 #include "rackbridge/renderer.h"
 #include <algorithm>
@@ -117,7 +118,7 @@ TEST_CASE("routes timeline: a Mixer sums two inputs through its output trim, fad
   t.in[0] = [](int64_t) { return 2.0; };
   t.in[1] = [](int64_t) { return -4.0; };
   RouteBank b;
-  b.mixerOutputs = 0b100;   // ES-8 out 3
+  mixWith(b, 0b100);   // ES-8 out 3
   b.routes[0] = route(1, RouteDest::Mixer, 3, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 3, 2, 0.5f, 1.f);   // -4 V x 0.5 + 1 V
   b.count = 2;
@@ -139,7 +140,7 @@ TEST_CASE("routes timeline: an input lost for a cycle fades its routes out over 
   Timeline t;
   t.in[0] = [](int64_t) { return 5.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.count = 1;
   t.r->setRoutes(5, &b);
@@ -401,7 +402,7 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   t.in[0] = [](int64_t) { return 2.0; };
   RouteBank b;
   b.revision = 3;
-  b.mixerOutputs = 0b11;                             // outs 1 and 2
+  mixWith(b, 0b11);                             // outs 1 and 2
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 2);
   b.count = 2;
@@ -433,7 +434,7 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   Timeline u;
   u.in[0] = [](int64_t) { return 1.0; };
   RouteBank a, c;
-  a.mixerOutputs = c.mixerOutputs = 0b1000;
+  mixWith(a, 0b1000); mixWith(c, 0b1000);
   a.routes[0] = c.routes[0] = route(1, RouteDest::Mixer, 4);
   a.count = c.count = 1;
   u.r->setRoutes(7, &a);
@@ -450,7 +451,7 @@ TEST_CASE("routes timeline: suspension, a route switched off and a trim run's he
   t.in[0] = [](int64_t) { return 1.0; };
   t.in[1] = [](int64_t) { return 2.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 1, 2);
   b.count = 2;
@@ -479,7 +480,7 @@ TEST_CASE("routes timeline: a route keeps its state across banks by its key; a c
   Timeline t;
   t.in[0] = [](int64_t s) { return s < 1024 ? 0.0 : 10.0; };
   RouteBank b;
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[0].slewMs = 1000.f;                       // 10 V in a second: 480 frames per 0.1 V
   b.count = 1;
@@ -507,7 +508,7 @@ TEST_CASE("routes timeline: an amount or offset edit ramps over 10 ms instead of
   Timeline t;
   t.in[0] = [](int64_t) { return 5.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);   // 5 V x 1: out 1 at 0.5 (full scale 10 V)
   b.count = 1;
   REQUIRE(normaliseBank(b) == 0);
@@ -536,7 +537,7 @@ TEST_CASE("routes timeline: ES-8 out 7 carrying the ES-5 word never binds; dropI
   Timeline t(true);
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
-  b.mixerOutputs = 0b0100'0001;                      // outs 1 and 7
+  mixWith(b, 0b0100'0001);                      // outs 1 and 7
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 7);
   b.count = 2;
@@ -647,7 +648,7 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
   RouteBank b;
   b.voices = 1;
   b.voice[0].out = 0;
-  b.mixerOutputs = 0b10;
+  mixWith(b, 0b10);
   b.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);
   b.routes[0].quantize = true;
   b.routes[1] = route(2, RouteDest::Mixer, 2, 2);
@@ -675,7 +676,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
   b.revision = 3;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.count = 1;
   for (Timeline* x : {&t, &ref}) x->r->applyNow(lease(5, 0b1, 3));
@@ -776,7 +777,7 @@ TEST_CASE("routes timeline: a stale Mixer yields only to a level set after its b
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
   b.revision = 2;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);   // 1 V: 0.1 of full scale
   b.count = 1;
   for (Timeline* x : {&t, &ref}) {

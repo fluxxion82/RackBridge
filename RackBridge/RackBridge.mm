@@ -183,9 +183,9 @@ std::string truncateLabel(std::string s, size_t maxBytes = kMaxLabelBytes)
   return s;
 }
 
-std::optional<std::string> portString(const std::optional<PortId>& p)
+std::optional<std::string> portString(const PortRef& p)
 {
-  return p ? std::optional<std::string>(portName(*p)) : std::nullopt;
+  return p.empty() ? std::nullopt : std::optional<std::string>(p);
 }
 
 // An integer JSON number in [lo, hi] (lo >= 0); nullopt for anything else (a float such as 2.5, a bool, a string).
@@ -221,7 +221,7 @@ plugin::SnapshotData::Route snapshotRoute(const Route& r)
 {
   plugin::SnapshotData::Route o;
   o.id = r.id;
-  o.source = routeSourceName(r.source);
+  o.source = isInputSource(r.source) ? routeInputName(r) : routeSourceName(r.source);   // M7: an input's port name
   o.dest = routeDestName(r.dest);
   o.index = r.index;
   o.mode = pitchModeName(r.mode);
@@ -1164,10 +1164,13 @@ bool RackBridge::PushRoutes()
     mRoutesDirty = true;
     return true;
   }
-  uint8_t mixerClaims = 0;
+  // M7: per slot, the output this instance holds as "mix<slot>" (an ES-8 out index until the ports become ordinals).
+  std::array<int8_t, kMixerOutputs> mixerClaims{};
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
-    if (const std::optional<PortId> p = Claimed("mix" + std::to_string(i + 1)); p && *p == PortId{PortKind::Es8Out, uint8_t(i + 1)})
-      mixerClaims = uint8_t(mixerClaims | (1u << i));
+  {
+    const std::optional<PortId> p = Claimed(plugin::mixerSignal(i + 1));
+    mixerClaims[size_t(i)] = p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
+  }
   const bool recall = mRecalls.owed(captured);
   if (recall)
     mFading.clear();   // M6: a state load: nothing of the old routes fades on
@@ -1175,7 +1178,7 @@ bool RackBridge::PushRoutes()
   // M6: the fading routes keep their place; a route the last bank did not carry waits for room (Codex plan round 1 #7).
   const std::vector<Route> carried = mHavePublishedBank ? plugin::routes::bankRoutes(mPublishedBank) : std::vector<Route>{};
   const RouteBank bank = plugin::routes::buildBank(mLastSettings, mFading.withFading(captured.routes, mLastSettings.role, carried),
-                                                   captured.mod, mixerClaims, recall, dropped);
+                                                   captured.mod, mixerClaims, recall, Ports(), dropped);
   mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
   // M6 (Codex gate 2 #1): the same bank as published: the routes retired since wait on it (bankOwed).
   if (!plugin::routes::bankOwed(mFading, bank, mHavePublishedBank ? &mPublishedBank : nullptr, mPublishedSeq, recall))
@@ -1368,8 +1371,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     // M4 (schema 4): every role's routes and the Mixer's outputs, as the state keeps them.
     v.routes = snapshotRoutes(vs.routes);
     d.instance.cvRoutes = snapshotRoutes(mState.cv.routes);
-    for (int i = 0; i < MixerSettings::kOutputs; ++i)
-      if (mState.mixer.outputs[size_t(i)])
+    for (int i = 0; i < MixerSettings::kOutputs; ++i)   // schema 6: the slots, numbered as the editor's ES-8 outputs
+      if (!mState.mixer.outputPorts[size_t(i)].empty())
         d.instance.mixer.outputs.push_back(i + 1);
     d.instance.mixer.routes = snapshotRoutes(mState.mixer.routes);
     // M5 (schema 5): every role's generators, as the state keeps them.
@@ -1521,7 +1524,13 @@ std::string RackBridge::HostTrackName() const
   return std::string(s.Get());
 }
 
-std::optional<PortId>* RackBridge::PortSlot(const std::string& signal)
+const PortResolver& RackBridge::Ports() const
+{
+  static const V01PortResolver kV01;   // M7, phase B: v0.1's ports until the studio table resolves them (Task 6)
+  return kV01;
+}
+
+PortRef* RackBridge::PortSlot(const std::string& signal)
 {
   if (signal == "clock")
     return &mState.clock.clockPort;
@@ -1614,22 +1623,26 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!j.contains("signal") || !j["signal"].is_string() || !j.contains("port"))
       return "setPort: needs \"signal\" (string) and \"port\" (string or null)";
     const std::string signal = j["signal"].get<std::string>();
-    std::optional<PortId> port;
+    PortRef port;
+    std::optional<PortId> resolved;
     if (j["port"].is_string())
     {
-      port = parsePort(j["port"].get<std::string>());
-      if (!port)
-        return "setPort: unknown port \"" + j["port"].get<std::string>() + "\"";
+      // M7: the state keeps the name; the editor picks from the studio's ports, so a name this studio cannot resolve
+      // is refused here (a loaded state may still carry one: wants.h shows it unresolved).
+      port = j["port"].get<std::string>();
+      resolved = Ports().output(port);
+      if (!resolved)
+        return "setPort: unknown port \"" + port + "\"";
     }
     else if (!j["port"].is_null())
       return "setPort: \"port\" must be a string or null";
     std::lock_guard<std::mutex> lock(mStateMutex);
     // Any signal may be set whatever the active role: the state keeps every role's settings.
-    std::optional<PortId>* slot = PortSlot(signal);
+    PortRef* slot = PortSlot(signal);
     if (!slot)
       return "setPort: unknown signal \"" + signal + "\"";
     // A gate carries 0 or 5 V only (wants.h refuses a loaded state's too; the editor hides those rows).
-    if (port && port->kind == PortKind::Es5Gate && plugin::continuousSignal(signal))
+    if (resolved && !Ports().carriesLevels(*resolved) && plugin::continuousSignal(signal))
       return "setPort: " + signal + " needs an ES-8 output";
     // M3 (design §13): a voice port's change moves the epoch at the edit itself, so A -> B -> A between two passes
     // still ends a calibration run (clock, run, reset and the CV slots are no voice's).
@@ -2845,7 +2858,7 @@ void RackBridge::CheckCalibrationRun()
     std::lock_guard<std::mutex> lock(mStateMutex);
     voiceRole = mState.role == Role::Voice;
     voices = mState.voice.voices;
-    chosen = mState.voice.slots[size_t(mCal.voice - 1)].pitchPort;
+    chosen = Ports().output(mState.voice.slots[size_t(mCal.voice - 1)].pitchPort);   // M7: the name, resolved
   }
   const std::optional<PortId> claimed = Claimed("pitch" + std::to_string(mCal.voice));
   if (const char* code = plugin::cal::runCheck(voiceRole, voices, mCal.voice, chosen, claimed, mCal.port))
@@ -2967,7 +2980,7 @@ std::string RackBridge::TakeCalibration(int voice)
   // The output client's token before the facts (the bridge's status among them): a teardown that begins after this
   // read refuses Save's commit (Bridge::clientInvalidations).
   const uint32_t clientToken = b.clientInvalidations();
-  std::optional<PortId> chosen;
+  std::optional<PortId> chosen;   // M7: the state's pitch port, resolved
   std::string label;
   uint64_t epoch;
   {
@@ -2979,11 +2992,11 @@ std::string RackBridge::TakeCalibration(int voice)
     epoch = mCalEpoch.load(std::memory_order_acquire);
     f.voiceRole = mState.role == Role::Voice;
     f.voices = mState.voice.voices;
-    chosen = mState.voice.slots[size_t(voice - 1)].pitchPort;
+    chosen = Ports().output(mState.voice.slots[size_t(voice - 1)].pitchPort);
     label = mState.label;
   }
   const std::optional<PortId> claimed = Claimed("pitch" + std::to_string(voice));
-  f.pitchClaimed = claimed && claimed == chosen && claimed->kind == PortKind::Es8Out;
+  f.pitchClaimed = claimed && claimed == chosen && Ports().carriesLevels(*claimed);
   if (id != 0 && !mNoDevice)
   {
     const bridge::BridgeStatus st = b.status();
@@ -3289,10 +3302,10 @@ void RackBridge::ServiceInputs()
   f.hardwareRequested = mHardwareRequested;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    f.wanted = plugin::routes::inputsRead(mState);
+    f.wanted = plugin::routes::inputsRead(mState, Ports());
   }
   if (mInputsRequested)
-    f.wanted = uint8_t(f.wanted | 0x0F);   // requestInputs: every input, until the latch is on
+    f.wanted |= 0x0Fu;   // requestInputs: every input, until the latch is on
   f.asking = mInputsAsking;
   f.denied = mInputsDenied;
   if (f.wanted == 0 || f.noDevice || !f.hardwareRequested || f.asking || f.denied)
@@ -3366,11 +3379,11 @@ void RackBridge::PollInputs()
   const uint32_t bits = b.takeRouteClips(id);
   mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
                 plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
-  uint8_t mask = 0;
+  uint32_t mask = 0;
   std::string label;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mask = plugin::routes::inputsRead(mState);
+    mask = plugin::routes::inputsRead(mState, Ports());
     label = mState.label;
   }
   if (mask != mReadersMask || label != mReadersLabel)
@@ -3389,10 +3402,10 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   in.on = st.inputsOn;
   in.error = st.inputError;
   // The notice only while it can be acted on: the switch on and something of this instance asking for an input.
-  uint8_t wanted = mInputsRequested ? uint8_t(0x0F) : uint8_t(0);
+  uint32_t wanted = mInputsRequested ? 0x0Fu : 0u;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    wanted = uint8_t(wanted | plugin::routes::inputsRead(mState));
+    wanted |= plugin::routes::inputsRead(mState, Ports());
   }
   in.notice = mInputsDenied && cfg.inputsAllowed && wanted != 0 ? plugin::routes::kMicNotice : "";
   in.asking = mInputsAsking;

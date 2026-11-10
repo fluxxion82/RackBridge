@@ -5,6 +5,7 @@
 #include <thread>
 #include <vector>
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "io_cycle_fixture.h"
 using namespace iocorefix;
@@ -14,7 +15,7 @@ namespace {
 RouteBank gridMixer() {
   RouteBank b;
   b.generation = kGen;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   Route x;
   x.id = 1;
   x.source = uint8_t(RouteSource::Env1);

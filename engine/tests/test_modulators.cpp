@@ -81,7 +81,7 @@ TEST_CASE("modulators: normalise clamps every field and reads junk as the defaul
   e.releaseMs = std::numeric_limits<float>::infinity();
   e.sustainPct = 120.f;
   e.curve = -3.f;
-  e.input = 5;
+  e.input = 25;   // M7: inputs 0..24 (0 = unresolved)
   e.thresholdV = -50.f;
   normaliseEnv(e);
   CHECK(e.trigger == EnvTrigger::Loop);
@@ -98,7 +98,7 @@ TEST_CASE("modulators: normalise clamps every field and reads junk as the defaul
   m.env[1].input = 0;
   normaliseMod(m);
   CHECK(m.lfo[1].rateHz == 0.01f);
-  CHECK(m.env[1].input == 1);
+  CHECK(m.env[1].input == 0);   // M7: an unresolved input stays (it reads low)
 }
 
 TEST_CASE("modulators: the transport view extrapolates, starts, jumps and stops") {

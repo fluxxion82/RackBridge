@@ -52,7 +52,8 @@ inline constexpr const char* kSaveFailed = "saveFailed";         // Bridge::save
 // optional (only what changes).
 struct RouteFields
 {
-  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8)
+  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8); M7: or a name
+  std::string input;                  // M7: the input port a string `source` names ("" for a wire number: 1..4 are es8.in1..4)
   std::optional<RouteDest> dest;      // "pitch", "fine", "aux" (M5), "cvLevel", "mixer"
   std::optional<int> index;           // voice 0..4 (0 = all), CV slot 1..8, ES-8 out 1..8
   std::optional<PitchMode> mode;      // "calibrated", "raw"
@@ -68,7 +69,21 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
   const std::string p = std::string(cmd) + ": ";
   if (j.contains("source"))
   {
-    f.source = cal::integerIn(j["source"], 1, kRouteSources);
+    // M7: the editor's wire numbers keep their v0.1 meaning (1..4: ES-8 in 1..4, the migrated module's inputs); a
+    // string names a generator ("lfo1") or any input port ("es9.in11"), resolved when the bank is built.
+    if (j["source"].is_string())
+    {
+      const std::string name = j["source"].get<std::string>();
+      if (const int g = routeSourceFromName(name); g > kEs8Inputs)
+        f.source = g;
+      else if (isInputPortName(name) || g != 0)
+      {
+        f.source = int(RouteSource::In1);
+        f.input = name;
+      }
+    }
+    else
+      f.source = cal::integerIn(j["source"], 1, int(RouteSource::Env2));
     if (!f.source)
     {
       error = p + "\"source\" must be an integer 1-8";
@@ -248,7 +263,13 @@ namespace detail {
 
 inline void apply(Route& r, const RouteFields& f)
 {
-  if (f.source) r.source = uint8_t(*f.source);
+  if (f.source)
+  {
+    // M7: an input route keeps its input's name (the wire's ES-8 in n is es8.in<n>); a generator route names none.
+    const bool input = isInputSource(uint8_t(*f.source));
+    r.source = input ? uint8_t(RouteSource::In1) : uint8_t(*f.source);
+    r.input = !input ? PortName{} : PortName::from(f.input.empty() ? "es8.in" + std::to_string(*f.source) : f.input);
+  }
   if (f.dest) r.dest = *f.dest;
   if (f.index) r.index = uint8_t(*f.index);
   if (f.mode) r.mode = *f.mode;
@@ -286,7 +307,7 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, i
   const std::vector<Route>& list = roleRoutes(s);
   if (r.dest == RouteDest::Mixer)
   {
-    if (!s.mixer.outputs[size_t(r.index - 1)])
+    if (s.mixer.outputPorts[size_t(r.index - 1)].empty())   // M7: index is the slot (the editor's ES-8 out n is slot n)
       return "ES-8 out " + std::to_string(r.index) + " is not one of the Mixer's outputs";
     const auto n = std::count_if(list.begin(), list.end(),
                                  [&](const Route& o) { return o.id != replacing && o.index == r.index; });
@@ -379,9 +400,12 @@ struct FadingRoutes
     if (it != published.end())
       add(*it);
   }
+  // M7: an input route's source is its input's name (the state keeps "an input" and the name; a bank the resolved index).
   static bool sameKey(const Route& a, const Route& b)
   {
-    return a.id == b.id && a.source == b.source && a.dest == b.dest && a.index == b.index && a.mode == b.mode;
+    const bool sameSource = isInputSource(a.source) && isInputSource(b.source) ? routeInputName(a) == routeInputName(b)
+                                                                               : a.source == b.source;
+    return a.id == b.id && sameSource && a.dest == b.dest && a.index == b.index && a.mode == b.mode;
   }
   // The routes the next bank carries, within the role's count (Voice, CV: eight in all; Mixer: four per output): the
   // state's routes the last bank carried on the same route key (`published`: its routes, bankRoutes; the renderer's key
@@ -555,9 +579,10 @@ inline std::string triggerEnvelope(const InstanceState& s, const TriggerArgs& a,
 
 // setMixerOutput, whatever the active role (the state keeps every role's settings): on claims ES-8 out `out` for the
 // Mixer (the next ports pass); off releases it and removes the routes onto it. Returns how many routes it removed.
+// M7: ES-8 out n goes in slot n (the editor's wire until phase F; a v0.1 state reads the same way).
 inline int setMixerOutput(InstanceState& s, int out, bool on)
 {
-  s.mixer.outputs[size_t(out - 1)] = on;
+  s.mixer.outputPorts[size_t(out - 1)] = on ? "es8.out" + std::to_string(out) : std::string();
   if (on)
     return 0;
   const auto before = s.mixer.routes.size();
@@ -567,12 +592,12 @@ inline int setMixerOutput(InstanceState& s, int out, bool on)
   return int(before - s.mixer.routes.size());
 }
 
-// The ES-8 inputs the active role's routes that are on read: bit i = input i+1. Design §4: the first one asks for the
-// inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
-// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow.
-inline uint8_t inputsRead(const InstanceState& s)
+// The inputs the active role's routes that are on read: bit i = device-local input i. Design §4: the first one asks for
+// the inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
+// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow. M7: resolved by `ports`.
+inline uint32_t inputsRead(const InstanceState& s, const PortResolver& ports)
 {
-  return inputsReadBy(roleRoutes(s), roleMod(s));
+  return inputsReadBy(roleRoutes(s), roleMod(s), ports);
 }
 
 // ---- the modulators (M5 design §4, §5, §8; main, under mStateMutex) ------------------------------------------
@@ -782,7 +807,11 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
     if (f.releaseMs) e.releaseMs = float(*f.releaseMs);
     if (f.sustain) e.sustainPct = float(*f.sustain);
     if (f.curve) e.curve = float(*f.curve);
-    if (f.input) e.input = uint8_t(*f.input);
+    if (f.input)
+    {
+      e.input = uint8_t(*f.input);
+      e.inputPort = PortName::from("es8.in" + std::to_string(*f.input));   // M7: the wire's ES-8 in n, by name
+    }
     if (f.thresholdV) e.thresholdV = float(*f.thresholdV);
     if (f.division) e.division.base = *f.division;
     if (f.divisionKind) e.division.kind = *f.divisionKind;
@@ -796,18 +825,27 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
 
 // The bank for the settings the render thread holds (`settings`: the RoleSettings last pushed, of the lease in force:
 // its ports, tables and the calibrating voice), the active role's routes and generators (M5: `mod`, read with the
-// routes) and the Mixer's claimed outputs (bit i: the instance holds "mix<i+1>"). normaliseBank() last; `dropped` is its
-// count (a Mixer route on an output whose claim failed, a route past a count). A route of a voice or slot with no port
-// stays in the bank and adds nothing. M5: each active voice's gate port (a port ordinal: the renderer reads that port's
-// gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
+// routes) and the Mixer's claimed outputs (M7: per slot, the port the instance holds as "mix<slot>", -1 none).
+// normaliseBank() last; `dropped` is its count (a Mixer route on a slot whose claim failed, a route past a count). A
+// route of a voice or slot with no port stays in the bank and adds nothing. M5: each active voice's gate port (a port
+// ordinal: the renderer reads that port's gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
+// M7 (design §6.3, §9.1): every input name resolves through `ports` to its device-local index (the route's source, the
+// envelope's input); a route whose input does not resolve stays in the state and is left out of the bank (inactive,
+// not counted in `dropped`), an envelope's unresolved input reads low (input 0).
 inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
-                           uint8_t mixerClaims, bool resetState, int& dropped)
+                           const std::array<int8_t, kMixerOutputs>& mixerClaims, bool resetState, const PortResolver& ports,
+                           int& dropped)
 {
   RouteBank b;
   b.generation = settings.generation;
   b.revision = settings.revision;
   b.resetState = resetState;
   b.mod = mod;
+  for (EnvSettings& e : b.mod.env)
+  {
+    const int i = ports.input(envInputName(e));
+    e.input = uint8_t(i >= 0 && i < kRouteInputs ? i + 1 : 0);
+  }
   const auto es8Index = [](const std::optional<PortId>& p) {
     return p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
   };
@@ -834,11 +872,25 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
       b.cv[size_t(i)].range = settings.cv[size_t(i)].range;
     }
   if (settings.role == Role::Mixer)
-    b.mixerOutputs = mixerClaims;
-  for (const Route& r : routes)
+    b.mixerOutput = mixerClaims;
+  int unresolved = 0;
+  for (Route r : routes)
+  {
+    if (isInputSource(r.source))
+    {
+      const int i = ports.input(routeInputName(r));
+      if (i < 0 || i >= kRouteInputs)
+      {
+        ++unresolved;
+        continue;
+      }
+      r.input = PortName::from(routeInputName(r));
+      r.source = sourceOfInput(i);
+    }
     if (b.count < kRouteBankCapacity && routeDestAllowed(settings.role, r.dest))
       b.routes[size_t(b.count++)] = r;
-  dropped = int(routes.size()) - b.count;
+  }
+  dropped = int(routes.size()) - unresolved - b.count;
   dropped += normaliseBank(b);
   return b;
 }
@@ -848,7 +900,7 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
 // (sameModSettings), so a setModulator edit republishes the bank.
 inline bool sameBank(const RouteBank& a, const RouteBank& b)
 {
-  if (a.generation != b.generation || a.revision != b.revision || a.voices != b.voices || a.mixerOutputs != b.mixerOutputs ||
+  if (a.generation != b.generation || a.revision != b.revision || a.voices != b.voices || a.mixerOutput != b.mixerOutput ||
       a.count != b.count || !sameModSettings(a.mod, b.mod))
     return false;
   for (size_t v = 0; v < a.voice.size(); ++v)
@@ -864,7 +916,7 @@ inline bool sameBank(const RouteBank& a, const RouteBank& b)
   for (int i = 0; i < a.count; ++i)
   {
     const Route &x = a.routes[size_t(i)], &y = b.routes[size_t(i)];
-    if (x.id != y.id || x.source != y.source || x.dest != y.dest || x.index != y.index || x.mode != y.mode ||
+    if (x.id != y.id || x.source != y.source || x.input != y.input || x.dest != y.dest || x.index != y.index || x.mode != y.mode ||
         x.quantize != y.quantize || x.on != y.on || x.amount != y.amount || x.offset != y.offset || x.slewMs != y.slewMs)
       return false;
   }
@@ -1086,7 +1138,7 @@ struct InputsFacts
   bool noDevice{false};           // RACKBRIDGE_NO_DEVICE: auval and the smoke test never reach AVCaptureDevice
   bool hardwareRequested{false};  // this instance rendered in real time (OnIdle asked for the hardware): never at load
   bool allowed{true};             // StudioConfig::inputsAllowed, the Device page's switch
-  uint8_t wanted{0};              // inputsRead(): the routes that are on read these inputs
+  uint32_t wanted{0};             // inputsRead(): the routes that are on read these inputs (M7: device-local)
   bool latchOn{false};            // BridgeStatus::inputsEnabled
   bool asking{false};             // this instance's requestAccessForMediaType: is pending
   bool denied{false};             // the permission was refused; until Retry
@@ -1134,7 +1186,7 @@ inline InputsRequest inputsRequest(bool latchOn, bool running, bool inputsOn)
 class InputReaders
 {
 public:
-  void set(uint32_t id, const std::string& label, uint8_t mask)
+  void set(uint32_t id, const std::string& label, uint32_t mask)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (mask == 0)
@@ -1157,7 +1209,7 @@ public:
 
 private:
   mutable std::mutex mutex_;
-  std::map<uint32_t, std::pair<std::string, uint8_t>> entries_;
+  std::map<uint32_t, std::pair<std::string, uint32_t>> entries_;
 };
 
 // The image's one list; leaked like the bridge (no static destructor runs at unload).

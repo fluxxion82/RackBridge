@@ -1,0 +1,133 @@
+#pragma once
+// M7 v9 (Decision 60; design §8.3, "Filtered timelines"; evidence: docs/plans/2026-11-09-m7-timeline-filter-evidence.md):
+// a device's IO-cycle timeline (each cycle's output sample and the host time it plays at) smoothed back into the
+// straight line it should be.
+//
+// Why: Task 9b's spike found both HAL timelines piecewise linear (no per-cycle jitter at all), but the Clarett's HAL
+// re-anchors every 8192 frames and an occasional anchor is 0.1-2.0 ms LATE for the whole anchor period (171-186 ms), its
+// rate scalar jumping with it; the scope follows the smooth line, not the stamps. So no consumer converts with a device's
+// newest raw stamps: the timing tap (Task 11) and the destination io thread (Task 12) each feed every cycle to their own
+// TimelineFilter and convert with its output.
+//
+// The filter (the evidence's §3, with v9.1's start-up): a type-2 loop with its own period (gains g1 = 2·dt/τ and
+// g2 = (dt/τ)², dt = the cycle's frames / rate, so the response does not depend on the buffer size) on the prediction
+// error e = host − (the previous filtered host + its frames × period), clamped to ±kClampNanos: one late stamp moves the
+// line by at most g1·C. The line re-anchors (restarts at the raw stamp):
+//  - after a same-sign run of |e| > C longer than kStepSeconds (a true step): the period from before the run is restored,
+//    undoing the run's clamped pushes; this opens a fast-down window;
+//  - at a sample-time discontinuity (sample ≠ previous sample + previous frames): the period is kept (the Clarett's
+//    breaks come with a HAL clock-model restart whose scalar is about 10 ppm off); this opens a fast-down window (v9.2:
+//    one break in the logs fell at the end of a late period, so a break can anchor on a late stamp);
+//  - on an early stamp (e < −C) inside the fast-down window, kFastDownSeconds from reset() (or the first cycle, or a new
+//    rate), from a step re-anchor or from a sample-time break ("fast-down": that anchor was a late stamp; every excursion
+//    seen was late). The window is one-shot: its fast-down closes it and opens none, so it cannot repeat itself.
+// Start-up (v9.1, Codex round 1 on v9): the HAL scalar is never used (inside a late period it is off by up to 564 ppm).
+// The period is seeded at nominal (1e9 / rate) and, until the start-up ends, set to the median of the stamps' own
+// per-cycle slopes ((host − previous host) / previous frames) over consecutive cycles that were both within the clamp and
+// within kStartSlopeGate of nominal: inside one HAL anchor period the stamps are exactly linear, so a clean period's
+// slopes are the device's rate, and the out-of-clamp cycles of a late period never count. A fast-down re-anchor during
+// the start-up discards the slopes (they were the late period's ramp) and the period goes back to nominal. The start-up
+// ends once ready and kMinStartSlopes slopes were taken, or 2 × kReadySeconds after the start; the type-2 loop then
+// carries the period. Supported: late anchors held up to 0.9 s (an anchor period of 32768 frames at 44.1 kHz is 743 ms):
+// a start inside one beyond the clamp is corrected by fast-down before ready; one within the clamp (v9.3) is invisible
+// to fast-down and leaves up to its own size (< 100 us) plus 2 us (v9.4: the start-up's rate estimate, ±100 ppm devices)
+// for the loop to pull in; a later one stays within the step rule.
+// A device that holds late stamps longer is not protected; its re-anchors show in reanchors().
+//
+// Arithmetic: the line is kept as an integer anchor (the previous cycle's sample, a whole host nanosecond) plus a double
+// fraction in [0, 1) ns and a double period (nanoseconds per frame), so absolute host times (1e15 ns and more) lose no
+// precision. Pure: no allocation, no locks, no statics; every method noexcept RB_NONBLOCKING. One instance per device
+// timeline, owned by the thread that feeds it (the device's IOProc); its owner calls reset() while nothing feeds it.
+#include <array>
+#include <cstdint>
+#include "rackbridge/nonblocking.h"
+
+namespace rackbridge {
+
+namespace timeline {
+// τ, the loop's time constant: larger leaks less of each late period (A max 81/58/45/31 us at τ = 1/1.5/2/3 s on the
+// real logs) but follows real rate changes more slowly (a 100 ppm step peaks at 36/55/73/105 us; τ = 3 s re-anchors).
+inline constexpr double kTauSeconds = 2.0;
+// C, the clamp: pairs of 50-85 us late periods occur in most runs, two in a row above 100 us never did (18,500 periods);
+// it also keeps a 100 ppm rate step's peak (73 us) inside the clamp.
+inline constexpr double kClampNanos = 100'000.0;
+// The step rule's run: one late anchor period lasts 8192 frames (171-186 ms on the Clarett; the analysis's 0.3 s left
+// 61 % margin). 1 s also covers interfaces that re-anchor every 16384 or 32768 frames (372/743 ms at 44.1 kHz). Cost: a
+// true host step without a sample break is followed after 1 s (in practice such steps come with a restart or a break).
+inline constexpr double kStepSeconds = 1.0;
+// Fast-down's one-shot window after a start, a step re-anchor or a sample-time break (v9.1: 1 s, so a start on a late
+// period of up to 0.9 s beyond the clamp is corrected when it steps back, before ready); it never fired on the real logs.
+inline constexpr double kFastDownSeconds = 1.0;
+// The output is `ready` after this much audio since construction or reset() (= the fast-down window: a start inside a
+// late anchor period of up to 0.9 s beyond the clamp is corrected by then). The tap publishes nothing before (Task 11
+// Step 3c).
+inline constexpr double kReadySeconds = 1.0;
+// Start-up slopes: at most this far from nominal (0.1 %: a device's clock, never a HAL step, which moves a slope by
+// D / frames, 400 ppm and more for a 100 us step over 256 frames, mostly far more) ...
+inline constexpr double kStartSlopeGate = 1e-3;
+// ... at least this many before the start-up may end (fewer: the loop's own period) ...
+inline constexpr int kMinStartSlopes = 8;
+// ... and the newest this many kept (64-frame buffers give 750 a second).
+inline constexpr int kMaxStartSlopes = 256;
+}  // namespace timeline
+
+struct TimelineInput {
+  int64_t sample{0};        // the cycle's output sample (inOutputTime.mSampleTime)
+  uint64_t hostNanos{0};    // the host time it plays at (inOutputTime.mHostTime in nanoseconds)
+  uint32_t frames{0};       // the cycle's frames
+  double rate{0.0};         // the device's nominal rate
+  double rateScalar{1.0};   // inOutputTime.mRateScalar: never used by the filter (v9.1); passed through on invalid input
+};
+
+struct TimelineOutput {
+  uint64_t hostNanos{0};    // the filtered host time of the input's sample (nearest nanosecond)
+  double rateScalar{1.0};   // the filtered period as a rate scalar, period × rate / 1e9 (nanosPerFrame's convention)
+  bool ready{false};        // kReadySeconds of cycles since construction or reset(); a mid-run re-anchor keeps it
+  bool filtered{false};     // false: invalid input (rate not finite and positive, or 0 frames), passed through unchanged
+};
+
+class TimelineFilter {
+public:
+  // One call per cycle, in order, on the owner's thread. Invalid input leaves the state as it was and returns its own
+  // hostNanos and rateScalar with filtered and ready false.
+  TimelineOutput update(const TimelineInput& in) noexcept RB_NONBLOCKING;
+  // The next cycle seeds afresh (as the first after construction) and ready goes false; the counters are kept.
+  void reset() noexcept RB_NONBLOCKING;
+  // Cumulative over the filter's life (reset() keeps them, like FrameLock's locks()/losses(): an owner compares two reads).
+  uint32_t reanchors() const noexcept RB_NONBLOCKING { return reanchors_; }   // re-anchors after a first cycle, any rule
+  uint32_t outliers() const noexcept RB_NONBLOCKING { return outliers_; }     // cycles whose |e| exceeded kClampNanos
+
+private:
+  void start(const TimelineInput& in) noexcept RB_NONBLOCKING;    // the first cycle, a new rate: seed at nominal
+  void anchor(const TimelineInput& in) noexcept RB_NONBLOCKING;   // the line restarts at the raw stamp
+  void takeSlope(const TimelineInput& in) noexcept RB_NONBLOCKING;
+  double medianSlope() noexcept RB_NONBLOCKING;
+  TimelineOutput output(double rate) const noexcept RB_NONBLOCKING;
+
+  bool valid_{false};
+  int64_t sample_{0};        // the previous cycle's sample ...
+  uint64_t hostBase_{0};     // ... and its filtered host time: hostBase_ + frac_
+  double frac_{0.0};         // [0, 1) ns
+  double period_{0.0};       // nanoseconds per frame
+  int64_t nextSample_{0};    // sample_ + its frames
+  double rate_{0.0};         // the rate the filter started at
+  int64_t runFrames_{0};     // the current same-sign out-of-clamp run: its frames, sign and the period before it
+  int runSign_{0};
+  double runPeriod_{0.0};
+  int64_t fastFrames_{-1};   // frames since the fast-down window opened (a start, a step re-anchor, a break); -1: closed
+  int64_t readyFrames_{0};   // frames since construction or reset() (saturates at kReadySeconds)
+  // Start-up (v9.1): the stamps' per-cycle slopes.
+  bool starting_{false};
+  int64_t startFrames_{0};          // frames since the start-up began (saturates)
+  bool prevClean_{false};           // the previous cycle was within the clamp (or an anchor) on this line ...
+  uint64_t prevHost_{0};            // ... its raw host time and frames
+  int64_t prevFrames_{0};
+  std::array<double, timeline::kMaxStartSlopes> slopes_{};   // a ring, the newest kMaxStartSlopes
+  std::array<double, timeline::kMaxStartSlopes> scratch_{};  // medianSlope's working copy
+  int slopeCount_{0};
+  int slopeNext_{0};
+  uint32_t reanchors_{0};
+  uint32_t outliers_{0};
+};
+
+}  // namespace rackbridge

@@ -1,0 +1,183 @@
+#include "rackbridge/timeline_filter.h"
+#include <cmath>
+
+namespace rackbridge {
+
+using namespace timeline;
+
+void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
+  period_ = 1e9 / in.rate;   // nominal: the HAL scalar is never trusted (v9.1)
+  rate_ = in.rate;
+  valid_ = true;
+  readyFrames_ = 0;
+  starting_ = true;
+  startFrames_ = 0;
+  slopeCount_ = 0;
+  slopeNext_ = 0;
+  fastFrames_ = 0;           // the fast-down window opens
+  anchor(in);
+}
+
+void TimelineFilter::anchor(const TimelineInput& in) noexcept RB_NONBLOCKING {
+  sample_ = in.sample;
+  hostBase_ = in.hostNanos;
+  frac_ = 0.0;
+  nextSample_ = in.sample + int64_t(in.frames);
+  runFrames_ = 0;
+  runSign_ = 0;
+  prevClean_ = true;         // the raw stamp the line now starts at
+  prevHost_ = in.hostNanos;
+  prevFrames_ = int64_t(in.frames);
+}
+
+void TimelineFilter::takeSlope(const TimelineInput& in) noexcept RB_NONBLOCKING {
+  const double slope = double(int64_t(in.hostNanos - prevHost_)) / double(prevFrames_);
+  const double nominal = 1e9 / in.rate;
+  if (!(std::fabs(slope - nominal) <= kStartSlopeGate * nominal)) return;   // a HAL step, never a clock
+  slopes_[size_t(slopeNext_)] = slope;
+  slopeNext_ = (slopeNext_ + 1) % kMaxStartSlopes;
+  if (slopeCount_ < kMaxStartSlopes) ++slopeCount_;
+}
+
+double TimelineFilter::medianSlope() noexcept RB_NONBLOCKING {
+  const int n = slopeCount_;
+  for (int i = 0; i < n; ++i) scratch_[size_t(i)] = slopes_[size_t(i)];
+  const int k = n / 2;
+  int lo = 0, hi = n - 1;
+  while (lo < hi) {   // quickselect (Hoare partition, middle pivot), no recursion, no allocation
+    const double pivot = scratch_[size_t((lo + hi) / 2)];
+    int i = lo, j = hi;
+    while (i <= j) {
+      while (scratch_[size_t(i)] < pivot) ++i;
+      while (scratch_[size_t(j)] > pivot) --j;
+      if (i <= j) {
+        const double t = scratch_[size_t(i)];
+        scratch_[size_t(i)] = scratch_[size_t(j)];
+        scratch_[size_t(j)] = t;
+        ++i;
+        --j;
+      }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else break;
+  }
+  return scratch_[size_t(k)];
+}
+
+TimelineOutput TimelineFilter::output(double rate) const noexcept RB_NONBLOCKING {
+  TimelineOutput o;
+  o.hostNanos = hostBase_ + (frac_ >= 0.5 ? 1u : 0u);
+  o.rateScalar = period_ * rate / 1e9;
+  o.ready = double(readyFrames_) >= kReadySeconds * rate;
+  o.filtered = true;
+  return o;
+}
+
+TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBLOCKING {
+  if (!(std::isfinite(in.rate) && in.rate > 0.0) || in.frames == 0) {
+    TimelineOutput o;   // passed through, the state untouched
+    o.hostNanos = in.hostNanos;
+    o.rateScalar = in.rateScalar;
+    return o;
+  }
+  const int64_t frames = int64_t(in.frames);
+  const double rate = in.rate;
+  // Every valid cycle counts towards ready, the start-up and the fast-down window (whichever path it takes below).
+  const auto account = [&]() noexcept RB_NONBLOCKING {
+    if (double(readyFrames_) < kReadySeconds * rate) readyFrames_ += frames;
+    if (double(startFrames_) < 2.0 * kReadySeconds * rate) startFrames_ += frames;
+    if (fastFrames_ >= 0) {
+      fastFrames_ += frames;
+      if (double(fastFrames_) > kFastDownSeconds * rate) fastFrames_ = -1;   // closed
+    }
+    if (starting_ && ((double(readyFrames_) >= kReadySeconds * rate && slopeCount_ >= kMinStartSlopes) ||
+                      double(startFrames_) >= 2.0 * kReadySeconds * rate))
+      starting_ = false;   // the type-2 loop carries the period from here
+  };
+
+  if (!valid_ || rate != rate_) {   // the first cycle, or a new rate: a new start
+    if (valid_) ++reanchors_;
+    start(in);
+    account();
+    return output(rate);
+  }
+  if (in.sample != nextSample_) {   // a sample-time discontinuity: host time stays on the line, so keep the period
+    ++reanchors_;
+    anchor(in);
+    account();
+    fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
+    return output(rate);
+  }
+
+  // The prediction and its error, relative to hostBase_ (the difference of two host times is exact in int64).
+  const double pred = frac_ + double(in.sample - sample_) * period_;
+  const double e = double(int64_t(in.hostNanos - hostBase_)) - pred;
+  const bool out = std::fabs(e) > kClampNanos;
+  const int sign = e > 0.0 ? 1 : -1;
+  if (out) {
+    ++outliers_;
+    if (sign == runSign_) {
+      runFrames_ += frames;
+    } else {
+      runFrames_ = frames;
+      runSign_ = sign;
+      runPeriod_ = period_;   // the period before this run's clamped pushes
+    }
+  } else {
+    runFrames_ = 0;
+    runSign_ = 0;
+  }
+  const bool fast = e < -kClampNanos && fastFrames_ >= 0 && double(fastFrames_ + frames) <= kFastDownSeconds * rate;
+  if (fast) {   // the line started on a late stamp: restart on this one; the window is spent (one-shot)
+    if (starting_) {   // the slopes so far were the late period's ramp
+      period_ = 1e9 / rate;
+      slopeCount_ = 0;
+      slopeNext_ = 0;
+    }
+    ++reanchors_;
+    anchor(in);
+    account();
+    fastFrames_ = -1;
+    return output(rate);
+  }
+  if (double(runFrames_) > kStepSeconds * rate) {   // a true step: restore the period, open a fast-down window
+    period_ = runPeriod_;
+    ++reanchors_;
+    anchor(in);
+    account();
+    fastFrames_ = 0;
+    return output(rate);
+  }
+
+  if (starting_ && prevClean_ && !out) takeSlope(in);
+  prevClean_ = !out;
+  prevHost_ = in.hostNanos;
+  prevFrames_ = frames;
+
+  const double dt = double(frames) / rate;
+  const double ec = e > kClampNanos ? kClampNanos : e < -kClampNanos ? -kClampNanos : e;
+  const double g1 = 2.0 * dt / kTauSeconds;
+  const double g2 = (dt / kTauSeconds) * (dt / kTauSeconds);
+  const double filtered = pred + g1 * ec;   // relative to hostBase_
+  if (starting_ && slopeCount_ >= kMinStartSlopes) period_ = medianSlope();
+  else period_ += g2 * ec / double(frames);
+  const double whole = std::floor(filtered);
+  hostBase_ += uint64_t(int64_t(whole));   // modular: a negative whole moves the base back
+  frac_ = filtered - whole;
+  sample_ = in.sample;
+  nextSample_ = in.sample + frames;
+  account();
+  return output(rate);
+}
+
+void TimelineFilter::reset() noexcept RB_NONBLOCKING {
+  valid_ = false;
+  runFrames_ = 0;
+  runSign_ = 0;
+  readyFrames_ = 0;
+  starting_ = false;
+  fastFrames_ = -1;
+}
+
+}  // namespace rackbridge

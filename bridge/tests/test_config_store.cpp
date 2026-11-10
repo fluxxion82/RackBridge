@@ -227,3 +227,74 @@ TEST_CASE("load of a version-1 file in a read-only directory returns the normali
   CHECK(slurp(dir / "config.json") == v1);   // the file stays as it was
   std::filesystem::remove_all(dir);
 }
+
+// ---- M7: backups and recovery (design §5.2, §5.3) ------------------------------------------------------------------
+
+namespace {
+// An explicit studio: the migrated default with an ES-3 added, read back from its v3 text.
+StudioConfig explicitStudio() {
+  StudioConfig c;
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules.push_back(es3);
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  return c;
+}
+}  // namespace
+
+TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
+  const auto dir = fresh("rackbridge-test-config-v3");
+  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","trimMs":1.5})");
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  CHECK(c.origin == StudioOrigin::Migrated);
+  REQUIRE(store.save(c));                                          // a migrated studio: written as v2, no backup
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
+  const std::string v2text = slurp(dir / "config.json");
+  StudioConfig x = explicitStudio();
+  x.trimMs = 1.5;
+  REQUIRE(store.save(x));
+  CHECK(slurp(dir / "config.v2.json") == v2text);                 // the v2 file, as it was
+  CHECK(store.load().origin == StudioOrigin::Explicit);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v3.json"));   // no other backup (design §5.3)
+  x.trimMs = 2.0;
+  REQUIRE(store.save(x));
+  CHECK(slurp(dir / "config.v2.json") == v2text);                 // made once, never replaced
+  // A version-3 file without modules (an older build rewrote it) reads as v2: nothing to recover.
+  spit(dir / "config.json", R"({"version":3,"deviceName":"Clarett","es5Enabled":true})");
+  CHECK(store.load().origin == StudioOrigin::Migrated);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store: a refused studio is never saved over; its draft is a fresh migrated studio") {
+  const auto dir = fresh("rackbridge-test-config-refused");
+  const char* bad = R"({"version":3,"trimMs":3.5,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
+    "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[1,1,3,4,5,6,7,8],"ins":[1,2,3,4]}]})";
+  spit(dir / "config.json", bad);
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  CHECK(c.studioRefused == "device output 1 is mapped twice (ES-8 out 1 and out 2)");
+  c.trimMs = 3.0;
+  CHECK_FALSE(store.save(c));
+  CHECK(slurp(dir / "config.json") == bad);                       // left as it is
+  StudioConfig draft = store.migratedDraft(c);                    // no config.v2.json: from the v2 defaults
+  CHECK(draft.studioRefused == "");
+  CHECK(draft.origin == StudioOrigin::Migrated);
+  CHECK(draft.trimMs == 3.0);                                     // the config's own settings stay
+  REQUIRE(draft.studio.modules.size() == 2);
+  CHECK(draft.studio.devices[0].name == "Clarett");
+  spit(dir / "config.v2.json", R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":false})");
+  draft = store.migratedDraft(c);                                 // from the v2 backup's keys
+  REQUIRE(draft.studio.modules.size() == 1);
+  CHECK(draft.studio.devices[0].name == "ES-8");
+  CHECK(draft.studio.modules[0].link == Es8Link::Usb);
+  CHECK(draft.studio.modules[0].outs == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8});
+  CHECK(studioError(draft.studio) == "");
+  CHECK(store.save(draft));
+  std::filesystem::remove_all(dir);
+}

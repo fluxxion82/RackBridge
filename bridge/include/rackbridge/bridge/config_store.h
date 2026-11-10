@@ -21,8 +21,16 @@ public:
   StudioConfig load();
   // Atomic: writes a unique temporary (mkstemp, config.json.XXXXXX in the same directory), then renames it over
   // config.json, so two processes saving at once never interleave their bytes (the last rename wins).
+  // M7 (design §5.2, §5.3): false, and nothing written, for a config whose studio was refused (c.studioRefused): the
+  // file stays as the user left it. The one backup, config.v2.json: a copy of config.json made once (temporary, rename),
+  // before the first save that writes the studio over a file of version 1 or 2, never replaced afterwards. A failed
+  // backup does not fail the save.
   bool save(const StudioConfig& c);
   const std::filesystem::path& dir() const { return dir_; }
+  // M7 (design §5.2): the refused studio's recovery draft, "start from a fresh migrated studio": c (its trims, inputs
+  // switch and per-device settings) with the studio config.v2.json's v2 keys migrate to when that backup reads, else
+  // the v2 defaults' (withMigratedStudio). Nothing is saved: the user applies the draft.
+  StudioConfig migratedDraft(const StudioConfig& c) const;
 private:
   std::filesystem::path dir_;
 };

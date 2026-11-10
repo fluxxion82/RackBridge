@@ -211,6 +211,11 @@ const char* pitchModeName(PitchMode m);
 std::optional<PitchMode> pitchModeFromName(const std::string& name);
 
 std::string toJson(const StudioConfig& c);
+// M7: toJson(c) writes the studio's keys (a v3 file): phase A, only for an explicit studio.
+bool configWritesStudio(const StudioConfig& c);
+// M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
+// the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
+StudioConfig withMigratedStudio(StudioConfig c);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.
 std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 

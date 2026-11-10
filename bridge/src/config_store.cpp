@@ -88,13 +88,52 @@ StudioConfig ConfigStore::load() {
   }
 }
 
+StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
+  StudioConfig d = c;
+  const StudioConfig defaults;
+  d.deviceName = defaults.deviceName;
+  d.es8OutDeviceChannels = defaults.es8OutDeviceChannels;
+  d.es8InDeviceChannels = defaults.es8InDeviceChannels;
+  d.es5Enabled = defaults.es5Enabled;
+  d.es8OutScale = defaults.es8OutScale;
+  d.es8OutOffset = defaults.es8OutOffset;
+  try {
+    std::string text, error;
+    if (readFile(dir_ / "config.v2.json", text))
+      if (const auto old = studioConfigFromJson(text, error); old && old->origin == StudioOrigin::Migrated) {
+        d.deviceName = old->deviceName;
+        d.es8OutDeviceChannels = old->es8OutDeviceChannels;
+        d.es8InDeviceChannels = old->es8InDeviceChannels;
+        d.es5Enabled = old->es5Enabled;
+        d.es8OutScale = old->es8OutScale;
+        d.es8OutOffset = old->es8OutOffset;
+      }
+  } catch (...) {
+  }
+  return withMigratedStudio(d);
+}
+
 bool ConfigStore::save(const StudioConfig& c) {
   try {
+    if (!c.studioRefused.empty()) return false;   // M7: a refused studio's file is left as it is (design §5.2)
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) return false;
     const fs::path file = dir_ / "config.json";
-    const fs::path tmp = writeTemp(file, toJson(c));
+    const std::string text = toJson(c);
+    const bool studio = configWritesStudio(c);
+    if (studio && !fs::exists(dir_ / "config.v2.json", ec)) {
+      // M7: before the first v3 save over a v1/v2 file, keep that file once.
+      std::string old, error;
+      int fileVersion = 0;
+      if (readFile(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3)
+        if (const fs::path t = writeTemp(dir_ / "config.v2.json", old); !t.empty()) {
+          std::error_code e2;
+          fs::rename(t, dir_ / "config.v2.json", e2);
+          if (e2) fs::remove(t, e2);
+        }
+    }
+    const fs::path tmp = writeTemp(file, text);
     if (tmp.empty()) return false;
     fs::rename(tmp, file, ec);
     if (ec) { std::error_code ignored; fs::remove(tmp, ignored); return false; }

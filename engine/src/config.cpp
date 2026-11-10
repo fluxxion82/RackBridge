@@ -474,11 +474,21 @@ void setLegacy(StudioConfig& c, const LegacyKeys& k) {
 
 }  // namespace
 
+bool configWritesStudio(const StudioConfig& c) { return c.origin == StudioOrigin::Explicit; }
+
+StudioConfig withMigratedStudio(StudioConfig c) {
+  c.studio = migratedStudio(c.legacyKeys());
+  c.outputTrims = migratedOutputTrims(c.legacyKeys());
+  c.origin = StudioOrigin::Migrated;
+  c.studioRefused.clear();
+  return c;
+}
+
 std::string toJson(const StudioConfig& c) {
   // M7: an explicit studio is written as v3: its keys and none of v2's device keys (no legacy projection, design §5.3:
   // a v0.1 build accepts version 3, takes its own device defaults and keeps trimMs, the es8 input trims and
   // inputsAllowed); anything else as M6 wrote it (phase B writes every studio as v3).
-  const bool v3 = c.origin == StudioOrigin::Explicit;
+  const bool v3 = configWritesStudio(c);
   json j;
   j["version"] = v3 ? std::max(c.version, 3) : c.version;
   if (!v3) {

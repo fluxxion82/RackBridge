@@ -446,3 +446,158 @@ TEST_CASE("studio: the editor's v0.1 view") {
   CHECK_FALSE(p.es5Enabled);
   CHECK(v2View(Studio{}, {}).deviceName == "");
 }
+
+// ---- review fix batch A ---------------------------------------------------------------------------------------------
+
+TEST_CASE("studio review fixes: the rules run in ordered passes over the whole studio (Decision 2, Codex A6)") {
+  // Module 0 breaks a placement rule, module 1 an id rule: the module pass comes first, whichever module is first.
+  Studio s = topologyA();
+  s.modules[0].host = "es3";
+  s.modules[1].id = "bass";
+  CHECK(studioError(s).find("'bass' is not a ES-3 id") != std::string::npos);
+  // A host fault before a later module's placement fault: placement fields come before hosts.
+  s = topologyA();
+  s.modules[2].pair = 9;               // hosts pass (pair 1-4)
+  s.modules[4].device = "dev1";        // placement pass
+  CHECK(studioError(s) == "ESX-8CV sits on a host, not on a device's channels");
+  // A limit (inputs per device) after channel ownership, whichever module comes first.
+  s = topologyA();
+  s.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {9, 10, 11, 12, 13, 14, 15, 16}));
+  s.modules.back().es7 = true;
+  s.modules.push_back(base("es6-2", ModuleType::Es6, "ES-6 2", {}, {17, 18, 19, 20, 21, 22, 23, 24}));
+  s.modules.back().es7 = true;
+  s.modules.push_back(base("es6-3", ModuleType::Es6, "ES-6 3", {}, {25, 26, 27, 28, 29, 30, 31, 1}));
+  s.modules.back().es7 = true;   // 4 + 3 x 8 = 28 inputs; es6-3 in 8 reads ES-8 in 1's channel
+  CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 3 in 8)");
+  s.modules.back().ins.back() = 32;
+  CHECK(studioError(s) == "at most 24 inputs on one device");
+  // The present devices: ranges, then rates, then identity (the ES-8 over ADAT at 96 kHz comes before the ES-3).
+  s = topologyA();
+  s.modules[0].link = Es8Link::Adat;
+  std::vector<DeviceFacts> facts{{"dev1", "ES8-UID", 12, 12, 96000.0}};
+  CHECK(studioError(s, facts) == "ES-3 out 5 is mapped to device output 13, but the device has 12 outputs");
+  facts[0].outputs = 16;
+  CHECK(studioError(s, facts) == "ES-8 over ADAT needs 44.1 or 48 kHz");
+}
+
+TEST_CASE("studio review fixes: rate texts follow each module's own rule (Codex A7, Opus Phase A #8)") {
+  Studio s = topologyA();
+  s.modules.erase(s.modules.begin() + 1, s.modules.end());   // the ES-8 on USB alone
+  CHECK(studioError(s, {{"dev1", "U", 16, 12, 32000.0}}) == "ES-8 needs 44.1, 48, 88.2 or 96 kHz");
+  CHECK(studioError(s, {{"dev1", "U", 16, 12, 192000.0}}) == "ES-8 needs 44.1, 48, 88.2 or 96 kHz");
+  s.modules[0].link = Es8Link::Adat;
+  CHECK(studioError(s, {{"dev1", "U", 16, 12, 96000.0}}) == "ES-8 over ADAT needs 44.1 or 48 kHz");
+  Studio n;
+  n.devices.push_back({"dev1", "ES9-UID", "ES-9"});
+  n.liveDevice = {"ES9-UID", "ES-9", 1};
+  std::vector<int> ins;
+  for (int i = 1; i <= 14; ++i) ins.push_back(i);
+  n.modules.push_back(base("es9", ModuleType::Es9, "ES-9", {9, 10, 11, 12, 13, 14, 15, 16}, ins));
+  CHECK(studioError(n, {{"dev1", "ES9-UID", 16, 16, 192000.0}}) == "ES-9 needs 44.1, 48, 88.2 or 96 kHz");
+  CHECK(studioError(n, {{"dev1", "ES9-UID", 16, 16, 96000.0}}) == "");
+}
+
+TEST_CASE("studio review fixes: labels are not blank and carry no control characters (Opus Phase A #10)") {
+  Studio s = topologyA();
+  for (const char* bad : {" ", "   "}) {
+    s.modules[1].label = bad;
+    CHECK(studioError(s) == "module es3: the label needs 1 to 24 characters");
+  }
+  for (const std::string bad : {std::string("a\nb"), std::string("a\tb"), std::string("a\0b", 3), std::string("a\x7f")}) {
+    s.modules[1].label = bad;
+    CHECK(studioError(s) == "module es3: the label cannot contain control characters");
+  }
+  s.modules[1].label = "Bass ES-3";
+  CHECK(studioError(s) == "");
+  s.modules[1].label = "e\xcc\x81t\xc3\xa9";   // "e" + a combining acute: 4 code points (Task 18 counts unicodeScalars)
+  CHECK(studioError(s) == "");
+}
+
+TEST_CASE("studio review fixes: two jacks of one module may read one input channel; two modules may not (Opus Tasks 7-9 #7)") {
+  LegacyKeys k = v01Keys();
+  k.ins = {{13, 13, 15, 16}};   // v0.1 accepted it
+  CHECK(studioError(migratedStudio(k)) == "");
+  Studio s = topologyA();
+  s.modules[0].ins = {1, 1, 3, 4};
+  CHECK(studioError(s) == "");
+  s.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {5, 6, 7, 8, 9, 1}));
+  CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 in 6)");
+}
+
+TEST_CASE("studio review fixes: a studio device declaring the UID another resolved to is the same device (Opus Phase A #9)") {
+  Studio s = topologyA();
+  s.devices[0].uid = "U";
+  s.devices.push_back({"dev2", "", "ES-8"});
+  s.modules[1].device = "dev2";
+  // dev1 (UID "U") is not present; dev2 resolved by its name to the CoreAudio device "U".
+  CHECK(studioError(s, {{"dev2", "U", 16, 12, 48000.0}}) == "devices dev1 and dev2 are the same CoreAudio device");
+  CHECK(studioError(s, {{"dev2", "V", 16, 12, 48000.0}}) == "");
+}
+
+TEST_CASE("studio review fixes: the v0.1 view's ES-5 is the one on es8 pair 4 only (Opus Phase A #4)") {
+  Studio s = topologyA();
+  CHECK(v2View(s, {}).es5Enabled);
+  s.modules[2].pair = 2;
+  CHECK_FALSE(v2View(s, {}).es5Enabled);
+}
+
+TEST_CASE("studio review fixes: each rule refuses with its text (Opus Phase A #3)") {
+  struct Case { const char* text; void (*mutate)(Studio&); };
+  Studio es9;
+  es9.devices.push_back({"dev1", "ES9-UID", "ES-9"});
+  es9.liveDevice = {"ES9-UID", "ES-9", 1};
+  std::vector<int> ins;
+  for (int i = 1; i <= 14; ++i) ins.push_back(i);
+  es9.modules.push_back(base("es9", ModuleType::Es9, "ES-9", {9, 10, 11, 12, 13, 14, 15, 16}, ins));
+  StudioModule e5 = hosted("es5", ModuleType::Es5, "ES-5", "es9", 0);
+  e5.dataChannels = {7, 8};
+  es9.modules.push_back(e5);
+  REQUIRE(studioError(es9) == "");
+  const Case onA[] = {
+      {"ES-3: only an ES-8 has a link", [](Studio& s) { s.modules[1].link = Es8Link::Adat; }},
+      {"ES-3: only an ES-6 takes an ES-7", [](Studio& s) { s.modules[1].es7 = true; }},
+      {"ES-3 sits on a device, not on a host", [](Studio& s) { s.modules[1].header = 2; }},
+      {"ES-5 has no header of its own", [](Studio& s) { s.modules[2].header = 2; }},
+      {"ES-5 on ES-8 takes a pair, not data channels", [](Studio& s) { s.modules[2].dataChannels = {7, 8}; }},
+      {"ESX-8GT sits on a header, not on a pair", [](Studio& s) { s.modules[3].pair = 1; }},
+      {"device id dev1 is used twice", [](Studio& s) { s.devices.push_back({"dev1", "OTHER", "x"}); }},
+      {"module id es3 is used twice", [](Studio& s) { s.modules.push_back(s.modules[1]); }},
+      {"Live's main output channel is out of range", [](Studio& s) { s.liveDevice.channel = 0; }},
+      {"at most 4 devices", [](Studio& s) { for (int i = 2; i <= 5; ++i) s.devices.push_back({"dev" + std::to_string(i), "U" + std::to_string(i), "d"}); }},
+      {"ES-3 out 1 has an invalid device channel", [](Studio& s) { s.modules[1].outs[0] = 257; }},
+      {"ES-5: headers 4 to 6 need its right data channel mapped", [](Studio& s) { s.modules[0].outs[7] = 0; s.modules[4].header = 4; }},
+      {"ES-5: no host module 'es7'", [](Studio& s) { s.modules[2].host = "es7"; }},
+      {"device dev1 has neither a UID nor a name", [](Studio& s) { s.devices[0] = {"dev1", "", ""}; }},
+  };
+  for (const Case& c : onA) {
+    Studio s = topologyA();
+    c.mutate(s);
+    CHECK(studioError(s) == c.text);
+  }
+  const Case onEs9[] = {
+      {"ES-5 on an ES-9 takes data channels, not a pair", [](Studio& s) { s.modules[1].pair = 4; }},
+      {"ES-5 on an ES-9 needs two data channels", [](Studio& s) { s.modules[1].dataChannels = {7}; }},
+      {"ES-5 has an invalid data channel", [](Studio& s) { s.modules[1].dataChannels = {7, 300}; }},
+      {"ES-5: its data channel is not mapped", [](Studio& s) { s.modules[1].dataChannels = {0, 8}; }},
+  };
+  for (const Case& c : onEs9) {
+    Studio s = es9;
+    c.mutate(s);
+    CHECK(studioError(s) == c.text);
+  }
+  // Limits and the present devices' input range and data channels.
+  Studio many = topologyA();
+  many.modules.resize(1);
+  for (int i = 0; i < 4; ++i) {
+    StudioModule g = base(i == 0 ? "generic" : ("generic-" + std::to_string(i + 1)).c_str(), ModuleType::Generic, "G", {}, {});
+    for (int k = 0; k < 32; ++k) g.outs.push_back(0);
+    g.outVolts = 10.0;
+    many.modules.push_back(g);
+  }
+  CHECK(studioError(many) == "at most 128 output ports");   // 8 + 4 x 32
+  Studio a = topologyA();
+  CHECK(studioError(a, {{"dev1", "ES8-UID", 16, 2, 0.0}}) == "ES-8 in 3 is mapped to device input 3, but the device has 2 inputs");
+  CHECK(studioError(es9, {{"dev1", "ES9-UID", 6, 14, 0.0}}).find("ES-9 out 1 is mapped to device output 9") == 0);
+  es9.modules[0].outs = {1, 2, 3, 4, 5, 6, 0, 0};
+  CHECK(studioError(es9, {{"dev1", "ES9-UID", 6, 14, 0.0}}) == "ES-5's data channel 7 is beyond the device's 6 outputs");
+}

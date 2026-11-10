@@ -164,7 +164,7 @@ OutputTrims migratedOutputTrims(const LegacyKeys& k);
 
 // The editor's v0.1 view of a studio (Decision 6: in memory only, never written; it goes with the v2 fields in Task 16):
 // the name of module es8's device (else the first device's, else ""), es8's outs and ins when it has 8 and 4 (else the
-// v0.1 defaults), es5Enabled when an ES-5 sits on es8, and es8's output trims from `trims` (bounded).
+// v0.1 defaults), es5Enabled when an ES-5 sits on es8 pair 4 (out 7, as v0.1), and es8's output trims from `trims` (bounded).
 LegacyKeys v2View(const Studio& s, const OutputTrims& trims);
 
 }  // namespace rackbridge

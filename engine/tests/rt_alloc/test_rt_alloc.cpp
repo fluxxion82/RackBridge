@@ -13,6 +13,7 @@
 #include "rackbridge/cycle_anchor.h"
 #include "rackbridge/es5.h"
 #include "rackbridge/hardware_map.h"
+#include "rackbridge/live_timeline.h"
 #include "rackbridge/pitch.h"
 #include "rackbridge/role_types.h"
 #include "rackbridge/renderer.h"
@@ -668,4 +669,35 @@ TEST_CASE("rt alloc: generators (M5) allocate nothing: transports, every LFO sha
   }
   CHECK(probe.count() == 0);
   CHECK(sum > 0.f);
+}
+
+TEST_CASE("rt alloc: the frame lock (M7) allocates nothing: locking, splits, dropouts, conversions") {
+  auto lock = std::make_unique<FrameLock>();
+  int64_t sum = 0;
+  int locked = 0;
+  AllocationProbe probe;
+  {
+    LiveCycle c;
+    c.generation = 3; c.frames = 256; c.rate = 48000.0; c.rateScalar = 1.0001;
+    const double npf = 1e9 * 1.0001 / 48000.0;
+    for (int k = 0; k < kBuffers; ++k) {
+      c.startNanos = 1'000'000'000 + uint64_t(double(k) * 256.0 * npf);
+      c.outputSample = 7000 + int64_t(k) * 256 + (k > 150 ? 256 : 0);   // an overload at cycle 151
+      c.outputHostNanos = c.startNanos + 10'000'000;
+      if (k == 100) c.generation = 4;
+      const int split = k % 3 == 0 ? 100 : 256;
+      for (int f = 0, n = 0; f < 256; f += n) {
+        n = f == 0 ? split : 256 - split;
+        const FrameLock::Result r = lock->onBlock(c.startNanos + 100'000 + uint64_t(f) * 1000, n, k % 7 == 3 ? nullptr : &c);
+        if (r.locked) {
+          ++locked;
+          int64_t d = 0;
+          if (hostToDeviceSample(500, c.outputHostNanos, 44100.0, 0.9999, liveSampleToHost(c, r.liveSample) + 1'000'000, d)) sum += d;
+        }
+      }
+    }
+  }
+  CHECK(probe.count() == 0);
+  CHECK(locked > 0);
+  CHECK(sum != 0);
 }

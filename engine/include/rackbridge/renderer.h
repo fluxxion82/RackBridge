@@ -8,6 +8,7 @@
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
 #include "rackbridge/device_output_table.h"
+#include "rackbridge/esx8cv.h"
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/port_set.h"
 #include "rackbridge/nonblocking.h"
@@ -164,6 +165,12 @@ public:
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.
+  // M7 (design §7.3): an ESX-8CV is never sent zero bytes: its multiplexer runs in every frame. Its outputs are levels
+  // (SetCv, gates at 5 V, slews), each DAC's code computed from its level through the output's trim at its group's first
+  // byte. While silenced (setSilenced, the engine's stop), the first silenced buffer starts the encoder shutdown: every
+  // DAC is sent code 2048 until the round in progress has ended and two more complete rounds have gone out (the ES-5
+  // words of those encoders, the gate headers at 0); render() returns true ("all zeros") only for a buffer that wrote no
+  // such frame, so the io core's presentation wait (silencePresentedNanos) covers the flush.
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // true: this buffer is all zeros (silenced)
   // M4: the same, with this cycle's ES-8 inputs (the overload above renders with none delivered).
   bool render(int64_t startSample, int nFrames, float* const* chans, int nChans, const RouteInputs& inputs) noexcept RB_NONBLOCKING;
@@ -329,6 +336,14 @@ private:
   int nLevelPorts_{0};
   std::array<std::array<std::array<int16_t, 8>, 6>, kMaxModules> es5Gates_{};   // per encoder, header and bit: the gate port's ordinal, -1 none
   std::array<bool, kMaxDeviceChannel> ownedChannel_{};   // the device channels this renderer writes (the rest are zeros)
+  // M7, the ESX-8CVs (design §7.3): per encoder, header and DAC the Cv12 port (-1 none); one multiplexer per header.
+  std::array<std::array<std::array<int16_t, kCv12Dacs>, 6>, kMaxModules> cvPorts_{};
+  std::array<std::array<Cv12Mux, 6>, kMaxModules> mux_{};
+  bool anyCv_{false};
+  bool wasSilenced_{false};           // the last render was silenced: the encoder shutdown has begun
+  int flushLeft_{0};                  // frames of the shutdown's flush still to write
+  uint16_t cvCode(int e, int h, int dac) const noexcept RB_NONBLOCKING;   // the DAC's code from its port's level
+  void writeEncoders(int f, float* const* chans, int nChans, bool flushing) noexcept RB_NONBLOCKING;
   double sampleRate_{48000.0};
   int32_t retriggerFrames_{48};       // 1 ms at sampleRate_
   std::array<Level, kMaxPorts> out_{};   // per level port, fractions of full scale (a gate port's entry is unused)

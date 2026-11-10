@@ -147,9 +147,6 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
                               DeviceOutputTable& out) {
   out = DeviceOutputTable{};
   if (int(table.outputs().size()) > kMaxPorts) return "at most " + std::to_string(kMaxPorts) + " output ports";
-  for (const StudioModule& m : s.modules)
-    if (m.type == ModuleType::Esx8Cv && moduleDevice(s, m) == device)
-      return m.label + " is not supported yet (its encoder comes with the next task)";
   // The encoders whose data is on this device, in module order.
   std::vector<int> es5Modules;
   for (size_t mi = 0; mi < s.modules.size(); ++mi) {
@@ -186,6 +183,7 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
       p.es5 = int8_t(it - es5Modules.begin());
       p.header = uint8_t(t.header);
       p.bit = uint8_t(t.bit);
+      if (t.kind == JackKind::Cv12) p.range = uint8_t(s.modules[size_t(t.module)].range);
     }
     if (const auto tr = trims.find(t.name); tr != trims.end()) {
       p.scale = float(std::isfinite(tr->second.scale) ? std::clamp(tr->second.scale, kMinTrimScale, kMaxTrimScale) : 1.0);

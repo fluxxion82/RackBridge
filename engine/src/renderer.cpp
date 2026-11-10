@@ -25,6 +25,13 @@ void Renderer::setOutputTable(const DeviceOutputTable& t) {
   ownedChannel_.fill(false);
   for (auto& e : es5Gates_)
     for (auto& h : e) h.fill(-1);
+  for (auto& e : cvPorts_)
+    for (auto& h : e) h.fill(-1);
+  for (auto& e : mux_)
+    for (Cv12Mux& m : e) m.reset();
+  anyCv_ = false;
+  wasSilenced_ = false;
+  flushLeft_ = 0;
   for (int o = 0; o < ports_; ++o) {
     const DeviceOutputTable::Port& p = table_.port[size_t(o)];
     if (!p.here) continue;
@@ -33,10 +40,13 @@ void Renderer::setOutputTable(const DeviceOutputTable& t) {
       ownedChannel_[size_t(p.channel)] = true;
     } else if (p.kind == PortKind::Gate && p.es5 >= 0 && p.es5 < table_.es5Count && p.header >= 1 && p.header <= 6 && p.bit < 8) {
       es5Gates_[size_t(p.es5)][size_t(p.header - 1)][p.bit] = int16_t(o);
+    } else if (p.kind == PortKind::Cv12 && p.es5 >= 0 && p.es5 < table_.es5Count && p.header >= 2 && p.header <= 6 && p.bit < kCv12Dacs) {
+      cvPorts_[size_t(p.es5)][size_t(p.header - 1)][p.bit] = int16_t(o);
     }
   }
   for (int e = 0; e < std::min(table_.es5Count, kMaxModules); ++e) {
     const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
+    for (HeaderKind k : x.header) anyCv_ = anyCv_ || k == HeaderKind::Cv;
     if (x.left >= 0 && x.left < kMaxDeviceChannel) ownedChannel_[size_t(x.left)] = true;
     if (x.rightUsed && x.right >= 0 && x.right < kMaxDeviceChannel) ownedChannel_[size_t(x.right)] = true;
   }
@@ -472,14 +482,38 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(p.offset)) / scale;
     outputVolts_[size_t(i)] = float(fraction / kFsPerVolt);
   }
+  writeEncoders(f, chans, nChans, false);
+}
+
+uint16_t Renderer::cvCode(int e, int h, int dac) const noexcept RB_NONBLOCKING {
+  const int o = cvPorts_[size_t(e)][size_t(h)][size_t(dac)];
+  if (o < 0) return kCv12Zero;
+  const Level& L = out_[size_t(o)];
+  const DeviceOutputTable::Port& p = table_.port[size_t(o)];
+  const double fraction = L.raw ? L.level : L.level * double(p.scale) + double(p.offset);   // after the output's trim
+  return cv12Code(fraction / kFsPerVolt, cv12RangeVolts(CvRange(p.range)));
+}
+
+void Renderer::writeEncoders(int f, float* const* chans, int nChans, bool flushing) noexcept RB_NONBLOCKING {
+  // Design §7.2, §7.3: six header bytes per encoder: the gate ports' bits (gate n in bit n-1, design §2), an ESX-8CV's
+  // multiplexer byte. Flushing (the encoder shutdown): only encoders with an ESX-8CV, their gates at 0, every DAC 2048.
   for (int e = 0; e < table_.es5Count; ++e) {
     const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
+    bool cv = false;
+    for (HeaderKind k : x.header) cv = cv || k == HeaderKind::Cv;
+    if (flushing && !cv) continue;
     uint8_t h[6] = {0, 0, 0, 0, 0, 0};
     for (int k = 0; k < 6; ++k) {
-      if (x.header[size_t(k)] != HeaderKind::Gates) continue;
-      for (int b = 0; b < 8; ++b) {   // gate n in bit n-1 (design §2)
-        const int o = es5Gates_[size_t(e)][size_t(k)][size_t(b)];
-        if (o >= 0 && gateBits_.test(o)) h[k] = uint8_t(h[k] | (1u << b));
+      if (x.header[size_t(k)] == HeaderKind::Gates && !flushing) {
+        for (int b = 0; b < 8; ++b) {
+          const int o = es5Gates_[size_t(e)][size_t(k)][size_t(b)];
+          if (o >= 0 && gateBits_.test(o)) h[k] = uint8_t(h[k] | (1u << b));
+        }
+      } else if (x.header[size_t(k)] == HeaderKind::Cv) {
+        Cv12Mux& m = mux_[size_t(e)][size_t(k)];
+        if (!flushing)
+          if (const int d = m.dacDue(); d >= 0) m.setCode(d, cvCode(e, k, d));
+        h[k] = m.step();
       }
     }
     if (x.left >= 0 && x.left < nChans) chans[x.left][f] = es5::leftWord(h[0], h[1], h[2]);
@@ -933,8 +967,22 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
   for (int ch = 0; ch < nChans; ++ch)
     if (ch >= kMaxDeviceChannel || !ownedChannel_[size_t(ch)]) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
   if (silenced_.load(std::memory_order_acquire)) {
+    if (!wasSilenced_) {   // M7 (design §7.3): the encoder shutdown begins: 2048 to every DAC, the round in progress and two more
+      wasSilenced_ = true;
+      flushLeft_ = 0;
+      if (anyCv_) {
+        for (auto& e : mux_)
+          for (Cv12Mux& m : e) {
+            m.setAll(kCv12Zero);
+            flushLeft_ = std::max(flushLeft_, m.framesToRoundEnd() + 2 * kCv12Round);
+          }
+      }
+    }
     reset();
     for (int ch = 0; ch < nChans; ++ch) std::fill(chans[ch], chans[ch] + nFrames, 0.f);
+    const int flushFrames = std::min(flushLeft_, nFrames);
+    for (int f = 0; f < flushFrames; ++f) writeEncoders(f, chans, nChans, true);
+    flushLeft_ -= flushFrames;
     // M6 (Codex gate 2 #3): the readouts follow the zeros written (writeFrame's rules: the trim undone, no volts for a
     // port not written as a level).
     for (int k = 0; k < nLevelPorts_; ++k) {
@@ -945,8 +993,9 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
                               : scale == 0.0 ? 0.f
                                              : float(-double(p.offset) / scale / kFsPerVolt);
     }
-    return true;
+    return flushFrames == 0;   // all zeros only once the flush is out
   }
+  wasSilenced_ = false;
   // Control commands carry dueSample 0, so they always apply at frame 0 and never count as late.
   sortPending();
   heldOutputs_ = inputs.heldOutputs;

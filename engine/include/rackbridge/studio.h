@@ -11,15 +11,9 @@
 #include <string_view>
 #include <vector>
 #include "rackbridge/module_catalogue.h"
+#include "rackbridge/studio_limits.h"
 
 namespace rackbridge {
-
-inline constexpr int kMaxDevices = 4;
-inline constexpr int kMaxModules = 16;
-inline constexpr int kMaxPorts = 128;          // output ports of the whole studio (PortSet's width)
-inline constexpr int kMaxDeviceInputs = 24;    // input ports per device (an engine's input block)
-inline constexpr int kMaxDeviceChannel = 256;  // the largest 1-based device channel a module may name
-inline constexpr int kMaxLabelChars = 24;      // a module label: 1–24 characters (UTF-8 code points)
 
 struct StudioDevice {
   std::string id;     // "dev1", "dev2", ...: generated, never reused within a file

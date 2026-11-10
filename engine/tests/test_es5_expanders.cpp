@@ -117,3 +117,56 @@ TEST_CASE("ES-5: a level on the right word's output is never written; without he
   r.render(0, 8, ptrs.data(), kChans);
   CHECK(data[7][0] == 0.5f);
 }
+
+
+TEST_CASE("ES-5 review fixes: headers 3, 4 and 6 carry their bytes; an ES-5 on an ES-3 (Opus Tasks 7-9 #9)") {
+  Studio s = expanders();
+  s.modules[2].header = 3;           // esx8gt: the left word's low byte
+  s.modules[3].header = 6;           // esx8gt-2: the right word's low byte
+  StudioModule gt3 = s.modules[2];
+  gt3.id = "esx8gt-3";
+  gt3.label = "ESX-8GT 3";
+  gt3.header = 4;                    // the right word's high byte
+  s.modules.push_back(gt3);
+  REQUIRE(studioError(s) == "");
+  const StudioTable table(s);
+  DeviceOutputTable t;
+  REQUIRE(deviceOutputTable(s, table, "dev1", {}, t) == "");
+  Renderer r;
+  r.setSampleRate(48000.0);
+  r.setOutputTable(t);
+  std::vector<std::vector<float>> data(kChans, std::vector<float>(32, 0.f));
+  std::vector<float*> ptrs;
+  for (auto& v : data) ptrs.push_back(v.data());
+  const auto gate = [&](const char* name) {
+    Command c;
+    c.type = CommandType::SetGate;
+    c.port = PortId(table.outputOrdinal(name));
+    c.value = 1.f;
+    c.instanceId = 1;
+    r.applyNow(c);
+  };
+  gate("esx8gt.gate1");    // header 3 bit 0
+  gate("esx8gt-3.gate2");  // header 4 bit 1
+  gate("esx8gt-2.gate8");  // header 6 bit 7
+  r.render(0, 32, ptrs.data(), kChans);
+  CHECK(data[6][0] == es5::leftWord(0, 0, 0b0000'0001));
+  CHECK(data[7][0] == es5::rightWord(0b0000'0010, 0, 0b1000'0000));
+  // An ES-5 on an ES-3's pair 4: its data on the ES-3's outs 7/8, the right one only with a header 4-6 in use.
+  Studio e3 = expanders();
+  StudioModule es3 = e3.modules[0];
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  es3.ins.clear();
+  e3.modules.insert(e3.modules.begin() + 1, es3);
+  e3.modules[2].host = "es3";        // the ES-5
+  REQUIRE(studioError(e3) == "");
+  DeviceOutputTable t3;
+  REQUIRE(deviceOutputTable(e3, StudioTable(e3), "dev1", {}, t3) == "");
+  REQUIRE(t3.es5Count == 1);
+  CHECK(t3.es5[0].left == 14);       // ES-3 out 7: device channel 15
+  CHECK(t3.es5[0].rightUsed);        // esx8gt-2 on header 5
+  CHECK(t3.es5[0].right == 15);
+}

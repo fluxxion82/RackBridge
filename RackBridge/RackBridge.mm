@@ -623,6 +623,21 @@ void RackBridge::OnIdle()
     ApplyEditorSize();   // fix H3: a size the AUv2 loaded on its state thread, for the next open
   const auto now = SteadyClock::now();
   const uint32_t id = mInstanceId.load();
+  // M7 (design §6.2): a new studio epoch: the names resolve on the new table (the bridge re-took our claims by name);
+  // the pass re-reads every want. Review fixes: first, for every instance, attached or not (Opus Task 6 #5: nothing
+  // below resolves a name with the previous epoch's resolver), and the meters and clip counts cached from the old
+  // epoch go, since they are indexed by its ordinals (Codex B2; the epoch's restart publishes fresh ones).
+  if (const uint32_t epoch = Bridge::shared().studioEpoch(); epoch != mPortsEpoch)
+  {
+    std::shared_ptr<const StudioPortResolver> ports = Bridge::shared().ports();
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mPortsEpoch = epoch;
+      mPorts = std::move(ports);
+    }
+    mInputsSnap = bridge::InputsSnapshot{};
+    mPortsDirty.store(true);
+  }
   if (id != 0)
   {
     Bridge& b = Bridge::shared();
@@ -659,18 +674,6 @@ void RackBridge::OnIdle()
     // A new generation (start, restart, config change, automatic rate restart) began with a fresh renderer: the
     // claims are checked again (a reservation may have evicted them) and ClockPorts is re-sent. ProcessBlock
     // resends ClockConfig on its own when it sees the new generation.
-    // M7 (design §6.2): a new studio epoch: the names resolve on the new table (the bridge re-took our claims by name);
-    // the pass re-reads every want.
-    if (const uint32_t epoch = b.studioEpoch(); epoch != mPortsEpoch)
-    {
-      std::shared_ptr<const StudioPortResolver> ports = b.ports();
-      {
-        std::lock_guard<std::mutex> lock(mStateMutex);
-        mPortsEpoch = epoch;
-        mPorts = std::move(ports);
-      }
-      mPortsDirty.store(true);
-    }
     const uint32_t gen = b.generation();
     if (gen != mSeenGeneration)
     {
@@ -1158,9 +1161,11 @@ bool RackBridge::PushRoutes()
   // One mStateMutex scope for the routes and the wants they are validated with (PushRoleSettings' rule).
   // The load count with them (route_commands.h captureRoutes): a load after this scope is never served by this bank.
   std::vector<Held> wanted;
+  std::array<PortRef, kMixerOutputs> slots{};   // the Mixer's output names, read with the routes
   const plugin::routes::RouteCapture captured =
       plugin::routes::captureRoutes(mStateMutex, mRoutesRecalls, [&](plugin::routes::RouteCapture& c) {
         wanted = WantedPorts().ports;
+        slots = mState.mixer.outputPorts;
         c.routes = roleRoutes(mState);
         c.mod = roleMod(mState);   // M5: the generators ride in the bank (setModulator republishes through sameBank)
       });
@@ -1179,12 +1184,15 @@ bool RackBridge::PushRoutes()
     mRoutesDirty = true;
     return true;
   }
-  // M7: per slot, the output this instance holds as "mix<slot>" (an ES-8 out index until the ports become ordinals).
+  // M7: per slot, the port ordinal this instance holds as "mix<slot>"; a slot whose name does not resolve is
+  // unresolved (its routes inactive, not dropped: buildBank, review fix Opus Tasks 4-5 #4).
   std::array<int16_t, kMixerOutputs> mixerClaims{};
+  const StudioPortResolver& resolver = Ports();
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
   {
     const std::optional<PortId> p = Claimed(plugin::mixerSignal(i + 1));
-    mixerClaims[size_t(i)] = p ? int16_t(portOrdinal(*p)) : int16_t(-1);
+    const bool unresolved = !p && !slots[size_t(i)].empty() && !resolver.output(slots[size_t(i)]);
+    mixerClaims[size_t(i)] = p ? int16_t(portOrdinal(*p)) : unresolved ? plugin::routes::kUnresolvedMixerSlot : int16_t(-1);
   }
   const bool recall = mRecalls.owed(captured);
   if (recall)

@@ -89,6 +89,8 @@ TEST_CASE("route commands: payloads") {
       {R"({"source":1,"dest":"pitch","index":1,"mode":"fast"})", "addRoute: \"mode\" must be \"calibrated\" or \"raw\""},
       {R"({"source":1,"dest":"pitch","index":1,"quantize":1})", "addRoute: \"quantize\" must be a boolean"},
       {R"({"source":1,"dest":"pitch","index":1,"slewMs":"5"})", "addRoute: \"slewMs\" must be a finite number"},
+      // Review fix (Opus Tasks 4-5 #1): a port name too long to keep names no port (never ES-8 in 1).
+      {R"({"source":"abcdefghijklmnop.in3","dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-8"},
   };
   for (const auto& [text, why] : bad)
   {
@@ -1712,4 +1714,40 @@ TEST_CASE("editor size: a save on another thread never pairs a new width with an
   stop.store(true);
   reader.join();
   CHECK(torn.load() == 0);
+}
+
+
+TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are inactive, not dropped (Decision 11, 13)") {
+  // Decision 11: a route whose input does not resolve is left out of the bank and not counted; an Input envelope's
+  // unresolved input reads low (input 0).
+  bridge::RoleSettings cv;
+  cv.generation = 1;
+  cv.role = Role::Cv;
+  cv.cv[0].port = out(1);
+  Route far{1, uint8_t(RouteSource::In1), RouteDest::CvLevel, 1};
+  far.input = PortName::from("es9.in1");
+  Route near{2, uint8_t(RouteSource::In1), RouteDest::CvLevel, 1};
+  near.input = PortName::from("es8.in2");
+  ModSettings mod;
+  mod.env[0].trigger = EnvTrigger::Input;
+  mod.env[0].inputPort = PortName::from("es9.in2");
+  int dropped = -1;
+  const RouteBank b = buildBank(cv, {far, near}, mod, mixSlots(0), false, v01Ports(), dropped);
+  CHECK(b.count == 1);
+  CHECK(b.routes[0].id == 2);
+  CHECK(dropped == 0);
+  CHECK(b.mod.env[0].input == 0);
+  // Opus Tasks 4-5 #4: a Mixer slot whose name does not resolve: its routes are inactive, not dropped; a slot whose
+  // claim failed on a port that resolves still drops them.
+  bridge::RoleSettings mx;
+  mx.generation = 1;
+  mx.role = Role::Mixer;
+  std::array<int16_t, kMixerOutputs> claims = mixSlots(0b0001);
+  claims[1] = kUnresolvedMixerSlot;   // slot 2 names es3.out2: not in this studio
+  const std::vector<Route> routes = {Route{1, 5, RouteDest::Mixer, 1}, Route{2, 5, RouteDest::Mixer, 2},
+                                     Route{3, 5, RouteDest::Mixer, 3}};
+  const RouteBank m = buildBank(mx, routes, ModSettings{}, claims, false, v01Ports(), dropped);
+  CHECK(m.mixerOutput[1] == -1);
+  CHECK(m.count == 1);
+  CHECK(dropped == 1);   // slot 3 (no claim, nothing unresolved) only
 }

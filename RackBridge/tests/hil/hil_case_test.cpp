@@ -409,6 +409,14 @@ TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphon
   CHECK_FALSE(readsInputs(off));   // a route that is off reads nothing
   CHECK_FALSE(readsInputs(R"({"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}]}})"));
   CHECK_FALSE(readsInputs("not json"));
+  std::string far = mixer;   // review fix: an input the migrated studio does not have reads nothing
+  far.replace(far.find("\"source\":\"es8.in1\""), 19, "\"source\":\"es9.in3\"");
+  CHECK_FALSE(readsInputs(far));
+  const std::string env = R"({"version":3,"role":"cv","cv":{"slots":[{"port":"es8.out1","range":"pm5","slewMs":0}],
+      "routes":[{"id":1,"source":"env1","dest":"cvLevel","index":1,"mode":"calibrated","quantize":false,"on":true,
+                 "amount":1.0,"offset":0.0,"slewMs":0.0}],
+      "mod":{"env":[{"trigger":"input","inputPort":"es8.in2"}]}}})";
+  CHECK(readsInputs(env));   // an Input envelope a route reads turns the inputs on, as in the plug-in
 
   json s = runningSnapshot();
   CHECK(readiness(s, kVoiceClaims, true).ready);

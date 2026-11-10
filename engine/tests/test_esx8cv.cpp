@@ -46,7 +46,8 @@ struct Rig {
   int frames;
   std::vector<std::vector<float>> data;
   std::vector<float*> ptrs;
-  explicit Rig(int bufferFrames = 24, double scale = 1.0) : frames(bufferFrames), data(16, std::vector<float>(size_t(bufferFrames), 0.f)) {
+  explicit Rig(int bufferFrames = 24, double scale = 1.0, CvRange range = CvRange::Calibrated)
+      : frames(bufferFrames), data(16, std::vector<float>(size_t(bufferFrames), 0.f)) {
     studio.devices.push_back({"dev1", "ES8-UID", "ES-8"});
     studio.liveDevice = {"CL-UID", "Clarett 8Pre", 1};
     StudioModule es8;
@@ -67,6 +68,7 @@ struct Rig {
     cv.label = "ESX-8CV";
     cv.host = "es5";
     cv.header = 3;
+    cv.range = range;
     studio.modules = {es8, es5, cv};
     REQUIRE(studioError(studio) == "");
     table = StudioTable(studio);
@@ -79,6 +81,14 @@ struct Rig {
     for (auto& v : data) ptrs.push_back(v.data());
   }
   PortId port(const char* name) const { return PortId(table.outputOrdinal(name)); }
+  void gate(const char* name, bool on, uint32_t id = 1) {
+    Command c;
+    c.type = CommandType::SetGate;
+    c.port = port(name);
+    c.value = on ? 1.f : 0.f;
+    c.instanceId = id;
+    r.applyNow(c);
+  }
   void cv(const char* name, float fraction, uint32_t id = 1) {
     Command c;
     c.type = CommandType::SetCv;
@@ -243,4 +253,19 @@ TEST_CASE("ESX-8CV outputs take routes (review round 1): a Mixer slot and a modu
   CHECK(gs[1].code == cv12Code(cvVolts, kCv12CalibratedVolts));
   CHECK(gs[0].code != 2048);
   CHECK(g.r.outputVolts()[size_t(cv1)] != g.r.outputVolts()[size_t(cv1)]);   // NaN: Cv12 ports report no volts
+}
+
+
+TEST_CASE("ESX-8CV review fixes: the wide range is carried from the module to the code; gates at 5 V (Opus Tasks 7-9 #8)") {
+  for (const CvRange range : {CvRange::Calibrated, CvRange::Wide}) {
+    Rig g(24, 1.0, range);
+    g.cv("esx8cv.out1", 0.1f);       // 1 V
+    g.gate("esx8cv.out3", true);     // a gate on a Cv12 output: 5 V
+    const std::vector<Group> gs = groups(g.run(48), 24);
+    REQUIRE(gs.size() == 8);
+    const double volts = range == CvRange::Wide ? kCv12WideVolts : kCv12CalibratedVolts;
+    CHECK(gs[0].code == cv12Code(1.0, volts));
+    CHECK(gs[2].code == (range == CvRange::Wide ? 3149 : 3968));
+    CHECK(gs[2].code == cv12Code(5.0, volts));
+  }
 }

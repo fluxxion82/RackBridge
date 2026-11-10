@@ -221,6 +221,7 @@ private:
   // M4: the input trim run's reference output (1..8, signal "reference"), 0 when none: set by TakeTrim, cleared by EndTrim.
   // Under mStateMutex like the test level (WantedPorts reads both).
   int mTrimRef{0};
+  // Under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals.
   rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, Ports(), mTestOut, mTrimRef); }
   // M7: how this instance resolves the state's port names on the current studio (main thread): the bridge's resolver of
   // the studio epoch mPortsEpoch, refreshed by OnIdle when the epoch moves (then a ports pass runs).
@@ -228,7 +229,7 @@ private:
   std::shared_ptr<const rackbridge::StudioPortResolver> mPorts;
   uint32_t mPortsEpoch{0};
   // M7: v0.1's ES-8 output n (the editor's wire numbers 1..8) as this studio's port, if it has one.
-  std::optional<rackbridge::PortId> Es8Out(int n) const { return Ports().output("es8.out" + std::to_string(n)); }   // under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals
+  std::optional<rackbridge::PortId> Es8Out(int n) const { return Ports().output("es8.out" + std::to_string(n)); }
   std::optional<rackbridge::PortId> Claimed(const std::string& signal) const;    // main: from mLease.claimed()
   bool PushRoleSettings();                      // main: builds RoleSettings from mState + mLease.claimed() + mTables, pushes it
   // main (OnIdle): the armed test level as a raw SetCv on the control ring, once the claimed test port is the armed

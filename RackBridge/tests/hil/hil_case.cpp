@@ -284,9 +284,9 @@ bool readsInputs(const std::string& payload) {
   std::string err;
   const auto st = instanceStateFromJson(payload, err);
   if (!st) return false;
-  for (const Route& r : roleRoutes(*st))
-    if (r.on && isInputSource(r.source)) return true;
-  return false;
+  // Review fix (Opus Tasks 4-5 #5): as the plug-in decides (inputsRead): through the migrated studio's resolver, so an
+  // unresolved input reads nothing, and an Input envelope reads its input like a route.
+  return inputsReadBy(roleRoutes(*st), roleMod(*st), v01Ports()) != 0;
 }
 
 bool micAsking(const json& snap) {

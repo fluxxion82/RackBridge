@@ -76,8 +76,8 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
       const std::string name = j["source"].get<std::string>();
       if (const int g = routeSourceFromName(name); g > kEs8Inputs)
         f.source = g;
-      else if (isInputPortName(name) || g != 0)
-      {
+      else if ((isInputPortName(name) && !PortName::from(name).empty()) || g != 0)   // review fix (Opus Tasks 4-5 #1):
+      {                                                                              // a name too long to keep names no port
         f.source = int(RouteSource::In1);
         f.input = name;
       }
@@ -831,7 +831,11 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
 // ordinal: the renderer reads that port's gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
 // M7 (design §6.3, §9.1): every input name resolves through `ports` to its device-local index (the route's source, the
 // envelope's input); a route whose input does not resolve stays in the state and is left out of the bank (inactive,
-// not counted in `dropped`), an envelope's unresolved input reads low (input 0).
+// not counted in `dropped`), an envelope's unresolved input reads low (input 0). Review fix (Opus Tasks 4-5 #4): a
+// Mixer slot whose output name does not resolve (kUnresolvedMixerSlot in `mixerClaims`: kept, not claimed, shown red,
+// Decision 13) is unresolved too: its routes are left out and not counted in `dropped`; only a slot whose claim failed
+// on a port that resolves (held by another instance) drops them.
+inline constexpr int16_t kUnresolvedMixerSlot = -2;
 inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
                            const std::array<int16_t, kMixerOutputs>& mixerClaims, bool resetState, const PortResolver& ports,
                            int& dropped)
@@ -873,10 +877,17 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
       b.cv[size_t(i)].range = settings.cv[size_t(i)].range;
     }
   if (settings.role == Role::Mixer)
-    b.mixerOutput = mixerClaims;
+    for (int k = 0; k < kMixerOutputs; ++k)
+      b.mixerOutput[size_t(k)] = mixerClaims[size_t(k)] < 0 ? int16_t(-1) : mixerClaims[size_t(k)];
   int unresolved = 0;
   for (Route r : routes)
   {
+    if (settings.role == Role::Mixer && r.dest == RouteDest::Mixer && r.index >= 1 && r.index <= kMixerOutputs &&
+        mixerClaims[size_t(r.index - 1)] == kUnresolvedMixerSlot)
+    {
+      ++unresolved;
+      continue;
+    }
     if (isInputSource(r.source))
     {
       const int i = ports.input(routeInputName(r));

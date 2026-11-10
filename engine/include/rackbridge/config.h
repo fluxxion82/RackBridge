@@ -227,14 +227,19 @@ const char* pitchModeName(PitchMode m);
 std::optional<PitchMode> pitchModeFromName(const std::string& name);
 
 std::string toJson(const StudioConfig& c);
-// M7: toJson(c) writes the studio's keys (a v3 file): phase A, only for an explicit studio.
-bool configWritesStudio(const StudioConfig& c);
 // M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
 // the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
 StudioConfig withMigratedStudio(StudioConfig c);
 // M7, phase B (until the editor edits the studio itself): a studio that is not explicit follows the v2 fields the editor
 // still edits (the device name, the ES-5, the output trims): its studio and output trims re-migrated, its origin kept.
 void syncMigratedStudio(StudioConfig& c);
+// M7, phase B: the editor's v0.1 settings applied to the studio, whatever its origin, the v2 view kept in step (an
+// explicit studio's is v2View). The device: the name of module es8's device (else the first), its UID cleared
+// so the name rule finds the new one. The ES-5: one on es8 pair 4 added (id "es5", or the first free) or the ES-5 on
+// es8 removed with the expanders on its headers. An output trim by port name (bounded; the identity removes it).
+void setStudioDeviceName(StudioConfig& c, const std::string& name);
+void setStudioEs5(StudioConfig& c, bool on);
+void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.
 std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);
 

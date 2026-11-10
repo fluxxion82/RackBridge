@@ -61,11 +61,14 @@ TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
   REQUIRE(off.studio.modules.size() == 1);
   CHECK(off.studio.modules[0].outs == std::vector<int>{3, 4, 5, 6, 7, 8, 9, 10});
   CHECK(off.outputTrims.empty());
-  // A v2 file is written as M6 wrote it (phase A writes v3 only for an explicit studio).
+  // Phase B: a v2 file is written as v3, its studio the migrated one, none of v2's device keys (design §5.3).
   const json back = json::parse(toJson(off));
-  CHECK(back["version"] == 2);
-  CHECK_FALSE(back.contains("modules"));
-  CHECK_FALSE(back.contains("outputTrims"));
+  CHECK(back["version"] == 3);
+  REQUIRE(back["modules"].size() == 1);
+  CHECK(back["devices"][0]["name"] == "MOTU");
+  CHECK(back["modules"][0]["outs"] == json::array({3, 4, 5, 6, 7, 8, 9, 10}));
+  CHECK_FALSE(back.contains("deviceName"));
+  CHECK_FALSE(back.contains("es5Enabled"));
 }
 
 TEST_CASE("config v3: an explicit studio is read, validated and its v2 view follows it") {
@@ -381,4 +384,44 @@ TEST_CASE("instance state v3: a Mixer slot is found by its output's name when th
   CHECK(s->mixer.outputPorts[1] == "");               // one output in one slot
   REQUIRE(s->mixer.routes.size() == 1);
   CHECK(s->mixer.routes[0].index == 3);
+}
+
+TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
+  // A migrated studio follows its v2 fields.
+  StudioConfig m;
+  setStudioDeviceName(m, "ES-8");
+  setStudioEs5(m, false);
+  setStudioOutputTrim(m, "es8.out2", 1.5, -0.01);   // the scale clamps to 1.1
+  CHECK(m.deviceName == "ES-8");
+  CHECK(m.studio.devices[0].name == "ES-8");
+  CHECK_FALSE(m.es5Enabled);
+  CHECK(m.studio.modules.size() == 1);
+  CHECK(m.es8OutScale[1] == doctest::Approx(1.1));
+  CHECK(m.outputTrims.at("es8.out2").offset == doctest::Approx(-0.01));
+  // An explicit studio: the module list and the trims change, the v2 view follows (v2View).
+  StudioConfig x = parse(kTopologyA);
+  x.studio.devices[0].uid = "ES8-UID";
+  setStudioDeviceName(x, "ES-8 (2)");
+  CHECK(x.studio.devices[0].name == "ES-8 (2)");
+  CHECK(x.studio.devices[0].uid == "");              // the name rule finds the new device; its UID is recorded then
+  CHECK(x.deviceName == "ES-8 (2)");
+  setStudioEs5(x, false);                             // the ES-5 and both expanders on it go
+  CHECK(x.studio.modules.size() == 2);
+  CHECK_FALSE(x.es5Enabled);
+  CHECK(studioError(x.studio) == "");
+  setStudioEs5(x, true);
+  REQUIRE(x.studio.modules.size() == 3);
+  CHECK(x.studio.modules[2].id == "es5");
+  CHECK(x.studio.modules[2].pair == 4);
+  setStudioOutputTrim(x, "es3.out2", 1.0, 0.0);      // the identity removes the entry
+  CHECK(x.outputTrims.count("es3.out2") == 0);
+  setStudioOutputTrim(x, "es8.out1", 0.95, 0.002);
+  CHECK(x.es8OutScale[0] == doctest::Approx(0.95));
+  // A UID the bridge recorded stays while the name does not change (syncMigratedStudio).
+  StudioConfig u;
+  u.studio.devices[0].uid = "CL-UID";
+  syncMigratedStudio(u);
+  CHECK(u.studio.devices[0].uid == "CL-UID");
+  setStudioDeviceName(u, "MOTU");
+  CHECK(u.studio.devices[0].uid == "");
 }

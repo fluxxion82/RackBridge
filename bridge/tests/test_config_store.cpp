@@ -182,7 +182,7 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
 
-TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 2") {
+TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 3 (M7)") {
   const auto dir = fresh("rb-config-v1");
   const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
   spit(dir / "config.json", v1);
@@ -195,16 +195,18 @@ TEST_CASE("a version-1 file loads as version 2 with identity trims and stays unt
   CHECK(leftovers(dir).empty());
   REQUIRE(store.save(cfg));
   const std::string text = slurp(dir / "config.json");
-  CHECK(text.find("\"version\":2") != std::string::npos);
-  CHECK(text.find("\"es8OutScale\"") != std::string::npos);
-  CHECK(text.find("\"deviceName\":\"Clarett\"") != std::string::npos);
+  CHECK(text.find("\"version\":3") != std::string::npos);   // M7: the migrated studio, none of v2's device keys
+  CHECK(text.find("\"modules\"") != std::string::npos);
+  CHECK(slurp(dir / "config.v2.json") == v1);                  // the file as it was, kept once before the first v3 save
+  CHECK(text.find("\"es8OutScale\"") == std::string::npos);
+  CHECK(text.find("\"name\":\"Clarett\"") != std::string::npos);
   std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("load leaves a version-2 file untouched") {
   const auto dir = fresh("rb-config-v2");
   ConfigStore store(dir);
-  REQUIRE(store.save(StudioConfig{}));
+  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","es5Enabled":true})");   // M7: a save writes v3
   const std::string before = slurp(dir / "config.json");
   REQUIRE(before.find("\"version\":2") != std::string::npos);
   const StudioConfig cfg = store.load();
@@ -251,11 +253,12 @@ TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
   const auto dir = fresh("rackbridge-test-config-v3");
   spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","trimMs":1.5})");
   ConfigStore store(dir);
+  const std::string v2text = slurp(dir / "config.json");
   StudioConfig c = store.load();
   CHECK(c.origin == StudioOrigin::Migrated);
-  REQUIRE(store.save(c));                                          // a migrated studio: written as v2, no backup
-  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
-  const std::string v2text = slurp(dir / "config.json");
+  REQUIRE(store.save(c));                                          // phase B: written as v3, the v2 file kept once
+  CHECK(slurp(dir / "config.v2.json") == v2text);
+  CHECK(store.load().origin == StudioOrigin::Explicit);           // the migration happened: its modules are explicit now
   StudioConfig x = explicitStudio();
   x.trimMs = 1.5;
   REQUIRE(store.save(x));

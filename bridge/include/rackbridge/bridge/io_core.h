@@ -390,6 +390,9 @@ public:
 
   // ---- main thread ----
   uint32_t allocate();                   // a free slot: unique id ((sequence << 4) | slot), Live; 0 when none is free
+  // M7 (design §8.2): the same with the caller's sequence (the bridge's one process-wide sequence, so ids stay unique
+  // across engines); `seq` is never 0 (nextInstanceSequence).
+  uint32_t allocate(uint32_t seq);
   bool isLive(uint32_t id) const;        // id != 0 and its slot is Live under exactly this id
   // While render() runs: mark the slot Retiring and wait up to `timeout` (1 ms polls) for the io thread to
   // acknowledge; then clear its rings and free it (true). No acknowledgement: the slot stays a zombie, never

@@ -116,7 +116,7 @@ public:
   static Bridge& shared();
 
   // Main thread.
-  uint32_t attach();                        // unique id ((sequence << 4) | slot, never 0); repeats only after 2^28 attaches; 0 if no slot is free. Opens no hardware.
+  uint32_t attach();                        // unique id ((sequence << 4) | slot, never 0; M7: the bridge's one sequence, design §8.2); repeats only after 2^28 attaches; 0 if no slot is free. Opens no hardware.
   void requestHardware(uint32_t id);        // first real-time block seen: start the device unless RACKBRIDGE_NO_DEVICE
   void detach(uint32_t id);                 // releases ports and a calibration hold (never stops the input capture), retires the slot through the io thread, frees it
   // Producers stamp every command with their own id (Command::instanceId) and the current generation; the io
@@ -364,6 +364,7 @@ private:
   PortRegistry registry_;
   std::shared_ptr<const StudioPortResolver> ports_;   // M7: under mutex_ (rebuildStudioLocked), read by ports()
   std::atomic<uint32_t> studioEpoch_{0};
+  uint32_t nextInstanceSeq_{1};                       // M7: the process-wide instance sequence (attach), under mutex_
   CoreAudioClient client_;
   IoCore io_;                               // slots, rings, renderer, anchor, epoch: see io_core.h for its threads
   std::array<bool, kMaxInstances> wantsHardware_{};   // per slot, under mutex_: that slot's instance called requestHardware

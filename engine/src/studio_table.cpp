@@ -143,11 +143,6 @@ bool StudioPortResolver::carriesLevels(PortId p) const {
   return t && t->kind != JackKind::Gate;
 }
 
-std::string defaultInstanceDevice(const Studio& s) {
-  if (const StudioModule* es8 = findModule(s, "es8"); es8 && !moduleDevice(s, *es8).empty()) return moduleDevice(s, *es8);
-  return s.devices.empty() ? std::string() : s.devices.front().id;
-}
-
 std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::string_view device, const OutputTrims& trims,
                               DeviceOutputTable& out) {
   out = DeviceOutputTable{};

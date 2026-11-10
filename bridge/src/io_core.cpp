@@ -368,11 +368,15 @@ int IoCore::liveInstances() const noexcept {
 }
 
 uint32_t IoCore::allocate() {
+  const uint32_t id = allocate(nextSeq_);
+  if (id != 0) nextSeq_ = nextInstanceSequence(nextSeq_);
+  return id;
+}
+
+uint32_t IoCore::allocate(uint32_t seq) {
   for (size_t i = 0; i < slots_.size(); ++i) {
     Slot& s = slots_[i];
     if (idOf(s.state.load(std::memory_order_acquire)) != 0) continue;   // live, or a zombie: never reused before reclaim()
-    const uint32_t seq = nextSeq_;
-    nextSeq_ = nextInstanceSequence(seq);
     const uint32_t id = (seq << 4) | uint32_t(i);
     s.suspended.store(false, std::memory_order_relaxed);
     s.state.store(pack(Phase::Live, id), std::memory_order_release);   // the rings were cleared when the slot was freed

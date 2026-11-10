@@ -121,8 +121,7 @@ bool ConfigStore::save(const StudioConfig& c) {
     if (ec) return false;
     const fs::path file = dir_ / "config.json";
     const std::string text = toJson(c);
-    const bool studio = configWritesStudio(c);
-    if (studio && !fs::exists(dir_ / "config.v2.json", ec)) {
+    if (!fs::exists(dir_ / "config.v2.json", ec)) {
       // M7: before the first v3 save over a v1/v2 file, keep that file once.
       std::string old, error;
       int fileVersion = 0;

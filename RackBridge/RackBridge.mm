@@ -1454,7 +1454,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     if (!tables[i].empty() && mTableErrors.count(tables[i]) == 0 &&
         std::find(d.calibrations.begin(), d.calibrations.end(), tables[i]) != d.calibrations.end())
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
-        d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
+        if (!sc->outputPortName.empty())   // M7: the port's name (a v0.1 sidecar's number reads as es8.out<n>)
+          d.instance.voice.slots[i].tableOutput = sc->outputPortName;
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
   // M5 (design §8, schema 5): the generators' values for the value bars, from the io thread's last cycle; none while the
@@ -1969,7 +1970,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::tm local{};
     localtime_r(&now, &local);
     sc.date = plugin::cal::sidecarDate(local);
-    // The ES-8 output the table was measured on, as v0.1 numbered it (1..8; 0 for any other port).
+    // The output the table was measured on: its name (M7, design §5.4) and, for an ES-8 output, v0.1's number (1..8).
+    if (const TableOutput* t = Ports().table().output(portOrdinal(mCal.port)))
+      sc.outputPortName = t->name;
     for (int n = 1; n <= kEs8Outs; ++n)
       if (Es8Out(n) == mCal.port)
         sc.outputPort = n;
@@ -2218,7 +2221,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
     {
       if (!j.contains("name") || !j["name"].is_string())
         return "setDevice: \"name\" must be a string";
-      c.deviceName = j["name"].get<std::string>();
+      setStudioDeviceName(c, j["name"].get<std::string>());   // M7: the studio's device (es8's)
     }
     else if (cmd == "setTrimMs")
     {
@@ -2240,14 +2243,13 @@ std::string RackBridge::HandleCommand(const std::string& text)
       const double offset = j["offset"].get<double>();
       if (!std::isfinite(scale) || !std::isfinite(offset))
         return "setOutputTrim: \"scale\" and \"offset\" must be finite";
-      c.es8OutScale[size_t(*out - 1)] = std::clamp(scale, StudioConfig::kMinScale, StudioConfig::kMaxScale);
-      c.es8OutOffset[size_t(*out - 1)] = std::clamp(offset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset);
+      setStudioOutputTrim(c, "es8.out" + std::to_string(*out), scale, offset);   // M7: by port name (clamped there)
     }
     else
     {
       if (!j.contains("enabled") || !j["enabled"].is_boolean())
         return "setEs5: \"enabled\" must be a boolean";
-      c.es5Enabled = j["enabled"].get<bool>();
+      setStudioEs5(c, j["enabled"].get<bool>());   // M7: the ES-5 module on es8 pair 4
     }
     b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
   }
@@ -3246,7 +3248,7 @@ void RackBridge::FillCalibrationSnapshot(plugin::SnapshotData& d, const bridge::
       if (const CalibrationSidecar* sc = SidecarOf(l.name))
       {
         l.imported = false;
-        l.outputPort = plugin::cal::outputPortName(sc->outputPort);
+        l.outputPort = sc->outputPortName.empty() ? std::nullopt : std::optional<std::string>(sc->outputPortName);
         l.date = sc->date;
         l.a4 = sc->a4;
         l.trackedLo = sc->trackedLo;

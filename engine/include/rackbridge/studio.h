@@ -56,6 +56,8 @@ const StudioDevice* findStudioDevice(const Studio& s, std::string_view id);
 // The studio device a module's channels are on: its own (Device), its host's (an ES-5), its ES-5's host's (an ESX);
 // "" when the chain is broken.
 std::string moduleDevice(const Studio& s, const StudioModule& m);
+// The device an instance plays on (design §8.2's default): the device of module es8, else the first device; "" none.
+std::string defaultInstanceDevice(const Studio& s);
 // Input jacks: the catalogue's, plus kEs7Inputs for an ES-6 with an ES-7.
 int moduleInputs(const StudioModule& m);
 // An ES-5's left and right data channels on its device (1-based, 0 = not mapped): the host's outs of its pair (ES-8,

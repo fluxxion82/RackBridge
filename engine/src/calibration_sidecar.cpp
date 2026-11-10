@@ -62,6 +62,8 @@ std::string toJson(const CalibrationSidecar& s) {
   j["version"] = CalibrationSidecar::kVersion;
   j["date"] = s.date;
   j["outputPort"] = s.outputPort;
+  j["outputPortName"] = !s.outputPortName.empty() ? s.outputPortName
+                       : s.outputPort >= 1 && s.outputPort <= 8 ? "es8.out" + std::to_string(s.outputPort) : std::string();
   j["inputDevice"] = s.inputDevice;
   j["inputUid"] = s.inputUid;
   j["inputChannel"] = s.inputChannel;
@@ -93,6 +95,8 @@ std::optional<CalibrationSidecar> sidecarFromJson(const std::string& text, std::
     if (version != CalibrationSidecar::kVersion) { error = "unsupported sidecar version"; return std::nullopt; }
     readString(j, "date", s.date);
     readInt(j, "outputPort", 0, 8, s.outputPort);
+    readString(j, "outputPortName", s.outputPortName);
+    if (s.outputPortName.empty() && s.outputPort >= 1) s.outputPortName = "es8.out" + std::to_string(s.outputPort);
     readString(j, "inputDevice", s.inputDevice);
     readString(j, "inputUid", s.inputUid);
     readInt(j, "inputChannel", 0, 1024, s.inputChannel);

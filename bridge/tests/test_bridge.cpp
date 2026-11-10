@@ -1188,3 +1188,32 @@ TEST_CASE("M7: an explicit studio's ports: the registry, the resolver and a leve
   b.setConfig(saved);
   CHECK(b.withRegistry([](PortRegistry& r) { return r.size(); }) == 16);
 }
+
+TEST_CASE("M7: ids come from the bridge's one sequence; a refused studio never starts") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t a = b.attach();
+  const uint32_t c = b.attach();
+  REQUIRE(a != 0);
+  REQUIRE(c != 0);
+  CHECK((c >> 4) == (a >> 4) + 1);   // consecutive sequences, whatever the slots
+  b.detach(a);
+  b.detach(c);
+  // A refused studio: setConfig keeps it for this session (the save is refused) and nothing starts, the fake included.
+  const StudioConfig saved = b.config();
+  StudioConfig bad = saved;
+  bad.origin = StudioOrigin::Explicit;
+  bad.studio.modules[0].outs[1] = bad.studio.modules[0].outs[0];
+  bad.studioRefused = studioError(bad.studio);
+  REQUIRE_FALSE(bad.studioRefused.empty());
+  REQUIRE(b.fakeStart(48000.0, 64));
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  b.requestHardware(id);   // an instance wants the device: setConfig restarts it
+  b.setConfig(bad);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config.json: studio refused: " + bad.studioRefused);
+  b.setConfig(saved);
+  CHECK(b.generation() != 0);   // the fake again
+  b.detach(id);
+  b.fakeStop();
+}

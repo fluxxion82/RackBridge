@@ -72,6 +72,11 @@ std::string moduleDevice(const Studio& s, const StudioModule& m) {
   return {};
 }
 
+std::string defaultInstanceDevice(const Studio& s) {
+  if (const StudioModule* es8 = findModule(s, "es8"); es8 && !moduleDevice(s, *es8).empty()) return moduleDevice(s, *es8);
+  return s.devices.empty() ? std::string() : s.devices.front().id;
+}
+
 int moduleInputs(const StudioModule& m) { return m.type == ModuleType::Generic ? int(m.ins.size()) : info(m).inputs + (m.type == ModuleType::Es6 && m.es7 ? kEs7Inputs : 0); }
 
 std::array<int, 2> es5DataChannels(const Studio& s, const StudioModule& es5) {
@@ -378,7 +383,7 @@ Studio migratedStudio(const LegacyKeys& k) {
   es8.device = "dev1";
   es8.link = lowered(k.deviceName).find("es-8") != std::string::npos ? Es8Link::Usb : Es8Link::Adat;   // F7
   es8.outs.assign(k.outs.begin(), k.outs.end());
-  es8.ins.assign(k.ins.begin(), k.ins.end());
+  for (int ch : k.ins) es8.ins.push_back(ch >= 1 && ch <= 64 ? ch : 0);   // v2: anything but a device input 1..64 is "not mapped"
   s.modules.push_back(es8);
   if (k.es5Enabled) {
     StudioModule es5;

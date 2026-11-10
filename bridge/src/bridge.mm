@@ -194,8 +194,9 @@ Bridge::~Bridge() {
 
 uint32_t Bridge::attach() {
   std::lock_guard<std::mutex> g(mutex_);
-  const uint32_t id = io_.allocate();
+  const uint32_t id = io_.allocate(nextInstanceSeq_);   // M7: the bridge's sequence, process-wide (design §8.2)
   if (id == 0) { error_ = kNoSlot; return 0; }
+  nextInstanceSeq_ = nextInstanceSequence(nextInstanceSeq_);
   wantsHardware_[id & uint32_t(kMaxInstances - 1)] = false;
   if (error_ == kNoSlot) error_.clear();
   return id;
@@ -542,7 +543,7 @@ bool Bridge::inputsEnabled() const {
 bool Bridge::saveInputTrim(const InputTrim& t, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
   if (!putInputTrim(config_, t)) { error = "trim out of bounds"; return false; }
-  if (t.deviceUid == deviceUid_) io_.setInputTrim(t.input, t.gain, t.offset, true);
+  if (t.deviceUid == deviceUid_) applyInputTrimsLocked();   // M7: by the port's device-local index
   if (!store_.save(config_)) { error = "could not save config.json"; return false; }
   return true;
 }
@@ -550,7 +551,7 @@ bool Bridge::saveInputTrim(const InputTrim& t, std::string& error) {
 bool Bridge::removeInputTrim(const std::string& deviceUid, int input, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
   if (!rackbridge::removeInputTrim(config_, deviceUid, input)) { error = "no trim stored"; return false; }
-  if (deviceUid == deviceUid_) io_.setInputTrim(input, kUntrimmedGain, 0.0, false);
+  if (deviceUid == deviceUid_) applyInputTrimsLocked();
   if (!store_.save(config_)) { error = "could not save config.json"; return false; }   // removed for this session
   return true;
 }
@@ -561,8 +562,11 @@ std::string Bridge::deviceUid() const {
 }
 
 void Bridge::applyInputTrimsLocked() {
+  // M7: the device's input i (device-local) is the table's input port there; its trim is found by that port's name.
+  const std::vector<int> ports = ports_->table().deviceInputs(ports_->device());
   for (int i = 1; i <= InputBlock::kInputs; ++i) {
-    const InputTrim* t = deviceUid_.empty() ? nullptr : findInputTrim(config_, deviceUid_, i);
+    const TableInput* in = size_t(i - 1) < ports.size() ? ports_->table().input(ports[size_t(i - 1)]) : nullptr;
+    const InputTrim* t = deviceUid_.empty() || !in ? nullptr : findInputTrim(config_, deviceUid_, in->name);
     if (t) io_.setInputTrim(i, t->gain, t->offset, true);
     else io_.setInputTrim(i, kUntrimmedGain, 0.0, false);
   }
@@ -718,20 +722,45 @@ void Bridge::rebuildStudioLocked() {
 void Bridge::startLocked() {
   if (client_.state() == ClientState::Running || fakeRunning_) return;
   effectiveState_.reset();   // every start attempt replaces the last device event's state; a failure sets error_
+  // M7 (design §5.2): a refused studio is never started, the fake included: config.json stays as the user left it.
+  if (!config_.studioRefused.empty()) { error_ = "config.json: studio refused: " + config_.studioRefused; return; }
   if (noDevice_) {
     if (fakeMode_) fakeStartLocked();   // tests: the fake device starts where the real one would
     else error_ = kNoDevice;
     return;
   }
-  std::optional<DeviceInfo> dev = findDevice(devices_, config_.deviceName);
+  // M7 (design §4.1, §5.2): a refused studio stays stopped; the instances' studio device is found by its UID, and only a
+  // record without one by the name rule (exact, then substring, exactly one match), whose UID is then recorded. A
+  // device whose UID is known and absent is offline: never replaced by another of the same name.
+  const std::string device = ports_->device();
+  StudioDevice* sd = nullptr;
+  for (StudioDevice& d : config_.studio.devices)
+    if (d.id == device) sd = &d;
+  if (!sd) { error_ = "config: the studio has no device"; return; }
+  const auto resolve = [&]() -> std::optional<DeviceInfo> {
+    if (!sd->uid.empty()) {
+      for (const DeviceInfo& d : devices_)
+        if (d.uid == sd->uid) return d;
+      return std::nullopt;
+    }
+    std::vector<std::string> names;
+    for (const DeviceInfo& d : devices_) names.push_back(d.name);
+    const std::vector<size_t> hits = matchDeviceName(names, sd->name);
+    if (hits.size() == 1) return devices_[hits[0]];
+    return std::nullopt;
+  };
+  std::optional<DeviceInfo> dev = resolve();
   if (!dev) {   // the listener may not have caught up (or failed to install): look again
     devices_ = listOutputDevices();
-    dev = findDevice(devices_, config_.deviceName);
+    dev = resolve();
   }
-  if (!dev) { error_ = "device '" + config_.deviceName + "' not found"; return; }
+  if (!dev) {
+    error_ = !sd->uid.empty() ? "'" + sd->name + "' is not connected" : "device '" + sd->name + "' not found";
+    return;
+  }
+  if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
   // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
   // what this device's renderer writes.
-  const std::string device = ports_->device();
   const std::vector<DeviceFacts> facts{DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}};
   if (const std::string e = studioError(config_.studio, facts); !e.empty()) { error_ = "config: " + e; return; }
   DeviceOutputTable table;

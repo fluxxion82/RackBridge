@@ -33,7 +33,9 @@ struct CalibrationSidecar {
   static constexpr size_t kMaxDrift = 1024;
   int version{kVersion};
   std::string date;                  // local time of the save, "YYYY-MM-DDTHH:MM:SS"
-  int outputPort{0};                 // the ES-8 output (1..8) the table was measured on; 0 = unknown
+  int outputPort{0};                 // the ES-8 output (1..8) the table was measured on; 0 = unknown or another module's
+  std::string outputPortName;        // M7 (design §5.4): the output port's name ("es3.out2"); read as "es8.out<outputPort>"
+                                     // when the key is absent (a v0.1 sidecar). The version stays 1.
   std::string inputDevice;           // the capture device's name, UID and 1-based channel
   std::string inputUid;
   int inputChannel{0};

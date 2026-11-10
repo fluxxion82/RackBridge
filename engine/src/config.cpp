@@ -195,13 +195,12 @@ bool trimUsable(const InputTrim& t) {
          std::fabs(t.offset) <= InputTrim::kMaxTrimOffset;
 }
 
-// v3 (design §5.1): inputPort is the identity; input only for es8.in1..4 (as the reader fills it). withPort false:
-// M6's v2 entry, byte for byte.
-json inputTrimJson(const InputTrim& t, bool withPort) {
+// v3 (design §5.1): inputPort is the identity; input only for es8.in1..4 (as the reader fills it).
+json inputTrimJson(const InputTrim& t) {
   json o;
   o["deviceUid"] = t.deviceUid;
   if (t.input >= 1 && t.input <= 4) o["input"] = t.input;
-  if (withPort) o["inputPort"] = t.inputPort;
+  o["inputPort"] = t.inputPort;
   o["gain"] = t.gain;
   o["offset"] = t.offset;
   o["reference"] = t.reference;
@@ -481,8 +480,6 @@ void setLegacy(StudioConfig& c, const LegacyKeys& k) {
 
 }  // namespace
 
-bool configWritesStudio(const StudioConfig& c) { return c.origin == StudioOrigin::Explicit; }
-
 StudioConfig withMigratedStudio(StudioConfig c) {
   c.studio = migratedStudio(c.legacyKeys());
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
@@ -493,38 +490,93 @@ StudioConfig withMigratedStudio(StudioConfig c) {
 
 void syncMigratedStudio(StudioConfig& c) {
   if (c.origin == StudioOrigin::Explicit) return;
+  const StudioDevice before = c.studio.devices.empty() ? StudioDevice{} : c.studio.devices.front();
   c.studio = migratedStudio(c.legacyKeys());
+  if (before.name == c.deviceName && !c.studio.devices.empty()) c.studio.devices.front().uid = before.uid;   // a UID the bridge found stays
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
 }
 
-std::string toJson(const StudioConfig& c) {
-  // M7: an explicit studio is written as v3: its keys and none of v2's device keys (no legacy projection, design §5.3:
-  // a v0.1 build accepts version 3, takes its own device defaults and keeps trimMs, the es8 input trims and
-  // inputsAllowed); anything else as M6 wrote it (phase B writes every studio as v3).
-  const bool v3 = configWritesStudio(c);
+namespace {
+void followStudio(StudioConfig& c) {
+  if (c.origin == StudioOrigin::Explicit) setLegacy(c, v2View(c.studio, c.outputTrims));
+  else syncMigratedStudio(c);
+}
+}  // namespace
+
+void setStudioDeviceName(StudioConfig& c, const std::string& name) {
+  if (c.origin != StudioOrigin::Explicit) {
+    c.deviceName = name;
+    syncMigratedStudio(c);
+    return;
+  }
+  const std::string id = defaultInstanceDevice(c.studio);
+  for (StudioDevice& d : c.studio.devices)
+    if (d.id == id) {
+      d.name = name;
+      d.uid.clear();
+    }
+  followStudio(c);
+}
+
+void setStudioEs5(StudioConfig& c, bool on) {
+  if (c.origin != StudioOrigin::Explicit) {
+    c.es5Enabled = on;
+    syncMigratedStudio(c);
+    return;
+  }
+  const auto onEs8 = [](const StudioModule& m) { return m.type == ModuleType::Es5 && m.host == "es8"; };
+  const auto it = std::find_if(c.studio.modules.begin(), c.studio.modules.end(), onEs8);
+  if (on && it == c.studio.modules.end() && findModule(c.studio, "es8")) {
+    StudioModule es5;
+    es5.id = freeModuleId(c.studio, ModuleType::Es5);
+    es5.type = ModuleType::Es5;
+    es5.label = "ES-5";
+    es5.host = "es8";
+    es5.pair = kDefaultEs5Pair;
+    c.studio.modules.push_back(es5);
+  } else if (!on && it != c.studio.modules.end()) {
+    const std::string id = it->id;
+    c.studio.modules.erase(std::remove_if(c.studio.modules.begin(), c.studio.modules.end(),
+                                          [&](const StudioModule& m) { return m.id == id || m.host == id; }),
+                           c.studio.modules.end());
+  }
+  followStudio(c);
+}
+
+void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset) {
+  const OutputTrim t{std::isfinite(scale) ? std::clamp(scale, kMinTrimScale, kMaxTrimScale) : 1.0,
+                     std::isfinite(offset) ? std::clamp(offset, -kMaxTrimOffsetFs, kMaxTrimOffsetFs) : 0.0};
+  std::string module, word;
+  int jack = 0;
+  if (c.origin != StudioOrigin::Explicit && splitPortName(port, module, word, jack) && module == "es8" && word == "out" &&
+      jack >= 1 && jack <= 8) {
+    c.es8OutScale[size_t(jack - 1)] = t.scale;
+    c.es8OutOffset[size_t(jack - 1)] = t.offset;
+    syncMigratedStudio(c);
+    return;
+  }
+  if (t.scale == 1.0 && t.offset == 0.0) c.outputTrims.erase(port);
+  else c.outputTrims[port] = t;
+  followStudio(c);
+}
+
+std::string toJson(const StudioConfig& in) {
+  // M7, phase B: every studio is written as v3: its keys and none of v2's device keys (design §5.3). A studio that is
+  // not explicit is the one its v2 fields migrate to (the editor still edits those), so a caller's edit of them is what
+  // gets written.
+  StudioConfig c = in;
+  syncMigratedStudio(c);
   json j;
-  j["version"] = v3 ? std::max(c.version, 3) : c.version;
-  if (!v3) {
-    j["deviceName"] = c.deviceName;
-    j["es8OutDeviceChannels"] = c.es8OutDeviceChannels;
-    j["es5Enabled"] = c.es5Enabled;
-  }
+  j["version"] = std::max(c.version, 3);
   j["trimMs"] = clampTrim(c.trimMs);
-  if (!v3) {
-    j["es8OutScale"] = trimArrayJson(c.es8OutScale, StudioConfig::kMinScale, StudioConfig::kMaxScale, 1.0);
-    j["es8OutOffset"] = trimArrayJson(c.es8OutOffset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset, 0.0);
-    json inputs = json::array();   // anything but a device input 1..64 is written 0, "not mapped", as the map reads it
-    for (int ch : c.es8InDeviceChannels) inputs.push_back(ch >= 1 && ch <= 64 ? ch : 0);
-    j["es8InDeviceChannels"] = inputs;
-  }
   json trims = json::array();
   for (InputTrim t : c.inputTrims) {
     fillTrimIdentity(t);
-    if (trimUsable(t) && (v3 || t.input != 0)) trims.push_back(inputTrimJson(t, v3));   // what a reader would skip is never written
+    if (trimUsable(t)) trims.push_back(inputTrimJson(t));   // what a reader would skip is never written
   }
   j["inputTrims"] = trims;
   j["inputsAllowed"] = c.inputsAllowed;
-  if (v3) writeStudio(j, c);
+  writeStudio(j, c);
   return dumpSafe(j);
 }
 

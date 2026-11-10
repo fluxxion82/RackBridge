@@ -699,11 +699,13 @@ if __name__ == "__main__":
 
 def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32, d_out_us=2000.0, mode="none", d_now_us=80.0,
                 q0_us=100.0, entry_jitter_us=0.0, clear_now_in_late=False, clear_now_dev=None, negative_cycle=None,
-                clear_after_period=None, complete=True, dropped=0, gap_at=None, seed=5, entry_delay=None, break_at=None, drop_end=()):
+                clear_after_period=None, complete=True, dropped=0, gap_at=None, seed=5, entry_delay=None, break_at=None, drop_end=(),
+                lag=1):
     """A `--no-pulses` log built directly as a Log: both devices at `rate` and `buf` for `seconds`; device A's output stamps
     run 2 ms late (d_out_us) in n_late anchor periods of `late_cycles` cycles; inNow ("now") sits q0_us before the IOProc's
     entry. mode: "none" (now and entry ignore the late periods), "together" (both follow by d_out_us), "now_only" (now alone
-    moves, by d_now_us)."""
+    moves, by d_now_us). lag: how many cycles after the output stamp now and entry shift late and step back (the real Clarett
+    logs: 1; 0 shifts them in the same cycle as the output stamp)."""
     rnd = random.Random(seed)
     tps = 24e6
     n = int(rate / buf * seconds)
@@ -730,10 +732,11 @@ def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32,
             out = base + (d_out_us * us if late else 0.0) + rnd.uniform(-1.0, 1.0) * us
             now = base - 1500.0 * us + rnd.uniform(-1.0, 1.0) * us
             entry = now + q0_us * us + rnd.uniform(-entry_jitter_us, entry_jitter_us) * us
-            if late and mode == "together":
+            now_late = dev == "A" and (i - lag) in late_set
+            if now_late and mode == "together":
                 now += d_out_us * us
                 entry += d_out_us * us
-            elif late and mode == "now_only":
+            elif now_late and mode == "now_only":
                 now += d_now_us * us
             if negative_cycle is not None and dev == "A" and i == negative_cycle:
                 entry = now - 10.0 * us
@@ -841,6 +844,10 @@ class Timeline(unittest.TestCase):
         self.assertEqual(sum(1 for x in a["steps"] if x is not None), 2)
         self.assertTrue(all(e["qualified"] and e["shifted"] and e["followed"] for e in a["episodes"]))
         self.assertIn("1 not measured", " ".join(r["lines"]))
+        # inNow steps back one cycle after the output stamp: a gap at last + 2 hides that step, so it is not measured either
+        # (not a step of about 0 between last and last + 1, where inNow has not stepped yet).
+        r = an.timeline_log(nopulse_log(seconds=120.0, n_late=3, mode="together", clear_after_period=last + 2))
+        self.assertEqual(sum(1 for x in r["devices"]["A"]["steps"] if x is None), 1)
 
     def test_entry_jitter_is_reported(self):
         r = self.evaluate(seconds=120.0, n_late=3, entry_jitter_us=52.0)           # uniform +-52 us: rms 30 us
@@ -976,6 +983,89 @@ class TimelineFixes(unittest.TestCase):
         self.assertIn("standalone proxy", line)
         self.assertNotIn("fallback estimate", line)
         self.assertTrue(any("neither an upper nor a lower bound" in l and "inside Live" in l for l in r["lines"]))
+
+
+class TimelineLag(unittest.TestCase):
+    """inNow and the IOProc's entry shift late one cycle after the output stamp and step back one cycle after it (the real
+    Clarett logs, innow-48k-2 cycles 79103-79136): the end step must be inNow's own step back, not the drop between the
+    output stamp's last late cycle and the next."""
+    cache = {}
+
+    @classmethod
+    def evaluate(cls, **kw):
+        key = tuple(sorted(kw.items()))
+        if key not in cls.cache:
+            cls.cache[key] = an.timeline_log(nopulse_log(**kw))
+        return cls.cache[key]
+
+    def test_the_end_step_of_a_2ms_late_period_is_2ms_with_or_without_the_lag(self):
+        for lag in (1, 0):
+            r = self.evaluate(seconds=120.0, n_late=3, mode="together", lag=lag)
+            self.assertEqual(r["outcome"], 2, r.get("reasons"))
+            a = r["devices"]["A"]
+            self.assertEqual(a["lag"], lag)
+            self.assertEqual(len(a["steps"]), 3)
+            for key in ("steps", "entry_steps", "onset_steps", "entry_onset_steps"):
+                for x in a[key]:
+                    self.assertAlmostEqual(x, 2000.0, delta=10.0, msg="%s lag %d" % (key, lag))
+            self.assertTrue(all(l == lag for l in a["step_lags"]))
+            self.assertAlmostEqual(a["back_now"][0], 2000.0, delta=10.0)
+            line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+            self.assertAlmostEqual(float(line.split("end steps of inNow: max ")[1].split(" us")[0]), 2000.0, delta=10.0)
+
+    def test_the_inside_sets_and_the_shift_follow_the_lag(self):
+        r = self.evaluate(seconds=120.0, n_late=3, mode="together")
+        a = r["devices"]["A"]
+        self.assertGreater(min(a["now_inside"]), 1900.0)          # no unshifted first cycle, no shifted cycle left out
+        self.assertGreater(min(a["entry_inside"]), 1900.0)
+        self.assertEqual(len(a["now_inside"]), 3 * 32)
+        for e in a["episodes"]:
+            self.assertAlmostEqual(e["shift"], 2000.0, delta=5.0)
+            self.assertAlmostEqual(e["dq"], 0.0, delta=5.0)
+
+    def test_a_late_period_inNow_ignores_has_no_end_step(self):
+        r = self.evaluate(seconds=120.0, n_late=3)
+        a = r["devices"]["A"]
+        self.assertEqual(r["outcome"], 1, r.get("reasons"))
+        self.assertTrue(all(abs(x) < 10.0 for x in a["steps"] + a["onset_steps"] + a["entry_steps"]))
+        self.assertEqual(a["lag"], 0)                              # no step to place: no lag assumed
+        self.assertFalse(any("FrameLock risk" in l for l in r["lines"]))
+
+    def test_now_alone_lagging_is_still_outcome_3(self):
+        r = self.evaluate(seconds=120.0, n_late=3, mode="now_only", d_now_us=300.0)
+        a = r["devices"]["A"]
+        self.assertEqual(r["outcome"], 3, r.get("reasons"))
+        self.assertEqual(a["lag"], 1)
+        self.assertTrue(all(abs(x - 300.0) < 10.0 for x in a["steps"]))
+        self.assertTrue(all(abs(x) < 10.0 for x in a["entry_steps"]))
+
+    def test_a_step_back_between_stacked_late_periods_shows_run_wide(self):
+        # Two stacked late periods (2 ms then 100 us): the end step is the last 100 us; the 1.9 ms step back between them
+        # shows as the run's largest step back.
+        log = nopulse_log(seconds=120.0, n_late=1, mode="together")
+        p = log.late_periods[0] * log.late_cycles
+        rows = log.rows["A"]
+        for i in range(p + 32, p + 64):                       # the output stamp 100 us late for 32 more cycles ...
+            rows[i]["host_time"] += 100 * 24
+            rows[i + 1]["now_host_time"] += 100 * 24          # ... now and entry one cycle after it
+            rows[i + 1]["entry_host_time"] += 100 * 24
+        a = an.timeline_log(log)["devices"]["A"]
+        self.assertEqual(len(a["episodes"]), 1)
+        ep = a["episodes"][0]
+        self.assertEqual(len(ep["rows"]), 64)
+        self.assertAlmostEqual(ep["end_now"], 100.0, delta=10.0)
+        self.assertAlmostEqual(a["back_now"][0], 1900.0, delta=10.0)
+        self.assertEqual(a["back_now"][1], p + 33)
+
+    def test_a_2ms_step_is_a_framelock_risk_at_live_buffer_64_but_not_at_256(self):
+        r = self.evaluate(seconds=120.0, n_late=3, mode="together")
+        line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+        self.assertIn("against buffer 5333.3 us (0 above, 0 not measured)", line)
+        risks = [l for l in r["lines"] if "FrameLock risk" in l]
+        self.assertTrue(any("Live buffer 64 frames (1333 us at 48000 Hz)" in l for l in risks), risks)
+        self.assertTrue(any("Live buffer 32 frames" in l for l in risks), risks)
+        self.assertFalse(any("Live buffer 128 frames" in l for l in risks), risks)
+        self.assertFalse(any("own buffer" in l for l in risks), risks)
 
 
 class ReferenceLine(unittest.TestCase):

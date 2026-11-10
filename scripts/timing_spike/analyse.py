@@ -457,6 +457,10 @@ MIN_CYCLE_SHARE = 0.95
 MIN_NOW_VALID_SHARE = 0.99
 MIN_SEGMENT_CYCLES = 16
 OUTCOMES = {1: "no shift", 2: "now and entry together", 3: "now without entry"}
+# inNow and the IOProc's entry shift late one cycle AFTER the output stamp and step back one cycle after it (the Clarett logs
+# of 2026-11-10: lag +1). A step of now or entry is looked for at lags -1..+2 cycles from the output stamp's own step.
+STEP_LAGS = (-1, 0, 1, 2)
+LIVE_BUFFERS = (32, 64, 128, 256, 512)   # Live buffer sizes an end step is held against (FrameLock risk lines)
 
 
 def median(v):
@@ -593,6 +597,23 @@ def timeline_reference(rows, tps):
     return ref, res, h0, breaks
 
 
+def _step(res, k0, back):
+    """The largest one-cycle step of a residual series near cycle k0, the output stamp's own step (its first cycle back from
+    a late period, or its first late cycle): over the lags l in STEP_LAGS, res[k-1] - res[k] (back) or res[k] - res[k-1]
+    (onset) with k = k0 + l. Returns (step, lag), or (None, None) when a cycle of the window is out of range or has no value
+    (the step could sit exactly there)."""
+    lo, hi = k0 + min(STEP_LAGS) - 1, k0 + max(STEP_LAGS)
+    if lo < 0 or hi >= len(res) or any(res[k] is None for k in range(lo, hi + 1)):
+        return None, None
+    best = None
+    for l in STEP_LAGS:
+        k = k0 + l
+        v = res[k - 1] - res[k] if back else res[k] - res[k - 1]
+        if best is None or v > best[0]:
+            best = (v, l)
+    return best
+
+
 def timeline_device(rows, rate, buffer_frames, tps):
     """The Task 9d statistics of one device, or an {"error": reason} when the run cannot support them."""
     n = len(rows)
@@ -628,16 +649,35 @@ def timeline_device(rows, rate, buffer_frames, tps):
     q_every = [(r["entry_host_time"] - r["now_host_time"]) * 1e6 / tps for r in rows if r["now_valid"]]
     outside = [i for i in ana if not excluded[i]]
     outside_valid = [i for i in outside if r_now[i] is not None]
-    episodes = []
-    for e in excursions:
-        peak = max(abs(ores[i]) for i in e)
-        if peak <= EPISODE_PEAK_US:
-            continue
-        valid = [i for i in e if r_now[i] is not None]
-        episodes.append({"rows": e, "peak": peak, "valid": valid, "cycle": rows[e[0]]["cycle"],
-                         "qualified": len(valid) >= EPISODE_MIN_VALID and len(valid) >= EPISODE_COVERAGE * len(e)})
+    episodes = [{"rows": e, "peak": max(abs(ores[i]) for i in e), "cycle": rows[e[0]]["cycle"]} for e in excursions]
+    episodes = [ep for ep in episodes if ep["peak"] > EPISODE_PEAK_US]
+    # Steps of now and entry at each late period's onset and end, wherever they sit within STEP_LAGS of the output stamp's.
+    for ep in episodes:
+        s, b = ep["rows"][0], ep["rows"][-1] + 1
+        ep["end_now"], ep["end_lag"] = _step(r_now, b, True)
+        ep["end_entry"], _ = _step(r_entry, b, True)
+        ep["onset_now"], ep["onset_lag"] = _step(r_now, s, False)
+        ep["onset_entry"], _ = _step(r_entry, s, False)
+    # The device's lag: the commonest lag of the now steps that stand out (beyond 50 us); 0 when none does. The episode's own
+    # now and entry cycles are its output cycles moved by it (inNow's late cycles, not the output stamp's).
+    lags = [ep[k + "_lag"] for ep in episodes for k in ("end", "onset")
+            if ep[k + "_now"] is not None and ep[k + "_now"] > EPISODE_PEAK_US]
+    lag = max(sorted(set(lags)), key=lags.count) if lags else 0
+    for ep in episodes:
+        ep["now_rows"] = [i + lag for i in ep["rows"] if 0 <= i + lag < n]
+        ep["valid"] = [i for i in ep["now_rows"] if r_now[i] is not None]
+        ep["qualified"] = len(ep["valid"]) >= EPISODE_MIN_VALID and len(ep["valid"]) >= EPISODE_COVERAGE * len(ep["rows"])
     out = {"cycles": n, "analysable": len(ana), "breaks": breaks, "episodes": episodes, "outside": len(outside),
-           "outside_valid": len(outside_valid), "buffer_us": buffer_frames / rate * 1e6}
+           "outside_valid": len(outside_valid), "buffer_us": buffer_frames / rate * 1e6, "lag": lag, "step_lags": lags}
+    # The largest one-cycle step back anywhere in the run (between consecutive cycles with values), e.g. between two stacked
+    # late periods inside one episode, or a single late inNow outside any: (step, cycle after it) or None.
+    for key, res in (("back_now", r_now), ("back_entry", r_entry)):
+        out[key] = max(((res[k - 1] - res[k], rows[k]["cycle"]) for k in range(1, n)
+                        if res[k] is not None and res[k - 1] is not None), default=None)
+    out["steps"] = [ep["end_now"] for ep in episodes]
+    out["entry_steps"] = [ep["end_entry"] for ep in episodes]
+    out["onset_steps"] = [ep["onset_now"] for ep in episodes]
+    out["entry_onset_steps"] = [ep["onset_entry"] for ep in episodes]
     if len(outside_valid) < MIN_OUTSIDE:
         out["error"] = "outside: fewer than %d valid cycles (%d)" % (MIN_OUTSIDE, len(outside_valid))
         return out
@@ -657,22 +697,13 @@ def timeline_device(rows, rate, buffer_frames, tps):
         else:
             ep["shift"] = ep["dq"] = None
             ep["shifted"] = ep["followed"] = False
-    # End steps: from an episode's last cycle to the next, both with a valid inNow, the drop of now's residual.
-    steps = []
-    for ep in episodes:
-        a = ep["rows"][-1]
-        b = a + 1
-        if b < n and r_now[a] is not None and r_now[b] is not None:
-            steps.append(r_now[a] - r_now[b])
-        else:
-            steps.append(None)
-    out["steps"] = steps
-    # Entry's residual (minus its median over the outside cycles) and now's, outside and inside the episodes.
+    # Entry's residual (minus its median over the outside cycles) and now's, outside and inside the episodes (inside: each
+    # episode's now cycles, its output cycles moved by the lag).
     me = median([r_entry[i] for i in outside])
-    inside = [i for ep in episodes for i in ep["rows"]]
+    inside = [i for ep in episodes for i in ep["now_rows"]]
     out["entry_all"] = [r_entry[i] - me for i in ana]            # the headline: every eligible cycle, guards included
     out["entry_outside"] = [r_entry[i] - me for i in outside]
-    out["entry_inside"] = [r_entry[i] - me for i in inside]
+    out["entry_inside"] = [r_entry[i] - me for i in inside if r_entry[i] is not None]
     out["now_outside"] = [r_now[i] - m for i in outside_valid]
     out["now_inside"] = [r_now[i] - m for i in inside if r_now[i] is not None]
     out["q"] = q_every
@@ -773,13 +804,19 @@ def timeline_log(log):
         qual = [ep for ep in d["episodes"] if ep["qualified"]]
         sh = [ep for ep in qual if ep["shifted"]]
         fo = [ep for ep in sh if ep["followed"]]
+        def dist(v):
+            m = [x for x in v if x is not None]
+            if not m:
+                return "none measured"
+            return "max %.1f p90 %.1f median %.1f min %.1f us (%d measured, %d not)" % (
+                max(m), percentile(m, 90), median(m), min(m), len(m), len(v) - len(m))
         lines.append(
             "INNOW %s: entry jitter rms %.1f us, p-p %.1f us (standalone proxy); now residual rms %.1f us; T_now %.1f us, T_q %.1f us; "
             "episodes %d (%d qualified, %d shifted, %d of them followed); entry - now min %.1f us, negative in %d cycles; "
-            "end steps: max %.1f us against buffer %.1f us (%d above, %d not measured)" % (
+            "end steps of inNow: max %.1f us, median %.1f us against buffer %.1f us (%d above, %d not measured)" % (
                 dev, rms(allv), pp(allv), rms(d["now_outside"] + d["now_inside"]), d["T_now"], d["T_q"], len(d["episodes"]),
                 len(qual), len(sh), len(fo), min(qs), d["q_negative"], max(measured) if measured else float("nan"),
-                d["buffer_us"], above, len(steps) - len(measured)))
+                median(measured) if measured else float("nan"), d["buffer_us"], above, len(steps) - len(measured)))
         lines.append("  %s the entry jitter is a standalone proxy: this tool's IOProc with Live closed. It does not measure Live's scheduling, "
                      "the graph work before ProcessBlock or block splitting, so it is a standalone proxy, neither an upper nor a lower bound on Live's ProcessBlock jitter; the real "
                      "number needs a measurement inside Live." % dev)
@@ -792,18 +829,47 @@ def timeline_log(log):
         lines.append("  %s now residual inside episodes: rms %.1f us, p-p %.1f us; %s" % (dev, rms(ni), pp(ni), pct(ni) if ni else "none"))
         lines.append("  %s entry - now: min %.1f p0.1 %.1f median %.1f p99.9 %.1f max %.1f us, %d negative" % (
             dev, min(qs), percentile(qs, 0.1), percentile(qs, 50), percentile(qs, 99.9), max(qs), d["q_negative"]))
+        if d["episodes"]:
+            lc = d["step_lags"]
+            lines.append("  %s steps at a late period's end (back) and onset, each the largest one-cycle step within %+d..%+d cycles "
+                         "of the output stamp's; lag of the now steps beyond %.0f us: %s; now and entry cycles of an episode taken "
+                         "at lag %+d" % (dev, min(STEP_LAGS), max(STEP_LAGS), EPISODE_PEAK_US,
+                                         ", ".join("%+d in %d" % (l, lc.count(l)) for l in sorted(set(lc))) or "none", d["lag"]))
+            lines.append("  %s end step of inNow: %s" % (dev, dist(steps)))
+            lines.append("  %s end step of entry: %s" % (dev, dist(d["entry_steps"])))
+            lines.append("  %s onset step of inNow: %s" % (dev, dist(d["onset_steps"])))
+            lines.append("  %s onset step of entry: %s" % (dev, dist(d["entry_onset_steps"])))
+
+        for key, what in (("back_now", "inNow"), ("back_entry", "entry")):
+            if d[key] is not None:
+                lines.append("  %s largest one-cycle step back of %s anywhere in the run: %.1f us, into cycle %d" % (
+                    dev, what, d[key][0], d[key][1]))
+
+        def fmt(x):
+            return "n/m" if x is None else "%.0f" % x
         for ep in d["episodes"]:
+            st = "end step now %s entry %s us" % (fmt(ep["end_now"]), fmt(ep["end_entry"]))
             if ep["qualified"]:
-                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, shift %+.1f us, dq %+.1f us: %s, %s" % (
-                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], ep["shift"], ep["dq"],
+                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, shift %+.1f us, dq %+.1f us, %s: %s, %s" % (
+                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], ep["shift"], ep["dq"], st,
                     "shifted" if ep["shifted"] else "not shifted", "followed" if ep["followed"] else "not followed"))
             else:
-                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, not qualified (%d valid inNow cycles)" % (
-                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], len(ep["valid"])))
-        for x in measured:
-            if x > d["buffer_us"]:
-                lines.append("  %s FrameLock risk: inNow drops %.0f us at a late period's end, more than one buffer (%.0f us): "
-                             "Gate D at this buffer size" % (dev, x, d["buffer_us"]))
+                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, %s, not qualified (%d valid inNow cycles)" % (
+                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], st, len(ep["valid"])))
+        # FrameLock risk: raw inNow (or the wake) stepping back by more than one buffer period at a late period's end.
+        worst = max([x for x in steps + d["entry_steps"] if x is not None], default=None)
+        if worst is not None:
+            if worst > d["buffer_us"]:
+                lines.append("  %s FrameLock risk at this run's own buffer (%.0f us): inNow or the entry steps back up to %.0f us at a "
+                             "late period's end (%d of %d inNow end steps above): Gate D at this buffer size" % (
+                                 dev, d["buffer_us"], worst, above, len(measured)))
+            for frames in LIVE_BUFFERS:
+                period = frames / rate * 1e6
+                if worst > period:
+                    lines.append("  %s FrameLock risk at Live buffer %d frames (%.0f us at %g Hz): inNow or the entry steps back up to "
+                                 "%.0f us at a late period's end, more than one buffer (%d of %d inNow end steps above): Gate D at "
+                                 "this buffer size" % (dev, frames, period, rate, worst, sum(1 for x in measured if x > period),
+                                                       len(measured)))
     return {"outcome": outcome, "devices": devs, "lines": lines, "notes": notes}
 
 

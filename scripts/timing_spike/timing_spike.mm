@@ -13,6 +13,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <Foundation/Foundation.h>
 
+#include <mach/mach_time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -41,7 +42,9 @@ struct Record {
   double rateScalar;     // the effective scalar used (1 when absent or unusable)
   int64_t startedFrame;  // the frame a pulse started at in this cycle (valid when startedK >= 0)
   uint32_t frames;       // buffer frames of the output buffer
-  uint32_t flags;        // bit 0: cycle valid, bit 1: the device's rate scalar was valid and used
+  uint64_t nowHostTime;    // inNow's host time; 0 unless bit 2 of flags is set (never a value that looks real)
+  uint64_t entryHostTime;  // mach_absolute_time() read first thing in the IOProc (always valid)
+  uint32_t flags;        // bit 0: cycle valid, bit 1: the device's rate scalar was valid and used, bit 2: now_valid
   uint32_t written;      // pulse frames written in this cycle (a straddling pulse writes in two cycles)
   uint32_t late;         // pulses whose frame was already past in this cycle: skipped, not played
   int32_t startedK;      // index of the pulse started in this cycle, -1 none
@@ -92,6 +95,7 @@ struct Side {
   double rate = 0.0;
   uint32_t outChannel = 0;  // 0-based global output channel
   uint32_t pulseFrames = 0;
+  bool noPulses = false;
   uint64_t periodTicks = 0;
   double ticksPerSecond = 0.0;
 
@@ -117,10 +121,14 @@ extern "C" void onSigint(int) { gStop = 1; }
 
 bool has(UInt32 flags, UInt32 bit) { return (flags & bit) != 0; }
 
-OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*, AudioBufferList* out,
+OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferList*, const AudioTimeStamp*, AudioBufferList* out,
                 const AudioTimeStamp* outTime, void* client) {
+  const uint64_t entry = mach_absolute_time();  // first thing: the IOProc's own wake, in the host clock of the stamps
   Side* s = static_cast<Side*>(client);
   Record rec{};
+  rec.entryHostTime = entry;
+  const bool nowValid = inNow != nullptr && has(inNow->mFlags, kAudioTimeStampHostTimeValid);
+  rec.nowHostTime = nowValid ? inNow->mHostTime : 0;
   rec.startedK = -1;
   rec.activeK = -1;
 
@@ -153,7 +161,7 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, co
       rec.hostTime = outTime->mHostTime;
     }
     rec.rateScalar = 1.0;
-    rec.flags = 0;
+    rec.flags = nowValid ? 4u : 0u;
     s->activeK = -1;  // an invalid cycle schedules nothing and drops a pulse in progress
     s->invalidCycles.fetch_add(1, std::memory_order_relaxed);
     s->ring.push(rec);
@@ -165,14 +173,14 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, co
   rec.sampleTime = outTime->mSampleTime;
   rec.hostTime = outTime->mHostTime;
   rec.rateScalar = scalar;
-  rec.flags = 1u | (has(outTime->mFlags, kAudioTimeStampRateScalarValid) ? 2u : 0u);
+  rec.flags = 1u | (has(outTime->mFlags, kAudioTimeStampRateScalarValid) ? 2u : 0u) | (nowValid ? 4u : 0u);
 
   const int64_t S = int64_t(std::llround(outTime->mSampleTime));
   const int64_t E = S + int64_t(frames);
 
   // Start every pulse whose frame falls in this buffer; one pulse per buffer at most (main refuses a period too short).
   const uint64_t t0 = gT0.load(std::memory_order_acquire);
-  if (t0 != 0) {
+  if (t0 != 0 && !s->noPulses) {
     for (int guard = 0; guard < 64; ++guard) {
       const uint64_t Tk = t0 + uint64_t(s->nextK) * s->periodTicks;
       const int64_t f = int64_t(std::llround(
@@ -225,12 +233,13 @@ struct Options {
   double seconds = 60.0;
   double periodMs = 250.0;
   bool help = false;
+  bool noPulses = false;
 };
 
 void usage(FILE* f) {
   std::fprintf(f,
                "usage: timing_spike --a NAME|UID --a-out N --b NAME|UID --b-out N --rate HZ --buffer-a FRAMES\n"
-               "                    --buffer-b FRAMES --log PATH [--seconds S] [--period-ms P]\n"
+               "                    --buffer-b FRAMES --log PATH [--seconds S] [--period-ms P] [--no-pulses]\n"
                "\n"
                "Plays a 1 ms full-scale pulse every P ms (default 250) on output channel N of each of two devices, each\n"
                "placed from that device's own output timestamps, and writes a per-cycle CSV log. Runs S seconds (default 60)\n"
@@ -241,6 +250,8 @@ void usage(FILE* f) {
                "  --rate HZ           nominal sample rate set on both devices (refused when it does not take)\n"
                "  --buffer-a/-b       buffer size in frames set on each device (refused when it does not take)\n"
                "  --log PATH          CSV log; refused when the file exists\n"
+               "  --no-pulses         write zeros only (nothing scheduled, --period-ms ignored); the log still has every cycle's\n"
+               "                      output stamps, inNow and the IOProc's own entry time (for analyse.py timeline)\n"
                "\n"
                "It changes the devices' nominal rate and buffer size and restores nothing; it prints what it changed.\n"
                "Quit Live and every other audio app first. See scripts/timing_spike/README.md.\n"
@@ -272,6 +283,10 @@ std::string parseArgs(int argc, char** argv, Options& o) {
     if (k == "--help" || k == "-h") {
       o.help = true;
       return "";
+    }
+    if (k == "--no-pulses") {
+      o.noPulses = true;
+      continue;
     }
     auto value = [&](const char*& v) {
       if (i + 1 >= argc) return false;
@@ -547,9 +562,9 @@ uint64_t drain(Side& s, uint64_t& rows) {
   Record r;
   uint64_t n = 0;
   while (s.ring.pop(r)) {
-    std::fprintf(gLog, "%c,%llu,%u,%.17g,%llu,%.17g,%u,%u,%d,%lld,%d,%u,%u\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
+    std::fprintf(gLog, "%c,%llu,%u,%.17g,%llu,%.17g,%u,%u,%d,%lld,%d,%u,%u,%u,%llu,%llu\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
                  (unsigned long long)r.hostTime, r.rateScalar, (r.flags >> 1) & 1u, r.frames, r.startedK, (long long)r.startedFrame, r.activeK,
-                 r.written, r.late);
+                 r.written, r.late, (r.flags >> 2) & 1u, (unsigned long long)r.nowHostTime, (unsigned long long)r.entryHostTime);
     ++rows;
     ++n;
   }
@@ -604,7 +619,7 @@ int run(int argc, char** argv) {
   if (access(o.log.c_str(), F_OK) == 0) return fail("the log " + o.log + " exists; refusing to overwrite it");
 
   // A pulse and a buffer must fit inside the period, so one cycle never starts two pulses.
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < 2 && !o.noPulses; ++i) {
     const double periodFrames = o.periodMs * 1e-3 * o.rate;
     if (periodFrames <= double(bufs[i]) + std::ceil(o.rate * 1e-3) + 1.0) return fail("--period-ms is shorter than one buffer plus the pulse; raise it");
   }
@@ -615,6 +630,7 @@ int run(int argc, char** argv) {
     if (!e.empty()) return fail(e + "; refusing to run (nothing is restored)");
   }
   std::printf("rate and buffer stay as set; nothing is restored\n");
+  if (o.noPulses) std::printf("--no-pulses: every buffer is zeros; --period-ms is ignored\n");
 
   // The rate change can change channel availability, streams and formats: read and validate the layout only now.
   Layout layouts[2];
@@ -636,6 +652,7 @@ int run(int argc, char** argv) {
     s.rate = o.rate;
     s.outChannel = uint32_t(outs[i] - 1);
     s.pulseFrames = pulseFrames;
+    s.noPulses = o.noPulses;
     s.periodTicks = periodTicks;
     s.ticksPerSecond = ticksPerSecond;
   }
@@ -685,6 +702,7 @@ int run(int argc, char** argv) {
   }
 
   uint64_t endHost = 0;
+  bool ranFull = false;  // the run lasted --seconds (not Ctrl-C, not an error)
   if (code == 0) {
     for (int i = 0; i < 2; ++i) {
       const Facts& f = facts[i];
@@ -697,12 +715,23 @@ int run(int argc, char** argv) {
     }
     const uint64_t t0 = AudioGetCurrentHostTime() + uint64_t(ticksPerSecond);
     endHost = t0 + uint64_t(o.seconds * ticksPerSecond);
-    std::fprintf(gLog, "# run,ticks_per_second,%s\n# run,t0_host,%llu\n# run,period_ticks,%llu\n# run,period_ms,%s\n# run,pulse_frames,%u\n# run,rate,%s\n# run,seconds,%s\n",
-                 num17(ticksPerSecond).c_str(), (unsigned long long)t0, (unsigned long long)periodTicks, num17(o.periodMs).c_str(), pulseFrames,
-                 num17(o.rate).c_str(), num17(o.seconds).c_str());
-    std::fprintf(gLog, "device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late\n");
-    gT0.store(t0, std::memory_order_release);
-    std::printf("T0 in 1 s; running %g s (Ctrl-C stops early)\n", o.seconds);
+    if (o.noPulses) {
+      // Nothing is scheduled or written: no T_0, no period; the run's seconds count from the same instant.
+      std::fprintf(gLog, "# run,ticks_per_second,%s\n# run,rate,%s\n# run,seconds,%s\n# run,pulses,0\n", num17(ticksPerSecond).c_str(),
+                   num17(o.rate).c_str(), num17(o.seconds).c_str());
+    } else {
+      std::fprintf(gLog, "# run,ticks_per_second,%s\n# run,t0_host,%llu\n# run,period_ticks,%llu\n# run,period_ms,%s\n# run,pulse_frames,%u\n# run,rate,%s\n# run,seconds,%s\n",
+                   num17(ticksPerSecond).c_str(), (unsigned long long)t0, (unsigned long long)periodTicks, num17(o.periodMs).c_str(), pulseFrames,
+                   num17(o.rate).c_str(), num17(o.seconds).c_str());
+    }
+    std::fprintf(gLog, "device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late,"
+                       "now_valid,now_host_time,entry_host_time\n");
+    if (o.noPulses) {
+      std::printf("--no-pulses: zeros only; running %g s (Ctrl-C stops early)\n", o.seconds);
+    } else {
+      gT0.store(t0, std::memory_order_release);
+      std::printf("T0 in 1 s; running %g s (Ctrl-C stops early)\n", o.seconds);
+    }
 
     uint64_t lastReport = AudioGetCurrentHostTime();
     while (gStop == 0 && AudioGetCurrentHostTime() < endHost) {
@@ -716,6 +745,7 @@ int run(int argc, char** argv) {
       }
     }
     if (gStop != 0) code = 130;
+    else ranFull = true;
   }
 
   // Stop both devices, drain what is left, close the log.
@@ -732,6 +762,11 @@ int run(int argc, char** argv) {
                    (unsigned long long)s.pulsesLate.load(), s.label, (unsigned long long)s.pulsesStraddled.load());
     }
     std::fprintf(gLog, "# summary,complete,1\n");
+    // The footer analyse.py timeline requires: records written and dropped per device, complete only after --seconds.
+    for (int i = 0; i < 2; ++i) {
+      std::fprintf(gLog, "# end,%c,records,%llu,dropped,%llu\n", gSide[i].label, (unsigned long long)rows[i], (unsigned long long)gSide[i].ring.dropped.load());
+    }
+    std::fprintf(gLog, "# end,complete,%d\n", ranFull && code == 0 ? 1 : 0);
     if (std::fclose(gLog) != 0) std::fprintf(stderr, "timing_spike: closing the log failed: %s\n", std::strerror(errno));
     gLog = nullptr;
   }

@@ -89,8 +89,40 @@ Record: the run's name; the unusable-capture count; anything odd on the scope.
 - `spike_math.h`, `test_spike_math.cpp`: `frameAtHost` and `effectiveScalar`, and their no-device test (run by `build.sh`).
 - `analyse.py`, `test_analyse.py`: the capture driver, the statistics, the decision (`cd scripts/timing_spike && python3 -m pytest -q`).
 - `build.sh`: compiles into `build/` (git-ignored).
+- Task 9d: `--no-pulses`, the inNow and entry columns and the `# end` footer in `timing_spike.mm`; `analyse.py timeline` (see "Task 9d: inNow").
 
 The log is CSV with `#` lines first: `# fact,<A|B>,<key>,<value>` (name, uid, out_channel, rate, buffer, safety_offset, latency, stream_latency, as the device reported them after the start) and `# run,<key>,<value>` (ticks_per_second, t0_host, period_ticks, period_ms, pulse_frames, rate, seconds; floating-point values with 17 significant digits, host times as integers); then one row per cycle and device: `device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late`. A cycle whose `inOutputTime` lacks a valid sample time or host time has `valid` 0, writes zeros and schedules nothing. After the rows, a footer `# summary,<A|B>,<cycles|rows|dropped|invalid_cycles|pulses_started|pulses_late|pulses_straddled>,<n>` and `# summary,complete,1` (a log without it, from a tool that did not stop cleanly, is inconclusive). The edges file is `edge_a_s,edge_b_s` per pulse in seconds, `# bad,<reason>,...` lines for unusable captures, and the final `# status,<complete|incomplete|failed|interrupted>,kept=N,bad=N,requested=N` line; a file without a `complete` status is inconclusive. A hand-made CSV of the `edge_a_s,edge_b_s` shape replays the analysis with `analyse.py report --replay LOG...`, which waives only the status line.
+
+## Task 9d: inNow
+
+Two questions only a log of the HAL's "now" (`inNow`) and of the IOProc's own wake can answer, before Tasks 10-12 are built (plan Task 9d, Decision 60): (a) how far the IOProc's own entry wakes from the smooth output line (an estimate of the fallback design's jitter, which stamps with the host clock at `ProcessBlock`); (b) whether `inNow`, which FrameLock (Task 10) uses as a cycle's start, is shifted together with the Clarett's late anchors, and whether the IOProc's wake follows it. The run is evidence, not a safety verdict: Gate D's `timeline.losses` on real Live decides.
+
+`timing_spike --no-pulses` writes zeros only (nothing scheduled, `--period-ms` ignored, `# run,pulses,0`) and logs, per cycle and device, the output stamps as before plus `now_valid`, `now_host_time` (inNow's host time, 0 with `now_valid` 0 when inNow is absent) and `entry_host_time` (`mach_absolute_time()` read first thing in the IOProc). The log ends with `# end,A,records,N,dropped,M`, the same for B, and `# end,complete,1` when the run lasted `--seconds` (0 after Ctrl-C or an error). `analyse.py timeline` needs no scope and no edges.
+
+What you need: the devices as above, **no scope and no patch cables are needed**; Live and every other audio app quit; about 30 minutes (two runs of 15 minutes). Task 9b's eight logs have no inNow columns: `analyse.py report` still reads them unchanged and `timeline` says `NO EVIDENCE (inNow not logged)` for them.
+
+Before you start: `bash scripts/timing_spike/build.sh` run once; `~/timing_spike_runs/innow-48k-1.log` and `innow-48k-2.log` do not exist yet.
+
+1. Terminal: run the tool for 900 s with no pulses:
+   `scripts/timing_spike/build/timing_spike --a Clarett --a-out 1 --b ES-8 --b-out 1 --rate 48000 --buffer-a 256 --buffer-b 256 --seconds 900 --no-pulses --log ~/timing_spike_runs/innow-48k-1.log`
+   You should see: "opening A ... B ...", the rate and buffer lines, "rate and buffer stay as set; nothing is restored", "--no-pulses: every buffer is zeros; --period-ms is ignored", the facts line per device, then "--no-pulses: zeros only; running 900 s (Ctrl-C stops early)". No pulse is played. Every 5 s a progress line with both devices' cycle counts rising (about 940 cycles per 5 s at 48 kHz and 256 frames) and pulses 0.
+2. Wait the 900 s without pressing Ctrl-C (Ctrl-C stops cleanly, but the log is then marked not complete and `timeline` says NO EVIDENCE).
+   You should see: the final lines "A: ... cycles (0 invalid), 0 pulses started ..., 0 records dropped", the same for B, "log: ...". 900 s holds about 25 late anchor periods of the Clarett (Task 9b: one every 33 s on average).
+3. Unplug the ES-8's USB cable and plug it back in; repeat step 1 with `--log ~/timing_spike_runs/innow-48k-2.log`.
+   You should see: the same as steps 1 and 2.
+4. `python3 scripts/timing_spike/analyse.py timeline ~/timing_spike_runs/innow-48k-1.log ~/timing_spike_runs/innow-48k-2.log`
+   You should see: per log, a line per device "INNOW A: entry jitter rms ... us, p-p ... us (fallback estimate); now residual rms ...; T_now ... us, T_q ... us; episodes N (Q qualified, S shifted, F of them followed); entry - now min ... us, negative in C cycles; end steps: max ... us against buffer 5333.3 us (K above, U not measured)", the detail lines under it (residual percentiles outside and inside episodes, one line per late period), then the log's `INNOW OUTCOME` or `INNOW: NO EVIDENCE (...)`, and last the combined `INNOW OUTCOME: ...` line. Exit status 0 for outcomes 1 and 2, 1 for outcome 3, 3 for NO EVIDENCE.
+
+Afterwards: nothing to put back but the rate and buffer (Audio MIDI Setup, Live's audio settings). Copy the printout into `docs/testing/studio-todo.md` under the M7 entry, beside Task 9b's, and tell the orchestrator.
+
+Record: the outcome line, any `NO EVIDENCE` reason, any "FrameLock risk" line, the sample-time breaks the printout lists.
+
+### What the analysis does
+
+- **Evidence first.** Per log: the footer says complete; each device has at least 95 % of the cycles `--seconds` implies (rate / buffer x seconds), zero dropped records, consecutive cycle numbers (sample-time breaks of the HAL are listed, not failures); both devices have `now_valid` in at least 99 % of their cycles. A log failing any of these prints `INNOW: NO EVIDENCE (<the first failed check>)` and the others after "also:", and contributes nothing: repeat the run.
+- **Episodes** are found from the output stamps alone, against the smooth output line (the evidence document's method: segments split at sample-time breaks, a global line, 0.25 s medians, outliers beyond 25 us, a local line over the inliers within +-1 s refitted twice). An excursion is a run of cycles beyond 25 us; a late period (episode) is an excursion with a peak beyond 50 us. An episode qualifies with at least 80 % of its cycles (and at least 8) having a valid inNow. No qualifying episode on either device is `NO EVIDENCE (no late period with valid inNow)`, with "run 900 s, or repeat" when there was no late period at all.
+- **Thresholds** come from the cycles outside the excursions (and 8 cycles around them) only: median and 6 x the scaled MAD of now's residual (floor 2 us) and of `entry - now` (floor 10 us). An episode is *shifted* when its median now residual leaves the outside median by more than T_now, and *followed* when its median `entry - now` stays within T_q of the outside median.
+- **Outcomes**, in this precedence: 3 (now without entry) when any valid cycle has `entry - now` below 0 or a shifted episode is not followed (a plan revision of Tasks 10 and 11, reviewed as usual, before Task 10); 2 (now and entry together) when an episode is shifted and every shifted one is followed (FrameLock's windows stay on raw inNow; Task 13's one-buffer margin must absorb the late period's size D: a follow-up adds that allowance to commonDelay); 1 (no shift) otherwise. Across logs the higher number counts; a log with no evidence contributes nothing. Never "SAFE". An end step (inNow dropping at a late period's end) above one buffer period prints as a FrameLock risk at that buffer size, for Gate D's runs.
 
 ## Results
 

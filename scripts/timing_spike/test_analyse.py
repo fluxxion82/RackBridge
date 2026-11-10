@@ -693,3 +693,256 @@ class Report(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- Task 9d: the timeline analysis ----
+
+def nopulse_log(rate=48000.0, buf=256, seconds=900.0, n_late=25, late_cycles=32, d_out_us=2000.0, mode="none", d_now_us=80.0,
+                q0_us=100.0, entry_jitter_us=0.0, clear_now_in_late=False, clear_now_dev=None, negative_cycle=None,
+                clear_after_period=None, complete=True, dropped=0, gap_at=None, seed=5):
+    """A `--no-pulses` log built directly as a Log: both devices at `rate` and `buf` for `seconds`; device A's output stamps
+    run 2 ms late (d_out_us) in n_late anchor periods of `late_cycles` cycles; inNow ("now") sits q0_us before the IOProc's
+    entry. mode: "none" (now and entry ignore the late periods), "together" (both follow by d_out_us), "now_only" (now alone
+    moves, by d_now_us)."""
+    rnd = random.Random(seed)
+    tps = 24e6
+    n = int(rate / buf * seconds)
+    tick = buf / rate * tps
+    h0 = 1_000_000_000_000
+    late_periods = [((j + 1) * (n // late_cycles) // (n_late + 1)) for j in range(n_late)]
+    late_set = {}
+    for p in late_periods:
+        for c in range(p * late_cycles, p * late_cycles + late_cycles):
+            late_set[c] = True
+    log = an.Log()
+    log.has_now = True
+    for dev in ("A", "B"):
+        for key, v in (("rate", rate), ("buffer", buf), ("latency", 21), ("stream_latency", 0)):
+            log.facts[dev][key] = str(v)
+    for key, v in (("ticks_per_second", tps), ("rate", rate), ("seconds", seconds), ("pulses", 0)):
+        log.run[key] = str(v)
+    us = tps * 1e-6
+    for dev in ("A", "B"):
+        rows = []
+        for i in range(n):
+            late = dev == "A" and i in late_set
+            base = h0 + i * tick
+            out = base + (d_out_us * us if late else 0.0) + rnd.uniform(-1.0, 1.0) * us
+            now = base - 1500.0 * us + rnd.uniform(-1.0, 1.0) * us
+            entry = now + q0_us * us + rnd.uniform(-entry_jitter_us, entry_jitter_us) * us
+            if late and mode == "together":
+                now += d_out_us * us
+                entry += d_out_us * us
+            elif late and mode == "now_only":
+                now += d_now_us * us
+            if negative_cycle is not None and dev == "A" and i == negative_cycle:
+                entry = now - 10.0 * us
+            now_valid = not ((clear_now_in_late and late) or clear_now_dev == dev or (clear_after_period is not None and dev == "A"
+                                                                                        and i == clear_after_period))
+            rows.append({"cycle": i + (1 if gap_at is not None and dev == "A" and i >= gap_at else 0), "valid": True,
+                         "sample_time": float(i * buf), "host_time": int(round(out)), "scalar": 1.0, "scalar_valid": True,
+                         "frames": buf, "started_k": -1, "started_frame": 0, "active_k": -1, "written": 0, "late": 0,
+                         "now_valid": now_valid, "now_host_time": int(round(now)) if now_valid else 0,
+                         "entry_host_time": int(round(entry))})
+        log.rows[dev] = rows
+        log.end[dev] = {"records": n, "dropped": dropped if dev == "A" else 0}
+    log.end_complete = complete
+    log.late_periods = late_periods
+    log.late_cycles = late_cycles
+    return log
+
+
+def render_nopulse(log):
+    """The `--no-pulses` log text for a Log (what timing_spike writes)."""
+    lines = []
+    for dev in ("A", "B"):
+        for k, v in log.facts[dev].items():
+            lines.append("# fact,%s,%s,%s" % (dev, k, v))
+    for k, v in log.run.items():
+        lines.append("# run,%s,%s" % (k, v))
+    lines.append("device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late,"
+                 "now_valid,now_host_time,entry_host_time")
+    for dev in ("A", "B"):
+        for r in log.rows[dev]:
+            lines.append("%s,%d,%d,%.17g,%d,%.17g,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d" % (
+                dev, r["cycle"], r["valid"], r["sample_time"], r["host_time"], r["scalar"], r["scalar_valid"], r["frames"],
+                r["started_k"], r["started_frame"], r["active_k"], r["written"], r["late"], r["now_valid"], r["now_host_time"],
+                r["entry_host_time"]))
+    for dev in ("A", "B"):
+        lines.append("# end,%s,records,%d,dropped,%d" % (dev, log.end[dev]["records"], log.end[dev]["dropped"]))
+    lines.append("# end,complete,%d" % (1 if log.end_complete else 0))
+    return "\n".join(lines) + "\n"
+
+
+class Timeline(unittest.TestCase):
+    cache = {}
+
+    @classmethod
+    def evaluate(cls, **kw):
+        key = tuple(sorted(kw.items()))
+        if key not in cls.cache:
+            cls.cache[key] = an.timeline_log(nopulse_log(**kw))
+        return cls.cache[key]
+
+    def test_unshifted_late_periods_are_outcome_1(self):
+        r = self.evaluate()
+        self.assertEqual(r["outcome"], 1, r.get("reasons"))
+        a = r["devices"]["A"]
+        self.assertEqual(len(a["episodes"]), 25)
+        self.assertEqual(sum(1 for e in a["episodes"] if e["qualified"]), 25)
+        self.assertLess(a["T_now"], 10.0)                     # from outside cycles: near the noise, not absorbing the shift
+        self.assertTrue(all(abs(e["shift"]) < 3.0 for e in a["episodes"]))
+        self.assertEqual(a["q_negative"], 0)
+        self.assertEqual(r["devices"]["B"]["episodes"], [])
+        self.assertAlmostEqual(min(e["peak"] for e in a["episodes"]), 2000.0, delta=20.0)
+
+    def test_now_and_entry_both_later_is_outcome_2(self):
+        r = self.evaluate(mode="together")
+        self.assertEqual(r["outcome"], 2, r.get("reasons"))
+        a = r["devices"]["A"]
+        self.assertTrue(all(e["shifted"] and e["followed"] for e in a["episodes"]))
+        self.assertAlmostEqual(a["episodes"][0]["shift"], 2000.0, delta=10.0)
+
+    def test_now_80us_later_with_entry_unchanged_is_outcome_3(self):
+        # Below the clamp and now <= entry throughout (Codex's counterexample): only the followed test sees it.
+        r = self.evaluate(mode="now_only")
+        self.assertEqual(r["outcome"], 3, r.get("reasons"))
+        a = r["devices"]["A"]
+        self.assertEqual(a["q_negative"], 0)
+        self.assertTrue(all(e["shifted"] and not e["followed"] for e in a["episodes"]))
+        self.assertAlmostEqual(a["episodes"][0]["shift"], 80.0, delta=5.0)
+
+    def test_a_negative_entry_minus_now_overrides_no_shift(self):
+        r = self.evaluate(seconds=120.0, n_late=3, negative_cycle=3000)
+        self.assertEqual(r["outcome"], 3, r.get("reasons"))
+        self.assertEqual(r["devices"]["A"]["q_negative"], 1)
+        self.assertTrue(all(not e["shifted"] for e in r["devices"]["A"]["episodes"]))
+
+    def test_validity_missing_only_in_the_late_periods_is_no_evidence(self):
+        r = self.evaluate(clear_now_in_late=True)
+        self.assertEqual(r["reasons"], ["no late period with valid inNow"])        # 800 of 168750 cycles: 99.5 % valid overall
+
+    def test_no_late_period_at_all_is_no_evidence_with_advice(self):
+        r = self.evaluate(seconds=120.0, n_late=0)
+        self.assertEqual(len(r["reasons"]), 1)
+        self.assertIn("no late period with valid inNow", r["reasons"][0])
+        self.assertIn("none in 120 s; run 900 s, or repeat", r["reasons"][0])
+
+    def test_an_end_step_without_valid_inNow_is_not_measured(self):
+        base = nopulse_log(seconds=120.0, n_late=3, mode="together")
+        p = base.late_periods[1]
+        last = p * base.late_cycles + base.late_cycles - 1
+        r = an.timeline_log(nopulse_log(seconds=120.0, n_late=3, mode="together", clear_after_period=last + 1))
+        a = r["devices"]["A"]
+        self.assertEqual(r["outcome"], 2, r.get("reasons"))
+        self.assertEqual(sum(1 for x in a["steps"] if x is None), 1)
+        self.assertEqual(sum(1 for x in a["steps"] if x is not None), 2)
+        self.assertTrue(all(e["qualified"] and e["shifted"] and e["followed"] for e in a["episodes"]))
+        self.assertIn("1 not measured", " ".join(r["lines"]))
+
+    def test_entry_jitter_is_reported(self):
+        r = self.evaluate(seconds=120.0, n_late=3, entry_jitter_us=52.0)           # uniform +-52 us: rms 30 us
+        self.assertEqual(r["outcome"], 1, r.get("reasons"))
+        line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+        rms = float(line.split("entry jitter rms ")[1].split(" us")[0])
+        self.assertAlmostEqual(rms, 30.0, delta=1.5)
+
+    def test_a_now_step_beyond_a_buffer_is_reported(self):
+        # 64-frame buffers: one buffer is 1333 us; now drops 1600 us at each late period's end.
+        r = an.timeline_log(nopulse_log(rate=48000.0, buf=64, seconds=60.0, n_late=2, late_cycles=128, d_out_us=1600.0, mode="together"))
+        self.assertEqual(r["outcome"], 2, r.get("reasons"))
+        line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
+        self.assertIn("against buffer 1333.3 us (2 above, 0 not measured)", line)
+        self.assertTrue(any("FrameLock risk" in l for l in r["lines"]))
+
+    def test_inNow_missing_on_one_device_is_no_evidence(self):
+        r = an.timeline_log(nopulse_log(seconds=60.0, n_late=2, clear_now_dev="B"))
+        self.assertEqual(r["reasons"][0], "B: inNow valid in 0 % of cycles")
+
+    def test_an_incomplete_lossy_gapped_log_names_each_failure(self):
+        r = an.timeline_log(nopulse_log(seconds=60.0, n_late=2, complete=False, dropped=3, gap_at=1000))
+        text = " | ".join(r["reasons"])
+        self.assertIn("footer does not say complete", r["reasons"][0])
+        self.assertIn("3 records dropped", text)
+        self.assertIn("cycle numbers are not consecutive", text)
+
+    def test_too_few_cycles_is_no_evidence(self):
+        log = nopulse_log(seconds=60.0, n_late=2)
+        log.run["seconds"] = "100.0"
+        self.assertIn("fewer than 95 %", " ".join(an.timeline_log(log)["reasons"]))
+
+    def test_the_log_text_round_trips(self):
+        log = nopulse_log(seconds=20.0, n_late=2, mode="together")
+        parsed = an.parse_log(render_nopulse(log))
+        self.assertTrue(parsed.has_now)
+        self.assertEqual(parsed.end_complete, True)
+        self.assertEqual(parsed.end["A"], {"records": len(log.rows["A"]), "dropped": 0})
+        self.assertEqual(parsed.rows["B"][100]["entry_host_time"], log.rows["B"][100]["entry_host_time"])
+        self.assertEqual(parsed.rows["A"][5]["now_valid"], True)
+        self.assertEqual(an.timeline_log(parsed)["outcome"], an.timeline_log(log)["outcome"])
+
+    def test_report_and_main_over_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p1, p2, p3 = (os.path.join(tmp, n) for n in ("a.log", "b.log", "c.log"))
+            for p, log in ((p1, nopulse_log(seconds=120.0, n_late=3)), (p2, nopulse_log(seconds=120.0, n_late=3, mode="together"))):
+                with open(p, "w") as f:
+                    f.write(render_nopulse(log))
+            with open(p3, "w") as f:
+                f.write(render_nopulse(nopulse_log(seconds=60.0, n_late=2, clear_now_dev="B")))
+            out = io.StringIO()
+            self.assertEqual(an.timeline_report([p1], out), 1)
+            self.assertIn("INNOW OUTCOME: 1 (no shift)", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(an.timeline_report([p1, p2], out), 2)                # the higher number counts
+            self.assertIn("INNOW OUTCOME: 2 (now and entry together)", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(an.timeline_report([p3], out), None)
+            self.assertIn("INNOW OUTCOME: NO EVIDENCE (B: inNow valid in 0 % of cycles)", out.getvalue())
+            out = io.StringIO()
+            self.assertEqual(an.timeline_report([p1, p3], out), 1)
+            self.assertIn("1 of 2 logs gave no evidence", out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(an.main(["timeline", p1]), 0)
+                self.assertEqual(an.main(["timeline", p3]), 3)
+                self.assertEqual(an.main(["timeline", os.path.join(tmp, "missing.log")]), 2)
+
+    def test_a_task_9b_log_still_reports_and_has_no_evidence(self):
+        text = synth_log()                                    # the old format: no inNow columns, no # end footer
+        log = an.parse_log(text)
+        self.assertFalse(log.has_now)
+        self.assertIsNone(log.rows["A"][0]["now_host_time"])
+        self.assertEqual(an.timeline_log(log)["reasons"], ["inNow not logged"])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "old.log")
+            with open(p, "w") as f:
+                f.write(text)
+            with open(an.edges_path(p), "w") as f:
+                f.write(edges_text_for(noisy(1.2 * MS)))
+            out = io.StringIO()
+            self.assertIsNone(an.timeline_report([p], out))
+            self.assertIn("INNOW: NO EVIDENCE (inNow not logged)", out.getvalue())
+            self.assertIn("INNOW OUTCOME: NO EVIDENCE (inNow not logged)", out.getvalue())
+            rep = io.StringIO()
+            self.assertEqual(an.report([p], rep), "KEEP")      # the 9b report, unchanged
+            self.assertIn("DECISION: KEEP", rep.getvalue())
+
+
+class ReferenceLine(unittest.TestCase):
+    def test_a_late_period_leaves_the_reference_and_shows_as_residual(self):
+        log = nopulse_log(seconds=60.0, n_late=2)
+        rows = log.rows["A"]
+        ref, res, h0, breaks = an.timeline_reference(rows, 24e6)
+        self.assertEqual(breaks, [])
+        late = log.late_periods[0] * log.late_cycles
+        self.assertAlmostEqual(res[late + 5], 2000.0, delta=10.0)
+        self.assertLess(abs(res[late - 100]), 5.0)
+        self.assertLess(abs(res[late + 200]), 5.0)
+
+    def test_sample_time_breaks_are_listed(self):
+        log = nopulse_log(seconds=30.0, n_late=0)
+        rows = log.rows["B"]
+        for r in rows[2000:]:
+            r["sample_time"] += 48.0
+        ref, res, h0, breaks = an.timeline_reference(rows, 24e6)
+        self.assertEqual(breaks, [(2000, 48)])
+        self.assertTrue(all(abs(v) < 5.0 for v in res if v is not None))

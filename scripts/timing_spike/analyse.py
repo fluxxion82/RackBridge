@@ -8,6 +8,11 @@ Two modes, both pure Python 3.9 (no device; `capture` needs the scope and import
       (device B's), takes each channel's first rising edge at half its swing (scripts/hil/hil_measure.py's `edges`) and
       appends `edge_a_s,edge_b_s` per pulse. Run it with the rigol-mcp virtualenv's python (README.md).
 
+  analyse.py timeline LOG1.log LOG2.log ...
+      Task 9d: from `timing_spike --no-pulses` logs (inNow and the IOProc's entry time per cycle; no edges, no scope) prints
+      the evidence statistics and `INNOW OUTCOME: 1 (no shift) | 2 (now and entry together) | 3 (now without entry)` or
+      `NO EVIDENCE (...)`. Exit 0 outcomes 1 and 2, 1 outcome 3 (a plan revision), 3 NO EVIDENCE, 2 bad input.
+
   analyse.py report RUN1.log RUN2.log ...
       For each log (timing_spike's CSV) reads RUN.edges.csv beside it (or a hand-made CSV of the same shape, for replay),
       prints the per-run statistics, the decision line and the diagnostic line. Exit 0 KEEP, 1 FALL BACK, 2 bad input.
@@ -84,7 +89,10 @@ class Log:
         self.run = {}
         self.summary = {"A": {}, "B": {}}
         self.complete = False
+        self.end = {"A": {}, "B": {}}    # Task 9d footer: `# end,A,records,N,dropped,M`
+        self.end_complete = None         # `# end,complete,1|0`; None without a footer
         self.rows = {"A": [], "B": []}
+        self.has_now = False             # the header has Task 9d's now_valid, now_host_time, entry_host_time columns
 
 
 def parse_log(text):
@@ -95,6 +103,16 @@ def parse_log(text):
         if not line:
             continue
         if line.startswith("#"):
+            full = [x.strip() for x in line[1:].split(",")]
+            if full[0] == "end":
+                if len(full) >= 2 and full[1] in log.end and len(full) >= 6 and full[2] == "records" and full[4] == "dropped":
+                    try:
+                        log.end[full[1]] = {"records": int(full[3]), "dropped": int(full[5])}
+                    except ValueError:
+                        raise AnalyseError("line %d: malformed # end line" % n)
+                elif len(full) >= 3 and full[1] == "complete":
+                    log.end_complete = full[2] == "1"
+                continue
             parts = line[1:].strip().split(",", 3)
             kind = parts[0].strip()
             if kind == "fact" and len(parts) == 4 and parts[1] in log.facts:
@@ -112,6 +130,7 @@ def parse_log(text):
             header = cells
             if header[:2] != ["device", "cycle"]:
                 raise AnalyseError("line %d: not a timing_spike log header" % n)
+            log.has_now = all(k in header for k in ("now_valid", "now_host_time", "entry_host_time"))
             continue
         if len(cells) != len(header) or cells[0] not in log.rows:
             raise AnalyseError("line %d: malformed row" % n)
@@ -121,7 +140,10 @@ def parse_log(text):
                 "cycle": int(d["cycle"]), "valid": int(d["valid"]) != 0, "sample_time": float(d["sample_time"]),
                 "host_time": int(d["host_time"]), "scalar": float(d["rate_scalar"]), "scalar_valid": int(d["scalar_valid"]) != 0,
                 "frames": int(d["frames"]), "started_k": int(d["started_k"]), "started_frame": int(d["started_frame"]),
-                "active_k": int(d["active_k"]), "written": int(d["written"]), "late": int(d["late"])})
+                "active_k": int(d["active_k"]), "written": int(d["written"]), "late": int(d["late"]),
+                "now_valid": int(d["now_valid"]) != 0 if log.has_now else None,
+                "now_host_time": int(d["now_host_time"]) if log.has_now else None,
+                "entry_host_time": int(d["entry_host_time"]) if log.has_now else None})
         except (KeyError, ValueError):
             raise AnalyseError("line %d: malformed row" % n)
     if header is None:
@@ -415,6 +437,403 @@ def report(paths, out=None, replay=False):
     return verdict
 
 
+# ---- Task 9d: inNow and the IOProc's own entry (the `timeline` subcommand) ----
+#
+# From a `timing_spike --no-pulses` log (no edges, no scope): is `inNow` shifted with the output stamps' late anchors, and does
+# the IOProc's own wake follow it? Evidence, never a safety verdict (docs/plans/2026-11-06-m7-module-chains.md, Task 9d).
+
+EXCURSION_US = 25.0          # an output residual beyond this is an outlier (the evidence document's section 1)
+EPISODE_PEAK_US = 50.0       # an excursion with a peak beyond this is a late period (an episode)
+OUTSIDE_GUARD = 8            # cycles around an excursion that are not "outside"
+EPISODE_COVERAGE = 0.8       # share of an episode's cycles with a valid inNow, and ...
+EPISODE_MIN_VALID = 8        # ... at least this many
+MIN_OUTSIDE = 1000
+NOW_FLOOR_US = 2.0           # T_now = max(2 us, 6 s)
+Q_FLOOR_US = 10.0            # T_q = max(10 us, 6 s_q)
+MAD_SCALE = 1.4826
+BASELINE_BLOCK_S = 0.25
+LOCAL_WINDOW_S = 1.0
+MIN_CYCLE_SHARE = 0.95
+MIN_NOW_VALID_SHARE = 0.99
+MIN_SEGMENT_CYCLES = 16
+OUTCOMES = {1: "no shift", 2: "now and entry together", 3: "now without entry"}
+
+
+def median(v):
+    s = sorted(v)
+    n = len(s)
+    if n == 0:
+        raise ValueError("median of nothing")
+    return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
+
+
+def percentile(v, q):
+    """Linear-interpolated percentile (q in 0..100) of a list."""
+    s = sorted(v)
+    if not s:
+        return float("nan")
+    pos = (len(s) - 1) * q / 100.0
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+def scaled_mad(v, m):
+    return MAD_SCALE * median([abs(x - m) for x in v])
+
+
+def _line(xs, ys):
+    """Least-squares (slope, intercept) of ys on xs, centred."""
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+    return slope, my - slope * mx
+
+
+def _baseline(x, y):
+    """Medians of y in 0.25 s blocks, linearly interpolated at x."""
+    blocks = {}
+    for xv, yv in zip(x, y):
+        blocks.setdefault(int(xv / BASELINE_BLOCK_S), []).append(yv)
+    keys = sorted(blocks)
+    cx = [(k + 0.5) * BASELINE_BLOCK_S for k in keys]
+    cy = [median(blocks[k]) for k in keys]
+    out, j = [], 0
+    for xv in x:
+        while j + 1 < len(cx) and cx[j + 1] <= xv:
+            j += 1
+        if xv <= cx[0] or len(cx) == 1:
+            out.append(cy[0])
+        elif xv >= cx[-1]:
+            out.append(cy[-1])
+        else:
+            t = (xv - cx[j]) / (cx[j + 1] - cx[j])
+            out.append(cy[j] + t * (cy[j + 1] - cy[j]))
+    return out
+
+
+def _local_fit(x, y, inlier, window):
+    """For every point the least-squares line over the inlier points within +-window of x, evaluated at x (prefix sums:
+    O(n)). A point whose window holds fewer than three inliers gets the mean of the inliers there (or 0)."""
+    n = len(x)
+    c0 = x[n // 2]
+    pc, psx, psy, psxx, psxy = [0] * (n + 1), [0.0] * (n + 1), [0.0] * (n + 1), [0.0] * (n + 1), [0.0] * (n + 1)
+    for i in range(n):
+        w = 1 if inlier[i] else 0
+        xc = x[i] - c0
+        pc[i + 1] = pc[i] + w
+        psx[i + 1] = psx[i] + w * xc
+        psy[i + 1] = psy[i] + w * y[i]
+        psxx[i + 1] = psxx[i] + w * xc * xc
+        psxy[i + 1] = psxy[i] + w * xc * y[i]
+    out = []
+    lo = hi = 0
+    for i in range(n):
+        while x[lo] < x[i] - window:
+            lo += 1
+        while hi < n and x[hi] <= x[i] + window:
+            hi += 1
+        c = pc[hi] - pc[lo]
+        sx, sy = psx[hi] - psx[lo], psy[hi] - psy[lo]
+        sxx, sxy = psxx[hi] - psxx[lo], psxy[hi] - psxy[lo]
+        den = c * sxx - sx * sx
+        xi = x[i] - c0
+        if c >= 3 and den > 1e-9 * max(1.0, c * sxx):
+            slope = (c * sxy - sx * sy) / den
+            out.append((sy - slope * sx) / c + slope * xi)
+        else:
+            out.append(sy / c if c else 0.0)
+    return out
+
+
+def timeline_reference(rows, tps):
+    """The smooth output line of one device (the evidence document's section 1): per segment (split where the sample time
+    breaks), host time against a global line on sample time, a baseline of 0.25 s medians, outliers at 25 us, then a local
+    line over the inliers within +-1 s, outliers marked again against it and refitted twice.
+    Returns (ref_us, out_res_us, h0, breaks): per row the reference host time and the output stamp's residual in microseconds
+    from h0 (None for an invalid cycle or a segment under 16 cycles), and the breaks [(cycle, frames)] between consecutive
+    cycles whose sample time does not continue."""
+    n = len(rows)
+    ref, res = [None] * n, [None] * n
+    valid = [i for i, r in enumerate(rows) if r["valid"]]
+    if not valid:
+        return ref, res, 0, []
+    h0 = rows[valid[0]]["host_time"]
+    segs, cur, breaks = [], [], []
+    for i in valid:
+        if cur:
+            p = rows[cur[-1]]
+            gap = rows[i]["sample_time"] - (p["sample_time"] + p["frames"])
+            if i != cur[-1] + 1 or abs(gap) > 0.5:
+                if i == cur[-1] + 1:
+                    breaks.append((rows[i]["cycle"], int(round(gap))))
+                segs.append(cur)
+                cur = []
+        cur.append(i)
+    segs.append(cur)
+    for seg in segs:
+        if len(seg) < MIN_SEGMENT_CYCLES:
+            continue
+        x = [(rows[i]["host_time"] - h0) / tps for i in seg]
+        h = [(rows[i]["host_time"] - h0) * 1e6 / tps for i in seg]
+        sm = [rows[i]["sample_time"] for i in seg]
+        slope, icpt = _line(sm, h)
+        glob = [icpt + slope * v for v in sm]
+        y = [a - b for a, b in zip(h, glob)]
+        base = _baseline(x, y)
+        inl = [abs(a - b) <= EXCURSION_US for a, b in zip(y, base)]
+        pred = _local_fit(x, y, inl, LOCAL_WINDOW_S)
+        for _ in range(2):
+            inl = [abs(a - b) <= EXCURSION_US for a, b in zip(y, pred)]
+            pred = _local_fit(x, y, inl, LOCAL_WINDOW_S)
+        for k, i in enumerate(seg):
+            ref[i] = glob[k] + pred[k]
+            res[i] = y[k] - pred[k]
+    return ref, res, h0, breaks
+
+
+def timeline_device(rows, rate, buffer_frames, tps):
+    """The Task 9d statistics of one device, or an {"error": reason} when the run cannot support them."""
+    n = len(rows)
+    ref, ores, h0, breaks = timeline_reference(rows, tps)
+    ana = [i for i in range(n) if ref[i] is not None]
+    # Excursions (maximal runs of consecutive analysable cycles beyond 25 us), episodes (peak beyond 50 us), and the cycles
+    # that are not outside: excursions and the 8 cycles around them.
+    excursions, run = [], []
+    for i in ana:
+        if abs(ores[i]) > EXCURSION_US:
+            if run and i != run[-1] + 1:
+                excursions.append(run)
+                run = []
+            run.append(i)
+        elif run:
+            excursions.append(run)
+            run = []
+    if run:
+        excursions.append(run)
+    excluded = [False] * n
+    for e in excursions:
+        for i in range(max(0, e[0] - OUTSIDE_GUARD), min(n, e[-1] + OUTSIDE_GUARD + 1)):
+            excluded[i] = True
+    r_now, r_entry, q = [None] * n, [None] * n, [None] * n
+    for i in ana:
+        r = rows[i]
+        r_entry[i] = (r["entry_host_time"] - h0) * 1e6 / tps - ref[i]
+        if r["now_valid"]:
+            r_now[i] = (r["now_host_time"] - h0) * 1e6 / tps - ref[i]
+            q[i] = (r["entry_host_time"] - r["now_host_time"]) * 1e6 / tps
+    outside = [i for i in ana if not excluded[i]]
+    outside_valid = [i for i in outside if r_now[i] is not None]
+    episodes = []
+    for e in excursions:
+        peak = max(abs(ores[i]) for i in e)
+        if peak <= EPISODE_PEAK_US:
+            continue
+        valid = [i for i in e if r_now[i] is not None]
+        episodes.append({"rows": e, "peak": peak, "valid": valid, "cycle": rows[e[0]]["cycle"],
+                         "qualified": len(valid) >= EPISODE_MIN_VALID and len(valid) >= EPISODE_COVERAGE * len(e)})
+    out = {"cycles": n, "analysable": len(ana), "breaks": breaks, "episodes": episodes, "outside": len(outside),
+           "outside_valid": len(outside_valid), "buffer_us": buffer_frames / rate * 1e6}
+    if len(outside_valid) < MIN_OUTSIDE:
+        out["error"] = "outside: fewer than %d valid cycles (%d)" % (MIN_OUTSIDE, len(outside_valid))
+        return out
+    rn = [r_now[i] for i in outside_valid]
+    m = median(rn)
+    t_now = max(NOW_FLOOR_US, 6.0 * scaled_mad(rn, m))
+    qs = [q[i] for i in outside_valid]
+    mq = median(qs)
+    t_q = max(Q_FLOOR_US, 6.0 * scaled_mad(qs, mq))
+    out.update(m=m, T_now=t_now, m_q=mq, T_q=t_q)
+    for ep in episodes:
+        if ep["qualified"]:
+            ep["shift"] = median([r_now[i] for i in ep["valid"]]) - m
+            ep["dq"] = median([q[i] for i in ep["valid"]]) - mq
+            ep["shifted"] = abs(ep["shift"]) > t_now
+            ep["followed"] = abs(ep["dq"]) <= t_q
+        else:
+            ep["shift"] = ep["dq"] = None
+            ep["shifted"] = ep["followed"] = False
+    # End steps: from an episode's last cycle to the next, both with a valid inNow, the drop of now's residual.
+    steps = []
+    for ep in episodes:
+        a = ep["rows"][-1]
+        b = a + 1
+        if b < n and r_now[a] is not None and r_now[b] is not None:
+            steps.append(r_now[a] - r_now[b])
+        else:
+            steps.append(None)
+    out["steps"] = steps
+    # Entry's residual (minus its median over the outside cycles) and now's, outside and inside the episodes.
+    me = median([r_entry[i] for i in outside])
+    inside = [i for ep in episodes for i in ep["rows"]]
+    out["entry_outside"] = [r_entry[i] - me for i in outside]
+    out["entry_inside"] = [r_entry[i] - me for i in inside]
+    out["now_outside"] = [r_now[i] - m for i in outside_valid]
+    out["now_inside"] = [r_now[i] - m for i in inside if r_now[i] is not None]
+    qv = [q[i] for i in ana if q[i] is not None]
+    out["q"] = qv
+    out["q_negative"] = sum(1 for v in qv if v < 0)
+    return out
+
+
+def timeline_validity(log):
+    """Reasons the log cannot be evidence ([] when it can), the first being the first failed check."""
+    if not log.has_now:
+        return ["inNow not logged"]
+    why = []
+    if log.end_complete is None:
+        why.append("no footer: the log is cut short or from an older tool")
+    elif not log.end_complete:
+        why.append("the footer does not say complete (the run stopped early: Ctrl-C or an error)")
+    try:
+        rate = run_value(log, "rate")
+        seconds = run_value(log, "seconds")
+        buffers = {d: fact(log, d, "buffer") for d in ("A", "B")}
+    except AnalyseError as e:
+        return why + [str(e)]
+    for dev in ("A", "B"):
+        rows = log.rows[dev]
+        expect = rate / buffers[dev] * seconds
+        if len(rows) < MIN_CYCLE_SHARE * expect:
+            why.append("%s: %d cycles, fewer than 95 %% of the %.0f that %g s implies" % (dev, len(rows), expect, seconds))
+        end = log.end.get(dev) or {}
+        if end.get("dropped"):
+            why.append("%s: %d records dropped" % (dev, end["dropped"]))
+        if end and end.get("records") != len(rows):
+            why.append("%s: the footer says %s records, the log has %d" % (dev, end.get("records"), len(rows)))
+        gaps = [r["cycle"] for i, r in enumerate(rows) if r["cycle"] != i]
+        if gaps:
+            why.append("%s: cycle numbers are not consecutive (first gap at row %d)" % (dev, gaps[0]))
+    for dev in ("A", "B"):
+        rows = log.rows[dev]
+        share = 100.0 * sum(1 for r in rows if r["now_valid"]) / len(rows) if rows else 0.0
+        if rows and share < 100.0 * MIN_NOW_VALID_SHARE:
+            why.append("%s: inNow valid in %.0f %% of cycles" % (dev, share))
+        if not rows:
+            why.append("%s: no cycle rows" % dev)
+    return why
+
+
+def timeline_log(log):
+    """Evaluates one log. {"reasons": [...]} when it is not evidence; otherwise {"outcome": 1|2|3, "devices": {...}, "lines": [...]}."""
+    why = timeline_validity(log)
+    if why:
+        return {"reasons": why}
+    tps = run_value(log, "ticks_per_second")
+    rate = run_value(log, "rate")
+    seconds = run_value(log, "seconds")
+    devs, lines, notes = {}, [], []
+    for dev in ("A", "B"):
+        d = timeline_device(log.rows[dev], rate, fact(log, dev, "buffer"), tps)
+        devs[dev] = d
+        for cycle, frames in d["breaks"]:
+            notes.append("sample-time break on %s at cycle %d (%+d frames)" % (dev, cycle, frames))
+    if not any(ep["qualified"] for d in devs.values() for ep in d["episodes"]):
+        n_eps = sum(len(d["episodes"]) for d in devs.values())
+        r = "no late period with valid inNow"
+        if n_eps == 0:
+            r += ": none in %g s; run 900 s, or repeat; Task 9b saw one every 33 s on average" % seconds
+        return {"reasons": [r], "notes": notes}
+    for dev in ("A", "B"):
+        if "error" in devs[dev]:
+            return {"reasons": ["%s: %s" % (dev, devs[dev]["error"])], "notes": notes}
+    shifted = [ep for d in devs.values() for ep in d["episodes"] if ep["qualified"] and ep["shifted"]]
+    negative = sum(d["q_negative"] for d in devs.values())
+    if negative or any(not ep["followed"] for ep in shifted):
+        outcome = 3
+    elif shifted:
+        outcome = 2
+    else:
+        outcome = 1
+    for dev in ("A", "B"):
+        d = devs[dev]
+        eo, ei = d["entry_outside"], d["entry_inside"]
+        allv = eo + ei
+
+        def rms(v):
+            return math.sqrt(sum(x * x for x in v) / len(v)) if v else float("nan")
+
+        def pp(v):
+            return max(v) - min(v) if v else float("nan")
+
+        def pct(v):
+            return "p0.1 %.1f p1 %.1f p50 %.1f p99 %.1f p99.9 %.1f max %.1f" % tuple(
+                [percentile(v, x) for x in (0.1, 1, 50, 99, 99.9)] + [max(v) if v else float("nan")])
+        qs = d["q"]
+        steps = d["steps"]
+        measured = [x for x in steps if x is not None]
+        above = sum(1 for x in measured if x > d["buffer_us"])
+        qual = [ep for ep in d["episodes"] if ep["qualified"]]
+        sh = [ep for ep in qual if ep["shifted"]]
+        fo = [ep for ep in sh if ep["followed"]]
+        lines.append(
+            "INNOW %s: entry jitter rms %.1f us, p-p %.1f us (fallback estimate); now residual rms %.1f us; T_now %.1f us, T_q %.1f us; "
+            "episodes %d (%d qualified, %d shifted, %d of them followed); entry - now min %.1f us, negative in %d cycles; "
+            "end steps: max %.1f us against buffer %.1f us (%d above, %d not measured)" % (
+                dev, rms(allv), pp(allv), rms(d["now_outside"] + d["now_inside"]), d["T_now"], d["T_q"], len(d["episodes"]),
+                len(qual), len(sh), len(fo), min(qs), d["q_negative"], max(measured) if measured else float("nan"),
+                d["buffer_us"], above, len(steps) - len(measured)))
+        lines.append("  %s entry residual outside episodes (%d cycles): rms %.1f us, p-p %.1f us; %s" % (
+            dev, len(eo), rms(eo), pp(eo), pct(eo)))
+        lines.append("  %s entry residual inside episodes (%d cycles): rms %.1f us, p-p %.1f us; %s" % (
+            dev, len(ei), rms(ei), pp(ei), pct(ei) if ei else "none"))
+        no, ni = d["now_outside"], d["now_inside"]
+        lines.append("  %s now residual outside episodes: rms %.1f us, p-p %.1f us; %s" % (dev, rms(no), pp(no), pct(no)))
+        lines.append("  %s now residual inside episodes: rms %.1f us, p-p %.1f us; %s" % (dev, rms(ni), pp(ni), pct(ni) if ni else "none"))
+        lines.append("  %s entry - now: min %.1f p0.1 %.1f median %.1f p99.9 %.1f max %.1f us, %d negative" % (
+            dev, min(qs), percentile(qs, 0.1), percentile(qs, 50), percentile(qs, 99.9), max(qs), d["q_negative"]))
+        for ep in d["episodes"]:
+            if ep["qualified"]:
+                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, shift %+.1f us, dq %+.1f us: %s, %s" % (
+                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], ep["shift"], ep["dq"],
+                    "shifted" if ep["shifted"] else "not shifted", "followed" if ep["followed"] else "not followed"))
+            else:
+                lines.append("  %s episode at cycle %d (%d cycles): output peak D %.0f us, not qualified (%d valid inNow cycles)" % (
+                    dev, ep["cycle"], len(ep["rows"]), ep["peak"], len(ep["valid"])))
+        for x in measured:
+            if x > d["buffer_us"]:
+                lines.append("  %s FrameLock risk: inNow drops %.0f us at a late period's end, more than one buffer (%.0f us): "
+                             "Gate D at this buffer size" % (dev, x, d["buffer_us"]))
+    return {"outcome": outcome, "devices": devs, "lines": lines, "notes": notes}
+
+
+def timeline_report(paths, out=None):
+    """Prints each log's evidence and the outcome line; returns the outcome (1, 2, 3) or None for NO EVIDENCE."""
+    out = out or sys.stdout
+    outcomes, first_reason, lacking = [], None, 0
+    for p in paths:
+        try:
+            with open(p) as f:
+                log = parse_log(f.read())
+        except (OSError, AnalyseError) as e:
+            raise AnalyseError("%s: %s" % (p, e))
+        res = timeline_log(log)
+        name = os.path.basename(p)
+        for note in res.get("notes", []):
+            print("%s: %s" % (name, note), file=out)
+        if "reasons" in res:
+            lacking += 1
+            first_reason = first_reason or res["reasons"][0]
+            print("%s: INNOW: NO EVIDENCE (%s)" % (name, res["reasons"][0]), file=out)
+            for r in res["reasons"][1:]:
+                print("  also: %s" % r, file=out)
+            continue
+        outcomes.append(res["outcome"])
+        print("%s:" % name, file=out)
+        for line in res["lines"]:
+            print(line, file=out)
+        print("%s: INNOW OUTCOME: %d (%s)" % (name, res["outcome"], OUTCOMES[res["outcome"]]), file=out)
+    if not outcomes:
+        print("INNOW OUTCOME: NO EVIDENCE (%s)" % first_reason, file=out)
+        return None
+    if lacking:
+        print("note: %d of %d logs gave no evidence and contribute nothing; repeat them" % (lacking, len(paths)), file=out)
+    top = max(outcomes)
+    print("INNOW OUTCOME: %d (%s)" % (top, OUTCOMES[top]), file=out)
+    return top
+
+
 # ---- the scope ----
 
 def first_rising(wf):
@@ -557,6 +976,8 @@ def main(argv=None):
     r = sub.add_parser("report", help="statistics, decision and diagnostic over timing_spike logs")
     r.add_argument("logs", nargs="+", help="RUN.log files; RUN.edges.csv must sit beside each")
     r.add_argument("--replay", action="store_true", help="the edges files are hand-made CSVs without capture's status footer")
+    t = sub.add_parser("timeline", help="Task 9d: inNow and the IOProc's entry time against the late anchors, from --no-pulses logs")
+    t.add_argument("logs", nargs="+", help="timing_spike --no-pulses logs (no edges, no scope)")
     args = ap.parse_args(argv)
     if args.cmd == "report":
         try:
@@ -564,6 +985,13 @@ def main(argv=None):
         except AnalyseError as e:
             print("analyse: %s" % e, file=sys.stderr)
             return 2
+    if args.cmd == "timeline":
+        try:
+            outcome = timeline_report(args.logs)
+        except AnalyseError as e:
+            print("analyse: %s" % e, file=sys.stderr)
+            return 2
+        return {None: 3, 1: 0, 2: 0, 3: 1}[outcome]
     try:
         scope = hil_scope.Scope().open()
     except Exception as e:      # ScopeBusy, ScopeMissing, anything the connection raises

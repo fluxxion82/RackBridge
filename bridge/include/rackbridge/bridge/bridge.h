@@ -12,6 +12,8 @@
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/input_capture.h"
 #include "rackbridge/bridge/io_core.h"   // RenderRing, ControlRing, RenderOrder, renderOrderName, clockPortsValid
+#include "rackbridge/bridge/live_anchor.h"
+#include "rackbridge/bridge/timing_tap.h"
 #include "rackbridge/command.h"
 #include "rackbridge/hardware_map.h"
 #include "rackbridge/port_registry.h"
@@ -82,6 +84,13 @@ struct BridgeStatus {
   uint32_t inputLost{0};     // cycles that delivered fewer inputs than mapped, since the last device start
   uint32_t nonFinite{0};     // input samples replaced by 0, since the last device start
   std::string deviceUid;     // the running device's UID ("" while stopped): the key of its input trims
+  // M7 phase D (design §8.3): Live's device and how the engine follows it. foreign: the engine runs on another device
+  // than Live's and maps Live's blocks through the timing tap; false while stopped and on Live's own device.
+  std::string liveDevice;    // Live's device as resolved at the last start, else as configured
+  bool foreign{false};
+  std::string liveError;     // why Live's timeline is unknown while the engine runs ("" otherwise): the tap failed or stopped
+  double liveRate{0};        // Live's device's nominal rate while the tap runs (0 otherwise)
+  uint32_t liveBufferFrames{0};
 };
 
 // The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the
@@ -346,12 +355,39 @@ public:
   CycleStamp cycleStamp() const noexcept RB_NONBLOCKING;
   std::optional<int64_t> deviceSampleNow() const { return client_.deviceSampleNow(); }   // diagnostics only: lags the write head
 
+  // ---- M7 phase D: Live's timeline (design §8.3) ----
+  // Any thread, lock-free (a bounded seqlock read): the newest cycle of Live's device the timing tap published;
+  // generation 0 while no tap runs. The plug-in's FrameLock reads it once per block.
+  bool liveCycle(LiveCycle& out) const noexcept RB_NONBLOCKING { return liveAnchor_.tryRead(out); }
+  // Any thread, lock-free: how the running engine's instances stamp their commands. foreign false: today's path
+  // (sample stamps through the cycle identity, Live and the engine on one device); true: host time from Live's
+  // timeline plus deltaNanos (design §8.4's Δ). Published by main before the epoch opens, read by the render thread
+  // after its epoch() load: a value newer than the epoch it read belongs to a newer generation, whose commands the io
+  // thread drops anyway.
+  struct Timeline { bool foreign; int64_t deltaNanos; };
+  Timeline timeline() const noexcept RB_NONBLOCKING {
+    const int64_t d = foreignDelta_.load(std::memory_order_acquire);
+    return d == kSameDevice ? Timeline{false, 0} : Timeline{true, d};
+  }
+  static constexpr int64_t kSameDevice = INT64_MIN;
+  // Tests only (RACKBRIDGE_NO_DEVICE): the fake's CoreAudio devices (each start resolves the studio's device and Live's
+  // device among them, by UID or by the name rule, as with hardware; an empty list keeps the single "fake-device"), and
+  // the cycles a timing tap would publish (the caller is then the lock's writer; generation 0 invalidates).
+  void fakeDevices(std::vector<DeviceInfo> devs);
+  void fakeLiveCycle(const LiveCycle& c) { liveAnchor_.write(c); }
+  // Review round 1, tests only: the rate the fake device opens at, when it moved after the start's preflight read (0: the
+  // fakeStart rate); and a timing change (buffer or latency) of Live's device (liveDevice) or of the engine's, as the
+  // client's or the tap's Running event reports one.
+  void fakeRateAtOpen(double rate);
+  void fakeTimingChanged(bool liveDevice);
+  void fakeTapFailed();   // review round 2: the fake's tap is lost, through the handler a real tap's failure reaches
+
 private:
   Bridge();
   ~Bridge();   // never runs (shared() leaks the bridge); kept correct for completeness, nothing else uses it
   Bridge(const Bridge&) = delete;
   Bridge& operator=(const Bridge&) = delete;
-  void startLocked();
+  void startLocked(bool retried = false);   // retried: the one retry after the rate moved during the start (review round 1)
   void stopLocked();
   void cleanupStoppedLocked();              // after the client stopped (or never started): every io-owned object back to main
   void applyReservationsLocked();
@@ -363,12 +399,22 @@ private:
   void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
   bool runningLocked() const;               // the client runs, or the fake does
   bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
-  void fakeStartLocked();                   // tests: the fake device's start (fakeStart's parameters)
+  void fakeStartLocked(bool retried = false);   // tests: the fake device's start (fakeStart's parameters)
+  // Review round 1: "config: <rule>" when the studio's rate rule refuses `rate` on that device, else "".
+  std::string rateRuleErrorLocked(const std::string& device, const DeviceInfo& dev, double rate) const;
+  void tapFailedLocked(ClientState st, const std::string& err);   // review round 2: a lost or failed tap
   DeviceTiming timingLocked() const;        // the client's, or the fake's (frames, rate, no latency)
   uint64_t roundTripFramesLocked() const;
   bool serviceInputReleaseLocked();         // one step of the input release (above); true when nothing is pending
   void dropInputReleaseLocked();            // discard it: the hold is already gone (a stop); the measurement hold goes back
   void onClientEvent(uint32_t token, ClientState st, const std::string& err);   // main thread, posted by onStateChange
+  void onTapEvent(uint32_t token, ClientState st, const std::string& err);      // M7: the timing tap's, likewise
+  static void handleTapEvent(void* ctx);
+  // M7: a CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
+  // list is refreshed once when nothing matches). nullopt when it is not there.
+  std::optional<DeviceInfo> findDeviceLocked(const std::string& uid, const std::string& name);
+  // M7: Live's device for this start (design §4.1's rules, a missing UID recorded); false with error_ set.
+  bool resolveLiveLocked(const DeviceInfo& engineDevice, std::optional<DeviceInfo>& live);
   static void handleClientEvent(void* ctx);
 
   mutable std::mutex mutex_;                // registry, config, slot bookkeeping, status fields
@@ -422,6 +468,7 @@ private:
   uint32_t fakeMaxFrames_{0};
   std::array<std::vector<float>, InputBlock::kInputs> fakeIn_;
   double fakeRate_{0.0};
+  double fakeOpenedRate_{0.0};             // review round 1 (fakeRateAtOpen)
   int64_t fakeSample_{0};
   std::vector<std::vector<float>> fakeBuf_;
   std::vector<float*> fakePtrs_;
@@ -430,6 +477,16 @@ private:
   bool inputsEnabled_{false};               // M4: the enable latch, under mutex_
   std::string deviceUid_;                   // M4: the running device's UID, under mutex_
   void* devicesListener_{nullptr};          // the block and its queue (bridge.mm), removed in the destructor
+  // M7 phase D: Live's timeline. The tap writes liveAnchor_ while it runs (main invalidates it when stopped);
+  // foreignDelta_ is kSameDevice unless the running engine is foreign.
+  LiveAnchorLock liveAnchor_;
+  std::unique_ptr<TimingTap> tap_{std::make_unique<TimingTap>(liveAnchor_)};
+  bool tapRunning_{false};                  // under mutex_
+  std::atomic<uint32_t> tapToken_{0};       // like startToken_, for the tap's events
+  std::atomic<int64_t> foreignDelta_{kSameDevice};
+  std::string liveDeviceName_, liveError_;  // under mutex_
+  DeviceTiming liveTiming_{};               // under mutex_: the tap's timing at the start (the fake's: Live's rate, 256 frames)
+  bool foreign_{false};                     // under mutex_: the running engine is foreign
 };
 
 }  // namespace rackbridge::bridge

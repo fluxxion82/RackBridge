@@ -49,6 +49,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
   IoCycleResult r;
   CycleInfo& cycle = r.cycle;
   cycle.entryNanos = entryNanos;
+  cycle.sampleRate = st.sampleRate;
 
   // 1. Timestamps: validate (published with the frame count, below, before rendering).
   bool valid = inOutputTime && inNow && has(inOutputTime->mFlags, kAudioTimeStampSampleTimeValid) &&
@@ -66,6 +67,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
     cycle.outputHostNanos = toNanos(inOutputTime->mHostTime);
     cycle.cycleStartNanos = toNanos(inNow->mHostTime);
     cycle.timestampValid = true;
+    cycle.rateScalar = rateScalar;   // M7: the tap publishes it; the io core converts host time with it
     snap.valid = true;
     snap.generation = generation;
     snap.sampleTime = cycle.outputSample;

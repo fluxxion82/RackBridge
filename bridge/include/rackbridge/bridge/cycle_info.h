@@ -13,6 +13,8 @@ struct CycleInfo {
   uint64_t entryNanos{0};        // hostNanosNow() at our IOProc's entry
   int frames{0};
   bool timestampValid{true};     // false: outputSample was synthesised (previous + frames); do not feed the anchor
+  double rateScalar{1.0};        // M7: inOutputTime.mRateScalar (1 when the HAL did not say); valid cycles only
+  double sampleRate{0.0};        // M7: the nominal rate the client started with (IoCycleState::sampleRate)
 };
 
 // M4 (design §4): the ES-8 inputs of one cycle, as runIoCycle() validated and copied them out of the HAL's input

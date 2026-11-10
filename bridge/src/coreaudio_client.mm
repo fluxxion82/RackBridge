@@ -151,6 +151,9 @@ struct CoreAudioClient::Impl {
   bool started{false};
   bool overloadListener{false};
   AudioObjectPropertyListenerBlock aliveBlock{nullptr}, rateBlock{nullptr}, bufferBlock{nullptr};
+  // Review round 1: the device's output latency and each output stream's latency, with bufferBlock's handler.
+  AudioObjectPropertyListenerBlock latencyBlock{nullptr};
+  std::vector<std::pair<AudioStreamID, AudioObjectPropertyListenerBlock>> streamLatencyBlocks;
   uint64_t startToken{0};
 
   // Written on the control queue before AudioDeviceStart, used by the IOProc until AudioDeviceStop.
@@ -222,6 +225,18 @@ void CoreAudioClient::Impl::teardownLocked(ClientState next) {
   removeBlock(kAudioDevicePropertyDeviceIsAlive, aliveBlock);
   removeBlock(kAudioDevicePropertyNominalSampleRate, rateBlock);
   removeBlock(kAudioDevicePropertyBufferFrameSize, bufferBlock);
+  if (latencyBlock) {
+    const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
+    AudioObjectRemovePropertyListenerBlock(dev, &a, queue, latencyBlock);
+    RB_BLOCK_RELEASE(latencyBlock);
+    latencyBlock = nullptr;
+  }
+  for (auto& sb : streamLatencyBlocks) {
+    const AudioObjectPropertyAddress a = addr(kAudioStreamPropertyLatency);
+    AudioObjectRemovePropertyListenerBlock(sb.first, &a, queue, sb.second);
+    RB_BLOCK_RELEASE(sb.second);
+  }
+  streamLatencyBlocks.clear();
   if (overloadListener) {
     const AudioObjectPropertyAddress a = addr(kAudioDeviceProcessorOverload);
     AudioObjectRemovePropertyListener(dev, &a, &Impl::overloadProc, overloadCell.load(std::memory_order_relaxed));
@@ -338,9 +353,12 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   Float64 sr = 0;
   st = getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr);
   if (st != noErr) return fail(error, statusText("could not read sample rate", st));
-  if (sr != 44100.0 && sr != 48000.0) {
+  // M7 (design §4.3, §8.7): which rates a studio device may run at is its modules' rule, checked by the bridge
+  // (studioError with the device's rate) before it starts an engine; the timing tap runs at Live's rate, whatever it
+  // is. The client only refuses what the renderer cannot (Renderer clamps to 8 k..384 k).
+  if (!(sr >= 8000.0 && sr <= 384000.0)) {
     char buf[96];
-    std::snprintf(buf, sizeof buf, "unsupported sample rate %.0f (ES-8 needs 44.1 or 48 kHz)", sr);
+    std::snprintf(buf, sizeof buf, "unsupported sample rate %.0f", sr);
     return fail(error, buf);
   }
 
@@ -458,7 +476,31 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
       }
       impl->notify(ClientState::Running);
     });
+  if (st == noErr) {
+    // Review round 1 (design §8.4: a latency change recomputes the alignment under a new epoch): the device's output
+    // latency and every output stream's latency report through the buffer size's handler (the timing re-read, then
+    // Running: the bridge restarts a foreign engine, and refreshes a same-device engine's flush wait).
+    const AudioObjectPropertyAddress la = addr(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
+    AudioObjectPropertyListenerBlock copy = RB_BLOCK_COPY(bufferBlock);
+    st = AudioObjectAddPropertyListenerBlock(dev, &la, queue, copy);
+    if (st == noErr) latencyBlock = copy; else RB_BLOCK_RELEASE(copy);
+  }
+  for (AudioStreamID s : outStreams) {
+    if (st != noErr) break;
+    const AudioObjectPropertyAddress sa = addr(kAudioStreamPropertyLatency);
+    AudioObjectPropertyListenerBlock copy = RB_BLOCK_COPY(bufferBlock);
+    st = AudioObjectAddPropertyListenerBlock(s, &sa, queue, copy);
+    if (st == noErr) streamLatencyBlocks.push_back({s, copy}); else RB_BLOCK_RELEASE(copy);
+  }
   if (st != noErr) return fail(error, statusText("could not install device listener", st));
+  {
+    // Review round 1: the rate read again now that its listener is in place. A change between step 2 and the listener's
+    // installation would otherwise go unseen (the listener reports only later changes); the bridge then re-checks the
+    // studio's rate rule at the new rate (kRateMovedAtStart).
+    Float64 now = 0;
+    if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) != noErr || now != io.sampleRate)
+      return fail(error, kRateMovedAtStart);
+  }
   {
     // The HAL calls this one synchronously on the io thread even when a queue is given: C listener, counter only,
     // on a cell that outlives the client (see Impl).

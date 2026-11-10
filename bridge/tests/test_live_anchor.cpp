@@ -1,0 +1,168 @@
+// M7 phase D (design §8.3): the Live anchor's publication.
+#include "doctest/doctest.h"
+#include "rackbridge/bridge/live_anchor.h"
+#include <atomic>
+#include <thread>
+
+using namespace rackbridge;
+using namespace rackbridge::bridge;
+
+namespace {
+LiveCycle cycleN(uint32_t gen, int64_t k) {
+  LiveCycle c;
+  c.generation = gen;
+  c.startNanos = 1'000'000 + uint64_t(k) * 5'333'333;
+  c.outputSample = 1000 + k * 256;
+  c.outputHostNanos = c.startNanos + 10'666'666;
+  c.frames = 256;
+  c.rate = 48000.0;
+  c.rateScalar = 1.0 + double(k % 3) * 1e-5;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("live anchor: a write is read whole; invalidate keeps the record with generation 0") {
+  LiveAnchorLock lock;
+  LiveCycle out;
+  REQUIRE(lock.tryRead(out));
+  CHECK(out.generation == 0);
+  lock.write(cycleN(3, 7));
+  REQUIRE(lock.tryRead(out));
+  CHECK(out.generation == 3);
+  CHECK(out.outputSample == 1000 + 7 * 256);
+  CHECK(out.startNanos == cycleN(3, 7).startNanos);
+  CHECK(out.outputHostNanos == cycleN(3, 7).outputHostNanos);
+  CHECK(out.frames == 256);
+  CHECK(out.rate == 48000.0);
+  CHECK(out.rateScalar == cycleN(3, 7).rateScalar);
+  lock.invalidate();
+  REQUIRE(lock.tryRead(out));
+  CHECK(out.generation == 0);
+  CHECK(out.outputSample == 1000 + 7 * 256);
+}
+
+TEST_CASE("live anchor (v9): the tap publishes the filtered timeline, nothing before it is ready, and restarts per generation") {
+  // Live's device at 48 kHz, 256-frame cycles of 5'333'333 ns (one host nanosecond per 3 cycles short of exact: a
+  // 62.5 ppb slope), output 4 ms after the cycle's start; cycles 300-331 are a late anchor period (+2 ms).
+  LiveAnchorLock lock;
+  TapPublisher pub(lock);
+  auto cycle = [](int64_t k) {
+    CycleInfo c;
+    c.outputSample = 1000 + k * 256;
+    c.cycleStartNanos = 7'000'000'000 + uint64_t(k) * 5'333'333;
+    c.outputHostNanos = c.cycleStartNanos + 4'000'000;
+    c.entryNanos = c.cycleStartNanos + 50'000;
+    c.frames = 256;
+    c.sampleRate = 48000.0;
+    c.rateScalar = 1.0;
+    return c;
+  };
+  LiveCycle got;
+  int64_t worst = 0;
+  for (int64_t k = 0; k < 500; ++k) {
+    CycleInfo c = cycle(k);
+    if (k >= 300 && k < 332) {
+      c.outputHostNanos += 2'000'000;
+      c.rateScalar = 1.00056;   // the HAL's scalar jumps with a late anchor
+    }
+    const bool published = pub.publish(c, 1);
+    CHECK(published == (k >= 187));   // ready after 1 s: 188 cycles of 256 frames
+    REQUIRE(lock.tryRead(got));
+    if (k < 187) {
+      CHECK(got.generation == 0);    // the anchor stays invalid until then
+      continue;
+    }
+    CHECK(got.generation == 1);
+    CHECK(got.startNanos == c.cycleStartNanos);   // raw: FrameLock's windows
+    CHECK(got.outputSample == c.outputSample);
+    const int64_t err = int64_t(got.outputHostNanos - cycle(k).outputHostNanos);   // against the smooth line
+    if ((err < 0 ? -err : err) > worst) worst = err < 0 ? -err : err;
+  }
+  CHECK(worst < 50'000);   // the raw stamps were 2 ms off for 32 cycles
+  CHECK(got.rateScalar > 0.99999);
+  CHECK(got.rateScalar < 1.00001);
+  CHECK(pub.outliers() == 32);
+  CHECK(pub.reanchors() == 0);
+
+  CycleInfo synthetic = cycle(500);
+  synthetic.timestampValid = false;   // synthesised stamps: nothing published, the record stays
+  CHECK_FALSE(pub.publish(synthetic, 1));
+  REQUIRE(lock.tryRead(got));
+  CHECK(got.outputSample == cycle(499).outputSample);
+
+  // The next tap start (generation 2; TimingTap::start invalidated the lock): the filter starts over.
+  lock.invalidate();
+  for (int64_t k = 0; k < 200; ++k) CHECK(pub.publish(cycle(1000 + k), 2) == (k >= 187));
+  REQUIRE(lock.tryRead(got));
+  CHECK(got.generation == 2);
+  CHECK(pub.outliers() == 32);   // cumulative over the tap's life
+}
+
+TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up to 32768 frames publishes only the line") {
+  // Codex round 1 on v9: the stamps 2 ms late from the tap's first cycle on, the HAL scalar with the jump, for one anchor
+  // period of 8192, 16384 or 32768 frames (743 ms at 44.1 kHz). Nothing is published before ready (1 s), and every
+  // published record, the first included, is within 60 us of the line.
+  for (const uint32_t rate : {44100u, 48000u}) {
+    for (const int64_t periodFrames : {8192, 16384, 32768}) {
+      CAPTURE(rate);
+      CAPTURE(periodFrames);
+      LiveAnchorLock lock;
+      TapPublisher pub(lock);
+      const uint64_t cycleNanos = 256'000'000'000ull / rate;   // integer nanoseconds per 256-frame cycle
+      const int64_t late = periodFrames / 256;
+      const int64_t readyAt = (int64_t(rate) + 255) / 256 - 1;   // the cycle at which 1 s of cycles is complete
+      int64_t firstPublished = -1, worst = 0;
+      for (int64_t k = 0; k < 2 * readyAt; ++k) {
+        CycleInfo c;
+        c.outputSample = 5000 + k * 256;
+        c.cycleStartNanos = 9'000'000'000 + uint64_t(k) * cycleNanos;
+        c.outputHostNanos = c.cycleStartNanos + 3'000'000;
+        const uint64_t line = c.outputHostNanos;
+        c.frames = 256;
+        c.sampleRate = double(rate);
+        c.rateScalar = 1.0;
+        if (k < late) {
+          c.outputHostNanos += 2'000'000 + uint64_t(k) * cycleNanos * 2 / 3600;   // late, ramping with the HAL's scalar
+          c.rateScalar = 1.000556;
+        }
+        if (!pub.publish(c, 1)) continue;
+        if (firstPublished < 0) firstPublished = k;
+        LiveCycle got;
+        REQUIRE(lock.tryRead(got));
+        const int64_t err = int64_t(got.outputHostNanos - line);
+        if ((err < 0 ? -err : err) > worst) worst = err < 0 ? -err : err;
+      }
+      CHECK(firstPublished == readyAt);
+      CHECK(worst < 60'000);
+      CHECK(pub.reanchors() == 1);   // the fast-down at the step back
+    }
+  }
+}
+
+TEST_CASE("live anchor: a reader racing the writer never sees a torn record") {
+  LiveAnchorLock lock;
+  std::atomic<bool> done{false}, readerUp{false};
+  std::atomic<int> reads{0};
+  // Review round 2: the writer starts only once the reader runs, and keeps writing until the reader validated at least
+  // 100 records (a scheduler that ran the writer to its end first made `reads == 0` legal).
+  std::thread writer([&] {
+    while (!readerUp.load()) std::this_thread::yield();
+    for (int64_t k = 0; k < 200000 || reads.load() < 100; ++k) lock.write(cycleN(uint32_t(1 + k % 5), k));
+    done.store(true);
+  });
+  int torn = 0;
+  readerUp.store(true);
+  while (!done.load()) {
+    LiveCycle c;
+    if (!lock.tryRead(c) || c.generation == 0) continue;
+    reads.fetch_add(1);
+    const int64_t k = (c.outputSample - 1000) / 256;   // every field is a function of k
+    const LiveCycle e = cycleN(uint32_t(1 + k % 5), k);
+    if (c.generation != e.generation || c.startNanos != e.startNanos || c.outputHostNanos != e.outputHostNanos ||
+        c.rateScalar != e.rateScalar)
+      ++torn;
+  }
+  writer.join();
+  CHECK(torn == 0);
+  CHECK(reads.load() >= 100);
+}

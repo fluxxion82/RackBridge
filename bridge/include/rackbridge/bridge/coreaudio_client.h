@@ -13,6 +13,10 @@
 
 namespace rackbridge::bridge {
 
+// Review round 1: start() fails with this when the nominal rate, read again once its listener is installed, is no longer
+// the rate the client opened (the bridge re-checks the studio's rate rule at the new rate).
+inline constexpr const char* kRateMovedAtStart = "sample rate changed during start";
+
 struct DeviceInfo {
   AudioDeviceID id{kAudioObjectUnknown};
   std::string uid;                         // kAudioDevicePropertyDeviceUID, stable across replugs

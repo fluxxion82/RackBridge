@@ -68,6 +68,15 @@ struct ClientEvent {
   std::string error;
 };
 
+// M7: a timing-tap state change on its way to the main thread (as ClientEvent).
+struct TapEvent {
+  Bridge* bridge;
+  std::shared_ptr<std::atomic<bool>> lifeline;
+  uint32_t token;
+  ClientState state;
+  std::string error;
+};
+
 // An address inside this image, for dladdr.
 void imageAnchor() {}
 
@@ -487,7 +496,66 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   return true;
 }
 
-void Bridge::fakeStartLocked() {
+void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (noDevice_) devices_ = std::move(devs);
+}
+
+void Bridge::fakeRateAtOpen(double rate) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeOpenedRate_ = rate;
+}
+
+void Bridge::fakeTimingChanged(bool liveDevice) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (!fakeRunning_) return;
+  if (liveDevice && !foreign_) return;   // Live's device is the engine's own: its event is the engine's
+  if (!foreign_) return;                 // a same-device engine republishes its buffer size (onClientEvent)
+  stopLocked();                          // a foreign engine: the alignment and the budget again, under a new epoch
+  if (wantHardware_ > 0) startLocked();
+}
+
+std::string Bridge::rateRuleErrorLocked(const std::string& device, const DeviceInfo& dev, double rate) const {
+  const std::vector<DeviceFacts> facts{DeviceFacts{device, dev.uid, dev.outputChannels, dev.inputChannels, rate}};
+  const std::string e = studioError(config_.studio, facts);
+  return e.empty() ? std::string() : "config: " + e;
+}
+
+void Bridge::fakeStartLocked(bool retried) {
+  // M7: with a fake device list, the studio's device and Live's are resolved as with hardware (by UID, else by the name
+  // rule), so the tests reach "not connected", the rate rule and a foreign engine; without one, today's "fake-device".
+  std::string uid = "fake-device";
+  if (!devices_.empty()) {
+    const std::string device = ports_->device();
+    StudioDevice* sd = nullptr;
+    for (StudioDevice& d : config_.studio.devices)
+      if (d.id == device) sd = &d;
+    if (!sd) { error_ = "config: the studio has no device"; return; }
+    const std::optional<DeviceInfo> dev = findDeviceLocked(sd->uid, sd->name);
+    if (!dev) { error_ = !sd->uid.empty() ? "'" + sd->name + "' is not connected" : "device '" + sd->name + "' not found"; return; }
+    if (sd->uid.empty()) sd->uid = dev->uid;
+    if (const std::string e = rateRuleErrorLocked(device, *dev, fakeRate_); !e.empty()) { error_ = e; return; }
+    // Review round 1: the rate the device opened at, when it moved after the preflight (fakeRateAtOpen): the rule again
+    // at the new rate (its text when it refuses), else one retry at that rate, as startLocked does.
+    if (fakeOpenedRate_ > 0.0 && fakeOpenedRate_ != fakeRate_) {
+      const double opened = fakeOpenedRate_;
+      fakeOpenedRate_ = 0.0;
+      if (const std::string e = rateRuleErrorLocked(device, *dev, opened); !e.empty()) { error_ = e; return; }
+      fakeRate_ = opened;
+      if (!retried) { fakeStartLocked(true); return; }
+      error_ = kRateMovedAtStart;
+      return;
+    }
+    std::optional<DeviceInfo> live;
+    if (!resolveLiveLocked(*dev, live)) return;
+    foreign_ = live->uid != dev->uid;
+    tapRunning_ = foreign_;   // review round 2: the fake's tap (the test writes its cycles) runs with a foreign engine
+    liveDeviceName_ = live->name;
+    liveTiming_ = DeviceTiming{};
+    liveTiming_.sampleRate = live->nominalRate > 0.0 ? live->nominalRate : 48000.0;
+    liveTiming_.bufferFrames = 256;
+    uid = dev->uid;
+  }
   DeviceOutputTable table;
   if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), ports_->device(), config_.outputTrims, table); !e.empty()) {
     error_ = "config: " + e;
@@ -495,7 +563,7 @@ void Bridge::fakeStartLocked() {
   }
   io_.prepare(IoCore::StartParams{fakeRate_, table, 0});
   sampleRate_ = fakeRate_;
-  deviceUid_ = "fake-device";
+  deviceUid_ = uid;
   applyInputTrimsLocked();
   {
     std::lock_guard<std::mutex> io(fakeIo_);
@@ -507,6 +575,7 @@ void Bridge::fakeStartLocked() {
     fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
     fakeRunning_ = true;
   }
+  foreignDelta_.store(foreign_ ? 0 : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
   io_.publishEpoch(++fakeGeneration_, fakeFrames_);
 }
 
@@ -709,6 +778,13 @@ BridgeStatus Bridge::status() const {
   s.inputLost = io.inputLost;
   s.nonFinite = io.nonFinite;
   s.deviceUid = deviceUid_;
+  s.liveDevice = !liveDeviceName_.empty() ? liveDeviceName_ : config_.studio.liveDevice.name;
+  s.foreign = foreign_ && runningLocked();
+  s.liveError = liveError_;
+  if (s.foreign) {
+    s.liveRate = liveTiming_.sampleRate;
+    s.liveBufferFrames = liveTiming_.bufferFrames;
+  }
   return s;
 }
 
@@ -764,13 +840,13 @@ void Bridge::rebuildStudioLocked() {
   studioEpoch_.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void Bridge::startLocked() {
+void Bridge::startLocked(bool retried) {
   if (client_.state() == ClientState::Running || fakeRunning_) return;
   effectiveState_.reset();   // every start attempt replaces the last device event's state; a failure sets error_
   // M7 (design §5.2): a refused studio is never started, the fake included: config.json stays as the user left it.
   if (!config_.studioRefused.empty()) { error_ = "config.json: studio refused: " + config_.studioRefused; return; }
   if (noDevice_) {
-    if (fakeMode_) fakeStartLocked();   // tests: the fake device starts where the real one would
+    if (fakeMode_) fakeStartLocked(retried);   // tests: the fake device starts where the real one would
     else error_ = kNoDevice;
     return;
   }
@@ -782,16 +858,11 @@ void Bridge::startLocked() {
   for (StudioDevice& d : config_.studio.devices)
     if (d.id == device) sd = &d;
   if (!sd) { error_ = "config: the studio has no device"; return; }
-  StudioDeviceLookup found = resolveStudioDevice(devices_, *sd);
-  if (!found.device) {   // the listener may not have caught up (or failed to install): look again
-    devices_ = listOutputDevices();
-    found = resolveStudioDevice(devices_, *sd);
-  }
-  if (!found.device) {
-    error_ = found.error;
+  const std::optional<DeviceInfo> dev = findDeviceLocked(sd->uid, sd->name);
+  if (!dev) {
+    error_ = !sd->uid.empty() ? "'" + sd->name + "' is not connected" : "device '" + sd->name + "' not found";
     return;
   }
-  const std::optional<DeviceInfo>& dev = found.device;
   // Review fix (Opus Tasks 7-9 #2): a UID found by the name rule stays recorded only if this start succeeds (the device
   // runs when startLocked returns); a failed start leaves the name rule for the next attempt.
   struct KeepUidIfRunning {
@@ -803,21 +874,44 @@ void Bridge::startLocked() {
     }
   } keepUid{this, sd, sd->uid.empty()};
   if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
-  // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
-  // what this device's renderer writes.
-  const std::vector<DeviceFacts> facts{DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}};
-  if (const std::string e = studioError(config_.studio, facts); !e.empty()) { error_ = "config: " + e; return; }
+  // M7: the studio, checked against the device (channel counts, and the rate its modules allow: design §4.3, §8.7),
+  // and what this device's renderer writes.
+  double rate = 0;
+  if (!readNominalRate(dev->id, rate) || !(rate > 0.0)) {
+    error_ = "could not read the sample rate of '" + dev->name + "'";
+    return;
+  }
+  if (const std::string e = rateRuleErrorLocked(device, *dev, rate); !e.empty()) { error_ = e; return; }
+  // M7 phase D (design §8.3): Live's device. On it, today's path; elsewhere the timing tap maps Live's blocks.
+  std::optional<DeviceInfo> live;
+  if (!resolveLiveLocked(*dev, live)) return;
   DeviceOutputTable table;
   if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), device, config_.outputTrims, table); !e.empty()) {
     error_ = "config: " + e;
     return;
   }
   if (!lock_.tryLock()) { error_ = kLockHeld; return; }
-  double rate = 0;
-  if (!readNominalRate(dev->id, rate) || !(rate > 0.0)) {
-    error_ = "could not read the sample rate of '" + dev->name + "'";
-    lock_.unlock();
-    return;
+  foreign_ = live->uid != dev->uid;
+  liveDeviceName_ = live->name;
+  if (foreign_) {
+    // The tap first: the engine's alignment needs Live's buffer and latency (Task 13), and a Live timeline that cannot
+    // be followed is no reason to drive the rack. Its events come to main like the engine's (onTapEvent).
+    const uint32_t tapToken = tapToken_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    tap_->onStateChange = [this, tapToken, lifeline = lifeline_](ClientState st) {
+      auto* ev = new TapEvent{this, lifeline, tapToken, st, tap_->lastError()};
+      dispatch_async_f(dispatch_get_main_queue(), ev, &Bridge::handleTapEvent);
+    };
+    std::string terr;
+    if (!tap_->start(live->id, terr)) {
+      error_ = "Live's device '" + live->name + "': " + (terr.empty() ? tap_->lastError() : terr);
+      tapToken_.fetch_add(1, std::memory_order_acq_rel);
+      foreign_ = false;
+      lock_.unlock();
+      return;
+    }
+    tapRunning_ = true;
+    liveTiming_ = tap_->timing();
+    liveError_.clear();
   }
 
   // Barrier: the client's control queue is serial, so once stop() returns no listener of an earlier run is still
@@ -840,12 +934,26 @@ void Bridge::startLocked() {
   };
   deviceUid_ = dev->uid;
   applyInputTrimsLocked();   // M4: the trims of this device, before its first cycle
+  // Review round 1: the device's rate moved between the preflight read and the client's open (the client re-reads it once
+  // its listener is installed): the studio's rule at the new rate decides (its text), else one retry at that rate.
+  const std::optional<DeviceInfo> opened = dev;
+  const auto rateMoved = [this, retried, device, opened](double now) {
+    startToken_.fetch_add(1, std::memory_order_acq_rel);
+    client_.stop();
+    cleanupStoppedLocked();
+    if (!(now > 0.0) && !readNominalRate(opened->id, now)) now = 0.0;
+    if (now > 0.0)
+      if (const std::string e = rateRuleErrorLocked(device, *opened, now); !e.empty()) { error_ = e; return; }
+    if (!retried && now > 0.0) { startLocked(true); return; }
+    error_ = kRateMovedAtStart;
+  };
   std::string err;
   InputRequest inputs;       // M4: the latch, and where the ES-8 inputs are (config es8InDeviceChannels)
   inputs.on = inputsEnabled_;
   for (int i = 0; i < InputBlock::kInputs && i < table.inputs; ++i) inputs.channels[size_t(i)] = table.inputChannel[size_t(i)];
   if (!client_.start(dev->id, [this](const CycleInfo& c, const InputBlock& in, float* const* chans, int n) { io_.render(c, in, chans, n); },
                      err, inputs)) {
+    if (err == kRateMovedAtStart) { rateMoved(0.0); return; }
     error_ = err.empty() ? client_.lastError() : err;
     startToken_.fetch_add(1, std::memory_order_acq_rel);
     client_.stop();
@@ -854,13 +962,11 @@ void Bridge::startLocked() {
   }
   const DeviceTiming t = client_.deviceTiming();
   if (t.sampleRate != rate) {   // the rate moved between our read and the client's
-    error_ = "sample rate changed during start";
-    startToken_.fetch_add(1, std::memory_order_acq_rel);
-    client_.stop();
-    cleanupStoppedLocked();
+    rateMoved(t.sampleRate);
     return;
   }
   io_.setOutputTiming(t.safetyOffset, t.outputLatency);
+  foreignDelta_.store(foreign_ ? 0 : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
   error_.clear();
   warning_.clear();   // the outputs are driven again: the last stop's warning no longer applies
   deviceName_ = dev->name;
@@ -901,12 +1007,83 @@ void Bridge::stopLocked() {
 }
 
 void Bridge::cleanupStoppedLocked() {
+  // M7: the tap after the engine (its instances already see the closed epoch), and Live's timeline with it.
+  tapToken_.fetch_add(1, std::memory_order_acq_rel);
+  if (tapRunning_ && !noDevice_) tap_->stop();
+  tapRunning_ = false;
+  if (noDevice_ && foreign_) liveAnchor_.invalidate();   // tests: the fake's cycles end with its engine
+  foreignDelta_.store(kSameDevice, std::memory_order_release);
+  foreign_ = false;
+  liveTiming_ = DeviceTiming{};
+  liveError_.clear();
   io_.reclaim();   // epoch 0, renderer and anchor reset, rings cleared, zombies freed
   dropInputReleaseLocked();   // M4: reclaim cleared every hold; a pending release is obsolete
   sampleRate_ = 0.0;
   deviceName_.clear();
   deviceUid_.clear();
   lock_.unlock();
+}
+
+std::optional<DeviceInfo> Bridge::findDeviceLocked(const std::string& uid, const std::string& name) {
+  // The pure rule (resolveStudioDevice: by UID, else the name rule with exactly one match); the callers word the error.
+  const StudioDevice wanted{"", uid, name};
+  std::optional<DeviceInfo> dev = resolveStudioDevice(devices_, wanted).device;
+  if (!dev && !noDevice_) {   // the listener may not have caught up (or failed to install): look again
+    devices_ = listOutputDevices();
+    dev = resolveStudioDevice(devices_, wanted).device;
+  }
+  return dev;
+}
+
+bool Bridge::resolveLiveLocked(const DeviceInfo& engineDevice, std::optional<DeviceInfo>& live) {
+  LiveDevice& ld = config_.studio.liveDevice;
+  if (ld.uid.empty() && ld.name.empty()) {   // no Live device recorded: Live and the engine share the device (v0.1)
+    live = engineDevice;
+    return true;
+  }
+  live = ld.uid == engineDevice.uid && !ld.uid.empty() ? std::optional<DeviceInfo>(engineDevice) : findDeviceLocked(ld.uid, ld.name);
+  if (!live) {
+    error_ = !ld.uid.empty() ? "Live's device '" + ld.name + "' is not connected" : "Live's device '" + ld.name + "' not found";
+    return false;
+  }
+  if (ld.uid.empty()) ld.uid = live->uid;   // recorded like the studio device's (saved with the next save)
+  return true;
+}
+
+void Bridge::handleTapEvent(void* ctx) {   // main thread
+  std::unique_ptr<TapEvent> ev(static_cast<TapEvent*>(ctx));
+  if (!ev->lifeline->load(std::memory_order_acquire)) return;
+  ev->bridge->onTapEvent(ev->token, ev->state, ev->error);
+}
+
+void Bridge::onTapEvent(uint32_t token, ClientState st, const std::string& err) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (token != tapToken_.load(std::memory_order_acquire) || !tapRunning_) return;   // from before a restart or stop
+  if (st == ClientState::Running) {
+    // Live's buffer size changed: the alignment and the budget are the start's (design §8.4: recomputed under a new
+    // epoch), so the engine restarts; its instances re-lock on the new timeline.
+    stopLocked();
+    if (wantHardware_ > 0) startLocked();
+    return;
+  }
+  tapFailedLocked(st, err);
+}
+
+void Bridge::tapFailedLocked(ClientState st, const std::string& err) {
+  // Lost or failed: Live's timeline is unknown. The engine keeps running; its instances suspend (their FrameLock sees
+  // generation 0) until "Restart audio" (no automatic reconnect, design §8.1). Review round 2: tapRunning_ means "the
+  // tap publishes": it goes false here (the client tore itself down), later events of this tap are stale, and the
+  // anchor reads generation 0 at once.
+  liveError_ = "Live's device '" + liveDeviceName_ + "': " + (!err.empty() ? err : st == ClientState::DeviceLost ? "device lost" : "audio error") +
+               "; timing stopped";
+  tapRunning_ = false;
+  tapToken_.fetch_add(1, std::memory_order_acq_rel);
+  liveAnchor_.invalidate();
+}
+
+void Bridge::fakeTapFailed() {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (fakeRunning_ && tapRunning_) tapFailedLocked(ClientState::DeviceLost, "");   // the handler a real tap's event reaches
 }
 
 void Bridge::handleClientEvent(void* ctx) {   // main thread
@@ -924,7 +1101,9 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
     // Only while the epoch is still this generation: one the io thread closed after a rewind stays closed.
     const Epoch e = epoch();
     if (e.generation == 0 || client_.state() != ClientState::Running) return;
-    io_.republishBufferFrames(e.generation, client_.deviceTiming().bufferFrames);
+    const DeviceTiming t = client_.deviceTiming();   // a buffer-size or (review round 1) a latency change
+    io_.republishBufferFrames(e.generation, t.bufferFrames);
+    io_.setOutputTiming(t.safetyOffset, t.outputLatency);   // the stop's silence wait follows the new latency
     return;
   }
   // DeviceLost or Error: the client already tore itself down. Clean up (idempotent), then say why.

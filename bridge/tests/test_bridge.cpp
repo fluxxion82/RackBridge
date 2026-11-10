@@ -1375,3 +1375,232 @@ TEST_CASE("M7: ids come from the bridge's one sequence; a refused studio never s
   b.detach(id);
   b.fakeStop();
 }
+
+namespace {
+// M7 phase D: fake CoreAudio devices and Live cycles.
+DeviceInfo fakeDevice(const char* uid, const char* name, double rate, uint32_t outs = 16, uint32_t ins = 12) {
+  DeviceInfo d;
+  d.uid = uid;
+  d.name = name;
+  d.outputChannels = outs;
+  d.inputChannels = ins;
+  d.nominalRate = rate;
+  return d;
+}
+LiveCycle liveCycleN(uint32_t gen, int64_t k) {
+  LiveCycle c;
+  c.generation = gen;
+  c.startNanos = 1'000'000 + uint64_t(k) * 5'333'333;
+  c.outputSample = 1000 + k * 256;
+  c.outputHostNanos = c.startNanos + 10'666'666;
+  c.frames = 256;
+  c.rate = 48000.0;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("live device at a start: same device, another device (foreign), missing, and recorded by UID") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0].uid = "";
+  c.studio.devices[0].name = "ES-8";
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"", "ES-8", 1};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  b.requestHardware(id);
+  CHECK(b.generation() != 0);
+  CHECK_FALSE(b.timeline().foreign);
+  CHECK_FALSE(b.status().foreign);
+  CHECK(b.status().liveDevice == "ES-8");
+  CHECK(b.status().deviceUid == "es8-uid");
+  CHECK(b.config().studio.devices[0].uid == "es8-uid");   // recorded by the start
+
+  c = b.config();
+  c.studio.liveDevice = LiveDevice{"", "Clarett", 1};    // the name rule: one substring match
+  b.setConfig(c);
+  CHECK(b.generation() != 0);
+  CHECK(b.timeline().foreign);
+  CHECK(b.timeline().deltaNanos == 0);   // the alignment comes with Task 13
+  const BridgeStatus st = b.status();
+  CHECK(st.foreign);
+  CHECK(st.liveDevice == "Clarett 8Pre");
+  CHECK(st.liveRate == 48000.0);
+  CHECK(st.liveBufferFrames == 256);
+  CHECK(b.config().studio.liveDevice.uid == "clarett-uid");
+  b.fakeLiveCycle(liveCycleN(9, 1));
+  LiveCycle lc;
+  REQUIRE(b.liveCycle(lc));
+  CHECK(lc.generation == 9);
+
+  c = b.config();
+  c.studio.liveDevice = LiveDevice{"gone-uid", "Babyface", 1};
+  b.setConfig(c);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "Live's device 'Babyface' is not connected");
+  REQUIRE(b.liveCycle(lc));
+  CHECK(lc.generation == 0);   // the stop invalidated Live's timeline
+
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("the rate rule is the studio's, per device: an ES-3 refuses 96 kHz, an ES-8 on USB alone runs") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 96000.0)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.liveDevice = LiveDevice{"es8-uid", "ES-8", 1};
+  c.studio.modules.resize(1);   // the ES-8 alone (no ES-5: encoded data needs 44.1/48)
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(96000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() != 0);
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  c.studio.modules.push_back(es3);
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-3 needs 44.1 or 48 kHz");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 1: a rate that moves between the preflight and the open is checked again (rule text, or one retry)") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.liveDevice = LiveDevice{"es8-uid", "ES-8", 1};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  b.fakeRateAtOpen(96000.0);   // the ES-8 on USB alone allows 96 kHz: one retry at the new rate
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  b.requestHardware(id);
+  CHECK(b.generation() != 0);
+  CHECK(b.status().sampleRate == 96000.0);
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  c.studio.modules.push_back(es3);
+  b.fakeStop();
+  REQUIRE(b.fakeStart(48000.0, 128));
+  b.fakeRateAtOpen(96000.0);   // with an ES-3 the new rate is refused with the rule's own text, and nothing starts
+  b.setConfig(c);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-3 needs 44.1 or 48 kHz");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 1: a timing change of Live's device or a foreign engine's restarts it under a new epoch") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"es8-uid", "ES-8", 1};
+  c.origin = StudioOrigin::Explicit;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t same = b.generation();
+  REQUIRE(same != 0);
+  b.fakeTimingChanged(false);   // Live and the engine share the device: the buffer size is republished, no new epoch
+  CHECK(b.generation() == same);
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  b.setConfig(c);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  REQUIRE(b.timeline().foreign);
+  b.fakeTimingChanged(true);    // Live's device latency (or buffer) changed: alignment again, a new epoch
+  const uint32_t g2 = b.generation();
+  CHECK(g2 != 0);
+  CHECK(g2 != g1);
+  CHECK(b.timeline().foreign);
+  b.fakeTimingChanged(false);   // the foreign engine's own device: likewise
+  CHECK(b.generation() != g2);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 2: a lost tap holds the instances with the engine running; Restart audio restarts the tap") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  b.fakeLiveCycle(liveCycleN(9, 1));
+  b.fakeTapFailed();
+  CHECK(b.generation() == g1);                       // the engine keeps running
+  CHECK(b.timeline().foreign);
+  CHECK(b.status().liveError == "Live's device 'Clarett 8Pre': device lost; timing stopped");
+  LiveCycle lc;
+  REQUIRE(b.liveCycle(lc));
+  CHECK(lc.generation == 0);                         // the instances' frame locks see no record: they hold
+  b.fakeTapFailed();                                 // a second event of the failed tap is stale
+  b.restart();                                       // "Restart audio": the tap again, a new epoch
+  CHECK(b.generation() != 0);
+  CHECK(b.generation() != g1);
+  CHECK(b.status().liveError.empty());
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

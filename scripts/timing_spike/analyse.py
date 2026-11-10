@@ -13,6 +13,11 @@ Two modes, both pure Python 3.9 (no device; `capture` needs the scope and import
       the evidence statistics and `INNOW OUTCOME: 1 (no shift) | 2 (now and entry together) | 3 (now without entry)` or
       `NO EVIDENCE (...)`. Exit 0 outcomes 1 and 2, 1 outcome 3 (a plan revision), 3 NO EVIDENCE, 2 bad input.
 
+  analyse.py overrun LOG.log
+      From a `timing_spike --no-pulses --overrun-pct P` log: is inNow the scheduled start of a cycle or the IOProc's actual
+      wake? Classifies the cycle after each deliberate overrun of device A and prints `INNOW IS: SCHEDULED | ACTUAL |
+      SKIPS CYCLES (...) | MIXED/UNCLEAR (...)`. Exit 0 for the first three, 3 MIXED/UNCLEAR or no evidence, 2 bad input.
+
   analyse.py report RUN1.log RUN2.log ...
       For each log (timing_spike's CSV) reads RUN.edges.csv beside it (or a hand-made CSV of the same shape, for replay),
       prints the per-run statistics, the decision line and the diagnostic line. Exit 0 KEEP, 1 FALL BACK, 2 bad input.
@@ -93,6 +98,7 @@ class Log:
         self.end_complete = None         # `# end,complete,1|0`; None without a footer
         self.rows = {"A": [], "B": []}
         self.has_now = False             # the header has Task 9d's now_valid, now_host_time, entry_host_time columns
+        self.has_overrun = False         # the header has the overrun experiment's last column, `overrun`
 
 
 def parse_log(text):
@@ -131,6 +137,7 @@ def parse_log(text):
             if header[:2] != ["device", "cycle"]:
                 raise AnalyseError("line %d: not a timing_spike log header" % n)
             log.has_now = all(k in header for k in ("now_valid", "now_host_time", "entry_host_time"))
+            log.has_overrun = log.has_now and "overrun" in header
             continue
         if len(cells) != len(header) or cells[0] not in log.rows:
             raise AnalyseError("line %d: malformed row" % n)
@@ -143,7 +150,8 @@ def parse_log(text):
                 "active_k": int(d["active_k"]), "written": int(d["written"]), "late": int(d["late"]),
                 "now_valid": int(d["now_valid"]) != 0 if log.has_now else None,
                 "now_host_time": int(d["now_host_time"]) if log.has_now else None,
-                "entry_host_time": int(d["entry_host_time"]) if log.has_now else None})
+                "entry_host_time": int(d["entry_host_time"]) if log.has_now else None,
+                "overrun": int(d["overrun"]) if log.has_overrun else None})
         except (KeyError, ValueError):
             raise AnalyseError("line %d: malformed row" % n)
     if header is None:
@@ -909,6 +917,149 @@ def timeline_report(paths, out=None):
     return top
 
 
+# ---- the overrun experiment (the `overrun` subcommand) ----
+#
+# `timing_spike --no-pulses --overrun-pct p` makes device A's IOProc spin, on every n-th cycle K after a warm-up, until host time
+# now_K + (1 + p) P (P = buffer / rate). inNow and the IOProc's wake coincide unless a cycle overruns; the cycle after K tells
+# which of the two inNow is: SCHEDULED (now_{K+1} - now_K = P, the wake p P after it), ACTUAL (now_{K+1} is the late wake
+# itself), or the HAL skips cycles (the sample time jumps).
+
+OVERRUN_TOL_US = 100.0       # classification tolerance
+OVERRUN_MIN_CLASSIFIED = 10  # fewer classified overrun cycles than this is UNCLEAR
+OVERRUN_DOMINANT = 0.9       # a verdict needs this share of the classified cycles in one class
+OVERRUN_EPISODE_GUARD = 2    # cycles around a late anchor episode whose overruns are excluded
+OVERRUN_CLASSES = ("SCHEDULED", "ACTUAL", "SKIPPED", "OTHER")
+
+
+def overrun_log(log):
+    """Evaluates one overrun log: {"reasons": [...]} when it cannot, otherwise the per-cycle measurements, the counts per class,
+    the exclusions and the verdict line."""
+    if not log.has_now:
+        return {"reasons": ["inNow not logged (a Task 9b log)"]}
+    if not log.has_overrun:
+        return {"reasons": ["overrun not logged (a log without the overrun column)"]}
+    try:
+        tps = run_value(log, "ticks_per_second")
+        rate = fact(log, "A", "rate")
+        buf = fact(log, "A", "buffer")
+        pct = fact(log, "A", "overrun_pct")
+    except AnalyseError as e:
+        return {"reasons": [str(e)]}
+    rows = log.rows["A"]
+    if not rows:
+        return {"reasons": ["A: no cycle rows"]}
+    P = buf / rate * 1e6
+    p = pct / 100.0
+    target = (1.0 + p) * P
+
+    def us(a, b):
+        return (a - b) * 1e6 / tps
+    # Late anchor episodes of the output stamp (the timeline's detection); each blocks its cycles, the lag-shifted now cycles,
+    # and 2 cycles either side.
+    dev = timeline_device(rows, rate, buf, tps)
+    lag = dev["lag"]
+    blocked = set()
+    for ep in dev["episodes"]:
+        lo = ep["rows"][0] + min(0, lag) - OVERRUN_EPISODE_GUARD
+        hi = ep["rows"][-1] + max(0, lag) + OVERRUN_EPISODE_GUARD
+        blocked.update(range(lo, hi + 1))
+    ks = [i for i, r in enumerate(rows) if r["overrun"]]
+    cycles, excl_ep, excl_inv, self_caused = [], 0, 0, 0
+    episode_starts = [ep["rows"][0] for ep in dev["episodes"]]
+    for k in ks:
+        if k + 2 >= len(rows) or any(rows[k + j]["cycle"] != rows[k]["cycle"] + j for j in (1, 2)) or not all(
+                rows[k + j]["valid"] and rows[k + j]["now_valid"] and not rows[k + j]["overrun"] for j in (1, 2)) or not (
+                rows[k]["valid"] and rows[k]["now_valid"]):
+            excl_inv += 1
+            continue
+        if any(k + j in blocked for j in (0, 1, 2)):
+            excl_ep += 1
+            if any(k <= s <= k + 2 for s in episode_starts):
+                self_caused += 1
+            continue
+        a, b, c = rows[k], rows[k + 1], rows[k + 2]
+        m = {"cycle": a["cycle"], "spin_end": target,
+             "entry_next_vs_now_k": us(b["entry_host_time"], a["now_host_time"]),
+             "d_now": us(b["now_host_time"], a["now_host_time"]),
+             "entry_next_vs_now": us(b["entry_host_time"], b["now_host_time"]),
+             "st1": int(round(b["sample_time"] - a["sample_time"])), "st2": int(round(c["sample_time"] - b["sample_time"])),
+             "d_now2": us(c["now_host_time"], b["now_host_time"]), "frames": a["frames"]}
+        if m["st1"] != a["frames"]:
+            m["cls"] = "SKIPPED"
+            m["skipped_frames"] = m["st1"] - a["frames"]
+            m["grid_offset"] = m["d_now"] - round(m["d_now"] / P) * P
+        elif abs(m["d_now"] - P) <= OVERRUN_TOL_US:
+            m["cls"] = "SCHEDULED"
+        elif abs(m["entry_next_vs_now"]) <= OVERRUN_TOL_US and m["d_now"] >= target - OVERRUN_TOL_US:
+            m["cls"] = "ACTUAL"
+        else:
+            m["cls"] = "OTHER"
+        cycles.append(m)
+    counts = {k: sum(1 for m in cycles if m["cls"] == k) for k in OVERRUN_CLASSES}
+    total = len(cycles)
+    top = max(OVERRUN_CLASSES, key=lambda k: counts[k])
+    summary = ", ".join("%s %d" % (k, counts[k]) for k in OVERRUN_CLASSES)
+    if total < OVERRUN_MIN_CLASSIFIED:
+        verdict, line = None, "INNOW IS: MIXED/UNCLEAR (only %d classified overrun cycles, need %d)" % (total, OVERRUN_MIN_CLASSIFIED)
+    elif counts[top] < OVERRUN_DOMINANT * total or top == "OTHER":
+        verdict, line = None, "INNOW IS: MIXED/UNCLEAR (%s of %d)" % (summary, total)
+    elif top == "SKIPPED":
+        sk = [m for m in cycles if m["cls"] == "SKIPPED"]
+        verdict = "SKIPPED"
+        line = "INNOW IS: SKIPS CYCLES (%d of %d; skipped frames median %d; now_{K+1} - now_K median %.1f us = %.2f P, %.1f us off the P grid)" % (
+            len(sk), total, int(median([m["skipped_frames"] for m in sk])), median([m["d_now"] for m in sk]),
+            median([m["d_now"] for m in sk]) / P, median([m["grid_offset"] for m in sk]))
+    else:
+        verdict, line = top, "INNOW IS: %s (%d of %d)" % (top, counts[top], total)
+    return {"cycles": cycles, "counts": counts, "verdict": verdict, "line": line, "P": P, "pct": pct, "target": target,
+            "overruns": len(ks), "excluded_episode": excl_ep, "excluded_invalid": excl_inv, "self_caused": self_caused,
+            "episodes": len(dev["episodes"]), "lag": lag}
+
+
+def overrun_report(path, out=None):
+    """Prints one overrun log's evaluation; returns the verdict (SCHEDULED, ACTUAL, SKIPPED) or None (unclear, no evidence)."""
+    out = out or sys.stdout
+    try:
+        with open(path) as f:
+            log = parse_log(f.read())
+    except (OSError, AnalyseError) as e:
+        raise AnalyseError("%s: %s" % (path, e))
+    name = os.path.basename(path)
+    r = overrun_log(log)
+    if "reasons" in r:
+        print("%s: INNOW IS: MIXED/UNCLEAR (no evidence: %s)" % (name, "; ".join(r["reasons"])), file=out)
+        return None
+    if log.end_complete is not True:
+        print("%s: note: the footer does not say complete (the run stopped early); the cycles logged are still used" % name, file=out)
+    print("%s: A buffer period P %.1f us, overrun %g %%: spin until now_K + %.1f us; %d overrun cycles, %d excluded within %d cycles "
+          "of a late anchor episode (%d episodes, lag %+d; %d of the excluded start an episode themselves), %d excluded for an "
+          "invalid or missing K, K+1 or K+2" % (name, r["P"], r["pct"], r["target"], r["overruns"], r["excluded_episode"],
+                                               OVERRUN_EPISODE_GUARD, r["episodes"], r["lag"], r["self_caused"],
+                                               r["excluded_invalid"]), file=out)
+    keys = (("spin_end", "spin end - now_K"), ("entry_next_vs_now_k", "entry_{K+1} - now_K"), ("d_now", "now_{K+1} - now_K"),
+            ("entry_next_vs_now", "entry_{K+1} - now_{K+1}"), ("d_now2", "now_{K+2} - now_{K+1}"))
+    for cls in OVERRUN_CLASSES:
+        ms = [m for m in r["cycles"] if m["cls"] == cls]
+        if not ms:
+            print("  %s: 0" % cls, file=out)
+            continue
+        med = "; ".join("%s %.1f us" % (label, median([m[k] for m in ms])) for k, label in keys)
+        st = "sample step K->K+1 median %d, K+1->K+2 median %d frames" % (median([m["st1"] for m in ms]), median([m["st2"] for m in ms]))
+        extra = ""
+        if cls == "SKIPPED":
+            extra = "; skipped frames median %d; now_{K+1} off the P grid from K median %.1f us" % (
+                median([m["skipped_frames"] for m in ms]), median([m["grid_offset"] for m in ms]))
+        print("  %s: %d; medians: %s; %s%s" % (cls, len(ms), med, st, extra), file=out)
+    odd = [m for m in r["cycles"] if m["cls"] in ("SKIPPED", "OTHER")]
+    for m in odd[:10]:
+        print("  %s at cycle %d: now_{K+1} - now_K %.1f us, entry_{K+1} - now_{K+1} %.1f us, sample steps %d, %d frames" % (
+            m["cls"], m["cycle"], m["d_now"], m["entry_next_vs_now"], m["st1"], m["st2"]), file=out)
+    if len(odd) > 10:
+        print("  ... %d more SKIPPED or OTHER cycles" % (len(odd) - 10), file=out)
+    print("%s: %s" % (name, r["line"]), file=out)
+    return r["verdict"]
+
+
 # ---- the scope ----
 
 def first_rising(wf):
@@ -1053,7 +1204,16 @@ def main(argv=None):
     r.add_argument("--replay", action="store_true", help="the edges files are hand-made CSVs without capture's status footer")
     t = sub.add_parser("timeline", help="Task 9d: inNow and the IOProc's entry time against the late anchors, from --no-pulses logs")
     t.add_argument("logs", nargs="+", help="timing_spike --no-pulses logs (no edges, no scope)")
+    o = sub.add_parser("overrun", help="is inNow the scheduled start or the actual wake? From a --no-pulses --overrun-pct log")
+    o.add_argument("log", help="timing_spike --no-pulses --overrun-pct log")
     args = ap.parse_args(argv)
+    if args.cmd == "overrun":
+        try:
+            verdict = overrun_report(args.log)
+        except AnalyseError as e:
+            print("analyse: %s" % e, file=sys.stderr)
+            return 2
+        return 3 if verdict is None else 0
     if args.cmd == "report":
         try:
             return {"KEEP": 0, "FALL BACK": 1, "INCONCLUSIVE": 3}[report(args.logs, replay=args.replay)]

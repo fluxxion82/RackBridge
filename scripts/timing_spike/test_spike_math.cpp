@@ -50,6 +50,17 @@ int main() {
   check(spike::effectiveScalar(valid, 1.0001) == 1.0001, "valid scalar passes");
   check(spike::effectiveScalar(valid | kAudioTimeStampSampleTimeValid, 0.9999) == 0.9999, "valid scalar with other flags");
 
+  // The overrun spin: 30 % over a 64-frame period at 48 kHz on a 24 MHz clock is 1.3 * 32000 = 41600 ticks; 300 % is 4 x.
+  check(spike::overrunSpinTicks(30.0, 64.0, 48000.0, 24e6) == 41600ull, "overrun spin 30 %");
+  check(spike::overrunSpinTicks(300.0, 256.0, 48000.0, 24e6) == 512000ull, "overrun spin 300 %");
+  check(spike::overrunSpinTicks(0.0, 256.0, 48000.0, 24e6) == 128000ull, "overrun spin 0 % is one period");
+  // The deadline counts from inNow, capped at entry + spin when inNow lies after the entry.
+  check(spike::overrunDeadline(1000, 1050, 500) == 1500ull, "deadline from inNow");
+  check(spike::overrunDeadline(9000000, 1050, 500) == 1550ull, "a future inNow is capped at entry + spin");
+  check(spike::isOverrunCycle(400, 400) && spike::isOverrunCycle(800, 400), "every 400th cycle");
+  check(!spike::isOverrunCycle(0, 400) && !spike::isOverrunCycle(399, 400) && !spike::isOverrunCycle(401, 400), "not the others");
+  check(!spike::isOverrunCycle(5, 0), "every 0 is never");
+
   if (failures == 0) std::printf("test_spike_math: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

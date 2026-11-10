@@ -4,6 +4,7 @@
 
 #include <CoreAudioTypes/CoreAudioTypes.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -24,5 +25,20 @@ inline double frameAtHost(double sampleTime, uint64_t hostTime, double scalar, d
   const double dTicks = double(int64_t(T - hostTime));
   return sampleTime + dTicks * rate / (ticksPerSecond * scalar);
 }
+
+// The overrun experiment (--overrun-pct p): the host ticks device A's IOProc spins past a cycle's inNow, (1 + p/100) times the
+// nominal period (frames / rate).
+inline uint64_t overrunSpinTicks(double pct, double frames, double rate, double ticksPerSecond) {
+  return uint64_t(std::llround((1.0 + pct / 100.0) * frames / rate * ticksPerSecond));
+}
+
+// The host time the spin ends at: inNow + spin, but never later than the IOProc's own entry + spin, so a bogus inNow (far in
+// the future) cannot hold the real-time thread longer than one spin. Wrap-free for host times below 2^63.
+inline uint64_t overrunDeadline(uint64_t nowHost, uint64_t entryHost, uint64_t spinTicks) {
+  return std::min(nowHost, entryHost) + spinTicks;
+}
+
+// Whether the n-th eligible cycle after the warm-up (n counted from 1) is an overrun cycle: every `every`-th one.
+inline bool isOverrunCycle(uint64_t n, uint64_t every) { return every > 0 && n > 0 && n % every == 0; }
 
 }  // namespace spike

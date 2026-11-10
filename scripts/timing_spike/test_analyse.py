@@ -1087,3 +1087,200 @@ class ReferenceLine(unittest.TestCase):
         ref, res, h0, breaks = an.timeline_reference(rows, 24e6)
         self.assertEqual(breaks, [(2000, 48)])
         self.assertTrue(all(abs(v) < 5.0 for v in res if v is not None))
+
+
+# ---- the overrun experiment (`timing_spike --overrun-pct`, `analyse.py overrun`) ----
+
+def overrun_log(mode="scheduled", rate=48000.0, buf=64, seconds=20.0, pct=30.0, every=400, warmup_s=5.0, skip_frames=None,
+                late_at=None, late_cycles=32, with_b=False, invalid_next=None, seed=11):
+    """An `--overrun-pct` log built as a Log: device A at `rate` and `buf`; inNow on the nominal grid, the IOProc waking q0 =
+    30 us after it; every `every`-th cycle after the warm-up is an overrun cycle K whose IOProc spins until now_K + (1 + p) P.
+    mode for each K (a callable i -> mode also works): "scheduled" (now_{K+1} stays on the grid; entry_{K+1} lands just after
+    the spin), "actual" (now_{K+1} is the late wake itself), "skipped" (the HAL drops skip_frames frames: the sample time jumps
+    and now_{K+1} lands on the grid one cycle later), "other" (now_{K+1} halfway). late_at: cycle where a 2 ms late anchor
+    period of the output stamp starts (late_cycles long)."""
+    rnd = random.Random(seed)
+    tps = 24e6
+    us = tps * 1e-6
+    n = int(rate / buf * seconds)
+    P = buf / rate * 1e6
+    tick = buf / rate * tps
+    h0 = 1_000_000_000_000
+    q0 = 30.0
+    first = int(warmup_s * rate / buf)
+    overruns = set(range(first + every, n - 3, every))
+    log = an.Log()
+    log.has_now = True
+    log.has_overrun = True
+    devs = ("A", "B") if with_b else ("A",)
+    for dev in devs:
+        for key, v in (("rate", rate), ("buffer", buf), ("latency", 21), ("stream_latency", 0)):
+            log.facts[dev][key] = str(v)
+    for key, v in (("overrun_pct", pct), ("overrun_every", every), ("overrun_warmup_s", warmup_s)):
+        log.facts["A"][key] = str(v)
+    for key, v in (("ticks_per_second", tps), ("rate", rate), ("seconds", seconds), ("pulses", 0)):
+        log.run[key] = str(v)
+    skip = buf if skip_frames is None else skip_frames
+    for dev in devs:
+        rows, extra, grid_shift = [], 0, 0.0
+        for i in range(n):
+            m = (mode(i) if callable(mode) else mode)
+            if dev == "A" and (i - 1) in overruns and m == "skipped":
+                extra += skip
+                grid_shift += skip / buf * P
+            sample = i * buf + extra
+            out = h0 + sample / rate * tps + rnd.uniform(-1.0, 1.0) * us
+            if dev == "A" and late_at is not None and late_at <= i < late_at + late_cycles:
+                out += 2000.0 * us
+            now = h0 - 1500.0 * us + i * tick + grid_shift * us + rnd.uniform(-1.0, 1.0) * us
+            entry = now + q0 * us + rnd.uniform(-2.0, 2.0) * us
+            if dev == "A" and (i - 1) in overruns:
+                now_k = rows[i - 1]["now_host_time"]
+                spin_end = now_k + (1.0 + pct / 100.0) * P * us
+                if m == "scheduled":
+                    entry = spin_end + 20.0 * us
+                elif m == "actual":
+                    entry = spin_end + 20.0 * us
+                    now = entry - 5.0 * us
+                elif m == "skipped":
+                    entry = now + q0 * us
+                elif m == "other":
+                    now = now_k + (1.0 + 0.5 * pct / 100.0) * P * us
+                    entry = spin_end + 20.0 * us
+            valid = not (dev == "A" and invalid_next is not None and i == invalid_next)
+            rows.append({"cycle": i, "valid": valid, "sample_time": float(sample), "host_time": int(round(out)), "scalar": 1.0,
+                         "scalar_valid": True, "frames": buf, "started_k": -1, "started_frame": 0, "active_k": -1, "written": 0,
+                         "late": 0, "now_valid": True, "now_host_time": int(round(now)), "entry_host_time": int(round(entry)),
+                         "overrun": 1 if dev == "A" and i in overruns else 0})
+        log.rows[dev] = rows
+        log.end[dev] = {"records": n, "dropped": 0}
+    log.end_complete = True
+    log.overruns = sorted(overruns)
+    return log
+
+
+def render_overrun(log):
+    """The log text timing_spike writes with --overrun-pct (the `overrun` column last; device B optional)."""
+    devs = [d for d in ("A", "B") if log.rows[d]]
+    lines = []
+    for dev in devs:
+        for k, v in log.facts[dev].items():
+            lines.append("# fact,%s,%s,%s" % (dev, k, v))
+    for k, v in log.run.items():
+        lines.append("# run,%s,%s" % (k, v))
+    lines.append("device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late,"
+                 "now_valid,now_host_time,entry_host_time,overrun")
+    for dev in devs:
+        for r in log.rows[dev]:
+            lines.append("%s,%d,%d,%.17g,%d,%.17g,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d" % (
+                dev, r["cycle"], r["valid"], r["sample_time"], r["host_time"], r["scalar"], r["scalar_valid"], r["frames"],
+                r["started_k"], r["started_frame"], r["active_k"], r["written"], r["late"], r["now_valid"], r["now_host_time"],
+                r["entry_host_time"], r["overrun"]))
+    for dev in devs:
+        lines.append("# end,%s,records,%d,dropped,%d" % (dev, log.end[dev]["records"], log.end[dev]["dropped"]))
+    lines.append("# end,complete,%d" % (1 if log.end_complete else 0))
+    return "\n".join(lines) + "\n"
+
+
+class Overrun(unittest.TestCase):
+    def test_scheduled(self):
+        log = overrun_log("scheduled")
+        r = an.overrun_log(log)
+        self.assertEqual(r["verdict"], "SCHEDULED", r)
+        self.assertEqual(r["counts"]["SCHEDULED"], len(log.overruns))
+        c = r["cycles"][0]
+        P = 64 / 48000.0 * 1e6
+        self.assertAlmostEqual(c["spin_end"], 1.3 * P, delta=0.5)
+        self.assertAlmostEqual(c["d_now"], P, delta=5.0)
+        self.assertAlmostEqual(c["entry_next_vs_now"], 0.3 * P + 20.0, delta=5.0)
+        self.assertAlmostEqual(c["entry_next_vs_now_k"], 1.3 * P + 20.0, delta=5.0)
+        self.assertEqual((c["st1"], c["st2"]), (64, 64))
+
+    def test_actual(self):
+        r = an.overrun_log(overrun_log("actual"))
+        self.assertEqual(r["verdict"], "ACTUAL", r)
+        c = r["cycles"][0]
+        P = 64 / 48000.0 * 1e6
+        self.assertAlmostEqual(c["d_now"], 1.3 * P + 15.0, delta=5.0)
+        self.assertAlmostEqual(c["d_now2"], P - 0.3 * P - 15.0, delta=5.0)   # now_{K+2} is back on the grid
+
+    def test_skipped(self):
+        r = an.overrun_log(overrun_log("skipped"))
+        self.assertEqual(r["verdict"], "SKIPPED", r)
+        c = r["cycles"][0]
+        self.assertEqual(c["st1"], 128)
+        self.assertEqual(c["skipped_frames"], 64)
+        self.assertAlmostEqual(c["grid_offset"], 0.0, delta=5.0)
+        self.assertIn("SKIPS CYCLES", r["line"])
+
+    def test_other(self):
+        r = an.overrun_log(overrun_log("other"))
+        self.assertEqual(r["counts"]["OTHER"], len(r["cycles"]))
+        self.assertTrue(r["line"].startswith("INNOW IS: MIXED/UNCLEAR"), r["line"])
+
+    def test_mixed(self):
+        log = overrun_log(lambda i: "scheduled" if (i // 400) % 2 else "actual")
+        r = an.overrun_log(log)
+        self.assertGreater(r["counts"]["SCHEDULED"], 0)
+        self.assertGreater(r["counts"]["ACTUAL"], 0)
+        self.assertTrue(r["line"].startswith("INNOW IS: MIXED/UNCLEAR"), r["line"])
+
+    def test_too_few_is_unclear(self):
+        r = an.overrun_log(overrun_log("scheduled", seconds=9.0))
+        self.assertLess(sum(r["counts"].values()), 10)
+        self.assertTrue(r["line"].startswith("INNOW IS: MIXED/UNCLEAR"), r["line"])
+
+    def test_cycles_near_a_late_period_are_excluded(self):
+        base = overrun_log("scheduled")
+        k = base.overruns[3]
+        log = overrun_log("scheduled", late_at=k + 4)       # the episode starts 2 cycles after K + 2
+        r = an.overrun_log(log)
+        self.assertEqual(r["excluded_episode"], 1)
+        self.assertEqual(sum(r["counts"].values()), len(log.overruns) - 1)
+        self.assertEqual(r["verdict"], "SCHEDULED")
+        far = an.overrun_log(overrun_log("scheduled", late_at=k + 60))
+        self.assertEqual(far["excluded_episode"], 0)
+
+    def test_an_invalid_next_cycle_is_not_classified(self):
+        base = overrun_log("scheduled")
+        log = overrun_log("scheduled", invalid_next=base.overruns[0] + 1)
+        r = an.overrun_log(log)
+        self.assertEqual(r["excluded_invalid"], 1)
+
+    def test_report_from_text_a_only_and_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "ov.log")
+            with open(p, "w") as f:
+                f.write(render_overrun(overrun_log("actual")))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = an.main(["overrun", p])
+            self.assertEqual(code, 0, buf.getvalue())
+            self.assertIn("INNOW IS: ACTUAL", buf.getvalue())
+            q = os.path.join(d, "mixed.log")
+            with open(q, "w") as f:
+                f.write(render_overrun(overrun_log("other", seconds=12.0)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(an.main(["overrun", q]), 3)
+
+    def test_with_device_b_the_overrun_column_parses(self):
+        log = an.parse_log(render_overrun(overrun_log("scheduled", seconds=12.0, with_b=True)))
+        self.assertTrue(log.has_overrun)
+        self.assertEqual(sum(r["overrun"] for r in log.rows["B"]), 0)
+        self.assertGreater(sum(r["overrun"] for r in log.rows["A"]), 0)
+
+    def test_old_logs_still_parse_and_give_no_overrun_evidence(self):
+        old = render_nopulse(nopulse_log(seconds=30.0, n_late=1))
+        log = an.parse_log(old)
+        self.assertFalse(log.has_overrun)
+        self.assertIsNone(log.rows["A"][0]["overrun"])
+        r = an.overrun_log(log)
+        self.assertIn("reasons", r)
+        self.assertIn("overrun not logged", r["reasons"][0])
+        # the Task 9b format (no inNow columns) as well
+        self.assertIn("reasons", an.overrun_log(an.parse_log(synth_log())))
+
+    def test_timeline_still_reads_a_log_with_the_overrun_column(self):
+        log = an.parse_log(render_overrun(overrun_log("scheduled", seconds=12.0, with_b=True)))
+        r = an.timeline_log(log)       # evidence or not, it must not raise on the extra column
+        self.assertTrue("reasons" in r or "outcome" in r)

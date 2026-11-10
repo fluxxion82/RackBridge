@@ -90,8 +90,9 @@ Record: the run's name; the unusable-capture count; anything odd on the scope.
 - `analyse.py`, `test_analyse.py`: the capture driver, the statistics, the decision (`cd scripts/timing_spike && python3 -m unittest -q`).
 - `build.sh`: compiles into `build/` (git-ignored).
 - Task 9d: `--no-pulses`, the inNow and entry columns and the `# end` footer in `timing_spike.mm`; `analyse.py timeline` (see "Task 9d: inNow").
+- The overrun experiment: `--overrun-pct`, `--overrun-every` and the `overrun` column in `timing_spike.mm`; `analyse.py overrun` (see "Overrun: is inNow scheduled or actual?").
 
-The log is CSV with `#` lines first: `# fact,<A|B>,<key>,<value>` (name, uid, out_channel, rate, buffer, safety_offset, latency, stream_latency, as the device reported them after the start) and `# run,<key>,<value>` (ticks_per_second, t0_host, period_ticks, period_ms, pulse_frames, rate, seconds; floating-point values with 17 significant digits, host times as integers); then one row per cycle and device: `device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late`. A cycle whose `inOutputTime` lacks a valid sample time or host time has `valid` 0, writes zeros and schedules nothing. After the rows, a footer `# summary,<A|B>,<cycles|rows|dropped|invalid_cycles|pulses_started|pulses_late|pulses_straddled>,<n>` and `# summary,complete,1` (a log without it, from a tool that did not stop cleanly, is inconclusive). The edges file is `edge_a_s,edge_b_s` per pulse in seconds, `# bad,<reason>,...` lines for unusable captures, and the final `# status,<complete|incomplete|failed|interrupted>,kept=N,bad=N,requested=N` line; a file without a `complete` status is inconclusive. A hand-made CSV of the `edge_a_s,edge_b_s` shape replays the analysis with `analyse.py report --replay LOG...`, which waives only the status line.
+The log is CSV with `#` lines first: `# fact,<A|B>,<key>,<value>` (name, uid, out_channel, rate, buffer, safety_offset, latency, stream_latency, as the device reported them after the start) and `# run,<key>,<value>` (ticks_per_second, t0_host, period_ticks, period_ms, pulse_frames, rate, seconds; floating-point values with 17 significant digits, host times as integers); then one row per cycle and device: `device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late` (since Task 9d also `now_valid,now_host_time,entry_host_time`, and since the overrun experiment a last column `overrun`, 1 on a cycle device A spun past on purpose, else 0; older logs without these columns still parse). A cycle whose `inOutputTime` lacks a valid sample time or host time has `valid` 0, writes zeros and schedules nothing. After the rows, a footer `# summary,<A|B>,<cycles|rows|dropped|invalid_cycles|pulses_started|pulses_late|pulses_straddled>,<n>` and `# summary,complete,1` (a log without it, from a tool that did not stop cleanly, is inconclusive). The edges file is `edge_a_s,edge_b_s` per pulse in seconds, `# bad,<reason>,...` lines for unusable captures, and the final `# status,<complete|incomplete|failed|interrupted>,kept=N,bad=N,requested=N` line; a file without a `complete` status is inconclusive. A hand-made CSV of the `edge_a_s,edge_b_s` shape replays the analysis with `analyse.py report --replay LOG...`, which waives only the status line.
 
 ## Task 9d: inNow
 
@@ -126,6 +127,45 @@ Record: the outcome line, any `NO EVIDENCE` reason, any "FrameLock risk" line, t
 - **The lag.** On the Clarett, inNow and the IOProc's entry shift late one cycle *after* the output stamp and step back one cycle after it (lag +1). An episode's now and entry cycles (for its shift, `dq`, coverage and the inside residuals) are its output cycles moved by the device's lag: the commonest lag of the now steps beyond 50 us at the episodes' ends and onsets (0 when none stands out).
 - **End and onset steps** are inNow's own steps: at each episode's end, the largest one-cycle step back of now's residual between consecutive cycles within -1..+2 cycles of the output stamp's own step back; at its onset, the largest step forward likewise; the same for the entry. A step is not measured when a cycle of that window has no valid inNow (the step could sit there). Before 2026-11-10 the tool took the drop from the episode's last output-late cycle to the next, which with the lag is two late cycles of inNow (about 0, "at most 27.5 us"): an artefact; the real step back is the period's size D. Stacked late periods inside one episode step back in the middle too: the run-wide largest step back covers those.
 - **Outcomes**, in this precedence: 3 (now without entry) when any cycle with a valid inNow (every one, including cycles with no smooth reference such as a short segment) has `entry - now` below 0 or a shifted episode is not followed (a plan revision of Tasks 10 and 11, reviewed as usual, before Task 10); 2 (now and entry together) when an episode is shifted and every shifted one is followed (FrameLock's windows stay on raw inNow; Task 13's one-buffer margin must absorb the late period's size D: a follow-up adds that allowance to commonDelay); 1 (no shift) otherwise. Across logs the higher number counts; a log with no evidence contributes nothing. Never "SAFE". An end step of inNow or the entry (stepping back at a late period's end) above one buffer period prints as a FrameLock risk at that buffer size, for Gate D's runs: at the run's own buffer and at each Live buffer of 32, 64, 128, 256 and 512 frames at the log's rate.
+
+## Overrun: is inNow scheduled or actual?
+
+FrameLock (Task 10) takes a cycle's `inNow` as the start of its window. `inNow` and the IOProc's own wake coincide unless an IOProc overruns its cycle, so the logs so far cannot say which of the two `inNow` is: the cycle's **scheduled** start (on the HAL's grid, whatever the IOProc did) or the **actual** wake (late after an overrun). This run makes device A's IOProc overrun on purpose, rarely, and looks at the next cycle.
+
+`timing_spike --no-pulses --overrun-pct p` (0 < p <= 300; `--overrun-every n`, default 400, at least 4): after a 5 s warm-up, on every n-th cycle K with a valid inNow, device A's IOProc does its normal work and then busy-waits (spinning on `mach_absolute_time`, no sleep, no syscall) until host time `now_K + (1 + p/100) x P`, P the nominal buffer period (buffer / rate); the deadline is capped at the IOProc's entry + the same span, so a bogus inNow cannot hold the thread longer. The log gets a last column `overrun` (1 on such a cycle, 0 otherwise and always 0 for B), `# fact,A,overrun_pct|overrun_every|overrun_warmup_s|overrun_spin_ticks,...` and `# summary,A,overruns,N`. `--b`, `--b-out` and `--buffer-b` may be left out in this mode (device A only; `timeline` then says NO EVIDENCE for that log, which is expected). Overrunning on purpose is a dropout on A's outputs (zeros, nothing patched): harmless with nothing listening, but keep the monitors down.
+
+What you need: the Clarett (and the ES-8 if you keep B); Live and every other audio app quit; no scope, no patch cables; about 5 minutes.
+
+Before you start: `bash scripts/timing_spike/build.sh` run once; `~/timing_spike_runs/overrun-48k-b64.log` and `overrun-48k-b256.log` do not exist yet.
+
+1. Terminal: the 64-frame run (120 s, about 215 overrun cycles at 30 %):
+   `scripts/timing_spike/build/timing_spike --a Clarett --a-out 1 --b ES-8 --b-out 1 --rate 48000 --buffer-a 64 --buffer-b 256 --seconds 120 --no-pulses --overrun-pct 30 --log ~/timing_spike_runs/overrun-48k-b64.log`
+   You should see: as in Task 9d's step 1, plus "--overrun-pct 30: A's IOProc spins to inNow + 1.3 x the period on every 400-th cycle after a 5 s warm-up"; the progress lines end with "overruns A n", rising by about 9 per 5 s at 64 frames (about 2 per 5 s at 256) after the first 5 s; at the end "A: n overrun cycles". (Device A only: drop `--b ES-8 --b-out 1 --buffer-b 256`; the first line then says "no B (device A only)".)
+2. The same at 256 frames:
+   `scripts/timing_spike/build/timing_spike --a Clarett --a-out 1 --b ES-8 --b-out 1 --rate 48000 --buffer-a 256 --buffer-b 256 --seconds 120 --no-pulses --overrun-pct 30 --log ~/timing_spike_runs/overrun-48k-b256.log`
+   You should see: the same, with about 2 overruns per 5 s (about 50 in all after the warm-up).
+3. `python3 scripts/timing_spike/analyse.py overrun ~/timing_spike_runs/overrun-48k-b64.log`, then the same for `overrun-48k-b256.log`.
+   You should see: a line with P, the spin target and the overrun count, how many overrun cycles were excluded (inside or within 2 cycles of a late anchor episode of the output stamp, the `timeline` detection; how many of those start an episode themselves; how many for an invalid K, K+1 or K+2); one line per class with its count and medians (spin end - now_K, entry_{K+1} - now_K, now_{K+1} - now_K, entry_{K+1} - now_{K+1}, now_{K+2} - now_{K+1}, the sample-time steps K->K+1 and K+1->K+2); up to 10 SKIPPED or OTHER cycles; and last `INNOW IS: SCHEDULED (...)`, `ACTUAL (...)`, `SKIPS CYCLES (...)` or `MIXED/UNCLEAR (...)`. Exit 0 for the first three, 3 for MIXED/UNCLEAR or a log that is no evidence, 2 bad input.
+
+Afterwards: the rate and buffer as after Task 9d. Copy both printouts into `docs/testing/studio-todo.md` under the M7 entry and tell the orchestrator.
+
+### Classes and verdicts
+
+Per overrun cycle K (with valid K+1 and K+2, none of them excluded), P the nominal period and p the fraction:
+
+- **SKIPPED**: the sample time from K to K+1 is not exactly one buffer: the HAL dropped cycles. Reported: the frames skipped and where `now_{K+1}` landed against the P grid from `now_K`. Checked first.
+- **SCHEDULED**: `now_{K+1} - now_K` within 100 us of P (then `entry_{K+1} - now_{K+1}` is about p x P: the wake is late, inNow is not).
+- **ACTUAL**: `now_{K+1}` within 100 us of `entry_{K+1}`, and `now_{K+1} - now_K` at least (1 + p) x P - 100 us.
+- **OTHER**: anything else.
+
+The verdict needs at least 10 classified cycles and one class holding at least 90 % of them (OTHER never wins); otherwise `MIXED/UNCLEAR (counts)`.
+
+What each verdict means for FrameLock:
+
+- **SCHEDULED**: inNow stays on the grid. A block that overruns into the next cycle's scheduled start runs with that next cycle's inNow already in the past, so a FrameLock window taken from inNow can assign it to the wrong window: Task 10 must handle a block whose wake is later than the next cycle's scheduled start (a plan revision before Task 10).
+- **ACTUAL**: inNow is the late wake itself, so a late block's window starts where the block really starts: it cannot be assigned to the wrong window; FrameLock on raw inNow stands.
+- **SKIPS CYCLES**: the HAL drops the overrun cycle's successor(s) instead; FrameLock sees a sample-time break (Task 10's break handling decides), and where inNow lands (on the grid or not) says which of the two above applies to the cycle after the break.
+- **MIXED/UNCLEAR**: no answer; repeat with more cycles (longer `--seconds`) or look at the per-class lines.
 
 ## Results
 

@@ -7,6 +7,10 @@
 // IOProc rules: no allocation, no lock, no Objective-C, no logging. Everything the IOProc touches is preallocated static
 // storage; it talks to the main thread through a fixed single-producer single-consumer ring and a few atomics.
 //
+// The overrun experiment (--overrun-pct): device A's IOProc deliberately spins past its cycle on every n-th cycle (the one
+// exception to the rules above: a busy-wait on mach_absolute_time, no sleep, no syscall), to see whether the next cycle's
+// inNow is its scheduled start or the late wake (analyse.py overrun).
+//
 // This tool opens audio devices and changes their nominal rate and buffer size. It restores nothing: it prints what it
 // changed. Run only as README.md says (Live quit).
 
@@ -44,7 +48,8 @@ struct Record {
   uint32_t frames;       // buffer frames of the output buffer
   uint64_t nowHostTime;    // inNow's host time; 0 unless bit 2 of flags is set (never a value that looks real)
   uint64_t entryHostTime;  // mach_absolute_time() read first thing in the IOProc (always valid)
-  uint32_t flags;        // bit 0: cycle valid, bit 1: the device's rate scalar was valid and used, bit 2: now_valid
+  uint32_t flags;        // bit 0: cycle valid, bit 1: the device's rate scalar was valid and used, bit 2: now_valid,
+                         // bit 3: overrun (the IOProc spun past this cycle on purpose)
   uint32_t written;      // pulse frames written in this cycle (a straddling pulse writes in two cycles)
   uint32_t late;         // pulses whose frame was already past in this cycle: skipped, not played
   int32_t startedK;      // index of the pulse started in this cycle, -1 none
@@ -85,6 +90,8 @@ struct Ring {
 // block belongs to the IOProc; the counters are atomics main reads.
 
 std::atomic<uint64_t> gT0{0};  // host ticks of T_0; 0 until main sets it (the IOProcs write zeros until then)
+std::atomic<uint64_t> gOverrunFrom{0};  // host ticks the overrun experiment starts at (after its warm-up); 0: not yet
+int gSides = 2;                         // devices in use: 2, or 1 (device A only, the overrun experiment without --b)
 
 struct Side {
   char label = 'A';
@@ -98,14 +105,18 @@ struct Side {
   bool noPulses = false;
   uint64_t periodTicks = 0;
   double ticksPerSecond = 0.0;
+  uint64_t overrunEvery = 0;       // 0: no overrun experiment on this device
+  uint64_t overrunSpinTicks = 0;   // (1 + p/100) x the nominal period, host ticks
 
   // IOProc-private.
   int64_t nextK = 0;
   int64_t activeStart = 0;
   int64_t activeEnd = 0;
   int32_t activeK = -1;
+  uint64_t overrunCount = 0;  // eligible cycles since the warm-up
 
   std::atomic<uint64_t> cycles{0};
+  std::atomic<uint64_t> overruns{0};
   std::atomic<uint64_t> invalidCycles{0};
   std::atomic<uint64_t> pulsesStarted{0};
   std::atomic<uint64_t> pulsesLate{0};
@@ -218,6 +229,20 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp* inNow, const AudioBufferLis
     }
   }
 
+  // The overrun experiment, after the normal work: on every n-th valid cycle with a valid inNow after the warm-up, spin until
+  // inNow + (1 + p/100) x the period (capped at entry + that, see overrunDeadline). mach_absolute_time reads the commpage:
+  // no syscall, no lock.
+  if (s->overrunEvery != 0 && nowValid) {
+    const uint64_t from = gOverrunFrom.load(std::memory_order_acquire);
+    if (from != 0 && entry >= from && spike::isOverrunCycle(++s->overrunCount, s->overrunEvery)) {
+      const uint64_t deadline = spike::overrunDeadline(inNow->mHostTime, entry, s->overrunSpinTicks);
+      while (mach_absolute_time() < deadline) {
+      }
+      rec.flags |= 8u;
+      s->overruns.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
   s->ring.push(rec);
   s->cycles.fetch_add(1, std::memory_order_relaxed);
   return noErr;
@@ -234,12 +259,18 @@ struct Options {
   double periodMs = 250.0;
   bool help = false;
   bool noPulses = false;
+  double overrunPct = -1.0;  // < 0: off
+  long overrunEvery = 400;
 };
+
+constexpr double kOverrunMaxPct = 300.0;
+constexpr double kOverrunWarmupS = 5.0;
 
 void usage(FILE* f) {
   std::fprintf(f,
                "usage: timing_spike --a NAME|UID --a-out N --b NAME|UID --b-out N --rate HZ --buffer-a FRAMES\n"
                "                    --buffer-b FRAMES --log PATH [--seconds S] [--period-ms P] [--no-pulses]\n"
+               "                    [--overrun-pct P [--overrun-every N]]\n"
                "\n"
                "Plays a 1 ms full-scale pulse every P ms (default 250) on output channel N of each of two devices, each\n"
                "placed from that device's own output timestamps, and writes a per-cycle CSV log. Runs S seconds (default 60)\n"
@@ -252,6 +283,11 @@ void usage(FILE* f) {
                "  --log PATH          CSV log; refused when the file exists\n"
                "  --no-pulses         write zeros only (nothing scheduled, --period-ms ignored); the log still has every cycle's\n"
                "                      output stamps, inNow and the IOProc's own entry time (for analyse.py timeline)\n"
+               "  --overrun-pct P     with --no-pulses only: device A's IOProc busy-waits, on every N-th cycle after a 5 s\n"
+               "                      warm-up, until that cycle's inNow + (1 + P/100) x the buffer period (0 < P <= 300);\n"
+               "                      the log's last column `overrun` marks those cycles (for analyse.py overrun). --b,\n"
+               "                      --b-out and --buffer-b may then be left out (device A only)\n"
+               "  --overrun-every N   the N of --overrun-pct (default 400, at least 4)\n"
                "\n"
                "It changes the devices' nominal rate and buffer size and restores nothing; it prints what it changed.\n"
                "Quit Live and every other audio app first. See scripts/timing_spike/README.md.\n"
@@ -277,7 +313,7 @@ bool parseInteger(const char* s, long& out) {
 // Returns an error text, "" on success. Touches no CoreAudio.
 std::string parseArgs(int argc, char** argv, Options& o) {
   bool haveA = false, haveB = false, haveAOut = false, haveBOut = false, haveRate = false, haveBufA = false,
-       haveBufB = false, haveLog = false;
+       haveBufB = false, haveLog = false, haveEvery = false;
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     if (k == "--help" || k == "-h") {
@@ -295,7 +331,8 @@ std::string parseArgs(int argc, char** argv, Options& o) {
     };
     const char* v = nullptr;
     if (k == "--a" || k == "--b" || k == "--log" || k == "--a-out" || k == "--b-out" || k == "--rate" ||
-        k == "--buffer-a" || k == "--buffer-b" || k == "--seconds" || k == "--period-ms") {
+        k == "--buffer-a" || k == "--buffer-b" || k == "--seconds" || k == "--period-ms" || k == "--overrun-pct" ||
+        k == "--overrun-every") {
       if (!value(v)) return k + " needs a value";
     } else {
       return "unknown option " + k;
@@ -310,10 +347,22 @@ std::string parseArgs(int argc, char** argv, Options& o) {
     else if (k == "--rate") { if (!parseNumber(v, o.rate) || o.rate < 8000.0 || o.rate > 768000.0) return "--rate must be 8000..768000"; haveRate = true; }
     else if (k == "--seconds") { if (!parseNumber(v, o.seconds) || o.seconds <= 0.0) return "--seconds must be > 0"; }
     else if (k == "--period-ms") { if (!parseNumber(v, o.periodMs) || o.periodMs < 5.0) return "--period-ms must be >= 5"; }
+    else if (k == "--overrun-pct") { if (!parseNumber(v, o.overrunPct) || o.overrunPct <= 0.0 || o.overrunPct > kOverrunMaxPct) return "--overrun-pct must be > 0 and <= 300"; }
+    else if (k == "--overrun-every") { if (!parseInteger(v, o.overrunEvery) || o.overrunEvery < 4) return "--overrun-every must be an integer >= 4"; haveEvery = true; }
   }
+  const bool overrun = o.overrunPct > 0.0;
+  if (haveEvery && !overrun) return "--overrun-every needs --overrun-pct";
+  if (overrun && !o.noPulses) return "--overrun-pct needs --no-pulses";
   if (!haveA) return "--a is required";
   if (!haveAOut) return "--a-out is required";
-  if (!haveB) return "--b is required";
+  // Device A alone is allowed for the overrun experiment only; then --b-out and --buffer-b go with --b.
+  if (!haveB && !(overrun && !haveBOut && !haveBufB)) return overrun ? "--b-out and --buffer-b need --b" : "--b is required";
+  if (!haveB) {
+    if (!haveRate) return "--rate is required";
+    if (!haveBufA) return "--buffer-a is required";
+    if (!haveLog) return "--log is required";
+    return "";
+  }
   if (!haveBOut) return "--b-out is required";
   if (!haveRate) return "--rate is required";
   if (!haveBufA) return "--buffer-a is required";
@@ -562,9 +611,10 @@ uint64_t drain(Side& s, uint64_t& rows) {
   Record r;
   uint64_t n = 0;
   while (s.ring.pop(r)) {
-    std::fprintf(gLog, "%c,%llu,%u,%.17g,%llu,%.17g,%u,%u,%d,%lld,%d,%u,%u,%u,%llu,%llu\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
+    std::fprintf(gLog, "%c,%llu,%u,%.17g,%llu,%.17g,%u,%u,%d,%lld,%d,%u,%u,%u,%llu,%llu,%u\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
                  (unsigned long long)r.hostTime, r.rateScalar, (r.flags >> 1) & 1u, r.frames, r.startedK, (long long)r.startedFrame, r.activeK,
-                 r.written, r.late, (r.flags >> 2) & 1u, (unsigned long long)r.nowHostTime, (unsigned long long)r.entryHostTime);
+                 r.written, r.late, (r.flags >> 2) & 1u, (unsigned long long)r.nowHostTime, (unsigned long long)r.entryHostTime,
+                 (r.flags >> 3) & 1u);
     ++rows;
     ++n;
   }
@@ -572,7 +622,7 @@ uint64_t drain(Side& s, uint64_t& rows) {
 }
 
 void drainBoth(uint64_t rows[2]) {
-  for (int i = 0; i < 2; ++i) drain(gSide[i], rows[i]);
+  for (int i = 0; i < gSides; ++i) drain(gSide[i], rows[i]);
 }
 
 void stopAll() {
@@ -606,12 +656,16 @@ int run(int argc, char** argv) {
 
   // From here on CoreAudio is touched.
   const std::vector<DevInfo> devices = allDevices();
+  gSides = o.b.empty() ? 1 : 2;
+  const int n = gSides;
   DevInfo da{}, db{};
   std::string e = resolveDevice(o.a, devices, da);
   if (!e.empty()) return fail("--a: " + e);
-  e = resolveDevice(o.b, devices, db);
-  if (!e.empty()) return fail("--b: " + e);
-  if (da.id == db.id) return fail("--a and --b are the same device; the spike compares two devices' timelines");
+  if (n == 2) {
+    e = resolveDevice(o.b, devices, db);
+    if (!e.empty()) return fail("--b: " + e);
+    if (da.id == db.id) return fail("--a and --b are the same device; the spike compares two devices' timelines");
+  }
 
   const DevInfo* devs[2] = {&da, &db};
   const long outs[2] = {o.aOut, o.bOut};
@@ -624,17 +678,25 @@ int run(int argc, char** argv) {
     if (periodFrames <= double(bufs[i]) + std::ceil(o.rate * 1e-3) + 1.0) return fail("--period-ms is shorter than one buffer plus the pulse; raise it");
   }
 
-  std::printf("opening A '%s' (uid %s) out %ld, B '%s' (uid %s) out %ld\n", da.name.c_str(), da.uid.c_str(), o.aOut, db.name.c_str(), db.uid.c_str(), o.bOut);
-  for (int i = 0; i < 2; ++i) {
+  if (n == 2) {
+    std::printf("opening A '%s' (uid %s) out %ld, B '%s' (uid %s) out %ld\n", da.name.c_str(), da.uid.c_str(), o.aOut, db.name.c_str(), db.uid.c_str(), o.bOut);
+  } else {
+    std::printf("opening A '%s' (uid %s) out %ld; no B (device A only)\n", da.name.c_str(), da.uid.c_str(), o.aOut);
+  }
+  for (int i = 0; i < n; ++i) {
     e = configure(i == 0 ? "A" : "B", *devs[i], o.rate, uint32_t(bufs[i]));
     if (!e.empty()) return fail(e + "; refusing to run (nothing is restored)");
   }
   std::printf("rate and buffer stay as set; nothing is restored\n");
   if (o.noPulses) std::printf("--no-pulses: every buffer is zeros; --period-ms is ignored\n");
+  if (o.overrunPct > 0.0) {
+    std::printf("--overrun-pct %g: A's IOProc spins to inNow + %g x the period on every %ld-th cycle after a %g s warm-up\n", o.overrunPct,
+                1.0 + o.overrunPct / 100.0, o.overrunEvery, kOverrunWarmupS);
+  }
 
   // The rate change can change channel availability, streams and formats: read and validate the layout only now.
   Layout layouts[2];
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < n; ++i) {
     e = inspectLayout(devs[i]->id, uint32_t(outs[i]), layouts[i]);
     if (!e.empty()) return fail(std::string(1, i == 0 ? 'A' : 'B') + " '" + devs[i]->name + "': " + e + " (after setting the rate)");
   }
@@ -645,7 +707,7 @@ int run(int argc, char** argv) {
   const double ticksPerSecond = AudioGetHostClockFrequency();
   const uint64_t periodTicks = uint64_t(std::llround(o.periodMs * 1e-3 * ticksPerSecond));
   const uint32_t pulseFrames = uint32_t(std::max<long>(1, std::lround(o.rate * 1e-3)));
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < n; ++i) {
     Side& s = gSide[i];
     s.label = i == 0 ? 'A' : 'B';
     s.device = devs[i]->id;
@@ -655,6 +717,10 @@ int run(int argc, char** argv) {
     s.noPulses = o.noPulses;
     s.periodTicks = periodTicks;
     s.ticksPerSecond = ticksPerSecond;
+  }
+  if (o.overrunPct > 0.0) {
+    gSide[0].overrunEvery = uint64_t(o.overrunEvery);
+    gSide[0].overrunSpinTicks = spike::overrunSpinTicks(o.overrunPct, double(bufs[0]), o.rate, ticksPerSecond);
   }
 
   struct sigaction sa;
@@ -666,12 +732,12 @@ int run(int argc, char** argv) {
 
   uint64_t rows[2] = {0, 0};
   int code = 0;
-  for (int i = 0; i < 2 && code == 0; ++i) {
+  for (int i = 0; i < n && code == 0; ++i) {
     const OSStatus st = AudioDeviceCreateIOProcID(gSide[i].device, ioProc, &gSide[i], &gSide[i].procID);
     if (st != noErr) { code = fail(std::string("cannot create the IOProc on ") + gSide[i].label + " (" + std::to_string(st) + ")"); break; }
     gSide[i].procCreated = true;
   }
-  for (int i = 0; i < 2 && code == 0; ++i) {
+  for (int i = 0; i < n && code == 0; ++i) {
     const OSStatus st = AudioDeviceStart(gSide[i].device, gSide[i].procID);
     if (st != noErr) { code = fail(std::string("cannot start ") + gSide[i].label + " (" + std::to_string(st) + ")"); break; }
     gSide[i].started = true;
@@ -679,18 +745,19 @@ int run(int argc, char** argv) {
 
   // Both must be running before T_0 is chosen.
   if (code == 0) {
-    for (int i = 0; i < 100 && gStop == 0 && (gSide[0].cycles.load() == 0 || gSide[1].cycles.load() == 0); ++i) usleep(50000);
-    if (gSide[0].cycles.load() == 0 || gSide[1].cycles.load() == 0) {
+    auto waiting = [&] { return gSide[0].cycles.load() == 0 || (n == 2 && gSide[1].cycles.load() == 0); };
+    for (int i = 0; i < 100 && gStop == 0 && waiting(); ++i) usleep(50000);
+    if (waiting()) {
       code = gStop != 0 ? 130 : fail("a device did not deliver a cycle within 5 s");
     }
   }
-  if (code == 0 && !(settingsHold(*devs[0], o.rate, uint32_t(bufs[0])) && settingsHold(*devs[1], o.rate, uint32_t(bufs[1])))) {
+  if (code == 0 && !(settingsHold(*devs[0], o.rate, uint32_t(bufs[0])) && (n == 1 || settingsHold(*devs[1], o.rate, uint32_t(bufs[1]))))) {
     code = fail("a device's rate or buffer changed after the start (another app?); refusing to run");
   }
 
   // After the start nothing the callback assumes may have changed: layout, streams and format, rate, buffer.
   Facts facts[2];
-  for (int i = 0; i < 2 && code == 0; ++i) {
+  for (int i = 0; i < n && code == 0; ++i) {
     Layout now;
     e = inspectLayout(devs[i]->id, uint32_t(outs[i]), now);
     if (!e.empty()) code = fail(std::string(1, gSide[i].label) + ": after the start, " + e);
@@ -704,7 +771,13 @@ int run(int argc, char** argv) {
   uint64_t endHost = 0;
   bool ranFull = false;  // the run lasted --seconds (not Ctrl-C, not an error)
   if (code == 0) {
-    for (int i = 0; i < 2; ++i) {
+    if (o.overrunPct > 0.0) {
+      logFact('A', "overrun_pct", num17(o.overrunPct));
+      logFact('A', "overrun_every", std::to_string(o.overrunEvery));
+      logFact('A', "overrun_warmup_s", num17(kOverrunWarmupS));
+      logFact('A', "overrun_spin_ticks", std::to_string(gSide[0].overrunSpinTicks));
+    }
+    for (int i = 0; i < n; ++i) {
       const Facts& f = facts[i];
       logFacts(gSide[i].label, f, outs[i]);
       if (f.hasSafety) {
@@ -725,7 +798,7 @@ int run(int argc, char** argv) {
                    num17(o.rate).c_str(), num17(o.seconds).c_str());
     }
     std::fprintf(gLog, "device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late,"
-                       "now_valid,now_host_time,entry_host_time\n");
+                       "now_valid,now_host_time,entry_host_time,overrun\n");
     if (o.noPulses) {
       std::printf("--no-pulses: zeros only; running %g s (Ctrl-C stops early)\n", o.seconds);
     } else {
@@ -733,14 +806,18 @@ int run(int argc, char** argv) {
       std::printf("T0 in 1 s; running %g s (Ctrl-C stops early)\n", o.seconds);
     }
 
+    // The overrun experiment's warm-up: 5 s after the run's start instant.
+    if (o.overrunPct > 0.0) gOverrunFrom.store(t0 + uint64_t(kOverrunWarmupS * ticksPerSecond), std::memory_order_release);
+
     uint64_t lastReport = AudioGetCurrentHostTime();
     while (gStop == 0 && AudioGetCurrentHostTime() < endHost) {
       drainBoth(rows);
       usleep(10000);
       if (AudioGetCurrentHostTime() - lastReport > uint64_t(5.0 * ticksPerSecond)) {
         lastReport = AudioGetCurrentHostTime();
-        std::printf("  pulses A %llu B %llu, cycles A %llu B %llu\n", (unsigned long long)gSide[0].pulsesStarted.load(), (unsigned long long)gSide[1].pulsesStarted.load(),
-                    (unsigned long long)gSide[0].cycles.load(), (unsigned long long)gSide[1].cycles.load());
+        std::printf("  pulses A %llu B %llu, cycles A %llu B %llu, overruns A %llu\n", (unsigned long long)gSide[0].pulsesStarted.load(),
+                    (unsigned long long)gSide[1].pulsesStarted.load(), (unsigned long long)gSide[0].cycles.load(),
+                    (unsigned long long)gSide[1].cycles.load(), (unsigned long long)gSide[0].overruns.load());
         std::fflush(stdout);
       }
     }
@@ -753,7 +830,7 @@ int run(int argc, char** argv) {
   drainBoth(rows);
   if (gLog != nullptr) {
     // The completion summary analyse.py requires: the IOProc's own counters against the rows written.
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < n; ++i) {
       const Side& s = gSide[i];
       std::fprintf(gLog, "# summary,%c,cycles,%llu\n# summary,%c,rows,%llu\n# summary,%c,dropped,%llu\n# summary,%c,invalid_cycles,%llu\n"
                          "# summary,%c,pulses_started,%llu\n# summary,%c,pulses_late,%llu\n# summary,%c,pulses_straddled,%llu\n",
@@ -761,21 +838,23 @@ int run(int argc, char** argv) {
                    s.label, (unsigned long long)s.invalidCycles.load(), s.label, (unsigned long long)s.pulsesStarted.load(), s.label,
                    (unsigned long long)s.pulsesLate.load(), s.label, (unsigned long long)s.pulsesStraddled.load());
     }
+    if (o.overrunPct > 0.0) std::fprintf(gLog, "# summary,A,overruns,%llu\n", (unsigned long long)gSide[0].overruns.load());
     std::fprintf(gLog, "# summary,complete,1\n");
     // The footer analyse.py timeline requires: records written and dropped per device, complete only after --seconds.
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < n; ++i) {
       std::fprintf(gLog, "# end,%c,records,%llu,dropped,%llu\n", gSide[i].label, (unsigned long long)rows[i], (unsigned long long)gSide[i].ring.dropped.load());
     }
     std::fprintf(gLog, "# end,complete,%d\n", ranFull && code == 0 ? 1 : 0);
     if (std::fclose(gLog) != 0) std::fprintf(stderr, "timing_spike: closing the log failed: %s\n", std::strerror(errno));
     gLog = nullptr;
   }
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < n; ++i) {
     const Side& s = gSide[i];
     std::printf("%c: %llu cycles (%llu invalid), %llu pulses started (%llu late, %llu straddled), %llu records dropped\n", s.label,
                 (unsigned long long)s.cycles.load(), (unsigned long long)s.invalidCycles.load(), (unsigned long long)s.pulsesStarted.load(),
                 (unsigned long long)s.pulsesLate.load(), (unsigned long long)s.pulsesStraddled.load(), (unsigned long long)s.ring.dropped.load());
   }
+  if (o.overrunPct > 0.0) std::printf("A: %llu overrun cycles\n", (unsigned long long)gSide[0].overruns.load());
   std::printf("log: %s. Rate and buffer remain as set.\n", o.log.c_str());
   return code;
 }

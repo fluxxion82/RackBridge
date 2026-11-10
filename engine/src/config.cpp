@@ -394,30 +394,43 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
   }
   auto mods = j.find("modules");
   if (mods == j.end() || !mods->is_array()) { error = "\"modules\" is not an array"; return false; }
+  struct Defaults { bool pair, dataChannels; };   // which ES-5 keys the entry left out (applied once the hosts are known)
+  std::vector<Defaults> given;
   for (size_t i = 0; i < mods->size(); ++i) {
     const json& o = (*mods)[i];
     const std::string where = "modules[" + std::to_string(i) + "]";
     if (!o.is_object()) { error = where + " is not an object"; return false; }
     StudioModule m;
     std::string type, link, range;
-    if (!readStrictString(o, "id", m.id, error, where) || !readStrictString(o, "type", type, error, where) ||
-        !readStrictString(o, "label", m.label, error, where))
+    if (!readStrictString(o, "id", m.id, error, where) || !readStrictString(o, "type", type, error, where))
       return false;
     const std::optional<ModuleType> t = moduleTypeFromId(type);
     if (!t) { error = where + ": unknown type '" + type + "'"; return false; }
     m.type = *t;
-    if (m.label.empty()) m.label = moduleTypeInfo(m.type).displayName;
-    if (!readStrictString(o, "device", m.device, error, where) || !readStrictString(o, "host", m.host, error, where) ||
-        !readStrictString(o, "link", link, error, where) || !readStrictString(o, "range", range, error, where) ||
-        !readInts(o, "outs", m.outs, error, where) || !readInts(o, "ins", m.ins, error, where) ||
-        !readInts(o, "dataChannels", m.dataChannels, error, where) || !readStrictInt(o, "pair", 0, 4, m.pair, error, where) ||
-        !readStrictInt(o, "header", 0, 6, m.header, error, where))
+    // Review fix (Codex A2): a default only for a key that is absent; an explicit "" is kept for studioError to refuse.
+    m.label = moduleTypeInfo(m.type).displayName;
+    if (!readStrictString(o, "label", m.label, error, where) || !readStrictString(o, "device", m.device, error, where) ||
+        !readStrictString(o, "host", m.host, error, where) || !readStrictString(o, "link", link, error, where) ||
+        !readStrictString(o, "range", range, error, where) || !readInts(o, "outs", m.outs, error, where) ||
+        !readInts(o, "ins", m.ins, error, where) || !readInts(o, "dataChannels", m.dataChannels, error, where) ||
+        !readStrictInt(o, "pair", 0, 4, m.pair, error, where) || !readStrictInt(o, "header", 0, 6, m.header, error, where))
       return false;
-    if (!link.empty()) {
+    // Review fix (Codex A4): a key only some types take is refused by its presence on any other type (default-valued
+    // or null included), since the typed studio cannot tell it from an absent one and the next save would drop it.
+    const auto only = [&](const char* key, bool allowed, const char* whose) {
+      if (allowed || !o.contains(key)) return true;
+      error = where + ": \"" + key + "\" is " + whose + " only";
+      return false;
+    };
+    if (!only("link", m.type == ModuleType::Es8, "an ES-8's") || !only("range", m.type == ModuleType::Esx8Cv, "an ESX-8CV's") ||
+        !only("es7", m.type == ModuleType::Es6, "an ES-6's") || !only("outVolts", m.type == ModuleType::Generic, "an interface's") ||
+        !only("inVolts", m.type == ModuleType::Generic, "an interface's") || !only("inDc", m.type == ModuleType::Generic, "an interface's"))
+      return false;
+    if (o.contains("link")) {
       if (link != "usb" && link != "adat") { error = where + ": \"link\" must be \"usb\" or \"adat\""; return false; }
       m.link = link == "adat" ? Es8Link::Adat : Es8Link::Usb;
     }
-    if (!range.empty()) {
+    if (o.contains("range")) {
       if (range != "calibrated" && range != "wide") { error = where + ": \"range\" must be \"calibrated\" or \"wide\""; return false; }
       m.range = range == "wide" ? CvRange::Wide : CvRange::Calibrated;
     }
@@ -432,6 +445,17 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
       m.inDc = dc->get<bool>();
     }
     s.modules.push_back(m);
+    given.push_back(Defaults{o.contains("pair"), o.contains("dataChannels")});
+  }
+  // Review fix (Opus Phase A #2): design §4.2's ES-5 defaults for a key left out: pair 4 on an ES-8 or ES-3, data
+  // channels [7, 8] on an ES-9. An explicit 0 or [] stays (studioError refuses it).
+  for (size_t i = 0; i < s.modules.size(); ++i) {
+    StudioModule& m = s.modules[i];
+    if (m.type != ModuleType::Es5) continue;
+    const StudioModule* h = findModule(s, m.host);
+    if (!h) continue;
+    if ((h->type == ModuleType::Es8 || h->type == ModuleType::Es3) && !given[i].pair && !given[i].dataChannels) m.pair = kDefaultEs5Pair;
+    if (h->type == ModuleType::Es9 && !given[i].dataChannels && !given[i].pair) m.dataChannels.assign(kDefaultEs9Es5Channels.begin(), kDefaultEs9Es5Channels.end());
   }
   // Live's device: default the device of module es8, else the first device (design §4.1).
   if (auto lv = j.find("liveDevice"); lv != j.end()) {
@@ -449,6 +473,21 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
   readInt(j, "nextDeviceId", 1, kDeviceIdsExhausted, s.nextDeviceId);
   s.nextDeviceId = deviceIdMark(s);
   return true;
+}
+
+// An integer "version" above readVersion's cap (1000): a newer file, so "version 3 or more" (Decision 4).
+bool versionAboveCap(const json& j) {
+  auto it = j.find("version");
+  if (it == j.end() || !it->is_number_integer()) return false;
+  return it->is_number_unsigned() ? it->get<std::uint64_t>() > 1000 : it->get<std::int64_t>() > 1000;
+}
+
+// Review fix (Codex A1): the studio keys of a refused file, as written.
+std::string studioKeysJson(const json& j) {
+  json o = json::object();
+  for (const char* key : {"devices", "nextDeviceId", "modules", "liveDevice"})
+    if (auto it = j.find(key); it != j.end()) o[key] = *it;
+  return dumpSafe(o);
 }
 
 void readOutputTrims(const json& j, OutputTrims& out) {
@@ -489,6 +528,7 @@ StudioConfig withMigratedStudio(StudioConfig c) {
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
   c.origin = StudioOrigin::Migrated;
   c.studioRefused.clear();
+  c.studioJson.clear();
   return c;
 }
 
@@ -498,6 +538,17 @@ void syncMigratedStudio(StudioConfig& c) {
   c.studio = migratedStudio(c.legacyKeys());
   if (before.name == c.deviceName && !c.studio.devices.empty()) c.studio.devices.front().uid = before.uid;   // a UID the bridge found stays
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
+}
+
+std::string studioStartError(const StudioConfig& c, const DeviceFacts& device) {
+  DeviceFacts f = device;
+  if (c.origin != StudioOrigin::Explicit) f.inputs = uint32_t(kMaxDeviceChannel);   // v0.1 never checked the inputs
+  return studioError(c.studio, {f});
+}
+
+std::string studioEditRefusal(const StudioConfig& c) {
+  if (!c.studioJson.empty()) return c.studioRefused;
+  return c.origin == StudioOrigin::Explicit ? studioError(c.studio) : std::string();
 }
 
 namespace {
@@ -511,6 +562,8 @@ void setStudioDeviceName(StudioConfig& c, const std::string& name) {
   if (c.origin != StudioOrigin::Explicit) {
     c.deviceName = name;
     syncMigratedStudio(c);
+    // Picking a device is a relink in both branches (review fix Opus Tasks 7-9 #4): the name rule finds it again.
+    if (!c.studio.devices.empty()) c.studio.devices.front().uid.clear();
     return;
   }
   const std::string id = defaultInstanceDevice(c.studio);
@@ -616,12 +669,22 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
     // M7 (design §5.2): the studio. A file of version 3 or later with "modules" is explicit; without, it is synthesised
     // from the v2 keys (a version 3 or later without "modules" too: an older build rewrote it; no special recovery).
     readDeviceTrims(j, c.deviceTrimMs);
-    if (fv >= 3 && j.contains("modules")) {
+    if (j.contains("modules")) {
+      // Decision 4: "modules" in a file of version 3 or more (an integer above the reader's cap counts) is explicit.
+      // Review fix (Opus Phase A #1): under any other version it is refused, never migrated over (the next save would
+      // replace the studio with the v2 defaults').
       c.origin = StudioOrigin::Explicit;
+      c.version = std::max(c.version, 3);
       readOutputTrims(j, c.outputTrims);
       std::string why;
-      if (!readStudio(j, c.studio, why)) c.studioRefused = why;
-      else c.studioRefused = studioError(c.studio);
+      const bool read = readStudio(j, c.studio, why);
+      if (fv < 3 && !versionAboveCap(j)) why = "\"modules\" needs \"version\" 3 or later";
+      if (!why.empty()) {
+        c.studioRefused = why;
+        c.studioJson = studioKeysJson(j);
+      } else if (read) {
+        c.studioRefused = studioError(c.studio);
+      }
       // The v2 view follows the studio (the M1-M6 code reads it until phase B); a refused studio keeps the defaults.
       if (c.studioRefused.empty()) setLegacy(c, v2View(c.studio, c.outputTrims));
     } else {
@@ -949,7 +1012,7 @@ json envJson(const EnvSettings& e) {
   std::string module, word;
   int jack = 0;
   if (splitPortName(in, module, word, jack) && module == "es8" && jack >= 1 && jack <= kEs8Inputs) o["input"] = jack;
-  o["inputPort"] = in;
+  o["inputPort"] = in.empty() ? json(nullptr) : json(in);   // review fix (Opus Tasks 4-5 #2): no input is null, not es8.in1
   o["thresholdV"] = double(e.thresholdV);
   o["division"] = divisionBaseName(e.division.base);
   o["divisionKind"] = divisionKindName(e.division.kind);
@@ -1008,8 +1071,14 @@ ModSettings modFrom(const json& parent, ModSettings m) {
       e.input = uint8_t(input);
       e.inputPort = PortName::from("es8.in" + std::to_string(input));   // M7: a v2 state's number is es8.in<n>
       std::string port;
-      readString(o, "inputPort", port, false);
-      if (isInputPortName(port)) {
+      readString(o, "inputPort", port, true);
+      // Review fix (Opus Tasks 4-5 #2): "inputPort" null or "" (no input), or a name too long to keep, reads low
+      // (input 0) as it did when it was written, never as the default es8.in1.
+      const auto ip = o.find("inputPort");
+      if (ip != o.end() && (ip->is_null() || (ip->is_string() && (port.empty() || (isInputPortName(port) && PortName::from(port).empty()))))) {
+        e.input = 0;
+        e.inputPort = PortName{};
+      } else if (isInputPortName(port)) {
         e.inputPort = PortName::from(port);
         std::string module, word;
         int jack = 0;

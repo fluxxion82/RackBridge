@@ -230,7 +230,7 @@ TEST_CASE("config v3: a generic interface and an NTX-8CV: volts, the DC flag, st
   CHECK(parse(bad.dump()).studioRefused == "MOTU UltraLite: its outputs need volts at full scale from 1 to 20");
   bad = j;
   bad["modules"][0]["outVolts"] = 10;
-  CHECK(parse(bad.dump()).studioRefused == "ES-8: only an interface takes volts and a DC flag");
+  CHECK(parse(bad.dump()).studioRefused == "modules[0]: \"outVolts\" is an interface's only");   // by presence (review fix A4)
   // Input trims: a new trim must fit its port (its volts / 2 .. x 2, putInputTrim); a stored one is kept by (device UID,
   // port) within any input's bounds (kMinStoredGain..kMaxStoredGain), whatever the port's volts are now (Codex item 78).
   c = parse(j.dump());
@@ -460,4 +460,155 @@ TEST_CASE("config v3: device ids are never handed out twice in a file (review ro
   StudioConfig reloaded = parse(toJson(removed));
   CHECK(reloaded.studio.nextDeviceId == kDeviceIdsExhausted);
   CHECK(freeDeviceId(reloaded.studio) == "");
+}
+
+// ---- review fix batch A ---------------------------------------------------------------------------------------------
+
+TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Codex A1)") {
+  json j = json::parse(kTopologyA);
+  j["modules"][1]["type"] = "esx8md";   // the typed studio stops at modules[1]
+  StudioConfig c = parse(j.dump());
+  CHECK(c.studioRefused == "modules[1]: unknown type 'esx8md'");
+  REQUIRE_FALSE(c.studioJson.empty());
+  const json kept = json::parse(c.studioJson);
+  CHECK(kept["modules"].size() == 5);                       // the offending module and every one after it
+  CHECK(kept["modules"][1]["type"] == "esx8md");
+  CHECK(kept["liveDevice"]["name"] == "Clarett 8Pre");
+  CHECK(kept["devices"][0]["uid"] == "ES8-UID");
+  CHECK(json::parse(toJson(c)).value("version", 0) == 3);   // never written (save refuses it), but serialisable
+  // A studioError refusal: the typed studio is complete, nothing more to keep.
+  j = json::parse(kTopologyA);
+  j["modules"][1]["outs"][0] = 3;
+  c = parse(j.dump());
+  CHECK_FALSE(c.studioRefused.empty());
+  CHECK(c.studioJson.empty());
+}
+
+TEST_CASE("config v3 review fixes: explicit empty or misplaced keys refuse, absent ones take their defaults (Codex A2, A4)") {
+  const auto refusal = [](const char* key, json value, int module) {
+    json j = json::parse(kTopologyA);
+    j["modules"][module][key] = value;
+    return parse(j.dump()).studioRefused;
+  };
+  CHECK(refusal("label", "", 1) == "module es3: the label needs 1 to 24 characters");
+  CHECK(refusal("link", "", 0) == "modules[0]: \"link\" must be \"usb\" or \"adat\"");
+  CHECK(refusal("range", "", 4) == "modules[4]: \"range\" must be \"calibrated\" or \"wide\"");
+  CHECK(refusal("inDc", false, 0) == "modules[0]: \"inDc\" is an interface's only");
+  CHECK(refusal("outVolts", nullptr, 1) == "modules[1]: \"outVolts\" is an interface's only");
+  CHECK(refusal("inVolts", 10.0, 0) == "modules[0]: \"inVolts\" is an interface's only");
+  CHECK(refusal("link", "usb", 1) == "modules[1]: \"link\" is an ES-8's only");
+  CHECK(refusal("range", "calibrated", 3) == "modules[3]: \"range\" is an ESX-8CV's only");
+  CHECK(refusal("es7", false, 1) == "modules[1]: \"es7\" is an ES-6's only");
+  json j = json::parse(kTopologyA);
+  j["modules"][1].erase("label");
+  j["modules"][4].erase("range");
+  StudioConfig c = parse(j.dump());
+  CHECK(c.studioRefused == "");
+  CHECK(c.studio.modules[1].label == "ES-3");
+  CHECK(c.studio.modules[4].range == CvRange::Calibrated);
+}
+
+TEST_CASE("config v3 review fixes: an ES-5's pair and data channels default when left out (Opus Phase A #2)") {
+  json j = json::parse(kTopologyA);
+  j["modules"][2].erase("pair");
+  StudioConfig c = parse(j.dump());
+  CHECK(c.studioRefused == "");
+  CHECK(c.studio.modules[2].pair == 4);
+  j["modules"][2]["pair"] = 0;   // an explicit 0 stays a refusal
+  CHECK(parse(j.dump()).studioRefused == "ES-5: the pair must be 1 to 4");
+  json n = json::parse(R"({"version": 3,
+    "devices": [ { "id": "dev1", "uid": "ES9-UID", "name": "ES-9" } ],
+    "modules": [ { "id": "es9", "type": "es9", "label": "ES-9", "device": "dev1", "outs": [9,10,11,12,13,14,15,16],
+                   "ins": [1,2,3,4,5,6,7,8,9,10,11,12,13,14] },
+                 { "id": "es5", "type": "es5", "label": "ES-5", "host": "es9" } ] })");
+  c = parse(n.dump());
+  CHECK(c.studioRefused == "");
+  CHECK(c.studio.modules[1].dataChannels == std::vector<int>{7, 8});
+  CHECK(c.studio.modules[1].pair == 0);
+}
+
+TEST_CASE("config v3 review fixes: \"modules\" under a version below 3 is refused, above the cap it is explicit (Opus Phase A #1)") {
+  json j = json::parse(kTopologyA);
+  for (json v : {json(nullptr), json(2), json(3.0), json("3")}) {
+    if (v.is_null()) j.erase("version");
+    else j["version"] = v;
+    const StudioConfig c = parse(j.dump());
+    CHECK(c.origin == StudioOrigin::Explicit);
+    CHECK(c.studioRefused == "\"modules\" needs \"version\" 3 or later");
+    CHECK_FALSE(c.studioJson.empty());
+  }
+  j["version"] = 1001;
+  const StudioConfig c = parse(j.dump());
+  CHECK(c.origin == StudioOrigin::Explicit);
+  CHECK(c.studioRefused == "");
+  CHECK(c.studio.modules.size() == 5);
+}
+
+TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Task 6 #1, Tasks 7-9 #1)") {
+  // v0.1 started on a device with fewer inputs than es8InDeviceChannels name: so does a migrated studio.
+  StudioConfig m;   // the v2 defaults: Clarett, outs 11-18, ins 13-16, the ES-5 on
+  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 20, 14, 0.0}) == "");
+  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 20, 0, 0.0}) == "");
+  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 16, 0, 0.0}) ==
+        "ES-8 out 7 is mapped to device output 17, but the device has 16 outputs");   // outputs as v0.1 checked them
+  // An explicit studio keeps the strict rule.
+  StudioConfig x = parse(kTopologyA);
+  CHECK(studioStartError(x, DeviceFacts{"dev1", "ES8-UID", 16, 12, 0.0}) == "");
+  CHECK(studioStartError(x, DeviceFacts{"dev1", "ES8-UID", 16, 2, 0.0}) == "ES-8 in 3 is mapped to device input 3, but the device has 2 inputs");
+  // Edits: an explicit studio's refusal is recomputed; a refusal the reader made otherwise stays; a migrated never.
+  json j = json::parse(kTopologyA);
+  j["modules"][0]["outs"][6] = 0;   // es8 out 7 unmapped
+  j["modules"].erase(j["modules"].begin() + 2, j["modules"].end());   // no ES-5, no expanders
+  StudioConfig e = parse(j.dump());
+  REQUIRE(e.studioRefused == "");
+  setStudioEs5(e, true);
+  CHECK(studioEditRefusal(e) == "ES-5: its data output (ES-8 out 7) is not mapped");
+  setStudioEs5(e, false);
+  CHECK(studioEditRefusal(e) == "");
+  j = json::parse(kTopologyA);
+  j["modules"][1]["type"] = "esx8md";
+  StudioConfig r = parse(j.dump());
+  setStudioEs5(r, false);
+  CHECK(studioEditRefusal(r) == "modules[1]: unknown type 'esx8md'");
+  StudioConfig dup;
+  dup.es8OutDeviceChannels = {{11, 11, 13, 14, 15, 16, 17, 18}};
+  syncMigratedStudio(dup);
+  CHECK_FALSE(studioError(dup.studio).empty());
+  CHECK(studioEditRefusal(dup) == "");
+}
+
+TEST_CASE("config v3 review fixes: picking the device again relinks a migrated studio too (Opus Tasks 7-9 #4)") {
+  StudioConfig u;
+  u.deviceName = "ES-8";
+  syncMigratedStudio(u);
+  u.studio.devices[0].uid = "OLD-UID";
+  setStudioDeviceName(u, "ES-8");
+  CHECK(u.studio.devices[0].uid == "");
+  StudioConfig x = parse(kTopologyA);
+  setStudioDeviceName(x, "ES-8");
+  CHECK(x.studio.devices[0].uid == "");
+}
+
+TEST_CASE("instance state v3 review fixes: an envelope without an input stays without one (Opus Tasks 4-5 #2)") {
+  InstanceState s;
+  s.role = Role::Cv;
+  s.cv.mod.env[0].trigger = EnvTrigger::Input;
+  s.cv.mod.env[0].input = 0;
+  s.cv.mod.env[0].inputPort = PortName{};
+  const json j = json::parse(toJson(s));
+  CHECK(j["cv"]["mod"]["env"][0]["inputPort"].is_null());
+  std::string err;
+  const auto back = instanceStateFromJson(j.dump(), err);
+  REQUIRE(back.has_value());
+  CHECK(back->cv.mod.env[0].input == 0);
+  CHECK(envInputName(back->cv.mod.env[0]) == "");
+  json k = j;
+  k["cv"]["mod"]["env"][0]["inputPort"] = "abcdefghijklmnop.in3";   // a name too long to keep: reads low, not es8.in1
+  const auto longName = instanceStateFromJson(k.dump(), err);
+  REQUIRE(longName.has_value());
+  CHECK(longName->cv.mod.env[0].input == 0);
+  CHECK(envInputName(longName->cv.mod.env[0]) == "");
+  k["cv"]["mod"]["env"][0].erase("inputPort");
+  k["cv"]["mod"]["env"][0]["input"] = 2;   // an M6 state: the number
+  CHECK(envInputName(instanceStateFromJson(k.dump(), err)->cv.mod.env[0]) == "es8.in2");
 }

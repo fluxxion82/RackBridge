@@ -4,6 +4,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -79,6 +80,16 @@ StudioConfig ConfigStore::load() {
     // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
     // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
     if (auto c = studioConfigFromJson(text, error)) return *c;
+    // Review fix (Opus Phase A #6): a hand-edited v3 studio that no longer parses is refused and left as it is (design
+    // §5.2), not replaced by the defaults; M6's rename stays for any other broken file.
+    if (text.find("\"modules\"") != std::string::npos) {
+      StudioConfig r;
+      r.version = 3;
+      r.origin = StudioOrigin::Explicit;
+      r.studioRefused = "config.json does not parse: " + error;
+      r.studioJson = text;
+      return r;
+    }
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
     StudioConfig d;
     if (!ec) save(d);
@@ -110,7 +121,26 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
       }
   } catch (...) {
   }
+  // Review fix (Opus Phase A #7): the per-device corrections were keyed by the refused studio's device ids, which the
+  // draft hands out afresh (its dev1 is the migrated device, whatever the refused dev1 was): none carries over.
+  d.deviceTrimMs.clear();
   return withMigratedStudio(d);
+}
+
+bool ConfigStore::writeBackup(const std::string& text) const {
+  try {
+    const fs::path dest = dir_ / "config.v2.json";
+    const fs::path t = writeTemp(dest, text);
+    if (t.empty()) return false;
+    // Atomic and never replacing: the name is published only while nothing holds it; an existing backup (another save
+    // made it first) is success, and ours goes.
+    if (::renamex_np(t.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
+    const bool exists = errno == EEXIST;
+    ::unlink(t.c_str());
+    return exists;
+  } catch (...) {
+    return false;
+  }
 }
 
 bool ConfigStore::save(const StudioConfig& c) {
@@ -121,16 +151,13 @@ bool ConfigStore::save(const StudioConfig& c) {
     if (ec) return false;
     const fs::path file = dir_ / "config.json";
     const std::string text = toJson(c);
-    if (!fs::exists(dir_ / "config.v2.json", ec)) {
-      // M7: before the first v3 save over a v1/v2 file, keep that file once.
+    if (struct stat st; ::lstat((dir_ / "config.v2.json").c_str(), &st) != 0) {
+      // M7: before the first v3 save over a v1/v2 file, keep that file once. Review fixes (Codex A3, Opus Phase A #5):
+      // published without replacing (writeBackup), and a backup that is due and fails fails the save, so config.json
+      // stays the v1/v2 file and the next save tries again.
       std::string old, error;
       int fileVersion = 0;
-      if (readFile(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3)
-        if (const fs::path t = writeTemp(dir_ / "config.v2.json", old); !t.empty()) {
-          std::error_code e2;
-          fs::rename(t, dir_ / "config.v2.json", e2);
-          if (e2) fs::remove(t, e2);
-        }
+      if (readFile(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
     }
     const fs::path tmp = writeTemp(file, text);
     if (tmp.empty()) return false;

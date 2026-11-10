@@ -82,6 +82,13 @@ struct StudioConfig {
   Studio studio{migratedStudio(LegacyKeys{})};
   StudioOrigin origin{StudioOrigin::Migrated};
   std::string studioRefused;
+  // Review fix (Codex A1): the file's studio keys as written ("devices", "nextDeviceId", "modules", "liveDevice"; the whole
+  // text of a config.json that does not parse but names "modules"), kept when the reader refused the studio for a reason
+  // other than studioError() (a key it could not take into `studio`, "modules" under a version below 3): `studio` then
+  // holds what was read up to the fault, and this the rest, for the Hardware page's display and recovery. Such a refusal
+  // is never recomputed by an edit (studioEditRefusal, Bridge::setConfig); a refusal with this empty is studioError()'s
+  // over the complete `studio`, and an edit that makes the studio valid clears it. Never written.
+  std::string studioJson;
   OutputTrims outputTrims;                        // per level or Cv12 output by name; absent = 1 / 0 (v3 "outputTrims")
   std::map<std::string, double> deviceTrimMs;     // per studio device id, bounded like trimMs (v3 "deviceTrimMs", phase D)
   LegacyKeys legacyKeys() const;                  // the v2 fields above as LegacyKeys
@@ -238,6 +245,15 @@ void syncMigratedStudio(StudioConfig& c);
 // so the name rule finds the new one. The ES-5: one on es8 pair 4 added (id "es5", or the first free) or the ES-5 on
 // es8 removed with the expanders on its headers. An output trim by port name (bounded; the identity removes it).
 void setStudioDeviceName(StudioConfig& c, const std::string& name);
+// Review fixes (Opus Task 6 #1, Tasks 7-9 #1): studioError() of c's studio against the device it is about to start on.
+// A migrated studio is checked as v0.1 checked it: its inputs are not range-checked (an input past the device's count
+// is not delivered, M4's input decision says so; v0.1 started there), everything else as for any studio.
+std::string studioStartError(const StudioConfig& c, const DeviceFacts& device);
+// The refusal an edited config carries (Bridge::setConfig): a refusal the reader made for a reason other than
+// studioError() (studioJson kept) stays; an explicit studio's is studioError() of the edited studio, so an edit that
+// breaks it refuses it and one that mends it clears it; a migrated studio is never refused (it is v0.1's: its start
+// reports what is wrong, and nothing writes it while studioError() fails).
+std::string studioEditRefusal(const StudioConfig& c);
 void setStudioEs5(StudioConfig& c, bool on);
 void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.

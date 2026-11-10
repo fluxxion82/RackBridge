@@ -709,7 +709,7 @@ TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls
   REQUIRE(back);
   CHECK(back->cv.mod.lfo[0].rateHz == 1.f);
   CHECK(back->cv.mod.lfo[1].rateHz == 100.f);
-  CHECK(back->cv.mod.env[0].input == 1);
+  CHECK(back->cv.mod.env[0].input == 0);   // M7 review fix: no input (unresolved, reads low) stays so, never es8.in1
   CHECK(back->cv.mod.env[1].sustainPct == 100.f);
 }
 

@@ -301,3 +301,56 @@ TEST_CASE("M7 config store: a refused studio is never saved over; its draft is a
   CHECK(store.save(draft));
   std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("M7 config store review fixes: the backup is published without replacing, and a failed one fails the save (Codex A3, Opus Phase A #5)") {
+  const auto dir = fresh("rackbridge-test-config-backup");
+  ConfigStore store(dir);
+  CHECK(store.writeBackup("first"));
+  CHECK(slurp(dir / "config.v2.json") == "first");
+  CHECK(store.writeBackup("second"));                    // another save made it first: success, and that one stays
+  CHECK(slurp(dir / "config.v2.json") == "first");
+  CHECK(leftovers(dir) == std::vector<std::string>{"config.v2.json"});   // no temporary left behind
+  std::filesystem::remove(dir / "config.v2.json");
+  // A backup that is due and cannot be written: nothing is written, config.json stays the v2 file.
+  const char* v2 = R"({"version":2,"deviceName":"Clarett","trimMs":1.5})";
+  spit(dir / "config.json", v2);
+  StudioConfig c = store.load();
+  REQUIRE(::chmod(dir.c_str(), 0555) == 0);
+  CHECK_FALSE(store.writeBackup(v2));
+  CHECK_FALSE(store.save(c));
+  REQUIRE(::chmod(dir.c_str(), 0755) == 0);
+  CHECK(slurp(dir / "config.json") == v2);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refused and left as it is (Opus Phase A #6)") {
+  const auto dir = fresh("rackbridge-test-config-v3-broken");
+  const char* broken = R"({"version":3,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],, "modules":[]})";
+  spit(dir / "config.json", broken);
+  ConfigStore store(dir);
+  const StudioConfig c = store.load();
+  CHECK(c.studioRefused.rfind("config.json does not parse: ", 0) == 0);
+  CHECK(c.studioJson == broken);
+  CHECK(slurp(dir / "config.json") == broken);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.json.broken"));
+  CHECK_FALSE(store.save(c));
+  CHECK(studioEditRefusal(c) == c.studioRefused);   // no v0.1 edit clears it
+  // Any other broken file is still kept aside as M6 did.
+  spit(dir / "config.json", "{not json");
+  CHECK(store.load().studioRefused == "");
+  CHECK(std::filesystem::exists(dir / "config.json.broken"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store review fixes: the recovery draft carries no per-device correction (Opus Phase A #7)") {
+  const auto dir = fresh("rackbridge-test-config-draft-trims");
+  ConfigStore store(dir);
+  StudioConfig c = explicitStudio();
+  c.deviceTrimMs["dev1"] = 0.4;
+  c.studioRefused = "refused";
+  const StudioConfig draft = store.migratedDraft(c);
+  CHECK(draft.deviceTrimMs.empty());
+  CHECK(draft.studioJson.empty());
+  std::filesystem::remove_all(dir);
+}

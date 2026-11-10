@@ -1,0 +1,69 @@
+# Development
+
+Building, checking and testing RackBridge. For what the plug-in does, see the [README](../README.md); for the editor pages, see [editor.md](editor.md).
+
+## Build
+
+Build and install the VST3 (to `~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3`), ad-hoc signed:
+
+```bash
+xcodebuild -project RackBridge/projects/RackBridge-macOS.xcodeproj -scheme macOS-VST3 -configuration Debug \
+  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS= build
+```
+
+The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. Both formats accept MIDI (Live needs an event input bus on an instrument VST3, and an AU music device must) and ignore it; the VST3 wrapper therefore lists 130 MIDI CC parameters besides the plug-in's 13 own parameters. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
+
+```bash
+S="$(mktemp -d)"; mkdir -p "$S/config" "$S/lock" "$S/tmp"
+RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$S/config" RACKBRIDGE_LOCK_DIR="$S/lock" TMPDIR="$S/tmp" \
+  auval -v aumu ERJC Ster
+```
+
+Expect `AU VALIDATION SUCCEEDED` (the one warning, "Preset name is not retained in retrieved class data", comes from iPlug2's preset handling). If auval does not find a freshly built component, `killall -9 AudioComponentRegistrar` and retry.
+
+## Check
+
+```bash
+scripts/check.sh --all
+```
+
+runs the engine tests (plain and under UBSan, ASan, TSan), the Swift tests, the bridge tests (plain and under UBSan, ASan, TSan), the snapshot golden test, the plug-in builds and the VST3 smoke test; `scripts/check.sh --help` lists the single sections. Sections whose sources do not exist yet are reported as skipped. `--plugin` (part of `--all`) builds the schemes macOS-VST3, macOS-APP and macOS-AUv2, runs the VST3 smoke test and the `rb_hil` self-test (the hardware test host of [docs/testing/hil-rig.md](testing/hil-rig.md), no device), then `auval` on the installed AU with the environment above (section 5a: it fails on anything but `AU VALIDATION SUCCEEDED`, or when the bridge took the hardware lock, and is skipped only when `auval` is missing).
+
+The VST3 smoke test loads the built bundle without a host or UI, checks the parameters (13 own parameters plus the wrapper's 130 MIDI CC parameters, 143 in all), renders 200 blocks with a playing transport, switches to an offline render and back twice the way a host does (deactivate, `setupProcessing`, activate), expects silence throughout, round-trips the state and loads malformed, legacy and foreign states:
+
+```bash
+RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
+```
+
+### Environment variables
+
+The bridge reads the first three once, when the first instance in a process starts (the first `Bridge::shared()`):
+
+- `RACKBRIDGE_NO_DEVICE=1`: open and enumerate no audio hardware; once an instance asks for the hardware (after its first real-time block) the bridge reports the error "device disabled by RACKBRIDGE_NO_DEVICE" (before that it reads "stopped"), and the editor's device list is empty. The smoke test and `check.sh`'s auval step always set it (with `RACKBRIDGE_CONFIG_DIR`, `RACKBRIDGE_LOCK_DIR` and `TMPDIR` in a temporary directory).
+- `RACKBRIDGE_CONFIG_DIR=<dir>`: where `config.json` lives instead of `~/Library/Application Support/RackBridge` (a default file is written there at startup). Tests point it at a temporary directory.
+- `RACKBRIDGE_LOCK_DIR=<dir>`: **test only.** Where the process-wide hardware lock (`bridge.lock`) lives instead of `~/Library/Application Support/RackBridge`. Never set it outside tests: two bridges could then drive one device. The smoke test points it at a temporary directory so it never collides with a running Live.
+- Snapshot log: with `RACKBRIDGE_LOG=1` in the environment, or with a file `log-snapshots` in the config directory (`touch ~/Library/Application\ Support/RackBridge/log-snapshots`), every plug-in instance created afterwards (the switch is read in the constructor, not by instances already loaded) logs its status snapshot (JSON) once a second: with `NSLog`, and appended as `<time> <json>` to `~/Library/Logs/RackBridge/snapshots.log` (`tail -f` it; no rotation, about one line a second per instance, so delete the flag file when done). The flag file is the way for Live: `launchctl setenv RACKBRIDGE_LOG 1` never reached its plug-ins in Live 12.4.7.
+
+
+## Editor internals
+
+Its pure logic (snapshot decoding, the port table, status text, commands, and `EditorCore`: the busy state, label commits and no-op commands) lives in `RackBridge/UI/Core` and is unit-tested with `swift test` in `RackBridge/` (section 3 of `scripts/check.sh`); the views are built by the Xcode project only. The snapshot JSON comes from a pure function, `rackbridge::plugin::snapshotJson()` (`RackBridge/snapshot_json.h`), that `RackBridge::BuildSnapshot()` feeds. Its output for a running and a no-device instance is committed as fixtures in `RackBridge/tests/RackBridgeUICoreTests/Fixtures/`: the golden test (`RackBridge/tests/run_snapshot_golden.sh`, part of `check.sh --plugin`) fails when the function's output differs from them by a byte, and the Swift tests decode them and fail when the decoder reads a key the plug-in does not write, or the plug-in writes one the decoder does not read. After a deliberate schema change, rewrite them with `RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh` and update the Swift tests.
+
+## Testing
+
+`scripts/check.sh --all` is the automated part (see Check above): unit and sanitizer tests, the Swift tests, the snapshot golden test, the plug-in builds (VST3, APP, AU), the VST3 smoke test and `auval`, none of which touch audio hardware or run inside Live. What needs the rack, Live or the oscilloscope is verified by hand and recorded in:
+
+- [docs/testing/m1-hardware-checklist.md](testing/m1-hardware-checklist.md): `bridge_cli --clock` against the Clarett, ES-8 and ES-5 (counters, the hardware lock, the LEDs).
+- [docs/testing/m1-live-checklist.md](testing/m1-live-checklist.md): the plug-in inside Live 12 (loading, the editor, transport and clock on the LEDs, ownership, device loss, export, the AU and both formats in one set, set reload, the microphone-permission prompt).
+- [docs/testing/m1-trim-measurement.md](testing/m1-trim-measurement.md): the scope procedure and record table for the timing trim and the jitter.
+- [docs/testing/m2-live-checklist.md](testing/m2-live-checklist.md): the M2 plug-in inside Live 12 (the Voice and CV roles, several clocks, the Calibrate page and the output trim, gate timing, the AU).
+- [docs/testing/m2-output-trim.md](testing/m2-output-trim.md): the DMM procedure and record table for the per-output trim of the ES-8's eight outputs.
+- [docs/testing/m3-calibration-checklist.md](testing/m3-calibration-checklist.md): the M3 pitch calibrator inside Live 12 (the microphone prompt, Calibrate… and the panel, a run through ES-8 in 1 over ADAT and a Clarett line input, repeatability, a tuner and the scope's frequency counter over four octaves, the aborts, the Silent Way table retired).
+- [docs/testing/m3-rig-proposal.md](testing/m3-rig-proposal.md): a frequency-counter tuning case proposed for the rig (not implemented).
+- [docs/testing/m5-live-checklist.md](testing/m5-live-checklist.md): M5 inside Live 12 (the Modulators section, free and synced LFOs against Live's metronome, locate and loop jumps, resets, each envelope trigger, the Aux port's claims, set reload, bypass, export and freeze, the AU, the editor sizes); the rig's modulator cases run with `scripts/hil/run.py --case mod`.
+- [docs/testing/m4-live-checklist.md](testing/m4-live-checklist.md): M4 inside Live 12 (the inputs and the microphone prompt, the loopback input trim, RackBridge Input against the DMM, the three recipes, routes and their fades, the Mixer, set reload, bypass and export, the AU, the editor sizes); the rig's loopback cases run with `scripts/hil/run.py --case loopback --loopback [--ch2]`.
+- [docs/testing/hil-rig.md](testing/hil-rig.md): the hardware test rig: `rb_hil` and `scripts/hil/run.py` drive the installed VST3 without Live and read the ES-8 outputs on the scope, with one command and one report (`scripts/check.sh --hil` is its dry run).
+
+## Design
+
+See [docs/plans/2026-10-26-rackbridge-design.md](plans/2026-10-26-rackbridge-design.md); the M1 implementation plan is [docs/plans/2026-10-26-m1-walking-skeleton.md](plans/2026-10-26-m1-walking-skeleton.md).

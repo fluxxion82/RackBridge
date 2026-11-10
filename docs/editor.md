@@ -2,4 +2,63 @@
 
 What each part of the RackBridge editor shows and does. Back to the [README](../README.md).
 
-The SwiftUI editor (`RackBridge/UI/`) shows what the plug-in pushes as a JSON snapshot (`kMsgTagSnapshot`, every 250 ms while the editor is open and after every command) and sends JSON commands back (`kMsgTagCommand`); the rate, pulse width, octave, fine tune, bend range and the eight CV values are ordinary host parameters. The header holds the instance label (an empty field whose placeholder is the track name: the label follows the track until one is typed; clearing the field hands it back), the role, the bridge's status and any notices (no instance slot, a refused command, a lost device, RackBridge rendering before Live, Live probably on another device because its sample rate differs, a clock that is not running yet; more than a few scroll). A snapshot the editor cannot read shows the error in the status pill and disables the editor until a readable one arrives. Below the header a segmented control picks one of four pages: the active role's page, **Ports**, **Device** and **Calibrate**. The role page is the **Clock** page (the clock, run and reset ports, rate and pulse width), the **Voice** page (mode, voices and legato, per voice the pitch and gate ports and a calibration table, the velocity and mod outputs, octave, fine tune and bend range, and the count of active voices and dropped events); each voice row has **Calibrate…**, which opens the calibration panel for that voice on the Calibrate page or the **CV** page (eight slots, each a port, a range, a slew and the value slider with its volts), or the **Mixer** page (M4: ES-8 outputs claimed by the Mixer, each the sum of up to four routes); the Voice and CV pages end with a **Mod** section (M4: routes from the ES-8 inputs onto a voice's pitch, Calibrated or Raw, with Quantize, or its fine tune, or a CV slot's level: source, destination, amount, offset, slew, on, a clip light; M5: also from the instance's LFOs and envelopes, and onto a voice's **Aux** output, an optional ES-8 output per voice picked on the Voice page); the Voice, CV and Mixer pages have a **Modulators** section above it (the Mixer's above its **Outputs**; M5: LFO 1 and 2, free in Hz or synced to Live's song position with bars of four beats, seven shapes; Env 1 and 2, ADSR with one curve, triggered by a loop, the voices' gates, an ES-8 input's threshold or Live's tempo grid; each with a live value bar); ports held by another instance or reserved are listed but disabled, ES-5 gates are hidden while the ES-5 is off and for signals that carry a level, and a port that could not be claimed shows why under its picker. **Ports** lists the sixteen ports and who holds them across every instance. **Device** has the **Inputs** section (M4: the "ES-8 inputs" switch, a meter, volts, clip light, trim and readers per input, the microphone notice with Retry, and how to hear an input in Live), and sets the audio device (an exact device name wins over a longer one that contains it), the ES-5, the trim (applied with "Apply") and has "Restart audio", the bridge's counters and an information line with Live's block size, the device buffer, the last block's size and its offset in the IO cycle; each setting restarts the audio device (about half a second, shown as busy). **Calibrate** has the calibration panel while one is open (listen on any CoreAudio input channel, ES-8 in 1 over ADAT recommended; the microphone permission is asked at the first Start listening, never at load; then a sweep of the voice's pitch output, its curve of cents against Linear, and Save and use / Save only / Discard; leaving the page or closing the editor cancels), imports, deletes and rescans the Silent Way calibration tables (selecting one draws its curve, or says "imported"), and trims each ES-8 output with a test level, two readings, Fit and Apply (procedure in [docs/testing/m2-output-trim.md](testing/m2-output-trim.md)), and **Trim inputs** (M4: a DMM-trimmed ES-8 output patched into an ES-8 input; five levels, a fit and two checks, saved to `config.json`). A second plug-in, **RackBridge Input** (`RackBridgeInput/`, an audio effect), applies an input's stored trim to the audio Live gives it and outputs volts / 10, with a meter and its volts in its own editor.
+Rate, pulse width, octave, fine tune, bend range and the eight CV values are ordinary host parameters, so Live can automate them. Everything else is set in the editor.
+
+## Header
+
+- **Label:** the instance name. While it's empty it follows the track name; type one to keep it, clear it to follow the track again.
+- **Role:** Clock, Voice, CV or Mixer.
+- **Status:** the bridge's state, plus notices such as no free instance slot, a refused command, a lost device, Live on a different device (its sample rate differs) or a clock that isn't running yet.
+
+Below the header, tabs pick the active role's page, **Ports**, **Device** or **Calibrate**.
+
+## Role pages
+
+- **Clock:** clock, run and reset ports, rate and pulse width.
+- **Voice:** mode (mono, unison or poly), voice count and legato. Each voice has its pitch and gate ports (the gate is optional), a calibration table and **Calibrate…**, which opens the calibration panel for that voice. Also velocity and mod outputs, octave, fine tune, bend range, an optional **Aux** output per voice, and counts of active voices and dropped events.
+- **CV:** eight slots, each with a port, a range, a slew and a value slider showing its volts.
+- **Mixer:** ES-8 outputs claimed by the Mixer, each the sum of up to four routes.
+
+The Voice, CV and Mixer pages also have:
+
+- **Modulators:**
+  - LFO 1 and 2: free in Hz or synced to Live's song position, seven shapes.
+  - Env 1 and 2: ADSR with one curve, triggered by a loop, the voices' gates, an ES-8 input crossing a threshold, or Live's tempo grid.
+  - Each shows a live value bar.
+- **Mod:** routes from an ES-8 input, LFO or envelope onto:
+  - a voice's pitch (calibrated or raw, optionally quantized), fine tune or Aux output;
+  - a CV slot's level.
+
+  Each route has amount, offset, slew, an on switch and a clip light.
+
+Port pickers list ports held by another instance or reserved, but disabled. ES-5 gates are hidden while the ES-5 is off and for signals that carry a level. If a port couldn't be claimed, the reason shows under its picker.
+
+## Ports
+
+All sixteen ports and which instance holds each one.
+
+## Device
+
+- **Audio device:** pick the interface. An exact name match wins over a longer name that contains it.
+- **ES-5:** on or off.
+- **Timing trim:** applied with **Apply**.
+- **Inputs:** the "ES-8 inputs" switch and, per input, a meter, volts, clip light, trim and who's reading it. Also the microphone-permission notice with **Retry**, and how to hear an input in Live.
+- **Restart audio**, the bridge's counters, and an info line with Live's block size, the device buffer, the last block's size and its offset in the IO cycle.
+
+Changing a device setting restarts audio. That takes about half a second, and the editor shows busy meanwhile.
+
+## Calibrate
+
+- **Calibration panel** (opened from a voice's **Calibrate…**):
+  1. Pick any CoreAudio input to listen on; ES-8 in 1 over ADAT is recommended. macOS asks for microphone permission at the first **Start listening**, never when the plug-in loads.
+  2. RackBridge sweeps the voice's pitch output and draws the curve in cents against linear.
+  3. Choose **Save and use**, **Save only** or **Discard**.
+
+  Leaving the page or closing the editor cancels the run.
+- **Silent Way tables:** import, delete and rescan. Selecting a table draws its curve.
+- **Output trim:** per ES-8 output, a test level, two readings, **Fit** and **Apply**. Procedure: [testing/m2-output-trim.md](testing/m2-output-trim.md).
+- **Trim inputs:** patch a trimmed ES-8 output into an ES-8 input. Five levels, a fit and two checks, saved to `config.json`.
+
+## RackBridge Input
+
+A separate audio-effect plug-in. It applies an input's stored trim to the audio Live gives it and outputs volts / 10, with a meter and the volts in its own editor.

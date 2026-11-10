@@ -315,7 +315,7 @@ hil_dry_run() {
     else
         echo "check.sh: rb_hil build skipped: no VST3 SDK at ../iPlug2/Dependencies/IPlug/VST3_SDK"
     fi
-    local py=~/Development/tools/rigol-mcp/.venv/bin/python
+    local py="${RIGOL_MCP_DIR:-$HOME/Development/tools/rigol-mcp}/.venv/bin/python"
     [ -x "$py" ] || py=python3
     step "$DEFAULT_TIMEOUT" "$py" -m unittest discover -s scripts/hil -p 'test_*.py' || return 1
     step "$DEFAULT_TIMEOUT" "$py" scripts/hil/run.py --dry-run --out "$LOG_DIR/rackbridge-hil-dry" || return 1

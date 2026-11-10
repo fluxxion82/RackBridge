@@ -12,8 +12,9 @@ import time
 
 import hil_measure as hm
 
-RIGOL_SRC = "~/Development/tools/rigol-mcp/src"
-RIGOL_ENV = "~/Development/tools/rigol-mcp/.env"
+RIGOL_DIR = os.environ.get("RIGOL_MCP_DIR", os.path.expanduser("~/Development/tools/rigol-mcp"))
+RIGOL_SRC = os.path.join(RIGOL_DIR, "src")
+RIGOL_ENV = os.path.join(RIGOL_DIR, ".env")
 MIN_GAP_S = 0.1
 DC_SETTLE_S = 0.3
 DC_AVERAGES = 8

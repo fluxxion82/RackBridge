@@ -19,6 +19,7 @@ Renderer::Renderer() {
 
 void Renderer::setOutputTable(const DeviceOutputTable& t) {
   table_ = t;
+  table_.es5Count = std::min(std::max(t.es5Count, 0), kMaxModules);   // review fix (Opus Task 6 #4): every loop is bounded by it
   outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());
   ports_ = std::min(std::max(t.ports, 0), kMaxPorts);
   nLevelPorts_ = 0;
@@ -46,7 +47,7 @@ void Renderer::setOutputTable(const DeviceOutputTable& t) {
       cv12Ports_[size_t(nCv12Ports_++)] = uint16_t(o);
     }
   }
-  for (int e = 0; e < std::min(table_.es5Count, kMaxModules); ++e) {
+  for (int e = 0; e < table_.es5Count; ++e) {
     const DeviceOutputTable::Es5& x = table_.es5[size_t(e)];
     for (HeaderKind k : x.header) anyCv_ = anyCv_ || k == HeaderKind::Cv;
     if (x.left >= 0 && x.left < kMaxDeviceChannel) ownedChannel_[size_t(x.left)] = true;
@@ -441,7 +442,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
 
 void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NONBLOCKING {
   // M7: the level ports this renderer places on a channel (outputVolts_ of every other port stays NaN: setOutputTable,
-  // reset), then each ES-5 encoder's word from its headers' gate bits (phase B: header 1; never trimmed).
+  // reset), then each ES-5 encoder's words from its six headers (gate bits and multiplexer bytes: writeEncoders; never trimmed).
   for (int k = 0; k < nLevelPorts_; ++k) {
     const int i = levelPorts_[size_t(k)];
     const DeviceOutputTable::Port& p = table_.port[size_t(i)];
@@ -835,7 +836,7 @@ void Renderer::stepRoutes(int f, const RouteInputs& in) noexcept RB_NONBLOCKING 
           RouteState* st = &e.state[size_t(i)];
           if (all && v > 0) {
             // voiceState covers bank indices 0..kMaxRoutesPerInstance-1: a Voice bank has no Mixer routes (its
-            // mixerOutputs is 0), so normaliseBank leaves its at most kMaxRoutesPerInstance routes there. A voice route
+            // mixerOutput slots are all -1), so normaliseBank leaves its at most kMaxRoutesPerInstance routes there. A voice route
             // further on (a hand-made bank with Mixer routes ahead of it) runs voice 1's chain alone.
             if (i >= kMaxRoutesPerInstance) break;
             st = &e.voiceState[size_t(i)][size_t(v - 1)];

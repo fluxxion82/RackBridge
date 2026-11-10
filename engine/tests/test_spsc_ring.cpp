@@ -98,7 +98,7 @@ static_assert(sizeof(rackbridge::Command) <= 104, "Command grew: check the ring 
 
 TEST_CASE("Command is a trivially copyable POD small enough for the ring") {
   static_assert(std::is_trivially_copyable_v<Command>);
-  CHECK(sizeof(Command) <= 104);   // M7: + the lease's PortSet
+  CHECK(sizeof(Command) == 104);   // M7: + the lease's PortSet (Decision 10; review fix Opus Task 6 #7: exactly)
   Command c{};
   CHECK(c.type == CommandType::None);
   CHECK(c.instanceId == 0);

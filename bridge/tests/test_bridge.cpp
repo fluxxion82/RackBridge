@@ -17,6 +17,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <set>
@@ -214,7 +216,7 @@ TEST_CASE("hardware map validation rejects aliases, missing channels and an unma
   CHECK_FALSE(hardwareMapError(m, 2).empty());
 }
 
-TEST_CASE("clock ports must be distinct where flagged; PortId{} is es8.out1, not 'no port'") {
+TEST_CASE("clock ports must be distinct where flagged; an unflagged port's value does not matter") {
   Command c;
   c.type = CommandType::ClockPorts;
   c.flags = 7;
@@ -1216,4 +1218,138 @@ TEST_CASE("M7: ids come from the bridge's one sequence; a refused studio never s
   CHECK(b.generation() != 0);   // the fake again
   b.detach(id);
   b.fakeStop();
+}
+
+// ---- review fix batch A ---------------------------------------------------------------------------------------------
+
+TEST_CASE("M7 review fixes: the studio device by UID, else by the name rule (Decision 18; Opus Tasks 7-9 #3)") {
+  auto info = [](const char* uid, const char* name) {
+    DeviceInfo d;
+    d.uid = uid;
+    d.name = name;
+    return d;
+  };
+  const std::vector<DeviceInfo> devs{info("CL-UID", "Clarett 8Pre"), info("ES8-UID", "ES-8"), info("AGG-UID", "ES-8 + Clarett")};
+  StudioDeviceLookup r = resolveStudioDevice(devs, StudioDevice{"dev1", "ES8-UID", "ES-8"});
+  REQUIRE(r.device);
+  CHECK(r.device->uid == "ES8-UID");
+  r = resolveStudioDevice(devs, StudioDevice{"dev1", "OLD-UID", "ES-8"});   // known and absent: never another "ES-8"
+  CHECK_FALSE(r.device);
+  CHECK(r.error == "'ES-8' is not connected");
+  r = resolveStudioDevice(devs, StudioDevice{"dev1", "", "es-8"});          // exact (case-insensitive) beats the substring
+  REQUIRE(r.device);
+  CHECK(r.device->uid == "ES8-UID");
+  r = resolveStudioDevice(devs, StudioDevice{"dev1", "", "8pre"});          // the substring rule, one match
+  REQUIRE(r.device);
+  CHECK(r.device->uid == "CL-UID");
+  r = resolveStudioDevice(devs, StudioDevice{"dev1", "", "clarett"});       // two matches: not found
+  CHECK_FALSE(r.device);
+  CHECK(r.error == "device 'clarett' not found");
+  r = resolveStudioDevice(devs, StudioDevice{"dev1", "", "MOTU"});
+  CHECK(r.error == "device 'MOTU' not found");
+}
+
+TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never saved, and one that mends it clears the refusal (Opus Tasks 7-9 #1, #6)") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  StudioConfig x = saved;
+  x.studio = migratedStudio(x.legacyKeys());
+  x.studio.modules.resize(1);           // es8 alone
+  x.studio.modules[0].outs[6] = 0;      // its out 7 unmapped
+  x.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(x.studio) == "");
+  b.setConfig(x);
+  REQUIRE(b.config().studioRefused == "");
+  const std::filesystem::path file = ConfigStore::defaultDir() / "config.json";
+  const auto bytes = [&] {
+    std::ifstream in(file);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string good = bytes();
+  REQUIRE(b.fakeStart(48000.0, 64));   // the fake runs on the valid studio
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  b.requestHardware(id);
+  StudioConfig on = b.config();
+  setStudioEs5(on, true);               // the v0.1 editor's ES-5 switch: the ES-5 needs out 7
+  b.setConfig(on);
+  CHECK(b.config().studioRefused == "ES-5: its data output (ES-8 out 7) is not mapped");
+  CHECK(bytes() == good);               // never saved
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config.json: studio refused: ES-5: its data output (ES-8 out 7) is not mapped");
+  b.fakeStop();
+  CHECK_FALSE(b.fakeStart(48000.0, 64));   // a refused studio: the fake does not start either, and says so
+  CHECK(b.generation() == 0);
+  StudioConfig off = b.config();
+  setStudioEs5(off, false);             // and back: the refusal is recomputed, the studio saved and started again
+  b.setConfig(off);
+  CHECK(b.config().studioRefused == "");
+  CHECK(b.generation() != 0);
+  CHECK(b.status().error.empty());      // the fake that runs reports no earlier refusal
+  b.detach(id);
+  b.fakeStop();
+  b.setConfig(saved);
+}
+
+TEST_CASE("M7 review fixes: a claim whose port became unmapped is an eviction (Decision 15; Codex B1)") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  StudioConfig x = saved;
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  x.studio = migratedStudio(x.legacyKeys());
+  x.studio.modules.push_back(es3);
+  x.origin = StudioOrigin::Explicit;
+  b.setConfig(x);
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  const std::optional<PortId> p = b.ports()->output("es3.out1");
+  REQUIRE(p);
+  REQUIRE(b.withRegistry([&](PortRegistry& r) { return r.claim(*p, Claim{id, "CV 1", "cv", "cv1"}); }) == ClaimResult::Ok);
+  const uint32_t evicted = b.status().evicted;
+  x = b.config();
+  x.studio.modules.back().outs[0] = 0;   // unmapped: the port stays in the table, unavailable
+  b.setConfig(x);
+  const BridgeStatus s = b.status();
+  CHECK(s.evicted == evicted + 1);
+  REQUIRE(s.lastEviction.has_value());
+  CHECK(s.lastEviction->portName == "es3.out1");
+  CHECK(s.lastEviction->reason == "not mapped");
+  b.detach(id);
+  b.setConfig(saved);
+}
+
+TEST_CASE("M7 review fixes: an input trim given by number is stored by the port the device's input carries (Opus Tasks 7-9 #5)") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  StudioConfig x = saved;
+  StudioModule es6;
+  es6.id = "es6";
+  es6.type = ModuleType::Es6;
+  es6.label = "ES-6";
+  es6.device = "dev1";
+  es6.ins = {1, 2, 3, 4, 5, 6};
+  x.studio = migratedStudio(x.legacyKeys());
+  x.studio.modules.insert(x.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
+  x.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(x.studio) == "");
+  b.setConfig(x);
+  InputTrim t;
+  t.deviceUid = "TRIM-UID";
+  t.input = 2;
+  t.gain = 10.0;
+  t.reference = "es8.out2";
+  std::string error;
+  REQUIRE(b.saveInputTrim(t, error));
+  StudioConfig now = b.config();
+  CHECK(findInputTrim(now, "TRIM-UID", std::string("es6.in2")) != nullptr);
+  CHECK(findInputTrim(now, "TRIM-UID", std::string("es8.in2")) == nullptr);
+  CHECK(b.removeInputTrim("TRIM-UID", 2, error));
+  now = b.config();
+  CHECK(findInputTrim(now, "TRIM-UID", std::string("es6.in2")) == nullptr);
+  b.setConfig(saved);
 }

@@ -277,6 +277,14 @@ bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input) {
   return true;
 }
 
+bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, const std::string& inputPort) {
+  const auto it = std::find_if(c.inputTrims.begin(), c.inputTrims.end(),
+                               [&](const InputTrim& t) { return t.deviceUid == deviceUid && t.inputPort == inputPort; });
+  if (it == c.inputTrims.end()) return false;
+  c.inputTrims.erase(it);
+  return true;
+}
+
 namespace {
 
 // ---- M7: the studio in config.json (design §4.1, §4.2, §5.1) -------------------------------------------------------

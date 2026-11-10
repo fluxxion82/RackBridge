@@ -97,6 +97,14 @@ const ImagePin& bridgeImagePin();
 // Rule for a device map built from the config: every mapped ES-8 output on its own channel inside the device's
 // output count, and ES-8 out 7 mapped when the ES-5 is enabled. Empty when valid, else the reason.
 std::string hardwareMapError(const HardwareMap& m, uint32_t deviceOutputs);
+// M7 (design §4.1, Decision 18), pure: the CoreAudio device a studio device is, among `devices`: by its UID when it has
+// one ('<name>' is not connected when that UID is absent: never replaced by another device of the same name); else by
+// the name rule (matchDeviceName: exact, then substring), exactly one match (device '<name>' not found otherwise).
+struct StudioDeviceLookup {
+  std::optional<DeviceInfo> device;
+  std::string error;   // why there is none
+};
+StudioDeviceLookup resolveStudioDevice(const std::vector<DeviceInfo>& devices, const StudioDevice& d);
 // The trim a start applies, in device frames: config trimMs clamped to [-kMaxTrimMs, kMaxTrimMs], NaN or inf as 0.
 int startTrimFrames(double trimMs, double sampleRate);
 
@@ -143,6 +151,8 @@ public:
   uint32_t studioEpoch() const { return studioEpoch_.load(std::memory_order_acquire); }
   // Save (a failed save keeps the new settings for this session); stop; remap; start. The input trims are not taken
   // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
+  // M7 review fix: the refusal is recomputed (studioEditRefusal) and a studio that fails studioError() is applied for
+  // this session (the start then refuses it) but never saved.
   void setConfig(const StudioConfig& c);
   void restart();                           // stop; start on the configured device
   // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
@@ -202,7 +212,9 @@ public:
   // Main. Stores a trim (putInputTrim) in the config and saves config.json without a restart; when its device is the
   // running one, the io thread applies it from its next cycle. False with `error`: refused ("trim out of bounds": an
   // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), or kept for this session only
-  // ("could not save config.json"; then it applies all the same). removeInputTrim: the input reads untrimmed again.
+  // ("could not save config.json"; then it applies all the same). M7: a trim given by its input number n (no inputPort)
+  // is stored by the port the instances' device's input n carries (es8.in<n> on the migrated studio), as it is applied;
+  // removeInputTrim finds it the same way. removeInputTrim: the input reads untrimmed again.
   // removeInputTrim: false with `error` "no trim stored" (nothing changed) or "could not save config.json" (removed for
   // this session, the input untrimmed all the same).
   bool saveInputTrim(const InputTrim& t, std::string& error);
@@ -226,7 +238,8 @@ public:
   // The holds (IoCore's class comment, design §5, §7): a trim run holds its input, a calibration its voice's pitch
   // output; the routes there fade to zero, and holdSettled(ticket) says when the io thread acknowledged the fade (and a
   // fence's frames). The trim run's raw cycles are recorded while it is armed (IoCore::armTrimStats; the run's worker
-  // pops trimStats()). Main arms and holds (the AUv2's off-main disposal too); any thread reads.
+  // pops trimStats()). Main arms and holds (the AUv2's off-main disposal too); any thread reads holdSettled, and any thread
+  // but the io and render threads inputHeld/outputHeld (they take the io core's holds mutex).
   uint32_t setOutputHeld(PortId out, bool held) { return io_.setOutputHeld(out, held); }   // M7: an output port
   bool holdSettled(uint32_t ticket) const { return io_.holdSettled(ticket); }
   uint32_t inputHeld() const { return io_.inputHeld(); }
@@ -346,6 +359,7 @@ private:
   // reserved one counts as an eviction), then the reservations.
   void rebuildStudioLocked();
   void applyInputTrimsLocked();             // M4: the config's trims for the running device into the io core
+  std::string deviceInputNameLocked(int input) const;   // the port the instances' device's input n (1-based) carries; "" none
   bool runningLocked() const;               // the client runs, or the fake does
   bool inputsOnLocked() const;              // the running client (or the fake) reads the ES-8 inputs
   void fakeStartLocked();                   // tests: the fake device's start (fakeStart's parameters)

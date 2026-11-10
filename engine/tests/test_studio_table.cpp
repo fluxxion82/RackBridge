@@ -277,3 +277,73 @@ TEST_CASE("studio port resolver: names on the instance's device and the reasons 
   CHECK(nine.input("es9.in14") == 13);
   CHECK(nine.output("es9.out8") == PortId(31));
 }
+
+// ---- review fix batch A ---------------------------------------------------------------------------------------------
+
+TEST_CASE("studio table review fixes: a refused studio's ports past kMaxPorts and ES-5s past kMaxModules (Opus Task 6 #3, #4)") {
+  Studio big = topologyA();
+  big.modules.resize(1);   // es8: ordinals 0-7
+  for (int g = 0; g < 4; ++g) {
+    StudioModule m;
+    m.id = g == 0 ? "generic" : "generic-" + std::to_string(g + 1);
+    m.type = ModuleType::Generic;
+    m.label = "G";
+    m.device = "dev1";
+    for (int k = 0; k < 32; ++k) m.outs.push_back(9 + 32 * g + k);
+    m.outVolts = 10.0;
+    big.modules.push_back(m);
+  }
+  REQUIRE(studioError(big) == "at most 128 output ports");
+  const StudioPortResolver r(big, "dev1");
+  std::string why;
+  CHECK(r.output("generic-4.out24", &why) == PortId(127));   // the last ordinal a PortSet holds
+  CHECK_FALSE(r.output("generic-4.out25", &why).has_value());
+  CHECK(why == "at most 128 output ports");
+  Studio es5s = topologyA();
+  es5s.modules.resize(1);
+  for (int e = 0; e < kMaxModules + 1; ++e) {
+    StudioModule m;
+    m.id = e == 0 ? "es5" : "es5-" + std::to_string(e + 1);
+    m.type = ModuleType::Es5;
+    m.label = "ES-5";
+    m.host = "es8";
+    m.pair = 4;
+    es5s.modules.push_back(m);
+  }
+  DeviceOutputTable t;
+  CHECK_FALSE(deviceOutputTable(es5s, StudioTable(es5s), "dev1", {}, t).empty());   // refused (ports or encoders), never overrun
+  CHECK(t.es5Count == 0);
+  CHECK(t.ports == 0);
+}
+
+TEST_CASE("studio table review fixes: an ES-9's ES-5 reserves no host output (Decision 3)") {
+  Studio s;
+  s.devices.push_back({"dev1", "ES9-UID", "ES-9"});
+  s.liveDevice = {"ES9-UID", "ES-9", 1};
+  StudioModule es9;
+  es9.id = "es9";
+  es9.type = ModuleType::Es9;
+  es9.label = "ES-9";
+  es9.device = "dev1";
+  es9.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  for (int i = 1; i <= 14; ++i) es9.ins.push_back(i);
+  StudioModule es5;
+  es5.id = "es5";
+  es5.type = ModuleType::Es5;
+  es5.label = "ES-5";
+  es5.host = "es9";
+  es5.dataChannels = {7, 8};
+  s.modules = {es9, es5};
+  REQUIRE(studioError(s) == "");
+  const StudioTable t(s);
+  for (int o = 0; o < 8; ++o) {
+    REQUIRE(t.output(o));
+    CHECK(t.output(o)->reserved.empty());
+    CHECK(t.output(o)->available);
+  }
+  DeviceOutputTable d;
+  REQUIRE(deviceOutputTable(s, t, "dev1", {}, d) == "");
+  REQUIRE(d.es5Count == 1);
+  CHECK(d.es5[0].left == 6);   // its own channel 7
+  CHECK_FALSE(d.es5[0].rightUsed);
+}

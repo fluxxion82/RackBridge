@@ -78,7 +78,7 @@
 // (design §6.4): the publication is a seqlock of plain atomic words (a version, the sequence, the fence, the 32-bit input
 // mask, the two words of the output PortSet), written under holdsMutex_ (any thread but the io thread) and read by the
 // io thread with a bounded retry (a torn read renders the cycle with the last good one: a delay, never a shortening).
-// The io thread reads the word once per cycle, before the inputs, and renders the whole cycle with its masks. Each
+// The io thread reads the publication once per cycle (the bounded seqlock read), before the inputs, and renders the whole cycle with its masks. Each
 // sequence it sees gets a deadline: the frames rendered before its first cycle, plus the fade's frames, plus its fence
 // frames; the io thread acknowledges the latest sequence once it has rendered past every deadline it has seen (the
 // largest). A fence published over by another change before the io thread saw it is not lost: every change carries
@@ -120,8 +120,8 @@ enum class RenderOrder : uint8_t { Unknown = 0, AfterHost, BeforeHost };   // wh
 const char* renderOrderName(RenderOrder o);   // "unknown", "after-host", "before-host"
 
 // A ClockPorts command is valid when it has no unknown flag bits, every flagged port is a real port and the
-// flagged ports are pairwise distinct. Ports whose flag is clear are ignored: PortId{} is es8.out1, never
-// "no port". flags == 0 (release) is always valid. io-thread safe.
+// flagged ports are pairwise distinct. Ports whose flag is clear are ignored (M7: PortId{} is "no port", never a
+// flagged one's value). flags == 0 (release) is always valid. io-thread safe.
 bool clockPortsValid(const Command& c) noexcept RB_NONBLOCKING;
 
 using RenderRing = SpscRing<Command, 1024>;
@@ -367,7 +367,9 @@ public:
     if (((ticket - base) & 0xFFFFFFu) - 1u >= 0x7FFFFFu) return false;   // at or before the last reset
     return ((ack - ticket) & 0xFFFFFFu) < 0x800000u;
   }
-  uint32_t inputHeld() const noexcept;   // M7: bit i = device input i+1
+  // M7: bit i = device input i+1. Both getters take holdsMutex_ (review fix Opus Task 6 #6): main or any thread but the
+  // io and render threads.
+  uint32_t inputHeld() const noexcept;
   PortSet outputHeld() const noexcept;
   // M4, the trim run's stream (main arms and disarms; the run's worker is the ring's only consumer). Arming input 1..4
   // (0 disarms) makes the io thread push one record per cycle for that input, stamped with the arm's sequence, which

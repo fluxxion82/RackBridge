@@ -129,6 +129,7 @@ std::optional<PortId> StudioPortResolver::output(const std::string& name, std::s
     }
     reason = "on " + where + "; this instance plays on " + here;
   } else if (!t->available) reason = kNotMappedReason;
+  else if (o >= kMaxPorts) reason = "at most " + std::to_string(kMaxPorts) + " output ports";   // review fix (Opus Task 6 #3)
   if (!reason.empty()) {
     if (why) *why = reason;
     return std::nullopt;
@@ -167,6 +168,10 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
   for (size_t mi = 0; mi < s.modules.size(); ++mi) {
     const StudioModule& m = s.modules[mi];
     if (m.type != ModuleType::Es5 || moduleDevice(s, m) != device) continue;
+    if (out.es5Count >= kMaxModules) {   // review fix (Opus Task 6 #4): a refused studio may hold more
+      out = DeviceOutputTable{};
+      return "at most " + std::to_string(kMaxModules) + " modules";
+    }
     const std::array<int, 2> data = es5DataChannels(s, m);
     DeviceOutputTable::Es5 e;
     e.left = int16_t(data[0] - 1);
@@ -206,7 +211,10 @@ std::string deviceOutputTable(const Studio& s, const StudioTable& table, std::st
     }
   }
   for (int ord : table.deviceInputs(device)) {
-    if (out.inputs >= kMaxDeviceInputs) return "at most " + std::to_string(kMaxDeviceInputs) + " inputs on one device";
+    if (out.inputs >= kMaxDeviceInputs) {
+      out = DeviceOutputTable{};   // review fix (Opus Tasks 4-5 #6): "out then holds no port"
+      return "at most " + std::to_string(kMaxDeviceInputs) + " inputs on one device";
+    }
     const TableInput& in = table.inputs()[size_t(ord)];
     out.inputVolts[size_t(out.inputs)] = float(in.voltsFs);
     out.inputChannel[size_t(out.inputs++)] = in.available ? int16_t(in.channel - 1) : int16_t(-1);

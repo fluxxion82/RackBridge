@@ -158,6 +158,10 @@ TEST_CASE("io core inputs: a hold settles once the io thread rendered the fade; 
   CHECK(r.io->outputHeld() == maskPorts(0));
   CHECK(r.io->setInputHeld(25, true) != 0);                 // out of range (M7: inputs 1..24): no change, a ticket all the same
   CHECK(r.io->inputHeld() == 0);
+  r.io->setInputHeld(9, true);                              // in range since M7 (review fix Opus Task 6 #7)
+  CHECK(r.io->inputHeld() == (1u << 8));
+  r.io->setInputHeld(24, true);
+  CHECK(r.io->inputHeld() == ((1u << 8) | (1u << 23)));
 }
 
 TEST_CASE("io core inputs: a later hold change never shortens an outstanding fence") {

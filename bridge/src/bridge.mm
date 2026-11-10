@@ -132,6 +132,22 @@ int startTrimFrames(double trimMs, double sampleRate) {
   return trimFrames(ms, sampleRate);
 }
 
+StudioDeviceLookup resolveStudioDevice(const std::vector<DeviceInfo>& devices, const StudioDevice& d) {
+  StudioDeviceLookup r;
+  if (!d.uid.empty()) {
+    for (const DeviceInfo& x : devices)
+      if (x.uid == d.uid) r.device = x;
+    if (!r.device) r.error = "'" + d.name + "' is not connected";   // offline: never replaced by another of that name
+    return r;
+  }
+  std::vector<std::string> names;
+  for (const DeviceInfo& x : devices) names.push_back(x.name);
+  const std::vector<size_t> hits = matchDeviceName(names, d.name);
+  if (hits.size() == 1) r.device = devices[hits[0]];
+  else r.error = "device '" + d.name + "' not found";
+  return r;
+}
+
 Bridge& Bridge::shared() {
   // Leaked on purpose: a static Bridge would be destroyed at exit or unload, and HAL calls from a static
   // destructor can hang the host on quit. Leaking keeps the storage, not the code: the devices listener block,
@@ -464,8 +480,13 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   fakeFrames_ = bufferFrames;
   fakeMaxFrames_ = std::max(bufferFrames, maxFrames);
   fakeMode_ = true;
+  // Review fixes (Opus Task 6 #4, Tasks 7-9 #6): a refused studio never starts, the fake included; true only when it runs.
+  if (!config_.studioRefused.empty()) {
+    error_ = "config.json: studio refused: " + config_.studioRefused;
+    return false;
+  }
   fakeStartLocked();
-  return true;
+  return fakeRunning_;
 }
 
 void Bridge::fakeStartLocked() {
@@ -487,6 +508,7 @@ void Bridge::fakeStartLocked() {
     fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
     fakeRunning_ = true;
   }
+  error_.clear();   // review fix (Opus Tasks 7-9 #6): a fake that runs reports no earlier refusal
   io_.publishEpoch(++fakeGeneration_, fakeFrames_);
 }
 
@@ -540,8 +562,19 @@ bool Bridge::inputsEnabled() const {
   return inputsEnabled_;
 }
 
-bool Bridge::saveInputTrim(const InputTrim& t, std::string& error) {
+std::string Bridge::deviceInputNameLocked(int input) const {
+  const std::vector<int> ins = ports_->table().deviceInputs(ports_->device());
+  if (input < 1 || size_t(input) > ins.size()) return {};
+  const TableInput* in = ports_->table().input(ins[size_t(input - 1)]);
+  return in ? in->name : std::string();
+}
+
+bool Bridge::saveInputTrim(const InputTrim& in, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
+  // Review fix (Opus Tasks 7-9 #5): a trim measured on the device's input n is stored by the port that input carries
+  // (applyInputTrimsLocked applies it by that name), not as es8.in<n>.
+  InputTrim t = in;
+  if (t.inputPort.empty()) t.inputPort = deviceInputNameLocked(t.input);
   if (!putInputTrim(config_, t)) { error = "trim out of bounds"; return false; }
   if (t.deviceUid == deviceUid_) applyInputTrimsLocked();   // M7: by the port's device-local index
   if (!store_.save(config_)) { error = "could not save config.json"; return false; }
@@ -550,7 +583,11 @@ bool Bridge::saveInputTrim(const InputTrim& t, std::string& error) {
 
 bool Bridge::removeInputTrim(const std::string& deviceUid, int input, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
-  if (!rackbridge::removeInputTrim(config_, deviceUid, input)) { error = "no trim stored"; return false; }
+  const std::string port = deviceInputNameLocked(input);   // review fix (Opus Tasks 7-9 #5): by the port, as saved
+  if (port.empty() ? !rackbridge::removeInputTrim(config_, deviceUid, input) : !rackbridge::removeInputTrim(config_, deviceUid, port)) {
+    error = "no trim stored";
+    return false;
+  }
   if (deviceUid == deviceUid_) applyInputTrimsLocked();
   if (!store_.save(config_)) { error = "could not save config.json"; return false; }   // removed for this session
   return true;
@@ -583,7 +620,13 @@ void Bridge::setConfig(const StudioConfig& c) {
   next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
   next.inputsAllowed = config_.inputsAllowed;   // the switch is setInputsAllowed's (same reason)
   syncMigratedStudio(next);   // M7, phase B: the editor still edits the v2 fields; a migrated studio follows them
-  store_.save(next);   // a failed save keeps the new settings for this session
+  // Review fix (Opus Tasks 7-9 #1): design §4.2, a refused studio is never applied. An explicit studio's refusal is
+  // recomputed from the edited studio (an edit that mends it clears it), and a studio that fails studioError() is
+  // never saved: config.json keeps the last valid one (a migrated studio's v1/v2 file re-migrates at the next launch,
+  // as it did in v0.1), and startLocked() refuses it for this session.
+  next.studioRefused = studioEditRefusal(next);
+  if (next.studioRefused.empty() && studioError(next.studio).empty())
+    store_.save(next);   // a failed save keeps the new settings for this session
   stopLocked();
   config_ = std::move(next);
   rebuildStudioLocked();   // M7: a new studio epoch (design §6.2)
@@ -709,11 +752,16 @@ void Bridge::rebuildStudioLocked() {
   registry_.reset(int(ports_->table().outputs().size()));
   applyReservationsLocked();
   for (const Held& h : held) {
-    const std::optional<PortId> p = ports_->output(h.name);
-    if (!p) continue;   // not in this studio (or not on the instances' device): the instance's pass shows it unresolved
-    if (registry_.claim(*p, h.claim) == ClaimResult::Reserved) {
+    // Review fix (Codex B1, Opus Task 6 #2): by the table, not the resolver, so a port that became unavailable (now
+    // reserved "not mapped") is an eviction (Decision 15); only a port that is gone, or on another device, is dropped
+    // silently (the instance's pass shows its name unresolved).
+    const int o = ports_->table().outputOrdinal(h.name);
+    const TableOutput* t = ports_->table().output(o);
+    if (!t || t->device != ports_->device() || o >= registry_.size()) continue;
+    const PortId p(o);
+    if (registry_.claim(p, h.claim) == ClaimResult::Reserved) {
       ++evicted_;
-      lastEviction_ = Eviction{*p, h.name, h.claim.instanceId, h.claim.label, registry_.reservedReason(*p).value_or("reserved")};
+      lastEviction_ = Eviction{p, h.name, h.claim.instanceId, h.claim.label, registry_.reservedReason(p).value_or("reserved")};
     }
   }
   studioEpoch_.fetch_add(1, std::memory_order_acq_rel);
@@ -737,32 +785,23 @@ void Bridge::startLocked() {
   for (StudioDevice& d : config_.studio.devices)
     if (d.id == device) sd = &d;
   if (!sd) { error_ = "config: the studio has no device"; return; }
-  const auto resolve = [&]() -> std::optional<DeviceInfo> {
-    if (!sd->uid.empty()) {
-      for (const DeviceInfo& d : devices_)
-        if (d.uid == sd->uid) return d;
-      return std::nullopt;
-    }
-    std::vector<std::string> names;
-    for (const DeviceInfo& d : devices_) names.push_back(d.name);
-    const std::vector<size_t> hits = matchDeviceName(names, sd->name);
-    if (hits.size() == 1) return devices_[hits[0]];
-    return std::nullopt;
-  };
-  std::optional<DeviceInfo> dev = resolve();
-  if (!dev) {   // the listener may not have caught up (or failed to install): look again
+  StudioDeviceLookup found = resolveStudioDevice(devices_, *sd);
+  if (!found.device) {   // the listener may not have caught up (or failed to install): look again
     devices_ = listOutputDevices();
-    dev = resolve();
+    found = resolveStudioDevice(devices_, *sd);
   }
-  if (!dev) {
-    error_ = !sd->uid.empty() ? "'" + sd->name + "' is not connected" : "device '" + sd->name + "' not found";
+  if (!found.device) {
+    error_ = found.error;
     return;
   }
-  if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
+  const std::optional<DeviceInfo>& dev = found.device;
   // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
-  // what this device's renderer writes.
-  const std::vector<DeviceFacts> facts{DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}};
-  if (const std::string e = studioError(config_.studio, facts); !e.empty()) { error_ = "config: " + e; return; }
+  // what this device's renderer writes. Review fix (Opus Task 6 #1): a migrated studio is checked as v0.1 checked it
+  // (studioStartError: its inputs are not range-checked; one past the device is not delivered, M4's input decision says so).
+  if (const std::string e = studioStartError(config_, DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}); !e.empty()) {
+    error_ = "config: " + e;
+    return;
+  }
   DeviceOutputTable table;
   if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), device, config_.outputTrims, table); !e.empty()) {
     error_ = "config: " + e;
@@ -820,6 +859,9 @@ void Bridge::startLocked() {
   error_.clear();
   warning_.clear();   // the outputs are driven again: the last stop's warning no longer applies
   deviceName_ = dev->name;
+  // Review fix (Opus Tasks 7-9 #2): a UID found by the name rule is recorded only once the start succeeded (saved with
+  // the next save: from then on the UID is the identity); a failed start leaves the name rule for the next attempt.
+  if (sd->uid.empty()) sd->uid = dev->uid;
   // Last: an instance that sees the new epoch may push at once. Every start (and every teardown) gives the client
   // a new generation, so commands stamped before this start are dropped on the io thread.
   io_.publishEpoch(client_.generation(), t.bufferFrames);

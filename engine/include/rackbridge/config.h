@@ -105,6 +105,8 @@ const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceU
 bool putInputTrim(StudioConfig& c, const InputTrim& t);
 // Removes the entry for (deviceUid, input); false when there was none.
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);
+// M7 review fix: removes the entry for (deviceUid, inputPort); false when there was none.
+bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, const std::string& inputPort);
 
 enum class Role : uint8_t { Clock = 0, Voice = 1, Cv = 2, Mixer = 3 };
 

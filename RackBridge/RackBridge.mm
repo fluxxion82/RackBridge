@@ -2251,6 +2251,11 @@ std::string RackBridge::HandleCommand(const std::string& text)
         return "setEs5: \"enabled\" must be a boolean";
       setStudioEs5(c, j["enabled"].get<bool>());   // M7: the ES-5 module on es8 pair 4
     }
+    // M7 review fix (Opus Tasks 7-9 #1): an edit that would break a valid explicit studio is refused with its text (the
+    // bridge would keep it unsaved and stopped); a studio already refused takes any edit, since one may mend it.
+    if (c.studioRefused.empty())
+      if (const std::string e = studioEditRefusal(c); !e.empty())
+        return cmd + ": " + e;
     b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
   }
   else if (cmd == "restart")

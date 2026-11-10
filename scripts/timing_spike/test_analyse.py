@@ -20,7 +20,7 @@ US = 1e-6
 
 
 def synth_log(buf_a=256, buf_b=64, jack_a=(48, 48), jack_b=(96, 48), seconds=3.0, period_ms=250.0, jitter_us=0.0, scalar=1.0,
-              seed=1):
+              seed=1, footer=True, drop_rows=(), dropped=0):
     """A timing_spike log made the way the IOProc makes it (spike_math.h's convention): per device, cycles of `buf` frames
     on a host clock of 24 MHz; a pulse of 48 frames at every T_k = T0 + k*period, started in the buffer that holds its
     frame, written across the next one when it straddles."""
@@ -33,12 +33,14 @@ def synth_log(buf_a=256, buf_b=64, jack_a=(48, 48), jack_b=(96, 48), seconds=3.0
     for dev, buf, (lat, slat) in (("A", buf_a, jack_a), ("B", buf_b, jack_b)):
         for key, v in (("rate", RATE), ("buffer", buf), ("safety_offset", 32), ("latency", lat), ("stream_latency", slat)):
             lines.append("# fact,%s,%s,%s" % (dev, key, v))
-    for key, v in (("ticks_per_second", TPS), ("t0_host", t0), ("period_ticks", period), ("period_ms", period_ms),
+    for key, v in (("ticks_per_second", "%.17g" % TPS), ("t0_host", t0), ("period_ticks", period), ("period_ms", period_ms),
                    ("pulse_frames", pulse), ("rate", RATE), ("seconds", seconds)):
         lines.append("# run,%s,%s" % (key, v))
     lines.append("device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late")
+    summary = []
     for dev, buf in (("A", buf_a), ("B", buf_b)):
         next_k, active = 0, None
+        started_total = rows_total = 0
         ncycles = int((seconds + 2.0) * RATE / buf)
         for i in range(ncycles):
             s = i * buf
@@ -64,8 +66,17 @@ def synth_log(buf_a=256, buf_b=64, jack_a=(48, 48), jack_b=(96, 48), seconds=3.0
                     written, active_k = hi - lo, active[0]
                 if active[2] <= s + buf:
                     active = None
-            lines.append("%s,%d,1,%.6f,%d,%.9f,1,%d,%d,%d,%d,%d,%d" % (dev, i, s, host, scalar, buf, started_k, started_frame,
-                                                                       active_k, written, late))
+            started_total += started_k >= 0
+            rows_total += 1
+            if (dev, i) in drop_rows:
+                continue
+            lines.append("%s,%d,1,%.17g,%d,%.17g,1,%d,%d,%d,%d,%d,%d" % (dev, i, s, host, scalar, buf, started_k, started_frame,
+                                                                          active_k, written, late))
+        summary += ["# summary,%s,%s,%d" % (dev, k, v) for k, v in (
+            ("cycles", rows_total), ("rows", rows_total - sum(1 for d_, _ in drop_rows if d_ == dev)), ("dropped", dropped),
+            ("invalid_cycles", 0), ("pulses_started", started_total), ("pulses_late", 0), ("pulses_straddled", 0))]
+    if footer:
+        lines += summary + ["# summary,complete,1"]
     return "\n".join(lines) + "\n"
 
 
@@ -119,7 +130,8 @@ class Decision(unittest.TestCase):
         s = stats_for(noisy(1.20 * MS))      # L is 1.0 ms: mean(d) - L = 0.2 ms
         self.assertAlmostEqual(s["L"], 1.0 * MS, places=9)
         self.assertAlmostEqual(s["mean"], 1.20 * MS, delta=2 * US)
-        decision, diag, keep = an.decide([s])
+        decision, diag, verdict = an.decide([s])
+        keep = verdict == "KEEP"
         self.assertTrue(keep)
         self.assertTrue(decision.startswith("DECISION: KEEP"), decision)
         self.assertTrue(diag.startswith("DIAGNOSTIC: met"), diag)
@@ -129,7 +141,8 @@ class Decision(unittest.TestCase):
         s = stats_for(d)
         self.assertAlmostEqual(s["p2p"], 0.7 * MS, delta=20 * US)     # the first second (4 pulses) is left out
         good = stats_for(noisy(1.20 * MS))
-        decision, _, keep = an.decide([good, s, good])
+        decision, _, verdict = an.decide([good, s, good])
+        keep = verdict == "KEEP"
         self.assertFalse(keep)
         self.assertTrue(decision.startswith("DECISION: FALL BACK"), decision)
         self.assertIn("peak-to-peak", decision)
@@ -145,7 +158,8 @@ class Decision(unittest.TestCase):
         runs = [stats_for(noisy(m * MS, seed=i)) for i, m in enumerate((1.0, 1.2, 1.4, 1.6))]   # mean(d) - L: 0, .2, .4, .6 ms
         for s in runs:
             self.assertLess(s["p2p"], 30 * US)
-        decision, _, keep = an.decide(runs)
+        decision, _, verdict = an.decide(runs)
+        keep = verdict == "KEEP"
         self.assertFalse(keep)
         self.assertTrue(decision.startswith("DECISION: FALL BACK"), decision)
         self.assertIn("spread", decision)
@@ -153,13 +167,14 @@ class Decision(unittest.TestCase):
 
     def test_spread_within_half_a_millisecond_keeps(self):
         runs = [stats_for(noisy(m * MS, seed=i)) for i, m in enumerate((1.0, 1.2, 1.4, 1.45))]
-        self.assertTrue(an.decide(runs)[2])
+        self.assertEqual(an.decide(runs)[2], "KEEP")
 
     def test_30us_rms_keeps_but_diagnostic_missed(self):
         d = [1.20 * MS + (30 * US if k % 2 else -30 * US) for k in range(200)]
         s = stats_for(d)
         self.assertAlmostEqual(s["rms"], 30 * US, delta=0.1 * US)
-        decision, diag, keep = an.decide([s])
+        decision, diag, verdict = an.decide([s])
+        keep = verdict == "KEEP"
         self.assertTrue(keep)
         self.assertTrue(decision.startswith("DECISION: KEEP"), decision)
         self.assertTrue(diag.startswith("DIAGNOSTIC: missed"), diag)
@@ -235,6 +250,156 @@ class LogChecks(unittest.TestCase):
         self.assertAlmostEqual(an.jack_latency_diff(log), (144 - 96) / RATE, places=12)
 
 
+class LogAudit(unittest.TestCase):
+    def problems(self, text):
+        return an.audit_log(an.parse_log(text))
+
+    def test_a_clean_log_has_no_problems(self):
+        self.assertEqual(self.problems(synth_log()), [])
+        self.assertEqual(self.problems(synth_log(scalar=1.0001)), [])
+
+    def test_a_corrupted_pulse_frame_makes_the_run_inconclusive(self):
+        out, done = [], False
+        for line in synth_log().splitlines():
+            cells = line.split(",")
+            if not done and cells[0] == "B" and len(cells) > 8 and cells[8] == "3":
+                cells[9] = str(int(cells[9]) + 1)
+                done = True
+            out.append(",".join(cells))
+        text = "\n".join(out) + "\n"
+        self.assertTrue(any("disagree with frame_at_host" in p for p in self.problems(text)))
+        s = an.run_stats(an.parse_log(text), edges_for(noisy(1.2 * MS)))
+        self.assertEqual(an.decide([s])[2], "INCONCLUSIVE")
+
+    def test_a_log_with_no_cycle_rows_is_inconclusive(self):
+        text = "\n".join(l for l in synth_log().splitlines() if l.startswith("#") or l.startswith("device,")) + "\n"
+        p = self.problems(text)
+        self.assertIn("no cycle rows for device A", p)
+        self.assertIn("no cycle rows for device B", p)
+        s = an.run_stats(an.parse_log(text), edges_for(noisy(1.2 * MS)))
+        self.assertEqual(an.decide([s])[2], "INCONCLUSIVE")
+
+    def test_one_device_without_rows_is_inconclusive(self):
+        text = "\n".join(l for l in synth_log().splitlines() if not l.startswith("B,")) + "\n"
+        self.assertIn("no cycle rows for device B", self.problems(text))
+
+    def test_missing_cycle_rows_are_found(self):
+        p = self.problems(synth_log(drop_rows=(("B", 100),)))
+        self.assertTrue(any("missing or out of order" in x for x in p), p)
+        self.assertTrue(any("the tool wrote" in x or "were logged" in x for x in p) or any("out of order" in x for x in p))
+
+    def test_ring_drops_are_a_problem(self):
+        self.assertTrue(any("ring records dropped" in x for x in self.problems(synth_log(dropped=3))))
+
+    def test_a_log_without_the_footer_is_a_problem(self):
+        p = self.problems(synth_log(footer=False))
+        self.assertTrue(any("completion summary" in x for x in p), p)
+
+    def test_invalid_and_late_are_problems(self):
+        text = synth_log().replace("# summary,A,invalid_cycles,0", "# summary,A,invalid_cycles,2").replace("# summary,B,pulses_late,0", "# summary,B,pulses_late,1")
+        p = self.problems(text)
+        self.assertIn("A: invalid cycles", p)
+        self.assertIn("B: late pulses", p)
+
+    def test_a_late_row_is_a_problem(self):
+        out, done = [], False
+        for line in synth_log().splitlines():
+            cells = line.split(",")
+            if not done and cells[0] == "A" and len(cells) > 12 and cells[0] == "A" and cells[1] == "40":
+                cells[12] = "1"
+                done = True
+            out.append(",".join(cells))
+        self.assertIn("A: late pulses", self.problems("\n".join(out) + "\n"))
+
+    def test_report_prints_inconclusive_and_exits_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "run.log")
+            with open(p, "w") as f:
+                f.write(synth_log(dropped=1))
+            with open(an.edges_path(p), "w") as f:
+                f.write("edge_a_s,edge_b_s\n" + "".join("%.9f,%.9f\n" % ab for ab in edges_for(noisy(1.2 * MS))))
+            out = io.StringIO()
+            self.assertEqual(an.report([p], out), "INCONCLUSIVE")
+            self.assertIn("DECISION: INCONCLUSIVE", out.getvalue())
+            self.assertIn("PROBLEM", out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(an.main(["report", p]), 3)
+
+
+class Precision(unittest.TestCase):
+    def test_scalar_round_trips_through_the_log(self):
+        # 48 kHz, 24 MHz ticks, a 24,250-tick displacement: scalar 1.0000000001 gives frame 48, the scalar rounded to nine
+        # decimals (1.0) gives 49 (Codex review item 6): the log keeps 17 significant digits.
+        scalar = 1.0000000001
+        self.assertEqual(an.round_half_away(an.frame_at_host(0.0, 0, scalar, 48000.0, 24e6, 24250)), 48)
+        self.assertEqual(an.round_half_away(an.frame_at_host(0.0, 0, float("%.9f" % scalar), 48000.0, 24e6, 24250)), 49)
+        text = synth_log()
+        row = [l for l in text.splitlines() if l.startswith("A,10,")][0]
+        text = text.replace(row, row.split(",")[0] + ",10,1," + row.split(",")[3] + "," + row.split(",")[4] + ",%.17g," % scalar + ",".join(row.split(",")[6:]))
+        parsed = an.parse_log(text)
+        self.assertEqual(parsed.rows["A"][10]["scalar"], scalar)
+        self.assertEqual(float("%.17g" % 4611686018427387.25), 4611686018427387.25)
+
+    def test_host_times_are_integers(self):
+        text = synth_log().replace("# run,t0_host,1024000000", "# run,t0_host,9007199254740993")
+        log = an.parse_log(text)
+        self.assertEqual(an.run_int(log, "t0_host"), 9007199254740993)     # 2**53 + 1: lost through a float
+        text = synth_log()
+        row = [l for l in text.splitlines() if l.startswith("B,5,")][0]
+        big = row.split(",")
+        big[4] = "9007199254740993"
+        log = an.parse_log(text.replace(row, ",".join(big)))
+        self.assertEqual(log.rows["B"][5]["host_time"], 9007199254740993)
+        with self.assertRaises(an.AnalyseError):
+            an.run_int(an.parse_log(text.replace("# run,t0_host,1024000000", "# run,t0_host,1.024e9")), "t0_host")
+
+
+class ShortPulses(unittest.TestCase):
+    def shorten(self, text, dev, k):
+        out, done = [], False
+        for line in text.splitlines():
+            c = line.split(",")
+            if not done and c[0] == dev and len(c) > 11 and c[10] == str(k) and int(c[11]) > 0:
+                c[11] = str(int(c[11]) - 1)
+                done = True
+            out.append(",".join(c))
+        self.assertTrue(done)
+        return "\n".join(out) + "\n"
+
+    def test_the_last_pulse_is_checked_when_its_end_is_inside_the_log(self):
+        text = synth_log()
+        log = an.parse_log(text)
+        last_k = max(r["started_k"] for r in log.rows["B"])
+        end = log.rows["B"][-1]["sample_time"] + log.rows["B"][-1]["frames"]
+        start = [r["started_frame"] for r in log.rows["B"] if r["started_k"] == last_k][0]
+        self.assertLess(start + 48, end)                      # finished, many cycles before the end of the log
+        self.assertEqual(an.check_log(an.parse_log(self.shorten(text, "B", last_k)))["B"]["short"], 1)
+
+    def test_a_pulse_cut_by_the_end_of_the_log_is_exempt(self):
+        text = synth_log()
+        lines = text.splitlines()
+        # Cut B's rows just after its last pulse started, mid-pulse: the pulse is genuinely unfinished.
+        straddling = [i for i, l in enumerate(lines) if l.startswith("B,") and l.split(",")[8] != "-1" and int(l.split(",")[11]) < 48]
+        self.assertTrue(straddling)      # 64-frame buffers: some pulses straddle two cycles
+        cut = straddling[-1]
+        kept = [l for i, l in enumerate(lines) if not (l.startswith("B,") and i > cut)]
+        log = an.parse_log("\n".join(kept) + "\n")
+        self.assertLess(log.rows["B"][-1]["written"], 48)
+        self.assertEqual(an.check_log(log)["B"]["short"], 0)
+
+    def test_a_pulse_with_frames_but_no_start_is_a_problem(self):
+        text = synth_log()
+        out, done = [], False
+        for line in text.splitlines():
+            c = line.split(",")
+            if not done and c[0] == "A" and len(c) > 9 and c[8] == "2":
+                c[8] = "-1"
+                done = True
+            out.append(",".join(c))
+        log = an.parse_log("\n".join(out) + "\n")
+        self.assertTrue(any("pulse starts logged" in x for x in an.audit_log(log)))
+
+
 class Parsing(unittest.TestCase):
     def test_bad_log_is_an_error(self):
         with self.assertRaises(an.AnalyseError):
@@ -259,14 +424,25 @@ class Parsing(unittest.TestCase):
 
 
 class FakeScope:
-    """Just enough of hil_scope.Scope: every capture has A's rising edge at 0 and B's d later."""
+    """Just enough of hil_scope.Scope: every capture has A's rising edge at 0 and B's d later (None: B never rises)."""
 
-    def __init__(self, ds, break_first=False):
+    def __init__(self, ds, break_first=False, baseline_patch=None, amp_b=2.0, invert_b=False):
         self.ds = list(ds)
         self.cur = None
         self.armed = 0
         self.break_first = break_first
         self.channels = []
+        self.baselined = []
+        self.baseline_patch = baseline_patch or {}
+        self.amp_b = amp_b
+        self.invert_b = invert_b
+
+    def baseline(self, channels):
+        self.baselined.append(list(channels))
+        got = an.hil_scope.expected_baseline(channels)
+        for group, patch in self.baseline_patch.items():
+            got[group].update(patch)
+        return got
 
     def channel(self, ch, scale, offset):
         self.channels.append((ch, scale, offset))
@@ -286,9 +462,12 @@ class FakeScope:
         n = 1200
         dt = 12 * timebase / n
         times = [-6e-3 + i * dt for i in range(n)]
-        edge = 0.0 if ch == 1 else self.cur
-        amp = 4.0 if ch == 1 else 2.0
-        volts = [amp if t >= edge else 0.0 for t in times]
+        if ch == 1:
+            volts = [4.0 if t >= 0.0 else 0.0 for t in times]
+        elif self.cur is None:
+            volts = [0.0] * n
+        else:
+            volts = [self.amp_b if t >= self.cur else 0.0 for t in times]
         return {"times_s": times, "voltages_v": volts, "invalid": None}
 
 
@@ -296,9 +475,10 @@ class Capture(unittest.TestCase):
     def test_capture_writes_edge_pairs(self):
         ds = [1.2 * MS + 0.01 * MS * k for k in range(5)]
         scope, out, clock = FakeScope(ds), io.StringIO(), iter(x * 0.25 for x in range(1000))
-        kept, skipped = an.capture(scope, 5, out, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual((kept, skipped), (5, 0))
-        self.assertEqual(scope.channels, [(1, 2.0, 0.0), (2, 2.0, 0.0)])
+        counts = an.capture(scope, 5, out, clock=lambda: next(clock), log=lambda m: None)
+        self.assertEqual(counts, {"kept": 5, "bad": 0, "skipped": 0})
+        self.assertEqual(scope.channels, [(1, 2.0, 0.0), (2, 5.0, 0.0)])
+        self.assertEqual(scope.baselined, [[1, 2]])
         pairs = an.load_edges(out.getvalue())
         self.assertEqual(len(pairs), 5)
         dt = 12 * 2e-3 / 1200
@@ -308,8 +488,59 @@ class Capture(unittest.TestCase):
 
     def test_a_failed_arm_is_skipped(self):
         scope, out, clock = FakeScope([1.2 * MS] * 3, break_first=True), io.StringIO(), iter(x * 0.25 for x in range(1000))
-        kept, skipped = an.capture(scope, 3, out, clock=lambda: next(clock), log=lambda m: None)
-        self.assertEqual((kept, skipped), (3, 1))
+        counts = an.capture(scope, 3, out, clock=lambda: next(clock), log=lambda m: None)
+        self.assertEqual(counts, {"kept": 3, "bad": 0, "skipped": 1})
+        self.assertEqual(an.parse_edges(out.getvalue())[1], {"bad": 0, "skipped": 1})
+
+    def test_a_capture_without_an_edge_is_recorded_and_makes_the_run_inconclusive(self):
+        ds = [1.2 * MS if k % 2 == 0 else None for k in range(60)]      # B's edge missing on every second capture
+        scope, out, clock = FakeScope(ds), io.StringIO(), iter(x * 0.25 for x in range(10000))
+        counts = an.capture(scope, 25, out, max_bad=40, clock=lambda: next(clock), log=lambda m: None)
+        self.assertEqual(counts["kept"], 25)
+        self.assertEqual(counts["bad"], 24)
+        pairs, ec = an.parse_edges(out.getvalue())
+        self.assertEqual(len(pairs), 25)
+        self.assertEqual(ec, {"bad": 24, "skipped": 0})
+        self.assertIn("# bad,missing_b,", out.getvalue())
+        s = an.run_stats(an.parse_log(synth_log()), pairs, ec)
+        self.assertEqual(s["p2p"] < 30 * US, True)       # what the kept pairs alone say: constant, would be KEEP
+        decision, diag, verdict = an.decide([s])
+        self.assertEqual(verdict, "INCONCLUSIVE")
+        self.assertTrue(decision.startswith("DECISION: INCONCLUSIVE"), decision)
+        self.assertIn("no usable pair", decision)
+
+    def test_failures_to_arm_are_not_unusable_captures(self):
+        scope, out, clock = FakeScope([1.2 * MS] * 30, break_first=True), io.StringIO(), iter(x * 0.25 for x in range(10000))
+        counts = an.capture(scope, 25, out, clock=lambda: next(clock), log=lambda m: None)
+        pairs, ec = an.parse_edges(out.getvalue())
+        self.assertEqual((counts["bad"], counts["skipped"], ec), (0, 1, {"bad": 0, "skipped": 1}))
+        s = an.run_stats(an.parse_log(synth_log()), pairs, ec)
+        self.assertEqual(s["problems"], [])
+
+    def test_capture_stops_after_too_many_unusable_captures(self):
+        scope, out, clock = FakeScope([None] * 50), io.StringIO(), iter(x * 0.25 for x in range(10000))
+        counts = an.capture(scope, 25, out, max_bad=5, clock=lambda: next(clock), log=lambda m: None)
+        self.assertEqual((counts["kept"], counts["bad"]), (0, 5))
+
+    def test_the_baseline_is_applied_and_checked_before_any_capture(self):
+        scope = FakeScope([1.2 * MS] * 5, baseline_patch={"CH2": {"invert": "1"}})
+        with self.assertRaises(an.AnalyseError) as cm:
+            an.capture(scope, 5, io.StringIO(), log=lambda m: None)
+        self.assertIn("CH2 invert 1 (want 0)", str(cm.exception))
+        self.assertEqual(scope.armed, 0)
+        self.assertEqual(scope.channels, [])
+        self.assertEqual(scope.baselined, [[1, 2]])
+
+    def test_a_clipped_capture_is_unusable(self):
+        scope, out, clock = FakeScope([1.2 * MS] * 5, amp_b=19.5), io.StringIO(), iter(x * 0.25 for x in range(10000))
+        counts = an.capture(scope, 3, out, max_bad=2, clock=lambda: next(clock), log=lambda m: None)    # 5 V/div: limit 19 V
+        self.assertEqual((counts["kept"], counts["bad"]), (0, 2))
+        self.assertIn("# bad,clipped,", out.getvalue())
+
+    def test_default_scales_leave_headroom_for_the_es8(self):
+        for amp in (8.4, 8.36):
+            scope, out, clock = FakeScope([1.2 * MS] * 3, amp_b=amp), io.StringIO(), iter(x * 0.25 for x in range(1000))
+            self.assertEqual(an.capture(scope, 3, out, clock=lambda: next(clock), log=lambda m: None)["kept"], 3)
 
     def test_first_rising_needs_a_swing(self):
         wf = {"times_s": [i * 1e-5 for i in range(100)], "voltages_v": [0.01 * (i % 2) for i in range(100)]}
@@ -328,7 +559,7 @@ class Report(unittest.TestCase):
                     f.write("edge_a_s,edge_b_s\n" + "".join("%.9f,%.9f\n" % ab for ab in edges_for(noisy(mean, seed=i))))
                 paths.append(p)
             out = io.StringIO()
-            self.assertTrue(an.report(paths, out))
+            self.assertEqual(an.report(paths, out), "KEEP")
             text = out.getvalue()
             self.assertIn("DECISION: KEEP", text)
             self.assertIn("DIAGNOSTIC: met", text)

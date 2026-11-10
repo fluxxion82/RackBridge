@@ -383,6 +383,7 @@ struct Facts {
   std::string name, uid;
   double rate = 0.0;
   uint32_t buffer = 0, safety = 0, latency = 0, streamLatency = 0, channels = 0;
+  bool hasSafety = false;
 };
 
 uint32_t outputChannels(AudioObjectID dev) {
@@ -394,13 +395,34 @@ uint32_t outputChannels(AudioObjectID dev) {
   return n;
 }
 
-// The output stream carrying 1-based channel `ch`, "" on success. Refuses anything but 32-bit float linear PCM.
-std::string checkStream(AudioObjectID dev, uint32_t ch, AudioObjectID& stream) {
+// What the callback assumes about one device's output: the channel count, the output streams and the stream carrying the
+// pulse channel, with its format. Read after the rate is set (a rate change can change all of it) and again after the start.
+struct Layout {
+  uint32_t channels = 0;
+  std::vector<AudioObjectID> streams;
+  AudioObjectID stream = kAudioObjectUnknown;  // the stream carrying the pulse channel
+  UInt32 startChannel = 0, channelsPerFrame = 0;
+  AudioStreamBasicDescription fmt{};
+};
+
+bool sameLayout(const Layout& a, const Layout& b) {
+  return a.channels == b.channels && a.streams == b.streams && a.stream == b.stream && a.startChannel == b.startChannel &&
+         a.channelsPerFrame == b.channelsPerFrame && a.fmt.mSampleRate == b.fmt.mSampleRate && a.fmt.mFormatID == b.fmt.mFormatID &&
+         a.fmt.mFormatFlags == b.fmt.mFormatFlags && a.fmt.mBitsPerChannel == b.fmt.mBitsPerChannel &&
+         a.fmt.mChannelsPerFrame == b.fmt.mChannelsPerFrame;
+}
+
+// Reads and validates the output layout for 1-based channel `ch`. Returns an error text, "" on success. Refuses anything
+// but 32-bit float linear PCM on the pulse channel's stream.
+std::string inspectLayout(AudioObjectID dev, uint32_t ch, Layout& out) {
+  out = Layout{};
+  out.channels = outputChannels(dev);
+  if (ch > out.channels) return "has " + std::to_string(out.channels) + " output channels; asked for " + std::to_string(ch);
   std::vector<uint8_t> raw;
   if (!getBytes(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, raw)) return "cannot read the output streams";
   const size_t n = raw.size() / sizeof(AudioObjectID);
   const AudioObjectID* ids = reinterpret_cast<const AudioObjectID*>(raw.data());
-  stream = kAudioObjectUnknown;
+  for (size_t i = 0; i < n; ++i) out.streams.push_back(ids[i]);
   for (size_t i = 0; i < n; ++i) {
     UInt32 start = 0;
     AudioStreamBasicDescription fmt{};
@@ -410,7 +432,10 @@ std::string checkStream(AudioObjectID dev, uint32_t ch, AudioObjectID& stream) {
       const bool f32 = fmt.mFormatID == kAudioFormatLinearPCM && (fmt.mFormatFlags & kAudioFormatFlagIsFloat) != 0 &&
                        fmt.mBitsPerChannel == 32 && (fmt.mFormatFlags & kAudioFormatFlagIsBigEndian) == 0;
       if (!f32) return "output channel " + std::to_string(ch) + "'s stream is not 32-bit float linear PCM";
-      stream = ids[i];
+      out.stream = ids[i];
+      out.startChannel = start;
+      out.channelsPerFrame = fmt.mChannelsPerFrame;
+      out.fmt = fmt;
       return "";
     }
   }
@@ -469,25 +494,37 @@ bool settingsHold(const DevInfo& d, double rate, uint32_t buffer) {
          getValue(d.id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, b) && b == buffer;
 }
 
-Facts readFacts(const DevInfo& d, AudioObjectID stream) {
-  Facts f;
+// Reads the facts the analysis needs. Rate, buffer, device latency and the stream's latency must read successfully: a failed
+// read is an error, never a logged zero. The safety offset is informational and logged as "unavailable" when it cannot be read.
+std::string readFacts(const DevInfo& d, const Layout& layout, Facts& f) {
+  f = Facts{};
   f.name = d.name;
   f.uid = d.uid;
   Float64 r = 0;
-  getValue(d.id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, r);
+  if (!getValue(d.id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, r)) return "cannot read the nominal rate";
   f.rate = r;
-  getValue(d.id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, f.buffer);
-  getValue(d.id, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, f.safety);
-  getValue(d.id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, f.latency);
-  if (stream != kAudioObjectUnknown) getValue(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, f.streamLatency);
-  f.channels = outputChannels(d.id);
-  return f;
+  if (!getValue(d.id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, f.buffer)) return "cannot read the buffer size";
+  if (!getValue(d.id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, f.latency)) return "cannot read the device's output latency";
+  if (layout.stream == kAudioObjectUnknown ||
+      !getValue(layout.stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, f.streamLatency)) {
+    return "cannot read the output stream's latency";
+  }
+  f.hasSafety = getValue(d.id, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, f.safety);
+  f.channels = layout.channels;
+  return "";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Log.
 
 FILE* gLog = nullptr;
+
+// A double with enough digits to read back the same value.
+std::string num17(double v) {
+  char b[40];
+  std::snprintf(b, sizeof b, "%.17g", v);
+  return b;
+}
 
 void logFact(char label, const char* key, const std::string& value) {
   std::string v = value;
@@ -499,9 +536,9 @@ void logFacts(char label, const Facts& f, long outChannel) {
   logFact(label, "name", f.name);
   logFact(label, "uid", f.uid);
   logFact(label, "out_channel", std::to_string(outChannel));
-  logFact(label, "rate", std::to_string(f.rate));
+  logFact(label, "rate", num17(f.rate));
   logFact(label, "buffer", std::to_string(f.buffer));
-  logFact(label, "safety_offset", std::to_string(f.safety));
+  logFact(label, "safety_offset", f.hasSafety ? std::to_string(f.safety) : std::string("unavailable"));
   logFact(label, "latency", std::to_string(f.latency));
   logFact(label, "stream_latency", std::to_string(f.streamLatency));
 }
@@ -510,7 +547,7 @@ uint64_t drain(Side& s, uint64_t& rows) {
   Record r;
   uint64_t n = 0;
   while (s.ring.pop(r)) {
-    std::fprintf(gLog, "%c,%llu,%u,%.6f,%llu,%.9f,%u,%u,%d,%lld,%d,%u,%u\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
+    std::fprintf(gLog, "%c,%llu,%u,%.17g,%llu,%.17g,%u,%u,%d,%lld,%d,%u,%u\n", s.label, (unsigned long long)rows, r.flags & 1u, r.sampleTime,
                  (unsigned long long)r.hostTime, r.rateScalar, (r.flags >> 1) & 1u, r.frames, r.startedK, (long long)r.startedFrame, r.activeK,
                  r.written, r.late);
     ++rows;
@@ -564,14 +601,7 @@ int run(int argc, char** argv) {
   const DevInfo* devs[2] = {&da, &db};
   const long outs[2] = {o.aOut, o.bOut};
   const long bufs[2] = {o.bufferA, o.bufferB};
-  AudioObjectID streams[2] = {kAudioObjectUnknown, kAudioObjectUnknown};
-  for (int i = 0; i < 2; ++i) {
-    const char label = i == 0 ? 'A' : 'B';
-    const uint32_t n = outputChannels(devs[i]->id);
-    if (outs[i] > long(n)) return fail(std::string(1, label) + " '" + devs[i]->name + "' has " + std::to_string(n) + " output channels; asked for " + std::to_string(outs[i]));
-    e = checkStream(devs[i]->id, uint32_t(outs[i]), streams[i]);
-    if (!e.empty()) return fail(std::string(1, label) + " '" + devs[i]->name + "': " + e);
-  }
+  if (access(o.log.c_str(), F_OK) == 0) return fail("the log " + o.log + " exists; refusing to overwrite it");
 
   // A pulse and a buffer must fit inside the period, so one cycle never starts two pulses.
   for (int i = 0; i < 2; ++i) {
@@ -585,6 +615,13 @@ int run(int argc, char** argv) {
     if (!e.empty()) return fail(e + "; refusing to run (nothing is restored)");
   }
   std::printf("rate and buffer stay as set; nothing is restored\n");
+
+  // The rate change can change channel availability, streams and formats: read and validate the layout only now.
+  Layout layouts[2];
+  for (int i = 0; i < 2; ++i) {
+    e = inspectLayout(devs[i]->id, uint32_t(outs[i]), layouts[i]);
+    if (!e.empty()) return fail(std::string(1, i == 0 ? 'A' : 'B') + " '" + devs[i]->name + "': " + e + " (after setting the rate)");
+  }
 
   gLog = std::fopen(o.log.c_str(), "wx");
   if (gLog == nullptr) return fail("cannot create the log " + o.log + " (it must not exist): " + std::strerror(errno));
@@ -634,17 +671,35 @@ int run(int argc, char** argv) {
     code = fail("a device's rate or buffer changed after the start (another app?); refusing to run");
   }
 
+  // After the start nothing the callback assumes may have changed: layout, streams and format, rate, buffer.
+  Facts facts[2];
+  for (int i = 0; i < 2 && code == 0; ++i) {
+    Layout now;
+    e = inspectLayout(devs[i]->id, uint32_t(outs[i]), now);
+    if (!e.empty()) code = fail(std::string(1, gSide[i].label) + ": after the start, " + e);
+    else if (!sameLayout(now, layouts[i])) code = fail(std::string(1, gSide[i].label) + ": the output layout changed after the start (another app?); refusing to run");
+    else {
+      e = readFacts(*devs[i], now, facts[i]);
+      if (!e.empty()) code = fail(std::string(1, gSide[i].label) + " '" + devs[i]->name + "': " + e + "; refusing to run");
+    }
+  }
+
   uint64_t endHost = 0;
   if (code == 0) {
     for (int i = 0; i < 2; ++i) {
-      const Facts f = readFacts(*devs[i], streams[i]);
+      const Facts& f = facts[i];
       logFacts(gSide[i].label, f, outs[i]);
-      std::printf("%c: rate %.0f buffer %u safety offset %u latency %u stream latency %u (frames)\n", gSide[i].label, f.rate, f.buffer, f.safety, f.latency, f.streamLatency);
+      if (f.hasSafety) {
+        std::printf("%c: rate %.0f buffer %u safety offset %u latency %u stream latency %u (frames)\n", gSide[i].label, f.rate, f.buffer, f.safety, f.latency, f.streamLatency);
+      } else {
+        std::printf("%c: rate %.0f buffer %u safety offset unavailable latency %u stream latency %u (frames)\n", gSide[i].label, f.rate, f.buffer, f.latency, f.streamLatency);
+      }
     }
     const uint64_t t0 = AudioGetCurrentHostTime() + uint64_t(ticksPerSecond);
     endHost = t0 + uint64_t(o.seconds * ticksPerSecond);
-    std::fprintf(gLog, "# run,ticks_per_second,%.0f\n# run,t0_host,%llu\n# run,period_ticks,%llu\n# run,period_ms,%g\n# run,pulse_frames,%u\n# run,rate,%.0f\n# run,seconds,%g\n",
-                 ticksPerSecond, (unsigned long long)t0, (unsigned long long)periodTicks, o.periodMs, pulseFrames, o.rate, o.seconds);
+    std::fprintf(gLog, "# run,ticks_per_second,%s\n# run,t0_host,%llu\n# run,period_ticks,%llu\n# run,period_ms,%s\n# run,pulse_frames,%u\n# run,rate,%s\n# run,seconds,%s\n",
+                 num17(ticksPerSecond).c_str(), (unsigned long long)t0, (unsigned long long)periodTicks, num17(o.periodMs).c_str(), pulseFrames,
+                 num17(o.rate).c_str(), num17(o.seconds).c_str());
     std::fprintf(gLog, "device,cycle,valid,sample_time,host_time,rate_scalar,scalar_valid,frames,started_k,started_frame,active_k,written,late\n");
     gT0.store(t0, std::memory_order_release);
     std::printf("T0 in 1 s; running %g s (Ctrl-C stops early)\n", o.seconds);
@@ -667,7 +722,17 @@ int run(int argc, char** argv) {
   stopAll();
   drainBoth(rows);
   if (gLog != nullptr) {
-    std::fclose(gLog);
+    // The completion summary analyse.py requires: the IOProc's own counters against the rows written.
+    for (int i = 0; i < 2; ++i) {
+      const Side& s = gSide[i];
+      std::fprintf(gLog, "# summary,%c,cycles,%llu\n# summary,%c,rows,%llu\n# summary,%c,dropped,%llu\n# summary,%c,invalid_cycles,%llu\n"
+                         "# summary,%c,pulses_started,%llu\n# summary,%c,pulses_late,%llu\n# summary,%c,pulses_straddled,%llu\n",
+                   s.label, (unsigned long long)s.cycles.load(), s.label, (unsigned long long)rows[i], s.label, (unsigned long long)s.ring.dropped.load(),
+                   s.label, (unsigned long long)s.invalidCycles.load(), s.label, (unsigned long long)s.pulsesStarted.load(), s.label,
+                   (unsigned long long)s.pulsesLate.load(), s.label, (unsigned long long)s.pulsesStraddled.load());
+    }
+    std::fprintf(gLog, "# summary,complete,1\n");
+    if (std::fclose(gLog) != 0) std::fprintf(stderr, "timing_spike: closing the log failed: %s\n", std::strerror(errno));
     gLog = nullptr;
   }
   for (int i = 0; i < 2; ++i) {

@@ -22,6 +22,7 @@
 //    between the two devices never accumulates because each block maps through the newest cycles of both).
 #include <array>
 #include <cstdint>
+#include "rackbridge/command.h"
 #include "rackbridge/nonblocking.h"
 
 namespace rackbridge {
@@ -110,5 +111,11 @@ private:
 };
 
 const char* frameLockUnlockName(FrameLock::Unlock u) noexcept;   // "none", "no record", "new timeline", ...
+
+// The render thread's stamp for a foreign engine (design §8.3): a timed command (hostNanos != 0) at frame cycleOffset of
+// a block whose first frame plays at Live sample blockLiveSample becomes DueHost at liveSampleToHost(live,
+// blockLiveSample + cycleOffset) + deltaNanos (saturating; never 0), cycleOffset 0. An untimed command (hostNanos 0:
+// Silence, a device-sample stamp) is left alone.
+void stampAtHost(Command& c, const LiveCycle& live, int64_t blockLiveSample, int64_t deltaNanos) noexcept RB_NONBLOCKING;
 
 }  // namespace rackbridge

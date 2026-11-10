@@ -454,6 +454,14 @@ private:
   // ---- render thread only ----
   rackbridge::bridge::BlockProducer mProducer;   // the cycle offset and identity, the ClockConfig last sent (block_producer.h)
   rackbridge::bridge::BlockAssembler mAssembler;   // the settings consumer, this block's MIDI, both role producers (block_assembler.h)
+  // M7 phase D (design §8.3): this instance's place on Live's timeline while its engine is foreign (Bridge::timeline());
+  // reset by an offline block and a reset. Read by main only through the two atomics below (the snapshot).
+  rackbridge::FrameLock mFrameLock;
+  std::atomic<bool> mTimelineHeld{false};   // the last real-time block was suspended for an unknown Live timeline
+  std::atomic<uint8_t> mTimelineWhy{0};     // FrameLock::Unlock of that block (frameLockUnlockName)
+  // Review round 2: cumulative FrameLock::locks() and losses() (a loss and relock between two snapshots still counts;
+  // Gate D's evaluator requires no increment after its warm-up).
+  std::atomic<uint32_t> mTimelineLocks{0}, mTimelineLosses{0};
 
   // ---- rings between threads ----
   // MIDI: single producer ProcessMidiMsg, consumer ProcessBlock. VST3 calls ProcessMidiMsg inside process() on the

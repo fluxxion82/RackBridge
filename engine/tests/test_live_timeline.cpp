@@ -358,3 +358,30 @@ TEST_CASE("frame lock: unlock reasons have names") {
   CHECK(std::string(frameLockUnlockName(FrameLock::Unlock::Stale)) == "stale");
   CHECK(std::string(frameLockUnlockName(FrameLock::Unlock::Mismatch)) == "mismatch");
 }
+
+TEST_CASE("stampAtHost: a timed command becomes DueHost at Live's sample plus Δ; an untimed one is left alone") {
+  LiveSim live;
+  const LiveCycle c = live.cycle(3);
+  Command g;
+  g.type = CommandType::SetGate;
+  g.hostNanos = 123;      // the block's host time (Cycle base)
+  g.cycleOffset = 100;    // frame 100 of the block
+  stampAtHost(g, c, c.outputSample + 256, 1'300'000);
+  CHECK(g.timeBase == TimeBase::DueHost);
+  CHECK(g.cycleOffset == 0);
+  CHECK(g.hostNanos == liveSampleToHost(c, c.outputSample + 356) + 1'300'000);
+  Command n = g;
+  n.hostNanos = 77;
+  n.cycleOffset = 0;
+  stampAtHost(n, c, c.outputSample, -2'000'000);   // a negative Δ (a negative device trim)
+  CHECK(n.hostNanos == c.outputHostNanos - 2'000'000);
+  Command early = g;
+  early.hostNanos = 5;
+  stampAtHost(early, c, c.outputSample, -int64_t(c.outputHostNanos) - 10);
+  CHECK(early.hostNanos == 1);   // saturates above 0: 0 would read "untimed"
+  Command silence;
+  silence.type = CommandType::Silence;
+  stampAtHost(silence, c, c.outputSample, 1'000'000);
+  CHECK(silence.hostNanos == 0);
+  CHECK(silence.timeBase == TimeBase::Cycle);
+}

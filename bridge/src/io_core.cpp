@@ -355,6 +355,8 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.inputLost = inputLost_.load(std::memory_order_relaxed);
   c.nonFinite = nonFinite_.load(std::memory_order_relaxed);
   c.trimStatsOverruns = trimStatsOverruns_.load(std::memory_order_relaxed);
+  c.timelineReanchors = timelineReanchors_.load(std::memory_order_relaxed);
+  c.timelineOutliers = timelineOutliers_.load(std::memory_order_relaxed);
   return c;
 }
 
@@ -445,6 +447,8 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.setOutputTable(p.table);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
   anchor_.reset();
+  timeline_.reset();   // M7 v9: a start is a new timeline (the counters are kept)
+  timelineReady_.store(false, std::memory_order_release);
   haveLastValid_ = false;
   restartRequested_.store(false, std::memory_order_release);
   for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
@@ -593,10 +597,21 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   }
 
   // 1. The anchor.
-  if (cycle.timestampValid)
-    anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames});
-  else
+  if (cycle.timestampValid) {
+    // M7 v9 (Decision 60): a DueHost command converts with this device's filtered timeline, never with the cycle's raw
+    // output stamps (a late HAL anchor holds them off the line for a whole anchor period). sampleFor (the Cycle time
+    // base), the render order and everything else keep the raw cycle: the same-device path is unchanged.
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    const TimelineOutput tl = timeline_.update(
+        TimelineInput{cycle.outputSample, cycle.outputHostNanos, uint32_t(cycle.frames > 0 ? cycle.frames : 0), rate, cycle.rateScalar});
+    timelineReanchors_.store(timeline_.reanchors(), std::memory_order_relaxed);
+    timelineOutliers_.store(timeline_.outliers(), std::memory_order_relaxed);
+    timelineReady_.store(tl.ready, std::memory_order_release);
+    anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames, tl.hostNanos, rate,
+                               tl.rateScalar});
+  } else {
     anchor_.reset();
+  }
 
   // 2. Drain every slot.
   const Epoch ep = rewound ? Epoch{0, 0} : epoch();
@@ -689,7 +704,13 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         continue;
       }
       int64_t due = c.dueSample;
-      if (c.hostNanos != 0) {
+      if (c.hostNanos != 0 && c.timeBase == TimeBase::DueHost) {
+        // M7 phase D (design §8.3): a foreign engine's command carries its due host time; this device's own newest
+        // cycle converts it (its own clock, its own thread). Late ones apply at the buffer's first frame, as ever.
+        const std::optional<int64_t> s = anchor_.sampleAtHost(c.hostNanos);
+        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }
+        due = *s;
+      } else if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
         if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
         if (c.type == CommandType::Transport)

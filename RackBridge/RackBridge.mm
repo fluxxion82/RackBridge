@@ -443,7 +443,37 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   bridge::BlockInput in;
   in.instanceId = id;
   in.resetPending = mResetPending.exchange(false, std::memory_order_acq_rel);
-  in.offline = GetRenderingOffline();
+  in.hostNanos = bridge::hostNanosNow();   // one per block (M7: first, the frame lock places the block by it)
+  const bool renderedOffline = GetRenderingOffline();
+  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
+  // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
+  // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
+  // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
+  // sizes (host maximum, the device's maximum buffer from the stamp) only bound the count. Generation-0 blocks push
+  // nothing but track the cycle.
+  const Bridge::Epoch ep = b.epoch();   // one load per block
+  const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
+  // M7 phase D (design §8.3): an engine on another device than Live's (foreign) places each block on Live's timeline
+  // with the frame lock: S = R + offset, R the real-time frames this instance rendered, the offset confirmed from the
+  // timing tap's published cycles. Until it is known (a start, a new Live timeline, a dropout, a stale tap), the
+  // instance is suspended exactly as for an offline render (gates low, CVs hold, nothing queued; the producers forget
+  // their notes; the lift resynchronises: Silence, CVs resent, ClockConfig resent, the clock re-anchored by the next
+  // Transport). Leases and settings stay: the engine did not restart. Read after the epoch: a newer timeline belongs to
+  // a newer generation, whose commands the io thread drops.
+  const Bridge::Timeline tl = b.timeline();
+  FrameLock::Result lock;   // review round 1: stamps use lock.cycle (the record the lock accepted), never a failed read's
+  if (in.resetPending || renderedOffline) mFrameLock.reset();
+  if (tl.foreign && !renderedOffline) {
+    LiveCycle read;
+    const bool ok = b.liveCycle(read);
+    lock = mFrameLock.onBlock(in.hostNanos, nFrames, ok ? &read : nullptr);
+  }
+  const bool timelineHeld = tl.foreign && !renderedOffline && !lock.locked;
+  mTimelineHeld.store(timelineHeld, std::memory_order_relaxed);
+  mTimelineWhy.store(uint8_t(mFrameLock.lastUnlock()), std::memory_order_relaxed);
+  mTimelineLocks.store(mFrameLock.locks(), std::memory_order_relaxed);
+  mTimelineLosses.store(mFrameLock.losses(), std::memory_order_relaxed);
+  in.offline = renderedOffline || timelineHeld;
   // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
   // the suspension (one seq_cst store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
   // not a queued stop: a queued stop alone would not cancel running Transports still pending on the io thread.
@@ -459,7 +489,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // gate suspends: every suspension IoCore::suspensions counts follows its bump, so main, which stamps a level with
   // that count before it checks the epoch, either sees this bump or stamps a count the io thread finds moved (Task 8).
   if (in.offline)
-    InvalidateCalibration(plugin::cal::kRenderedOffline);
+    InvalidateCalibration(renderedOffline ? plugin::cal::kRenderedOffline : plugin::cal::kTimelineLost);
   // M6 (Phase 0, L14): after an offline block the lift also waits for real-time blocks covering the process watchdog's
   // timeout: Live's freeze calls a frozen track's device a few times in real time after its render and then stops.
   bool lifted = false;
@@ -477,19 +507,11 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     case bridge::SuspensionGate::Action::None:
       break;
   }
-  if (!in.offline)
+  if (!renderedOffline)   // M7: a block held for Live's timeline is still real time (the watchdog counts it)
     mSawRealtime.store(true, std::memory_order_relaxed);
   // M4 fixes (R19): the count the process watchdog watches (OnIdle), and the log's host line.
-  (in.offline ? mOfflineBlocks : mRealtimeBlocks).fetch_add(1, std::memory_order_relaxed);
+  (renderedOffline ? mOfflineBlocks : mRealtimeBlocks).fetch_add(1, std::memory_order_relaxed);
 
-  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
-  // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
-  // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
-  // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
-  // sizes (host maximum, the device's maximum buffer from the stamp) only bound the count. Generation-0 blocks push
-  // nothing but track the cycle.
-  const Bridge::Epoch ep = b.epoch();   // one load per block
-  const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
   in.generation = ep.generation;
   in.cycleReadOk = cs.readOk;   // false: torn read (same cycle); ok but invalid: no cycle (stamp 0, count cleared)
   in.cycleValid = cs.valid;
@@ -504,9 +526,12 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.tempo = GetTempo();
   in.rate = rateFromIndex(GetParam(kParamRate)->Int());
   in.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
-  in.hostNanos = bridge::hostNanosNow();   // one per block; the bridge maps it + cycleOffset onto the cycle's output sample
+  in.foreign = tl.foreign;   // M7: offsets from Live's sample, not the cycle identity (stamped below)
 
-  const bridge::BlockOutput out = mProducer.process(in);
+  bridge::BlockOutput out = mProducer.process(in);
+  if (tl.foreign && lock.locked)   // M7: every timed command due at its Live sample's host time plus Δ
+    for (int i = 0; i < out.count; ++i)
+      stampAtHost(out.commands[i], lock.cycle, lock.liveSample, tl.deltaNanos);
   mLastCycleOffset.store(out.cycleOffset, std::memory_order_relaxed);
   // out.count is 0 offline or at generation 0 (the io thread would drop anything we push). No early return: the
   // role producers below run every block, so they forget their notes across an export or a stopped device.
@@ -534,6 +559,12 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   ain.offline = in.offline;
   ain.resetPending = in.resetPending;
   ain.lifted = lifted;
+  if (tl.foreign && lock.locked)   // M7: the role producers' commands likewise (block_assembler.h)
+  {
+    ain.live = &lock.cycle;
+    ain.liveSample = lock.liveSample;
+    ain.deltaNanos = tl.deltaNanos;
+  }
   ain.octave = GetParam(kParamOctave)->Int();
   ain.fineCents = GetParam(kParamFine)->Value();
   ain.bendRange = GetParam(kParamBendRange)->Value();

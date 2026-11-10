@@ -172,6 +172,7 @@ Bridge::Bridge() {
   pinOwnImage(imagePinStorage());   // unconditional (also with RACKBRIDGE_NO_DEVICE, where it is merely harmless)
   noDevice_ = envFlag("RACKBRIDGE_NO_DEVICE");
   capture_ = std::make_unique<InputCapture>(noDevice_);
+  tap_->holdUntil(io_.timelineReadyFlag());   // M7 v9.2: Live's timeline is published once both filters are ready
   std::lock_guard<std::mutex> g(mutex_);
   config_ = store_.load();
   syncMigratedStudio(config_);   // M7: phase B's v2 view (see setConfig)

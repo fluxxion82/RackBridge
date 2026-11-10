@@ -2,6 +2,16 @@
 
 namespace rackbridge::bridge {
 
+namespace {
+// M7: a foreign engine's command is stamped on Live's timeline before it is pushed (stampAtHost).
+bool pushStamped(RenderRing& ring, const Command& c, const BlockAssembler::Input& in) noexcept RB_NONBLOCKING {
+  if (!in.live) return ring.push(c);
+  Command s = c;
+  stampAtHost(s, *in.live, in.liveSample, in.deltaNanos);
+  return ring.push(s);
+}
+}  // namespace
+
 BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& settings, MidiRing& midi, RenderRing& ring) noexcept RB_NONBLOCKING {
   for (int n = 0; n < kMaxSettingsPops && settings.pop(settings_); ++n) haveSettings_ = true;   // pop writes only on success
   midi_.count = 0;
@@ -57,7 +67,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
     const int count = end - start;
     if (ring.freeSpace() >= size_t(count)) {
       // This is the ring's sole producer: the consumer can only free more space during these pushes.
-      for (int i = start; i < end; ++i) ring.push(vout.commands[size_t(i)]);
+      for (int i = start; i < end; ++i) pushStamped(ring, vout.commands[size_t(i)], in);
       res.pushed += count;
     } else {
       // The producer already believes the command landed (a gate it recorded low, a note it holds): owe a Silence,
@@ -69,7 +79,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
     start = end;
   }
   for (int i = 0; i < cout.count; ++i) {
-    if (ring.push(cout.commands[size_t(i)])) ++res.pushed;
+    if (pushStamped(ring, cout.commands[size_t(i)], in)) ++res.pushed;
     else { ++res.failed; cv_.markUnsent(cout.slotOf[size_t(i)]); }   // re-sent next block
   }
   return res;

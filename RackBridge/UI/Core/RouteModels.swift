@@ -767,6 +767,7 @@ struct TrimPanelModel: Equatable {
     case "bridgeStopped": return "The audio device stopped; nothing stored."
     case "suspended": return "The instance was deactivated or bypassed; nothing stored."
     case "renderedOffline": return "Live rendered offline (export or freeze); nothing stored."
+    case "timelineLost": return "Live's timing was lost (its device stopped or dropped out); nothing stored."
     case "stateLoaded": return "A preset or the set was loaded; nothing stored."
     case "roleChanged": return "The role changed; nothing stored."
     case "voicesChanged", "portLost": return "The instance's ports changed; nothing stored."

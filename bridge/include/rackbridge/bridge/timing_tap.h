@@ -24,6 +24,8 @@ public:
   // M7 v9: the tap's timeline filter, cumulative over the tap's life (any thread; live_anchor.h's TapPublisher).
   uint32_t filterReanchors() const noexcept { return publisher_.reanchors(); }
   uint32_t filterOutliers() const noexcept { return publisher_.outliers(); }
+  // M7 v9.2: publish only once the engine's timeline is ready too (TapPublisher::holdUntil); call before any start.
+  void holdUntil(const std::atomic<bool>& engineReady) noexcept { publisher_.holdUntil(&engineReady); }
 
   // Starts the IOProc on `dev` (any sample rate the client accepts) with a new tap generation. False with `error`.
   bool start(AudioDeviceID dev, std::string& error);

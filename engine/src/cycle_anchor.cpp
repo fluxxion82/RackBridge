@@ -1,4 +1,5 @@
 #include "rackbridge/cycle_anchor.h"
+#include "rackbridge/live_timeline.h"
 
 namespace rackbridge {
 
@@ -27,6 +28,15 @@ std::optional<int64_t> CycleAnchor::sampleFor(uint64_t hostNanos) const noexcept
 bool CycleAnchor::hostRenderedBeforeUs(uint64_t hostNanos) const noexcept RB_NONBLOCKING {
   const CycleStamp* c = find(hostNanos);
   return c != nullptr && hostNanos < c->entryNanos;
+}
+
+std::optional<int64_t> CycleAnchor::sampleAtHost(uint64_t hostNanos) const noexcept RB_NONBLOCKING {
+  if (count_ == 0) return std::nullopt;
+  const CycleStamp& c = hist_[(next_ + kHistory - 1) % kHistory];
+  if (c.outputHostNanos == 0) return std::nullopt;
+  int64_t s = 0;
+  if (!hostToDeviceSample(c.outputSample, c.outputHostNanos, c.rate, c.rateScalar, hostNanos, s)) return std::nullopt;
+  return s;
 }
 
 void CycleAnchor::reset() noexcept RB_NONBLOCKING { count_ = 0; next_ = 0; }

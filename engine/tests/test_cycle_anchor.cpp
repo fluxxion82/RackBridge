@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 #include "rackbridge/cycle_anchor.h"
+#include <cmath>
 using namespace rackbridge;
 
 namespace {
@@ -104,4 +105,20 @@ TEST_CASE("after a reset the anchor is reusable and forgets the old cycles") {
   CHECK_FALSE(a.sampleFor(5 * kCycle).has_value());
   CHECK(a.sampleFor(100 * kCycle) == 52200);
   CHECK_FALSE(a.hostRenderedBeforeUs(5 * kCycle + 1));
+}
+
+TEST_CASE("M7: sampleAtHost converts a due host time with the newest cycle's own clock") {
+  CycleAnchor a;
+  CHECK_FALSE(a.sampleAtHost(1'000'000).has_value());   // no cycle yet
+  // 44.1 kHz, +100 ppm: sample 2000 plays at host 50 ms.
+  a.onCycle(CycleStamp{40'000'000, 41'000'000, 2000, 256, 50'000'000, 44100.0, 1.0001});
+  const double npf = 1e9 * 1.0001 / 44100.0;
+  CHECK(a.sampleAtHost(50'000'000) == 2000);
+  CHECK(a.sampleAtHost(50'000'000 + uint64_t(std::llround(441 * npf))) == 2441);
+  CHECK(a.sampleAtHost(50'000'000 - uint64_t(std::llround(100 * npf))) == 1900);   // before the cycle: still converted (late)
+  a.onCycle(CycleStamp{40'000'000, 41'000'000, 2256, 256, 0, 44100.0, 1.0});       // a cycle without its output host time
+  CHECK_FALSE(a.sampleAtHost(50'000'000).has_value());
+  a.reset();
+  a.onCycle(CycleStamp{40'000'000, 41'000'000, 2000, 256, 50'000'000, 0.0, 1.0});  // no rate
+  CHECK_FALSE(a.sampleAtHost(50'000'000).has_value());
 }

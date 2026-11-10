@@ -133,6 +133,18 @@ FrameLock::Result FrameLock::onBlock(uint64_t hostNanos, int frames, const LiveC
   return res;
 }
 
+void stampAtHost(Command& c, const LiveCycle& live, int64_t blockLiveSample, int64_t deltaNanos) noexcept RB_NONBLOCKING {
+  if (c.hostNanos == 0) return;
+  const uint64_t at = liveSampleToHost(live, blockLiveSample + c.cycleOffset);
+  // Host times stay far below 2^63 (mach time since boot): an int64 sum, saturated, is exact.
+  const int64_t base = at > uint64_t(INT64_MAX) ? INT64_MAX : int64_t(at);
+  int64_t due = 0;
+  if (__builtin_add_overflow(base, deltaNanos, &due)) due = deltaNanos > 0 ? INT64_MAX : 0;
+  c.hostNanos = due <= 0 ? 1 : uint64_t(due);   // 0 means "untimed"
+  c.cycleOffset = 0;
+  c.timeBase = TimeBase::DueHost;
+}
+
 const char* frameLockUnlockName(FrameLock::Unlock u) noexcept {
   switch (u) {
     case FrameLock::Unlock::None: return "none";

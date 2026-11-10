@@ -43,6 +43,13 @@ enum class CommandType : uint8_t { None = 0, Transport, ClockConfig, ClockPorts,
 
 enum class ClockRate : uint8_t { Quarter = 1, Eighth = 2, Sixteenth = 4, ThirtySecond = 8, Ppqn24 = 24, Ppqn48 = 48 };
 
+// M7 phase D (design §8.3, "commands carry host time"): how a render-ring command with hostNanos != 0 is timed.
+// Cycle: hostNanos is when the host rendered the block and cycleOffset the frames from the IO cycle's first sample (the
+// same-device path: the io thread maps hostNanos onto its cycle anchor). DueHost: hostNanos is the host time at which
+// the command is due (Live's sample mapped through Live's timeline, plus the alignment Δ); cycleOffset is 0 and
+// ignored; the io thread converts it with its own newest cycle (CycleAnchor::sampleAtHost).
+enum class TimeBase : uint8_t { Cycle = 0, DueHost = 1 };
+
 constexpr bool isDeadline(CommandType t) { return t == CommandType::SetCv || t == CommandType::SetGate; }
 
 // Command::flags, per type. ClockPorts: bit0 clock valid, bit1 run valid, bit2 reset valid. SetCv: bit0 raw (the
@@ -72,6 +79,7 @@ struct Command {
   ClockRate rate{ClockRate::Ppqn24};   // ClockConfig, ClockPorts
   uint16_t portMask{0};      // SetCv with kSetCvCalibration (M3): the stamp, the low 16 bits of IoCore::suspensions(id) when
                              // main pushed it; SetRoutes: the buffer (M7: a SetLease's ports moved to `ports`)
+  TimeBase timeBase{TimeBase::Cycle};   // M7: how hostNanos is read (above); in former padding: sizeof(Command) unchanged
   int32_t cycleOffset{0};    // frames from the IO cycle's first sample to this block's first sample (with hostNanos)
   uint32_t instanceId{0};
   uint32_t generation{0};    // bridge generation the producer saw
@@ -94,6 +102,7 @@ struct Command {
 };
 
 static_assert(std::is_trivially_copyable_v<Command>);
+static_assert(sizeof(Command) == 104, "M7: timeBase sits in padding; PortSet added 16 bytes (design §6.4)");
 static_assert(std::is_standard_layout_v<Command>);
 
 }  // namespace rackbridge

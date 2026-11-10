@@ -168,6 +168,7 @@ enum CalibrationText {
     case "voicesChanged": return "The voices changed; nothing was written."
     case "roleChanged": return "The instance is no longer a Voice; nothing was written."
     case "renderedOffline": return "Live rendered offline (an export or a freeze); nothing was written."
+    case "timelineLost": return "Live's timing was lost (its device stopped or dropped out); nothing was written."
     case "suspended": return "RackBridge was deactivated or bypassed; nothing was written."
     case "stateLoaded": return "A preset or the set was loaded; nothing was written."
     case "unsupportedRate":

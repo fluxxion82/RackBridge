@@ -44,9 +44,13 @@ public:
   bool publish(const CycleInfo& c, uint32_t generation) noexcept RB_NONBLOCKING;
   uint32_t reanchors() const noexcept RB_NONBLOCKING { return reanchors_.load(std::memory_order_relaxed); }   // any thread
   uint32_t outliers() const noexcept RB_NONBLOCKING { return outliers_.load(std::memory_order_relaxed); }
+  // M7 v9.2: publish only while *ready is also true (the engine's own filtered timeline, IoCore::timelineReadyFlag).
+  // Set once, before any tap runs (Bridge's constructor); nullptr: no second condition (the tests).
+  void holdUntil(const std::atomic<bool>* ready) noexcept { hold_ = ready; }
 
 private:
   LiveAnchorLock& lock_;
+  const std::atomic<bool>* hold_{nullptr};
   TimelineFilter filter_;
   uint32_t generation_{0};   // the generation the filter follows (0: none yet)
   std::atomic<uint32_t> reanchors_{0}, outliers_{0};   // the filter's cumulative counters

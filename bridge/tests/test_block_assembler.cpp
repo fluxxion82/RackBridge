@@ -2,6 +2,7 @@
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/block_assembler.h"
+#include <cmath>
 
 using namespace rackbridge;
 using namespace rackbridge::bridge;
@@ -511,4 +512,78 @@ TEST_CASE("block assembler: a grant after the mute, before its gate-off is due u
   CHECK(r.at(1, kFrames - 1) == 0.f);       // the calibrating voice's gate ends low
   CHECK(r.at(3, kFrames - 1) == 0.5f);      // voice 1 keeps sounding
   CHECK(a.activeVoices() == 2);
+}
+
+TEST_CASE("M7: a foreign engine's block: every timed command is stamped on Live's timeline and lands by the io core's clock") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{100, 0x90, 72, 100}));
+  const CycleInfo c1 = r.run();   // the device's newest cycle: c1.outputSample plays at c1.outputHostNanos
+  // Live: 44.1 kHz, its block's first frame plays at Live sample 9000, at host c1.outputHostNanos + 2 ms.
+  LiveCycle live;
+  live.generation = 1;
+  live.frames = 256;
+  live.rate = 44100.0;
+  live.outputSample = 9000;
+  live.outputHostNanos = c1.outputHostNanos + 2'000'000;
+  BlockAssembler::Input in = input(id, c1);
+  in.cycleOffset = 0;
+  in.live = &live;
+  in.liveSample = 9000;
+  in.deltaNanos = 13'000'000;   // Δ: the engine plays 13 ms after Live's sample (past this device's writable horizon)
+  const BlockAssembler::Result res = a.process(in, settings, midi, r.io->renderRing(id));
+  CHECK(res.pushed == 2);   // pitch and gate on
+  // The gate at Live frame 100: host c1.outputHostNanos + 2 ms + 100 / 44.1 kHz + 13 ms; on the device (48 kHz,
+  // c1.outputSample at c1.outputHostNanos): c1.outputSample + round((15 ms + 2.2676 ms) * 48 kHz) = +829, frame 317 of c2.
+  const int64_t due = c1.outputSample + int64_t(std::llround((15'000'000.0 + 100.0 * 1e9 / 44100.0) * 48000.0 / 1e9));
+  const CycleInfo c2 = r.run();
+  const int frame = int(due - c2.outputSample);
+  REQUIRE(frame >= 0);
+  REQUIRE(frame < kFrames);
+  CHECK(r.at(1, frame - 1) == 0.f);
+  CHECK(r.at(1, frame) == 0.5f);
+  CHECK(r.io->counters().unanchored == 0);
+}
+
+TEST_CASE("review round 1: a failed anchor read after the lock stamps from the last accepted cycle, not an empty record") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  const CycleInfo c1 = r.run();
+  // Live (48 kHz, 256-frame cycles) locks over three records; the fourth block's read fails (a torn seqlock read).
+  LiveCycle rec;
+  rec.generation = 1;
+  rec.frames = 256;
+  rec.rate = 48000.0;
+  FrameLock lock;
+  FrameLock::Result res;
+  for (int64_t k = 0; k < 4; ++k) {
+    rec.startNanos = c1.outputHostNanos + uint64_t(k) * 5'333'333;
+    rec.outputSample = 9000 + k * 256;
+    rec.outputHostNanos = rec.startNanos + 4'000'000;
+    res = lock.onBlock(rec.startNanos + 100'000, 256, &rec);
+  }
+  REQUIRE(res.locked);
+  const FrameLock::Result failed = lock.onBlock(rec.startNanos + 5'433'333, 256, nullptr);
+  REQUIRE(failed.locked);
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 72, 100}));
+  BlockAssembler::Input in = input(id, c1);
+  in.cycleOffset = 0;
+  in.live = &failed.cycle;   // what ProcessBlock passes (RackBridge.mm)
+  in.liveSample = failed.liveSample;
+  in.deltaNanos = 13'000'000;
+  REQUIRE(a.process(in, settings, midi, r.io->renderRing(id)).pushed == 2);
+  Command c;
+  REQUIRE(r.io->renderRing(id).pop(c));
+  CHECK(c.timeBase == TimeBase::DueHost);
+  // Due at the block's Live sample through the last good record, plus Δ: far from 0 (an empty record would give ~Δ).
+  CHECK(c.hostNanos == liveSampleToHost(rec, failed.liveSample) + 13'000'000);
+  CHECK(c.hostNanos > c1.outputHostNanos);
 }

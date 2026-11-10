@@ -15,6 +15,7 @@
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/bridge/role_settings.h"
 #include "rackbridge/bridge/voice_producer.h"
+#include "rackbridge/live_timeline.h"
 #include "rackbridge/spsc_ring.h"
 
 namespace rackbridge::bridge {
@@ -36,6 +37,11 @@ public:
     double fineCents{0.0};
     double bendRange{2.0};
     std::array<double, CvSettings::kSlots> cvValues{};   // the CV 1..8 parameters as 0..1
+    // M7 phase D: a foreign engine's block (design §8.3): every timed command is stamped with stampAtHost(live,
+    // liveSample, deltaNanos) before its push; nullptr on Live's own device (cycleOffset as before).
+    const LiveCycle* live{nullptr};
+    int64_t liveSample{0};
+    int64_t deltaNanos{0};
   };
   struct Result { int pushed{0}; int failed{0}; };   // failed: render-ring pushes refused (the caller counts them on the bridge)
   static constexpr int kMaxSettingsPops = 4;

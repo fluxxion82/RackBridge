@@ -63,6 +63,7 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   reanchors_.store(filter_.reanchors(), std::memory_order_relaxed);
   outliers_.store(filter_.outliers(), std::memory_order_relaxed);
   if (!f.filtered || !f.ready) return false;
+  if (hold_ && !hold_->load(std::memory_order_acquire)) return false;   // v9.2: the engine's timeline still starting
   LiveCycle lc;
   lc.generation = generation;
   lc.startNanos = c.cycleStartNanos;

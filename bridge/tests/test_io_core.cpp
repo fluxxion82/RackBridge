@@ -1268,3 +1268,50 @@ TEST_CASE("io core: reclaim clears the published lease and clock revisions of a 
   CHECK(r.io->leaseRevision(a) == 0);
   CHECK(r.io->clockRevision(a) == 0);
 }
+
+TEST_CASE("io core (v9): a DueHost command converts with the filtered device timeline; Cycle stamps keep the raw cycle") {
+  // The rig's device: 512-frame cycles at 48 kHz, its output host time on a straight line. After 2 s the HAL stamps a late
+  // anchor period: 16 cycles (8192 frames) whose outputHostNanos are 2 ms late. Raw stamps would put a command due on the
+  // line 96 frames early; the filtered timeline keeps it within 3 frames.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  for (int k = 0; k < 190; ++k) r.run();   // about 2 s: the filter is on the line
+  for (int k = 0; k < 8; ++k) {
+    CycleInfo c = r.next();
+    c.outputHostNanos += 2'000'000;
+    r.io->render(c, r.ptrs.data(), kChans);
+  }
+  CycleInfo n = r.next();
+  const uint64_t lineHost = n.outputHostNanos;   // where n's first frame really plays
+  n.outputHostNanos += 2'000'000;                // the ninth late cycle
+  Command due = setCv(id, 1, 0.5f);
+  due.timeBase = TimeBase::DueHost;
+  due.hostNanos = lineHost + 6'250'000;          // 300 frames after n's first frame, on the line
+  REQUIRE(r.io->renderRing(id).push(due));
+  Command cyc = setCv(id, 2, 0.5f);              // the same-device path: host time of the block, cycle offset
+  cyc.hostNanos = n.cycleStartNanos + 10;        // rendered during n: anchor = n.outputSample (raw)
+  cyc.cycleOffset = 100;
+  REQUIRE(r.io->renderRing(id).push(cyc));
+  r.io->render(n, r.ptrs.data(), kChans);
+  const int frame = r.firstFrameNot(0, 0.f);
+  CHECK(frame >= 297);   // raw stamps: frame 204
+  CHECK(frame <= 303);
+  CHECK(r.firstFrameNot(1, 0.f) == 100);         // exactly as before v9
+  const IoCore::Counters c = r.io->counters();
+  CHECK(c.timelineOutliers == 9);
+  CHECK(c.timelineReanchors == 0);
+  CHECK(c.unanchored == 0);
+}
+
+TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(), true after 1 s of valid cycles") {
+  Rig r;   // 512-frame cycles at 48 kHz: 1 s is 94 cycles (93.75)
+  CHECK_FALSE(r.io->timelineReadyFlag().load());
+  for (int k = 0; k < 93; ++k) r.run();
+  CHECK_FALSE(r.io->timelineReadyFlag().load());
+  r.run(false);   // a cycle with synthesised stamps feeds nothing
+  CHECK_FALSE(r.io->timelineReadyFlag().load());
+  r.run();        // the 94th valid cycle (after the break the synthesised one left: a re-anchor keeps ready's count)
+  CHECK(r.io->timelineReadyFlag().load());
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
+  CHECK_FALSE(r.io->timelineReadyFlag().load());
+}

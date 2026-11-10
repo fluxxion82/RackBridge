@@ -36,6 +36,7 @@ inline constexpr const char* kVoicesChanged = "voicesChanged";         // the vo
 inline constexpr const char* kRoleChanged = "roleChanged";             // the instance is no longer a Voice (setRole, state load)
 inline constexpr const char* kRenderedOffline = "renderedOffline";     // Live rendered offline (export, freeze): suspended
 inline constexpr const char* kSuspended = "suspended";                 // deactivated, or bypassed (the AU's bypass deactivates)
+inline constexpr const char* kTimelineLost = "timelineLost";           // M7: Live's timeline was lost (foreign engine): suspended
 inline constexpr const char* kStateLoaded = "stateLoaded";             // a preset, an undo or the set loaded over the instance
 
 inline constexpr size_t kMaxCurvePoints = 140;   // design §5: "points is at most 140 pairs"

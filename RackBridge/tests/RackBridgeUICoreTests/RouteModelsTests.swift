@@ -575,7 +575,7 @@ final class RouteModelsTests: XCTestCase {
                    "Measured, but not saved: could not save config.json; it applies until Live quits.")
     XCTAssertEqual(text("cancelled"), "Cancelled; nothing stored.")
     for code in ["unstable", "inputLost", "sinkFailed", "deviceRestarted", "bridgeStopped", "suspended", "renderedOffline",
-                 "stateLoaded", "roleChanged", "voicesChanged", "portLost"] {
+                 "timelineLost", "stateLoaded", "roleChanged", "voicesChanged", "portLost"] {
       XCTAssertFalse(text(code).hasPrefix("Stopped ("), code)   // every code the plug-in sends has its own text
     }
     XCTAssertEqual(text("future"), "Stopped (future); nothing stored.")

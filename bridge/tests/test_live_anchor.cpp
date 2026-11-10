@@ -139,6 +139,79 @@ TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up t
   }
 }
 
+TEST_CASE("live anchor (v9.1): FrameLock and stampAtHost on a tap started inside a late anchor period stamp on the line") {
+  // The tap's records feed an instance's FrameLock (one 256-frame Live block per cycle, rendered 100 us into it, after
+  // the tap's publication) and every locked block's command is stamped with stampAtHost (Δ 0): the due host time of the
+  // block's first frame. Nothing locks before the tap's filter is ready; every stamp is within 60 us of the line.
+  for (const uint32_t rate : {44100u, 48000u}) {
+    for (const int64_t periodFrames : {8192, 16384, 32768}) {
+      CAPTURE(rate);
+      CAPTURE(periodFrames);
+      LiveAnchorLock lock;
+      TapPublisher pub(lock);
+      FrameLock frameLock;
+      const uint64_t cycleNanos = 256'000'000'000ull / rate;
+      const int64_t late = periodFrames / 256;
+      const int64_t readyAt = (int64_t(rate) + 255) / 256 - 1;
+      int64_t firstLocked = -1, worst = 0;
+      for (int64_t k = 0; k < 2 * readyAt; ++k) {
+        CycleInfo c;
+        c.outputSample = 5000 + k * 256;
+        c.cycleStartNanos = 9'000'000'000 + uint64_t(k) * cycleNanos;
+        c.outputHostNanos = c.cycleStartNanos + 3'000'000;
+        const uint64_t line = c.outputHostNanos;
+        c.frames = 256;
+        c.sampleRate = double(rate);
+        if (k < late) c.outputHostNanos += 2'000'000 + uint64_t(k) * cycleNanos * 2 / 3600;
+        pub.publish(c, 1);
+        LiveCycle rec;
+        const bool read = lock.tryRead(rec);
+        const FrameLock::Result r = frameLock.onBlock(c.cycleStartNanos + 100'000, 256, read ? &rec : nullptr);
+        if (!r.locked) continue;
+        if (firstLocked < 0) firstLocked = k;
+        Command cmd;
+        cmd.type = CommandType::SetCv;
+        cmd.hostNanos = 1;   // timed: stamped for the foreign engine
+        stampAtHost(cmd, r.cycle, r.liveSample, 0);
+        CHECK(r.liveSample == c.outputSample);
+        const int64_t err = int64_t(cmd.hostNanos - line);
+        if ((err < 0 ? -err : err) > worst) worst = err < 0 ? -err : err;
+      }
+      CHECK(firstLocked > readyAt);
+      CHECK(worst < 60'000);
+      CHECK(frameLock.losses() == 0);
+    }
+  }
+}
+
+TEST_CASE("live anchor (v9.2): the tap publishes only once the engine's own timeline is ready too") {
+  // Bridge wires the tap to IoCore::timelineReadyFlag(): a foreign engine's DueHost stamps never meet a device filter
+  // still in its first second (Decision 31 starts the tap before the engine).
+  LiveAnchorLock lock;
+  TapPublisher pub(lock);
+  std::atomic<bool> engineReady{false};
+  pub.holdUntil(&engineReady);
+  auto cycle = [](int64_t k) {
+    CycleInfo c;
+    c.outputSample = 1000 + k * 256;
+    c.cycleStartNanos = 7'000'000'000 + uint64_t(k) * 5'333'333;
+    c.outputHostNanos = c.cycleStartNanos + 4'000'000;
+    c.frames = 256;
+    c.sampleRate = 48000.0;
+    return c;
+  };
+  for (int64_t k = 0; k < 300; ++k) CHECK_FALSE(pub.publish(cycle(k), 1));   // the tap's filter is ready from 187 on
+  LiveCycle got;
+  REQUIRE(lock.tryRead(got));
+  CHECK(got.generation == 0);
+  engineReady.store(true);
+  CHECK(pub.publish(cycle(300), 1));
+  REQUIRE(lock.tryRead(got));
+  CHECK(got.generation == 1);
+  engineReady.store(false);   // the engine restarted (prepare): nothing more until it is ready again
+  CHECK_FALSE(pub.publish(cycle(301), 1));
+}
+
 TEST_CASE("live anchor: a reader racing the writer never sees a torn record") {
   LiveAnchorLock lock;
   std::atomic<bool> done{false}, readerUp{false};

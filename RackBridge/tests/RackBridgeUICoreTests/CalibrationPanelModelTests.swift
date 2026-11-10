@@ -145,6 +145,8 @@ final class CalibrationPanelModelTests: XCTestCase {
                    "Oscillator drifting, let it warm up.")
     XCTAssertEqual(CalibrationText.error("renderedOffline", detail: nil, voice: 1, port: "p", input: "x"),
                    "Live rendered offline (an export or a freeze); nothing was written.")
+    XCTAssertEqual(CalibrationText.error("timelineLost", detail: nil, voice: 1, port: "p", input: "x"),
+                   "Live's timing was lost (its device stopped or dropped out); nothing was written.")
     XCTAssertEqual(CalibrationText.error("driftReference", detail: nil, voice: 1, port: "p", input: "x"),
                    "The reference step could not be measured twice in a row, so the drift is unknown; nothing was written.")
     XCTAssertEqual(CalibrationText.error("stateLoaded", detail: nil, voice: 1, port: "p", input: "x"),

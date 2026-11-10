@@ -113,6 +113,7 @@
 #include "rackbridge/renderer.h"
 #include "rackbridge/routes.h"
 #include "rackbridge/spsc_ring.h"
+#include "rackbridge/timeline_filter.h"
 
 namespace rackbridge::bridge {
 
@@ -227,6 +228,9 @@ public:
     uint32_t inputLost{0};    // M4: cycles with inputs on that delivered fewer ES-8 inputs than mapped
     uint32_t nonFinite{0};    // M4: input samples replaced by 0
     uint32_t trimStatsOverruns{0};   // M4: trim-run records dropped (the ring was full); reset by prepare() like the others
+    // M7 v9 (Decision 60): this device's timeline filter (DueHost conversions), lifetime like rewinds: re-anchors after
+    // a first cycle, and cycles whose stamp was more than kClampNanos off the filtered line.
+    uint32_t timelineReanchors{0}, timelineOutliers{0};
   };
 
   struct StartParams {
@@ -385,6 +389,9 @@ public:
   RenderOrder renderOrder() const noexcept { return RenderOrder(renderOrder_.load(std::memory_order_relaxed)); }
   uint64_t silencePresentedNanos() const noexcept { return silencePresentedNanos_.load(std::memory_order_acquire); }
   Counters counters() const noexcept;
+  // M7 v9.2 (Decision 60): true once this device's timeline filter is ready (1 s of valid cycles since prepare()); the
+  // timing tap publishes nothing before (Bridge wires it), so no DueHost stamp meets a filter still starting. Any thread.
+  const std::atomic<bool>& timelineReadyFlag() const noexcept { return timelineReady_; }
   int liveInstances() const noexcept;   // slots whose phase is Live
   // The io thread saw a rewind and closed the epoch: main must restart (Bridge::serviceRestart()). Cleared by
   // prepare() and reclaim(), so any stop satisfies it.
@@ -498,6 +505,11 @@ private:
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
   CycleAnchor anchor_;                   // io thread while running; main thread only while stopped
+  // M7 v9 (Decision 60): this device's timeline, filtered; only sampleAtHost (a foreign engine's DueHost commands)
+  // converts with it. io thread while running; main thread only while stopped (prepare() resets it).
+  TimelineFilter timeline_;
+  std::atomic<uint32_t> timelineReanchors_{0}, timelineOutliers_{0};   // its counters, for counters()
+  std::atomic<bool> timelineReady_{false};   // v9.2: its `ready`, false from prepare() (the timing tap waits for it)
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
   std::array<Slot, kMaxInstances> slots_;

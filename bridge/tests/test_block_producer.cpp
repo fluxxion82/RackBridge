@@ -657,3 +657,26 @@ TEST_CASE("block producer end to end (M5): a deactivation's stops keep the gener
     }
   }
 }
+
+TEST_CASE("M7: a foreign engine's blocks carry cycle offset 0 whatever the cycle identity says") {
+  BlockProducer p;
+  BlockInput in;
+  in.instanceId = 17;
+  in.generation = 3;
+  in.cycleReadOk = true;
+  in.cycleValid = true;
+  in.cycleGeneration = 3;
+  in.cycleSample = 1000;   // the same identity for every block: on Live's device these would be 0, 256, 512
+  in.nFrames = 256;
+  in.hostNanos = 5;
+  in.foreign = true;
+  for (int k = 0; k < 3; ++k) {
+    const BlockOutput out = p.process(in);
+    CHECK(out.cycleOffset == 0);
+    REQUIRE(out.count >= 1);
+    CHECK(out.commands[out.count - 1].cycleOffset == 0);
+    CHECK(out.commands[out.count - 1].timeBase == TimeBase::Cycle);   // the caller stamps (stampAtHost)
+  }
+  CHECK_FALSE(p.hasCycle());
+  CHECK(p.nextOffset() == 0);
+}

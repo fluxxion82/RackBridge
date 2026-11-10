@@ -781,7 +781,7 @@ def timeline_log(log):
                 len(qual), len(sh), len(fo), min(qs), d["q_negative"], max(measured) if measured else float("nan"),
                 d["buffer_us"], above, len(steps) - len(measured)))
         lines.append("  %s the entry jitter is a standalone proxy: this tool's IOProc with Live closed. It does not measure Live's scheduling, "
-                     "the graph work before ProcessBlock or block splitting, so it is a lower bound on the fallback's jitter; the real "
+                     "the graph work before ProcessBlock or block splitting, so it is a standalone proxy, neither an upper nor a lower bound on Live's ProcessBlock jitter; the real "
                      "number needs a measurement inside Live." % dev)
         lines.append("  %s entry residual outside episodes (%d cycles): rms %.1f us, p-p %.1f us; %s" % (
             dev, len(eo), rms(eo), pp(eo), pct(eo)))

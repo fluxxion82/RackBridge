@@ -975,7 +975,7 @@ class TimelineFixes(unittest.TestCase):
         line = [l for l in r["lines"] if l.startswith("INNOW A:")][0]
         self.assertIn("standalone proxy", line)
         self.assertNotIn("fallback estimate", line)
-        self.assertTrue(any("lower bound" in l and "inside Live" in l for l in r["lines"]))
+        self.assertTrue(any("neither an upper nor a lower bound" in l and "inside Live" in l for l in r["lines"]))
 
 
 class ReferenceLine(unittest.TestCase):

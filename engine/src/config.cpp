@@ -323,6 +323,7 @@ void writeStudio(json& j, const StudioConfig& c) {
   json devices = json::array();
   for (const StudioDevice& d : c.studio.devices) devices.push_back(json{{"id", d.id}, {"uid", d.uid}, {"name", d.name}});
   j["devices"] = devices;
+  j["nextDeviceId"] = deviceIdMark(c.studio);   // review round 1: removed devices' ids stay burned
   j["liveDevice"] = json{{"uid", c.studio.liveDevice.uid}, {"name", c.studio.liveDevice.name}, {"channel", c.studio.liveDevice.channel}};
   json modules = json::array();
   for (const StudioModule& m : c.studio.modules) modules.push_back(studioModuleJson(m));
@@ -444,6 +445,9 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
     const StudioDevice* d = es8 ? findStudioDevice(s, es8->device) : (s.devices.empty() ? nullptr : &s.devices[0]);
     if (d) s.liveDevice = LiveDevice{d->uid, d->name, 1};
   }
+  // Review round 1: the device ids' high-water mark, read leniently (missing or invalid: one past the highest dev<n>).
+  readInt(j, "nextDeviceId", 1, kDeviceIdsExhausted, s.nextDeviceId);
+  s.nextDeviceId = deviceIdMark(s);
   return true;
 }
 

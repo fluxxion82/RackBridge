@@ -425,3 +425,39 @@ TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
   setStudioDeviceName(u, "MOTU");
   CHECK(u.studio.devices[0].uid == "");
 }
+
+TEST_CASE("config v3: device ids are never handed out twice in a file (review round 1: nextDeviceId)") {
+  StudioConfig c = parse(kTopologyA);
+  CHECK(c.studio.nextDeviceId == 2);   // missing: one past the highest
+  c.studio.devices.push_back(StudioDevice{freeDeviceId(c.studio), "ES9-UID", "ES-9"});
+  CHECK(c.studio.devices.back().id == "dev2");
+  StudioConfig back = parse(toJson(c));
+  CHECK(json::parse(toJson(c))["nextDeviceId"] == 3);
+  CHECK(back.studio.nextDeviceId == 3);
+  back.studio.devices.pop_back();   // dev2 removed: its id stays burned across a save and a reload
+  const Studio before = back.studio;
+  StudioConfig again = parse(toJson(back));
+  CHECK(again.studio.nextDeviceId == 3);
+  CHECK(freeDeviceId(again.studio) == "dev3");
+  // An apply whose draft forgot the mark keeps the previous one (the Hardware page's setStudio).
+  Studio draft = again.studio;
+  draft.nextDeviceId = 0;
+  CHECK(deviceIdMark(draft, &before) == 3);
+  // A migrated studio has dev1 only; an invalid mark reads as one past the highest.
+  CHECK(migratedStudio(LegacyKeys{}).nextDeviceId == 2);
+  json j = json::parse(kTopologyA);
+  j["nextDeviceId"] = "x";
+  CHECK(parse(j.dump()).studio.nextDeviceId == 2);
+  // Review round 2: dev999 handed out and removed: the mark is the exhaustion sentinel, never dev999 again.
+  StudioConfig full = parse(kTopologyA);
+  full.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
+  CHECK(freeDeviceId(full.studio) == "");
+  StudioConfig lastAdded = parse(kTopologyA);
+  lastAdded.studio.devices.push_back(StudioDevice{"dev999", "X-UID", "X"});
+  StudioConfig removed = parse(toJson(lastAdded));
+  CHECK(removed.studio.nextDeviceId == kDeviceIdsExhausted);
+  removed.studio.devices.pop_back();
+  StudioConfig reloaded = parse(toJson(removed));
+  CHECK(reloaded.studio.nextDeviceId == kDeviceIdsExhausted);
+  CHECK(freeDeviceId(reloaded.studio) == "");
+}

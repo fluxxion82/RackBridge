@@ -109,7 +109,7 @@ std::vector<int> StudioTable::deviceInputs(std::string_view device) const {
 
 int StudioTable::deviceInputIndex(std::string_view name, std::string_view device) const {
   const TableInput* in = input(inputOrdinal(name));
-  return in && in->device == device ? in->index : -1;
+  return in && in->device == device && in->available ? in->index : -1;   // review round 1: an unmapped input does not resolve
 }
 
 StudioPortResolver::StudioPortResolver(const Studio& studio, std::string device) : table_(studio), device_(std::move(device)) {
@@ -137,6 +137,21 @@ std::optional<PortId> StudioPortResolver::output(const std::string& name, std::s
 }
 
 int StudioPortResolver::input(const std::string& name) const { return table_.deviceInputIndex(name, device_); }
+
+std::string StudioPortResolver::inputReason(const std::string& name) const {
+  const TableInput* t = table_.input(table_.inputOrdinal(name));
+  if (!t) return "not in this studio";
+  if (t->device != device_) {
+    std::string where = t->device, here = device_;
+    for (const auto& [id, n] : deviceNames_) {
+      if (id == t->device) where = n;
+      if (id == device_) here = n;
+    }
+    return "on " + where + "; this instance plays on " + here;
+  }
+  if (t->available) return {};
+  return std::string(t->dc ? kNotMappedReason : kAcCoupledReason);   // Decision 56: a generic interface's AC input
+}
 
 bool StudioPortResolver::carriesLevels(PortId p) const {
   const TableOutput* t = table_.output(portOrdinal(p));

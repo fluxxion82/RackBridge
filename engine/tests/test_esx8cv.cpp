@@ -194,3 +194,53 @@ TEST_CASE("ESX-8CV silence (design §7.3): suspension holds, removal sends 2048,
   plain.run(16, &silent);
   CHECK(silent == std::vector<bool>{true});
 }
+
+TEST_CASE("ESX-8CV outputs take routes (review round 1): a Mixer slot and a modulated CV slot, decoded from the bytes") {
+  // The same bank drives an ES-8 level output and an ESX-8CV output from the same inputs: each DAC's code is the code of
+  // the volts the level output carries (the routed value through the trim, before the conversion).
+  Rig g(64);
+  const int out3 = g.table.outputOrdinal("es8.out3"), out4 = g.table.outputOrdinal("es8.out4");
+  const int cv1 = g.table.outputOrdinal("esx8cv.out1"), cv2 = g.table.outputOrdinal("esx8cv.out2");
+  g.cv("es8.out4", 0.1f);       // the CV slots' own levels: 1 V
+  g.cv("esx8cv.out2", 0.1f);
+  RouteBank b;
+  b.mixerOutput[0] = int16_t(out3);
+  b.mixerOutput[1] = int16_t(cv1);
+  b.cv[0].out = int16_t(out4);
+  b.cv[1].out = int16_t(cv2);
+  const auto route = [](uint16_t id, RouteDest d, uint8_t index, uint8_t source, float amount) {
+    Route r;
+    r.id = id;
+    r.dest = d;
+    r.index = index;
+    r.source = source;
+    r.amount = amount;
+    return r;
+  };
+  b.routes[0] = route(1, RouteDest::Mixer, 1, 1, 1.f);
+  b.routes[1] = route(2, RouteDest::Mixer, 2, 1, 1.f);
+  b.routes[2] = route(3, RouteDest::CvLevel, 1, 2, 0.5f);
+  b.routes[3] = route(4, RouteDest::CvLevel, 2, 2, 0.5f);
+  b.count = 4;
+  REQUIRE(normaliseBank(b) == 0);
+  g.r.setRoutes(1, &b);
+  std::vector<float> in1(64, 2.0f), in2(64, -1.0f);
+  RouteInputs ri;
+  ri.volts[0] = in1.data();
+  ri.volts[1] = in2.data();
+  ri.valid = 0b11;
+  std::vector<uint8_t> bytes;
+  for (int64_t s = 0; s < 64 * 24; s += 64) {   // 1536 frames: the 10 ms fades are over, then whole rounds
+    g.r.render(s, 64, g.ptrs.data(), 16, ri);
+    for (int f = 0; f < 64; ++f) bytes.push_back(header3(g.data[6][size_t(f)]));
+  }
+  const double mixVolts = double(g.data[2][63]) / kFsPerVolt, cvVolts = double(g.data[3][63]) / kFsPerVolt;
+  CHECK(mixVolts == doctest::Approx(2.0));
+  CHECK(cvVolts != doctest::Approx(1.0));   // the route moved the CV slot's level
+  const std::vector<Group> gs = groups(std::vector<uint8_t>(bytes.end() - 24, bytes.end()));   // the last round
+  REQUIRE(gs.size() == 8);
+  CHECK(gs[0].code == cv12Code(mixVolts, kCv12CalibratedVolts));
+  CHECK(gs[1].code == cv12Code(cvVolts, kCv12CalibratedVolts));
+  CHECK(gs[0].code != 2048);
+  CHECK(g.r.outputVolts()[size_t(cv1)] != g.r.outputVolts()[size_t(cv1)]);   // NaN: Cv12 ports report no volts
+}

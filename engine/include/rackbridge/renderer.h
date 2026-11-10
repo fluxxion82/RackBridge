@@ -71,7 +71,10 @@ struct RouteInputs {
 // (portFenced(), so a bank built under an older grant adds nothing) and no other bank names it (two banks on one
 // output: neither binds), never ES-8 out 7 while it carries the ES-5 word. A re-grant that keeps the output (the lease
 // still holds it, under a newer revision than the bank's) keeps the bank bound to fade its routes out over 10 ms; it adds
-// nothing after that until main republishes it under the new revision, which fades in. A stale binding yields to the new
+// nothing after that until main republishes it under the new revision, which fades in. M7 (review round 1): an ESX-8CV
+// output (a Cv12 port of this renderer's encoders) binds like a level output; its routed value, through its trim, is
+// evaluated every frame (the fade steps per frame) and becomes its DAC's code when the multiplexer reaches it (cvCode).
+// A stale binding yields to the new
 // grant's commands on its output: a stale voice pitch or CV slot fades its routes out on top of the new level only while
 // that level is still of its kind (a note of its algebra, a plain CV level), else writes it as in M3; a stale Mixer writes
 // the output's M3 level once a command of a grant after its bank's set it (the kind changed: its sum is dropped), and
@@ -339,6 +342,9 @@ private:
   // M7, the ESX-8CVs (design §7.3): per encoder, header and DAC the Cv12 port (-1 none); one multiplexer per header.
   std::array<std::array<std::array<int16_t, kCv12Dacs>, 6>, kMaxModules> cvPorts_{};
   std::array<std::array<Cv12Mux, 6>, kMaxModules> mux_{};
+  std::array<uint16_t, kMaxPorts> cv12Ports_{};   // the Cv12 ports of this renderer's encoders, in ordinal order
+  int nCv12Ports_{0};
+  std::array<float, kMaxPorts> cv12Routed_{};     // per bound Cv12 port: this frame's routed level, trimmed (cvCode)
   bool anyCv_{false};
   bool wasSilenced_{false};           // the last render was silenced: the encoder shutdown has begun
   int flushLeft_{0};                  // frames of the shutdown's flush still to write

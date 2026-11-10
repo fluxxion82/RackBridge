@@ -22,6 +22,7 @@ void Renderer::setOutputTable(const DeviceOutputTable& t) {
   outputVolts_.fill(std::numeric_limits<float>::quiet_NaN());
   ports_ = std::min(std::max(t.ports, 0), kMaxPorts);
   nLevelPorts_ = 0;
+  nCv12Ports_ = 0;
   ownedChannel_.fill(false);
   for (auto& e : es5Gates_)
     for (auto& h : e) h.fill(-1);
@@ -42,6 +43,7 @@ void Renderer::setOutputTable(const DeviceOutputTable& t) {
       es5Gates_[size_t(p.es5)][size_t(p.header - 1)][p.bit] = int16_t(o);
     } else if (p.kind == PortKind::Cv12 && p.es5 >= 0 && p.es5 < table_.es5Count && p.header >= 2 && p.header <= 6 && p.bit < kCv12Dacs) {
       cvPorts_[size_t(p.es5)][size_t(p.header - 1)][p.bit] = int16_t(o);
+      cv12Ports_[size_t(nCv12Ports_++)] = uint16_t(o);
     }
   }
   for (int e = 0; e < std::min(table_.es5Count, kMaxModules); ++e) {
@@ -482,6 +484,18 @@ void Renderer::writeFrame(int f, float* const* chans, int nChans) noexcept RB_NO
     const double fraction = raw || scale == 0.0 ? double(v) : (double(v) - double(p.offset)) / scale;
     outputVolts_[size_t(i)] = float(fraction / kFsPerVolt);
   }
+  // M7 (review round 1): a routed ESX-8CV output's level, every frame (its fade steps per frame); cvCode converts it
+  // when the multiplexer reaches its DAC. outputVolts_ stays NaN for Cv12 ports (Decision 22).
+  for (int k = 0; k < nCv12Ports_; ++k) {
+    const int i = cv12Ports_[size_t(k)];
+    if (bindings_[size_t(i)].kind == Bind::None) continue;
+    bool clipped = false, raw = false;
+    cv12Routed_[size_t(i)] = routedLevel(i, out_[size_t(i)], clipped, raw);
+    if (clipped) {
+      outputClips_.set(i);
+      routes_[size_t(bindings_[size_t(i)].entry)].clips |= liveTo_[size_t(i)];
+    }
+  }
   writeEncoders(f, chans, nChans, false);
 }
 
@@ -490,7 +504,9 @@ uint16_t Renderer::cvCode(int e, int h, int dac) const noexcept RB_NONBLOCKING {
   if (o < 0) return kCv12Zero;
   const Level& L = out_[size_t(o)];
   const DeviceOutputTable::Port& p = table_.port[size_t(o)];
-  const double fraction = L.raw ? L.level : L.level * double(p.scale) + double(p.offset);   // after the output's trim
+  // After the output's trim; a routed output's value is the routes' algebra on that level (writeFrame, this frame).
+  const double fraction = bindings_[size_t(o)].kind != Bind::None ? double(cv12Routed_[size_t(o)])
+                        : L.raw ? L.level : L.level * double(p.scale) + double(p.offset);
   return cv12Code(fraction / kFsPerVolt, cv12RangeVolts(CvRange(p.range)));
 }
 
@@ -672,9 +688,12 @@ Renderer::ModValues Renderer::modValues(uint32_t id) const noexcept RB_NONBLOCKI
 
 void Renderer::tryBind(int out, int entry, Bind kind, int slot, PortSet& conflicts) noexcept RB_NONBLOCKING {
   if (out < 0 || out >= ports_) return;
-  // M7: only a level this renderer writes binds (never a gate, an ES-5 data output, an unmapped or another device's port).
+  // M7: only a level this renderer writes binds: a level on a channel, or an ESX-8CV output of one of its encoders (review
+  // round 1); never a gate, an ES-5 data output, an unmapped or another device's port.
   const DeviceOutputTable::Port& tp = table_.port[size_t(out)];
-  if (!tp.here || tp.kind != PortKind::Level || tp.channel < 0) return;
+  const bool level = tp.kind == PortKind::Level && tp.channel >= 0;
+  const bool cv12 = tp.kind == PortKind::Cv12 && tp.es5 >= 0 && tp.es5 < table_.es5Count;
+  if (!tp.here || !(level || cv12)) return;
   const RouteEntry& e = routes_[size_t(entry)];
   const PortId port(out);
   bool stale = false;

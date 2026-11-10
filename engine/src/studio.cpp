@@ -140,11 +140,24 @@ std::string freeModuleId(const Studio& s, ModuleType t) {
   return {};
 }
 
-std::string freeDeviceId(const Studio& s) {
+namespace {
+int highestDeviceNumber(const Studio& s) {
   int highest = 0;
   for (const StudioDevice& d : s.devices)
     if (deviceIdForm(d.id)) highest = std::max(highest, std::stoi(d.id.substr(3)));
-  return "dev" + std::to_string(highest + 1);
+  return highest;
+}
+}  // namespace
+
+std::string freeDeviceId(const Studio& s) {
+  const int mark = deviceIdMark(s);
+  return mark >= kDeviceIdsExhausted ? std::string() : "dev" + std::to_string(mark);
+}
+
+int deviceIdMark(const Studio& next, const Studio* previous) {
+  int mark = std::max(next.nextDeviceId, highestDeviceNumber(next) + 1);
+  if (previous) mark = std::max({mark, previous->nextDeviceId, highestDeviceNumber(*previous) + 1});
+  return std::min(mark, kDeviceIdsExhausted);   // dev1..dev999 (deviceIdForm); 1000: exhausted, never wraps back
 }
 
 bool splitPortName(std::string_view name, std::string& module, std::string& word, int& jack) {
@@ -376,6 +389,7 @@ Studio migratedStudio(const LegacyKeys& k) {
   Studio s;
   s.devices.push_back(StudioDevice{"dev1", "", k.deviceName});
   s.liveDevice = LiveDevice{"", k.deviceName, 1};
+  s.nextDeviceId = 2;
   StudioModule es8;
   es8.id = "es8";
   es8.type = ModuleType::Es8;

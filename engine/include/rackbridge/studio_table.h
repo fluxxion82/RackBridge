@@ -55,7 +55,7 @@ public:
   const TableOutput* output(int ordinal) const;     // nullptr out of range
   const TableInput* input(int ordinal) const;
   // A device's input ports in device-local order (input ordinals), and one input's device-local index on `device`
-  // (-1 when the name is not an input or its module is on another device).
+  // (-1 when the name is not an input, its module is on another device or it is not mapped).
   std::vector<int> deviceInputs(std::string_view device) const;
   int deviceInputIndex(std::string_view name, std::string_view device) const;
 private:
@@ -71,7 +71,10 @@ public:
   StudioPortResolver() = default;
   StudioPortResolver(const Studio& studio, std::string device);
   std::optional<PortId> output(const std::string& name, std::string* why = nullptr) const override;
-  int input(const std::string& name) const override;
+  int input(const std::string& name) const override;   // -1 also for an input that is not mapped (review round 1)
+  // Why input(name) fails ("not in this studio", "on ES-9; this instance plays on ES-8", "not mapped", kAcCoupledReason);
+  // "" when it resolves.
+  std::string inputReason(const std::string& name) const;
   bool carriesLevels(PortId p) const override;
   const StudioTable& table() const { return table_; }
   const std::string& device() const { return device_; }

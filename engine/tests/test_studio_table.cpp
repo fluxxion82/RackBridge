@@ -175,6 +175,26 @@ TEST_CASE("studio table: volts at full scale per port, a generic interface's por
   CHECK(DeviceOutputTable{}.inputVolts[23] == 10.f);
 }
 
+TEST_CASE("studio port resolver: an AC-coupled input does not resolve and says why (Decision 56)") {
+  Studio s = migrated();   // es8 ins 13, 0, 15, 16 on dev1
+  StudioModule g;
+  g.id = "generic";
+  g.type = ModuleType::Generic;
+  g.label = "Clarett lines";
+  g.device = "dev1";
+  g.ins = {1, 2};
+  g.inVolts = 10.0;
+  s.modules.push_back(g);
+  REQUIRE(studioError(s) == "");
+  const StudioPortResolver r(s, "dev1");
+  CHECK(r.input("generic.in1") == -1);
+  CHECK(r.inputReason("generic.in1") == "AC-coupled: cannot carry CV");
+  s.modules.back().inDc = true;
+  const StudioPortResolver dc(s, "dev1");
+  CHECK(dc.input("generic.in2") == 5);   // after the ES-8's four inputs
+  CHECK(dc.inputReason("generic.in2") == "");
+}
+
 TEST_CASE("device output table: levels, the ES-5 encoder, trims and inputs") {
   const Studio s = migrated();
   const StudioTable t(s);
@@ -245,6 +265,14 @@ TEST_CASE("studio port resolver: names on the instance's device and the reasons 
   CHECK(r.carriesLevels(PortId(8)));
   CHECK_FALSE(r.carriesLevels(PortId(16)));   // es5.gate1
   CHECK_FALSE(r.carriesLevels(PortId(127)));
+  CHECK(r.inputReason("es8.in2") == "");
+  CHECK(r.inputReason("es9.in1") == "on ES-9; this instance plays on ES-8");
+  CHECK(r.inputReason("es6.in1") == "not in this studio");
+  // Review round 1: an input that is not mapped does not resolve (a route on it stays inactive, an envelope reads low).
+  const StudioPortResolver m(migrated(), "dev1");   // ins 13, 0, 15, 16
+  CHECK(m.input("es8.in2") == -1);
+  CHECK(m.inputReason("es8.in2") == "not mapped");
+  CHECK(m.input("es8.in3") == 2);
   const StudioPortResolver nine(s, "dev2");
   CHECK(nine.input("es9.in14") == 13);
   CHECK(nine.output("es9.out8") == PortId(31));

@@ -49,6 +49,10 @@ struct Studio {
   std::vector<StudioDevice> devices;
   std::vector<StudioModule> modules;   // the order of the port ordinals: module order, then jack order (StudioTable)
   LiveDevice liveDevice;
+  // Review round 1: the device ids' high-water mark (config.json v3 "nextDeviceId"): every id below it was handed out
+  // once in this file and is never handed out again, so a removed device's saved instance references cannot rebind to a
+  // newer device. 0 = not recorded (one past the highest dev<n>, as freeDeviceId computes).
+  int nextDeviceId{0};
 };
 
 const StudioModule* findModule(const Studio& s, std::string_view id);
@@ -81,8 +85,14 @@ const StudioModule* moduleOnHeader(const Studio& s, std::string_view es5Id, int 
 bool validModuleId(std::string_view id, ModuleType t);
 // The first free id of a type: the type itself, then type-2, type-3, ...; "" when 2..99 are all taken.
 std::string freeModuleId(const Studio& s, ModuleType t);
-// The first free device id: dev1, dev2, ... (ids are never reused within a file: the caller keeps the highest).
+// The next device id: dev<n> with n = max(nextDeviceId, one past the highest dev<n>) (ids are never reused within a file);
+// "" once dev999 was handed out (the mark is then kDeviceIdsExhausted: no further device can be added to this file).
 std::string freeDeviceId(const Studio& s);
+inline constexpr int kDeviceIdsExhausted = 1000;
+// The high-water mark to record for `next`, replacing `previous` (an apply, a save): the largest of both marks and of one
+// past either's highest dev<n>, so an id `previous` used stays burned even when `next` dropped that device. At most
+// kDeviceIdsExhausted (every id up to dev999 burned).
+int deviceIdMark(const Studio& next, const Studio* previous = nullptr);
 
 // What the bridge knows about a studio device that is present (resolved by UID, or by the name rule): its CoreAudio
 // UID, channel counts and nominal rate (0: unknown). studioError() checks channel ranges, rates and one CoreAudio

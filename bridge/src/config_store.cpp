@@ -146,6 +146,11 @@ bool ConfigStore::writeBackup(const std::string& text) const {
 bool ConfigStore::save(const StudioConfig& c) {
   try {
     if (!c.studioRefused.empty()) return false;   // M7: a refused studio's file is left as it is (design §5.2)
+    // Review fix batch B (Codex #2): nor is a studio studioError() refuses ever written, whoever saves (the input switch,
+    // a trim, setConfig): checked on the studio the writer serialises (toJson syncs a migrated one to its v2 fields).
+    StudioConfig written = c;
+    syncMigratedStudio(written);
+    if (!studioError(written.studio).empty()) return false;
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) return false;

@@ -354,3 +354,38 @@ TEST_CASE("M7 config store review fixes: the recovery draft carries no per-devic
   CHECK(draft.studioAsRead.empty());
   std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("M7 config store batch B: save refuses a studio studioError refuses, for every caller (Codex batch B #2)") {
+  const auto dir = fresh("rackbridge-test-config-invalid-legacy");
+  const char* dup = R"({"version":2,"deviceName":"Clarett","es8OutDeviceChannels":[11,11,13,14,15,16,17,18],"inputsAllowed":true})";
+  spit(dir / "config.json", dup);
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  REQUIRE(c.origin == StudioOrigin::Migrated);
+  REQUIRE(c.studioRefused == "");
+  REQUIRE_FALSE(studioError(c.studio).empty());   // v0.1 refused it at its start too
+  c.inputsAllowed = false;                         // the input switch's save
+  CHECK_FALSE(store.save(c));
+  CHECK(slurp(dir / "config.json") == dup);        // the legacy file stays, and re-migrates at the next load
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
+  // The v2 fields are what the writer serialises (syncMigratedStudio): an edit of them that mends the studio saves.
+  c.es8OutDeviceChannels = {{11, 12, 13, 14, 15, 16, 17, 18}};
+  CHECK(store.save(c));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store batch B: a v2 ES-8 with inputs past its device survives a save and a reload (Codex batch B #1)") {
+  const auto dir = fresh("rackbridge-test-config-v2-inputs");
+  spit(dir / "config.json", R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8]})");
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  const std::vector<DeviceFacts> es8{{"dev1", "ES8-UID", 16, 12, 0.0}};   // 12 inputs: ins 13-16 are past it
+  CHECK(studioError(c.studio, es8) == "");
+  c.trimMs = 2.0;
+  REQUIRE(store.save(c));
+  const StudioConfig back = store.load();
+  CHECK(back.origin == StudioOrigin::Explicit);
+  CHECK(back.studioRefused == "");
+  CHECK(studioError(back.studio, es8) == "");
+  std::filesystem::remove_all(dir);
+}

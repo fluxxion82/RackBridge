@@ -620,11 +620,10 @@ void Bridge::setConfig(const StudioConfig& c) {
   syncMigratedStudio(next);   // M7, phase B: the editor still edits the v2 fields; a migrated studio follows them
   // Review fix (Opus Tasks 7-9 #1): design §4.2, a refused studio is never applied. An explicit studio's refusal is
   // recomputed from the edited studio (an edit that mends it clears it), and a studio that fails studioError() is
-  // never saved: config.json keeps the last valid one (a migrated studio's v1/v2 file re-migrates at the next launch,
-  // as it did in v0.1), and startLocked() refuses it for this session.
+  // never saved (ConfigStore::save, for every caller): config.json keeps the last valid one (a migrated studio's v1/v2
+  // file re-migrates at the next launch, as it did in v0.1), and startLocked() refuses it for this session.
   next.studioRefused = studioEditRefusal(next);
-  if (next.studioRefused.empty() && studioError(next.studio).empty())
-    store_.save(next);   // a failed save keeps the new settings for this session
+  store_.save(next);   // a failed save keeps the new settings for this session
   stopLocked();
   config_ = std::move(next);
   rebuildStudioLocked();   // M7: a new studio epoch (design §6.2)
@@ -805,12 +804,9 @@ void Bridge::startLocked() {
   } keepUid{this, sd, sd->uid.empty()};
   if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
   // M7: the studio, checked against the device (channel counts; the rate comes with phase D's per-device engines), and
-  // what this device's renderer writes. Review fix (Opus Task 6 #1): a migrated studio is checked as v0.1 checked it
-  // (studioStartError: its inputs are not range-checked; one past the device is not delivered, M4's input decision says so).
-  if (const std::string e = studioStartError(config_, DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}); !e.empty()) {
-    error_ = "config: " + e;
-    return;
-  }
+  // what this device's renderer writes.
+  const std::vector<DeviceFacts> facts{DeviceFacts{device, dev->uid, dev->outputChannels, dev->inputChannels, 0.0}};
+  if (const std::string e = studioError(config_.studio, facts); !e.empty()) { error_ = "config: " + e; return; }
   DeviceOutputTable table;
   if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), device, config_.outputTrims, table); !e.empty()) {
     error_ = "config: " + e;

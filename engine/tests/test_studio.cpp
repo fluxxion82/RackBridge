@@ -596,7 +596,7 @@ TEST_CASE("studio review fixes: each rule refuses with its text (Opus Phase A #3
   }
   CHECK(studioError(many) == "at most 128 output ports");   // 8 + 4 x 32
   Studio a = topologyA();
-  CHECK(studioError(a, {{"dev1", "ES8-UID", 16, 2, 0.0}}) == "ES-8 in 3 is mapped to device input 3, but the device has 2 inputs");
+  CHECK(studioError(a, {{"dev1", "ES8-UID", 16, 2, 0.0}}) == "");   // batch B: an input beyond the device is not delivered, not refused
   CHECK(studioError(es9, {{"dev1", "ES9-UID", 6, 14, 0.0}}).find("ES-9 out 1 is mapped to device output 9") == 0);
   es9.modules[0].outs = {1, 2, 3, 4, 5, 6, 0, 0};
   CHECK(studioError(es9, {{"dev1", "ES9-UID", 6, 14, 0.0}}) == "ES-5's data channel 7 is beyond the device's 6 outputs");

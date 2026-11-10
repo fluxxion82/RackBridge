@@ -468,17 +468,31 @@ TEST_CASE("config v3 review fixes: \"modules\" under a version below 3 is refuse
   CHECK(c.studio.modules.size() == 5);
 }
 
-TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Task 6 #1, Tasks 7-9 #1)") {
-  // v0.1 started on a device with fewer inputs than es8InDeviceChannels name: so does a migrated studio.
+TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Task 6 #1, Tasks 7-9 #1; batch B #1)") {
+  // v0.1 started on a device with fewer inputs than es8InDeviceChannels name. Batch B: one rule for every studio,
+  // migrated or explicit (so it survives a save and a reload): an input channel beyond the present device's inputs is
+  // not delivered (M4's input decision says why), never a refusal; outputs beyond the device refuse, as in v0.1.
   StudioConfig m;   // the v2 defaults: Clarett, outs 11-18, ins 13-16, the ES-5 on
-  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 20, 14, 0.0}) == "");
-  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 20, 0, 0.0}) == "");
-  CHECK(studioStartError(m, DeviceFacts{"dev1", "U", 16, 0, 0.0}) ==
-        "ES-8 out 7 is mapped to device output 17, but the device has 16 outputs");   // outputs as v0.1 checked them
-  // An explicit studio keeps the strict rule.
+  CHECK(studioError(m.studio, {DeviceFacts{"dev1", "U", 20, 14, 0.0}}) == "");
+  CHECK(studioError(m.studio, {DeviceFacts{"dev1", "U", 20, 0, 0.0}}) == "");
+  CHECK(studioError(m.studio, {DeviceFacts{"dev1", "U", 16, 0, 0.0}}) ==
+        "ES-8 out 7 is mapped to device output 17, but the device has 16 outputs");
   StudioConfig x = parse(kTopologyA);
-  CHECK(studioStartError(x, DeviceFacts{"dev1", "ES8-UID", 16, 12, 0.0}) == "");
-  CHECK(studioStartError(x, DeviceFacts{"dev1", "ES8-UID", 16, 2, 0.0}) == "ES-8 in 3 is mapped to device input 3, but the device has 2 inputs");
+  CHECK(studioError(x.studio, {DeviceFacts{"dev1", "ES8-UID", 16, 12, 0.0}}) == "");
+  CHECK(studioError(x.studio, {DeviceFacts{"dev1", "ES8-UID", 16, 2, 0.0}}) == "");
+  // The regression (Codex batch B #1): a v2 ES-8 on USB with the default inputs 13-16 on its 12-input device, saved
+  // (v3, explicit from then on) and read back, still starts.
+  const StudioConfig v2 = parse(R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":true})");
+  const DeviceFacts es8{"dev1", "ES8-UID", 16, 12, 0.0};
+  REQUIRE(v2.origin == StudioOrigin::Migrated);
+  CHECK(studioError(v2.studio, {es8}) == "");
+  StudioConfig saved = v2;
+  saved.trimMs = 1.0;
+  const StudioConfig back = parse(toJson(saved));
+  CHECK(back.origin == StudioOrigin::Explicit);
+  CHECK(back.studioRefused == "");
+  CHECK(back.studio.modules[0].ins == std::vector<int>{13, 14, 15, 16});
+  CHECK(studioError(back.studio, {es8}) == "");
   // Edits: an explicit studio's refusal is recomputed; a refusal the reader made otherwise stays; a migrated never.
   json j = json::parse(kTopologyA);
   j["modules"][0]["outs"][6] = 0;   // es8 out 7 unmapped

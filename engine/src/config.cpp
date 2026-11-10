@@ -548,12 +548,6 @@ void syncMigratedStudio(StudioConfig& c) {
   c.outputTrims = migratedOutputTrims(c.legacyKeys());
 }
 
-std::string studioStartError(const StudioConfig& c, const DeviceFacts& device) {
-  DeviceFacts f = device;
-  if (c.origin != StudioOrigin::Explicit) f.inputs = uint32_t(kMaxDeviceChannel);   // v0.1 never checked the inputs
-  return studioError(c.studio, {f});
-}
-
 std::string studioEditRefusal(const StudioConfig& c) {
   if (!c.studioAsRead.empty()) return c.studioRefused;
   return c.origin == StudioOrigin::Explicit ? studioError(c.studio) : std::string();

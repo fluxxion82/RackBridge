@@ -247,10 +247,6 @@ void syncMigratedStudio(StudioConfig& c);
 // so the name rule finds the new one. The ES-5: one on es8 pair 4 added (id "es5", or the first free) or the ES-5 on
 // es8 removed with the expanders on its headers. An output trim by port name (bounded; the identity removes it).
 void setStudioDeviceName(StudioConfig& c, const std::string& name);
-// Review fixes (Opus Task 6 #1, Tasks 7-9 #1): studioError() of c's studio against the device it is about to start on.
-// A migrated studio is checked as v0.1 checked it: its inputs are not range-checked (an input past the device's count
-// is not delivered, M4's input decision says so; v0.1 started there), everything else as for any studio.
-std::string studioStartError(const StudioConfig& c, const DeviceFacts& device);
 // The refusal an edited config carries (Bridge::setConfig): a refusal the reader made for a reason other than
 // studioError() (studioAsRead kept) stays; an explicit studio's is studioError() of the edited studio, so an edit that
 // breaks it refuses it and one that mends it clears it; a migrated studio is never refused (it is v0.1's: its start

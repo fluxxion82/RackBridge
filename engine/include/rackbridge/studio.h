@@ -107,7 +107,7 @@ struct DeviceFacts {
 
 // "" when the studio is valid, else the first rule it breaks, in words (design §4.2): device ids, UIDs and names;
 // module count, ids, labels, types' placements, device and host references; channel ranges (1..kMaxDeviceChannel,
-// and against `present` counts); channel ownership (one writer per output channel, the ES-5 alias, one module per
+// and outputs against `present` counts: an input beyond the device is not delivered, never refused); channel ownership (one writer per output channel, the ES-5 alias, one module per
 // input channel); hosts (an ES-5 only on an ES-8, ES-3 or ES-9, one per host, its data channels mapped; an ESX only on
 // an ES-5, one per header 2–6; an ES-6 on a device with an ES-8 or ES-3); a generic interface's jack counts and its
 // volts (present and 1–20 V for the jacks it has; volts and the DC flag on nothing else); limits (kMaxDevices, kMaxModules,

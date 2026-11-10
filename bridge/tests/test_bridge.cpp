@@ -351,6 +351,27 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   b.setConfig(saved);
 }
 
+TEST_CASE("M7 review fixes batch B: the input switch never writes a studio studioError refuses (Codex batch B #2)") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  const std::filesystem::path file = ConfigStore::defaultDir() / "config.json";
+  const auto bytes = [&] {
+    std::ifstream in(file);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  StudioConfig dup = saved;
+  dup.es8OutDeviceChannels = {{11, 11, 13, 14, 15, 16, 17, 18}};   // a v0.1 file v0.1 refused at its start
+  b.setConfig(dup);
+  REQUIRE_FALSE(studioError(b.config().studio).empty());
+  const std::string before = bytes();
+  std::string error;
+  b.setInputsAllowed(!saved.inputsAllowed, error);
+  CHECK(error == "could not save config.json");   // held for this session, never written
+  CHECK(bytes() == before);
+  b.setInputsAllowed(saved.inputsAllowed, error);
+  b.setConfig(saved);
+}
+
 TEST_CASE("clock ports must be distinct where flagged; an unflagged port's value does not matter") {
   Command c;
   c.type = CommandType::ClockPorts;

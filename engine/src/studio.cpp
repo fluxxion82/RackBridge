@@ -396,10 +396,10 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
           if (m.outs[k] > 0 && uint32_t(m.outs[k]) > f.outputs)
             return jackName(m, "out", int(k + 1)) + " is mapped to device output " + std::to_string(m.outs[k]) + ", but the device has " +
                    std::to_string(f.outputs) + " outputs";
-        for (size_t k = 0; k < m.ins.size(); ++k)
-          if (m.ins[k] > 0 && uint32_t(m.ins[k]) > f.inputs)
-            return jackName(m, "in", int(k + 1)) + " is mapped to device input " + std::to_string(m.ins[k]) + ", but the device has " +
-                   std::to_string(f.inputs) + " inputs";
+        // Review fix batch B (Codex #1): an input channel beyond the device's inputs refuses nothing, for every studio
+        // (so a migrated studio keeps v0.1's start through a save and a reload): it is not delivered, and M4's input
+        // decision says why ("... device input 15 does not exist"), as design §9.3 treats a channel beyond the
+        // device's inputs for RackBridge Input. Outputs beyond the device refuse, as v0.1's did.
       } else if (m.type == ModuleType::Es5) {
         for (int ch : es5DataChannels(s, m))
           if (ch > 0 && uint32_t(ch) > f.outputs)

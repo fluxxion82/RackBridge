@@ -165,6 +165,11 @@ public:
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
                                                                        // M5: a running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
+  // M7 Task 12a: forget its pending Transports (the stops holdTransports() made of them included). IoCore calls it
+  // once per timeline hold, after a suspended cycle's stop, when it acknowledges the hold: nothing stamped before Live's
+  // timeline was lost may act after the recovery (an old stop due after the recovery's first Transport would stop the
+  // clock again). IOProc only.
+  void dropTransports(uint32_t id) noexcept RB_NONBLOCKING;
   // Contract with the HAL caller: nFrames > 0. A broken call (nFrames <= 0) returns false and does nothing.
   // chans[i] points to nFrames floats for device output channel i. Every channel is written for
   // every frame: mapped ones with their level, unmapped ones with zero.

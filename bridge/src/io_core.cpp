@@ -401,6 +401,8 @@ void IoCore::freeSlot(Slot& s) {
   s.leaseRevision.store(0, std::memory_order_relaxed);
   s.clockRevision.store(0, std::memory_order_relaxed);
   s.suspended.store(false, std::memory_order_relaxed);
+  s.ackWanted.store(0, std::memory_order_relaxed);   // M7 Task 12a: a reused slot's instance starts with no hold
+  s.ackDone.store(0, std::memory_order_relaxed);
   s.state.store(0, std::memory_order_release);
 }
 
@@ -469,6 +471,7 @@ void IoCore::prepare(const StartParams& p) {
 
 void IoCore::reclaim() {
   epoch_.store(0, std::memory_order_release);
+  timelineReady_.store(false, std::memory_order_release);   // M7 Task 12a: stopped, the filter is not ready (the tap waits)
   resetMeters();   // stopped: nothing delivered, no counts
   resetHolds();   // nor any hold or fence (the runs that held them end with the stop)
   clearHoldTrack();
@@ -485,8 +488,12 @@ void IoCore::reclaim() {
     if (phaseOf(st) != Phase::Live) {   // a zombie (or Retired, never freed): no consumer runs now
       freeSlot(s);
     } else {
+      // M7 Task 12a: a timeline hold's wait ends with the stop: everything the instance pushed before its request is
+      // cleared here and the renderer was reset above (no clock, nothing pending).
+      const uint32_t want = s.ackWanted.load(std::memory_order_acquire);
       s.render.clear();
       s.control.clear();
+      s.ackDone.store(want, std::memory_order_release);
       forgetRoutes(s);
       clearConfigCache(s);
       // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
@@ -636,6 +643,9 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       slot.state.compare_exchange_strong(expected, pack(Phase::Retired, id), std::memory_order_acq_rel);
       continue;
     }
+    // M7 Task 12a: the timeline hold to acknowledge, loaded before the drains: every command the render thread
+    // pushed before its request is then visible to them (the request's release store follows its pushes).
+    const uint32_t ackWanted = slot.ackWanted.load(std::memory_order_acquire);
     Command c;
     size_t n = 0;
     for (; n < kControlDrainPerCycle && slot.control.pop(c); ++n) {
@@ -745,6 +755,13 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       stop.dueSample = cycle.outputSample;
       renderer_.applyNow(stop);
       renderer_.silenceInstance(id);
+      // M7 Task 12a: a timeline hold is acknowledged once the slot was seen suspended with everything pushed
+      // before the request drained: the stop above, the silence, the routes' fade below, and no Transport stamped
+      // before the loss left to act after the recovery (the render thread pushes nothing until it reads the echo).
+      if (ackWanted != slot.ackDone.load(std::memory_order_relaxed) && slot.render.empty()) {
+        renderer_.dropTransports(id);
+        slot.ackDone.store(ackWanted, std::memory_order_release);
+      }
     }
     renderer_.holdRoutes(id, suspended);   // M4: a suspended instance's routes fade out (design §5)
   }

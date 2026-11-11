@@ -29,6 +29,7 @@ private:
   std::atomic<uint32_t> frames_{0};
   std::atomic<uint64_t> rateBits_{0};
   std::atomic<uint64_t> scalarBits_{0};
+  std::atomic<uint32_t> breaks_{0}, gaps_{0};   // M7 Task 12a: LiveCycle::breaks, gaps
 };
 
 // M7 v9 (Decision 60): what the timing tap's IOProc does with each cycle. Live's device's raw stamps are never published:
@@ -44,6 +45,19 @@ public:
   bool publish(const CycleInfo& c, uint32_t generation) noexcept RB_NONBLOCKING;
   uint32_t reanchors() const noexcept RB_NONBLOCKING { return reanchors_.load(std::memory_order_relaxed); }   // any thread
   uint32_t outliers() const noexcept RB_NONBLOCKING { return outliers_.load(std::memory_order_relaxed); }
+  // M7 Task 12a: the filter's outliers more than 1 ms off the line (TimelineFilter::largeOutliers), and the cycles whose
+  // start (`inNow`) came before the tap's own previous IOProc return (returned()): impossible while `inNow` is the IO
+  // thread's actual wake, as on the Clarett; a driver that reports the scheduled start shows here after an overrun that
+  // reached the tap. Cumulative, any thread.
+  uint32_t largeOutliers() const noexcept RB_NONBLOCKING { return largeOutliers_.load(std::memory_order_relaxed); }
+  uint32_t earlyStarts() const noexcept RB_NONBLOCKING { return earlyStarts_.load(std::memory_order_relaxed); }
+  // M7 Task 12a: the sample-time breaks of Live's device the tap saw (cumulative; published in LiveCycle::breaks): what
+  // corroborates a FrameLock loss as a genuine break at Gate D.
+  uint32_t breaks() const noexcept RB_NONBLOCKING { return breaks_.load(std::memory_order_relaxed); }
+  // M7 Task 12a: cycles without valid timestamps (published in LiveCycle::gaps): logged, never a corroboration.
+  uint32_t gaps() const noexcept RB_NONBLOCKING { return gaps_.load(std::memory_order_relaxed); }
+  // The tap's IOProc, last thing in each call: the host time it returns at (hostNanosNow()).
+  void returned(uint64_t hostNanos) noexcept RB_NONBLOCKING { lastReturn_ = hostNanos; }
   // M7 v9.2: publish only while *ready is also true (the engine's own filtered timeline, IoCore::timelineReadyFlag).
   // Set once, before any tap runs (Bridge's constructor); nullptr: no second condition (the tests).
   void holdUntil(const std::atomic<bool>* ready) noexcept { hold_ = ready; }
@@ -54,6 +68,11 @@ private:
   TimelineFilter filter_;
   uint32_t generation_{0};   // the generation the filter follows (0: none yet)
   std::atomic<uint32_t> reanchors_{0}, outliers_{0};   // the filter's cumulative counters
+  std::atomic<uint32_t> largeOutliers_{0}, earlyStarts_{0}, breaks_{0}, gaps_{0};
+  uint64_t lastReturn_{0};   // the tap's previous return (0: none in this generation)
+  bool haveNext_{false};     // a valid cycle seen in this generation: nextSample_ is the sample the next one starts at
+                             // (gaps after it advance nextSample_ by their frames)
+  int64_t nextSample_{0};
 };
 
 }  // namespace rackbridge::bridge

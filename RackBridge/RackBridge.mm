@@ -460,20 +460,37 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // their notes; the lift resynchronises: Silence, CVs resent, ClockConfig resent, the clock re-anchored by the next
   // Transport). Leases and settings stay: the engine did not restart. Read after the epoch: a newer timeline belongs to
   // a newer generation, whose commands the io thread drops.
+  // M7 Task 12a (timeline_hold.h): the lock and the gate's decision in one tested helper. A timeline hold owes no
+  // lift time; its lift waits for the io thread's echo of the hold (read first: suspendAck), an offline render's still
+  // owes offlineLiftFrames (M6 L14).
   const Bridge::Timeline tl = b.timeline();
-  FrameLock::Result lock;   // review round 1: stamps use lock.cycle (the record the lock accepted), never a failed read's
-  if (in.resetPending || renderedOffline) mFrameLock.reset();
-  if (tl.foreign && !renderedOffline) {
-    LiveCycle read;
-    const bool ok = b.liveCycle(read);
-    lock = mFrameLock.onBlock(in.hostNanos, nFrames, ok ? &read : nullptr);
-  }
-  const bool timelineHeld = tl.foreign && !renderedOffline && !lock.locked;
+  const uint32_t ackSeen = b.suspendAck(id);
+  LiveCycle read;
+  const bool readOk = tl.foreign && !renderedOffline && b.liveCycle(read);
+  const bridge::TimelineBlock tb =
+      bridge::timelineBlock(mFrameLock, mGate, tl.foreign, renderedOffline, in.resetPending, in.hostNanos, nFrames,
+                            readOk ? &read : nullptr,
+                            bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate()), ackSeen);
+  const FrameLock::Result& lock = tb.lock;   // review round 1: stamps use lock.cycle (the record the lock accepted), never a failed read's
+  const bool timelineHeld = tb.held;
   mTimelineHeld.store(timelineHeld, std::memory_order_relaxed);
   mTimelineWhy.store(uint8_t(mFrameLock.lastUnlock()), std::memory_order_relaxed);
   mTimelineLocks.store(mFrameLock.locks(), std::memory_order_relaxed);
   mTimelineLosses.store(mFrameLock.losses(), std::memory_order_relaxed);
-  in.offline = renderedOffline || timelineHeld;
+  mLossTally.note(mFrameLock);
+  mTimelineLastLoss.store(uint8_t(mLossTally.last), std::memory_order_relaxed);
+  for (size_t r = 0; r < mLossTally.byReason.size(); ++r)
+    mTimelineLossesBy[r].store(mLossTally.byReason[r], std::memory_order_relaxed);
+  if (readOk)
+  {
+    mTapOrder.note(in.hostNanos, &read);
+    mTapBefore.store(mTapOrder.before, std::memory_order_relaxed);
+    mTapAfter.store(mTapOrder.after, std::memory_order_relaxed);
+    mTapBreaks.store(read.breaks, std::memory_order_relaxed);
+    mTapGeneration.store(read.generation, std::memory_order_relaxed);
+    mTapGaps.store(read.gaps, std::memory_order_relaxed);
+  }
+  in.offline = tb.offline;
   // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
   // the suspension (one seq_cst store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
   // not a queued stop: a queued stop alone would not cancel running Transports still pending on the io thread.
@@ -492,21 +509,9 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
     InvalidateCalibration(renderedOffline ? plugin::cal::kRenderedOffline : plugin::cal::kTimelineLost);
   // M6 (Phase 0, L14): after an offline block the lift also waits for real-time blocks covering the process watchdog's
   // timeout: Live's freeze calls a frozen track's device a few times in real time after its render and then stops.
-  bool lifted = false;
-  switch (mGate.onBlock(in.offline, nFrames, bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate())))
-  {
-    case bridge::SuspensionGate::Action::Suspend:
-      b.setSuspended(id, true);
-      break;
-    case bridge::SuspensionGate::Action::Lift:
-      lifted = true;
-      b.setSuspended(id, false);
-      if (!mGate.active())
-        b.setSuspended(id, true);
-      break;
-    case bridge::SuspensionGate::Action::None:
-      break;
-  }
+  // M7 Task 12a: the gate decided in timelineBlock above; its action is performed here, after the calibration's epoch bump
+  // (a held block's suspension, then its hold sequence published for the io thread's echo).
+  const bool lifted = bridge::performTimelineAction(b, id, mGate, tb);
   if (!renderedOffline)   // M7: a block held for Live's timeline is still real time (the watchdog counts it)
     mSawRealtime.store(true, std::memory_order_relaxed);
   // M4 fixes (R19): the count the process watchdog watches (OnIdle), and the log's host line.
@@ -878,6 +883,25 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                 mHavePublishedBank ? mPublishedBank.generation : 0u, mHavePublishedBank ? mPublishedBank.revision : 0u,
                 mClaimRevision, b.leaseRevision(id), mRoutesDirty ? 1 : 0);
   std::string out = line;
+  // M7 Task 12a: Live's timeline as this instance sees it (a foreign engine only; zeros otherwise): FrameLock's cumulative
+  // locks and losses, the last loss's reason and the losses per reason (no record, new timeline, rewind, stale, dropout,
+  // mismatch), whether this block is held, the tap's side of Live's IOProc (blocks that read their own cycle's record /
+  // an older one), the newest record's break count and generation (a loss is corroborated as a genuine break by one of
+  // them moving) and its timestamp-gap count (logged, never a corroboration). For the real-Live smoke after Task 12a; the snapshot gains them in Task 15a.
+  {
+    char tl[320];
+    std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
+                  " tapBreaks=%u tapGen=%u tapGaps=%u",
+                  mTimelineLocks.load(std::memory_order_relaxed), mTimelineLosses.load(std::memory_order_relaxed),
+                  frameLockUnlockName(FrameLock::Unlock(mTimelineLastLoss.load(std::memory_order_relaxed))),
+                  mTimelineLossesBy[1].load(std::memory_order_relaxed), mTimelineLossesBy[2].load(std::memory_order_relaxed),
+                  mTimelineLossesBy[3].load(std::memory_order_relaxed), mTimelineLossesBy[4].load(std::memory_order_relaxed),
+                  mTimelineLossesBy[5].load(std::memory_order_relaxed), mTimelineLossesBy[6].load(std::memory_order_relaxed),
+                  mTimelineHeld.load(std::memory_order_relaxed) ? 1 : 0, mTapBefore.load(std::memory_order_relaxed),
+                  mTapAfter.load(std::memory_order_relaxed), mTapBreaks.load(std::memory_order_relaxed),
+                  mTapGeneration.load(std::memory_order_relaxed), mTapGaps.load(std::memory_order_relaxed));
+    out += tl;
+  }
   // C18 diagnostics: an instance Live never disposes of (set reload, New Live Set). The editor flag and whether its
   // view is still in a window (a VST3 host closes the view through removed(), which clears the flag), and on the
   // VST3 the component's reference count: Live's own references plus one per IPlugView not yet released.

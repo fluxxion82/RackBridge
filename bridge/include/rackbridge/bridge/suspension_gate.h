@@ -53,6 +53,20 @@
 // of an offline block and the lift of a real-time block both run on the render thread, one after the other, so
 // they never race; the only concurrent writer of S is the deactivation.
 //
+// M7 Task 12a (Decision 28): a block held for Live's timeline (a foreign engine whose FrameLock is not locked:
+// `held`, a real-time block) suspends like an offline one but owes no frames of its own (a freeze's owed frames still
+// owed are re-armed, as an offline block re-arms them, so a freeze followed by a timeline hold waits as before). It
+// opens a hold with the next sequence number (holdSequence()); the caller publishes that number with
+// IoCore::requestSuspendAck() after its suspension, and the io thread echoes it (IoCore::suspendAck()) once it has run a
+// suspended cycle's handling for the slot with its render ring drained (io_core.h). The lift that ends the hold waits for
+// that echo (`ackSeen`, read by the caller each block) besides everything above: the io thread has stopped the clock,
+// silenced the instance, faded its routes and dropped every command stamped before the loss before any recovery command
+// is pushed, however short the hold and whatever the two devices' buffers. The render thread pushes nothing while held,
+// so nothing can overtake the acknowledgement. Rows added to the table:
+//   onBlock(held)       W = true, a hold opens (seq + 1) unless open, owed = liftFrames only if owed > 0 -> Suspend
+//   onBlock(real time)  after the owed count: while a hold is open, ackSeen != seq -> None (W stays); otherwise the
+//                       hold closes, then the lift as above
+//
 // Threads: onActivate() on the main thread; onBlock() on the render thread (noexcept RB_NONBLOCKING: atomics only,
 // no allocation); active() from any thread.
 #include <atomic>
@@ -86,7 +100,18 @@ public:
 
   // frames: this block's length; liftFrames: offlineLiftFrames() for the host's block size and rate (0: lift on the
   // first real-time block after an offline one, as before M6). Render thread only, as the owed count it keeps.
-  Action onBlock(bool offline, int frames = 0, int64_t liftFrames = 0) noexcept RB_NONBLOCKING {
+  // M7 Task 12a: held, a real-time block held for Live's timeline (offline false); ackSeen, the io thread's echo of the
+  // slot's hold sequence (IoCore::suspendAck), read this block. Both are ignored while no hold is open.
+  Action onBlock(bool offline, int frames = 0, int64_t liftFrames = 0, bool held = false, uint32_t ackSeen = 0) noexcept RB_NONBLOCKING {
+    if (held && !offline) {
+      if (!holdOpen_) {
+        ++holdSeq_;
+        holdOpen_ = true;
+      }
+      if (owedFrames_ > 0) owedFrames_ = liftFrames > 0 ? liftFrames : 0;   // a freeze's lift still owed: as an offline block
+      awaitingRealtime_.store(true, std::memory_order_relaxed);
+      return Action::Suspend;
+    }
     if (offline) {
       owedFrames_ = liftFrames > 0 ? liftFrames : 0;
       awaitingRealtime_.store(true, std::memory_order_relaxed);
@@ -95,6 +120,10 @@ public:
     if (owedFrames_ > 0) {
       owedFrames_ -= frames > 0 ? frames : 0;
       if (owedFrames_ > 0) return Action::None;   // W stays set: the block that covers the rest lifts
+    }
+    if (holdOpen_) {
+      if (ackSeen != holdSeq_) return Action::None;   // W stays set: the io thread has not handled the hold yet
+      holdOpen_ = false;
     }
     // W stays set while inactive, so a block arriving while deactivated does not consume it.
     if (awaitingRealtime_.load(std::memory_order_relaxed) && active_.load(std::memory_order_seq_cst) &&
@@ -118,11 +147,17 @@ public:
   bool active() const noexcept RB_NONBLOCKING { return active_.load(std::memory_order_seq_cst); }
   // W: the next real-time block while active lifts (tests).
   bool armed() const noexcept RB_NONBLOCKING { return awaitingRealtime_.load(std::memory_order_seq_cst); }
+  // M7 Task 12a: the newest timeline hold's sequence (0: none yet) and whether its lift still waits for the io thread's echo.
+  // Render thread (the caller publishes the sequence after its suspension).
+  uint32_t holdSequence() const noexcept RB_NONBLOCKING { return holdSeq_; }
+  bool holdOpen() const noexcept RB_NONBLOCKING { return holdOpen_; }
 
 private:
   std::atomic<bool> active_{true};
   std::atomic<bool> awaitingRealtime_{false};   // the next real-time block starts a run (after an activation or an offline block)
   int64_t owedFrames_{0};                       // M6: real-time frames still owed before a lift after an offline block (render thread)
+  uint32_t holdSeq_{0};                         // M7 Task 12a: timeline holds opened (render thread)
+  bool holdOpen_{false};                        // M7 Task 12a: the newest hold's lift waits for the io thread's echo (render thread)
 };
 
 const char* suspensionActionName(SuspensionGate::Action a) noexcept;   // "none", "suspend", "lift" (logs, tests)

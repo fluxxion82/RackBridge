@@ -271,7 +271,9 @@ public:
   //    commands. After both drains the slot publishes its leaseRevision() and clockRevision(). A suspended slot
   //    (its flag read after both drains, so a Transport or a gate pushed after a lift is never held): its pending
   //    Transports become stops, a stop now, then `silenceInstance` (its gates low, its deadlines dropped, its CVs
-  //    held).
+  //    held). M7 Task 12a: then, when the slot's requested hold sequence (requestSuspendAck(), loaded before
+  //    the drains) is not yet acknowledged and its render ring is empty, its pending Transports are dropped
+  //    (Renderer::dropTransports) and the sequence is echoed (suspendAck()).
   // 3. Render. 4. The first silenced buffer with valid timestamps sets silencePresentedNanos() (once).
   void render(const CycleInfo& cycle, float* const* chans, int nChans) noexcept RB_NONBLOCKING;   // no inputs
   // M4: the same with the cycle's inputs (see "the inputs" above); input.chans are trimmed in place.
@@ -284,6 +286,20 @@ public:
   ControlRing& controlRing(uint32_t id) noexcept;
   void setSuspended(uint32_t id, bool on) noexcept;   // any thread; id 0 is inert; a seq_cst store (suspension_gate.h);
                                                        // `on` first counts one more suspension (suspensions(), M3)
+  // M7 Task 12a (Decision 28): a timeline hold's acknowledgement. The plug-in's render thread, after its
+  // setSuspended(id, true) for a block held for Live's timeline, publishes the gate's hold sequence (a release store;
+  // the gate's holdSequence(), suspension_gate.h) and lifts only once suspendAck(id) (acquire) reads it back. The io
+  // thread loads the request before the slot's drains and echoes it after a cycle in which it saw the slot suspended,
+  // ran the suspended handling (the stop, the silence, the routes' fade), found the render ring empty and dropped the
+  // instance's pending Transports: every command the instance pushed before its hold is then drained and gone, and the
+  // render thread pushes nothing until it lifts. reclaim() (main, the consumer while stopped: rings cleared, renderer
+  // reset) echoes it too, so a stop releases a wait; freeSlot() zeroes both. Id 0 is inert and reads 0.
+  void requestSuspendAck(uint32_t id, uint32_t seq) noexcept {
+    if (id != 0) slots_[slotIndex(id)].ackWanted.store(seq, std::memory_order_release);
+  }
+  uint32_t suspendAck(uint32_t id) const noexcept {
+    return id != 0 ? slots_[slotIndex(id)].ackDone.load(std::memory_order_acquire) : 0;
+  }
 
   // ---- any thread ----
   Epoch epoch() const noexcept { const uint64_t e = epoch_.load(std::memory_order_acquire); return Epoch{uint32_t(e >> 32), uint32_t(e)}; }
@@ -466,6 +482,9 @@ private:
     std::atomic<uint32_t> suspensions{0}; // M3: setSuspended(id, true) calls, ever (never reset: only compared for change)
     std::atomic<uint32_t> calibrationInvalidations{0};   // M3: invalidateCalibrationLevels() calls, ever (never reset)
     std::atomic<bool> suspended{false};   // host deactivated the instance or renders offline: the io thread keeps its clock stopped
+    // M7 Task 12a: the timeline hold sequence the render thread waits on (ackWanted, its store) and the io
+    // thread's echo of it (ackDone; reclaim() and freeSlot() write it while no consumer runs).
+    std::atomic<uint32_t> ackWanted{0}, ackDone{0};
     RenderRing render;
     ControlRing control;
     // The latest ClockConfig drained from `render` (see the header comment). Consumer-owned, like the rings' tails.

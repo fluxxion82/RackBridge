@@ -23,6 +23,7 @@
 #include "rackbridge/bridge/input_trimmer.h"
 #include "rackbridge/bridge/process_watchdog.h"
 #include "rackbridge/bridge/suspension_gate.h"
+#include "rackbridge/bridge/timeline_hold.h"
 #include "rackbridge/command.h"
 #include "rackbridge/config.h"
 #include "rackbridge/pitch.h"
@@ -462,6 +463,17 @@ private:
   // Review round 2: cumulative FrameLock::locks() and losses() (a loss and relock between two snapshots still counts;
   // Gate D's evaluator requires no increment after its warm-up).
   std::atomic<uint32_t> mTimelineLocks{0}, mTimelineLosses{0};
+  // M7 Task 12a (timeline_hold.h): each loss's reason, kept past the relock: the last one (FrameLock::Unlock) and a count per
+  // reason (indexed by FrameLock::Unlock), cumulative like mTimelineLosses.
+  rackbridge::bridge::TimelineLossTally mLossTally;   // render thread
+  std::atomic<uint8_t> mTimelineLastLoss{0};
+  std::array<std::atomic<uint32_t>, rackbridge::bridge::TimelineLossTally::kReasons> mTimelineLossesBy{};
+  rackbridge::bridge::TapOrderTally mTapOrder;   // render thread; mirrored for the snapshots log's host line
+  std::atomic<uint32_t> mTapBefore{0}, mTapAfter{0};
+  // The newest record read: the tap's count of sample-time breaks of Live's device and its generation (what corroborates
+  // a loss as a genuine break: Gate D, the real-Live smoke).
+  std::atomic<uint32_t> mTapBreaks{0}, mTapGeneration{0};
+  std::atomic<uint32_t> mTapGaps{0};   // cycles without valid timestamps: logged, never a corroboration
 
   // ---- rings between threads ----
   // MIDI: single producer ProcessMidiMsg, consumer ProcessBlock. VST3 calls ProcessMidiMsg inside process() on the

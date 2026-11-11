@@ -19,6 +19,8 @@ void LiveAnchorLock::write(const LiveCycle& c) noexcept RB_NONBLOCKING {
   frames_.store(c.frames, std::memory_order_relaxed);
   rateBits_.store(bits(c.rate), std::memory_order_relaxed);
   scalarBits_.store(bits(c.rateScalar), std::memory_order_relaxed);
+  breaks_.store(c.breaks, std::memory_order_relaxed);
+  gaps_.store(c.gaps, std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_release);
   seq_.store(v + 2, std::memory_order_relaxed);
 }
@@ -31,6 +33,8 @@ void LiveAnchorLock::invalidate() noexcept RB_NONBLOCKING {
   c.frames = frames_.load(std::memory_order_relaxed);
   c.rate = unbits(rateBits_.load(std::memory_order_relaxed));
   c.rateScalar = unbits(scalarBits_.load(std::memory_order_relaxed));
+  c.breaks = breaks_.load(std::memory_order_relaxed);
+  c.gaps = gaps_.load(std::memory_order_relaxed);
   c.generation = 0;
   write(c);
 }
@@ -47,6 +51,8 @@ bool LiveAnchorLock::tryRead(LiveCycle& out, int maxSpins) const noexcept RB_NON
     c.frames = frames_.load(std::memory_order_relaxed);
     c.rate = unbits(rateBits_.load(std::memory_order_relaxed));
     c.rateScalar = unbits(scalarBits_.load(std::memory_order_relaxed));
+    c.breaks = breaks_.load(std::memory_order_relaxed);
+    c.gaps = gaps_.load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (seq_.load(std::memory_order_relaxed) == a) { out = c; return true; }
   }
@@ -54,14 +60,34 @@ bool LiveAnchorLock::tryRead(LiveCycle& out, int maxSpins) const noexcept RB_NON
 }
 
 bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_NONBLOCKING {
-  if (!c.timestampValid || c.frames <= 0) return false;   // a cycle with synthesised stamps publishes nothing
   if (generation != generation_) {   // a new tap start: a new timeline
     filter_.reset();
     generation_ = generation;
+    lastReturn_ = 0;
+    haveNext_ = false;
   }
+  if (c.timestampValid && lastReturn_ != 0 && c.cycleStartNanos < lastReturn_)
+    earlyStarts_.store(earlyStarts_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);   // the only writer
+  // An observed sample-time break: a valid cycle whose sample does not continue the cycle before it (either sign, any
+  // size). The sample origin comes only from a valid cycle (the first of each generation sets it, no break); a cycle
+  // with synthesised stamps is a timestamp gap, counted apart: it shows no discontinuity of its own and only advances an
+  // origin already set by its frames (never creates one, never uses its synthesised sample).
+  if (c.frames > 0) {
+    if (c.timestampValid) {
+      if (haveNext_ && c.outputSample != nextSample_)
+        breaks_.store(breaks_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+      haveNext_ = true;
+      nextSample_ = c.outputSample + c.frames;
+    } else {
+      gaps_.store(gaps_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+      if (haveNext_) nextSample_ += c.frames;
+    }
+  }
+  if (!c.timestampValid || c.frames <= 0) return false;   // a cycle with synthesised stamps publishes nothing
   const TimelineOutput f = filter_.update(TimelineInput{c.outputSample, c.outputHostNanos, uint32_t(c.frames), c.sampleRate, c.rateScalar});
   reanchors_.store(filter_.reanchors(), std::memory_order_relaxed);
   outliers_.store(filter_.outliers(), std::memory_order_relaxed);
+  largeOutliers_.store(filter_.largeOutliers(), std::memory_order_relaxed);
   if (!f.filtered || !f.ready) return false;
   if (hold_ && !hold_->load(std::memory_order_acquire)) return false;   // v9.2: the engine's timeline still starting
   LiveCycle lc;
@@ -72,6 +98,8 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   lc.frames = uint32_t(c.frames);
   lc.rate = c.sampleRate;
   lc.rateScalar = f.rateScalar;
+  lc.breaks = breaks_.load(std::memory_order_relaxed);
+  lc.gaps = gaps_.load(std::memory_order_relaxed);
   lock_.write(lc);
   return true;
 }

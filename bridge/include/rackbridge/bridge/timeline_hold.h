@@ -1,0 +1,127 @@
+#pragma once
+// M7 Task 12a (design §8.3, Decision 28): one block's place on Live's timeline and the suspension it implies,
+// host-independent so the bridge's tests drive the plug-in's sequence (RackBridge.mm's ProcessBlock calls
+// timelineBlock() once per block, invalidates a calibration when `offline`, then performTimelineAction()).
+//  - A foreign engine (its device is not Live's) places the block with the frame lock (live_timeline.h). Locked: the
+//    block is stamped with lock.cycle and lock.liveSample. Unlocked: the block is held, exactly as an offline render's
+//    (gates low, CVs hold, nothing queued, the producers forget their notes), and the gate suspends.
+//  - The lift after a timeline hold owes no frames (an offline render's 0.25 s is for Live's freeze, M6 L14) but waits
+//    until the io thread has handled the hold's suspension (the gate's sequence echoed, io_core.h): the stop, the
+//    silence and the routes' fade have run, and nothing pushed before the hold is left, before any recovery command.
+//  - From the hold's opening to its lift every block is `offline` for the producers and the assembler, relocked or not:
+//    the instance pushes nothing at all while the io thread drains and echoes (its empty ring is the echo's condition),
+//    and the lift block's own commands are the first after the hold.
+//  - TimelineLossTally keeps each loss's reason (FrameLock clears lastUnlock() at the relock, which now follows within
+//    milliseconds) for the status: the last loss's reason and a count per reason; TapOrderTally counts which side of
+//    Live's IOProc the tap's runs on.
+//  - The same-device path (foreign false) never touches the lock, the hold or the echo: unchanged.
+#include <array>
+#include <cstdint>
+#include "rackbridge/bridge/nonblocking.h"
+#include "rackbridge/bridge/suspension_gate.h"
+#include "rackbridge/live_timeline.h"
+
+namespace rackbridge::bridge {
+
+struct TimelineBlock {
+  FrameLock::Result lock;        // locked: stamp with lock.cycle and lock.liveSample
+  bool held{false};              // a foreign engine whose Live timeline is unknown this block
+  bool offline{false};           // renderedOffline || held || a hold awaiting its lift: the producers' and the assembler's `offline`
+  SuspensionGate::Action action{SuspensionGate::Action::None};
+  uint32_t holdSequence{0};      // held: the gate's hold sequence, published after the suspension (performTimelineAction)
+};
+
+// read: the newest Live record read this block (nullptr: no read or a failed one); liftFrames:
+// SuspensionGate::offlineLiftFrames for the host's block size and rate; ackSeen: the io thread's echo of the slot's
+// hold sequence, read this block before the call (IoCore::suspendAck). Render thread.
+inline TimelineBlock timelineBlock(FrameLock& lock, SuspensionGate& gate, bool foreign, bool renderedOffline, bool resetPending,
+                                   uint64_t hostNanos, int frames, const LiveCycle* read, int64_t liftFrames,
+                                   uint32_t ackSeen) noexcept RB_NONBLOCKING {
+  TimelineBlock t;
+  if (resetPending || renderedOffline) lock.reset();
+  if (foreign && !renderedOffline) t.lock = lock.onBlock(hostNanos, frames, read);
+  t.held = foreign && !renderedOffline && !t.lock.locked;
+  t.offline = renderedOffline || t.held;
+  t.action = gate.onBlock(renderedOffline, frames, liftFrames, t.held, ackSeen);
+  t.offline = t.offline || gate.holdOpen();   // relocked, awaiting the echo (or a freeze's owed frames): still silent
+  t.holdSequence = gate.holdSequence();
+  return t;
+}
+
+// The reason of every loss, latched when FrameLock::losses() moves (render thread; the caller mirrors it into atomics).
+// A block can add at most one loss, whose reason is lastUnlock() at that block.
+struct TimelineLossTally {
+  static constexpr size_t kReasons = size_t(FrameLock::Unlock::Mismatch) + 1;
+  uint32_t seen{0};
+  FrameLock::Unlock last{FrameLock::Unlock::None};
+  std::array<uint32_t, kReasons> byReason{};   // indexed by FrameLock::Unlock (None stays 0)
+
+  void note(const FrameLock& lock) noexcept RB_NONBLOCKING {
+    const uint32_t n = lock.losses();
+    if (n == seen) return;
+    last = lock.lastUnlock();
+    byReason[size_t(last) < kReasons ? size_t(last) : 0] += n - seen;
+    seen = n;
+  }
+};
+
+// Which side of Live's IOProc the timing tap's runs on, from cycle ownership (render thread): when a newer record
+// arrives, the blocks whose host time lies in the window it closes, [previous record's start, its start), are that
+// window's cycle's (Decision 27's rule, exact while `inNow` is the actual wake); a block of it that had read that cycle's
+// own record counts `before` (the tap ran first), one that had read an older record `after`. Catch-up cycles, whose
+// starts follow each other by far less than a period, are classified like any other. At most kPending blocks wait for
+// their window (more, from loop splits, are not counted); a new generation starts afresh.
+struct TapOrderTally {
+  static constexpr int kPending = 16;
+  uint32_t before{0}, after{0};
+
+  void note(uint64_t hostNanos, const LiveCycle* read) noexcept RB_NONBLOCKING {
+    if (!read || read->generation == 0) return;
+    if (read->generation != generation_) {
+      generation_ = read->generation;
+      last_ = read->startNanos;
+      n_ = 0;
+    } else if (read->startNanos > last_) {
+      int keep = 0;
+      for (int i = 0; i < n_; ++i) {
+        const Pending& p = pending_[size_t(i)];
+        if (p.h >= read->startNanos) { pending_[size_t(keep++)] = p; continue; }   // a later window's
+        if (p.h < last_) continue;                                                 // before the window: unknown
+        if (p.read == last_) ++before;
+        else if (p.read < last_) ++after;
+      }
+      n_ = keep;
+      last_ = read->startNanos;
+    }
+    if (n_ < kPending) pending_[size_t(n_++)] = Pending{hostNanos, read->startNanos};
+  }
+
+private:
+  struct Pending { uint64_t h, read; };
+  std::array<Pending, kPending> pending_{};
+  int n_{0};
+  uint32_t generation_{0};
+  uint64_t last_{0};   // the newest record's start
+};
+
+// Performs the gate's action on the instance's slot as ProcessBlock does (Core: Bridge or IoCore): a suspension, and for
+// a held block the hold's sequence published after it (the io thread may echo only what follows the suspension); a
+// lift, then the re-suspension of an instance found inactive (suspension_gate.h). Returns true on a lift.
+template <class Core>
+inline bool performTimelineAction(Core& core, uint32_t id, const SuspensionGate& gate, const TimelineBlock& t) {
+  switch (t.action) {
+    case SuspensionGate::Action::Suspend:
+      core.setSuspended(id, true);
+      if (t.held) core.requestSuspendAck(id, t.holdSequence);
+      return false;
+    case SuspensionGate::Action::Lift:
+      core.setSuspended(id, false);
+      if (!gate.active()) core.setSuspended(id, true);
+      return true;
+    case SuspensionGate::Action::None:
+      break;
+  }
+  return false;
+}
+
+}  // namespace rackbridge::bridge

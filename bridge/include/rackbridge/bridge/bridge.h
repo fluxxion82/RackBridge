@@ -144,6 +144,9 @@ public:
   void setSuspended(uint32_t id, bool on) { io_.setSuspended(id, on); }  // any thread; id 0 is inert
   bool suspended(uint32_t id) const { return io_.suspended(id); }          // any thread (M3: IoCore::suspended)
   uint32_t suspensions(uint32_t id) const { return io_.suspensions(id); }  // any thread (M3: IoCore::suspensions)
+  // M7 Task 12a: a timeline hold's acknowledgement (IoCore::requestSuspendAck / suspendAck); render thread.
+  void requestSuspendAck(uint32_t id, uint32_t seq) { io_.requestSuspendAck(id, seq); }
+  uint32_t suspendAck(uint32_t id) const { return io_.suspendAck(id); }
   // Main thread (M3): a calibration run's abort calls invalidateCalibrationLevels(id) first, before it joins the
   // worker; every calibration level of the instance still on its control ring is then dropped at the io thread's
   // pop. Main stamps each level it pushes with calibrationInvalidations(id) (Command::invalidationStamp), next to

@@ -291,6 +291,14 @@ void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
     }
 }
 
+void Renderer::dropTransports(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return;
+  int keep = 0;
+  for (int i = 0; i < nPending_; ++i)
+    if (!(pending_[i].instanceId == id && pending_[i].type == CommandType::Transport)) pending_[keep++] = pending_[i];
+  nPending_ = keep;
+}
+
 bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
   if (fenced(c)) { fenced_.fetch_add(1, std::memory_order_relaxed); return false; }
   bool accepted = true;   // false: a Transport without a clock entry, or one the clock refused

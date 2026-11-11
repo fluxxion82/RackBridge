@@ -1647,7 +1647,8 @@ TEST_CASE("M7 phase D: a foreign engine's alignment: commonDelay, Δ with the de
   BridgeStatus st = b.status();
   CHECK(st.commonDelayMs == doctest::Approx(8.0));
   CHECK(st.deltaMs == doctest::Approx(8.4));
-  CHECK(st.liveBlocksHeld == 6);                 // ceil((2.667 + 8 + 0.4 trim) / 5.333) = 3, x2 for loop splits (review round 2: the trim waits too)
+  CHECK(st.liveBlocksHeld == 10);                // ceil((2.667 + 8 + 0.4 trim + 10.667 Live's lead) / 5.333) = 5, x2 for loop splits
+                                                 // (review round 2: the trim waits too; phase D fixes, T13-1: Live's output lead)
   CHECK(st.residuals.empty());
   b.detach(id);
   b.fakeStop();
@@ -1683,7 +1684,7 @@ TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames 
     int64_t delta;
     int blocks;
   };
-  for (const Row& row : {Row{64, 4'000'000 + 1'166'667, 4}, Row{32, 2'000'000 + 1'833'333, 2}}) {
+  for (const Row& row : {Row{64, 4'000'000 + 1'166'667, 8}, Row{32, 2'000'000 + 1'833'333, 6}}) {
     CAPTURE(row.frames);
     REQUIRE(b.fakeStart(48000.0, row.frames));
     const uint32_t id = b.attach();
@@ -1693,7 +1694,8 @@ TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames 
     CHECK(b.timeline().deltaNanos == row.delta);   // 5.167 ms at 64 frames (4 ms before v9.5), 3.833 ms at 32 (2 ms)
     const BridgeStatus st = b.status();
     CHECK(st.commonDelayMs == doctest::Approx(double(row.delta) / 1e6));
-    CHECK(st.liveBlocksHeld == row.blocks);        // ceil((1.333 + 5.167) / 5.333) = 2, x2; ceil((0.667 + 3.833) / 5.333) = 1, x2
+    CHECK(st.liveBlocksHeld == row.blocks);        // with Live's output lead (512 frames, T13-1): ceil((1.333 + 5.167 + 10.667) /
+                                                   // 5.333) = 4, x2; ceil((0.667 + 3.833 + 10.667) / 5.333) = 3, x2
     b.detach(id);
     b.fakeStop();
   }
@@ -1883,6 +1885,39 @@ TEST_CASE("review round 1: an aggregate's listeners come first; a failed watch o
   b.detach(id);
   b.fakeStop();
   b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("phase D fixes (T13-4): a refusal caused by Live's output latency names it, not the engine's buffer") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  b.setConfig(c);
+  DeviceLatency live;   // Live's jack 100 ms after the ES-8's: every command waits that long beyond the alignment
+  live.rate = 48000.0;
+  live.bufferFrames = 256;
+  live.deviceLatency = 4800;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error ==
+        "ES-8: Live's output latency holds commands too long for Live's block (Live's jack 100.0 ms after the ES-8's; at most 32 "
+        "blocks of 5.3 ms)");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
   b.fakeDevices({});
   b.setConfig(saved);
 }

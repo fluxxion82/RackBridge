@@ -1302,13 +1302,22 @@ bool Bridge::alignLocked(const std::string& device, const std::string& deviceNam
   liveBlocksHeld_ = liveBlocksHeld(dev, live, lead);
   if (liveBlocksHeld_ > kMaxLiveBlocksHeld) {
     const int64_t untrimmed = commandLeadNanos(commonDelay_, jackLive, jackDev, 0.0, 0.0, StudioConfig::kMaxTrimMs);
-    if (liveBlocksHeld(dev, live, untrimmed) > kMaxLiveBlocksHeld) {
+    const double blockMs = live.rate > 0.0 ? double(live.bufferFrames) * 1000.0 / live.rate : 0.0;
+    if (liveBlocksHeld(dev, live, commonDelay_) > kMaxLiveBlocksHeld) {   // the buffers themselves (and commonDelay)
       error_ = deviceName + " buffer too large for Live's block (" + std::to_string(dev.bufferFrames) + " frames against " +
                std::to_string(live.bufferFrames) + ")";
+    } else if (liveBlocksHeld(dev, live, untrimmed) > kMaxLiveBlocksHeld) {
+      // Phase D fixes (T13-4): what exceeds the bound is Live's jack latency beyond the engine's (Δ waits it out).
+      char buf[200];
+      std::snprintf(buf, sizeof buf,
+                    ": Live's output latency holds commands too long for Live's block (Live's jack %.1f ms after the %s's; at most "
+                    "%d blocks of %.1f ms)",
+                    double(jackLive - jackDev) / 1e6, deviceName.c_str(), kMaxLiveBlocksHeld, blockMs);
+      error_ = deviceName + buf;
     } else {
       char buf[160];
       std::snprintf(buf, sizeof buf, ": the trims hold commands too long for Live's block (lead %.1f ms; at most %d blocks of %.1f ms)",
-                    double(lead) / 1e6, kMaxLiveBlocksHeld, live.rate > 0.0 ? double(live.bufferFrames) * 1000.0 / live.rate : 0.0);
+                    double(lead) / 1e6, kMaxLiveBlocksHeld, blockMs);
       error_ = deviceName + buf;
     }
     return false;

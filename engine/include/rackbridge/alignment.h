@@ -37,11 +37,16 @@
 //
 // The budget (liveBlocksHeld): a destination holds the commands of the Live blocks that arrive during its own buffer
 // plus the longest a command waits beyond it, ceil((B_d x scalar_d / F_d + lead) / (B_L x scalar_L / F_L)), twice that
-// for loop splits. Review round 2: the lead is not commonDelay alone but every delay a due time carries
+// for loop splits. Phase D fixes (T13-1, Task 13's review): a command is pushed when Live renders its block (h) but is
+// due at liveSampleToHost(S + k) + the lead, and liveSampleToHost(S + k) − h, Live's own output lead, is up to
+// (2 B_L x scalar_L + S_L) / F_L (the cycle's output time one buffer plus Live's safety offset after its start, plus the
+// block's offset): the numerator counts it too, so the pending list sized below holds every admitted configuration
+// (before, Live 256 over a 64-frame destination at the admitted trims overflowed it). Review round 2: the lead is not commonDelay alone but every delay a due time carries
 // (commandLeadNanos): commonDelay, jackLive - jackDev when positive (Δ adds it), a positive device trim, and the global
 // trimMs the io core adds to every due sample. A foreign engine whose bound exceeds kMaxLiveBlocksHeld is not started
 // ("ES-8 buffer too large for Live's block", or, when the trims are what exceed it, "ES-8: the trims hold commands too
-// long for Live's block").
+// long for Live's block"; phase D fixes, T13-4: when Live's jack latency beyond the engine's is, "ES-8: Live's output
+// latency holds commands too long for Live's block").
 // The enforced budget (review round 1): while an instance's commands are held for a foreign timeline (its block is
 // stamped on Live's timeline), each of its blocks pushes at most kHeldCommandsPerBlock commands: BlockProducer's 2, a
 // Silence, CvBlockOutput's 8 and the voice producer's kHeldVoiceCommands (its per-block cap, VoiceBlockInput::maxCommands:
@@ -115,7 +120,8 @@ int64_t commonDelayNanos(const DeviceLatency& live, int liveChannel, const std::
 // jackLive − jackDev + commonDelay + deviceTrimMs (the trim clamped to ±maxTrimMs, NaN as 0), in nanoseconds.
 int64_t alignmentDelta(int64_t jackLive, int64_t jackDev, int64_t commonDelay, double deviceTrimMs, double maxTrimMs);
 // The Live blocks a destination may hold (above), loop splits included; INT32_MAX for an unusable rate or buffer.
-// `lead`: how long a command may wait beyond one destination buffer (commandLeadNanos).
+// `lead`: how long a command may wait beyond one destination buffer (commandLeadNanos); Live's own output lead (from
+// `live`: its buffer, scalar and safety offset) is added here.
 int liveBlocksHeld(const DeviceLatency& dev, const DeviceLatency& live, int64_t lead);
 // Review round 2: commonDelay + max(0, jackLive - jackDev) + max(0, deviceTrimMs) + max(0, trimMs), the trims clamped
 // to ±maxTrimMs (NaN as 0), in nanoseconds.

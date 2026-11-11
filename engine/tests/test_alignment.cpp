@@ -74,14 +74,18 @@ TEST_CASE("alignment: Δ = jackLive − jackDev + commonDelay + the device trim 
 
 TEST_CASE("alignment: the budget in Live blocks, loop splits included; the refusal bound") {
   const DeviceLatency live = clarett();
-  // ES-8 128 @ 48 k, delay 8.833 ms: (2.667 + 8.833) / 5.333 = 2.16 -> 3, x2 = 6.
-  CHECK(liveBlocksHeld(es8(), live, 8'833'333) == 6);
-  // An exact multiple is not one more block: 256 frames + 0 delay over 256-frame blocks = 1 -> 2.
-  CHECK(liveBlocksHeld(es8(256), live, 0) == 2);
-  // Rate scalars count: +100 ppm on the device makes 256 frames a hair longer than Live's 256: 2 blocks -> 4.
+  // ES-8 128 @ 48 k, delay 8.833 ms, Live's output lead (2 x 256 + 16) / 48 k = 11 ms (phase D fixes, T13-1):
+  // (2.667 + 8.833 + 11.0) / 5.333 = 4.22 -> 5, x2 = 10.
+  CHECK(liveBlocksHeld(es8(), live, 8'833'333) == 10);
+  // An exact multiple is not one more block: 256 frames + 0 delay + Live's lead of 512 frames (no safety offset) over
+  // 256-frame blocks = 3 -> 6.
+  DeviceLatency live0 = live;
+  live0.safetyOffset = 0;
+  CHECK(liveBlocksHeld(es8(256), live0, 0) == 6);
+  // Rate scalars count: +100 ppm on the device makes 256 frames a hair longer than Live's 256: 3 blocks -> 4, x2 = 8.
   DeviceLatency drift = es8(256);
   drift.rateScalar = 1.0001;
-  CHECK(liveBlocksHeld(drift, live, 0) == 4);
+  CHECK(liveBlocksHeld(drift, live0, 0) == 8);
   // ES-8 4096 frames under Live's 256: (85.3 + 3 x 85.3 ms) / 5.333 = 64 -> 128 > 32: refused by the bridge.
   const int64_t big = commonDelayNanos(live, 1, {ForeignEngine{es8(4096), 1}});
   CHECK(liveBlocksHeld(es8(4096), live, big) > kMaxLiveBlocksHeld);
@@ -211,14 +215,15 @@ TEST_CASE("alignment (v9.5): the allowance is part of commonDelay, so the budget
   live64.bufferFrames = 64;   // Live at 64 frames (1.333 ms blocks), the ES-8 at 64
   const int64_t cd = commonDelayNanos(live64, 1, {ForeignEngine{es8(64), 1}});
   REQUIRE(cd == 6'000'000);
-  // (1.333 + 6.000) / 1.333 = 5.5 -> 6, x2 = 12 (without the allowance: (1.333 + 4.833) / 1.333 = 4.6 -> 5, x2 = 10).
-  CHECK(liveBlocksHeld(es8(64), live64, cd) == 12);
-  // trimMs 13.9 ms: lead 19.9 ms, 15.9 -> 16 blocks, x2 = 32: admitted, at the bound.
-  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 13.9, 50.0)) == kMaxLiveBlocksHeld);
-  // trimMs 14.7 ms: lead 20.7 ms, 16.5 -> 17, x2 = 34: refused (it was admitted before v9.5: 19.5 ms, 32 blocks); the
+  // With Live's output lead (2 x 64 + 16) / 48 k = 3 ms (phase D fixes, T13-1): (1.333 + 6.000 + 3.0) / 1.333 = 7.75 -> 8,
+  // x2 = 16 (without the allowance: (1.333 + 4.833 + 3.0) / 1.333 = 6.9 -> 7, x2 = 14).
+  CHECK(liveBlocksHeld(es8(64), live64, cd) == 16);
+  // trimMs 11.0 ms: lead 17.0 ms, (1.333 + 17.0 + 3.0) / 1.333 = 16.0 -> 16 blocks, x2 = 32: admitted, at the bound.
+  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 11.0, 50.0)) == kMaxLiveBlocksHeld);
+  // trimMs 12.0 ms: lead 18.0 ms, 16.75 -> 17, x2 = 34: refused (without the allowance: 15.9 -> 16, 32 blocks); the
   // bridge names the trims, since the untrimmed lead still fits.
-  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 14.7, 50.0)) > kMaxLiveBlocksHeld);
-  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd - lateAnchorAllowanceNanos(es8(64)), 0, 0, 0.0, 14.7, 50.0)) == kMaxLiveBlocksHeld);
+  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 12.0, 50.0)) > kMaxLiveBlocksHeld);
+  CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd - lateAnchorAllowanceNanos(es8(64)), 0, 0, 0.0, 12.0, 50.0)) == kMaxLiveBlocksHeld);
   CHECK(liveBlocksHeld(es8(64), live64, commandLeadNanos(cd, 0, 0, 0.0, 0.0, 50.0)) <= kMaxLiveBlocksHeld);
 }
 
@@ -237,4 +242,27 @@ TEST_CASE("alignment (v9.7): the margin is net of trims: a negative device trim 
   CHECK(margin(-0.5) <= -120'000 + 1);
   CHECK(margin(0.5) >= 880'000 - 1);     // a positive trim only adds
   CHECK(margin(0.5) <= 880'000 + 1);
+}
+
+TEST_CASE("phase D fixes (T13-1): the budget counts Live's own output lead, (2 B_L + S_L) / F_L") {
+  // A command is pushed when Live renders its block (h) and is due at liveSampleToHost(S + k) + its lead: Live's output
+  // lead (up to two Live buffers plus Live's safety offset: the cycle's output time, plus the block's offset) is held too.
+  const DeviceLatency live = clarett();   // 256 frames, safety offset 16: lead 528 frames = 11 ms
+  // ES-8 128, lead 8.833 ms: (2.667 + 8.833 + 11.0) / 5.333 = 4.22 -> 5, x2 = 10 (6 without Live's lead).
+  CHECK(liveBlocksHeld(es8(), live, 8'833'333) == 10);
+  // 256 frames, nothing else: (5.333 + 11.0) / 5.333 = 3.06 -> 4, x2 = 8.
+  CHECK(liveBlocksHeld(es8(256), live, 0) == 8);
+  // Live 256 (here safety offset 0), destination 64, trimMs 50: a device trim of 17.3 ms is the largest admitted, 17.4
+  // and Task 13's review figure 28.8 ms are refused (the review's own case is in test_block_assembler.cpp).
+  DeviceLatency live0 = live;
+  live0.safetyOffset = 0;
+  const int64_t cd = commonDelayNanos(live0, 1, {ForeignEngine{es8(64), 1}});
+  CHECK(liveBlocksHeld(es8(64), live0, commandLeadNanos(cd, 0, 0, 28.8, 50.0, 50.0)) > kMaxLiveBlocksHeld);
+  CHECK(liveBlocksHeld(es8(64), live0, commandLeadNanos(cd, 0, 0, 17.3, 50.0, 50.0)) == kMaxLiveBlocksHeld);
+  CHECK(liveBlocksHeld(es8(64), live0, commandLeadNanos(cd, 0, 0, 17.4, 50.0, 50.0)) > kMaxLiveBlocksHeld);
+  // The owner's rig (Live 64 or 256 on the Clarett, the ES-8 at 64-256) stays admitted.
+  DeviceLatency live64 = live;
+  live64.bufferFrames = 64;
+  for (uint32_t b : {64u, 128u}) CHECK(liveBlocksHeld(es8(b), live64, commonDelayNanos(live64, 1, {ForeignEngine{es8(b), 1}})) <= kMaxLiveBlocksHeld);
+  for (uint32_t b : {64u, 128u, 256u}) CHECK(liveBlocksHeld(es8(b), live, commonDelayNanos(live, 1, {ForeignEngine{es8(b), 1}})) <= kMaxLiveBlocksHeld);
 }

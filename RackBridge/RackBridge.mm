@@ -726,7 +726,7 @@ void RackBridge::OnIdle()
       {
         // The rack restarted at 0 V: an armed test level is released, and the user re-arms it.
         std::lock_guard<std::mutex> lock(mStateMutex);
-        mTestOut = 0;
+        mTestOut.clear();
         mTestDirty = false;
       }
       mPortsDirty.store(true);
@@ -1080,7 +1080,7 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
     // An armed test level is pushed again under the new grant (its SetCv carries the revision). PushLease runs
     // outside mStateMutex (ApplyPorts), so the test fields take it here.
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (mTestOut != 0)
+    if (!mTestOut.empty())
       mTestDirty = true;
   }
   return true;
@@ -1333,17 +1333,15 @@ bool RackBridge::PushTestLevel()
   Bridge& b = Bridge::shared();
   // One mStateMutex scope for what we publish (out, volts, dirty) and the wants it is validated with: the AU's state
   // thread may disarm the level or replace mState between two scopes (LeaseCurrent's comment).
-  int out = 0;
+  std::string out;
   double volts = 0;
-  bool dirty = false;
   std::vector<Held> wanted;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
+    if (!mTestDirty || mTestOut.empty())
+      return true;   // nothing owed: no allocation on an idle tick
     out = mTestOut;
     volts = mTestVolts;
-    dirty = mTestDirty;
-    if (!dirty || out == 0)
-      return true;   // nothing owed: no allocation on an idle tick
     wanted = WantedPorts().ports;
   }
   // Published only once the claimed test port is the armed output and the lease in force is current for these
@@ -1351,7 +1349,7 @@ bool RackBridge::PushTestLevel()
   // for good, and a push before a refused shrink's retry would reach the output armed before. Until then the flag
   // stays and OnIdle tries again (the snapshot shows the level as pending).
   const std::optional<PortId> port = Claimed("test");
-  if (!port || port != Es8Out(out) || !LeaseCurrent(wanted))
+  if (!port || port != Ports().output(out) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;
@@ -1360,7 +1358,7 @@ bool RackBridge::PushTestLevel()
   c.generation = b.generation();
   c.revision = mClaimRevision;
   c.port = *port;
-  c.value = float(volts * kFsPerVolt);   // a fraction of the ±10 V full scale
+  c.value = float(volts * kFsPerVolt);   // nominal (Decision 56): the port's gain makes it volts at the jack
   c.slewMs = 0.0;                  // a step
   if (!b.controlRing(id).push(c))
   {
@@ -1465,7 +1463,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     for (size_t i = 0; i < v.slots.size(); ++i)
     {
       v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt,
-                    10.0 /* tableVoltsFs: Task 17a fills it from the sidecar */, portString(vs.slots[i].auxPort)};
+                    10.0 /* tableVoltsFs: from the table's sidecar below */, portString(vs.slots[i].auxPort)};
       tables[i] = vs.slots[i].table;
     }
     v.velocityPort = portString(vs.velocityPort);
@@ -1491,8 +1489,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.portErrors = mPortErrors;
     // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
     // current, the claim refused, the ring full), so the page can always switch it off.
-    if (mTestOut != 0)   // schema 7: by name (Task 17a makes mTestOut a name)
-      d.test = plugin::SnapshotData::Test{"es8.out" + std::to_string(mTestOut), mTestVolts, mTestDirty};
+    if (!mTestOut.empty())   // schema 7: by name
+      d.test = plugin::SnapshotData::Test{mTestOut, mTestVolts, mTestDirty};
     d.studio.unresolved = UnresolvedNames();   // schema 7: this instance's references that do not resolve
   });
 
@@ -1581,8 +1579,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     if (!tables[i].empty() && mTableErrors.count(tables[i]) == 0 &&
         std::find(d.calibrations.begin(), d.calibrations.end(), tables[i]) != d.calibrations.end())
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
+      {
         if (!sc->outputPortName.empty())   // M7: the port's name (a v0.1 sidecar's number reads as es8.out<n>)
           d.instance.voice.slots[i].tableOutput = sc->outputPortName;
+        d.instance.voice.slots[i].tableVoltsFs = sc->voltsFs;   // M7 Task 17a: the port's volts it was measured at (10 when older)
+      }
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
   // M5 (design §8, schema 5): the generators' values for the value bars, from the io thread's last cycle; none while the
@@ -1828,7 +1829,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mState.role = *role;
     // A role change releases the test level (design §6): the pass that follows drops "test" from the wants, and its
     // shrink zeroes the output before the registry frees it.
-    mTestOut = 0;
+    mTestOut.clear();
     mTestDirty = false;
     mPortsDirty.store(true);
     // M6: nothing of the old role's routes fades on, and its Trigger buttons let go (OnIdle pushes the release).
@@ -1981,18 +1982,20 @@ std::string RackBridge::HandleCommand(const std::string& text)
   }
   else if (cmd == "testLevel")
   {
-    const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
-    if (!out)
-      return "testLevel: \"out\" must be an integer 1-8";
-    if (!j.contains("volts") || (!j["volts"].is_null() && !j["volts"].is_number()))
-      return "testLevel: \"volts\" must be a number or null";
+    // M7 Task 17a: {port, volts}; v0.1's {out: n} is es8.out<n> (Decision 38).
+    std::string err;
+    const std::optional<plugin::routes::TestLevelArgs> a = plugin::routes::parseTestLevel(j, err);
+    if (!a)
+      return err;
     std::optional<double> volts;
-    if (j["volts"].is_number())
+    if (a->volts)
     {
-      const double v = j["volts"].get<double>();
-      if (!std::isfinite(v))
-        return "testLevel: \"volts\" must be finite";
-      volts = std::clamp(v, -1.0 / kFsPerVolt, 1.0 / kFsPerVolt);
+      const std::optional<PortId> p = Ports().output(a->port);
+      if (!p)
+        return "testLevel: unknown port \"" + a->port + "\"";
+      // Decision 56: +-min(10, the port's volts at full scale) (10 for a port without volts: Cv12, gate).
+      const TableOutput* t = Ports().table().output(portOrdinal(*p));
+      volts = plugin::routes::testLevelVolts(*a->volts, t ? t->voltsFs : 0.0);
     }
     // null disarms; a number arms that output (another output re-arms). The pass that follows claims the output as
     // "test" (role "calibrate") or, disarmed, shrinks the lease, which zeroes it; PushTestLevel (OnIdle) sends the
@@ -2000,11 +2003,11 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::lock_guard<std::mutex> lock(mStateMutex);
     if (volts)
     {
-      mTestOut = *out;
+      mTestOut = a->port;
       mTestVolts = *volts;
     }
     else
-      mTestOut = 0;
+      mTestOut.clear();
     mTestDirty = true;
     mPortsDirty.store(true);
   }
@@ -2119,6 +2122,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!CalibrationMuteInForce(wanted))
       return "startCalibration: the voice is not muted yet; try again";
     bridge::CalibrationRequest r{a->a4, a->lo, a->hi};
+    // M7 Task 17a (Decision 56): the sweep stays within 90 % of the pitch port's volts at full scale.
+    const TableOutput* calOut = Ports().table().output(portOrdinal(mCal.port));
+    r.portVolts = calOut ? calOut->voltsFs : 0.0;
     if (!bridge::normaliseRequest(r, err) || !mCalibrator->start(r, err))
       return "startCalibration: " + err;
     mCal.name = a->name;
@@ -2173,7 +2179,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     sc.date = plugin::cal::sidecarDate(local);
     // The output the table was measured on: its name (M7, design §5.4) and, for an ES-8 output, v0.1's number (1..8).
     if (const TableOutput* t = Ports().table().output(portOrdinal(mCal.port)))
+    {
       sc.outputPortName = t->name;
+      sc.voltsFs = mCal.request.portVolts;   // M7 Task 17a: the port's volts at full scale the table was measured at
+    }
     for (int n = 1; n <= kEs8Outs; ++n)
       if (Es8Out(n) == mCal.port)
         sc.outputPort = n;
@@ -2338,13 +2347,23 @@ std::string RackBridge::HandleCommand(const std::string& text)
   }
   else if (cmd == "setMixerOutput")
   {
-    // A claim (the pass that follows: signal "mix<n>", role "mixer") or its release with the routes onto it.
+    // A claim (the pass that follows: signal "mix<slot>", role "mixer") or its release with the routes onto it. M7 Task
+    // 17a: {slot, port|null}; v0.1's {out, on} is slot n with es8.out<n> (Decision 38). A name, as setPort's: one this
+    // studio resolves to a level output (the editor offers only those; a loaded state may still carry another).
     std::string err;
     const std::optional<plugin::routes::MixerOutputArgs> a = plugin::routes::parseMixerOutput(j, err);
     if (!a)
       return err;
+    if (!a->port.empty() && j.contains("port"))
+    {
+      const std::optional<PortId> p = Ports().output(a->port);
+      if (!p)
+        return "setMixerOutput: unknown port \"" + a->port + "\"";
+      if (!Ports().carriesLevels(*p))
+        return "setMixerOutput: " + a->port + " cannot carry a level";
+    }
     std::lock_guard<std::mutex> lock(mStateMutex);
-    plugin::routes::setMixerOutput(mState, a->out, a->on);
+    plugin::routes::setMixerSlot(mState, a->slot, a->port);
     mPortsDirty.store(true);
     mRoutesDirty = true;
   }
@@ -2367,10 +2386,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     // Design §7: validated in full before anything is taken (TakeTrim: route_commands.h trimRefusal), then the hold, the
     // input and the reference's want; OnIdle starts the run once the reference is claimed.
     std::string err;
-    const std::optional<plugin::routes::TrimArgs> a = plugin::routes::parseStartTrim(j, err);
+    const std::optional<plugin::routes::TrimArgs> a = plugin::routes::parseStartTrim(j, err, Ports());   // M7 Task 17a: by name
     if (!a)
       return err;
-    if (const std::string refusal = TakeTrim(a->input, a->reference); !refusal.empty())
+    if (const std::string refusal = TakeTrim(a->inputPort, a->referencePort); !refusal.empty())
       return "startInputTrim: " + refusal;
   }
   else if (cmd == "cancelInputTrim")
@@ -2435,16 +2454,17 @@ std::string RackBridge::HandleCommand(const std::string& text)
     }
     else if (cmd == "setOutputTrim")
     {
-      const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
-      if (!out)
-        return "setOutputTrim: \"out\" must be an integer 1-8";
-      if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
-        return "setOutputTrim: \"scale\" and \"offset\" must be numbers";
-      const double scale = j["scale"].get<double>();
-      const double offset = j["offset"].get<double>();
-      if (!std::isfinite(scale) || !std::isfinite(offset))
-        return "setOutputTrim: \"scale\" and \"offset\" must be finite";
-      setStudioOutputTrim(c, "es8.out" + std::to_string(*out), scale, offset);   // M7: by port name (clamped there)
+      // M7 Task 17a: {port, scale, offset}; v0.1's {out: n} is es8.out<n> (Decision 38). Design §10: a level or Cv12
+      // output of the studio (a gate has no trim).
+      std::string err;
+      const std::optional<plugin::routes::OutputTrimArgs> a = plugin::routes::parseSetOutputTrim(j, err);
+      if (!a)
+        return err;
+      const StudioTable table(c.studio);
+      const TableOutput* t = table.output(table.outputOrdinal(a->port));
+      if (!t || t->kind == JackKind::Gate)
+        return "setOutputTrim: " + a->port + " is not a level output of this studio";
+      setStudioOutputTrim(c, a->port, a->scale, a->offset);   // by port name (clamped there)
     }
     else
     {
@@ -2729,7 +2749,7 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // new ports use that output, wantedPorts() refuses "test" and the same shrink releases it).
     if (loaded->role != mState.role)
     {
-      mTestOut = 0;
+      mTestOut.clear();
       mTestDirty = false;
     }
     mState = std::move(*loaded);
@@ -2867,9 +2887,9 @@ void RackBridge::CloseEditor()
   {
     // Closing the editor releases the test level: nothing would show it is armed.
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (mTestOut != 0)
+    if (!mTestOut.empty())
     {
-      mTestOut = 0;
+      mTestOut.clear();
       mTestDirty = false;
       mPortsDirty.store(true);   // the pass drops "test" from the wants; its shrink zeroes the output
     }
@@ -3227,6 +3247,9 @@ std::string RackBridge::TakeCalibration(int voice)
   }
   const std::optional<PortId> claimed = Claimed("pitch" + std::to_string(voice));
   f.pitchClaimed = claimed && claimed == chosen && Ports().carriesLevels(*claimed);
+  if (f.pitchClaimed)   // M7 Task 17a (design §10): a Cv12 port is no calibration target
+    if (const TableOutput* t = Ports().table().output(portOrdinal(*claimed)); t && t->kind == JackKind::Cv12)
+      f.pitchCv12 = t->name;
   if (id != 0 && !mNoDevice)
   {
     const bridge::BridgeStatus st = b.status();
@@ -3677,7 +3700,7 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
 // M4: the input trim run (design §7). Main thread, except the sink (worker) and the AUv2's off-main disposal (the
 // destructor's EndTrim, under the lifeline mutex, after the last OnIdle tick and editor message).
 
-std::string RackBridge::TakeTrim(int input, int reference)
+std::string RackBridge::TakeTrim(const std::string& inputPort, const std::string& referencePort)
 {
   Bridge& b = Bridge::shared();
   const uint32_t id = mInstanceId.load();
@@ -3694,11 +3717,10 @@ std::string RackBridge::TakeTrim(int input, int reference)
     epoch = mCalEpoch.load(std::memory_order_acquire);   // with the state it goes with (TakeCalibration's rule)
     label = mState.label;
   }
+  // M7 Task 17a: the two ports by name on this instance's studio, the reference's DMM trim from the output trims.
   const StudioConfig cfg = b.config();
-  f.inputMapped = cfg.es8InDeviceChannels[size_t(input - 1)] >= 1;
-  f.referenceIsEs5Data = cfg.es5Enabled && reference == 7;   // ES-8 out 7 carries the ES-5 word
-  f.reference = reference;
-  f.referenceUntrimmed = cfg.es8OutScale[size_t(reference - 1)] == 1.0 && cfg.es8OutOffset[size_t(reference - 1)] == 0.0;
+  plugin::routes::trimPortFacts(f, Ports(), cfg.outputTrims, inputPort, referencePort);
+  const int input = Ports().input(inputPort) + 1;   // the device's input 1..4 the run measures (checked by the facts)
   if (id != 0 && !mNoDevice)
   {
     const bridge::BridgeStatus st = b.status();
@@ -3720,7 +3742,8 @@ std::string RackBridge::TakeTrim(int input, int reference)
   const uint64_t session = mTrim.session + 1;
   mTrim = TrimPanel{};
   mTrim.input = input;
-  mTrim.reference = reference;
+  mTrim.inputPort = inputPort;
+  mTrim.referencePort = referencePort;
   mTrim.generation = b.generation();
   mTrim.epoch = epoch;
   mTrim.clientInvalidations = clientToken;
@@ -3740,7 +3763,7 @@ std::string RackBridge::TakeTrim(int input, int reference)
   mTrim.held = true;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mTrimRef = reference;
+    mTrimRef = referencePort;
   }
   mPortsDirty.store(true);   // the next pass claims the reference ("reference", role "calibrate") and grants it
   return {};
@@ -3793,7 +3816,7 @@ void RackBridge::ServiceTrim()
   if (!LeaseCurrent(wanted))
     return;
   const std::optional<PortId> ref = Claimed("reference");
-  if (!ref || ref != Es8Out(mTrim.reference))
+  if (!ref || ref != Ports().output(mTrim.referencePort))
   {
     std::string detail;
     {
@@ -3822,7 +3845,13 @@ void RackBridge::ServiceTrim()
     mTrimLink->latencySeconds.store(b.outputLatencySeconds(), std::memory_order_release);
     mTrimSink = std::make_unique<CalibrationSink>(*this, mTrimLink, mTrim.session, true);
     mTrimSource = std::make_unique<bridge::BridgeStatsSource>(b, mTrim.input);   // arms the input's statistics
-    mTrimmer = std::make_unique<bridge::InputTrimmer>(*mTrimSink, *mTrimSource, mCalClock, mTrim.input);
+    // M7 Task 17a (Decision 56): the levels scale to the narrower port; the fit and the thresholds by the input's volts.
+    const StudioTable& table = Ports().table();
+    const TableInput* in = table.input(table.inputOrdinal(mTrim.inputPort));
+    const TableOutput* out = table.output(portOrdinal(*ref));
+    const double inputVolts = in ? in->voltsFs : kUntrimmedGain;
+    const double referenceVolts = out && out->voltsFs > 0.0 ? out->voltsFs : kUntrimmedGain;
+    mTrimmer = std::make_unique<bridge::InputTrimmer>(*mTrimSink, *mTrimSource, mCalClock, mTrim.input, inputVolts, referenceVolts);
     std::string err;
     if (!mTrimmer->start(err))
     {
@@ -3867,7 +3896,7 @@ void RackBridge::EndTrim(const std::string& reason, bool close)
     mTrim.held = false;
     {
       std::lock_guard<std::mutex> lock(mStateMutex);
-      mTrimRef = 0;
+      mTrimRef.clear();
     }
     mPortsDirty.store(true);
   }
@@ -3948,8 +3977,8 @@ void RackBridge::OnTrimOver(uint64_t session)
     // (M3's save protocol, Codex round 1 #3): an AU state load, a suspension or a client teardown between the check
     // above and here lands wholly before the commit (nothing stored) or wholly after it. The commit is the bridge's
     // config.json write (small; the AU's state thread waits for it at most once per run).
-    const InputTrim t = plugin::routes::makeInputTrim(b.deviceUid(), mTrim.input, o->fit, mTrim.reference, b.config(),
-                                                      o->checkMv, local);
+    const InputTrim t = plugin::routes::makeInputTrim(b.deviceUid(), mTrim.input, o->fit, mTrim.referencePort,
+                                                      b.config().outputTrims, o->checkMv, local);
     std::string err;
     bool saved = false;
     const char* stale = nullptr;
@@ -4028,7 +4057,7 @@ bool RackBridge::FlushTrimLevel()
     wanted = WantedPorts().ports;
   }
   const std::optional<PortId> port = Claimed("reference");
-  if (!port || port != Es8Out(mTrim.reference) || !LeaseCurrent(wanted))
+  if (!port || port != Ports().output(mTrim.referencePort) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;
@@ -4067,15 +4096,9 @@ void RackBridge::FillTrimSnapshot(plugin::SnapshotData& d)
   plugin::SnapshotData::TrimRun& t = d.trim;
   if (mTrim.input == 0)
     return;
-  // Schema 7: by name: the device's input mTrim.input (its device-local index + 1) and ES-8 out mTrim.reference (Task 17a
-  // makes both names).
-  const std::vector<int> ins = Ports().table().deviceInputs(Ports().device());
-  if (mTrim.input >= 1 && size_t(mTrim.input) <= ins.size())
-    if (const TableInput* in = Ports().table().input(ins[size_t(mTrim.input - 1)]))
-      t.inputPort = in->name;
-  if (!t.inputPort)
-    t.inputPort = "es8.in" + std::to_string(mTrim.input);
-  t.referencePort = "es8.out" + std::to_string(mTrim.reference);
+  // Schema 7: by name (M7 Task 17a: the names startInputTrim gave).
+  t.inputPort = mTrim.inputPort;
+  t.referencePort = mTrim.referencePort;
   const bridge::TrimProgress p = mTrimmer ? mTrimmer->progress() : mTrim.last;
   t.step = p.step;
   t.of = p.of;

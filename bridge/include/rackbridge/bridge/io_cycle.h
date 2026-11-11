@@ -14,23 +14,25 @@
 
 namespace rackbridge::bridge {
 
-// M4: where the ES-8 inputs are in the device's input streams, as the client planned them at start (planInputs()).
+// M4: where the device's inputs (M7: device-local, any module's) are in its input streams, as the client planned them at
+// start (planInputs()).
 struct InputPlan {
   bool on{false};                     // the input streams the plan needs are on for our IOProc
   uint32_t totalStreams{0};           // the device's input streams
   uint32_t totalChannels{0};          // and their channels
-  std::array<std::optional<InputChannelLocation>, InputBlock::kInputs> loc{};   // per ES-8 input; nullopt: not mapped
+  std::array<std::optional<InputChannelLocation>, InputBlock::kInputs> loc{};   // per device-local input; nullopt: not mapped
   uint32_t mapped{0};                 // bit i: loc[i] is set (M7: up to kMaxDeviceInputs)
   uint64_t streamMask{0};             // the input streams to switch on (bit = stream index; streams past 63 never)
   std::string error;                  // why the plan could not be made (then on is false)
   std::string skipped;                // phase D fixes (T15-1): why the first input left out of an applied plan was ("": none)
 };
-// Main/control. The plan for ES-8 inputs on device input channels `channels` (0-based, -1 = not mapped), from the input
-// scope's stream configuration (channels per stream) and whether each stream's virtual format is float32 linear PCM.
-// Refused (on false, error set, nothing mapped): no input stream, or no input mapped at all ("no ES-8 input is mapped").
-// Phase D fixes (T15-1): an input whose channel the device does not have ("ES-8 in N: device input M does not exist"), on
-// a stream that is not float32 ("ES-8 in N: input format is not float32") or past the 64th stream is left out alone (the
-// first such reason in `skipped`); only when no input is left is the plan refused, with that reason.
+// Main/control. The plan for the device-local inputs on device input channels `channels` (0-based, -1 = not mapped), from
+// the input scope's stream configuration (channels per stream) and whether each stream's virtual format is float32 linear
+// PCM. Refused (on false, error set, nothing mapped): no input stream, or no input mapped at all ("no input is mapped").
+// Phase D fixes (T15-1): an input whose channel the device does not have ("input N: device input M does not exist"), on
+// a stream that is not float32 ("input N: input format is not float32") or past the 64th stream is left out alone (the
+// first such reason in `skipped`, BridgeStatus::inputSkipped, the client's input error); only when no input is left is
+// the plan refused, with that reason. M7 Task 17a: N is the device-local input (1-based), whatever module it belongs to.
 InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
                      const InputChannels& channels);
 

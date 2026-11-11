@@ -79,8 +79,16 @@ std::vector<std::string> warningNames(uint8_t mask) {
 bool normaliseRequest(CalibrationRequest& r, std::string& error) {
   if (!std::isfinite(r.a4) || r.a4 < kMinA4 || r.a4 > kMaxA4) { error = "A4 must be within 415..466 Hz"; return false; }
   if (!std::isfinite(r.lo) || !std::isfinite(r.hi)) { error = "the range must be finite"; return false; }
-  r.lo = std::clamp(r.lo, -Calibrator::kMaxVolts, Calibrator::kMaxVolts);
-  r.hi = std::clamp(r.hi, -Calibrator::kMaxVolts, Calibrator::kMaxVolts);
+  // 1 V: kMinGenericVolts, the least volts at full scale a port may have (module_catalogue.h).
+  if (!std::isfinite(r.portVolts) || r.portVolts < 1.0) {
+    error = "the output's volts at full scale are not known";
+    return false;
+  }
+  // Decision 56: a sweep stays within 90 % of the port's full scale (9 V on a 10 V port, as before).
+  const double top = std::min(Calibrator::kMaxVolts, 0.9 * r.portVolts);
+  if (2.0 * top < Calibrator::kMinSpanVolts) { error = "this output's range is too small to calibrate"; return false; }
+  r.lo = std::clamp(r.lo, -top, top);
+  r.hi = std::clamp(r.hi, -top, top);
   if (r.hi - r.lo < Calibrator::kMinSpanVolts) { error = "the range must span at least 2 V"; return false; }
   return true;
 }

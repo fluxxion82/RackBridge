@@ -113,20 +113,21 @@ TEST_CASE("route commands: payloads") {
   CHECK(e == "editRoute: \"offset\" must be a finite number");
   CHECK(parseRemoveRoute(parse(R"({"id":65535})"), e) == 65535);
   CHECK_FALSE(parseRemoveRoute(parse(R"({"id":"3"})"), e));
-  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);
+  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);   // v0.1's form: slot n, es8.out<n> (Decision 38)
   REQUIRE(m);
-  CHECK(m->out == 8);
-  CHECK(m->on);
+  CHECK(m->slot == 8);
+  CHECK(m->port == "es8.out8");
+  CHECK(parseMixerOutput(parse(R"({"out":2,"on":false})"), e)->port == "");
   CHECK_FALSE(parseMixerOutput(parse(R"({"out":9,"on":true})"), e));
   CHECK(e == "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)");
   CHECK(parseSetInputs(parse(R"({"enabled":false})"), e) == false);
   CHECK_FALSE(parseSetInputs(parse(R"({"enabled":"no"})"), e));
   CHECK(e == "setInputs: \"enabled\" must be a boolean");
-  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e);
+  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e, v01Ports());   // Decision 38: still accepted
   REQUIRE(t);
-  CHECK(t->input == 1);
-  CHECK(t->reference == 2);
-  CHECK_FALSE(parseStartTrim(parse(R"({"input":5,"reference":2})"), e));
+  CHECK(t->inputPort == "es8.in1");
+  CHECK(t->referencePort == "es8.out2");
+  CHECK_FALSE(parseStartTrim(parse(R"({"input":5,"reference":2})"), e, v01Ports()));
   CHECK(e == "startInputTrim: needs \"input\" (an integer 1-4) and \"reference\" (an integer 1-8)");
 }
 
@@ -1204,9 +1205,11 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
       {[](TrimFacts& g) { g.instanceId = 0; }, "no instance slot"},
       {[](TrimFacts& g) { g.bridgeRunning = false; }, "bridge stopped"},
       {[](TrimFacts& g) { g.inputsOn = false; }, "the inputs are off"},
+      {[](TrimFacts& g) { g.inputLabel = "MOTU in 1"; g.inputAc = true; g.inputMapped = false; }, "MOTU in 1 is AC-coupled: it cannot carry CV"},
       {[](TrimFacts& g) { g.inputMapped = false; }, "the input has no device channel"},
-      {[](TrimFacts& g) { g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
-      {[](TrimFacts& g) { g.reference = 4; g.referenceUntrimmed = true; }, "ES-8 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
+      {[](TrimFacts& g) { g.inputLabel = "ES-9 in 9"; g.inputDelivered = false; }, "ES-9 in 9: the input trim measures inputs 1-4 only"},
+      {[](TrimFacts& g) { g.referenceLabel = "ES-8 out 7"; g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
+      {[](TrimFacts& g) { g.referenceLabel = "ES-3 out 4"; g.referenceUntrimmed = true; }, "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
       {[](TrimFacts& g) { g.active = false; }, "the instance is deactivated, bypassed or rendering offline"},
       {[](TrimFacts& g) { g.panelOpen = true; }, "close the calibration panel first"},
       {[](TrimFacts& g) { g.trimming = true; }, "an input trim is running"},
@@ -1225,16 +1228,15 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
   both.settled = false;
   CHECK(trimRefusal(both) == "bridge stopped");   // the first that fails
 
-  StudioConfig c;
-  c.es8OutScale[1] = 1.04;
-  c.es8OutOffset[1] = -0.002;
+  OutputTrims trims;   // M7 Task 17a: the reference's trim by name, from the studio's outputTrims
+  trims["es8.out2"] = OutputTrim{1.04, -0.002};
   std::tm tm{};
   tm.tm_year = 126;
   tm.tm_mon = 9;
   tm.tm_mday = 30;
   tm.tm_hour = 9;
   tm.tm_min = 5;
-  const InputTrim t = makeInputTrim("Clarett:uid", 1, InputTrimFit{10.4, -0.012}, 2, c, {0.8, -1.1}, tm);
+  const InputTrim t = makeInputTrim("Clarett:uid", 1, InputTrimFit{10.4, -0.012}, "es8.out2", trims, {0.8, -1.1}, tm);
   CHECK(t.deviceUid == "Clarett:uid");
   CHECK(t.input == 1);
   CHECK(t.gain == 10.4);
@@ -1244,6 +1246,10 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
   CHECK(t.referenceOffset == -0.002);
   CHECK(t.checkMv == std::array<double, 2>{0.8, -1.1});
   CHECK(t.date == "2026-10-30T09:05:00");
+  const InputTrim u = makeInputTrim("ES-8:uid", 0, InputTrimFit{10.1, 0.0}, "es3.out1", trims, {0.1, 0.2}, tm);
+  CHECK(u.reference == "es3.out1");   // untrimmed in the map: identity
+  CHECK(u.referenceScale == 1.0);
+  CHECK(u.referenceOffset == 0.0);
   CHECK(std::string(kMicNotice) == "Inputs need microphone access");
   CHECK(std::string(kReferenceLost) == "referenceLost");
   CHECK(std::string(kSaveFailed) == "saveFailed");
@@ -1823,4 +1829,149 @@ TEST_CASE("phase D fixes (T15-3): the snapshot shows an input's stored trim only
   eight.gain = 9.5;
   REQUIRE(putInputTrim(m, eight));
   CHECK(appliedDeviceInputTrim(m, "U", v01Ports(), 1) == deviceInputTrim(m, "U", v01Ports(), 1));
+}
+
+TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric forms of Decision 38 still read") {
+  std::string e;
+  // startInputTrim by name; the numbers mean the device's input n and es8.out<n>.
+  auto t = parseStartTrim(parse(R"({"inputPort":"es9.in3","referencePort":"es3.out1"})"), e, v01Ports());
+  REQUIRE(t);
+  CHECK(t->inputPort == "es9.in3");
+  CHECK(t->referencePort == "es3.out1");
+  CHECK_FALSE(parseStartTrim(parse(R"({"inputPort":"es9.out3","referencePort":"es3.out1"})"), e, v01Ports()));
+  CHECK(e == "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)");
+  CHECK_FALSE(parseStartTrim(parse(R"({"inputPort":"es9.in3"})"), e, v01Ports()));
+  CHECK(e == "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)");
+  // testLevel {port, volts}; {out: n} is es8.out<n>; null disarms.
+  auto l = parseTestLevel(parse(R"({"port":"es3.out2","volts":5})"), e);
+  REQUIRE(l);
+  CHECK(l->port == "es3.out2");
+  CHECK(l->volts == 5.0);
+  l = parseTestLevel(parse(R"({"out":3,"volts":5})"), e);
+  REQUIRE(l);
+  CHECK(l->port == "es8.out3");
+  CHECK(l->volts == 5.0);
+  l = parseTestLevel(parse(R"({"port":"es3.out2","volts":null})"), e);
+  REQUIRE(l);
+  CHECK_FALSE(l->volts);
+  CHECK_FALSE(parseTestLevel(parse(R"({"out":9,"volts":1})"), e));
+  CHECK(e == "testLevel: \"out\" must be an integer 1-8");
+  CHECK_FALSE(parseTestLevel(parse(R"({"port":"es8.in1","volts":1})"), e));
+  CHECK(e == "testLevel: \"port\" must be an output port name");
+  CHECK_FALSE(parseTestLevel(parse(R"({"port":"es3.out2","volts":"1"})"), e));
+  CHECK(e == "testLevel: \"volts\" must be a number or null");
+  // Decision 56: the level clamps to the port's volts at full scale, at most 10 V (10 for a port without volts).
+  CHECK(testLevelVolts(12.0, 10.0) == 10.0);
+  CHECK(testLevelVolts(-7.0, 5.0) == -5.0);
+  CHECK(testLevelVolts(4.0, 5.0) == 4.0);
+  CHECK(testLevelVolts(15.0, 20.0) == 10.0);
+  CHECK(testLevelVolts(-12.0, 0.0) == -10.0);   // a Cv12 port (no gain): the nominal range
+  // setMixerOutput {slot, port|null}; v0.1's {out, on} (above).
+  auto m = parseMixerOutput(parse(R"({"slot":3,"port":"es3.out2"})"), e);
+  REQUIRE(m);
+  CHECK(m->slot == 3);
+  CHECK(m->port == "es3.out2");
+  m = parseMixerOutput(parse(R"({"slot":3,"port":null})"), e);
+  REQUIRE(m);
+  CHECK(m->slot == 3);
+  CHECK(m->port == "");
+  CHECK_FALSE(parseMixerOutput(parse(R"({"slot":9,"port":"es3.out2"})"), e));
+  CHECK(e == "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)");
+  CHECK_FALSE(parseMixerOutput(parse(R"({"slot":1,"port":"es8.in1"})"), e));
+  // setOutputTrim {port, scale, offset}; {out: n} is es8.out<n>.
+  auto o = parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":1.01,"offset":-0.002})"), e);
+  REQUIRE(o);
+  CHECK(o->port == "es3.out2");
+  CHECK(o->scale == 1.01);
+  CHECK(o->offset == -0.002);
+  o = parseSetOutputTrim(parse(R"({"out":4,"scale":1,"offset":0})"), e);
+  REQUIRE(o);
+  CHECK(o->port == "es8.out4");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":5,"scale":1,"offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"port\" must be an output port name");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"out":9,"scale":1,"offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"out\" must be an integer 1-8");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":"1","offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"scale\" and \"offset\" must be numbers");
+  // A route's source by name: an input port or a generator.
+  auto r = parseAddRoute(parse(R"({"source":"es9.in3","dest":"pitch","index":1})"), e);
+  REQUIRE(r);
+  CHECK(r->source == int(RouteSource::In1));
+  CHECK(r->input == "es9.in3");
+  r = parseAddRoute(parse(R"({"source":"lfo1","dest":"pitch","index":1})"), e);
+  REQUIRE(r);
+  CHECK(r->source == int(RouteSource::Lfo1));
+  CHECK(r->input.empty());
+  // An Input envelope's input by name; {input: n} stays es8.in<n>.
+  auto mod = parseSetModulator(parse(R"({"kind":"env","index":1,"inputPort":"es9.in3"})"), e);
+  REQUIRE(mod);
+  REQUIRE(mod->envelope.inputPort);
+  CHECK(*mod->envelope.inputPort == "es9.in3");
+  InstanceState s = voiceState();
+  REQUIRE(setModulator(s, *mod) == "");
+  CHECK(s.voice.mod.env[0].inputPort.str() == "es9.in3");
+  CHECK(s.voice.mod.env[0].input == 0);   // not an ES-8 input: resolved by name when the bank is built
+  mod = parseSetModulator(parse(R"({"kind":"env","index":2,"inputPort":"es8.in2"})"), e);
+  REQUIRE(mod);
+  REQUIRE(setModulator(s, *mod) == "");
+  CHECK(s.voice.mod.env[1].inputPort.str() == "es8.in2");
+  CHECK(s.voice.mod.env[1].input == 2);
+  CHECK_FALSE(parseSetModulator(parse(R"({"kind":"env","index":1,"inputPort":"es9.out3"})"), e));
+  CHECK(e == "setModulator: \"inputPort\" must be an input port name");
+}
+
+TEST_CASE("route commands (M7 Task 17a): the Mixer's slots take any port; an empty slot drops its routes") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  CHECK(setMixerSlot(s, 3, "es3.out2") == 0);
+  CHECK(s.mixer.outputPorts[2] == "es3.out2");
+  RouteFields f;
+  f.source = 1;
+  f.dest = RouteDest::Mixer;
+  f.index = 3;
+  uint16_t id = 0;
+  CHECK(addRoute(s, f, id) == "");
+  CHECK(setMixerSlot(s, 3, "es3.out5") == 0);   // another port: the slot's routes stay (they name the slot)
+  CHECK(s.mixer.routes.size() == 1);
+  CHECK(setMixerSlot(s, 3, "") == 1);
+  CHECK(s.mixer.outputPorts[2].empty());
+  CHECK(s.mixer.routes.empty());
+}
+
+TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the ports' labels") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
+      {"id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16]},
+      {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev1", "outs": [], "ins": [5], "inVolts": 10, "inDc": false}],
+    "nextDeviceId": 2})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  REQUIRE(studioError(*st) == "");
+  const StudioPortResolver ports(*st, "dev1");
+  OutputTrims trims;
+  trims["es8.out7"] = OutputTrim{1.01, 0.0};
+  TrimFacts base;
+  base.instanceId = 4;
+  base.bridgeRunning = true;
+  base.inputsOn = true;
+  const auto refusal = [&](const std::string& in, const std::string& ref) {
+    TrimFacts f = base;
+    trimPortFacts(f, ports, trims, in, ref);
+    return trimRefusal(f);
+  };
+  CHECK(refusal("generic.in1", "es8.out7") == "MOTU in 1 is AC-coupled: it cannot carry CV");
+  CHECK(refusal("es9.in3", "es8.out7") == "the input has no device channel");   // not in this studio
+  CHECK(refusal("es8.in2", "es8.out7") == "ES-8 out 7 carries the ES-5's data");
+  CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)");
+  trims["es3.out4"] = OutputTrim{0.99, 0.001};
+  CHECK(refusal("es8.in2", "es3.out4") == "");
+  // The numeric form names the device's input n (here es8.in2) and es8.out<n>.
+  const auto t = parseStartTrim(parse(R"({"input":2,"reference":3})"), err, ports);
+  REQUIRE(t);
+  CHECK(t->inputPort == "es8.in2");
+  CHECK(t->referencePort == "es8.out3");
 }

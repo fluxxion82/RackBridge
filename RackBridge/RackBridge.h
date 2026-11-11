@@ -212,16 +212,16 @@ private:
   bool PushLease(const std::vector<Held>& covered, uint32_t gen);   // main: SetLease with mClaimRevision + 1, recorded in mLease; false on a full ring
   bool LeaseCurrent(const std::vector<Held>& wanted);   // main: mLease.current() with the wants the caller captured, under mStateMutex, in the scope that read what it publishes
   // The Calibrate page's test level (testLevel, PushTestLevel; the wants carry mTestOut from here): the armed output
-  // (0 off), its volts, and whether the push is still owed. Under mStateMutex like mState: the AU's state thread
-  // disarms it on a role change (UnserializeState).
-  int mTestOut{0};
+  // ("" off; M7 Task 17a: by name), its volts, and whether the push is still owed. Under mStateMutex like mState: the AU's
+  // state thread disarms it on a role change (UnserializeState).
+  std::string mTestOut;
   double mTestVolts{0};
   bool mTestDirty{false};
   std::map<std::string, std::array<float, rackbridge::kTableNotes>> mTables;   // filled tables by name; cleared by import/delete/rescan
   std::map<std::string, std::string> mTableErrors;   // tables that failed to load, by name -> the error; cleared wherever mTables is
-  // M4: the input trim run's reference output (1..8, signal "reference"), 0 when none: set by TakeTrim, cleared by EndTrim.
-  // Under mStateMutex like the test level (WantedPorts reads both).
-  int mTrimRef{0};
+  // M4: the input trim run's reference output (signal "reference"; M7 Task 17a: by name), "" when none: set by TakeTrim,
+  // cleared by EndTrim. Under mStateMutex like the test level (WantedPorts reads both).
+  std::string mTrimRef;
   // Under mStateMutex; pure (wants.h): the active role's (signal, port) wants and the refusals.
   rackbridge::plugin::Wants WantedPorts() const { return rackbridge::plugin::wantedPorts(mState, Ports(), mTestOut, mTrimRef); }
   // M7: how this instance resolves the state's port names on the current studio (main thread): the bridge's resolver of
@@ -412,8 +412,9 @@ private:
   // instead, and its bounded wait never releases anything itself.
   struct TrimPanel
   {
-    int input{0};                   // ES-8 input 1..4; 0: no run shown
-    int reference{0};               // ES-8 out 1..8
+    int input{0};                   // the device's input 1..4 the run measures (inputPort's device-local index + 1); 0: no run shown
+    std::string inputPort;          // M7 Task 17a: the input and the reference output by name (TakeTrim)
+    std::string referencePort;
     uint32_t generation{0};         // the bridge generation at the take: a level is never pushed under another
     uint64_t epoch{0};              // mCalEpoch at the take (M3's invalidation epoch: a state load, an export, a
                                     // deactivation, a role or port change, a new generation end the run)
@@ -441,7 +442,7 @@ private:
   rackbridge::bridge::CalibrationWorker mTrimWorker;
   // Main. The facts (route_commands.h trimRefusal, the epoch first), then the hold, the input, the reference's want.
   // "" on success, else the refusal (without the command's prefix); a refusal changes nothing.
-  std::string TakeTrim(int input, int reference);
+  std::string TakeTrim(const std::string& inputPort, const std::string& referencePort);
   // Main (OnIdle, each level, the worker's end). A new generation, the epoch moved, the instance inactive or
   // suspended, the bridge stopped (withStatus), the inputs off, the reference not claimed once a pass completed for
   // the wants: EndTrim with the reason; true while the run still holds.

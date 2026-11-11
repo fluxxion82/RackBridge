@@ -209,6 +209,7 @@ struct OpenFacts
   bool bridgeRunning{false};
   bool active{true};             // activated and the bridge slot not suspended (no bypass, no offline render in force)
   bool pitchClaimed{false};      // Claimed("pitch<voice>") is an ES-8 output
+  std::string pitchCv12;         // M7 Task 17a (design §10): that port's name when it is a Cv12 port (refused), else ""
   int sweepingVoice{0};          // this instance's accepted sweep (sweepActive): its voice; 0 otherwise
   std::optional<Hold> holder;    // Bridge::status().calibration
   // OnIdle has caught up: no ports pass pending (mPortsDirty) and the bridge's generation is the one it last handled.
@@ -235,6 +236,8 @@ inline std::string openRefusal(const OpenFacts& f)
     return "the instance is deactivated, bypassed or rendering offline";
   if (!f.pitchClaimed)
     return "set a pitch port first";
+  if (!f.pitchCv12.empty())   // 12-bit, updated every 24 samples: no table can be measured or played on it
+    return f.pitchCv12 + " is a 12-bit output: it cannot be calibrated";
   if (f.sweepingVoice != 0)
     return "voice " + std::to_string(f.sweepingVoice) + " is calibrating";
   // M4: this instance's own input trim run holds the process too (Bridge::tryBeginCalibration answers its holder yes,

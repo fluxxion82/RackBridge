@@ -38,8 +38,10 @@ uint32_t BridgeStatsSource::overruns() const { return bridge_.trimStatsOverruns(
 
 bool BridgeStatsSource::lost() const { return generation_ == 0 || bridge_.generation() != generation_; }
 
-InputTrimmer::InputTrimmer(LevelSink& sink, InputStatsSource& source, Clock& clock, int input)
-    : sink_(sink), source_(source), clock_(clock), input_(input) {
+InputTrimmer::InputTrimmer(LevelSink& sink, InputStatsSource& source, Clock& clock, int input, double inputVolts,
+                           double referenceVolts)
+    : sink_(sink), source_(source), clock_(clock), input_(input), inputVolts_(inputVolts),
+      levelScale_(trimLevelScale(inputVolts, referenceVolts)) {
   work_.input = input;
   pending_.reserve(64);
 }
@@ -139,8 +141,8 @@ InputTrimmer::Mean InputTrimmer::measure(double volts) {
     if (s.clipped > 0) { refuse(TrimRefusal::Clipping, volts); return {}; }
     if (source_.overruns() != overrunsBefore) { havePrev = false; continue; }   // a gap in the window: take it again
     const double mean = s.mean();
-    const bool quiet = double(s.max - s.min) * kUntrimmedGain <= kMaxRippleVolts;
-    if (havePrev && prevQuiet && quiet && std::fabs(mean - prevMean) * kUntrimmedGain <= kStableVolts) {
+    const bool quiet = double(s.max - s.min) * inputVolts_ <= kMaxRippleVolts;   // raw: kMaxRippleVolts / voltsFs
+    if (havePrev && prevQuiet && quiet && std::fabs(mean - prevMean) * inputVolts_ <= kStableVolts) {
       // Records can still arrive after the source was lost (a restart mid-window): such a mean is not accepted.
       if (source_.lost()) { refuse(TrimRefusal::InputLost, volts); return {}; }
       return Mean{true, 0.5 * (mean + prevMean)};
@@ -158,13 +160,13 @@ bool InputTrimmer::tick() {
   if (cancelled()) { refuse(TrimRefusal::Cancelled, progress().volts); return false; }
   constexpr size_t nFit = kTrimFitVolts.size(), nCheck = kTrimCheckVolts.size();
   if (step_ == 0) lastRecordAt_ = clock_.now();
-  const double volts = step_ < nFit ? kTrimFitVolts[step_] : kTrimCheckVolts[step_ - nFit];
+  const double volts = levelScale_ * (step_ < nFit ? kTrimFitVolts[step_] : kTrimCheckVolts[step_ - nFit]);
   publish(int(step_) + 1, volts, progress().lastMean);
   const Mean m = measure(volts);
   if (!m.ok) return false;
   if (step_ < nFit) {
     work_.points[step_] = TrimPoint{volts, m.sample};
-    if (step_ + 1 == nFit && !fitInputTrim(work_.points.data(), nFit, work_.fit)) {
+    if (step_ + 1 == nFit && !fitInputTrim(work_.points.data(), nFit, work_.fit, inputVolts_)) {
       refuse(TrimRefusal::NoSignal, volts);
       return false;
     }

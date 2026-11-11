@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <exception>
 #include "nlohmann/json.hpp"
+#include "rackbridge/module_catalogue.h"
 
 namespace rackbridge {
 
@@ -64,6 +65,7 @@ std::string toJson(const CalibrationSidecar& s) {
   j["outputPort"] = s.outputPort;
   j["outputPortName"] = !s.outputPortName.empty() ? s.outputPortName
                        : s.outputPort >= 1 && s.outputPort <= 8 ? "es8.out" + std::to_string(s.outputPort) : std::string();
+  j["voltsFs"] = std::isfinite(s.voltsFs) ? s.voltsFs : 10.0;   // M7 Task 17a: written always
   j["inputDevice"] = s.inputDevice;
   j["inputUid"] = s.inputUid;
   j["inputChannel"] = s.inputChannel;
@@ -97,6 +99,9 @@ std::optional<CalibrationSidecar> sidecarFromJson(const std::string& text, std::
     readInt(j, "outputPort", 0, 8, s.outputPort);
     readString(j, "outputPortName", s.outputPortName);
     if (s.outputPortName.empty() && s.outputPort >= 1) s.outputPortName = "es8.out" + std::to_string(s.outputPort);
+    double voltsFs = 10.0;   // M7 Task 17a: absent (a v0.1 or Task 16 sidecar), not a number or out of range: 10 V
+    readDouble(j, "voltsFs", voltsFs);
+    if (voltsFs >= kMinGenericVolts && voltsFs <= kMaxGenericVolts) s.voltsFs = voltsFs;
     readString(j, "inputDevice", s.inputDevice);
     readString(j, "inputUid", s.inputUid);
     readInt(j, "inputChannel", 0, 1024, s.inputChannel);

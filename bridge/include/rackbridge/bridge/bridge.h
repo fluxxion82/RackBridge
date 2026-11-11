@@ -90,7 +90,7 @@ struct BridgeStatus {
   bool inputsEnabled{false};
   bool inputsOn{false};
   std::string inputError;
-  // M7 Task 16 (v9.12, T15-1): while inputs are on, the first input the client's plan left out and why ("ES-8 in 2: device
+  // M7 Task 16 (v9.12, T15-1): while inputs are on, the first input the client's plan left out and why ("input 2: device
   // input 100 does not exist"); "" otherwise (inputError keeps the reason while they are off).
   std::string inputSkipped;
   uint32_t inputLost{0};     // cycles that delivered fewer inputs than mapped, since the last device start

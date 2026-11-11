@@ -288,3 +288,34 @@ TEST_CASE("input trimmer: a source lost while its records still arrive never yie
   CHECK(burst->trim.progress().refusedAtVolts == -4.0);
   CHECK(burst->sink.levels.size() == 1);
 }
+
+TEST_CASE("input trimmer (M7 Task 17a): a 5 V input's run sends half the levels and fits within its own bounds") {
+  FakeClock clock;
+  FakeSink sink{clock};
+  FakeLoopback loop{clock, sink};
+  loop.gain = 5.03;   // a generic interface's input at 5 V full scale
+  loop.offset = 0.011;
+  InputTrimmer trim{sink, loop, clock, 1, 5.0, 10.0};
+  std::string err;
+  REQUIRE(trim.start(err));
+  for (int i = 0; i < 20 && trim.tick(); ++i) {}
+  REQUIRE(trim.progress().phase == TrimPhase::Result);
+  const std::optional<TrimOutcome> o = trim.outcome();
+  REQUIRE(o);
+  CHECK(o->fit.gain == doctest::Approx(5.03).epsilon(1e-4));
+  CHECK(o->points[0].volts == -2.0);
+  CHECK(o->points[4].volts == 2.0);
+  REQUIRE(sink.levels.size() == 7);
+  const double order[7] = {-2, -1, 0, 1, 2, -1.5, 1.5};
+  for (int i = 0; i < 7; ++i) CHECK(sink.levels[size_t(i)].second == order[i]);
+  // The same loopback judged as a 10 V input: 5.03 is within 5..20, so it still fits; a 4 V input's 4.02 would not.
+  FakeClock c2;
+  FakeSink s2{c2};
+  FakeLoopback l2{c2, s2};
+  l2.gain = 4.02;
+  l2.offset = 0.0;   // +-4 V stays below the clip fraction (0.995 of full scale)
+  InputTrimmer wide{s2, l2, c2, 1, 10.0, 10.0};
+  REQUIRE(wide.start(err));
+  for (int i = 0; i < 20 && wide.tick(); ++i) {}
+  CHECK(wide.progress().refusal == TrimRefusal::NoSignal);
+}

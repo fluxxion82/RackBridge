@@ -29,7 +29,7 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
   for (int i = 0; i < InputBlock::kInputs; ++i) {
     const int ch = channels[size_t(i)];
     if (ch < 0) continue;
-    const std::string name = "ES-8 in " + std::to_string(i + 1);
+    const std::string name = "input " + std::to_string(i + 1);   // M7 Task 17a: the device-local input, any module's
     // Phase D fixes (T15-1): an input the device cannot carry is left out (its first reason kept); the rest stay on.
     const auto skip = [&p](std::string why) { if (p.skipped.empty()) p.skipped = std::move(why); };
     const std::optional<InputChannelLocation> loc = locateInputChannel(channelsPerStream, uint32_t(ch) + 1);
@@ -40,7 +40,7 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
     p.mapped |= 1u << i;
     p.streamMask |= uint64_t(1) << loc->stream;
   }
-  if (p.mapped == 0) return refuse(!p.skipped.empty() ? p.skipped : std::string("no ES-8 input is mapped"));
+  if (p.mapped == 0) return refuse(!p.skipped.empty() ? p.skipped : std::string("no input is mapped"));
   p.on = true;
   return p;
 }

@@ -32,10 +32,10 @@ inline bool continuousSignal(const std::string& id) {
 // es8.out<n>, so its signals and the editor's portErrors keys stay).
 inline std::string mixerSignal(int slot) { return "mix" + std::to_string(slot); }
 
-// testOut: the Calibrate page's armed output (1..8), 0 when off. referenceOut (M4): the input trim run's reference
-// output (1..8, signal "reference", role "calibrate"), 0 when no run holds one. M7: both are ES-8 outputs by number
-// (the editor's wire until phase F); `ports` resolves every name.
-inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, int testOut, int referenceOut = 0) {
+// testPort: the Calibrate page's armed output, "" when off. referencePort (M4): the input trim run's reference output
+// (signal "reference", role "calibrate"), "" when no run holds one. M7 Task 17a: both by name; `ports` resolves every name.
+inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, const std::string& testPort,
+                         const std::string& referencePort) {
   Wants w;
   const auto add = [&w, &ports](const std::string& signal, const PortRef& name) {
     if (name.empty()) return;
@@ -70,9 +70,15 @@ inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, int 
       for (int i = 0; i < MixerSettings::kOutputs; ++i) add(mixerSignal(i + 1), s.mixer.outputPorts[size_t(i)]);
       break;
   }
-  if (testOut >= 1 && testOut <= kEs8Outs) add("test", "es8.out" + std::to_string(testOut));
-  if (referenceOut >= 1 && referenceOut <= kEs8Outs) add("reference", "es8.out" + std::to_string(referenceOut));
+  add("test", testPort);
+  add("reference", referencePort);
   return w;
+}
+
+// v0.1's numbers (the tests): testOut and referenceOut 1..8 are es8.out<n>, anything else none.
+inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, int testOut, int referenceOut = 0) {
+  const auto name = [](int n) { return n >= 1 && n <= kEs8Outs ? "es8.out" + std::to_string(n) : std::string(); };
+  return wantedPorts(s, ports, name(testOut), name(referenceOut));
 }
 
 }  // namespace rackbridge::plugin

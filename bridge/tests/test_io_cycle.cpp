@@ -307,9 +307,9 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   CHECK(two.loc[0]->stream == 1);
   CHECK(two.loc[0]->offset == 4);
   CHECK_FALSE(two.loc[1]);
-  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).error == "ES-8 in 1: device input 13 does not exist");
-  CHECK(planInputs({8, 12}, {true, false}, {{12, -1, -1, -1}}).error == "ES-8 in 1: input format is not float32");
-  CHECK(planInputs({20}, {true}, {{-1, -1, -1, -1}}).error == "no ES-8 input is mapped");
+  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).error == "input 1: device input 13 does not exist");
+  CHECK(planInputs({8, 12}, {true, false}, {{12, -1, -1, -1}}).error == "input 1: input format is not float32");
+  CHECK(planInputs({20}, {true}, {{-1, -1, -1, -1}}).error == "no input is mapped");
   CHECK(planInputs({}, {}, {{12, 13, 14, 15}}).error == "the device has no input streams");
   CHECK_FALSE(planInputs({8}, {true}, {{12, -1, -1, -1}}).on);
   CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).mapped == 0);
@@ -318,7 +318,7 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   const std::vector<bool> floats(65, true);
   const InputPlan past = planInputs(mono, floats, {{64, -1, -1, -1}});
   CHECK_FALSE(past.on);
-  CHECK(past.error == "ES-8 in 1: input stream 65 is past the 64th");
+  CHECK(past.error == "input 1: input stream 65 is past the 64th");
   const InputPlan last = planInputs(mono, floats, {{63, -1, -1, -1}});   // the 64th is still fine
   REQUIRE(last.on);
   CHECK(last.streamMask == (uint64_t(1) << 63));
@@ -506,13 +506,13 @@ TEST_CASE("phase D fixes (T15-1): one input the device cannot carry is left out;
   CHECK(p.loc[0]);
   CHECK_FALSE(p.loc[1]);
   CHECK(p.error.empty());
-  CHECK(p.skipped == "ES-8 in 2: device input 100 does not exist");
+  CHECK(p.skipped == "input 2: device input 100 does not exist");
   const InputPlan f = planInputs({8, 12}, {true, false}, {{0, 12, 1}});   // the second stream is not float32
   REQUIRE(f.on);
   CHECK(f.mapped == 0b101);
-  CHECK(f.skipped == "ES-8 in 2: input format is not float32");
+  CHECK(f.skipped == "input 2: input format is not float32");
   const InputPlan none = planInputs({8}, {true}, {{99, 98}});   // nothing mappable: refused with the first reason
   CHECK_FALSE(none.on);
   CHECK(none.mapped == 0);
-  CHECK(none.error == "ES-8 in 1: device input 100 does not exist");
+  CHECK(none.error == "input 1: device input 100 does not exist");
 }

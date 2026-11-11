@@ -7,8 +7,8 @@
 // JSON, version 1, keys sorted (nlohmann's object order), no whitespace:
 //   {"a4":440.0,"absent":[{"note":93,"reason":"octaveJump"}],"date":"2026-10-29T14:03:00",
 //    "drift":[[0.0,0.0],[10.4,0.9],...],"driftCents":1.6,"inputChannel":13,"inputDevice":"Clarett 8Pre","inputUid":"...","outputPort":1,
-//    "points":[[-3.0,12.4,0.01],...],"requested":[-4.0,7.5],"tracked":[-3.0,6.5],"version":1,
-//    "warnings":["drift"]}
+//    "outputPortName":"es8.out1","points":[[-3.0,12.4,0.01],...],"requested":[-4.0,7.5],"tracked":[-3.0,6.5],"version":1,
+//    "voltsFs":10.0,"warnings":["drift"]}
 // sidecarFromJson refuses text that is not a JSON object (a number outside the range of a double anywhere in the
 // text makes it unparseable, so refused too) and a version other than 1; every other field falls back to its
 // default when missing, of the wrong type or out of range (a4 outside kMinA4..kMaxA4 included). A point is kept
@@ -36,6 +36,8 @@ struct CalibrationSidecar {
   int outputPort{0};                 // the ES-8 output (1..8) the table was measured on; 0 = unknown or another module's
   std::string outputPortName;        // M7 (design §5.4): the output port's name ("es3.out2"); read as "es8.out<outputPort>"
                                      // when the key is absent (a v0.1 sidecar). The version stays 1.
+  double voltsFs{10.0};              // M7 Task 17a (Decision 56): the output port's volts at full scale +1.0 when measured;
+                                     // written always, read as 10 when absent or not a number in 1..20 V. The version stays 1.
   std::string inputDevice;           // the capture device's name, UID and 1-based channel
   std::string inputUid;
   int inputChannel{0};

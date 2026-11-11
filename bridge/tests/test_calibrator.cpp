@@ -515,3 +515,31 @@ TEST_CASE("calibrator: an input lost or changed in rate after the final referenc
     CHECK_FALSE(rig->cal.outcome());
   }
 }
+
+TEST_CASE("calibrator (M7 Task 17a): the sweep range stays within 90 % of the port's volts at full scale") {
+  std::string err;
+  CalibrationRequest r = range(-4.0, 7.5);   // a 10 V port: as before
+  CHECK(r.portVolts == 10.0);
+  REQUIRE(normaliseRequest(r, err));
+  CHECK(r.lo == -4.0);
+  CHECK(r.hi == 7.5);
+  r = range(-12.0, 12.0);
+  REQUIRE(normaliseRequest(r, err));
+  CHECK(r.lo == -9.0);
+  CHECK(r.hi == 9.0);
+  r = range(-4.0, 7.5);
+  r.portVolts = 5.0;   // a 5 V generic output: hi 7.5 clamps to 4.5
+  REQUIRE(normaliseRequest(r, err));
+  CHECK(r.lo == -4.0);
+  CHECK(r.hi == doctest::Approx(4.5));
+  r = range(-4.0, 7.5);
+  r.portVolts = 1.0;   // +-0.9 V: less than the 2 V a sweep needs
+  CHECK_FALSE(normaliseRequest(r, err));
+  CHECK(err == "this output's range is too small to calibrate");
+  for (const double v : {std::nan(""), 0.5, 0.0, -10.0}) {
+    r = range(-4.0, 7.5);
+    r.portVolts = v;
+    CHECK_FALSE(normaliseRequest(r, err));
+    CHECK(err == "the output's volts at full scale are not known");
+  }
+}

@@ -354,3 +354,22 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK(std::string(kSuspended) == "suspended");
   CHECK(std::string(kStateLoaded) == "stateLoaded");
 }
+
+TEST_CASE("calibration commands (M7 Task 17a): a 12-bit output is no calibration target; any input channel may listen") {
+  // Design §10: the calibrator drives a level port; a Cv12 port (an ESX-8CV output, 12-bit, updated every 24 samples)
+  // is refused after the pitch claim and before the holder checks.
+  OpenFacts f = ready();
+  f.pitchCv12 = "esx8cv.out3";
+  CHECK(openRefusal(f) == "esx8cv.out3 is a 12-bit output: it cannot be calibrated");
+  f.pitchClaimed = false;
+  CHECK(openRefusal(f) == "set a pitch port first");
+  f = ready();
+  f.pitchCv12 = "esx8cv.out3";
+  f.bridgeRunning = false;
+  CHECK(openRefusal(f) == "bridge stopped");
+  // Decision 56 (design §4.5, §10): the listen input is any CoreAudio input channel by device UID. The studio may map
+  // MOTU-UID's channel 1 to an AC-coupled generic input (unavailable as a route source or trim input): the listen check
+  // never reads the studio, so it is accepted (a VCO's audio passes AC coupling).
+  const std::vector<Input> inputs = {{"UltraLite-mk5", "MOTU-UID", {"Mic 1", "Mic 2"}}};
+  CHECK(listenRefusal(inputs, {"MOTU-UID", 1}) == "");
+}

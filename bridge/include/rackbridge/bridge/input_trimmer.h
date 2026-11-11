@@ -10,15 +10,16 @@
 // calibrator's worker, it never takes the bridge mutex, never touches the registry or a ring other than the stats
 // ring it consumes.
 //
-// One step per tick, in order kTrimFitVolts (-4, -2, 0, +2, +4 V) then kTrimCheckVolts (-3, +3 V):
+// One step per tick, in order kTrimFitVolts (-4, -2, 0, +2, +4 V) then kTrimCheckVolts (-3, +3 V), each scaled by
+// trimLevelScale(input's volts, reference's volts) (M7 Task 17a, Decision 56: 1 for two Expert Sleepers ports):
 //  - sink.set(volts); everything the source holds when it returns was recorded before the push and is skipped;
 //  - settle: max(kMinSettleSeconds, kSettleLatencies x (output + input latency)) of frames skipped, the latencies read
 //    at every step (M3's rule);
 //  - windows of kWindowSeconds (whole cycles): a window with a cycle that did not deliver the input refuses InputLost;
 //    one with a raw sample at or beyond kTrimClipFraction refuses Clipping; two consecutive windows whose means agree
-//    within kStableVolts (in raw terms: kStableVolts / kUntrimmedGain) and whose ripple (max - min) stays within
-//    kMaxRippleVolts give the step their mean; kMaxWindows windows without such a pair refuse Unstable.
-// After the fit steps: fitInputTrim(), refused NoSignal when it refuses. After each check: its residual; beyond
+//    within kStableVolts (in raw terms: kStableVolts / the input's voltsFs) and whose ripple (max - min) stays within
+//    kMaxRippleVolts (likewise) give the step their mean; kMaxWindows windows without such a pair refuse Unstable.
+// After the fit steps: fitInputTrim() bounded by the input's voltsFs, refused NoSignal when it refuses. After each check: its residual; beyond
 // kTrimMaxResidualVolts it refuses CheckFailed, naming that check's volts. Then Result.
 // Ends early: cancel (Cancelled), the source lost or no record for kStallSeconds (InputLost), a refused level
 // (SinkFailed). lost() is also checked before every level and before a stable mean or the result is accepted, so a
@@ -107,7 +108,9 @@ public:
   static constexpr double kStallSeconds = 1.0;
   static constexpr double kPollSeconds = 0.005;
 
-  InputTrimmer(LevelSink& sink, InputStatsSource& source, Clock& clock, int input);
+  // M7 Task 17a: inputVolts, referenceVolts: the two ports' volts at full scale (StudioTable; 10 on Expert Sleepers ports).
+  InputTrimmer(LevelSink& sink, InputStatsSource& source, Clock& clock, int input, double inputVolts = kUntrimmedGain,
+               double referenceVolts = kUntrimmedGain);
   // Main: begin with the next tick. Refused (false, error) unless Idle, or for an input outside 1..4.
   bool start(std::string& error);
   void cancel() override { cancelled_.store(true, std::memory_order_release); }
@@ -127,6 +130,8 @@ private:
   InputStatsSource& source_;
   Clock& clock_;
   const int input_;
+  const double inputVolts_;    // the input's volts at full scale: the stability and ripple thresholds, the fit's bound
+  const double levelScale_;    // trimLevelScale(input, reference): the levels sent and recorded
   std::atomic<bool> cancelled_{false};
   std::atomic<bool> started_{false};
   mutable std::mutex mutex_;   // progress_, outcome_

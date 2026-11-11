@@ -2627,7 +2627,7 @@ TEST_CASE("Task 16 (v9.12, T15-1): an input past the device: inputs on, status()
   REQUIRE(b.generation() != 0);
   CHECK(st.inputsOn);
   CHECK(st.inputError == "");
-  CHECK(st.inputSkipped == "ES-8 in 4: device input 13 does not exist");
+  CHECK(st.inputSkipped == "input 4: device input 13 does not exist");
 
   c = b.config();
   c.studio.modules[0].ins = {1, 2, 3, 4};   // every input fits: nothing left out

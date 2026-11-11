@@ -192,22 +192,154 @@ inline std::optional<uint16_t> parseRemoveRoute(const nlohmann::json& j, std::st
   return id ? std::optional<uint16_t>(uint16_t(*id)) : std::nullopt;
 }
 
+namespace detail {
+// M7 Task 17a: a string naming an output (input) port that a PortName can hold.
+inline std::optional<std::string> outputPortName(const nlohmann::json& v)
+{
+  if (!v.is_string() || !isOutputPortName(v.get<std::string>()) || PortName::from(v.get<std::string>()).empty())
+    return std::nullopt;
+  return v.get<std::string>();
+}
+inline std::optional<std::string> inputPortName(const nlohmann::json& v)
+{
+  if (!v.is_string() || !isInputPortName(v.get<std::string>()) || PortName::from(v.get<std::string>()).empty())
+    return std::nullopt;
+  return v.get<std::string>();
+}
+inline std::string es8Out(int n) { return "es8.out" + std::to_string(n); }
+}  // namespace detail
+
 struct MixerOutputArgs
 {
-  int out{1};
-  bool on{false};
+  int slot{1};        // 1..8
+  std::string port;   // the slot's port; "" empties it
 };
 
-// setMixerOutput {out: 1-8, on: boolean}
+// setMixerOutput {slot: 1-8, port: name or null} (M7 Task 17a, Decision 38); v0.1's {out: 1-8, on: boolean} is still
+// accepted: slot n, es8.out<n> on, empty off.
 inline std::optional<MixerOutputArgs> parseMixerOutput(const nlohmann::json& j, std::string& error)
 {
+  if (j.contains("slot"))
+  {
+    const std::optional<int> slot = cal::integerIn(j["slot"], 1, MixerSettings::kOutputs);
+    const std::optional<std::string> port =
+        !j.contains("port") ? std::nullopt : j["port"].is_null() ? std::optional<std::string>("") : detail::outputPortName(j["port"]);
+    if (!slot || !port)
+    {
+      error = "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)";
+      return std::nullopt;
+    }
+    return MixerOutputArgs{*slot, *port};
+  }
   const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, MixerSettings::kOutputs) : std::nullopt;
   if (!out || !j.contains("on") || !j["on"].is_boolean())
   {
     error = "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)";
     return std::nullopt;
   }
-  return MixerOutputArgs{*out, j["on"].get<bool>()};
+  return MixerOutputArgs{*out, j["on"].get<bool>() ? detail::es8Out(*out) : std::string()};
+}
+
+struct TestLevelArgs
+{
+  std::string port;              // the output to arm
+  std::optional<double> volts;   // nullopt: disarm; finite, not yet clamped (testLevelVolts)
+};
+
+// testLevel {port: name, volts: number or null} (M7 Task 17a, Decision 38); {out: 1-8} is es8.out<n>.
+inline std::optional<TestLevelArgs> parseTestLevel(const nlohmann::json& j, std::string& error)
+{
+  TestLevelArgs a;
+  if (j.contains("port"))
+  {
+    const std::optional<std::string> port = detail::outputPortName(j["port"]);
+    if (!port)
+    {
+      error = "testLevel: \"port\" must be an output port name";
+      return std::nullopt;
+    }
+    a.port = *port;
+  }
+  else
+  {
+    const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, kEs8Outs) : std::nullopt;
+    if (!out)
+    {
+      error = "testLevel: \"out\" must be an integer 1-8";
+      return std::nullopt;
+    }
+    a.port = detail::es8Out(*out);
+  }
+  if (!j.contains("volts") || (!j["volts"].is_null() && !j["volts"].is_number()))
+  {
+    error = "testLevel: \"volts\" must be a number or null";
+    return std::nullopt;
+  }
+  if (j["volts"].is_number())
+  {
+    const double v = j["volts"].get<double>();
+    if (!std::isfinite(v))
+    {
+      error = "testLevel: \"volts\" must be finite";
+      return std::nullopt;
+    }
+    a.volts = v;
+  }
+  return a;
+}
+
+// Decision 56 (Task 17a): a test level clamps to +-min(10, the port's volts at full scale); a port without volts (a Cv12
+// or gate port: 0) keeps the nominal +-10 V. The level sent stays nominal (volts x kFsPerVolt: the port's gain makes it
+// volts at the jack).
+inline double testLevelVolts(double volts, double portVoltsFs)
+{
+  const double top = std::min(10.0, portVoltsFs > 0.0 ? portVoltsFs : 10.0);
+  return std::clamp(volts, -top, top);
+}
+
+struct OutputTrimArgs
+{
+  std::string port;
+  double scale{1.0}, offset{0.0};   // finite; setStudioOutputTrim clamps them
+};
+
+// setOutputTrim {port: name, scale, offset} (M7 Task 17a, Decision 38); {out: 1-8} is es8.out<n>.
+inline std::optional<OutputTrimArgs> parseSetOutputTrim(const nlohmann::json& j, std::string& error)
+{
+  OutputTrimArgs a;
+  if (j.contains("port"))
+  {
+    const std::optional<std::string> port = detail::outputPortName(j["port"]);
+    if (!port)
+    {
+      error = "setOutputTrim: \"port\" must be an output port name";
+      return std::nullopt;
+    }
+    a.port = *port;
+  }
+  else
+  {
+    const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, kEs8Outs) : std::nullopt;
+    if (!out)
+    {
+      error = "setOutputTrim: \"out\" must be an integer 1-8";
+      return std::nullopt;
+    }
+    a.port = detail::es8Out(*out);
+  }
+  if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
+  {
+    error = "setOutputTrim: \"scale\" and \"offset\" must be numbers";
+    return std::nullopt;
+  }
+  a.scale = j["scale"].get<double>();
+  a.offset = j["offset"].get<double>();
+  if (!std::isfinite(a.scale) || !std::isfinite(a.offset))
+  {
+    error = "setOutputTrim: \"scale\" and \"offset\" must be finite";
+    return std::nullopt;
+  }
+  return a;
 }
 
 // setInputs {enabled: boolean} (the Device page's switch)
@@ -223,13 +355,26 @@ inline std::optional<bool> parseSetInputs(const nlohmann::json& j, std::string& 
 
 struct TrimArgs
 {
-  int input{1};       // ES-8 input 1..4
-  int reference{2};   // the trimmed ES-8 output patched into it, 1..8
+  std::string inputPort;       // the input port to trim (M7 Task 17a: by name)
+  std::string referencePort;   // the trimmed output patched into it
 };
 
-// startInputTrim {input: 1-4, reference: 1-8}
-inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::string& error)
+// startInputTrim {inputPort: name, referencePort: name} (M7 Task 17a, Decision 38). v0.1's {input: 1-4, reference: 1-8}
+// is still accepted: the instance's device's input n (`ports`; es8.in<n> on the migrated studio, and when the device has
+// no input n) and es8.out<n>.
+inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::string& error, const StudioPortResolver& ports)
 {
+  if (j.contains("inputPort") || j.contains("referencePort"))
+  {
+    const std::optional<std::string> in = j.contains("inputPort") ? detail::inputPortName(j["inputPort"]) : std::nullopt;
+    const std::optional<std::string> ref = j.contains("referencePort") ? detail::outputPortName(j["referencePort"]) : std::nullopt;
+    if (!in || !ref)
+    {
+      error = "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)";
+      return std::nullopt;
+    }
+    return TrimArgs{*in, *ref};
+  }
   const std::optional<int> in = j.contains("input") ? cal::integerIn(j["input"], 1, kEs8Inputs) : std::nullopt;
   const std::optional<int> ref = j.contains("reference") ? cal::integerIn(j["reference"], 1, kEs8Outs) : std::nullopt;
   if (!in || !ref)
@@ -237,7 +382,12 @@ inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::stri
     error = "startInputTrim: needs \"input\" (an integer 1-4) and \"reference\" (an integer 1-8)";
     return std::nullopt;
   }
-  return TrimArgs{*in, *ref};
+  std::string input = "es8.in" + std::to_string(*in);
+  const std::vector<int> ins = ports.table().deviceInputs(ports.device());
+  if (size_t(*in) <= ins.size())
+    if (const TableInput* t = ports.table().input(ins[size_t(*in - 1)]))
+      input = t->name;
+  return TrimArgs{input, detail::es8Out(*ref)};
 }
 
 // ---- the routes against the instance state (main, under mStateMutex) -----------------------------------------
@@ -578,19 +728,24 @@ inline std::string triggerEnvelope(const InstanceState& s, const TriggerArgs& a,
   return {};
 }
 
-// setMixerOutput, whatever the active role (the state keeps every role's settings): on claims ES-8 out `out` for the
-// Mixer (the next ports pass); off releases it and removes the routes onto it. Returns how many routes it removed.
-// M7: ES-8 out n goes in slot n (the editor's wire until phase F; a v0.1 state reads the same way).
-inline int setMixerOutput(InstanceState& s, int out, bool on)
+// setMixerOutput, whatever the active role (the state keeps every role's settings): a port puts it in Mixer slot `slot`
+// (1..8; the next ports pass claims it as "mix<slot>"), another port replaces it (the slot's routes stay: they name the
+// slot), "" empties the slot and removes the routes onto it. Returns how many routes it removed. M7 Task 17a: any port.
+inline int setMixerSlot(InstanceState& s, int slot, const std::string& port)
 {
-  s.mixer.outputPorts[size_t(out - 1)] = on ? "es8.out" + std::to_string(out) : std::string();
-  if (on)
+  s.mixer.outputPorts[size_t(slot - 1)] = port;
+  if (!port.empty())
     return 0;
   const auto before = s.mixer.routes.size();
   s.mixer.routes.erase(std::remove_if(s.mixer.routes.begin(), s.mixer.routes.end(),
-                                      [&](const Route& r) { return r.index == out; }),
+                                      [&](const Route& r) { return r.index == slot; }),
                        s.mixer.routes.end());
   return int(before - s.mixer.routes.size());
+}
+// v0.1's form (the tests, Decision 38's numeric wire): ES-8 out n in slot n, on or off.
+inline int setMixerOutput(InstanceState& s, int out, bool on)
+{
+  return setMixerSlot(s, out, on ? detail::es8Out(out) : std::string());
 }
 
 // The inputs the active role's routes that are on read: bit i = device-local input i. Design §4: the first one asks for
@@ -623,7 +778,8 @@ struct EnvFields
   std::optional<double> attackMs, decayMs, releaseMs;   // kEnvMinMs..kEnvMaxMs
   std::optional<double> sustain;                         // percent 0..100
   std::optional<double> curve;                           // -1..+1
-  std::optional<int> input;                              // ES-8 in 1..4
+  std::optional<int> input;                              // ES-8 in 1..4 (Decision 38's numeric form: es8.in<n>)
+  std::optional<std::string> inputPort;                  // M7 Task 17a: any input port by name
   std::optional<double> thresholdV;                      // +-kEnvMaxThresholdV
   std::optional<DivisionBase> division;
   std::optional<DivisionKind> divisionKind;
@@ -762,7 +918,16 @@ inline std::optional<ModulatorArgs> parseSetModulator(const nlohmann::json& j, s
         ok = false;
       }
     }
-    if (ok && !e.trigger && !e.attackMs && !e.decayMs && !e.releaseMs && !e.sustain && !e.curve && !e.input &&
+    if (ok && j.contains("inputPort"))
+    {
+      e.inputPort = detail::inputPortName(j["inputPort"]);
+      if (!e.inputPort)
+      {
+        error = "setModulator: \"inputPort\" must be an input port name";
+        ok = false;
+      }
+    }
+    if (ok && !e.trigger && !e.attackMs && !e.decayMs && !e.releaseMs && !e.sustain && !e.curve && !e.input && !e.inputPort &&
         !e.thresholdV && !e.division && !e.divisionKind && !e.resetOnTransport)
     {
       error = "setModulator: no envelope setting given";
@@ -812,6 +977,14 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
     {
       e.input = uint8_t(*f.input);
       e.inputPort = PortName::from("es8.in" + std::to_string(*f.input));   // M7: the wire's ES-8 in n, by name
+    }
+    if (f.inputPort)   // M7 Task 17a: by name; `input` is the ES-8 number for es8.in1..4, else 0 (the bank resolves the name)
+    {
+      std::string module, word;
+      int jack = 0;
+      splitPortName(*f.inputPort, module, word, jack);
+      e.inputPort = PortName::from(*f.inputPort);
+      e.input = uint8_t(module == "es8" && jack >= 1 && jack <= kEs8Inputs ? jack : 0);
     }
     if (f.thresholdV) e.thresholdV = float(*f.thresholdV);
     if (f.division) e.division.base = *f.division;
@@ -1323,10 +1496,14 @@ struct TrimFacts
   uint32_t instanceId{0};
   bool bridgeRunning{false};
   bool inputsOn{false};              // BridgeStatus::inputsOn: the running client reads the ES-8 inputs
-  bool inputMapped{true};            // the input has a device channel (StudioConfig::es8InDeviceChannels)
-  bool referenceIsEs5Data{false};    // the reference is ES-8 out 7 while the ES-5 is enabled
-  int reference{0};                  // ES-8 out 1..8, for the texts
-  bool referenceUntrimmed{false};    // its output trim is the identity (scale 1, offset 0): never measured with the DMM
+  // M7 Task 17a: the ports by name (trimPortFacts fills these from the studio table and the output trims).
+  std::string inputLabel;            // the input port's label ("ES-8 in 1", "MOTU in 3"), for the texts
+  bool inputMapped{true};            // the input port is available on the instance's device (StudioPortResolver::input)
+  bool inputAc{false};               // its reservation is kAcCoupledReason (a generic interface's AC-coupled input)
+  bool inputDelivered{true};         // it is one of the inputs the trimmer measures (device-local 1..4)
+  std::string referenceLabel;        // the reference output's label, for the texts
+  bool referenceIsEs5Data{false};    // its reservation is "ES-5 data" (an ES-5's data output)
+  bool referenceUntrimmed{false};    // no outputTrims entry: never measured with the DMM
   bool active{true};                 // activated and not suspended (no bypass, no offline render in force)
   bool panelOpen{false};             // this instance's calibration panel is open (M3)
   bool trimming{false};              // this instance runs a trim already
@@ -1346,14 +1523,18 @@ inline std::string trimRefusal(const TrimFacts& f)
     return "bridge stopped";
   if (!f.inputsOn)
     return "the inputs are off";
+  if (f.inputAc)   // Decision 56: an AC-coupled input is unavailable everywhere, the trim included
+    return f.inputLabel + " is AC-coupled: it cannot carry CV";
   if (!f.inputMapped)
     return "the input has no device channel";
+  if (!f.inputDelivered)
+    return f.inputLabel + ": the input trim measures inputs 1-4 only";
   if (f.referenceIsEs5Data)
-    return "ES-8 out 7 carries the ES-5's data";
+    return f.referenceLabel + " carries the ES-5's data";
   // Design §7: the reference is a DMM-trimmed output; its accuracy is the trim's limit (fable review, v7). An untrimmed
   // one would pass its own checks (measured through the same output) and store its error in every route.
   if (f.referenceUntrimmed)
-    return "ES-8 out " + std::to_string(f.reference) + " has no DMM trim (docs/testing/m2-output-trim.md)";
+    return f.referenceLabel + " has no DMM trim (docs/testing/m2-output-trim.md)";
   if (!f.active)
     return "the instance is deactivated, bypassed or rendering offline";
   if (f.panelOpen)
@@ -1365,6 +1546,25 @@ inline std::string trimRefusal(const TrimFacts& f)
   if (!f.settled)
     return "the ports are being updated; try again";
   return {};
+}
+
+// M7 Task 17a: the facts about the two ports, by name, on the instance's studio (`ports`) and the output trims in force
+// (StudioConfig::outputTrims). A name the studio does not have reads as itself in the texts.
+inline void trimPortFacts(TrimFacts& f, const StudioPortResolver& ports, const OutputTrims& trims, const std::string& inputPort,
+                          const std::string& referencePort)
+{
+  const StudioTable& table = ports.table();
+  const TableInput* in = table.input(table.inputOrdinal(inputPort));
+  f.inputLabel = in ? in->label : inputPort;
+  const std::string why = ports.inputReason(inputPort);
+  f.inputMapped = why.empty();
+  f.inputAc = why == kAcCoupledReason;
+  const int index = ports.input(inputPort);
+  f.inputDelivered = index < kEs8Inputs;   // InputTrimmer's 1..4 (an input that does not resolve is refused above)
+  const TableOutput* out = table.output(table.outputOrdinal(referencePort));
+  f.referenceLabel = out ? out->label : referencePort;
+  f.referenceIsEs5Data = out && out->reserved == kEs5DataReason;
+  f.referenceUntrimmed = trims.find(referencePort) == trims.end();
 }
 
 // The tokens a trim run takes at its start and its result's commit compares (M3's save protocol, Codex round 1 #3):
@@ -1473,18 +1673,20 @@ private:
 };
 
 // The record Bridge::saveInputTrim stores (design §7 step 5): the fit, the device, the reference output with the trim
-// it had when the run measured (StudioConfig::es8OutScale/es8OutOffset), the check residuals and the date.
-inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const InputTrimFit& fit, int reference,
-                               const StudioConfig& c, const std::array<double, 2>& checkMv, const std::tm& local)
+// it had when the run measured (M7 Task 17a: by name, from the output trims; absent = identity), the check residuals and
+// the date. `input` is the device's input n (1-based): saveInputTrim stores it by the port that input carries.
+inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const InputTrimFit& fit, const std::string& referencePort,
+                               const OutputTrims& trims, const std::array<double, 2>& checkMv, const std::tm& local)
 {
   InputTrim t;
   t.deviceUid = deviceUid;
   t.input = input;
   t.gain = fit.gain;
   t.offset = fit.offset;
-  t.reference = "es8.out" + std::to_string(reference);
-  t.referenceScale = c.es8OutScale[size_t(reference - 1)];
-  t.referenceOffset = c.es8OutOffset[size_t(reference - 1)];
+  t.reference = referencePort;
+  const auto it = trims.find(referencePort);
+  t.referenceScale = it != trims.end() ? it->second.scale : 1.0;
+  t.referenceOffset = it != trims.end() ? it->second.offset : 0.0;
   t.checkMv = checkMv;
   t.date = cal::sidecarDate(local);
   return t;

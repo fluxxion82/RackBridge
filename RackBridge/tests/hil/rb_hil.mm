@@ -55,6 +55,8 @@ namespace {
 enum Exit { kOk = 0, kCheckFailed = 1, kUsage = 2, kRefused = 3, kSetupFailed = 4, kLoadFailed = 5 };
 
 int gChecks = 0;
+// M7 Task 15a fixes (Codex gate 13): the device settings applyDeviceSettings changed, put back when rb_hil ends.
+SettingsRestore gRestore;
 
 // The event stream: the original stdout, line-buffered. main() points fd 1 at stderr before anything loads, so the
 // plug-in's own printf output (a Debug build's DBGMSG) cannot interleave with the JSON lines.
@@ -812,6 +814,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
     h.block = int(buf);
     h.maxBlock = int(std::clamp<double>(std::max<double>(buf, range.mMaximum), buf, 1 << 16));
     dp.clickOut = o.clickOut >= 0 ? o.clickOut : std::max(1, cfg.studio.liveDevice.channel);
+    // Task 15a fixes (Codex gate 12): the click is the reference the alignment measures against.
+    if (const std::string e = clickChannelError(dp.clickOut, cfg.studio); !e.empty()) return fail(kUsage, e);
     dp.click.prepare(h.rate);
     dp.clickBuf.assign(size_t(h.maxBlock), 0.0f);
   } else {
@@ -1257,19 +1261,41 @@ int applyDeviceSettings(const Options& o) {
   const int ei = liveDeviceIndex(engineOnly, named, err);
   if (ei < 0) return fail(kSetupFailed, "the engine's device: " + err);
   const AudioDeviceID live = ids[size_t(li)], engine = ids[size_t(ei)];
+  // Task 15a fixes (Codex gate 13): each device's settings as found, registered for restoration before it changes; main()
+  // restores them at the end, after a failed setup too, and reports a restoration that failed.
+  const auto remember = [&](AudioDeviceID d, bool rate, bool buffer) {
+    const std::string n = deviceName(d);
+    Float64 sr = 0;
+    UInt32 buf = 0;
+    if (rate) {
+      if (getProp(d, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr) != noErr || sr <= 0) return false;
+      gRestore.add("'" + n + "' rate " + std::to_string(int(sr)) + " Hz", [d, sr] { return setNominalRate(d, sr); });
+    }
+    if (buffer) {
+      if (getProp(d, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buf) != noErr || buf == 0) return false;
+      gRestore.add("'" + n + "' buffer " + std::to_string(buf), [d, buf] { return setBufferFrames(d, buf); });
+    }
+    return true;
+  };
   json ev{{"ev", "devices"}, {"t_ns", monoNs()}, {"engineDevice", named[size_t(ei)].name}, {"liveDevice", named[size_t(li)].name}};
   if (o.deviceRate > 0) {
-    for (AudioDeviceID d : {engine, live})
+    std::vector<AudioDeviceID> devs{engine};
+    if (live != engine) devs.push_back(live);   // one device: set once
+    for (AudioDeviceID d : devs) {
+      if (!remember(d, true, false)) return fail(kSetupFailed, "cannot read the rate of '" + deviceName(d) + "'");
       if (const std::string e = setNominalRate(d, o.deviceRate); !e.empty()) return fail(kSetupFailed, e);
+    }
     ev["rate"] = o.deviceRate;
   }
   if (o.engineBuffer) {
+    if (!remember(engine, false, true)) return fail(kSetupFailed, "cannot read the buffer size of '" + deviceName(engine) + "'");
     if (const std::string e = setBufferFrames(engine, uint32_t(o.engineBuffer)); !e.empty()) return fail(kSetupFailed, e);
     ev["engineBuffer"] = o.engineBuffer;
   }
   if (o.liveBuffer) {
     if (engine == live && o.engineBuffer && o.engineBuffer != o.liveBuffer)
       return fail(kUsage, "--engine-buffer and --live-buffer differ but Live and the engine share one device");
+    if (!remember(live, false, true)) return fail(kSetupFailed, "cannot read the buffer size of '" + deviceName(live) + "'");
     if (const std::string e = setBufferFrames(live, uint32_t(o.liveBuffer)); !e.empty()) return fail(kSetupFailed, e);
     ev["liveBuffer"] = o.liveBuffer;
   }
@@ -1337,6 +1363,15 @@ int main(int argc, char** argv) {
   Options o;
   if (int e = parseArgs(argc, argv, o); e >= 0) return e;
   @autoreleasepool {
-    return run(o);
+    int code = run(o);
+    // M7 Task 15a fixes (Codex gate 13): the devices as found, whatever happened; a failed restoration is reported and
+    // fails the run.
+    if (!gRestore.empty()) {
+      const std::vector<std::string> failed = gRestore.restoreAll();
+      emit(json{{"ev", "restore"}, {"t_ns", monoNs()}, {"ok", failed.empty()}, {"failed", failed}});
+      for (const auto& f : failed) std::fprintf(stderr, "rb_hil: could not restore %s\n", f.c_str());
+      if (!failed.empty() && code == kOk) code = kSetupFailed;
+    }
+    return code;
   }
 }

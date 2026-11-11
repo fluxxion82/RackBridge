@@ -641,3 +641,32 @@ TEST_CASE("config-topology-a.json (Task 15a): a v3 studio without v2 device keys
   const std::vector<rackbridge::NamedDevice> present = {{"u1", "ES-8"}, {"u2", "Clarett 8Pre"}};
   CHECK(liveDeviceIndex(c->studio, present, err) == 1);
 }
+
+TEST_CASE("clickChannelError (Task 15a fixes, Codex gate 12): the click is on Live's reference channel or the run refuses") {
+  rackbridge::Studio st;
+  st.liveDevice = rackbridge::LiveDevice{"", "Clarett 8Pre", 1};
+  CHECK(clickChannelError(1, st).empty());
+  CHECK(clickChannelError(0, st).empty());   // no click: nothing measured against it
+  CHECK(clickChannelError(3, st) ==
+        "--click-out 3 differs from liveDevice.channel 1, the channel the alignment measures Live against: set "
+        "liveDevice.channel to 3 in the scratch config, or click on channel 1");
+  st.liveDevice.channel = 3;
+  CHECK(clickChannelError(3, st).empty());
+}
+
+TEST_CASE("SettingsRestore (Task 15a fixes, Codex gate 13): every change undone once, newest first, failures reported") {
+  SettingsRestore r;
+  CHECK(r.empty());
+  std::vector<std::string> order;
+  r.add("ES-8 rate", [&] { order.push_back("es8 rate"); return std::string(); });
+  r.add("Clarett rate", [&] { order.push_back("clarett rate"); return std::string("'Clarett 8Pre' did not change to 44100 Hz"); });
+  r.add("ES-8 buffer", [&] { order.push_back("es8 buffer"); return std::string(); });
+  CHECK_FALSE(r.empty());
+  const std::vector<std::string> failed = r.restoreAll();
+  CHECK(order == std::vector<std::string>{"es8 buffer", "clarett rate", "es8 rate"});
+  REQUIRE(failed.size() == 1);
+  CHECK(failed[0] == "Clarett rate: 'Clarett 8Pre' did not change to 44100 Hz");
+  CHECK(r.empty());
+  CHECK(r.restoreAll().empty());   // once
+  CHECK(order.size() == 3);
+}

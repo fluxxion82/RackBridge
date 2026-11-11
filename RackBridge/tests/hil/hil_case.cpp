@@ -417,6 +417,23 @@ bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int ch
   return false;
 }
 
+std::string clickChannelError(int clickOut, const Studio& s) {
+  const int ref = s.liveDevice.channel;
+  if (clickOut <= 0 || clickOut == ref) return {};
+  return "--click-out " + std::to_string(clickOut) + " differs from liveDevice.channel " + std::to_string(ref) +
+         ", the channel the alignment measures Live against: set liveDevice.channel to " + std::to_string(clickOut) +
+         " in the scratch config, or click on channel " + std::to_string(ref);
+}
+
+std::vector<std::string> SettingsRestore::restoreAll() {
+  std::vector<std::string> failed;
+  std::vector<Item> items;
+  items.swap(items_);
+  for (auto it = items.rbegin(); it != items.rend(); ++it)
+    if (const std::string e = it->restore(); !e.empty()) failed.push_back(it->what + ": " + e);
+  return failed;
+}
+
 void Click::prepare(double rate) noexcept {
   pulse_ = std::max(1, int(std::llround(rate / 1000.0)));
   remaining_ = 0;

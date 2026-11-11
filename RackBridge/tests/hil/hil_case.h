@@ -4,6 +4,7 @@
 // Plan: docs/plans/2026-10-28-hil-rig.md, Phase A.
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -106,6 +107,26 @@ bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int ch
 inline bool outputChannelSlot(const std::vector<uint32_t>& channelsPerBuffer, int channel, int& buffer, int& index) {
   return outputChannelSlot(channelsPerBuffer.data(), channelsPerBuffer.size(), channel, buffer, index);
 }
+// M7 Task 15a fixes (Codex gate 12): the alignment measures Live against liveDevice.channel's stream; a click on another
+// channel would carry another stream latency into every offset. "" when they agree (or no click), else why not.
+std::string clickChannelError(int clickOut, const Studio& s);
+
+// M7 Task 15a fixes (Codex gate 13): device settings rb_hil changed, each with the call that puts it back. restoreAll()
+// runs them once, newest first, and returns "<what>: <error>" for each that failed (the rig must be left as found).
+class SettingsRestore {
+public:
+  void add(std::string what, std::function<std::string()> restore) { items_.push_back({std::move(what), std::move(restore)}); }
+  bool empty() const { return items_.empty(); }
+  std::vector<std::string> restoreAll();
+
+private:
+  struct Item {
+    std::string what;
+    std::function<std::string()> restore;
+  };
+  std::vector<Item> items_;
+};
+
 // The host's click (Gate D's Part 1): zeros plus a 1 ms full-scale pulse (llround(rate / 1000) frames, 1.0) at every
 // quarter note of the host's transport while it plays, from the exact frame of the beat inside the block: beat n starts at
 // the first frame at or after it, ceil((n - 1e-9 - ppq) x rate x 60 / tempo) with ppq the block's start (the same ppq the

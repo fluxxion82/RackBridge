@@ -11,6 +11,7 @@
 #include "rackbridge/bridge/live_anchor.h"
 #include "rackbridge/bridge/timeline_hold.h"
 #include "resound_test_access.h"
+#include "test_scale.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1009,6 +1010,7 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
     }
     seqs.push_back(evs);
   }
+  rbtest::thin(seqs);   // under a sanitizer: every 8th sequence (the empty one stays); the layouts stay whole
   const uint8_t keys[] = {60, 62, 64, 65, 67};
   enum class Change { None, Voicing, AtoB, BtoA, CalibrationToC, VoiceToCv, CvToVoice };
   const Change changes[] = {Change::None, Change::Voicing, Change::AtoB, Change::BtoA, Change::CalibrationToC, Change::VoiceToCv,
@@ -1104,7 +1106,7 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
                   CHECK(ok);
                 }
               }
-  CHECK(blocks == 2 * 229376);
+  CHECK(blocks == 2 * 14336 * int(seqs.size()));   // 229376 at 16 sequences
   CHECK(liftsWithoutNoteOn > 0);
   CHECK(most == 10);   // the bound is reached
 }
@@ -1725,6 +1727,7 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
     }
     seqs.push_back(evs);
   }
+  rbtest::thin(seqs);   // under a sanitizer: every 8th sequence (the empty one stays)
   const uint8_t keys[] = {60, 62, 64, 65, 67};
   LiveCycle live;
   live.generation = 1;
@@ -1788,7 +1791,7 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
                 CHECK(liftVoice <= 10);
               }
             }
-  CHECK(runs == 2 * 8192);
+  CHECK(runs == 2 * 512 * int(seqs.size()));   // 8192 at 16 sequences
   CHECK(most == 10);
 }
 
@@ -1839,7 +1842,7 @@ TEST_CASE("timeline hold (Task 12e): switched off, no gate stays high after a ho
     uint32_t seed = 31337;
     const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
     int violations = 0, high = 0, lossyLifts = 0;
-    for (int run = 0; run < 300; ++run) {
+    for (int run = 0; run < rbtest::scaled(300); ++run) {
       Plugin p(256, resoundOn);
       int64_t k = 0;
       for (; k < 20; ++k) p.cycle(k);
@@ -1912,7 +1915,7 @@ TEST_CASE("timeline hold (Task 12e): switched off, no gate stays high after a ho
       }
     }
     CHECK(high > 0);
-    CHECK(lossyLifts > 10);   // lift blocks with a truncated or reordered batch are in the runs
+    CHECK(lossyLifts > rbtest::atLeast(10));   // 10 of 300 runs; 1 of 18 when scaled   // lift blocks with a truncated or reordered batch are in the runs
     if (!resoundOn) CHECK(violations == 0);
     else CHECK(violations > 0);   // the property detects a re-sound
   }

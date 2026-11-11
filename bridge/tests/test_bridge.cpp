@@ -9,6 +9,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "rackbridge/bridge/bridge.h"
+#include "test_scale.h"
 #include "rackbridge/bridge/input_trimmer.h"
 #include <dlfcn.h>
 #include <array>
@@ -756,11 +757,12 @@ TEST_CASE("M4: bank publications race another instance's stop and reclaim on a f
   REQUIRE(a != 0);
   b.requestHardware(keep);                        // the device stays wanted: detach never stops it here
   REQUIRE(b.fakeStart(48000.0, 64));
+  constexpr int kStops = rbtest::scaled(60, 8);   // each stop and restart of the fake client is slow under TSan: half as many
   std::atomic<bool> done{false};
   std::atomic<int> stops{0};
   std::atomic<int> pushedSinceStop{0};
   std::thread disposal([&] {                      // stop and start again, each time right after a publication landed
-    for (int k = 0; k < 60; ++k) {
+    for (int k = 0; k < kStops; ++k) {
       while (pushedSinceStop.load(std::memory_order_acquire) == 0 && !done.load()) std::this_thread::yield();
       pushedSinceStop.store(0, std::memory_order_release);
       b.fakeStop();
@@ -782,8 +784,8 @@ TEST_CASE("M4: bank publications race another instance's stop and reclaim on a f
     }
   }
   disposal.join();
-  CHECK(stops.load() == 60);
-  CHECK(pushed >= 60);
+  CHECK(stops.load() == kStops);
+  CHECK(pushed >= kStops);
   b.fakeStop();
   b.detach(a);
   b.detach(keep);

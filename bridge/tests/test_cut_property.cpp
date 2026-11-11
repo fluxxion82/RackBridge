@@ -30,6 +30,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
+#include "test_scale.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -517,13 +518,15 @@ struct World {
 }  // namespace
 
 TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every frame: I1-I4") {
+  int owedTotal = 0, settledTotal = 0, restartCutTotal = 0;   // the rare mechanisms: per seed at full size, over all seeds when scaled
   for (uint32_t seed = 1; seed <= 6; ++seed) {
     CAPTURE(seed);
     World w(seed);
     int invalidLeft = 0;
     bool failed = false;
+    constexpr int kSteps = rbtest::scaled(1500, 4);   // under a sanitizer a quarter of the cycles per seed; every seed stays
     try {
-      for (int step = 0; step < 1500; ++step) {
+      for (int step = 0; step < kSteps; ++step) {
         w.tickGrants();
         for (int i = 0; i < kVoices; ++i) {
           if (w.rnd(0, 50) == 0) w.swap(i);
@@ -549,7 +552,7 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
           for (int q = 1; q <= kPorts; ++q) if (w.owner[size_t(q)] == w.owner[size_t(p)] || w.owner[size_t(q)] == to) w.pushNext(q);
           w.transfer(p, to, w.cyclesSinceStart > 120 && w.rnd(0, 1) == 0);
         }
-        if (valid && (w.rnd(0, 700) == 0 || (step >= 700 && w.restarts == 0))) w.restart();
+        if (valid && (w.rnd(0, 700) == 0 || (step >= kSteps * 7 / 15 && w.restarts == 0))) w.restart();
         if (valid && w.rnd(0, 120) == 0) { const int i = w.rnd(0, kVoices - 1); if (!w.waiting(i)) w.retire(i); }
       }
     } catch (const std::runtime_error&) {
@@ -562,16 +565,22 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
                     << " owed lows applied; " << w.staleFenced << " stale in-flight dropped; " << w.restarts << " restarts; "
                     << w.retires << " retirements, " << w.retireSettled << " settling a debt");
     if (failed) break;
-    CHECK(w.invalidCuts >= 20);
-    CHECK(w.restartCuts >= 5);
-    CHECK(w.staleBankCuts >= 2);
-    CHECK(w.leaseOutstanding >= 10);
-    CHECK(w.transferOutstanding >= 3);
-    CHECK(w.overlapOwed >= 2);
-    CHECK(w.staleFenced >= 5);
-    CHECK(w.restarts >= 1);
-    CHECK(w.retires >= 5);
-    CHECK(w.retireSettled >= 1);
+    CHECK(w.invalidCuts >= rbtest::atLeast(20, 4));
+    CHECK(w.staleBankCuts >= rbtest::atLeast(2, 4));
+    CHECK(w.leaseOutstanding >= rbtest::atLeast(10, 4));
+    CHECK(w.transferOutstanding >= rbtest::atLeast(3, 4));
+    owedTotal += w.overlapOwed;
+    settledTotal += w.retireSettled;
+    restartCutTotal += w.restartCuts;
+    if (!rbtest::kSanitized) { CHECK(w.overlapOwed >= 2); CHECK(w.retireSettled >= 1); CHECK(w.restartCuts >= 5); }
+    CHECK(w.staleFenced >= rbtest::atLeast(5, 4));
+    CHECK(w.restarts >= rbtest::atLeast(1, 4));
+    CHECK(w.retires >= rbtest::atLeast(5, 4));
     CHECK(w.r.io->counters().dropped == 0);
+  }
+  if (rbtest::kSanitized) {   // 6 seeds x (2, 1) at full size: about a quarter of that in total at a quarter of the cycles
+    CHECK(restartCutTotal >= 15);
+    CHECK(owedTotal >= 3);
+    CHECK(settledTotal >= 1);
   }
 }

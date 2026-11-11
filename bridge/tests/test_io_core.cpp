@@ -1527,3 +1527,49 @@ TEST_CASE("phase D fixes D: at a cut the instance's clock runs on from its last 
   for (int k = 0; k < 10; ++k) r.run();   // past 0.25 s without a Transport
   CHECK(r.at(1, kFrames - 1) == 0.f);     // stopped by the liveness window
 }
+
+TEST_CASE("phase D fixes E (Codex fixD4 #2): every discard lowers the ports the instance's current role makes gates, by the lease's identity") {
+  // Codex's sequence: out 2 holds 5 V as a CV; a revision-2 grant makes it a voice gate and its low is pending; a
+  // revision-3 grant keeps it a gate but drops that pending low (another revision); the instance is then cut (a DueHost
+  // command pending across a cycle without timestamps). Neither a gate command nor the port's remembered kind names out 2
+  // as a gate: only the grant's identity (SetGatePorts) does. Likewise a Silence, a timeline hold and a freeze.
+  for (int how = 0; how < 4; ++how) {
+    CAPTURE(how);
+    DueRig r;
+    const auto grant = [&](uint32_t rev, unsigned gates) {
+      Command g = cmd(r.id, CommandType::SetGatePorts);
+      g.revision = rev;
+      g.ports = maskPorts(gates);
+      REQUIRE(r.io->controlRing(r.id).push(g));
+      Command l = cmd(r.id, CommandType::SetLease);
+      l.revision = rev;
+      l.ports = maskPorts(0x0f);   // outs 1-4
+      REQUIRE(r.io->controlRing(r.id).push(l));
+    };
+    grant(1, 0);
+    Command cv = setCv(r.id, 2, 0.5f);
+    cv.revision = 1;
+    REQUIRE(r.io->renderRing(r.id).push(cv));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    grant(2, 0x2);                                   // out 2 is a gate now
+    Command low = r.gate(false, r.sample + 6 * kFrames);
+    low.revision = 2;
+    REQUIRE(r.io->renderRing(r.id).push(low));
+    r.run();
+    grant(3, 0x2);                                   // still a gate; the revision-2 low is dropped
+    Command other = r.gate(true, r.sample + 8 * kFrames);
+    other.port = out(4);                             // a DueHost command of revision 3, pending
+    other.revision = 3;
+    REQUIRE(r.io->renderRing(r.id).push(other));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);           // 5 V still: nothing has lowered it
+    switch (how) {
+      case 0: r.run(false); CHECK(r.io->cuts(r.id) == 1); break;
+      case 1: { Command s = cmd(r.id, CommandType::Silence); REQUIRE(r.io->renderRing(r.id).push(s)); r.run(); break; }
+      case 2: r.io->suspendTimeline(r.id, 1); r.run(); break;
+      case 3: r.io->setSuspended(r.id, true); r.run(); break;
+    }
+    CHECK(r.at(1, kFrames - 1) == 0.f);
+  }
+}

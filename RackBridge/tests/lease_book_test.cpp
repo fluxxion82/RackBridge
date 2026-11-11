@@ -249,3 +249,12 @@ TEST_CASE("wants (M7): a name the studio cannot resolve is an error, not a claim
   CHECK(m.ports.empty());
   CHECK(m.errors == Errors{{"mix3", "es3-2.out4 — not in this studio"}, {"mix4", "needs an ES-8 output"}});
 }
+
+TEST_CASE("phase D fixes E: the gate identity a grant publishes: the ports its current role uses as gates") {
+  // SetGatePorts (command.h) carries, with the grant's revision, the ports whose signal is a voice gate: every discard
+  // cleanup lowers them (Renderer::silenceInstance), whatever they held before (a CV level the new role made a gate).
+  const std::vector<Held> held{{"pitch1", rackbridge::PortId(0)}, {"gate1", rackbridge::PortId(1)}, {"velocity", rackbridge::PortId(2)},
+                               {"gate2", rackbridge::PortId(9)}, {"clock", rackbridge::PortId(4)}, {"cv1", rackbridge::PortId(5)}};
+  CHECK(LeaseBook::gateMaskOf(held) == (rackbridge::PortSet::of(1) | rackbridge::PortSet::of(9)));
+  CHECK(LeaseBook::gateMaskOf({}) == rackbridge::PortSet{});
+}

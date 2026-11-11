@@ -283,6 +283,18 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   // it still holds a CV level (a CV output its settings turned into a gate, whose low is the command being dropped).
   for (int i = 0; i < nPending_; ++i)
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::SetGate) lowerDiscardedGate(pending_[i]);
+  // Phase D fixes E: every port the instance's current grant names as a gate goes low, whatever it last held (a CV level
+  // its new role made a gate, its low dropped by a later grant), except its clock's lines.
+  if (const Lease* L = effectiveLease(id)) {
+    const PortSet gates = L->mask & L->gates;
+    for (int o = 0; o < ports_; ++o) {
+      if (!gates.test(o) || (e && drivenBy(*e, portOfOrdinal(o)))) continue;
+      riseAt_[size_t(o)] = kNoRise;
+      if (isGate(o)) gateBits_.reset(o);
+      else setGate(portOfOrdinal(o), false);
+      levelOwner_[size_t(o)] = id;
+    }
+  }
   int keep = 0;
   for (int i = 0; i < nPending_; ++i)
     if (!(pending_[i].instanceId == id && isDeadline(pending_[i].type))) pending_[keep++] = pending_[i];
@@ -433,6 +445,19 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       publishClockCount();
       break;
     }
+    case CommandType::SetGatePorts: {   // phase D fixes E: the gate identity of the grant that follows
+      if (c.instanceId == 0) break;
+      Lease* L = leaseOf(c.instanceId);
+      if (!L) {   // before the first grant: an entry without a lease (mask 0, revision 0: no effective lease) to carry it
+        for (Lease& f : leases_) if (f.id == 0) { L = &f; break; }
+        if (!L) { refused_.fetch_add(1, std::memory_order_relaxed); break; }
+        *L = Lease{};
+        L->id = c.instanceId;
+      }
+      L->nextGates = c.ports;
+      L->nextGatesRevision = c.revision;
+      break;
+    }
     case CommandType::SetLease: {
       if (c.instanceId == 0) break;
       Lease* L = leaseOf(c.instanceId);
@@ -474,6 +499,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
       }
       L->mask = c.ports;
       L->revision = c.revision;
+      L->gates = L->nextGatesRevision == c.revision ? L->nextGates : PortSet{};   // phase D fixes E: its gate identity
       break;
     }
     case CommandType::Silence:   // the io thread applies it itself (IoCore::render, Task 7); here it is a no-op

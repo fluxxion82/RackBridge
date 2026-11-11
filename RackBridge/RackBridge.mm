@@ -1058,6 +1058,19 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
 {
   const uint32_t id = mInstanceId.load();
   Bridge& b = Bridge::shared();
+  // Phase D fixes E: the grant's gate identity first, same revision (command.h SetGatePorts): every discard cleanup
+  // lowers those ports. Its push failing leaves nothing changed (the pass retries), so a grant never lands without it.
+  Command g{};
+  g.type = CommandType::SetGatePorts;
+  g.instanceId = id;
+  g.generation = gen;
+  g.ports = plugin::LeaseBook::gateMaskOf(covered);
+  g.revision = mClaimRevision + 1;
+  if (!b.controlRing(id).push(g))
+  {
+    b.countPushFailure(id);
+    return false;
+  }
   Command c{};
   c.type = CommandType::SetLease;
   c.instanceId = id;

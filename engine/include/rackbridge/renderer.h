@@ -304,7 +304,9 @@ private:
   static double clampWidth(double ms) noexcept RB_NONBLOCKING { return std::isfinite(ms) ? std::min(1000.0, std::max(0.1, ms)) : 5.0; }
   // Leases (the rules are above the class): one per instance, like the clock entries; two masks overlap only until
   // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
-  struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; };
+  // Phase D fixes E: gates = the grant's ports whose current role is a gate (SetGatePorts of the grant's revision; none
+  // when it sent none): what every discard cleanup lowers (silenceInstance). nextGates: a SetGatePorts awaiting its SetLease.
+  struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; PortSet gates{}; PortSet nextGates{}; uint32_t nextGatesRevision{0}; };
   Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
   const Lease* effectiveLease(uint32_t id) const noexcept RB_NONBLOCKING;   // nullptr for no entry or the empty 0/0 one: both are "no lease" to every check
   bool unleased(uint32_t id) const noexcept RB_NONBLOCKING;   // no effective lease: no lease entry, or the empty one (mask 0, revision 0)

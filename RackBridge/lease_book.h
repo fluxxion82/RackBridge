@@ -58,6 +58,14 @@ public:
     for (const Held& h : v) m.set(portOrdinal(h.second));
     return m;
   }
+  // Phase D fixes E: the grant's gate identity (SetGatePorts): the ports held for a voice gate ("gate1".."gate4"). Clock
+  // lines are the clock loop's (never lowered by a cleanup); CV, pitch, velocity, mod, aux and mixer ports are levels.
+  static PortSet gateMaskOf(const std::vector<Held>& v) {
+    PortSet m;
+    for (const Held& h : v)
+      if (h.first.rfind("gate", 0) == 0) m.set(portOrdinal(h.second));
+    return m;
+  }
   // M3: the port a held set gives `signal`, if any (ApplyPorts' epoch cause: portLost only when the calibrated voice's
   // pitch claim moved).
   static std::optional<PortId> claimOf(const std::vector<Held>& held, const std::string& signal) {

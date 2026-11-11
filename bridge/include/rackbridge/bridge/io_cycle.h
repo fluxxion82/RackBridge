@@ -23,12 +23,14 @@ struct InputPlan {
   uint32_t mapped{0};                 // bit i: loc[i] is set (M7: up to kMaxDeviceInputs)
   uint64_t streamMask{0};             // the input streams to switch on (bit = stream index; streams past 63 never)
   std::string error;                  // why the plan could not be made (then on is false)
+  std::string skipped;                // phase D fixes (T15-1): why the first input left out of an applied plan was ("": none)
 };
 // Main/control. The plan for ES-8 inputs on device input channels `channels` (0-based, -1 = not mapped), from the input
 // scope's stream configuration (channels per stream) and whether each stream's virtual format is float32 linear PCM.
-// Refused (on false, error set, nothing mapped): no input stream, a mapped channel the device does not have ("ES-8 in N:
-// device input M does not exist"), a mapped channel on a stream that is not float32 ("ES-8 in N: input format is not
-// float32"), a stream index past 63, or no input mapped at all ("no ES-8 input is mapped").
+// Refused (on false, error set, nothing mapped): no input stream, or no input mapped at all ("no ES-8 input is mapped").
+// Phase D fixes (T15-1): an input whose channel the device does not have ("ES-8 in N: device input M does not exist"), on
+// a stream that is not float32 ("ES-8 in N: input format is not float32") or past the 64th stream is left out alone (the
+// first such reason in `skipped`); only when no input is left is the plan refused, with that reason.
 InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
                      const InputChannels& channels);
 

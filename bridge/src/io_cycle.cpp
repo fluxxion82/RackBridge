@@ -30,15 +30,17 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
     const int ch = channels[size_t(i)];
     if (ch < 0) continue;
     const std::string name = "ES-8 in " + std::to_string(i + 1);
+    // Phase D fixes (T15-1): an input the device cannot carry is left out (its first reason kept); the rest stay on.
+    const auto skip = [&p](std::string why) { if (p.skipped.empty()) p.skipped = std::move(why); };
     const std::optional<InputChannelLocation> loc = locateInputChannel(channelsPerStream, uint32_t(ch) + 1);
-    if (!loc) return refuse(name + ": device input " + std::to_string(ch + 1) + " does not exist");
-    if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) return refuse(name + ": input format is not float32");
-    if (loc->stream > 63) return refuse(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th");
+    if (!loc) { skip(name + ": device input " + std::to_string(ch + 1) + " does not exist"); continue; }
+    if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) { skip(name + ": input format is not float32"); continue; }
+    if (loc->stream > 63) { skip(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th"); continue; }
     p.loc[size_t(i)] = loc;
     p.mapped |= 1u << i;
     p.streamMask |= uint64_t(1) << loc->stream;
   }
-  if (p.mapped == 0) return refuse("no ES-8 input is mapped");
+  if (p.mapped == 0) return refuse(!p.skipped.empty() ? p.skipped : std::string("no ES-8 input is mapped"));
   p.on = true;
   return p;
 }

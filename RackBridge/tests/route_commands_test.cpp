@@ -1784,3 +1784,43 @@ TEST_CASE("route commands batch B: the snapshot's trim of a device input is foun
   REQUIRE(deviceInputTrim(m, "U", v01Ports(), 1));
   CHECK(deviceInputTrim(m, "U", v01Ports(), 1)->inputPort == "es8.in2");
 }
+
+TEST_CASE("phase D fixes (T15-3): the snapshot shows an input's stored trim only while it is applied (it fits the port)") {
+  // Task 15's review: the io core reads a generic input with its own volts when its stored trim no longer fits them
+  // (inputTrimFits); the Device page must not show that trim as if it were applied.
+  StudioConfig c;
+  StudioModule g;
+  g.id = "generic";
+  g.type = ModuleType::Generic;
+  g.label = "Lines";
+  g.device = "dev1";
+  g.ins = {1, 2};
+  g.inVolts = 5.0;
+  g.inDc = true;
+  c.studio.modules.insert(c.studio.modules.begin(), g);   // the device's inputs 1-2 are generic.in1..2
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  InputTrim t;
+  t.deviceUid = "U";
+  t.inputPort = "generic.in1";
+  t.gain = 5.2;
+  REQUIRE(putInputTrim(c, t));
+  {
+    const StudioPortResolver ports(c.studio, "dev1");
+    REQUIRE(appliedDeviceInputTrim(c, "U", ports, 0));
+    CHECK(appliedDeviceInputTrim(c, "U", ports, 0)->gain == 5.2);
+    CHECK(appliedDeviceInputTrim(c, "U", ports, 1) == nullptr);   // none stored
+  }
+  c.studio.modules[0].inVolts = 20.0;   // 5.2 V per unit no longer fits a 20 V input (10..40): stored, not applied
+  REQUIRE(studioError(c.studio) == "");
+  const StudioPortResolver ports(c.studio, "dev1");
+  CHECK(deviceInputTrim(c, "U", ports, 0) != nullptr);
+  CHECK(appliedDeviceInputTrim(c, "U", ports, 0) == nullptr);
+  // The migrated studio's ES-8 trims always fit (5..20 stored, 10 V ports): shown as before.
+  StudioConfig m;
+  InputTrim eight = t;
+  eight.inputPort = "es8.in2";
+  eight.gain = 9.5;
+  REQUIRE(putInputTrim(m, eight));
+  CHECK(appliedDeviceInputTrim(m, "U", v01Ports(), 1) == deviceInputTrim(m, "U", v01Ports(), 1));
+}

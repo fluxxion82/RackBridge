@@ -836,6 +836,19 @@ inline const InputTrim* deviceInputTrim(const StudioConfig& c, const std::string
   return in ? findInputTrim(c, deviceUid, in->name) : nullptr;
 }
 
+// Phase D fixes (T15-3, Task 15's review): the trim the device input `index` is read with: its stored trim only while it
+// fits the port's volts (inputTrimFits; the io core's appliedInputTrim, Bridge::applyInputTrimsLocked), else nullptr (the
+// input reads untrimmed with its own volts). The snapshot shows this one, so the Device page never shows a trim that is
+// not applied (generic ports only: an ES-8's stored trims always fit).
+inline const InputTrim* appliedDeviceInputTrim(const StudioConfig& c, const std::string& deviceUid, const StudioPortResolver& ports, int index)
+{
+  const InputTrim* t = deviceInputTrim(c, deviceUid, ports, index);
+  if (!t)
+    return nullptr;
+  const TableInput* in = ports.table().input(ports.table().deviceInputs(ports.device())[size_t(index)]);
+  return in && inputTrimFits(t->gain, t->offset, in->voltsFs) ? t : nullptr;
+}
+
 // ---- the route bank (main, PushRoutes) ------------------------------------------------------------------------
 
 // The bank for the settings the render thread holds (`settings`: the RoleSettings last pushed, of the lease in force:

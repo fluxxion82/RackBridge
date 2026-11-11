@@ -586,19 +586,26 @@ TEST_CASE("io core inputs: readers see whole snapshots across prepare's and recl
 
 TEST_CASE("io core inputs (M7): input 20 is metered, trimmed and handed to the routes like input 1") {
   Rig r;
+  const uint32_t a = r.io->allocate();
   r.io->setInputTrim(20, 10.5, 0.1, true);
+  // Phase D fixes (T15-2): a Mixer route reading input 20 (source sourceOfInput(19)) on out 2 renders its trimmed volts.
+  REQUIRE(r.io->publishRoutes(a, mixer(2, {int(sourceOfInput(19))})) == RoutePublish::Pushed);
   std::vector<float> x(kFrames, 0.2f);
-  const CycleInfo c = r.next();
-  InputBlock b;
-  b.on = true;
-  b.mapped = 1u << 19;
-  b.valid = 1u << 19;
-  b.chans[19] = x.data();
-  r.io->render(c, b, r.ptrs.data(), kChans);
+  for (int k = 0; k < 2; ++k) {   // the route fades in over 10 ms: the second cycle ends at full level
+    const CycleInfo c = r.next();
+    InputBlock b;
+    b.on = true;
+    b.mapped = 1u << 19;
+    b.valid = 1u << 19;
+    std::fill(x.begin(), x.end(), 0.2f);   // trimmed in place each cycle
+    b.chans[19] = x.data();
+    r.io->render(c, b, r.ptrs.data(), kChans);
+  }
   const InputsSnapshot s = read(r);
   CHECK(s.in[19].delivered);
   CHECK(s.in[19].trimmed);
   CHECK(s.in[19].volts == doctest::Approx(10.5 * 0.2 + 0.1));
   CHECK_FALSE(s.in[0].delivered);
   CHECK(r.io->counters().inputLost == 0);
+  CHECK(r.at(1, kFrames - 1) == doctest::Approx((10.5 * 0.2 + 0.1) / 10.0));   // 2.2 V on out 2
 }

@@ -2150,3 +2150,66 @@ TEST_CASE("phase D fixes (T14-2): a start refused after the aggregate gate leave
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("phase D fixes (T15-2): a generic input reads with its own volts, and a stored trim only while it fits them") {
+  // Task 15 Step 3b's bridge wiring (applyInputTrimsLocked: each device input with its port's voltsFs, index-aligned with
+  // the table): a 5 V DC interface input reads 0.2 of full scale as 1.0 V untrimmed; its stored trim applies; once the
+  // input is 20 V, the trim no longer fits (10..40) and the input reads untrimmed with its new volts.
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.liveDevice = LiveDevice{"es8-uid", "ES-8", 1};
+  StudioModule g;
+  g.id = "generic";
+  g.type = ModuleType::Generic;
+  g.label = "Lines";
+  g.device = "dev1";
+  g.outs = {1, 2};
+  g.outVolts = 10.0;
+  g.ins = {1, 2};
+  g.inVolts = 5.0;
+  g.inDc = true;
+  c.studio.modules = {g};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  const uint32_t a = b.attach();
+  b.requestHardware(a);
+  b.setInputsEnabled(true);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  REQUIRE(b.status().inputsOn);
+  const std::array<float, 4> raw{{0.2f, 0.2f, 0.2f, 0.2f}};
+  REQUIRE(b.fakeCycle(512, &raw));
+  InputsSnapshot s;
+  REQUIRE(b.readInputs(s));
+  CHECK(s.in[0].delivered);
+  CHECK_FALSE(s.in[0].trimmed);
+  CHECK(s.in[0].volts == doctest::Approx(1.0));   // 5 V per full scale
+  InputTrim t;
+  t.deviceUid = "es8-uid";
+  t.inputPort = "generic.in1";
+  t.gain = 5.2;
+  t.offset = 0.05;
+  t.reference = "generic.out1";
+  t.date = "2026-11-10T10:00:00Z";
+  std::string error;
+  REQUIRE(b.saveInputTrim(t, error));
+  REQUIRE(b.fakeCycle(512, &raw));
+  REQUIRE(b.readInputs(s));
+  CHECK(s.in[0].trimmed);
+  CHECK(s.in[0].volts == doctest::Approx(5.2 * 0.2 + 0.05));
+  c.studio.modules[0].inVolts = 20.0;
+  b.setConfig(c);   // a restart: the trims applied again, by the port's new volts
+  REQUIRE(b.generation() != 0);
+  REQUIRE(b.fakeCycle(512, &raw));
+  REQUIRE(b.readInputs(s));
+  CHECK_FALSE(s.in[0].trimmed);
+  CHECK(s.in[0].volts == doctest::Approx(4.0));   // 20 V per full scale, the stored trim kept but not applied
+  REQUIRE(b.removeInputTrim("es8-uid", 1, error));
+  b.fakeStop();
+  b.detach(a);
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

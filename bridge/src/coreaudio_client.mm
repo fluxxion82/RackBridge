@@ -352,9 +352,9 @@ bool CoreAudioClient::Impl::planInputsLocked(const InputRequest& inputs, const s
     StreamUsage usage = streamUsageMask(reinterpret_cast<void*>(proc), uint32_t(streams), mask);
     return applyStreamUsage(device, kAudioObjectPropertyScopeInput, proc, usage);
   });
-  if (!setup.error.empty()) {
+  if (!setup.error.empty() || !setup.plan.skipped.empty()) {   // phase D fixes (T15-1): an input left out says why too
     std::lock_guard<std::mutex> l(errMutex);
-    inputError = setup.error;
+    inputError = !setup.error.empty() ? setup.error : setup.plan.skipped;
   }
   if (!setup.plan.on) return false;
   // The io cycle copies at most io.capacity frames per input (its frames are clamped to the scratch capacity).

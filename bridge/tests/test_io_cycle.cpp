@@ -496,3 +496,23 @@ TEST_CASE("io cycle (M7): up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on i
   REQUIRE(q.on);
   CHECK(q.mapped == (1u << 23));
 }
+
+TEST_CASE("phase D fixes (T15-1): one input the device cannot carry is left out; the others stay on") {
+  // Task 15's review: with 24 inputs one mis-set jack (an ES-6 or interface channel past the device) turned every input
+  // off. Now that input alone is skipped, its reason kept; the plan is refused only when no input can be mapped.
+  const InputPlan p = planInputs({8}, {true}, {{0, 99}});
+  REQUIRE(p.on);
+  CHECK(p.mapped == 0b1);
+  CHECK(p.loc[0]);
+  CHECK_FALSE(p.loc[1]);
+  CHECK(p.error.empty());
+  CHECK(p.skipped == "ES-8 in 2: device input 100 does not exist");
+  const InputPlan f = planInputs({8, 12}, {true, false}, {{0, 12, 1}});   // the second stream is not float32
+  REQUIRE(f.on);
+  CHECK(f.mapped == 0b101);
+  CHECK(f.skipped == "ES-8 in 2: input format is not float32");
+  const InputPlan none = planInputs({8}, {true}, {{99, 98}});   // nothing mappable: refused with the first reason
+  CHECK_FALSE(none.on);
+  CHECK(none.mapped == 0);
+  CHECK(none.error == "ES-8 in 1: device input 100 does not exist");
+}

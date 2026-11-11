@@ -798,7 +798,8 @@ enum class DirectReason : uint8_t
   BlockTooLarge, Offline, AcCoupled,
   Stalled,  // 19a-R3: render's hold bound passed (kDirectStalled; the editor shows it from render's bit, which directReason
             // does not see) until the hub's watchdog turns the device Lost
-  Waiting   // 19a-R1: no reference held and no real-time block asked for one: the device opens when the track plays
+  Waiting,  // 19a-R1: no reference held and no real-time block asked for one: the device opens when the track plays
+  Asking    // 19a-R2: Live's microphone access not determined: macOS's prompt is up, nothing captured yet
 };
 
 inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceState device, uint32_t deviceChannels,
@@ -818,6 +819,7 @@ inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceSta
     case S::Closed: return waiting ? DirectReason::Waiting : DirectReason::Opening;
     case S::Disabled: return DirectReason::Disabled;
     case S::Denied: return DirectReason::Denied;
+    case S::Asking: return DirectReason::Asking;
     case S::Missing: return DirectReason::Missing;
     case S::Lost: return DirectReason::Lost;
     case S::Refused: return DirectReason::Refused;
@@ -867,6 +869,7 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
     case DirectReason::AcCoupled: return "0 V: " + c.label + ": " + kAcCoupledReason;
     case DirectReason::Stalled: return "0 V: no input from " + c.deviceName;
     case DirectReason::Waiting: return "0 V: " + c.deviceName + " opens when Live plays this track";
+    case DirectReason::Asking: return "0 V: " + std::string(bridge::kMicrophoneAsking);
   }
   return {};
 }

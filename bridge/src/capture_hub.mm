@@ -67,9 +67,21 @@ const AudioObjectPropertyAddress kStreams{kAudioDevicePropertyStreams, kAudioObj
 const AudioObjectPropertyAddress kFormat{kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kHog{kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 
+// [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:] through the runtime's C API (19a-R2):
+// macOS shows its prompt, attributed to the host (Live); the hub reads the answer back with microphonePermission().
+// Called only by CaptureHub::askLocked: on main, after a real-time block asked for a direct port, never at load.
+void requestMicrophone() {
+  Class cls = objc_getClass("AVCaptureDevice");
+  if (cls == nullptr) return;
+  using Fn = void (*)(Class, SEL, CFStringRef, void (^)(BOOL));
+  reinterpret_cast<Fn>(objc_msgSend)(cls, sel_registerName("requestAccessForMediaType:completionHandler:"), CFSTR("soun"),
+                                     ^(BOOL) {});
+}
+
 class CoreAudioCaptureHal final : public CaptureHal {
 public:
   CapturePermission permission() override { return microphonePermission(); }
+  void requestPermission() override { requestMicrophone(); }
 
   CaptureDeviceFacts facts(const std::string& uid) override {
     CaptureDeviceFacts f;
@@ -341,17 +353,32 @@ void CaptureHub::service(std::chrono::steady_clock::time_point now) {
   if (devices_.empty()) return;   // every instance's OnIdle calls this: nothing to read while nobody captures
   // A grant can be withdrawn while a capture runs (a "Don't Allow" on the prompt a NotDetermined start raised, or a
   // revocation in System Settings), and macOS then delivers silence that the trim would turn into a voltage.
+  // A reset to not determined (tccutil) likewise: the capture closes and macOS is asked again (19a-R2). A grant opens
+  // every device waiting on the answer at once, not at its next retry.
   if (now - lastPermissionCheck_ >= kPermissionCheck) {
     lastPermissionCheck_ = now;
     const CapturePermission perm = hal_->permission();
-    if (perm == CapturePermission::Denied || perm == CapturePermission::Restricted)
-      for (auto& [uid, d] : devices_)
-        if (d->refs > 0 && d->state() == CaptureDeviceState::Running) {
-          d->ring->setLost();   // render plays 0 V from its next block, before the close below
-          closeLocked(*d);
-          d->setStatus(CaptureDeviceState::Denied, kMicrophoneDenied);
-          d->lastAttempt = now;
-        }
+    if (perm != CapturePermission::NotDetermined) permissionAsked_ = false;   // answered: a later reset asks again
+    const bool denied = perm == CapturePermission::Denied || perm == CapturePermission::Restricted;
+    const bool asking = perm == CapturePermission::NotDetermined;
+    for (auto& [uid, d] : devices_) {
+      if (d->refs == 0) continue;
+      const CaptureDeviceState s = d->state();
+      if (s == CaptureDeviceState::Running && (denied || asking)) {
+        d->ring->setLost();   // render plays 0 V from its next block, before the close below
+        closeLocked(*d);
+        d->setStatus(denied ? CaptureDeviceState::Denied : CaptureDeviceState::Asking,
+                     denied ? kMicrophoneDenied : kMicrophoneAsking);
+        d->lastAttempt = now;
+        if (asking) askLocked();
+      } else if (denied && s == CaptureDeviceState::Asking) {
+        d->setStatus(CaptureDeviceState::Denied, kMicrophoneDenied);   // "Don't Allow": say so now
+      } else if (perm == CapturePermission::Authorized &&
+                 (s == CaptureDeviceState::Asking || s == CaptureDeviceState::Denied)) {
+        closeLocked(*d);
+        openLocked(*d, now);
+      }
+    }
   }
   // The watchdog (19a-R3): a proc that stopped being called (another process's hog mode before its notification, a USB
   // stream that stops without a property change, HAL I/O stopped) leaves the ring Running and unmoved. Judged by the
@@ -374,7 +401,7 @@ void CaptureHub::service(std::chrono::steady_clock::time_point now) {
     if (d->refs == 0 || now - d->lastAttempt < kCaptureRetry) continue;
     const CaptureDeviceState s = d->state();
     if (s == CaptureDeviceState::Missing || s == CaptureDeviceState::Lost || s == CaptureDeviceState::Refused ||
-        s == CaptureDeviceState::Denied) {
+        s == CaptureDeviceState::Denied || s == CaptureDeviceState::Asking) {
       closeLocked(*d);
       openLocked(*d, now);
     }
@@ -426,7 +453,14 @@ void CaptureHub::openLocked(Device& d, std::chrono::steady_clock::time_point now
   const CapturePermission perm = hal_->permission();
   if (perm == CapturePermission::Denied || perm == CapturePermission::Restricted)
     return fail(CaptureDeviceState::Denied, kMicrophoneDenied);
-  // NotDetermined: the capture starts and macOS may show its own prompt, attributed to the host; no dialog of ours.
+  // 19a-R2: not determined, nothing starts (while macOS's prompt is up the HAL delivers zeros, which the trim would
+  // turn into its offset): macOS is asked once (its prompt, attributed to the host; no dialog of ours) and service()
+  // opens the device at its first check after the grant.
+  if (perm == CapturePermission::NotDetermined) {
+    askLocked();
+    return fail(CaptureDeviceState::Asking, kMicrophoneAsking);
+  }
+  permissionAsked_ = false;
   const CaptureDeviceFacts f = hal_->facts(d.uid);
   if (!f.found) return fail(CaptureDeviceState::Missing, "'" + d.name + "' is not connected");
   if (!f.error.empty()) return fail(CaptureDeviceState::Refused, "'" + d.name + "': " + f.error);
@@ -487,6 +521,12 @@ void CaptureHub::openLocked(Device& d, std::chrono::steady_clock::time_point now
   d.watchWritten = d.ring->written();   // the watchdog starts from here, in its start grace
   d.watchSince = now;
   d.delivered = false;
+}
+
+void CaptureHub::askLocked() {
+  if (permissionAsked_) return;   // one prompt at a time, however many devices and retries wait on it
+  permissionAsked_ = true;
+  hal_->requestPermission();
 }
 
 void CaptureHub::closeLocked(Device& d) {

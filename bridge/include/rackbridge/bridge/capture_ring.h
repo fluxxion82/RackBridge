@@ -42,11 +42,15 @@ enum class RingState : uint8_t { Closed, Running, Lost };
 // name it without CoreAudio. Closed: not opened yet (or no reference); Missing: no device with that UID; Lost: it
 // vanished, or its rate, inputs, format or buffer changed while running; Refused: it cannot be captured (hogged, not
 // float32, a buffer past kMaxCaptureCycle, the stream usage, the proc); Denied: Live's microphone access is denied or
-// restricted; Disabled: RACKBRIDGE_NO_DEVICE. Every state but Running and Disabled is retried every 2 s.
-enum class CaptureDeviceState : uint8_t { Closed, Running, Lost, Missing, Refused, Denied, Disabled };
-// The hub's error for Denied (its texts are otherwise built where the device's name is known).
+// restricted; Asking (19a-R2): not determined yet, macOS's prompt asked for and nothing started (the ring is never
+// Running: render plays literal 0 V); Disabled: RACKBRIDGE_NO_DEVICE. Every state but Running and Disabled is retried
+// every 2 s; Asking and Denied open at the first permission check after a grant.
+enum class CaptureDeviceState : uint8_t { Closed, Running, Lost, Missing, Refused, Denied, Disabled, Asking };
+// The hub's errors for Denied (with how to allow it) and Asking (its texts are otherwise built where the device's name
+// is known).
 inline constexpr const char* kMicrophoneDenied =
-    "microphone access for Live is denied or restricted (System Settings > Privacy & Security > Microphone)";
+    "microphone access for Live is denied or restricted: allow Live in System Settings > Privacy & Security > Microphone";
+inline constexpr const char* kMicrophoneAsking = "asking for microphone access for Live (answer macOS's prompt)";
 
 class CaptureRing {
 public:

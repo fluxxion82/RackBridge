@@ -50,7 +50,7 @@ struct FakeHal final : CaptureHal {
   std::mutex m;
   CapturePermission perm{CapturePermission::Authorized};
   CaptureDeviceFacts dev;
-  std::atomic<int> procs{0}, starts{0}, destroys{0}, subscribes{0}, unsubscribes{0};
+  std::atomic<int> procs{0}, starts{0}, destroys{0}, subscribes{0}, unsubscribes{0}, requests{0}, factReads{0};
   std::function<void(CaptureEvent)> sink, retained;
   std::function<void()> onSubscribe;   // runs inside subscribe(): a change while the listeners go in
   AudioDeviceIOProc proc{nullptr};
@@ -72,7 +72,10 @@ struct FakeHal final : CaptureHal {
     if (s) s(e);
   }
   CapturePermission permission() override { std::lock_guard<std::mutex> g(m); return perm; }
+  void requestPermission() override { ++requests; }   // macOS's prompt (for the host); the answer: permission()
+  void setPermission(CapturePermission p) { std::lock_guard<std::mutex> g(m); perm = p; }
   CaptureDeviceFacts facts(const std::string& uid) override {
+    ++factReads;
     std::lock_guard<std::mutex> g(m);
     return uid == "ES8-UID" ? dev : CaptureDeviceFacts{};
   }
@@ -253,15 +256,65 @@ TEST_CASE("capture hub: denied microphone access is a state of its own, with no 
   r.hub.acquire("ES8-UID", "ES-8");
   CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
   CHECK(r.hub.status("ES8-UID").error == kMicrophoneDenied);
+  CHECK(std::string(kMicrophoneDenied) ==
+        "microphone access for Live is denied or restricted: allow Live in System Settings > Privacy & Security > Microphone");
   CHECK(r.hal->procs == 0);
+  CHECK(r.hal->requests == 0);   // denied: nothing to ask, macOS would not show a prompt anyway
   r.hal->perm = CapturePermission::Restricted;
   r.hub.service(kLater);
   CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
-  r.hal->perm = CapturePermission::NotDetermined;   // macOS asks (for the host) when the proc starts; we show nothing
+  r.hal->perm = CapturePermission::NotDetermined;   // reset (tccutil): asked again, nothing started
   r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Asking);
+  CHECK(r.hal->requests == 1);
+  CHECK(r.hal->starts == 0);
+  r.hal->perm = CapturePermission::Authorized;
+  r.hub.service(kLater + std::chrono::hours(2));
   CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
   CHECK(r.hal->starts == 1);
   r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: not determined, it asks macOS once and starts nothing until authorized (19a-R2)") {
+  // While macOS's prompt is up the HAL would deliver zeros, which the trim turns into its offset: the capture is not
+  // started at all. The hub asks (requestAccessForMediaType:, macOS's prompt attributed to the host), the device reads
+  // Asking (its ring never Running: render plays literal 0 V), and service() opens it at the first check after the grant.
+  using std::chrono::milliseconds;
+  Rig r;
+  r.hal->perm = CapturePermission::NotDetermined;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  CaptureDeviceStatus s = r.hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Asking);
+  CHECK(s.error == kMicrophoneAsking);
+  CHECK(std::string(kMicrophoneAsking) == "asking for microphone access for Live (answer macOS's prompt)");
+  CHECK(r.hal->requests == 1);
+  CHECK(r.hal->procs == 0);
+  CHECK(r.hal->starts == 0);
+  CHECK(ring->state() != RingState::Running);
+  // The prompt stays up: still asking, asked once, whatever the ticks and retries (a second instance too).
+  CHECK(r.hub.acquire("ES8-UID", "ES-8") == ring);
+  for (int i = 1; i <= 10; ++i) r.hub.service(kLater + std::chrono::seconds(i));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Asking);
+  CHECK(r.hal->requests == 1);
+  CHECK(r.hal->procs == 0);
+  // "Allow": opened at the next check (within kPermissionCheck), not at the next 2 s retry.
+  r.hal->setPermission(CapturePermission::Authorized);
+  r.hub.service(kLater + std::chrono::seconds(11));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.hal->starts == 1);
+  CHECK(ring->state() == RingState::Running);
+  r.hub.release("ES8-UID");
+  r.hub.release("ES8-UID");
+  // "Don't Allow": Denied with how to allow it, at the next check.
+  Rig d;
+  d.hal->perm = CapturePermission::NotDetermined;
+  d.hub.acquire("ES8-UID", "ES-8");
+  d.hal->setPermission(CapturePermission::Denied);
+  d.hub.service(kLater);
+  CHECK(d.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+  CHECK(d.hub.status("ES8-UID").error == kMicrophoneDenied);
+  CHECK(d.hal->procs == 0);
+  d.hub.release("ES8-UID");
 }
 
 TEST_CASE("capture hub: a buffer that grows past 4096 while the listeners go in is caught by the same check") {
@@ -456,22 +509,24 @@ TEST_CASE("capture hub: another process taking hog mode while it runs turns it L
 }
 
 TEST_CASE("capture hub: a permission withdrawn after a start closes the capture as Denied; granted again, it reopens") {
-  for (const CapturePermission start : {CapturePermission::NotDetermined, CapturePermission::Authorized}) {
+  // Revoked in System Settings, restricted by a profile, or reset to not determined (tccutil): the running capture is
+  // gated and closed; reset, it is Asking (asked again), never left running on the zeros macOS then delivers.
+  for (const CapturePermission withdrawn :
+       {CapturePermission::Denied, CapturePermission::Restricted, CapturePermission::NotDetermined}) {
     Rig r;
-    r.hal->perm = start;
     const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
     REQUIRE(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
     const uint32_t g = ring->generation();
-    // NotDetermined -> the user answers "Don't Allow"; Authorized -> restricted by a profile.
-    { std::lock_guard<std::mutex> l(r.hal->m); r.hal->perm = start == CapturePermission::NotDetermined ? CapturePermission::Denied
-                                                                                                     : CapturePermission::Restricted; }
+    r.hal->setPermission(withdrawn);
     r.hub.service(kLater);
-    CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
-    CHECK(r.hub.status("ES8-UID").error == kMicrophoneDenied);
+    const bool reset = withdrawn == CapturePermission::NotDetermined;
+    CHECK(r.hub.status("ES8-UID").state == (reset ? CaptureDeviceState::Asking : CaptureDeviceState::Denied));
+    CHECK(r.hub.status("ES8-UID").error == (reset ? kMicrophoneAsking : kMicrophoneDenied));
+    CHECK(r.hal->requests == (reset ? 1 : 0));
     CHECK(ring->state() != RingState::Running);   // gated: render plays 0 V
     CHECK(r.hal->destroys == 1);
-    r.hub.service(kLater + std::chrono::seconds(3));   // still denied: retried, refused before any proc
-    CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+    r.hub.service(kLater + std::chrono::seconds(3));   // still withdrawn: retried, refused before any proc
+    CHECK(r.hub.status("ES8-UID").state == (reset ? CaptureDeviceState::Asking : CaptureDeviceState::Denied));
     CHECK(r.hal->procs == 1);
     { std::lock_guard<std::mutex> l(r.hal->m); r.hal->perm = CapturePermission::Authorized; }
     r.hub.service(kLater + std::chrono::seconds(6));

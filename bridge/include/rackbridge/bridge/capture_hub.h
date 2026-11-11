@@ -13,8 +13,10 @@
 // it (a new proc, new listeners, a new ring generation) or refuses it. A proc that stops being called while every
 // property still reads fine is caught by service()'s watchdog on the ring's write position (19a-R3: Lost, "no input
 // from 'ES-8'", after kCaptureStall without a write). Live's microphone authorization is read before every open and
-// again, at most once a second, from service() while a capture runs: denied or restricted closes it (Denied, 0 V)
-// until it is granted.
+// again, at most once a second, from service() while a device is held: denied or restricted closes it (Denied, 0 V)
+// until it is granted; not determined (19a-R2) asks macOS once (its prompt, attributed to the host) and starts nothing
+// (Asking, 0 V) until it is authorized. Since RackBridge Input acquires only after a real-time block asked (its
+// DirectDemand), none of this happens at load, in a scan or under auval.
 //
 // The HAL sits behind CaptureHal (capture_hub.mm's CoreAudio one; tests a fake), so the lifecycle, the listeners'
 // late notifications and the permission are tested without a device.
@@ -101,8 +103,11 @@ struct CaptureDeviceFacts {
 class CaptureHal {
 public:
   virtual ~CaptureHal() = default;
-  // Live's microphone authorization (the process's; no dialog is shown by asking).
+  // Live's microphone authorization (the process's; no dialog is shown by reading it).
   virtual CapturePermission permission() = 0;
+  // Not determined: asks for it (requestAccessForMediaType:; macOS shows its prompt, attributed to the host). Returns at
+  // once; the answer is read back through permission().
+  virtual void requestPermission() = 0;
   virtual CaptureDeviceFacts facts(const std::string& uid) = 0;
   // The input-only proc: created with every input stream on and every output stream off, read back. "" or why not
   // (nothing left behind).
@@ -149,7 +154,8 @@ public:
   void release(const std::string& uid);
   // Main, from OnIdle (any number of instances call it): at most every kPermissionCheck, Live's microphone authorization
   // is read and, when denied or restricted, every running capture is gated (its ring Lost: 0 V at once), closed and
-  // marked Denied; a running device whose ring has not moved for kCaptureStall (kCaptureStartGrace before its first
+  // marked Denied (not determined: Asking, asked again); once authorized, every Asking or Denied device opens at once;
+  // a running device whose ring has not moved for kCaptureStall (kCaptureStartGrace before its first
   // write) turns Lost, "no input from '<name>'"; then every device with a reference that is Missing, Lost, Refused or
   // Denied is closed and opened again once kCaptureRetry passed since its last attempt (a new generation: readers
   // re-prime).
@@ -162,6 +168,7 @@ private:
   struct Device;          // capture_hub.mm: the ring, the proc, the layout, the subscription, the status
   struct ListenerGuard;   // capture_hub.mm: the Device a sink may reach, under its own mutex
   void openLocked(Device& d, std::chrono::steady_clock::time_point now);   // under lifecycle_
+  void askLocked();   // under lifecycle_: requestPermission() once while not determined (permissionAsked_)
   void closeLocked(Device& d);
   // The open's facts against `f` (the notification and the post-subscription paths alike): Lost with the reason when
   // one no longer holds, else the buffer size and latency updated. Under the device's guard mutex.
@@ -173,6 +180,7 @@ private:
   mutable std::mutex lifecycle_;   // acquire, release, service, status, the destructor: devices_, every proc and subscription
   std::map<std::string, std::unique_ptr<Device>> devices_;
   std::chrono::steady_clock::time_point lastPermissionCheck_{};   // under lifecycle_
+  bool permissionAsked_{false};   // under lifecycle_: requestPermission() made; cleared once the answer is read
 };
 
 }  // namespace rackbridge::bridge

@@ -764,7 +764,12 @@ TEST_CASE("M7: direct capture: why a direct port plays 0 V, in order, and the ed
   CHECK(directReasonText(DirectReason::Disabled, in1, "", 0, 0, 0) == "0 V: direct capture is off (RACKBRIDGE_NO_DEVICE)");
   CHECK(directReasonText(DirectReason::Missing, in1, "'ES-8' is not connected", 0, 0, 0) == "0 V: 'ES-8' is not connected (retrying)");
   CHECK(directReasonText(DirectReason::Denied, in1, std::string(rackbridge::bridge::kMicrophoneDenied), 0, 0, 0) ==
-        "0 V: microphone access for Live is denied or restricted (System Settings > Privacy & Security > Microphone) (retrying)");
+        "0 V: microphone access for Live is denied or restricted: allow Live in System Settings > Privacy & Security > "
+        "Microphone (retrying)");
+  // 19a-R2: while macOS's prompt is up.
+  CHECK(directReason(in1, S::Asking, 0, 0.0, 48000.0, 256, false) == DirectReason::Asking);
+  CHECK(directReasonText(DirectReason::Asking, in1, std::string(rackbridge::bridge::kMicrophoneAsking), 0, 0, 0) ==
+        "0 V: asking for microphone access for Live (answer macOS's prompt)");
   CHECK(directReasonText(DirectReason::RateDiffers, in1, "", 12, 96000.0, 48000.0) ==
         "0 V: ES-8 runs at 96000 Hz, Live at 48000 Hz (no resampling)");
   CHECK(directReasonText(DirectReason::BlockTooLarge, in1, "", 12, 48000.0, 48000.0, 8192) ==
@@ -976,6 +981,7 @@ struct CountingHal final : CaptureHal {
   int calls() const { return permissions + requests + factReads + procs + starts + destroys + subscribes; }
   void setPermission(CapturePermission p) { std::lock_guard<std::mutex> g(m); perm = p; }
   CapturePermission permission() override { ++permissions; std::lock_guard<std::mutex> g(m); return perm; }
+  void requestPermission() override { ++requests; }
   CaptureDeviceFacts facts(const std::string& uid) override {
     ++factReads;
     CaptureDeviceFacts f;
@@ -1117,6 +1123,50 @@ TEST_CASE("M7: direct capture: construction, state loads, idle ticks and a rende
   CHECK(hal->starts == 2);
   hub.release(held.uid);
 }
+TEST_CASE("M7: direct capture: while Live's microphone access is being asked for, literal 0 V, never the trim's offset (19a-R2)")
+{
+  using std::chrono::milliseconds;
+  auto* hal = new CountingHal;
+  hal->setPermission(CapturePermission::NotDetermined);
+  CaptureHub hub{std::unique_ptr<CaptureHal>(hal)};
+  const Studio s = directStudio();
+  const StudioTable t(s);
+  const SourceChoice c = sourceOf(s, t, "es8.in1", kPresent);
+  DirectHeld<rackbridge::bridge::CaptureRing> held;
+  // A real-time block asked; main acquires: the hub asks macOS once and starts no capture.
+  reconcileDirect(held, c, true, true, [&](const std::string& uid) { return hub.acquire(uid, c.deviceName); });
+  REQUIRE(held.ring != nullptr);
+  CHECK(hub.status("ES8-UID").state == rackbridge::bridge::CaptureDeviceState::Asking);
+  CHECK(hal->requests == 1);
+  CHECK(hal->procs == 0);
+  CHECK(hal->starts == 0);
+  // Render meanwhile: the held ring is published, never Running: every output literal 0.0 (not (10 x 0 + 0.5) / 10).
+  rackbridge::bridge::CaptureReader reader;
+  std::vector<double> scratch(rackbridge::bridge::kMaxReadBlock);
+  std::array<double, 128> l{};
+  double* outs[1] = {l.data()};
+  BlockFacts f;
+  double last = 7.0;
+  for (int i = 0; i < 50; ++i) {
+    l.fill(9.0);
+    // Refused (a ring never opened reads no stream; one gated by the hub reads not Running): no sample reaches the trim.
+    CHECK(directBlock(reader, held.ring, 0, 10.0, 0.5, 48000.0, 128, false, scratch.data(), outs, 1, 128, f, last) != 0);
+    CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
+  }
+  CHECK(last == 0.0);
+  CHECK(f.frames == 0);
+  const rackbridge::bridge::CaptureDeviceStatus st = hub.status("ES8-UID");
+  CHECK(directReasonText(directReason(c, st.state, st.channels, st.rate, 48000.0, 128, false), c, st.error, 0, 0, 0) ==
+        "0 V: asking for microphone access for Live (answer macOS's prompt)");
+  // Allowed: the capture starts at the hub's next check, and only then.
+  hal->setPermission(CapturePermission::Authorized);
+  hub.service(std::chrono::steady_clock::now() + milliseconds(1500));
+  CHECK(hub.status("ES8-UID").state == rackbridge::bridge::CaptureDeviceState::Running);
+  CHECK(hal->starts == 1);
+  CHECK(held.ring->state() == rackbridge::bridge::RingState::Running);
+  hub.release(held.uid);
+}
+
 // ---- M7 Task 19a (design §9.3): the capture ring and the drift controller ----
 namespace {
 using rackbridge::bridge::CaptureReader;

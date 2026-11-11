@@ -119,7 +119,7 @@ TEST_CASE("block assembler: the first block after a suspension pushes a Silence 
   BlockAssembler::Input lift = input(id, r.run());
   lift.lifted = true;
   const BlockAssembler::Result res = a.process(lift, settings, midi, r.io->renderRing(id));
-  CHECK(res.pushed == 1);                          // the Silence only: the producers remember nothing
+  CHECK(res.pushed == 2);                          // the Silence, then (phase D fixes D) the configured gate stated low
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);              // the gate went low with it
   CHECK(a.activeVoices() == 0);
@@ -207,7 +207,7 @@ TEST_CASE("block assembler: the notes of a block a refused Silence discarded are
   REQUIRE(midi.push(MidiEvent{0, 0x90, 64, 100}));                    // pressed and held during the refused block
   BlockAssembler::Result res = a.process(lift, settings, midi, ring);
   CHECK(res.pushed == 0);
-  CHECK(res.failed == 3);                                             // the Silence, 64's pitch and gate
+  CHECK(res.failed == 4);                                             // the Silence, the configured gate low (D), 64's pitch and gate
   res = a.process(input(id, r.run()), settings, midi, ring);          // the Silence lands
   Command first; REQUIRE(ring.peek(first));
   CHECK(first.type == CommandType::Silence);
@@ -236,7 +236,7 @@ TEST_CASE("block assembler: a note in the lift's block goes behind the Silence a
   const BlockAssembler::Result res = a.process(lift, settings, midi, r.io->renderRing(id));
   Command first; REQUIRE(r.io->renderRing(id).peek(first));
   CHECK(first.type == CommandType::Silence);
-  CHECK(res.pushed == 3);                                             // the Silence, then pitch and gate
+  CHECK(res.pushed == 4);                                             // the Silence, the configured gate low (D), then pitch and gate
   CHECK(res.failed == 0);
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.5f);                                // a Silence behind the gate would have lowered it
@@ -747,62 +747,6 @@ TEST_CASE("phase D fixes (T13-1): sixteen held instances at the largest admitted
   CHECK(n.drained == uint64_t(200) * 2 * 16 * kHeldCommandsPerBlock);
 }
 
-TEST_CASE("phase D fixes B (Codex fixD #2): after 170.7 ms without timestamps, sixteen instances' waiting commands never overflow the pending list") {
-  // Codex's capacity case: 16 instances, Live 256 at 48 kHz in two blocks per cycle, 20 commands per block, a 512-frame
-  // destination: 16 cycles (170.7 ms) without timestamps leave 1280 commands in each ring (below its 2047) and 20480 in
-  // all, more than the shared pending list's 16384. Before: 4096 dropped at the recovery, no Silence owed. Now the drain
-  // takes from a ring only what the list can hold this cycle: the rest waits in order; nothing is dropped.
-  DeviceLatency dev, liveLat;
-  dev.rate = 48000.0;
-  dev.bufferFrames = 512;
-  dev.streams = {StreamLatency{1, 8, 0}};
-  liveLat.rate = 48000.0;
-  liveLat.bufferFrames = 256;
-  liveLat.streams = {StreamLatency{1, 8, 0}};
-  const int64_t cd = commonDelayNanos(liveLat, 1, {ForeignEngine{dev, 1}});
-  const int64_t delta = alignmentDelta(0, 0, cd, 0.0, 50.0);
-  Rig r;
-  std::array<uint32_t, 16> ids{};
-  for (uint32_t& id : ids) { id = r.io->allocate(); REQUIRE(id != 0); }
-  const uint64_t liveCycleNanos = kCycleNanos / 2;
-  const uint64_t base = r.nanos;
-  int failed = 0;
-  uint64_t pushed = 0;
-  for (int d = 0; d < 120; ++d) {
-    for (int half = 0; half < 2; ++half) {
-      const int64_t k = 2 * d + half;
-      LiveCycle live;
-      live.generation = 3;
-      live.frames = 256;
-      live.rate = 48000.0;
-      live.startNanos = base + uint64_t(k) * liveCycleNanos;
-      live.outputSample = 1000 + k * 256;
-      live.outputHostNanos = live.startNanos + liveCycleNanos;
-      for (int blk = 0; blk < 2; ++blk)
-        for (uint32_t id : ids)
-          for (int i = 0; i < 20; ++i) {
-            Command c;
-            c.type = CommandType::SetCv;
-            c.instanceId = id;
-            c.generation = kGen;
-            c.port = out(1 + i % 8);
-            c.value = 0.01f * float(i % 8);
-            c.hostNanos = live.startNanos + 100'000;
-            c.cycleOffset = i * 6;
-            stampAtHost(c, live, live.outputSample + 128 * blk, delta);
-            if (r.io->renderRing(id).push(c)) ++pushed; else ++failed;
-          }
-    }
-    r.run(!(d >= 40 && d < 56));   // cycles 40-55 without timestamps: 170.7 ms
-  }
-  for (int d = 0; d < 20; ++d) r.run();   // the rest drains
-  CHECK(failed == 0);
-  const IoCore::Counters n = r.io->counters();
-  CHECK(n.dropped == 0);
-  CHECK(n.unanchored == 0);
-  CHECK(n.drained == pushed);
-}
-
 TEST_CASE("phase D fixes C (Codex fixD2 #1): a gate taken over from a CV level whose low the full ring refused is low after the recovery") {
   // The instance drives out 2 as a CV at 5 V; new settings make out 2 a voice gate. The resync's one gate-low cannot
   // enter the full ring (the producer has recorded the new settings all the same); the recovery's Silence holds CV
@@ -858,4 +802,31 @@ TEST_CASE("phase D fixes C (audit): the CV producer re-sends a settings change's
   r.run();
   r.run();
   CHECK(r.at(4, kFrames - 1) == doctest::Approx(0.25f));       // out 5 at 2.5 V
+}
+
+TEST_CASE("phase D fixes D: a cut the io thread reports owes a Silence first and a resync that states every configured gate low") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  BlockAssembler::Input in = input(id, r.run());
+  a.process(in, settings, midi, r.io->renderRing(id));
+  r.run();
+  REQUIRE(a.activeVoices() == 1);
+  BlockAssembler::Input next = input(id, r.run());
+  next.cuts = 1;                                     // IoCore::cuts moved: the io thread cut the instance
+  const BlockAssembler::Result res = a.process(next, settings, midi, r.io->renderRing(id));
+  Command first;
+  REQUIRE(r.io->renderRing(id).peek(first));
+  CHECK(first.type == CommandType::Silence);
+  CHECK(res.pushed == 2);                            // the Silence, voice 1's gate stated low
+  CHECK(a.activeVoices() == 0);                      // the cut note is forgotten
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);
+  next = input(id, r.run());
+  next.cuts = 1;                                     // the same count: nothing owed any more
+  CHECK(a.process(next, settings, midi, r.io->renderRing(id)).pushed == 0);
 }

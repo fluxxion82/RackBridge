@@ -168,6 +168,7 @@ public:
   // M7 Task 12a: a timeline hold's acknowledgement (IoCore::requestSuspendAck / suspendAck); render thread.
   void requestSuspendAck(uint32_t id, uint32_t seq) { io_.requestSuspendAck(id, seq); }
   void suspendTimeline(uint32_t id, uint32_t seq) { io_.suspendTimeline(id, seq); }   // M7 Task 12c: IoCore::suspendTimeline
+  uint32_t cutsOf(uint32_t id) const { return io_.cuts(id); }   // phase D fixes D: IoCore::cuts (render thread, each block)
   uint32_t suspendAck(uint32_t id) const { return io_.suspendAck(id); }
   // Main thread (M3): a calibration run's abort calls invalidateCalibrationLevels(id) first, before it joins the
   // worker; every calibration level of the instance still on its control ring is then dropped at the io thread's

@@ -38,13 +38,20 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   midiEpoch_ = epoch;
   Result res;
   if (in.lifted) silencePending_ = true;
+  if (in.cuts != cutsSeen_) {   // phase D fixes D: the io thread cut this instance: a Silence and a restating resync
+    cutsSeen_ = in.cuts;
+    silencePending_ = true;
+    resyncOwed_ = true;
+  }
   // The producers re-state everything behind the Silence: the gate-offs are redundant after it, the CV re-sends replace
   // the pending SetCv deadlines it dropped, and the allocator forgets notes the device never heard.
   // M7 Task 12b: dropped MIDI (a new epoch) resyncs the producers too (the voices' gates lowered, the notes forgotten: a
   // note-off was lost), on a normal block as on a held one. M7 Task 12d: a gap in the instance's blocks does not: it ends a
   // timeline hold's following only (follow() and the lift's forget below), so a pause outside a hold keeps the notes.
   const bool resync = in.resetPending || in.lifted || resyncOwed_ || dropped;
-  const bool restate = resyncOwed_;   // phase D fixes C: a recovery after a refused push (its Silence pushed below)
+  // Phase D fixes C, D (the discard invariant, renderer.h): every resync (a lift, a recovery after a refused push or a cut,
+  // dropped MIDI, a host reset) states every configured gate's value again, idle ones low.
+  const bool restate = resync;
   const bool resound = in.resound && in.lifted;   // M7 Task 12b: the lift ending a hold: one emission path (voice_producer.h)
   const bool forgetHeld = in.resetPending || in.gap || dropped || resyncOwed_;   // its notes from before it forgotten
   bool silenceRefused = false;

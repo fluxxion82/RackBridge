@@ -343,7 +343,7 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.refused = rs.refused;
   c.fenced = rs.fenced;
   c.unanchored = unanchored_.load(std::memory_order_relaxed);
-  c.backpressure = backpressure_.load(std::memory_order_relaxed);
+  c.cuts = cuts_.load(std::memory_order_relaxed);
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
   c.zombies = zombies_.load(std::memory_order_relaxed);
@@ -437,7 +437,7 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.reset();
   renderer_.resetStats();   // the statistics count since this start
   unanchored_.store(0, std::memory_order_relaxed);
-  backpressure_.store(0, std::memory_order_relaxed);
+  cuts_.store(0, std::memory_order_relaxed);
   rejected_.store(0, std::memory_order_relaxed);
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
@@ -455,7 +455,7 @@ void IoCore::prepare(const StartParams& p) {
   timeline_.reset();   // M7 v9: a start is a new timeline (the counters are kept)
   timelineReady_.store(false, std::memory_order_release);
   haveLastValid_ = false;
-  unanchoredFrames_ = 0;
+  lines_ = timeline_.lines();
   restartRequested_.store(false, std::memory_order_release);
   for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
     s.render.clear();
@@ -484,7 +484,6 @@ void IoCore::reclaim() {
   renderer_.reset();
   anchor_.reset();
   haveLastValid_ = false;
-  unanchoredFrames_ = 0;
   restartRequested_.store(false, std::memory_order_release);   // the stop satisfies it: the next start is a new timeline
   silencePresentedNanos_.store(0, std::memory_order_relaxed);
   renderOrder_.store(uint8_t(RenderOrder::Unknown), std::memory_order_relaxed);
@@ -625,21 +624,18 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     timelineReady_.store(tl.ready, std::memory_order_release);
     anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames, tl.hostNanos, rate,
                                tl.rateScalar});
-    unanchoredFrames_ = 0;
   } else {
     anchor_.reset();
     // Phase D fixes (Codex gate D1 #1): the device's samples go on; the filtered line advances by the cycle's frames, so
     // the next valid cycle is not re-anchored onto a late stamp from this gap alone.
     timeline_.gap(uint32_t(cycle.frames > 0 ? cycle.frames : 0));
-    if (cycle.frames > 0) unanchoredFrames_ += cycle.frames;
   }
-  // Phase D fixes (G2): in a cycle without timestamps a DueHost command waits in its ring, in order, up to the bound;
-  // past it the cycle cuts (kUnanchoredWaitSeconds, io_core.h).
-  bool waitUnanchored = false;
-  if (!cycle.timestampValid) {
-    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
-    waitUnanchored = double(unanchoredFrames_) <= kUnanchoredWaitSeconds * (rate > 0.0 ? rate : 48000.0);
-  }
+  // Phase D fixes D, cut on anomaly (io_core.h): a cycle without a valid anchor converts no DueHost command; a cycle whose
+  // filtered line restarted (any re-anchor, a new start) cuts every instance with DueHost commands converted on the old
+  // line still pending (they cannot be mixed with conversions on the new one).
+  const bool unanchoredCycle = !cycle.timestampValid;
+  const bool lineRestarted = cycle.timestampValid && timeline_.lines() != lines_;
+  lines_ = timeline_.lines();
 
   // 2. Drain every slot.
   const Epoch ep = rewound ? Epoch{0, 0} : epoch();
@@ -713,22 +709,10 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.applyNow(c);
     }
     drained += n;
-    bool cut = false;   // phase D fixes (G2): a DueHost command that could not be converted was dropped: cut below
-    for (n = 0; n < kRenderDrainPerCycle; ++n) {
-      // Phase D fixes B (Codex fixD #1): only the command inspected here is ever taken (this thread is the ring's one
-      // consumer, so pop() returns that same element); an empty inspection ends the drain, whatever is pushed after it.
-      const bool inspected = slot.render.peek(c);
-      if (drainProbe_) RB_NONBLOCKING_UNSAFE(drainProbe_(drainProbeCtx_));   // tests only (null otherwise): the race point
-      if (!inspected) break;
-      const bool dueHost = c.instanceId == id && ep.generation != 0 && c.generation == ep.generation && c.hostNanos != 0 &&
-                           c.timeBase == TimeBase::DueHost;
-      // Phase D fixes (G2): an unconverted DueHost command of this epoch stops the drain: it and everything behind it
-      // wait for the next valid cycle, in ring order.
-      if (dueHost && waitUnanchored) break;
-      // Phase D fixes B (Codex fixD #2): backpressure. One the shared pending list cannot take this cycle waits in its
-      // ring, in order (it drains as the list empties), instead of being dropped by queueCommand.
-      if (dueHost && cycle.timestampValid && renderer_.pendingFull()) { backpressure_.fetch_add(1, std::memory_order_relaxed); break; }
-      { Command taken; slot.render.pop(taken); }   // the inspected command
+    // Phase D fixes D: an anomaly for this instance (its DueHost commands drained here or pending predate it): cut below.
+    const bool anomaly = unanchoredCycle || (lineRestarted && renderer_.hasPendingDueHost(id));
+    bool cut = false;   // a DueHost command of this instance was discarded
+    for (n = 0; n < kRenderDrainPerCycle && slot.render.pop(c); ++n) {
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
@@ -753,18 +737,15 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       if (c.hostNanos != 0 && c.timeBase == TimeBase::DueHost) {
         // M7 phase D (design §8.3): a foreign engine's command carries its due host time; this device's own newest
         // cycle converts it (its own clock, its own thread). Late ones apply at the buffer's first frame, as ever.
-        const std::optional<int64_t> s = anchor_.sampleAtHost(c.hostNanos);
-        if (!s) {
-          // Phase D fixes B: dropped only past the wait bound (or for a host time the device line cannot place): counted,
-          // and the instance cut below; a gate command's port goes low now (Codex fixD #3: it may be a CV level still).
+        // Phase D fixes D: cut, never kept, when it cannot be converted consistently: in an anomaly cycle (it predates the
+        // anomaly), when the device line cannot place it, or when the pending list cannot take it. Counted in unanchored;
+        // a gate command's port goes low now (it may hold a CV level still: the discard invariant, renderer.h).
+        const std::optional<int64_t> s = anomaly ? std::nullopt : anchor_.sampleAtHost(c.hostNanos);
+        if (!s || renderer_.pendingFull()) {
           unanchored_.fetch_add(1, std::memory_order_relaxed);
           cut = true;
-          if (c.type == CommandType::SetGate) {
-            c.value = 0.f;
-            c.flags = 0;
-            c.dueSample = cycle.outputSample;
-            renderer_.applyNow(c);
-          }
+          c.dueSample = cycle.outputSample;
+          renderer_.lowerDiscardedGate(c);
           continue;
         }
         due = *s;
@@ -780,7 +761,13 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
-    if (cut) renderer_.cutInstance(id);   // phase D fixes (G2, B): nothing it held can rise after the cut; its gates low
+    // Phase D fixes D: an instance with DueHost commands drained or pending across an anomaly is cut: nothing converted
+    // before it survives, its gates go low, and its producers learn of it (cuts(): a Silence and a restating resync).
+    if (cut || (lineRestarted && anomaly) || (unanchoredCycle && renderer_.hasPendingDueHost(id))) {
+      renderer_.cutInstance(id);
+      slot.cuts.fetch_add(1, std::memory_order_release);
+      cuts_.fetch_add(1, std::memory_order_relaxed);
+    }
     // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current as of
     // this drain. A later slot's SetLease drained in this same cycle can still zero this slot's clock entry
     // revision, so the published clockRevision can lag by one cycle (harmless: main re-polls).

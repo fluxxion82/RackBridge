@@ -277,11 +277,16 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
 void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   if (RouteEntry* re = routeEntryOf(id)) re->manual = 0;   // M6: the Trigger buttons go with the gates
+  const ClockEntry* e = entryOf(id);
+  // Phase D fixes D (the discard invariant, renderer.h): a gate command it drops still names a port the instance drives
+  // as a gate; that port goes low as a gate now (through the leases: a port no longer its own is left alone), even while
+  // it still holds a CV level (a CV output its settings turned into a gate, whose low is the command being dropped).
+  for (int i = 0; i < nPending_; ++i)
+    if (pending_[i].instanceId == id && pending_[i].type == CommandType::SetGate) lowerDiscardedGate(pending_[i]);
   int keep = 0;
   for (int i = 0; i < nPending_; ++i)
     if (!(pending_[i].instanceId == id && isDeadline(pending_[i].type))) pending_[keep++] = pending_[i];
-  nPending_ = keep;
-  const ClockEntry* e = entryOf(id);   // the gates its clock loop drives are the loop's: a stop Transport (which the io thread
+  nPending_ = keep;   // the gates its clock loop drives are the loop's: a stop Transport (which the io thread
                                        // applies before silenceInstance for a suspended slot) lowers them through the clock; a
                                        // Silence alone leaves a running clock's run line high (lowered here, the loop's cached
                                        // outputs would still say "high" and the line would stay low until the next stop)
@@ -296,16 +301,25 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   }
 }
 
+void Renderer::lowerDiscardedGate(const Command& c) noexcept RB_NONBLOCKING {
+  if (c.type != CommandType::SetGate || c.instanceId == 0) return;
+  if (const ClockEntry* e = entryOf(c.instanceId); e && drivenBy(*e, c.port)) return;   // its clock's line, not a gate of its own
+  Command low = c;
+  low.value = 0.f;
+  low.flags = 0;
+  apply(low, low.dueSample);   // fenced like any gate command of its revision
+}
+
 void Renderer::cutInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
-  for (int i = 0; i < nPending_; ++i) {
-    if (pending_[i].instanceId != id || pending_[i].type != CommandType::SetGate) continue;
-    Command low = pending_[i];
-    low.value = 0.f;
-    low.flags = 0;
-    apply(low, low.dueSample);   // fenced like any gate command of its revision
-  }
-  silenceInstance(id);
+  dropTransports(id);    // the clock runs on from its last applied anchor (a timeline hold's rule, Task 12c)
+  silenceInstance(id);   // every pending deadline dropped, the ports its gate commands name low, its gates low
+}
+
+bool Renderer::hasPendingDueHost(uint32_t id) const noexcept RB_NONBLOCKING {
+  for (int i = 0; i < nPending_; ++i)
+    if (pending_[i].instanceId == id && pending_[i].timeBase == TimeBase::DueHost) return true;
+  return false;
 }
 
 void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {

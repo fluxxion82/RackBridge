@@ -19,6 +19,7 @@ void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
 }
 
 void TimelineFilter::anchor(const TimelineInput& in) noexcept RB_NONBLOCKING {
+  ++lines_;   // phase D fixes D: a new line (start or re-anchor)
   sample_ = in.sample;
   hostBase_ = in.hostNanos;
   frac_ = 0.0;

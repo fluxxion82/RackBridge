@@ -3,7 +3,6 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
-#include "io_core_test_access.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1326,11 +1325,12 @@ TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(
   CHECK(r.io->timelineReadyFlag().load());
 }
 
-TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period does not reorder a gate pair") {
+TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period keeps the line: no re-anchor, conversions on it") {
   // Codex's sequence: 48 kHz / 256-frame cycles, after warm-up a +2 ms late anchor period of 32 cycles whose 11th cycle
-  // has no valid timestamps. A gate-on due at N + 80 is converted before the gap; its gate-off, due at N + 128, after it.
-  // Before the fix the filter re-anchored on the late stamp after the gap: the off converted 96 frames early (N + 32),
-  // landed before the on, and the gate stayed high.
+  // has no valid timestamps. Before the fix the filter re-anchored on the late stamp after the gap: a gate-on due at N + 80
+  // converted after it and its gate-off due at N + 128 landed 96 frames early. Now the line runs on through the gap:
+  // conversions after it are on the line (within 3 frames), the filter never re-anchors, and nothing is cut (nothing of
+  // the instance was pending at the gap; phase D fixes D: a command pending across it would be cut).
   Rig r;
   const uint32_t id = r.io->allocate();
   constexpr int kF = 256;
@@ -1341,36 +1341,31 @@ TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a
   const auto hostOf = [&](int64_t sample) {
     return ref.outputHostNanos + uint64_t(std::llround(double(sample - ref.outputSample) * double(cycleNanos) / kF));
   };
-  const int64_t n = ref.outputSample + 13 * kF;   // the first sample of the cycle after the gap's next one
+  const int64_t n = ref.outputSample + 14 * kF;
   for (int k = 1; k <= 31; ++k) {
     CycleInfo c = r.next(k != 10, kF);
     c.outputHostNanos += 2'000'000;                // late (synthesised for the gap)
-    if (k == 9) {
-      Command on = cmd(id, CommandType::SetGate);
-      on.port = out(2);
-      on.value = 1.f;
-      on.timeBase = TimeBase::DueHost;
-      on.hostNanos = hostOf(n + 80);
-      REQUIRE(r.io->renderRing(id).push(on));
-    }
-    if (k == 11) {
-      Command off = cmd(id, CommandType::SetGate);
-      off.port = out(2);
-      off.value = 0.f;
-      off.timeBase = TimeBase::DueHost;
-      off.hostNanos = hostOf(n + 128);
-      REQUIRE(r.io->renderRing(id).push(off));
-    }
+    const auto gate = [&](float v, int64_t at) {
+      Command g = cmd(id, CommandType::SetGate);
+      g.port = out(2);
+      g.value = v;
+      g.timeBase = TimeBase::DueHost;
+      g.hostNanos = hostOf(at);
+      REQUIRE(r.io->renderRing(id).push(g));
+    };
+    if (k == 11) gate(1.f, n + 80);
+    if (k == 12) gate(0.f, n + 128);
     r.io->render(c, r.ptrs.data(), kChans);
     if (c.outputSample == n) {
-      CHECK(r.at(1, 70) == 0.f);
-      CHECK(r.at(1, 90) == 0.5f);    // on near N + 80 (the line within 3 frames)
-      CHECK(r.at(1, 120) == 0.5f);
-      CHECK(r.at(1, 140) == 0.f);    // off near N + 128, after the on
+      CHECK(r.at(1, 76) == 0.f);
+      CHECK(r.at(1, 84) == 0.5f);    // on at N + 80 (the line within 3 frames)
+      CHECK(r.at(1, 124) == 0.5f);
+      CHECK(r.at(1, 132) == 0.f);    // off at N + 128
     }
   }
   CHECK(r.at(1, kF - 1) == 0.f);
   CHECK(r.io->counters().timelineReanchors == 0);
+  CHECK(r.io->counters().cuts == 0);
   CHECK(r.io->counters().unanchored == 0);
 }
 
@@ -1398,144 +1393,137 @@ struct DueRig : Rig {
 };
 }  // namespace
 
-TEST_CASE("phase D fixes (G2, T12-2): a DueHost gate-off drained in a cycle without timestamps waits for the next valid one") {
-  DueRig r;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 100)));
-  r.run();
-  REQUIRE(r.at(1, kFrames - 1) == 0.5f);                       // sounding
-  const int64_t offAt = r.sample + 200;                        // inside the cycle with synthesised stamps
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, offAt)));
-  r.run(false);                                                // unanchored: kept, in order (before: dropped, stuck high)
-  CHECK(r.io->counters().unanchored == 0);
-  r.run();                                                     // converted: late, at the buffer's first frame
-  CHECK(r.at(1, 0) == 0.f);
-  CHECK(r.at(1, kFrames - 1) == 0.f);
-  CHECK(r.io->counters().unanchored == 0);
-  CHECK(r.io->counters().late == 1);
-}
 
-TEST_CASE("phase D fixes (G2, Codex v9.7 #2): a gate-off kept through an unanchored cycle never overtakes a pending gate-on") {
-  // A valid cycle queues an on due two buffers out; the next cycle has synthesised stamps and drains the matching off.
-  // Applied at once (the withdrawn frame-0 fix) the off would precede the on and leave the gate high; kept, it converts
-  // after the on.
-  DueRig r;
-  const int64_t onAt = r.sample + 2 * kFrames + 48;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, onAt)));
-  r.run();                                                     // the on, pending
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, onAt + 100)));
-  r.run(false);
-  r.run();                                                     // the off converted, pending after the on
-  CHECK(r.at(1, 47) == 0.f);
-  CHECK(r.at(1, 48) == 0.5f);
-  CHECK(r.at(1, 147) == 0.5f);
-  CHECK(r.at(1, 148) == 0.f);
-  r.run();
-  CHECK(r.allZero(1));
-  CHECK(r.io->counters().unanchored == 0);
-  CHECK(r.io->counters().late == 0);
-}
-
-TEST_CASE("phase D fixes (G2): several unanchored cycles keep the commands and everything behind them in ring order") {
-  DueRig r;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
-  r.run();
-  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
-  const int64_t s = r.sample;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, s + 10)));
-  REQUIRE(r.io->renderRing(r.id).push(cmd(r.id, CommandType::Silence)));   // behind the off: applied after it, not before
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, s + 4 * kFrames + 64)));   // in the cycle after the valid one
-  for (int k = 0; k < 3; ++k) {
-    r.run(false);
-    CHECK(r.at(1, kFrames - 1) == 0.5f);                       // nothing of it applied yet: the gate as it was
-  }
-  r.run();                                                     // the off (late), the Silence, then the on still due
-  CHECK(r.at(1, 0) == 0.f);
-  CHECK(r.allZero(1));
-  r.run();
-  CHECK(r.at(1, 63) == 0.f);
-  CHECK(r.at(1, 64) == 0.5f);                                  // the later on lands where it is due
-  CHECK(r.io->counters().unanchored == 0);
-}
-
-TEST_CASE("phase D fixes (G2): past the bound of unanchored cycles the kept commands are cut: gates low, counted") {
-  // The bound: kUnanchoredWaitSeconds (0.25 s, the renderer's liveness window) of consecutive cycles without timestamps.
-  // Beyond it every DueHost command drained is dropped (counted in unanchored) and the instance silenced: its gates low,
-  // its pending gates and CVs dropped, so nothing older can rise afterwards.
-  DueRig r;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
-  r.run();
-  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
-  const int within = int(IoCore::kUnanchoredWaitSeconds * kRate / kFrames);   // 23 cycles of 512: 0.245 s
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 3 * kFrames)));   // a pending on, converted before
-  r.run();
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 3 * kFrames)));
-  for (int k = 0; k < within; ++k) {
-    r.run(false);
-    CHECK(r.io->counters().unanchored == 0);                   // kept
-  }
-  r.run(false);                                                // past the bound: cut
-  CHECK(r.io->counters().unanchored == 1);
-  CHECK(r.allZero(1));
-  for (int k = 0; k < 4; ++k) { r.run(false); CHECK(r.allZero(1)); }
-  r.run();
-  r.run();
-  CHECK(r.allZero(1));                                         // the pending on was dropped with the cut
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 2 * kFrames + 10)));   // valid timing again: as ever
-  // (the rig's line still holds: the synthesised cycles kept the host clock's pace)
-  r.run(); r.run(); r.run();
-  CHECK(r.at(1, 9) == 0.f);
-  CHECK(r.at(1, 10) == 0.5f);
-}
-
-TEST_CASE("phase D fixes B (Codex fixD #1): a command pushed after an empty inspection is never taken unchecked") {
-  // The interleaving: in a cycle without timestamps the drain inspects the empty ring, the render thread then pushes a
-  // gate-off, and the drain takes from the ring. Before: the unchecked off was popped, failed to convert, was dropped
-  // (within the bound, without a silence): the gate stayed high. Now the drain takes only the command it inspected.
-  DueRig r;
-  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
-  r.run();
-  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
-  struct Push {
-    DueRig* rig;
-    Command off;
-    bool done;
-  } push{&r, r.gate(false, r.sample + 100), false};
-  IoCoreTestAccess::setDrainProbe(*r.io, [](void* ctx) {
-    auto* p = static_cast<Push*>(ctx);
-    if (!p->done) p->done = p->rig->io->renderRing(p->rig->id).push(p->off);
-  }, &push);
-  r.run(false);
-  IoCoreTestAccess::setDrainProbe(*r.io, nullptr, nullptr);
-  if (!push.done) REQUIRE(r.io->renderRing(r.id).push(push.off));   // no inspection this cycle: the render thread pushed after it
-  CHECK(r.io->counters().unanchored == 0);                           // nothing dropped within the bound
-  r.run();
-  CHECK(r.at(1, kFrames - 1) == 0.f);                                // converted (late): the gate is low
-}
-
-TEST_CASE("phase D fixes B (Codex fixD #3): a cut leaves a port the instance turned from a CV level into a gate low") {
-  // The instance drove out 2 as a CV at 5 V; its settings made it a voice gate and the one-shot gate-low (a DueHost
-  // command) waited through cycles without timestamps until the bound cut it. Before: silenceInstance saw the port's
-  // CV level and held 5 V. Now the cut lowers the ports its cut (or pending, dropped) gate commands name.
-  for (const bool pending : {false, true}) {
-    CAPTURE(pending);
+TEST_CASE("phase D fixes D: a cycle without timestamps cuts an instance with DueHost commands drained or pending: nothing of it survives") {
+  // T12-2 and Codex's v9.7 counter-example: an on pending for two buffers on, its off drained in a cycle without a valid
+  // anchor. The cut discards both: the gate (high from an earlier note) goes low and never rises again; counted.
+  for (const bool drained : {true, false}) {
+    CAPTURE(drained);
     DueRig r;
-    Command cv = setCv(r.id, 2, 0.5f);   // 5 V at out 2, at once
-    REQUIRE(r.io->renderRing(r.id).push(cv));
+    REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
     r.run();
     REQUIRE(r.at(1, kFrames - 1) == 0.5f);
-    if (pending) {   // the gate-low converted, due after the stretch (a large trim); the stretch's cut drops it
-      REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 40 * kFrames)));
-      r.run();
-      REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 41 * kFrames)));   // a later command, waiting
-    } else {
-      REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 100)));
+    const int64_t onAt = r.sample + 2 * kFrames + 48;
+    REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 3 * kFrames)));
+    REQUIRE(r.io->renderRing(r.id).push(r.gate(true, onAt)));   // pending, a later rise
+    r.run();
+    if (drained) REQUIRE(r.io->renderRing(r.id).push(r.gate(false, onAt + 100)));
+    r.run(false);                                                // the anomaly: the instance is cut
+    CHECK(r.at(1, kFrames - 1) == 0.f);
+    CHECK(r.io->cuts(r.id) == 1);
+    CHECK(r.io->counters().cuts == 1);
+    CHECK(r.io->counters().unanchored == (drained ? 1u : 0u));
+    for (int k = 0; k < 6; ++k) { r.run(); CHECK(r.allZero(1)); }   // nothing converted before the cut rises later
+    REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));   // stamped after the cut: plays
+    r.run();
+    CHECK(r.at(1, kFrames - 1) == 0.5f);
+  }
+}
+
+TEST_CASE("phase D fixes D (Codex fixD3 #2): a filter re-anchor cuts the instances with commands pending from the old line") {
+  // 48 kHz / 256: a persistent +2 ms host step at cycle 400; about 1 s later the filter's step rule re-anchors. An on
+  // converted just before (due 16 ms on) and its off drained after: mixed lines would put the off 81 frames before the on
+  // (gate high for good). The re-anchor cuts the instance: neither applies, the gate stays low. Also a sample-time break.
+  for (const bool step : {true, false}) {
+    CAPTURE(step);
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    constexpr int kF = 256;
+    for (int k = 0; k < 400; ++k) r.run(true, kF);
+    const auto gate = [&](float v, uint64_t host) {
+      Command g = cmd(id, CommandType::SetGate);
+      g.port = out(2);
+      g.value = v;
+      g.timeBase = TimeBase::DueHost;
+      g.hostNanos = host;
+      REQUIRE(r.io->renderRing(id).push(g));
+    };
+    uint32_t before = r.io->counters().timelineReanchors;
+    bool pushed = false;
+    for (int k = 0; k < 400 && r.io->counters().timelineReanchors == before; ++k) {
+      CycleInfo c = r.next(true, kF);
+      if (step) c.outputHostNanos += 2'000'000;   // persistent from here
+      if (!step && k == 20) { r.sample += 48; c = r.next(true, kF); }   // 48 frames skipped
+      if (!pushed && ((step && k == 186) || (!step && k == 18))) {
+        gate(1.f, c.outputHostNanos + 16'000'000);   // pending well beyond the next cycles
+        pushed = true;
+      }
+      if (pushed && ((step && k == 187) || (!step && k == 19))) gate(0.f, c.outputHostNanos + 16'208'333);
+      r.io->render(c, r.ptrs.data(), kChans);
     }
-    const int within = int(IoCore::kUnanchoredWaitSeconds * kRate / kFrames);
-    for (int k = 0; k <= within; ++k) r.run(false);
-    CHECK(r.io->counters().unanchored >= 1);   // cut
-    CHECK(r.at(1, kFrames - 1) == 0.f);        // low, not the old 5 V
+    REQUIRE(r.io->counters().timelineReanchors > before);
+    CHECK(r.io->cuts(id) == 1);
+    for (int k = 0; k < 12; ++k) { r.run(true, kF); CHECK(r.allZero(1)); }
+  }
+}
+
+TEST_CASE("phase D fixes D: a line restart with nothing pending cuts nothing; a cycle without timestamps and nothing pending neither") {
+  DueRig r;
+  r.run(false);
+  r.run();
+  CHECK(r.io->cuts(r.id) == 0);
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
+  r.run();
+  r.run();   // applied: nothing pending
+  r.run(false);
+  CHECK(r.io->cuts(r.id) == 0);
+  CHECK(r.at(1, kFrames - 1) == 0.5f);   // a sounding gate is not an outstanding command: kept (the producer owns it)
+}
+
+TEST_CASE("phase D fixes D (the discard invariant; Codex fixD3 #1): a CV port turned gate is low after its queued low is discarded, whatever discards it") {
+  // The instance drove out 2 as a CV at 5 V; its settings made out 2 a gate and its low is queued (due two buffers on).
+  // Before it renders, the instance's commands are discarded: a Silence (a short bypass's lift), a cut, a timeline hold,
+  // a freeze (a render-offline suspension). Each leaves out 2 low, not at 5 V.
+  for (int how = 0; how < 4; ++how) {
+    CAPTURE(how);
+    DueRig r;
+    REQUIRE(r.io->renderRing(r.id).push(setCv(r.id, 2, 0.5f)));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 3 * kFrames)));
+    r.run();   // converted: pending
+    switch (how) {
+      case 0: REQUIRE(r.io->renderRing(r.id).push(cmd(r.id, CommandType::Silence))); r.run(); break;
+      case 1: r.run(false); CHECK(r.io->cuts(r.id) == 1); break;
+      case 2: r.io->suspendTimeline(r.id, 1); r.run(); break;
+      case 3: r.io->setSuspended(r.id, true); r.run(); break;
+    }
+    CHECK(r.at(1, kFrames - 1) == 0.f);
+    if (how >= 2) r.io->setSuspended(r.id, false);
     r.run();
     r.run();
     CHECK(r.allZero(1));
   }
+}
+
+TEST_CASE("phase D fixes D: at a cut the instance's clock runs on from its last anchor until the liveness window, as through a timeline hold") {
+  // The clock (outs 1-3) runs from Transports applied each cycle; a cut (a cycle without timestamps with a DueHost command
+  // drained) drops nothing of the clock but its pending Transports: the pulses go on, the run line stays high; with no
+  // Transport for 0.25 s (the renderer's liveness window) the clock stops, as it does through a long hold; the next
+  // Transport after the producers' resync re-anchors it (the jump rule).
+  DueRig r;
+  Command cp = clockPorts(r.id);
+  cp.rate = ClockRate::Ppqn24;   // a pulse every 1000 frames at 120 BPM
+  REQUIRE(r.io->controlRing(r.id).push(cp));
+  for (int k = 0; k < 10; ++k) {
+    Command t = transport(r.id, true, r.sample);
+    t.ppq = double(k) * kFrames * 120.0 / (60.0 * kRate);
+    REQUIRE(r.io->renderRing(r.id).push(t));
+    r.run();
+  }
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);   // run
+  Command g = r.gate(true, r.sample + 100);
+  g.port = out(4);                          // a voice gate of its own, not a clock line
+  REQUIRE(r.io->renderRing(r.id).push(g));
+  r.run(false);
+  REQUIRE(r.io->cuts(r.id) == 1);
+  int pulses = 0;
+  for (int k = 0; k < 20; ++k) {   // 213 ms: inside the liveness window
+    r.run();
+    CHECK(r.at(1, kFrames - 1) == 0.5f);   // the run line held: the clock was not stopped by the cut
+    for (int f = 1; f < kFrames; ++f) pulses += r.at(0, f) > 0.f && r.at(0, f - 1) == 0.f;
+  }
+  CHECK(pulses >= 9);   // 24 ppqn at 120 BPM: 48 a second, ~10 in these 213 ms: the clock ran on after the cut
+  for (int k = 0; k < 10; ++k) r.run();   // past 0.25 s without a Transport
+  CHECK(r.at(1, kFrames - 1) == 0.f);     // stopped by the liveness window
 }

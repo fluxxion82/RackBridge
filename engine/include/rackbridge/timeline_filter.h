@@ -109,6 +109,10 @@ public:
   uint32_t reanchors() const noexcept RB_NONBLOCKING { return reanchors_; }   // re-anchors after a first cycle, any rule
   uint32_t outliers() const noexcept RB_NONBLOCKING { return outliers_; }     // cycles whose |e| exceeded kClampNanos
   uint32_t largeOutliers() const noexcept RB_NONBLOCKING { return largeOutliers_; }   // of them, |e| above kLargeOutlierNanos
+  // Phase D fixes D: the line's generation: it moves whenever the line restarts (every start, the first included, and every
+  // re-anchor of any rule). A host time converted on one generation must not be mixed with one converted on another
+  // (IoCore cuts the commands converted on the old line). Cumulative, like the counters.
+  uint32_t lines() const noexcept RB_NONBLOCKING { return lines_; }
 
 private:
   void start(const TimelineInput& in) noexcept RB_NONBLOCKING;    // the first cycle, a new rate: seed at nominal
@@ -143,6 +147,7 @@ private:
   uint32_t reanchors_{0};
   uint32_t outliers_{0};
   uint32_t largeOutliers_{0};
+  uint32_t lines_{0};
 };
 
 }  // namespace rackbridge

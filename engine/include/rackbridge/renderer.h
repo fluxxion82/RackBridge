@@ -161,20 +161,30 @@ public:
   // ModTrigger (M6: a control command; applyNow holds the instance's envelopes' Trigger buttons as it says, while the
   // instance has a route entry; a Silence, a recall and a new entry let go of them).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
-  // Phase D fixes B (Codex fixD #2): the pending list holds kMaxPending: IoCore leaves a foreign engine's command in its
-  // ring rather than have queueCommand drop it (backpressure).
+  // Phase D fixes D: the pending list holds kMaxPending: IoCore cuts an instance whose DueHost command it cannot queue
+  // rather than have queueCommand drop it silently.
   bool pendingFull() const noexcept RB_NONBLOCKING { return nPending_ >= kMaxPending; }
+  // Phase D fixes D: a command converted from a DueHost host time is pending for instance `id` (IoCore: such commands are
+  // cut when the device's line restarts under them).
+  bool hasPendingDueHost(uint32_t id) const noexcept RB_NONBLOCKING;
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
   // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
   // its CV levels hold (a slew in flight freezes where it is), its clock entry (ports, config) stays, and it keeps
   // owning its ports. IoCore calls it every cycle for a suspended slot, next to holdTransports(): an export never
   // leaves a gate stuck high and never changes a CV level. Any single thread that may call dropInstance().
+  // Phase D fixes D, the discard invariant: whenever commands of an instance are discarded (a Silence at a lift or
+  // suspension, a hold's or a suspension's cycles, a cut), every port it drives as a gate ends low: the ones it set as
+  // gates, and the ones its dropped gate commands name (a CV level its settings turned into a gate, whose low is among
+  // them). The producer's next resync states every configured gate again, idle ones low (block_assembler.h, restate).
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
-  // Phase D fixes B (Codex fixD #3): silenceInstance for a cut (IoCore, past kUnanchoredWaitSeconds): first every port its
-  // pending SetGate commands name goes low as a gate (through the leases: a port no longer its own is left alone), so a
-  // port the instance drove as a CV level until a gate command it is losing made it a gate is low, not held.
+  // Phase D fixes D: the cut of an instance on an anomaly (IoCore): its pending Transports dropped (its clock runs on from
+  // its last applied anchor, as through a timeline hold: the next Transport re-anchors it by the jump rule, or the
+  // liveness window stops it), then silenceInstance: every pending deadline dropped, its gates low.
   void cutInstance(uint32_t id) noexcept RB_NONBLOCKING;
+  // Phase D fixes D (the discard invariant): a gate command discarded before it was queued (IoCore's cut): its port goes
+  // low as a gate now, through the leases, unless the instance's clock drives that port.
+  void lowerDiscardedGate(const Command& c) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
                                                                        // M5: a running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
   // M7 Task 12a: forget its pending Transports (the stops holdTransports() made of them included). IoCore calls it

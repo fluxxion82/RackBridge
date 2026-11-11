@@ -206,18 +206,17 @@ public:
   static constexpr int kMaxInstances = 16;
   // Per slot and cycle, the io thread pops at most this many commands from each ring, so a producer that
   // refills continuously cannot hold the cycle: the bound is the ring's usable capacity (one full ring).
-  // Phase D fixes (G2, T12-2; Decision 60 residual (10)): a cycle without valid timestamps resets the anchor, so a
-  // foreign engine's DueHost command cannot be converted in it. Its drain stops at the first such command (render()):
-  // it and everything behind it wait in the instance's render ring, in order, and the next valid cycle converts them,
-  // so nothing applies out of order (a gate-off never overtakes a pending gate-on) and none is lost. The bound: this
-  // much audio of consecutive cycles without timestamps (0.25 s, the renderer's liveness window, after which a held
-  // clock stops too). Beyond it each such cycle cuts: the DueHost commands it drains are dropped (counted in
-  // unanchored) and the instance cut (Renderer::cutInstance: the ports its dropped and pending gate commands name go
-  // low as gates, then it is silenced: nothing older rises later); the notes it held are cut. Phase D fixes B: the drain
-  // takes only the command it inspected (never one pushed after an empty inspection), and a DueHost command the shared
-  // pending list cannot take this cycle waits in its ring too (backpressure), so no command is lost to a full list. A ring that fills meanwhile refuses the producer's push, which owes a Silence and a
-  // resync (block_assembler.cpp), as for any full ring. The same-device path has no DueHost command: unchanged.
-  static constexpr double kUnanchoredWaitSeconds = 0.25;
+  // Phase D fixes D, cut on anomaly (T12-2; Decision 60 residual (10)). A foreign engine's DueHost command is converted
+  // with this device's filtered line in the cycle that drains it, and is never kept across what makes that conversion
+  // inconsistent: an anomaly is a cycle without a valid anchor (synthesised timestamps) or one in which the filtered line
+  // restarted (TimelineFilter::lines(): any re-anchor, a new start). In an anomaly cycle every instance with a DueHost
+  // command drained or pending is cut; so is one whose DueHost command the line cannot place or the pending list cannot
+  // take. A cut (render(), Renderer::cutInstance): its drained and pending DueHost commands are discarded (counted in
+  // unanchored), the ports its discarded gate commands name and every gate it set go low, its pending Transports go (its
+  // clock runs on from its last applied anchor, as through a timeline hold), and cuts(id) moves, from which its producers
+  // learn it (a Silence, then a resync that states every configured gate low). No command survives a cut, so none can be
+  // applied out of order or after the anomaly it predates; a note is cut, a gate is never left high. The same-device
+  // path has no DueHost command: unchanged.
   static constexpr size_t kControlDrainPerCycle = ControlRing::kCapacity;
   static constexpr size_t kRenderDrainPerCycle = RenderRing::kCapacity;
   static_assert(kControlDrainPerCycle >= 1 && kControlDrainPerCycle <= ControlRing::kCapacity, "control drain bound vs ring");
@@ -232,8 +231,8 @@ public:
   struct Counters {
     uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
     uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle;
-                              // phase D fixes: a DueHost one waits instead, and counts only when cut past kUnanchoredWaitSeconds)
-    uint32_t backpressure{0};   // phase D fixes C: drains stopped because the pending list was full (the command waits in its ring)
+                              // phase D fixes D: and DueHost commands discarded by a cut)
+    uint32_t cuts{0};         // phase D fixes D: instances cut on an anomaly (render()), since this start
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t refused{0};      // ClockPorts the renderer refused: a flagged port already drives another instance's clock (Renderer::Stats::refused)
     uint32_t fenced{0};       // SetCv/SetGate/ClockPorts the leases refuse; routine after every new grant (Renderer::Stats::fenced)
@@ -272,8 +271,8 @@ public:
   //    dropped: this cycle renders zeros), resets the anchor, closes the epoch (generation 0: this cycle's drain and
   //    every later one drops what it pops), sets restartRequested() and counts rewinds (rewindDropped for the drain).
   // 1. The anchor: a cycle with valid timestamps feeds it; one with synthesised timestamps resets it, so a block
-  //    rendered in that cycle is never mapped onto an older cycle (phase D fixes: a foreign engine's DueHost command
-  //    waits for the next valid cycle instead, in ring order, up to kUnanchoredWaitSeconds).
+  //    rendered in that cycle is never mapped onto an older cycle (phase D fixes D: a foreign engine's DueHost commands
+  //    across such a cycle, or a restart of the filtered line, are cut: kRenderDrainPerCycle's comment).
   // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
   //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
   //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
@@ -555,6 +554,9 @@ public:
   // ClockConfig. The cache is consumer-owned: call only while no render() runs, or once the io thread acknowledged
   // the slot's retirement (the acknowledgement's acq_rel CAS publishes its clear).
   bool configCached(uint32_t id) const noexcept { return slots_[slotIndex(id)].configCached; }
+  // Phase D fixes D: how often the io thread cut the instance of `id`'s slot (kRenderDrainPerCycle's comment); cumulative,
+  // never reset. Any thread (the render thread compares it with the last value it acted on: BlockAssembler::Input::cuts).
+  uint32_t cuts(uint32_t id) const noexcept RB_NONBLOCKING { return slots_[slotIndex(id)].cuts.load(std::memory_order_acquire); }
 
 private:
   enum class Phase : uint32_t { Live = 0, Retiring, Retired };
@@ -568,6 +570,9 @@ private:
     // M7 Task 12a: the timeline hold sequence the render thread waits on (ackWanted, its store) and the io
     // thread's echo of it (ackDone; reclaim() and freeSlot() write it while no consumer runs).
     std::atomic<uint32_t> ackWanted{0}, ackDone{0};
+    // Phase D fixes D: the cuts of this slot's instance (io thread: release, after the cut; never reset, so a reader
+    // compares two reads). cuts(id) reads it.
+    std::atomic<uint32_t> cuts{0};
     // M7 Task 12c: the newest suspension is a timeline hold (suspendTimeline sets it, setSuspended(id, true) clears it, a
     // lift leaves it); setSuspended(id, true)'s count (each owes the io thread a clock stop); the io thread's own: the
     // count its last stop covered (reclaim() and freeSlot() write it while no consumer runs).
@@ -640,13 +645,7 @@ private:
   std::atomic<bool> timelineReady_{false};   // v9.2: its `ready`, false from prepare() (the timing tap waits for it)
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
-  // Phase D fixes B, tests only (IoCoreTestAccess): called on the io thread at the render drain's race point, after a
-  // ring was inspected and before anything is taken from it (a test pushes there, as a render thread may). Null: none.
-  friend struct IoCoreTestAccess;
-  void (*drainProbe_)(void*){nullptr};
-  void* drainProbeCtx_{nullptr};
-  int64_t unanchoredFrames_{0};          // phase D fixes (G2): frames of consecutive cycles without valid timestamps (io thread
-                                         // while running, main while stopped)
+  uint32_t lines_{0};                    // phase D fixes D: timeline_.lines() as of the last cycle (io thread; prepare())
   std::array<Slot, kMaxInstances> slots_;
   RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
   ControlRing inertControl_;
@@ -658,7 +657,7 @@ private:
   std::atomic<uint32_t> safetyOffset_{0}, outputLatency_{0};
   std::atomic<uint64_t> silencePresentedNanos_{0};   // set by the first cycle that took the silence branch with valid timestamps
   std::atomic<uint8_t> renderOrder_{0};
-  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0}, backpressure_{0};
+  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0}, cuts_{0};
   std::atomic<uint32_t> rewinds_{0}, rewindDropped_{0};
   std::atomic<bool> restartRequested_{false};   // set by the io thread on a rewind; cleared by prepare() and reclaim()
   std::atomic<uint64_t> drained_{0};

@@ -48,6 +48,10 @@ public:
     // a queued event of an older epoch is discarded (queued before a drop, whose note-off may be among the dropped), and
     // a newer epoch, once applied, resyncs the producers as a gap does, before its first event and exactly once.
     uint64_t midiEpoch{0};
+    // Phase D fixes D: IoCore::cuts(instanceId) read this block (Bridge::cutsOf): a value other than the last one acted on
+    // means the io thread cut the instance (an anomaly: io_core.h): a Silence and a restating resync are owed, as after a
+    // refused push, so the producers forget what was cut and state every configured gate low.
+    uint32_t cuts{0};
     int octave{0};
     double fineCents{0.0};
     double bendRange{2.0};
@@ -80,6 +84,7 @@ private:
   bool resyncOwed_{false};       // the producers resync (resetPending) in the block whose Silence lands
   MidiBlock midi_{};
   uint64_t midiEpoch_{0};        // M7 Task 12b: the MIDI epoch last applied (Input::midiEpoch)
+  uint32_t cutsSeen_{0};         // phase D fixes D: Input::cuts last acted on
   std::atomic<uint32_t> midiOverflow_{0}, overflow_{0};
   std::atomic<int> activeVoices_{0};
 };

@@ -718,3 +718,27 @@ TEST_CASE("phase D fixes C (Codex fixD2 #2): before ready, any correction window
   CHECK(startUpError({100}, {{10, 50}, {140, 260}}, ready) < 60'000.0);
   CHECK(ready);
 }
+
+TEST_CASE("phase D fixes D: lines() moves at every start and re-anchor, never at a clamped stamp or a gap") {
+  Line l;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(6.0));
+  latePeriod(cs, l.cyclesIn(2.0), 32, 2'000'000.0);   // clamped: no new line
+  TimelineFilter f;
+  CHECK(f.lines() == 0);
+  f.update(inputOf(cs[0], l.rate));
+  CHECK(f.lines() == 1);                               // the start
+  for (size_t k = 1; k < cs.size(); ++k) {
+    if (k == 100) { f.gap(cs[k].frames); continue; }   // a gap advances the line: the same line
+    f.update(inputOf(cs[k], l.rate));
+  }
+  CHECK(f.lines() == 1);
+  CHECK(f.reanchors() == 0);
+  TimelineInput broken = inputOf(cs.back(), l.rate);   // a sample-time break: a new line
+  broken.sample += 256 + 48;
+  broken.hostNanos += uint64_t(std::llround((256 + 48) * l.npf()));
+  f.update(broken);
+  CHECK(f.lines() == 2);
+  f.reset();
+  f.update(inputOf(cs[0], l.rate));
+  CHECK(f.lines() == 3);                               // a new start after reset()
+}

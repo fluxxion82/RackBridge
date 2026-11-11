@@ -570,6 +570,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // a new epoch: the assembler discards the events queued before it and forgets the notes once it applies it.
   ain.gap = mBlockGap.note(in.hostNanos, bridge::blockGapNanos(GetBlockSize(), GetSampleRate()));
   ain.midiEpoch = mMidiEpoch.load(std::memory_order_acquire);
+  ain.cuts = b.cutsOf(id);   // phase D fixes D: an io-side cut owes a Silence and a restating resync
   if (tl.foreign && lock.locked)   // M7: the role producers' commands likewise (block_assembler.h)
   {
     ain.live = &lock.cycle;

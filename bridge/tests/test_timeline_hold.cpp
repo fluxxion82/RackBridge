@@ -1971,6 +1971,50 @@ TEST_CASE("timeline hold (Task 12e): the switch changes nothing outside a hold: 
   }
 }
 
+TEST_CASE("phase D fixes D: the same-device path is untouched by the cut rule: a restart of the device's line changes no payload or frame") {
+  // Live's own device (TimeBase::Cycle commands only). Two instances fed the same 220 blocks of random notes, each rendered
+  // by its own io core; the second device's output stamps step +2 ms for good at block 40, so its filtered line re-anchors
+  // (the step rule, about 1 s later): the anomaly that cuts a foreign engine's pending DueHost commands. Here every
+  // command and every output frame stay equal, and nothing is cut.
+  Rig rigs[2];
+  const uint32_t ids[2] = {rigs[0].io->allocate(), rigs[1].io->allocate()};
+  auto a = std::make_unique<std::array<BlockAssembler, 2>>();
+  SettingsRing settings[2];
+  MidiRing midi[2];
+  Trace trace[2];
+  for (int i = 0; i < 2; ++i) REQUIRE(settings[i].push(voiceLayout(4, VoiceMode::Mono, false, true, true, -1, 1)));
+  uint32_t seed = 7;
+  const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+  int renderedDiffer = 0;
+  for (int b = 0; b < 220; ++b) {
+    std::vector<MidiEvent> evs;
+    const int n = int(rnd(6));
+    for (int e = 0; e < n; ++e)
+      evs.push_back(MidiEvent{int32_t(rnd(256)), uint8_t(rnd(2) ? 0x90 : 0x80), uint8_t(58 + rnd(12)), uint8_t(1 + rnd(127))});
+    for (int i = 0; i < 2; ++i) {
+      for (const MidiEvent& e : evs) REQUIRE(midi[i].push(e));
+      BlockAssembler::Input in;
+      in.instanceId = ids[i];
+      in.generation = kGen;
+      in.hostNanos = rigs[i].nanos + 10;
+      in.cycleOffset = 512;
+      (*a)[size_t(i)].process(in, settings[i], midi[i], rigs[i].io->renderRing(ids[i]));
+      RenderRing& ring = rigs[i].io->renderRing(ids[i]);
+      trace[i].take(ring);
+      for (const Payload& pl : trace[i].blocks.back()) REQUIRE(ring.push(pl.c));
+      CycleInfo c = rigs[i].next();
+      if (i == 1 && b >= 40) c.outputHostNanos += 2'000'000;
+      rigs[i].io->render(c, rigs[i].ptrs.data(), kChans);
+    }
+    if (rigs[0].buf != rigs[1].buf) ++renderedDiffer;
+  }
+  CHECK(trace[0].blocks == trace[1].blocks);
+  CHECK(renderedDiffer == 0);
+  CHECK(rigs[1].io->counters().timelineReanchors > rigs[0].io->counters().timelineReanchors);
+  CHECK(rigs[1].io->counters().cuts == 0);
+  CHECK(rigs[1].io->cuts(ids[1]) == 0);
+}
+
 TEST_CASE("timeline hold (Task 12e): a lift block whose MIDI is truncated or reordered creates no sounding state (Codex's reproductions)") {
   // Switched off (production). In the lift block itself: note-on 64, 255 ignored CCs and its note-off (the block holds 256:
   // the note-off is cut), or note-on 64 at offset 100 then its note-off at offset 10 (sorted, the note-off would come

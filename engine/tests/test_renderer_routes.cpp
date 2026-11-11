@@ -973,3 +973,59 @@ TEST_CASE("phase D fixes F (self-review): a retriggered rise does not fire on a 
   CHECK(t.last(2) == 0.f);                   // the rise did not fire under the overlap
   CHECK(t.r->levelOwnerOf(1) == 6u);
 }
+
+TEST_CASE("phase D fixes G (Codex fixD6): a retirement opens the fence: owed lows settle at once, and a fresh note is never cut by an old debt") {
+  // B (6) holds out 2 high; A's (5) grant over out 2 overlaps; B's Silence (or cut) owes the low. Retiring A removes its
+  // lease: the low applies then (before: out 2 stayed at 5 V). B's fresh gate-on afterwards sounds, and a later unrelated
+  // grant (C, 7) cuts nothing (the debt died with the low, and would die with any accepted gate command of B on out 2).
+  for (const bool cut : {false, true}) {
+    CAPTURE(cut);
+    Timeline t;
+    t.r->applyNow(gatePorts(6, 0b10, 1));
+    t.r->applyNow(lease(6, 0b10, 1));
+    Command on;
+    on.type = CommandType::SetGate;
+    on.instanceId = 6;
+    on.revision = 1;
+    on.port = out(2);
+    on.value = 1.f;
+    t.r->applyNow(on);
+    t.r->applyNow(lease(5, 0b10, 3));         // overlaps B's
+    if (cut) t.r->cutInstance(6);
+    else t.r->silenceInstance(6);
+    t.cycles(1);
+    REQUIRE(t.last(2) == 0.5f);                // owed: fenced by A's lease
+    t.r->dropInstance(5);                      // A retires
+    t.cycles(1);
+    CHECK(t.last(2) == 0.f);                   // the owed low applied at the retirement
+    CHECK(t.r->levelOwnerOf(1) == 6u);
+    t.r->applyNow(on);                         // B's fresh note
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);
+    t.r->applyNow(lease(7, 0b100, 1));         // an unrelated grant: settles nothing of B's
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);
+  }
+}
+
+TEST_CASE("phase D fixes G: a restart (reset) ends every debt; an accepted command of the debtor makes its debt obsolete") {
+  Timeline t;
+  t.r->applyNow(gatePorts(6, 0b10, 1));
+  t.r->applyNow(lease(6, 0b10, 1));
+  Command on;
+  on.type = CommandType::SetGate;
+  on.instanceId = 6;
+  on.revision = 1;
+  on.port = out(2);
+  on.value = 1.f;
+  t.r->applyNow(on);
+  t.r->applyNow(lease(5, 0b10, 3));           // overlap: B's Silence owes the low
+  t.r->silenceInstance(6);
+  t.r->reset();                                // a restart: leases, levels and debts gone
+  t.r->applyNow(gatePorts(6, 0b10, 1));
+  t.r->applyNow(lease(6, 0b10, 1));
+  t.r->applyNow(on);
+  t.r->applyNow(lease(7, 0b100, 1));           // a grant elsewhere: no old debt fires
+  t.cycles(1);
+  CHECK(t.last(2) == 0.5f);
+}

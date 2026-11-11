@@ -272,6 +272,7 @@ void Renderer::dropInstance(uint32_t id) noexcept RB_NONBLOCKING {
   if (Lease* L = leaseOf(id)) *L = Lease{};
   if (ClockEntry* e = entryOf(id)) { freeClock(*e); publishClockCount(); }
   if (RouteEntry* e = routeEntryOf(id)) *e = RouteEntry{};
+  settleOwedLows();   // phase D fixes G: its lease is gone: another instance's owed low may now apply
 }
 
 void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
@@ -405,6 +406,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         riseAt_[size_t(o)] = kNoRise;
         levelOwner_[size_t(o)] = c.instanceId;
         levelRevision_[size_t(o)] = c.revision;
+        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // phase D fixes G: a newer command: the debt is obsolete
       }
       break;
     case CommandType::SetGate:
@@ -422,6 +424,7 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         }
         levelOwner_[size_t(o)] = c.instanceId;
         if (!isGate(o)) levelRevision_[size_t(o)] = c.revision;
+        if (Lease* Ls = leaseOf(c.instanceId)) Ls->owedLows.reset(o);   // phase D fixes G: a newer command: the debt is obsolete
       }
       break;
     case CommandType::Transport: {

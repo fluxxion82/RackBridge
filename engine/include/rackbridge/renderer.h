@@ -308,8 +308,11 @@ private:
   // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
   // Phase D fixes E: gates = the grant's ports whose current role is a gate (SetGatePorts of the grant's revision; none
   // when it sent none): what every discard cleanup lowers (silenceInstance). nextGates: a SetGatePorts awaiting its SetLease.
-  // Phase D fixes F: owedLows = gate ports of grant `revision` whose cleanup low an overlapping earlier holder's lease
-  // fenced; applied (lowerGate) as soon as that holder's shrink opens the fence, dropped with a newer grant.
+  // Phase D fixes F, G: owedLows = gate ports of grant `revision` whose cleanup low an overlapping earlier holder's lease
+  // fenced. Settled (settleOwedLows: applied where the fence opened) at every point a fence can open: after each SetLease
+  // (a shrink, a grant replacing a grant) and after dropInstance (a retirement); reset() and a slot's new instance start
+  // with none. Obsolete, and cleared, as soon as the instance's own later SetGate or SetCv for that port is accepted
+  // (apply), or a newer grant of it replaces the one it was owed under: a debt never fires after a fresh note.
   struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; PortSet gates{}; PortSet nextGates{}; uint32_t nextGatesRevision{0};
                  PortSet owedLows{}; };
   // Phase D fixes F: the cleanup's one way to lower a gate: the ordinary SetGate(low) of the instance's current grant

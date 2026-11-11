@@ -112,6 +112,9 @@ struct World {
   // Counts.
   int invalidCuts{0}, restartCuts{0}, leaseOutstanding{0}, transferOutstanding{0}, overlapOwed{0}, staleBankCuts{0};
   int staleFenced{0}, restarts{0}, framesCompared{0};
+  int retires{0}, retireSettled{0};
+  std::array<int, kVoices> grantIn{};   // a retired instance's successor: its grant comes this many cycles later
+  bool waiting(int i) const { return grantIn[size_t(i)] > 0; }
 
   explicit World(uint32_t seed) : rng(seed) {
     for (int i = 0; i < kVoices; ++i) { ids[size_t(i)] = r.io->allocate(); revision[size_t(i)] = 1; }
@@ -183,12 +186,13 @@ struct World {
     pushed[size_t(i)].push_back(c);
   }
   void pushNext(int p, bool later = false) {
-    if (bankPort[size_t(p)]) return;   // a port its Mixer bank drives takes no command from the producer
+    if (bankPort[size_t(p)] || waiting(owner[size_t(p)])) return;   // a bank's port; a successor not granted yet
     push(p, roleGate[size_t(p)] ? (open[size_t(p)] ? 0.f : 1.f) : 0.001f * float(rnd(1, 900)), later);
   }
   // A role change of instance i under a new grant, commands outstanding; half the time without the producer's lows, and
   // sometimes a further grant drops them. A Mixer bank of i goes stale (its port is a gate now).
   void swap(int i) {
+    if (waiting(i)) return;
     if (outstanding(i)) ++leaseOutstanding;
     for (int p = 1; p <= kPorts; ++p)
       if (owner[size_t(p)] == i) { roleGate[size_t(p)] = !roleGate[size_t(p)]; bankPort[size_t(p)] = false; }
@@ -219,17 +223,38 @@ struct World {
     }
     ++revision[size_t(to)];
     grant(to);   // the new holder first
-    const bool sameCycle = to < from && rnd(0, 1) == 0;
+    const int variant = rnd(0, 3);
+    if (variant == 3) {   // the old holder is cut during the overlap (its own gate on p owed), then the newcomer retires
+      cycle(true, false);
+      cycleWithCut(from);
+      owner[size_t(p)] = from;   // the transfer is abandoned: p stays the old holder's
+      retire(to);
+      roleGate[size_t(p)] = true;
+      open[size_t(p)] = false;
+      push(p, 1.f);              // the old holder's fresh note, before any grant: a stale debt must not cut it later
+      cycle(true, false);
+      return;
+    }
+    const bool sameCycle = to < from && variant == 0;
     if (!sameCycle) {
       for (int q = 1; q <= kPorts; ++q) if (owner[size_t(q)] == to && q != p) pushNext(q);
       cycleWithCut(to);   // while the leases overlap, the new holder is cut (a cycle without timestamps)
     }
-    ++revision[size_t(from)];
-    grant(from);   // the old holder's shrink
+    if (variant == 2) {   // the old holder retires instead of shrinking: its lease goes; the newcomer plays at once
+      retire(from);
+      roleGate[size_t(p)] = true;
+      open[size_t(p)] = false;
+      push(p, 1.f);
+    }
+    else {
+      ++revision[size_t(from)];
+      grant(from);   // the old holder's shrink
+    }
     cycle(true, false);
   }
   // A cycle without timestamps in which instance i has a command drained: i is cut.
   void cycleWithCut(int i) {
+    if (waiting(i)) { cycle(true, false); return; }
     int q = -1;
     for (int p = 1; p <= kPorts; ++p) if (owner[size_t(p)] == i && !bankPort[size_t(p)]) q = p;
     if (q < 0) { cycle(true, false); return; }
@@ -238,7 +263,7 @@ struct World {
   }
   // A Mixer bank of instance i on a CV port of its own, published under its current grant.
   void publishBank(int i) {
-    if (bankPublishedPending != 0 || (bank[size_t(i)].on && binding(bank[size_t(i)]) == 1)) return;   // one in flight; a fresh one stays
+    if (waiting(i) || bankPublishedPending != 0 || (bank[size_t(i)].on && binding(bank[size_t(i)]) == 1)) return;   // one in flight; a fresh one stays
     int p = -1;
     for (int q = 1; q <= kPorts; ++q) if (owner[size_t(q)] == i && !roleGate[size_t(q)]) p = q;
     if (p < 0) return;
@@ -277,10 +302,40 @@ struct World {
     releasedSince.fill(0);
     for (bool& b : bankPort) b = false;
     bankPublishedPending = 0;
+    grantIn.fill(0);
     for (int i = 0; i < kVoices; ++i) { ++revision[size_t(i)]; grant(i); }
     for (bool& o : open) o = false;
     cyclesSinceStart = 0;
     ++restarts;
+  }
+  // Instance i retires (released between cycles, as main does when no render runs) and a new instance takes its slot and
+  // its ports under a fresh grant. Its lease goes: every debt its lease fenced settles now.
+  void retire(int i) {
+    const uint32_t old = ids[size_t(i)];
+    r.io->release(old);
+    std::vector<Cmd> keep;
+    for (const Cmd& c : pending) if (c.inst != i) keep.push_back(c);
+    pending = keep;
+    for (int p = 1; p <= kPorts; ++p) if (port[size_t(p)].owner == uint32_t(i + 1)) port[size_t(p)] = PortState{};
+    lease[size_t(i)] = OLease{};
+    if (bank[size_t(i)].on) { releasedSince[size_t(bank[size_t(i)].port)] = r.sample; bankPort[size_t(bank[size_t(i)].port)] = false; }
+    bank[size_t(i)] = Bank{};
+    if (bankPublishedPending == i + 1) { bankPort[size_t(nextBank.port)] = false; bankPublishedPending = 0; }
+    pushed[size_t(i)].clear();
+    control[size_t(i)].clear();
+    std::vector<InFlight> stay;
+    for (const InFlight& f : inFlight) if (f.c.inst != i) stay.push_back(f);
+    inFlight = stay;
+    if (settleOwed() > 0) ++retireSettled;
+    ids[size_t(i)] = r.io->allocate();
+    REQUIRE((ids[size_t(i)] & 15u) == (old & 15u));   // the same slot: drained in the same order
+    for (int p = 1; p <= kPorts; ++p) if (owner[size_t(p)] == i) { open[size_t(p)] = false; bankPort[size_t(p)] = false; }
+    grantIn[size_t(i)] = rnd(2, 6);   // no grant meanwhile: no SetLease settles anything by chance (Codex fixD6)
+    ++retires;
+  }
+  void tickGrants() {
+    for (int i = 0; i < kVoices; ++i)
+      if (grantIn[size_t(i)] > 0 && --grantIn[size_t(i)] == 0) { ++revision[size_t(i)]; grant(i); }
   }
   void pushInFlight() {
     for (const InFlight& f : inFlight) {
@@ -303,6 +358,7 @@ struct World {
   }
   void setLevel(int i, int p, bool gate, float value, uint32_t rev) {
     port[size_t(p)] = PortState{gate ? (value >= 0.5f ? 0.5f : 0.f) : value, gate, uint32_t(i + 1), rev};
+    lease[size_t(i)].owed &= ~(1u << (p - 1));   // an accepted command of the debtor: its debt there is obsolete
   }
   void applyCmd(const Cmd& x) { if (!fenced(x.inst, x.revision, x.port)) setLevel(x.inst, x.port, x.gate, x.value, x.revision); }
   void lowerDiscarded(const Cmd& x) { if (x.gate) applyCmd(Cmd{x.inst, x.port, true, 0.f, x.revision, x.generation, 0, 0, 0}); }
@@ -313,13 +369,16 @@ struct World {
     L.owed &= ~(1u << (p - 1));
     setLevel(i, p, true, 0.f, L.revision);
   }
-  void settleOwed() {
+  int settleOwed() {
+    int n = 0;
     for (int i = 0; i < kVoices; ++i)
       for (int p = 1; p <= kPorts; ++p)
         if ((lease[size_t(i)].owed & (1u << (p - 1))) && !fenced(i, lease[size_t(i)].revision, p)) {
           ++overlapOwed;
+          ++n;
           lowerGate(i, p);
         }
+    return n;
   }
   void leaseAct(int i, const LeaseAct& a) {
     OLease& L = lease[size_t(i)];
@@ -465,6 +524,7 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
     bool failed = false;
     try {
       for (int step = 0; step < 1500; ++step) {
+        w.tickGrants();
         for (int i = 0; i < kVoices; ++i) {
           if (w.rnd(0, 50) == 0) w.swap(i);
           for (int p = 1; p <= kPorts; ++p)
@@ -478,17 +538,19 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
         w.cycle(valid, brk);
         if (valid && w.cyclesSinceStart > 120 && w.rnd(0, 12) == 0) {   // a bank gone stale under a swap, cut at once
           for (int i = 0; i < kVoices; ++i)
-            if (w.bank[size_t(i)].on && w.binding(w.bank[size_t(i)]) == 1) { w.swap(i); w.cycleWithCut(i); break; }
+            if (!w.waiting(i) && w.bank[size_t(i)].on && w.binding(w.bank[size_t(i)]) == 1) { w.swap(i); w.cycleWithCut(i); break; }
         }
-        if (valid && w.rnd(0, 70) == 0) {
+        if (valid && w.rnd(0, 40) == 0) {
           int p = w.rnd(1, kPorts);
           if (w.bankPort[size_t(p)]) continue;
           int to = w.rnd(0, kVoices - 1);
           if (to == w.owner[size_t(p)]) to = (to + 1) % kVoices;
+          if (w.waiting(to) || w.waiting(w.owner[size_t(p)])) continue;
           for (int q = 1; q <= kPorts; ++q) if (w.owner[size_t(q)] == w.owner[size_t(p)] || w.owner[size_t(q)] == to) w.pushNext(q);
           w.transfer(p, to, w.cyclesSinceStart > 120 && w.rnd(0, 1) == 0);
         }
         if (valid && (w.rnd(0, 700) == 0 || (step >= 700 && w.restarts == 0))) w.restart();
+        if (valid && w.rnd(0, 120) == 0) { const int i = w.rnd(0, kVoices - 1); if (!w.waiting(i)) w.retire(i); }
       }
     } catch (const std::runtime_error&) {
       failed = true;
@@ -497,7 +559,8 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
     MESSAGE("seed " << seed << ": " << w.framesCompared << " frames compared; cuts " << w.invalidCuts << " (no timestamps), "
                     << w.restartCuts << " (line restart), " << w.staleBankCuts << " with a stale bank; " << w.leaseOutstanding
                     << " lease changes and " << w.transferOutstanding << " transfers with commands outstanding; " << w.overlapOwed
-                    << " owed lows applied; " << w.staleFenced << " stale in-flight dropped; " << w.restarts << " restarts");
+                    << " owed lows applied; " << w.staleFenced << " stale in-flight dropped; " << w.restarts << " restarts; "
+                    << w.retires << " retirements, " << w.retireSettled << " settling a debt");
     if (failed) break;
     CHECK(w.invalidCuts >= 20);
     CHECK(w.restartCuts >= 5);
@@ -507,6 +570,8 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
     CHECK(w.overlapOwed >= 2);
     CHECK(w.staleFenced >= 5);
     CHECK(w.restarts >= 1);
+    CHECK(w.retires >= 5);
+    CHECK(w.retireSettled >= 1);
     CHECK(w.r.io->counters().dropped == 0);
   }
 }

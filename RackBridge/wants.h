@@ -25,7 +25,8 @@ struct Wants {
 
 inline bool continuousSignal(const std::string& id) {
   return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0 || id.rfind("aux", 0) == 0 ||
-         id.rfind("mix", 0) == 0;   // M7: a Mixer output may be any port now, and it carries a level
+         id.rfind("mix", 0) == 0 ||   // M7: a Mixer output may be any port now, and it carries a level
+         id == "test" || id == "reference";   // T17a-1: a test level and the trim's reference are levels too
 }
 
 // M7: the Mixer's claim signal for slot k (1..8): "mix<k>" (M4's "mix<n>" on ES-8 out n: a v0.1 state's slot n holds

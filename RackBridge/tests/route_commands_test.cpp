@@ -2,6 +2,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "route_commands.h"
+#include "wants.h"
 #include "rackbridge/renderer.h"
 #include <atomic>
 #include <functional>
@@ -1966,9 +1967,93 @@ TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the p
   CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)");
   trims["es3.out4"] = OutputTrim{0.99, 0.001};
   CHECK(refusal("es8.in2", "es3.out4") == "");
+  // T17a-2: the reference resolves on the instance's device and carries a level before anything is taken, whatever
+  // trim entry it has: not in the studio, a gate, an input of another device by its reason.
+  trims["es9.out1"] = OutputTrim{1.01, 0.0};
+  trims["es5.gate1"] = OutputTrim{1.01, 0.0};
+  CHECK(refusal("es8.in2", "es9.out1") == "es9.out1: not in this studio");
+  CHECK(refusal("es8.in2", "es5.gate1") == "ES-5 gate 1 cannot carry a level");
+  CHECK_MESSAGE(refusal("es9.in3", "es9.out1") == "the input has no device channel", "the input first");
   // The numeric form names the device's input n (here es8.in2) and es8.out<n>.
   const auto t = parseStartTrim(parse(R"({"input":2,"reference":3})"), err, ports);
   REQUIRE(t);
   CHECK(t->inputPort == "es8.in2");
   CHECK(t->referencePort == "es8.out3");
+}
+
+TEST_CASE("route commands (T17a-2): a reference on another device or not mapped is refused with the resolver's reason") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}, {"id": "dev2", "uid": "M-UID", "name": "MOTU"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,0], "ins": [1,2,3,4]},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev2", "outs": [1,2], "ins": [], "outVolts": 10}],
+    "nextDeviceId": 3})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  const StudioPortResolver ports(*st, "dev1");
+  OutputTrims trims{{"generic.out1", OutputTrim{1.01, 0.0}}, {"es8.out8", OutputTrim{1.01, 0.0}}, {"es8.out2", OutputTrim{1.01, 0.0}}};
+  TrimFacts f;
+  f.instanceId = 4;
+  f.bridgeRunning = true;
+  f.inputsOn = true;
+  TrimFacts g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "generic.out1");
+  CHECK(trimRefusal(g) == "MOTU out 1: on MOTU; this instance plays on ES-8");
+  g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "es8.out8");
+  CHECK(trimRefusal(g) == "ES-8 out 8: not mapped");
+  g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "es8.out2");
+  CHECK(trimRefusal(g) == "");
+}
+
+TEST_CASE("route commands (T17a-1): testLevel arms a port that carries a level, clamped to its volts or its ESX-8CV range") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
+      {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4},
+      {"id": "esx8cv", "type": "esx8cv", "label": "ESX-8CV", "host": "es5", "header": 2, "range": "calibrated"},
+      {"id": "esx8cv-2", "type": "esx8cv", "label": "ESX-8CV 2", "host": "es5", "header": 3, "range": "wide"},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev1", "outs": [9,10], "ins": [], "outVolts": 5}],
+    "nextDeviceId": 2})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  const StudioPortResolver ports(*st, "dev1");
+  const TestLevelArm es8 = armTestLevel(ports, *st, "es8.out1", 12.0);
+  CHECK(es8.error == "");
+  CHECK(es8.volts == 10.0);
+  CHECK(armTestLevel(ports, *st, "generic.out2", -7.0).volts == -5.0);
+  CHECK(armTestLevel(ports, *st, "esx8cv.out3", 8.0).volts == doctest::Approx(kCv12CalibratedVolts));
+  CHECK(armTestLevel(ports, *st, "esx8cv-2.out3", -12.0).volts == doctest::Approx(-kCv12WideVolts));
+  CHECK(armTestLevel(ports, *st, "esx8cv.out3", 2.5).volts == 2.5);
+  CHECK(armTestLevel(ports, *st, "es5.gate1", 5.0).error == "testLevel: ES-5 gate 1 cannot carry a level");
+  CHECK(armTestLevel(ports, *st, "es9.out1", 5.0).error == "testLevel: unknown port \"es9.out1\"");
+  // The wants refuse a stale or loaded name the same way: "test" and "reference" carry levels.
+  CHECK(rackbridge::plugin::continuousSignal("test"));
+  CHECK(rackbridge::plugin::continuousSignal("reference"));
+  CHECK_FALSE(rackbridge::plugin::continuousSignal("clock"));
+}
+
+TEST_CASE("route commands (T17a-3): the numeric setMixerOutput acts on slot n only while it is empty or holds es8.out<n>") {
+  std::string e;
+  InstanceState s;
+  s.role = Role::Mixer;
+  auto a = parseMixerOutput(nlohmann::json::parse(R"({"out":3,"on":true})"), e);
+  REQUIRE(a);
+  CHECK(a->numeric);
+  CHECK(mixerOutputRefusal(s, *a) == "");   // empty
+  setMixerSlot(s, 3, "es3.out2");
+  CHECK(mixerOutputRefusal(s, *a) == "setMixerOutput: slot 3 holds es3.out2");
+  a = parseMixerOutput(nlohmann::json::parse(R"({"out":3,"on":false})"), e);
+  REQUIRE(a);
+  CHECK_MESSAGE(mixerOutputRefusal(s, *a) == "setMixerOutput: slot 3 holds es3.out2", "off would drop another port's routes");
+  setMixerSlot(s, 3, "es8.out3");
+  CHECK(mixerOutputRefusal(s, *a) == "");
+  a = parseMixerOutput(nlohmann::json::parse(R"({"slot":3,"port":"es3.out2"})"), e);   // the name form: any port
+  REQUIRE(a);
+  CHECK_FALSE(a->numeric);
+  CHECK(mixerOutputRefusal(s, *a) == "");
 }

@@ -2003,12 +2003,12 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::optional<double> volts;
     if (a->volts)
     {
-      const std::optional<PortId> p = Ports().output(a->port);
-      if (!p)
-        return "testLevel: unknown port \"" + a->port + "\"";
-      // Decision 56: +-min(10, the port's volts at full scale) (10 for a port without volts: Cv12, gate).
-      const TableOutput* t = Ports().table().output(portOrdinal(*p));
-      volts = plugin::routes::testLevelVolts(*a->volts, t ? t->voltsFs : 0.0);
+      // Decision 56: +-min(10, the port's volts at full scale); T17a-1: never a gate (the renderer drops a SetCv on one),
+      // an ESX-8CV output clamped to its range.
+      const plugin::routes::TestLevelArm arm = plugin::routes::armTestLevel(Ports(), b.config().studio, a->port, *a->volts);
+      if (!arm.error.empty())
+        return arm.error;
+      volts = arm.volts;
     }
     // null disarms; a number arms that output (another output re-arms). The pass that follows claims the output as
     // "test" (role "calibrate") or, disarmed, shrinks the lease, which zeroes it; PushTestLevel (OnIdle) sends the
@@ -2376,6 +2376,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
         return "setMixerOutput: " + a->port + " cannot carry a level";
     }
     std::lock_guard<std::mutex> lock(mStateMutex);
+    // T17a-3: the numeric form acts on slot n only while it is empty or holds es8.out<n>.
+    if (const std::string refusal = plugin::routes::mixerOutputRefusal(mState, *a); !refusal.empty())
+      return refusal;
     plugin::routes::setMixerSlot(mState, a->slot, a->port);
     mPortsDirty.store(true);
     mRoutesDirty = true;

@@ -213,6 +213,7 @@ struct MixerOutputArgs
 {
   int slot{1};        // 1..8
   std::string port;   // the slot's port; "" empties it
+  bool numeric{false};   // v0.1's {out, on} form (T17a-3: mixerOutputRefusal)
 };
 
 // setMixerOutput {slot: 1-8, port: name or null} (M7 Task 17a, Decision 38); v0.1's {out: 1-8, on: boolean} is still
@@ -237,7 +238,7 @@ inline std::optional<MixerOutputArgs> parseMixerOutput(const nlohmann::json& j, 
     error = "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)";
     return std::nullopt;
   }
-  return MixerOutputArgs{*out, j["on"].get<bool>() ? detail::es8Out(*out) : std::string()};
+  return MixerOutputArgs{*out, j["on"].get<bool>() ? detail::es8Out(*out) : std::string(), true};
 }
 
 struct TestLevelArgs
@@ -295,6 +296,29 @@ inline double testLevelVolts(double volts, double portVoltsFs)
 {
   const double top = std::min(10.0, portVoltsFs > 0.0 ? portVoltsFs : 10.0);
   return std::clamp(volts, -top, top);
+}
+
+// T17a-1: testLevel's arming on the instance's resolver: a port of this instance's device that carries a level (never a
+// gate: the renderer drops a SetCv on one, and the page would show it armed), clamped by testLevelVolts to its volts at
+// full scale, an ESX-8CV output (Cv12) to its range (cv12RangeVolts: +-5.33 V calibrated, +-9.3 V wide). `studio` is the
+// one the resolver's table was built from (its modules by index).
+struct TestLevelArm
+{
+  double volts{0.0};
+  std::string error;   // "" when armed
+};
+inline TestLevelArm armTestLevel(const StudioPortResolver& ports, const Studio& studio, const std::string& name, double volts)
+{
+  const std::optional<PortId> p = ports.output(name);
+  if (!p)
+    return {0.0, "testLevel: unknown port \"" + name + "\""};
+  const TableOutput* t = ports.table().output(portOrdinal(*p));
+  if (!ports.carriesLevels(*p))
+    return {0.0, "testLevel: " + (t ? t->label : name) + " cannot carry a level"};
+  double fs = t ? t->voltsFs : 0.0;
+  if (t && t->kind == JackKind::Cv12 && t->module >= 0 && size_t(t->module) < studio.modules.size())
+    fs = cv12RangeVolts(studio.modules[size_t(t->module)].range);
+  return {testLevelVolts(volts, fs), {}};
 }
 
 struct OutputTrimArgs
@@ -729,6 +753,17 @@ inline int setMixerSlot(InstanceState& s, int slot, const std::string& port)
                                       [&](const Route& r) { return r.index == slot; }),
                        s.mixer.routes.end());
   return int(before - s.mixer.routes.size());
+}
+// T17a-3: v0.1's numeric form means ES-8 out n in slot n: it acts only while slot n is empty or holds es8.out<n> (in a
+// state edited by name slot n may hold another port, whose routes "off" would drop). "" when setMixerSlot may go ahead.
+inline std::string mixerOutputRefusal(const InstanceState& s, const MixerOutputArgs& a)
+{
+  if (!a.numeric || a.slot < 1 || a.slot > MixerSettings::kOutputs)
+    return {};
+  const std::string held = s.mixer.outputPorts[size_t(a.slot - 1)];
+  if (held.empty() || held == detail::es8Out(a.slot))
+    return {};
+  return "setMixerOutput: slot " + std::to_string(a.slot) + " holds " + held;
 }
 // v0.1's form (the tests, Decision 38's numeric wire): ES-8 out n in slot n, on or off.
 inline int setMixerOutput(InstanceState& s, int out, bool on)
@@ -1492,6 +1527,8 @@ struct TrimFacts
   std::string referenceLabel;        // the reference output's label, for the texts
   bool referenceIsEs5Data{false};    // its reservation is "ES-5 data" (an ES-5's data output)
   bool referenceUntrimmed{false};    // no outputTrims entry: never measured with the DMM
+  std::string referenceWhy;          // T17a-2: "" when the reference resolves on the instance's device and carries a level,
+                                     // else the refusal ("<label>: <the resolver's reason>", "<label> cannot carry a level")
   bool active{true};                 // activated and not suspended (no bypass, no offline render in force)
   bool panelOpen{false};             // this instance's calibration panel is open (M3)
   bool trimming{false};              // this instance runs a trim already
@@ -1517,6 +1554,8 @@ inline std::string trimRefusal(const TrimFacts& f)
     return "the input has no device channel";
   if (!f.inputDelivered)
     return f.inputLabel + ": the input trim measures inputs 1-4 only";
+  if (!f.referenceWhy.empty())   // T17a-2: before the hold is taken, whatever trim entry the name has
+    return f.referenceWhy;
   if (f.referenceIsEs5Data)
     return f.referenceLabel + " carries the ES-5's data";
   // Design §7: the reference is a DMM-trimmed output; its accuracy is the trim's limit (fable review, v7). An untrimmed
@@ -1553,6 +1592,9 @@ inline void trimPortFacts(TrimFacts& f, const StudioPortResolver& ports, const O
   f.referenceLabel = out ? out->label : referencePort;
   f.referenceIsEs5Data = out && out->reserved == kEs5DataReason;
   f.referenceUntrimmed = trims.find(referencePort) == trims.end();
+  std::string refWhy;
+  const std::optional<PortId> ref = ports.output(referencePort, &refWhy);
+  f.referenceWhy = !ref ? f.referenceLabel + ": " + refWhy : !ports.carriesLevels(*ref) ? f.referenceLabel + " cannot carry a level" : "";
 }
 
 // The tokens a trim run takes at its start and its result's commit compares (M3's save protocol, Codex round 1 #3):

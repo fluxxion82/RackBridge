@@ -39,8 +39,8 @@ public:
     // epoch or an owed resync forgets the notes from before the block; its own MIDI still counts: voice_producer.h).
     bool held{false};
     bool resound{false};
-    // M7 Task 12b: the instance's blocks stopped for a while (BlockGap): the producers resync (the voice producer lowers
-    // its gates and forgets its notes: a note-off may be lost), and the following ends.
+    // M7 Task 12b: the instance's blocks stopped for a while (BlockGap): a timeline hold's following ends (the notes it kept
+    // are forgotten: a note-off may be lost); M7 Task 12d: on a normal block nothing changes (the notes keep sounding).
     bool gap{false};
     // M7 Task 12b: the plug-in's MIDI epoch, loaded before this block's drain; every dropped event (a bypass, a full ring)
     // starts a new one, and each queued event carries the epoch it was queued in. The block's epoch is the newest of the

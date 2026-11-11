@@ -1596,3 +1596,145 @@ TEST_CASE("timeline hold (Task 12c): Live's freeze and a hold longer than the li
   CHECK(p.running());
   CHECK(p.resetRises == 3);
 }
+
+namespace {
+// Task 12d: an assembler's pushed commands, block by block, with the instance id left out (two instances compared).
+struct Trace {
+  std::vector<std::vector<std::array<float, 4>>> blocks;
+  void take(RenderRing& ring) {
+    std::vector<std::array<float, 4>> b;
+    Command c;
+    while (ring.pop(c)) b.push_back({float(c.type), float(c.port.ordinal), c.value, float(c.flags)});
+    blocks.push_back(b);
+  }
+};
+}  // namespace
+
+TEST_CASE("timeline hold (Task 12d): a pause on the same-device path keeps a held note: the commands equal the Task 12a tree's") {
+  // Live's own device (no foreign engine: it never holds). A note held, then a pause of 60 ms, 0.5 s or 10 s between two
+  // blocks (above blockGapNanos), then blocks again and the note-off. The instance that sees the gap pushes exactly what an
+  // instance without the gap rule pushes (the Task 12a tree): the note keeps sounding through the pause, as in M6.
+  for (int64_t pauseMs : {60, 500, 10'000}) {
+    CAPTURE(pauseMs);
+    Rig r;
+    const uint32_t ids[2] = {r.io->allocate(), r.io->allocate()};
+    BlockAssembler a[2];
+    SettingsRing settings[2];
+    MidiRing midi[2];
+    BlockGap gaps[2];
+    Trace trace[2];
+    for (int i = 0; i < 2; ++i) REQUIRE(settings[i].push(voiceLayout(2, VoiceMode::Poly, false, true, true, -1, 1)));
+    uint64_t h = r.nanos;
+    int sawGap = 0;
+    const auto block = [&](std::vector<MidiEvent> evs) {
+      for (int i = 0; i < 2; ++i) {
+        for (const MidiEvent& e : evs) REQUIRE(midi[i].push(e));
+        BlockAssembler::Input in;
+        in.instanceId = ids[i];
+        in.generation = kGen;
+        in.hostNanos = h;
+        in.gap = i == 0 && gaps[i].note(h, blockGapNanos(256, 48000.0));   // instance 1: no gap rule (Task 12a)
+        if (in.gap) ++sawGap;
+        a[i].process(in, settings[i], midi[i], r.io->renderRing(ids[i]));
+        trace[i].take(r.io->renderRing(ids[i]));
+      }
+      h += 5'333'333;
+    };
+    for (int k = 0; k < 4; ++k) block({});
+    block({MidiEvent{0, 0x90, 60, 100}});
+    for (int k = 0; k < 4; ++k) block({});
+    h += uint64_t(pauseMs) * 1'000'000;
+    block({});
+    CHECK(sawGap == 1);
+    CHECK(a[0].activeVoices() == 1);
+    for (int k = 0; k < 4; ++k) block({});
+    block({MidiEvent{0, 0x80, 60, 0}});
+    CHECK(trace[0].blocks == trace[1].blocks);
+  }
+}
+
+TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold changes nothing, then the lift sweep's checks hold") {
+  // 64 layouts x 4 sets of held keys x {Live's own device, a foreign engine} x 16 seeded MIDI sequences in the block after the
+  // gap: the run with the gap pushes exactly what the run without it pushes, through the gap block, two held blocks and the
+  // lift block that ends the hold; the lift block is the Silence and at most 10 voice commands, nothing dropped in it.
+  uint32_t seed = 777;
+  const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+  std::vector<std::vector<MidiEvent>> seqs;
+  for (int q = 0; q < 16; ++q) {
+    std::vector<MidiEvent> evs;
+    const int len = q == 0 ? 0 : int(rnd(9));
+    for (int i = 0; i < len; ++i) {
+      const uint8_t key = uint8_t(58 + rnd(12));
+      switch (rnd(5)) {
+        case 0: case 1: evs.push_back(MidiEvent{int32_t(rnd(256)), 0x90, key, uint8_t(1 + rnd(127))}); break;
+        case 2: evs.push_back(MidiEvent{int32_t(rnd(256)), 0x80, key, 0}); break;
+        case 3: evs.push_back(MidiEvent{int32_t(rnd(256)), 0xe0, uint8_t(rnd(128)), uint8_t(rnd(128))}); break;
+        default: evs.push_back(MidiEvent{int32_t(rnd(256)), 0xb0, 1, uint8_t(rnd(128))}); break;
+      }
+    }
+    seqs.push_back(evs);
+  }
+  const uint8_t keys[] = {60, 62, 64, 65, 67};
+  LiveCycle live;
+  live.generation = 1;
+  live.frames = 256;
+  live.rate = 48000.0;
+  Rig r;
+  live.outputHostNanos = r.nanos;
+  const uint32_t ids[2] = {r.io->allocate(), r.io->allocate()};
+  int runs = 0, most = 0;
+  for (int voices = 1; voices <= 4; ++voices)
+    for (VoiceMode mode : {VoiceMode::Poly, VoiceMode::Mono})
+      for (int bits = 0; bits < 8; ++bits)
+        for (int held : {0, 1, 2, 5})
+          for (bool foreign : {false, true})
+            for (const std::vector<MidiEvent>& seq : seqs) {
+              Trace trace[2];
+              int liftVoice = 0;
+              for (int i = 0; i < 2; ++i) {   // i == 0: the gap; i == 1: none
+                auto a = std::make_unique<BlockAssembler>();
+                auto settings = std::make_unique<SettingsRing>();
+                auto midi = std::make_unique<MidiRing>();
+                REQUIRE(settings->push(voiceLayout(voices, mode, bits & 1, bits & 2, bits & 4, -1, 1)));
+                const auto block = [&](const std::vector<MidiEvent>& evs, bool held, bool lifted, bool gap) {
+                  for (const MidiEvent& e : evs) REQUIRE(midi->push(e));
+                  BlockAssembler::Input in;
+                  in.instanceId = ids[i];
+                  in.generation = kGen;
+                  in.hostNanos = r.nanos;
+                  in.offline = held;
+                  in.held = held;
+                  in.lifted = lifted;
+                  in.resound = lifted;
+                  in.gap = gap;
+                  if (foreign && !held) {
+                    in.live = &live;
+                    in.deltaNanos = 30'000'000;
+                  }
+                  REQUIRE(a->process(in, *settings, *midi, r.io->renderRing(ids[i])).failed == 0);
+                  trace[i].take(r.io->renderRing(ids[i]));
+                };
+                for (int k = 0; k < held; ++k) block({MidiEvent{0, 0x90, keys[k], 100}}, false, false, false);
+                block(seq, false, false, i == 0);
+                block({}, foreign, false, false);
+                block({}, foreign, false, false);
+                const uint32_t overflowBefore = a->overflow();   // a normal block may overflow (Task 13's cap); the lift never
+                block({}, false, foreign, false);
+                CHECK(a->overflow() == overflowBefore);
+                if (foreign) {
+                  int voiceCommands = 0;
+                  for (const auto& c : trace[i].blocks.back()) if (c[0] != float(CommandType::Silence)) ++voiceCommands;
+                  liftVoice = voiceCommands;
+                }
+              }
+              ++runs;
+              most = std::max(most, liftVoice);
+              if (trace[0].blocks != trace[1].blocks || liftVoice > 10) {
+                CAPTURE(voices); CAPTURE(int(mode)); CAPTURE(bits); CAPTURE(held); CAPTURE(foreign); CAPTURE(seq.size());
+                CHECK(trace[0].blocks == trace[1].blocks);
+                CHECK(liftVoice <= 10);
+              }
+            }
+  CHECK(runs == 8192);
+  CHECK(most == 10);
+}

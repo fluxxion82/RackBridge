@@ -448,6 +448,9 @@ ADVERSARIAL += [("snapshots.60.bridge.foreign", "false", False, INC),
                 ("snapshots", "gap", "gap", INC), ("snapshots", "empty", [], INC)]
 ADVERSARIAL += [("mode", f, v, INC) for f, v in _forms("x")] + [("mode", "other", "trim", INC)]
 ADVERSARIAL += [("config.deviceTrimMs", "absent in a timing run", MISSING, INC)]
+for key in ("deviceTrimMs", "trimMs"):   # the trims in force (Task 15a fixes 9), in every mode
+    ADVERSARIAL += [("config." + key, f, v, INC) for f, v in (("absent", MISSING), ("null", None), ("out of range", 50.5),
+                                                               ("out of range, negative", -51.0), ("list", [0.0]))]
 for key, kind in (("path", "str"), ("startNs", "number"), ("endNs", "number"), ("edgesRequested", "u32"),
                   ("offsetsMs", "list"), ("offsetTimesNs", "list"), ("pulses", "dict"), ("acquisitionFailures", "list"),
                   ("snapshots", "list"), ("host", "dict")):
@@ -1036,7 +1039,7 @@ class Runners(unittest.TestCase):
         self.assertEqual(seen[0][-2:], ["--click-out", "0"])
 
 
-def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None):
+def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None, extra=(), trim="-0.3", expect_exit=False):
     r = trimmed()
     if late_at is not None:
         bump(r, late_at, "bridge.late", 1)
@@ -1054,13 +1057,22 @@ def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None):
         json.dump(saved, f)
     out = os.path.join(d, "out")
     argv = ["--timing-scope", "--edges-from", ep, "--snapshots-log", logp, "--label", label, "--out", out,
-            "--live-buffer", "256", "--device-trim-ms", "-0.3"]
+            "--live-buffer", "256"] + (["--device-trim-ms", trim] if trim is not None else []) + list(extra)
+    if "--config-file" not in argv:   # never the owner's file in a test: a scratch one with the same trim
+        cfgp = os.path.join(d, "trim-config.json")
+        with open(cfgp, "w") as f:
+            json.dump({"version": 3, "trimMs": 0.0, "devices": [{"id": "dev1", "uid": "", "name": "ES-8"}],
+                       "modules": [{"id": "es8", "type": "es8", "device": "dev1"}],
+                       "deviceTrimMs": {"dev1": float(trim) if trim is not None else -0.3}}, f)
+        argv += ["--config-file", cfgp]
     with open(os.devnull, "w") as devnull:
-        old, sys.stdout = sys.stdout, devnull
+        old, olderr, sys.stdout, sys.stderr = sys.stdout, sys.stderr, devnull, devnull
         try:
-            run.main(argv)
+            code = run.main(argv)
         finally:
-            sys.stdout = old
+            sys.stdout, sys.stderr = old, olderr
+    if expect_exit:
+        raise SystemExit(code)
     with open(os.path.join(out, "timing-report.json")) as f:
         return json.load(f)["runs"][0]
 
@@ -1355,7 +1367,7 @@ def scope_run_evidence(beat, n=40, **flow):
             "pulseSweepFailures": cap["pulseSweepFailures"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
             "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snaps,
-            "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": 0.0}}
+            "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": 0.0, "trimMs": 0.0}}
 
 
 class CodexRound4(unittest.TestCase):
@@ -1587,9 +1599,9 @@ class CodexRound6(unittest.TestCase):
         res = hm.evaluate_timing(r)
         self.assertEqual(res["ship"]["verdict"], "incomplete")
         self.assertTrue(has(res, "ship", "--measure-trim"))
-        for argv in (["--timing-live"], ["--timing-scope", "--label", "x"]):
-            with self.assertRaises(SystemExit):
-                quiet(run.parse_args, argv)
+        with self.assertRaises(SystemExit):   # the native run writes the trim itself: the owner must give it
+            quiet(run.parse_args, ["--timing-live"])
+        run.parse_args(["--timing-scope", "--label", "x"])   # real Live: read from config.json (trim_in_force)
         run.parse_args(["--timing-live", "--measure-trim"])   # calibration needs none
 
     def test_the_capture_windows(self):
@@ -1761,6 +1773,70 @@ class RunnerTermination(unittest.TestCase):
             driver.kill()   # no handler runs: the pipe closes, the host reads EOF and tears down
             driver.wait(timeout=10)
             self.assertTrue(self.wait_for(marker))
+
+
+class CodexRound8(unittest.TestCase):
+    """The trim in force is explicit, finite and in the engine's range in every mode (codexGate15ai.md)."""
+
+    def test_the_bound_is_the_engine_s(self):
+        import re
+        with open(os.path.join(hil_cases.REPO, "engine/include/rackbridge/config.h")) as f:
+            m = re.search(r"kMaxTrimMs\s*=\s*([0-9.]+)", f.read())
+        self.assertEqual(float(m.group(1)), hm.MAX_TRIM_MS)
+
+    def test_a_calibration_without_the_trim_in_force_is_incomplete(self):
+        for key in ("deviceTrimMs", "trimMs"):
+            for form, value in (("missing", MISSING), ("null", None), ("non-finite", float("nan")), ("out of range", 51.0),
+                                ("text", "10")):
+                r = offsets_run([45.0] * 200, trim=10.0)
+                _set(r, "config." + key, value)
+                res = hm.evaluate_timing(r)
+                self.assertEqual(res["ship"]["verdict"], "incomplete", (key, form))
+                self.assertIsNone(hm.trim_recommendation(res)[0], (key, form))
+        r = offsets_run([45.0] * 200, trim=10.0)   # the trim in force known: -15 ms, not -25 ms
+        self.assertAlmostEqual(hm.trim_recommendation(hm.evaluate_timing(r))[0], -15.0, places=9)
+
+    def test_out_of_range_trims_are_refused_at_the_command_line(self):
+        for argv in (["--timing-live", "--device-trim-ms", "51"], ["--timing-live", "--measure-trim", "--device-trim-ms", "-50.01"],
+                     ["--timing-scope", "--label", "x", "--trim-ms", "60"]):
+            with self.assertRaises(SystemExit, msg=argv):
+                quiet(run.parse_args, argv)
+        run.parse_args(["--timing-live", "--device-trim-ms", "50"])   # the limit itself is admitted
+
+    def test_the_trim_in_force_from_the_configuration(self):
+        topo = {"version": 3, "trimMs": 0.0, "devices": [{"id": "dev1", "uid": "", "name": "ES-8"}],
+                "modules": [{"id": "es8", "type": "es8", "device": "dev1"}], "deviceTrimMs": {"dev1": 10.0}}
+        self.assertEqual(run.trim_in_force(topo, None, None), (10.0, 0.0))
+        self.assertEqual(run.trim_in_force(topo, 10.0, 0.0), (10.0, 0.0))        # the CLI agreeing
+        with self.assertRaises(run.Refused):
+            run.trim_in_force(topo, 0.0, None)                                   # the CLI disagreeing
+        with self.assertRaises(run.Refused):
+            run.trim_in_force(dict(topo, trimMs=1.0), None, 0.0)
+        self.assertEqual(run.trim_in_force(dict(topo, deviceTrimMs={}), None, None), (0.0, 0.0))   # absent: the engine's 0
+        for bad in (dict(topo, deviceTrimMs={"dev1": 51.0}), dict(topo, deviceTrimMs={"dev1": None}),
+                    dict(topo, trimMs="0"), {}):
+            with self.assertRaises(run.Refused):
+                run.trim_in_force(bad, None, None)
+
+    def test_the_scope_run_takes_the_trim_from_the_configuration_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfgp = os.path.join(d, "config.json")
+            topo = {"version": 3, "trimMs": 0.0, "devices": [{"id": "dev1", "uid": "", "name": "ES-8"}],
+                    "modules": [{"id": "es8", "type": "es8", "device": "dev1"}], "deviceTrimMs": {"dev1": -0.3}}
+            with open(cfgp, "w") as f:
+                json.dump(topo, f)
+            res = run_scope_cli(d, extra=["--config-file", cfgp], trim=None)
+            self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
+            self.assertAlmostEqual(res["config"]["deviceTrimMs"], -0.3, places=9)
+            with self.assertRaises(SystemExit) as cm:   # refused: the CLI disagrees with the configuration
+                run_scope_cli(d, extra=["--config-file", cfgp], trim="0", expect_exit=True)
+            self.assertEqual(cm.exception.code, run.EXIT_REFUSED)
+
+    def test_the_live_run_records_the_trim_it_wrote(self):
+        r = trimmed()
+        res, saved = live_one(r, FakeTimingHost(r))
+        self.assertEqual(saved["config"]["deviceTrimMs"], -0.3)
+        self.assertEqual(saved["config"]["trimMs"], 0.0)
 
 if __name__ == "__main__":
     unittest.main()

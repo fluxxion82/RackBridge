@@ -102,8 +102,11 @@ def parse_args(argv):
     t.add_argument("--buffers", type=_int_list, default=[64, 256], help="--timing-live: the ES-8's buffers (64,256)")
     t.add_argument("--rates", type=_float_list, default=[44100.0, 48000.0], help="--timing-live: the rates (44100,48000)")
     t.add_argument("--measure-trim", action="store_true", help="--timing-live: one run (ES-8 256 at 48 kHz), the trim to set")
-    t.add_argument("--device-trim-ms", type=_finite_float, default=None, help="deviceTrimMs.dev1 in force (default 0)")
-    t.add_argument("--trim-ms", type=_finite_float, default=None, help="--timing-scope: trimMs in force (default 0)")
+    t.add_argument("--device-trim-ms", type=_trim_ms, default=None,
+                   help="deviceTrimMs.dev1 in force (--timing-live writes it; --timing-scope checks it against --config-file)")
+    t.add_argument("--trim-ms", type=_trim_ms, default=None, help="--timing-scope: trimMs in force (checked like the above)")
+    t.add_argument("--config-file", default=hil_host.OWNER_CONFIG,
+                   help="--timing-scope: the configuration Live's plug-in runs with (read only): the trims in force")
     t.add_argument("--live-buffer", type=_positive_int, default=None, help="Live's (the host's) buffer (--timing-live: 256)")
     t.add_argument("--engine-buffer", type=_positive_int, default=None, help="--timing-scope: the ES-8's buffer (margin note)")
     t.add_argument("--engine-rate", type=_finite_float, default=None, help="--timing-scope: the rate (margin note)")
@@ -169,6 +172,14 @@ def _finite_float(text):
     return v
 
 
+def _trim_ms(text):
+    """A trim in ms within the engine's admitted range (StudioConfig::kMaxTrimMs, hm.MAX_TRIM_MS)."""
+    v = _finite_float(text)
+    if abs(v) > hm.MAX_TRIM_MS:
+        raise argparse.ArgumentTypeError("%r: a trim within +-%g ms (the engine's range)" % (text, hm.MAX_TRIM_MS))
+    return v
+
+
 def _positive_float(text):
     v = _finite_float(text)
     if v <= 0:
@@ -204,7 +215,8 @@ def _local_time(text):
 
 
 TIMING_LIVE_ONLY = ("--measure-trim", "--buffers", "--rates", "--click-out")
-TIMING_SCOPE_ONLY = ("--trim-ms", "--engine-buffer", "--engine-rate", "--common-delay-ms", "--edges-from", "--tempo")
+TIMING_SCOPE_ONLY = ("--trim-ms", "--engine-buffer", "--engine-rate", "--common-delay-ms", "--edges-from", "--tempo",
+                     "--config-file")
 LOG_READERS = ("--snapshots-log", "--label")   # --timing-scope and --restart-check
 RESTART_ONLY = ("--at", "--for")
 TIMING_EITHER = ("--edges", "--live-buffer", "--device-trim-ms", "--click-level")
@@ -243,8 +255,8 @@ def _check_timing_args(p, args, argv):
         p.error("%s need --timing-live or --timing-scope" % ", ".join(TIMING_EITHER))
     if args.timing_scope and not args.label:
         p.error("--timing-scope needs --label (the instance whose snapshots the plug-in logs)")
-    if (args.timing_scope or (args.timing_live and not args.measure_trim)) and args.device_trim_ms is None:
-        p.error("a timing run needs --device-trim-ms, the trim in force (calibrate first: --timing-live --measure-trim)")
+    if args.timing_live and not args.measure_trim and args.device_trim_ms is None:
+        p.error("a timing run needs --device-trim-ms, the trim it writes (calibrate first: --timing-live --measure-trim)")
 
 
 def es5_jack(args):
@@ -1257,7 +1269,13 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
     case = hil_cases.timing_live_case(device_trim_ms, click_out=args.click_out)
     cdir = os.path.join(out, name)
     os.makedirs(cdir, exist_ok=True)
-    hil_host.seed_config(case, cdir, repo=REPO)
+    written = hil_host.seed_config(case, cdir, repo=REPO)
+    # Task 15a fixes 9: the trims in force are those of the configuration the plug-in loads, read back from the file.
+    with open(os.path.join(cdir, "config", "config.json")) as f:
+        on_disk = json.load(f)
+    device_trim_ms, global_trim_ms = trim_in_force(on_disk, device_trim_ms, 0.0)
+    config.update(deviceTrimMs=device_trim_ms, trimMs=global_trim_ms)
+    assert on_disk == written
     path = write_case_file(case, cdir)
     host = host_factory()
     rate_arg = "%d" % rate if float(rate).is_integer() else "%g" % rate
@@ -1443,6 +1461,32 @@ def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None,
     return EXIT_OK if report["set"]["ship"]["verdict"] == "pass" else EXIT_FAIL
 
 
+def trim_in_force(cfg, cli_device, cli_trim):
+    """(deviceTrimMs of the engine's device, trimMs) as the configuration Live's plug-in reads holds them (Task 15a
+    fixes 9): the engine's device is module es8's (else the first studio device); a device with no deviceTrimMs entry
+    runs at the engine's 0, and a file without trimMs likewise. Each must be a number within the engine's range; a CLI
+    value, when given, must agree. Refused otherwise (nothing opened yet)."""
+    if not isinstance(cfg, dict) or not cfg:
+        raise Refused("no configuration to read the trims in force from (--config-file)")
+    dev = next((m.get("device") for m in cfg.get("modules") or [] if isinstance(m, dict) and m.get("id") == "es8"), None)
+    if dev is None and cfg.get("devices"):
+        dev = (cfg["devices"][0] or {}).get("id")
+    if dev is None:
+        raise Refused("config: no studio device for the engine (module es8's, or the first)")
+    trims = cfg.get("deviceTrimMs", {})
+    if not isinstance(trims, dict):
+        raise Refused("config: deviceTrimMs is not an object")
+    found = {"deviceTrimMs": trims.get(dev, 0.0), "trimMs": cfg.get("trimMs", 0.0)}
+    for key, cli in (("deviceTrimMs", cli_device), ("trimMs", cli_trim)):
+        v = found[key]
+        if not hm._finite(v) or abs(v) > hm.MAX_TRIM_MS:
+            raise Refused("config: %s %r is not a number within +-%g ms" % (key, v, hm.MAX_TRIM_MS))
+        if cli is not None and abs(cli - v) > 1e-9:
+            raise Refused("--%s %g differs from the configuration's %s %g" % (
+                "device-trim-ms" if key == "deviceTrimMs" else "trim-ms", cli, key, v))
+    return float(found["deviceTrimMs"]), float(found["trimMs"])
+
+
 SNAPSHOT_MARGIN_NS = 5 * 1_000_000_000   # snapshots read from the log this far around the capture
 
 
@@ -1451,6 +1495,7 @@ def timing_scope_run(args, out, scope=None):
     back with --edges-from), the snapshots of instance --label from the plug-in's snapshots log around the capture, the
     the same evidence and the same rules as --timing-live."""
     report = _timing_report(args, "timing-scope")
+    device_trim, global_trim = trim_in_force(hil_host.read_owner_config(args.config_file), args.device_trim_ms, args.trim_ms)
     if args.edges_from:
         with open(args.edges_from) as f:
             saved = json.load(f)
@@ -1461,7 +1506,7 @@ def timing_scope_run(args, out, scope=None):
         time.sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: the evaluated edges come after it
         try:
             window = hm.capture_window_ms("timing", args.common_delay_ms if args.common_delay_ms is not None else 25.0,
-                                          args.device_trim_ms, args.trim_ms)
+                                          device_trim, global_trim)
             if args.common_delay_ms is None:   # commonDelay not given: the window spans every admitted commonDelay
                 window = (0.0 - hm.RESIDUAL_WINDOW_MS, 60.0)
             cap = collect_timing(scope, args.edges, window, 60.0 / args.tempo, args.click_level, log=print,
@@ -1487,7 +1532,7 @@ def timing_scope_run(args, out, scope=None):
         except OSError as e:
             print("run.py: cannot read %s: %s" % (args.snapshots_log, e), file=sys.stderr)
     config = {"liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer, "rate": args.engine_rate,
-              "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms, "tempo": args.tempo}
+              "deviceTrimMs": device_trim, "trimMs": global_trim, "tempo": args.tempo}
     raw = {"path": "scope", "mode": "timing", "startNs": start, "endNs": end, "edgesRequested": saved.get("edgesRequested"),
            "pulseSweeps": saved.get("pulseSweeps"), "pulseSweepFailures": saved.get("pulseSweepFailures"),
            "offsetsMs": saved.get("offsetsMs"), "offsetTimesNs": saved.get("offsetTimesNs"), "pulses": saved.get("pulses"),

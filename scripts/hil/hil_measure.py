@@ -1391,9 +1391,6 @@ def _validate(raw):
     inc += cinc
     if cinc:
         return None, inc, definite   # no arithmetic on a configuration that did not validate
-    if mode == "timing" and config.get("deviceTrimMs") is None:
-        inc.append("the device trim in force not given (a normal run follows the calibration: --measure-trim, then "
-                   "--device-trim-ms)")
     beat = 60.0 / (config.get("tempo") or TIMING_TEMPO)
     offs, times = raw.get("offsetsMs"), raw.get("offsetTimesNs")
     edges_ok = []
@@ -1450,7 +1447,7 @@ def _validate(raw):
         expected, half = mean, SHIP_P2P_MS   # the latency is what is measured: the sweeps paired around it
     else:
         expected = cds[-1]
-        half = abs((config.get("deviceTrimMs") or 0.0) + (config.get("trimMs") or 0.0)) + RESIDUAL_WINDOW_MS
+        half = abs(config["deviceTrimMs"] + config["trimMs"]) + RESIDUAL_WINDOW_MS
     sfail = []
     for k, sw in enumerate(sweeps):
         f, i = pulse_sweep_problems(sw, beat, expected, max(half, PULSE_EDGE_SLACK_S * 1000 + 2000 * sw["dtS"]))
@@ -1551,7 +1548,7 @@ def _judge(d):
     if margin is not None:
         notes.append("late-anchor margin %.2f ms net of trims (device trim %+.2f ms, trimMs %+.2f ms): a late anchor "
                      "period up to it makes no command late (Decision 60 residual (2))"
-                     % (margin, conf.get("deviceTrimMs") or 0.0, conf.get("trimMs") or 0.0))
+                     % (margin, conf["deviceTrimMs"], conf["trimMs"]))
     steady = [ivs[i] for i in judged]
     counters.update({"maxBlocksPerCycle": mb, "locks": sum(iv["locks"] for iv in steady),
                      "losses": sum(iv["losses"] for iv in steady),
@@ -1565,7 +1562,7 @@ def _judge(d):
             "breakRatePerMin": genuine / minutes if minutes else None, "clarettRatePerMin": rate,
             "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held, "filter": filt,
             "pulseSweeps": d["pulseSweeps"], "pulseCoveredS": d["pulseCoveredS"], "mode": d["mode"],
-            "calibration": _calibration(st["meanMs"], cd, d["config"].get("deviceTrimMs") or 0.0) if calibration else None,
+            "calibration": _calibration(st["meanMs"], cd, d["config"]["deviceTrimMs"]) if calibration else None,
             "lateAnchorMarginMs": margin, "ship": _tier(ship), "diagnostic": _tier(diag), "notes": notes}
 
 
@@ -1613,8 +1610,6 @@ def _host_check(host):
 
 
 def _config_check(config):
-    if config is None:
-        return {}, []
     if not isinstance(config, dict):
         return {}, ["config is not an object"]
     inc = []
@@ -1622,10 +1617,16 @@ def _config_check(config):
         v = config.get(key)
         if v is not None and not (_u32(v) and v > 0):
             inc.append("config.%s is not a positive integer" % key)
-    for key in ("rate", "deviceTrimMs", "trimMs"):
+    v = config.get("rate")
+    if v is not None and not _finite(v):
+        inc.append("config.rate is not a finite number")
+    # The trims in force (Task 15a fixes 9) are required evidence in every mode: explicit, finite, within the engine's
+    # admitted range (StudioConfig::kMaxTrimMs; test_hil_timing asserts MAX_TRIM_MS against config.h).
+    for key in ("deviceTrimMs", "trimMs"):
         v = config.get(key)
-        if v is not None and not _finite(v):
-            inc.append("config.%s is not a finite number" % key)
+        if not _finite(v) or abs(v) > MAX_TRIM_MS:
+            inc.append("config.%s, the trim in force, is not given as a number within +-%g ms (a normal run follows the "
+                       "calibration: --measure-trim, then --device-trim-ms)" % (key, MAX_TRIM_MS))
     v = config.get("tempo")
     if v is not None and not (_finite(v) and v > 0):
         inc.append("config.tempo is not a positive number")

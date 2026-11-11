@@ -2295,3 +2295,38 @@ TEST_CASE("phase D fixes B (Codex fixD #5): the watch follows the sub-devices th
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("phase D fixes C (Codex fixD2 #3): a sub-device removed and added again as a new object is a change, though its UID is the same") {
+  // The watch listens to the sub-device objects of the active list; a sub-device re-added under the same UID is a new
+  // object (its drift listener is on the old one). Its notification, with otherwise equal facts, restarts the engine so
+  // the watch subscribes to the new object.
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  const StudioConfig c = aggregateStudio(saved);
+  AggregateFacts f = passingFacts();
+  f.subs[0].objectId = 21;
+  f.subs[1].objectId = 22;
+  b.fakeAggregate("agg-uid", f);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  b.fakeAggregateEvent();   // nothing changed
+  CHECK(b.generation() == g1);
+  f.subs[1].objectId = 23;   // the ES-8 unplugged and plugged in again: same UID, same facts, a new object
+  b.fakeAggregate("agg-uid", f);
+  b.fakeAggregateEvent();
+  const uint32_t g2 = b.generation();
+  CHECK(g2 != 0);
+  CHECK(g2 != g1);
+  b.fakeAggregateEvent();   // the watch follows object 23 now: nothing to redo
+  CHECK(b.generation() == g2);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

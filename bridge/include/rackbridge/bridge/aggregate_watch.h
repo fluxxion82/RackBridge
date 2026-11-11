@@ -25,9 +25,9 @@ public:
   // refuses encoded data on the aggregate; the listeners that were installed stay until stop()).
   bool start(AudioDeviceID aggregate, std::function<void()> changed);
   void stop();   // main; every listener removed, and once it returns no callback is running
-  // Phase D fixes B (Codex fixD #5): the UIDs of the sub-devices whose drift compensation this watch listens to (the
-  // active list at start()); empty when stopped. The bridge accepts facts only for the sub-devices it watches.
-  std::vector<std::string> subUids() const;
+  // Phase D fixes B, C (Codex fixD #5, fixD2 #3): the sub-devices whose drift compensation this watch listens to (the
+  // active list at start(): UID and AudioObjectID); empty when stopped. The bridge accepts facts only for these objects.
+  SubDeviceIdentities subs() const;
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

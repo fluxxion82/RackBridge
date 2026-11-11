@@ -20,6 +20,7 @@
 //    source; restart or check the aggregate in Audio MIDI Setup).
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #include "rackbridge/studio.h"
 
@@ -32,9 +33,12 @@ struct SubDeviceFacts {
   bool driftCompensation{false};
   bool readable{true};         // its real device was found and its channel count and drift compensation were read
   bool isAggregate{false};
+  // Phase D fixes C (Codex fixD2 #3): the sub-device object (an AudioObjectID) the facts were read from: one removed and
+  // added again under the same UID is a new object, so a change (the watch listens to the objects).
+  uint32_t objectId{0};
   bool operator==(const SubDeviceFacts& o) const {
     return uid == o.uid && name == o.name && outputs == o.outputs && driftCompensation == o.driftCompensation &&
-           readable == o.readable && isAggregate == o.isAggregate;
+           readable == o.readable && isAggregate == o.isAggregate && objectId == o.objectId;
   }
 };
 
@@ -55,6 +59,14 @@ struct AggregateFacts {
 };
 // Review round 1: the sub-device is resampled by the aggregate's drift correction under its effective clock (above).
 bool resampled(const AggregateFacts& f, const SubDeviceFacts& sd);
+// Phase D fixes B, C: the identity of each sub-device in list order (its UID and its object): what an aggregate watch must
+// listen to for these facts to be watched.
+using SubDeviceIdentities = std::vector<std::pair<std::string, uint32_t>>;
+inline SubDeviceIdentities subDeviceIdentities(const AggregateFacts& f) {
+  SubDeviceIdentities v;
+  for (const SubDeviceFacts& sd : f.subs) v.push_back({sd.uid, sd.objectId});
+  return v;
+}
 
 // The sub-device that carries aggregate output channel `channel` (1-based) and, through subChannel, its own channel
 // there; nullptr past the last sub-device, and (review round 2) when a sub-device before it, or it, is unreadable: an

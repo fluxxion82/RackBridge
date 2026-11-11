@@ -1280,26 +1280,20 @@ bool Bridge::aggregateGateLocked(const std::string& device, const DeviceInfo& de
         });
       } else {   // tests: a later subscription finds the fake's facts as they stand (no read counted)
         const auto it = fakeAggregates_.find(dev.uid);
-        fakeWatchedSubs_ = subUidsOf(attempt == 0 || it == fakeAggregates_.end() ? listed : it->second);
+        fakeWatchedSubs_ = subDeviceIdentities(attempt == 0 || it == fakeAggregates_.end() ? listed : it->second);
       }
       facts = readAggregateLocked(dev);   // after the subscription: from here on every change is reported
       facts.watched = watched;
       // Phase D fixes B (Codex fixD #5): only facts about the sub-devices the watch listens to are accepted; a list that
       // moved between the subscription and this read subscribes again, once; a list that keeps moving is unwatched.
-      if (subUidsOf(facts) == watchedSubsLocked()) break;
+      if (subDeviceIdentities(facts) == watchedSubsLocked()) break;
       if (attempt == 1) { facts.watched = false; break; }
     }
   }
   return checkAggregateLocked(device, dev.name, facts);
 }
 
-std::vector<std::string> Bridge::subUidsOf(const AggregateFacts& f) {
-  std::vector<std::string> v;
-  for (const SubDeviceFacts& sd : f.subs) v.push_back(sd.uid);
-  return v;
-}
-
-std::vector<std::string> Bridge::watchedSubsLocked() const { return noDevice_ ? fakeWatchedSubs_ : aggregateWatch_->subUids(); }
+SubDeviceIdentities Bridge::watchedSubsLocked() const { return noDevice_ ? fakeWatchedSubs_ : aggregateWatch_->subs(); }
 
 bool Bridge::revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked) {
   if (!checked.isAggregate) return true;
@@ -1315,7 +1309,9 @@ void Bridge::fakeAggregateChange(const std::string& uid, const AggregateFacts& f
 
 std::vector<std::string> Bridge::fakeWatchedSubs() const {
   std::lock_guard<std::mutex> g(mutex_);
-  return fakeWatchedSubs_;
+  std::vector<std::string> uids;
+  for (const auto& sub : fakeWatchedSubs_) uids.push_back(sub.first);
+  return uids;
 }
 
 void Bridge::fakeAggregateEvent() { onAggregateEvent(aggregateToken_.load(std::memory_order_acquire)); }
@@ -1343,7 +1339,7 @@ bool Bridge::aggregateChangedLocked() {
   now.watched = checkedAggregate_.watched;   // the watch is the start's; its install result is not re-read
   // Phase D fixes B (Codex fixD #5): a watch on other sub-devices than the list now is a change (the restart subscribes
   // again), even when the facts equal the accepted ones.
-  if (now.isAggregate && subUidsOf(now) != watchedSubsLocked()) return true;
+  if (now.isAggregate && subDeviceIdentities(now) != watchedSubsLocked()) return true;   // C: the objects, not only UIDs
   return now != checkedAggregate_;
 }
 

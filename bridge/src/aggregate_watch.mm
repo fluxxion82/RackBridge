@@ -90,6 +90,7 @@ bool readAggregateFacts(AudioDeviceID dev, AggregateFacts& out) {
     if (sd.name.empty() && real != kAudioObjectUnknown) sd.name = stringProp(real, kAudioObjectPropertyName);
     sd.readable = !sd.uid.empty() && driftRead && countRead;
     sd.isAggregate = real != kAudioObjectUnknown && classIs(real, kAudioAggregateDeviceClassID);
+    sd.objectId = sub;   // phase D fixes C: the object the watch listens to
     f.subs.push_back(sd);
   }
   out = f;
@@ -100,7 +101,7 @@ struct AggregateWatch::Impl {
   dispatch_queue_t queue{nullptr};
   AudioObjectPropertyListenerBlock block{nullptr};
   std::vector<std::pair<AudioObjectID, AudioObjectPropertyAddress>> installed;
-  std::vector<std::string> subs;   // phase D fixes B: the sub-devices listened to (subUids)
+  SubDeviceIdentities subs;   // phase D fixes B, C: the sub-devices listened to (UID and object)
 };
 
 AggregateWatch::AggregateWatch() : impl_(std::make_unique<Impl>()) {
@@ -131,12 +132,12 @@ bool AggregateWatch::start(AudioDeviceID aggregate, std::function<void()> change
   OSStatus st = noErr;
   for (AudioObjectID sub : objectList(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList, kAudioObjectPropertyScopeGlobal, &st)) {
     add(sub, addr(kAudioSubDevicePropertyDriftCompensation));
-    impl_->subs.push_back(stringProp(sub, kAudioDevicePropertyDeviceUID));
+    impl_->subs.push_back({stringProp(sub, kAudioDevicePropertyDeviceUID), sub});
   }
   return ok && st == noErr;
 }
 
-std::vector<std::string> AggregateWatch::subUids() const { return impl_->subs; }
+SubDeviceIdentities AggregateWatch::subs() const { return impl_->subs; }
 
 void AggregateWatch::stop() {
   if (!impl_->block) return;

@@ -477,8 +477,7 @@ private:
   bool readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat);
   bool foreignTimingChangedLocked();
   bool aggregateChangedLocked();
-  static std::vector<std::string> subUidsOf(const AggregateFacts& f);   // phase D fixes B: its sub-devices' UIDs, in list order
-  std::vector<std::string> watchedSubsLocked() const;                  // the aggregate watch's (or the fake's) sub-devices
+  SubDeviceIdentities watchedSubsLocked() const;   // phase D fixes B, C: the aggregate watch's (or the fake's) sub-devices
   static void handleClientEvent(void* ctx);
 
   mutable std::mutex mutex_;                // registry, config, slot bookkeeping, status fields
@@ -563,7 +562,7 @@ private:
   std::optional<DeviceInfo> engineInfo_, liveInfo_;   // its device and Live's, as the start resolved them
   DeviceLatency alignedDev_, alignedLive_;            // the latency pair alignLocked last accepted
   AggregateFacts checkedAggregate_;                   // the facts checkAggregateLocked last accepted
-  std::vector<std::string> fakeWatchedSubs_;          // tests: the sub-devices the fake's watch subscribed to
+  SubDeviceIdentities fakeWatchedSubs_;               // tests: the sub-devices the fake's watch subscribed to
   std::unique_ptr<AggregateWatch> aggregateWatch_{std::make_unique<AggregateWatch>()};
   std::atomic<uint32_t> aggregateToken_{0};
   std::map<std::string, AggregateFacts> fakeAggregates_;   // under mutex_ (tests)

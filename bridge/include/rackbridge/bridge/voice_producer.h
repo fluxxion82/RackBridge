@@ -40,6 +40,25 @@
 //     events are dropped and counted in overflow (the notes they carried are lost; the editor shows the count). The
 //     reserve is the most one event may need, so no event is cut in half: 4 in Poly, 2 * Voices + 1 in Mono (at
 //     least 4: a unison note is a pitch and a gate per voice plus one velocity, 9 on four voices).
+// A timeline hold (M7 Task 12b): the caller calls follow() before every process(), with `held` true for a block held
+// for Live's timeline (offline for everything else). While it was playing on these settings before the hold (no resync
+// pending, the same generation and serial, Role Voice) the producer then keeps its notes and follows the block's MIDI
+// (note ons and offs, bend, the mod value, all-notes-off) exactly as it would play it, but pushes nothing, and
+// process()'s 1. forgets nothing; otherwise 1. applies. The lift that ends the hold (`resound`: the gate's Lift after a
+// timeline hold, the assembler's Silence pushed first in the same block) has one emission path, whatever else the block
+// brings, instead of 1., 2. and 4.: every state change first, emitting nothing (new settings taken; the notes from before
+// the lift block forgotten unless they were followed through the hold on these settings and nothing forgets them,
+// `in.forget`: a host reset, a gap, a new MIDI epoch, an owed resync; the lift block's own MIDI folded in at its first
+// frame; the Octave, Fine and Bend range taken), then the final state alone: every voice's pitch at its note, every
+// configured voice's gate as it ends (SetGate 1 once on a voice still sounding, no retrigger flag: the suspension lowered
+// the gate, so the envelope starts again; SetGate 0 on the others, a calibrating voice too: the Silence lowered every
+// output that was a gate, but a port newly named as a gate may still hold a CV level), the last velocity and the mod
+// value. At most kMaxVoices + kMaxVoices + 1 + 1 = 10 commands for any layout and any MIDI.
+// A host reset, a gap in the blocks or dropped MIDI (in.resetPending, passed to follow() too) forgets the notes before
+// it: on a held block the producer then follows that block's own MIDI and the later blocks' from silence (a note struck
+// after the discontinuity re-sounds at the lift); outside a hold 1. applies.
+// A render-offline block (Live's freeze or an export), an engine restart or a new generation during the hold forget as
+// in 1.: nothing re-sounds.
 // Calibrating voices (M3, RoleSettings::Voice::calibrating, Role Voice only): main sets the flag while the
 // calibrator pushes raw levels on that voice's pitch port from the control ring. While it is set the producer emits
 // nothing for that voice: no pitch, no gate, and no velocity for a note the allocator gave it (the note is dropped;
@@ -80,6 +99,7 @@ struct MidiEvent {
   uint8_t status{0};
   uint8_t data1{0};
   uint8_t data2{0};
+  uint64_t epoch{0};   // M7 Task 12b: the plug-in's MIDI epoch when it was queued (every dropped event starts a new one)
 };
 
 struct MidiBlock {
@@ -97,6 +117,8 @@ struct VoiceBlockInput {
   bool resetPending{false};
   const RoleSettings* settings{nullptr};   // the newest the render thread popped; null before the first
   const MidiBlock* midi{nullptr};          // this block's events, offsets in [0, nFrames); null = none
+  bool resound{false};                     // M7 Task 12b: the lift that ends a timeline hold: held notes sound again
+  bool forget{false};                      // M7 Task 12b: with resound: the notes from before this block are forgotten
   int octave{0};                           // the Voice: Octave, Fine and Bend range parameters
   double fineCents{0.0};
   double bendRange{2.0};
@@ -126,6 +148,9 @@ bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONB
 class VoiceProducer {
 public:
   VoiceBlockOutput process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;
+  // M7 Task 12b: before every process(): held, a block held for Live's timeline (in.offline true): follow its MIDI
+  // without pushing, and keep the notes through process() (see above). False: nothing.
+  void follow(const VoiceBlockInput& in, bool held) noexcept RB_NONBLOCKING;
   // Sounding notes, not pairs: 1 in Mono while a note sounds, even when Voices > 1 plays it on every pair (unison).
   int activeVoices() const noexcept RB_NONBLOCKING { return alloc_.activeVoices(); }
 
@@ -139,8 +164,12 @@ private:
   void handle(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, const VoiceEvent* ev, int n) noexcept RB_NONBLOCKING;
   void gateOffAll(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset) noexcept RB_NONBLOCKING;
   void calibrationHandover(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // handOver()
+  void event(VoiceBlockOutput& out, const VoiceBlockInput& in, const MidiEvent& m) noexcept RB_NONBLOCKING;   // follow()'s 4.
+  void resoundHeld(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // Task 12b's lift
+  bool sameVoicing(const VoiceBlockInput& in) const noexcept RB_NONBLOCKING;   // playing on these settings, no resync due
   static bool names(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING;   // a Voice port of these settings
   void forget() noexcept RB_NONBLOCKING;   // no commands: nothing is remembered (see 1. above)
+  void adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING;   // Task 12b's lift: new settings taken, emitting nothing
 
   VoiceAllocator alloc_;
   bool pending_{true};                     // a resync is due before the next commands
@@ -160,6 +189,8 @@ private:
   int lastVelocity_{-1};                   // the last note's velocity (-1: none since a role or generation change);
                                            // calibrationHandover() states it again
   bool haveLast_{false};
+  bool holding_{false};                    // M7 Task 12b: this block is a followed timeline hold (forget() keeps the notes)
+  bool tracking_{false};                   // M7 Task 12b: followed since the hold opened (a resound may come at its lift)
 };
 
 }  // namespace rackbridge::bridge

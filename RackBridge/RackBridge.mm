@@ -564,6 +564,12 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   ain.offline = in.offline;
   ain.resetPending = in.resetPending;
   ain.lifted = lifted;
+  ain.held = tb.holding;                    // M7 Task 12b: a timeline hold: the voice producer follows the notes
+  ain.resound = lifted && tb.endsHold;      // M7 Task 12b: its lift: the notes still held sound again
+  // M7 Task 12b: a gap in this instance's blocks: the held notes are forgotten. MIDI dropped (a bypass, a full ring) starts
+  // a new epoch: the assembler discards the events queued before it and forgets the notes once it applies it.
+  ain.gap = mBlockGap.note(in.hostNanos, bridge::blockGapNanos(GetBlockSize(), GetSampleRate()));
+  ain.midiEpoch = mMidiEpoch.load(std::memory_order_acquire);
   if (tl.foreign && lock.locked)   // M7: the role producers' commands likewise (block_assembler.h)
   {
     ain.live = &lock.cycle;
@@ -593,12 +599,21 @@ void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
   // first block after the bypass (gate blips, a 64-command block cut, voices stuck once the ring is full): drop them
   // here. The ring itself is never discarded on the lift: the lift block's own events play. GetBypassed() is the
   // plain flag iPlug2's own render paths read on the audio thread; an event queued just before the bypass and not
-  // yet consumed still plays in the lift block.
+  // yet consumed still plays in the lift block, unless the bypass dropped an event (M7 Task 12b: a new epoch).
+  // M7 Task 12b: a dropped event may be a note-off: the held notes are forgotten, and the events still queued from before
+  // the drop are discarded (a new epoch): one of them could raise a note whose note-off is among the dropped.
+  const auto dropped = [this] { mMidiEpoch.store(mMidiEpoch.load(std::memory_order_relaxed) + 1, std::memory_order_release); };
   if (GetBypassed())
+  {
+    dropped();
     return;
-  const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2};
+  }
+  const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2, mMidiEpoch.load(std::memory_order_relaxed)};
   if (!mMidiRing.push(e))
+  {
     mMidiOverflow.fetch_add(1, std::memory_order_relaxed);
+    dropped();
+  }
 }
 
 void RackBridge::OnReset()

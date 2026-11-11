@@ -13,7 +13,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace rackbridge;
@@ -468,6 +471,19 @@ struct Plugin {
   int64_t x{300'000};
   int64_t deltaNanos{30'000'000};   // commands due 30 ms after their Live sample: ahead of the device's buffers
   bool ignoreEcho{false};           // a lift that does not wait for the io thread (shows what the echo prevents)
+  BlockGap blockGap;                // Task 12b: a gap in the instance's blocks
+  uint64_t midiEpoch{0};            // Task 12b: ProcessMidiMsg's epoch, bumped by each dropped event
+  // ProcessMidiMsg: an event while bypassed, or one the full ring refuses, is dropped (a new epoch); otherwise it is
+  // queued under the current epoch. Returns whether it was queued.
+  bool midiIn(MidiEvent e, bool bypassed = false) {
+    e.epoch = midiEpoch;
+    if (!bypassed && midi.push(e)) return true;
+    ++midiEpoch;
+    return false;
+  }
+  void drop() { midiIn(MidiEvent{0, 0xb0, 7, 0}, true); }   // an event dropped while bypassed
+  // Task 12b: runs after the block's epoch load, before its drain (MIDI arriving on the host's MIDI thread meanwhile).
+  std::function<void()> duringDrain;
   int suspends{0}, lifts{0}, waits{0};
   int64_t lastSuspend{-1}, lastLift{-1};
   uint64_t liftTransportDue{0};     // the first Transport after the newest lift: its due host time
@@ -475,7 +491,7 @@ struct Plugin {
   std::vector<int> pushes;          // per Live block: the commands this instance tried to push (producer and assembler)
   std::vector<int64_t> ioAfter;     // per device buffer: the Live block it rendered after
   std::vector<uint32_t> echoAfter;  // per device buffer: the slot's echo right after it
-  struct Buffer { uint64_t start, end; bool runStart, runEnd; };
+  struct Buffer { uint64_t start, end; bool runStart, runEnd, gateEnd, gateStart; };
   std::vector<Buffer> buffers;      // every device buffer rendered: its output span in host time and the clock's run line
 
   explicit Plugin(uint32_t frames = 256) : F(frames) {
@@ -532,13 +548,18 @@ struct Plugin {
         liftTransportDue = out.commands[i].hostNanos;
       if (ring.push(out.commands[i]) && i == out.configIndex) producer.configSent(out.commands[i]);
     }
-    for (const MidiEvent& e : events) REQUIRE(midi.push(e));
+    for (const MidiEvent& e : events) REQUIRE(midiIn(e));
     BlockAssembler::Input ain;
     ain.instanceId = id;
     ain.generation = kGen;
     ain.hostNanos = h;
     ain.offline = tb.offline;
     ain.lifted = lifted;
+    ain.held = tb.holding;                 // Task 12b, as ProcessBlock
+    ain.resound = lifted && tb.endsHold;
+    ain.gap = blockGap.note(h, blockGapNanos(int(F), 48000.0));   // Task 12b, as ProcessBlock
+    ain.midiEpoch = midiEpoch;
+    if (duringDrain) std::exchange(duringDrain, nullptr)();
     if (tb.lock.locked) {
       ain.live = &tb.lock.cycle;
       ain.liveSample = tb.lock.liveSample;
@@ -546,9 +567,14 @@ struct Plugin {
     }
     const BlockAssembler::Result ar = assembler.process(ain, settings, midi, ring);
     pushes[size_t(k)] += ar.pushed + ar.failed;
+    device(k);
+  }
+  // The device renders after every 512 / F Live cycles (called by cycle(), or alone for a cycle with no block: a stall).
+  void device(int64_t k) {
     if ((k + 1 + phase) % int64_t(512 / F) == 0) {
       const CycleInfo ci = r.run();
-      buffers.push_back(Buffer{ci.outputHostNanos, ci.outputHostNanos + kCycleNanos, r.at(1, 0) != 0.f, r.at(1, kFrames - 1) != 0.f});
+      buffers.push_back(Buffer{ci.outputHostNanos, ci.outputHostNanos + kCycleNanos, r.at(1, 0) != 0.f, r.at(1, kFrames - 1) != 0.f,
+                               r.at(4, kFrames - 1) != 0.f, r.at(4, 0) != 0.f});
       ioAfter.push_back(k);
       echoAfter.push_back(r.io->suspendAck(id));
     }
@@ -649,7 +675,7 @@ TEST_CASE("timeline hold (Task 12a): from the hold's opening to its lift the ins
   }
 }
 
-TEST_CASE("timeline hold (Task 12a): a genuine loss with a note held: the note is cut, the lift comes with the relock and the echo") {
+TEST_CASE("timeline hold (Task 12b): a genuine loss with a note held: the gate drops with the hold and rises once after the lift") {
   Plugin p;   // Live 256 frames, two blocks per device buffer
   int64_t k = 0;
   for (; k < 20; ++k) p.cycle(k);
@@ -659,20 +685,620 @@ TEST_CASE("timeline hold (Task 12a): a genuine loss with a note held: the note i
   REQUIRE(p.gateHigh());
   REQUIRE(p.assembler.activeVoices() == 1);
   const int lifts = p.lifts;
+  const size_t before = p.buffers.size();
   p.generation = 4;   // a new Live timeline (a tap restart)
   p.cycle(k++);
   CHECK(p.lock.losses() == 1);
   CHECK(p.r.io->suspended(p.id));
-  for (; k < 40; ++k) p.cycle(k);
+  for (; k < 50; ++k) p.cycle(k);
   CHECK(p.lifts == lifts + 1);
-  CHECK(p.lastLift - 30 <= 4);            // the relock's records and the io cycle's echo (Task 12 as committed: 47 blocks later)
-  CHECK(p.r.at(4, kFrames - 1) == 0.f);   // the held note was cut by the suspension and is not re-sounded (Decision 28)
-  CHECK(p.assembler.activeVoices() == 0);
-  p.cycle(k++, {MidiEvent{0, 0x90, 62, 100}});   // a new note after the lift sounds
-  for (int i = 0; i < 9; ++i) p.cycle(k++);
+  CHECK(p.lastLift - 30 <= 4);            // the relock's records and the io cycle's echo
+  CHECK(p.assembler.activeVoices() == 1);  // the producer kept the note through the hold
+  int lowToHigh = 0;
+  bool sawLow = false;
+  for (size_t i = before; i < p.buffers.size(); ++i) {
+    if (!p.buffers[i].gateEnd) sawLow = true;
+    if (i > before && !p.buffers[i - 1].gateEnd && p.buffers[i].gateEnd) ++lowToHigh;
+  }
+  CHECK(sawLow);                           // the suspension lowered the gate: the envelope starts again
+  CHECK(lowToHigh == 1);                   // raised once, after the lift (the re-sound's gate-on, Δ after the lift)
+  // The audible gap: the gate's output is low from the io cycle that saw the suspension (its first frame) to the re-sound's
+  // gate-on, which is due Δ (30 ms here) after the lift block's Live sample: at least Δ, at most the hold plus Δ plus a
+  // device buffer either side. The suspension itself lifted within the hold (two blocks of 256, 10.67 ms).
+  uint64_t lowFrom = 0, highAgain = 0;
+  for (size_t i = before; i < p.buffers.size(); ++i) {
+    if (lowFrom == 0 && !p.buffers[i].gateStart) lowFrom = p.buffers[i].start;
+    if (lowFrom != 0 && highAgain == 0 && p.buffers[i].gateEnd) highAgain = p.buffers[i].end;
+  }
+  REQUIRE(lowFrom != 0);
+  REQUIRE(highAgain != 0);
+  const uint64_t hold = uint64_t(p.lastLift - 30) * uint64_t(std::llround(p.P()));
+  CHECK(highAgain - lowFrom >= uint64_t(p.deltaNanos));
+  CHECK(highAgain - lowFrom <= hold + uint64_t(p.deltaNanos) + 3 * kCycleNanos);
   CHECK(p.gateHigh());
-  CHECK(p.running());
+  CHECK(p.running());                      // the clock again from the next Transport
+  p.cycle(k++, {MidiEvent{0, 0x80, 60, 0}});   // its note-off lands as usual
+  for (int i = 0; i < 12; ++i) p.cycle(k++);
+  CHECK(p.r.at(4, kFrames - 1) == 0.f);
   CHECK_FALSE(p.r.io->suspended(p.id));
+}
+
+TEST_CASE("timeline hold (Task 12b): the lift block fits the held-block budget: four-voice mono, an Octave change, a release") {
+  // The largest voice layout (four voices in Mono unison, velocity and mod mapped) stamped for a foreign timeline (Task 13
+  // caps such a block's voice commands at kHeldVoiceCommands, 21, with a 9-command reserve per MIDI event in this layout):
+  // two keys held into the hold, the Octave changed during it, the upper key released in the lift block. The lift block
+  // carries the Silence, then 10 voice commands (the release folded in), nothing dropped, every voice back on the lower
+  // note; its next block's release lowers the gates.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s;
+  s.serial = 1;
+  s.generation = kGen;
+  s.role = Role::Voice;
+  s.voices = 4;
+  s.mode = VoiceMode::Mono;
+  for (int v = 0; v < 4; ++v) {
+    s.voice[size_t(v)].pitchPort = out(1 + v);
+    s.voice[size_t(v)].gatePort = PortId{V01Port::Es5Gate, uint8_t(1 + v)};
+  }
+  s.velocityPort = out(5);
+  s.modPort = out(6);
+  REQUIRE(settings.push(s));
+  LiveCycle live;
+  live.generation = 1;
+  live.frames = 256;
+  live.rate = 48000.0;
+  live.outputHostNanos = r.nanos;
+  RenderRing& ring = r.io->renderRing(id);
+  int octave = 0;
+  const auto block = [&](std::vector<MidiEvent> evs, bool held, bool lifted) {
+    for (const MidiEvent& e : evs) REQUIRE(midi.push(e));
+    BlockAssembler::Input in;
+    in.instanceId = id;
+    in.generation = kGen;
+    in.hostNanos = r.nanos;
+    in.offline = held;
+    in.held = held;
+    in.lifted = lifted;
+    in.resound = lifted;
+    in.octave = octave;
+    if (!held) {
+      in.live = &live;
+      in.liveSample = 0;
+      in.deltaNanos = 30'000'000;
+    }
+    a.process(in, settings, midi, ring);
+    int pushed = 0, gateOn = 0, gateOff = 0;
+    Command c;
+    while (ring.pop(c)) {
+      ++pushed;
+      if (c.type == CommandType::SetGate) (c.value != 0.f ? gateOn : gateOff)++;
+    }
+    return std::array<int, 3>{pushed, gateOn, gateOff};
+  };
+  block({MidiEvent{0, 0x90, 60, 100}}, false, false);
+  block({MidiEvent{0, 0x90, 64, 100}}, false, false);
+  octave = 1;
+  for (int k = 0; k < 3; ++k) CHECK(block({}, true, false)[0] == 0);
+  const std::array<int, 3> lift = block({MidiEvent{0, 0x80, 64, 0}}, false, true);
+  CHECK(lift[0] == 1 + 10);   // the Silence, then the voice producer's 10 (no CV slot mapped: the CV producer sends none)
+  CHECK(lift[1] == 4);
+  CHECK(lift[2] == 0);
+  CHECK(a.overflow() == 0);
+  CHECK(a.activeVoices() == 1);
+  const std::array<int, 3> release = block({MidiEvent{0, 0x80, 60, 0}}, false, false);
+  CHECK(release[2] == 4);   // the last key's release lowers every pair
+  CHECK(a.activeVoices() == 0);
+}
+
+namespace {
+// Task 12b: one assembler of a voice instance stamped for a foreign timeline (Task 13's cap applies there once it lands):
+// a block's MIDI tagged with its epoch, and what the block pushed.
+struct LiftRig {
+  Rig r;
+  uint32_t id{0};
+  LiveCycle live;
+  explicit LiftRig() {
+    id = r.io->allocate();
+    live.generation = 1;
+    live.frames = 256;
+    live.rate = 48000.0;
+    live.outputHostNanos = r.nanos;
+  }
+  struct Pushed { int count{0}, silences{0}, gateOn{0}, gateOff{0}; };
+  // The ports' levels as the renderer leaves them (renderer.cpp): SetCv sets a CV level, SetGate a gate level; the
+  // Silence lowers every output that is a gate and holds every CV level. Indexed by port ordinal (ES-8 1-8, ES-5 1-8).
+  struct Out { float level{0.f}; bool gate{false}; };
+  std::array<Out, 16> outs{};
+  static size_t slot(PortId p) { return size_t(p.ordinal); }
+  void apply(const Command& c) {
+    if (c.type == CommandType::Silence) {
+      for (Out& o : outs) if (o.gate) o.level = 0.f;
+    } else if (c.type == CommandType::SetCv) {
+      outs.at(slot(c.port)) = Out{c.value, false};
+    } else if (c.type == CommandType::SetGate) {
+      outs.at(slot(c.port)) = Out{c.value, true};
+    }
+  }
+  Pushed block(BlockAssembler& a, SettingsRing& settings, MidiRing& midi, const std::vector<MidiEvent>& evs, uint64_t epoch,
+               bool held, bool lifted, bool reset = false, bool gap = false, int octave = 0) {
+    for (MidiEvent e : evs) { e.epoch = epoch; REQUIRE(midi.push(e)); }
+    BlockAssembler::Input in;
+    in.instanceId = id;
+    in.generation = kGen;
+    in.hostNanos = r.nanos;
+    in.offline = held;
+    in.held = held;
+    in.lifted = lifted;
+    in.resound = lifted;
+    in.resetPending = reset;
+    in.gap = gap;
+    in.midiEpoch = epoch;
+    in.octave = octave;
+    if (!held) {
+      in.live = &live;
+      in.liveSample = 0;
+      in.deltaNanos = 30'000'000;
+    }
+    const BlockAssembler::Result res = a.process(in, settings, midi, r.io->renderRing(id));
+    REQUIRE(res.failed == 0);
+    Pushed p;
+    Command c;
+    while (r.io->renderRing(id).pop(c)) {
+      apply(c);
+      ++p.count;
+      if (c.type == CommandType::Silence) ++p.silences;
+      if (c.type == CommandType::SetGate) (c.value != 0.f ? p.gateOn : p.gateOff)++;
+    }
+    return p;
+  }
+};
+
+// Port maps: A, pitch on ES-8 1-4, gates on ES-5 1-4, velocity on ES-8 5, mod on 6; B, gates on ES-8 1-4 (A's pitch
+// outputs), pitch on 5-8, no velocity or mod; C, as A with voice 1's pitch on ES-8 7 and its gate on ES-8 1.
+enum class Ports { A, B, C };
+RoleSettings voiceLayout(int voices, VoiceMode mode, bool legato, bool velocity, bool mod, int calibrating, uint32_t serial,
+                         Ports ports = Ports::A) {
+  RoleSettings s;
+  s.serial = serial;
+  s.generation = kGen;
+  s.role = Role::Voice;
+  s.voices = voices;
+  s.mode = mode;
+  s.legato = legato;
+  for (int v = 0; v < 4; ++v) {
+    RoleSettings::Voice& vs = s.voice[size_t(v)];
+    vs.pitchPort = ports == Ports::B ? out(5 + v) : out(1 + v);
+    vs.gatePort = ports == Ports::B ? out(1 + v) : PortId{V01Port::Es5Gate, uint8_t(1 + v)};
+    vs.calibrating = v == calibrating;
+  }
+  if (ports == Ports::C) { s.voice[0].pitchPort = out(7); s.voice[0].gatePort = out(1); }
+  if (velocity && ports != Ports::B) s.velocityPort = out(5);
+  if (mod && ports != Ports::B) s.modPort = out(6);
+  return s;
+}
+// The CV role on ES-8 1-4 (map A's pitch outputs, map B's gates).
+RoleSettings cvLayout(uint32_t serial) {
+  RoleSettings s;
+  s.serial = serial;
+  s.generation = kGen;
+  s.role = Role::Cv;
+  for (int i = 0; i < 4; ++i) s.cv[size_t(i)].port = out(1 + i);
+  return s;
+}
+}  // namespace
+
+TEST_CASE("timeline hold (Task 12b): a new MIDI epoch in the lift block (Codex's capped case): one emission path, nothing left high") {
+  // Four voices in Mono unison, velocity and mod mapped, stamped for a foreign timeline; a key held into the hold; the lift
+  // block brings a new epoch (a bypass dropped an event) with a fresh note-on and its note-off. The held key is forgotten,
+  // the fresh note folded in and released: the Silence, then 4 pitches, the 4 gates stated low, the velocity and the mod
+  // value; no gate raised, none left high, nothing dropped (before, the resync's 4 gate-offs, the mod value and the note-on's 9 left the release
+  // past the cap's reserve: overflow 1, four gates high).
+  LiftRig g;
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceLayout(4, VoiceMode::Mono, false, true, true, -1, 1)));
+  g.block(a, settings, midi, {MidiEvent{0, 0x90, 60, 100}}, 0, false, false);
+  for (int k = 0; k < 3; ++k) CHECK(g.block(a, settings, midi, {}, 0, true, false).count == 0);
+  const LiftRig::Pushed lift =
+      g.block(a, settings, midi, {MidiEvent{0, 0x90, 64, 100}, MidiEvent{10, 0x80, 64, 0}}, 1, false, true);
+  CHECK(lift.silences == 1);
+  CHECK(lift.count == 1 + 4 + 4 + 1 + 1);   // the Silence, 4 pitches, 4 gates stated low, the velocity, the mod value
+  CHECK(lift.gateOn == 0);
+  CHECK(lift.gateOff == 4);
+  CHECK(a.overflow() == 0);
+  CHECK(a.activeVoices() == 0);
+  CHECK(g.block(a, settings, midi, {MidiEvent{0, 0xb0, 123, 0}}, 1, false, false).gateOff == 0);   // no gate believed high
+}
+
+TEST_CASE("timeline hold (Task 12b): a pitch output reassigned as a gate during the hold ends low at the lift (Codex's case)") {
+  // Voice 1 calibrating: the calibrator holds its pitch output (ES-8 1) at a raw level; its gate on ES-8 2. During the hold
+  // new settings end the calibration and move the pitch to ES-8 3 and the gate to ES-8 1. The lift's Silence holds ES-8 1's
+  // CV level (it was no gate); the lift states every configured gate's final value, so ES-8 1 goes low (rendered by a real
+  // io core: before, it stayed at the calibrator's level with no voice active).
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings s = voiceLayout(1, VoiceMode::Mono, false, false, false, 0, 1);
+  s.voice[0].pitchPort = out(1);
+  s.voice[0].gatePort = out(2);
+  REQUIRE(settings.push(s));
+  Command level = setCv(id, 1, 0.4f);
+  level.flags = kSetCvRaw;               // the calibrator's raw level on the pitch output
+  REQUIRE(r.io->controlRing(id).push(level));
+  const auto block = [&](bool held, bool lifted) {
+    BlockAssembler::Input in;
+    in.instanceId = id;
+    in.generation = kGen;
+    in.hostNanos = r.nanos;
+    in.offline = held;
+    in.held = held;
+    in.lifted = lifted;
+    in.resound = lifted;
+    a.process(in, settings, midi, r.io->renderRing(id));
+    r.run();
+  };
+  for (int k = 0; k < 3; ++k) block(false, false);
+  REQUIRE(r.at(0, kFrames - 1) == 0.4f);
+  for (int k = 0; k < 2; ++k) block(true, false);
+  s.serial = 2;
+  s.voice[0].calibrating = false;
+  s.voice[0].pitchPort = out(3);
+  s.voice[0].gatePort = out(1);
+  REQUIRE(settings.push(s));
+  block(true, false);
+  block(false, true);
+  for (int k = 0; k < 4; ++k) block(false, false);
+  CHECK(a.activeVoices() == 0);
+  CHECK(r.at(0, kFrames - 1) == 0.f);   // the new gate output, low
+}
+
+TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every layout, port map, MIDI and discontinuity within 10 voice commands") {
+  // A sweep over the lift block that ends a timeline hold: 64 layouts (1-4 voices, Poly or Mono, legato, velocity and mod
+  // mapped or not) x 4 sets of keys held into the hold (0, 1, 2, 5) x 8 combinations of a host reset, a stall gap and a new
+  // MIDI epoch (with a stale event queued before it) in the lift block x 7 settings changes during the hold (none; another
+  // voicing on the same ports; map A to B: pitch outputs become gates; B to A: gate outputs become pitch, velocity and mod;
+  // A with voice 1 calibrating (the calibrator's level on its pitch output) to C: the calibration ends and that output
+  // becomes its gate; Voice to the CV role on A's pitch outputs; the CV role to Voice on map B, its CV outputs becoming
+  // gates) x 16 seeded MIDI sequences in it (0-12 events: note-ons, note-offs, velocity-0 note-ons, the mod wheel,
+  // all-notes-off, bend, aftertouch): 229376 lift blocks. Each pushes the Silence and at most 10 voice commands, nothing
+  // dropped (with Tasks 13-15 applied: under the cap of 21; the lift block runs no MIDI loop, so no reserve applies). With
+  // the ports' levels as the renderer leaves them, every gate output of the final settings is at 0 or 1 after the lift,
+  // high exactly where the lift raised a gate, and low after the next block's all-notes-off: none keeps a stale CV level.
+  int blocks = 0, most = 0;
+  uint32_t seed = 12345;
+  const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+  std::vector<std::vector<MidiEvent>> seqs;
+  for (int q = 0; q < 16; ++q) {
+    std::vector<MidiEvent> evs;
+    const int len = q == 0 ? 0 : int(rnd(13));
+    for (int i = 0; i < len; ++i) {
+      const int32_t off = int32_t(rnd(256));
+      const uint8_t key = uint8_t(58 + rnd(12));
+      switch (rnd(7)) {
+        case 0: case 1: evs.push_back(MidiEvent{off, 0x90, key, uint8_t(1 + rnd(127))}); break;
+        case 2: evs.push_back(MidiEvent{off, 0x80, key, 0}); break;
+        case 3: evs.push_back(MidiEvent{off, 0x90, key, 0}); break;
+        case 4: evs.push_back(MidiEvent{off, 0xb0, rnd(4) == 0 ? uint8_t(123) : uint8_t(1), uint8_t(rnd(128))}); break;
+        case 5: evs.push_back(MidiEvent{off, 0xe0, uint8_t(rnd(128)), uint8_t(rnd(128))}); break;
+        default: evs.push_back(MidiEvent{off, 0xd0, uint8_t(rnd(128)), 0}); break;
+      }
+    }
+    seqs.push_back(evs);
+  }
+  const uint8_t keys[] = {60, 62, 64, 65, 67};
+  enum class Change { None, Voicing, AtoB, BtoA, CalibrationToC, VoiceToCv, CvToVoice };
+  const Change changes[] = {Change::None, Change::Voicing, Change::AtoB, Change::BtoA, Change::CalibrationToC, Change::VoiceToCv,
+                            Change::CvToVoice};
+  LiftRig g;
+  for (int voices = 1; voices <= 4; ++voices)
+    for (VoiceMode mode : {VoiceMode::Poly, VoiceMode::Mono})
+      for (int bits = 0; bits < 8; ++bits)
+        for (int held : {0, 1, 2, 5})
+          for (int flags = 0; flags < 8; ++flags)
+            for (Change change : changes)
+              for (const std::vector<MidiEvent>& seq : seqs) {
+                const bool legato = bits & 1, velocity = bits & 2, mod = bits & 4;
+                const bool reset = flags & 1, gap = flags & 2, epochChange = flags & 4;
+                auto a = std::make_unique<BlockAssembler>();
+                auto settings = std::make_unique<SettingsRing>();
+                auto midi = std::make_unique<MidiRing>();
+                g.outs = {};
+                const RoleSettings before =
+                    change == Change::BtoA             ? voiceLayout(voices, mode, legato, velocity, mod, -1, 1, Ports::B)
+                    : change == Change::CalibrationToC ? voiceLayout(voices, mode, legato, velocity, mod, 0, 1)
+                    : change == Change::CvToVoice      ? cvLayout(1)
+                                                       : voiceLayout(voices, mode, legato, velocity, mod, -1, 1);
+                RoleSettings after = before;
+                switch (change) {
+                  case Change::None: break;
+                  case Change::Voicing:
+                    after = voiceLayout(5 - voices, mode == VoiceMode::Mono ? VoiceMode::Poly : VoiceMode::Mono, !legato, velocity,
+                                        mod, -1, 2);
+                    break;
+                  case Change::AtoB: after = voiceLayout(voices, mode, legato, velocity, mod, -1, 2, Ports::B); break;
+                  case Change::BtoA: after = voiceLayout(voices, mode, legato, velocity, mod, -1, 2); break;
+                  case Change::CalibrationToC: after = voiceLayout(voices, mode, legato, velocity, mod, -1, 2, Ports::C); break;
+                  case Change::VoiceToCv: after = cvLayout(2); break;
+                  case Change::CvToVoice: after = voiceLayout(voices, mode, legato, velocity, mod, -1, 2, Ports::B); break;
+                }
+                if (change == Change::CalibrationToC) g.outs[0] = LiftRig::Out{0.4f, false};   // the calibrator's level on ES-8 1
+                REQUIRE(settings->push(before));
+                for (int h = 0; h < held; ++h) g.block(*a, *settings, *midi, {MidiEvent{0, 0x90, keys[h], 100}}, 0, false, false);
+                g.block(*a, *settings, *midi, {}, 0, true, false);
+                if (change != Change::None) REQUIRE(settings->push(after));
+                g.block(*a, *settings, *midi, {}, 0, true, false);
+                if (epochChange) REQUIRE(midi->push(MidiEvent{0, 0x90, 61, 100, 0}));   // queued before the drop: discarded
+                const uint64_t epoch = epochChange ? 1 : 0;
+                const LiftRig::Pushed lift = g.block(*a, *settings, *midi, seq, epoch, false, true, reset, gap);
+                ++blocks;
+                const int cvSlots = after.role == Role::Cv ? 4 : 0;   // the CV producer's re-sends (the CV role's slots)
+                const int voiceCommands = lift.count - lift.silences - cvSlots;
+                most = std::max(most, voiceCommands);
+                bool ok = lift.silences == 1 && voiceCommands <= 10 && a->overflow() == 0;
+                int high = 0;
+                bool levels = true;
+                if (after.role == Role::Voice)
+                  for (int v = 0; v < after.voices; ++v) {
+                    const std::optional<PortId>& gp = after.voice[size_t(v)].gatePort;
+                    if (!gp) continue;
+                    const float lv = g.outs.at(LiftRig::slot(*gp)).level;
+                    if (lv != 0.f && lv != 1.f) levels = false;
+                    if (lv == 1.f) ++high;
+                  }
+                ok = ok && levels && high == lift.gateOn;
+                g.block(*a, *settings, *midi, {MidiEvent{0, 0xb0, 123, 0}}, epoch, false, false);
+                if (after.role == Role::Voice)
+                  for (int v = 0; v < after.voices; ++v) {
+                    const std::optional<PortId>& gp = after.voice[size_t(v)].gatePort;
+                    if (gp && g.outs.at(LiftRig::slot(*gp)).level != 0.f) ok = false;
+                  }
+                if (!ok) {
+                  CAPTURE(voices); CAPTURE(int(mode)); CAPTURE(bits); CAPTURE(held); CAPTURE(flags); CAPTURE(int(change));
+                  CAPTURE(seq.size()); CAPTURE(voiceCommands); CAPTURE(high); CAPTURE(lift.gateOn); CAPTURE(levels);
+                  CHECK(ok);
+                }
+              }
+  CHECK(blocks == 229376);
+  CHECK(most == 10);   // the bound is reached
+}
+
+TEST_CASE("timeline hold (Task 12b): the MIDI epoch is 64-bit: half-range and larger advances without a block keep the order") {
+  // A bypass dropping 2^31 events (or more) before the next block: with 32-bit epochs compared by wrapping difference the
+  // queued pre-drop note-on looked newer and its fresh note-off older. 64-bit epochs never wrap (2^64 drops).
+  for (uint64_t n : {uint64_t(0x7fffffff), uint64_t(0x80000000), uint64_t(0x80000001), uint64_t(0xffffffff), uint64_t(0x100000000)}) {
+    CAPTURE(n);
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 62, 100}));   // queued before the drops
+    p.midiEpoch += n;                                  // n events dropped during one bypass
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 64, 100}));   // a fresh note
+    for (int i = 0; i < 10; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);
+    CHECK(p.gateHigh());
+    REQUIRE(p.midiIn(MidiEvent{0, 0x80, 64, 0}));     // its fresh note-off
+    for (int i = 0; i < 10; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 0);
+    CHECK_FALSE(p.gateHigh());
+  }
+}
+
+TEST_CASE("timeline hold (Task 12b): after a stall of the instance's blocks the held note is forgotten, not re-sounded") {
+  // Live's device activator or a frozen track stops the blocks without a host reset; the process watchdog suspends after
+  // 0.25 s. When the blocks come back FrameLock's frame count has stalled: a Dropout, a hold, a lift. The note-off may have
+  // been lost meanwhile, so the gap (above blockGapNanos, 50 ms here) forgets the notes: the gate stays low.
+  for (int stallBlocks : {94, 2000}) {   // 0.5 s and 10.7 s of Live 256
+    CAPTURE(stallBlocks);
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.gateHigh());
+    for (int i = 0; i < stallBlocks; ++i, ++k) {
+      if (i == 47) p.gate.suspendAfterStall([&] { p.r.io->setSuspended(p.id, true); });   // the watchdog at 0.25 s
+      p.device(k);
+    }
+    for (int i = 0; i < 40; ++i) p.cycle(k++);   // the blocks come back, with no MIDI at all
+    CHECK_FALSE(p.r.io->suspended(p.id));
+    CHECK(p.assembler.activeVoices() == 0);
+    CHECK(p.r.at(4, kFrames - 1) == 0.f);         // not re-sounded
+  }
+}
+
+TEST_CASE("timeline hold (Task 12b): a bypass shorter than the watchdog that dropped a note-off forgets the held note") {
+  // An AU bypass skips the blocks and drops the MIDI that arrives (ProcessMidiMsg), without a host reset; 27 ms here, below
+  // the gap bound and the watchdog's 0.25 s. The note-off it dropped never reaches the producer; the dropped event forgets
+  // the notes, so the hold that follows re-sounds nothing.
+  for (bool dropped : {true, false}) {
+    CAPTURE(dropped);
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.gateHigh());
+    for (int i = 0; i < 5; ++i) p.device(k++);   // bypassed: no blocks for 26.7 ms
+    if (dropped) p.drop();                        // the note-off dropped during the bypass (or nothing was played)
+    for (int i = 0; i < 40; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == (dropped ? 0 : 1));   // without a dropped event the held note sounds again
+    CHECK(p.gateHigh() == !dropped);
+  }
+}
+
+TEST_CASE("timeline hold (Task 12b): a bypass that dropped MIDI forgets the held note on a normal block too") {
+  // No hold, no lift: the block after a short bypass (its blocks still within the gap bound) learns that a note-off may have
+  // been dropped; the producers resync: the note's gate is lowered and the note forgotten, so a later hold re-sounds nothing.
+  Plugin p;
+  int64_t k = 0;
+  for (; k < 20; ++k) p.cycle(k);
+  p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+  for (; k < 30; ++k) p.cycle(k);
+  REQUIRE(p.gateHigh());
+  p.drop();
+  p.cycle(k++);
+  CHECK(p.lock.losses() == 0);
+  CHECK(p.assembler.activeVoices() == 0);
+  for (int i = 0; i < 10; ++i) p.cycle(k++);
+  CHECK(p.r.at(4, kFrames - 1) == 0.f);   // lowered (its gate-off due Δ after the block)
+  p.generation = 4;                        // a later loss and lift: nothing to re-sound
+  for (int i = 0; i < 20; ++i) p.cycle(k++);
+  CHECK(p.assembler.activeVoices() == 0);
+  CHECK(p.r.at(4, kFrames - 1) == 0.f);
+}
+
+TEST_CASE("timeline hold (Task 12b): MIDI queued before a bypass is discarded after it; a fresh note after it plays") {
+  // A note held; another note-on of the same key queued just before an AU bypass (no block consumed it); its note-off
+  // dropped during the bypass. Without the epoch fence the next block's resync would forget the allocator and then play the
+  // queued note-on, leaving the gate high for good. With it the queued event is discarded; a note played after the bypass
+  // (the new epoch) sounds: on a normal block (a bypass of no blocks' length) and on a held one (26.7 ms without blocks:
+  // the lock went stale, the first block back is held, and the note is followed from silence and re-sounds at the lift).
+  for (int stall : {0, 5})
+    for (bool fresh : {false, true}) {
+      CAPTURE(stall);
+      CAPTURE(fresh);
+      Plugin p;
+      int64_t k = 0;
+      for (; k < 20; ++k) p.cycle(k);
+      p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+      for (; k < 30; ++k) p.cycle(k);
+      REQUIRE(p.gateHigh());
+      const int susp = p.suspends;
+      p.midiIn(MidiEvent{0, 0x90, 60, 90});                // queued just before the bypass
+      for (int i = 0; i < stall; ++i) p.device(k++);       // bypassed: no blocks
+      p.midiIn(MidiEvent{0, 0x80, 60, 0}, true);           // the note-off, dropped
+      if (fresh) p.midiIn(MidiEvent{0, 0x90, 64, 100});    // a note played after the bypass
+      for (int i = 0; i < 40; ++i) p.cycle(k++);
+      CHECK(p.suspends == susp + (stall ? 1 : 0));
+      CHECK(p.assembler.activeVoices() == (fresh ? 1 : 0));
+      CHECK(p.gateHigh() == fresh);
+    }
+}
+
+TEST_CASE("timeline hold (Task 12b): a full MIDI ring during a stall drops like a bypass: the queued events are discarded") {
+  // A note held; a stall of the instance's blocks (AU's MIDI thread keeps queueing): a note-on, then events until the ring
+  // is full, then that note's note-off, refused. Played after the stall, the queued note-on would stick (its note-off lost);
+  // the refused event starts a new epoch: the queued events are discarded, the held note forgotten, nothing sounds.
+  Plugin p;
+  int64_t k = 0;
+  for (; k < 20; ++k) p.cycle(k);
+  p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+  for (; k < 30; ++k) p.cycle(k);
+  REQUIRE(p.gateHigh());
+  for (int i = 0; i < 3; ++i) p.device(k++);              // stalled: no blocks
+  REQUIRE(p.midiIn(MidiEvent{0, 0x90, 64, 100}));
+  int queued = 1;
+  while (p.midiIn(MidiEvent{0, 0xb0, 7, 100})) ++queued;   // volume CCs: ignored by the voice producer
+  CHECK(queued == 511);
+  CHECK_FALSE(p.midiIn(MidiEvent{0, 0x80, 64, 0}));       // the note-off, refused
+  for (int i = 0; i < 2; ++i) p.device(k++);
+  for (int i = 0; i < 40; ++i) p.cycle(k++);
+  CHECK(p.assembler.activeVoices() == 0);
+  CHECK_FALSE(p.gateHigh());
+}
+
+TEST_CASE("timeline hold (Task 12b): a drop during a block's drain: the new epoch's events play after one forget, never forgotten later") {
+  // Codex's interleaving: the block loads the epoch, the MIDI thread drops an event (a full ring: a new epoch) and queues a
+  // fresh note-on (the new epoch), and the block drains it. The drop is applied in that block, before the note: the held
+  // note forgotten, the fresh one sounding, and no later block forgets it again (the key is still down). Likewise with the
+  // drop before the block's load and the fresh note during the drain.
+  for (bool dropBeforeLoad : {false, true}) {
+    CAPTURE(dropBeforeLoad);
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.gateHigh());
+    if (dropBeforeLoad) p.drop();
+    p.duringDrain = [&] {
+      if (!dropBeforeLoad) p.drop();
+      REQUIRE(p.midiIn(MidiEvent{0, 0x90, 64, 100}));
+    };
+    p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);
+    for (int i = 0; i < 40; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);   // 64 still held: never forgotten after its own epoch began
+    CHECK(p.gateHigh());
+  }
+}
+
+TEST_CASE("timeline hold (Task 12b): two drops inside one block's queue; a drop with no later event; a newer epoch's note-off") {
+  SUBCASE("two drops: only the newest epoch's note plays") {
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 62, 100}));   // epoch 0
+    p.drop();
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 64, 100}));   // epoch 1, queued before the second drop
+    p.drop();
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 67, 100}));   // epoch 2
+    p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);
+    for (int i = 0; i < 40; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);
+    CHECK(p.gateHigh());
+  }
+  SUBCASE("a drop with no later event, even one the block's load missed: forgotten by the next block") {
+    // The drop lands after the block's load: the block plays the queued pre-drop note-on (its epoch is still the
+    // current one for that block); the next block loads the new epoch and forgets it, with no event needed.
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.midiIn(MidiEvent{0, 0x90, 62, 100}));
+    p.duringDrain = [&] { p.drop(); };
+    p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 1);   // 62 played (one voice: it took over from 60)
+    CHECK(p.gateHigh());
+    p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 0);
+    for (int i = 0; i < 40; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 0);
+    CHECK_FALSE(p.gateHigh());
+  }
+  SUBCASE("a newer epoch's note-off for a sounding note") {
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    p.drop();                                          // a CC dropped while bypassed
+    REQUIRE(p.midiIn(MidiEvent{0, 0x80, 60, 0}));
+    for (int i = 0; i < 40; ++i) p.cycle(k++);
+    CHECK(p.assembler.activeVoices() == 0);
+    CHECK_FALSE(p.gateHigh());
+  }
+}
+
+TEST_CASE("timeline hold (Task 12b): a note released during the hold stays off; one struck during it and held sounds") {
+  for (bool releaseIt : {true, false}) {
+    CAPTURE(releaseIt);
+    Plugin p;
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.gateHigh());
+    p.generation = 4;
+    if (releaseIt) p.cycle(k++, {MidiEvent{0, 0x80, 60, 0}});   // released in the hold's first block
+    else p.cycle(k++, {MidiEvent{0, 0x80, 60, 0}, MidiEvent{1, 0x90, 64, 90}});   // swapped for another note, held
+    for (; k < 50; ++k) p.cycle(k);
+    CHECK(p.assembler.activeVoices() == (releaseIt ? 0 : 1));
+    CHECK(p.gateHigh() == !releaseIt);
+  }
 }
 
 TEST_CASE("timeline hold (Task 12a): Live's freeze on a foreign engine still waits 0.25 s of real time after the relock") {
@@ -690,6 +1316,19 @@ TEST_CASE("timeline hold (Task 12a): Live's freeze on a foreign engine still wai
   REQUIRE(firstLocked > 0);
   CHECK(p.lifts == lifts + 1);
   CHECK(p.lastLift - firstLocked == 46);   // 47 locked blocks of 256 frames: offlineLiftFrames (12000), as Task 12's code
+}
+
+TEST_CASE("timeline hold (Task 12b): Live's freeze inside a held note: the note stays cut, nothing re-sounds (as before)") {
+  Plugin p;
+  int64_t k = 0;
+  for (; k < 20; ++k) p.cycle(k);
+  p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+  for (; k < 30; ++k) p.cycle(k);
+  REQUIRE(p.gateHigh());
+  for (int i = 0; i < 6; ++i) p.cycle(k++, {}, true);
+  for (int i = 0; i < 80; ++i) p.cycle(k++);
+  CHECK(p.assembler.activeVoices() == 0);
+  CHECK(p.r.at(4, kFrames - 1) == 0.f);
 }
 
 TEST_CASE("timeline hold (Task 12a): the same-device path never opens a hold or asks for an echo") {

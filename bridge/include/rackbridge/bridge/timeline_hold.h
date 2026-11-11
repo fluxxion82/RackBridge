@@ -29,6 +29,8 @@ struct TimelineBlock {
   bool offline{false};           // renderedOffline || held || a hold awaiting its lift: the producers' and the assembler's `offline`
   SuspensionGate::Action action{SuspensionGate::Action::None};
   uint32_t holdSequence{0};      // held: the gate's hold sequence, published after the suspension (performTimelineAction)
+  bool holding{false};           // M7 Task 12b: offline for a timeline hold, not a render (the producers follow the notes)
+  bool endsHold{false};          // M7 Task 12b: this block's Lift ends a timeline hold (the held notes sound again)
 };
 
 // read: the newest Live record read this block (nullptr: no read or a failed one); liftFrames:
@@ -42,9 +44,12 @@ inline TimelineBlock timelineBlock(FrameLock& lock, SuspensionGate& gate, bool f
   if (foreign && !renderedOffline) t.lock = lock.onBlock(hostNanos, frames, read);
   t.held = foreign && !renderedOffline && !t.lock.locked;
   t.offline = renderedOffline || t.held;
+  const bool wasOpen = gate.holdOpen();
   t.action = gate.onBlock(renderedOffline, frames, liftFrames, t.held, ackSeen);
   t.offline = t.offline || gate.holdOpen();   // relocked, awaiting the echo (or a freeze's owed frames): still silent
   t.holdSequence = gate.holdSequence();
+  t.holding = t.offline && !renderedOffline;
+  t.endsHold = t.action == SuspensionGate::Action::Lift && wasOpen;
   return t;
 }
 
@@ -102,6 +107,23 @@ private:
   int n_{0};
   uint32_t generation_{0};
   uint64_t last_{0};   // the newest record's start
+};
+
+// M7 Task 12b: a gap in the instance's own blocks (Live's device activator, an AU bypass, a stall): host time between two
+// ProcessBlock calls above blockGapNanos() = max(50 ms, 8 host blocks). The voice producer then forgets the notes it holds
+// (a note-off may have been lost meanwhile), so nothing re-sounds at the next lift. Render thread.
+inline int64_t blockGapNanos(int hostBlockFrames, double sampleRate) noexcept RB_NONBLOCKING {
+  const double rate = sampleRate > 0.0 && sampleRate < 1e7 ? sampleRate : 48000.0;
+  const int64_t blocks = hostBlockFrames > 0 ? int64_t(8.0 * double(hostBlockFrames) * 1e9 / rate) : 0;
+  return blocks > 50'000'000 ? blocks : 50'000'000;
+}
+struct BlockGap {
+  uint64_t last{0};
+  bool note(uint64_t hostNanos, int64_t boundNanos) noexcept RB_NONBLOCKING {
+    const bool gap = last != 0 && hostNanos > last && int64_t(hostNanos - last) > boundNanos;
+    last = hostNanos;
+    return gap;
+  }
 };
 
 // Performs the gate's action on the instance's slot as ProcessBlock does (Core: Bridge or IoCore): a suspension, and for

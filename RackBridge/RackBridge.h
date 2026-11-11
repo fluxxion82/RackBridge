@@ -482,6 +482,8 @@ private:
   // or `SendMidiMsgsFromUI` (the reviewer greps for a call: `grep -rnE 'SendMidiMsgs?FromUI[[:space:]]*\(' RackBridge/`
   // prints nothing). A fixed ring instead of iPlug2's IMidiQueue (which allocates); a full ring counts.
   rackbridge::bridge::MidiRing mMidiRing;
+  std::atomic<uint64_t> mMidiEpoch{0};   // M7 Task 12b: bumped by each event ProcessMidiMsg drops (its only writer; never wraps)
+  rackbridge::bridge::BlockGap mBlockGap;            // M7 Task 12b: render thread
   // Settings: producer PushRoleSettings (main), consumer the assembler in ProcessBlock. Three usable entries; a
   // failed push is counted and retried from OnIdle (mSettingsDirty).
   rackbridge::bridge::SettingsRing mSettingsRing;

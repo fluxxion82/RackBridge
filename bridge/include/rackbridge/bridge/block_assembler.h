@@ -33,6 +33,21 @@ public:
     bool offline{false};
     bool resetPending{false};
     bool lifted{false};        // the first real-time block after a suspension (SuspensionGate::Action::Lift): a Silence goes first
+    // M7 Task 12b (voice_producer.h): `held`, a block held for Live's timeline (offline too): the voice producer follows
+    // the notes and pushes nothing; `resound`, the lift that ends such a hold: after this block's Silence the notes
+    // still held sound again, by one bounded path whatever else the block brings (a host reset, a gap, a new MIDI
+    // epoch or an owed resync forgets the notes from before the block; its own MIDI still counts: voice_producer.h).
+    bool held{false};
+    bool resound{false};
+    // M7 Task 12b: the instance's blocks stopped for a while (BlockGap): the producers resync (the voice producer lowers
+    // its gates and forgets its notes: a note-off may be lost), and the following ends.
+    bool gap{false};
+    // M7 Task 12b: the plug-in's MIDI epoch, loaded before this block's drain; every dropped event (a bypass, a full ring)
+    // starts a new one, and each queued event carries the epoch it was queued in. The block's epoch is the newest of the
+    // last one applied, this and the drained events' (an event of a newer epoch discards the events drained before it):
+    // a queued event of an older epoch is discarded (queued before a drop, whose note-off may be among the dropped), and
+    // a newer epoch, once applied, resyncs the producers as a gap does, before its first event and exactly once.
+    uint64_t midiEpoch{0};
     int octave{0};
     double fineCents{0.0};
     double bendRange{2.0};
@@ -62,6 +77,7 @@ private:
   bool silencePending_{false};   // a Silence owed since a lift or a refused voice command: pushed first, before anything else
   bool resyncOwed_{false};       // the producers resync (resetPending) in the block whose Silence lands
   MidiBlock midi_{};
+  uint64_t midiEpoch_{0};        // M7 Task 12b: the MIDI epoch last applied (Input::midiEpoch)
   std::atomic<uint32_t> midiOverflow_{0}, overflow_{0};
   std::atomic<int> activeVoices_{0};
 };

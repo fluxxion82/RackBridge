@@ -839,49 +839,105 @@ def evaluate(check, data, ctx=None):
 
 # ---- M7 Task 15a: the phase-D timing case (Gate D's two tiers, Decision 36) ----
 #
-# One run gives per-edge offsets (RackBridge's clock edge on ES-8 out 1, scope CH2, minus Live's click on Clarett out 1,
-# CH1) and the counters of the run (the --timing-live path: rb_hil's snapshot events; the --timing-scope path: what the
-# owner reads on the Device page, given as options). Both are normalised into one observation (timing_observation_live,
-# timing_observation_scope) and judged by evaluate_timing; evaluate_timing_runs judges a set of runs (the residuals agree,
-# the review threshold over the runs' total time). Times in milliseconds unless named otherwise.
+# Fail-closed by construction. A run's evidence (raw: the offsets with their capture times, the requested edge count, the
+# capture's pulse counts, the plug-in's timestamped snapshots, the run's start, its configuration, its deliberate
+# operations and, on the native path, rb_hil's own outcome) goes through validate_timing(), the only constructor of a
+# TimingEvidence. Every field is checked there (present, of its type, finite, unsigned 32-bit where a counter, consistent:
+# a warm-up baseline, an observation after the last edge, a constant commonDelay in each steady segment, at least the
+# requested edges); anything missing or invalid is named and the verdict is "incomplete". judge_timing() takes only a
+# TimingEvidence and is the only place a "pass" can come from. Definite failures that need no complete record (rb_hil's
+# faults, errors, exit status and missing done event; missing or duplicated clock edges) are reported either way and make
+# the verdict "fail". The --timing-live path (rb_hil's snapshot events) and the --timing-scope path (the plug-in's
+# snapshots log) give the same evidence and are judged by the same rules. Times in milliseconds unless named otherwise.
 
 CLICK_LEVEL = 0.5            # V: the click's threshold on CH1 (a line-level pulse or Live's impulse through the Clarett)
 CLICK_HYSTERESIS = 0.2
 CLICK_SCOPE = (1.0, -3.0)    # CH1 V/div and offset: -1 .. +7 V on screen
 EDGE_SCOPE = (1.0, -2.5)     # CH2: the clock's 0 / 5 V gate
-MAX_EDGE_OFFSET_S = 0.1      # an edge further than this from a click is not its edge (clicks are 0.5 s apart at 120 BPM)
+MAX_EDGE_OFFSET_S = 0.1      # pairing reach between a click and its edge (clicks are 0.5 s apart at 120 BPM)
 TIMING_TIMEBASES = (0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05)
 SHIP_P2P_MS, SHIP_RESIDUAL_MS, SHIP_AGREE_MS = 0.5, 0.2, 0.2
 DIAG_RMS_MS, DIAG_P2P_MS, DIAG_RESIDUAL_MS = 0.025, 0.050, 0.1
-TIMING_WARMUP_S = 1.0        # the first second: the counters' values then are the baseline
-HELD_MAX_FRACTION = 0.01     # held in more than 1 % of a run's snapshots after the first lock fails
+TIMING_WARMUP_S = 1.0        # the first second: its last snapshot is the baseline
+BASELINE_BEFORE_S = 1.5      # a snapshot this long before the start may be the baseline (one a second; none may fall
+                             # inside the first second); a first snapshot after the warm-up never is
+SEGMENT_BASELINE_S = 2.0     # after a restart's recovery window: the segment's first snapshot within this
+HELD_MAX_FRACTION = 0.01     # held in more than 1 % of the steady snapshots after the first lock fails
 REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisson tail is under 1 %
-OPERATION_WINDOW_S = 2.0     # a loss within this of a deliberate operation (logged with its time) is excused
+RECOVERY_S = 5.0             # a restart operation's window: one engine restart and a relock inside it
+HOLD_DEFAULT_S = 10.0        # a hold operation (a freeze, Live's stop): losses and holds excused this long
+RESTART_OPS = ("buffer", "latency", "restart")   # deliberate operations that restart the engine (Decision 31)
+HOLD_OPS = ("freeze", "stop")                    # deliberate operations that may hold the timeline, no restart
 MAX_TRIM_MS = 50.0           # StudioConfig::kMaxTrimMs
 LATE_ANCHOR_ALLOWANCE_MS = 2.5   # alignment.h kLateAnchorAllowanceNanos
+U32 = 1 << 32
 LOSS_REASONS = ("noRecord", "newTimeline", "rewind", "stale", "dropout", "mismatch")
 FILTER_KEYS = ("liveReanchors", "liveOutliers", "deviceReanchors", "deviceOutliers", "liveLargeOutliers", "tapEarlyStarts")
 COUNTERS = (("late", "late"), ("dropped", "dropped"), ("pushFailures", "push failures"), ("cuts", "cuts"),
             ("cutFenced", "cutFenced"))
-# What the --timing-scope path must be given (Codex item 95): a counter not given makes the verdict "incomplete".
-SCOPE_REQUIRED = ("commonDelayMs", "late", "dropped", "pushFailures", "cuts", "cutFenced", "locks", "losses", "lossesBy",
-                  "liveBreaks", "liveGeneration", "maxBlocksPerCycle", "lockedAtEnd")
+# What every evaluated snapshot must carry (validate_timing): "bridge.x" and "timeline.x" key paths.
+BRIDGE_REQUIRED = ("generation", "foreign", "commonDelayMs") + tuple(k for k, _ in COUNTERS)
+TIMELINE_REQUIRED = ("held", "locks", "losses", "maxBlocksPerCycle", "liveBreaks", "liveGeneration") + tuple(
+    "lossesBy." + r for r in LOSS_REASONS)
+SNAPSHOT_REQUIRED = tuple("bridge." + k for k in BRIDGE_REQUIRED) + tuple("timeline." + k for k in TIMELINE_REQUIRED)
+HOST_REQUIRED = ("exit", "completed", "faults", "errors")
 _EPS = 1e-9
 
 
-def click_vs_edge(ch1, ch2, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL, max_offset_s=MAX_EDGE_OFFSET_S):
-    """Per-click offsets in seconds, edge - click: each rising click on CH1 paired with the nearest rising edge on CH2
-    within max_offset_s (none: that click gives nothing). ch1, ch2: waveforms {"times_s", "voltages_v"}."""
+def _finite(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _u32(x):
+    return isinstance(x, int) and not isinstance(x, bool) and 0 <= x < U32
+
+
+def u32_delta(a, b):
+    """b - a of two unsigned 32-bit counters, across one wrap (the plug-in's and the bridge's counters are uint32)."""
+    return (b - a) % U32
+
+
+# ---- the capture: clicks and clock edges ----
+
+def pair_clicks(clicks, rises, max_offset_s=MAX_EDGE_OFFSET_S):
+    """One-to-one pairing of clicks (CH1) and clock edges (CH2), times in seconds: each edge belongs to its nearest click
+    within max_offset_s. Returns (offsets edge - click, one per click with exactly one edge; missing: clicks with none;
+    duplicates: clicks with more than one; strays: edges near no click)."""
+    owned = [[] for _ in clicks]
+    strays = 0
+    for e in rises:
+        near = [(abs(e - c), i) for i, c in enumerate(clicks) if abs(e - c) <= max_offset_s]
+        if near:
+            owned[min(near)[1]].append(e)
+        else:
+            strays += 1
+    offsets, missing, duplicates = [], 0, 0
+    for c, es in zip(clicks, owned):
+        if not es:
+            missing += 1
+        elif len(es) > 1:
+            duplicates += 1
+        else:
+            offsets.append(es[0] - c)
+    return offsets, missing, duplicates, strays
+
+
+def classify_capture(ch1, ch2, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
+    """One single-shot capture (CH1 the click, CH2 RackBridge's clock): {"kind": "ok" (offset_s), "missing" (the click's
+    clock edge is absent: a missing pulse, or an edge beyond the window), "duplicate" (more than one edge: an extra
+    pulse), or "acquisition" (not exactly one click on screen: the scope's, retried), "why"}. Every CH2 rising edge on
+    screen counts (the window is far shorter than a beat)."""
     clicks = [t for t, r in edges(ch1["times_s"], ch1["voltages_v"], click_level, CLICK_HYSTERESIS) if r]
     rises = [t for t, r in edges(ch2["times_s"], ch2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]
-    out = []
-    for c in clicks:
-        if not rises:
-            break
-        e = min(rises, key=lambda t: abs(t - c))
-        if abs(e - c) <= max_offset_s:
-            out.append(e - c)
-    return out
+    if len(clicks) != 1:
+        return {"kind": "acquisition", "why": "%d clicks on screen (one expected)" % len(clicks)}
+    span = ch2["times_s"][-1] - ch2["times_s"][0] if ch2["times_s"] else 0.0
+    offsets, missing, duplicates, strays = pair_clicks(clicks, rises, max(span, MAX_EDGE_OFFSET_S))
+    if missing:
+        return {"kind": "missing", "why": "no clock edge on screen with the click (a missing pulse, or beyond the window)"}
+    if duplicates or strays:
+        return {"kind": "duplicate", "why": "%d clock edges with one click" % len(rises)}
+    return {"kind": "ok", "offset_s": offsets[0], "why": None}
 
 
 def timing_timebase(expected_ms):
@@ -894,20 +950,20 @@ def timing_timebase(expected_ms):
 
 def device_trim_after_measurement(current, measured, common_delay, max_trim_ms=MAX_TRIM_MS):
     """The Python twin of alignment.h deviceTrimAfterMeasurement: current + (commonDelay - measured), clamped to
-    +-max_trim_ms; a measurement that is not a number keeps the current trim. A positive trim delays the device."""
-    if measured is None or not math.isfinite(measured) or not math.isfinite(common_delay):
+    +-max_trim_ms; a measurement or commonDelay that is not a finite number keeps the current trim."""
+    if not _finite(measured) or not _finite(common_delay):
         return current
     return max(-max_trim_ms, min(max_trim_ms, current + (common_delay - measured)))
 
 
-def timing_stats(offsets_ms):
-    """n, mean, RMS jitter (around the mean) and peak-to-peak of the offsets, in ms (None without offsets)."""
-    n = len(offsets_ms)
+def timing_stats(values_ms):
+    """n, mean, RMS jitter (around the mean) and peak-to-peak, in ms (None without values; callers pass finite values)."""
+    n = len(values_ms)
     if n == 0:
         return {"n": 0, "meanMs": None, "rmsMs": None, "p2pMs": None}
-    mean = sum(offsets_ms) / n
-    rms = math.sqrt(sum((x - mean) ** 2 for x in offsets_ms) / n)
-    return {"n": n, "meanMs": mean, "rmsMs": rms, "p2pMs": max(offsets_ms) - min(offsets_ms)}
+    mean = sum(values_ms) / n
+    rms = math.sqrt(sum((x - mean) ** 2 for x in values_ms) / n)
+    return {"n": n, "meanMs": mean, "rmsMs": rms, "p2pMs": max(values_ms) - min(values_ms)}
 
 
 def clarett_break_rate(live_buffer):
@@ -920,17 +976,15 @@ def clarett_break_rate(live_buffer):
 
 def poisson_review_threshold(mean, tail=REVIEW_TAIL):
     """The smallest n whose Poisson tail P(X >= n) at `mean` is under `tail` (Gate D's review threshold)."""
-    if mean is None or not mean >= 0:
+    if not _finite(mean) or mean < 0:
         return None
     term = math.exp(-mean)
     below = 0.0   # P(X < n)
     n = 0
-    while 1.0 - below >= tail:
+    while 1.0 - below >= tail and n <= 10000:
         below += term
         n += 1
         term *= mean / n
-        if n > 10000:
-            break
     return n
 
 
@@ -943,6 +997,40 @@ def late_anchor_margin_ms(engine_buffer, rate, device_trim_ms=0.0, trim_ms=0.0):
             + min(0.0, trim_ms or 0.0))
 
 
+# ---- the plug-in's snapshots log (the --timing-scope path) ----
+
+def parse_stamp_ns(stamp):
+    """A snapshots.log stamp ("2026-11-11T14:02:03.125-0800") as epoch nanoseconds; None when it does not parse."""
+    import datetime
+    try:
+        d = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%f%z")
+    except ValueError:
+        return None
+    return int(round(d.timestamp() * 1e9))
+
+
+def snapshots_from_log(lines, label, t_from_ns=None, t_to_ns=None):
+    """The snapshot lines of instance `label` ("<stamp> <json>", the JSON's instance.label) as snapshot events
+    {"t_ns" (epoch), "bridge", "timeline"}, within [t_from_ns, t_to_ns] when given."""
+    import json as _json
+    out = []
+    for line in lines:
+        sp = line.find(" ")
+        if sp <= 0 or "{" not in line[sp:sp + 3]:
+            continue
+        t = parse_stamp_ns(line[:sp])
+        if t is None or (t_from_ns is not None and t < t_from_ns) or (t_to_ns is not None and t > t_to_ns):
+            continue
+        try:
+            snap = _json.loads(line[sp + 1:])
+        except ValueError:
+            continue
+        if not isinstance(snap, dict) or _get(snap, "instance", "label") != label:
+            continue
+        out.append({"ev": "snapshot", "t_ns": t, "bridge": snap.get("bridge"), "timeline": snap.get("timeline")})
+    return out
+
+
 def _get(ev, *path):
     node = ev
     for k in path:
@@ -952,211 +1040,350 @@ def _get(ev, *path):
     return node
 
 
-def _diff(a, b):
-    return None if a is None or b is None else b - a
+def _path(snap, dotted):
+    return _get(snap, *dotted.split("."))
 
 
-def _base_obs(path, offsets_ms, config):
-    config = config or {}
-    return {"path": path, "offsetsMs": list(offsets_ms), "commonDelayMs": None, "durationS": None,
-            "liveBuffer": config.get("liveBuffer"), "engineBuffer": config.get("engineBuffer"), "rate": config.get("rate"),
-            "deviceTrimMs": config.get("deviceTrimMs"), "trimMs": config.get("trimMs"), "counters": {},
-            "maxBlocksPerCycle": None, "intervals": [], "lockedAtEnd": None, "heldFraction": None, "filter": None,
-            "operations": [], "missing": [], "notes": []}
+# ---- validation: the only constructor of TimingEvidence ----
+
+class TimingEvidence(object):
+    """A fully validated run (validate_timing builds it; judge_timing accepts nothing else)."""
+    _token = object()
+
+    def __init__(self, token, **fields):
+        if token is not TimingEvidence._token:
+            raise TypeError("TimingEvidence comes from validate_timing() only")
+        self.__dict__.update(fields)
 
 
-def timing_observation_live(snapshots, offsets_ms, warmup_s=TIMING_WARMUP_S, start_ns=None, config=None, operations=()):
-    """The --timing-live path: rb_hil's snapshot events ({"t_ns", "bridge", "timeline"}) of one run, its offsets (ms) and
-    its configuration ({engineBuffer, rate, liveBuffer, deviceTrimMs, trimMs}). The baseline is the last snapshot within
-    warmup_s of start_ns (the run's go; default the first snapshot); counters are increments from it, intervals are
-    consecutive snapshots."""
-    obs = _base_obs("live", offsets_ms, config)
-    obs["operations"] = list(operations)
-    snaps = sorted([s for s in snapshots if isinstance(s, dict) and "t_ns" in s], key=lambda s: s["t_ns"])
-    if not snaps:
-        obs["missing"].append("snapshots")
-        return obs
-    t0 = start_ns if start_ns is not None else snaps[0]["t_ns"]
-    base_idx = 0
-    for i, s in enumerate(snaps):
-        if s["t_ns"] <= t0 + warmup_s * 1e9:
-            base_idx = i
-    base, last = snaps[base_idx], snaps[-1]
-    obs["durationS"] = max(0.0, (last["t_ns"] - t0) / 1e9)
-    for key, _ in COUNTERS:
-        v = _diff(_get(base, "bridge", key), _get(last, "bridge", key))
-        obs["counters"][key] = v
-        if v is None:
-            obs["missing"].append(key)
-    cds = [_get(s, "bridge", "commonDelayMs") for s in snaps[base_idx:]]
-    cds = [c for c in cds if c is not None]
-    if cds:
-        obs["commonDelayMs"] = cds[-1]
-        if max(cds) - min(cds) > 1e-6:
-            obs["notes"].append("commonDelay changed during the run (%.3f .. %.3f ms): the last value is used"
-                                % (min(cds), max(cds)))
+def _operations(raw_ops, incomplete):
+    ops = []
+    for k, op in enumerate(raw_ops or []):
+        t, what = (op or {}).get("t_s"), (op or {}).get("what")
+        dur = (op or {}).get("duration_s", HOLD_DEFAULT_S if what in HOLD_OPS else RECOVERY_S)
+        if not _finite(t) or what not in RESTART_OPS + HOLD_OPS or not _finite(dur) or dur <= 0:
+            incomplete.append("operation %d is not a timed %s operation: %r" % (k + 1, "/".join(RESTART_OPS + HOLD_OPS), op))
+            continue
+        ops.append({"t_s": float(t), "what": what, "duration_s": float(dur)})
+    return sorted(ops, key=lambda o: o["t_s"])
+
+
+def _host_problems(host):
+    """rb_hil's own outcome on the native path: definite failures."""
+    out = []
+    if host.get("exit") != 0:
+        out.append("rb_hil exited %s" % host.get("exit"))
+    for f in host.get("faults") or []:
+        out.append("rb_hil fault: %s" % f)
+    for e in host.get("errors") or []:
+        out.append("rb_hil error: %s" % e)
+    if host.get("completed") is not True:
+        out.append("rb_hil ended without its done event")
+    return out
+
+
+def validate_timing(raw):
+    """(TimingEvidence or None, incomplete reasons, definite failures). None unless every field is present, typed, finite
+    and consistent; definite failures (rb_hil's outcome, missing or duplicated clock edges) are found either way."""
+    incomplete, definite = [], []
+    path = raw.get("path")
+    if path not in ("live", "scope"):
+        incomplete.append("path is not live or scope")
+    # rb_hil's outcome (native path only; the scope path has no host).
+    host = raw.get("host")
+    if path == "live":
+        if not isinstance(host, dict) or any(k not in host for k in HOST_REQUIRED):
+            incomplete.append("rb_hil's outcome (exit, done, faults, errors) not recorded")
+            host = None
+        else:
+            definite += _host_problems(host)
+    # The capture.
+    pulses = raw.get("pulses")
+    if not isinstance(pulses, dict) or not _u32(pulses.get("missing")) or not _u32(pulses.get("duplicate")):
+        incomplete.append("the capture's pulse counts (missing, duplicate) not recorded")
+        pulses = None
     else:
-        obs["missing"].append("commonDelayMs")
-    if _get(last, "timeline", "locks") is None:
-        obs["missing"].append("timeline")
-        return obs
-    obs["maxBlocksPerCycle"] = _get(last, "timeline", "maxBlocksPerCycle")
-    for i in range(1, len(snaps)):
-        a, b = snaps[i - 1], snaps[i]
-        obs["intervals"].append({
-            "t0_s": (a["t_ns"] - t0) / 1e9, "t1_s": (b["t_ns"] - t0) / 1e9, "after": i > base_idx,
-            "losses": _diff(_get(a, "timeline", "losses"), _get(b, "timeline", "losses")) or 0,
-            "locks": _diff(_get(a, "timeline", "locks"), _get(b, "timeline", "locks")) or 0,
-            "lossesBy": {r: _diff(_get(a, "timeline", "lossesBy", r), _get(b, "timeline", "lossesBy", r)) or 0
-                         for r in LOSS_REASONS},
-            "liveBreaks": _diff(_get(a, "timeline", "liveBreaks"), _get(b, "timeline", "liveBreaks")) or 0,
-            "generationChanged": _get(a, "timeline", "liveGeneration") != _get(b, "timeline", "liveGeneration"),
-            "liveOutliers": _diff(_get(a, "timeline", "filter", "liveOutliers"), _get(b, "timeline", "filter", "liveOutliers")) or 0,
-            "liveReanchors": _diff(_get(a, "timeline", "filter", "liveReanchors"),
-                                   _get(b, "timeline", "filter", "liveReanchors")) or 0,
-            "late": _diff(_get(a, "bridge", "late"), _get(b, "bridge", "late")) or 0})
-    first_lock = next((i for i, s in enumerate(snaps) if (_get(s, "timeline", "locks") or 0) >= 1), None)
-    if first_lock is not None:
-        after = snaps[first_lock:]
-        obs["heldFraction"] = sum(1 for s in after if _get(s, "timeline", "held") is not False) / float(len(after))
-    obs["lockedAtEnd"] = _get(last, "timeline", "held") is False and (_get(last, "timeline", "locks") or 0) >= 1
-    obs["filter"] = {k: _diff(_get(base, "timeline", "filter", k), _get(last, "timeline", "filter", k)) for k in FILTER_KEYS}
-    return obs
+        if pulses["missing"]:
+            definite.append("missing clock pulses: %d" % pulses["missing"])
+        if pulses["duplicate"]:
+            definite.append("duplicate clock edges: %d" % pulses["duplicate"])
+    acq = raw.get("acquisitionFailures")
+    if not isinstance(acq, list):
+        incomplete.append("acquisitionFailures not recorded")
+        acq = []
+    requested = raw.get("edgesRequested")
+    if not _u32(requested) or requested < 1:
+        incomplete.append("edgesRequested not given")
+        requested = None
+    offs, times = raw.get("offsetsMs"), raw.get("offsetTimesNs")
+    if not isinstance(offs, list) or not isinstance(times, list) or len(offs) != len(times):
+        incomplete.append("offsetsMs and offsetTimesNs not given as two lists of one length")
+        offs, times = [], []
+    bad = [i for i, (o, t) in enumerate(zip(offs, times)) if not _finite(o) or not _finite(t)]
+    if bad:
+        incomplete.append("offset %d (and %d more) is not a finite number" % (bad[0], len(bad) - 1))
+    if requested is not None and len(offs) < requested:
+        incomplete.append("%d of %d requested edges measured (%d acquisition failures)" % (len(offs), requested, len(acq)))
+    start = raw.get("startNs")
+    if not _finite(start):
+        incomplete.append("startNs not given")
+    config = raw.get("config") if isinstance(raw.get("config"), dict) else {}
+    ops = _operations(raw.get("operations"), incomplete)
+    # The snapshots: every one carries every required field, typed.
+    snaps = []
+    for k, s in enumerate(raw.get("snapshots") or []):
+        if not isinstance(s, dict) or not _finite(s.get("t_ns")):
+            incomplete.append("snapshot %d has no time" % k)
+            continue
+        miss = []
+        for key in SNAPSHOT_REQUIRED:
+            v = _path(s, key)
+            ok = (isinstance(v, bool) if key in ("timeline.held", "bridge.foreign")
+                  else (_finite(v) and v >= 0) if key == "bridge.commonDelayMs" else _u32(v))
+            if not ok:
+                miss.append(key)
+        if miss:
+            incomplete.append("snapshot at %+.1f s: %s missing or invalid" % (
+                (s["t_ns"] - start) / 1e9 if _finite(start) else 0.0, ", ".join(miss)))
+            continue
+        if _path(s, "bridge.foreign") is not True:
+            incomplete.append("snapshot at %+.1f s: the engine is not foreign" % (
+                (s["t_ns"] - start) / 1e9 if _finite(start) else 0.0))
+        snaps.append(s)
+    if not snaps:
+        incomplete.append("no snapshots")
+    if incomplete or bad:
+        return None, incomplete, definite
+    snaps.sort(key=lambda s: s["t_ns"])
+    ts = [(s["t_ns"] - start) / 1e9 for s in snaps]
+    edge = sorted(((t - start) / 1e9, o) for o, t in zip(offs, times))
+    # Steady segments around the restart operations.
+    restarts = [o for o in ops if o["what"] in RESTART_OPS]
+    bounds, t0 = [], 0.0
+    for o in restarts:
+        bounds.append((t0, o["t_s"]))
+        t0 = o["t_s"] + o["duration_s"]
+    bounds.append((t0, float("inf")))
+    segments = []
+    for n, (a, b) in enumerate(bounds):
+        if n == 0:
+            cand = [i for i, t in enumerate(ts) if -BASELINE_BEFORE_S <= t <= TIMING_WARMUP_S]
+            if not cand:
+                incomplete.append("no snapshot in the warm-up (the first second): no baseline")
+                continue
+            base = cand[-1]
+        else:
+            cand = [i for i, t in enumerate(ts) if a <= t <= a + SEGMENT_BASELINE_S]
+            if not cand:
+                incomplete.append("no snapshot within %g s after the recovery window ending at %.1f s" % (SEGMENT_BASELINE_S, a))
+                continue
+            base = cand[0]
+        inside = [i for i, t in enumerate(ts) if i > base and t < b]
+        if not inside:
+            incomplete.append("no observation after the baseline at %.1f s" % ts[base])
+            continue
+        last = inside[-1]
+        cds = [_path(snaps[i], "bridge.commonDelayMs") for i in range(base, last + 1)]
+        if max(cds) - min(cds) > 1e-6:
+            incomplete.append("commonDelay changed within the steady segment from %.1f s (%.3f .. %.3f ms)"
+                              % (ts[base], min(cds), max(cds)))
+            continue
+        seg_edges = [(t, o) for t, o in edge if max(a, ts[base]) <= t < b]
+        if not seg_edges:
+            incomplete.append("no edges in the steady segment from %.1f s" % ts[base])
+            continue
+        if seg_edges[-1][0] > ts[last]:
+            incomplete.append("no snapshot after the last edge at %.1f s" % seg_edges[-1][0])
+            continue
+        segments.append({"from_s": ts[base], "to_s": ts[last], "base": base, "last": last, "commonDelayMs": cds[-1],
+                         "edges": seg_edges})
+    for o in restarts:   # the restart itself needs a snapshot before it and one after its window
+        if not any(t < o["t_s"] for t in ts) or not any(t >= o["t_s"] + o["duration_s"] for t in ts):
+            incomplete.append("%s at %.1f s: no snapshot before it and after its %g s window"
+                              % (o["what"], o["t_s"], o["duration_s"]))
+    if incomplete:
+        return None, incomplete, definite
+    used = sum(len(s["edges"]) for s in segments)
+    filt = {}
+    for key in FILTER_KEYS:   # recorded only: whole run, None when a snapshot lacks it
+        a, b = _path(snaps[segments[0]["base"]], "timeline.filter." + key), _path(snaps[-1], "timeline.filter." + key)
+        filt[key] = u32_delta(a, b) if _u32(a) and _u32(b) else None
+    ev = TimingEvidence(TimingEvidence._token, path=path, host=host, pulses=pulses, acquisitionFailures=acq,
+                        requested=requested, measured=len(offs), used=used, snapshots=snaps, times=ts,
+                        segments=segments, operations=ops, config=config, filter=filt)
+    return ev, [], definite
 
 
-def timing_observation_scope(offsets_ms, given):
-    """The --timing-scope path (real Live): the offsets (ms) and what the owner gives from the Device page: commonDelayMs,
-    the increments late, dropped, pushFailures, cuts, cutFenced, lossesBy (six, LOSS_REASONS' order), the pairs (start,
-    end) locks, losses, liveBreaks, liveGeneration, maxBlocksPerCycle and lockedAtEnd (each None when not given:
-    "incomplete"); optional filter (LR, LO, DR, DO[, LLO, TES]: recorded, "not given" otherwise), durationS, liveBuffer,
-    engineBuffer, rate, deviceTrimMs, trimMs, operations. The whole run is one interval."""
-    obs = _base_obs("scope", offsets_ms, given)
-    obs["missing"] = [k for k in SCOPE_REQUIRED if given.get(k) is None]
-    obs["commonDelayMs"] = given.get("commonDelayMs")
-    obs["durationS"] = given.get("durationS")
-    obs["operations"] = list(given.get("operations") or [])
-    for key, _ in COUNTERS:
-        obs["counters"][key] = given.get(key)
-    obs["maxBlocksPerCycle"] = given.get("maxBlocksPerCycle")
-    pair = lambda k: given.get(k) or (0, 0)   # noqa: E731
-    by = given.get("lossesBy") or (0,) * len(LOSS_REASONS)
-    gen = given.get("liveGeneration")
-    obs["intervals"] = [{"t0_s": 0.0, "t1_s": given.get("durationS") or 0.0, "after": True,
-                         "losses": pair("losses")[1] - pair("losses")[0], "locks": pair("locks")[1] - pair("locks")[0],
-                         "lossesBy": dict(zip(LOSS_REASONS, by)),
-                         "liveBreaks": pair("liveBreaks")[1] - pair("liveBreaks")[0],
-                         "generationChanged": bool(gen) and gen[0] != gen[1],
-                         "liveOutliers": 0, "liveReanchors": 0, "late": given.get("late") or 0}]
-    obs["lockedAtEnd"] = given.get("lockedAtEnd")
-    f = given.get("filter")
-    if f is not None:
-        obs["filter"] = dict(zip(FILTER_KEYS, f))
-        obs["intervals"][0]["liveOutliers"] = obs["filter"].get("liveOutliers", 0)
-        obs["intervals"][0]["liveReanchors"] = obs["filter"].get("liveReanchors", 0)
-    return obs
+# ---- judging a validated record ----
+
+def _intervals(ev):
+    """Every consecutive snapshot pair with its unsigned increments; `steady` when both ends lie in one steady segment."""
+    out = []
+    seg_of = {}
+    for n, s in enumerate(ev.segments):
+        for i in range(s["base"], s["last"] + 1):
+            seg_of[i] = n
+    holds = [o for o in ev.operations if o["what"] in HOLD_OPS]
+    for i in range(1, len(ev.snapshots)):
+        a, b = ev.snapshots[i - 1], ev.snapshots[i]
+        tl = lambda s, k: _path(s, "timeline." + k)   # noqa: E731
+        excuse = next((o for o in holds if o["t_s"] <= ev.times[i] and ev.times[i - 1] <= o["t_s"] + o["duration_s"]), None)
+        out.append({"t0_s": ev.times[i - 1], "t1_s": ev.times[i], "index": i,
+                    "steady": seg_of.get(i - 1) is not None and seg_of.get(i - 1) == seg_of.get(i),
+                    "excuse": excuse,
+                    "losses": u32_delta(tl(a, "losses"), tl(b, "losses")),
+                    "locks": u32_delta(tl(a, "locks"), tl(b, "locks")),
+                    "lossesBy": {r: u32_delta(tl(a, "lossesBy." + r), tl(b, "lossesBy." + r)) for r in LOSS_REASONS},
+                    "liveBreaks": u32_delta(tl(a, "liveBreaks"), tl(b, "liveBreaks")),
+                    "tapRestart": tl(a, "liveGeneration") != tl(b, "liveGeneration"),
+                    "engineRestart": _path(a, "bridge.generation") != _path(b, "bridge.generation"),
+                    "liveOutliers": u32_delta(*(_path(s, "timeline.filter.liveOutliers") or 0 for s in (a, b))),
+                    "liveReanchors": u32_delta(*(_path(s, "timeline.filter.liveReanchors") or 0 for s in (a, b))),
+                    "late": u32_delta(_path(a, "bridge.late"), _path(b, "bridge.late"))
+                            if _path(a, "bridge.generation") == _path(b, "bridge.generation") else 0})
+    return out
 
 
-def _classify_losses(obs):
-    """Each interval's losses after the warm-up, corroborated by the tap's breaks or a generation change in the same, the
-    previous or the following interval, at least as often as the losses (one break corroborates one loss); a loss within
-    OPERATION_WINDOW_S of a deliberate operation is excused. Returns (records, uncorroborated, genuine)."""
-    ivs = obs["intervals"]
-    cap = [iv["liveBreaks"] + (1 if iv["generationChanged"] else 0) for iv in ivs]
+def _match_losses(ivs):
+    """Corroboration as a maximum matching with one-use breaks. Each steady loss in interval i may take one unit of the
+    tap's breaks or generation changes in interval i-1, i or i+1. Processing losses in interval order and giving each the
+    earliest eligible unit is a maximum matching: the eligible windows [i-1, i+1] are intervals whose left and right ends
+    both grow with i, and for such windows (sorted by right end) the leftmost-available-point rule is optimal by the
+    standard exchange argument (a unit left of the one chosen is unusable by every later loss, whose windows start no
+    earlier, so taking the leftmost never removes an option a later loss had and the chosen one did not).
+    Returns (records, uncorroborated, genuine)."""
+    cap = [iv["liveBreaks"] + (1 if iv["tapRestart"] else 0) for iv in ivs]
     out, uncorroborated, genuine = [], 0, 0
     for i, iv in enumerate(ivs):
-        if not iv["after"] or iv["losses"] <= 0:
+        if not iv["steady"] or iv["losses"] == 0:
             continue
-        need, by, excused = iv["losses"], [], 0
-        op = next((o for o in obs.get("operations") or []
-                   if iv["t0_s"] - OPERATION_WINDOW_S <= o["t_s"] <= iv["t1_s"]), None)
-        if op is not None:
-            by.append("operation: %s" % op["what"])
-            excused, need = need, 0
-        for j, where in ((i, "same"), (i - 1, "previous"), (i + 1, "following")):
-            if need <= 0:
-                break
-            if 0 <= j < len(ivs) and cap[j] > 0:
+        need, by = iv["losses"], []
+        if iv["excuse"] is not None:
+            out.append({"tS": iv["t1_s"], "count": need, "reasons": {r: n for r, n in iv["lossesBy"].items() if n},
+                        "corroborated": 0, "by": ["operation: %s" % iv["excuse"]["what"]],
+                        "outliersBefore": i > 0 and ivs[i - 1]["liveOutliers"] > 0})
+            continue
+        for j, where in ((i - 1, "previous"), (i, "same"), (i + 1, "following")):
+            if 0 <= j < len(ivs) and need > 0 and cap[j] > 0:
                 take = min(need, cap[j])
                 cap[j] -= take
                 need -= take
-                by.append("%s (%s interval)" % ("liveBreaks" if ivs[j]["liveBreaks"] > 0 else "liveGeneration", where))
-        corroborated = iv["losses"] - need - excused
-        genuine += corroborated
+                by.append("%s (%s interval)" % ("liveBreaks" if ivs[j]["liveBreaks"] else "liveGeneration", where))
+        genuine += iv["losses"] - need
         uncorroborated += need
-        out.append({"tS": iv["t1_s"], "count": iv["losses"],
-                    "reasons": {r: n for r, n in iv["lossesBy"].items() if n},
-                    "corroborated": corroborated, "by": by,
-                    "outliersBefore": i > 0 and ivs[i - 1]["liveOutliers"] > 0,
-                    "reanchors": iv["liveReanchors"]})
+        out.append({"tS": iv["t1_s"], "count": iv["losses"], "reasons": {r: n for r, n in iv["lossesBy"].items() if n},
+                    "corroborated": iv["losses"] - need, "by": by,
+                    "outliersBefore": i > 0 and ivs[i - 1]["liveOutliers"] > 0})
     return out, uncorroborated, genuine
 
 
-def _tier(reasons, missing):
-    inc = ["incomplete: no edges measured" if m == "edges" else "incomplete: %s not given" % m for m in missing]
-    if reasons:
-        return {"verdict": "fail", "reasons": reasons + inc}
-    if inc:
-        return {"verdict": "incomplete", "reasons": inc}
-    return {"verdict": "pass", "reasons": []}
+def _restart_checks(ev):
+    """Each restart operation: exactly one engine restart (bridge.generation) from the snapshot before it to the first
+    after its window, and the timeline locked again (held false, a new lock) inside the window."""
+    fails, notes = [], []
+    for o in (x for x in ev.operations if x["what"] in RESTART_OPS):
+        i0 = max(i for i, t in enumerate(ev.times) if t < o["t_s"])
+        i1 = min(i for i, t in enumerate(ev.times) if t >= o["t_s"] + o["duration_s"])
+        gens = sum(1 for i in range(i0 + 1, i1 + 1)
+                   if _path(ev.snapshots[i], "bridge.generation") != _path(ev.snapshots[i - 1], "bridge.generation"))
+        if gens != 1:
+            fails.append("%s at %.1f s: the engine restarted %d times (once expected)" % (o["what"], o["t_s"], gens))
+        locks0 = _path(ev.snapshots[i0], "timeline.locks")
+        relock = next((ev.times[i] for i in range(i0 + 1, i1 + 1)
+                       if _path(ev.snapshots[i], "timeline.held") is False
+                       and u32_delta(locks0, _path(ev.snapshots[i], "timeline.locks")) > 0
+                       and ev.times[i] <= o["t_s"] + o["duration_s"]), None)
+        if relock is None:
+            fails.append("%s at %.1f s: not locked again within %g s" % (o["what"], o["t_s"], o["duration_s"]))
+        else:
+            notes.append("%s at %.1f s: restarted once, locked again by %.1f s (snapshots one a second)"
+                         % (o["what"], o["t_s"], relock - o["t_s"]))
+    return fails, notes
 
 
-def evaluate_timing(obs):
-    """One run against Gate D's two tiers. Ship: peak-to-peak jitter <= 0.5 ms, |mean offset - commonDelay| <= 0.2 ms;
-    diagnostic (recorded, not blocking): <= 25 us RMS and <= 50 us peak-to-peak, the residual <= 0.1 ms. Both tiers also
-    fail on (correctness): any increment of late, dropped, pushFailures, cuts or cutFenced after the warm-up (each on its
-    own: dropped does not show every cut), an uncorroborated loss ("relocked"), a rewind or a mismatch, a change of
-    liveGeneration in a steady run, a run not locked at its end, and the held state in more than 1 % of the snapshots after
-    the first lock. Corroborated losses are genuine breaks: recorded as a rate beside the Clarett's and flagged for review
-    at the Poisson threshold, never failed by a count. A counter not given: "incomplete", never a pass."""
-    st = timing_stats(obs.get("offsetsMs") or [])
-    missing = list(obs.get("missing") or [])
-    if st["n"] == 0:
-        missing.append("edges")
-    cd = obs.get("commonDelayMs")
-    residual = st["meanMs"] - cd if st["n"] and cd is not None else None
-    ship, diag, notes = [], [], list(obs.get("notes") or [])
-    if st["n"]:
-        if st["p2pMs"] > SHIP_P2P_MS + _EPS:
-            ship.append("jitter %.3f ms peak-to-peak (more than 0.5 ms)" % st["p2pMs"])
-        if st["rmsMs"] > DIAG_RMS_MS + _EPS or st["p2pMs"] > DIAG_P2P_MS + _EPS:
-            diag.append("jitter %.1f us RMS, %.1f us peak-to-peak (more than 25 / 50 us)"
-                        % (1000 * st["rmsMs"], 1000 * st["p2pMs"]))
-    if residual is not None:
-        if abs(residual) > SHIP_RESIDUAL_MS + _EPS:
-            ship.append("residual %+.2f ms beyond +-0.2 ms (mean offset %.3f ms, commonDelay %.3f ms)"
-                        % (residual, st["meanMs"], cd))
-        if abs(residual) > DIAG_RESIDUAL_MS + _EPS:
-            diag.append("residual %+.2f ms beyond +-0.1 ms" % residual)
-    counters = dict(obs.get("counters") or {})
-    correct = []
+def _tier(reasons):
+    return {"verdict": "fail" if reasons else "pass", "reasons": list(reasons)}
+
+
+def judge_timing(ev):
+    """Gate D's two tiers on a validated run. Ship: peak-to-peak jitter <= 0.5 ms; each steady segment's residual (mean
+    offset - its commonDelay) within +-0.2 ms. Diagnostic: <= 25 us RMS, <= 50 us peak-to-peak, residuals within +-0.1 ms.
+    Both fail on (correctness): rb_hil's faults, errors, exit status or missing done event; missing or duplicated clock
+    edges; any increment in a steady segment of late, dropped, pushFailures, cuts or cutFenced (each on its own); an
+    uncorroborated loss ("relocked"); a rewind or a mismatch; an engine or tap restart outside a restart operation; a
+    restart operation without exactly one restart and a relock; held in more than 1 % of the steady snapshots after the
+    first lock; not locked at the end. Genuine breaks: a rate and a review flag, never a failure."""
+    if not isinstance(ev, TimingEvidence):
+        raise TypeError("judge_timing takes a TimingEvidence (validate_timing)")
+    ship, diag, notes = [], [], []
+    residual_series, residuals = [], []
+    for s in ev.segments:
+        mean = sum(o for _, o in s["edges"]) / len(s["edges"])
+        s["meanMs"], s["residualMs"] = mean, mean - s["commonDelayMs"]
+        residuals.append(s["residualMs"])
+        residual_series += [o - s["commonDelayMs"] for _, o in s["edges"]]
+    st = timing_stats(residual_series)
+    if len(ev.segments) == 1:
+        st["meanMs"] = ev.segments[0]["meanMs"]
+    else:
+        st["meanMs"] = None
+    if st["p2pMs"] > SHIP_P2P_MS + _EPS:
+        ship.append("jitter %.3f ms peak-to-peak (more than 0.5 ms)" % st["p2pMs"])
+    if st["rmsMs"] > DIAG_RMS_MS + _EPS or st["p2pMs"] > DIAG_P2P_MS + _EPS:
+        diag.append("jitter %.1f us RMS, %.1f us peak-to-peak (more than 25 / 50 us)" % (1000 * st["rmsMs"], 1000 * st["p2pMs"]))
+    for s in ev.segments:
+        if abs(s["residualMs"]) > SHIP_RESIDUAL_MS + _EPS:
+            ship.append("residual %+.2f ms beyond +-0.2 ms (mean offset %.3f ms, commonDelay %.3f ms, from %.1f s)"
+                        % (s["residualMs"], s["meanMs"], s["commonDelayMs"], s["from_s"]))
+        if abs(s["residualMs"]) > DIAG_RESIDUAL_MS + _EPS:
+            diag.append("residual %+.2f ms beyond +-0.1 ms (from %.1f s)" % (s["residualMs"], s["from_s"]))
+    correct = list(_host_problems(ev.host)) if ev.host is not None else []
+    if ev.pulses["missing"]:
+        correct.append("missing clock pulses: %d" % ev.pulses["missing"])
+    if ev.pulses["duplicate"]:
+        correct.append("duplicate clock edges: %d" % ev.pulses["duplicate"])
+    counters = {key: 0 for key, _ in COUNTERS}
+    for s in ev.segments:
+        a, b = ev.snapshots[s["base"]], ev.snapshots[s["last"]]
+        for key, _ in COUNTERS:
+            counters[key] += u32_delta(_path(a, "bridge." + key), _path(b, "bridge." + key))
     for key, label in COUNTERS:
-        if counters.get(key):
+        if counters[key]:
             correct.append("%s: %d" % (label, counters[key]))
-    after = [iv for iv in obs.get("intervals") or [] if iv["after"]]
+    ivs = _intervals(ev)
+    steady = [iv for iv in ivs if iv["steady"]]
     for reason in ("rewind", "mismatch"):
-        n = sum(iv["lossesBy"].get(reason, 0) for iv in after)
+        n = sum(iv["lossesBy"][reason] for iv in steady)
         if n:
             correct.append("%s: %d" % (reason, n))
-    losses, uncorroborated, genuine = _classify_losses(obs)
+    losses, uncorroborated, genuine = _match_losses(ivs)
     if uncorroborated:
-        correct.append("relocked: %d loss%s after the warm-up not corroborated by a break of Live's device"
+        correct.append("relocked: %d loss%s not corroborated by a break of Live's device"
                        % (uncorroborated, "" if uncorroborated == 1 else "es"))
-    if any(iv["generationChanged"] for iv in after):
-        correct.append("liveGeneration changed in a steady run (a tap restart)")
-    if obs.get("lockedAtEnd") is False:
+    for iv in steady:
+        if iv["engineRestart"]:
+            correct.append("engine restarted (bridge.generation changed) at %.1f s without a restart operation" % iv["t1_s"])
+        if iv["tapRestart"]:
+            correct.append("liveGeneration changed at %.1f s in a steady run (a tap restart)" % iv["t1_s"])
+    rfails, rnotes = _restart_checks(ev)
+    correct += rfails
+    notes += rnotes
+    holds = [o for o in ev.operations if o["what"] in HOLD_OPS]
+    first_lock = next((i for i, s in enumerate(ev.snapshots) if _path(s, "timeline.locks") >= 1), None)
+    in_steady = set(i for s in ev.segments for i in range(s["base"], s["last"] + 1))
+    counted = [i for i in sorted(in_steady) if first_lock is not None and i >= first_lock
+               and not any(o["t_s"] <= ev.times[i] <= o["t_s"] + o["duration_s"] for o in holds)]
+    held_fraction = (sum(1 for i in counted if _path(ev.snapshots[i], "timeline.held")) / float(len(counted))
+                     if counted else 1.0)
+    if held_fraction > HELD_MAX_FRACTION + _EPS:
+        correct.append("held in %.1f%% of the steady snapshots after the first lock (more than 1%%)" % (100 * held_fraction))
+    last = ev.snapshots[-1]
+    if _path(last, "timeline.held") or _path(last, "timeline.locks") < 1:
         correct.append("not locked at the end")
-    hf = obs.get("heldFraction")
-    if hf is not None and hf > HELD_MAX_FRACTION + _EPS:
-        correct.append("held in %.1f%% of the snapshots after the first lock (more than 1%%)" % (100.0 * hf))
     ship += correct
     diag += correct
-    counters.update({"maxBlocksPerCycle": obs.get("maxBlocksPerCycle"),
-                     "locks": sum(iv["locks"] for iv in after), "losses": sum(iv["losses"] for iv in after),
-                     "lossesBy": {r: sum(iv["lossesBy"].get(r, 0) for iv in after) for r in LOSS_REASONS},
-                     "liveBreaks": sum(iv["liveBreaks"] for iv in after),
-                     "liveGenerationChanged": any(iv["generationChanged"] for iv in after)})
-    minutes = (obs.get("durationS") or 0.0) / 60.0
-    rate = clarett_break_rate(obs.get("liveBuffer"))
+    minutes = sum(s["to_s"] - s["from_s"] for s in ev.segments) / 60.0
+    rate = clarett_break_rate(ev.config.get("liveBuffer"))
     threshold = poisson_review_threshold(rate * minutes) if rate is not None and minutes > 0 else None
     flag = threshold is not None and genuine >= threshold
     if genuine or flag:
@@ -1168,47 +1395,76 @@ def evaluate_timing(obs):
             rec["tS"], ", ".join("%s x%d" % kv for kv in sorted(rec["reasons"].items())) or "reason not recorded",
             ("corroborated by " + ", ".join(rec["by"])) if rec["by"] else "uncorroborated",
             "; liveOutliers moved just before it" if rec["outliersBefore"] else ""))
-    mb = obs.get("maxBlocksPerCycle")
-    if mb is not None and mb > 2:
+    mb = max(_path(s, "timeline.maxBlocksPerCycle") for s in ev.snapshots)
+    if mb > 2:
         notes.append("maxBlocksPerCycle %d > 2: a fix task raises the budget's factor to it (Decision 33)" % mb)
-    filt = obs.get("filter")
-    if filt:
-        for key in ("liveReanchors", "deviceReanchors"):
-            if filt.get(key):
-                notes.append("%s +%d: examine (a true host step, a break, or an anchor period longer than 1 s)"
-                             % (key, filt[key]))
-        if filt.get("tapEarlyStarts"):
-            notes.append("tapEarlyStarts +%d: a driver reporting the scheduled start (Decision 60 residual (1))"
-                         % filt["tapEarlyStarts"])
-        if filt.get("liveOutliers") == 0:
-            notes.append("no liveOutliers increment: the runs behind a ship verdict must show the filter at work "
-                         "(repeat longer, 10 minutes)")
-    for iv in after:
+    filt = ev.filter
+    for key in ("liveReanchors", "deviceReanchors"):
+        if filt.get(key):
+            notes.append("%s +%d: examine (a true host step, a break, or an anchor period longer than 1 s)" % (key, filt[key]))
+    if filt.get("tapEarlyStarts"):
+        notes.append("tapEarlyStarts +%d: a driver reporting the scheduled start (Decision 60 residual (1))" % filt["tapEarlyStarts"])
+    if filt.get("liveOutliers") == 0:
+        notes.append("no liveOutliers increment: the runs behind a ship verdict must show the filter at work "
+                     "(repeat longer, 10 minutes)")
+    for iv in steady:
         if iv["late"] > 0 and iv["liveOutliers"] > 0:
             notes.append("late +%d at %.1f s beside liveOutliers +%d: examine (Decision 60 residual (2))"
                          % (iv["late"], iv["t1_s"], iv["liveOutliers"]))
-    margin = late_anchor_margin_ms(obs.get("engineBuffer"), obs.get("rate"), obs.get("deviceTrimMs"), obs.get("trimMs"))
+    if ev.acquisitionFailures:
+        notes.append("%d acquisition failures (retried; first: %s)" % (len(ev.acquisitionFailures), ev.acquisitionFailures[0]))
+    if ev.used < ev.measured:
+        notes.append("%d edges inside deliberate operations' windows left out" % (ev.measured - ev.used))
+    c = ev.config
+    margin = late_anchor_margin_ms(c.get("engineBuffer"), c.get("rate"), c.get("deviceTrimMs"), c.get("trimMs"))
     if margin is not None:
         notes.append("late-anchor margin %.2f ms net of trims (device trim %+.2f ms, trimMs %+.2f ms): a late anchor "
                      "period up to it makes no command late (Decision 60 residual (2))"
-                     % (margin, obs.get("deviceTrimMs") or 0.0, obs.get("trimMs") or 0.0))
-    return {"path": obs.get("path"), "stats": st, "commonDelayMs": cd, "residualMs": residual, "counters": counters,
-            "losses": losses, "genuineBreaks": genuine, "durationS": obs.get("durationS"),
-            "breakRatePerMin": genuine / minutes if minutes else None, "clarettRatePerMin": rate,
-            "reviewThreshold": threshold, "reviewFlag": flag,
-            "filter": filt if filt is not None else "not given", "lateAnchorMarginMs": margin,
-            "ship": _tier(ship, missing), "diagnostic": _tier(diag, missing), "notes": notes}
+                     % (margin, c.get("deviceTrimMs") or 0.0, c.get("trimMs") or 0.0))
+    counters.update({"maxBlocksPerCycle": mb, "locks": sum(iv["locks"] for iv in steady),
+                     "losses": sum(iv["losses"] for iv in steady),
+                     "lossesBy": {r: sum(iv["lossesBy"][r] for iv in steady) for r in LOSS_REASONS},
+                     "liveBreaks": sum(iv["liveBreaks"] for iv in steady),
+                     "liveGenerationChanged": any(iv["tapRestart"] for iv in steady),
+                     "missingPulses": ev.pulses["missing"], "duplicateEdges": ev.pulses["duplicate"]})
+    return {"path": ev.path, "evidence": "complete", "stats": st, "edgesRequested": ev.requested,
+            "edgesMeasured": ev.measured, "commonDelayMs": ev.segments[0]["commonDelayMs"] if len(ev.segments) == 1 else None,
+            "residualMs": residuals[0] if len(residuals) == 1 else max(residuals, key=abs),
+            "segments": [{k: s[k] for k in ("from_s", "to_s", "commonDelayMs", "meanMs", "residualMs")} for s in ev.segments],
+            "residuals": residuals, "counters": counters, "losses": losses, "genuineBreaks": genuine,
+            "durationS": 60.0 * minutes, "breakRatePerMin": genuine / minutes if minutes else None,
+            "clarettRatePerMin": rate, "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held_fraction,
+            "filter": filt, "lateAnchorMarginMs": margin, "ship": _tier(ship), "diagnostic": _tier(diag), "notes": notes}
+
+
+def evaluate_timing(raw):
+    """validate_timing, then judge_timing; evidence that does not validate is never a pass: "incomplete" with every
+    missing or invalid item named, or "fail" when a definite failure (rb_hil's outcome, clock edges) was found."""
+    ev, incomplete, definite = validate_timing(raw)
+    if ev is not None:
+        return judge_timing(ev)
+    reasons = list(definite) + ["incomplete: " + r for r in incomplete]
+    tier = {"verdict": "fail" if definite else "incomplete", "reasons": reasons}
+    offs = [o for o in (raw.get("offsetsMs") or []) if _finite(o)]
+    return {"path": raw.get("path"), "evidence": "incomplete", "stats": timing_stats(offs),
+            "edgesRequested": raw.get("edgesRequested"), "edgesMeasured": len(raw.get("offsetsMs") or []),
+            "commonDelayMs": None, "residualMs": None, "residuals": [], "segments": [], "counters": {}, "losses": [],
+            "genuineBreaks": 0, "durationS": None, "breakRatePerMin": None, "clarettRatePerMin": None,
+            "reviewThreshold": None, "reviewFlag": False, "heldFraction": None, "filter": None,
+            "lateAnchorMarginMs": None, "ship": tier, "diagnostic": dict(tier, reasons=list(reasons)), "notes": []}
 
 
 def evaluate_timing_runs(results):
-    """A set of runs (Gate D's four HIL runs, or the real-Live runs): every run's own tiers, the residuals within 0.2 ms
-    of each other (raw offsets are never compared across runs: commonDelay moves with the buffer), and the genuine breaks
-    against the review threshold over the runs' total time."""
-    residuals = [r["residualMs"] for r in results if r.get("residualMs") is not None]
+    """A set of runs (Gate D's four HIL runs, or the real-Live runs): every run's own tiers (anything but pass keeps the
+    set from passing), the residuals within 0.2 ms of each other (raw offsets are never compared across runs: commonDelay
+    moves with the buffer), and the genuine breaks against the review threshold over the runs' total time."""
+    residuals = [x for r in results for x in (r.get("residuals") or [])]
     spread = max(residuals) - min(residuals) if len(residuals) >= 2 else 0.0
     out = {}
     for tier in ("ship", "diagnostic"):
-        reasons, worst = [], "pass"
+        reasons, worst = [], "pass" if results else "incomplete"
+        if not results:
+            reasons.append("incomplete: no runs")
         for i, r in enumerate(results):
             v = r[tier]["verdict"]
             if v != "pass":

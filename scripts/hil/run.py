@@ -11,16 +11,19 @@ M7 Task 15a, Gate D (docs/testing/m7-live-checklist.md section T), CH1 on Claret
       Part 1, Live closed: rb_hil as Live on topology A (fixtures/config-topology-a.json), one run per ES-8 buffer and
       rate, the host's buffer 256; the counters from the snapshots. --measure-trim: one run (ES-8 256 at 48 kHz) that
       prints the deviceTrimMs to set.
-  run.py --timing-scope --common-delay-ms X --late N --dropped N --push-failures N --cuts N --cut-fenced N
-         --locks A,B --losses A,B --losses-by NR,NT,RW,ST,DO,MM --live-breaks A,B --live-generation A,B
-         --max-blocks N --locked-at-end yes|no [--filter-counters LR,LO,DR,DO[,LLO,TES]] [--live-buffer N] [--edges 200]
-      Part 2, real Live playing its click: no host; the counters from the Device page (a counter not given makes the
-      verdict "incomplete"). --edges-from FILE re-evaluates the edges a scope run saved (no scope).
+  run.py --timing-scope --label LABEL [--snapshots-log FILE] [--operation WHEN=KIND[,S]]... [--live-buffer N]
+         [--common-delay-ms X] [--edges 200]
+      Part 2, real Live playing its click: no host; the counters from the plug-in's snapshots log (log-snapshots on)
+      for instance LABEL around the capture, judged by the same rules; deliberate operations (a buffer change, a freeze)
+      are given with their time. --edges-from FILE re-evaluates the edges a scope run saved (no scope).
+  Fail-closed: hil_measure.validate_timing builds the only record a pass can come from; evidence that is missing,
+  non-finite, short or inconsistent is "incomplete", rb_hil's faults and missing or duplicated clock edges "fail".
 """
 
 import argparse
 import datetime
 import json
+import math
 import os
 import subprocess
 import sys
@@ -83,25 +86,25 @@ def parse_args(argv):
     t.add_argument("--buffers", type=_int_list, default=[64, 256], help="--timing-live: the ES-8's buffers (64,256)")
     t.add_argument("--rates", type=_float_list, default=[44100.0, 48000.0], help="--timing-live: the rates (44100,48000)")
     t.add_argument("--measure-trim", action="store_true", help="--timing-live: one run (ES-8 256 at 48 kHz), the trim to set")
-    t.add_argument("--device-trim-ms", type=float, default=None, help="deviceTrimMs.dev1 in force (default 0)")
-    t.add_argument("--trim-ms", type=float, default=None, help="--timing-scope: trimMs in force (default 0)")
-    t.add_argument("--live-buffer", type=int, default=None, help="Live's (the host's) buffer (--timing-live: 256)")
-    t.add_argument("--engine-buffer", type=int, default=None, help="--timing-scope: the ES-8's buffer (the margin note)")
-    t.add_argument("--engine-rate", type=float, default=None, help="--timing-scope: the rate (the margin note)")
-    t.add_argument("--click-out", type=int, default=1, help="--timing-live: the click's channel on Live's device (1)")
-    t.add_argument("--click-level", type=float, default=hm.CLICK_LEVEL, help="CH1's threshold for the click (V)")
-    t.add_argument("--edges", type=int, default=200, help="edges per run (200)")
+    t.add_argument("--device-trim-ms", type=_finite_float, default=None, help="deviceTrimMs.dev1 in force (default 0)")
+    t.add_argument("--trim-ms", type=_finite_float, default=None, help="--timing-scope: trimMs in force (default 0)")
+    t.add_argument("--live-buffer", type=_positive_int, default=None, help="Live's (the host's) buffer (--timing-live: 256)")
+    t.add_argument("--engine-buffer", type=_positive_int, default=None, help="--timing-scope: the ES-8's buffer (margin note)")
+    t.add_argument("--engine-rate", type=_finite_float, default=None, help="--timing-scope: the rate (margin note)")
+    t.add_argument("--click-out", type=_positive_int, default=1,
+                   help="--timing-live: the click's channel on Live's device, also its reference channel (1)")
+    t.add_argument("--click-level", type=_finite_float, default=hm.CLICK_LEVEL, help="CH1's threshold for the click (V)")
+    t.add_argument("--edges", type=_positive_int, default=200, help="edges per run (200)")
+    t.add_argument("--common-delay-ms", type=_finite_float, default=None,
+                   help="--timing-scope: commonDelay for the capture's timebase (the evaluation reads the snapshots)")
+    t.add_argument("--snapshots-log", default=os.path.expanduser("~/Library/Logs/RackBridge/snapshots.log"),
+                   help="--timing-scope: the plug-in's snapshots log (log-snapshots on)")
+    t.add_argument("--label", help="--timing-scope: the instance whose snapshots are read (its label)")
+    t.add_argument("--operation", action="append", type=_operation, default=[], metavar="WHEN=KIND[,SECONDS]",
+                   help="--timing-scope: a deliberate operation: WHEN seconds after the capture's start or HH:MM:SS "
+                        "local time; KIND %s (restarts the engine) or %s (may hold); SECONDS its window"
+                        % ("/".join(hm.RESTART_OPS), "/".join(hm.HOLD_OPS)))
     t.add_argument("--edges-from", help="--timing-scope: evaluate the edges a scope run saved (edges.json), no scope")
-    t.add_argument("--common-delay-ms", type=float, default=None)
-    for name in ("late", "dropped", "push-failures", "cuts", "cut-fenced", "max-blocks"):
-        t.add_argument("--" + name, type=int, default=None, help="--timing-scope: from the Device page")
-    for name in ("locks", "losses", "live-breaks", "live-generation"):
-        t.add_argument("--" + name, type=_pair, default=None, metavar="A,B", help="--timing-scope: at the start and the end")
-    t.add_argument("--losses-by", type=_six, default=None, metavar="NR,NT,RW,ST,DO,MM",
-                   help="--timing-scope: losses by reason (no record, new timeline, rewind, stale, dropout, mismatch)")
-    t.add_argument("--locked-at-end", type=_yes_no, default=None, metavar="yes|no")
-    t.add_argument("--filter-counters", type=_filter, default=None, metavar="LR,LO,DR,DO[,LLO,TES]",
-                   help="--timing-scope: the filters' counters' increments (optional, recorded only)")
     args = p.parse_args(argv)
     _check_timing_args(p, args, argv)
     if args.es5_map is not None or args.es5_gates is not None:
@@ -127,45 +130,85 @@ def _ints(text, n=None):
         v = [int(x) for x in text.split(",")]
     except ValueError:
         raise argparse.ArgumentTypeError("%r: comma-separated integers" % text)
-    if n is not None and len(v) not in ((n,) if isinstance(n, int) else n):
-        raise argparse.ArgumentTypeError("%r: %s integers" % (text, n if isinstance(n, int) else " or ".join(map(str, n))))
+    if n is not None and len(v) != n:
+        raise argparse.ArgumentTypeError("%r: %d integers" % (text, n))
     return v
 
 
 def _int_list(text):
-    return _ints(text)
+    v = _ints(text)
+    if any(x <= 0 for x in v):
+        raise argparse.ArgumentTypeError("%r: positive integers" % text)
+    return v
+
+
+def _finite_float(text):
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r: a number" % text)
+    if not math.isfinite(v):
+        raise argparse.ArgumentTypeError("%r: a finite number" % text)
+    return v
+
+
+def _positive_int(text):
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r: an integer" % text)
+    if v <= 0:
+        raise argparse.ArgumentTypeError("%r: a positive integer" % text)
+    return v
 
 
 def _float_list(text):
-    try:
-        return [float(x) for x in text.split(",")]
-    except ValueError:
-        raise argparse.ArgumentTypeError("%r: comma-separated numbers" % text)
+    v = [_finite_float(x) for x in text.split(",")]
+    if any(x <= 0 for x in v):
+        raise argparse.ArgumentTypeError("%r: positive numbers" % text)
+    return v
 
 
-def _pair(text):
-    return tuple(_ints(text, 2))
+def _operation(text):
+    """WHEN=KIND[,SECONDS]: WHEN seconds after the capture's start, or HH:MM:SS local time (resolved at the run)."""
+    when, _, rest = text.partition("=")
+    kind, _, dur = rest.partition(",")
+    if kind not in hm.RESTART_OPS + hm.HOLD_OPS:
+        raise argparse.ArgumentTypeError("%r: KIND is one of %s" % (text, ", ".join(hm.RESTART_OPS + hm.HOLD_OPS)))
+    op = {"what": kind}
+    if dur:
+        op["duration_s"] = _finite_float(dur)
+        if op["duration_s"] <= 0:
+            raise argparse.ArgumentTypeError("%r: SECONDS must be positive" % text)
+    if ":" in when:
+        try:
+            h, m, s = (int(x) for x in when.split(":"))
+        except ValueError:
+            raise argparse.ArgumentTypeError("%r: WHEN is seconds or HH:MM:SS" % text)
+        op["clock"] = (h, m, s)
+    else:
+        op["t_s"] = _finite_float(when)
+    return op
 
 
-def _six(text):
-    return tuple(_ints(text, 6))
+def timed_operations(ops, start_ns):
+    """The operations with t_s relative to the capture's start (HH:MM:SS read as local time on the start's day)."""
+    out = []
+    start = datetime.datetime.fromtimestamp(start_ns / 1e9)
+    for op in ops:
+        o = {k: v for k, v in op.items() if k != "clock"}
+        if "clock" in op:
+            h, m, s = op["clock"]
+            at = start.replace(hour=h, minute=m, second=s, microsecond=0)
+            o["t_s"] = round(at.timestamp() - start_ns / 1e9, 6)
+        out.append(o)
+    return out
 
 
-def _filter(text):
-    return tuple(_ints(text, (4, 6)))
-
-
-def _yes_no(text):
-    if text.lower() in ("yes", "y", "true", "1"):
-        return True
-    if text.lower() in ("no", "n", "false", "0"):
-        return False
-    raise argparse.ArgumentTypeError("%r: yes or no" % text)
-
-
-SCOPE_ONLY = ("late", "dropped", "push_failures", "cuts", "cut_fenced", "max_blocks", "locks", "losses", "live_breaks",
-              "live_generation", "losses_by", "locked_at_end", "filter_counters", "edges_from", "trim_ms",
-              "engine_buffer", "engine_rate")
+TIMING_LIVE_ONLY = ("--measure-trim", "--buffers", "--rates", "--click-out")
+TIMING_SCOPE_ONLY = ("--trim-ms", "--engine-buffer", "--engine-rate", "--common-delay-ms", "--snapshots-log", "--label",
+                     "--operation", "--edges-from")
+TIMING_EITHER = ("--edges", "--live-buffer", "--device-trim-ms", "--click-level")
 
 
 def _check_timing_args(p, args, argv):
@@ -180,13 +223,14 @@ def _check_timing_args(p, args, argv):
             p.error("%s cannot be combined with %s" % ("--timing-live" if args.timing_live else "--timing-scope",
                                                        ", ".join(clash)))
         args.ch2 = True   # both modes read CH1 (the click) and CH2 (the clock edge)
-    if not args.timing_live and any(o in given for o in ("--measure-trim", "--buffers", "--rates", "--click-out")):
-        p.error("--measure-trim, --buffers, --rates and --click-out need --timing-live")
-    if not args.timing_scope and any("--" + o.replace("_", "-") in given for o in SCOPE_ONLY + ("common_delay_ms",)):
-        p.error("the Device page's counters, --common-delay-ms and --edges-from need --timing-scope")
-    if not (args.timing_live or args.timing_scope) and any(o in given for o in ("--edges", "--live-buffer",
-                                                                                 "--device-trim-ms", "--click-level")):
-        p.error("--edges, --live-buffer, --device-trim-ms and --click-level need --timing-live or --timing-scope")
+    if not args.timing_live and any(o in given for o in TIMING_LIVE_ONLY):
+        p.error("%s need --timing-live" % ", ".join(TIMING_LIVE_ONLY))
+    if not args.timing_scope and any(o in given for o in TIMING_SCOPE_ONLY):
+        p.error("%s need --timing-scope" % ", ".join(TIMING_SCOPE_ONLY))
+    if not (args.timing_live or args.timing_scope) and any(o in given for o in TIMING_EITHER):
+        p.error("%s need --timing-live or --timing-scope" % ", ".join(TIMING_EITHER))
+    if args.timing_scope and not args.label:
+        p.error("--timing-scope needs --label (the instance whose snapshots the plug-in logs)")
 
 
 def es5_jack(args):
@@ -992,6 +1036,9 @@ def scope_preflight(scope, args, report):
 
 
 # ---- M7 Task 15a: the phase-D timing case (Gate D) ----
+#
+# Both runners gather a raw evidence record (hil_measure.validate_timing's input) and nothing else decides a verdict:
+# hil_measure.evaluate_timing validates it and only a complete record can pass.
 
 TIMING_HOST_BUFFER = 256     # Gate D: the host's (Live's) buffer in Part 1
 TIMING_TRIM_CONFIG = (256, 48000.0)   # --measure-trim: ES-8 256 frames at 48 kHz
@@ -1004,79 +1051,109 @@ def timing_configurations(args):
     return [(b, float(r)) for b in args.buffers for r in args.rates]
 
 
-def scope_counters(args):
-    """The --timing-scope path's counters as hil_measure.timing_observation_scope takes them (None: not given)."""
-    return {"commonDelayMs": args.common_delay_ms, "late": args.late, "dropped": args.dropped,
-            "pushFailures": args.push_failures, "cuts": args.cuts, "cutFenced": args.cut_fenced, "locks": args.locks,
-            "losses": args.losses, "lossesBy": args.losses_by, "liveBreaks": args.live_breaks,
-            "liveGeneration": args.live_generation, "maxBlocksPerCycle": args.max_blocks, "lockedAtEnd": args.locked_at_end,
-            "filter": args.filter_counters, "liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer,
-            "rate": args.engine_rate, "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms}
+def _mono_ns():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)   # rb_hil's event clock
 
 
-def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None):
-    """n click-to-edge offsets (ms): one single-shot capture per click, triggered on CH1's rising click, free running
-    (the click never stops), both channels' RAW records (6000 points each), the click's nearest CH2 rising edge. Returns
-    (offsets, invalid captures' reasons); gives up after 2n + 20 captures."""
+def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
+                  now_ns=_mono_ns):
+    """n clicks observed with their clock edges: one single-shot capture per click, triggered on CH1's rising click,
+    free running (the click never stops), both channels' RAW records (6000 points each). A capture whose click has no
+    clock edge on screen is a missing pulse, one with more than one edge a duplicate (both counted, and both count
+    towards n: a clock that skips pulses is measured, never retried away); a capture without exactly one click, or the
+    scope's own failure, is an acquisition failure (retried, at most 2n + 20 captures in all). Returns {offsetsMs,
+    offsetTimesNs (now_ns at each capture), missing, duplicate, acquisitionFailures, requested, attempts}."""
     tb, pos = hm.timing_timebase(common_delay_ms if common_delay_ms is not None else 25.0)
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
-    offsets, invalid = [], []
-    for _ in range(2 * n + 20):
-        if len(offsets) >= n:
-            break
+    cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
+           "attempts": 0}
+    while cap["attempts"] < 2 * n + 20 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
+        cap["attempts"] += 1
+        t = now_ns()
         arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, points=hm.ES5_POINTS_DUAL)
         if arm["state"] == "invalid":
-            invalid.append(arm["why"])
+            cap["acquisitionFailures"].append(arm["why"])
             sleep(0.2)
             continue
         if not scope.wait_stop(hm.DIVS_H * tb + 3.0):
-            invalid.append("no trigger on the click")
+            cap["acquisitionFailures"].append("no trigger on the click")
             continue
         w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
         w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
         if w1.get("invalid") or w2.get("invalid"):
-            invalid.append(w1.get("invalid") or w2.get("invalid"))
+            cap["acquisitionFailures"].append(w1.get("invalid") or w2.get("invalid"))
             continue
-        offs = hm.click_vs_edge(w1, w2, click_level=click_level)
-        if not offs:
-            invalid.append("no clock edge within %g ms of the click" % (1000 * hm.MAX_EDGE_OFFSET_S))
-            continue
-        offsets.append(1000.0 * offs[0])
-        if log and len(offsets) % 50 == 0:
-            log("   %d edges" % len(offsets))
-    return offsets, invalid
+        c = hm.classify_capture(w1, w2, click_level=click_level)
+        if c["kind"] == "acquisition":
+            cap["acquisitionFailures"].append(c["why"])
+        elif c["kind"] in ("missing", "duplicate"):
+            cap[c["kind"]] += 1
+        else:
+            cap["offsetsMs"].append(1000.0 * c["offset_s"])
+            cap["offsetTimesNs"].append(t)
+            if log and len(cap["offsetsMs"]) % 50 == 0:
+                log("   %d edges" % len(cap["offsetsMs"]))
+    return cap
+
+
+def _evidence(cap, path, start_ns, snapshots, config, host=None, operations=()):
+    return {"path": path, "startNs": start_ns, "edgesRequested": cap["requested"], "offsetsMs": cap["offsetsMs"],
+            "offsetTimesNs": cap["offsetTimesNs"], "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
+            "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snapshots, "config": config,
+            "operations": list(operations), "host": host}
 
 
 def _invalid_result(name, config, reasons):
     tier = {"verdict": "invalid", "reasons": reasons}
-    return {"name": name, "config": config, "stats": hm.timing_stats([]), "residualMs": None, "counters": {},
-            "genuineBreaks": 0, "durationS": None, "clarettRatePerMin": None, "ship": tier, "diagnostic": dict(tier),
-            "notes": []}
+    return {"name": name, "config": config, "evidence": "invalid", "stats": hm.timing_stats([]), "residualMs": None,
+            "residuals": [], "counters": {}, "genuineBreaks": 0, "durationS": None, "clarettRatePerMin": None,
+            "ship": tier, "diagnostic": dict(tier), "notes": []}
 
 
-def _drain(host, events, timeout=0.0, until=None):
-    """Events rb_hil queued: snapshots (and go, whose t_ns starts the run's clock) kept in `events`; returns the first
-    event of a kind in `until` (None when the queue ran dry)."""
-    while True:
-        ev = host.next_event(timeout=timeout)
-        if ev is None:
-            return None
-        if ev["ev"] in ("snapshot", "go"):
-            events.append(ev)
-        if until and ev["ev"] in until:
-            return ev
+class _HostLog(object):
+    """Every event rb_hil sends that the evidence needs: snapshots, go, faults, errors, done."""
+
+    def __init__(self):
+        self.snapshots, self.go, self.faults, self.errors, self.done = [], None, [], [], False
+
+    def take(self, ev):
+        kind = ev.get("ev")
+        if kind == "snapshot":
+            self.snapshots.append(ev)
+        elif kind == "go":
+            self.go = ev.get("t_ns")
+        elif kind == "fault":
+            self.faults.append(ev.get("what") or json.dumps(ev))
+        elif kind == "error":
+            self.errors.append(ev.get("message") or json.dumps(ev))
+        elif kind == "done":
+            self.done = True
+        return kind
+
+    def drain(self, host, timeout=0.0, until=None, limit=None):
+        """Events queued so far (or until one of `until` arrives); never drops a fault or an error."""
+        n = 0
+        while limit is None or n < limit:
+            ev = host.next_event(timeout=timeout)
+            if ev is None:
+                return None
+            n += 1
+            if self.take(ev) in (until or ()):
+                return ev
+        return None
 
 
-def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_trim_ms, sleep=time.sleep, log=print):
-    """One --timing-live run: topology A with deviceTrimMs.dev1, rb_hil as Live clicking on Live's device, the ES-8 at
-    `engine_buffer`, both devices at `rate`, the host at the host buffer; `args.edges` offsets after the warm-up, the
-    snapshots throughout; the evaluator's result with the run's configuration and every counter."""
+def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_trim_ms, sleep=time.sleep, log=print,
+                    now_ns=_mono_ns):
+    """One --timing-live run: topology A with deviceTrimMs.dev1 and Live's reference channel = the click's, rb_hil as Live
+    clicking on that channel, the ES-8 at `engine_buffer`, both devices at `rate`, the host at the host buffer;
+    `args.edges` clicks after the warm-up, every snapshot, rb_hil's faults, errors, done and exit status; evaluated."""
     live_buffer = args.live_buffer or TIMING_HOST_BUFFER
     name = "timing-live-%d-%d" % (engine_buffer, int(rate))
     config = {"engineBuffer": engine_buffer, "rate": rate, "liveBuffer": live_buffer, "deviceTrimMs": device_trim_ms,
               "trimMs": 0.0}
-    case = hil_cases.timing_live_case(device_trim_ms)
+    case = hil_cases.timing_live_case(device_trim_ms, click_out=args.click_out)
     cdir = os.path.join(out, name)
     os.makedirs(cdir, exist_ok=True)
     hil_host.seed_config(case, cdir, repo=REPO)
@@ -1087,48 +1164,47 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
                ["--click-out", str(args.click_out), "--engine-buffer", str(engine_buffer), "--live-buffer", str(live_buffer),
                 "--device-rate", rate_arg, "--ready-timeout-s", "30", "--timeout-s", str(int(60 + 10 * args.edges))],
                case_dir=cdir)
-    events, offsets, invalid, ready, stopped = [], [], [], None, False
-    code = None
+    hl = _HostLog()
+    cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [],
+           "requested": args.edges, "attempts": 0}
+    ready, stopped, invalid, code = None, False, None, None
     try:
-        ready = wait_ready(host)
+        ready = hl.drain(host, timeout=0.5, until=("ready", "error", "done"), limit=int(READY_WAIT_MAX_S / 0.5) + 1000)
         if ready is None or ready["ev"] != "ready":
-            msg = (ready or {}).get("message") or "not ready within %g s" % READY_WAIT_S
+            msg = (ready or {}).get("message") or "not ready"
             if ready is not None and ready["ev"] == "error" and ready.get("code") == 3:
                 raise AbortRun("rb_hil refused the hardware: %s" % msg)
-            return _invalid_result(name, config, ["rb_hil: %s" % msg])
-        wrong = []
-        if ready.get("bufferFrames") != engine_buffer:
-            wrong.append("bridge.bufferFrames %s, not %d" % (ready.get("bufferFrames"), engine_buffer))
-        if ready.get("sampleRate") != rate:
-            wrong.append("bridge.sampleRate %s, not %g" % (ready.get("sampleRate"), rate))
-        if ready.get("foreign") is not True:
-            wrong.append("the engine is not foreign (Live and the engine on one device?)")
-        if "hostBlock" in ready and ready["hostBlock"] != live_buffer:
-            wrong.append("the host's buffer %s, not %d" % (ready["hostBlock"], live_buffer))
-        if wrong:
-            return _invalid_result(name, config, ["configuration not applied: " + w for w in wrong])
-        host.go()
-        sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: its last snapshot is the baseline
-        _drain(host, events)
-        log("   %s: commonDelay %.3f ms, %s Live blocks held" % (name, ready.get("commonDelayMs") or 0.0,
-                                                                   ready.get("liveBlocksHeld")))
-        cd = ready.get("commonDelayMs")
-        t_first = time.monotonic()
-        while len(offsets) < args.edges:
-            got, bad = capture_edges(scope, args.edges - len(offsets), cd, args.click_level, sleep=sleep, log=log)
-            offsets += got
-            invalid += bad
-            _drain(host, events)
-            if not got:
-                break
-        log("   %d edges in %.0f s" % (len(offsets), time.monotonic() - t_first))
-        for _ in range(4):   # one more snapshot after the last edge (the plug-in logs one a second)
-            if _drain(host, events, timeout=0.5, until=("snapshot",)) is not None:
-                break
+            invalid = ["rb_hil: %s" % msg]
+        else:
+            wrong = []
+            if ready.get("bufferFrames") != engine_buffer:
+                wrong.append("bridge.bufferFrames %s, not %d" % (ready.get("bufferFrames"), engine_buffer))
+            if ready.get("sampleRate") != rate:
+                wrong.append("bridge.sampleRate %s, not %g" % (ready.get("sampleRate"), rate))
+            if ready.get("foreign") is not True:
+                wrong.append("the engine is not foreign (Live and the engine on one device?)")
+            if ready.get("hostBlock") != live_buffer:
+                wrong.append("the host's buffer %s, not %d" % (ready.get("hostBlock"), live_buffer))
+            if wrong:
+                invalid = ["configuration not applied: " + w for w in wrong]
+        if invalid is None:
+            host.go()
+            sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: its last snapshot is the baseline
+            hl.drain(host)
+            cd = ready.get("commonDelayMs")
+            log("   %s: commonDelay %s ms, %s Live blocks held" % (name, cd, ready.get("liveBlocksHeld")))
+            cap = capture_edges(scope, args.edges, cd if hm._finite(cd) else None, args.click_level, sleep=sleep, log=log,
+                                now_ns=now_ns)
+            hl.drain(host)
+            log("   %d edges, %d missing, %d duplicate, %d acquisition failures" % (
+                len(cap["offsetsMs"]), cap["missing"], cap["duplicate"], len(cap["acquisitionFailures"])))
+            for _ in range(4):   # one more snapshot after the last edge (the plug-in logs one a second)
+                if hl.drain(host, timeout=0.5, until=("snapshot",)) is not None:
+                    break
         host.stop()
         stopped = True
         for _ in range(60):
-            if _drain(host, events, timeout=1.0, until=("done",)) is not None:
+            if hl.drain(host, timeout=1.0, until=("done",)) is not None:
                 break
     except hil_host.HostExited:
         pass
@@ -1136,15 +1212,20 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
         if not stopped:
             host.stop()
         code = host.finish(30.0)
-    go = next((e["t_ns"] for e in events if e["ev"] == "go"), ready["t_ns"])
-    snaps = [e for e in events if e["ev"] == "snapshot"]
-    res = hm.evaluate_timing(hm.timing_observation_live(snaps, offsets, start_ns=go, config=config))
-    res.update(name=name, config=config, invalidCaptures=invalid, rbHilExit=code,
+    if invalid is not None:
+        res = _invalid_result(name, config, invalid)
+        res.update(rbHilExit=code)
+        return res
+    start = hl.go if hl.go is not None else None
+    raw = _evidence(cap, "live", start, hl.snapshots, config,
+                    host={"exit": code, "completed": hl.done, "faults": hl.faults, "errors": hl.errors})
+    res = hm.evaluate_timing(raw)
+    res.update(name=name, config=config, rbHilExit=code, acquisitionFailures=cap["acquisitionFailures"],
                ready={k: ready.get(k) for k in ("generation", "sampleRate", "bufferFrames", "renderOrder", "foreign",
                                                 "commonDelayMs", "liveBlocksHeld", "hostRate", "hostBlock")})
     try:
         with open(os.path.join(cdir, "timing.json"), "w") as f:
-            json.dump({"config": config, "goNs": go, "offsetsMs": offsets, "snapshots": snaps, "invalid": invalid}, f)
+            json.dump(raw, f)
     except (OSError, TypeError, ValueError) as e:
         log("   could not write timing.json: %s" % e)
     return res
@@ -1159,8 +1240,8 @@ def _tier_lines(label, tier):
 
 
 def write_timing_report(out, report):
-    """<out>/timing-report.json and timing-report.md: per run its configuration, figures, counters, losses, verdicts and
-    notes, then the set's verdicts (or --measure-trim's trim)."""
+    """<out>/timing-report.json and timing-report.md: per run its configuration, evidence, figures, counters, losses,
+    verdicts and notes, then the set's verdicts (or --measure-trim's trim)."""
     jpath, mpath = os.path.join(out, "timing-report.json"), os.path.join(out, "timing-report.md")
     with open(jpath, "w") as f:
         json.dump(report, f, indent=1, sort_keys=True)
@@ -1169,22 +1250,19 @@ def write_timing_report(out, report):
     for r in report["runs"]:
         st, c = r["stats"], r.get("counters") or {}
         lines += ["## %s" % r.get("name", report["mode"]), "",
-                  "config: %s" % json.dumps(r.get("config")), "",
-                  "edges %s; mean %s ms; jitter %s us RMS, %s us peak-to-peak; commonDelay %s ms; residual %s ms" % (
-                      st["n"], _fmt(st["meanMs"]), _fmt(None if st["rmsMs"] is None else 1000 * st["rmsMs"], "%.1f"),
-                      _fmt(None if st["p2pMs"] is None else 1000 * st["p2pMs"], "%.1f"), _fmt(r.get("commonDelayMs")),
-                      _fmt(r.get("residualMs"), "%+.3f")), "",
-                  "counters: " + ", ".join("%s %s" % (k, json.dumps(c.get(k))) for k in (
-                      "late", "dropped", "pushFailures", "cuts", "cutFenced", "locks", "losses", "lossesBy", "liveBreaks",
-                      "liveGenerationChanged", "maxBlocksPerCycle")), "",
+                  "config: %s; evidence %s" % (json.dumps(r.get("config")), r.get("evidence")), "",
+                  "edges %s of %s requested; mean %s ms; jitter %s us RMS, %s us peak-to-peak; residual %s ms" % (
+                      st["n"], r.get("edgesRequested"), _fmt(st["meanMs"]),
+                      _fmt(None if st["rmsMs"] is None else 1000 * st["rmsMs"], "%.1f"),
+                      _fmt(None if st["p2pMs"] is None else 1000 * st["p2pMs"], "%.1f"), _fmt(r.get("residualMs"), "%+.3f")),
+                  "", "segments: %s" % json.dumps(r.get("segments")), "",
+                  "counters: %s" % json.dumps(c, sort_keys=True), "",
                   "filter: %s" % json.dumps(r.get("filter")), "",
                   "genuine breaks %s (%s per minute; the Clarett's %s per minute; review threshold %s%s)" % (
                       r.get("genuineBreaks"), _fmt(r.get("breakRatePerMin")), r.get("clarettRatePerMin"),
                       r.get("reviewThreshold"), ", FLAGGED for review" if r.get("reviewFlag") else ""), ""]
         lines += _tier_lines("ship", r["ship"]) + [""] + _tier_lines("diagnostic", r["diagnostic"]) + [""]
         lines += ["- note: " + n for n in r.get("notes") or []]
-        if r.get("invalidCaptures"):
-            lines.append("- %d invalid captures (first: %s)" % (len(r["invalidCaptures"]), r["invalidCaptures"][0]))
         lines.append("")
     s = report.get("set")
     if s:
@@ -1234,12 +1312,14 @@ def timing_live_run(args, out, scope=None, host_factory=None):
                   "".join("\n   - " + x for x in res["ship"]["reasons"])), flush=True)
         if args.measure_trim:
             r = report["runs"][0]
-            if r["stats"]["n"] and r.get("commonDelayMs") is not None:
+            if r.get("evidence") == "complete" and r["commonDelayMs"] is not None:
                 t = hm.device_trim_after_measurement(trim, r["stats"]["meanMs"], r["commonDelayMs"])
                 report["trim"] = {"measuredMs": r["stats"]["meanMs"], "commonDelayMs": r["commonDelayMs"], "trimMs": t,
                                   "text": "measured %.3f ms against commonDelay %.3f ms: set deviceTrimMs.dev1 = %.2f ms"
                                           % (r["stats"]["meanMs"], r["commonDelayMs"], t)}
                 print(report["trim"]["text"])
+            else:
+                print("no trim: the run's evidence is %s" % r.get("evidence"))
         else:
             report["set"] = hm.evaluate_timing_runs(report["runs"])
     except AbortRun as e:
@@ -1258,34 +1338,51 @@ def timing_live_run(args, out, scope=None, host_factory=None):
     return EXIT_OK if report["set"]["ship"]["verdict"] == "pass" else EXIT_FAIL
 
 
+SNAPSHOT_MARGIN_NS = 5 * 1_000_000_000   # snapshots read from the log this far around the capture
+
+
 def timing_scope_run(args, out, scope=None):
-    """Gate D's Part 2 (real Live playing its click; no host): the edges from the scope (or --edges-from), the counters
-    from the options."""
+    """Gate D's Part 2 (real Live playing its click; no host): the edges from the scope (saved in edges.json, or read
+    back with --edges-from), the snapshots of instance --label from the plug-in's snapshots log around the capture, the
+    timed operations; the same evidence and the same rules as --timing-live."""
     report = _timing_report(args, "timing-scope")
     if args.edges_from:
         with open(args.edges_from) as f:
             saved = json.load(f)
-        offsets, invalid, duration = saved["offsetsMs"], saved.get("invalid", []), saved.get("durationS")
         report["edgesFrom"] = args.edges_from
     else:
         scope = scope or _open_scope(args, report)
-        t0 = time.monotonic()
+        start = time.time_ns()
         try:
-            offsets, invalid = capture_edges(scope, args.edges, args.common_delay_ms, args.click_level, log=print)
+            cap = capture_edges(scope, args.edges, args.common_delay_ms, args.click_level, log=print, now_ns=time.time_ns)
         finally:
             try:
                 scope.close()
             except Exception:
                 pass
-        duration = time.monotonic() - t0
+        saved = {"offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"], "edgesRequested": cap["requested"],
+                 "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
+                 "acquisitionFailures": cap["acquisitionFailures"], "startNs": start, "endNs": time.time_ns()}
         with open(os.path.join(out, "edges.json"), "w") as f:
-            json.dump({"offsetsMs": offsets, "invalid": invalid, "durationS": duration}, f)
-    given = scope_counters(args)
-    given["durationS"] = duration
-    res = hm.evaluate_timing(hm.timing_observation_scope(offsets, given))
-    res.update(name="timing-scope",
-               config={k: given[k] for k in ("liveBuffer", "engineBuffer", "rate", "deviceTrimMs", "trimMs")},
-               given=dict(given), invalidCaptures=invalid)
+            json.dump(saved, f)
+        time.sleep(2.5)   # the plug-in logs a snapshot a second: one after the last edge
+    start, end = saved.get("startNs"), saved.get("endNs")
+    snapshots = []
+    if hm._finite(start) and hm._finite(end):
+        try:
+            with open(args.snapshots_log) as f:
+                snapshots = hm.snapshots_from_log(f, args.label, start - SNAPSHOT_MARGIN_NS, end + SNAPSHOT_MARGIN_NS)
+        except OSError as e:
+            print("run.py: cannot read %s: %s" % (args.snapshots_log, e), file=sys.stderr)
+    config = {"liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer, "rate": args.engine_rate,
+              "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms}
+    raw = {"path": "scope", "startNs": start, "edgesRequested": saved.get("edgesRequested"),
+           "offsetsMs": saved.get("offsetsMs"), "offsetTimesNs": saved.get("offsetTimesNs"), "pulses": saved.get("pulses"),
+           "acquisitionFailures": saved.get("acquisitionFailures"), "snapshots": snapshots, "config": config,
+           "operations": timed_operations(args.operation, start) if hm._finite(start) else [], "host": None}
+    res = hm.evaluate_timing(raw)
+    res.update(name="timing-scope", config=config, label=args.label, snapshotsLog=args.snapshots_log,
+               snapshotsRead=len(snapshots), operations=raw["operations"])
     report["runs"].append(res)
     report["finished"] = now_iso()
     jpath, mpath = write_timing_report(out, report)

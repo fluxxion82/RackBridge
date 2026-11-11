@@ -1217,11 +1217,12 @@ TIMING_TEMPO = 120
 TIMING_DURATION_MS = 3600000   # an hour: run.py stops rb_hil once it has the edges
 
 
-def timing_live_case(device_trim_ms=0.0, duration_ms=TIMING_DURATION_MS):
+def timing_live_case(device_trim_ms=0.0, click_out=1, duration_ms=TIMING_DURATION_MS):
     """Topology A (the ES-8 on USB with the ES-3 on its ADAT out and the ES-5 on pair 4, liveDevice the Clarett) with
     deviceTrimMs.dev1 from the run's options; the plug-in's clock on es8.out1 at 1/4 (Clock: Rate index 0, 5 ms pulses),
     the transport playing at 120 BPM from the start; rb_hil, the host as Live, clicks on Clarett out 1. No checks: the
-    timing evaluator (hil_measure.evaluate_timing) judges the run. Not part of all_cases()."""
+    timing evaluator (hil_measure.evaluate_timing) judges the run. Not part of all_cases(). Live's reference channel
+    (liveDevice.channel, the stream the alignment measures against) is the click's channel, which rb_hil checks."""
     tl = Timeline()
     c = _case("timing-live", "timing", clock_env(clock="es8.out1"), tl, [], params={0: 0, 1: 5},
               duration_ms=duration_ms, needs=["ch1", "ch2"],
@@ -1230,7 +1231,7 @@ def timing_live_case(device_trim_ms=0.0, duration_ms=TIMING_DURATION_MS):
               transport={"playing": True, "tempo": TIMING_TEMPO, "ppq": 0})
     c["checks"] = []
     c["config_file"] = TOPOLOGY_A
-    c["config"] = {"deviceTrimMs": {"dev1": float(device_trim_ms)}}
+    c["config"] = {"deviceTrimMs": {"dev1": float(device_trim_ms)}, "liveDevice": {"channel": int(click_out)}}
     return c
 
 

@@ -47,6 +47,39 @@ inline std::string configPath(const char* configDirEnv, const char* home)
   return {};
 }
 
+// config.json's text as the effect takes it (the bridge's ConfigStore::load rule, read only): a config that parses
+// (a refused studio included: studioRefused set, `studio` what was read up to the fault); a text that does not parse
+// but names "modules" (a hand-edited v3 studio) refused as "config.json does not parse: <why>"; nullopt for any other
+// unreadable text (the bridge renames such a file and writes the defaults: the next poll reads those).
+inline std::optional<StudioConfig> readConfigText(const std::string& text)
+{
+  std::string error;
+  if (std::optional<StudioConfig> c = studioConfigFromJson(text, error))
+    return c;
+  if (text.find("\"modules\"") == std::string::npos)
+    return std::nullopt;
+  StudioConfig r;
+  r.version = 3;
+  r.origin = StudioOrigin::Explicit;
+  r.studioRefused = "config.json does not parse: " + error;
+  return r;
+}
+
+// Gate F #3: why the effect plays nothing from this config ("" when the studio is not refused). The bridge refuses the
+// same studio and stays stopped; the effect never plays from what a refused studio half describes.
+inline std::string studioRefusal(const StudioConfig& c)
+{
+  return c.studioRefused.empty() ? std::string() : "config.json: studio refused: " + c.studioRefused;
+}
+
+// The table the effect resolves ports in: the studio's, or none for a refused studio (a partial studio may name an
+// input on a device whose Live record was never read: host audio from an unrelated track, or a capture the bridge
+// would never start). Every port then plays 0 V with studioRefusal's reason, and no capture reference is held.
+inline StudioTable effectTable(const StudioConfig& c)
+{
+  return c.studioRefused.empty() ? StudioTable(c.studio) : StudioTable();
+}
+
 // The trim an input port gets (M7: by port name and the port's volts, Decision 56).
 struct Pick
 {
@@ -463,7 +496,8 @@ struct PortView {
 };
 
 // Main or any writer (allocates): the port's view. A port the studio does not have, or an AC-coupled one, is not valid
-// (silence) and says why; the name is kept (Decision 13). An input that is not mapped stays valid: Live hands the track
+// (silence) and says why; the name is kept (Decision 13). With a refused studio (effectTable: no ports) every port says
+// the refusal (gate F #3). An input that is not mapped stays valid: Live hands the track
 // its audio whatever the studio maps (the effect never reads a device channel itself; channel is then -1).
 inline PortView portView(const StudioConfig& c, const StudioTable& t, const std::vector<NamedDevice>& present,
                          const std::string& port)
@@ -475,7 +509,8 @@ inline PortView portView(const StudioConfig& c, const StudioTable& t, const std:
   const TableInput* in = t.input(t.inputOrdinal(port));
   if (!in)
   {
-    v.reason = "not in this studio";
+    const std::string refused = studioRefusal(c);
+    v.reason = refused.empty() ? "not in this studio" : refused;
     return v;
   }
   v.known = true;

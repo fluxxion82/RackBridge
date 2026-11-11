@@ -183,7 +183,7 @@ RackBridgeInput::RackBridgeInput(const InstanceInfo& info)
   mConfigPath = rackbridge::input::configPath(std::getenv("RACKBRIDGE_CONFIG_DIR"), std::getenv("HOME"));
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mTable = rackbridge::StudioTable(mConfig.studio);
+    mTable = rackbridge::input::effectTable(mConfig);
   }
   // Main: the first block already has the trims (auval and the smoke test pump no idle timer). It opens no capture
   // device and reads no microphone authorization (19a-R1): a direct port is acquired only after a real-time block asked
@@ -425,9 +425,9 @@ void RackBridgeInput::LoadConfig(bool force)
       std::ifstream file(mConfigPath, std::ios::binary);
       std::stringstream text;
       text << file.rdbuf();
-      std::string error;
-      read = rackbridge::studioConfigFromJson(text.str(), error);
-      // nullopt: a file being rewritten (the bridge saves atomically, so rarely): the next change reads it again
+      // Gate F #3: a refused studio (a fault part way, or a v3 file that does not parse) is taken as refused, never as
+      // the part read. nullopt: another unreadable file (the bridge replaces it): the next change reads it again.
+      read = rackbridge::input::readConfigText(text.str());
     }
   }
   // The devices at every poll, whether or not the file changed (M4 review: an interface swapped for another with the
@@ -437,7 +437,7 @@ void RackBridgeInput::LoadConfig(bool force)
   if (read)
   {
     mConfig = std::move(*read);
-    mTable = rackbridge::StudioTable(mConfig.studio);
+    mTable = rackbridge::input::effectTable(mConfig);   // none for a refused studio: 0 V everywhere, captures released
   }
   mPresent = std::move(present);
   PublishLocked();

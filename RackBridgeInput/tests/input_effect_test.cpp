@@ -692,6 +692,71 @@ TEST_CASE("M7: direct capture: two accepted names of one device are one device; 
         "0 V: Live's device 'Babyface' is not found by name (retrying)");
 }
 
+TEST_CASE("M7: a refused studio (partially parsed) publishes 0 V with its reason and releases the capture (gate F #3)")
+{
+  // Codex's file: a v3 studio with a valid ES-8 (its own USB device) followed by a module the reader does not know, and
+  // liveDevice after the modules. The reader stops at the unknown module: studioRefused, a partial studio holding the
+  // ES-8 and no Live device (so the partial studio would make es8.in1 host audio: some other device's track audio).
+  const std::string text =
+      R"({"version":3,"devices":[{"id":"dev1","uid":"ES8-UID","name":"ES-8"}],"modules":[)"
+      R"({"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]},)"
+      R"({"id":"x1","type":"es99","label":"X","device":"dev1"}],)"
+      R"("liveDevice":{"uid":"CL-UID","name":"Clarett 8Pre","channel":1}})";
+  const std::optional<StudioConfig> read = readConfigText(text);
+  REQUIRE(read);
+  const StudioConfig& c = *read;
+  REQUIRE_FALSE(c.studioRefused.empty());
+  REQUIRE(StudioTable(c.studio).inputOrdinal("es8.in1") >= 0);   // the partial studio still names the ES-8's inputs
+  const std::string reason = "config.json: studio refused: " + c.studioRefused;
+  CHECK(studioRefusal(c) == reason);
+  // The effect's table of a refused studio has no ports: nothing resolves, nothing is captured, nothing plays.
+  const StudioTable t = effectTable(c);
+  CHECK(t.inputs().empty());
+  for (const std::string port : {"es8.in1", "es8.in2", "es9.in11"})
+  {
+    const PortView v = portView(c, t, kPresent, port);
+    CHECK_FALSE(v.processing.valid);
+    CHECK(v.reason == reason);
+    CHECK(statusText(v) == port + " — " + reason + " (0 V)");
+    CHECK(pickerText(v) == "Port: " + port + " (" + reason + ")");
+    const SourceChoice src = sourceOf(c.studio, t, port, kPresent);
+    CHECK_FALSE(src.known);
+    CHECK(directUid(src).empty());
+    const Publication p = directPublication(c, t, kPresent, port, src, "ES8-UID", nullptr);
+    CHECK_FALSE(p.current.valid);
+    CHECK(p.current.source != 1);   // never a capture
+    for (const InputProcessing& e : p.es8)
+    {
+      CHECK_FALSE(e.valid);
+      CHECK(e.source != 1);
+    }
+    // A reference held from before the refusal goes back (main releases it once the render pins drained).
+    const DirectPlan plan = planDirect(src, "ES8-UID", true, true);
+    CHECK(plan.want.empty());
+    CHECK(plan.release);
+  }
+  CHECK(pickerRows(c, t).empty());
+  // Render plays literal 0 V for it, whatever the host hands the track.
+  const Publication p = directPublication(c, t, kPresent, "es8.in1", sourceOf(c.studio, t, "es8.in1", kPresent), "", nullptr);
+  std::array<double, 8> in{0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, out{};
+  double* outs[1] = {out.data()};
+  BlockFacts f;
+  playBlock(p.current, in.data(), nullptr, outs, 1, 8, f);
+  CHECK(std::all_of(out.begin(), out.end(), [](double v) { return v == 0.0; }));
+  // A file naming "modules" that does not parse is refused too (the bridge's ConfigStore rule); any other unreadable
+  // text keeps the last config read (nullopt).
+  const std::optional<StudioConfig> broken = readConfigText(R"({"version":3,"modules":[)");
+  REQUIRE(broken);
+  CHECK(broken->studioRefused.rfind("config.json does not parse: ", 0) == 0);
+  CHECK(effectTable(*broken).inputs().empty());
+  CHECK_FALSE(readConfigText("{\"version\":2,"));
+  // A valid studio is the studio's table, nothing refused.
+  StudioConfig ok;
+  ok.studio = directStudio();
+  CHECK(studioRefusal(ok).empty());
+  CHECK(effectTable(ok).inputs().size() == StudioTable(ok.studio).inputs().size());
+}
+
 TEST_CASE("M7: direct capture: equal names never override a failed resolution when one side's identity is known (gate F #6)")
 {
   // Codex's sequence: the studio device has a known UID and the name "Clarett"; Live is identified by the name "Clarett"

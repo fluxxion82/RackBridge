@@ -467,6 +467,27 @@ inline std::optional<std::string> foldRequest(const std::optional<std::string>& 
   return portOfInputParam(requested);
 }
 
+// The editor's pick (RackBridgeInput::PickPort, under the state mutex): the state's port after it, the parameter value
+// an es8 port moves to (-1: another module's port leaves the parameter), and whether the saved state moved: what
+// SerializeState writes (the header of the folded port, then the parameter) before and after. When it moved the host is
+// told (MarkStateDirty), for any port (gate F #1: a pick of es9.in11 changes only the chunk, which hosts see through
+// no parameter). `requested` is automation's request not folded yet (-1 none), `param` the parameter's value (0-3).
+struct PickStep
+{
+  std::optional<std::string> port;
+  int es8{-1};
+  bool stateMoved{false};
+};
+inline PickStep pickStep(const std::optional<std::string>& current, int requested, int param, const std::string& picked)
+{
+  PickStep st;
+  st.port = picked;
+  st.es8 = inputParamOf(st.port);
+  const int paramAfter = st.es8 >= 0 ? st.es8 : param;
+  st.stateMoved = chunkHeader(foldRequest(current, requested)) != chunkHeader(st.port) || paramAfter != param;
+  return st;
+}
+
 // A studio device's CoreAudio UID as the bridge finds it (resolveStudioDevice): its record's UID; else the one device
 // present whose name the record's name places (matchDeviceName, exactly one). "" when neither: the trims fall back to
 // pickTrim's single-trim rule. `present`: the output devices CoreAudio lists (the bridge's list), main's last read.

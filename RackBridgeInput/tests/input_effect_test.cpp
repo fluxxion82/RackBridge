@@ -223,6 +223,42 @@ TEST_CASE("M7: the Input parameter follows an es8 input and ignores another modu
   CHECK(portOfInputParam(9) == "es8.in4");
 }
 
+TEST_CASE("M7: every pick that moves the saved port tells the host, whatever the port (gate F #1)")
+{
+  // Codex's sequence: a set saved with es8.in1 (the parameter 0), then the picker selects es9.in11: the chunk changes
+  // while the parameter does not, so the host must be told (MarkStateDirty) or it may discard the selection unasked.
+  // pickStep is what the picker's PickPort applies, under the state mutex.
+  const auto saved = [](const std::optional<std::string>& port, int req, int param) {
+    std::vector<uint8_t> b = chunkHeader(foldRequest(port, req));   // SerializeState's header, then the parameter
+    b.push_back(uint8_t(param));
+    return b;
+  };
+  PickStep st = pickStep(std::string("es8.in1"), -1, 0, "es9.in11");
+  CHECK(st.port == std::optional<std::string>("es9.in11"));
+  CHECK(st.es8 == -1);   // the parameter stays: another module's port
+  CHECK(st.stateMoved);
+  CHECK(saved(std::string("es8.in1"), -1, 0) != saved(st.port, -1, 0));
+  // The same port again: nothing moved, nothing to tell.
+  st = pickStep(std::string("es9.in11"), -1, 0, "es9.in11");
+  CHECK_FALSE(st.stateMoved);
+  // Between two non-ES-8 ports: told.
+  CHECK(pickStep(std::string("es9.in11"), -1, 0, "generic.in2").stateMoved);
+  // A v0.1 state (no port, the parameter decides es8.in3) picking es8.in3: the chunk now names it: told.
+  st = pickStep(std::nullopt, -1, 2, "es8.in3");
+  CHECK(st.es8 == 2);
+  CHECK(st.stateMoved);
+  // es8.in2 picked while the port is es8.in2: unchanged.
+  CHECK_FALSE(pickStep(std::string("es8.in2"), -1, 1, "es8.in2").stateMoved);
+  // Automation asked for es8.in4 (not folded yet: the saved state already says es8.in4); picking es8.in4 changes nothing,
+  // picking es8.in1 does (port and parameter).
+  CHECK_FALSE(pickStep(std::string("es8.in2"), 3, 3, "es8.in4").stateMoved);
+  st = pickStep(std::string("es8.in2"), 3, 3, "es8.in1");
+  CHECK(st.es8 == 0);
+  CHECK(st.stateMoved);
+  // From another module's port back to the es8 input the parameter already names: the chunk moves (told).
+  CHECK(pickStep(std::string("es9.in11"), -1, 0, "es8.in1").stateMoved);
+}
+
 namespace {
 // Live on the Clarett; an ES-8 over USB, an ES-9 found by its name, a MOTU with two DC inputs at 5 V and an ADAT-less
 // generic interface with two AC-coupled inputs.

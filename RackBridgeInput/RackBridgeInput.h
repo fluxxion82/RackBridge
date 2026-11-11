@@ -77,8 +77,12 @@ private:
   // Under mStateMutex, after the publication: `uid`'s reference back to the hub once no render block can still read its
   // ring (waiting up to `wait`), else queued for OnIdle.
   void ReleaseLocked(const std::string& uid, std::chrono::milliseconds wait);
-  // Main (the editor's picker): the state's port becomes `port`; an es8 port also moves the parameter (the host sees it).
+  // Main (the editor's picker): the state's port becomes `port`; an es8 port also moves the parameter (the host sees it);
+  // when the saved state moved (pickStep), the host is told (MarkStateDirty), whatever the port.
   void PickPort(const std::string& port);
+  // Main: tells the host the instance state changed (VST3 IComponentHandler2::setDirty; AUv2 the PresentPreset
+  // notification), as RackBridge's MarkStateDirty.
+  void MarkStateDirty();
 
   // ---- every non-render writer, under mStateMutex (Decision 52) ----
   // `mutable`: SerializeState is const in iPlug2 and takes it too.

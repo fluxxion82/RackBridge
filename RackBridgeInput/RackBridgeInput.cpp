@@ -380,25 +380,45 @@ int RackBridgeInput::UnserializeState(const IByteChunk& chunk, int startPos)
 
 void RackBridgeInput::PickPort(const std::string& port)
 {
-  int es8 = -1;
+  rackbridge::input::PickStep step;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mInputPort = port;
-    es8 = rackbridge::input::inputParamOf(mInputPort);
-    if (es8 >= 0)
-      GetParam(kParamInput)->Set(double(es8));
+    step = rackbridge::input::pickStep(mInputPort, mRequestedEs8.load(std::memory_order_acquire), GetParam(kParamInput)->Int(), port);
+    mInputPort = step.port;
+    if (step.es8 >= 0)
+      GetParam(kParamInput)->Set(double(step.es8));
     mRequestedEs8.store(-1, std::memory_order_release);
     PublishLocked();
   }
   // The host's automation lane and the tabs follow an es8 port (outside the lock: the host may call back into the state).
-  if (es8 >= 0)
+  if (step.es8 >= 0)
   {
-    const double normalized = GetParam(kParamInput)->ToNormalized(double(es8));
+    const double normalized = GetParam(kParamInput)->ToNormalized(double(step.es8));
     BeginInformHostOfParamChangeFromUI(kParamInput);
     SendParameterValueFromUI(kParamInput, normalized);
     EndInformHostOfParamChangeFromUI(kParamInput);
     SendParameterValueFromDelegate(kParamInput, normalized, true);
   }
+  // Gate F #1: the saved port moved (any port: es9.in11 changes only the chunk, which no parameter edit reports).
+  if (step.stateMoved)
+    MarkStateDirty();
+}
+
+void RackBridgeInput::MarkStateDirty()
+{
+#if defined VST3_API
+  // iPlug2 reports parameter edits only: the component handler's IComponentHandler2 (as RackBridge's MarkStateDirty).
+  if (Steinberg::Vst::IComponentHandler* handler = GetComponentHandler())
+  {
+    Steinberg::FUnknownPtr<Steinberg::Vst::IComponentHandler2> handler2(handler);
+    if (handler2)
+      handler2->setDirty(true);
+  }
+#elif defined AU_API
+  // iPlug2's AUv2 notification of a state change: kAudioUnitProperty_PresentPreset's listeners. This effect has no
+  // factory preset (pruned at open), so a host writing the property back restores nothing.
+  InformHostOfPresetChange();
+#endif
 }
 
 void RackBridgeInput::LoadConfig(bool force)

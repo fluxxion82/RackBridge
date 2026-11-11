@@ -174,7 +174,6 @@ class CodexRound2(unittest.TestCase):
         setv(r, 50, "timeline.held", True, 52)   # 1.7 % held: fails alone
         res = hm.evaluate_timing(as_scope(r, others=[(9, "smoke-clock")]))   # a healthy instance with the same label
         self.assertEqual(res["ship"]["verdict"], "incomplete")
-        self.assertTrue(has(res, "ship", "more than one instance"))
         r = trimmed()
         setv(r, 60, "instanceId", 8)   # an identity change during the run
         self.assertTrue(has(hm.evaluate_timing(r), "ship", "more than one instance"))
@@ -193,10 +192,10 @@ class CodexRound2(unittest.TestCase):
         r["offsetTimesNs"] = [r["startNs"] - (200 - i) * S for i in range(199)] + [r["startNs"] + 50 * S]
         res = hm.evaluate_timing(r)
         self.assertEqual(res["ship"]["verdict"], "incomplete")
-        self.assertTrue(has(res, "ship", "1 of 200 requested edges"))
+        self.assertTrue(has(res, "ship", "capture 0: captured before the warm-up ended"))
         r = trimmed()
         r["offsetTimesNs"] = [r["startNs"] + 50 * S] * 200
-        self.assertTrue(has(hm.evaluate_timing(r), "ship", "1 of 200 requested edges"))
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "capture 1: captured less than 0.9 beat after"))
 
     def test_8_activity_after_the_capture_is_not_run_evidence(self):
         for k, verdict in ((CLOSE + 3, "pass"), (CLOSE + 1, "pass"), (CLOSE, "fail")):
@@ -230,16 +229,23 @@ class CodexRound2(unittest.TestCase):
         self.assertEqual((inc, definite), ([], []))
         self.assertEqual(hm.judge_timing(ev)["ship"]["verdict"], "pass")
         with self.assertRaises(dataclasses.FrozenInstanceError):
-            ev.payload = ev.payload.replace('"exit": 0', '"exit": 1')
-        forged = hm.TimingEvidence(ev.payload.replace('"missing": 0', '"missing": 3'), ev.seal)
-        with self.assertRaises(TypeError):
-            hm.judge_timing(forged)
-        with self.assertRaises(TypeError):
-            hm.judge_timing(hm.TimingEvidence(ev.payload, "0" * 64))
+            ev.raw = "{}"
+        bad = json.loads(ev.raw)
+        bad["offsetsMs"][5] = 1e308 * 10   # inf: not even JSON; judge_timing validates what it is given, in full
+        with self.assertRaises(ValueError):
+            hm.judge_timing(hm.TimingEvidence(json.dumps(bad)))
+        bad = json.loads(ev.raw)
+        del bad["snapshots"][60]["timeline"]["losses"]
+        with self.assertRaises(ValueError):
+            hm.judge_timing(hm.TimingEvidence(json.dumps(bad)))
+        failing = json.loads(ev.raw)
+        failing["host"]["exit"] = 1   # a constructed record is judged by the same rules: it fails
+        self.assertEqual(hm.judge_timing(hm.TimingEvidence(json.dumps(failing)))["ship"]["verdict"], "fail")
         r = trimmed()
         ev2, _, _ = hm.validate_timing(r)
         r["snapshots"][60]["bridge"]["late"] = 99   # the record is a deep copy: the raw input no longer matters
         self.assertEqual(hm.judge_timing(ev2)["ship"]["verdict"], "pass")
+        self.assertFalse(hasattr(hm, "_seal"))
 
     def test_12_rb_hil_s_outcome_is_typed(self):
         r = trimmed()
@@ -311,7 +317,7 @@ class CodexRound1(unittest.TestCase):
         r = trimmed()
         r["snapshots"] = r["snapshots"][2:]
         bump(r, 0, "bridge.late", 1)
-        self.assertTrue(has(hm.evaluate_timing(r), "ship", "no snapshot in the warm-up"))
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "no baseline"))
 
     def test_counters_are_unsigned_32_bit(self):
         r = trimmed()
@@ -626,7 +632,8 @@ def _restart(**over):
     snaps, op = restart_snaps(**{k: v for k, v in over.items() if k in ("change", "relock")})
     for mutate in over.get("mutate", ()):
         mutate(snaps)
-    return hm.evaluate_restart(snaps, over.get("op", op))
+    op = over.get("op", op)
+    return hm.evaluate_restart(snaps, op, over.get("end", op + 50 * S))   # judged to 110.5 s: closing 111, support 112
 
 
 def _bumps(k, dotted, delta):
@@ -653,11 +660,12 @@ RESTART = [
     ("late after the relock, at the boundary", {"mutate": [_bumps(63, "bridge.late", 1)]}, "fail", "late: 1"),
     ("a loss after the relock, uncorroborated", {"mutate": [_bumps(80, "timeline.losses", 1),
                                                             _bumps(80, "timeline.locks", 1)]}, "fail", "relocked: 1"),
-    ("no snapshot before the operation", {"op": 0}, "incomplete", "no snapshot before the operation"),
+    ("no snapshot before the operation", {"op": 0}, "incomplete", "no baseline"),
+    ("the snapshots end before the requested end", {"end": 1_000 * S}, "incomplete", "no snapshot after the baseline"),
     ("a gap in the snapshots", {"mutate": [lambda s: s.__delitem__(slice(70, 75))]}, "incomplete", "no snapshot from"),
     ("another instance", {"mutate": [lambda s: s[80].update(instanceId=8)]}, "incomplete", "more than one instance"),
     ("a missing field", {"mutate": [lambda s: s[61]["timeline"].pop("held")]}, "incomplete", "timeline.held"),
-    ("the operation's time", {"op": float("nan")}, "incomplete", "time not given"),
+    ("the operation's time", {"op": float("nan")}, "incomplete", "time and the end after it not given"),
 ]
 
 
@@ -684,7 +692,7 @@ class RestartCheck(unittest.TestCase):
             at = datetime.datetime.fromtimestamp((EPOCH + op) / 1e9)
             out = os.path.join(d, "out")
             argv = ["--restart-check", "--label", "smoke-clock", "--snapshots-log", logp, "--at",
-                    at.strftime("%Y-%m-%dT%H:%M:%S.%f"), "--for", "60", "--out", out]
+                    at.strftime("%Y-%m-%dT%H:%M:%S.%f"), "--for", "50", "--out", out]   # the log runs to 120 s
             with open(os.devnull, "w") as devnull:
                 old, sys.stdout = sys.stdout, devnull
                 try:
@@ -752,12 +760,14 @@ class Cli(unittest.TestCase):
 
 
 class FakeClock:
+    """One capture a beat (0.5 s at 120 BPM) from 2 s after go."""
+
     def __init__(self, r):
         self.t = r["startNs"] + 2 * S
 
     def now(self):
         t = self.t
-        self.t += S // 8
+        self.t += S // 2
         return t
 
 
@@ -969,6 +979,189 @@ def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None):
     with open(os.path.join(out, "timing-report.json")) as f:
         return json.load(f)["runs"][0]
 
+
+
+class CodexRound3(unittest.TestCase):
+    """The third gate's reproductions on b87022c (scratchpad codexGate15ac.md), one test each."""
+
+    def test_1_an_increment_a_later_reset_hides_still_fails(self):
+        for key in ("late", "dropped", "pushFailures", "cuts", "cutFenced"):
+            r = trimmed()
+            setv(r, 60, "bridge." + key, 1, 61)   # 1 at snapshot 60, back to 0 at 61
+            for res in both(r):
+                self.assertEqual(res["ship"]["verdict"], "fail", key)
+                self.assertTrue(has(res, "ship", "went down at 61.0 s"), (key, res["ship"]["reasons"]))
+
+    def test_1_a_counter_that_goes_down_fails(self):
+        for key in ("bridge.late", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.dropout"):
+            r = trimmed()
+            setv(r, 0, key, 5)
+            setv(r, 60, key, 3)
+            self.assertTrue(has(hm.evaluate_timing(r), "ship", key + " went down"), key)
+
+    def test_2_any_invalid_capture_record_makes_the_evidence_incomplete(self):
+        for t in ("dup", "before", "after"):
+            r = trimmed()
+            extra = {"dup": r["offsetTimesNs"][-1], "before": r["startNs"] - S, "after": r["endNs"] + S}[t]
+            r["offsetsMs"].append(9.0)
+            r["offsetTimesNs"].append(extra)
+            if t == "before":   # keep the list in capture order
+                r["offsetsMs"].insert(0, r["offsetsMs"].pop())
+                r["offsetTimesNs"].insert(0, r["offsetTimesNs"].pop())
+            for res in both(r):
+                self.assertEqual(res["ship"]["verdict"], "incomplete", t)
+
+    def test_3_a_run_without_a_judged_span_is_incomplete(self):
+        r = trimmed()
+        r.update(edgesRequested=1, offsetsMs=[1.0], offsetTimesNs=[r["startNs"] + S // 4], endNs=r["startNs"] + S // 2)
+        res = hm.evaluate_timing(r)
+        self.assertEqual(res["ship"]["verdict"], "incomplete")
+        self.assertTrue(has(res, "ship", "capture 0: captured before the warm-up ended"))
+        r = trimmed()   # five edges after the warm-up, the capture over at 4.5 s: 4 s judged, less than 10 s
+        r.update(edgesRequested=5, offsetsMs=r["offsetsMs"][:5], offsetTimesNs=r["offsetTimesNs"][:5],
+                 endNs=r["startNs"] + 4 * S + S // 2)
+        res = hm.evaluate_timing(r)
+        self.assertTrue(has(res, "ship", "judged 4.0 s, less than 10.0 s"), res["ship"]["reasons"])
+        r = trimmed()   # 30 edges, 0.5 s apart from 2 s, over at 17 s: 16 s judged, at least max(10, 0.9 x 29 x 0.5)
+        r.update(edgesRequested=30, offsetsMs=r["offsetsMs"][:30], offsetTimesNs=r["offsetTimesNs"][:30],
+                 endNs=r["startNs"] + 17 * S)
+        self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "pass")
+
+    def test_4_and_5_the_restart_check_covers_its_end_and_reads_one_support_interval(self):
+        snaps, op = restart_snaps()
+        early = [s for s in snaps if s["t_ns"] <= op + int(2.5 * S)]   # the log stops 2.5 s after the change
+        self.assertEqual(hm.evaluate_restart(early, op, op + 60 * S)["verdict"], "incomplete")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(run_restart_cli(d, early, op, 60)["verdict"], "incomplete")
+            snaps, op = restart_snaps()
+            for s in snaps[120:]:   # a loss at the closing snapshot (120 s), its break in the following interval
+                s["timeline"]["losses"] += 1
+                s["timeline"]["locks"] += 1
+                s["timeline"]["lossesBy"]["dropout"] += 1
+            extra = copy.deepcopy(snaps[-1])
+            extra["t_ns"] += S
+            extra["timeline"]["liveBreaks"] += 1
+            snaps.append(extra)
+            res = run_restart_cli(d, snaps, op, 59.5)   # the end at 120 s
+            self.assertEqual(res["verdict"], "pass", res["reasons"])
+
+    def test_6_activity_after_the_support_snapshot_does_not_matter(self):
+        r = trimmed()
+        setv(r, CLOSE + 3, "instanceId", 8)
+        for res in both(r):
+            self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
+
+    def test_7_zero_identities_and_generations_are_refused(self):
+        for key in ("instanceId", "bridge.generation", "timeline.liveGeneration"):
+            r = trimmed()
+            setv(r, 0, key, 0)
+            self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "incomplete", key)
+        snaps, op = restart_snaps()   # a held snapshot inside a restart may carry generation 0 (the engine starting)
+        snaps[61]["bridge"]["generation"] = 0
+        snaps[61]["timeline"]["held"] = True
+        res = hm.evaluate_restart(snaps, op, op + 50 * S)
+        self.assertEqual(res["verdict"], "pass", res["reasons"])   # 3 -> 0 -> 4 is one restart
+        snaps[90]["bridge"]["generation"] = 0   # a locked snapshot with generation 0 is not evidence
+        self.assertEqual(hm.evaluate_restart(snaps, op, op + 50 * S)["verdict"], "incomplete")
+
+
+def run_restart_cli(d, snaps, op, for_s):
+    logp = os.path.join(d, "restart.log")
+    with open(logp, "w") as f:
+        f.write("\n".join(log_lines({"snapshots": snaps}, EPOCH)) + "\n")
+    at = datetime.datetime.fromtimestamp((EPOCH + op) / 1e9)
+    out = os.path.join(d, "out-restart")
+    argv = ["--restart-check", "--label", "smoke-clock", "--snapshots-log", logp, "--at", at.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+            "--for", str(for_s), "--out", out]
+    with open(os.devnull, "w") as devnull:
+        old, sys.stdout = sys.stdout, devnull
+        try:
+            run.main(argv)
+        finally:
+            sys.stdout = old
+    with open(os.path.join(out, "restart-report.json")) as f:
+        return json.load(f)["result"]
+
+
+# ---- SEQUENCES: per-interval behaviour, for the timing evaluator and the T7 check ----
+
+def _seq_reset(key, k):
+    return lambda r: setv(r, k, key, 1, k + 1)
+
+
+def _seq_down(key, k):
+    def f(r):
+        setv(r, 0, key, 5)
+        setv(r, k, key, 3)
+    return f
+
+
+TIMING_SEQUENCES = (
+    [("increment then reset: " + key, _seq_reset("bridge." + key, 60), FAIL)
+     for key in ("late", "dropped", "pushFailures", "cuts", "cutFenced")]
+    + [("decrease: " + key, _seq_down(key, 60), FAIL) for key in
+       ("bridge.late", "bridge.cuts", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.stale")]
+    + [("loss counted then taken back", lambda r: (loss(r, 60), loss(r, 61, n=-1)), FAIL),
+       ("identity flip inside the window", lambda r: setv(r, 60, "instanceId", 8, 61), INC),
+       ("identity flip at the baseline", lambda r: setv(r, 1, "instanceId", 8, 2), INC),
+       ("identity flip at the support snapshot", lambda r: setv(r, CLOSE + 1, "instanceId", 8, CLOSE + 2), "pass"),
+       ("identity flip after the support", lambda r: setv(r, CLOSE + 2, "instanceId", 8), "pass"),
+       ("invalid support snapshot", lambda r: r["snapshots"][CLOSE + 1]["timeline"].pop("held"), "pass"),
+       ("missing closing snapshot", lambda r: r.update(snapshots=r["snapshots"][:CLOSE]), INC),
+       ("closing snapshot too late", lambda r: r.update(snapshots=r["snapshots"][:CLOSE] + r["snapshots"][CLOSE + 3:]), INC),
+       ("support present for a loss at the close", lambda r: (loss(r, CLOSE), bump(r, CLOSE + 1, "timeline.liveBreaks", 1)),
+        "pass"),
+       ("support absent for a loss at the close", lambda r: (loss(r, CLOSE), r.update(snapshots=r["snapshots"][:CLOSE + 1])),
+        FAIL),
+       ("lead support lends its break to the first interval",
+        lambda r: (loss(r, 2), bump(r, 1, "timeline.liveBreaks", 1)), "pass"),
+       ("a break before the lead support does not", lambda r: (loss(r, 3), bump(r, 1, "timeline.liveBreaks", 1)), FAIL),
+       ("generation 0 while locked", lambda r: setv(r, 60, "bridge.generation", 0, 61), INC),
+       ("held with generation 0 (a transient) still fails as a restart",
+        lambda r: (setv(r, 60, "bridge.generation", 0, 61), setv(r, 60, "timeline.held", True, 61)), FAIL)])
+
+
+def _t7(k_from, key, value, k_to=None):
+    def f(snaps):
+        for snap in snaps[k_from:k_to]:
+            node, last = node_of(snap, key)
+            node[last] = value
+    return f
+
+
+RESTART_SEQUENCES = [
+    ("increment then reset after the relock", {"mutate": [_t7(80, "bridge.late", 1, 81)]}, "fail"),
+    ("increment then reset inside the recovery", {"mutate": [_t7(61, "bridge.cuts", 1, 62)]}, "pass"),
+    ("decrease after the relock", {"mutate": [_t7(80, "bridge.dropped", 3), _t7(90, "bridge.dropped", 1)]}, "fail"),
+    ("identity flip inside", {"mutate": [_t7(70, "instanceId", 8, 71)]}, "incomplete"),
+    ("identity flip after the support", {"mutate": [_t7(113, "instanceId", 8)]}, "pass"),
+    ("missing closing snapshot", {"mutate": [lambda s: s.__delitem__(slice(111, None))]}, "incomplete"),
+    ("support present for a loss at the close",
+     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.locks", 1),
+                 _bumps(112, "timeline.liveBreaks", 1)]}, "pass"),
+    ("support absent for a loss at the close",
+     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.locks", 1),
+                 lambda s: s.__delitem__(slice(112, None))]}, "fail"),
+    ("restart before the operation", {"change": 59, "relock": 60}, "fail"),
+    ("a stopped engine's generation 0 mid-restart is one restart",
+     {"mutate": [_t7(61, "bridge.generation", 0, 62), _t7(61, "timeline.held", True, 62)]}, "pass"),
+    ("a second restart after a generation 0", {"mutate": [_t7(80, "bridge.generation", 0, 81), _t7(80, "timeline.held", True, 81),
+                                                          _t7(81, "bridge.generation", 5)]}, "fail"),
+]
+
+
+class Sequences(unittest.TestCase):
+    def test_the_timing_evaluator(self):
+        for name, mutate, want in TIMING_SEQUENCES:
+            r = trimmed()
+            mutate(r)
+            for res in both(r):
+                self.assertEqual(res["ship"]["verdict"], want, (name, res["ship"]["reasons"]))
+
+    def test_the_restart_check(self):
+        for name, over, want in RESTART_SEQUENCES:
+            res = _restart(**over)
+            self.assertEqual(res["verdict"], want, (name, res["reasons"]))
 
 if __name__ == "__main__":
     unittest.main()

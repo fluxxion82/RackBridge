@@ -105,6 +105,8 @@ def parse_args(argv):
     t.add_argument("--restart-check", action="store_true", help="checklist T7: a deliberate restart, from the log")
     t.add_argument("--at", type=_local_time, default=None, help="--restart-check: the operation's local time")
     t.add_argument("--for", dest="for_s", type=_finite_float, default=60.0, help="--restart-check: seconds after it (60)")
+    t.add_argument("--tempo", type=_finite_float, default=120.0,
+                   help="--timing-scope: Live's tempo (one click per beat; the shortest credible capture spacing)")
     t.add_argument("--edges-from", help="--timing-scope: evaluate the edges a scope run saved (edges.json), no scope")
     args = p.parse_args(argv)
     _check_timing_args(p, args, argv)
@@ -181,7 +183,7 @@ def _local_time(text):
 
 
 TIMING_LIVE_ONLY = ("--measure-trim", "--buffers", "--rates", "--click-out")
-TIMING_SCOPE_ONLY = ("--trim-ms", "--engine-buffer", "--engine-rate", "--common-delay-ms", "--edges-from")
+TIMING_SCOPE_ONLY = ("--trim-ms", "--engine-buffer", "--engine-rate", "--common-delay-ms", "--edges-from", "--tempo")
 LOG_READERS = ("--snapshots-log", "--label")   # --timing-scope and --restart-check
 RESTART_ONLY = ("--at", "--for")
 TIMING_EITHER = ("--edges", "--live-buffer", "--device-trim-ms", "--click-level")
@@ -1154,7 +1156,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
     live_buffer = args.live_buffer or TIMING_HOST_BUFFER
     name = "timing-live-%d-%d" % (engine_buffer, int(rate))
     config = {"engineBuffer": engine_buffer, "rate": rate, "liveBuffer": live_buffer, "deviceTrimMs": device_trim_ms,
-              "trimMs": 0.0}
+              "trimMs": 0.0, "tempo": hil_cases.TIMING_TEMPO}
     case = hil_cases.timing_live_case(device_trim_ms, click_out=args.click_out)
     cdir = os.path.join(out, name)
     os.makedirs(cdir, exist_ok=True)
@@ -1357,6 +1359,7 @@ def timing_scope_run(args, out, scope=None):
     else:
         scope = scope or _open_scope(args, report)
         start = time.time_ns()
+        time.sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: the evaluated edges come after it
         try:
             cap = capture_edges(scope, args.edges, args.common_delay_ms, args.click_level, log=print, now_ns=time.time_ns)
         finally:
@@ -1379,7 +1382,7 @@ def timing_scope_run(args, out, scope=None):
         except OSError as e:
             print("run.py: cannot read %s: %s" % (args.snapshots_log, e), file=sys.stderr)
     config = {"liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer, "rate": args.engine_rate,
-              "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms}
+              "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms, "tempo": args.tempo}
     raw = {"path": "scope", "startNs": start, "endNs": end, "edgesRequested": saved.get("edgesRequested"),
            "offsetsMs": saved.get("offsetsMs"), "offsetTimesNs": saved.get("offsetTimesNs"), "pulses": saved.get("pulses"),
            "acquisitionFailures": saved.get("acquisitionFailures"), "snapshots": snapshots, "config": config,
@@ -1404,11 +1407,14 @@ def restart_check_run(args, out):
     no timing verdict."""
     try:
         with open(args.snapshots_log) as f:
-            snaps = hm.snapshots_from_log(f, args.label, args.at - RESTART_BEFORE_NS, args.at + int(args.for_s * 1e9))
+            # The closing snapshot and one following support interval past the requested end (hil_measure._window
+            # decides which of them count); everything later is not read.
+            snaps = hm.snapshots_from_log(f, args.label, args.at - RESTART_BEFORE_NS,
+                                          args.at + int((args.for_s + 2 * hm.MAX_GAP_S + 1.0) * 1e9))
     except OSError as e:
         print("run.py: cannot read %s: %s" % (args.snapshots_log, e), file=sys.stderr)
         snaps = []
-    res = hm.evaluate_restart(snaps, args.at)
+    res = hm.evaluate_restart(snaps, args.at, args.at + int(args.for_s * 1e9))
     report = {"mode": "restart-check", "started": now_iso(), "label": args.label, "atNs": args.at, "forS": args.for_s,
               "snapshotsRead": len(snaps), "result": res}
     with open(os.path.join(out, "restart-report.json"), "w") as f:

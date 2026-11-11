@@ -533,6 +533,10 @@ TEST_CASE("M7 concurrency: 1e6 blocks against automation, the AU state thread an
     std::lock_guard<std::mutex> lock(stateMutex);
     publishStamped(cell);
   }
+  // The view's first read before any writer runs: its default snapshot (serial 0, not valid) is no publication, and under
+  // TSan all four tries of a first read against running writers can tear (Task 19 review #1).
+  RenderView view;
+  REQUIRE(view.update(cell));
   std::atomic<bool> stop{false};
   std::atomic<long> writes{0};
   const auto writer = [&](int pauseEvery) {
@@ -560,7 +564,6 @@ TEST_CASE("M7 concurrency: 1e6 blocks against automation, the AU state thread an
       v = int8_t((v + 1) % 4);
     }
   });
-  RenderView view;
   long torn = 0, mixed = 0;
   uint32_t lastSerial = 0;
   bool backwards = false;

@@ -369,12 +369,16 @@ void RackBridgeInput::OnIdle()
   if (mRetired.load())
     return;
   // The reconciliation: automation's request folded into the port (an es8 port follows it, another module's ignores it).
-  if (int8_t req = mRequestedEs8.load(std::memory_order_acquire); req >= 0)
+  // The request is read under the lock (Task 19 review #2): an AU SetState on the host's state thread clears it with the
+  // recall, so an older request read before the lock could otherwise be folded over the recalled port.
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mInputPort = rackbridge::input::foldRequest(mInputPort, req);
-    PublishLocked();
-    mRequestedEs8.compare_exchange_strong(req, int8_t(-1), std::memory_order_acq_rel);   // a newer request stays
+    if (int8_t req = mRequestedEs8.load(std::memory_order_acquire); req >= 0)
+    {
+      mInputPort = rackbridge::input::foldRequest(mInputPort, req);
+      PublishLocked();
+      mRequestedEs8.compare_exchange_strong(req, int8_t(-1), std::memory_order_acq_rel);   // a newer request stays
+    }
   }
   const auto now = std::chrono::steady_clock::now();
   if (now - mLastConfigPoll >= kConfigPoll)

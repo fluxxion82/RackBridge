@@ -223,7 +223,7 @@ class CodexRound2(unittest.TestCase):
         self.assertIn("rb_hil exited 1", why)
         r = load_raw()
         r["mode"] = "calibration"
-        r["offsetsMs"] = [x + (1.1 if i == 3 else 0.0) for i, x in enumerate(r["offsetsMs"])]   # one offset off by 1.1 ms
+        r["offsetsMs"] = [x + (0.6 if i == 3 else 0.0) for i, x in enumerate(r["offsetsMs"])]   # 0.61 ms peak-to-peak
         self.assertIsNone(hm.trim_recommendation(hm.evaluate_timing(r))[0])
         r = load_raw()
         del r["pulses"]
@@ -858,6 +858,7 @@ class FakeTimingScope:
 
     def arm(self, timebase, position, source, slope, level, free_running=False, points=None, acq_type="NORM"):
         self.arms += 1
+        self.position = position
         self.calls.append(("arm", timebase, position, source, slope, level, free_running, points))
         if self.fail_sweeps and acq_type == "PEAK":
             return {"state": "invalid", "why": "did not arm"}
@@ -869,7 +870,7 @@ class FakeTimingScope:
         return True
 
     def waveform(self, ch, timebase=None, points=None):
-        t0 = -timebase
+        t0 = getattr(self, "position", (hm.DIVS_H / 2.0 - 1) * timebase) - hm.DIVS_H / 2.0 * timebase
         if timebase >= hm.PULSE_TIMEBASES[0]:   # a pulse-count sweep: a click and its edge every beat (peak detect)
             beats = [0.5 * k for k in range(-int(timebase / 0.5), int(11 * timebase / 0.5) + 1)]   # the whole window
             highs = [(b, 0.001) for b in beats] if ch == 1 else [(b + 0.001, 0.005) for b in beats]
@@ -1322,7 +1323,7 @@ def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False, ed
         if long_sweep and double_once and not doubled:
             doubled.add(k0 + 3)
         ks = range(k0 - 1, k0 + int(hm.DIVS_H * timebase / beat) + 2)
-        t0 = -timebase
+        t0 = dev._offs - hm.DIVS_H / 2.0 * timebase   # the screen's left edge, from the position set
         if ch == 1:
             highs = [((k - k0) * beat, 0.001) for k in ks]
         else:
@@ -1543,7 +1544,7 @@ class CodexRound6(unittest.TestCase):
         self.assertEqual((raw["pulses"]["missing"], raw["pulses"]["duplicate"]), (0, 0))
         res = hm.evaluate_timing(raw)
         self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
-        self.assertAlmostEqual(res["calibration"]["medianMs"], 45.0, delta=0.05)
+        self.assertAlmostEqual(res["calibration"]["meanMs"], 45.0, delta=0.05)
         trim, why = hm.trim_recommendation(res, 0.0)
         self.assertAlmostEqual(trim, -25.0, delta=0.05)
         # The trim applied: the device sounds 25 ms earlier; the normal run's window is centred on commonDelay.
@@ -1555,7 +1556,7 @@ class CodexRound6(unittest.TestCase):
         raw["offsetsMs"] = [o + (1.5 if k == 7 else 0.0) for k, o in enumerate(raw["offsetsMs"])]
         res = hm.evaluate_timing(raw)
         self.assertEqual(res["ship"]["verdict"], "fail")
-        self.assertTrue(has(res, "ship", "not stable"))
+        self.assertTrue(has(res, "ship", "jitter"))   # the ship tier's peak-to-peak rule, as in the gate
         self.assertIsNone(hm.trim_recommendation(res, 0.0)[0])
 
     def test_1_a_4_ms_residual_in_a_normal_run_fails_on_the_residual_with_no_missing_pulse(self):
@@ -1600,6 +1601,166 @@ class CodexRound6(unittest.TestCase):
         div = hm.DIVS_H / 2.0 - pos / tb   # the trigger's division from the left
         self.assertGreaterEqual(div * tb, (-lo + 1) / 1000.0 - 1e-12)   # room for an edge 31 ms before the click
         self.assertEqual(hm.timing_timebase(9.7, 30.3)[0], 0.005)   # 1 ms before the click to 33.3 ms after it
+
+
+def offsets_run(offsets, cd=20.0, trim=0.0, mode="calibration"):
+    """The trimmed sample with its offsets replaced (and its sweeps' edges at the offsets' mean), commonDelay cd."""
+    r = trimmed()
+    r["mode"] = mode
+    r["config"]["deviceTrimMs"] = trim
+    setv(r, 0, "bridge.commonDelayMs", cd)
+    r["offsetsMs"] = list(offsets)
+    mean = sum(offsets) / len(offsets)
+    for sw in r["pulseSweeps"]:
+        sw["edgesS"] = [round(c + mean / 1000.0, 9) for c in sw["clicksS"] if c + mean / 1000.0 <= sw["startS"] + sw["spanS"]]
+    return r
+
+
+class CodexRound7(unittest.TestCase):
+    def test_1_calibration_keeps_the_jitter_limits(self):
+        res = hm.evaluate_timing(offsets_run([44.1 if k % 2 else 45.9 for k in range(200)]))
+        self.assertEqual(res["ship"]["verdict"], "fail")
+        self.assertTrue(has(res, "ship", "jitter 1.800 ms peak-to-peak"))
+        self.assertIsNone(hm.trim_recommendation(res)[0])
+
+    def test_2_the_trim_comes_from_the_gate_s_estimator_and_passes_the_gate(self):
+        offsets = [45.0] * 102 + [45.5] * 98
+        res = hm.evaluate_timing(offsets_run(offsets))
+        trim, why = hm.trim_recommendation(res)
+        mean = sum(offsets) / len(offsets)
+        self.assertAlmostEqual(trim, round(20.0 - mean, 2), places=9)   # -(mean - commonDelay - current), current 0
+        after = [o + trim for o in offsets]
+        res2 = hm.evaluate_timing(offsets_run(after, trim=trim, mode="timing"))
+        self.assertLessEqual(abs(res2["residualMs"]), hm.SHIP_RESIDUAL_MS)
+        self.assertEqual(res2["ship"]["verdict"], "pass", res2["ship"]["reasons"])
+        self.assertAlmostEqual(res["calibration"]["predictedResidualMs"], mean + (trim - 0.0) - 20.0, places=9)
+
+    def test_4_an_uncorrectable_offset_is_refused_with_the_required_trim(self):
+        res = hm.evaluate_timing(offsets_run([70.5] * 200))
+        trim, why = hm.trim_recommendation(res)
+        self.assertIsNone(trim)
+        self.assertIn("-50.50 ms", why)
+        self.assertIn("outside", why)
+        res = hm.evaluate_timing(offsets_run([69.0] * 200, trim=-10.0))   # current -10: required -59, out of range too
+        self.assertIsNone(hm.trim_recommendation(res)[0])
+        res = hm.evaluate_timing(offsets_run([69.0] * 200, trim=10.0))    # current +10: required -39, in range
+        self.assertAlmostEqual(hm.trim_recommendation(res)[0], -39.0, places=9)
+
+    def test_3_negative_offsets_are_paired_at_both_boundaries(self):
+        for off in (-30.0, 30.0):
+            for start in (-0.25, -0.02, -0.49):
+                sw = sweep_at(120, off, start=start) if off > 0 else negative_sweep(120, off, start)
+                fails, inc = hm.pulse_sweep_problems(sw, 0.5, off, 10.0)
+                self.assertEqual((fails, inc), ([], []), (off, start))
+        sw = negative_sweep(120, -30.0, -0.25)
+        sw["edgesS"] = sorted(sw["edgesS"] + [sw["edgesS"][-1] + 0.04])   # a second unpaired trailing edge
+        self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, -30.0, 10.0)[0])
+        sw = negative_sweep(120, -30.0, -0.02)
+        sw["edgesS"] = [e for e in sw["edgesS"] if e > 1.0]   # two leading clicks without edges: only one may be clipped
+        self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, -30.0, 10.0)[0])
+
+    def test_3_a_negative_offset_run_through_the_scope_flow_passes(self):
+        # A device that sounds 30 ms before Live's click (commonDelay 0, a converter running early): calibration pairs
+        # the sweeps around the measured -30 ms and recommends +30 ms.
+        raw = scope_run_raw(0.5, -30.0, 0.0, "calibration", 0.0)
+        res = hm.evaluate_timing(raw)
+        self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
+        self.assertAlmostEqual(hm.trim_recommendation(res)[0], 30.0, delta=0.02)
+
+
+def negative_sweep(bpm, off_ms, start, span_beats=17.0):
+    """Clicks every beat over the window, each clock edge off_ms (negative) before its click: an edge whose click lies
+    after the window is inside it (trailing), a click whose edge lies before the window has none (leading)."""
+    beat = 60.0 / bpm
+    hi = start + span_beats * beat
+    clicks = [round(k * beat, 9) for k in range(0, int(hi / beat) + 1) if k * beat <= hi]
+    edges_s = [round(c + off_ms / 1000.0, 9) for c in clicks + [clicks[-1] + beat] if start <= c + off_ms / 1000.0 <= hi]
+    return {"timeNs": 0, "startS": start, "spanS": span_beats * beat, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
+
+
+STUB = """#!%s
+import json, signal, sys, time
+marker = sys.argv[sys.argv.index("--case") + 1] + ".teardown"
+def teardown(*a):
+    with open(marker, "w") as f:
+        f.write("teardown")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, teardown)
+signal.signal(signal.SIGHUP, teardown)
+try:
+    print(json.dumps({"ev": "hello"}), flush=True)
+except BrokenPipeError:   # rb_hil ignores SIGPIPE and failed writes alike
+    pass
+for line in sys.stdin:   # EOF (the runner gone) or "stop": the normal teardown
+    if line.strip() == "stop":
+        break
+teardown()
+"""
+
+DRIVER = """
+import sys, time
+sys.path.insert(0, %r)
+import hil_host, run
+run.install_termination_handlers()
+host = hil_host.RbHil(%r, "bundle")
+host.start(%r, {"PATH": "/usr/bin:/bin"}, [], case_dir=%r)
+try:
+    host.next_event(timeout=10.0)   # the host's hello: it is running
+    print("started", flush=True)
+    while True:
+        time.sleep(0.05)
+finally:
+    host.stop()
+    host.finish(5.0)
+"""
+
+
+class RunnerTermination(unittest.TestCase):
+    """Losing the runner ends rb_hil through its teardown (Codex round 7, item 5), with a stub standing in for rb_hil."""
+
+    def spawn(self, d):
+        import subprocess
+        stub = os.path.join(d, "rb_hil_stub")
+        with open(stub, "w") as f:
+            f.write(STUB % sys.executable)
+        os.chmod(stub, 0o755)
+        case = os.path.join(d, "case.json")
+        with open(case, "w") as f:
+            f.write("{}")
+        driver = subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, stub, case, d)], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True)
+        self.assertEqual(driver.stdout.readline().strip(), "started")
+        return driver, case + ".teardown"
+
+    def wait_for(self, path, seconds=10.0):
+        import time as _t
+        end = _t.monotonic() + seconds
+        while _t.monotonic() < end and not os.path.exists(path):
+            _t.sleep(0.05)
+        return os.path.exists(path)
+
+    def test_sigterm_to_the_runner_ends_the_host_through_its_teardown(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            driver, marker = self.spawn(d)
+            driver.send_signal(signal.SIGTERM)
+            self.assertTrue(self.wait_for(marker))
+            driver.wait(timeout=10)
+
+    def test_sighup_to_the_runner_too(self):
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            driver, marker = self.spawn(d)
+            driver.send_signal(signal.SIGHUP)
+            self.assertTrue(self.wait_for(marker))
+            driver.wait(timeout=10)
+
+    def test_a_killed_runner_closes_the_host_s_stdin(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver, marker = self.spawn(d)
+            driver.kill()   # no handler runs: the pipe closes, the host reads EOF and tears down
+            driver.wait(timeout=10)
+            self.assertTrue(self.wait_for(marker))
 
 if __name__ == "__main__":
     unittest.main()

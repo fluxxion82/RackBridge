@@ -49,7 +49,8 @@
 // seq_cst operations: if the render load reads A=true, it precedes the main store of A, which precedes the main
 // store S=true, which therefore follows the render store S=false in the modification order of S: final S=true. If
 // it reads A=false, the render thread stores S=true itself. Either way a deactivation concurrent with a lift leaves
-// the slot suspended. (The io thread's load of S may stay relaxed: it only needs eventual visibility.) The suspend
+// the slot suspended. (For this the io thread's load of S needs only eventual visibility; it is an acquire for the stop
+// request and the timeline mark stored before S, M7 Task 12c, io_core.h.) The suspend
 // of an offline block and the lift of a real-time block both run on the render thread, one after the other, so
 // they never race; the only concurrent writer of S is the deactivation.
 //

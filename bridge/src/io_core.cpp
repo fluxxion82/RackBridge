@@ -322,11 +322,8 @@ ControlRing& IoCore::controlRing(uint32_t id) noexcept {
 
 void IoCore::setSuspended(uint32_t id, bool on) noexcept {
   // seq_cst: the plug-in's lift-then-recheck against a concurrent deactivation relies on it (suspension_gate.h).
-  // The io thread's load stays relaxed: it only needs eventual visibility.
-  if (id == 0) return;
-  Slot& s = slots_[slotIndex(id)];
-  if (on) s.suspensions.fetch_add(1, std::memory_order_seq_cst);   // M3: counted first (suspensions())
-  s.suspended.store(on, std::memory_order_seq_cst);
+  // The io thread's load is an acquire (M7 Task 12c: render(), 2.).
+  setSuspendedSteps(id, on, [] {});   // M7 Task 12c: io_core.h (M3: counted first, then the flag)
 }
 
 void IoCore::invalidateCalibrationLevels(uint32_t id) noexcept {
@@ -403,6 +400,9 @@ void IoCore::freeSlot(Slot& s) {
   s.suspended.store(false, std::memory_order_relaxed);
   s.ackWanted.store(0, std::memory_order_relaxed);   // M7 Task 12a: a reused slot's instance starts with no hold
   s.ackDone.store(0, std::memory_order_relaxed);
+  s.timelineHold.store(false, std::memory_order_relaxed);   // M7 Task 12c
+  s.stopRequests.store(0, std::memory_order_relaxed);
+  s.stopsMade.store(0, std::memory_order_relaxed);
   s.state.store(0, std::memory_order_release);
 }
 
@@ -494,6 +494,8 @@ void IoCore::reclaim() {
       s.render.clear();
       s.control.clear();
       s.ackDone.store(want, std::memory_order_release);
+      // M7 Task 12c: the renderer reset above: no clock left to stop for the requests made so far.
+      s.stopsMade.store(s.stopRequests.load(std::memory_order_acquire), std::memory_order_relaxed);
       forgetRoutes(s);
       clearConfigCache(s);
       // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
@@ -738,11 +740,26 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     slot.leaseRevision.store(renderer_.leaseRevision(id), std::memory_order_relaxed);
     slot.clockRevision.store(renderer_.clockRevision(id), std::memory_order_relaxed);
     // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst
-    // store sequenced before the push), and the pop's acquire makes that store visible here, so this load, which
-    // may stay relaxed, cannot return the suspension the lift replaced and turn that Transport into a stop. Read
-    // before the drains, a stale true would hold a Transport pushed after the lift until the next Transport.
-    const bool suspended = slot.suspended.load(std::memory_order_relaxed);
-    if (suspended) {
+    // store sequenced before the push), and the pop's acquire makes that store visible here, so this load cannot
+    // return the suspension the lift replaced and turn that Transport into a stop. Read before the drains, a stale
+    // true would hold a Transport pushed after the lift until the next Transport. M7 Task 12c: an acquire: a true read
+    // from a suspension call makes that call's earlier stores (its stop request, the timeline mark) visible below.
+    const bool suspended = slot.suspended.load(std::memory_order_acquire);
+    // M7 Task 12c (the owner's decision of 2026-11-10, option (c)): a timeline hold keeps the instance's clock running
+    // from its last applied anchor: no stop, no run-line drop, no reset at the lift, no lost pulse. Its one deadline is
+    // the renderer's liveness window (0.25 s since the last Transport it applied: then the renderer stops the clock, and
+    // the recovery's first Transport starts it with a reset, as before). A suspension of any other cause owes a stop
+    // (a stop request, io_core.h) until a suspended cycle makes it; no timeline hold and no lift takes it back. Option
+    // (a) is `keepClock = false`.
+    const uint32_t stopRequests = slot.stopRequests.load(std::memory_order_acquire);
+    const bool keepClock = suspended && slot.timelineHold.load(std::memory_order_acquire) &&
+                           stopRequests == slot.stopsMade.load(std::memory_order_relaxed);
+    if (keepClock) {
+      renderer_.silenceInstance(id);
+      renderer_.dropTransports(id);   // every cycle: nothing stamped before the loss acts during the hold or after it
+      if (ackWanted != slot.ackDone.load(std::memory_order_relaxed) && slot.render.empty())
+        slot.ackDone.store(ackWanted, std::memory_order_release);
+    } else if (suspended) {
       // Every pending Transport of this instance becomes a stop (with a positive trim one can stay pending across
       // cycles), then a stop now, then the instance is silenced: its gates low, its pending SetCv/SetGate dropped,
       // its CVs held. The clock entry and its ports stay: the next Transport after reactivation runs the clock.
@@ -755,6 +772,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       stop.dueSample = cycle.outputSample;
       renderer_.applyNow(stop);
       renderer_.silenceInstance(id);
+      slot.stopsMade.store(stopRequests, std::memory_order_relaxed);   // M7 Task 12c: the requests seen so far are covered
       // M7 Task 12a: a timeline hold is acknowledged once the slot was seen suspended with everything pushed
       // before the request drained: the stop above, the silence, the routes' fade below, and no Transport stamped
       // before the loss left to act after the recovery (the render thread pushes nothing until it reads the echo).

@@ -126,15 +126,19 @@ struct BlockGap {
   }
 };
 
-// Performs the gate's action on the instance's slot as ProcessBlock does (Core: Bridge or IoCore): a suspension, and for
-// a held block the hold's sequence published after it (the io thread may echo only what follows the suspension); a
-// lift, then the re-suspension of an instance found inactive (suspension_gate.h). Returns true on a lift.
+// Performs the gate's action on the instance's slot as ProcessBlock does (Core: Bridge or IoCore): a suspension (for a
+// held block suspendTimeline(), which publishes the hold's sequence with it, so the io thread keeps the clock running
+// through a short hold, Task 12c); a lift, then the re-suspension of an instance found inactive (suspension_gate.h).
+// Returns true on a lift.
 template <class Core>
 inline bool performTimelineAction(Core& core, uint32_t id, const SuspensionGate& gate, const TimelineBlock& t) {
   switch (t.action) {
     case SuspensionGate::Action::Suspend:
-      core.setSuspended(id, true);
-      if (t.held) core.requestSuspendAck(id, t.holdSequence);
+      if (t.held) {
+        core.suspendTimeline(id, t.holdSequence);   // the request with the suspension, in one call
+      } else {
+        core.setSuspended(id, true);
+      }
       return false;
     case SuspensionGate::Action::Lift:
       core.setSuspended(id, false);

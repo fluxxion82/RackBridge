@@ -484,6 +484,13 @@ struct Plugin {
   void drop() { midiIn(MidiEvent{0, 0xb0, 7, 0}, true); }   // an event dropped while bypassed
   // Task 12b: runs after the block's epoch load, before its drain (MIDI arriving on the host's MIDI thread meanwhile).
   std::function<void()> duringDrain;
+  // Task 12c: the clock's outputs over every rendered frame: clock rises (ES-8 out 1), reset rises (out 3), and frames with
+  // the run line (out 2) low after it first rose; the clock rate the producer sends; a sample-time break of Live's device
+  // from cycle skipFrom on (the device skipped skipFrames: host time and sample time both jump, Live's rendering does not).
+  ClockRate rate{ClockRate::Quarter};
+  int clockRises{0}, resetRises{0}, runLowFrames{0};
+  bool lastClock{false}, lastReset{false}, runStarted{false};
+  int64_t skipFrom{INT64_MAX}, skipFrames{0};
   int suspends{0}, lifts{0}, waits{0};
   int64_t lastSuspend{-1}, lastLift{-1};
   uint64_t liftTransportDue{0};     // the first Transport after the newest lift: its due host time
@@ -501,12 +508,14 @@ struct Plugin {
     REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
   }
   double P() const { return double(F) * 1e9 / 48000.0; }
-  uint64_t start(int64_t k) const { return base + uint64_t(std::llround(double(k) * P())); }
+  uint64_t start(int64_t k) const {
+    return base + uint64_t(std::llround((double(k) * double(F) + double(k >= skipFrom ? skipFrames : 0)) * 1e9 / 48000.0));
+  }
   void cycle(int64_t k, std::vector<MidiEvent> events = {}, bool renderedOffline = false) {
     LiveCycle c;
     c.generation = generation;
     c.startNanos = start(k);
-    c.outputSample = 1000 + k * int64_t(F);
+    c.outputSample = 1000 + k * int64_t(F) + (k >= skipFrom ? skipFrames : 0);
     c.outputHostNanos = start(k + 2);
     c.frames = F;
     c.rate = 48000.0;
@@ -535,7 +544,7 @@ struct Plugin {
     in.active = true;
     in.ppq = double(k) * double(F) / 48000.0 * 2.0;
     in.tempo = 120.0;
-    in.rate = ClockRate::Quarter;
+    in.rate = rate;
     in.hostNanos = h;
     in.foreign = true;
     BlockOutput out = producer.process(in);
@@ -573,6 +582,15 @@ struct Plugin {
   void device(int64_t k) {
     if ((k + 1 + phase) % int64_t(512 / F) == 0) {
       const CycleInfo ci = r.run();
+      for (int f = 0; f < kFrames; ++f) {
+        const bool clk = r.at(0, f) != 0.f, rst = r.at(2, f) != 0.f, run = r.at(1, f) != 0.f;
+        if (clk && !lastClock) ++clockRises;
+        if (rst && !lastReset) ++resetRises;
+        if (run) runStarted = true;
+        else if (runStarted) ++runLowFrames;
+        lastClock = clk;
+        lastReset = rst;
+      }
       buffers.push_back(Buffer{ci.outputHostNanos, ci.outputHostNanos + kCycleNanos, r.at(1, 0) != 0.f, r.at(1, kFrames - 1) != 0.f,
                                r.at(4, kFrames - 1) != 0.f, r.at(4, 0) != 0.f});
       ioAfter.push_back(k);
@@ -620,19 +638,12 @@ TEST_CASE("timeline hold (Task 12a): a hold and its relock between two io cycles
     CHECK(p.lifts == 1);
     CHECK(p.waits == 6);                           // 66..71: relocked, waiting for the echo ...
     for (int64_t j = 65; j < 72; ++j) CHECK(p.pushes[size_t(j)] == 0);   // ... and pushing nothing
-    CHECK_FALSE(p.buffers[handled].runStart);      // the io thread stopped the clock in that buffer
-    CHECK_FALSE(p.buffers[handled].runEnd);
     p.cycle(k++);                                  // 72: the echo is in
     CHECK(p.lifts == 2);
     CHECK(p.lastLift == 72);
     REQUIRE(p.liftTransportDue != 0);
     for (; k < 72 + 8 * 8; ++k) p.cycle(k);
-    for (size_t i = handled; i < p.buffers.size(); ++i) {
-      CAPTURE(i);
-      if (p.buffers[i].end <= p.liftTransportDue) CHECK_FALSE(p.buffers[i].runEnd);   // stopped until the recovery's Transport
-      if (p.buffers[i].start >= p.liftTransportDue) CHECK(p.buffers[i].runStart);    // running from it on
-    }
-    CHECK(p.running());
+    CHECK(p.running());   // (the clock through the hold: Task 12c's cases)
     // The added silence: the lift came one Live block after the io cycle that echoed (at most one destination cycle plus
     // one Live block after the hold's request).
     CHECK(p.lastLift - 66 <= 512 / 64);
@@ -1353,4 +1364,235 @@ TEST_CASE("timeline hold (Task 12a): the same-device path never opens a hold or 
   CHECK(lifts == 1);
   CHECK(g.holdSequence() == 0);
   CHECK(r.io->suspendAck(id) == 0);
+}
+
+// ---- Task 12c: the clock through a timeline hold (the owner's decision of 2026-11-10, option (c)) ----
+
+TEST_CASE("timeline hold (Task 12c): a hold and relock between two io cycles: the clock runs on, no pulse lost, no reset") {
+  // Live 64 / destination 512, 24 PPQN: the same run with and without one genuine loss (a new Live timeline, no phase
+  // step) gives the same clock edges, the start's reset only, and the run line never low.
+  Plugin p(64), base(64);
+  p.x = base.x = 100'000;
+  p.rate = base.rate = ClockRate::Ppqn24;
+  int64_t k = 0;
+  for (; k < 65; ++k) { p.cycle(k); base.cycle(k); }
+  p.generation = 4;
+  for (; k < 72 + 8 * 64; ++k) { p.cycle(k); base.cycle(k); }   // 0.78 s at 120 BPM: about 37 pulses
+  CHECK(p.lock.losses() == 1);
+  CHECK(p.lifts == 2);
+  CHECK(p.running());
+  CHECK(p.clockRises == base.clockRises);
+  CHECK(p.clockRises > 30);
+  CHECK(p.resetRises == 1);
+  CHECK(base.resetRises == 1);
+  CHECK(p.runLowFrames == 0);
+}
+
+TEST_CASE("timeline hold (Task 12c): a real phase step at the recovery: below 1/8 beat no reset, above it the jump rule resets") {
+  // A sample-time break of Live's device: host time and sample time jump by the skipped frames while Live's rendering
+  // (and its transport) runs on, so the recovery's first Transport finds the running clock's phase off by the skip. The
+  // clock generator's jump rule: a step under kJumpBeats (1/8 beat: 3000 frames at 120 BPM, 48 kHz) is absorbed (here a
+  // backward one: the next pulse waits for the beat), a larger one resets.
+  for (int64_t skip : {int64_t(344), int64_t(2900), int64_t(8223)}) {
+    CAPTURE(skip);
+    Plugin p;   // Live 256
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.resetRises == 1);
+    p.skipFrom = k;
+    p.skipFrames = skip;
+    for (int i = 0; i < 120; ++i) p.cycle(k++);
+    CHECK(p.lock.losses() == 1);
+    CHECK(p.running());
+    CHECK(p.runLowFrames == 0);                       // the run line held through the hold
+    CHECK(p.resetRises == (skip < 3000 ? 1 : 2));     // 344 and 2900 frames: absorbed; 8223 (0.343 beat): a reset
+  }
+}
+
+TEST_CASE("timeline hold (Task 12c): the clock's one deadline is the renderer's liveness: running at it, stopped one frame after") {
+  // The last Transport the renderer applied was due at S0; the hold drops the pending ones. The renderer stops a running
+  // clock at the first frame more than 12000 frames (0.25 s at 48 kHz) past its last Transport, after that frame's own
+  // commands: a recovery Transport due at S0 + 12001 or earlier finds it running (no reset); one due at S0 + 12002 finds it
+  // stopped since S0 + 12001, a start (a reset).
+  for (int64_t offset : {int64_t(12001), int64_t(12002)}) {
+    CAPTURE(offset);
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    Command claim = clockPorts(id);
+    claim.rate = ClockRate::Ppqn24;
+    REQUIRE(r.io->controlRing(id).push(claim));
+    r.run();
+    const int64_t s0 = r.sample;
+    Command run0 = transport(id, true, s0);
+    REQUIRE(r.io->renderRing(id).push(run0));
+    r.run();
+    REQUIRE(r.at(1, 0) == 0.5f);
+    r.io->suspendTimeline(id, 1);
+    int resets = 0;
+    bool lastReset = false;
+    int64_t runLowAt = -1;
+    bool liftPushed = false;
+    while (r.sample < s0 + 30 * kFrames) {
+      if (!liftPushed && r.sample + kFrames > s0 + offset) {   // the lift, its first Transport due at s0 + offset
+        r.io->setSuspended(id, false);
+        Command rec = transport(id, true, s0 + offset);
+        rec.ppq = double(offset) / 48000.0 * 2.0;   // the beat there at 120 BPM: no phase step
+        REQUIRE(r.io->renderRing(id).push(rec));
+        liftPushed = true;
+      }
+      const int64_t first = r.sample;
+      r.run();
+      for (int f = 0; f < kFrames; ++f) {
+        const bool rst = r.at(2, f) != 0.f;
+        if (rst && !lastReset) ++resets;
+        lastReset = rst;
+        if (runLowAt < 0 && r.at(1, f) == 0.f) runLowAt = first + f;
+      }
+    }
+    if (offset == 12001) {
+      CHECK(runLowAt < 0);       // never low: the recovery found it running
+      CHECK(resets == 0);
+    } else {
+      CHECK(runLowAt == s0 + 12001);
+      CHECK(resets == 1);        // the recovery is a start
+    }
+  }
+}
+
+TEST_CASE("timeline hold (Task 12c): every pair of suspension causes between two destination callbacks: only two timeline holds keep the clock") {
+  // Causes: an offline render's block (setSuspended), a deactivation (setSuspended), the watchdog's stall (setSuspended),
+  // a timeline hold (suspendTimeline). Any cause other than a timeline hold owes a stop that a later timeline hold does not
+  // take back (the freeze's six offline blocks then a held block; a deactivation then a held callback while inactive).
+  enum class Cause { Offline, Deactivate, Watchdog, Timeline };
+  const Cause all[] = {Cause::Offline, Cause::Deactivate, Cause::Watchdog, Cause::Timeline};
+  for (Cause first : all) {
+    for (Cause second : all) {
+      CAPTURE(int(first));
+      CAPTURE(int(second));
+      Rig r;
+      const uint32_t id = r.io->allocate();
+      REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+      r.run();
+      REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+      r.run();
+      REQUIRE(r.at(1, 0) == 0.5f);
+      uint32_t seq = 0;
+      for (Cause c : {first, second}) {
+        if (c == Cause::Timeline) r.io->suspendTimeline(id, ++seq);
+        else r.io->setSuspended(id, true);
+      }
+      r.run();
+      const bool keeps = first == Cause::Timeline && second == Cause::Timeline;
+      CHECK((r.at(1, kFrames - 1) == 0.5f) == keeps);
+      r.run();   // and it stays so
+      CHECK((r.at(1, kFrames - 1) == 0.5f) == keeps);
+    }
+  }
+}
+
+TEST_CASE("timeline hold (Task 12c): overlapping suspension calls: no lift and no timeline hold takes back another suspension's stop") {
+  // Forced interleavings (the calls' step hooks, io_core.h): one thread's call runs between another call's counts and its
+  // flag stores. Main's watchdog suspension with the render thread's older lift inside it, then a timeline hold (Codex's
+  // case); the timeline mark with main's suspension inside it, and the reverse; an io cycle inside either call. Each owes
+  // one stop, made at the first suspended io cycle; after the lift and the restart a later timeline hold keeps the clock (no
+  // request left uncovered).
+  enum class Case { LiftInsideWatchdog, WatchdogInsideTimeline, TimelineInsideWatchdog, IoInsideWatchdog, IoInsideTimeline,
+                    UnseenWatchdog };
+  for (Case c : {Case::LiftInsideWatchdog, Case::WatchdogInsideTimeline, Case::TimelineInsideWatchdog, Case::IoInsideWatchdog,
+                 Case::IoInsideTimeline, Case::UnseenWatchdog}) {
+    CAPTURE(int(c));
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+    r.run();
+    REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    bool stops = true;
+    switch (c) {
+      case Case::LiftInsideWatchdog:   // the stop request, the older lift, the flag; then the render thread's next hold
+        r.io->setSuspendedSteps(id, true, [&] { r.io->setSuspended(id, false); });
+        r.io->suspendTimeline(id, 1);
+        break;
+      case Case::WatchdogInsideTimeline:
+        r.io->suspendTimelineSteps(id, 1, [&] { r.io->setSuspended(id, true); });
+        break;
+      case Case::TimelineInsideWatchdog:
+        r.io->setSuspendedSteps(id, true, [&] { r.io->suspendTimeline(id, 1); });
+        break;
+      case Case::IoInsideWatchdog:     // the io cycle sees the request but no suspension: the stop waits for one
+        r.io->setSuspendedSteps(id, true, [&] {
+          r.run();
+          CHECK(r.at(1, kFrames - 1) == 0.5f);
+        });
+        break;
+      case Case::IoInsideTimeline:     // the io cycle sees the hold's count but no suspension; a timeline hold alone keeps it
+        r.io->suspendTimelineSteps(id, 1, [&] { r.run(); });
+        stops = false;
+        break;
+      case Case::UnseenWatchdog:       // a watchdog suspension and its lift between two io cycles: the stop is still owed, so
+        r.io->setSuspended(id, true);  // the next suspended cycle makes it (conservative: the clock stops as under option (a))
+        r.io->setSuspended(id, false);
+        r.io->suspendTimeline(id, 1);
+        break;
+    }
+    r.run();
+    CHECK((r.at(1, kFrames - 1) == 0.5f) == !stops);
+    r.run();
+    CHECK((r.at(1, kFrames - 1) == 0.5f) == !stops);
+    r.io->setSuspended(id, false);   // the lift, then the recovery's Transport
+    REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample)));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    r.io->suspendTimeline(id, 2);    // a later timeline hold: nothing owed, the clock runs on
+    for (int i = 0; i < 3; ++i) {
+      r.run();
+      CHECK(r.at(1, kFrames - 1) == 0.5f);
+    }
+  }
+}
+
+TEST_CASE("timeline hold (Task 12c): a pre-loss Transport never acts during a hold, whatever the request's state") {
+  // A Live stop pushed before the loss and due two cycles later, then a timeline hold whose request equals the echo
+  // already given (nothing new to echo): the io thread still drops the instance's pending Transports every hold cycle.
+  Rig r(1024);   // + 1024 trim: a Transport stays pending two cycles
+  const uint32_t id = r.io->allocate();
+  REQUIRE(r.io->controlRing(id).push(clockPorts(id)));
+  r.run();
+  REQUIRE(r.io->renderRing(id).push(transport(id, true, r.sample - 1024)));
+  r.run();
+  REQUIRE(r.at(1, 0) == 0.5f);
+  r.io->suspendTimeline(id, 1);   // a first hold, echoed
+  r.run();
+  REQUIRE(r.io->suspendAck(id) == 1);
+  r.io->setSuspended(id, false);
+  REQUIRE(r.io->renderRing(id).push(transport(id, false, r.sample)));   // Live's stop, due in two cycles
+  r.io->suspendTimeline(id, 1);   // the same sequence: no new echo to give
+  for (int i = 0; i < 4; ++i) {
+    r.run();
+    CHECK(r.at(1, kFrames - 1) == 0.5f);   // the stop never applies
+  }
+}
+
+TEST_CASE("timeline hold (Task 12c): Live's freeze and a hold longer than the liveness window stop the clock as before") {
+  Plugin p;
+  p.rate = ClockRate::Ppqn24;
+  int64_t k = 0;
+  for (; k < 30; ++k) p.cycle(k);
+  REQUIRE(p.resetRises == 1);
+  for (int i = 0; i < 6; ++i) p.cycle(k++, {}, true);   // the freeze's offline render
+  for (int i = 0; i < 80; ++i) p.cycle(k++);
+  CHECK(p.runLowFrames > 0);
+  CHECK(p.resetRises == 2);
+  const int low = p.runLowFrames;
+  const uint32_t live = p.generation;
+  p.generation = 0;   // the tap stopped publishing: held 0.4 s, past the liveness window
+  for (int i = 0; i < 75; ++i) p.cycle(k++);
+  CHECK_FALSE(p.running());
+  CHECK(p.runLowFrames > low);
+  p.generation = live + 1;
+  for (int i = 0; i < 30; ++i) p.cycle(k++);
+  CHECK(p.running());
+  CHECK(p.resetRises == 3);
 }

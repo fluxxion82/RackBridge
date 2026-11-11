@@ -294,6 +294,39 @@ public:
   // instance's pending Transports: every command the instance pushed before its hold is then drained and gone, and the
   // render thread pushes nothing until it lifts. reclaim() (main, the consumer while stopped: rings cleared, renderer
   // reset) echoes it too, so a stop releases a wait; freeSlot() zeroes both. Id 0 is inert and reads 0.
+  // M7 Task 12c: setSuspended(id, true) for a block held for Live's timeline (the plug-in's render thread), with the hold's
+  // request (requestSuspendAck's store) published first: the slot is marked a timeline hold, so the io thread keeps its
+  // clock running until the renderer's liveness window (0.25 s since its last applied Transport) runs out (render(), 2.;
+  // the owner's decision). setSuspended(id, true) (every other suspension: an offline render, a deactivation, the
+  // watchdog) counts a stop request first and clears the mark; the io thread stops the clock in a suspended cycle while a
+  // request is not yet covered by a stop it made, so no timeline hold and no lift, overlapping or later, takes one back.
+  // A lift (setSuspended(id, false)) touches neither the requests nor the mark. Each call's flag store comes last and
+  // the io thread loads the flag with acquire before the request count and the mark (render(), 2.).
+  void suspendTimeline(uint32_t id, uint32_t seq) noexcept { suspendTimelineSteps(id, seq, [] {}); }
+  // The two suspension calls with a step between their counts and their flag stores: tests run another thread's call
+  // there (forced interleavings); setSuspended() and suspendTimeline() pass nothing.
+  template <class Between>
+  void setSuspendedSteps(uint32_t id, bool on, Between&& between) noexcept {
+    if (id == 0) return;
+    Slot& s = slots_[slotIndex(id)];
+    if (on) {
+      s.suspensions.fetch_add(1, std::memory_order_seq_cst);    // M3: counted first (suspensions())
+      s.stopRequests.fetch_add(1, std::memory_order_seq_cst);   // M7 Task 12c: a stop owed until the io thread makes one
+    }
+    between();
+    if (on) s.timelineHold.store(false, std::memory_order_seq_cst);
+    s.suspended.store(on, std::memory_order_seq_cst);
+  }
+  template <class Between>
+  void suspendTimelineSteps(uint32_t id, uint32_t seq, Between&& between) noexcept {
+    if (id == 0) return;
+    Slot& s = slots_[slotIndex(id)];
+    s.ackWanted.store(seq, std::memory_order_release);   // the hold's request (Task 12a), published with the suspension
+    s.suspensions.fetch_add(1, std::memory_order_seq_cst);
+    between();
+    s.timelineHold.store(true, std::memory_order_seq_cst);
+    s.suspended.store(true, std::memory_order_seq_cst);
+  }
   void requestSuspendAck(uint32_t id, uint32_t seq) noexcept {
     if (id != 0) slots_[slotIndex(id)].ackWanted.store(seq, std::memory_order_release);
   }
@@ -485,6 +518,11 @@ private:
     // M7 Task 12a: the timeline hold sequence the render thread waits on (ackWanted, its store) and the io
     // thread's echo of it (ackDone; reclaim() and freeSlot() write it while no consumer runs).
     std::atomic<uint32_t> ackWanted{0}, ackDone{0};
+    // M7 Task 12c: the newest suspension is a timeline hold (suspendTimeline sets it, setSuspended(id, true) clears it, a
+    // lift leaves it); setSuspended(id, true)'s count (each owes the io thread a clock stop); the io thread's own: the
+    // count its last stop covered (reclaim() and freeSlot() write it while no consumer runs).
+    std::atomic<bool> timelineHold{false};
+    std::atomic<uint32_t> stopRequests{0}, stopsMade{0};
     RenderRing render;
     ControlRing control;
     // The latest ClockConfig drained from `render` (see the header comment). Consumer-owned, like the rings' tails.
@@ -581,6 +619,7 @@ private:
   std::atomic<uint32_t> holdBase_{0};
   uint32_t holdSeen_{0};
   uint64_t holdRendered_{0}, holdDeadline_{0};
+
   static constexpr size_t kHoldQueue = 16;
   struct HoldPending { uint32_t seq; uint64_t deadline; };
   std::array<HoldPending, kHoldQueue> holdQueue_{};

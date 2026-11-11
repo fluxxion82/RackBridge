@@ -371,7 +371,7 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
     if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("id", "")}});
   }
   const json timeline = snap.value("timeline", json::object());
-  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
+  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"instanceId", snap.value("instanceId", json())}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
               {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
               {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
               // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report

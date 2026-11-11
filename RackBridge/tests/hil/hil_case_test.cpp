@@ -500,6 +500,7 @@ TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the
   const json ev = snapshotEvent(foreignSnapshot(), 1234);
   CHECK(ev["ev"] == "snapshot");
   CHECK(ev["t_ns"] == 1234);
+  CHECK(ev["instanceId"] == 7);   // Task 15a fixes 2: the identity rides with every snapshot
   const json& b = ev["bridge"];
   CHECK(b["foreign"] == true);
   CHECK(b["commonDelayMs"] == 16.833);

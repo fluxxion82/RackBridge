@@ -89,7 +89,7 @@ bool micAsking(const nlohmann::json& snap);
 // The snapshot's inputs.notice: the microphone permission was refused ("" when none).
 std::string micRefused(const nlohmann::json& snap);
 
-// rb_hil's snapshot event: the bridge fields the orchestrator reads (M7 Task 15a: also foreign, commonDelayMs, deltaMs,
+// rb_hil's snapshot event: the instance's id (Task 15a fixes 2: the evaluator refuses snapshots of two instances), the bridge fields the orchestrator reads (M7 Task 15a: also foreign, commonDelayMs, deltaMs,
 // liveBlocksHeld and the cut counters cuts and cutFenced), the ports this instance holds, the inputs (M4) and the
 // snapshot's "timeline" (Task 15a: {} when absent).
 nlohmann::json snapshotEvent(const nlohmann::json& snap, uint64_t tNs);

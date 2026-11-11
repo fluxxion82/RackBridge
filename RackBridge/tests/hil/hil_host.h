@@ -12,6 +12,7 @@
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "rackbridge/studio.h"
+#include <csignal>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -302,7 +303,8 @@ inline std::string setBufferFrames(AudioDeviceID dev, uint32_t frames) {
 
 // M7 Task 15a: a device's nominal rate (a device-wide setting; Live must be closed, as for every hardware run), waited for
 // up to 3 s (the HAL applies it asynchronously). "" or the error.
-inline std::string setNominalRate(AudioDeviceID dev, double rate) {
+// `stop` (optional): a signal flag that ends the wait early ("interrupted"; the restore path runs without one).
+inline std::string setNominalRate(AudioDeviceID dev, double rate, const volatile sig_atomic_t* stop = nullptr) {
   Float64 now = 0;
   if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == rate) return {};
   const Float64 want = rate;
@@ -310,6 +312,7 @@ inline std::string setNominalRate(AudioDeviceID dev, double rate) {
     return "cannot set '" + deviceName(dev) + "' to " + std::to_string(int(rate)) + " Hz (status " + std::to_string(st) + ")";
   for (int i = 0; i < 300; ++i) {
     if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == rate) return {};
+    if (stop && *stop) return "interrupted while '" + deviceName(dev) + "' changed to " + std::to_string(int(rate)) + " Hz";
     usleep(10000);
   }
   return "'" + deviceName(dev) + "' did not change to " + std::to_string(int(rate)) + " Hz";

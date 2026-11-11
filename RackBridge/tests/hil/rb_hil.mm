@@ -1283,7 +1283,8 @@ int applyDeviceSettings(const Options& o) {
     if (live != engine) devs.push_back(live);   // one device: set once
     for (AudioDeviceID d : devs) {
       if (!remember(d, true, false)) return fail(kSetupFailed, "cannot read the rate of '" + deviceName(d) + "'");
-      if (const std::string e = setNominalRate(d, o.deviceRate); !e.empty()) return fail(kSetupFailed, e);
+      if (const std::string e = setNominalRate(d, o.deviceRate, &gSignal); !e.empty()) return fail(kSetupFailed, e);
+      if (gSignal) return fail(kCheckFailed, "interrupted during the device settings");
     }
     ev["rate"] = o.deviceRate;
   }
@@ -1324,14 +1325,17 @@ int run(const Options& o) {
     CHECK_RUN(objectList(kAudioObjectUnknown, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, none) != noErr && none.empty());
     CHECK_RUN(disableInputStreams(kAudioObjectUnknown, nullptr) != noErr);
   }
-  if (o.mode == Options::Hardware && (o.engineBuffer || o.liveBuffer || o.deviceRate > 0)) {
-    if (int e = applyDeviceSettings(o); e >= 0) return e;
-  }
-  // The plug-in reads RACKBRIDGE_LOG at construction; rb_hil reads its state back from the snapshot log.
-  ::setenv("RACKBRIDGE_LOG", "1", 1);
+  // Task 15a fixes 2 (Codex 10): the handlers before any device setting changes, so an interrupted setup returns through
+  // main()'s restoration instead of ending the process.
   ::signal(SIGINT, onSignal);
   ::signal(SIGTERM, onSignal);
   ::signal(SIGPIPE, SIG_IGN);
+  if (o.mode == Options::Hardware && (o.engineBuffer || o.liveBuffer || o.deviceRate > 0)) {
+    if (int e = applyDeviceSettings(o); e >= 0) return e;
+    if (gSignal) return fail(kCheckFailed, "interrupted during the device settings");
+  }
+  // The plug-in reads RACKBRIDGE_LOG at construction; rb_hil reads its state back from the snapshot log.
+  ::setenv("RACKBRIDGE_LOG", "1", 1);
 
   const std::string label = "hil-" + std::to_string(::getpid());
   Plugin p;

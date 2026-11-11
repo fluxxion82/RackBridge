@@ -31,6 +31,10 @@ inline constexpr uint32_t kCaptureChannels = 32;               // device input c
 inline constexpr uint32_t kCaptureFrames = 1u << 15;           // 32768 frames (4 MiB a device): 683 ms at 48 kHz
 inline constexpr uint32_t kMaxCaptureCycle = 4096;             // a larger device buffer is refused (the hub)
 inline constexpr uint32_t kMaxReadBlock = kMaxCaptureCycle;    // a reader's block; the plug-in refuses larger host blocks
+// 19a-R3: how long a reader holds the last value while its stream delivers nothing (an underrun, then priming, or a
+// device whose proc stopped being called): 250 ms of the stream's rate, at least 2 x target (a normal re-prime after an
+// underrun takes up to one target). Past it the reader plays silence (Stalled) until the stream delivers again.
+inline constexpr double kHoldBoundSeconds = 0.25;
 
 enum class RingState : uint8_t { Closed, Running, Lost };
 
@@ -166,6 +170,7 @@ struct DriftCounters {
   std::atomic<uint32_t> laps{0};        // the writer overwrote frames the reader was copying: held, rejoined
   std::atomic<uint32_t> joins{0};       // (re)started at the target: a new source, ring or stream, after refused blocks
   std::atomic<uint32_t> reopened{0};    // a reopen raced a block: the block was silence, the reader re-primed
+  std::atomic<uint32_t> stalls{0};      // the stream delivered nothing past the hold bound: silence until it delivers
 };
 
 // The stream a read used, all of one generation (the read validated it after its last copy): what the caller admits
@@ -187,6 +192,7 @@ public:
     Underrun,  // the stream ran dry inside this block: the last value held for the missing frames
     Resync,    // an overrun (jumped to the target, then played) or a lap (held; the next block rejoins)
     Discarded, // a reopen raced this block, or a channel the ring does not keep: silence
+    Stalled,   // nothing new past the hold bound (kHoldBoundSeconds): silence, still waiting for the stream
   };
 
   // Render. `n` (1..kMaxReadBlock) frames of `channel` (0-based) into `out`, the whole host block. `hostBlock` is the
@@ -215,6 +221,7 @@ public:
     view.rate = rate;
     view.channels = channels;
     view.state = state;
+    stallBound_ = std::max(uint64_t(std::max(rate, 0.0) * kHoldBoundSeconds), 2 * uint64_t(p.target));
     if (channel >= channels) return silence(out, n);
     if (!joined_) {
       if (w - start < p.target) return hold(out, n, Result::Priming);   // a new stream: not enough yet
@@ -240,10 +247,15 @@ public:
       const Copy c = copy(ring, gen, channel, pos_, have, out);
       if (c != Copy::Good) return c == Copy::Lapped ? lapped(out, n) : discard(out, n);
       pos_ += have;
-      if (have > 0) remember(float(out[have - 1]));
-      std::fill(out + have, out + n, T(last_));
+      if (have > 0) {
+        remember(float(out[have - 1]));
+        held_ = 0;
+      }
       counters.underruns.fetch_add(1, std::memory_order_relaxed);
       priming_ = true;
+      if (held_ + (n - have) > stallBound_) return stalled(out, n);
+      held_ += n - have;
+      std::fill(out + have, out + n, T(last_));
       return Result::Underrun;
     }
     smoothed_ += p.alpha * (double(avail) - smoothed_);
@@ -264,6 +276,8 @@ public:
     if (repeat) { smoothed_ += 1.0; counters.repeats.fetch_add(1, std::memory_order_relaxed); }
     pos_ += take;
     remember(float(out[n - 1]));
+    held_ = 0;
+    stalled_ = false;
     return result;
   }
 
@@ -295,18 +309,38 @@ public:
 private:
   enum class Copy : uint8_t { Good, Lapped, Reopened };
   void remember(float v) noexcept RB_NONBLOCKING { last_ = v; haveLast_ = true; }
-  void forget() noexcept RB_NONBLOCKING { last_ = 0.f; haveLast_ = false; }
+  void forget() noexcept RB_NONBLOCKING {   // a new stream or ring: nothing of the old one, its stall included
+    last_ = 0.f;
+    haveLast_ = false;
+    held_ = 0;
+    stalled_ = false;
+  }
   void join(uint64_t w, uint32_t target) noexcept RB_NONBLOCKING {
+    if (stalled_ && w < pos_ + target) {   // a rejoin while this stream has delivered nothing new: never step back
+      joined_ = true;                      // onto frames already played; prime from here
+      priming_ = true;
+      return;
+    }
     pos_ = w - target;
     smoothed_ = double(target);
     priming_ = false;
     joined_ = true;
     counters.joins.fetch_add(1, std::memory_order_relaxed);
   }
+  // The last value for `n` more frames, unless that holds it past the bound: then silence (Stalled), counted once.
   template <class T>
   Result hold(T* out, uint32_t n, Result r) noexcept RB_NONBLOCKING {
+    if (held_ + n > stallBound_) return stalled(out, n);
+    held_ += n;
     holdLast(out, n);
     return r;
+  }
+  template <class T>
+  Result stalled(T* out, uint32_t n) noexcept RB_NONBLOCKING {
+    if (!stalled_) counters.stalls.fetch_add(1, std::memory_order_relaxed);
+    stalled_ = true;
+    std::fill(out, out + n, T(0));
+    return Result::Stalled;
   }
   template <class T>
   Result silence(T* out, uint32_t n) noexcept RB_NONBLOCKING {
@@ -335,7 +369,9 @@ private:
     return hold(out, n, Result::Resync);   // what was copied may be torn: this block holds
   }
 
-  bool joined_{false}, priming_{false}, haveLast_{false};
+  bool joined_{false}, priming_{false}, haveLast_{false}, stalled_{false};
+  uint64_t held_{0};         // frames held (the last value repeated) since the last frame played
+  uint64_t stallBound_{0};   // the hold bound in frames, for the stream of the current read
   uint64_t incarnation_{0};   // the ring this reader follows (CaptureRing::incarnation(), never an address)
   uint32_t generation_{0};
   uint64_t pos_{0};

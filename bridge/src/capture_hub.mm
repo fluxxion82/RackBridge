@@ -65,6 +65,7 @@ const AudioObjectPropertyAddress kBuffer{kAudioDevicePropertyBufferFrameSize, kA
 const AudioObjectPropertyAddress kConfig{kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kStreams{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kFormat{kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+const AudioObjectPropertyAddress kHog{kAudioDevicePropertyHogMode, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 
 class CoreAudioCaptureHal final : public CaptureHal {
 public:
@@ -159,7 +160,7 @@ public:
     };
     bool ok = add(device, kAlive, CaptureEvent::Alive) && add(device, kRate, CaptureEvent::Rate) &&
               add(device, kBuffer, CaptureEvent::Buffer) && add(device, kConfig, CaptureEvent::Streams) &&
-              add(device, kStreams, CaptureEvent::Streams);
+              add(device, kStreams, CaptureEvent::Streams) && add(device, kHog, CaptureEvent::Hog);
     for (const AudioObjectID st : f.streamIds) ok = ok && add(st, kFormat, CaptureEvent::Format);   // the opened streams
     if (!ok) {
       unsubscribe(s);
@@ -268,6 +269,11 @@ struct CaptureHub::Device {
   void* subscription{nullptr};
   std::shared_ptr<ListenerGuard> guard;       // this open's; the sink holds a copy
   std::chrono::steady_clock::time_point lastAttempt{};
+  // service()'s watchdog (under lifecycle_): the ring's write position it last saw, since when, and whether this open
+  // has written at all (before the first write the bound is kCaptureStartGrace).
+  uint64_t watchWritten{0};
+  std::chrono::steady_clock::time_point watchSince{};
+  bool delivered{false};
   mutable std::mutex statusMutex;             // status (sinks write Lost, the buffer and the latency)
   CaptureDeviceStatus status;
   void setStatus(CaptureDeviceState s, std::string error) {
@@ -347,6 +353,23 @@ void CaptureHub::service(std::chrono::steady_clock::time_point now) {
           d->lastAttempt = now;
         }
   }
+  // The watchdog (19a-R3): a proc that stopped being called (another process's hog mode before its notification, a USB
+  // stream that stops without a property change, HAL I/O stopped) leaves the ring Running and unmoved. Judged by the
+  // write position between ticks, so a main thread that stalls never makes a delivering device look stopped.
+  for (auto& [uid, d] : devices_) {
+    if (d->refs == 0 || d->state() != CaptureDeviceState::Running) continue;
+    const uint64_t w = d->ring->written();
+    if (w != d->watchWritten) {
+      d->watchWritten = w;
+      d->watchSince = now;
+      d->delivered = true;
+    } else if (now - d->watchSince > (d->delivered ? std::chrono::steady_clock::duration(kCaptureStall)
+                                                   : std::chrono::steady_clock::duration(kCaptureStartGrace))) {
+      d->ring->setLost();   // render plays 0 V from its next block
+      d->setStatus(CaptureDeviceState::Lost, "no input from '" + d->name + "'");
+      d->lastAttempt = now;   // reopened after kCaptureRetry
+    }
+  }
   for (auto& [uid, d] : devices_) {
     if (d->refs == 0 || now - d->lastAttempt < kCaptureRetry) continue;
     const CaptureDeviceState s = d->state();
@@ -375,6 +398,7 @@ void CaptureHub::checkLocked(Device& d, const CaptureDeviceFacts& f) {
   else if (f.rate != d.openRate) why = "the sample rate of '" + d.name + "' changed";
   else if (f.streamChannels != d.openStreams || f.streamIds != d.openStreamIds) why = "the inputs of '" + d.name + "' changed";
   else if (!f.float32) why = "the input format of '" + d.name + "' changed (float32 only)";
+  else if (f.hogPid != -1 && f.hogPid != getpid()) why = "'" + d.name + "' is hogged by pid " + std::to_string(f.hogPid);
   else if (f.bufferFrames == 0 || f.bufferFrames > kMaxCaptureCycle)
     why = "the buffer of '" + d.name + "' is " + std::to_string(f.bufferFrames) + " frames (direct capture takes 1 to " +
           std::to_string(kMaxCaptureCycle) + ")";
@@ -460,6 +484,9 @@ void CaptureHub::openLocked(Device& d, std::chrono::steady_clock::time_point now
   }
   const std::string startError = hal_->start(d.device, d.proc);
   if (!startError.empty()) return fail(CaptureDeviceState::Refused, startError);
+  d.watchWritten = d.ring->written();   // the watchdog starts from here, in its start grace
+  d.watchSince = now;
+  d.delivered = false;
 }
 
 void CaptureHub::closeLocked(Device& d) {

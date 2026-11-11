@@ -770,6 +770,10 @@ TEST_CASE("M7: direct capture: why a direct port plays 0 V, in order, and the ed
         "0 V: Live's buffer is 8192 frames; direct capture takes up to 4096");
   CHECK(directReasonText(DirectReason::Offline, in1, "", 12, 48000.0, 48000.0) ==
         "0 V in a bounce: ES-8 in 1 is captured directly (real time only)");
+  // 19a-R3: render's hold bound passed (the editor shows it from render's bit until the hub's watchdog says Lost).
+  CHECK(directReasonText(DirectReason::Stalled, in1, "", 12, 48000.0, 48000.0) == "0 V: no input from ES-8");
+  CHECK(directReasonText(DirectReason::Lost, in1, "no input from 'ES-8'", 12, 48000.0, 48000.0) ==
+        "0 V: no input from 'ES-8' (retrying)");
 
   // Latency: input latency + the target fill. ES-8 at 48 kHz, 256-frame blocks and buffers: 6.4 ms + 608 frames.
   const uint32_t target = rackbridge::bridge::driftParams(256, 256).target;
@@ -1175,6 +1179,72 @@ TEST_CASE("M7: direct capture: an underrun holds the last value, primes to the t
   CHECK(out[0] == held + 1.f);   // no frame skipped, none replayed
   CHECK(reader.counters.joins.load() == 1);
   CHECK(reader.counters.overruns.load() == 0);
+}
+
+TEST_CASE("M7: direct capture: a device that stops delivering holds at most 250 ms, then plays literal 0 V; it resumes cleanly")
+{
+  // 19a-R3: the proc stops being called (hog mode taken, a USB stream that stops, HAL I/O stopped) while the ring stays
+  // Running. The last value holds for an underrun's usual length only: past the hold bound (250 ms of the stream's rate,
+  // at least 2 x target) every output is literal 0 (never the trim's offset), with kDirectStalled; when the device
+  // delivers again the reader primes to the target and plays the frame after the last one it played.
+  CaptureRing ring;
+  ring.open(4, 48000.0, 128);
+  DriftDevice dev{ring, 128, 0.0};
+  CaptureReader reader;
+  std::vector<double> scratch(rackbridge::bridge::kMaxReadBlock);
+  std::array<double, 256> l{}, r{};
+  double* outs[2] = {l.data(), r.data()};
+  BlockFacts f;
+  double last = 0.0;
+  const double gain = 10.0, offset = 0.5;   // out = frame value + 0.05: a literal 0 is never a trimmed sample
+  uint64_t blocks = 0;
+  const auto block = [&] {
+    dev.runTo(double(++blocks) * 256);
+    l.fill(9.0);
+    r.fill(9.0);
+    return directBlock(reader, &ring, 0, gain, offset, 48000.0, 256, false, scratch.data(), outs, 2, 256, f, last);
+  };
+  for (int k = 0; k < 10 && block() == kDirectPriming; ++k) {   // a new stream: 0 V until it holds the target
+  }
+  for (int k = 0; k < 100; ++k)
+    REQUIRE(block() == 0);
+  double played = l[255];   // the last frame played (the value an underrun holds)
+  dev.stalled = true;
+  const uint64_t bound = std::max<uint64_t>(48000 / 4, 2 * driftParams(256, 128).target);   // 12000 frames
+  uint64_t heldFrames = 0;   // frames showing `played` since it was played (itself included)
+  uint32_t bits = 0;
+  while ((bits = block()) == 0) {   // what there was, then the last value held (an underrun, then priming)
+    if (l[255] != played) {
+      played = l[255];
+      heldFrames = 0;
+    }
+    heldFrames += uint64_t(std::count(l.begin(), l.end(), played));
+    REQUIRE(heldFrames <= bound + 1);
+  }
+  CHECK(bits == kDirectStalled);
+  CHECK(heldFrames + 256 > bound);   // it held for the bound, not less
+  CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
+  CHECK(std::all_of(r.begin(), r.end(), [](double v) { return v == 0.0; }));
+  CHECK(last == 0.0);
+  CHECK(reader.counters.stalls.load() == 1);
+  // Two more seconds of nothing: still literal 0 V, one stall counted.
+  for (int k = 0; k < 375; ++k) {
+    CHECK(block() == kDirectStalled);
+    CHECK(l[0] == 0.0);
+  }
+  CHECK(reader.counters.stalls.load() == 1);
+  // The device delivers again: 0 V while the fill climbs back to the target, then the frame after the last played one.
+  dev.stalled = false;
+  int k = 0;
+  while ((bits = block()) == kDirectStalled && k++ < 50) {
+    CHECK(l[0] == 0.0);
+  }
+  REQUIRE(bits == 0);
+  CHECK(l[0] == doctest::Approx(played + 1.0));   // the next frame's value (+1, through the trim): none skipped or replayed
+  CHECK(reader.counters.joins.load() == 1);       // the same stream, never rejoined at a stale position
+  CHECK(reader.counters.overruns.load() == 0);
+  for (int j = 0; j < 50; ++j)
+    CHECK(block() == 0);
 }
 
 TEST_CASE("M7: direct capture: a reader that stalls is overrun and resyncs; one the writer laps mid-copy too")

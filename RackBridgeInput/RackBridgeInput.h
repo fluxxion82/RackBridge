@@ -115,7 +115,7 @@ private:
   bool mNoDevice{false};
   std::string mConfigPath;
   long long mConfigStamp{-1};                      // the file's modification time last read (ns); -1: never read
-  std::chrono::steady_clock::time_point mLastConfigPoll{}, mWarnUntil{}, mPeakUntil{}, mOfflineUntil{};
+  std::chrono::steady_clock::time_point mLastConfigPoll{}, mWarnUntil{}, mPeakUntil{}, mOfflineUntil{}, mStalledUntil{};
   double mPeakShown{0.0};
   std::string mWarning;
   uint64_t mShownVersion{~uint64_t(0)};            // the selection the editor shows

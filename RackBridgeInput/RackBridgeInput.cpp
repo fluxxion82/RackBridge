@@ -501,12 +501,15 @@ void RackBridgeInput::OnIdle()
   }
   else if (now >= mWarnUntil)
     mWarning.clear();
-  if (const uint32_t direct = mDirectBits.exchange(0, std::memory_order_relaxed); direct & rackbridge::input::kDirectOffline)
+  const uint32_t direct = mDirectBits.exchange(0, std::memory_order_relaxed);
+  if (direct & rackbridge::input::kDirectOffline)
   {
     mWarning = "A bounce renders 0 V here: direct capture is real time only";
     mWarnUntil = now + kHold;
     mOfflineUntil = now + kOfflineShown;
   }
+  if (direct & rackbridge::input::kDirectStalled)   // 19a-R3: render's hold bound passed; the hub's watchdog follows
+    mStalledUntil = now + kOfflineShown;
 #if IPLUG_EDITOR
   if (IGraphics* g = GetUI())
   {
@@ -550,8 +553,10 @@ void RackBridgeInput::OnIdle()
     if (source.known && (source.source != rackbridge::input::InputSource::Host || source.acCoupled))
     {
       const int hostBlock = std::max(GetBlockSize(), mLastFrames.load(std::memory_order_relaxed));
-      const rackbridge::input::DirectReason r = rackbridge::input::directReason(source, st.state, st.channels, st.rate,
-                                                                                GetSampleRate(), hostBlock, now < mOfflineUntil);
+      rackbridge::input::DirectReason r = rackbridge::input::directReason(source, st.state, st.channels, st.rate, GetSampleRate(),
+                                                                          hostBlock, now < mOfflineUntil);
+      if (r == rackbridge::input::DirectReason::None && now < mStalledUntil)
+        r = rackbridge::input::DirectReason::Stalled;
       if (r != rackbridge::input::DirectReason::None)
         directLine = rackbridge::input::directReasonText(r, source, st.error, st.channels, st.rate, GetSampleRate(), hostBlock);
       else

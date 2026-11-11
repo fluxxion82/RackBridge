@@ -745,7 +745,9 @@ inline Publication directPublication(const StudioConfig& cfg, const StudioTable&
 enum class DirectReason : uint8_t
 {
   None, Unresolved, NotMapped, PastCapture, Opening, Disabled, Denied, Missing, Lost, Refused, PastDevice, RateDiffers,
-  BlockTooLarge, Offline, AcCoupled
+  BlockTooLarge, Offline, AcCoupled,
+  Stalled   // 19a-R3: render's hold bound passed (kDirectStalled; the editor shows it from render's bit, which directReason
+            // does not see) until the hub's watchdog turns the device Lost
 };
 
 inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceState device, uint32_t deviceChannels,
@@ -812,6 +814,7 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
              std::to_string(bridge::kMaxReadBlock);
     case DirectReason::Offline: return "0 V in a bounce: " + c.label + " is captured directly (real time only)";
     case DirectReason::AcCoupled: return "0 V: " + c.label + ": " + kAcCoupledReason;
+    case DirectReason::Stalled: return "0 V: no input from " + c.deviceName;
   }
   return {};
 }
@@ -821,13 +824,14 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
 // against the host's, the channel against the device's inputs, its state), so a reopen between any two steps cannot
 // slip another stream past the check. Refused — offline, no ring, a host block (announced or actual) past kMaxReadBlock,
 // a reopen that raced the read, not Running, another rate, a channel past the device's inputs, a hold with no sample of
-// this stream played yet — every output is literally 0.0 (never the
-// trim's offset), the reader rejoins and a reason bit is returned; else the samples go through the port's trim as for
+// this stream played yet, a stream that delivered nothing past the hold bound (19a-R3) — every output is literally 0.0
+// (never the trim's offset), the reader rejoins (but for a stall: it keeps its place and plays the frame after the last
+// one it played once the stream delivers again) and a reason bit is returned; else the samples go through the port's trim as for
 // host audio (`facts` accumulates). `lastOut` is the last value this instance emitted (0 after a refusal): a torn
 // selection read falls back to it (tornBlock). `scratch` holds kMaxReadBlock doubles (the instance's). No lock, no
 // allocation, no HAL call.
 inline constexpr uint32_t kDirectOffline = 1, kDirectNotRunning = 2, kDirectRate = 4, kDirectTorn = 8, kDirectNoChannel = 16,
-                          kDirectReopened = 32, kDirectBlockTooLarge = 64, kDirectPriming = 128;
+                          kDirectReopened = 32, kDirectBlockTooLarge = 64, kDirectPriming = 128, kDirectStalled = 256;
 
 inline void zeroOutputs(double* const* outs, int nOuts, int frames, double& lastOut) noexcept
 {
@@ -865,13 +869,16 @@ inline uint32_t directBlock(bridge::CaptureReader& reader, const Ring* ring, int
       refused = kDirectNoChannel;
     else if (r == bridge::CaptureReader::Result::Discarded)
       refused = kDirectReopened;   // a reopen raced the copy
+    else if (r == bridge::CaptureReader::Result::Stalled)
+      refused = kDirectStalled;    // nothing new past the hold bound: the device stopped delivering
     else if (!reader.hasLast())
       refused = kDirectPriming;    // nothing captured has been played on this stream yet (priming, a first-read lap or
                                    // underrun): a hold would be raw 0 through the trim, i.e. its offset
   }
   if (refused != 0)
   {
-    reader.rejoin();
+    if (refused != kDirectStalled)
+      reader.rejoin();
     zeroOutputs(outs, nOuts, frames, lastOut);
     return refused;
   }

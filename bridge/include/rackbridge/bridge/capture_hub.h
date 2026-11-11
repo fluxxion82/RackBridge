@@ -7,11 +7,14 @@
 // a refusal leaves nothing behind, a device hogged by another process is refused, and a disabled hub
 // (RACKBRIDGE_NO_DEVICE) has no HAL at all. A capture is long-lived, so everything its proc relies on is watched: the
 // device going away or being replaced (another AudioObjectID for the UID), its nominal rate, its buffer size, its input
-// stream configuration and list (the stream objects themselves, not only their channel counts), and every input
-// stream's virtual format. Any change re-reads the device's facts and checks them in one place (checkLocked); a fact
-// that no longer holds turns the device Lost, and service() reopens it (a new proc, new listeners, a new ring
-// generation) or refuses it. Live's microphone authorization is read before every open and again, at most once a
-// second, from service() while a capture runs: denied or restricted closes it (Denied, 0 V) until it is granted.
+// stream configuration and list (the stream objects themselves, not only their channel counts), every input
+// stream's virtual format, and hog mode (another process taking the device). Any change re-reads the device's facts
+// and checks them in one place (checkLocked); a fact that no longer holds turns the device Lost, and service() reopens
+// it (a new proc, new listeners, a new ring generation) or refuses it. A proc that stops being called while every
+// property still reads fine is caught by service()'s watchdog on the ring's write position (19a-R3: Lost, "no input
+// from 'ES-8'", after kCaptureStall without a write). Live's microphone authorization is read before every open and
+// again, at most once a second, from service() while a capture runs: denied or restricted closes it (Denied, 0 V)
+// until it is granted.
 //
 // The HAL sits behind CaptureHal (capture_hub.mm's CoreAudio one; tests a fake), so the lifecycle, the listeners'
 // late notifications and the permission are tested without a device.
@@ -49,6 +52,12 @@ namespace rackbridge::bridge {
 inline constexpr uint32_t kMaxCaptureStreams = 16;
 inline constexpr std::chrono::seconds kCaptureRetry{2};   // design §9.3: a missing device is retried every 2 s
 inline constexpr std::chrono::seconds kPermissionCheck{1};   // a running capture's authorization is re-read this often
+// 19a-R3: a Running device whose ring has not moved for this long is Lost ("no input from"): 500 ms, at least four
+// device cycles at the largest buffer (4096 frames at 44.1 kHz: 93 ms each). Before an open's first write the bound is
+// kCaptureStartGrace (a USB device can take a while to start). Each reader already plays 0 V after its hold bound
+// (capture_ring.h kHoldBoundSeconds, 250 ms); this turns the device itself Lost and reopens it every kCaptureRetry.
+inline constexpr std::chrono::milliseconds kCaptureStall{500};
+inline constexpr std::chrono::seconds kCaptureStartGrace{2};
 
 // The device's input streams in order: each one's channel count and the device channel (0-based) of its first channel.
 struct CaptureLayout {
@@ -71,7 +80,7 @@ bool captureCycle(const AudioBufferList* in, const CaptureLayout& layout, Captur
 
 // ---- The HAL as the hub uses it ----
 enum class CapturePermission : uint8_t { Authorized, NotDetermined, Denied, Restricted };
-enum class CaptureEvent : uint8_t { Alive, Rate, Buffer, Streams, Format };
+enum class CaptureEvent : uint8_t { Alive, Rate, Buffer, Streams, Format, Hog };
 
 // What the hub needs to know about a device, read in one go (main or the listener queue).
 struct CaptureDeviceFacts {
@@ -140,8 +149,10 @@ public:
   void release(const std::string& uid);
   // Main, from OnIdle (any number of instances call it): at most every kPermissionCheck, Live's microphone authorization
   // is read and, when denied or restricted, every running capture is gated (its ring Lost: 0 V at once), closed and
-  // marked Denied; then every device with a reference that is Missing, Lost, Refused or Denied is closed and opened
-  // again once kCaptureRetry passed since its last attempt (a new generation: readers re-prime).
+  // marked Denied; a running device whose ring has not moved for kCaptureStall (kCaptureStartGrace before its first
+  // write) turns Lost, "no input from '<name>'"; then every device with a reference that is Missing, Lost, Refused or
+  // Denied is closed and opened again once kCaptureRetry passed since its last attempt (a new generation: readers
+  // re-prime).
   void service(std::chrono::steady_clock::time_point now);
 
   CaptureDeviceStatus status(const std::string& uid) const;   // Closed with refs 0 for a UID nobody holds

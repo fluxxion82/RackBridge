@@ -383,6 +383,78 @@ TEST_CASE("capture hub: a replaced device or replaced input streams with the sam
   r.hub.release("ES8-UID");
 }
 
+TEST_CASE("capture hub: a running device that stops delivering turns Lost ('no input from'), reopens, and runs again") {
+  // 19a-R3: the proc is no longer called (hog mode, a USB stream that stops, HAL I/O stopped) while every property
+  // still reads fine. service()'s watchdog on the ring's write position: Lost after kCaptureStall without a write
+  // (kCaptureStartGrace before the first one of an open), retried as any Lost device.
+  using std::chrono::milliseconds;
+  Rig r;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  const auto t0 = std::chrono::steady_clock::now();
+  REQUIRE(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  // Starting: nothing written yet, within the start grace.
+  r.hub.service(t0 + milliseconds(1500));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  // Delivering: cycles between ticks keep it running, whatever the time between ticks.
+  r.hal->cycle(256);
+  r.hub.service(t0 + milliseconds(1600));
+  r.hal->cycle(256);
+  r.hub.service(t0 + milliseconds(3000));   // a main thread that stalled 1.4 s: written moved, nothing is wrong
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  r.hub.service(t0 + milliseconds(3400));   // 400 ms without a write: not yet
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  r.hub.service(t0 + milliseconds(3600));   // past 500 ms: Lost
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "no input from 'ES-8'");
+  CHECK(ring->state() == RingState::Lost);   // render plays 0 V from its next block
+  const uint32_t g = ring->generation();
+  r.hub.service(t0 + milliseconds(4000));   // retried after kCaptureRetry, not at once
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  r.hub.service(t0 + milliseconds(5700));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.hal->procs == 2);
+  CHECK(ring->generation() != g);   // readers rejoin the new stream
+  r.hal->cycle(256);
+  r.hub.service(t0 + milliseconds(5800));
+  r.hal->cycle(256);
+  r.hub.service(t0 + milliseconds(6200));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(ring->written() == 4 * 256);
+  // A reopened device that never delivers: Lost once the start grace has passed.
+  r.hub.release("ES8-UID");
+  ring = r.hub.acquire("ES8-UID", "ES-8");
+  const auto t1 = std::chrono::steady_clock::now();
+  r.hub.service(t1 + milliseconds(1900));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  r.hub.service(t1 + milliseconds(2100));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "no input from 'ES-8'");
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: another process taking hog mode while it runs turns it Lost (a listener); refused until released") {
+  Rig r;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  REQUIRE(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  const pid_t other = getpid() + 1;
+  r.hal->change([&](CaptureDeviceFacts& d) { d.hogPid = other; });
+  r.hal->fire(CaptureEvent::Hog);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "'ES-8' is hogged by pid " + std::to_string(other));
+  CHECK(ring->state() == RingState::Lost);
+  r.hub.service(kLater);   // still hogged: refused, nothing left behind
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Refused);
+  CHECK(r.hal->procs == 1);
+  r.hal->change([](CaptureDeviceFacts& d) { d.hogPid = -1; });
+  r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  // Our own process's hog (the host's own device settings) is not another process's.
+  r.hal->change([](CaptureDeviceFacts& d) { d.hogPid = getpid(); });
+  r.hal->fire(CaptureEvent::Hog);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  r.hub.release("ES8-UID");
+}
+
 TEST_CASE("capture hub: a permission withdrawn after a start closes the capture as Denied; granted again, it reopens") {
   for (const CapturePermission start : {CapturePermission::NotDetermined, CapturePermission::Authorized}) {
     Rig r;

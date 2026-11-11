@@ -1364,3 +1364,116 @@ TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a
   CHECK(r.io->counters().timelineReanchors == 0);
   CHECK(r.io->counters().unanchored == 0);
 }
+
+namespace {
+// Phase D fixes (G2): a DueHost gate command for out 2 at the host time of device sample `sample` on the rig's line.
+struct DueRig : Rig {
+  CycleInfo ref{};
+  uint32_t id{0};
+  DueRig() {
+    id = io->allocate();
+    for (int k = 0; k < 100; ++k) run();
+    ref = run();   // the line through this cycle (the rig's stamps are on it)
+  }
+  uint64_t hostOf(int64_t s) const {
+    return ref.outputHostNanos + uint64_t(std::llround(double(s - ref.outputSample) * double(kCycleNanos) / kFrames));
+  }
+  Command gate(bool on, int64_t s) const {
+    Command c = cmd(id, CommandType::SetGate);
+    c.port = out(2);
+    c.value = on ? 1.f : 0.f;
+    c.timeBase = TimeBase::DueHost;
+    c.hostNanos = hostOf(s);
+    return c;
+  }
+};
+}  // namespace
+
+TEST_CASE("phase D fixes (G2, T12-2): a DueHost gate-off drained in a cycle without timestamps waits for the next valid one") {
+  DueRig r;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 100)));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);                       // sounding
+  const int64_t offAt = r.sample + 200;                        // inside the cycle with synthesised stamps
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, offAt)));
+  r.run(false);                                                // unanchored: kept, in order (before: dropped, stuck high)
+  CHECK(r.io->counters().unanchored == 0);
+  r.run();                                                     // converted: late, at the buffer's first frame
+  CHECK(r.at(1, 0) == 0.f);
+  CHECK(r.at(1, kFrames - 1) == 0.f);
+  CHECK(r.io->counters().unanchored == 0);
+  CHECK(r.io->counters().late == 1);
+}
+
+TEST_CASE("phase D fixes (G2, Codex v9.7 #2): a gate-off kept through an unanchored cycle never overtakes a pending gate-on") {
+  // A valid cycle queues an on due two buffers out; the next cycle has synthesised stamps and drains the matching off.
+  // Applied at once (the withdrawn frame-0 fix) the off would precede the on and leave the gate high; kept, it converts
+  // after the on.
+  DueRig r;
+  const int64_t onAt = r.sample + 2 * kFrames + 48;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, onAt)));
+  r.run();                                                     // the on, pending
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, onAt + 100)));
+  r.run(false);
+  r.run();                                                     // the off converted, pending after the on
+  CHECK(r.at(1, 47) == 0.f);
+  CHECK(r.at(1, 48) == 0.5f);
+  CHECK(r.at(1, 147) == 0.5f);
+  CHECK(r.at(1, 148) == 0.f);
+  r.run();
+  CHECK(r.allZero(1));
+  CHECK(r.io->counters().unanchored == 0);
+  CHECK(r.io->counters().late == 0);
+}
+
+TEST_CASE("phase D fixes (G2): several unanchored cycles keep the commands and everything behind them in ring order") {
+  DueRig r;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+  const int64_t s = r.sample;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, s + 10)));
+  REQUIRE(r.io->renderRing(r.id).push(cmd(r.id, CommandType::Silence)));   // behind the off: applied after it, not before
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, s + 4 * kFrames + 64)));   // in the cycle after the valid one
+  for (int k = 0; k < 3; ++k) {
+    r.run(false);
+    CHECK(r.at(1, kFrames - 1) == 0.5f);                       // nothing of it applied yet: the gate as it was
+  }
+  r.run();                                                     // the off (late), the Silence, then the on still due
+  CHECK(r.at(1, 0) == 0.f);
+  CHECK(r.allZero(1));
+  r.run();
+  CHECK(r.at(1, 63) == 0.f);
+  CHECK(r.at(1, 64) == 0.5f);                                  // the later on lands where it is due
+  CHECK(r.io->counters().unanchored == 0);
+}
+
+TEST_CASE("phase D fixes (G2): past the bound of unanchored cycles the kept commands are cut: gates low, counted") {
+  // The bound: kUnanchoredWaitSeconds (0.25 s, the renderer's liveness window) of consecutive cycles without timestamps.
+  // Beyond it every DueHost command drained is dropped (counted in unanchored) and the instance silenced: its gates low,
+  // its pending gates and CVs dropped, so nothing older can rise afterwards.
+  DueRig r;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+  const int within = int(IoCore::kUnanchoredWaitSeconds * kRate / kFrames);   // 23 cycles of 512: 0.245 s
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 3 * kFrames)));   // a pending on, converted before
+  r.run();
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 3 * kFrames)));
+  for (int k = 0; k < within; ++k) {
+    r.run(false);
+    CHECK(r.io->counters().unanchored == 0);                   // kept
+  }
+  r.run(false);                                                // past the bound: cut
+  CHECK(r.io->counters().unanchored == 1);
+  CHECK(r.allZero(1));
+  for (int k = 0; k < 4; ++k) { r.run(false); CHECK(r.allZero(1)); }
+  r.run();
+  r.run();
+  CHECK(r.allZero(1));                                         // the pending on was dropped with the cut
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 2 * kFrames + 10)));   // valid timing again: as ever
+  // (the rig's line still holds: the synthesised cycles kept the host clock's pace)
+  r.run(); r.run(); r.run();
+  CHECK(r.at(1, 9) == 0.f);
+  CHECK(r.at(1, 10) == 0.5f);
+}

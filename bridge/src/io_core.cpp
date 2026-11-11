@@ -453,6 +453,7 @@ void IoCore::prepare(const StartParams& p) {
   timeline_.reset();   // M7 v9: a start is a new timeline (the counters are kept)
   timelineReady_.store(false, std::memory_order_release);
   haveLastValid_ = false;
+  unanchoredFrames_ = 0;
   restartRequested_.store(false, std::memory_order_release);
   for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
     s.render.clear();
@@ -481,6 +482,7 @@ void IoCore::reclaim() {
   renderer_.reset();
   anchor_.reset();
   haveLastValid_ = false;
+  unanchoredFrames_ = 0;
   restartRequested_.store(false, std::memory_order_release);   // the stop satisfies it: the next start is a new timeline
   silencePresentedNanos_.store(0, std::memory_order_relaxed);
   renderOrder_.store(uint8_t(RenderOrder::Unknown), std::memory_order_relaxed);
@@ -621,11 +623,21 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     timelineReady_.store(tl.ready, std::memory_order_release);
     anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames, tl.hostNanos, rate,
                                tl.rateScalar});
+    unanchoredFrames_ = 0;
   } else {
     anchor_.reset();
     // Phase D fixes (Codex gate D1 #1): the device's samples go on; the filtered line advances by the cycle's frames, so
     // the next valid cycle is not re-anchored onto a late stamp from this gap alone.
     timeline_.gap(uint32_t(cycle.frames > 0 ? cycle.frames : 0));
+    if (cycle.frames > 0) unanchoredFrames_ += cycle.frames;
+  }
+  // Phase D fixes (G2): in a cycle without timestamps a DueHost command waits in its ring, in order, up to the bound;
+  // past it the cycle cuts (kUnanchoredWaitSeconds, io_core.h).
+  bool waitUnanchored = false, cutUnanchored = false;
+  if (!cycle.timestampValid) {
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    waitUnanchored = double(unanchoredFrames_) <= kUnanchoredWaitSeconds * (rate > 0.0 ? rate : 48000.0);
+    cutUnanchored = !waitUnanchored;
   }
 
   // 2. Drain every slot.
@@ -700,7 +712,14 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.applyNow(c);
     }
     drained += n;
-    for (n = 0; n < kRenderDrainPerCycle && slot.render.pop(c); ++n) {
+    bool cut = false;   // phase D fixes (G2): a DueHost command dropped past the bound: the instance is silenced below
+    for (n = 0; n < kRenderDrainPerCycle; ++n) {
+      // Phase D fixes (G2): an unconverted DueHost command of this epoch stops the drain: it and everything behind it
+      // wait for the next valid cycle, in ring order.
+      if (waitUnanchored && slot.render.peek(c) && c.instanceId == id && ep.generation != 0 && c.generation == ep.generation &&
+          c.hostNanos != 0 && c.timeBase == TimeBase::DueHost)
+        break;
+      if (!slot.render.pop(c)) break;
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
       if (c.type == CommandType::ClockPorts && !clockPortsValid(c)) { rejected_.fetch_add(1, std::memory_order_relaxed); continue; }
@@ -726,7 +745,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         // M7 phase D (design §8.3): a foreign engine's command carries its due host time; this device's own newest
         // cycle converts it (its own clock, its own thread). Late ones apply at the buffer's first frame, as ever.
         const std::optional<int64_t> s = anchor_.sampleAtHost(c.hostNanos);
-        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }
+        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); cut = cut || cutUnanchored; continue; }
         due = *s;
       } else if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
@@ -740,6 +759,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
+    if (cut) renderer_.silenceInstance(id);   // phase D fixes (G2): nothing it held can rise after the cut
     // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current as of
     // this drain. A later slot's SetLease drained in this same cycle can still zero this slot's clock entry
     // revision, so the published clockRevision can lag by one cycle (harmless: main re-polls).

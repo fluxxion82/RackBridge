@@ -206,6 +206,16 @@ public:
   static constexpr int kMaxInstances = 16;
   // Per slot and cycle, the io thread pops at most this many commands from each ring, so a producer that
   // refills continuously cannot hold the cycle: the bound is the ring's usable capacity (one full ring).
+  // Phase D fixes (G2, T12-2; Decision 60 residual (10)): a cycle without valid timestamps resets the anchor, so a
+  // foreign engine's DueHost command cannot be converted in it. Its drain stops at the first such command (render()):
+  // it and everything behind it wait in the instance's render ring, in order, and the next valid cycle converts them,
+  // so nothing applies out of order (a gate-off never overtakes a pending gate-on) and none is lost. The bound: this
+  // much audio of consecutive cycles without timestamps (0.25 s, the renderer's liveness window, after which a held
+  // clock stops too). Beyond it each such cycle cuts: the DueHost commands it drains are dropped (counted in
+  // unanchored) and the instance silenced (gates low, its pending gates and CVs dropped: nothing older rises later);
+  // the notes it held are cut. A ring that fills meanwhile refuses the producer's push, which owes a Silence and a
+  // resync (block_assembler.cpp), as for any full ring. The same-device path has no DueHost command: unchanged.
+  static constexpr double kUnanchoredWaitSeconds = 0.25;
   static constexpr size_t kControlDrainPerCycle = ControlRing::kCapacity;
   static constexpr size_t kRenderDrainPerCycle = RenderRing::kCapacity;
   static_assert(kControlDrainPerCycle >= 1 && kControlDrainPerCycle <= ControlRing::kCapacity, "control drain bound vs ring");
@@ -219,7 +229,8 @@ public:
   // (cleared by reclaim()).
   struct Counters {
     uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
-    uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle)
+    uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle;
+                              // phase D fixes: a DueHost one waits instead, and counts only when cut past kUnanchoredWaitSeconds)
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t refused{0};      // ClockPorts the renderer refused: a flagged port already drives another instance's clock (Renderer::Stats::refused)
     uint32_t fenced{0};       // SetCv/SetGate/ClockPorts the leases refuse; routine after every new grant (Renderer::Stats::fenced)
@@ -258,7 +269,8 @@ public:
   //    dropped: this cycle renders zeros), resets the anchor, closes the epoch (generation 0: this cycle's drain and
   //    every later one drops what it pops), sets restartRequested() and counts rewinds (rewindDropped for the drain).
   // 1. The anchor: a cycle with valid timestamps feeds it; one with synthesised timestamps resets it, so a block
-  //    rendered in that cycle is never mapped onto an older cycle.
+  //    rendered in that cycle is never mapped onto an older cycle (phase D fixes: a foreign engine's DueHost command
+  //    waits for the next valid cycle instead, in ring order, up to kUnanchoredWaitSeconds).
   // 2. Every slot: Retiring -> drop both rings and the instance, acknowledge (Retired). Live -> the control ring,
   //    then the render ring, each at most k*DrainPerCycle commands. A command whose instanceId is not the slot's
   //    id is dropped (mismatched); one of another generation, or any while the epoch is 0, is dropped; an invalid
@@ -625,6 +637,8 @@ private:
   std::atomic<bool> timelineReady_{false};   // v9.2: its `ready`, false from prepare() (the timing tap waits for it)
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
+  int64_t unanchoredFrames_{0};          // phase D fixes (G2): frames of consecutive cycles without valid timestamps (io thread
+                                         // while running, main while stopped)
   std::array<Slot, kMaxInstances> slots_;
   RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
   ControlRing inertControl_;

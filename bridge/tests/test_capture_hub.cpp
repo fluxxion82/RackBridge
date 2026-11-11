@@ -1,0 +1,410 @@
+// The capture hub (design §9.3): the layout, the proc's body with hand-built buffer lists, and the hub's lifecycle on a
+// fake HAL (permission, refusals, listeners' late notifications, facts that change while it runs). No device is opened
+// here: the hub either has no HAL (RACKBRIDGE_NO_DEVICE) or the fake below.
+#include "doctest/doctest.h"
+#include "rackbridge/bridge/capture_hub.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <memory>
+#include <thread>
+#include <vector>
+using namespace rackbridge::bridge;
+
+namespace {
+// An AudioBufferList of `channels[b]` interleaved channels and `frames` frames per buffer; buffer b, channel c, frame f
+// holds 1000 b + 100 c + f. Each buffer's data is its own allocation of exactly mDataByteSize bytes (ASan sees a read
+// past it). `nullBuffers` get no data; `bytes` overrides a buffer's byte count (and allocation).
+struct List {
+  std::vector<std::max_align_t> raw;
+  std::vector<std::unique_ptr<float[]>> data;
+  AudioBufferList* get() { return reinterpret_cast<AudioBufferList*>(raw.data()); }
+  List(const std::vector<uint32_t>& channels, uint32_t frames, std::vector<uint32_t> nullBuffers = {},
+       std::vector<std::pair<uint32_t, uint32_t>> bytes = {}) {
+    const size_t size = offsetof(AudioBufferList, mBuffers) + channels.size() * sizeof(AudioBuffer);
+    raw.assign((size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t), std::max_align_t{});
+    get()->mNumberBuffers = UInt32(channels.size());
+    for (size_t b = 0; b < channels.size(); ++b) {
+      uint32_t n = frames * channels[b] * uint32_t(sizeof(float));
+      for (const auto& [buffer, count] : bytes)
+        if (buffer == b) n = count;
+      data.emplace_back(n ? new float[(n + sizeof(float) - 1) / sizeof(float)] : nullptr);
+      for (uint32_t i = 0; i < n / sizeof(float); ++i) {
+        const uint32_t f = i / std::max(channels[b], 1u), c = i % std::max(channels[b], 1u);
+        data[b][i] = float(1000 * b + 100 * c + f);
+      }
+      AudioBuffer& ab = get()->mBuffers[b];
+      ab.mNumberChannels = channels[b];
+      ab.mDataByteSize = n;
+      const bool isNull = std::find(nullBuffers.begin(), nullBuffers.end(), uint32_t(b)) != nullBuffers.end();
+      ab.mData = isNull ? nullptr : (n ? static_cast<void*>(data[b].get()) : static_cast<void*>(&ab));   // non-null, 0 bytes
+    }
+  }
+};
+
+// The fake HAL: one device "ES8-UID" whose facts a test changes; it records the calls and keeps the sink it was given
+// (also after unsubscribe: a late notification). Thread-safe (a sink may run on another thread).
+struct FakeHal final : CaptureHal {
+  std::mutex m;
+  CapturePermission perm{CapturePermission::Authorized};
+  CaptureDeviceFacts dev;
+  std::atomic<int> procs{0}, starts{0}, destroys{0}, subscribes{0}, unsubscribes{0};
+  std::function<void(CaptureEvent)> sink, retained;
+  std::function<void()> onSubscribe;   // runs inside subscribe(): a change while the listeners go in
+  AudioDeviceIOProc proc{nullptr};
+  void* context{nullptr};
+  FakeHal() {
+    dev.found = true;
+    dev.device = 42;
+    dev.streamChannels = {12};
+    dev.streamIds = {100};
+    dev.float32 = true;
+    dev.rate = 48000.0;
+    dev.bufferFrames = 256;
+    dev.inputLatencySeconds = 0.006;
+  }
+  template <class F> void change(F f) { std::lock_guard<std::mutex> g(m); f(dev); }
+  void fire(CaptureEvent e) {
+    std::function<void(CaptureEvent)> s;
+    { std::lock_guard<std::mutex> g(m); s = sink; }
+    if (s) s(e);
+  }
+  CapturePermission permission() override { std::lock_guard<std::mutex> g(m); return perm; }
+  CaptureDeviceFacts facts(const std::string& uid) override {
+    std::lock_guard<std::mutex> g(m);
+    return uid == "ES8-UID" ? dev : CaptureDeviceFacts{};
+  }
+  std::string createProc(const CaptureDeviceFacts&, AudioDeviceIOProc p, void* ctx, AudioDeviceIOProcID& id) override {
+    ++procs;
+    proc = p;
+    context = ctx;
+    id = reinterpret_cast<AudioDeviceIOProcID>(0x1);
+    return {};
+  }
+  std::string start(AudioObjectID, AudioDeviceIOProcID) override { ++starts; return {}; }
+  void destroyProc(AudioObjectID, AudioDeviceIOProcID) override { ++destroys; }
+  void* subscribe(const CaptureDeviceFacts&, std::function<void(CaptureEvent)> s) override {
+    ++subscribes;
+    { std::lock_guard<std::mutex> g(m); sink = s; retained = s; }
+    if (onSubscribe) onSubscribe();
+    return this;
+  }
+  void unsubscribe(void*) override { ++unsubscribes; std::lock_guard<std::mutex> g(m); sink = nullptr; }
+  // The device delivers one cycle of `frames` frames on every channel (value 0.5).
+  void cycle(uint32_t frames) {
+    std::vector<float> data(size_t(frames) * 12, 0.5f);
+    AudioBufferList list{};
+    list.mNumberBuffers = 1;
+    list.mBuffers[0].mNumberChannels = 12;
+    list.mBuffers[0].mDataByteSize = UInt32(data.size() * sizeof(float));
+    list.mBuffers[0].mData = data.data();
+    AudioTimeStamp t{};
+    AudioBufferList out{};
+    proc(42, &t, &list, &t, &out, &t, context);
+  }
+};
+struct Rig {
+  FakeHal* hal = new FakeHal;
+  CaptureHub hub{std::unique_ptr<CaptureHal>(hal)};
+};
+const auto kLater = std::chrono::steady_clock::now() + std::chrono::hours(1);
+}  // namespace
+
+TEST_CASE("capture hub: the layout numbers every input channel across the streams") {
+  const auto l = captureLayout({2, 8, 8});
+  REQUIRE(l);
+  CHECK(l->streams == 3);
+  CHECK(l->channels == 18);
+  CHECK(l->first[1] == 2);
+  CHECK(l->first[2] == 10);
+  CHECK(l->count[2] == 8);
+  CHECK_FALSE(captureLayout({}));
+  CHECK_FALSE(captureLayout({2, 0}));
+  CHECK_FALSE(captureLayout(std::vector<uint32_t>(kMaxCaptureStreams + 1, 1)));
+}
+
+TEST_CASE("capture hub: a cycle of one buffer per stream lands every channel at its device channel") {
+  CaptureRing ring(1024);
+  const auto l = captureLayout({2, 3});
+  ring.open(l->channels, 48000.0, 64);
+  List list({2, 3}, 64);
+  CHECK(captureCycle(list.get(), *l, ring));
+  CHECK(ring.written() == 64);
+  CHECK(ring.at(0, 0) == 0.f);        // stream 0, channel 0, frame 0
+  CHECK(ring.at(5, 1) == 105.f);      // stream 0, channel 1, frame 5
+  CHECK(ring.at(7, 2) == 1007.f);     // stream 1, channel 0 = device channel 2
+  CHECK(ring.at(63, 4) == 1263.f);    // stream 1, channel 2 = device channel 4
+  CHECK(ring.badCycles() == 0);
+}
+
+TEST_CASE("capture hub: one buffer per channel, a null buffer, and the shapes it refuses before writing anything") {
+  CaptureRing ring(1024);
+  const auto l = captureLayout({4});
+  ring.open(l->channels, 48000.0, 32);
+  List perChannel({1, 1, 1, 1}, 32, {2});   // non-interleaved; channel 2's buffer has no data
+  CHECK(captureCycle(perChannel.get(), *l, ring));
+  CHECK(ring.at(3, 1) == 1003.f);
+  CHECK(ring.at(3, 2) == 0.f);
+  CHECK(ring.at(3, 3) == 3003.f);
+  List wrong({2, 2}, 32);                    // two buffers of two for a single 4-channel stream
+  CHECK_FALSE(captureCycle(wrong.get(), *l, ring));
+  List none({4}, 32, {0});                   // no data at all
+  CHECK_FALSE(captureCycle(none.get(), *l, ring));
+  List huge({4}, kMaxCaptureCycle + 1);      // past the cycle the ring takes
+  CHECK_FALSE(captureCycle(huge.get(), *l, ring));
+  CHECK_FALSE(captureCycle(nullptr, *l, ring));
+  // A non-null, zero-length first buffer beside full ones: refused (never read as 32 frames). And a short one.
+  List emptyFirst({1, 1, 1, 1}, 32, {}, {{0, 0}});
+  CHECK_FALSE(captureCycle(emptyFirst.get(), *l, ring));
+  List shortFirst({1, 1, 1, 1}, 32, {}, {{0, 8}});
+  CHECK_FALSE(captureCycle(shortFirst.get(), *l, ring));
+  // A partial frame (bytes not a multiple of the stream's width).
+  List partial({4}, 32, {}, {{0, 32 * 16 + 4}});
+  CHECK_FALSE(captureCycle(partial.get(), *l, ring));
+  CHECK(ring.badCycles() == 7);
+  CHECK(ring.written() == 32);               // the refused cycles wrote nothing
+}
+
+TEST_CASE("capture hub: channels past kCaptureChannels are not kept") {
+  CaptureRing ring(1024);
+  const auto l = captureLayout({40});
+  ring.open(l->channels, 48000.0, 16);
+  CHECK(ring.channels() == kCaptureChannels);
+  List list({40}, 16);
+  CHECK(captureCycle(list.get(), *l, ring));
+  CHECK(ring.at(4, kCaptureChannels - 1) == float(100 * (kCaptureChannels - 1) + 4));
+}
+
+TEST_CASE("capture hub: disabled (RACKBRIDGE_NO_DEVICE), it hands out rings and has no HAL to call") {
+  CaptureHub hub(nullptr);
+  CHECK(hub.disabled());
+  const CaptureRing* a = hub.acquire("ES8-UID", "ES-8");
+  REQUIRE(a != nullptr);
+  CHECK(a->state() == RingState::Closed);
+  CHECK(hub.acquire("ES8-UID", "ES-8") == a);   // one ring per UID, two references
+  CaptureDeviceStatus s = hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Disabled);
+  CHECK(s.error == "direct capture disabled by RACKBRIDGE_NO_DEVICE");
+  CHECK(s.refs == 2);
+  hub.service(kLater);   // no retry either
+  hub.release("ES8-UID");
+  CHECK(hub.status("ES8-UID").refs == 1);
+  hub.release("ES8-UID");
+  CHECK(hub.status("ES8-UID").refs == 0);
+  CHECK(hub.status("ES8-UID").state == CaptureDeviceState::Closed);
+  hub.release("ES8-UID");   // one too many: ignored
+}
+
+TEST_CASE("capture hub: the image's hub reads RACKBRIDGE_NO_DEVICE") {
+  // The bridge suite runs with RACKBRIDGE_NO_DEVICE=1 (Conventions); set it here too, before the first shared().
+  setenv("RACKBRIDGE_NO_DEVICE", "1", 1);
+  CaptureHub& hub = CaptureHub::shared();
+  CHECK(hub.disabled());   // no HAL object exists: nothing can reach CoreAudio
+  hub.acquire("X-UID", "X");
+  CHECK(hub.status("X-UID").state == CaptureDeviceState::Disabled);
+  hub.release("X-UID");
+}
+
+TEST_CASE("capture hub: open, capture, close on the fake HAL") {
+  Rig r;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  CaptureDeviceStatus s = r.hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Running);
+  CHECK(s.channels == 12);
+  CHECK(s.rate == 48000.0);
+  CHECK(ring->state() == RingState::Running);
+  CHECK(ring->channels() == 12);
+  CHECK(r.hal->starts == 1);
+  r.hal->cycle(256);
+  CHECK(ring->written() == 256);
+  CHECK(ring->at(10, 11) == 0.5f);
+  CHECK(r.hub.acquire("ES8-UID", "ES-8") == ring);   // a second instance: no second proc
+  CHECK(r.hal->procs == 1);
+  r.hub.release("ES8-UID");
+  CHECK(r.hal->destroys == 0);
+  r.hub.release("ES8-UID");
+  CHECK(r.hal->destroys == 1);
+  CHECK(r.hal->unsubscribes == 1);
+  // A missing device, then the device appears: retried every 2 s.
+  r.hal->change([](CaptureDeviceFacts& d) { d.found = false; });
+  r.hub.acquire("ES8-UID", "ES-8");
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Missing);
+  CHECK(r.hub.status("ES8-UID").error == "'ES-8' is not connected");
+  r.hal->change([](CaptureDeviceFacts& d) { d.found = true; });
+  r.hub.service(std::chrono::steady_clock::now());   // under 2 s since the attempt: not yet
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Missing);
+  r.hub.service(kLater);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  // Hogged by another process: refused, nothing left behind.
+  r.hub.release("ES8-UID");
+  r.hal->change([](CaptureDeviceFacts& d) { d.hogPid = getpid() + 1; });
+  const int procs = r.hal->procs;
+  r.hub.acquire("ES8-UID", "ES-8");
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Refused);
+  CHECK(r.hal->procs == procs);
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: denied microphone access is a state of its own, with no proc; authorized later, it opens") {
+  Rig r;
+  r.hal->perm = CapturePermission::Denied;
+  r.hub.acquire("ES8-UID", "ES-8");
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+  CHECK(r.hub.status("ES8-UID").error == kMicrophoneDenied);
+  CHECK(r.hal->procs == 0);
+  r.hal->perm = CapturePermission::Restricted;
+  r.hub.service(kLater);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+  r.hal->perm = CapturePermission::NotDetermined;   // macOS asks (for the host) when the proc starts; we show nothing
+  r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.hal->starts == 1);
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: a buffer that grows past 4096 while the listeners go in is caught by the same check") {
+  Rig r;
+  r.hal->onSubscribe = [&] { r.hal->change([](CaptureDeviceFacts& d) { d.bufferFrames = 8192; }); };
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  CaptureDeviceStatus s = r.hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Lost);
+  CHECK(s.error == "the buffer of 'ES-8' is 8192 frames (direct capture takes 1 to 4096)");
+  CHECK(r.hal->starts == 0);              // never started
+  CHECK(r.hal->destroys == 1);            // nothing left behind
+  CHECK(ring->state() != RingState::Running);
+  r.hal->onSubscribe = nullptr;
+  r.hub.service(kLater);                  // still 8192: refused, retried
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Refused);
+  r.hal->change([](CaptureDeviceFacts& d) { d.bufferFrames = 512; });
+  r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(ring->bufferFrames() == 512);
+  // The same check on a notification: an unreadable buffer turns it Lost; a good change updates buffer and latency.
+  r.hal->change([](CaptureDeviceFacts& d) { d.bufferFrames = 128; d.inputLatencySeconds = 0.004; });
+  r.hal->fire(CaptureEvent::Buffer);
+  CHECK(ring->bufferFrames() == 128);
+  CHECK(r.hub.status("ES8-UID").inputLatencySeconds == 0.004);
+  r.hal->change([](CaptureDeviceFacts& d) { d.bufferFrames = 0; });
+  r.hal->fire(CaptureEvent::Buffer);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(ring->state() == RingState::Lost);
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: an input layout or format change at the same rate turns it Lost; service reopens or refuses") {
+  Rig r;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  const uint32_t g0 = ring->generation();
+  r.hal->change([](CaptureDeviceFacts& d) { d.streamChannels = {14}; });   // an ES-8 firmware or link change: 14 inputs
+  r.hal->fire(CaptureEvent::Streams);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "the inputs of 'ES-8' changed");
+  CHECK(ring->state() == RingState::Lost);
+  r.hub.service(kLater);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(ring->channels() == 14);
+  CHECK(ring->generation() != g0);   // readers rejoin the new stream
+  r.hal->change([](CaptureDeviceFacts& d) { d.float32 = false; });
+  r.hal->fire(CaptureEvent::Format);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "the input format of 'ES-8' changed (float32 only)");
+  r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Refused);
+  CHECK(r.hub.status("ES8-UID").error == "unsupported input format on 'ES-8' (float32 only)");
+  r.hal->change([](CaptureDeviceFacts& d) { d.float32 = true; d.rate = 96000.0; });   // and a rate change
+  r.hub.service(kLater + std::chrono::hours(2));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  r.hal->change([](CaptureDeviceFacts& d) { d.rate = 48000.0; });
+  r.hal->fire(CaptureEvent::Rate);
+  CHECK(r.hub.status("ES8-UID").error == "the sample rate of 'ES-8' changed");
+  r.hal->change([](CaptureDeviceFacts& d) { d.found = false; });
+  r.hal->fire(CaptureEvent::Alive);   // already Lost: the first reason stays
+  CHECK(r.hub.status("ES8-UID").error == "the sample rate of 'ES-8' changed");
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: a late notification after the last release touches nothing (also from another thread)") {
+  Rig r;
+  r.hub.acquire("ES8-UID", "ES-8");
+  std::function<void(CaptureEvent)> late = r.hal->retained;
+  r.hub.release("ES8-UID");   // the device entry, its ring and its guard's target are gone
+  r.hal->change([](CaptureDeviceFacts& d) { d.found = false; });
+  late(CaptureEvent::Alive);  // CoreAudio delivers one more: ASan would see the freed Device
+  late(CaptureEvent::Buffer);
+  // A release on another thread (the AUv2's off-main disposal) while notifications keep coming.
+  for (int round = 0; round < 50; ++round) {
+    r.hal->change([](CaptureDeviceFacts& d) { d.found = true; });
+    r.hub.acquire("ES8-UID", "ES-8");
+    std::function<void(CaptureEvent)> sink = r.hal->retained;
+    std::atomic<bool> done{false};
+    std::thread releaser([&] { r.hub.release("ES8-UID"); done = true; });
+    while (!done) sink(CaptureEvent::Buffer);
+    releaser.join();
+    sink(CaptureEvent::Rate);
+  }
+  CHECK(r.hub.status("ES8-UID").refs == 0);
+}
+
+TEST_CASE("capture hub: a replaced device or replaced input streams with the same facts turn it Lost and rebuild it") {
+  Rig r;
+  const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+  uint32_t g = ring->generation();
+  // The same UID now names another object (the ES-8 re-enumerated), every other fact equal.
+  r.hal->change([](CaptureDeviceFacts& d) { d.device = 43; });
+  r.hal->fire(CaptureEvent::Alive);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "'ES-8' was replaced");
+  CHECK(ring->state() == RingState::Lost);
+  r.hub.service(kLater);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.hal->procs == 2);              // a new proc on the new object, new listeners
+  CHECK(r.hal->subscribes == 2);
+  CHECK(ring->generation() != g);
+  g = ring->generation();
+  // New stream objects with the same channel counts, rate and format.
+  r.hal->change([](CaptureDeviceFacts& d) { d.streamIds = {101}; });
+  r.hal->fire(CaptureEvent::Streams);
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hub.status("ES8-UID").error == "the inputs of 'ES-8' changed");
+  r.hub.service(kLater + std::chrono::hours(1));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.hal->subscribes == 3);
+  CHECK(ring->generation() != g);
+  r.hub.release("ES8-UID");
+  // A replacement while the listeners go in: caught by the post-subscription check, never started.
+  const int starts = r.hal->starts;
+  r.hal->onSubscribe = [&] { r.hal->change([](CaptureDeviceFacts& d) { d.device = 44; }); };
+  r.hub.acquire("ES8-UID", "ES-8");
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Lost);
+  CHECK(r.hal->starts == starts);
+  r.hal->onSubscribe = nullptr;
+  r.hub.release("ES8-UID");
+}
+
+TEST_CASE("capture hub: a permission withdrawn after a start closes the capture as Denied; granted again, it reopens") {
+  for (const CapturePermission start : {CapturePermission::NotDetermined, CapturePermission::Authorized}) {
+    Rig r;
+    r.hal->perm = start;
+    const CaptureRing* ring = r.hub.acquire("ES8-UID", "ES-8");
+    REQUIRE(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+    const uint32_t g = ring->generation();
+    // NotDetermined -> the user answers "Don't Allow"; Authorized -> restricted by a profile.
+    { std::lock_guard<std::mutex> l(r.hal->m); r.hal->perm = start == CapturePermission::NotDetermined ? CapturePermission::Denied
+                                                                                                     : CapturePermission::Restricted; }
+    r.hub.service(kLater);
+    CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+    CHECK(r.hub.status("ES8-UID").error == kMicrophoneDenied);
+    CHECK(ring->state() != RingState::Running);   // gated: render plays 0 V
+    CHECK(r.hal->destroys == 1);
+    r.hub.service(kLater + std::chrono::seconds(3));   // still denied: retried, refused before any proc
+    CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Denied);
+    CHECK(r.hal->procs == 1);
+    { std::lock_guard<std::mutex> l(r.hal->m); r.hal->perm = CapturePermission::Authorized; }
+    r.hub.service(kLater + std::chrono::seconds(6));
+    CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+    CHECK(ring->generation() != g);   // readers re-prime on the new stream
+    r.hub.release("ES8-UID");
+  }
+}

@@ -6,21 +6,25 @@
 // volts / 10 with the facts that say whether the signal fits the trim, and the editor's texts. RackBridgeInput.cpp
 // (iPlug2: main for the config and the editor, any host thread for the state, render for the block) calls them;
 // tests/input_effect_test.cpp tests them with plain clang++ (tests/run_input_effect.sh, part of check.sh --plugin).
-// Header-only; no iPlug2, CoreAudio or bridge: the effect never opens a device and never talks to the bridge.
+// Header-only; no iPlug2 or CoreAudio. From the bridge only capture_ring.h (header-only, no CoreAudio): the device side of direct capture is RackBridgeInput.cpp's (capture_hub.h).
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
 #include "nlohmann/json.hpp"
+#include "rackbridge/bridge/capture_ring.h"
 #include "rackbridge/config.h"
 #include "rackbridge/input_trim.h"
 #include "rackbridge/studio.h"
@@ -284,7 +288,10 @@ struct InputProcessing {
   float gain{1.f}, offset{0.f};
   uint32_t selectionSerial{0};  // the publication's serial (the two-field consistency test compares it)
   int8_t es8Index{-1};          // 0..3 for es8.in1..4, else -1
-  // Task 19a appends here: source, captureChannel, ring (its Step 2).
+  uint8_t source{0};                                      // 0 host audio, 1 direct, 2 direct but refused (0 V: unresolved,
+                                                          // not mapped, past the capture's channels, AC-coupled)
+  int16_t captureChannel{-1};                             // direct: the port's device channel, 0-based
+  const rackbridge::bridge::CaptureRing* ring{nullptr};   // direct: the instance's hub reference; null while opening
 };
 
 // A seqlock in the style of the bridge's (one writer at a time, readers that retry), over a fixed set of 64-bit atomic
@@ -558,5 +565,407 @@ inline std::string pickerText(const PortView& v)
   return "Port: " + v.label + " · " + rangeText(v.pick.voltsFs);
 }
 inline constexpr const char* kFromPickerText = "Input: from the picker";   // the parameter while the port is not es8's
+
+
+// ---- M7 Task 19a (design §9.3): direct capture of a port that is not on Live's device ----
+// The source rule, the main-thread plan for the hub reference, why a direct port plays 0 V, one direct block on the
+// render thread, and the editor's texts. The ring and the drift controller are the bridge's
+// (rackbridge/bridge/capture_ring.h, header-only and free of CoreAudio); the hub that opens devices is
+// RackBridgeInput.cpp's business (capture_hub.h), never this header's.
+enum class InputSource : uint8_t { Host, Direct, Unresolved };
+
+struct SourceChoice {
+  InputSource source{InputSource::Host};
+  bool known{false};        // the port is one of the studio's inputs (else Task 19's rule: not valid, silence)
+  bool acCoupled{false};    // Decision 56: a generic interface's AC-coupled input (TableInput::dc false): never captured
+  std::string deviceUid;    // the port's device, resolved ("" when its record has no UID and its name places no device)
+  std::string deviceName;   // "ES-8"
+  std::string label;        // "ES-8 in 3"
+  int channel{0};           // the port's 1-based device input channel; 0 not mapped
+  std::string unresolved;   // Unresolved: the name that placed no device ("ES-8", or Live's "Clarett")
+  bool liveUnresolved{false};
+};
+
+// "Clarett" and "clarett" are one record name (the name rule is case-insensitive).
+inline std::string lowered(std::string s)
+{
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+  return s;
+}
+
+// A studio or Live device record's CoreAudio UID: its own when it has one (present or not), else the one device of
+// `present` its name places (matchDeviceName: exact, case-insensitive, else substring; exactly one), else "".
+inline std::string resolveDeviceUid(const std::vector<NamedDevice>& present, const std::string& uid, const std::string& name)
+{
+  if (!uid.empty())
+    return uid;
+  std::vector<std::string> names;
+  names.reserve(present.size());
+  for (const NamedDevice& d : present)
+    names.push_back(d.name);
+  const std::vector<size_t> m = matchDeviceName(names, name);
+  return m.size() == 1 ? present[m[0]].uid : std::string();
+}
+
+// Where `port`'s samples come from. `present` is the CoreAudio device list main last read (uid, name); writers on other
+// threads pass that cached list, so no thread but main makes a HAL call. Both device references are resolved to UIDs
+// first, so two accepted names of one device ("Clarett", "Clarett 8Pre") are one device. Host: the track's input
+// carries the jack (sample-exact, as today); Direct: RackBridge Input captures the port's device; Unresolved: one of
+// the two names places no device (or several), so the rule cannot tell: 0 V, decided again at the next config poll.
+// A liveDevice with neither UID nor name is unset: host audio (v0.1's model).
+inline SourceChoice sourceOf(const Studio& s, const StudioTable& t, const std::string& port, const std::vector<NamedDevice>& present)
+{
+  SourceChoice c;
+  const TableInput* in = t.input(t.inputOrdinal(port));
+  const StudioDevice* d = in ? findStudioDevice(s, in->device) : nullptr;
+  if (!d)
+    return c;
+  c.known = true;
+  c.deviceName = d->name;
+  c.label = in->label;
+  c.channel = in->channel;
+  c.acCoupled = !in->dc;   // the rule still runs, so the text can name the device
+  c.deviceUid = resolveDeviceUid(present, d->uid, d->name);
+  const LiveDevice& live = s.liveDevice;
+  if (live.uid.empty() && live.name.empty())
+    return c;   // Host
+  const std::string liveUid = resolveDeviceUid(present, live.uid, live.name);
+  if (!c.deviceUid.empty() && !liveUid.empty())
+    c.source = c.deviceUid == liveUid ? InputSource::Host : InputSource::Direct;
+  else if (lowered(d->name) == lowered(live.name))
+    c.source = InputSource::Host;   // the same record name, both unplaced: one device, whatever it is
+  else
+  {
+    c.source = InputSource::Unresolved;
+    c.liveUnresolved = liveUid.empty();
+    c.unresolved = c.liveUnresolved ? live.name : d->name;
+  }
+  return c;
+}
+
+// What main does with its hub reference after a writer evaluated the rule (RackBridgeInput.cpp ReconcileDirect).
+// `held` is the UID the instance holds a reference on; `onMain` false for a writer on another thread (AU's SetState),
+// which may never open a device. `pending`: main must reconcile at its next tick (a reference to change off main, or a
+// name to place again: the device list is re-read at every config poll, so a device that appears later is picked up).
+struct DirectPlan {
+  std::string want;        // the UID the instance should hold ("" none)
+  bool acquire{false};     // main: acquire `want` (before releasing `held`)
+  bool release{false};     // main: release `held` once the render pins drained
+  bool pending{false};
+};
+inline DirectPlan planDirect(const SourceChoice& c, const std::string& held, bool onMain)
+{
+  DirectPlan p;
+  if (c.source == InputSource::Direct && !c.acCoupled && c.channel >= 1 && c.channel <= int(bridge::kCaptureChannels) &&
+      !c.deviceUid.empty())
+    p.want = c.deviceUid;
+  const bool unplaced =   // an AC-coupled port needs no device: nothing to place again
+      !c.acCoupled && (c.source == InputSource::Unresolved || (c.source == InputSource::Direct && c.deviceUid.empty()));
+  if (p.want != held)
+  {
+    if (onMain)
+    {
+      p.acquire = !p.want.empty();
+      p.release = !held.empty();
+    }
+    else
+      p.pending = true;
+  }
+  if (unplaced)
+    p.pending = true;
+  return p;
+}
+
+// The published snapshot's `source`, which every writer uses (Decision 56, Step 5b): 0 host audio, 1 a direct choice
+// planDirect wants, 2 every other (0 V): unresolved, not mapped, past the capture's channels, and an AC-coupled port
+// whatever its device.
+inline uint8_t processingSource(const SourceChoice& c)
+{
+  if (c.acCoupled)
+    return 2;
+  if (c.source == InputSource::Host)
+    return 0;
+  return planDirect(c, std::string(), true).want.empty() ? 2 : 1;
+}
+
+// The reference an instance holds and the whole transition a writer makes (RackBridgeInput.cpp ReconcileDirect, under
+// mStateMutex). On main, when the wanted UID differs from the held one: the old reference is saved, the new held state
+// installed (the acquired ring, or "" and nullptr when nothing is wanted), and the old UID returned in `retire` for the
+// caller to release once it has published the new state and the render pins drained. Off main nothing changes but
+// `pending`. `acquire(uid)` is CaptureHub::shared().acquire (a fake in the tests).
+template <class Ring>
+struct DirectHeld {
+  std::string uid;
+  const Ring* ring{nullptr};
+};
+struct DirectStep {
+  std::string retire;   // the UID to release after publishing ("" none)
+  bool pending{false};  // main must reconcile at its next tick
+};
+template <class Ring, class Acquire>
+DirectStep reconcileDirect(DirectHeld<Ring>& held, const SourceChoice& c, bool onMain, Acquire&& acquire)
+{
+  const DirectPlan p = planDirect(c, held.uid, onMain);
+  DirectStep step;
+  step.pending = p.pending;
+  if (!onMain || p.want == held.uid)
+    return step;
+  step.retire = held.uid;
+  held.uid = p.want;
+  held.ring = p.want.empty() ? nullptr : acquire(p.want);
+  return step;
+}
+
+// The writers' "Snapshots" rule (RackBridgeInput.cpp, every writer under mStateMutex): Task 19's publication of `port`
+// with the direct fields of each snapshot: `source` (processingSource), the capture channel (0-based; -1 when not
+// mapped) and the ring the instance holds when the snapshot's port is on the held device (else nullptr: "opening", or
+// host audio). `current` is the effective port's choice (the plug-in keeps it as mSource); the four es8.in1..4
+// snapshots get theirs the same way (they share module es8's device, so while automation applies they name the same
+// device and ring as the current one).
+inline void stampDirect(InputProcessing& p, const SourceChoice& c, const std::string& heldUid, const bridge::CaptureRing* heldRing)
+{
+  p.source = processingSource(c);
+  p.captureChannel = int16_t(c.channel >= 1 ? c.channel - 1 : -1);
+  p.ring = p.source == 1 && !heldUid.empty() && c.deviceUid == heldUid ? heldRing : nullptr;
+}
+inline Publication directPublication(const StudioConfig& cfg, const StudioTable& t, const std::vector<NamedDevice>& present,
+                                     const std::string& port, const SourceChoice& current, const std::string& heldUid,
+                                     const bridge::CaptureRing* heldRing)
+{
+  Publication p = publication(cfg, t, present, port);
+  stampDirect(p.current, current, heldUid, heldRing);
+  for (int i = 0; i < 4; ++i)
+    stampDirect(p.es8[size_t(i)], sourceOf(cfg.studio, t, portOfInputParam(i), present), heldUid, heldRing);
+  return p;
+}
+
+// Why a direct port plays 0 V (None: it plays). Checked in this order; render checks the ring's own state, rate and
+// channels again every block (a loss reaches it before main's next tick). `deviceChannels`: the device's input
+// channels as the hub opened it (0 while not open).
+enum class DirectReason : uint8_t
+{
+  None, Unresolved, NotMapped, PastCapture, Opening, Disabled, Denied, Missing, Lost, Refused, PastDevice, RateDiffers,
+  BlockTooLarge, Offline, AcCoupled
+};
+
+inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceState device, uint32_t deviceChannels,
+                                 double deviceRate, double hostRate, int hostBlock, bool offline)
+{
+  using S = bridge::CaptureDeviceState;
+  if (c.acCoupled)
+    return DirectReason::AcCoupled;
+  if (c.source == InputSource::Unresolved || c.deviceUid.empty())
+    return DirectReason::Unresolved;
+  if (c.channel < 1)
+    return DirectReason::NotMapped;
+  if (c.channel > int(bridge::kCaptureChannels))
+    return DirectReason::PastCapture;
+  switch (device)
+  {
+    case S::Closed: return DirectReason::Opening;
+    case S::Disabled: return DirectReason::Disabled;
+    case S::Denied: return DirectReason::Denied;
+    case S::Missing: return DirectReason::Missing;
+    case S::Lost: return DirectReason::Lost;
+    case S::Refused: return DirectReason::Refused;
+    case S::Running: break;
+  }
+  if (uint32_t(c.channel) > deviceChannels)
+    return DirectReason::PastDevice;
+  if (hostRate > 0.0 && std::fabs(deviceRate - hostRate) > 0.5)
+    return DirectReason::RateDiffers;
+  if (hostBlock > int(bridge::kMaxReadBlock))   // the caller passes max(announced, largest actual block)
+    return DirectReason::BlockTooLarge;
+  if (offline)
+    return DirectReason::Offline;
+  return DirectReason::None;
+}
+
+// The editor's line for a direct port that does not play. `error` is the hub's (CaptureDeviceStatus::error).
+inline std::string directReasonText(DirectReason r, const SourceChoice& c, const std::string& error, uint32_t deviceChannels,
+                                    double deviceRate, double hostRate, int hostBlock = 0)
+{
+  const auto hz = [](double v) { return std::to_string(long(std::lround(v))) + " Hz"; };
+  switch (r)
+  {
+    case DirectReason::None: return {};
+    case DirectReason::Unresolved:
+      return c.liveUnresolved ? "0 V: Live's device '" + c.unresolved + "' is not found by name (retrying)"
+                              : "0 V: '" + (c.unresolved.empty() ? c.deviceName : c.unresolved) + "' is not found by name (retrying)";
+    case DirectReason::NotMapped: return "0 V: " + c.label + " is not mapped";
+    case DirectReason::PastCapture:
+      return "0 V: " + c.label + " is on channel " + std::to_string(c.channel) + "; direct capture reads channels 1-" +
+             std::to_string(bridge::kCaptureChannels);
+    case DirectReason::Opening: return "0 V: opening " + c.deviceName + "...";
+    case DirectReason::Disabled: return "0 V: direct capture is off (RACKBRIDGE_NO_DEVICE)";
+    case DirectReason::Denied:
+    case DirectReason::Missing:
+    case DirectReason::Lost:
+    case DirectReason::Refused: return "0 V: " + error + " (retrying)";
+    case DirectReason::PastDevice:
+      return "0 V: " + c.label + " is on channel " + std::to_string(c.channel) + "; '" + c.deviceName + "' has " +
+             std::to_string(deviceChannels) + " inputs";
+    case DirectReason::RateDiffers:
+      return "0 V: " + c.deviceName + " runs at " + hz(deviceRate) + ", Live at " + hz(hostRate) + " (no resampling)";
+    case DirectReason::BlockTooLarge:
+      return "0 V: Live's buffer is " + std::to_string(hostBlock) + " frames; direct capture takes up to " +
+             std::to_string(bridge::kMaxReadBlock);
+    case DirectReason::Offline: return "0 V in a bounce: " + c.label + " is captured directly (real time only)";
+    case DirectReason::AcCoupled: return "0 V: " + c.label + ": " + kAcCoupledReason;
+  }
+  return {};
+}
+
+// One host block of a direct port on the render thread. One read covers the whole block (one controller decision, one
+// stream generation); the block is admitted against the stream that read used (CaptureReader's StreamView: its rate
+// against the host's, the channel against the device's inputs, its state), so a reopen between any two steps cannot
+// slip another stream past the check. Refused — offline, no ring, a host block (announced or actual) past kMaxReadBlock,
+// a reopen that raced the read, not Running, another rate, a channel past the device's inputs, a hold with no sample of
+// this stream played yet — every output is literally 0.0 (never the
+// trim's offset), the reader rejoins and a reason bit is returned; else the samples go through the port's trim as for
+// host audio (`facts` accumulates). `lastOut` is the last value this instance emitted (0 after a refusal): a torn
+// selection read falls back to it (tornBlock). `scratch` holds kMaxReadBlock doubles (the instance's). No lock, no
+// allocation, no HAL call.
+inline constexpr uint32_t kDirectOffline = 1, kDirectNotRunning = 2, kDirectRate = 4, kDirectTorn = 8, kDirectNoChannel = 16,
+                          kDirectReopened = 32, kDirectBlockTooLarge = 64, kDirectPriming = 128;
+
+inline void zeroOutputs(double* const* outs, int nOuts, int frames, double& lastOut) noexcept
+{
+  for (int c = 0; c < nOuts; ++c)
+    std::fill(outs[c], outs[c] + std::max(frames, 0), 0.0);
+  lastOut = 0.0;
+}
+
+template <class Ring>
+inline uint32_t directBlock(bridge::CaptureReader& reader, const Ring* ring, int captureChannel, double gain, double offset,
+                            double hostRate, int hostBlock, bool offline, double* scratch, double* const* outs, int nOuts,
+                            int frames, BlockFacts& facts, double& lastOut) noexcept
+{
+  uint32_t refused = 0;
+  if (offline)
+    refused = kDirectOffline;
+  else if (ring == nullptr)
+    refused = kDirectNotRunning;
+  else if (std::max(hostBlock, frames) > int(bridge::kMaxReadBlock))
+    refused = kDirectBlockTooLarge;   // the same rule as the editor's (directReason): the announced or the actual size
+  else if (captureChannel < 0)
+    refused = kDirectNoChannel;
+  if (refused == 0 && frames > 0)
+  {
+    const uint32_t block = uint32_t(std::max({hostBlock, frames, 1}));   // <= kMaxReadBlock: admitted above
+    bridge::StreamView view;
+    const auto r = reader.read(*ring, uint32_t(captureChannel), uint32_t(frames), block, scratch, view);
+    if (r == bridge::CaptureReader::Result::Discarded && view.channels == 0)
+      refused = kDirectReopened;
+    else if (view.state != bridge::RingState::Running)
+      refused = kDirectNotRunning;
+    else if (std::fabs(view.rate - hostRate) > 0.5)
+      refused = kDirectRate;
+    else if (uint32_t(captureChannel) >= view.channels)
+      refused = kDirectNoChannel;
+    else if (r == bridge::CaptureReader::Result::Discarded)
+      refused = kDirectReopened;   // a reopen raced the copy
+    else if (!reader.hasLast())
+      refused = kDirectPriming;    // nothing captured has been played on this stream yet (priming, a first-read lap or
+                                   // underrun): a hold would be raw 0 through the trim, i.e. its offset
+  }
+  if (refused != 0)
+  {
+    reader.rejoin();
+    zeroOutputs(outs, nOuts, frames, lastOut);
+    return refused;
+  }
+  if (frames <= 0)
+    return 0;
+  processBlock(scratch, nullptr, outs, nOuts, frames, gain, offset, facts);
+  lastOut = nOuts > 0 ? outs[0][frames - 1] : 0.0;
+  return 0;
+}
+
+// A block whose selection snapshot could not be read (a torn seqlock read) while the last good one was direct: the
+// last value this instance emitted (0 after a refusal), or literal 0 when the block is offline (and the reader rejoins,
+// as after any offline block). Touches no ring, no scratch.
+inline uint32_t tornBlock(bridge::CaptureReader& reader, bool offline, double* const* outs, int nOuts, int frames,
+                          double& lastOut) noexcept
+{
+  if (offline)
+  {
+    reader.rejoin();
+    zeroOutputs(outs, nOuts, frames, lastOut);
+    return kDirectOffline | kDirectTorn;
+  }
+  for (int c = 0; c < nOuts; ++c)
+    std::fill(outs[c], outs[c] + std::max(frames, 0), lastOut);
+  return kDirectTorn;
+}
+
+// What the editor shows as the port's latency (design §9.3, not reported to the host): the device's input latency
+// plus the reader's target fill, in ms. 0 when the rate is unknown.
+inline double directLatencyMs(double inputLatencySeconds, uint32_t targetFrames, double rate)
+{
+  return rate > 0.0 ? inputLatencySeconds * 1000.0 + double(targetFrames) * 1000.0 / rate : 0.0;
+}
+
+// "from Live's input", "direct from ES-8, ~27 ms" (latency 0: not known yet, "direct from ES-8").
+inline std::string sourceText(const SourceChoice& c, double latencyMs)
+{
+  if (c.source == InputSource::Host)
+    return "from Live's input";
+  std::string s = "direct from " + c.deviceName;
+  if (latencyMs > 0.0)
+    s += ", ~" + std::to_string(long(std::lround(latencyMs))) + " ms";
+  return s;
+}
+
+// The drift controller's counts while a direct port plays, skips and repeats apart (their difference over the frames
+// played is the clocks' offset, the checklist's I-D2): "CV only: 12 skips, 0 repeats, 0 underruns, 0 resyncs". A
+// correction moves an edge by one sample: fine for a CV and for gates of at least 2 samples, not for audio, and the
+// line says so.
+inline std::string driftText(uint32_t skips, uint32_t repeats, uint32_t underruns, uint32_t resyncs)
+{
+  const auto n = [](uint32_t v, const char* one, const char* many) { return std::to_string(v) + " " + (v == 1 ? one : many); };
+  return "CV only: " + n(skips, "skip", "skips") + ", " + n(repeats, "repeat", "repeats") + ", " +
+         n(underruns, "underrun", "underruns") + ", " + n(resyncs, "resync", "resyncs");
+}
+
+// The clocks' offset the checklist reads (I-D2): 1e6 x (skips - repeats) / frames played, from two readings of the
+// counters taken `frames` apart (after a warm-up); positive: the capture device runs fast.
+inline double driftPpm(uint32_t skips0, uint32_t repeats0, uint32_t skips1, uint32_t repeats1, double frames)
+{
+  return frames > 0.0 ? 1e6 * (double(int64_t(skips1) - int64_t(skips0)) - double(int64_t(repeats1) - int64_t(repeats0))) / frames
+                      : 0.0;
+}
+
+// Render blocks that may touch a snapshot's ring (Decision 55). Render enter()s before it reads the selection and
+// leave()s after its last ring access; main, after publishing a selection without the old ring, calls drained() before
+// it gives the hub reference back. Both sides fence seq_cst, so either main sees the block inside (and waits), or the
+// block reads main's new publication; leave() releases, so a block's ring reads happen before main's release.
+class RenderPins
+{
+public:
+  void enter() noexcept
+  {
+    n_.fetch_add(1, std::memory_order_seq_cst);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
+  void leave() noexcept { n_.fetch_sub(1, std::memory_order_release); }
+  // Main (or the destructor): true once no block is inside, waiting up to `timeout`; false: keep the reference, try
+  // again later (OnIdle).
+  bool drained(std::chrono::milliseconds timeout) const
+  {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    const auto until = std::chrono::steady_clock::now() + timeout;
+    while (n_.load(std::memory_order_seq_cst) != 0)
+    {
+      if (std::chrono::steady_clock::now() >= until)
+        return false;
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
+private:
+  std::atomic<uint32_t> n_{0};
+};
 
 }  // namespace rackbridge::input

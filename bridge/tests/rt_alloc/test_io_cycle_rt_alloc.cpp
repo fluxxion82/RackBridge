@@ -1,5 +1,5 @@
-// Allocation check for the IOProc core (runIoCycle), the bridge's io core (IoCore::render) and the render thread's
-// BlockAssembler, as a process of its own: like the engine's
+// Allocation check for the IOProc core (runIoCycle), the bridge's io core (IoCore::render), the render thread's
+// BlockAssembler and (M7 Task 19a) direct capture's proc body (captureCycle) and reader (CaptureReader::read), as a process of its own: like the engine's
 // engine/tests/rt_alloc/test_rt_alloc.cpp, this translation unit replaces the global operator new / delete with
 // counting versions and measures the calls made inside the counted region. Only the operator new family is
 // counted; nothing in the region uses doctest's assertion macros (they may allocate).
@@ -9,11 +9,15 @@
 #include "../io_core_fixture.h"
 #include "../io_cycle_fixture.h"
 #include "rackbridge/bridge/block_assembler.h"
+#include "rackbridge/bridge/capture_hub.h"
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
+#include <vector>
 
 namespace {
 std::size_t gNewCalls = 0;   // single-threaded test
@@ -334,4 +338,48 @@ TEST_CASE("rt alloc (bridge): IoCore::render with inputs and route banks (M4) al
   CHECK(clips != 0);
   CHECK(r.io->counters().trimStatsOverruns == 0);
   CHECK(meterReads > 0);
+}
+
+TEST_CASE("rt alloc (bridge): direct capture's proc body and a reader allocate nothing on any path (M7 Task 19a)") {
+  // Built first: the ring (its only allocation), the layout, a one-stream buffer list of 4 channels x 256 frames.
+  CaptureRing ring(4096);
+  const std::optional<CaptureLayout> layout = captureLayout({4});
+  REQUIRE(layout);
+  ring.open(layout->channels, 48000.0, 256);
+  std::vector<float> data(size_t(256) * 4, 0.25f);
+  AudioBufferList list{};
+  list.mNumberBuffers = 1;
+  list.mBuffers[0].mNumberChannels = 4;
+  list.mBuffers[0].mDataByteSize = UInt32(data.size() * sizeof(float));
+  list.mBuffers[0].mData = data.data();
+  AudioBufferList bad = list;
+  bad.mBuffers[0].mDataByteSize = 6;   // a partial frame: a bad cycle
+  CaptureReader reader, fast, stalled;
+  std::array<double, kMaxReadBlock> out{};
+  StreamView view;
+  bool ok = true;
+  const std::size_t start = gNewCalls;
+  // Priming, then played; a fast and a slow reader make skips and repeats; one that stops reading is overrun; a cycle
+  // announced over a reader's copy laps it; a channel past the ring's is silence; a bad cycle writes nothing.
+  for (int k = 0; k < 400; ++k) {
+    ok = captureCycle(&list, *layout, ring) && ok;
+    if (k % 3 == 0) captureCycle(&list, *layout, ring);   // the device a third faster: skips
+    reader.read(ring, 1, 256, 256, out.data(), view);
+    fast.read(ring, 2, 128, 128, out.data());
+    if (k < 10 || k > 300) stalled.read(ring, 0, 64, 64, out.data());   // stalls, then overrun
+  }
+  ok = !captureCycle(&bad, *layout, ring) && ok;
+  ring.begin(4096);
+  reader.read(ring, 1, 256, 256, out.data(), view);   // lapped
+  ring.end(4096);
+  reader.read(ring, 9, 256, 256, out.data(), view);   // past the kept channels
+  reader.rejoin();
+  reader.holdLast(out.data(), 256);
+  const std::size_t calls = gNewCalls - start;
+  CHECK(ok);
+  CHECK(calls == 0);
+  CHECK(reader.counters.skips.load() + reader.counters.overruns.load() > 0);
+  CHECK(stalled.counters.overruns.load() >= 1);
+  CHECK(reader.counters.laps.load() == 1);
+  CHECK(ring.badCycles() == 1);
 }

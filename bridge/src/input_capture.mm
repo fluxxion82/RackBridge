@@ -40,21 +40,7 @@ const AudioObjectPropertyAddress kAlive{kAudioDevicePropertyDeviceIsAlive, kAudi
 const AudioObjectPropertyAddress kRate{kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 const AudioObjectPropertyAddress kBuffer{kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
 
-// The input side's latency in seconds: buffer + safety offset + device and stream latency, over the rate.
-double inputLatency(AudioDeviceID dev, AudioStreamID stream, double rate) {
-  UInt32 buffer = 0, safety = 0, latency = 0, streamLatency = 0;
-  getProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buffer);
-  getProp(dev, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput, safety);
-  getProp(dev, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput, latency);
-  getProp(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, streamLatency);
-  return rate > 0.0 ? double(buffer + safety + latency + streamLatency) / rate : 0.0;
-}
-
-AudioDeviceID deviceForUid(const std::string& uid) {
-  for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal))
-    if (stringProp(id, kAudioDevicePropertyDeviceUID) == uid) return id;
-  return kAudioObjectUnknown;
-}
+// inputLatency and deviceForUid moved to hal_props.h (M7 Task 19a: the capture hub uses them too).
 
 }  // namespace
 

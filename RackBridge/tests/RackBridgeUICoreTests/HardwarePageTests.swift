@@ -265,6 +265,51 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.bufferFrames("dev1", s), 128, "the config's again")
   }
 
+  /// Gate F #5: editing a generic interface's volts (or label, or DC flag) keeps its per-jack channels exactly: outputs
+  /// [1, 3] stay [1, 3] (a rebuild from the first channel and count would send out 2 to channel 2). Only an explicit
+  /// change of a count or a first channel rebuilds that side.
+  func testEditingAGenericInterfaceKeepsItsChannelMapUnlessItsLayoutChanges() {
+    var p = HardwarePage()
+    p.edit { d in
+      d.devices = [DraftDevice(id: "dev1", uid: "motu-uid", name: "UltraLite-mk5")]
+      _ = d.addGeneric(device: "dev1", outs: 2, ins: 3, outVolts: 10, inVolts: 5, inDc: true)
+      d.setChannel("generic", inputs: false, jack: 2, channel: 3)   // outputs [1, 3]
+      d.setChannel("generic", inputs: true, jack: 1, channel: 0)    // inputs [0, 2, 3]: in 1 not mapped
+    }
+    XCTAssertEqual(p.draft.modules[0].outs, [1, 3])
+    XCTAssertEqual(p.draft.modules[0].ins, [0, 2, 3])
+    // Only the volts, the label and the DC flag change: Done keeps both maps.
+    p.openGeneric(device: "dev1", module: "generic")
+    p.genericForm?.outVolts = "5"
+    p.genericForm?.inVolts = "8.5"
+    p.genericForm?.label = "MOTU"
+    p.genericForm?.inDc = false
+    XCTAssertTrue(p.commitGeneric())
+    XCTAssertEqual(p.draft.modules[0].outs, [1, 3])
+    XCTAssertEqual(p.draft.modules[0].ins, [0, 2, 3])
+    XCTAssertEqual(p.draft.modules[0].outVolts, 5)
+    XCTAssertEqual(p.draft.modules[0].inVolts, 8.5)
+    XCTAssertEqual(p.draft.modules[0].label, "MOTU")
+    XCTAssertEqual(p.draft.modules[0].inDc, false)
+    // Opening and pressing Done with nothing changed keeps them too.
+    p.openGeneric(device: "dev1", module: "generic")
+    XCTAssertTrue(p.commitGeneric())
+    XCTAssertEqual(p.draft.modules[0].outs, [1, 3])
+    XCTAssertEqual(p.draft.modules[0].ins, [0, 2, 3])
+    // An explicit count change rebuilds that side from its first channel; the other side is kept.
+    p.openGeneric(device: "dev1", module: "generic")
+    p.genericForm?.outs = 3
+    XCTAssertTrue(p.commitGeneric())
+    XCTAssertEqual(p.draft.modules[0].outs, [1, 2, 3])
+    XCTAssertEqual(p.draft.modules[0].ins, [0, 2, 3])
+    // An explicit first-channel change likewise.
+    p.openGeneric(device: "dev1", module: "generic")
+    p.genericForm?.inFirst = 5
+    XCTAssertTrue(p.commitGeneric())
+    XCTAssertEqual(p.draft.modules[0].outs, [1, 2, 3])
+    XCTAssertEqual(p.draft.modules[0].ins, [5, 6, 7])
+  }
+
   /// T18-6: the generic form's volts: a finite number 1-20, else not given (the check then asks for one).
   func testGenericVoltsMustBeFiniteAndInRange() {
     XCTAssertEqual(HardwarePage.volts("8.5"), 8.5)

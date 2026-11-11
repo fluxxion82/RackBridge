@@ -395,15 +395,22 @@ extension HardwareDraft {
   }
 
   /// A generic interface's counts (outputs 0-32, inputs 0-24), each from its first channel (nil: the device's next free
-  /// ones), its volts (nil: not given; the check says so) and its DC flag (design §4.5).
+  /// ones), its volts (nil: not given; the check says so) and its DC flag (design §4.5). Gate F #5: a side whose count and
+  /// first channel are what the module already has keeps its per-jack channels exactly (outputs [1, 3] stay [1, 3] when
+  /// only the volts change); only an explicit change of that side's count or first channel rebuilds it.
   mutating func setGeneric(_ id: String, outs: Int, ins: Int, outFirst: Int?, inFirst: Int?, outVolts: Double?, inVolts: Double?,
                            inDc: Bool) {
     guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "generic", let device = modules[i].device else { return }
     let o = min(max(outs, 0), 32), n = min(max(ins, 0), 24)
-    modules[i].outs = outFirst.map { o == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + o)) }
-      ?? nextFree(device: device, count: o, inputs: false, except: id)
-    modules[i].ins = inFirst.map { n == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + n)) }
-      ?? nextFree(device: device, count: n, inputs: true, except: id)
+    let curOuts = modules[i].outs ?? [], curIns = modules[i].ins ?? []
+    if o != curOuts.count || outFirst != curOuts.first {
+      modules[i].outs = outFirst.map { o == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + o)) }
+        ?? nextFree(device: device, count: o, inputs: false, except: id)
+    }
+    if n != curIns.count || inFirst != curIns.first {
+      modules[i].ins = inFirst.map { n == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + n)) }
+        ?? nextFree(device: device, count: n, inputs: true, except: id)
+    }
     modules[i].outVolts = outVolts
     modules[i].inVolts = inVolts
     modules[i].inDc = inDc

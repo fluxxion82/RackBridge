@@ -1058,19 +1058,31 @@ TEST_CASE("route commands: the inputs' enable decision") {
   }
 }
 
-TEST_CASE("route commands: the readers of each input") {
+TEST_CASE("route commands: the readers of each input, by port name, every device-local input (gate F #9)") {
   InputReaders r;
-  r.set(7, "Bass", 0b0011);
-  r.set(3, "Lead", 0b0010);
-  auto l = r.labels();
-  CHECK(l[0] == std::vector<std::string>{"Bass"});
-  CHECK(l[1] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
-  CHECK(l[2].empty());
-  r.set(7, "Bass", 0);
+  r.set(7, "Bass", {"es8.in1", "es8.in2"});
+  r.set(3, "Lead", {"es8.in2"});
+  auto l = r.byPort();
+  CHECK(l["es8.in1"] == std::vector<std::string>{"Bass"});
+  CHECK(l["es8.in2"] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
+  CHECK(l.count("es8.in3") == 0);
+  // Codex's sequence: a route reads an ES-9 input past the fourth (es9.in11): it is listed, not "no route reads it".
+  r.set(9, "Pad", {"es9.in11", "es9.in14"});
+  l = r.byPort();
+  CHECK(l["es9.in11"] == std::vector<std::string>{"Pad"});
+  CHECK(l["es9.in14"] == std::vector<std::string>{"Pad"});
+  r.set(7, "Bass", {});
   r.erase(3);
-  l = r.labels();
-  CHECK(l[1].empty());
+  r.erase(9);
+  CHECK(r.byPort().empty());
   CHECK(&sharedInputReaders() == &sharedInputReaders());
+  // A route mask (device-local bits, kRouteInputs of them) to the device's port names: bits past the fourth too.
+  std::vector<std::string> names;
+  for (int i = 1; i <= 14; ++i)
+    names.push_back("es9.in" + std::to_string(i));
+  CHECK(inputPortNames((1u << 0) | (1u << 10) | (1u << 13), names) == std::vector<std::string>{"es9.in1", "es9.in11", "es9.in14"});
+  CHECK(inputPortNames(1u << 20, names).empty());   // a bit past the device's inputs names nothing
+  CHECK(inputPortNames(0, names).empty());
 }
 
 TEST_CASE("route commands: clip lights hold for a second and restart with the generation") {

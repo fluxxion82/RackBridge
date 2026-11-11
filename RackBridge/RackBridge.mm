@@ -3694,17 +3694,25 @@ void RackBridge::PollInputs()
   // M7 (schema 7): per output ordinal, as published (the snapshot names them by the table).
   mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
                 plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
-  uint32_t mask = 0;
+  // Gate F #9: by port name, every device-local input the routes read (es9.in11 too, not only inputs 1-4).
+  std::vector<std::string> ports;
   std::string label;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mask = plugin::routes::inputsRead(mState, Ports());
+    const StudioTable& table = Ports().table();
+    std::vector<std::string> names;
+    for (const int o : table.deviceInputs(Ports().device()))
+    {
+      const TableInput* p = table.input(o);
+      names.push_back(p ? p->name : std::string());
+    }
+    ports = plugin::routes::inputPortNames(plugin::routes::inputsRead(mState, Ports()), names);
     label = mState.label;
   }
-  if (mask != mReadersMask || label != mReadersLabel)
+  if (ports != mReadersPorts || label != mReadersLabel)
   {
-    plugin::routes::sharedInputReaders().set(id, label, mask);
-    mReadersMask = mask;
+    plugin::routes::sharedInputReaders().set(id, label, ports);
+    mReadersPorts = std::move(ports);
     mReadersLabel = label;
   }
 }
@@ -3728,7 +3736,7 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   in.lost = st.inputLost;
   in.nonFinite = st.nonFinite;
   const double now = ClipNow();
-  const auto readers = plugin::routes::sharedInputReaders().labels();   // inputs 1..4 (route sources until Task 17a)
+  const auto readers = plugin::routes::sharedInputReaders().byPort();   // gate F #9: every input, by port name
   // Schema 7: the device's input ports in table order (device-local index i: mInputsSnap.in[i]).
   const StudioTable& table = Ports().table();
   const std::vector<int> ins = table.deviceInputs(Ports().device());
@@ -3742,8 +3750,9 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
     e.name = p->name;
     e.label = p->label;
     e.channel = p->channel;
+    const auto r = readers.find(p->name);
     e.meter = {double(m.peakVolts), double(m.volts), mClips.input(int(i), now), m.delivered, m.trimmed,
-               i < readers.size() ? readers[i] : std::vector<std::string>{}};
+               r != readers.end() ? r->second : std::vector<std::string>{}};
     // By the input's port (batch B); phase D fixes (T15-3): only while it is applied (it fits the port's volts).
     if (const InputTrim* t = plugin::routes::appliedDeviceInputTrim(cfg, st.deviceUid, Ports(), int(i)))
       e.trim = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};

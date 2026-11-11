@@ -399,7 +399,7 @@ private:
   bool mInputsDenied{false};                         // refused: the notice "Inputs need microphone access" until Retry
   bool mInputsRequested{false};                      // requestInputs (Retry, Turn on): wanted until the latch is on
   uint64_t mInputsSession{0};                        // advanced by every request, Retry and the destructor
-  uint32_t mReadersMask{0};                           // what this instance last told sharedInputReaders()
+  std::vector<std::string> mReadersPorts;             // what this instance last told sharedInputReaders() (port names)
   std::string mReadersLabel;
   rackbridge::bridge::InputsSnapshot mInputsSnap{};  // PollInputs' last readInputs
   rackbridge::plugin::routes::ClipHold mClips;

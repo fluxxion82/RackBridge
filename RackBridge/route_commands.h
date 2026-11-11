@@ -1419,34 +1419,47 @@ inline InputsRequest inputsRequest(bool latchOn, bool running, bool inputsOn)
 // the inputs its routes read) and erases it in its destructor, which the AUv2 may run off main (the host's disposal
 // thread); any instance lists them. A small mutex, never taken on the render or io thread, so any of those may block on
 // it briefly.
+// Gate F #9: kept by input port name (every device-local input, es9.in11 as much as es8.in1), so an instance on any
+// device lists its readers by the port the snapshot names.
 class InputReaders
 {
 public:
-  void set(uint32_t id, const std::string& label, uint32_t mask)
+  // The instance's label and the input ports its routes read (none: the entry goes).
+  void set(uint32_t id, const std::string& label, std::vector<std::string> ports)
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (mask == 0)
+    if (ports.empty())
       entries_.erase(id);
     else
-      entries_[id] = {label, mask};
+      entries_[id] = {label, std::move(ports)};
   }
-  void erase(uint32_t id) { set(id, {}, 0); }
-  // Per input 1..4, the labels of the instances whose routes read it, in instance id order.
-  std::array<std::vector<std::string>, kEs8Inputs> labels() const
+  void erase(uint32_t id) { set(id, {}, {}); }
+  // Per input port read by any instance, the labels of the instances whose routes read it, in instance id order.
+  std::map<std::string, std::vector<std::string>> byPort() const
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::array<std::vector<std::string>, kEs8Inputs> out;
+    std::map<std::string, std::vector<std::string>> out;
     for (const auto& [id, e] : entries_)
-      for (int i = 0; i < kEs8Inputs; ++i)
-        if (e.second & (1u << i))
-          out[size_t(i)].push_back(e.first);
+      for (const std::string& port : e.second)
+        out[port].push_back(e.first);
     return out;
   }
 
 private:
   mutable std::mutex mutex_;
-  std::map<uint32_t, std::pair<std::string, uint32_t>> entries_;
+  std::map<uint32_t, std::pair<std::string, std::vector<std::string>>> entries_;
 };
+
+// A route mask (inputsRead: bit i = the device's input i, 0-based) as the device's input port names (`deviceInputs`:
+// the table's names in device-local order); a bit past them names nothing.
+inline std::vector<std::string> inputPortNames(uint32_t mask, const std::vector<std::string>& deviceInputs)
+{
+  std::vector<std::string> out;
+  for (size_t i = 0; i < deviceInputs.size() && i < 32; ++i)
+    if ((mask & (1u << i)) && !deviceInputs[i].empty())
+      out.push_back(deviceInputs[i]);
+  return out;
+}
 
 // The image's one list; leaked like the bridge (no static destructor runs at unload).
 inline InputReaders& sharedInputReaders()

@@ -343,6 +343,7 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.refused = rs.refused;
   c.fenced = rs.fenced;
   c.unanchored = unanchored_.load(std::memory_order_relaxed);
+  c.backpressure = backpressure_.load(std::memory_order_relaxed);
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
   c.zombies = zombies_.load(std::memory_order_relaxed);
@@ -436,6 +437,7 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.reset();
   renderer_.resetStats();   // the statistics count since this start
   unanchored_.store(0, std::memory_order_relaxed);
+  backpressure_.store(0, std::memory_order_relaxed);
   rejected_.store(0, std::memory_order_relaxed);
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
@@ -725,7 +727,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       if (dueHost && waitUnanchored) break;
       // Phase D fixes B (Codex fixD #2): backpressure. One the shared pending list cannot take this cycle waits in its
       // ring, in order (it drains as the list empties), instead of being dropped by queueCommand.
-      if (dueHost && cycle.timestampValid && renderer_.pendingFull()) break;
+      if (dueHost && cycle.timestampValid && renderer_.pendingFull()) { backpressure_.fetch_add(1, std::memory_order_relaxed); break; }
       { Command taken; slot.render.pop(taken); }   // the inspected command
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }

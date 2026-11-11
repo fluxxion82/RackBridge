@@ -233,6 +233,7 @@ public:
     uint32_t late{0}, lateAnchors{0}, dropped{0};   // the renderer's (Renderer::Stats)
     uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle;
                               // phase D fixes: a DueHost one waits instead, and counts only when cut past kUnanchoredWaitSeconds)
+    uint32_t backpressure{0};   // phase D fixes C: drains stopped because the pending list was full (the command waits in its ring)
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t refused{0};      // ClockPorts the renderer refused: a flagged port already drives another instance's clock (Renderer::Stats::refused)
     uint32_t fenced{0};       // SetCv/SetGate/ClockPorts the leases refuse; routine after every new grant (Renderer::Stats::fenced)
@@ -657,7 +658,7 @@ private:
   std::atomic<uint32_t> safetyOffset_{0}, outputLatency_{0};
   std::atomic<uint64_t> silencePresentedNanos_{0};   // set by the first cycle that took the silence branch with valid timestamps
   std::atomic<uint8_t> renderOrder_{0};
-  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0};
+  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0}, backpressure_{0};
   std::atomic<uint32_t> rewinds_{0}, rewindDropped_{0};
   std::atomic<bool> restartRequested_{false};   // set by the io thread on a rewind; cleared by prepare() and reclaim()
   std::atomic<uint64_t> drained_{0};

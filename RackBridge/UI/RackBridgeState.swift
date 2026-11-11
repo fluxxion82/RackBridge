@@ -344,6 +344,12 @@ final class RackBridgeState: ObservableObject {
     hardware.applied()
     send(command)
   }
+  /// T18-1, "Keep my edits": the draft now edits the studio another instance applied; checked again before Apply.
+  func rebaseHardware() {
+    guard let s = snapshot else { return }
+    hardwareCheck?.cancel()
+    send(hardware.rebase(s))
+  }
   /// "Start from a fresh migrated studio": the recovery draft opens when the snapshot carries it.
   func recoverStudio() { send(hardware.askRecovery()) }
 

@@ -337,4 +337,71 @@ extension HardwareDraftTests {
     XCTAssertTrue(HardwareDraft.note(DraftModule(id: "es6", type: "es6", label: "ES-6"))!.hasPrefix("An ES-6 mk3 ships"))
     XCTAssertTrue(HardwareDraft.note(DraftModule(id: "ntx8cv", type: "ntx8cv", label: "NTX-8CV"))!.hasPrefix("Tick “Enable audio channel”"))
   }
+
+  /// T18-5: a default label no module uses: remove the ES-3, keep "ES-3 2", add an ES-3: "ES-3" again, never a second
+  /// "ES-3 2"; a module renamed to a default label pushes the next one on.
+  func testDefaultLabelsAreFree() {
+    var d = topologyA()
+    d.addBase("es3", device: "dev1")
+    XCTAssertEqual(d.modules.last?.label, "ES-3 2")
+    d.remove("es3")
+    d.addBase("es3", device: "dev1")
+    XCTAssertEqual(d.modules.last?.id, "es3")
+    XCTAssertEqual(d.modules.last?.label, "ES-3", "not \"ES-3 2\" twice")
+    d.addBase("es3", device: "dev1")
+    XCTAssertEqual(d.modules.last?.label, "ES-3 3")
+    XCTAssertEqual(Set(d.modules.map(\.label)).count, d.modules.count, "every label once")
+    var e = topologyA()
+    e.setLabel("es8", "ES-3")
+    XCTAssertEqual(e.defaultLabel("es3"), "ES-3 2", "ES-3 is taken (by the renamed ES-8)")
+    XCTAssertEqual(e.defaultLabel("esx8cv"), "ESX-8CV")
+  }
+
+  /// T18-7, T18-8: where the catalogue knows an ES-8's jacks for its link (USB: outs 1-8, ins 1-4; ADAT on a Clarett:
+  /// outs 11-18, ins 13-16) they are assigned exactly, as the M6 repair does, whatever else sits on those channels:
+  /// checkStudio reports the clash (studio_commands_test), never a silent move to other channels. Elsewhere (ADAT behind
+  /// another interface) the device's next free channels.
+  func testEs8LinksTakeTheirJacksExactly() {
+    // USB with a generic interface already on outputs 1-8 and inputs 1-4 of the device.
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
+    d.addGeneric(device: "dev1", outs: 8, ins: 4, outVolts: 10, inVolts: 10, inDc: true)
+    d.addBase("es8", device: "dev1", link: "adat")
+    XCTAssertEqual(d.modules[1].outs, Array(11...18))
+    d.moveEs8(link: "usb", uid: "es8-uid", name: "ES-8")
+    XCTAssertEqual(d.modules[1].outs, Array(1...8), "the ES-8's own jacks, not outs 9-16")
+    XCTAssertEqual(d.modules[1].ins, Array(1...4))
+    XCTAssertEqual(d.modules[0].outs, Array(1...8), "the generic interface keeps its channels: the check names the clash")
+    // Topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) moved behind the Clarett over ADAT: the ES-8 on 11-18, the ES-3
+    // keeps 9-16 (the clash on 11-16 is the check's), the ES-5 follows its host.
+    var a = topologyA()
+    a.moveEs8(link: "adat", uid: "c-uid", name: "Clarett 8Pre")
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.outs, Array(11...18))
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.ins, Array(13...16))
+    XCTAssertEqual(a.modules.first { $0.id == "es3" }?.outs, Array(9...16))
+    XCTAssertEqual(a.modules.first { $0.id == "es5" }?.host, "es8")
+    XCTAssertEqual(a.modules.first { $0.id == "es5" }?.pair, 4)
+    XCTAssertEqual(a.devices, [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")])
+    // ADAT behind an interface the catalogue does not know: the next free channels.
+    var m = topologyA()
+    m.moveEs8(link: "adat", uid: "m-uid", name: "UltraLite-mk5")
+    XCTAssertEqual(m.modules.first { $0.id == "es8" }?.outs, Array(1...8))
+    m.setLink("es3", "usb")   // not an ES-8: nothing changes
+    XCTAssertEqual(m.modules.first { $0.id == "es3" }?.outs, Array(9...16))
+  }
+
+  /// T18-8: the draft's output ports a recovered output trim can name (`trimmableOutputs`): every output of a base module
+  /// and of an ESX-8CV, no gate (ES-5, ESX-8GT).
+  func testTrimmableOutputs() {
+    var d = topologyA()
+    d.addExpander("esx8cv", host: "es5")
+    d.addExpander("esx8gt", host: "es5")
+    d.addGeneric(device: "dev1", outs: 2, ins: 1, outVolts: 8.5, inVolts: 10)
+    let t = d.trimmableOutputs()
+    XCTAssertTrue(t.isSuperset(of: (1...8).map { "es8.out\($0)" } + (1...8).map { "es3.out\($0)" } + (1...8).map { "esx8cv.out\($0)" }))
+    XCTAssertTrue(t.contains("generic.out2"))
+    XCTAssertFalse(t.contains("generic.out3"))
+    XCTAssertFalse(t.contains { $0.hasPrefix("es5.") || $0.hasPrefix("esx8gt.") || $0.contains(".in") })
+    XCTAssertEqual(t.count, 26)
+  }
 }

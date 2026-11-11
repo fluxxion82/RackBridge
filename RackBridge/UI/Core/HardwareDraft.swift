@@ -136,11 +136,15 @@ struct HardwareDraft: Equatable {
     }
   }
 
-  /// The type's display name, then " 2", " 3" for later ones (design §4.2).
+  /// The type's display name, then " 2", " 3" for later ones (design §4.2). T18-5: the first of them no module of the
+  /// draft carries (remove the ES-3, keep "ES-3 2", add an ES-3: "ES-3", never "ES-3 2" twice).
   func defaultLabel(_ type: String) -> String {
     let base = HardwareDraft.displayNames[type] ?? type
-    let count = modules.filter { $0.type == type }.count
-    return count == 0 ? base : "\(base) \(count + 1)"
+    let used = Set(modules.map(\.label))
+    if !used.contains(base) { return base }
+    var n = 2
+    while used.contains("\(base) \(n)") { n += 1 }
+    return "\(base) \(n)"
   }
 
   /// Output (or input) channels already taken on `device` by base modules (but `except`).
@@ -203,15 +207,12 @@ struct HardwareDraft: Equatable {
     return id
   }
 
-  /// The catalogue's channels when every one of them is free on the device, else the device's next free ones.
+  /// The catalogue's channels where it has them (T18-7: exactly, as the M6 repair assigns them: they are the module's
+  /// jacks, so another module on them is a clash `checkStudio` reports, never a silent move to other channels), else the
+  /// device's next free ones (an ES-8 over ADAT behind an interface the catalogue does not know).
   func defaultsOrFree(type: String, link: String, device: String, except: String?) -> ([Int], [Int]) {
     let name = devices.first { $0.id == device }?.name ?? ""
-    let usedOuts = usedChannels(device: device, inputs: false, except: except)
-    let usedIns = usedChannels(device: device, inputs: true, except: except)
-    if let d = HardwareDraft.defaultChannels(type: type, link: link, deviceName: name),
-       usedOuts.isDisjoint(with: d.outs), usedIns.isDisjoint(with: d.ins) {
-      return (d.outs, d.ins)
-    }
+    if let d = HardwareDraft.defaultChannels(type: type, link: link, deviceName: name) { return (d.outs, d.ins) }
     return (nextFree(device: device, count: 8, inputs: false, except: except),
             nextFree(device: device, count: 4, inputs: true, except: except))
   }
@@ -253,6 +254,18 @@ struct HardwareDraft: Equatable {
       for m in modules where !gone.contains(m.id) && m.host.map(gone.contains) == true { gone.insert(m.id); grew = true }
     }
     modules.removeAll { gone.contains($0.id) }
+  }
+
+  /// T18-2: the output ports of this draft an output trim can name (the engine's `trimmable`: a table output that is not a
+  /// gate): every output of a base module ("es3.out1", a generic interface's up to its count) and of an ESX-8CV; no ES-5
+  /// or ESX-8GT gate.
+  func trimmableOutputs() -> Set<String> {
+    var out = Set<String>()
+    for m in modules {
+      let n = m.type == "esx8cv" ? 8 : m.host == nil ? (m.outs?.count ?? 0) : 0
+      for k in stride(from: 1, through: n, by: 1) { out.insert("\(m.id).out\(k)") }
+    }
+    return out
   }
 
   /// The ids `remove(id)` would take with it, `id` first.

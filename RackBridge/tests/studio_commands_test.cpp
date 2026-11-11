@@ -129,3 +129,25 @@ TEST_CASE("studio commands: the recovery draft's snapshot value, and the studio 
   c.studioAsRead = "{ not json \"modules\"";
   CHECK(json::parse(shownStudioJson(c))["modules"].empty());
 }
+
+TEST_CASE("studio commands (T18-7, T18-8): an ES-8 moved onto its catalogue jacks keeps them; the clash is the check's") {
+  // HardwareDraft.moveEs8 from topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) to ADAT behind the Clarett: the ES-8 on
+  // the Clarett's ADAT outs 11-18, the ES-3 still on 9-16: the ES-3 cannot ride the ES-8's ADAT out then.
+  const json adat = json::parse(R"({
+    "devices": [ { "id": "dev1", "uid": "CL-UID", "name": "Clarett 8Pre" } ],
+    "liveDevice": { "uid": "CL-UID", "name": "Clarett 8Pre", "channel": 1 },
+    "modules": [
+      { "id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "adat", "outs": [11,12,13,14,15,16,17,18], "ins": [13,14,15,16] },
+      { "id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16] },
+      { "id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4 }
+    ]
+  })");
+  const Detected clarett{"CL-UID", "Clarett 8Pre", 26, 20, 48000.0};
+  CHECK(checkStudioError(adat.dump(), {clarett}) == "device output 11 is mapped twice (ES-8 out 1 and ES-3 out 3)");
+  // USB with a generic interface (carried over from the Clarett) on outputs 1-8: the ES-8 keeps its jacks 1-8.
+  json usb = m6Studio();
+  usb["modules"][0]["outs"] = json::array({1, 2, 3, 4, 5, 6, 7, 8});
+  usb["modules"][0]["ins"] = json::array({1, 2, 3, 4});
+  usb["modules"].push_back(json::parse(R"({"id":"generic","type":"generic","label":"Interface","device":"dev1","outs":[1,2,3,4,5,6,7,8],"ins":[],"outVolts":10})"));
+  CHECK(checkStudioError(usb.dump(), {kPlainEs8}) == "device output 1 is mapped twice (ES-8 out 1 and Interface out 1)");
+}

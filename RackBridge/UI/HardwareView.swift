@@ -85,13 +85,17 @@ private struct ApplySection: View {
   var body: some View {
     let page = state.hardware
     let check = page.state(snapshot)
-    let losses = check == .unchanged ? [] : page.draft.losses(ports: snapshot.studio.ports)
+    let losses = check == .unchanged || check == .moved ? [] : page.draft.losses(ports: snapshot.studio.ports)
     Section {
       switch check {
       case .unchanged: Caption("The studio as it is applied. Edit it below; Apply restarts audio.")
       case .pending: Caption("Checking the draft…")
       case .valid: Caption("The draft is valid.", color: .green)
       case .error(let e): Caption(e, color: .red)
+      case .moved:   // T18-1: never applied over another instance's studio unasked
+        Caption("The studio changed since you started editing (another RackBridge applied one). Keep your edits to apply them over it, or Revert to take it.",
+                color: .orange)
+        WrappingButton("Keep my edits") { state.rebaseHardware() }
       }
       if let e = snapshot.commandError, e.hasPrefix("setStudio:") { Caption(e, color: .red) }
       if !losses.isEmpty { Caption("Apply: \(HardwareDraft.lossLine(losses)).", color: .orange) }
@@ -193,6 +197,10 @@ private struct DeviceRow: View {
       Text(device.name).fitsWidth()
       Caption(status, color: status.hasPrefix("running") ? .secondary : status.hasPrefix("offline") ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
+      // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
+      ForEach(HardwarePage.notices(device, snapshot), id: \.self) { Caption($0, color: .orange) }
+      // T18-4: a replaced record starts without the trim and buffer size of the device it replaced.
+      if page.replaced(device.id) { Caption("Replaced: its trim and buffer size start afresh (those were the previous device's).") }
       HStack(spacing: 8) {
         Menu {
           ForEach(detected.filter { $0.uid != device.uid }, id: \.uid) { d in
@@ -202,7 +210,9 @@ private struct DeviceRow: View {
           .fixedSize()
           .allowsHitTesting(!inert)
           .help("Another detected device takes this one's place; its modules stay on it. Live's device stays where it was.")
+          .accessibilityLabel("Replace \(device.name)")
         Button("Remove") { state.setHardwareView { $0.removing = removingKey } }
+          .accessibilityLabel("Remove \(device.name)")
       }
       if page.removing == removingKey {
         let losses = { () -> [String] in
@@ -227,9 +237,10 @@ private struct DeviceRow: View {
                                        set: { state.setDeviceTrim(device.id, ms: $0) }),
                 in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
           .labelsHidden()
+          .accessibilityLabel("\(device.name) trim")
         Spacer(minLength: 4)
         Text("Buffer").fixedSize()
-        ChoiceMenu("Buffer", HardwarePage.bufferChoices.map { Choice(id: $0.map(String.init) ?? "", title: $0.map { "\($0)" } ?? "Own") },
+        ChoiceMenu("\(device.name) buffer", HardwarePage.bufferChoices.map { Choice(id: $0.map(String.init) ?? "", title: $0.map { "\($0)" } ?? "Own") },
                    selected: page.bufferFrames(device.id, snapshot).map(String.init) ?? "") { id in
           state.setDeviceBuffer(device.id, frames: Int(id))
         }
@@ -338,7 +349,9 @@ private struct ModuleRow: View {
       HStack(spacing: 8) {
         Text(module.label).fitsWidth(ideal: 120)   // beside two buttons: the row asks for no more than the page gives
         Button(editing ? "Done" : "Edit") { state.setHardwareView { $0.editing = editing ? nil : module.id } }
+          .accessibilityLabel("\(editing ? "Done editing" : "Edit") \(module.label)")   // T18-8: one label per module
         Button("Remove") { state.setHardwareView { $0.removing = module.id } }
+          .accessibilityLabel("Remove \(module.label)")
       }
       Caption(HardwareDraft.summary(module, in: draft))
       if !HardwareDraft.verifiedTypes.contains(module.type) {
@@ -479,6 +492,7 @@ private struct FirstChannel: View {
               value: Binding(get: { first }, set: { v in state.editHardware { $0.setFirstChannel(module.id, inputs: inputs, first: v) } }),
               in: 1...256)
         .labelsHidden()
+        .accessibilityLabel("\(module.label) \(inputs ? "first input" : "first output")")
     }
   }
 }
@@ -506,6 +520,7 @@ private struct PerJackChannels: View {
               value: Binding(get: { ch }, set: { v in state.editHardware { $0.setChannel(module.id, inputs: inputs, jack: k + 1, channel: v) } }),
               in: 0...256)
         .labelsHidden()
+        .accessibilityLabel("\(module.label) \(inputs ? "in" : "out") \(k + 1) channel")
     }
   }
 }

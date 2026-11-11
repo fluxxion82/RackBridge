@@ -146,4 +146,109 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "Clarett 8Pre"), s), "connected · not applied yet")
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "offline: not connected")
   }
+
+  /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state
+  /// says the studio moved and Apply stays off, even with a valid check; Keep my edits rebases (a new check is due), Revert
+  /// takes the new studio.
+  func testAStudioAppliedElsewhereStopsApplyUntilRebasedOrReverted() throws {
+    var s = try snapshot()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    p.edit { $0.liveDevice = DraftLiveDevice() }
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")
+    XCTAssertTrue(p.canApply(s))
+    var other = HardwareDraft.decode(s.studio.json)
+    other.remove("es3")
+    s.studio.json = other.json()   // another instance applied this
+    XCTAssertFalse(p.follow(s, busy: false))
+    XCTAssertEqual(p.state(s), .moved)
+    XCTAssertFalse(p.canApply(s), "never over the other instance's studio unasked")
+    XCTAssertTrue(p.draft.modules.contains { $0.id == "es3" }, "the edit is kept")
+    var q = p
+    XCTAssertEqual(q.rebase(s), .checkStudio(serial: 2, studio: q.draft.json()))
+    XCTAssertEqual(q.state(s), .pending)
+    s.studio.check = StudioCheck(serial: 2, error: "")
+    XCTAssertTrue(q.canApply(s), "re-confirmed: applies over the new studio")
+    p.revert(s)
+    XCTAssertEqual(p.draft, other)
+    XCTAssertEqual(p.state(s), .unchanged)
+    // Our own Apply's answer is not "moved".
+    var r = HardwarePage()
+    _ = r.follow(s, busy: false)
+    r.edit { $0.remove("es5") }
+    _ = r.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")
+    r.applied()
+    s.studio.json = r.draft.json()
+    _ = r.follow(s, busy: true)
+    XCTAssertNotEqual(r.state(s), .moved, "the answer to our own Apply")
+    _ = r.follow(s, busy: false)
+    XCTAssertEqual(r.state(s), .unchanged)
+  }
+
+  /// T18-2: recovered output trims go out only for outputs the draft still has (a removed module's would refuse Apply).
+  func testRecoveredTrimsFollowTheDraftsOutputs() throws {
+    var s = try snapshot()
+    s.studio.refused = "modules[1]: unknown type 'esx8md'"
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    _ = p.askRecovery()
+    var rec = HardwareDraft()
+    rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
+    rec.addBase("es8", device: "dev1", link: "adat")
+    rec.addBase("es3", device: "dev1")
+    s.studio.recovery = RecoveryDraft(studio: rec.json(), outputTrims: ["es8.out1": OutputTrim(scale: 1.02, offset: 0),
+                                                                         "es3.out2": OutputTrim(scale: 0.99, offset: 0)])
+    _ = p.follow(s, busy: false)
+    p.edit { $0.remove("es3") }
+    guard case .setStudio(_, _, _, let trims, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
+    XCTAssertEqual(trims, ["es8.out1": OutputTrim(scale: 1.02, offset: 0)])
+  }
+
+  /// T18-3: the bridge's device notices under the device they concern: a buffer size not applied under the device it
+  /// names, any other under the running device.
+  func testDeviceNoticesUnderTheirDevice() throws {
+    var s = try snapshot()
+    s.bridge.deviceNotices = ["deviceBufferFrames.dev2 is not applied: 'UltraLite-mk5' is Live's device, whose buffer Live sets",
+                              "ES-3 is on a drift-corrected sub-device"]
+    let es8 = DraftDevice(id: "dev1", uid: "ES8-UID", name: "ES-8")
+    let motu = DraftDevice(id: "dev2", uid: "MOTU-UID", name: "UltraLite-mk5")
+    XCTAssertEqual(HardwarePage.notices(es8, s), ["ES-3 is on a drift-corrected sub-device"])
+    XCTAssertEqual(HardwarePage.notices(motu, s), ["deviceBufferFrames.dev2 is not applied: 'UltraLite-mk5' is Live's device, whose buffer Live sets"])
+    s.bridge.deviceNotices = []
+    XCTAssertEqual(HardwarePage.notices(es8, s), [])
+  }
+
+  /// T18-4: a device record replaced (another interface, the ES-8 moved) keeps its id but not the trim and buffer size
+  /// measured for the old one: they read 0 / the device's own and Apply sends the maps without them; an edit made after
+  /// the replacement counts; replaced back, the config's values return.
+  func testAReplacedDeviceStartsWithoutTheOldTrimAndBuffer() throws {
+    var s = try snapshot()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    p.edit(trim: "dev1", ms: 2)
+    p.edit { $0.moveEs8(link: "adat", uid: "CL-UID", name: "Clarett 8Pre") }
+    XCTAssertTrue(p.replaced("dev1"))
+    XCTAssertEqual(p.deviceTrim("dev1", s), 0, "not the ES-8's -1.25 nor the edit made for it")
+    XCTAssertNil(p.bufferFrames("dev1", s))
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")
+    guard case .setStudio(_, let trims, let frames, _, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
+    XCTAssertEqual(trims, [:])
+    XCTAssertEqual(frames, [:])
+    p.edit(trim: "dev1", ms: 0.5)
+    XCTAssertEqual(p.deviceTrim("dev1", s), 0.5)
+    p.edit { $0.replaceDevice("dev1", uid: "ES8-UID", name: "ES-8") }
+    XCTAssertFalse(p.replaced("dev1"))
+    XCTAssertEqual(p.bufferFrames("dev1", s), 128, "the config's again")
+  }
+
+  /// T18-6: the generic form's volts: a finite number 1-20, else not given (the check then asks for one).
+  func testGenericVoltsMustBeFiniteAndInRange() {
+    XCTAssertEqual(HardwarePage.volts("8.5"), 8.5)
+    XCTAssertEqual(HardwarePage.volts(" 1,5 "), 1.5)
+    XCTAssertEqual(HardwarePage.volts("20"), 20)
+    for bad in ["nan", "inf", "-inf", "1e400", "25", "0.5", "", "x"] { XCTAssertNil(HardwarePage.volts(bad), bad) }
+  }
 }

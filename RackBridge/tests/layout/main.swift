@@ -98,6 +98,60 @@ func studioAPages() -> [(String, Snapshot, Int)] {
           ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
 }
 
+/// T17b-1, T17b-4, T18-8: topology A grown to a full chain with the longest labels: a generic interface on the instance's
+/// device with 12 outputs and 12 inputs labelled with 24 code points ("MOTU UltraLite-mk5 Rack1", the label limit), six
+/// ESX-8CV, and a 34-character CoreAudio name for the device (CoreAudio names have no limit).
+func longChain() -> Snapshot {
+  var s = load("snapshot-studio-a")
+  let long = "MOTU UltraLite-mk5 Rack1"
+  s.studio.devices[0].name = "Expert Sleepers ES-8 USB Audio Dev"
+  for n in 1...12 {
+    s.studio.ports.append(StudioPort(name: "generic-2.out\(n)", label: "\(long) out \(n)", kind: "level", module: "generic-2",
+                                     device: s.instanceDevice, channel: 20 + n, voltsFs: 8.5))
+  }
+  for n in 1...12 {
+    s.studio.ports.append(StudioPort(name: "generic-2.in\(n)", label: "\(long) in \(n)", kind: "input", module: "generic-2",
+                                     device: s.instanceDevice, channel: 4 + n, voltsFs: 10))
+    s.inputs.ports.append(InputPortStatus(name: "generic-2.in\(n)", label: "\(long) in \(n)", channel: 4 + n))
+  }
+  for m in 1...6 {
+    let id = m == 1 ? "esx8cv" : "esx8cv-\(m)"
+    for n in 1...8 {
+      s.studio.ports.append(StudioPort(name: "\(id).out\(n)", label: "ESX-8CV out \(n)", kind: "cv12", module: id,
+                                       device: s.instanceDevice, channel: 0))
+    }
+  }
+  return s
+}
+
+/// The editor pages on `longChain()`: an Input envelope on the 24-code-point input (and a route from it), a Mixer whose
+/// slots hold the generic's and an ESX-8CV's outputs, the Calibrate page's trim rows and input picker, the Ports page,
+/// a Voice pitch on the generic and a gate on an ESX-8CV (slow). (name, snapshot, kind as the render list's, open row)
+func longChainPages() -> [(String, Snapshot, Int, String?)] {
+  let a = longChain()
+  var cv = a
+  cv.instance.role = "cv"
+  cv.instance.cv.mod.env[0].trigger = "input"
+  cv.instance.cv.mod.env[0].inputPort = "generic-2.in12"
+  cv.instance.cv.routes = [RouteSettings(id: 11, source: "generic-2.in12", dest: "cvLevel", index: 1, on: true, amount: 1)]
+  var mixer = a
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputPorts = ["generic-2.out12", "esx8cv-6.out8", nil, nil, nil, nil, nil, nil]
+  mixer.instance.mixer.routes = [RouteSettings(id: 21, source: "generic-2.in12", dest: "mixer", index: 1, on: true, amount: 1)]
+  var cal = a
+  cal.instance.role = "voice"
+  cal.calibration.voice = nil
+  cal.inputs.on = true
+  cal.inputs.enabled = true
+  var voice = a
+  voice.instance.role = "voice"
+  voice.instance.voice.voices = 1
+  voice.instance.voice.slots[0].pitchPort = "generic-2.out12"
+  voice.instance.voice.slots[0].gatePort = "esx8cv-6.out8"
+  return [("cv-long-env1", cv, 0, "env1"), ("mixer-long", mixer, 0, nil), ("calibrate-long", cal, 2, nil),
+          ("ports-long", a, 3, nil), ("voice-long", voice, 0, nil)]
+}
+
 /// T16-1: the Device page's Live lines in every state: foreign and held after a dropout (the fixture: a residual, a
 /// notice, the counters); foreign after the tap failed (Live's error, two residuals, the long buffer notice, a long
 /// CoreAudio name for Live's device); on Live's own device with the buffer notice; a refused studio (stopped).
@@ -170,8 +224,45 @@ func devicePages() -> [(String, Snapshot)] {
   m6.bridge.error = m6Error
   var refused = a
   refused.studio.refused = "modules[3]: unknown type 'esx8md'"
+  // T18-8: the full chain (ES-8 + ES-3, an ES-5 on each, six expanders on depth-2 rows, an NTX-8CV on a second device)
+  // with 24-code-point labels and a 34-character device name, an expander's fields open.
+  var chain = a
+  var c = HardwareDraft()
+  c.devices = [DraftDevice(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev"),
+               DraftDevice(id: "dev2", uid: "NTX-UID", name: "NTX-8CV")]
+  c.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 1)
+  c.addBase("es8", device: "dev1")
+  c.addBase("es3", device: "dev1")
+  c.addExpander("es5", host: "es8")
+  c.addExpander("es5", host: "es3")
+  for t in ["esx8cv", "esx8gt", "esx8cv", "esx8gt", "esx8cv"] { c.addExpander(t, host: "es5") }
+  c.addExpander("esx8cv", host: "es5-2")
+  c.addBase("ntx8cv", device: "dev2")
+  for (i, m) in c.modules.enumerated() {   // 24 code points each, unique
+    c.modules[i].label = String((m.label + " Eurorack Case Row " + String(repeating: "X", count: 24)).prefix(24))
+  }
+  chain.studio.json = c.json()
+  chain.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", status: "running"),
+                          StudioDeviceStatus(id: "dev2", uid: "NTX-UID", name: "NTX-8CV", status: "offline")]
+  chain.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", outputs: 16, inputs: 12, rate: 48000),
+                   DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
+  let editEsx: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.editing = "esx8cv-3"; $0.removing = "es5-2" } }
+  // T18-1: a started draft whose studio another instance changed meanwhile (the warning and Keep my edits).
+  let moved: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
+    var other = a
+    var d = HardwareDraft.decode(a.studio.json)
+    d.remove("es3")
+    other.studio.json = d.json()
+    st.applySnapshot(try! JSONEncoder().encode(other))
+  }
+  // T18-3, T18-4: the buffer notice under its device, and the device replaced (the "start afresh" line).
+  var notice = a
+  notice.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Expert Sleepers ES-8 USB Audio Dev' is Live's device, whose buffer Live sets"]
+  let replaced: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { $0.replaceDevice("dev1", uid: "CL-UID", name: "Clarett 8Pre") } } }
   return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
-          ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in })]
+          ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in }),
+          ("hardware-full-chain", chain, editEsx), ("hardware-moved", a, moved), ("hardware-notice-replaced", notice, replaced)]
 }
 
 MainActor.assumeIsolated {
@@ -229,7 +320,7 @@ MainActor.assumeIsolated {
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
     ("cv-mod-env1", cvMod, 0, "env1"), ("mixer-mod-env1", mixerMod, 0, "env1"), ("mixer-mod-env2", mixerMod, 0, "env2"),
-  ] + studioAPages().map { ($0.0, $0.1, $0.2, nil) } + devicePages().map { ($0.0, $0.1, 1, nil) }
+  ] + studioAPages().map { ($0.0, $0.1, $0.2, nil) } + devicePages().map { ($0.0, $0.1, 1, nil) } + longChainPages()
   for (name, snap, kind, open) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1218,8 +1309,11 @@ MainActor.assumeIsolated {
   var found: [String] = []
   var states = 0
   // The Raw routes' page differs from the dense one in its routes only: its rows collapsed suffice. The whole editor: Voice.
+  // T17b-1: the CV page on the long chain: every envelope trigger with its input on the 24-code-point label.
+  var cvLong = longChainPages()[0].1
+  cvLong.instance.cv.mod.env[1].inputPort = "generic-2.in12"
   for (page, base, everyRow) in [("Voice", load("snapshot-modulators"), true), ("Voice, Raw routes", voiceRaw, false), ("CV", cv, true),
-                                 ("Mixer", mixer, true)] {
+                                 ("Mixer", mixer, true), ("CV, long labels", cvLong, true)] {
     for (width, whole) in [(420.0, true), (420.0, false), (400.0, false), (396.0, false)] where !whole || page == "Voice" {
       let st = RackBridgeState()
       st.applySnapshot(try! JSONEncoder().encode(base))
@@ -1657,7 +1751,11 @@ MainActor.assumeIsolated {
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
-  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) }
+  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
+    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
+                 AnyView(VoiceView(page: .constant(.role))) })
+  }
   for (name, snap, make) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1784,7 +1882,11 @@ MainActor.assumeIsolated {
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
-  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) }
+  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
+    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
+                 AnyView(VoiceView(page: .constant(.role))) })
+  }
   var found: [String] = []
   for (name, snap, make) in pages {
     let st = RackBridgeState()
@@ -1812,8 +1914,12 @@ MainActor.assumeIsolated {
   }
   // Every row state of the role pages (fix E's), each in a page built afresh so its ideal width is the state's own.
   var states = 0
-  for (page, base) in [("Voice", load("snapshot-modulators")), ("CV", cv), ("Mixer", mixer)] {
-    for (name, snap, open, sectionOpen) in rowStates(base) {
+  // T17b-1: the long input label's two Input states (every state of that page is placed by the fix E check above; all
+  // of them here outgrew AttributeGraph's table in one process).
+  var cvLong = longChainPages()[0].1
+  cvLong.instance.cv.mod.env[1].inputPort = "generic-2.in12"
+  for (page, base) in [("Voice", load("snapshot-modulators")), ("CV", cv), ("Mixer", mixer), ("CV, long labels", cvLong)] {
+    for (name, snap, open, sectionOpen) in rowStates(base) where page != "CV, long labels" || name.hasSuffix(" input") {
       let st = RackBridgeState()
       st.applySnapshot(try! JSONEncoder().encode(snap))
       st.revealModulator(open ?? "lfo1")

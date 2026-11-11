@@ -1002,3 +1002,41 @@ TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-o
   b.voices = 1;
   CHECK_FALSE(handOver(a, b));  // the voice count is voicing: a resync
 }
+
+TEST_CASE("phase D fixes: outside a hold, a gate port these settings take over from this instance's CV levels starts low") {
+  // Found while writing Task 12b: a role change CV -> Voice left a newly assigned gate output at its old CV level until
+  // that voice played (the resync emitted no gate value). The resync now states each such gate low, once; a gate port
+  // that was no level of this instance (main's shrink zeroed it, or it was a gate already) gets nothing new.
+  VoiceProducer p;
+  const MidiBlock none;
+  RoleSettings cv = voiceSettings(2);
+  cv.role = Role::Cv;
+  cv.cv[0].port = out(7);                   // a CV level of this instance
+  p.process(input(cv, none));
+  RoleSettings voice = voiceSettings(2);
+  voice.serial = 2;
+  voice.revision = 4;
+  voice.voice[0].gatePort = out(7);         // the CV output becomes voice 1's gate
+  VoiceBlockOutput o = p.process(input(voice, none));
+  int lows = 0;
+  for (int i = 0; i < o.count; ++i)
+    if (o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == out(7)) {
+      CHECK(o.commands[size_t(i)].value == 0.f);
+      CHECK(o.commands[size_t(i)].revision == 4);
+      ++lows;
+    }
+  CHECK(lows == 1);
+  for (int i = 0; i < o.count; ++i)   // voice 2's gate (an ES-5 gate, never a level of this instance): nothing
+    CHECK_FALSE((o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == PortId{V01Port::Es5Gate, 2}));
+  // Within the Voice role: voice 2's pitch output becomes voice 1's gate (its pitch moves to out 8).
+  RoleSettings swap = voice;
+  swap.serial = 3;
+  swap.revision = 5;
+  swap.voice[0].gatePort = out(2);
+  swap.voice[1].pitchPort = out(8);
+  o = p.process(input(swap, none));
+  lows = 0;
+  for (int i = 0; i < o.count; ++i)
+    if (o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == out(2) && o.commands[size_t(i)].value == 0.f) ++lows;
+  CHECK(lows == 1);
+}

@@ -7,8 +7,8 @@ namespace rackbridge::bridge {
 namespace {
 // The most commands one event may need: a bend on four voices, an all-off, a Poly note (pitch, gate, velocity). The
 // commands before the event loop (a hand-over: pitch and gate x 4, the velocity and the mod value, 10 in all; a
-// resync: gate-offs, the extra gate-offs of calibrating voices, the mod value and the pitch and gate of voices back
-// from the calibrator, about 13; plus a pitch change's 4 re-sends) do not enter: the guard looks at the count.
+// resync: gate-offs, the extra gate-offs of calibrating voices, the mod value, the gate lows of ports taken over from
+// this instance's CV levels and the pitch and gate of voices back from the calibrator, about 17; plus a pitch change's 4 re-sends) do not enter: the guard looks at the count.
 // A unison Mono note needs a pitch and a gate per voice and one velocity.
 constexpr int kReserve = 4;
 int reserveFor(VoiceMode mode, int voices) noexcept RB_NONBLOCKING {
@@ -206,6 +206,18 @@ bool sameExceptFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_N
     if (a.cv[i].port != b.cv[i].port || a.cv[i].range != b.cv[i].range || a.cv[i].slewMs != b.cv[i].slewMs) return false;
   return true;
 }
+// Phase D fixes: p is a level (CV) output these settings drive: a voice's pitch, the velocity or the mod port, a CV slot.
+bool levelOf(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING {
+  if (s.role == Role::Voice) {
+    for (const RoleSettings::Voice& v : s.voice)
+      if (v.pitchPort == p) return true;
+    return s.velocityPort == p || s.modPort == p;
+  }
+  if (s.role == Role::Cv)
+    for (const RoleSettings::Cv& c : s.cv)
+      if (c.port == p) return true;
+  return false;
+}
 bool sameFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOCKING {
   for (size_t v = 0; v < a.voice.size(); ++v)
     if (a.voice[v].calibrating != b.voice[v].calibrating) return false;
@@ -381,6 +393,17 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role == Role::Voice) mod(out, in, 0, uint8_t(modValue_));   // 0 too: a refused zero must not stay at the old level
+    // Phase D fixes (found while writing Task 12b): a gate port these settings take over from one of this instance's own
+    // CV levels (a CV slot, a pitch, the velocity or the mod port of the settings before) would keep that level until
+    // its voice plays: nothing sounds after a resync, so it is stated low once (a calibrating voice's was, above).
+    if (s.role == Role::Voice && haveLast_)
+      for (int v = 0; v < alloc_.voices(); ++v) {
+        const RoleSettings::Voice& vs = s.voice[size_t(v)];
+        if (!vs.gatePort || vs.calibrating || !levelOf(last_, *vs.gatePort)) continue;
+        Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+        c.value = 0.f;
+        emit(out, c);
+      }
     for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
       const bool now = s.role == Role::Voice && s.voice[size_t(v)].calibrating;
       if (calibrating_[size_t(v)] && !now && s.role == Role::Voice && v < alloc_.voices()) {   // back from the calibrator

@@ -145,6 +145,41 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertNil(q.recoveredTrims)
   }
 
+  /// Gate F #7: a refused studio whose JSON the typed draft cannot take (a wrong-typed channel) is shown as written,
+  /// with why, never silently as an empty draft; a device record without the optional UID decodes (UID "").
+  func testARefusedStudioTheDraftCannotTypeIsShownAsWrittenNotAsAnEmptyDraft() throws {
+    var s = try snapshot()
+    s.studio.refused = "modules[0].outs[1]: not a channel"
+    let raw = #"{"devices":[{"id":"dev1","uid":"ES8-UID","name":"ES-8"}],"modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,"two",3,4,5,6,7,8],"ins":[1,2,3,4]}]}"#
+    s.studio.json = raw
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    XCTAssertEqual(p.unreadable?.text, raw, "the studio as written")
+    XCTAssertEqual(p.unreadable?.why, "modules[0].outs[1]: Expected to decode Int but found a string instead.")
+    XCTAssertEqual(p.state(s), .unchanged, "nothing to apply from it")
+    XCTAssertFalse(p.canApply(s))
+    // The recovery's draft is typed: the raw text goes.
+    _ = p.askRecovery()
+    var rec = HardwareDraft()
+    rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
+    s.studio.recovery = RecoveryDraft(studio: rec.json(), outputTrims: [:])
+    XCTAssertTrue(p.follow(s, busy: false))
+    XCTAssertNil(p.unreadable)
+    // A device (or Live's record) without the optional UID: decoded, not refused by the page's decoder.
+    s.studio.recovery = nil
+    s.studio.json = #"{"devices":[{"id":"dev1","name":"Clarett"}],"liveDevice":{"name":"Clarett 8Pre"},"modules":[]}"#
+    var q = HardwarePage()
+    _ = q.follow(s, busy: false)
+    XCTAssertNil(q.unreadable)
+    XCTAssertEqual(q.draft.devices, [DraftDevice(id: "dev1", uid: "", name: "Clarett")])
+    XCTAssertEqual(q.draft.liveDevice, DraftLiveDevice(uid: "", name: "Clarett 8Pre", channel: 1))
+    // A readable studio has no raw text.
+    var r = HardwarePage()
+    _ = r.follow(try snapshot(), busy: false)
+    XCTAssertNil(r.unreadable)
+    XCTAssertFalse(r.draft.devices.isEmpty)
+  }
+
   func testDeviceStatusLines() throws {
     var s = try snapshot()
     s.bridge.sampleRate = 48000

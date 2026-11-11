@@ -11,12 +11,41 @@ struct DraftDevice: Equatable, Codable {
   var id: String
   var uid: String
   var name: String
+
+  init(id: String, uid: String, name: String) {
+    self.id = id
+    self.uid = uid
+    self.name = name
+  }
+
+  /// Gate F #7: the UID is optional in config.json (a record placed by its name, as the migrated "Clarett"): missing
+  /// reads "".
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    uid = try c.decodeIfPresent(String.self, forKey: .uid) ?? ""
+    name = try c.decode(String.self, forKey: .name)
+  }
 }
 
 struct DraftLiveDevice: Equatable, Codable {
   var uid: String = ""
   var name: String = ""
   var channel: Int = 1
+
+  init(uid: String = "", name: String = "", channel: Int = 1) {
+    self.uid = uid
+    self.name = name
+    self.channel = channel
+  }
+
+  /// Gate F #7: each key is optional in config.json (a record by name only, or by UID only): missing reads the default.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    uid = try c.decodeIfPresent(String.self, forKey: .uid) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    channel = try c.decodeIfPresent(Int.self, forKey: .channel) ?? 1
+  }
 }
 
 struct DraftModule: Equatable, Codable {
@@ -290,14 +319,41 @@ struct HardwareDraft: Equatable {
     return String(decoding: data, as: UTF8.self)
   }
 
-  /// Decodes the snapshot's studio JSON (an unreadable one is an empty draft).
-  static func decode(_ text: String) -> HardwareDraft {
+  /// Decodes the snapshot's studio JSON (an unreadable one is an empty draft; `read` says why).
+  static func decode(_ text: String) -> HardwareDraft { read(text).draft ?? HardwareDraft() }
+
+  /// Gate F #7: the typed draft of a studio JSON, or why it cannot be typed ("modules[0].outs[1]: Expected to decode Int
+  /// but found a string instead."): a refused config.json may hold keys of the wrong type, which the page then shows
+  /// as written instead of an empty draft. An empty text is an empty draft.
+  static func read(_ text: String) -> (draft: HardwareDraft?, why: String?) {
     struct Body: Decodable {
       let devices: [DraftDevice]?; let nextDeviceId: Int?; let liveDevice: DraftLiveDevice?; let modules: [DraftModule]?
     }
-    guard let b = try? JSONDecoder().decode(Body.self, from: Data(text.utf8)) else { return HardwareDraft() }
-    return HardwareDraft(devices: b.devices ?? [], liveDevice: b.liveDevice ?? DraftLiveDevice(), modules: b.modules ?? [],
-                         nextDeviceId: b.nextDeviceId ?? 0)
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (HardwareDraft(), nil) }
+    do {
+      let b = try JSONDecoder().decode(Body.self, from: Data(text.utf8))
+      return (HardwareDraft(devices: b.devices ?? [], liveDevice: b.liveDevice ?? DraftLiveDevice(), modules: b.modules ?? [],
+                            nextDeviceId: b.nextDeviceId ?? 0), nil)
+    } catch {
+      return (nil, describe(error))
+    }
+  }
+
+  /// "modules[0].outs[1]: <the decoder's text>", "devices[0].name: missing".
+  static func describe(_ error: Error) -> String {
+    guard let d = error as? DecodingError else { return "\(error)" }
+    func path(_ keys: [CodingKey]) -> String {
+      var out = ""
+      for k in keys {
+        if let i = k.intValue { out += "[\(i)]" } else { out += (out.isEmpty ? "" : ".") + k.stringValue }
+      }
+      return out.isEmpty ? "the studio" : out
+    }
+    switch d {
+    case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c): return "\(path(c.codingPath)): \(c.debugDescription)"
+    case .keyNotFound(let k, let c): return "\(path(c.codingPath + [k])): missing"
+    @unknown default: return "\(error)"
+    }
   }
 }
 

@@ -38,6 +38,13 @@ struct HardwarePage: Equatable {
   /// The studio JSON the draft started from (`studio.json`), and the draft.
   private(set) var base = ""
   private(set) var draft = HardwareDraft()
+  /// Gate F #7: the studio JSON the typed draft could not take (a refused config.json's key of the wrong type), as
+  /// written, with why; the page shows it instead of passing the empty draft off as the file's studio. Nil otherwise.
+  struct Unreadable: Equatable {
+    var text: String
+    var why: String
+  }
+  private(set) var unreadable: Unreadable? = nil
   /// The per-device trims and buffer sizes the user edited, over the config's (nil: none edited); a buffer edited to the
   /// device's own size is `.some(nil)`. T18-4: a device whose record is replaced loses its edits and the config's values.
   private(set) var trims: [String: Double]? = nil
@@ -72,6 +79,7 @@ struct HardwarePage: Equatable {
       awaitingRecovery = false
       base = s.studio.json
       draft = HardwareDraft.decode(r.studio)
+      unreadable = nil
       recoveredTrims = r.outputTrims
       trims = nil
       buffers = nil
@@ -96,7 +104,9 @@ struct HardwarePage: Equatable {
 
   private mutating func reset(_ s: Snapshot) {
     base = s.studio.json
-    draft = HardwareDraft.decode(base)
+    let read = HardwareDraft.read(base)
+    draft = read.draft ?? HardwareDraft()
+    unreadable = read.why.map { Unreadable(text: base, why: $0) }
     trims = nil
     buffers = nil
     recoveredTrims = nil

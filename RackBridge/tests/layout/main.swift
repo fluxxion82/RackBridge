@@ -179,7 +179,7 @@ func devicePages() -> [(String, Snapshot)] {
 /// edit whose check came back refused; the ES-8's fields open with the ES-3's removal awaiting its confirmation; an NTX-8CV
 /// and a generic interface (the unverified lines, the notes, the cabling warning) with the generic form open; the ES-8
 /// chosen over USB while it is not connected (v9.12); M6's map on a plain ES-8 with the repair offer (v9.12, Step 2b); a
-/// refused config.json with the recovery offer.
+/// refused config.json with the recovery offer; one the typed draft cannot take, shown as written (gate F #7).
 @MainActor func hardwarePages() -> [(String, Snapshot, (RackBridgeState) -> Void)] {
   let a = load("snapshot-studio-a")
   var checked = a
@@ -224,6 +224,10 @@ func devicePages() -> [(String, Snapshot)] {
   m6.bridge.error = m6Error
   var refused = a
   refused.studio.refused = "modules[3]: unknown type 'esx8md'"
+  // Gate F #7: a refused studio the typed draft cannot take (a wrong-typed channel): shown as written, one long line.
+  var unreadable = refused
+  unreadable.studio.refused = "modules[0].outs[1]: not a channel"
+  unreadable.studio.json = #"{"devices":[{"id":"dev1","uid":"AppleUSBAudioEngine:Expert Sleepers Ltd.:ES-8:14200000:1,2","name":"ES-8"}],"liveDevice":{"name":"Clarett 8Pre","channel":1},"modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,"two",3,4,5,6,7,8],"ins":[1,2,3,4]},{"id":"es5","type":"es5","label":"ES-5","host":"es8","pair":4}]}"#
   // T18-8: the full chain (ES-8 + ES-3, an ES-5 on each, six expanders on depth-2 rows, an NTX-8CV on a second device)
   // with 24-code-point labels and a 34-character device name, an expander's fields open.
   var chain = a
@@ -262,6 +266,7 @@ func devicePages() -> [(String, Snapshot)] {
   let replaced: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { $0.replaceDevice("dev1", uid: "CL-UID", name: "Clarett 8Pre") } } }
   return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
           ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in }),
+          ("hardware-unreadable", unreadable, { _ in }),
           ("hardware-full-chain", chain, editEsx), ("hardware-moved", a, moved), ("hardware-notice-replaced", notice, replaced)]
 }
 

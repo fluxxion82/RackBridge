@@ -13,7 +13,8 @@ struct HardwareView: View {
     let page = state.hardware
     let detected = HardwarePage.detected(s)
     Form {
-      if let refused = s.studio.refused { RefusedSection(refused: refused) }
+      if let refused = s.studio.refused { RefusedSection(refused: refused, readable: page.unreadable == nil) }
+      if let raw = page.unreadable { UnreadableSection(raw: raw) }
       ApplySection(snapshot: s)
       if let id = page.draft.usbChannelsRepair(detected: detected) { RepairSection(snapshot: s, module: id) }
       DevicesSection(snapshot: s, detected: detected)
@@ -64,15 +65,34 @@ private struct WrappingButton: View {
 private struct RefusedSection: View {
   @EnvironmentObject var state: RackBridgeState
   let refused: String
+  /// Gate F #7: the typed draft could take the file's studio (else "Studio as written" shows it).
+  var readable = true
 
   var body: some View {
     Section {
       Caption("config.json: studio refused: \(refused)", color: .red)
-      Caption("The file is left as it is, and the draft below shows its studio as read. Nothing is saved until a valid Apply.")
+      Caption(readable ? "The file is left as it is, and the draft below shows its studio as read. Nothing is saved until a valid Apply."
+                       : "The file is left as it is (shown as written below). Nothing is saved until a valid Apply.")
       WrappingButton("Start from a fresh migrated studio") { state.recoverStudio() }
         .help("A draft of the studio your settings from before M7 describe (config.v2.json, else the defaults), with their output trims. Edit it, then Apply.")
     } header: {
       Text("Studio refused")
+    }
+  }
+}
+
+/// Gate F #7: the studio as config.json writes it, when the typed draft cannot take it (a key of the wrong type): shown
+/// as written, with why, never passed off as an empty draft.
+private struct UnreadableSection: View {
+  let raw: HardwarePage.Unreadable
+
+  var body: some View {
+    Section {
+      Caption("The draft cannot show this studio (\(raw.why)). As written in config.json:", color: .orange)
+      Text(raw.text).font(.caption.monospaced()).textSelection(.enabled).fitsWidth()
+      Caption("Edit config.json, or start from a fresh migrated studio; the draft below starts empty.")
+    } header: {
+      Text("Studio as written")
     }
   }
 }

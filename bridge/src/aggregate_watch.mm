@@ -72,7 +72,12 @@ bool readAggregateFacts(AudioDeviceID dev, AggregateFacts& out) {
   // sub-device object's own property.
   const bool master = stringRead(dev, kAudioAggregateDevicePropertyMainSubDevice, f.clockMasterUid);
   const bool clock = stringRead(dev, kAudioAggregateDevicePropertyClockDevice, f.clockDeviceUid);
-  f.readable = st == noErr && !subs.empty() && master && clock;
+  // Phase D fixes B (Codex fixD #4): the aggregate's own output count, read now with its status (T14-1 compares it with
+  // its sub-devices' sum; a notification compares it with the start's): an unreadable count is unreadable facts.
+  uint32_t own = 0;
+  const bool ownRead = outputCount(dev, own);
+  f.outputs = ownRead ? int(own) : -1;
+  f.readable = st == noErr && !subs.empty() && master && clock && ownRead;
   for (AudioObjectID sub : subs) {
     SubDeviceFacts sd;
     sd.uid = stringProp(sub, kAudioDevicePropertyDeviceUID);

@@ -1254,7 +1254,11 @@ AggregateFacts Bridge::readAggregateLocked(const DeviceInfo& dev) {
     f.isAggregate = true;
     f.readable = false;
   }
-  if (f.isAggregate && f.outputs < 0) f.outputs = int(dev.outputChannels);   // phase D fixes (T14-1): its own count
+  if (noDevice_ && f.isAggregate && f.outputs < 0) {   // tests: the fake device's current count (phase D fixes B, Codex fixD #4)
+    f.outputs = int(dev.outputChannels);
+    for (const DeviceInfo& d : devices_)
+      if (d.uid == dev.uid) f.outputs = int(d.outputChannels);
+  }
   return f;
 }
 

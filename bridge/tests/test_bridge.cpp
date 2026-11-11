@@ -2213,3 +2213,50 @@ TEST_CASE("phase D fixes (T15-2): a generic input reads with its own volts, and 
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+namespace {
+// Phase D fixes B: topology C on the aggregate "Clarett + ES-8" (the Clarett's 20 outputs, then the ES-8's 16), the
+// ES-8 module on 21-28 with its ES-5 on pair 4 (27/28), the ES-8 the clock master: its words pass.
+StudioConfig aggregateStudio(const StudioConfig& saved) {
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "agg-uid", "Clarett + ES-8"};
+  c.studio.liveDevice = LiveDevice{"agg-uid", "Clarett + ES-8", 1};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {21, 22, 23, 24, 25, 26, 27, 28};
+  c.studio.modules[0].ins = {21, 22, 23, 24};
+  c.origin = StudioOrigin::Explicit;
+  return c;
+}
+AggregateFacts passingFacts() {
+  AggregateFacts f;
+  f.isAggregate = true;
+  f.clockMasterUid = "es8-uid";
+  f.subs = {SubDeviceFacts{"clarett-uid", "Clarett 8Pre", 20, true, true, false}, SubDeviceFacts{"es8-uid", "ES-8", 16, false, true, false}};
+  return f;
+}
+}  // namespace
+
+TEST_CASE("phase D fixes B (Codex fixD #4): an aggregate that becomes multi-output while running is refused at its notification") {
+  // The aggregate's own output count is read with the facts at the notification (not the start's cached count): a plain
+  // 36-output aggregate whose own count no longer adds up (32: stacked), its sub-devices unchanged, is a change.
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  const StudioConfig c = aggregateStudio(saved);
+  REQUIRE(studioError(c.studio) == "");
+  b.fakeAggregate("agg-uid", passingFacts());
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 32, 32)});   // the HAL now reports 32 outputs, not 20 + 16
+  b.fakeAggregateEvent();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error.find("a multi-output aggregate cannot carry encoded data") != std::string::npos);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

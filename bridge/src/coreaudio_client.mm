@@ -77,6 +77,30 @@ bool readDeviceLatency(AudioDeviceID dev, DeviceLatency& out) {
   return true;
 }
 
+BufferHal deviceBufferHal(AudioDeviceID dev) {
+  BufferHal h;
+  h.range = [dev](uint32_t& lo, uint32_t& hi) {
+    AudioValueRange r{0, 0};
+    if (getProp(dev, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, r) != noErr) return false;
+    if (!std::isfinite(r.mMinimum) || !std::isfinite(r.mMaximum) || r.mMinimum < 0.0 || r.mMaximum < r.mMinimum) return false;
+    lo = uint32_t(std::min<double>(std::ceil(r.mMinimum), double(UINT32_MAX)));
+    hi = uint32_t(std::min<double>(std::floor(r.mMaximum), double(UINT32_MAX)));
+    return true;
+  };
+  h.set = [dev](uint32_t frames) {
+    const AudioObjectPropertyAddress a = addr(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
+    const UInt32 want = frames;
+    return AudioObjectSetPropertyData(dev, &a, 0, nullptr, sizeof want, &want) == noErr;
+  };
+  h.get = [dev](uint32_t& frames) {
+    UInt32 now = 0;
+    if (getProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, now) != noErr) return false;
+    frames = now;
+    return true;
+  };
+  return h;
+}
+
 std::vector<DeviceInfo> listOutputDevices() {
   std::vector<DeviceInfo> out;
   for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal)) {

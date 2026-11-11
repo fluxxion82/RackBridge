@@ -2380,3 +2380,227 @@ TEST_CASE("status (Task 15a, v9.7): the tap's large outliers and early starts co
   CHECK(s.timelineFilter.liveLargeOutliers == 0);   // no tap runs in the fake
   CHECK(s.timelineFilter.tapEarlyStarts == 0);
 }
+
+namespace {
+// Task 15b: topology A's shape in the fake: the ES-8 the engine's device, Live on the Clarett (foreign) unless sameDevice.
+StudioConfig bufferStudio(const StudioConfig& saved, bool sameDevice) {
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = sameDevice ? LiveDevice{"es8-uid", "ES-8", 1} : LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  c.deviceTrimMs.clear();
+  c.deviceBufferFrames.clear();
+  c.trimMs = 0.0;
+  REQUIRE(studioError(c.studio) == "");
+  return c;
+}
+}  // namespace
+
+TEST_CASE("Task 15b: a foreign engine opens at the configured buffer; a change restarts it; absent: the device as it is") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = bufferStudio(saved, false);
+  b.setConfig(c);
+  const int sets0 = b.fakeBufferSets("es8-uid");
+  REQUIRE(b.fakeStart(48000.0, 128));   // absent key: the fake's default, nothing set
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  REQUIRE(b.timeline().foreign);
+  const BridgeStatus at128 = b.status();
+  CHECK(at128.bufferFrames == 128);
+  CHECK(b.fakeBufferSets("es8-uid") == sets0);
+  b.fakeStop();
+  // The device at 256, 128 configured: set before the open, the alignment's numbers those of 128.
+  c.deviceBufferFrames["dev1"] = 128;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 256));
+  REQUIRE(b.generation() != 0);
+  CHECK(b.timeline().foreign);
+  BridgeStatus st = b.status();
+  CHECK(st.bufferFrames == 128);
+  CHECK(b.epoch().bufferFrames == 128);
+  CHECK(st.commonDelayMs == doctest::Approx(8.0));   // 3 x 128 / 48 kHz
+  CHECK(st.commonDelayMs == doctest::Approx(at128.commonDelayMs));
+  CHECK(st.deltaMs == doctest::Approx(at128.deltaMs));
+  CHECK(st.liveBlocksHeld == at128.liveBlocksHeld);
+  CHECK(st.deviceNotices.empty());
+  CHECK(b.fakeBufferSets("es8-uid") == sets0 + 1);
+  // A change of the setting restarts the engine at the new size (setConfig: a new epoch).
+  const uint32_t g1 = b.generation();
+  c.deviceBufferFrames["dev1"] = 64;
+  b.setConfig(c);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.generation() != g1);
+  CHECK(b.status().bufferFrames == 64);
+  CHECK(b.status().commonDelayMs == doctest::Approx(4.0 + 2.5 - 64.0 / 48.0));   // with the late-anchor allowance
+  CHECK(b.fakeBufferSets("es8-uid") == sets0 + 2);
+  // Later another client in this process moves the running engine's buffer: a restart as today, which sets it again.
+  const uint32_t g2 = b.generation();
+  b.fakeTimingChanged(false, 256);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.generation() != g2);
+  CHECK(b.status().bufferFrames == 64);
+  CHECK(b.fakeBufferSets("es8-uid") == sets0 + 3);
+  // Removed again: the device is left as it is (64 now), nothing set.
+  c.deviceBufferFrames.clear();
+  b.setConfig(c);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().bufferFrames == 64);
+  CHECK(b.fakeBufferSets("es8-uid") == sets0 + 3);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 15b: each failure of the setting refuses the start with its text and leaves the bridge stopped") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = bufferStudio(saved, false);
+  c.deviceBufferFrames["dev1"] = 128;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 256));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  struct Row {
+    FakeBufferStep step;
+    uint32_t reports;
+    const char* error;
+  };
+  const Row rows[] = {
+      {FakeBufferStep::Range, 0, "config: 'ES-8': cannot read its buffer range"},
+      {FakeBufferStep::Set, 0, "config: 'ES-8': buffer 128 frames could not be set"},
+      {FakeBufferStep::Get, 0, "config: 'ES-8': cannot read its buffer back after setting 128 frames"},
+      {FakeBufferStep::Reports, 512, "config: 'ES-8': buffer 128 frames did not take (it reports 512)"},
+  };
+  for (const Row& r : rows) {
+    b.fakeBufferFailure("es8-uid", r.step, r.reports);
+    b.restart();
+    CHECK(b.generation() == 0);
+    CHECK(b.status().error == r.error);
+    CHECK_FALSE(b.timeline().foreign);
+    CHECK(b.status().deviceNotices.empty());
+  }
+  b.fakeBufferFailure("es8-uid", FakeBufferStep::None);
+  b.restart();
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().error == "");
+  CHECK(b.status().bufferFrames == 128);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 15b: the budget refusal (Decision 33) is evaluated against the size in force") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  DeviceLatency live64;   // Live at 64 frames
+  live64.rate = 48000.0;
+  live64.bufferFrames = 64;
+  live64.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live64);
+  StudioConfig c = bufferStudio(saved, false);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 256));   // the ES-8 at 256 under Live's 64: refused
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (256 frames against 64)");
+  c.deviceBufferFrames["dev1"] = 128;   // at 128 it fits
+  b.setConfig(c);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().bufferFrames == 128);
+  c.deviceBufferFrames["dev1"] = 1024;  // set, then refused by the budget at the size it took
+  b.setConfig(c);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (1024 frames against 64)");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 15b: the interleaving: another client changes the size between the setting and the open") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = bufferStudio(saved, false);
+  c.deviceBufferFrames["dev1"] = 128;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  DeviceLatency other;   // what the other client leaves: 256 frames
+  other.rate = 48000.0;
+  other.bufferFrames = 256;
+  other.streams = {StreamLatency{1, 16, 0}};
+  // Once: the first authoritative read sees 256; one re-set takes and the epoch opens at 128.
+  int sets = b.fakeBufferSets("es8-uid");
+  b.fakeLatencyAtOpenFor("es8-uid", other, 1);
+  b.restart();
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().bufferFrames == 128);
+  CHECK(b.epoch().bufferFrames == 128);
+  CHECK(b.status().commonDelayMs == doctest::Approx(8.0));
+  CHECK(b.fakeBufferSets("es8-uid") == sets + 2);   // the setting and one re-set
+  // Twice: the second attempt's accepted buffer still differs: refused, no epoch published.
+  const uint32_t g = b.generation();
+  sets = b.fakeBufferSets("es8-uid");
+  b.fakeLatencyAtOpenFor("es8-uid", other, 2);
+  b.restart();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error ==
+        "config: 'ES-8': buffer 128 frames requested, but its timing settled at 256 frames (another client in this process changed it)");
+  CHECK_FALSE(b.timeline().foreign);
+  CHECK(b.fakeBufferSets("es8-uid") == sets + 2);   // one re-set at most
+  b.restart();   // the device left at 256: the next start sets it again
+  REQUIRE(b.generation() != 0);
+  CHECK(b.generation() == g + 1);   // the refused start published no epoch (the fake's generation moved by this one only)
+  CHECK(b.status().bufferFrames == 128);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("es8-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 15b: on Live's own device the setting is skipped, with a notice; a buffer change republishes, no restart") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = bufferStudio(saved, true);
+  c.deviceBufferFrames["dev1"] = 128;
+  b.setConfig(c);
+  const int sets = b.fakeBufferSets("es8-uid");
+  REQUIRE(b.fakeStart(48000.0, 64));   // Live runs its device at 64
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  CHECK_FALSE(b.timeline().foreign);
+  const std::vector<std::string> notice{"deviceBufferFrames.dev1 is not applied: 'ES-8' is Live's device, whose buffer Live sets"};
+  CHECK(b.status().bufferFrames == 64);
+  CHECK(b.status().deviceNotices == notice);
+  CHECK(b.fakeBufferSets("es8-uid") == sets);
+  const uint32_t g = b.generation();
+  b.fakeTimingChanged(false, 32);   // Live moves its buffer to 32: republished, the same epoch
+  CHECK(b.generation() == g);
+  CHECK(b.status().bufferFrames == 32);
+  CHECK(b.status().deviceNotices == notice);
+  CHECK(b.fakeBufferSets("es8-uid") == sets);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

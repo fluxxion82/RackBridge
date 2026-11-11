@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "rackbridge/bridge/buffer_request.h"
 #include "rackbridge/bridge/cycle_info.h"
 #include "rackbridge/bridge/io_cycle.h"   // InputPlan
 #include "rackbridge/bridge/timing.h"
@@ -37,6 +38,10 @@ std::vector<DeviceInfo> listOutputDevices();
 // and latency, and every output stream's first channel, channel count and latency. False when a required property
 // (rate, buffer size, the streams) cannot be read; an optional one (a stream's latency, the safety offset) reads 0.
 bool readDeviceLatency(AudioDeviceID dev, DeviceLatency& out);
+// M7 Task 15b: the HAL's BufferHal for a device (requestBufferFrames): kAudioDevicePropertyBufferFrameSizeRange (the
+// whole sizes inside it), and kAudioDevicePropertyBufferFrameSize set and read back (this process's setting; nothing
+// restores it). Main thread; compiled, never run by the tests (the first run is a hand check on hardware).
+BufferHal deviceBufferHal(AudioDeviceID dev);
 // Case-insensitive match on DeviceInfo::name: the first device whose whole name equals nameSubstring, else the first
 // whose name contains it.
 std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const std::string& nameSubstring);

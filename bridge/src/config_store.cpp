@@ -124,6 +124,7 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
   // Review fix (Opus Phase A #7): the per-device corrections were keyed by the refused studio's device ids, which the
   // draft hands out afresh (its dev1 is the migrated device, whatever the refused dev1 was): none carries over.
   d.deviceTrimMs.clear();
+  d.deviceBufferFrames.clear();   // Task 15b: keyed by those ids too
   return withMigratedStudio(d);
 }
 

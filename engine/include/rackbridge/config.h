@@ -91,6 +91,12 @@ struct StudioConfig {
   std::string studioAsRead;
   OutputTrims outputTrims;                        // per level or Cv12 output by name; absent = 1 / 0 (v3 "outputTrims")
   std::map<std::string, double> deviceTrimMs;     // per studio device id, bounded like trimMs (v3 "deviceTrimMs", phase D)
+  // M7 Task 15b: the IO buffer size (frames) the bridge sets on a studio device before opening it, in this process (v3
+  // "deviceBufferFrames {devN: frames}", beside deviceTrimMs). Read leniently: an entry for a device id the studio has and
+  // an integer within [kMinDeviceBufferFrames, kMaxDeviceBufferFrames]; anything else is ignored. Absent: the device is
+  // left as it is. Written when non-empty.
+  std::map<std::string, uint32_t> deviceBufferFrames;
+  static constexpr int kMinDeviceBufferFrames = 16, kMaxDeviceBufferFrames = 4096;
   LegacyKeys legacyKeys() const;                  // the v2 fields above as LegacyKeys
   HardwareMap hardwareMap() const;
 };

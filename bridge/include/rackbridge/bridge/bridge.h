@@ -8,8 +8,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "rackbridge/bridge/aggregate_watch.h"
+#include "rackbridge/bridge/buffer_request.h"
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/input_capture.h"
@@ -146,6 +148,9 @@ StudioDeviceLookup resolveStudioDevice(const std::vector<DeviceInfo>& devices, c
 bool timingAgrees(const DeviceLatency& read, const DeviceTiming& accepted);
 // The trim a start applies, in device frames: config trimMs clamped to [-kMaxTrimMs, kMaxTrimMs], NaN or inf as 0.
 int startTrimFrames(double trimMs, double sampleRate);
+
+// Task 15b, tests only: the step of the fake's BufferHal that fails (Bridge::fakeBufferFailure).
+enum class FakeBufferStep { None, Range, Set, Get, Reports };
 
 // One bridge per host process (leaked singleton). Threads: see each section. The io-thread path (IoCore::render()
 // and everything it calls) neither allocates, locks, logs nor touches Objective-C.
@@ -416,12 +421,23 @@ public:
   // fakeStart rate); and a timing change (buffer or latency) of Live's device (liveDevice) or of the engine's, as the
   // client's or the tap's Running event reports one.
   void fakeRateAtOpen(double rate);
-  void fakeTimingChanged(bool liveDevice);
+  // Task 15b: bufferFrames != 0 first moves that device's buffer to it (another client in this process, or Live on its own
+  // device), as the event would announce.
+  void fakeTimingChanged(bool liveDevice, uint32_t bufferFrames = 0);
   void fakeTapFailed();   // review round 2: the fake's tap is lost, through the handler a real tap's failure reaches
   void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)
   // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
   // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
   void fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d);
+  // Task 15b: likewise for the first `attempts` authoritative reads of the next start (Decision 31's two-attempt loop):
+  // each such read finds the device at `d` (another client in this process changed it after the bridge's setting).
+  // fakeLatencyAtOpen(uid, d) is fakeLatencyAtOpenFor(uid, d, 1).
+  void fakeLatencyAtOpenFor(const std::string& uid, const DeviceLatency& d, int attempts);
+  // Task 15b, tests only: the fake's BufferHal (requestBufferFrames) for a device UID honours a request (the device's
+  // buffer becomes the size; its range 16-4096) unless a step is made to fail: the range query, the setter, the read-back,
+  // or the read-back reporting `reports` instead. None clears it. fakeBufferSets: the setter's calls for that UID so far.
+  void fakeBufferFailure(const std::string& uid, FakeBufferStep step, uint32_t reports = 0);
+  int fakeBufferSets(const std::string& uid) const;
   // Tests only: the aggregate facts the fake reports for a device UID (absent: a plain device).
   void fakeAggregate(const std::string& uid, const AggregateFacts& facts);
   // Review round 1: the facts become `facts` after `afterReads` more reads (1: between the first read and the read after
@@ -486,6 +502,16 @@ private:
   // restarts the engine only on a difference (unreadable facts count as one: the start then says why).
   bool readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat);
   bool foreignTimingChangedLocked();
+  // Task 15b: the buffer size config.json asks for the engine's device id (deviceBufferFrames), if any; and that request
+  // through the HAL's BufferHal for the device (or the fake's): requestBufferFrames' text, "" when it took.
+  std::optional<uint32_t> requestedBufferLocked(const std::string& device) const;
+  std::string requestBufferLocked(const DeviceInfo& dev, uint32_t frames);
+  // The notice of a same-device engine whose id has an entry (Live sets its device's buffer in its process).
+  void bufferNoticeLocked(const std::string& device, const DeviceInfo& dev);
+  BufferHal fakeBufferHalLocked(const std::string& uid);   // tests: the fake device's buffer (fakeBufferFailure)
+  uint32_t fakeBufferLocked(const std::string& uid) const;    // tests: a fake device's buffer: its fakeLatency record's, else
+                                                              // the engine's (fakeFrames_) or Live's (liveTiming_)
+  void setFakeBufferLocked(const std::string& uid, uint32_t frames);
   bool aggregateChangedLocked();
   SubDeviceIdentities watchedSubsLocked() const;   // phase D fixes B, C: the aggregate watch's (or the fake's) sub-devices
   static void handleClientEvent(void* ctx);
@@ -543,7 +569,14 @@ private:
   double fakeRate_{0.0};
   double fakeOpenedRate_{0.0};             // review round 1 (fakeRateAtOpen)
   std::map<std::string, DeviceLatency> fakeLatencies_;   // review round 1 (fakeLatency), by UID
-  std::map<std::string, DeviceLatency> fakeLatencyAtOpen_;   // review round 2 (fakeLatencyAtOpen), by UID
+  // Review round 2 (fakeLatencyAtOpen), by UID; Task 15b: with the authoritative reads it still applies to.
+  std::map<std::string, std::pair<DeviceLatency, int>> fakeLatencyAtOpen_;
+  struct FakeBufferFault {
+    FakeBufferStep step{FakeBufferStep::None};
+    uint32_t reports{0};
+  };
+  std::map<std::string, FakeBufferFault> fakeBufferFaults_;   // Task 15b (fakeBufferFailure), by UID
+  std::map<std::string, int> fakeBufferSets_;                 // Task 15b: the fake setter's calls, by UID
   int64_t fakeSample_{0};
   std::vector<std::vector<float>> fakeBuf_;
   std::vector<float*> fakePtrs_;

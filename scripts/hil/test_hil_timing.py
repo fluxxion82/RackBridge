@@ -823,6 +823,9 @@ class Case(unittest.TestCase):
         self.assertEqual(cfg["liveDevice"], {"uid": "", "name": "Clarett 8Pre", "channel": 2})
         self.assertNotIn("deviceName", cfg)
         self.assertEqual(cfg["trimMs"], 0.0)
+        # Task 15b: rb_hil sets the engine's buffer per run (--engine-buffer); a deviceBufferFrames key in the scratch
+        # config would override it in the same process, so the fixture carries none.
+        self.assertNotIn("deviceBufferFrames", cfg)
 
 
 class Cli(unittest.TestCase):

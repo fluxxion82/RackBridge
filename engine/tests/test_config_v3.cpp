@@ -626,3 +626,38 @@ TEST_CASE("config v3: device ids are never handed out twice in a file (review ro
   CHECK(reloaded.studio.nextDeviceId == kDeviceIdsExhausted);
   CHECK(freeDeviceId(reloaded.studio) == "");
 }
+
+TEST_CASE("Task 15b: deviceBufferFrames, per studio device id, read leniently, written when non-empty, kept by a save") {
+  using Frames = std::map<std::string, uint32_t>;
+  json j = json::parse(kTopologyA);
+  j["devices"].push_back({{"id", "dev2"}, {"uid", "MOTU-UID"}, {"name", "UltraLite-mk5"}});
+  j["deviceBufferFrames"] = json::parse(R"({ "dev1": 128, "dev2": 4096, "dev9": 64 })");   // dev9: no such device
+  StudioConfig c = parse(j.dump());
+  CHECK(c.studioRefused == "");
+  CHECK(c.deviceBufferFrames == Frames{{"dev1", 128}, {"dev2", 4096}});
+  // Anything but an integer 16-4096 for a device the studio has is ignored, entry by entry.
+  for (const char* bad : {"15", "4097", "0", "-64", "128.0", "128.5", "\"128\"", "null", "true", "[128]", "1e3", "18446744073709551615"}) {
+    j["deviceBufferFrames"] = json::parse(std::string(R"({ "dev1": )") + bad + R"(, "dev2": 16 })");
+    c = parse(j.dump());
+    CHECK_MESSAGE((c.deviceBufferFrames == Frames{{"dev2", 16}}), bad);
+  }
+  j["deviceBufferFrames"] = json::array({128});   // not an object: nothing
+  CHECK(parse(j.dump()).deviceBufferFrames.empty());
+  j.erase("deviceBufferFrames");                  // absent: nothing (each device left as it is)
+  c = parse(j.dump());
+  CHECK(c.deviceBufferFrames.empty());
+  CHECK_FALSE(json::parse(toJson(c)).contains("deviceBufferFrames"));   // written only when non-empty
+  // Written, and kept by every save (the writer is toJson); the deviceTrimMs beside it is untouched.
+  c.deviceBufferFrames["dev1"] = 64;
+  const json out = json::parse(toJson(c));
+  CHECK(out["deviceBufferFrames"] == json{{"dev1", 64}});
+  CHECK(out["deviceTrimMs"] == json{{"dev1", 0.4}});
+  const StudioConfig back = parse(out.dump());
+  CHECK(back.deviceBufferFrames == Frames{{"dev1", 64}});
+  CHECK(parse(toJson(back)).deviceBufferFrames == back.deviceBufferFrames);
+  // A v2 file (the migrated studio's dev1) reads the key the same way; the migration itself adds none.
+  const StudioConfig v2 = parse(R"({"version":2,"deviceName":"ES-8","deviceBufferFrames":{"dev1":128,"dev2":128}})");
+  CHECK(v2.origin == StudioOrigin::Migrated);
+  CHECK(v2.deviceBufferFrames == Frames{{"dev1", 128}});
+  CHECK(parse(R"({"version":2,"deviceName":"ES-8"})").deviceBufferFrames.empty());
+}

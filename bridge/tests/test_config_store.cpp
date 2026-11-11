@@ -348,9 +348,11 @@ TEST_CASE("M7 config store review fixes: the recovery draft carries no per-devic
   ConfigStore store(dir);
   StudioConfig c = explicitStudio();
   c.deviceTrimMs["dev1"] = 0.4;
+  c.deviceBufferFrames["dev1"] = 128;   // Task 15b: keyed by the refused studio's ids too
   c.studioRefused = "refused";
   const StudioConfig draft = store.migratedDraft(c);
   CHECK(draft.deviceTrimMs.empty());
+  CHECK(draft.deviceBufferFrames.empty());
   CHECK(draft.studioAsRead.empty());
   std::filesystem::remove_all(dir);
 }

@@ -112,6 +112,12 @@ void pinOwnImage(ImagePin& pin) {
   pin.pinned = true;   // never dlclose(h): the reference keeps the image mapped even if the host unloads the bundle
 }
 
+// Task 15b: the start's refusal when the authoritative timing's buffer is still not the configured size after one re-set.
+std::string bufferSettledText(const std::string& name, uint32_t requested, uint32_t settled) {
+  return "'" + name + "': buffer " + std::to_string(requested) + " frames requested, but its timing settled at " +
+         std::to_string(settled) + " frames (another client in this process changed it)";
+}
+
 }  // namespace
 
 const ImagePin& bridgeImagePin() { return imagePinStorage(); }
@@ -514,9 +520,97 @@ void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
   if (noDevice_) devices_ = std::move(devs);
 }
 
-void Bridge::fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d) {
+void Bridge::fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d) { fakeLatencyAtOpenFor(uid, d, 1); }
+
+void Bridge::fakeLatencyAtOpenFor(const std::string& uid, const DeviceLatency& d, int attempts) {
   std::lock_guard<std::mutex> g(mutex_);
-  fakeLatencyAtOpen_[uid] = d;
+  if (attempts > 0) fakeLatencyAtOpen_[uid] = {d, attempts};
+  else fakeLatencyAtOpen_.erase(uid);
+}
+
+void Bridge::fakeBufferFailure(const std::string& uid, FakeBufferStep step, uint32_t reports) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (step == FakeBufferStep::None) fakeBufferFaults_.erase(uid);
+  else fakeBufferFaults_[uid] = FakeBufferFault{step, reports};
+}
+
+int Bridge::fakeBufferSets(const std::string& uid) const {
+  std::lock_guard<std::mutex> g(mutex_);
+  const auto it = fakeBufferSets_.find(uid);
+  return it == fakeBufferSets_.end() ? 0 : it->second;
+}
+
+uint32_t Bridge::fakeBufferLocked(const std::string& uid) const {
+  if (const auto it = fakeLatencies_.find(uid); it != fakeLatencies_.end()) return it->second.bufferFrames;
+  if (engineInfo_ && engineInfo_->uid == uid) return fakeFrames_;
+  if (liveInfo_ && liveInfo_->uid == uid) return liveTiming_.bufferFrames;
+  return 0;
+}
+
+void Bridge::setFakeBufferLocked(const std::string& uid, uint32_t frames) {
+  const auto it = fakeLatencies_.find(uid);
+  if (it != fakeLatencies_.end()) it->second.bufferFrames = frames;
+  if (engineInfo_ && engineInfo_->uid == uid) {   // the engine's device: what the fake's timing and cycles use
+    fakeFrames_ = frames;
+    if (frames > fakeMaxFrames_) {
+      std::lock_guard<std::mutex> io(fakeIo_);
+      fakeMaxFrames_ = frames;
+      if (fakeRunning_) {   // a running fake's cycles may now be that long
+        for (auto& b : fakeBuf_) b.assign(fakeMaxFrames_, 0.f);
+        fakePtrs_.clear();
+        for (auto& b : fakeBuf_) fakePtrs_.push_back(b.data());
+        for (auto& v : fakeIn_) v.assign(fakeMaxFrames_, 0.f);
+      }
+    }
+  } else if (it == fakeLatencies_.end() && liveInfo_ && liveInfo_->uid == uid) {   // Live's: a record at the new size
+    DeviceLatency l;
+    l.rate = liveTiming_.sampleRate;
+    l.bufferFrames = frames;
+    l.streams = {StreamLatency{1, liveInfo_->outputChannels, 0}};
+    fakeLatencies_[uid] = l;
+  }
+}
+
+BufferHal Bridge::fakeBufferHalLocked(const std::string& uid) {
+  // Called (synchronously, by requestBufferFrames) under mutex_, like every other fake read of a start.
+  const auto fault = [this, uid] {
+    const auto it = fakeBufferFaults_.find(uid);
+    return it == fakeBufferFaults_.end() ? FakeBufferFault{} : it->second;
+  };
+  BufferHal h;
+  h.range = [fault](uint32_t& lo, uint32_t& hi) {
+    if (fault().step == FakeBufferStep::Range) return false;
+    lo = uint32_t(StudioConfig::kMinDeviceBufferFrames);
+    hi = uint32_t(StudioConfig::kMaxDeviceBufferFrames);
+    return true;
+  };
+  h.set = [this, uid, fault](uint32_t frames) {
+    ++fakeBufferSets_[uid];
+    if (fault().step == FakeBufferStep::Set) return false;
+    setFakeBufferLocked(uid, frames);
+    return true;
+  };
+  h.get = [this, uid, fault](uint32_t& frames) {
+    const FakeBufferFault f = fault();
+    if (f.step == FakeBufferStep::Get) return false;
+    frames = f.step == FakeBufferStep::Reports ? f.reports : fakeBufferLocked(uid);
+    return true;
+  };
+  return h;
+}
+
+std::optional<uint32_t> Bridge::requestedBufferLocked(const std::string& device) const {
+  const auto it = config_.deviceBufferFrames.find(device);
+  return it == config_.deviceBufferFrames.end() ? std::nullopt : std::optional<uint32_t>(it->second);
+}
+
+std::string Bridge::requestBufferLocked(const DeviceInfo& dev, uint32_t frames) {
+  return requestBufferFrames(noDevice_ ? fakeBufferHalLocked(dev.uid) : deviceBufferHal(dev.id), dev.name, frames);
+}
+
+void Bridge::bufferNoticeLocked(const std::string& device, const DeviceInfo& dev) {
+  if (requestedBufferLocked(device))
+    deviceNotices_.push_back("deviceBufferFrames." + device + " is not applied: '" + dev.name + "' is Live's device, whose buffer Live sets");
 }
 
 void Bridge::fakeLatency(const std::string& uid, const DeviceLatency& d) {
@@ -530,13 +624,17 @@ void Bridge::fakeRateAtOpen(double rate) {
   fakeOpenedRate_ = rate;
 }
 
-void Bridge::fakeTimingChanged(bool liveDevice) {
+void Bridge::fakeTimingChanged(bool liveDevice, uint32_t bufferFrames) {
   // Phase D fixes (T11-5): through the handlers a real client's or tap's Running event reaches, with their current tokens.
   uint32_t token = 0;
   {
     std::lock_guard<std::mutex> g(mutex_);
     if (!fakeRunning_) return;
     if (liveDevice && !foreign_) return;   // Live's device is the engine's own: its event is the engine's
+    if (bufferFrames != 0) {   // Task 15b: the device's buffer moves first (the event announces it)
+      const std::optional<DeviceInfo>& d = liveDevice ? liveInfo_ : engineInfo_;
+      if (d) setFakeBufferLocked(d->uid, bufferFrames);
+    }
     token = liveDevice ? tapToken_.load(std::memory_order_acquire) : startToken_.load(std::memory_order_acquire);
   }
   if (liveDevice) onTapEvent(token, ClientState::Running, "");
@@ -607,25 +705,57 @@ void Bridge::fakeStartLocked(bool retried) {
     engineInfo_ = *dev;   // phase D fixes: what a notification re-reads
     liveInfo_ = *live;
     if (foreign_) {   // the fake's latencies: the buffers, no safety offset, no latency, one stream per device
+      // Task 15b: the configured buffer, set (the fake's BufferHal) before the device opens and the preliminary read.
+      const std::optional<uint32_t> requested = requestedBufferLocked(device);
+      if (requested)
+        if (const std::string e = requestBufferLocked(*dev, *requested); !e.empty()) {
+          error_ = "config: " + e;
+          foreign_ = tapRunning_ = false;
+          return;
+        }
       DeviceLatency devLat, liveLat;
       readLatencyPairLocked(*dev, *live, devLat, liveLat);
       if (!alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
       // Review round 2: the device "opens" with the latencies a timing change left (fakeLatencyAtOpen): the authoritative
-      // alignment is recomputed from them, as startLocked does after its clients' listeners are in place.
+      // alignment is recomputed from them, as startLocked does after its clients' listeners are in place. Task 15b: in
+      // startLocked's two attempts; an accepted buffer that is not the configured size is set once more (the second
+      // attempt), and a second such buffer refuses the start.
       bool moved = false;
-      if (const auto it = fakeLatencyAtOpen_.find(dev->uid); it != fakeLatencyAtOpen_.end()) {
-        devLat = fakeLatencies_[dev->uid] = it->second;
+      const auto atOpen = [this, &moved](const std::string& u, DeviceLatency& lat) {
+        const auto it = fakeLatencyAtOpen_.find(u);
+        if (it == fakeLatencyAtOpen_.end()) return;
+        lat = fakeLatencies_[u] = it->second.first;   // another client left the device so
         moved = true;
+        if (--it->second.second <= 0) fakeLatencyAtOpen_.erase(it);
+      };
+      for (int attempt = 0;; ++attempt) {
+        readLatencyPairLocked(*dev, *live, devLat, liveLat);
+        atOpen(dev->uid, devLat);
+        atOpen(live->uid, liveLat);
+        if (requested && devLat.bufferFrames != *requested) {
+          const std::string e = attempt == 1 ? bufferSettledText(dev->name, *requested, devLat.bufferFrames)
+                                             : requestBufferLocked(*dev, *requested);
+          if (e.empty()) continue;
+          error_ = "config: " + e;
+          fakeLatencyAtOpen_.clear();
+          foreign_ = tapRunning_ = false;
+          return;
+        }
+        if (!alignLocked(device, dev->name, devLat, liveLat)) {
+          fakeLatencyAtOpen_.clear();
+          foreign_ = tapRunning_ = false;
+          return;
+        }
+        break;
       }
-      if (const auto it = fakeLatencyAtOpen_.find(live->uid); it != fakeLatencyAtOpen_.end()) { liveLat = fakeLatencies_[live->uid] = it->second; moved = true; }
       fakeLatencyAtOpen_.clear();
-      if (moved && !alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
-      if (moved && devLat.bufferFrames > 0) {   // review round 3: the accepted snapshot's buffer opens the epoch
+      if ((moved || requested) && devLat.bufferFrames > 0) {   // review round 3: the accepted snapshot's buffer opens the epoch
         fakeFrames_ = devLat.bufferFrames;
         fakeMaxFrames_ = std::max(fakeMaxFrames_, fakeFrames_);
       }
     }
     if (!revalidateAggregateLocked(device, *dev, aggregate)) { foreign_ = tapRunning_ = false; return; }   // before the epoch opens
+    if (!foreign_) bufferNoticeLocked(device, *dev);   // Task 15b: Live's own device keeps Live's size
     uid = dev->uid;
   }
   DeviceOutputTable table;
@@ -992,6 +1122,9 @@ void Bridge::startLocked(bool retried) {
   liveDeviceName_ = live->name;
   engineInfo_ = *dev;   // phase D fixes: what a notification re-reads
   liveInfo_ = *live;
+  // Task 15b: config.json's buffer size for the engine's device, set on a foreign engine's device before the client opens
+  // it (this process's setting, never restored); Live's own device keeps the size Live sets (a notice says so).
+  const std::optional<uint32_t> requested = foreign_ ? requestedBufferLocked(device) : std::nullopt;
   if (foreign_) {
     // The tap first: the engine's alignment needs Live's buffer and latency (Task 13), and a Live timeline that cannot
     // be followed is no reason to drive the rack. Its events come to main like the engine's (onTapEvent).
@@ -1009,6 +1142,12 @@ void Bridge::startLocked(bool retried) {
     tapRunning_ = true;
     liveTiming_ = tap_->timing();
     liveError_.clear();
+    if (requested)   // Task 15b: before the alignment's preliminary read, so the budget is the size in force
+      if (const std::string e = requestBufferLocked(*dev, *requested); !e.empty()) {
+        error_ = "config: " + e;
+        cleanupStoppedLocked();
+        return;
+      }
     DeviceLatency devLat, liveLat;
     if (!readLatencyPairLocked(*dev, *live, devLat, liveLat)) {
       error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
@@ -1082,12 +1221,14 @@ void Bridge::startLocked(bool retried) {
     uint64_t seqDev = 0, seqTap = 0;
     DeviceTiming liveNow;
     bool coherent = client_.timingSnapshot(accepted, seqDev) && (!foreign_ || tap_->timingSnapshot(liveNow, seqTap));
+    bool resize = false;   // Task 15b: the accepted buffer is not the configured size
     if (coherent && foreign_) {
       DeviceLatency devLat, liveLat;
       const bool read = readLatencyPairLocked(*dev, *live, devLat, liveLat);
       // Phase D fixes (T13-3): the HAL reads must be the accepted snapshots' timing (a change the read saw before its
       // listener published it): otherwise this attempt is not coherent and retries.
       if (read && !(timingAgrees(devLat, accepted) && timingAgrees(liveLat, liveNow))) coherent = false;
+      else if (read && requested && accepted.bufferFrames != *requested) resize = true;   // judged before the budget
       else if (!read || !alignLocked(device, dev->name, devLat, liveLat)) {
         if (!read) error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
         startToken_.fetch_add(1, std::memory_order_acq_rel);
@@ -1097,6 +1238,28 @@ void Bridge::startLocked(bool retried) {
       } else {
         liveTiming_ = liveNow;
       }
+    }
+    if (resize) {
+      // Task 15b: another client in this process changed the size between the setting and the open: set it once more
+      // and take the second attempt (the loop's bound is unchanged); a second such buffer, or a failed re-set, refuses.
+      const std::string e = attempt == 1 ? bufferSettledText(dev->name, *requested, accepted.bufferFrames)
+                                         : requestBufferLocked(*dev, *requested);
+      if (!e.empty()) {
+        error_ = "config: " + e;
+        startToken_.fetch_add(1, std::memory_order_acq_rel);
+        client_.stop();
+        cleanupStoppedLocked();
+        return;
+      }
+      // The client's buffer listener publishes the change on its control queue: wait (bounded) for that completed
+      // publication, so the second attempt does not read the one in flight.
+      for (int i = 0; i < 100; ++i) {
+        DeviceTiming now;
+        uint64_t seq = 0;
+        if (client_.timingSnapshot(now, seq) && now.bufferFrames == *requested) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      continue;
     }
     if (coherent && client_.timingUnchanged(seqDev) && (!foreign_ || tap_->timingUnchanged(seqTap))) break;
     if (attempt == 1) {
@@ -1124,6 +1287,7 @@ void Bridge::startLocked(bool retried) {
     cleanupStoppedLocked();
     return;
   }
+  if (!foreign_) bufferNoticeLocked(device, *dev);   // Task 15b: Live's own device keeps Live's size
   io_.publishEpoch(client_.generation(), accepted.bufferFrames);   // review round 3: the accepted snapshot's buffer
 }
 

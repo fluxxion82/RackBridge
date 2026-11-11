@@ -344,6 +344,11 @@ void writeStudio(json& j, const StudioConfig& c) {
   json perDevice = json::object();
   for (const auto& [id, ms] : c.deviceTrimMs) perDevice[id] = clampTrim(ms);
   j["deviceTrimMs"] = perDevice;
+  if (!c.deviceBufferFrames.empty()) {   // Task 15b: only when set
+    json frames = json::object();
+    for (const auto& [id, n] : c.deviceBufferFrames) frames[id] = n;
+    j["deviceBufferFrames"] = frames;
+  }
 }
 
 // Strict where the lenient field rule would change the studio's meaning: a module or device entry that is not an
@@ -520,6 +525,20 @@ void readDeviceTrims(const json& j, std::map<std::string, double>& out) {
     if (v.is_number() && std::isfinite(v.get<double>())) out[id] = clampTrim(v.get<double>());
 }
 
+// Task 15b: after the studio is known (an entry needs a device id the studio has).
+void readDeviceBufferFrames(const json& j, const Studio& studio, std::map<std::string, uint32_t>& out) {
+  auto it = j.find("deviceBufferFrames");
+  if (it == j.end() || !it->is_object()) return;
+  for (const auto& item : it->items()) {
+    const std::string& id = item.key();
+    const json& v = item.value();
+    int frames = 0;
+    const bool known = std::any_of(studio.devices.begin(), studio.devices.end(), [&](const StudioDevice& d) { return d.id == id; });
+    if (known && intInRange(v, StudioConfig::kMinDeviceBufferFrames, StudioConfig::kMaxDeviceBufferFrames, frames))
+      out[id] = uint32_t(frames);
+  }
+}
+
 void setLegacy(StudioConfig& c, const LegacyKeys& k) {
   c.deviceName = k.deviceName;
   c.es8OutDeviceChannels = k.outs;
@@ -694,6 +713,7 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       c.studio = migratedStudio(c.legacyKeys());
       c.outputTrims = migratedOutputTrims(c.legacyKeys());
     }
+    readDeviceBufferFrames(j, c.studio, c.deviceBufferFrames);
     return c;
   } catch (const std::exception& e) {
     error = e.what();

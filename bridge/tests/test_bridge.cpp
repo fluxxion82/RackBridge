@@ -1835,7 +1835,7 @@ TEST_CASE("M7: an aggregate's facts at a start: ES-5 data on a resampled sub-dev
   const uint32_t id = b.attach();
   b.requestHardware(id);
   CHECK(b.generation() == 0);
-  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock, or make it the clock source");
   // Without the ES-5 the ES-8's outputs run, with a notice.
   c.studio.modules.pop_back();
   REQUIRE(c.studio.modules.back().type == ModuleType::Es8);
@@ -1878,19 +1878,20 @@ TEST_CASE("review round 1: an aggregate's listeners come first; a failed watch o
   b.fakeAggregateWatchFails(true);
   b.restart();
   CHECK(b.generation() == 0);
-  CHECK(b.status().error == "config: ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched");
+  CHECK(b.status().error == "config: ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched (restart RackBridge, or "
+                               "check the aggregate in Audio MIDI Setup)");
   b.fakeAggregateWatchFails(false);
   // Drift correction turned on between the first read and the subscription: the read after it sees the change.
   b.fakeAggregateChange("agg-uid", bad, 1);
   b.restart();
   CHECK(b.generation() == 0);
-  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock, or make it the clock source");
   // ... or between the check and the epoch: the re-read before it refuses the start.
   b.fakeAggregate("agg-uid", good);
   b.fakeAggregateChange("agg-uid", bad, 2);
   b.restart();
   CHECK(b.generation() == 0);
-  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock, or make it the clock source");
   b.fakeAggregate("agg-uid", good);
   b.restart();
   CHECK(b.generation() != 0);
@@ -2053,4 +2054,99 @@ TEST_CASE("phase D fixes (T13-3): the authoritative alignment's HAL reads must a
   t.bufferFrames = 128;
   t.safetyOffset = 16;
   CHECK_FALSE(timingAgrees(lat, t));
+}
+
+TEST_CASE("phase D fixes (T11-2): a failed fake start keeps no UID the name rule found") {
+  // Task 11's review probe: the ES-8 at 96 kHz with an ES-3, the device recorded by name only: the rate rule refuses the
+  // start, and the UID found by the name rule is not recorded (as with hardware).
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 96000.0)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "", "ES-8"};
+  c.studio.liveDevice = LiveDevice{"", "ES-8", 1};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {9, 10, 11, 12, 13, 14, 15, 16};
+  c.studio.modules.push_back(es3);
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(96000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-3 needs 44.1 or 48 kHz");
+  CHECK(b.config().studio.devices[0].uid == "");
+  CHECK(b.config().studio.liveDevice.uid == "");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("phase D fixes (T11-1): Live's UID found by the name rule is kept only when the start succeeds") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = foreignStudio(saved);
+  c.studio.liveDevice = LiveDevice{"", "Clarett 8Pre", 1};   // by name only
+  c.deviceTrimMs["dev1"] = 50.0;                              // refused by the budget, after Live's device was found
+  c.trimMs = 50.0;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.config().studio.liveDevice.uid == "");
+  c.deviceTrimMs.clear();
+  c.trimMs = 0.0;
+  b.setConfig(c);
+  CHECK(b.generation() != 0);
+  CHECK(b.config().studio.liveDevice.uid == "clarett-uid");   // recorded once it ran
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("phase D fixes (T14-2): a start refused after the aggregate gate leaves no notices of it behind") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "agg-uid", "Clarett + ES-8"};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {21, 22, 23, 24, 25, 26, 27, 28};
+  c.studio.modules[0].ins = {21, 22, 23, 24};
+  c.deviceTrimMs["dev1"] = 50.0;   // the budget refuses it after the aggregate's check passed with a notice
+  c.trimMs = 50.0;
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  AggregateFacts f;
+  f.isAggregate = true;
+  f.clockMasterUid = "clarett-uid";
+  f.subs = {SubDeviceFacts{"clarett-uid", "Clarett 8Pre", 20, false, true, false}, SubDeviceFacts{"es8-uid", "ES-8", 16, true, true, false}};
+  b.fakeAggregate("agg-uid", f);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error.find("the trims hold commands too long") != std::string::npos);
+  CHECK(b.status().deviceNotices.empty());
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
 }

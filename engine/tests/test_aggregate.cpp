@@ -54,7 +54,7 @@ TEST_CASE("aggregate: ES-5 data on a drift-corrected sub-device that is not the 
   REQUIRE(studioError(s) == "");
   // The Clarett is the clock master and the ES-8 is drift-corrected: refused.
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", facts(true, false, "clarett-uid")).error ==
-        "ES-5 data on ES-8: turn drift correction off and lock its clock");
+        "ES-5 data on ES-8: turn drift correction off and lock its clock, or make it the clock source");
   // Drift correction off (hardware-locked by the cable): accepted.
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", facts(false, false, "clarett-uid")).error == "");
   // The ES-8 is the clock master: its drift correction does nothing to it; accepted.
@@ -73,7 +73,8 @@ TEST_CASE("aggregate: unreadable facts refuse encoded data; nested aggregates ar
   AggregateFacts f = facts(false, false, "clarett-uid");
   f.readable = false;
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
-        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read");
+        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read (restart RackBridge, or "
+        "check the aggregate in Audio MIDI Setup)");
   f = facts(false, false, "clarett-uid");
   f.subs[1].readable = false;
   CHECK_FALSE(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error.empty());
@@ -98,7 +99,8 @@ TEST_CASE("aggregate (review round 1): a clock device overrides the main sub-dev
   // drift-corrects every sub-device against it, so the ES-8 is resampled.
   AggregateFacts f = facts(false, false, "es8-uid");
   f.clockDeviceUid = "clarett-uid";
-  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "ES-5 data on ES-8: turn drift correction off and lock its clock");
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on ES-8: the aggregate's clock device resamples it: clear the clock device, or make ES-8 the clock");
   CHECK(resampled(f, f.subs[1]));
   CHECK_FALSE(resampled(f, f.subs[0]));
   f.clockDeviceUid = "es8-uid";   // the ES-8 is the clock: its words pass
@@ -111,13 +113,16 @@ TEST_CASE("aggregate (review round 1): a missing master, an unknown channel or a
   const Studio s = topologyC();
   AggregateFacts f = facts(false, false, "");   // the main sub-device read as nothing
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
-        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read");
+        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read (restart RackBridge, or "
+        "check the aggregate in Audio MIDI Setup)");
   f = facts(false, false, "clarett-uid");
   f.subs[1].outputs = 4;                         // the ES-8's count read short: its pair-4 channels are on no sub-device
-  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "ES-5 data on Clarett + ES-8: channel 27 is on none of its sub-devices");
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "ES-5 data on Clarett + ES-8: channel 27 is on none of its sub-devices (is one missing "
+                                                                  "or unplugged? check the aggregate in Audio MIDI Setup)");
   f = facts(false, false, "clarett-uid");
   f.watched = false;                             // a listener could not be installed: a change would go unseen
-  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched");
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched (restart RackBridge, or check the "
+                                                                  "aggregate in Audio MIDI Setup)");
   Studio levels = s;
   levels.modules.pop_back();                     // without the ES-5 the level ports run, watched or not
   CHECK(aggregateCheck(levels, "dev1", "Clarett + ES-8", f).error == "");
@@ -134,5 +139,53 @@ TEST_CASE("aggregate (review round 2): an unreadable earlier sub-device hides wh
   f.subs[0].outputs = 0;
   CHECK(subDeviceOfChannel(f, 27) == nullptr);
   CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
-        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read");
+        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read (restart RackBridge, or "
+        "check the aggregate in Audio MIDI Setup)");
+}
+
+TEST_CASE("phase D fixes (T14-1): a multi-output (stacked) aggregate refuses encoded data; its level ports run") {
+  // A stacked aggregate gives every sub-device the same channels: its own output count is not the sum of its
+  // sub-devices'. The ES-5 pair would map to the first sub-device while the drift-corrected ES-8 gets the data too.
+  const Studio s = topologyC();
+  AggregateFacts f = facts(true, false, "clarett-uid");
+  f.outputs = 20;   // the aggregate reports 20 outputs for 20 + 16 of its sub-devices
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on Clarett + ES-8: its sub-devices' outputs (36) do not add up to its own (20): a multi-output aggregate "
+        "cannot carry encoded data");
+  f.outputs = 36;   // a plain aggregate: the rule as before
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error.find("turn drift correction off") != std::string::npos);
+  f = facts(false, false, "es8-uid");
+  f.outputs = 36;
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "");
+  f.outputs = -1;   // not read (a test's facts): not checked
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error == "");
+  Studio levels = s;
+  levels.modules.pop_back();
+  f.outputs = 20;
+  CHECK(aggregateCheck(levels, "dev1", "Clarett + ES-8", f).error == "");
+}
+
+TEST_CASE("phase D fixes (T14-4): each refusal says what to do") {
+  const Studio s = topologyC();
+  AggregateFacts f = facts(false, false, "es8-uid");
+  f.clockDeviceUid = "clarett-uid";   // the clock device forces drift correction on every other sub-device
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on ES-8: the aggregate's clock device resamples it: clear the clock device, or make ES-8 the clock");
+  f = facts(true, false, "clarett-uid");
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on ES-8: turn drift correction off and lock its clock, or make it the clock source");
+  f = facts(false, false, "");
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on Clarett + ES-8: the aggregate's clock and drift settings cannot be read (restart RackBridge, or check "
+        "the aggregate in Audio MIDI Setup)");
+  f = facts(false, false, "clarett-uid");
+  f.watched = false;
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched (restart RackBridge, or check the aggregate in "
+        "Audio MIDI Setup)");
+  f = facts(false, false, "clarett-uid");
+  f.subs[1].outputs = 4;
+  CHECK(aggregateCheck(s, "dev1", "Clarett + ES-8", f).error ==
+        "ES-5 data on Clarett + ES-8: channel 27 is on none of its sub-devices (is one missing or unplugged? check the aggregate "
+        "in Audio MIDI Setup)");
 }

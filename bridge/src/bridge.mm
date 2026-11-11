@@ -553,6 +553,24 @@ void Bridge::fakeStartLocked(bool retried) {
   // M7: with a fake device list, the studio's device and Live's are resolved as with hardware (by UID, else by the name
   // rule), so the tests reach "not connected", the rate rule and a foreign engine; without one, today's "fake-device".
   std::string uid = "fake-device";
+  // Phase D fixes (T11-2, T11-1, T14-2): what startLocked's guard and cleanup do for a start that fails: a UID found by
+  // the name rule (the studio device's, Live's) is not kept, and nothing of the aggregate's check stays behind.
+  struct FailedFakeStart {
+    Bridge* bridge;
+    StudioDevice* device{nullptr};
+    bool found{false};
+    bool liveFound{false};
+    ~FailedFakeStart() {
+      if (bridge->runningLocked()) return;
+      if (device && found) device->uid.clear();
+      if (liveFound) bridge->config_.studio.liveDevice.uid.clear();
+      bridge->deviceNotices_.clear();
+      bridge->checkedAggregate_ = AggregateFacts{};
+      bridge->engineInfo_.reset();
+      bridge->liveInfo_.reset();
+      bridge->aggregateToken_.fetch_add(1, std::memory_order_acq_rel);
+    }
+  } failed{this, nullptr, false, config_.studio.liveDevice.uid.empty()};
   if (!devices_.empty()) {
     const std::string device = ports_->device();
     StudioDevice* sd = nullptr;
@@ -561,6 +579,8 @@ void Bridge::fakeStartLocked(bool retried) {
     if (!sd) { error_ = "config: the studio has no device"; return; }
     const std::optional<DeviceInfo> dev = findDeviceLocked(sd->uid, sd->name);
     if (!dev) { error_ = !sd->uid.empty() ? "'" + sd->name + "' is not connected" : "device '" + sd->name + "' not found"; return; }
+    failed.device = sd;
+    failed.found = sd->uid.empty();
     if (sd->uid.empty()) sd->uid = dev->uid;
     if (const std::string e = rateRuleErrorLocked(device, *dev, fakeRate_); !e.empty()) { error_ = e; return; }
     // Review round 1: the rate the device opened at, when it moved after the preflight (fakeRateAtOpen): the rule again
@@ -925,15 +945,19 @@ void Bridge::startLocked(bool retried) {
     return;
   }
   // Review fix (Opus Tasks 7-9 #2): a UID found by the name rule stays recorded only if this start succeeds (the device
-  // runs when startLocked returns); a failed start leaves the name rule for the next attempt.
+  // runs when startLocked returns); a failed start leaves the name rule for the next attempt. Phase D fixes (T11-1):
+  // Live's device likewise (resolveLiveLocked records its UID found by the name rule).
   struct KeepUidIfRunning {
     Bridge* bridge;
     StudioDevice* device;
     bool found;
+    bool liveFound;
     ~KeepUidIfRunning() {
-      if (found && !bridge->runningLocked()) device->uid.clear();
+      if (bridge->runningLocked()) return;
+      if (found) device->uid.clear();
+      if (liveFound) bridge->config_.studio.liveDevice.uid.clear();
     }
-  } keepUid{this, sd, sd->uid.empty()};
+  } keepUid{this, sd, sd->uid.empty(), config_.studio.liveDevice.uid.empty()};
   if (sd->uid.empty()) sd->uid = dev->uid;   // saved with the next save: from now on the UID is the identity
   // M7: the studio, checked against the device (channel counts, and the rate its modules allow: design §4.3, §8.7),
   // and what this device's renderer writes.
@@ -975,9 +999,7 @@ void Bridge::startLocked(bool retried) {
     std::string terr;
     if (!tap_->start(live->id, terr)) {
       error_ = "Live's device '" + live->name + "': " + (terr.empty() ? tap_->lastError() : terr);
-      tapToken_.fetch_add(1, std::memory_order_acq_rel);
-      foreign_ = false;
-      lock_.unlock();
+      cleanupStoppedLocked();   // phase D fixes (T14-2): the aggregate watch, its notices and its token go too
       return;
     }
     tapRunning_ = true;
@@ -1135,7 +1157,9 @@ void Bridge::stopLocked() {
 void Bridge::cleanupStoppedLocked() {
   // M7: the tap after the engine (its instances already see the closed epoch), and Live's timeline with it.
   tapToken_.fetch_add(1, std::memory_order_acq_rel);
-  if (tapRunning_ && !noDevice_) tap_->stop();
+  // Phase D fixes (T11-3): always (idempotent): after a tap failure tapRunning_ is already false, and this stop is the
+  // barrier before the next start assigns tap_->onStateChange (the failed tap's control queue may still be in it).
+  if (!noDevice_) tap_->stop();
   tapRunning_ = false;
   if (noDevice_ && foreign_) liveAnchor_.invalidate();   // tests: the fake's cycles end with its engine
   foreignDelta_.store(kSameDevice, std::memory_order_release);
@@ -1225,13 +1249,12 @@ AggregateFacts Bridge::readAggregateLocked(const DeviceInfo& dev) {
       it->second = n->second.facts;
       fakeAggregateNext_.erase(n);
     }
-    return f;
-  }
-  if (!readAggregateFacts(dev.id, f)) {   // the class could not be read: treated as an aggregate whose facts are unknown
+  } else if (!readAggregateFacts(dev.id, f)) {   // the class could not be read: treated as an aggregate whose facts are unknown
     f = AggregateFacts{};
     f.isAggregate = true;
     f.readable = false;
   }
+  if (f.isAggregate && f.outputs < 0) f.outputs = int(dev.outputChannels);   // phase D fixes (T14-1): its own count
   return f;
 }
 

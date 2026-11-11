@@ -14,6 +14,10 @@
 //    the sub-devices, and an aggregate whose changes cannot be watched refuse encoded data too. Level ports there work
 //    and get a notice.
 //  - Nested aggregates are refused.
+//  - Phase D fixes (T14-1): a multi-output ("stacked") aggregate gives every sub-device the same channels, so its own
+//    output count is not the sum of its sub-devices'; encoded data on it is refused (its level ports run).
+//  - Phase D fixes (T14-4): each refusal says what to do (clear the clock device; drift correction off or the clock
+//    source; restart or check the aggregate in Audio MIDI Setup).
 #include <map>
 #include <string>
 #include <vector>
@@ -41,9 +45,10 @@ struct AggregateFacts {
   std::vector<SubDeviceFacts> subs;
   std::string clockDeviceUid; // review round 1: kAudioAggregateDevicePropertyClockDevice ("" none); it overrides the main one
   bool watched{true};         // review round 1: every listener of AggregateWatch was installed
+  int outputs{-1};            // phase D fixes (T14-1): the aggregate's own output channels (the bridge fills it; -1: not read)
   bool operator==(const AggregateFacts& o) const {
     return isAggregate == o.isAggregate && readable == o.readable && clockMasterUid == o.clockMasterUid && subs == o.subs &&
-           clockDeviceUid == o.clockDeviceUid && watched == o.watched;
+           clockDeviceUid == o.clockDeviceUid && watched == o.watched && outputs == o.outputs;
   }
   bool operator!=(const AggregateFacts& o) const { return !(*this == o); }
 };

@@ -36,13 +36,27 @@ AggregateCheck aggregateCheck(const Studio& s, const std::string& deviceId, cons
       const int used[2] = {ch[0], es5RightUsed(s, m) ? ch[1] : 0};
       for (int c : used) {
         if (c <= 0) continue;
+        const std::string check = " (restart RackBridge, or check the aggregate in Audio MIDI Setup)";
         if (!f.readable || (f.clockMasterUid.empty() && f.clockDeviceUid.empty())) {
-          r.error = m.label + " data on " + deviceName + ": the aggregate's clock and drift settings cannot be read";
+          r.error = m.label + " data on " + deviceName + ": the aggregate's clock and drift settings cannot be read" + check;
           return r;
         }
         if (!f.watched) {
-          r.error = m.label + " data on " + deviceName + ": the aggregate's changes cannot be watched";
+          r.error = m.label + " data on " + deviceName + ": the aggregate's changes cannot be watched" + check;
           return r;
+        }
+        if (f.outputs >= 0) {   // phase D fixes (T14-1): a stacked aggregate's count is not its sub-devices' sum
+          int sum = 0;
+          bool known = true;
+          for (const SubDeviceFacts& sd : f.subs) {
+            known = known && sd.readable;
+            sum += int(sd.outputs);
+          }
+          if (known && sum != f.outputs) {
+            r.error = m.label + " data on " + deviceName + ": its sub-devices' outputs (" + std::to_string(sum) +
+                      ") do not add up to its own (" + std::to_string(f.outputs) + "): a multi-output aggregate cannot carry encoded data";
+            return r;
+          }
         }
         const SubDeviceFacts* sd = subDeviceOfChannel(f, c);
         if (!sd) {
@@ -54,12 +68,15 @@ AggregateCheck aggregateCheck(const Studio& s, const std::string& deviceId, cons
             base += int(s2.outputs);
           }
           r.error = m.label + " data on " + deviceName + ": " +
-                    (unknown ? std::string("the aggregate's clock and drift settings cannot be read")
-                             : "channel " + std::to_string(c) + " is on none of its sub-devices");
+                    (unknown ? "the aggregate's clock and drift settings cannot be read" + check
+                             : "channel " + std::to_string(c) +
+                                   " is on none of its sub-devices (is one missing or unplugged? check the aggregate in Audio MIDI Setup)");
           return r;
         }
-        if (resampled(f, *sd)) {
-          r.error = m.label + " data on " + sd->name + ": turn drift correction off and lock its clock";
+        if (resampled(f, *sd)) {   // phase D fixes (T14-4): a clock device drift-corrects every other sub-device
+          r.error = m.label + " data on " + sd->name +
+                    (!f.clockDeviceUid.empty() ? ": the aggregate's clock device resamples it: clear the clock device, or make " + sd->name + " the clock"
+                                               : std::string(": turn drift correction off and lock its clock, or make it the clock source"));
           return r;
         }
       }

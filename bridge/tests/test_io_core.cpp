@@ -1308,14 +1308,22 @@ TEST_CASE("io core (v9): a DueHost command converts with the filtered device tim
 TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(), true after 1 s of valid cycles") {
   Rig r;   // 512-frame cycles at 48 kHz: 1 s is 94 cycles (93.75)
   CHECK_FALSE(r.io->timelineReadyFlag().load());
-  for (int k = 0; k < 93; ++k) r.run();
-  CHECK_FALSE(r.io->timelineReadyFlag().load());
+  for (int k = 0; k < 50; ++k) r.run();
   r.run(false);   // a cycle with synthesised stamps feeds nothing
+  for (int k = 0; k < 43; ++k) r.run();
   CHECK_FALSE(r.io->timelineReadyFlag().load());
   r.run();        // the 94th valid cycle (the synthesised one advanced the line; ready counts valid cycles only)
   CHECK(r.io->timelineReadyFlag().load());
   r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   CHECK_FALSE(r.io->timelineReadyFlag().load());
+  // Phase D fixes B (Codex fixD #6): a synthesised cycle that closes the start's fast-down window before ready restarts
+  // the warm-up: 93 valid cycles, then one without stamps (the window's 1 s is past): 94 valid cycles more to ready.
+  for (int k = 0; k < 93; ++k) r.run();
+  r.run(false);
+  for (int k = 0; k < 93; ++k) r.run();
+  CHECK_FALSE(r.io->timelineReadyFlag().load());
+  r.run();
+  CHECK(r.io->timelineReadyFlag().load());
 }
 
 TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period does not reorder a gate pair") {

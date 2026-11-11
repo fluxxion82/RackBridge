@@ -646,3 +646,31 @@ TEST_CASE("phase D fixes (Codex gate D1 #3): buffer changes to and from 8192 fra
   CHECK(maxAbs(t.err, size_t(l.cyclesIn(1.0))) < 60'000.0);
   CHECK(std::fabs(t.err.back()) < 5'000.0);
 }
+
+TEST_CASE("phase D fixes B (Codex fixD #6): a gap that closes an uncorrected start-up window restarts the warm-up") {
+  // 48 kHz / 256 frames: a start on stamps 2 ms late for 853.3 ms (160 cycles), the timestamps missing from 800 ms to
+  // 1013.3 ms (cycles 150-189). The gap's frames close the fast-down window before the first clean stamp is seen; before
+  // the fix ready came at 1210.7 ms with the line ~1.98 ms late. Now the warm-up starts again at the first valid cycle.
+  Line l;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(5.0));
+  latePeriod(cs, 0, 160, 2'000'000.0);
+  TimelineFilter f;
+  bool ready = false;
+  double worst = 0.0;
+  for (size_t k = 0; k < cs.size(); ++k) {
+    if (k >= 150 && k < 190) { f.gap(cs[k].frames); continue; }
+    const TimelineOutput o = f.update(inputOf(cs[k], l.rate));
+    ready = ready || o.ready;
+    if (o.ready) worst = std::fmax(worst, std::fabs(double(int64_t(o.hostNanos - kH0)) - cs[k].truth));
+  }
+  CHECK(ready);
+  CHECK(worst < 60'000.0);
+  // A gap after the start-up was corrected, or after ready, changes nothing of the kind (the line is advanced).
+  TimelineFilter g;
+  std::vector<Cycle> ds = l.make(l.cyclesIn(4.0));
+  for (size_t k = 0; k < ds.size(); ++k) {
+    if (k >= 150 && k < 190) { g.gap(ds[k].frames); continue; }
+    g.update(inputOf(ds[k], l.rate));
+  }
+  CHECK(g.reanchors() == 0);
+}

@@ -229,6 +229,8 @@ def _check_timing_args(p, args, argv):
         p.error("%s need --timing-live or --timing-scope" % ", ".join(TIMING_EITHER))
     if args.timing_scope and not args.label:
         p.error("--timing-scope needs --label (the instance whose snapshots the plug-in logs)")
+    if (args.timing_scope or (args.timing_live and not args.measure_trim)) and args.device_trim_ms is None:
+        p.error("a timing run needs --device-trim-ms, the trim in force (calibrate first: --timing-live --measure-trim)")
 
 
 def es5_jack(args):
@@ -1053,7 +1055,7 @@ def _mono_ns():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC)   # rb_hil's event clock
 
 
-def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
+def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
                   now_ns=_mono_ns, budget=None):
     """n clicks observed with their clock edges: one single-shot capture per click, triggered on CH1's rising click,
     free running (the click never stops), both channels' RAW records (6000 points each). A capture whose click has no
@@ -1062,7 +1064,7 @@ def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sl
     scope's own failure, is an acquisition failure (retried, at most 2n + 20 captures in all). Returns {offsetsMs,
     offsetTimesNs (now_ns when each acquisition completed: a beat or more apart for distinct clicks), missing, duplicate,
     acquisitionFailures, requested, attempts}."""
-    tb, pos = hm.timing_timebase(common_delay_ms if common_delay_ms is not None else 25.0)
+    tb, pos = hm.timing_timebase(*window_ms)   # hm.capture_window_ms: the offsets this run can meet
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
@@ -1121,7 +1123,7 @@ SWEEP_TARGET = hm.PULSE_COVERAGE + 0.05       # the coverage the collector keeps
 SWEEP_MARGIN_S = hm.MAX_GAP_S + 1.0           # the judged span runs past the capture to the closing snapshot
 
 
-def collect_timing(scope, n, common_delay_ms, beat, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
+def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
                    now_ns=_mono_ns, run_start_ns=None):
     """The jitter captures and the pulse-count sweeps, scheduled by elapsed time (Task 15a fixes 6): before every
     SWEEP_CHUNK captures and after the last, sweeps are added while the sweeps' covered time is below SWEEP_TARGET of
@@ -1154,7 +1156,7 @@ def collect_timing(scope, n, common_delay_ms, beat, click_level=hm.CLICK_LEVEL, 
     ok = keep_coverage()
     while ok and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n and budget[0] > 0:
         left = n - len(cap["offsetsMs"]) - cap["missing"] - cap["duplicate"]
-        part = capture_edges(scope, min(SWEEP_CHUNK, left), common_delay_ms, click_level, sleep=sleep, log=log,
+        part = capture_edges(scope, min(SWEEP_CHUNK, left), window_ms, click_level, sleep=sleep, log=log,
                              now_ns=now_ns, budget=budget)
         for key in ("offsetsMs", "offsetTimesNs", "acquisitionFailures"):
             cap[key] += part[key]
@@ -1166,8 +1168,8 @@ def collect_timing(scope, n, common_delay_ms, beat, click_level=hm.CLICK_LEVEL, 
     return cap
 
 
-def _evidence(cap, path, start_ns, end_ns, snapshots, config, host=None):
-    return {"path": path, "startNs": start_ns, "endNs": end_ns, "edgesRequested": cap["requested"],
+def _evidence(cap, path, start_ns, end_ns, snapshots, config, mode, host=None):
+    return {"path": path, "mode": mode, "startNs": start_ns, "endNs": end_ns, "edgesRequested": cap["requested"],
             "pulseSweeps": cap.get("pulseSweeps"), "pulseSweepFailures": cap.get("pulseSweepFailures"),
             "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
@@ -1233,6 +1235,8 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
     clicking on that channel, the ES-8 at `engine_buffer`, both devices at `rate`, the host at the host buffer;
     `args.edges` clicks after the warm-up, every snapshot, rb_hil's faults, errors, done and exit status; evaluated."""
     live_buffer = args.live_buffer or TIMING_HOST_BUFFER
+    # --measure-trim calibrates (the converter latency unknown: the coarse window); otherwise the trim is set and given.
+    mode = "calibration" if args.measure_trim else "timing"
     name = "timing-live-%d-%d" % (engine_buffer, int(rate))
     config = {"engineBuffer": engine_buffer, "rate": rate, "liveBuffer": live_buffer, "deviceTrimMs": device_trim_ms,
               "trimMs": 0.0, "tempo": hil_cases.TIMING_TEMPO}
@@ -1277,7 +1281,8 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
             hl.drain(host)
             cd = ready.get("commonDelayMs")
             log("   %s: commonDelay %s ms, %s Live blocks held" % (name, cd, ready.get("liveBlocksHeld")))
-            cap = collect_timing(scope, args.edges, cd if hm._finite(cd) else None, 60.0 / hil_cases.TIMING_TEMPO,
+            window = hm.capture_window_ms(mode, cd if hm._finite(cd) else 0.0, device_trim_ms, 0.0)
+            cap = collect_timing(scope, args.edges, window, 60.0 / hil_cases.TIMING_TEMPO,
                                  args.click_level, sleep=sleep, log=log, now_ns=now_ns, run_start_ns=go_ns)
             end = now_ns()   # the capture's end bounds the evaluated window
             log("   %d edges, %d missing, %d duplicate, %d acquisition failures" % (
@@ -1301,7 +1306,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
         res.update(rbHilExit=code)
         return res
     start = hl.go if hl.go is not None else None
-    raw = _evidence(cap, "live", start, end, hl.snapshots, config,
+    raw = _evidence(cap, "live", start, end, hl.snapshots, config, mode,
                     host={"exit": code, "completed": hl.done, "faults": hl.faults, "errors": hl.errors})
     res = hm.evaluate_timing(raw)
     res.update(name=name, config=config, rbHilExit=code, acquisitionFailures=cap["acquisitionFailures"],
@@ -1441,7 +1446,11 @@ def timing_scope_run(args, out, scope=None):
         start = time.time_ns()
         time.sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: the evaluated edges come after it
         try:
-            cap = collect_timing(scope, args.edges, args.common_delay_ms, 60.0 / args.tempo, args.click_level, log=print,
+            window = hm.capture_window_ms("timing", args.common_delay_ms if args.common_delay_ms is not None else 25.0,
+                                          args.device_trim_ms, args.trim_ms)
+            if args.common_delay_ms is None:   # commonDelay not given: the window spans every admitted commonDelay
+                window = (0.0 - hm.RESIDUAL_WINDOW_MS, 60.0)
+            cap = collect_timing(scope, args.edges, window, 60.0 / args.tempo, args.click_level, log=print,
                                  now_ns=time.time_ns, run_start_ns=start)
         finally:
             try:
@@ -1465,7 +1474,7 @@ def timing_scope_run(args, out, scope=None):
             print("run.py: cannot read %s: %s" % (args.snapshots_log, e), file=sys.stderr)
     config = {"liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer, "rate": args.engine_rate,
               "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms, "tempo": args.tempo}
-    raw = {"path": "scope", "startNs": start, "endNs": end, "edgesRequested": saved.get("edgesRequested"),
+    raw = {"path": "scope", "mode": "timing", "startNs": start, "endNs": end, "edgesRequested": saved.get("edgesRequested"),
            "pulseSweeps": saved.get("pulseSweeps"), "pulseSweepFailures": saved.get("pulseSweepFailures"),
            "offsetsMs": saved.get("offsetsMs"), "offsetTimesNs": saved.get("offsetTimesNs"), "pulses": saved.get("pulses"),
            "acquisitionFailures": saved.get("acquisitionFailures"), "snapshots": snapshots, "config": config,

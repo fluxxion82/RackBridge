@@ -957,12 +957,31 @@ def classify_capture(ch1, ch2, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
     return {"kind": "ok", "offset_s": offsets[0], "why": None}
 
 
-def timing_timebase(expected_ms):
-    """(s/div, position) for a capture triggered on the click one division from the left that holds the click and an edge
-    expected_ms later with 3 ms to spare."""
-    need = (max(0.0, expected_ms) + 3.0) / 1000.0
-    tb = next((t for t in TIMING_TIMEBASES if (DIVS_H - 1) * t >= need), TIMING_TIMEBASES[-1])
-    return tb, (DIVS_H / 2.0 - 1) * tb
+RESIDUAL_WINDOW_MS = 10.0   # a normal run's capture and pairing half-width beyond the trims in force: fifty times the
+                            # ship tier's 0.2 ms, so a residual out of the tier fails as a residual, never as a missing pulse
+CAL_SPREAD_MS = 1.0         # --measure-trim: every offset within this of the run's median, or the offset is not stable
+
+
+def capture_window_ms(mode, common_delay_ms, device_trim_ms, trim_ms):
+    """(earliest, latest) clock-edge offset after its click a capture must hold, in ms. "timing" (the trim is set and
+    given): commonDelay +- (|device trim + trimMs| + RESIDUAL_WINDOW_MS) (a calibrated trim cancels the converter latency,
+    so the offset is commonDelay; the band covers a trim set wrong and every residual the tiers judge). "calibration"
+    (--measure-trim, the converter latency unknown): commonDelay + the net trim +- (MAX_TRIM_MS + 1), every latency the
+    admitted trim range (StudioConfig::kMaxTrimMs, +-50 ms) could correct."""
+    net = (device_trim_ms or 0.0) + (trim_ms or 0.0)
+    if mode == "calibration":
+        return common_delay_ms + net - MAX_TRIM_MS - 1.0, common_delay_ms + net + MAX_TRIM_MS + 1.0
+    half = abs(net) + RESIDUAL_WINDOW_MS
+    return common_delay_ms - half, common_delay_ms + half
+
+
+def timing_timebase(lo_ms, hi_ms):
+    """(s/div, position) for a capture triggered on the click that holds clock edges from lo_ms to hi_ms after it (lo may
+    be negative: an edge before the click) with 1 ms before and 3 ms after: the trigger as far left as that allows."""
+    before = (max(0.0, -lo_ms) + 1.0) / 1000.0
+    total = before + (max(0.0, hi_ms) + 3.0) / 1000.0
+    tb = next((t for t in TIMING_TIMEBASES if DIVS_H * t >= total), TIMING_TIMEBASES[-1])
+    return tb, DIVS_H / 2.0 * tb - before
 
 
 def device_trim_after_measurement(current, measured, common_delay, max_trim_ms=MAX_TRIM_MS):
@@ -1246,37 +1265,39 @@ class TimingEvidence(object):
     raw: str
 
 
-PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around click + commonDelay: this plus two sweep points
+PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around its expected offset: at least this plus two sweep points
 
 
-def pulse_sweep_problems(sweep, beat, common_delay_ms):
+def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     """One pulse-count sweep: (failures (definite), incomplete). The sweep is evidence only when Live's clicks fill it:
     at least PULSE_SWEEP_BEATS of them, the first within a beat of the window's start, the last within a beat of its end,
     every interval within PULSE_INTERVAL_TOLERANCE of a beat (so the count is the one the window holds at that phase);
-    otherwise it is incomplete (an empty, sparse or truncated extraction, or a broken reference). Then each click's clock
-    edge is due at click + commonDelay, within u = PULSE_EDGE_SLACK_S + 2 sample spacings: every click must have exactly
-    one edge there, except a click whose due edge (plus u) falls after the window's end, which may have none; every
-    edge must belong to a click, except one whose click (edge - commonDelay - u) lies before the window's start. A
-    missing, doubled or stray clock edge fails."""
+    otherwise it is incomplete (an empty, sparse or truncated extraction, or a broken reference). Each click's clock edge
+    is due at click + expected_ms, within half_ms: every click must have exactly one edge there. One to one at the
+    boundaries too: at most one click (the last) may lack its edge, only when its due time plus half_ms falls after the
+    window's end; at most one edge (the first) may lack its click, only when that click (edge - expected - half) lies
+    before the window's start. A missing, doubled or stray clock edge fails."""
     clicks, edges_s = sweep["clicksS"], sweep["edgesS"]
-    lo, hi, dt = sweep["startS"], sweep["startS"] + sweep["spanS"], sweep["dtS"]
+    lo, hi = sweep["startS"], sweep["startS"] + sweep["spanS"]
     tol = PULSE_INTERVAL_TOLERANCE * beat
     if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol
             or any(abs((b - a) - beat) > tol for a, b in zip(clicks, clicks[1:]))):
         return [], ["its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)]
-    cd, u = common_delay_ms / 1000.0, PULSE_EDGE_SLACK_S + 2 * dt
+    exp, u = expected_ms / 1000.0, half_ms / 1000.0
     fails, used = [], set()
     for k, c in enumerate(clicks):
-        mine = [i for i, e in enumerate(edges_s) if abs(e - (c + cd)) <= u]
+        mine = [i for i, e in enumerate(edges_s) if abs(e - (c + exp)) <= u]
         used.update(mine)
         if len(mine) > 1:
             fails.append("click %d at %.3f s has %d clock edges (a doubled pulse)" % (k, c, len(mine)))
-        elif not mine and c + cd + u <= hi:
+        elif not mine and not (k == len(clicks) - 1 and c + exp + u > hi):
             fails.append("click %d at %.3f s has no clock edge (due at %.3f s, inside the window: a missing pulse)"
-                         % (k, c, c + cd))
-    for i, e in enumerate(edges_s):
-        if i not in used and e - cd - u >= lo:
-            fails.append("a clock edge at %.3f s belongs to no click (an extra pulse)" % e)
+                         % (k, c, c + exp))
+    stray = [i for i in range(len(edges_s)) if i not in used]
+    if stray and stray[0] == 0 and edges_s[0] - exp - u < lo:
+        stray = stray[1:]   # the one edge whose click precedes the window
+    for i in stray:
+        fails.append("a clock edge at %.3f s belongs to no click (an extra pulse)" % edges_s[i])
     return fails, []
 
 
@@ -1334,6 +1355,9 @@ def _validate(raw):
     path = raw.get("path")
     if path not in ("live", "scope"):
         inc.append("path is not live or scope")
+    mode = raw.get("mode")
+    if mode not in ("timing", "calibration"):
+        inc.append("mode is not timing or calibration")
     host = raw.get("host")
     if path == "live":
         i, d = _host_check(host)
@@ -1359,6 +1383,9 @@ def _validate(raw):
     inc += cinc
     if cinc:
         return None, inc, definite   # no arithmetic on a configuration that did not validate
+    if mode == "timing" and config.get("deviceTrimMs") is None:
+        inc.append("the device trim in force not given (a normal run follows the calibration: --measure-trim, then "
+                   "--device-trim-ms)")
     beat = 60.0 / (config.get("tempo") or TIMING_TEMPO)
     offs, times = raw.get("offsetsMs"), raw.get("offsetTimesNs")
     edges_ok = []
@@ -1409,9 +1436,23 @@ def _validate(raw):
     if max(cds) - min(cds) > 1e-6:
         inc.append("commonDelay changed during the run (%.3f .. %.3f ms)" % (min(cds), max(cds)))
         return None, inc, definite
+    offs_ok = [o for _, o in edges_ok]
+    median = sorted(offs_ok)[len(offs_ok) // 2] if len(offs_ok) % 2 else sum(sorted(offs_ok)[len(offs_ok) // 2 - 1:
+                                                                                            len(offs_ok) // 2 + 1]) / 2.0
+    spread = max(abs(o - median) for o in offs_ok)
+    if mode == "calibration":
+        # The latency is what is measured: the offset must be stable (CAL_SPREAD_MS around the median); the sweeps are
+        # then paired around the measured offset.
+        if spread > CAL_SPREAD_MS + _EPS:
+            definite.append("the offset is not stable: %.2f ms from the median %.3f ms (at most %g ms)"
+                            % (spread, median, CAL_SPREAD_MS))
+        expected, half = median, CAL_SPREAD_MS
+    else:
+        expected = cds[-1]
+        half = abs((config.get("deviceTrimMs") or 0.0) + (config.get("trimMs") or 0.0)) + RESIDUAL_WINDOW_MS
     sfail = []
     for k, sw in enumerate(sweeps):
-        f, i = pulse_sweep_problems(sw, beat, cds[-1])
+        f, i = pulse_sweep_problems(sw, beat, expected, max(half, PULSE_EDGE_SLACK_S * 1000 + 2000 * sw["dtS"]))
         sfail += ["pulse count, sweep %d: %s" % (k, x) for x in f]
         inc += ["pulse-count sweep %d: %s" % (k, x) for x in i]
     definite += sfail
@@ -1419,7 +1460,8 @@ def _validate(raw):
         return None, inc, definite
     return {"path": path, "host": host if path == "live" else None, "pulses": pulses, "acquisitionFailures": acq,
             "requested": requested, "edges": edges_ok, "snapshots": snaps, "base": b, "close": c,
-            "config": config, "pulseSweeps": len(sweeps), "pulseFailures": sfail, "pulseCoveredS": covered}, [], definite
+            "config": config, "pulseSweeps": len(sweeps), "pulseFailures": sfail, "pulseCoveredS": covered,
+            "mode": mode, "medianMs": median, "spreadMs": spread, "definite": definite}, [], definite
 
 
 def validate_timing(raw):
@@ -1453,13 +1495,18 @@ def _judge(d):
     st = timing_stats([o for _, o in d["edges"]])
     residual = st["meanMs"] - cd
     ship, diag, notes = [], [], []
-    if st["p2pMs"] > SHIP_P2P_MS + _EPS:
+    calibration = d["mode"] == "calibration"
+    if calibration:   # the residual is what the trim corrects; the tiers' timing limits are not applied
+        cal_fail = [x for x in d["definite"] if x.startswith("the offset is not stable")]
+        ship += cal_fail
+        diag += cal_fail
+    if not calibration and st["p2pMs"] > SHIP_P2P_MS + _EPS:
         ship.append("jitter %.3f ms peak-to-peak (more than 0.5 ms)" % st["p2pMs"])
-    if st["rmsMs"] > DIAG_RMS_MS + _EPS or st["p2pMs"] > DIAG_P2P_MS + _EPS:
+    if not calibration and (st["rmsMs"] > DIAG_RMS_MS + _EPS or st["p2pMs"] > DIAG_P2P_MS + _EPS):
         diag.append("jitter %.1f us RMS, %.1f us peak-to-peak (more than 25 / 50 us)" % (1000 * st["rmsMs"], 1000 * st["p2pMs"]))
-    if abs(residual) > SHIP_RESIDUAL_MS + _EPS:
+    if not calibration and abs(residual) > SHIP_RESIDUAL_MS + _EPS:
         ship.append("residual %+.2f ms beyond +-0.2 ms (mean offset %.3f ms, commonDelay %.3f ms)" % (residual, st["meanMs"], cd))
-    if abs(residual) > DIAG_RESIDUAL_MS + _EPS:
+    if not calibration and abs(residual) > DIAG_RESIDUAL_MS + _EPS:
         diag.append("residual %+.2f ms beyond +-0.1 ms" % residual)
     correct = (_host_check(d["host"])[1] if d["path"] == "live" else [])
     correct += ["missing clock pulses: %d" % d["pulses"]["missing"]] * bool(d["pulses"]["missing"])
@@ -1518,7 +1565,9 @@ def _judge(d):
             "losses": losses, "genuineBreaks": genuine, "durationS": 60.0 * minutes,
             "breakRatePerMin": genuine / minutes if minutes else None, "clarettRatePerMin": rate,
             "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held, "filter": filt,
-            "pulseSweeps": d["pulseSweeps"], "pulseCoveredS": d["pulseCoveredS"],
+            "pulseSweeps": d["pulseSweeps"], "pulseCoveredS": d["pulseCoveredS"], "mode": d["mode"],
+            "calibration": {"medianMs": d["medianMs"], "spreadMs": d["spreadMs"], "commonDelayMs": cd,
+                            "deviceTrimMs": d["config"].get("deviceTrimMs")} if calibration else None,
             "lateAnchorMarginMs": margin, "ship": _tier(ship), "diagnostic": _tier(diag), "notes": notes}
 
 
@@ -1618,14 +1667,17 @@ def _tier(reasons):
 
 
 def trim_recommendation(res, current=0.0):
-    """--measure-trim: the trim to set, only after a complete, clean run whose only ship failure is the residual the trim
-    corrects. (trim or None, why)."""
+    """--measure-trim: the trim to set, only after a complete calibration run that passed (its residual is not judged;
+    its offset stable, every pulse there, no counter moving, rb_hil clean): current + (commonDelay - the median offset).
+    (trim or None, why)."""
     if res.get("evidence") != "complete":
         return None, "the run's evidence is %s" % res.get("evidence")
-    other = [r for r in res["ship"]["reasons"] if not r.startswith("residual ")]
-    if other:
-        return None, "the run failed on more than its residual: " + "; ".join(other)
-    return device_trim_after_measurement(current, res["stats"]["meanMs"], res["commonDelayMs"]), ""
+    if res.get("mode") != "calibration":
+        return None, "not a calibration run (--measure-trim)"
+    if res["ship"]["verdict"] != "pass":
+        return None, "the calibration run failed: " + "; ".join(res["ship"]["reasons"])
+    cal = res["calibration"]
+    return device_trim_after_measurement(current, cal["medianMs"], cal["commonDelayMs"]), ""
 
 
 def evaluate_timing_runs(results):

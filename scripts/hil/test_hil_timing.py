@@ -212,15 +212,18 @@ class CodexRound2(unittest.TestCase):
 
     def test_9_measure_trim_needs_a_clean_run(self):
         r = load_raw()
+        r["mode"] = "calibration"
         t, why = hm.trim_recommendation(hm.evaluate_timing(r))
         self.assertAlmostEqual(t, -0.30, places=9)
         r = load_raw()
+        r["mode"] = "calibration"
         r["host"].update(exit=1, faults=["generation changed"])
         t, why = hm.trim_recommendation(hm.evaluate_timing(r))
         self.assertIsNone(t)
         self.assertIn("rb_hil exited 1", why)
         r = load_raw()
-        r["offsetsMs"] = [x + (0.3 if i % 2 else -0.3) for i, x in enumerate(r["offsetsMs"])]   # 0.62 ms peak-to-peak
+        r["mode"] = "calibration"
+        r["offsetsMs"] = [x + (1.1 if i == 3 else 0.0) for i, x in enumerate(r["offsetsMs"])]   # one offset off by 1.1 ms
         self.assertIsNone(hm.trim_recommendation(hm.evaluate_timing(r))[0])
         r = load_raw()
         del r["pulses"]
@@ -270,7 +273,7 @@ class CodexRound1(unittest.TestCase):
             self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "incomplete", key)
 
     def test_a_clock_missing_every_other_pulse_fails(self):
-        cap = run.capture_edges(FakeTimingScope([1.0], missing_every=2), 20, 1.0, sleep=lambda s: None)
+        cap = run.capture_edges(FakeTimingScope([1.0], missing_every=2), 20, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual((cap["missing"], len(cap["offsetsMs"])), (10, 10))
         r = trimmed()
         r["pulses"]["missing"] = 10
@@ -282,7 +285,7 @@ class CodexRound1(unittest.TestCase):
         self.assertEqual(hm.classify_capture(ch1, ch2)["kind"], "duplicate")
 
     def test_an_undersized_capture_is_incomplete(self):
-        cap = run.capture_edges(FakeTimingScope([1.0], fail_after=1), 200, 1.0, sleep=lambda s: None)
+        cap = run.capture_edges(FakeTimingScope([1.0], fail_after=1), 200, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual((len(cap["offsetsMs"]), cap["requested"]), (1, 200))
         r = trimmed()
         r["offsetsMs"], r["offsetTimesNs"] = r["offsetsMs"][:1], r["offsetTimesNs"][:1]
@@ -443,6 +446,8 @@ ADVERSARIAL += [("snapshots.60.bridge.foreign", "false", False, INC),
                 ("snapshots.60", "null", None, INC), ("snapshots.60", "wrong type", "x", INC),
                 ("snapshots.60.instanceId", "another instance", 8, INC),
                 ("snapshots", "gap", "gap", INC), ("snapshots", "empty", [], INC)]
+ADVERSARIAL += [("mode", f, v, INC) for f, v in _forms("x")] + [("mode", "other", "trim", INC)]
+ADVERSARIAL += [("config.deviceTrimMs", "absent in a timing run", MISSING, INC)]
 for key, kind in (("path", "str"), ("startNs", "number"), ("endNs", "number"), ("edgesRequested", "u32"),
                   ("offsetsMs", "list"), ("offsetTimesNs", "list"), ("pulses", "dict"), ("acquisitionFailures", "list"),
                   ("snapshots", "list"), ("host", "dict")):
@@ -797,13 +802,13 @@ class Capture(unittest.TestCase):
         self.assertEqual(hm.pair_clicks([0.0], [0.001, 0.004])[1:], (0, 1, 0))
 
     def test_acquisition_failures_are_retried_and_bounded(self):
-        cap = run.capture_edges(FakeTimingScope([1.0], fail_every=3), 30, 1.0, sleep=lambda s: None)
+        cap = run.capture_edges(FakeTimingScope([1.0], fail_every=3), 30, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual(len(cap["offsetsMs"]), 30)
-        cap = run.capture_edges(FakeTimingScope([1.0], fail_after=0), 30, 1.0, sleep=lambda s: None)
+        cap = run.capture_edges(FakeTimingScope([1.0], fail_after=0), 30, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual((cap["offsetsMs"], cap["attempts"]), ([], 80))
 
     def test_the_timebase(self):
-        self.assertEqual([hm.timing_timebase(x)[0] for x in (6.0, 18.322, 40.0)], [0.001, 0.002, 0.005])
+        self.assertEqual([hm.timing_timebase(x - 10, x + 10)[0] for x in (6.0, 18.322, 40.0)], [0.002, 0.005, 0.005])
 
 
 class Case(unittest.TestCase):
@@ -819,7 +824,7 @@ class Case(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def test_options_and_exclusions(self):
-        a = run.parse_args(["--timing-live", "--buffers", "64,256", "--rates", "44100,48000"])
+        a = run.parse_args(["--timing-live", "--buffers", "64,256", "--rates", "44100,48000", "--device-trim-ms", "0"])
         self.assertEqual(run.timing_configurations(a), [(64, 44100.0), (64, 48000.0), (256, 44100.0), (256, 48000.0)])
         for argv in (["--timing-live", "--timing-scope"], ["--timing-live", "--case", "pitch"], ["--timing-scope", "--ch2"],
                      ["--measure-trim"], ["--timing-scope"], ["--timing-live", "--label", "x"], ["--operation", "1=buffer"],
@@ -922,7 +927,7 @@ class FakeTimingHost:
 
 
 def live_one(r, host, edges=30, click_out=None, buffer=256, clock=None):
-    argv = ["--timing-live", "--edges", str(edges)] + (["--click-out", str(click_out)] if click_out else [])
+    argv = ["--timing-live", "--edges", str(edges), "--device-trim-ms", "-0.3"] + (["--click-out", str(click_out)] if click_out else [])
     args = run.parse_args(argv)
     with tempfile.TemporaryDirectory() as d:
         res = run.timing_live_one(args, FakeTimingScope(r["offsetsMs"][:edges]), lambda: host, d, buffer, 48000.0, -0.3,
@@ -1048,7 +1053,7 @@ def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None):
         json.dump(saved, f)
     out = os.path.join(d, "out")
     argv = ["--timing-scope", "--edges-from", ep, "--snapshots-log", logp, "--label", label, "--out", out,
-            "--live-buffer", "256"]
+            "--live-buffer", "256", "--device-trim-ms", "-0.3"]
     with open(os.devnull, "w") as devnull:
         old, sys.stdout = sys.stdout, devnull
         try:
@@ -1297,7 +1302,7 @@ class ClickDev:
         raise AssertionError(q)
 
 
-def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False):
+def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False, edge_ms=1.0):
     """The real Scope.arm / wait_stop flow on ClickDev; the traces generated from the clicks (every beat) and the clock's
     pulses (beat k when emits(k), 1 ms after the click; with double_once a second pulse on one beat of the first sweep)."""
     import hil_scope
@@ -1321,7 +1326,7 @@ def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False):
         if ch == 1:
             highs = [((k - k0) * beat, 0.001) for k in ks]
         else:
-            highs = [((k - k0) * beat + 0.001, 0.002) for k in ks if emits(k)]
+            highs = [((k - k0) * beat + edge_ms / 1000.0, 0.002) for k in ks if emits(k)]
             # A second pulse 40 ms after the first: more than two sweep samples apart (10 ms at 1 s/div). Closer pulses merge
             # at the sweep's resolution; the jitter captures resolve them on the beats they sample.
             highs += [((k - k0) * beat + 0.04, 0.002) for k in ks if k in doubled]
@@ -1334,7 +1339,8 @@ def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False):
 def scope_run_evidence(beat, n=40, **flow):
     scope, clock = scope_flow(beat, **flow)
     start = int((clock() - 1.5) * S)
-    cap = run.collect_timing(scope, n, 1.0, beat, sleep=clock.sleep, now_ns=lambda: int(clock() * S), run_start_ns=start)
+    cap = run.collect_timing(scope, n, hm.capture_window_ms("timing", 1.0, 0.0, 0.0), beat, sleep=clock.sleep,
+                             now_ns=lambda: int(clock() * S), run_start_ns=start)
     end = int(clock() * S)
     tmpl = trimmed()["snapshots"][1]
     snaps, t = [], start - S // 2
@@ -1343,12 +1349,12 @@ def scope_run_evidence(beat, n=40, **flow):
         t += S
     for k, s in enumerate(snaps):
         s["timeline"]["filter"]["liveOutliers"] = k // 5
-    return {"path": "scope", "host": None, "startNs": start, "endNs": end, "edgesRequested": n,
+    return {"path": "scope", "mode": "timing", "host": None, "startNs": start, "endNs": end, "edgesRequested": n,
             "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"], "pulseSweeps": cap["pulseSweeps"],
             "pulseSweepFailures": cap["pulseSweepFailures"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
             "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snaps,
-            "config": {"liveBuffer": 256, "tempo": 60.0 / beat}}
+            "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": 0.0}}
 
 
 class CodexRound4(unittest.TestCase):
@@ -1366,7 +1372,7 @@ class CodexRound4(unittest.TestCase):
         raw = scope_run_evidence(0.5, emits=lambda k: k % 2 == 0)
         self.assertEqual(hm.evaluate_timing(raw)["ship"]["verdict"], "fail")
         for sw in raw["pulseSweeps"]:   # every sweep shows it, whatever the jitter captures happened to sample
-            self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, 1.0)[0])
+            self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, 1.0, 10.0)[0])
         raw.update(pulses={"missing": 0, "duplicate": 0}, edgesRequested=len(raw["offsetsMs"]))   # Codex: captures on
         res = hm.evaluate_timing(raw)                                                           # odd beats only
         self.assertEqual(res["ship"]["verdict"], "fail")
@@ -1378,7 +1384,7 @@ class CodexRound4(unittest.TestCase):
         self.assertTrue(has(res, "ship", "pulse count, sweep 0"), res["ship"]["reasons"])
 
     def test_1_a_doubled_pulse_in_a_jitter_capture_still_fails(self):
-        cap = run.capture_edges(FakeTimingScope([1.0]), 10, 1.0, sleep=lambda s: None)
+        cap = run.capture_edges(FakeTimingScope([1.0]), 10, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual(cap["duplicate"], 0)
         ch1 = pulse_wave(-0.001, 0.011, 6000, [(0.0, 0.001)], level=2.0)
         ch2 = pulse_wave(-0.001, 0.011, 6000, [(0.001, 0.0015), (0.003, 0.001)])
@@ -1451,10 +1457,21 @@ SWEEP_ROWS = [   # (name, sweep, bpm, cd_ms, expected: "ok" | "fail" | "incomple
 ]
 
 
+SWEEP_ROWS += [
+    ("Codex: two leading edges, only one click before the window",
+     dict(sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0),
+          edgesS=[-1.99, -1.95] + sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0)["edgesS"]), 60, 20.0, "fail"),
+    ("one leading edge whose click precedes the window",
+     dict(sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0),
+          edgesS=[-1.99] + sweep_at(60, 20.0, span_beats=17.0, start=-2.0, first=-1.0)["edgesS"]), 60, 20.0, "ok"),
+    ("two trailing clicks without edges", sweep_at(120, 1.0, drop_edges=(15, 16)), 120, 1.0, "fail"),
+]
+
+
 class SweepRules(unittest.TestCase):
     def test_the_sweep_table(self):
         for name, sw, bpm, cd, want in SWEEP_ROWS:
-            fails, incomplete = hm.pulse_sweep_problems(sw, 60.0 / bpm, cd)
+            fails, incomplete = hm.pulse_sweep_problems(sw, 60.0 / bpm, cd, hm.PULSE_EDGE_SLACK_S * 1000 + 2 * sw["dtS"] * 1000)
             got = "fail" if fails else "incomplete" if incomplete else "ok"
             self.assertEqual(got, want, (name, fails, incomplete))
 
@@ -1472,7 +1489,7 @@ class CodexRound5(unittest.TestCase):
 
     def test_3_the_collector_records_a_sweep_it_could_not_acquire(self):
         scope = FakeTimingScope([1.0], fail_sweeps=True)
-        cap = run.collect_timing(scope, 20, 1.0, 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+        cap = run.collect_timing(scope, 20, (0.0, 4.0), 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
                                  run_start_ns=0)
         self.assertTrue(cap["pulseSweepFailures"])
         self.assertEqual(cap["pulseSweeps"], [])
@@ -1486,7 +1503,7 @@ class CodexRound5(unittest.TestCase):
 
     def test_5_one_attempt_budget_across_chunks_and_sweeps(self):
         scope = FakeTimingScope([1.0], fail_every=2)   # every other arm fails
-        cap = run.collect_timing(scope, 100, 1.0, 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+        cap = run.collect_timing(scope, 100, (0.0, 4.0), 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
                                  run_start_ns=0)
         self.assertLessEqual(scope.arms, 2 * 100 + 20)
         self.assertLessEqual(cap["attempts"], 2 * 100 + 20)
@@ -1495,6 +1512,94 @@ class CodexRound5(unittest.TestCase):
         for v in ("0", "-120", "nan"):
             with self.assertRaises(SystemExit):
                 quiet(run.parse_args, ["--timing-scope", "--label", "x", "--tempo", v])
+
+
+def scope_run_raw(beat, offset_ms, cd_ms, mode, device_trim_ms, n=40, transfer_s=0.1):
+    """A scope-flow run whose clock edge lands offset_ms after each click, the snapshots saying commonDelay cd_ms."""
+    scope, clock = scope_flow(beat, transfer_s=transfer_s, edge_ms=offset_ms)
+    start = int((clock() - 1.5) * S)
+    window = hm.capture_window_ms(mode, cd_ms, device_trim_ms, 0.0)
+    cap = run.collect_timing(scope, n, window, beat, sleep=clock.sleep, now_ns=lambda: int(clock() * S), run_start_ns=start)
+    end = int(clock() * S)
+    tmpl = trimmed()["snapshots"][1]
+    snaps, t = [], start - S // 2
+    while t <= end + 3 * S:
+        snap = dict(copy.deepcopy(tmpl), t_ns=t)
+        snap["bridge"]["commonDelayMs"] = cd_ms
+        snaps.append(snap)
+        t += S
+    for k, s in enumerate(snaps):
+        s["timeline"]["filter"]["liveOutliers"] = k // 5
+    return {"path": "scope", "mode": mode, "host": None, "startNs": start, "endNs": end, "edgesRequested": n,
+            "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"], "pulseSweeps": cap["pulseSweeps"],
+            "pulseSweepFailures": cap["pulseSweepFailures"], "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
+            "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snaps,
+            "config": {"liveBuffer": 256, "tempo": 60.0 / beat, "deviceTrimMs": device_trim_ms, "trimMs": 0.0}}
+
+
+class CodexRound6(unittest.TestCase):
+    def test_1_a_45_ms_unknown_latency_calibrates_and_the_trimmed_run_passes(self):
+        raw = scope_run_raw(0.5, 45.0, 20.0, "calibration", 0.0)
+        self.assertEqual((raw["pulses"]["missing"], raw["pulses"]["duplicate"]), (0, 0))
+        res = hm.evaluate_timing(raw)
+        self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
+        self.assertAlmostEqual(res["calibration"]["medianMs"], 45.0, delta=0.05)
+        trim, why = hm.trim_recommendation(res, 0.0)
+        self.assertAlmostEqual(trim, -25.0, delta=0.05)
+        # The trim applied: the device sounds 25 ms earlier; the normal run's window is centred on commonDelay.
+        after = hm.evaluate_timing(scope_run_raw(0.5, 45.0 + trim, 20.0, "timing", trim))
+        self.assertEqual(after["ship"]["verdict"], "pass", after["ship"]["reasons"])
+
+    def test_1_an_unstable_offset_does_not_calibrate(self):
+        raw = scope_run_raw(0.5, 45.0, 20.0, "calibration", 0.0)
+        raw["offsetsMs"] = [o + (1.5 if k == 7 else 0.0) for k, o in enumerate(raw["offsetsMs"])]
+        res = hm.evaluate_timing(raw)
+        self.assertEqual(res["ship"]["verdict"], "fail")
+        self.assertTrue(has(res, "ship", "not stable"))
+        self.assertIsNone(hm.trim_recommendation(res, 0.0)[0])
+
+    def test_1_a_4_ms_residual_in_a_normal_run_fails_on_the_residual_with_no_missing_pulse(self):
+        raw = scope_run_raw(0.5, 19.0 + 4.0, 19.0, "timing", 0.0)
+        self.assertEqual((raw["pulses"]["missing"], raw["pulses"]["duplicate"]), (0, 0))
+        res = hm.evaluate_timing(raw)
+        self.assertEqual(res["ship"]["verdict"], "fail")
+        self.assertTrue(has(res, "ship", "residual +4.0"))
+        self.assertFalse(has(res, "ship", "pulse count"))
+        self.assertFalse(has(res, "ship", "missing"))
+
+    def test_1_calibration_ignores_the_residual_but_not_pulses_or_counters(self):
+        r = load_raw()
+        r["mode"] = "calibration"
+        res = hm.evaluate_timing(r)
+        self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])   # the 0.30 ms residual is the point
+        self.assertAlmostEqual(hm.trim_recommendation(res, 0.0)[0], -0.30, places=6)
+        r["pulses"]["missing"] = 1
+        self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "fail")
+        r = load_raw()
+        r["mode"] = "calibration"
+        bump(r, 40, "bridge.cuts", 1)
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "cuts: 1"))
+
+    def test_1_a_normal_run_needs_the_trim_in_force(self):
+        r = trimmed()
+        del r["config"]["deviceTrimMs"]
+        res = hm.evaluate_timing(r)
+        self.assertEqual(res["ship"]["verdict"], "incomplete")
+        self.assertTrue(has(res, "ship", "--measure-trim"))
+        for argv in (["--timing-live"], ["--timing-scope", "--label", "x"]):
+            with self.assertRaises(SystemExit):
+                quiet(run.parse_args, argv)
+        run.parse_args(["--timing-live", "--measure-trim"])   # calibration needs none
+
+    def test_the_capture_windows(self):
+        self.assertEqual(hm.capture_window_ms("timing", 20.0, -0.3, 0.0), (20.0 - 10.3, 20.0 + 10.3))
+        lo, hi = hm.capture_window_ms("calibration", 20.0, 0.0, 0.0)
+        self.assertEqual((lo, hi), (20.0 - 51.0, 20.0 + 51.0))
+        tb, pos = hm.timing_timebase(lo, hi)
+        self.assertGreaterEqual(hm.DIVS_H * tb, (hi - lo + 4) / 1000.0)
+        div = hm.DIVS_H / 2.0 - pos / tb   # the trigger's division from the left
+        self.assertGreaterEqual(div * tb, (-lo + 1) / 1000.0 - 1e-12)   # room for an edge 31 ms before the click
+        self.assertEqual(hm.timing_timebase(9.7, 30.3)[0], 0.005)   # 1 ms before the click to 33.3 ms after it
 
 if __name__ == "__main__":
     unittest.main()

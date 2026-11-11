@@ -385,12 +385,13 @@ class Scope:
     def _status(self):
         return self._op(lambda d: self._reply(d, ":TRIG:STAT?", _status_reply))
 
-    def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS):
-        """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}."""
+    def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS, acq_type="NORM"):
+        """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}. acq_type "PEAK"
+        (M7 Task 15a fixes 5, the pulse-count sweep): peak detect, so a 1 ms click is not lost between screen points."""
         self._mode = "capture"
         for attempt in range(2):
             def go(d):
-                d.write(":ACQ:TYPE NORM")
+                d.write(":ACQ:TYPE %s" % acq_type)
                 if points != hm.POINTS:
                     d.write(":RUN")  # Apply memory depth to a live acquisition before starting the single sweep.
                 self.sc.set_timebase(d, timebase, position)

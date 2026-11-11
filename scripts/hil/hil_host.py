@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -205,7 +206,14 @@ class RbHil:
         self._send("stop")
 
     def finish(self, timeout=30.0):
-        """Wait for the exit; on timeout SIGTERM, then SIGKILL after 5 s. Returns the exit code."""
+        """Close rb_hil's stdin (EOF: a parent-controlled run ends through its normal teardown, which restores the
+        devices) and wait for the exit; on timeout SIGTERM (the same teardown), then SIGKILL after 5 s as a last resort,
+        which skips the teardown: the device settings may then be left changed (said on stderr). Returns the exit code."""
+        try:
+            self.proc.stdin.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.killed = False
         try:
             self.exit_code = self.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -215,6 +223,9 @@ class RbHil:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.exit_code = self.proc.wait()
+                self.killed = True
+                sys.stderr.write("rb_hil did not end after SIGTERM and was killed: the ES-8's and Live's device settings "
+                                 "(rate, buffer) may be left changed; check them in Audio MIDI Setup\n")
         if self._reader:
             self._reader.join(timeout=5)
         # Drain what the reader queued after the last next_event.

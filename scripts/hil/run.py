@@ -27,6 +27,7 @@ import datetime
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,19 @@ import hil_report  # noqa: E402
 
 REPO = hil_cases.REPO
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_FATAL = 0, 1, 2, 3, 4
+
+
+class RunnerTerminated(BaseException):
+    """SIGTERM or SIGHUP reached the runner (Task 15a fixes 8): raised in the main thread so every finally runs (rb_hil
+    told to stop, its stdin closed, waited for, the report written). A BaseException: no `except Exception` swallows it."""
+
+
+def install_termination_handlers():
+    """SIGTERM and SIGHUP raise RunnerTerminated (SIGINT already raises KeyboardInterrupt)."""
+    def handler(signum, frame):
+        raise RunnerTerminated("signal %d" % signum)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, handler)
 
 
 class Refused(Exception):
@@ -1529,6 +1543,7 @@ def main(argv=None):
         os.makedirs(out, exist_ok=True)
         return restart_check_run(args, out)
     if args.timing_live or args.timing_scope:
+        install_termination_handlers()   # a terminated runner still stops rb_hil through its teardown (the restore)
         out = args.out or default_out()
         if inside_repo(out):
             print("run.py: --out %s is inside the repo; use a scratch directory" % out, file=sys.stderr)
@@ -1542,6 +1557,9 @@ def main(argv=None):
         except Fatal as e:
             print("run.py: stopped: %s" % e, file=sys.stderr)
             return EXIT_FATAL
+        except RunnerTerminated as e:
+            print("run.py: terminated (%s): rb_hil was stopped through its teardown" % e, file=sys.stderr)
+            return 128 + signal.SIGTERM
     if args.survey_table and any(inside_repo(p) for p in hil_report.survey_table_paths(args.survey_table)):
         print("run.py: --survey-table must be outside the repo", file=sys.stderr)
         return EXIT_USAGE

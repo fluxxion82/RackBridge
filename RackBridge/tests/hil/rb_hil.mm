@@ -7,6 +7,9 @@
 //   rb_hil --hardware --bundle PATH --case FILE [--auto] [--auto-hold-ms 1000] [--ready-timeout-s 10] [--timeout-s 300]
 //          [--click-out N] [--engine-buffer N] [--live-buffer N] [--device-rate R]
 //
+// A --hardware run ends through its teardown (the plug-in stopped, the device settings restored) on "stop", on stdin at
+// EOF (the parent runner gone), on SIGINT, SIGTERM or SIGHUP, on a fault and at its timeout; only SIGKILL skips it.
+//
 // M7 Task 15a, --hardware: the host is Live. It plays on the studio's Live device (config.json's liveDevice: by UID, else
 // the name rule with exactly one match; an empty record means module es8's device), never on the v2 deviceName, at that
 // device's own rate and buffer; RackBridge's engine runs on its own device at its own. Its IOProc writes zeros plus a 1 ms
@@ -1102,6 +1105,9 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
         if (holdIdx >= 0 && cs.timeline[size_t(holdIdx)].kind == Kind::Mark && cs.timeline[size_t(holdIdx)].label == label2) release(holdIdx);
       }
     }
+    // M7 Task 15a fixes 8: a parent-controlled hardware run whose parent is gone (stdin at EOF: the runner exited or was
+    // killed) ends like "stop", through the normal teardown and main()'s restoration of the device settings.
+    if (hw && !in.open) finished = true;
     if (ready && !h.go.load() && (o.autoMode || goReceived)) h.go.store(true, std::memory_order_release);
     if (releaseAtNs != 0 && now >= releaseAtNs && holdIdx >= 0) release(holdIdx);
     if (now - lastTail >= 100000000ull) {
@@ -1329,6 +1335,7 @@ int run(const Options& o) {
   // main()'s restoration instead of ending the process.
   ::signal(SIGINT, onSignal);
   ::signal(SIGTERM, onSignal);
+  ::signal(SIGHUP, onSignal);   // Task 15a fixes 8: a closed terminal too ends the run through its teardown
   ::signal(SIGPIPE, SIG_IGN);
   if (o.mode == Options::Hardware && (o.engineBuffer || o.liveBuffer || o.deviceRate > 0)) {
     if (int e = applyDeviceSettings(o); e >= 0) return e;

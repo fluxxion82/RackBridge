@@ -33,6 +33,8 @@ public:
   ClientState state() const { return client_.state(); }
   std::string lastError() const { return client_.lastError(); }
   DeviceTiming timing() const { return client_.deviceTiming(); }
+  bool timingSnapshot(DeviceTiming& out, uint64_t& seq) const { return client_.timingSnapshot(out, seq); }   // round 3
+  bool timingUnchanged(uint64_t seq) const { return client_.timingUnchanged(seq); }
   uint32_t generation() const { return generation_.load(std::memory_order_relaxed); }
   std::function<void(ClientState)> onStateChange;
 

@@ -1429,7 +1429,7 @@ TEST_CASE("live device at a start: same device, another device (foreign), missin
   b.setConfig(c);
   CHECK(b.generation() != 0);
   CHECK(b.timeline().foreign);
-  CHECK(b.timeline().deltaNanos == 0);   // the alignment comes with Task 13
+  CHECK(b.timeline().deltaNanos == 8'000'000);   // the fake's alignment: 3 x 128 frames at 48 kHz, no latencies (Task 13)
   const BridgeStatus st = b.status();
   CHECK(st.foreign);
   CHECK(st.liveDevice == "Clarett 8Pre");
@@ -1601,6 +1601,200 @@ TEST_CASE("review round 2: a lost tap holds the instances with the engine runnin
   CHECK(b.status().liveError.empty());
   b.detach(id);
   b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("status (v9): the timeline filters' counters come through status, cumulative across a restart") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t x = b.attach();
+  b.requestHardware(x);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const BridgeStatus::TimelineFilterCounts before = b.status().timelineFilter;
+  REQUIRE(b.fakeCycle(512));   // the fake's cycles carry synthesised stamps: the filter is not fed
+  CHECK(b.status().timelineFilter.deviceReanchors == before.deviceReanchors);
+  CHECK(b.status().timelineFilter.deviceOutliers == before.deviceOutliers);
+  REQUIRE(b.fakeRewind());     // two valid cycles, the second back in sample time: a sample-time break
+  CHECK(b.status().timelineFilter.deviceReanchors == before.deviceReanchors + 1);
+  CHECK(b.serviceRestart());   // the new start resets the filter and keeps its counters
+  CHECK(b.status().timelineFilter.deviceReanchors == before.deviceReanchors + 1);
+  CHECK(b.status().timelineFilter.liveReanchors == before.liveReanchors);   // no tap runs in the fake
+  CHECK(b.status().timelineFilter.liveOutliers == before.liveOutliers);
+  b.fakeStop();
+  b.detach(x);
+}
+
+TEST_CASE("M7 phase D: a foreign engine's alignment: commonDelay, Δ with the device trim, the budget and its refusal") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.deviceTrimMs["dev1"] = 0.4;
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.timeline().foreign);
+  CHECK(b.timeline().deltaNanos == 8'400'000);   // commonDelay 8 ms (3 x 128 / 48 kHz) + the device trim
+  BridgeStatus st = b.status();
+  CHECK(st.commonDelayMs == doctest::Approx(8.0));
+  CHECK(st.deltaMs == doctest::Approx(8.4));
+  CHECK(st.liveBlocksHeld == 6);                 // ceil((2.667 + 8 + 0.4 trim) / 5.333) = 3, x2 for loop splits (review round 2: the trim waits too)
+  CHECK(st.residuals.empty());
+  b.detach(id);
+  b.fakeStop();
+  // A 4096-frame engine under Live's 256: 128 Live blocks in flight: refused.
+  REQUIRE(b.fakeStart(48000.0, 4096));
+  const uint32_t id2 = b.attach();
+  b.requestHardware(id2);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (4096 frames against 256)");
+  CHECK_FALSE(b.timeline().foreign);
+  b.detach(id2);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("v9.5: the late-anchor allowance: a foreign engine at 64 or 32 frames keeps 2.5 ms of margin, a same-device one none") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  // The fake's latencies are its buffers alone: commonDelay = 3 B / 48 kHz + max(0, 2.5 ms − B / 48 kHz); Live's 256.
+  struct Row {
+    uint32_t frames;
+    int64_t delta;
+    int blocks;
+  };
+  for (const Row& row : {Row{64, 4'000'000 + 1'166'667, 4}, Row{32, 2'000'000 + 1'833'333, 2}}) {
+    CAPTURE(row.frames);
+    REQUIRE(b.fakeStart(48000.0, row.frames));
+    const uint32_t id = b.attach();
+    b.requestHardware(id);
+    REQUIRE(b.generation() != 0);
+    CHECK(b.timeline().foreign);
+    CHECK(b.timeline().deltaNanos == row.delta);   // 5.167 ms at 64 frames (4 ms before v9.5), 3.833 ms at 32 (2 ms)
+    const BridgeStatus st = b.status();
+    CHECK(st.commonDelayMs == doctest::Approx(double(row.delta) / 1e6));
+    CHECK(st.liveBlocksHeld == row.blocks);        // ceil((1.333 + 5.167) / 5.333) = 2, x2; ceil((0.667 + 3.833) / 5.333) = 1, x2
+    b.detach(id);
+    b.fakeStop();
+  }
+  // The engine on Live's own device at 64 frames: no foreign engine, no commonDelay, no allowance.
+  c.studio.liveDevice = LiveDevice{"es8-uid", "ES-8", 1};
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 64));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  CHECK_FALSE(b.timeline().foreign);
+  CHECK(b.status().commonDelayMs == 0.0);
+  CHECK(b.status().liveBlocksHeld == 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 1: a latency-only change of Live's device recomputes the alignment under a new epoch") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  CHECK(b.status().commonDelayMs == doctest::Approx(8.0));
+  DeviceLatency live;   // Live's device now reports 1 ms of device latency (48 frames), nothing else changed
+  live.rate = 48000.0;
+  live.bufferFrames = 256;
+  live.deviceLatency = 48;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.fakeTimingChanged(true);
+  CHECK(b.generation() != g1);
+  CHECK(b.status().commonDelayMs == doctest::Approx(7.0));   // Live's audio is 1 ms later: 1 ms less to wait
+  CHECK(b.timeline().deltaNanos == 8'000'000);               // Δ = jackLive - jackDev + commonDelay: unchanged
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 2: admission counts the trims; the alignment is recomputed from the timing the device opened with") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.deviceTrimMs["dev1"] = 50.0;
+  c.trimMs = 50.0;
+  c.origin = StudioOrigin::Explicit;
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);   // 8 + 50 + 50 ms of lead over 5.3 ms blocks: refused, with the trims named
+  CHECK(b.status().error == "ES-8: the trims hold commands too long for Live's block (lead 108.0 ms; at most 32 blocks of 5.3 ms)");
+  c.deviceTrimMs.clear();
+  c.trimMs = 0.0;
+  b.setConfig(c);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().commonDelayMs == doctest::Approx(8.0));
+  // The ES-8's buffer grows to 4096 frames between the preliminary alignment and the listeners' installation: the
+  // authoritative alignment sees it and refuses; a smaller change is simply taken.
+  DeviceLatency big;
+  big.rate = 48000.0;
+  big.bufferFrames = 4096;
+  big.streams = {StreamLatency{1, 16, 0}};
+  b.fakeLatencyAtOpen("es8-uid", big);
+  b.restart();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (4096 frames against 256)");
+  b.fakeLatency("es8-uid", DeviceLatency{});   // the buffer back to 128 frames (what the next preliminary read sees) ...
+  DeviceLatency moved = big;
+  moved.bufferFrames = 256;
+  b.fakeLatencyAtOpen("es8-uid", moved);           // ... and 256 once the device is opened
+  b.restart();
+  CHECK(b.generation() != 0);
+  CHECK(b.status().commonDelayMs == doctest::Approx(16.0));   // 3 x 256 / 48 kHz
+  CHECK(b.epoch().bufferFrames == 256);   // review round 3: the epoch opens with the accepted snapshot's buffer, not the first read's
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("es8-uid", DeviceLatency{});
   b.fakeDevices({});
   b.setConfig(saved);
 }

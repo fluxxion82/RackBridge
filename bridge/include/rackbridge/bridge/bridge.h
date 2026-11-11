@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -91,6 +92,20 @@ struct BridgeStatus {
   std::string liveError;     // why Live's timeline is unknown while the engine runs ("" otherwise): the tap failed or stopped
   double liveRate{0};        // Live's device's nominal rate while the tap runs (0 otherwise)
   uint32_t liveBufferFrames{0};
+  // M7 v9 (Decision 60): the device-timeline filters' cumulative counters (diagnostic: the HIL timing case and checklist T
+  // record them; the Device page does not show them). live*: the timing tap's filter (Live's device; 0 until a tap ran),
+  // device*: the engine's io core (DueHost conversions). Re-anchors after a first cycle; outliers: cycles whose stamp was
+  // more than 100 us off the filtered line (a late HAL anchor; > 0 with Gate D's ship tier met is the filter working).
+  struct TimelineFilterCounts {
+    uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
+  } timelineFilter;
+  // M7 phase D (design §8.4), while a foreign engine runs: how long after Live's audio the devices sound (commonDelay),
+  // the Δ its commands carry, the Live blocks it may hold (at most kMaxLiveBlocksHeld), and the modules whose stream
+  // latency differs from the engine's reference stream ("ES-3: +0.4 ms against ES-8"), shown, not compensated.
+  double commonDelayMs{0};
+  double deltaMs{0};
+  int liveBlocksHeld{0};
+  std::vector<std::string> residuals;
 };
 
 // The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the
@@ -387,6 +402,10 @@ public:
   void fakeRateAtOpen(double rate);
   void fakeTimingChanged(bool liveDevice);
   void fakeTapFailed();   // review round 2: the fake's tap is lost, through the handler a real tap's failure reaches
+  void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)
+  // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
+  // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
+  void fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d);
 
 private:
   Bridge();
@@ -408,6 +427,9 @@ private:
   void fakeStartLocked(bool retried = false);   // tests: the fake device's start (fakeStart's parameters)
   // Review round 1: "config: <rule>" when the studio's rate rule refuses `rate` on that device, else "".
   std::string rateRuleErrorLocked(const std::string& device, const DeviceInfo& dev, double rate) const;
+  std::vector<int> moduleChannelsLocked(const StudioModule& m) const;   // review round 1: every channel a module writes
+  // Review round 1: the output latency the stop's silence wait uses (IoCore::setOutputTiming): the slowest written stream.
+  uint32_t flushLatencyLocked(const std::string& device, AudioDeviceID dev, const DeviceTiming& t) const;
   void tapFailedLocked(ClientState st, const std::string& err);   // review round 2: a lost or failed tap
   DeviceTiming timingLocked() const;        // the client's, or the fake's (frames, rate, no latency)
   uint64_t roundTripFramesLocked() const;
@@ -421,6 +443,9 @@ private:
   std::optional<DeviceInfo> findDeviceLocked(const std::string& uid, const std::string& name);
   // M7: Live's device for this start (design §4.1's rules, a missing UID recorded); false with error_ set.
   bool resolveLiveLocked(const DeviceInfo& engineDevice, std::optional<DeviceInfo>& live);
+  // M7 phase D (design §8.4): a foreign engine's alignment from both devices' latencies: commonDelay, Δ (deviceTrimMs
+  // of `device` included), the budget (false with error_ "<name> buffer too large for Live's block") and the residuals.
+  bool alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live);
   static void handleClientEvent(void* ctx);
 
   mutable std::mutex mutex_;                // registry, config, slot bookkeeping, status fields
@@ -475,6 +500,8 @@ private:
   std::array<std::vector<float>, InputBlock::kInputs> fakeIn_;
   double fakeRate_{0.0};
   double fakeOpenedRate_{0.0};             // review round 1 (fakeRateAtOpen)
+  std::map<std::string, DeviceLatency> fakeLatencies_;   // review round 1 (fakeLatency), by UID
+  std::map<std::string, DeviceLatency> fakeLatencyAtOpen_;   // review round 2 (fakeLatencyAtOpen), by UID
   int64_t fakeSample_{0};
   std::vector<std::vector<float>> fakeBuf_;
   std::vector<float*> fakePtrs_;
@@ -482,6 +509,7 @@ private:
   std::optional<CalibrationHold> calibration_;   // under mutex_
   bool inputsEnabled_{false};               // M4: the enable latch, under mutex_
   std::string deviceUid_;                   // M4: the running device's UID, under mutex_
+  AudioDeviceID engineDevice_{kAudioObjectUnknown};   // review round 1: the running engine's device (flushLatencyLocked)
   void* devicesListener_{nullptr};          // the block and its queue (bridge.mm), removed in the destructor
   // M7 phase D: Live's timeline. The tap writes liveAnchor_ while it runs (main invalidates it when stopped);
   // foreignDelta_ is kSameDevice unless the running engine is foreign.
@@ -493,6 +521,9 @@ private:
   std::string liveDeviceName_, liveError_;  // under mutex_
   DeviceTiming liveTiming_{};               // under mutex_: the tap's timing at the start (the fake's: Live's rate, 256 frames)
   bool foreign_{false};                     // under mutex_: the running engine is foreign
+  int64_t delta_{0}, commonDelay_{0};       // under mutex_: the running foreign engine's alignment (alignLocked)
+  int liveBlocksHeld_{0};
+  std::vector<std::string> residuals_;
 };
 
 }  // namespace rackbridge::bridge

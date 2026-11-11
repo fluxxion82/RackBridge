@@ -123,6 +123,9 @@ struct VoiceBlockInput {
   int octave{0};                           // the Voice: Octave, Fine and Bend range parameters
   double fineCents{0.0};
   double bendRange{2.0};
+  // Review round 1: this block's command cap (1..VoiceBlockOutput::kMaxCommands): rule 5 and every emit use it. The
+  // assembler lowers it to kHeldVoiceCommands while the instance's commands are held for a foreign timeline.
+  int maxCommands{64};
 };
 
 struct VoiceBlockOutput {
@@ -167,6 +170,7 @@ public:
 private:
   Command stamped(const VoiceBlockInput& in, int offset, CommandType t, PortId port) const noexcept RB_NONBLOCKING;
   void emit(VoiceBlockOutput& out, const Command& c) noexcept RB_NONBLOCKING;
+  int cap_{VoiceBlockOutput::kMaxCommands};   // this block's VoiceBlockInput::maxCommands, clamped (review round 1)
   void pitch(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int voice) noexcept RB_NONBLOCKING;
   void gate(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, int voice, bool on, bool retrigger) noexcept RB_NONBLOCKING;
   void velocity(VoiceBlockOutput& out, const VoiceBlockInput& in, int offset, uint8_t vel) noexcept RB_NONBLOCKING;

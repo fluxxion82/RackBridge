@@ -75,6 +75,9 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   vin.offline = in.offline; vin.resetPending = resync;
   vin.settings = haveSettings_ ? &settings_ : nullptr; vin.midi = &midi_;
   vin.octave = in.octave; vin.fineCents = in.fineCents; vin.bendRange = in.bendRange;
+  // Review round 1 (alignment.h, the enforced budget): a block held for a foreign timeline pushes at most
+  // kHeldCommandsPerBlock; the voice producer's share is capped, the events past it dropped and counted (overflow).
+  if (in.live) vin.maxCommands = kHeldVoiceCommands;
   const VoiceBlockOutput vout = voice_.process(vin);
   if (vout.overflow) overflow_.fetch_add(uint32_t(vout.overflow), std::memory_order_relaxed);
   activeVoices_.store(voice_.activeVoices(), std::memory_order_relaxed);

@@ -298,9 +298,9 @@ TEST_CASE("rt alloc: renderer, ring, cycle anchor and clock generator allocate n
         if (!r.queueCommand(c)) ++refused;
       }
 
-      // Pending cap: 1100 SetCv commands at once overflow the 1024-entry list.
+      // Pending cap: kMaxPending + 76 SetCv commands at once overflow the list (M7: 16384 entries).
       if (b == 50) {
-        for (int i = 0; i < 1100; ++i) {
+        for (int i = 0; i < Renderer::kMaxPending + 76; ++i) {
           if (r.queueCommand(cv(1, 1 + i % 6, 0.1f, 0, grant))) ++burstAccepted; else ++burstRefused;
         }
       }

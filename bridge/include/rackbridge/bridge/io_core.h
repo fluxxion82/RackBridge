@@ -126,7 +126,11 @@ const char* renderOrderName(RenderOrder o);   // "unknown", "after-host", "befor
 // "no port". flags == 0 (release) is always valid. io-thread safe.
 bool clockPortsValid(const Command& c) noexcept RB_NONBLOCKING;
 
-using RenderRing = SpscRing<Command, 1024>;
+// M7 (design §8.4, alignment.h): drained every destination cycle; it holds kMaxLiveBlocksHeld held blocks at the
+// enforced budget (kHeldCommandsPerBlock) twice over, and an unheld instance's 27 blocks at the per-block maximum.
+using RenderRing = SpscRing<Command, 2048>;
+static_assert(RenderRing::kCapacity + 1 >= 2 * size_t(kMaxLiveBlocksHeld) * kHeldCommandsPerBlock,
+              "the render ring holds the budget's blocks");
 using ControlRing = SpscRing<Command, 256>;
 
 // M4: one ES-8 input's meter, as the io thread last published it (readInputs()).

@@ -4,6 +4,7 @@
 #include "rackbridge/renderer.h"
 #include "rackbridge/es5.h"
 #include <cmath>
+#include <memory>
 #include <vector>
 using namespace rackbridge;
 
@@ -1046,13 +1047,14 @@ TEST_CASE("SetLease drops the sender's pending deadlines of an older grant on ev
 }
 
 
-TEST_CASE("the pending list holds 1024 commands") {
-  Renderer r; setup(r);
-  CHECK(Renderer::kMaxPending == 1024);
+TEST_CASE("the pending list holds 16384 commands (M7: 16 instances x 32 Live blocks x the held budget of 32)") {
+  auto r = std::make_unique<Renderer>(); setup(*r);
+  CHECK(Renderer::kMaxPending == 16384);
+  CHECK(Renderer::kMaxPending == 16 * kMaxLiveBlocksHeld * kHeldCommandsPerBlock);
   int accepted = 0;
-  for (int i = 0; i < 1100; ++i) if (r.queueCommand(cv({V01Port::Es8Out, 1}, 0.1f, 10000))) ++accepted;
-  CHECK(accepted == 1024);
-  CHECK(r.stats().dropped == 76);
+  for (int i = 0; i < 16384 + 108; ++i) if (r->queueCommand(cv({V01Port::Es8Out, 1}, 0.1f, 10000))) ++accepted;
+  CHECK(accepted == 16384);
+  CHECK(r->stats().dropped == 108);
 }
 
 TEST_CASE("a late command the leases fence at apply time is counted as fenced only, not as late") {

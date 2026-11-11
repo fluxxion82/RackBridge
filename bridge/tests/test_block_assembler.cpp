@@ -587,3 +587,100 @@ TEST_CASE("review round 1: a failed anchor read after the lock stamps from the l
   CHECK(c.hostNanos == liveSampleToHost(rec, failed.liveSample) + 13'000'000);
   CHECK(c.hostNanos > c1.outputHostNanos);
 }
+
+TEST_CASE("review round 1: a held block's push is bounded by the enforced budget; the excess is counted, never silent") {
+  for (bool held : {false, true}) {
+    CAPTURE(held);
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    BlockAssembler a;
+    SettingsRing settings;
+    MidiRing midi;
+    REQUIRE(settings.push(voiceSettings(kGen)));
+    for (int n = 0; n < 60; ++n) REQUIRE(midi.push(MidiEvent{n, uint8_t(n % 2 ? 0x80 : 0x90), uint8_t(60 + n / 2), 100}));
+    const CycleInfo c1 = r.run();
+    LiveCycle live;
+    live.generation = 1;
+    live.frames = 256;
+    live.rate = 48000.0;
+    live.outputSample = 9000;
+    live.outputHostNanos = c1.outputHostNanos + 2'000'000;
+    BlockAssembler::Input in = input(id, c1);
+    if (held) {
+      in.live = &live;
+      in.liveSample = 9000;
+      in.deltaNanos = 13'000'000;
+    }
+    const BlockAssembler::Result res = a.process(in, settings, midi, r.io->renderRing(id));
+    if (held) {
+      CHECK(res.pushed <= kHeldVoiceCommands);
+      CHECK(res.pushed + 2 + 1 + 8 <= kHeldCommandsPerBlock);   // with the producer's 2, a Silence and the CV slots
+      CHECK(a.overflow() > 0);                                   // the events past the cap are counted
+    } else {
+      CHECK(res.pushed > kHeldVoiceCommands);                    // Live's own device: v0.1's cap of 64
+    }
+    CHECK(res.failed == 0);
+  }
+}
+
+TEST_CASE("review rounds 2-3: sixteen held instances at the full budget, loop-split blocks, the largest admitted lead: nothing dropped") {
+  // The destination: 512-frame cycles at 48 kHz, global trimMs 42 ms (2016 frames on every due sample: the largest the
+  // admission takes here, 32 of 32 blocks). Live: 256-frame
+  // cycles at 48 kHz, its jack 10 ms later than the destination's. The admission (alignment.h) must accept this lead.
+  DeviceLatency dev, liveLat;
+  dev.rate = 48000.0;
+  dev.bufferFrames = 512;
+  dev.streams = {StreamLatency{1, 8, 0}};
+  liveLat.rate = 48000.0;
+  liveLat.bufferFrames = 256;
+  liveLat.deviceLatency = 480;
+  liveLat.streams = {StreamLatency{1, 8, 0}};
+  const int64_t jackLive = jackLatencyNanos(liveLat, 1), jackDev = jackLatencyNanos(dev, 1);
+  const int64_t cd = commonDelayNanos(liveLat, 1, {ForeignEngine{dev, 1}});
+  const int64_t delta = alignmentDelta(jackLive, jackDev, cd, 0.0, 50.0);
+  const int64_t lead = commandLeadNanos(cd, jackLive, jackDev, 0.0, 42.0, 50.0);
+  REQUIRE(liveBlocksHeld(dev, liveLat, lead) == kMaxLiveBlocksHeld);                                    // admitted, at the bound
+  REQUIRE(liveBlocksHeld(dev, liveLat, commandLeadNanos(cd, jackLive, jackDev, 0.0, 48.0, 50.0)) > kMaxLiveBlocksHeld);   // refused
+  Rig r(2016);
+  std::array<uint32_t, 16> ids{};
+  for (uint32_t& id : ids) { id = r.io->allocate(); REQUIRE(id != 0); }
+  const uint64_t base = r.nanos;
+  const uint64_t liveCycleNanos = kCycleNanos / 2;   // 256 frames
+  int failed = 0;
+  for (int j = 0; j < 150; ++j) {           // 150 destination cycles = 300 Live blocks, well past the lead
+    for (int half = 0; half < 2; ++half) {
+      const int64_t k = 2 * j + half;
+      LiveCycle live;
+      live.generation = 3;
+      live.frames = 256;
+      live.rate = 48000.0;
+      live.startNanos = base + uint64_t(k) * liveCycleNanos;
+      live.outputSample = 1000 + k * 256;
+      live.outputHostNanos = live.startNanos + 2 * liveCycleNanos;
+      // Review round 3: every Live cycle in two 128-frame blocks (a loop split: the doubling the admission allows for),
+      // each instance at its whole held budget in each block.
+      for (int blk = 0; blk < 2; ++blk) {
+        for (uint32_t id : ids) {
+          for (int i = 0; i < kHeldCommandsPerBlock; ++i) {
+            Command c;
+            c.type = CommandType::SetCv;
+            c.instanceId = id;
+            c.generation = kGen;
+            c.port = out(1 + i % 8);
+            c.value = 0.01f * float(i % 8);
+            c.hostNanos = live.startNanos + 200'000 + uint64_t(blk) * 50'000;
+            c.cycleOffset = i * 4;   // inside the 128-frame block
+            stampAtHost(c, live, live.outputSample + 128 * blk, delta);
+            if (!r.io->renderRing(id).push(c)) ++failed;
+          }
+        }
+      }
+    }
+    r.run();
+  }
+  CHECK(failed == 0);
+  const IoCore::Counters n = r.io->counters();
+  CHECK(n.dropped == 0);       // the pending list never overflowed
+  CHECK(n.unanchored == 0);
+  CHECK(n.drained == uint64_t(150) * 2 * 2 * 16 * kHeldCommandsPerBlock);
+}

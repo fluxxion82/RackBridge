@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include "rackbridge/alignment.h"   // M7: kMaxLiveBlocksHeld, kHeldCommandsPerBlock (kMaxPending)
 #include "rackbridge/clock_generator.h"
 #include "rackbridge/command.h"
 #include "rackbridge/device_output_table.h"
@@ -125,7 +126,11 @@ struct RouteInputs {
 // mixerLevel() of its sum, the output's level unused, 0 V through its trim with nothing routed.
 class Renderer {
 public:
-  static constexpr int kMaxPending = 1024;   // a chord on four voices is a dozen commands; sixteen instances may burst together
+  // M7 (design §8.4): sixteen instances x kMaxLiveBlocksHeld Live blocks x kHeldCommandsPerBlock (alignment.h: the
+  // per-block budget the assembler enforces while an instance's commands are held): a foreign engine holds commands up
+  // to commonDelay plus one of its buffers ahead. Overflow counts in dropped.
+  static constexpr int kMaxPending = 16 * kMaxLiveBlocksHeld * kHeldCommandsPerBlock;
+  static_assert(kMaxPending == 16384 && kMaxPending <= 65536, "the pending order arrays are uint16_t indices");
   static constexpr int kMaxClocks = 16;      // one entry per bridge slot, so a live instance always finds a free one
   // Counted since the last resetStats() (the bridge calls it at every device start), not since construction.
   // late:        deadlines (SetCv/SetGate) whose due sample was already rendered; applied at the next buffer start.

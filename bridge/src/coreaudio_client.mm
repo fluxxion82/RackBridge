@@ -45,6 +45,38 @@ std::string lowered(std::string s) {
 
 }  // namespace
 
+bool readDeviceLatency(AudioDeviceID dev, DeviceLatency& out) {
+  DeviceLatency d;
+  Float64 sr = 0;
+  UInt32 buf = 0, safety = 0, latency = 0;
+  if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr) != noErr || !(sr > 0.0)) return false;
+  if (getProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buf) != noErr) return false;
+  if (getProp(dev, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, safety) != noErr) safety = 0;
+  if (getProp(dev, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, latency) != noErr) latency = 0;
+  OSStatus st = noErr;
+  const auto streams = objectList(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, &st);
+  if (st != noErr || streams.empty()) return false;
+  uint32_t next = 1;
+  for (AudioStreamID s : streams) {
+    StreamLatency sl;
+    UInt32 first = 0, lat = 0;
+    AudioStreamBasicDescription f{};
+    if (getProp(s, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, f) != noErr) return false;
+    sl.channels = f.mChannelsPerFrame;
+    sl.firstChannel = getProp(s, kAudioStreamPropertyStartingChannel, kAudioObjectPropertyScopeGlobal, first) == noErr && first >= 1 ? first : next;
+    if (getProp(s, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, lat) != noErr) lat = 0;
+    sl.latencyFrames = lat;
+    next = sl.firstChannel + sl.channels;
+    d.streams.push_back(sl);
+  }
+  d.rate = sr;
+  d.bufferFrames = buf;
+  d.safetyOffset = safety;
+  d.deviceLatency = latency;
+  out = std::move(d);
+  return true;
+}
+
 std::vector<DeviceInfo> listOutputDevices() {
   std::vector<DeviceInfo> out;
   for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal)) {
@@ -169,6 +201,7 @@ struct CoreAudioClient::Impl {
   std::string inputError;   // M4, under errMutex
   mutable std::mutex timingMutex;
   DeviceTiming timing;
+  TimingPublication publication;   // review round 3: the listeners' completed publications (timingSnapshot)
 
   bool onQueue() const { return dispatch_get_specific(&gQueueKey) == this; }
   void runSync(void (^work)()) { if (onQueue()) work(); else dispatch_sync(queue, work); }
@@ -382,6 +415,7 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
   st = readTiming(dev, t, &maxFrames, &deviceMaxFrames);
   if (st != noErr) return fail(error, statusText("could not read device timing", st));
   { std::lock_guard<std::mutex> l(timingMutex); timing = t; }
+  publication.set(t);   // review round 3: before any listener is installed (step 8)
   // The device's maximum buffer size, published in every timing snapshot (TimingSnapshot::maxFrames): it bounds
   // the plug-in's cycle-offset guard and, unlike bufferFrames, cannot lag a buffer-size change. It comes from the
   // same BufferFrameSizeRange read as the scratch size, but unclamped (the scratch clamp is ours, not the device's).
@@ -466,14 +500,16 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
       const uint64_t tok = token;
       const AudioDeviceID devId = device;
       if (!impl || impl->startToken != tok) return;
+      impl->publication.begin();   // review rounds 2-3: odd until the re-read timing is stored
       DeviceTiming nt;
-      if (impl->readTiming(devId, nt, nullptr) != noErr) return;   // nothing we can report; the old timing stands
+      if (impl->readTiming(devId, nt, nullptr) != noErr) { impl->publication.abort(); return; }   // the old timing stands
       {
         std::lock_guard<std::mutex> l(impl->timingMutex);
         nt.sampleRate = impl->timing.sampleRate;   // rate changes belong to the rate listener (it tears down)
         nt.maxBufferFrames = impl->timing.maxBufferFrames;   // read once at start (readTiming without the range)
         impl->timing = nt;
       }
+      impl->publication.store(nt);   // even: a completed publication
       impl->notify(ClientState::Running);
     });
   if (st == noErr) {
@@ -500,6 +536,23 @@ bool CoreAudioClient::Impl::startLocked(AudioDeviceID d, RenderFn&& fn, std::str
     Float64 now = 0;
     if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) != noErr || now != io.sampleRate)
       return fail(error, kRateMovedAtStart);
+  }
+  {
+    // Review round 4: the timing read again now that every listener (buffer size, latency, rate) is installed, and
+    // published as a completed publication: a buffer or latency change between step 4 and step 8 sent no notification,
+    // so without this the client's timing (latency queries, the bridge's accepted snapshot) would stay the old one.
+    DeviceTiming fresh;
+    const bool ok = publication.refreshAfterSubscribing([&](DeviceTiming& t) {
+      DeviceTiming r;
+      if (readTiming(dev, r, nullptr) != noErr) return false;
+      r.sampleRate = t.sampleRate;           // the rate is the rate listener's (checked just above)
+      r.maxBufferFrames = t.maxBufferFrames; // read once at step 4 with the range
+      t = r;
+      return true;
+    }, fresh);
+    if (!ok) return fail(error, "could not read device timing after installing listeners");
+    std::lock_guard<std::mutex> l(timingMutex);
+    timing = fresh;
   }
   {
     // The HAL calls this one synchronously on the io thread even when a queue is given: C listener, counter only,
@@ -580,6 +633,9 @@ std::string CoreAudioClient::lastError() const {
   std::lock_guard<std::mutex> l(impl_->errMutex);
   return impl_->lastError;
 }
+
+bool CoreAudioClient::timingSnapshot(DeviceTiming& out, uint64_t& seq) const { return impl_->publication.snapshot(out, seq); }
+bool CoreAudioClient::timingUnchanged(uint64_t seq) const { return impl_->publication.unchanged(seq); }
 
 DeviceTiming CoreAudioClient::deviceTiming() const {
   std::lock_guard<std::mutex> l(impl_->timingMutex);

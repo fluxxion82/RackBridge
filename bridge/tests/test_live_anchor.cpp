@@ -1,6 +1,7 @@
 // M7 phase D (design §8.3): the Live anchor's publication.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/live_anchor.h"
+#include "rackbridge/bridge/timing_publication.h"
 #include <atomic>
 #include <thread>
 
@@ -238,4 +239,57 @@ TEST_CASE("live anchor: a reader racing the writer never sees a torn record") {
   writer.join();
   CHECK(torn == 0);
   CHECK(reads.load() >= 100);
+}
+
+TEST_CASE("review round 3: a timing snapshot is accepted only from a completed publication") {
+  TimingPublication p;
+  DeviceTiming t0;
+  t0.bufferFrames = 128;
+  p.set(t0);
+  DeviceTiming got;
+  uint64_t seq = 0;
+  REQUIRE(p.snapshot(got, seq));
+  CHECK(got.bufferFrames == 128);
+  p.begin();                                   // a listener paused right after its increment, before it stored anything
+  DeviceTiming during;
+  uint64_t seq2 = 0;
+  CHECK_FALSE(p.snapshot(during, seq2));       // never accepted while the update runs
+  CHECK_FALSE(p.unchanged(seq));               // and the earlier snapshot is known to be overtaken
+  DeviceTiming t1 = t0;
+  t1.bufferFrames = 512;
+  p.store(t1);
+  REQUIRE(p.snapshot(got, seq2));
+  CHECK(got.bufferFrames == 512);
+  CHECK(p.unchanged(seq2));
+  p.begin();
+  p.abort();                                   // a failed re-read: even again, the old timing stands, but it moved
+  CHECK_FALSE(p.unchanged(seq2));
+  REQUIRE(p.snapshot(got, seq2));
+  CHECK(got.bufferFrames == 512);
+}
+
+TEST_CASE("review round 4: a change before the listeners are installed is published by the start's re-read") {
+  // The client's sequence: step 4 reads 128 frames and sets it; the device moves to 256 before step 8 installs the
+  // listeners (no notification ever comes); step 8's re-read publishes 256 as a completed publication.
+  TimingPublication p;
+  DeviceTiming first;
+  first.bufferFrames = 128;
+  first.outputLatency = 40;
+  p.set(first);
+  DeviceTiming early;
+  uint64_t earlySeq = 0;
+  REQUIRE(p.snapshot(early, earlySeq));        // what a reader would have accepted before the re-read
+  uint32_t deviceBuffer = 256, deviceLatency = 72;   // the change between the first read and the installation
+  DeviceTiming fresh;
+  REQUIRE(p.refreshAfterSubscribing([&](DeviceTiming& t) { t.bufferFrames = deviceBuffer; t.outputLatency = deviceLatency; return true; }, fresh));
+  CHECK_FALSE(p.unchanged(earlySeq));          // the earlier snapshot is known stale
+  DeviceTiming now;
+  uint64_t seq = 0;
+  REQUIRE(p.snapshot(now, seq));
+  CHECK(now.bufferFrames == 256);              // publication, admission and epoch read this, as do latency queries
+  CHECK(now.outputLatency == 72);
+  CHECK(p.latest().bufferFrames == 256);
+  CHECK_FALSE(p.refreshAfterSubscribing([](DeviceTiming&) { return false; }, fresh));   // a failed read: the old stands
+  REQUIRE(p.snapshot(now, seq));
+  CHECK(now.bufferFrames == 256);
 }

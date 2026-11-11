@@ -502,6 +502,17 @@ void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
   if (noDevice_) devices_ = std::move(devs);
 }
 
+void Bridge::fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeLatencyAtOpen_[uid] = d;
+}
+
+void Bridge::fakeLatency(const std::string& uid, const DeviceLatency& d) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (d.bufferFrames == 0) fakeLatencies_.erase(uid);   // a default record: back to the buffers
+  else fakeLatencies_[uid] = d;
+}
+
 void Bridge::fakeRateAtOpen(double rate) {
   std::lock_guard<std::mutex> g(mutex_);
   fakeOpenedRate_ = rate;
@@ -555,6 +566,32 @@ void Bridge::fakeStartLocked(bool retried) {
     liveTiming_ = DeviceTiming{};
     liveTiming_.sampleRate = live->nominalRate > 0.0 ? live->nominalRate : 48000.0;
     liveTiming_.bufferFrames = 256;
+    if (foreign_) {   // the fake's latencies: the buffers, no safety offset, no latency, one stream per device
+      DeviceLatency devLat, liveLat;
+      devLat.rate = fakeRate_;
+      devLat.bufferFrames = fakeFrames_;
+      devLat.streams = {StreamLatency{1, dev->outputChannels, 0}};
+      liveLat.rate = liveTiming_.sampleRate;
+      liveLat.bufferFrames = liveTiming_.bufferFrames;
+      liveLat.streams = {StreamLatency{1, live->outputChannels, 0}};
+      if (const auto it = fakeLatencies_.find(dev->uid); it != fakeLatencies_.end()) devLat = it->second;
+      if (const auto it = fakeLatencies_.find(live->uid); it != fakeLatencies_.end()) liveLat = it->second;
+      if (!alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
+      // Review round 2: the device "opens" with the latencies a timing change left (fakeLatencyAtOpen): the authoritative
+      // alignment is recomputed from them, as startLocked does after its clients' listeners are in place.
+      bool moved = false;
+      if (const auto it = fakeLatencyAtOpen_.find(dev->uid); it != fakeLatencyAtOpen_.end()) {
+        devLat = fakeLatencies_[dev->uid] = it->second;
+        moved = true;
+      }
+      if (const auto it = fakeLatencyAtOpen_.find(live->uid); it != fakeLatencyAtOpen_.end()) { liveLat = fakeLatencies_[live->uid] = it->second; moved = true; }
+      fakeLatencyAtOpen_.clear();
+      if (moved && !alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
+      if (moved && devLat.bufferFrames > 0) {   // review round 3: the accepted snapshot's buffer opens the epoch
+        fakeFrames_ = devLat.bufferFrames;
+        fakeMaxFrames_ = std::max(fakeMaxFrames_, fakeFrames_);
+      }
+    }
     uid = dev->uid;
   }
   DeviceOutputTable table;
@@ -576,7 +613,7 @@ void Bridge::fakeStartLocked(bool retried) {
     fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
     fakeRunning_ = true;
   }
-  foreignDelta_.store(foreign_ ? 0 : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
+  foreignDelta_.store(foreign_ ? delta_ : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
   io_.publishEpoch(++fakeGeneration_, fakeFrames_);
 }
 
@@ -785,7 +822,15 @@ BridgeStatus Bridge::status() const {
   if (s.foreign) {
     s.liveRate = liveTiming_.sampleRate;
     s.liveBufferFrames = liveTiming_.bufferFrames;
+    s.commonDelayMs = double(commonDelay_) / 1e6;
+    s.deltaMs = double(delta_) / 1e6;
+    s.liveBlocksHeld = liveBlocksHeld_;
+    s.residuals = residuals_;
   }
+  s.timelineFilter.liveReanchors = tap_->filterReanchors();   // M7 v9: cumulative, any engine state
+  s.timelineFilter.liveOutliers = tap_->filterOutliers();
+  s.timelineFilter.deviceReanchors = io.timelineReanchors;
+  s.timelineFilter.deviceOutliers = io.timelineOutliers;
   return s;
 }
 
@@ -913,6 +958,16 @@ void Bridge::startLocked(bool retried) {
     tapRunning_ = true;
     liveTiming_ = tap_->timing();
     liveError_.clear();
+    DeviceLatency devLat, liveLat;
+    if (!readDeviceLatency(dev->id, devLat) || !readDeviceLatency(live->id, liveLat)) {
+      error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
+      cleanupStoppedLocked();
+      return;
+    }
+    if (!alignLocked(device, dev->name, devLat, liveLat)) {   // preliminary: refuses before the device is opened
+      cleanupStoppedLocked();
+      return;
+    }
   }
 
   // Barrier: the client's control queue is serial, so once stop() returns no listener of an earlier run is still
@@ -934,6 +989,7 @@ void Bridge::startLocked(bool retried) {
     dispatch_async_f(dispatch_get_main_queue(), ev, &Bridge::handleClientEvent);
   };
   deviceUid_ = dev->uid;
+  engineDevice_ = dev->id;   // review round 1: the flush latency's reads after a latency change
   applyInputTrimsLocked();   // M4: the trims of this device, before its first cycle
   // Review round 1: the device's rate moved between the preflight read and the client's open (the client re-reads it once
   // its listener is installed): the studio's rule at the new rate decides (its text), else one retry at that rate.
@@ -966,14 +1022,46 @@ void Bridge::startLocked(bool retried) {
     rateMoved(t.sampleRate);
     return;
   }
-  io_.setOutputTiming(t.safetyOffset, t.outputLatency);
-  foreignDelta_.store(foreign_ ? 0 : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
+  // Review rounds 2-3: the authoritative timing, now that both clients' listeners are installed: one completed,
+  // coherent publication of each client (timingSnapshot: never while a listener's update runs), the latencies read
+  // again, Δ and the budget recomputed from them; that same accepted snapshot then sets the flush wait and opens the
+  // epoch. An update that began during the read (or one still running) retries once; a second fails the start visibly.
+  DeviceTiming accepted = t;
+  for (int attempt = 0;; ++attempt) {
+    uint64_t seqDev = 0, seqTap = 0;
+    DeviceTiming liveNow;
+    bool coherent = client_.timingSnapshot(accepted, seqDev) && (!foreign_ || tap_->timingSnapshot(liveNow, seqTap));
+    if (coherent && foreign_) {
+      DeviceLatency devLat, liveLat;
+      const bool read = readDeviceLatency(dev->id, devLat) && readDeviceLatency(live->id, liveLat);
+      if (!read || !alignLocked(device, dev->name, devLat, liveLat)) {
+        if (!read) error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
+        startToken_.fetch_add(1, std::memory_order_acq_rel);
+        client_.stop();
+        cleanupStoppedLocked();
+        return;
+      }
+      liveTiming_ = liveNow;
+    }
+    if (coherent && client_.timingUnchanged(seqDev) && (!foreign_ || tap_->timingUnchanged(seqTap))) break;
+    if (attempt == 1) {
+      error_ = "the timing of '" + dev->name + "'" + (foreign_ ? " or '" + live->name + "'" : std::string()) +
+               " kept changing during the start";
+      startToken_.fetch_add(1, std::memory_order_acq_rel);
+      client_.stop();
+      cleanupStoppedLocked();
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));   // a listener's update in flight: let it complete
+  }
+  io_.setOutputTiming(accepted.safetyOffset, flushLatencyLocked(device, dev->id, accepted));   // the slowest stream
+  foreignDelta_.store(foreign_ ? delta_ : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
   error_.clear();
   warning_.clear();   // the outputs are driven again: the last stop's warning no longer applies
   deviceName_ = dev->name;
   // Last: an instance that sees the new epoch may push at once. Every start (and every teardown) gives the client
   // a new generation, so commands stamped before this start are dropped on the io thread.
-  io_.publishEpoch(client_.generation(), t.bufferFrames);
+  io_.publishEpoch(client_.generation(), accepted.bufferFrames);   // review round 3: the accepted snapshot's buffer
 }
 
 // A clean stop (the last instance detached, restart, setConfig) clears error_ and effectiveState_: nothing is
@@ -1017,11 +1105,15 @@ void Bridge::cleanupStoppedLocked() {
   foreign_ = false;
   liveTiming_ = DeviceTiming{};
   liveError_.clear();
+  delta_ = commonDelay_ = 0;
+  liveBlocksHeld_ = 0;
+  residuals_.clear();
   io_.reclaim();   // epoch 0, renderer and anchor reset, rings cleared, zombies freed
   dropInputReleaseLocked();   // M4: reclaim cleared every hold; a pending release is obsolete
   sampleRate_ = 0.0;
   deviceName_.clear();
   deviceUid_.clear();
+  engineDevice_ = kAudioObjectUnknown;
   lock_.unlock();
 }
 
@@ -1048,6 +1140,73 @@ bool Bridge::resolveLiveLocked(const DeviceInfo& engineDevice, std::optional<Dev
     return false;
   }
   if (ld.uid.empty()) ld.uid = live->uid;   // recorded like the studio device's (saved with the next save)
+  return true;
+}
+
+std::vector<int> Bridge::moduleChannelsLocked(const StudioModule& m) const {
+  // The device channels a module writes, in jack order: its mapped outputs, an ES-5's data channels (the right one
+  // while headers 4-6 are used). ESX modules write through their ES-5's.
+  std::vector<int> v;
+  for (int ch : m.outs)
+    if (ch > 0) v.push_back(ch);
+  if (m.type == ModuleType::Es5) {
+    const std::array<int, 2> d = es5DataChannels(config_.studio, m);
+    if (d[0] > 0) v.push_back(d[0]);
+    if (d[1] > 0 && es5RightUsed(config_.studio, m)) v.push_back(d[1]);
+  }
+  return v;
+}
+
+uint32_t Bridge::flushLatencyLocked(const std::string& device, AudioDeviceID dev, const DeviceTiming& t) const {
+  // Review round 1: the stop waits out the latency of the slowest stream the engine writes (an ES-5 or an ESX-8CV on a
+  // later stream than the first), not the first stream's (DeviceTiming::outputLatency); that when the streams cannot be
+  // read.
+  DeviceLatency lat;
+  if (noDevice_ || !readDeviceLatency(dev, lat)) return t.outputLatency;
+  std::vector<int> chans;
+  for (const StudioModule& m : config_.studio.modules)
+    if (moduleDevice(config_.studio, m) == device)
+      for (int ch : moduleChannelsLocked(m)) chans.push_back(ch);
+  return std::max(t.outputLatency, flushLatencyFrames(lat, chans));
+}
+
+bool Bridge::alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live) {
+  // The engine's reference stream: its first mapped output in module order (an ES-5's left data channel counts). Every
+  // module's written channels are the residuals' probes (review round 1: each stream, not each module's first output).
+  int ref = 0;
+  std::string refLabel;
+  std::vector<ResidualProbe> probes;
+  for (const StudioModule& m : config_.studio.modules) {
+    if (moduleDevice(config_.studio, m) != device) continue;
+    const std::vector<int> chans = moduleChannelsLocked(m);
+    if (chans.empty()) continue;
+    if (ref == 0) { ref = chans.front(); refLabel = m.label; }
+    probes.push_back(ResidualProbe{m.label, chans});
+  }
+  if (ref == 0) ref = 1;
+  const int liveCh = config_.studio.liveDevice.channel >= 1 ? config_.studio.liveDevice.channel : 1;
+  commonDelay_ = commonDelayNanos(live, liveCh, {ForeignEngine{dev, ref}});
+  const auto trim = config_.deviceTrimMs.find(device);
+  const double deviceTrim = trim == config_.deviceTrimMs.end() ? 0.0 : trim->second;
+  const int64_t jackLive = jackLatencyNanos(live, liveCh), jackDev = jackLatencyNanos(dev, ref);
+  delta_ = alignmentDelta(jackLive, jackDev, commonDelay_, deviceTrim, StudioConfig::kMaxTrimMs);
+  // Review round 2: the budget from every delay a due time carries (commandLeadNanos), not commonDelay alone.
+  const int64_t lead = commandLeadNanos(commonDelay_, jackLive, jackDev, deviceTrim, config_.trimMs, StudioConfig::kMaxTrimMs);
+  liveBlocksHeld_ = liveBlocksHeld(dev, live, lead);
+  if (liveBlocksHeld_ > kMaxLiveBlocksHeld) {
+    const int64_t untrimmed = commandLeadNanos(commonDelay_, jackLive, jackDev, 0.0, 0.0, StudioConfig::kMaxTrimMs);
+    if (liveBlocksHeld(dev, live, untrimmed) > kMaxLiveBlocksHeld) {
+      error_ = deviceName + " buffer too large for Live's block (" + std::to_string(dev.bufferFrames) + " frames against " +
+               std::to_string(live.bufferFrames) + ")";
+    } else {
+      char buf[160];
+      std::snprintf(buf, sizeof buf, ": the trims hold commands too long for Live's block (lead %.1f ms; at most %d blocks of %.1f ms)",
+                    double(lead) / 1e6, kMaxLiveBlocksHeld, live.rate > 0.0 ? double(live.bufferFrames) * 1000.0 / live.rate : 0.0);
+      error_ = deviceName + buf;
+    }
+    return false;
+  }
+  residuals_ = latencyResiduals(dev, refLabel, ref, probes);
   return true;
 }
 
@@ -1102,9 +1261,14 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
     // Only while the epoch is still this generation: one the io thread closed after a rewind stays closed.
     const Epoch e = epoch();
     if (e.generation == 0 || client_.state() != ClientState::Running) return;
+    if (foreign_) {   // M7 (design §8.4): a foreign engine's alignment and budget are its start's: a new epoch
+      stopLocked();
+      if (wantHardware_ > 0) startLocked();
+      return;
+    }
     const DeviceTiming t = client_.deviceTiming();   // a buffer-size or (review round 1) a latency change
     io_.republishBufferFrames(e.generation, t.bufferFrames);
-    io_.setOutputTiming(t.safetyOffset, t.outputLatency);   // the stop's silence wait follows the new latency
+    io_.setOutputTiming(t.safetyOffset, flushLatencyLocked(ports_->device(), engineDevice_, t));   // the stop's wait follows it
     return;
   }
   // DeviceLost or Error: the client already tore itself down. Clean up (idempotent), then say why.

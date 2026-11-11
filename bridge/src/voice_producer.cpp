@@ -29,7 +29,7 @@ Command VoiceProducer::stamped(const VoiceBlockInput& in, int offset, CommandTyp
 }
 
 void VoiceProducer::emit(VoiceBlockOutput& out, const Command& c) noexcept RB_NONBLOCKING {
-  if (out.count >= VoiceBlockOutput::kMaxCommands) { ++out.overflow; return; }
+  if (out.count >= cap_) { ++out.overflow; return; }
   out.commands[size_t(out.count++)] = c;
 }
 
@@ -317,6 +317,7 @@ void VoiceProducer::resoundHeld(VoiceBlockOutput& out, const VoiceBlockInput& in
 
 VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
   VoiceBlockOutput out;
+  cap_ = std::clamp(in.maxCommands, 1, VoiceBlockOutput::kMaxCommands);
   if (in.instanceId == 0 || in.generation == 0 || in.offline || !in.settings || in.settings->generation != in.generation) {
     forget();   // settings of another generation are no settings: main re-pushes them after a restart
     return out;
@@ -406,7 +407,7 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
   const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
   const int reserve = reserveFor(s.mode, alloc_.voices());
   for (int i = 0; i < count; ++i) {
-    if (out.count > VoiceBlockOutput::kMaxCommands - reserve) { out.overflow += count - i; break; }
+    if (out.count > cap_ - reserve) { out.overflow += count - i; break; }
     const int start = out.count;
     const MidiEvent& m = in.midi->events[size_t(i)];
     const uint8_t type = uint8_t(m.status & 0xf0);

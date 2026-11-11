@@ -53,7 +53,8 @@ public:
     double bendRange{2.0};
     std::array<double, CvSettings::kSlots> cvValues{};   // the CV 1..8 parameters as 0..1
     // M7 phase D: a foreign engine's block (design §8.3): every timed command is stamped with stampAtHost(live,
-    // liveSample, deltaNanos) before its push; nullptr on Live's own device (cycleOffset as before).
+    // liveSample, deltaNanos) before its push; nullptr on Live's own device (cycleOffset as before). A stamped block is
+    // held, so its push is bounded by alignment.h's kHeldCommandsPerBlock (review round 1: the voice producer's cap).
     const LiveCycle* live{nullptr};
     int64_t liveSample{0};
     int64_t deltaNanos{0};

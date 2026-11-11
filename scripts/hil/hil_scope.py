@@ -387,7 +387,8 @@ class Scope:
 
     def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS, acq_type="NORM"):
         """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}. acq_type "PEAK"
-        (M7 Task 15a fixes 5, the pulse-count sweep): peak detect, so a 1 ms click is not lost between screen points."""
+        (M7 Task 15a fixes 5, the pulse-count sweep): peak detect. It does not keep every narrow pulse: Gate D T1's 1 s/div
+        sweeps held every 5 ms clock gate but only every other 1 ms click, hence rb_hil's 50 ms click (hm.HOST_CLICK_S)."""
         self._mode = "capture"
         for attempt in range(2):
             def go(d):

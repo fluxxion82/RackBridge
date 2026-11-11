@@ -127,11 +127,15 @@ private:
   std::vector<Item> items_;
 };
 
-// The host's click (Gate D's Part 1): zeros plus a 1 ms full-scale pulse (llround(rate / 1000) frames, 1.0) at every
-// quarter note of the host's transport while it plays, from the exact frame of the beat inside the block: beat n starts at
-// the first frame at or after it, ceil((n - 1e-9 - ppq) x rate x 60 / tempo) with ppq the block's start (the same ppq the
-// host hands the plug-in, and the clock generator's rule for a tick). A pulse continues across blocks; a stop cuts it.
-// No allocation: the host's IOProc calls render().
+// The host's click (Gate D's Part 1): zeros plus a kClickMs full-scale pulse (llround(rate x kClickMs / 1000) frames,
+// 1.0; at most half a beat) at every quarter note of the host's transport while it plays, from the exact frame of the
+// beat inside the block: beat n starts at the first frame at or after it, ceil((n - 1e-9 - ppq) x rate x 60 / tempo) with
+// ppq the block's start (the same ppq the host hands the plug-in, and the clock generator's rule for a tick). A pulse
+// continues across blocks; a stop cuts it. No allocation: the host's IOProc calls render().
+// Task 15a fixes 10 (Gate D T1): 50 ms, not 1 ms. The pulse-count sweeps (12 s on 1200 points: 10 ms a point) lost
+// every other 1 ms click; 50 ms is five points (hil_measure.HOST_CLICK_S). The jitter captures time the rising edge,
+// which still starts on the beat's frame.
+constexpr double kClickMs = 50;
 class Click {
 public:
   void prepare(double rate) noexcept;
@@ -139,7 +143,7 @@ public:
   void render(float* out, int frames, double ppq, double tempo, double rate, bool playing) noexcept;
 
 private:
-  int pulse_{48};
+  int pulse_{2400};
   int remaining_{0};   // frames of a pulse still owed from the previous block
   bool haveBeat_{false};
   double lastBeat_{0};   // the last beat a pulse started at (while haveBeat_)

@@ -588,35 +588,65 @@ TEST_CASE("outputChannelSlot (Task 15a): a 1-based device channel in the IOProc'
   CHECK_FALSE(outputChannelSlot({}, 1, buffer, index));
 }
 
-TEST_CASE("Click (Task 15a): a 1 ms full-scale pulse at every quarter note, from the exact frame of the beat") {
-  const double rate = 48000, tempo = 120;   // 24000 frames per beat; the pulse 48 frames
+// Renders `frames` frames in blocks of `block` from ppq `ppq0` on, the transport advancing as rb_hil's does.
+static std::vector<float> renderRun(Click& c, int frames, int block, double ppq0, double tempo, double rate) {
+  std::vector<float> all;
+  std::vector<float> out(size_t(block), 0.5f);
+  double ppq = ppq0;
+  for (int done = 0; done < frames; done += block) {
+    c.render(out.data(), block, ppq, tempo, rate, true);
+    all.insert(all.end(), out.begin(), out.end());
+    ppq += block / rate * tempo / 60.0;
+  }
+  all.resize(size_t(frames));
+  return all;
+}
+
+TEST_CASE("Click (Task 15a fixes 10): a 50 ms full-scale pulse at every quarter note, from the exact frame of the beat") {
+  // Gate D T1: the scope's pulse-count sweeps (10 ms a point at 1 s/div) lost every other 1 ms click; a 50 ms click is
+  // five points wide there, and its rising edge (what the jitter captures time) still starts on the beat's frame.
+  const double rate = 48000, tempo = 120;   // 24000 frames per beat; the pulse 2400 frames
+  CHECK(kClickMs == 50.0);
   Click c;
   c.prepare(rate);
-  CHECK(c.pulseFrames() == 48);
-  std::vector<float> out(256, 0.5f);
-  // A block starting exactly on beat 0: the pulse from frame 0 (the clock fires at the first frame at or after the beat).
-  c.render(out.data(), 256, 0.0, tempo, rate, true);
-  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i < 48 ? 1.0f : 0.0f));
+  CHECK(c.pulseFrames() == 2400);
+  // A block starting exactly on beat 0: the pulse from frame 0 (the clock fires at the first frame at or after the beat),
+  // carried across ten 256-frame blocks.
+  std::vector<float> run = renderRun(c, 4096, 256, 0.0, tempo, rate);
+  for (int i = 0; i < 4096; ++i) CHECK(run[size_t(i)] == (i < 2400 ? 1.0f : 0.0f));
   // The beat inside a block: 1 - 100.25/24000 beats before beat 1 -> the first frame at or after it is frame 101.
-  const double ppq = 1.0 - 100.25 / 24000.0;
-  c.render(out.data(), 256, ppq, tempo, rate, true);
-  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i >= 101 && i < 149 ? 1.0f : 0.0f));
-  // A pulse that starts near the block's end continues into the next block.
-  const double late = 2.0 - 240.0 / 24000.0;   // beat 2 at frame 240: 16 frames here, 32 in the next block
-  c.render(out.data(), 256, late, tempo, rate, true);
+  Click b;
+  b.prepare(rate);
+  run = renderRun(b, 4096, 256, 1.0 - 100.25 / 24000.0, tempo, rate);
+  for (int i = 0; i < 4096; ++i) CHECK(run[size_t(i)] == (i >= 101 && i < 2501 ? 1.0f : 0.0f));
+  // A pulse that starts near the block's end: 16 frames there, the rest in the blocks after it.
+  Click l;
+  l.prepare(rate);
+  std::vector<float> out(256);
+  l.render(out.data(), 256, 2.0 - 240.0 / 24000.0, tempo, rate, true);
   int high = 0;
   for (int i = 0; i < 256; ++i) high += out[size_t(i)] == 1.0f ? 1 : 0;
   CHECK(high == 16);
   CHECK(out[240] == 1.0f);
-  c.render(out.data(), 256, late + 256.0 / 24000.0, tempo, rate, true);
-  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i < 32 ? 1.0f : 0.0f));
+  l.render(out.data(), 256, 2.0 + 16.0 / 24000.0, tempo, rate, true);
+  for (float v : out) CHECK(v == 1.0f);
   // Stopped: zeros, and a pulse in flight is cut.
-  c.render(out.data(), 256, 0.0, tempo, rate, false);
+  l.render(out.data(), 256, 0.0, tempo, rate, false);
   for (float v : out) CHECK(v == 0.0f);
-  // At 44.1 kHz the pulse is 44 frames.
+  l.render(out.data(), 256, 3.0 - 300.0 / 24000.0, tempo, rate, true);   // no beat here: nothing owed from before
+  for (float v : out) CHECK(v == 0.0f);
+  // At 44.1 kHz the pulse is 2205 frames.
   Click d;
   d.prepare(44100);
-  CHECK(d.pulseFrames() == 44);
+  CHECK(d.pulseFrames() == 2205);
+}
+
+TEST_CASE("Click (Task 15a fixes 10): at a tempo whose beat is under two pulses the pulse is half a beat") {
+  const double rate = 48000, tempo = 1500;   // 1920 frames per beat: the pulse 960 frames, every beat its own rise
+  Click c;
+  c.prepare(rate);
+  const std::vector<float> run = renderRun(c, 6000, 64, 0.0, tempo, rate);
+  for (int i = 0; i < 6000; ++i) CHECK(run[size_t(i)] == (i % 1920 < 960 ? 1.0f : 0.0f));
 }
 
 TEST_CASE("Click (Task 15a): over a run of blocks every beat gets exactly one pulse, as the clock generator places it") {

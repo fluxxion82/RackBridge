@@ -12,7 +12,7 @@
 //
 // M7 Task 15a, --hardware: the host is Live. It plays on the studio's Live device (config.json's liveDevice: by UID, else
 // the name rule with exactly one match; an empty record means module es8's device), never on the v2 deviceName, at that
-// device's own rate and buffer; RackBridge's engine runs on its own device at its own. Its IOProc writes zeros plus a 1 ms
+// device's own rate and buffer; RackBridge's engine runs on its own device at its own. Its IOProc writes zeros plus a 50 ms
 // full-scale pulse at every quarter note of its transport on channel --click-out of Live's device (default
 // liveDevice.channel; 0: no click), from the exact frame of the beat inside the block (hil_case.h Click). For Gate D's
 // runs, --engine-buffer and --live-buffer set this process's IO buffer size on the engine's and Live's device and

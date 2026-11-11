@@ -440,7 +440,7 @@ std::vector<std::string> SettingsRestore::restoreAll() {
 }
 
 void Click::prepare(double rate) noexcept {
-  pulse_ = std::max(1, int(std::llround(rate / 1000.0)));
+  pulse_ = std::max(1, int(std::llround(rate * kClickMs / 1000.0)));
   remaining_ = 0;
   haveBeat_ = false;
 }
@@ -455,6 +455,8 @@ void Click::render(float* out, int frames, double ppq, double tempo, double rate
   if (haveBeat_ && ppq < lastPpq_) haveBeat_ = false;   // the transport moved back: beats count afresh
   lastPpq_ = ppq;
   const double framesPerBeat = rate * 60.0 / tempo;
+  const int pulse = std::max(1, std::min(pulse_, int(framesPerBeat / 2.0)));   // every beat its own rise
+  remaining_ = std::min(remaining_, pulse);
   const int high = std::min(remaining_, frames);   // the pulse in flight from the previous block
   for (int i = 0; i < high; ++i) out[i] = 1.0f;
   remaining_ -= high;
@@ -467,9 +469,9 @@ void Click::render(float* out, int frames, double ppq, double tempo, double rate
     const double at = std::ceil((n - 1e-9 - ppq) * framesPerBeat);
     if (!(at < double(frames))) break;
     const int start = std::max(0, int(at));
-    const int end = std::min(frames, start + pulse_);
+    const int end = std::min(frames, start + pulse);
     for (int i = start; i < end; ++i) out[i] = 1.0f;
-    remaining_ = start + pulse_ - end;
+    remaining_ = start + pulse - end;
     lastBeat_ = n;
     haveBeat_ = true;
   }

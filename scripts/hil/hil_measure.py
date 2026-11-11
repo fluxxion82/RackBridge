@@ -855,7 +855,11 @@ def evaluate(check, data, ctx=None):
 import json as _json
 from dataclasses import dataclass as _dataclass
 
-CLICK_LEVEL = 0.5            # V: the click's threshold on CH1 (a line-level pulse or Live's impulse through the Clarett)
+CLICK_LEVEL = 0.3            # V: the click's threshold on CH1 (Task 15a fixes 10: the click reaches CH1 at about 0.6 V
+                             # through the Clarett's monitor knob at normal volume, Gate D T1; 0.5 V left 0.6 V as the
+                             # Schmitt trigger's upper level)
+HOST_CLICK_S = 0.050         # rb_hil's click (hil_case.h kClickMs): at least two sweep points at every tempo the sweep
+                             # timebases cover (Gate D T1: 1 ms clicks were lost between the 10 ms points)
 CLICK_HYSTERESIS = 0.2
 CLICK_SCOPE = (1.0, -3.0)    # CH1 V/div and offset: -1 .. +7 V on screen
 EDGE_SCOPE = (1.0, -2.5)     # CH2: the clock's 0 / 5 V gate
@@ -875,7 +879,8 @@ REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisso
 # MAX_EDGE_OFFSET_S of its click), every click-to-click and edge-to-edge interval within PULSE_INTERVAL_TOLERANCE of a
 # beat. The sweeps cover at least PULSE_COVERAGE of the judged span; less, or none, is incomplete evidence. A sweep's
 # resolution is its point spacing (1200 points: 10 ms at 1 s/div): two pulses closer than about two points merge there;
-# the jitter captures (microseconds) catch those on the beats they sample.
+# the jitter captures (microseconds) catch those on the beats they sample. Peak detect does not save a narrower pulse:
+# Gate D T1's sweeps held every 5 ms clock gate but only every other 1 ms click, so the click is HOST_CLICK_S wide.
 PULSE_SWEEP_BEATS = 16
 PULSE_INTERVAL_TOLERANCE = 0.1   # of a beat (a missing pulse doubles an interval, a doubled one halves it)
 PULSE_COVERAGE = 0.10
@@ -1281,7 +1286,14 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     tol = PULSE_INTERVAL_TOLERANCE * beat
     if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol
             or any(abs((b - a) - beat) > tol for a, b in zip(clicks, clicks[1:]))):
-        return [], ["its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)]
+        why = "its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)
+        steps = [(b - a) / beat for a, b in zip(clicks, clicks[1:])]
+        if steps and all(abs(x - round(x)) * beat <= tol for x in steps) and max(steps) > 1.5:
+            # Gate D T1: whole beats missing at a steady phase is the record losing a click narrower than its points.
+            why += ("; whole beats are missing, so the sweep lost clicks between its points (%.0f ms apart): the click "
+                    "must stay above its level for two points (rb_hil's is %.0f ms; Live's: a pulse clip that long)"
+                    % (1000 * sweep["dtS"], 1000 * HOST_CLICK_S))
+        return [], [why]
     exp, u = expected_ms / 1000.0, half_ms / 1000.0
     fails, used, unpaired = [], set(), []
     for k, c in enumerate(clicks):

@@ -883,16 +883,19 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
 // (never the trim's offset), the reader rejoins (but for a stall: it keeps its place and plays the frame after the last
 // one it played once the stream delivers again) and a reason bit is returned; else the samples go through the port's trim as for
 // host audio (`facts` accumulates). `lastOut` is the last value this instance emitted (0 after a refusal): a torn
-// selection read falls back to it (tornBlock). `scratch` holds kMaxReadBlock doubles (the instance's). No lock, no
-// allocation, no HAL call.
+// selection read falls back to it (tornBlock). `scratch` holds kMaxReadBlock doubles (the instance's). A refused
+// block's frames are metered at 0 V in `facts` (gate F #8). No lock, no allocation, no HAL call.
 inline constexpr uint32_t kDirectOffline = 1, kDirectNotRunning = 2, kDirectRate = 4, kDirectTorn = 8, kDirectNoChannel = 16,
                           kDirectReopened = 32, kDirectBlockTooLarge = 64, kDirectPriming = 128, kDirectStalled = 256;
 
-inline void zeroOutputs(double* const* outs, int nOuts, int frames, double& lastOut) noexcept
+// Literal 0.0 on every output, metered (gate F #8): the block's facts count its frames at 0 V, so the editor's volts
+// (sum / frames) and peak follow what was emitted, never a reading from before the refusal.
+inline void zeroOutputs(double* const* outs, int nOuts, int frames, double& lastOut, BlockFacts& facts) noexcept
 {
   for (int c = 0; c < nOuts; ++c)
     std::fill(outs[c], outs[c] + std::max(frames, 0), 0.0);
   lastOut = 0.0;
+  facts.frames += uint32_t(std::max(frames, 0));
 }
 
 template <class Ring>
@@ -934,7 +937,7 @@ inline uint32_t directBlock(bridge::CaptureReader& reader, const Ring* ring, int
   {
     if (refused != kDirectStalled)
       reader.rejoin();
-    zeroOutputs(outs, nOuts, frames, lastOut);
+    zeroOutputs(outs, nOuts, frames, lastOut, facts);
     return refused;
   }
   if (frames <= 0)
@@ -946,18 +949,25 @@ inline uint32_t directBlock(bridge::CaptureReader& reader, const Ring* ring, int
 
 // A block whose selection snapshot could not be read (a torn seqlock read) while the last good one was direct: the
 // last value this instance emitted (0 after a refusal), or literal 0 when the block is offline (and the reader rejoins,
-// as after any offline block). Touches no ring, no scratch.
+// as after any offline block). Touches no ring, no scratch. `facts` meters what was emitted (gate F #8): the held
+// value in volts (out x 10) for every frame.
 inline uint32_t tornBlock(bridge::CaptureReader& reader, bool offline, double* const* outs, int nOuts, int frames,
-                          double& lastOut) noexcept
+                          double& lastOut, BlockFacts& facts) noexcept
 {
   if (offline)
   {
     reader.rejoin();
-    zeroOutputs(outs, nOuts, frames, lastOut);
+    zeroOutputs(outs, nOuts, frames, lastOut, facts);
     return kDirectOffline | kDirectTorn;
   }
   for (int c = 0; c < nOuts; ++c)
     std::fill(outs[c], outs[c] + std::max(frames, 0), lastOut);
+  const uint32_t n = uint32_t(std::max(frames, 0));
+  const double volts = lastOut * 10.0;
+  facts.frames += n;
+  facts.sumVolts += volts * double(n);
+  if (n > 0 && std::fabs(volts) > facts.peakVolts)
+    facts.peakVolts = std::fabs(volts);
   return kDirectTorn;
 }
 

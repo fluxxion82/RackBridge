@@ -826,7 +826,9 @@ TEST_CASE("M7: direct capture: a refused direct block is literal 0 V, never the 
   CHECK(block(&ring, 6, 48000.0, 64, false) == kDirectNoChannel);
   CHECK(allZero());
   CHECK(last == 0.0);
-  CHECK(f.frames == 0);
+  CHECK(f.frames == 64);   // gate F #8: a refused block's facts say 0 V (the meter never keeps a stale reading)
+  CHECK(f.sumVolts == 0.0);
+  CHECK(f.peakVolts == 0.0);
   CHECK(block(&ring, 1, 48000.0, 64, true) == kDirectOffline);
   CHECK(allZero());
   CHECK(block(&ring, 1, 96000.0, 64, false) == kDirectRate);
@@ -840,6 +842,9 @@ TEST_CASE("M7: direct capture: a refused direct block is literal 0 V, never the 
   feed(64);
   CHECK(block(&ring, 1, 48000.0, 64, false) == kDirectPriming);
   CHECK(allZero());
+  CHECK(f.frames == 6 * 64);   // every refused block metered as 0 V
+  CHECK(f.sumVolts == 0.0);
+  f = BlockFacts{};
   // Running, channel 2 of 4: (10 x 0.25 + 0.5) / 10 = 0.3 on both outputs.
   feed(1024);
   CHECK(block(&ring, 1, 48000.0, 64, false) == 0);
@@ -883,7 +888,8 @@ TEST_CASE("M7: direct capture: a first read the writer laps holds nothing: liter
   CHECK(reader.counters.laps.load() == 1);
   CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));   // not (10 x 0 + 0.5) / 10
   CHECK(last == 0.0);
-  CHECK(f.frames == 0);
+  CHECK(f.frames == 64);   // 0 V metered (gate F #8), never the offset
+  CHECK(f.sumVolts == 0.0);
   ring.end(1024);
 }
 
@@ -905,10 +911,10 @@ TEST_CASE("M7: direct capture: a torn selection read replays what was last emitt
   double last = 0.0;
   REQUIRE(directBlock(reader, &ring, 0, 10.0, 0.5, 48000.0, 64, false, scratch.data(), outs, 1, 64, f, last) == 0);
   CHECK(last == doctest::Approx(0.3));
-  CHECK(tornBlock(reader, false, outs, 1, 64, last) == kDirectTorn);   // the voltage it was playing, held
+  CHECK(tornBlock(reader, false, outs, 1, 64, last, f) == kDirectTorn);   // the voltage it was playing, held
   CHECK(l[10] == doctest::Approx(0.3));
   const uint32_t joins = reader.counters.joins.load();
-  CHECK(tornBlock(reader, true, outs, 1, 64, last) == (kDirectTorn | kDirectOffline));   // a bounce: literal 0
+  CHECK(tornBlock(reader, true, outs, 1, 64, last, f) == (kDirectTorn | kDirectOffline));   // a bounce: literal 0
   CHECK(l[10] == 0.0);
   CHECK(last == 0.0);
   // The next real-time block rejoins at the target (not the pre-bounce position).
@@ -919,8 +925,61 @@ TEST_CASE("M7: direct capture: a torn selection read replays what was last emitt
   REQUIRE(directBlock(reader, &ring, 0, 10.0, 0.5, 48000.0, 64, false, scratch.data(), outs, 1, 64, f, last) == 0);
   ring.setLost();
   CHECK(directBlock(reader, &ring, 0, 10.0, 0.5, 48000.0, 64, false, scratch.data(), outs, 1, 64, f, last) == kDirectNotRunning);
-  CHECK(tornBlock(reader, false, outs, 1, 64, last) == kDirectTorn);
+  CHECK(tornBlock(reader, false, outs, 1, 64, last, f) == kDirectTorn);
   CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
+}
+
+TEST_CASE("M7: every zero-output block publishes meter facts; a torn read meters what it holds (gate F #8)")
+{
+  // Codex's sequence: 5 V plays, then the capture is refused (lost device, revoked permission, the stall bound): the
+  // block's facts must say 0 V, so the editor's volts (sum / frames) never stays at 5 V under a "0 V" reason line.
+  using rackbridge::bridge::CaptureReader;
+  using rackbridge::bridge::CaptureRing;
+  CaptureRing ring;
+  ring.open(4, 48000.0, 128);
+  const uint64_t f0 = ring.begin(2048);
+  for (uint32_t i = 0; i < 2048; ++i)
+    for (uint32_t c = 0; c < 4; ++c) ring.put(f0 + i, c, 0.5f);
+  ring.end(2048);
+  CaptureReader reader;
+  std::vector<double> scratch(rackbridge::bridge::kMaxReadBlock);
+  std::array<double, 64> l{};
+  double* outs[1] = {l.data()};
+  double last = 0.0;
+  BlockFacts f;
+  REQUIRE(directBlock(reader, &ring, 0, 10.0, 0.0, 48000.0, 64, false, scratch.data(), outs, 1, 64, f, last) == 0);
+  CHECK(f.sumVolts / f.frames == doctest::Approx(5.0));
+  // A torn selection read holds the last value: metered as that value.
+  f = BlockFacts{};
+  CHECK(tornBlock(reader, false, outs, 1, 64, last, f) == kDirectTorn);
+  CHECK(f.frames == 64);
+  CHECK(f.sumVolts / f.frames == doctest::Approx(5.0));
+  CHECK(f.peakVolts == doctest::Approx(5.0));
+  // Lost: refused, literal 0 V, metered 0 V.
+  ring.setLost();
+  f = BlockFacts{};
+  CHECK(directBlock(reader, &ring, 0, 10.0, 0.0, 48000.0, 64, false, scratch.data(), outs, 1, 64, f, last) == kDirectNotRunning);
+  CHECK(f.frames == 64);
+  CHECK(f.sumVolts == 0.0);
+  CHECK(f.peakVolts == 0.0);
+  // A torn read after the refusal holds 0 (what was last emitted), metered 0; offline likewise.
+  f = BlockFacts{};
+  tornBlock(reader, false, outs, 1, 64, last, f);
+  CHECK(f.frames == 64);
+  CHECK(f.sumVolts == 0.0);
+  f = BlockFacts{};
+  tornBlock(reader, true, outs, 1, 64, last, f);
+  CHECK(f.frames == 64);
+  CHECK(f.sumVolts == 0.0);
+  // A refused source (source 2: unresolved, not mapped, AC-coupled): zeroOutputs meters 0 V too.
+  f = BlockFacts{};
+  last = 0.3;
+  l.fill(9.0);
+  zeroOutputs(outs, 1, 64, last, f);
+  CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
+  CHECK(last == 0.0);
+  CHECK(f.frames == 64);
+  CHECK(f.sumVolts == 0.0);
 }
 
 TEST_CASE("M7: direct capture: the held reference through direct, host and back, while another instance keeps the device")
@@ -1154,7 +1213,9 @@ TEST_CASE("M7: direct capture: while Live's microphone access is being asked for
     CHECK(std::all_of(l.begin(), l.end(), [](double v) { return v == 0.0; }));
   }
   CHECK(last == 0.0);
-  CHECK(f.frames == 0);
+  CHECK(f.frames == 50 * 128);   // metered as 0 V (gate F #8)
+  CHECK(f.sumVolts == 0.0);
+  CHECK(f.peakVolts == 0.0);
   const rackbridge::bridge::CaptureDeviceStatus st = hub.status("ES8-UID");
   CHECK(directReasonText(directReason(c, st.state, st.channels, st.rate, 48000.0, 128, false), c, st.error, 0, 0, 0) ==
         "0 V: asking for microphone access for Live (answer macOS's prompt)");

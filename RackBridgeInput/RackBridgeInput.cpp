@@ -260,7 +260,7 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   BlockFacts f;
   uint32_t direct = 0;
   if (p.source == 1 && !fresh)
-    direct = rackbridge::input::tornBlock(mReader, GetRenderingOffline(), outputs, nOut, nFrames, mLastOut);
+    direct = rackbridge::input::tornBlock(mReader, GetRenderingOffline(), outputs, nOut, nFrames, mLastOut, f);
   else if (p.source == 1)
     direct = rackbridge::input::directBlock(mReader, p.ring, p.captureChannel, double(p.gain), double(p.offset), GetSampleRate(),
                                             GetBlockSize(), GetRenderingOffline(), mDirectScratch.data(), outputs, nOut, nFrames, f,
@@ -268,7 +268,7 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   else if (p.source == 2)
   {
     mReader.rejoin();
-    rackbridge::input::zeroOutputs(outputs, nOut, nFrames, mLastOut);
+    rackbridge::input::zeroOutputs(outputs, nOut, nFrames, mLastOut, f);
   }
   else
   {

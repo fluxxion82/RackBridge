@@ -17,7 +17,9 @@
 //    offline stretch) or whose offset differs unlocks until the next good window re-locks. A record of another
 //    generation, rate or buffer size, or one going backwards (a rewind), unlocks and starts over from it. A record
 //    whose start is more than kStaleCycles cycles plus kStaleAllowanceNanos older than the block unlocks (the publisher
-//    stopped). While
+//    stopped). Task 15c: while already unlocked, a block stale against the record that closes a window does not confirm
+//    it (the record is adopted; one long stall is one loss, never a relock that holds no block and a second loss);
+//    while locked the window is confirmed first, so a Dropout or Mismatch is reported as such. While
 //    unlocked the caller suspends the instance (design §8.3, "loss and recovery").
 //  - liveSampleToHost / hostToDeviceSample: the two conversions through host time (exact for one clock; drift
 //    between the two devices never accumulates because each block maps through the newest cycles of both).
@@ -109,7 +111,9 @@ private:
   void unlock(Unlock why) noexcept RB_NONBLOCKING;
   void confirm(const LiveCycle& next) noexcept RB_NONBLOCKING;   // the window [prev_.startNanos, next.startNanos)
   void countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING;   // Task 15a: a good window's blocks per cycle
-  bool stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
+  bool stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING;   // against prev_
+  // Task 15c: `hostNanos` past record c's stale limit (kStaleCycles of its cycles plus kStaleAllowanceNanos after its start).
+  static bool staleAgainst(const LiveCycle& c, uint64_t hostNanos) noexcept RB_NONBLOCKING;
 
   std::array<Block, kHistory> hist_{};
   int head_{0};                    // index of the oldest block

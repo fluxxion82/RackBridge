@@ -1,6 +1,7 @@
 // M7 phase D (design §8.3): FrameLock, liveSampleToHost, hostToDeviceSample.
 #include "doctest/doctest.h"
 #include "rackbridge/live_timeline.h"
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -496,4 +497,100 @@ TEST_CASE("frame lock (Task 15a): an unjudged (overflowed) window changes nothin
   CHECK(r.lock.maxBlocksPerCycle() == 2);
   r.lock.reset();   // cumulative like locks()
   CHECK(r.lock.maxBlocksPerCycle() == 2);
+}
+
+// ---- Task 15c (S12-A, Step 12s's 10:57:00; review fix, Codex round 1 on v9.14): one long stall is one loss ----
+
+namespace {
+
+// Live 64 frames at 48 kHz, the tap publishing after Live's blocks (Step 12s's order): the stale limit is
+// 4 x 1.333 ms + 2.5 ms = 7.833 ms after the newest record's start. Each block's losses are tallied by the reason the
+// lock reports when its count moves (the bridge's TimelineRecord tallies the same way).
+struct StallRun {
+  Run r;
+  std::array<uint32_t, 7> by{};
+  FrameLock::Result block(uint64_t h, const LiveCycle* read) {
+    const uint32_t before = r.lock.losses();
+    const FrameLock::Result res = r.lock.onBlock(h, 64, read);
+    if (r.lock.losses() != before) by[size_t(r.lock.lastUnlock())] += r.lock.losses() - before;
+    return res;
+  }
+  uint32_t sum() const { uint32_t s = 0; for (uint32_t v : by) s += v; return s; }
+  StallRun() {
+    r.live.B = 64;
+    for (int64_t k = 0; k < 10; ++k) r.cycle(k, {64}, false);   // locked; record 9 published after cycle 9's block
+  }
+};
+
+}  // namespace
+
+TEST_CASE("frame lock (Task 15c, S12-A): a stall inside one Live cycle is one loss, not a loss, a relock and a loss") {
+  StallRun s;
+  REQUIRE(s.r.lock.locked());
+  const uint32_t locks0 = s.r.lock.locks(), losses0 = s.r.lock.losses();
+  const LiveSim& L = s.r.live;
+  const int64_t K = 10;
+  // Block K, 7.0 ms into cycle K: it confirms [8, 9), then is stale against record K-1 (8.33 ms after its start): loss 1.
+  CHECK_FALSE(s.block(L.start(K) + 7'000'000, &s.r.published).locked);
+  CHECK(s.r.lock.losses() == losses0 + 1);
+  CHECK(s.r.lock.lastUnlock() == FrameLock::Unlock::Stale);
+  // The tap publishes K late, on the same thread; block K+1 reads it 8.5 ms after K's start: already unlocked and stale
+  // against K, so the window [K-1, K) is not confirmed (no relock that holds no block) and nothing more is lost.
+  s.r.published = L.cycle(K);
+  CHECK_FALSE(s.block(L.start(K) + 8'500'000, &s.r.published).locked);
+  CHECK(s.r.lock.losses() == losses0 + 1);
+  CHECK(s.r.lock.locks() == locks0);
+  // The break: Live's device skipped nine cycles' worth of samples. Cycle K+9's block still reads record K (stale, already
+  // unlocked); record K+9 then closes [K, K+9) with two blocks against 576 samples: a dropout while unlocked, no loss.
+  CHECK_FALSE(s.block(L.start(K + 9) + 200'000, &s.r.published).locked);
+  s.r.published = L.cycle(K + 9);
+  CHECK_FALSE(s.block(L.start(K + 10) + 200'000, &s.r.published).locked);
+  CHECK(s.r.lock.losses() == losses0 + 1);
+  CHECK(s.r.lock.lastUnlock() == FrameLock::Unlock::Stale);   // the first reason of the episode stands until the relock
+  // The next cycle relocks.
+  s.r.published = L.cycle(K + 10);
+  const FrameLock::Result res = s.block(L.start(K + 11) + 200'000, &s.r.published);
+  REQUIRE(res.locked);
+  CHECK(res.liveSample == L.s0 + (K + 11) * 64);
+  CHECK(s.r.lock.locks() == locks0 + 1);     // were +2
+  CHECK(s.r.lock.losses() == losses0 + 1);   // were +2
+  CHECK(s.by[size_t(FrameLock::Unlock::Stale)] == 1);
+  CHECK(s.r.lock.losses() == s.sum());       // losses = the sum of the reasons
+}
+
+TEST_CASE("frame lock (Task 15c, S12-A): a block just inside the new record's stale limit relocks on [K-1, K) as before") {
+  StallRun s;
+  REQUIRE(s.r.lock.locked());
+  const uint32_t locks0 = s.r.lock.locks(), losses0 = s.r.lock.losses();
+  const LiveSim& L = s.r.live;
+  const int64_t K = 10;
+  CHECK_FALSE(s.block(L.start(K) + 7'000'000, &s.r.published).locked);   // stale against K-1: loss 1
+  s.r.published = L.cycle(K);
+  // 7.8 ms after K's start is inside 7.833 ms: the window [K-1, K) is confirmed and the lock taken again at once.
+  const FrameLock::Result res = s.block(L.start(K) + 7'800'000, &s.r.published);
+  REQUIRE(res.locked);
+  CHECK(res.liveSample == L.s0 + (K + 1) * 64);
+  CHECK(s.r.lock.locks() == locks0 + 1);
+  CHECK(s.r.lock.losses() == losses0 + 1);
+  CHECK(s.r.lock.losses() == s.sum());
+}
+
+TEST_CASE("frame lock (Task 15c, Codex round 1 on v9.14): while locked, a mismatch read late stays a mismatch") {
+  // The history-overflow case's 384-frame offset mismatch at 4096-frame cycles (stale limit 4 x 85.33 + 2.5 = 343.8 ms),
+  // its closing record read 344 ms after its start: confirmation runs first while locked, so the loss is the Mismatch it
+  // finds (Gate D always fails it), never a Stale (which a corroborated break may excuse); the stale check that follows
+  // finds the lock already lost and counts nothing.
+  Run r;
+  r.live.B = 4096;
+  for (int64_t k = 0; k < 3; ++k) r.cycle(k, {4096}, true);
+  REQUIRE(r.lock.locked());
+  std::vector<int> tiny(70, 4096 / 64);
+  r.cycle(3, tiny, true);
+  r.cycle(4, {4096}, true);   // window 3 lost blocks to the full history: no verdict, still locked
+  REQUIRE(r.lock.locked());
+  const uint32_t losses0 = r.lock.losses();
+  r.published = r.live.cycle(5);
+  CHECK_FALSE(r.lock.onBlock(r.live.start(5) + 344'000'000, 4096, &r.published).locked);
+  CHECK(r.lock.lastUnlock() == FrameLock::Unlock::Mismatch);
+  CHECK(r.lock.losses() == losses0 + 1);
 }

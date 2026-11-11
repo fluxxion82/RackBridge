@@ -69,10 +69,12 @@ void FrameLock::unlock(Unlock why) noexcept RB_NONBLOCKING {
   locked_ = false;
 }
 
-bool FrameLock::stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING {
-  const double cycle = double(prev_.frames) * nanosPerFrame(prev_.rate, prev_.rateScalar);
-  return hostNanos > prev_.startNanos && double(hostNanos - prev_.startNanos) > double(kStaleCycles) * cycle + double(kStaleAllowanceNanos);
+bool FrameLock::staleAgainst(const LiveCycle& c, uint64_t hostNanos) noexcept RB_NONBLOCKING {
+  const double cycle = double(c.frames) * nanosPerFrame(c.rate, c.rateScalar);
+  return hostNanos > c.startNanos && double(hostNanos - c.startNanos) > double(kStaleCycles) * cycle + double(kStaleAllowanceNanos);
 }
+
+bool FrameLock::stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING { return staleAgainst(prev_, hostNanos); }
 
 void FrameLock::confirm(const LiveCycle& next) noexcept RB_NONBLOCKING {
   // A full history dropped a block of this window: it cannot be judged (nothing changes; the next window decides).
@@ -150,6 +152,11 @@ FrameLock::Result FrameLock::onBlock(uint64_t hostNanos, int frames, const LiveC
     } else if (c.startNanos != prev_.startNanos || c.outputSample != prev_.outputSample) {
       if (c.startNanos < prev_.startNanos || c.outputSample <= prev_.outputSample) {
         unlock(Unlock::Rewind);
+      } else if (!locked_ && staleAgainst(c, hostNanos)) {
+        // Task 15c (S12-A; Codex round 1 on v9.14): only while already unlocked, a block stale against the record that
+        // closes the window does not confirm it: the record is adopted and the stale check below leaves the lock lost
+        // (no relock that holds no block, no second loss for one stall). While locked, confirm() runs first as before,
+        // so its diagnostics stand (a Dropout, a Mismatch), and the stale check applies only if the lock survived.
       } else {
         confirm(c);
       }

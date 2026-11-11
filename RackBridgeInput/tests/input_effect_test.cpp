@@ -1068,6 +1068,62 @@ TEST_CASE("M7: direct capture: the drift controller keeps the fill bounded at +-
   }
 }
 
+TEST_CASE("M7: direct capture: the ring holds the 4096/4096 worst case: the writer never reaches frames a reader copies")
+{
+  // 19a-R4: at H = D = 4096 the fill at a block start reaches target + band + D (+ jitter), and a copy coinciding with
+  // the proc's next cycle reads as a lap unless fill + D fits the ring. The structural rule, then ten minutes at +-200
+  // ppm with a quarter-buffer of delivery jitter.
+  const auto worst = driftParams(4096, 4096);
+  CHECK(2 * (worst.target + worst.band + rackbridge::bridge::kMaxCaptureCycle) <= rackbridge::bridge::kCaptureFrames);
+  for (const double ppm : {200.0, -200.0}) {
+    CAPTURE(ppm);
+    CaptureRing ring;
+    ring.open(4, 48000.0, 4096);
+    DriftDevice dev{ring, 4096, ppm, 1024};
+    CaptureReader reader;
+    DriftRun run;
+    playDrift(dev, reader, 4096, 10 * 60 * 48000 / 4096, run);
+    CHECK(run.jumps == 0);
+    CHECK(reader.counters.underruns.load() == 0);
+    CHECK(reader.counters.overruns.load() == 0);
+    CHECK(reader.counters.laps.load() == 0);
+    CHECK(reader.counters.joins.load() == 1);
+    CHECK(run.maxFill + 4096.0 <= double(ring.frames()));   // the proc's next cycle never overwrites a frame being read
+    MESSAGE("4096/4096 at " << ppm << " ppm: fill " << run.minFill << ".." << run.maxFill << " of " << ring.frames());
+  }
+}
+
+TEST_CASE("M7: direct capture: delivery jitter up to a device buffer makes no back-and-forth corrections")
+{
+  // 19a-R5: the fill a reader samples moves in steps of one device buffer and the delivery jitter spreads it further;
+  // smoothed over 8M frames that spread reached the band and the controller corrected both ways (+50 ppm at 256/256
+  // with 64 frames of jitter: 8200 skips and 5160 repeats for a drift of 2880). Smoothed over 64M frames, corrections
+  // go the drift's way only, apart from the join's settling.
+  struct Case { double ppm; uint32_t block, buffer, jitter; };
+  for (const Case c : {Case{50, 256, 256, 64}, Case{-50, 256, 256, 64}, Case{200, 32, 32, 24}, Case{-200, 64, 64, 32},
+                       Case{200, 32, 32, 8}, Case{200, 512, 512, 512}}) {
+    CAPTURE(c.ppm);
+    CAPTURE(c.block);
+    CAPTURE(c.jitter);
+    CaptureRing ring;
+    ring.open(4, 48000.0, c.buffer);
+    DriftDevice dev{ring, c.buffer, c.ppm, c.jitter};
+    CaptureReader reader;
+    DriftRun run;
+    playDrift(dev, reader, c.block, 5 * 60 * 48000 / c.block, run);   // five minutes
+    const auto p = driftParams(c.block, c.buffer);
+    CHECK(run.jumps == 0);
+    CHECK(reader.counters.underruns.load() == 0);
+    CHECK(reader.counters.overruns.load() == 0);
+    const uint32_t wrongWay = c.ppm > 0 ? reader.counters.repeats.load() : reader.counters.skips.load();
+    CHECK(wrongWay <= c.buffer / 2 + p.band);
+    const double drift = std::fabs(c.ppm * 1e-6 * double(run.frames));
+    CHECK(double(reader.counters.skips.load() + reader.counters.repeats.load()) <= drift + c.buffer + 2.0 * p.band + c.jitter);
+    MESSAGE("ppm " << c.ppm << " H " << c.block << " D " << c.buffer << " jitter " << c.jitter << ": skips "
+                   << reader.counters.skips.load() << " repeats " << reader.counters.repeats.load() << " (drift " << drift << ")");
+  }
+}
+
 TEST_CASE("M7: direct capture: at most one correction per block; past that the reader resyncs, counted")
 {
   // 3000 ppm at 2048-frame blocks needs six corrections per block: the controller makes one, the fill climbs past

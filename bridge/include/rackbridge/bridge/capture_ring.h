@@ -28,9 +28,9 @@
 namespace rackbridge::bridge {
 
 inline constexpr uint32_t kCaptureChannels = 32;               // device input channels kept (the rest are not captured)
-inline constexpr uint32_t kCaptureFrames = 1u << 14;           // 16384 frames: 341 ms at 48 kHz, 170 ms at 96 kHz
-inline constexpr uint32_t kMaxCaptureCycle = kCaptureFrames / 4;   // 4096: a larger device buffer is refused (the hub)
-inline constexpr uint32_t kMaxReadBlock = kMaxCaptureCycle;    // a reader's block; the plug-in splits larger host blocks
+inline constexpr uint32_t kCaptureFrames = 1u << 15;           // 32768 frames (4 MiB a device): 683 ms at 48 kHz
+inline constexpr uint32_t kMaxCaptureCycle = 4096;             // a larger device buffer is refused (the hub)
+inline constexpr uint32_t kMaxReadBlock = kMaxCaptureCycle;    // a reader's block; the plug-in refuses larger host blocks
 
 enum class RingState : uint8_t { Closed, Running, Lost };
 
@@ -46,7 +46,8 @@ inline constexpr const char* kMicrophoneDenied =
 
 class CaptureRing {
 public:
-  // Main. `frames` is a power of two >= 4 * kMaxCaptureCycle in production (tests pass smaller rings).
+  // Main. `frames` is a power of two; production's kCaptureFrames holds the worst case (the static_assert below the
+  // drift parameters); tests pass smaller rings.
   explicit CaptureRing(uint32_t frames = kCaptureFrames)
   : frames_(frames), mask_(frames - 1), incarnation_(nextIncarnation()),
     data_(new std::atomic<float>[size_t(frames) * kCaptureChannels]()) {}
@@ -130,22 +131,31 @@ private:
 // The fill a reader sees at its block start moves in steps of one device buffer (a delivery lands just before or just
 // after it), so a block needs H + D frames above the band's lower edge, plus the delivery jitter (M/4 allowed): with
 // H = D, 2M would leave nothing. It corrects by one frame when its smoothed fill leaves target +- band, band = M/8.
-// The smoothing's time constant is 8M frames. A correction is one frame dropped at a block's end (a skip) or the
-// block's last frame played twice (a repeat), at most one per block: an edge moves by one sample, a high or low phase
-// shrinks or grows by one sample, so phases of at least 2 samples all survive; a 1-sample phase can be dropped by a skip.
+// The smoothing's time constant is 64M frames (19a-R5: over 8M the spread the D staircase and the delivery jitter leave
+// in the smoothed fill reached the band, so the controller corrected both ways, 4-17 times the drift; over 64M the
+// corrections go the drift's way. The lag it adds is ppm x 64M frames, 52 frames at 200 ppm and M = 4096, well inside
+// the band). A correction is one frame dropped at a block's end (a skip) or the block's last frame played twice (a
+// repeat), at most one per block: an edge moves by one sample, a high or low phase shrinks or grows by one sample, so
+// phases of at least 2 samples all survive; a 1-sample phase can be dropped by a skip.
 struct DriftParams {
   uint32_t target{0};
   uint32_t band{0};
   double alpha{1.0};   // the fill's smoothing per block
 };
-inline DriftParams driftParams(uint32_t hostBlock, uint32_t deviceBuffer) noexcept RB_NONBLOCKING {
+constexpr DriftParams driftParams(uint32_t hostBlock, uint32_t deviceBuffer) noexcept RB_NONBLOCKING {
   const uint32_t m = std::max(std::max(hostBlock, deviceBuffer), 16u);
   DriftParams p;
   p.target = std::max(2 * m, hostBlock + deviceBuffer + 3 * m / 8);
   p.band = std::max(m / 8, 4u);
-  p.alpha = std::min(1.0, double(std::max(hostBlock, 1u)) / double(8 * m));
+  p.alpha = std::min(1.0, double(std::max(hostBlock, 1u)) / double(64 * m));
   return p;
 }
+// 19a-R4: the fill at a block start reaches target + band + D (a delivery lands just after the reader's sample, then
+// the band's edge), and the proc's next cycle overwrites up to D frames ahead of the writer: the ring holds twice that
+// at the largest block and buffer (H = D = 4096: 2 x 14336 = 28672), so no copy is ever lapped by a normal cycle.
+static_assert(2 * (driftParams(kMaxReadBlock, kMaxCaptureCycle).target + driftParams(kMaxReadBlock, kMaxCaptureCycle).band +
+                   kMaxCaptureCycle) <= kCaptureFrames,
+              "the capture ring must hold twice the fill a reader can see plus one device cycle");
 
 // What a reader did, counted (render writes, main reads; relaxed).
 struct DriftCounters {

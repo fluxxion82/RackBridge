@@ -1642,3 +1642,57 @@ TEST_CASE("phase D fixes E (Codex fixD4 #1): a command stamped before a cut and 
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.5f);
 }
+
+TEST_CASE("phase D fixes F (Codex fixD5 #2): through the io core, a cut, Silence or suspension of B leaves A's port while their leases overlap") {
+  // A holds out 2 at 5 V (revision 3). B's grant making out 2 its gate drains first (B's slot comes first), A's shrink only
+  // in a later cycle: the leases overlap. B is cut (a cycle without timestamps with a DueHost command drained), silenced
+  // or suspended: out 2 keeps A's 5 V; after A's shrink drains out 2 is 0 (B's owed low).
+  for (int how = 0; how < 3; ++how) {
+    CAPTURE(how);
+    Rig r;
+    const uint32_t b = r.io->allocate();   // slot 0: drained first
+    const uint32_t a = r.io->allocate();
+    const auto grant = [&](uint32_t id, uint32_t rev, unsigned mask, unsigned gates) {
+      Command g = cmd(id, CommandType::SetGatePorts);
+      g.revision = rev;
+      g.ports = maskPorts(gates);
+      REQUIRE(r.io->controlRing(id).push(g));
+      Command l = cmd(id, CommandType::SetLease);
+      l.revision = rev;
+      l.ports = maskPorts(mask);
+      REQUIRE(r.io->controlRing(id).push(l));
+    };
+    grant(a, 3, 0b10, 0);
+    Command cv = setCv(a, 2, 0.5f);
+    cv.revision = 3;
+    REQUIRE(r.io->renderRing(a).push(cv));
+    grant(b, 1, 0b1000, 0b1000);           // B: out 4 to begin with
+    for (int k = 0; k < 40; ++k) r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    grant(b, 2, 0b1010, 0b1010);           // B takes out 2 as a gate: overlaps A's lease
+    r.run();
+    switch (how) {
+      case 0: {
+        Command g = cmd(b, CommandType::SetGate);
+        g.port = out(4);
+        g.value = 1.f;
+        g.revision = 2;
+        g.timeBase = TimeBase::DueHost;
+        g.hostNanos = r.nanos + 30'000'000;
+        REQUIRE(r.io->renderRing(b).push(g));
+        r.run(false);
+        CHECK(r.io->cuts(b) == 1);
+        break;
+      }
+      case 1: REQUIRE(r.io->renderRing(b).push(cmd(b, CommandType::Silence))); r.run(); break;
+      case 2: r.io->setSuspended(b, true); r.run(); break;
+    }
+    CHECK(r.at(1, kFrames - 1) == 0.5f);   // A's level untouched
+    r.run();
+    CHECK(r.at(1, kFrames - 1) == 0.5f);
+    grant(a, 4, 0, 0);                     // A's shrink drains
+    r.run();
+    CHECK(r.at(1, kFrames - 1) == 0.f);
+    if (how == 2) r.io->setSuspended(b, false);
+  }
+}

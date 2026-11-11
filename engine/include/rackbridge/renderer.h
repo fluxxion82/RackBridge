@@ -167,6 +167,8 @@ public:
   // Phase D fixes D: a command converted from a DueHost host time is pending for instance `id` (IoCore: such commands are
   // cut when the device's line restarts under them).
   bool hasPendingDueHost(uint32_t id) const noexcept RB_NONBLOCKING;
+  // Phase D fixes F, tests and diagnostics: the instance that last set output ordinal o's level (0: none).
+  uint32_t levelOwnerOf(int o) const noexcept RB_NONBLOCKING { return o >= 0 && o < kMaxPorts ? levelOwner_[size_t(o)] : 0; }
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
   // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
@@ -306,7 +308,15 @@ private:
   // the earlier holder shrinks, and both are fenced on the overlap meanwhile.
   // Phase D fixes E: gates = the grant's ports whose current role is a gate (SetGatePorts of the grant's revision; none
   // when it sent none): what every discard cleanup lowers (silenceInstance). nextGates: a SetGatePorts awaiting its SetLease.
-  struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; PortSet gates{}; PortSet nextGates{}; uint32_t nextGatesRevision{0}; };
+  // Phase D fixes F: owedLows = gate ports of grant `revision` whose cleanup low an overlapping earlier holder's lease
+  // fenced; applied (lowerGate) as soon as that holder's shrink opens the fence, dropped with a newer grant.
+  struct Lease { uint32_t id{0}; uint32_t revision{0}; PortSet mask{}; PortSet gates{}; PortSet nextGates{}; uint32_t nextGatesRevision{0};
+                 PortSet owedLows{}; };
+  // Phase D fixes F: the cleanup's one way to lower a gate: the ordinary SetGate(low) of the instance's current grant
+  // revision through apply() (the lease fence, the owner, the level's revision, the pending rise), never a direct write;
+  // fenced by another instance's overlapping lease, it is owed (Lease::owedLows) until that holder's shrink drains.
+  void lowerGate(uint32_t id, int o) noexcept RB_NONBLOCKING;
+  void settleOwedLows() noexcept RB_NONBLOCKING;   // after any SetLease: owed lows whose fence opened are applied
   Lease* leaseOf(uint32_t id) noexcept RB_NONBLOCKING;   // nullptr without one
   const Lease* effectiveLease(uint32_t id) const noexcept RB_NONBLOCKING;   // nullptr for no entry or the empty 0/0 one: both are "no lease" to every check
   bool unleased(uint32_t id) const noexcept RB_NONBLOCKING;   // no effective lease: no lease entry, or the empty one (mask 0, revision 0)

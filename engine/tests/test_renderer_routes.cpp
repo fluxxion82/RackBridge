@@ -864,3 +864,112 @@ TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when
   r.applyNow(c);
   CHECK(r.stats().fenced == 0);
 }
+
+namespace {
+Command gatePorts(uint32_t id, uint16_t mask, uint32_t revision) {   // phase D fixes E: a grant's gate identity
+  Command c;
+  c.type = CommandType::SetGatePorts;
+  c.instanceId = id;
+  c.ports = maskPorts(mask);
+  c.revision = revision;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("phase D fixes F (Codex fixD5 #1): a cut's gate-low through a stale Mixer or Aux bank is the new grant's: the bank yields at once") {
+  // Codex's sequence: a revision-3 bank drives out 1 at 5 V (a Mixer output, or voice 1's Aux); a shrink (revision 4) and
+  // a grant making out 1 a voice gate (revision 5) drain before the bank is republished; then the instance is cut (or
+  // silenced). The cleanup's low is the ordinary gate-low of grant 5: it records revision 5, so the stale bank yields
+  // (before: the level was written without a revision and the sum faded from 4.99 V over 10 ms).
+  for (const bool aux : {false, true}) {
+    for (const bool cut : {true, false}) {
+      CAPTURE(aux);
+      CAPTURE(cut);
+      Timeline t;
+      t.in[0] = [](int64_t) { return 5.0; };
+      RouteBank b;
+      b.revision = 3;
+      if (aux) {
+        b.voices = 1;
+        b.voice[0].aux = 0;   // out 1
+        b.routes[0] = route(1, RouteDest::VoiceAux, 1);
+      } else {
+        mixWith(b, 0b1);
+        b.routes[0] = route(1, RouteDest::Mixer, 1);
+      }
+      b.count = 1;
+      t.r->applyNow(lease(5, 0b1, 3));
+      t.r->setRoutes(5, &b);
+      t.cycles(4);
+      REQUIRE(t.last(1) == doctest::Approx(0.5));
+      t.r->applyNow(lease(5, 0, 4));
+      t.r->applyNow(gatePorts(5, 0b1, 5));
+      t.r->applyNow(lease(5, 0b1, 5));
+      if (cut) t.r->cutInstance(5);
+      else t.r->silenceInstance(5);
+      t.cycles(1);
+      CHECK(t.at(1, int64_t(4 * kFrames)) == 0.f);   // the first frame after the cleanup
+      CHECK(t.last(1) == 0.f);
+      CHECK(t.r->levelOwnerOf(0) == 5u);
+    }
+  }
+}
+
+TEST_CASE("phase D fixes F (Codex fixD5 #2): with overlapping leases the cleanup leaves the earlier holder's port; the low is owed until its shrink") {
+  // A (5) holds out 2 under revision 3 at 5 V. B's (6) grant making out 2 its gate drains before A's shrink: the leases
+  // overlap and every B gate command on out 2 is fenced. B's cut or Silence does exactly what such a command may: nothing
+  // on out 2 (A's 5 V, A the owner). Once A's shrink drains (out 2 cleared to 0), the low B owes under its grant applies:
+  // out 2 is B's gate, low.
+  for (const bool cut : {true, false}) {
+    CAPTURE(cut);
+    Timeline t;
+    t.r->applyNow(lease(5, 0b10, 3));
+    t.r->applyNow(cv(5, 2, 0.5f, 0, 3));
+    t.r->applyNow(gatePorts(6, 0b10, 2));
+    t.r->applyNow(lease(6, 0b10, 2));         // overlaps A's
+    Command g;
+    g.type = CommandType::SetGate;
+    g.instanceId = 6;
+    g.revision = 2;
+    g.port = out(2);
+    g.value = 0.f;
+    t.r->applyNow(g);                          // an ordinary B gate-low: fenced
+    t.cycles(1);
+    REQUIRE(t.last(2) == 0.5f);
+    REQUIRE(t.r->levelOwnerOf(1) == 5u);
+    if (cut) t.r->cutInstance(6);
+    else t.r->silenceInstance(6);
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);                  // A's level untouched
+    CHECK(t.r->levelOwnerOf(1) == 5u);
+    t.r->applyNow(lease(5, 0, 4));             // A's shrink drains
+    t.cycles(1);
+    CHECK(t.last(2) == 0.f);
+    CHECK(t.r->levelOwnerOf(1) == 6u);         // the owed low applied: B's gate, low
+    t.r->applyNow(lease(6, 0b10, 7));          // a later grant of B: nothing more owed, nothing re-applied
+    CHECK(t.r->levelOwnerOf(1) == 6u);
+  }
+}
+
+TEST_CASE("phase D fixes F (self-review): a retriggered rise does not fire on a port another instance's overlapping lease now holds") {
+  // B (6) retriggers its gate on out 2 (low now, high 1 ms later); before the rise, A's (5) grant over out 2 drains while
+  // B's lease still holds it: overlapping leases fence both. An ordinary B gate-on would be fenced; so is the rise.
+  Timeline t;
+  t.r->applyNow(lease(6, 0b10, 1));
+  Command g;
+  g.type = CommandType::SetGate;
+  g.instanceId = 6;
+  g.revision = 1;
+  g.port = out(2);
+  g.value = 1.f;
+  t.r->applyNow(g);
+  t.cycles(1);
+  REQUIRE(t.last(2) == 0.5f);
+  g.flags = kSetGateRetrigger;
+  g.dueSample = t.sample;
+  t.r->applyNow(g);                          // low at once, the rise owed 48 frames on
+  t.r->applyNow(lease(5, 0b10, 3));          // A's grant overlaps
+  t.cycles(1);
+  CHECK(t.last(2) == 0.f);                   // the rise did not fire under the overlap
+  CHECK(t.r->levelOwnerOf(1) == 6u);
+}

@@ -285,15 +285,12 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
     if (pending_[i].instanceId == id && pending_[i].type == CommandType::SetGate) lowerDiscardedGate(pending_[i]);
   // Phase D fixes E: every port the instance's current grant names as a gate goes low, whatever it last held (a CV level
   // its new role made a gate, its low dropped by a later grant), except its clock's lines.
+  // Phase D fixes F: each through lowerGate, the ordinary fenced gate-low of the current grant (owed while an earlier
+  // holder's overlapping lease fences it).
   if (const Lease* L = effectiveLease(id)) {
     const PortSet gates = L->mask & L->gates;
-    for (int o = 0; o < ports_; ++o) {
-      if (!gates.test(o) || (e && drivenBy(*e, portOfOrdinal(o)))) continue;
-      riseAt_[size_t(o)] = kNoRise;
-      if (isGate(o)) gateBits_.reset(o);
-      else setGate(portOfOrdinal(o), false);
-      levelOwner_[size_t(o)] = id;
-    }
+    for (int o = 0; o < ports_; ++o)
+      if (gates.test(o) && !(e && drivenBy(*e, portOfOrdinal(o)))) lowerGate(id, o);
   }
   int keep = 0;
   for (int i = 0; i < nPending_; ++i)
@@ -302,14 +299,48 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
                                        // applies before silenceInstance for a suspended slot) lowers them through the clock; a
                                        // Silence alone leaves a running clock's run line high (lowered here, the loop's cached
                                        // outputs would still say "high" and the line would stay low until the next stop)
+  // Its own ports: a pending rise is its own pending command (discarded with the others); a gate it set goes low, through
+  // lowerGate for a leased instance (phase D fixes F: the ordinary fenced gate-low; an unleased one, M1's and the tests'
+  // default, writes it as before); a CV level holds, a slew in flight freezes: nothing moves while suspended.
+  const bool leased = effectiveLease(id) != nullptr;
   for (int o = 0; o < ports_; ++o) {
     if (levelOwner_[size_t(o)] != id) continue;
     if (e && drivenBy(*e, portOfOrdinal(o))) continue;
     riseAt_[size_t(o)] = kNoRise;
-    if (isGate(o)) { gateBits_.reset(o); continue; }
     Level& L = out_[size_t(o)];
-    if (L.gate) setGate(portOfOrdinal(o), false);
-    else { L.target = L.level; L.step = 0.0; }   // a slew in flight freezes: nothing moves while suspended
+    if (isGate(o) || L.gate) {
+      if (leased) lowerGate(id, o);
+      else if (isGate(o)) gateBits_.reset(o);
+      else setGate(portOfOrdinal(o), false);
+      continue;
+    }
+    L.target = L.level;
+    L.step = 0.0;
+  }
+}
+
+void Renderer::lowerGate(uint32_t id, int o) noexcept RB_NONBLOCKING {
+  Lease* L = leaseOf(id);
+  if (!L || !effectiveLease(id) || o < 0 || o >= ports_ || !L->mask.test(o)) return;
+  Command low;
+  low.type = CommandType::SetGate;
+  low.instanceId = id;
+  low.revision = L->revision;
+  low.port = portOfOrdinal(o);
+  low.value = 0.f;
+  if (portFenced(id, L->revision, low.port)) {   // only another instance's overlapping lease can fence it here
+    L->owedLows.set(o);
+    return;
+  }
+  L->owedLows.reset(o);
+  apply(low, 0);   // the ordinary path: owner, the level's revision, the pending rise cancelled
+}
+
+void Renderer::settleOwedLows() noexcept RB_NONBLOCKING {
+  for (Lease& L : leases_) {
+    if (L.id == 0 || L.owedLows.none()) continue;
+    for (int o = 0; o < ports_; ++o)
+      if (L.owedLows.test(o) && !portFenced(L.id, L.revision, portOfOrdinal(o))) lowerGate(L.id, o);
   }
 }
 
@@ -498,8 +529,10 @@ bool Renderer::apply(const Command& c, int64_t now) noexcept RB_NONBLOCKING {
         levelOwner_[size_t(o)] = 0;
       }
       L->mask = c.ports;
+      if (L->revision != c.revision) L->owedLows = PortSet{};   // phase D fixes F: owed under the grant it replaces: gone
       L->revision = c.revision;
       L->gates = L->nextGatesRevision == c.revision ? L->nextGates : PortSet{};   // phase D fixes E: its gate identity
+      settleOwedLows();   // phase D fixes F: a shrink may have opened another instance's owed low
       break;
     }
     case CommandType::Silence:   // the io thread applies it itself (IoCore::render, Task 7); here it is a no-op
@@ -1108,8 +1141,12 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     }
     for (int o = 0; o < ports_; ++o) {   // retriggered gates whose gap has passed rise now
       if (riseAt_[size_t(o)] == kNoRise || riseAt_[size_t(o)] > s) continue;
-      setGate(portOfOrdinal(o), true);
       riseAt_[size_t(o)] = kNoRise;
+      // Phase D fixes F: the rise is the owner's gate-on, fenced as one at its current grant (another instance's
+      // overlapping lease now holds the port: it does not fire).
+      const uint32_t ow = levelOwner_[size_t(o)];
+      if (const Lease* L = effectiveLease(ow); L && portFenced(ow, L->revision, portOfOrdinal(o))) continue;
+      setGate(portOfOrdinal(o), true);
     }
     for (int o = 0; o < ports_; ++o) {   // slews: at most one step per frame, snapping onto the target (the tolerance absorbs double rounding from a re-aimed ramp)
       Level& L = out_[size_t(o)];

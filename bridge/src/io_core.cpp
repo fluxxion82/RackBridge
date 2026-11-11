@@ -397,6 +397,7 @@ void IoCore::freeSlot(Slot& s) {
   clearConfigCache(s);
   s.leaseRevision.store(0, std::memory_order_relaxed);
   s.clockRevision.store(0, std::memory_order_relaxed);
+  publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
   s.suspended.store(false, std::memory_order_relaxed);
   s.ackWanted.store(0, std::memory_order_relaxed);   // M7 Task 12a: a reused slot's instance starts with no hold
   s.ackDone.store(0, std::memory_order_relaxed);
@@ -460,6 +461,7 @@ void IoCore::prepare(const StartParams& p) {
     clearConfigCache(s);
     s.leaseRevision.store(0, std::memory_order_relaxed);
     s.clockRevision.store(0, std::memory_order_relaxed);
+    publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
   }
   trimFrames_.store(p.trimFrames, std::memory_order_relaxed);
   rateBits_.store(doubleBits(p.sampleRate), std::memory_order_relaxed);
@@ -501,6 +503,7 @@ void IoCore::reclaim() {
       // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
       s.leaseRevision.store(0, std::memory_order_relaxed);
       s.clockRevision.store(0, std::memory_order_relaxed);
+      publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
     }
   }
   zombies_.store(0, std::memory_order_relaxed);
@@ -739,6 +742,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     // revision, so the published clockRevision can lag by one cycle (harmless: main re-polls).
     slot.leaseRevision.store(renderer_.leaseRevision(id), std::memory_order_relaxed);
     slot.clockRevision.store(renderer_.clockRevision(id), std::memory_order_relaxed);
+    publishClockTally(slot, renderer_.clockTally(id), [] {});   // M7 Task 12d: the clock's events by cause, of the last cycle
     // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst
     // store sequenced before the push), and the pop's acquire makes that store visible here, so this load cannot
     // return the suspension the lift replaced and turn that Transport into a stop. Read before the drains, a stale

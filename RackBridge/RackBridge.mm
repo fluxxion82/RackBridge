@@ -917,6 +917,17 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                   mTapGeneration.load(std::memory_order_relaxed), mTapGaps.load(std::memory_order_relaxed));
     out += tl;
   }
+  // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
+  // step in beats), stops from a stop Transport and stops from the liveness window. The io thread publishes them one cycle
+  // behind as one coherent snapshot (a read that keeps meeting a publication keeps the last one); zeros without a clock.
+  {
+    ClockTally ct;
+    if (b.clockTally(id, ct)) mHostClockTally = ct;
+    char rs[160];
+    std::snprintf(rs, sizeof rs, " clkStarts=%u clkJumps=%u clkJumpBeats=%.3f clkStops=%u clkTimeouts=%u", mHostClockTally.starts,
+                  mHostClockTally.jumps, mHostClockTally.lastJumpBeats, mHostClockTally.stops, mHostClockTally.timeouts);
+    out += rs;
+  }
   // C18 diagnostics: an instance Live never disposes of (set reload, New Live Set). The editor flag and whether its
   // view is still in a window (a VST3 host closes the view through removed(), which clears the flag), and on the
   // VST3 the component's reference count: Live's own references plus one per IPlugView not yet released.

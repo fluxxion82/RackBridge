@@ -234,6 +234,11 @@ public:
   // is not refused, by convention only).
   uint32_t leaseRevision(uint32_t id) const noexcept RB_NONBLOCKING;
   uint32_t clockRevision(uint32_t id) const noexcept RB_NONBLOCKING;
+  // M7 Task 12d (io thread; IoCore publishes them, for the smoke's readouts): the instance's clock since its entry was
+  // made, by cause: starts and jumps (ClockGenerator), run-line falls from a stop Transport (Live's stop, a suspension's
+  // stop) and from the liveness window (no Transport for 0.25 s), the newest jump's phase step in beats; zeros without an
+  // entry.
+  ClockTally clockTally(uint32_t id) const noexcept RB_NONBLOCKING;
   int32_t retriggerFrames() const noexcept { return retriggerFrames_; }   // tests
 
 private:
@@ -267,6 +272,7 @@ private:
     ClockOutputs last{};
     bool transportLive{false};         // runs on an accepted transport that the liveness window times out
     int64_t lastTransportSample{0};    // that transport's due sample; negative with a negative trim near sample 0
+    uint32_t stops{0}, timeouts{0};    // M7 Task 12d: run-line falls from a stop Transport, from the liveness window
   };
   ClockEntry* entryOf(uint32_t id) noexcept RB_NONBLOCKING;
   bool collides(const Command& c, const ClockEntry& other) const noexcept RB_NONBLOCKING;

@@ -332,6 +332,8 @@ public:
   // ClockPorts until the second does (Tasks 13 and 15).
   uint32_t leaseRevision(uint32_t id) const { return io_.leaseRevision(id); }
   uint32_t clockRevision(uint32_t id) const { return io_.clockRevision(id); }
+  // M7 Task 12d: IoCore::clockTally (the host line; one coherent snapshot, bounded).
+  bool clockTally(uint32_t id, ClockTally& out) const { return io_.clockTally(id, out); }
   // The write head, from one read of the client's latest valid snapshot of the current generation: sampleTime is
   // frame 0 of the buffer our IOProc wrote last and frames that buffer's length (the HAL's count), so the next
   // cycle writes from sampleTime + frames. Device-sample deadlines are stamped from this alone (bridge_cli:

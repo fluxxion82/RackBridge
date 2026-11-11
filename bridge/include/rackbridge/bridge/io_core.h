@@ -101,6 +101,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include "rackbridge/bridge/cycle_info.h"
@@ -351,6 +352,36 @@ public:
     if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) return 0;
     return s.clockRevision.load(std::memory_order_relaxed);
   }
+  // M7 Task 12d (the host line, for Step 12s), for main: the instance's clock events by cause (Renderer::clockTally), one
+  // coherent snapshot published after each drain (one cycle behind) under the slot's sequence lock, the jump's phase step
+  // as the double's bits. Bounded: false, `out` untouched, after maxSpins reads that each met a publication in flight (the
+  // caller keeps its last value). Id 0 and a stale id read a zero tally.
+  bool clockTally(uint32_t id, ClockTally& out, int maxSpins = 64) const noexcept {
+    const Slot& s = slots_[slotIndex(id)];
+    if (id == 0 || idOf(s.state.load(std::memory_order_acquire)) != id) { out = ClockTally{}; return true; }
+    for (int spin = 0; spin < maxSpins; ++spin) {
+      const uint32_t a = s.clockSeq.load(std::memory_order_acquire);
+      if (a & 1u) continue;
+      ClockTally t;
+      t.starts = s.clockStarts.load(std::memory_order_relaxed);
+      t.jumps = s.clockJumps.load(std::memory_order_relaxed);
+      t.stops = s.clockStops.load(std::memory_order_relaxed);
+      t.timeouts = s.clockTimeouts.load(std::memory_order_relaxed);
+      const uint64_t bits = s.clockJumpBits.load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (s.clockSeq.load(std::memory_order_relaxed) != a) continue;
+      std::memcpy(&t.lastJumpBeats, &bits, sizeof bits);
+      out = t;
+      return true;
+    }
+    return false;
+  }
+  // The publication with a step between its first and second halves: tests read there (an interrupted publication);
+  // render() and the stop pass nothing. The io thread's (or, stopped, main's) only.
+  template <class Between>
+  void publishClockTallySteps(uint32_t id, const ClockTally& t, Between&& between) noexcept {
+    if (id != 0) publishClockTally(slots_[slotIndex(id)], t, between);
+  }
   // For the plug-in's main thread (M3): the slot's suspension flag as setSuspended() left it (relaxed); false for
   // id 0 and a stale id. A calibration run is refused, and ended, while it reads true: the io thread discards a
   // calibration level popped for a suspended slot (render(), 2.).
@@ -532,6 +563,10 @@ private:
     // The renderer's lease and clock revisions for this slot's instance, published by the io thread after each
     // drain; zeroed by freeSlot(), prepare() and reclaim() (the renderer reset behind them dropped every grant and entry).
     std::atomic<uint32_t> leaseRevision{0}, clockRevision{0};
+    // M7 Task 12d: the clock tally under a sequence lock (odd while a publication is in flight; clockTally()).
+    std::atomic<uint32_t> clockSeq{0};
+    std::atomic<uint32_t> clockStarts{0}, clockJumps{0}, clockStops{0}, clockTimeouts{0};
+    std::atomic<uint64_t> clockJumpBits{0};   // the double's bits: any in-domain phase step, no conversion
     // M4: the route banks (the class comment). routePushed: main's sequence; routeAck: the io thread's last
     // acknowledged sequence; routeActive: the buffer the renderer reads (-1: none), written by the io thread.
     std::array<RouteBank, 2> banks{};
@@ -561,6 +596,22 @@ private:
   static void clearConfigCache(Slot& s) noexcept RB_NONBLOCKING { s.configCached = false; }
 
   Renderer renderer_;                    // io thread while running; main thread only while stopped
+  template <class Between>
+  void publishClockTally(Slot& s, const ClockTally& t, Between&& between) noexcept {
+    const uint32_t v = s.clockSeq.load(std::memory_order_relaxed);
+    s.clockSeq.store(v + 1, std::memory_order_relaxed);   // odd: a publication is in flight
+    std::atomic_thread_fence(std::memory_order_release);
+    s.clockStarts.store(t.starts, std::memory_order_relaxed);
+    s.clockJumps.store(t.jumps, std::memory_order_relaxed);
+    between();
+    s.clockStops.store(t.stops, std::memory_order_relaxed);
+    s.clockTimeouts.store(t.timeouts, std::memory_order_relaxed);
+    uint64_t bits;
+    std::memcpy(&bits, &t.lastJumpBeats, sizeof bits);
+    s.clockJumpBits.store(bits, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    s.clockSeq.store(v + 2, std::memory_order_relaxed);
+  }
   CycleAnchor anchor_;                   // io thread while running; main thread only while stopped
   // M7 v9 (Decision 60): this device's timeline, filtered; only sampleAtHost (a foreign engine's DueHost commands)
   // converts with it. io thread while running; main thread only while stopped (prepare() resets it).

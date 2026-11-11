@@ -151,6 +151,20 @@ uint32_t Renderer::clockRevision(uint32_t id) const noexcept RB_NONBLOCKING {
   return 0;
 }
 
+ClockTally Renderer::clockTally(uint32_t id) const noexcept RB_NONBLOCKING {
+  ClockTally t;
+  if (id == 0) return t;
+  for (const ClockEntry& e : clocks_)
+    if (e.id == id) {
+      t.starts = e.clock.starts();
+      t.jumps = e.clock.jumps();
+      t.stops = e.stops;
+      t.timeouts = e.timeouts;
+      t.lastJumpBeats = e.clock.lastJumpBeats();
+    }
+  return t;
+}
+
 Renderer::Lease* Renderer::leaseOf(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return nullptr;
   for (Lease& L : leases_) if (L.id == id) return &L;
@@ -1053,11 +1067,14 @@ bool Renderer::render(int64_t start, int nFrames, float* const* chans, int nChan
     }
     for (ClockEntry& e : clocks_) {
       if (e.id == 0) continue;
+      bool timedOut = false;
       if (e.transportLive && s - e.lastTransportSample > livenessFrames_) {
         e.clock.stop();   // the host stopped calling this instance: stop its clock, whatever its last transport said
         e.transportLive = false;
+        timedOut = true;
       }
       const ClockOutputs o = e.clock.at(s);
+      if (!o.run && e.last.run) ++(timedOut ? e.timeouts : e.stops);   // M7 Task 12d
       if ((e.portFlags & 1) && o.clock != e.last.clock) setClockGate(e, e.clockPort, o.clock);
       if ((e.portFlags & 2) && o.run != e.last.run) setClockGate(e, e.runPort, o.run);
       if ((e.portFlags & 4) && o.reset != e.last.reset) setClockGate(e, e.resetPort, o.reset);

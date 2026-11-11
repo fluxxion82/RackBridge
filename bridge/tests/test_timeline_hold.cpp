@@ -2032,3 +2032,119 @@ TEST_CASE("timeline hold (Task 12e): known limitation since M2, unchanged: a tru
     CHECK(p.assembler.activeVoices() == 1);
   }
 }
+
+namespace {
+// Task 12d: the io core's coherent readouts, as the host line reads them.
+ClockTally tallyOf(IoCore& io, uint32_t id) {
+  ClockTally t;
+  REQUIRE(io.clockTally(id, t));
+  return t;
+}
+}  // namespace
+
+TEST_CASE("timeline hold (Task 12d): the clock's events by cause: a gap without a reset, a jump with its phase step, a stall's stop and restart") {
+  SUBCASE("a 2900-frame break at 120 BPM: a gap over the bound, a phase step under 1/8 beat: no reset, no stop") {
+    Plugin p;
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    p.skipFrom = k;
+    p.skipFrames = 2900;
+    for (int i = 0; i < 120; ++i) p.cycle(k++);
+    const ClockTally t = tallyOf(*p.r.io, p.id);
+    CHECK(t.starts == 1);
+    CHECK(t.jumps == 0);
+    CHECK(t.stops == 0);
+    CHECK(t.timeouts == 0);
+    CHECK(p.resetRises == 1);
+  }
+  SUBCASE("an 8223-frame break: one jump, its phase step 0.343 beat, no stop") {
+    Plugin p;
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    p.skipFrom = k;
+    p.skipFrames = 8223;
+    for (int i = 0; i < 120; ++i) p.cycle(k++);
+    const ClockTally t = tallyOf(*p.r.io, p.id);
+    CHECK(t.starts == 1);
+    CHECK(t.jumps == 1);
+    CHECK(std::fabs(std::fabs(t.lastJumpBeats) - 8223.0 / 24000.0) < 0.002);
+    CHECK(t.stops == 0);
+    CHECK(p.resetRises == 2);
+  }
+  SUBCASE("a 0.5 s stall: the watchdog's stop, a restart with a reset, no jump") {
+    Plugin p;
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    for (int i = 0; i < 94; ++i, ++k) {
+      if (i == 47) p.gate.suspendAfterStall([&] { p.r.io->setSuspended(p.id, true); });   // the watchdog at 0.25 s
+      p.device(k);
+    }
+    for (int i = 0; i < 60; ++i) p.cycle(k++);
+    const ClockTally t = tallyOf(*p.r.io, p.id);
+    CHECK(t.starts == 2);
+    CHECK(t.jumps == 0);
+    CHECK(t.stops == 1);      // the suspension's stop Transport, before the liveness window ran out
+    CHECK(t.timeouts == 0);
+    CHECK(p.resetRises == 2);
+  }
+  SUBCASE("a hold past the liveness window: a timeout, then a restart") {
+    Plugin p;
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    const uint32_t live = p.generation;
+    p.generation = 0;   // the tap stopped publishing: held 0.4 s
+    for (int i = 0; i < 75; ++i) p.cycle(k++);
+    p.generation = live + 1;
+    for (int i = 0; i < 30; ++i) p.cycle(k++);
+    const ClockTally t = tallyOf(*p.r.io, p.id);
+    CHECK(t.timeouts == 1);
+    CHECK(t.stops == 0);
+    CHECK(t.starts == 2);
+    CHECK(t.jumps == 0);
+  }
+  SUBCASE("Live's freeze: a stop from the offline render's suspension, then a restart") {
+    Plugin p;
+    p.rate = ClockRate::Ppqn24;
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    for (int i = 0; i < 6; ++i) p.cycle(k++, {}, true);
+    for (int i = 0; i < 80; ++i) p.cycle(k++);
+    const ClockTally t = tallyOf(*p.r.io, p.id);
+    CHECK(t.stops == 1);
+    CHECK(t.timeouts == 0);
+    CHECK(t.starts == 2);
+  }
+}
+
+TEST_CASE("timeline hold (Task 12d): the clock tally is one coherent snapshot: an interrupted publication is never read half-done") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  ClockTally before;
+  before.starts = 1;
+  r.io->publishClockTallySteps(id, before, [] {});
+  ClockTally next;
+  next.starts = 2;
+  next.jumps = 1;
+  next.stops = 1;
+  next.lastJumpBeats = 0.357;
+  r.io->publishClockTallySteps(id, next, [&] {   // the first half stored (starts, jumps), the rest not yet
+    ClockTally t;
+    t.starts = 99;
+    CHECK_FALSE(r.io->clockTally(id, t, 8));      // a publication in flight: no read, the caller keeps its value
+    CHECK(t.starts == 99);
+  });
+  const ClockTally t = tallyOf(*r.io, id);
+  CHECK(t.starts == 2);
+  CHECK(t.jumps == 1);
+  CHECK(t.stops == 1);
+  CHECK(t.lastJumpBeats == 0.357);
+  ClockTally huge;                                 // an in-domain jump far past any fixed-point range: the bits as they are
+  huge.jumps = 2;
+  huge.lastJumpBeats = 4294967.296;
+  r.io->publishClockTallySteps(id, huge, [] {});
+  CHECK(tallyOf(*r.io, id).lastJumpBeats == 4294967.296);
+}

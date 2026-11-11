@@ -352,8 +352,16 @@ bool Bridge::retryInputs() {
 bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
   error.clear();
+  const bool was = config_.inputsAllowed;
   config_.inputsAllowed = allowed;
-  if (!store_.save(config_)) error = "could not save config.json";   // the switch holds for this session
+  switch (store_.saveOutcome(config_)) {
+    case ConfigStore::SaveOutcome::Saved: break;
+    case ConfigStore::SaveOutcome::Withheld: error = kConfigWithheld; break;   // a refused studio: this session only
+    case ConfigStore::SaveOutcome::Failed:   // gate F #4: the disk refused it: nothing changes
+      config_.inputsAllowed = was;
+      error = kConfigSaveFailed;
+      return false;
+  }
   if (allowed || !inputsEnabled_) return false;
   inputsEnabled_ = false;
   if (!runningLocked() || !inputsOnLocked()) return false;
@@ -856,21 +864,29 @@ bool Bridge::saveInputTrim(const InputTrim& in, std::string& error) {
   // (applyInputTrimsLocked applies it by that name), not as es8.in<n>.
   InputTrim t = in;
   if (t.inputPort.empty()) t.inputPort = deviceInputNameLocked(t.input);
-  if (!putInputTrim(config_, t)) { error = "trim out of bounds"; return false; }
+  StudioConfig next = config_;
+  if (!putInputTrim(next, t)) { error = "trim out of bounds"; return false; }
+  const ConfigStore::SaveOutcome saved = store_.saveOutcome(next);
+  if (saved == ConfigStore::SaveOutcome::Failed) { error = kConfigSaveFailed; return false; }   // gate F #4: not stored
+  config_ = std::move(next);
   if (t.deviceUid == deviceUid_) applyInputTrimsLocked();   // M7: by the port's device-local index
-  if (!store_.save(config_)) { error = "could not save config.json"; return false; }
+  if (saved == ConfigStore::SaveOutcome::Withheld) { error = kConfigWithheld; return false; }   // this session only
   return true;
 }
 
 bool Bridge::removeInputTrim(const std::string& deviceUid, int input, std::string& error) {
   std::lock_guard<std::mutex> g(mutex_);
   const std::string port = deviceInputNameLocked(input);   // review fix (Opus Tasks 7-9 #5): by the port, as saved
-  if (port.empty() ? !rackbridge::removeInputTrim(config_, deviceUid, input) : !rackbridge::removeInputTrim(config_, deviceUid, port)) {
+  StudioConfig next = config_;
+  if (port.empty() ? !rackbridge::removeInputTrim(next, deviceUid, input) : !rackbridge::removeInputTrim(next, deviceUid, port)) {
     error = "no trim stored";
     return false;
   }
+  const ConfigStore::SaveOutcome saved = store_.saveOutcome(next);
+  if (saved == ConfigStore::SaveOutcome::Failed) { error = kConfigSaveFailed; return false; }   // gate F #4: kept
+  config_ = std::move(next);
   if (deviceUid == deviceUid_) applyInputTrimsLocked();
-  if (!store_.save(config_)) { error = "could not save config.json"; return false; }   // removed for this session
+  if (saved == ConfigStore::SaveOutcome::Withheld) { error = kConfigWithheld; return false; }   // removed for this session
   return true;
 }
 
@@ -900,7 +916,7 @@ StudioConfig Bridge::migratedDraft() const {
   return store_.migratedDraft(config_);
 }
 
-void Bridge::setConfig(const StudioConfig& c) {
+std::string Bridge::setConfig(const StudioConfig& c) {
   std::lock_guard<std::mutex> g(mutex_);
   StudioConfig next = c;
   next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
@@ -911,11 +927,14 @@ void Bridge::setConfig(const StudioConfig& c) {
   // never saved (ConfigStore::save, for every caller): config.json keeps the last valid one (a migrated studio's v1/v2
   // file re-migrates at the next launch, as it did in v0.1), and startLocked() refuses it for this session.
   next.studioRefused = studioEditRefusal(next);
-  store_.save(next);   // a failed save keeps the new settings for this session
+  // Gate F #4: a save the file system refuses changes nothing (no stop, no new epoch): the caller reports it and keeps
+  // its edit for a retry. A withheld one (a refused studio, or one studioError() refuses) is this session's only.
+  if (store_.saveOutcome(next) == ConfigStore::SaveOutcome::Failed) return kConfigSaveFailed;
   stopLocked();
   config_ = std::move(next);
   rebuildStudioLocked();   // M7: a new studio epoch (design §6.2)
   if (wantHardware_ > 0) startLocked();
+  return {};
 }
 
 void Bridge::restart() {

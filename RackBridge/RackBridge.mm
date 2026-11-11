@@ -2392,10 +2392,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!on)
       return err;
     b.setInputsAllowed(*on, err);
-    if (!*on)
+    if (!*on && !b.config().inputsAllowed)   // gate F #4: a refused save leaves the switch (and the request) on
       mInputsRequested = false;   // a Retry or Turn on of this instance ends with the switch (the next press asks again)
     if (!err.empty())
-      return "setInputs: " + err;   // the switch holds for this session
+      return "setInputs: " + err;   // unchanged (kConfigSaveFailed), or held for this session (kConfigWithheld)
   }
   else if (cmd == "startInputTrim")
   {
@@ -2490,7 +2490,10 @@ std::string RackBridge::HandleCommand(const std::string& text)
       if (const std::string loss = plugin::studio::lossText(next->studio, held); !loss.empty())
         return "setStudio: " + loss;
     }
-    b.setConfig(*next);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
+    // Saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims. Gate F #4: a save the file
+    // system refuses changes nothing and refuses the command (the Hardware page keeps its draft for a retry).
+    if (const std::string e = b.setConfig(*next); !e.empty())
+      return "setStudio: " + e;
     mRecovery.reset();
     mStudioCheck.reset();
   }
@@ -2533,7 +2536,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (c.studioRefused.empty())
       if (const std::string e = studioEditRefusal(c); !e.empty())
         return cmd + ": " + e;
-    b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
+    // Saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims; a refused save changes nothing.
+    if (const std::string e = b.setConfig(c); !e.empty())
+      return cmd + ": " + e;
   }
   else if (cmd == "restart")
     b.restart();
@@ -4065,7 +4070,7 @@ void RackBridge::OnTrimOver(uint64_t session)
     {
       mTrim.phase = "aborted";
       mTrim.error = plugin::routes::kSaveFailed;
-      mTrim.errorDetail = err;   // "could not save config.json": the trim applies for this session all the same
+      mTrim.errorDetail = err;   // kConfigSaveFailed: not stored (nothing changed); kConfigWithheld: this session only
     }
     PushSnapshot();
     return;

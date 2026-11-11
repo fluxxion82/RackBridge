@@ -689,6 +689,9 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(text("referenceLost"), "ES-8 out 2 could not be held for the run.")
     XCTAssertEqual(text("saveFailed", detail: "could not save config.json"),
                    "Measured, but not saved: could not save config.json; it applies until Live quits.")
+    // Gate F #4: the file system refused the save: nothing was stored or applied.
+    XCTAssertEqual(text("saveFailed", detail: "could not save config.json: nothing changed"),
+                   "Measured, but not saved: could not save config.json: nothing changed.")
     XCTAssertEqual(text("cancelled"), "Cancelled; nothing stored.")
     for code in ["unstable", "inputLost", "sinkFailed", "deviceRestarted", "bridgeStopped", "suspended", "renderedOffline",
                  "timelineLost", "stateLoaded", "roleChanged", "voicesChanged", "portLost"] {

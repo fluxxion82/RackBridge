@@ -13,6 +13,7 @@
 #include "rackbridge/bridge/input_trimmer.h"
 #include "rackbridge/studio_apply.h"
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -414,7 +415,7 @@ TEST_CASE("clock ports must be distinct where flagged; an unflagged port's value
   CHECK_FALSE(clockPortsValid(d));
 }
 
-TEST_CASE("a failed config save keeps the new settings for the session") {
+TEST_CASE("a failed config save changes nothing and says so (gate F #4; was: kept for the session)") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   const auto dir = ConfigStore::defaultDir();
@@ -423,8 +424,8 @@ TEST_CASE("a failed config save keeps the new settings for the session") {
   std::filesystem::create_directories(file / "blocker");   // config.json is a non-empty directory: the rename fails
   StudioConfig c = before;
   c.trimMs = 7.5;
-  b.setConfig(c);
-  CHECK(b.config().trimMs == 7.5);
+  CHECK(b.setConfig(c) == kConfigSaveFailed);
+  CHECK(b.config().trimMs == before.trimMs);
   for (const auto& e : std::filesystem::directory_iterator(dir))   // no temporary left behind
     CHECK(e.path().filename().string().rfind("config.json.", 0) != 0);
   std::filesystem::remove_all(file);
@@ -1020,7 +1021,7 @@ TEST_CASE("M4: after a restart a run's late release gives back only its own meas
   b.detach(keep);
 }
 
-TEST_CASE("M4: setConfig never takes the input trims from its argument; removeInputTrim reports a failed save") {
+TEST_CASE("M4: setConfig never takes the input trims from its argument; removeInputTrim reports a failed save, nothing removed") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
   StudioConfig stale = b.config();                // a Device page's copy, read before the trim run stored its result
@@ -1045,10 +1046,10 @@ TEST_CASE("M4: setConfig never takes the input trims from its argument; removeIn
   std::filesystem::create_directories(file / "blocker");   // the save fails
   error.clear();
   CHECK_FALSE(b.removeInputTrim("Clarett-UID", 3, error));
-  CHECK(error == "could not save config.json");
-  const StudioConfig removed = b.config();
-  CHECK(findInputTrim(removed, "Clarett-UID", 3) == nullptr);   // removed for this session all the same
+  CHECK(error == "could not save config.json: nothing changed");
+  CHECK(findInputTrim(b.config(), "Clarett-UID", 3) != nullptr);   // gate F #4: kept, as config.json still has it
   std::filesystem::remove_all(file);
+  CHECK(b.removeInputTrim("Clarett-UID", 3, error));
   b.setConfig(before);
   CHECK(findInputTrim(ConfigStore(dir).load(), "Clarett-UID", 3) == nullptr);
 }
@@ -1276,21 +1277,86 @@ TEST_CASE("M4 part 2: the Device page's inputs switch is saved without a restart
   b.setConfig(before);
 }
 
-TEST_CASE("M4 part 2: the inputs switch reports a failed save, holds for the session, and clears a stale error") {
+TEST_CASE("M4 part 2: the inputs switch reports a failed save, changes nothing, and clears a stale error") {
   Bridge& b = noDeviceBridge();
   const StudioConfig before = b.config();
+  REQUIRE(before.inputsAllowed);
   const auto dir = ConfigStore::defaultDir();
   const auto file = dir / "config.json";
   std::filesystem::remove(file);
   std::filesystem::create_directories(file / "blocker");   // the save fails
   std::string error = "an earlier caller's text";
+  b.setInputsEnabled(true);
   CHECK_FALSE(b.setInputsAllowed(false, error));
-  CHECK(error == "could not save config.json");
-  CHECK_FALSE(b.config().inputsAllowed);                   // held for this session all the same
+  CHECK(error == "could not save config.json: nothing changed");
+  CHECK(b.config().inputsAllowed);                         // gate F #4: unchanged, as config.json says
+  CHECK(b.inputsEnabled());                                // the latch too
   std::filesystem::remove_all(file);
-  CHECK_FALSE(b.setInputsAllowed(true, error));            // saved now: the old error does not stay
+  CHECK_FALSE(b.setInputsAllowed(false, error));           // saved now: the old error does not stay
   CHECK(error.empty());
+  CHECK_FALSE(ConfigStore(dir).load().inputsAllowed);
+  CHECK_FALSE(b.setInputsAllowed(true, error));
   CHECK(ConfigStore(dir).load().inputsAllowed);
+  b.setConfig(before);
+}
+
+TEST_CASE("M7 gate F #4: a failed save changes no running configuration and says so; a later save goes through") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig before = b.config();
+  const auto dir = ConfigStore::defaultDir();
+  const auto bytes = [&] {
+    std::ifstream in(dir / "config.json");
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  REQUIRE(b.setConfig(before).empty());   // config.json exists and holds `before`
+  const std::string onDisk = bytes();
+  // An explicit studio, as the Hardware page's Apply hands it over (setStudio: studioApplied).
+  StudioConfig next = before;
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  next.studio = migratedStudio(before.legacyKeys());
+  next.studio.modules.push_back(es3);
+  next.origin = StudioOrigin::Explicit;
+  next.version = 3;
+  next.trimMs = 3.5;
+  REQUIRE(studioError(next.studio) == "");
+  const uint32_t epoch = b.studioEpoch();
+  const uint32_t invalidations = b.clientInvalidations();
+  REQUIRE(::chmod(dir.c_str(), 0555) == 0);   // the directory is unwritable
+  const std::string error = b.setConfig(next);
+  std::string switchError, trimError, removeError;
+  const bool restarted = b.setInputsAllowed(!before.inputsAllowed, switchError);
+  InputTrim t;
+  t.deviceUid = "SAVE-UID";
+  t.input = 1;
+  t.gain = 10.0;
+  t.reference = "es8.out1";
+  const bool trimSaved = b.saveInputTrim(t, trimError);
+  REQUIRE(::chmod(dir.c_str(), 0755) == 0);
+  CHECK(error == "could not save config.json: nothing changed");
+  const StudioConfig now = b.config();
+  CHECK(now.trimMs == before.trimMs);              // the running configuration is the saved one
+  CHECK(now.origin == before.origin);
+  CHECK(findModule(now.studio, "es3") == nullptr);
+  CHECK(b.studioEpoch() == epoch);                 // no rebuild, no restart
+  CHECK(b.clientInvalidations() == invalidations);
+  CHECK(bytes() == onDisk);
+  CHECK_FALSE(restarted);
+  CHECK(switchError == "could not save config.json: nothing changed");
+  CHECK(now.inputsAllowed == before.inputsAllowed);
+  CHECK_FALSE(trimSaved);
+  CHECK(trimError == "could not save config.json: nothing changed");
+  CHECK(findInputTrim(now, "SAVE-UID", 1) == nullptr);
+  // Writable again: the same Apply goes through (the page kept its draft for the retry).
+  CHECK(b.setConfig(next).empty());
+  CHECK(b.config().trimMs == 3.5);
+  CHECK(findModule(b.config().studio, "es3") != nullptr);
+  CHECK(b.studioEpoch() == epoch + 1);
+  CHECK(findModule(ConfigStore(dir).load().studio, "es3") != nullptr);
   b.setConfig(before);
 }
 

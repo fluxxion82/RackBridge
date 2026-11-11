@@ -152,6 +152,12 @@ bool timingAgrees(const DeviceLatency& read, const DeviceTiming& accepted);
 // The trim a start applies, in device frames: config trimMs clamped to [-kMaxTrimMs, kMaxTrimMs], NaN or inf as 0.
 int startTrimFrames(double trimMs, double sampleRate);
 
+// The errors of the calls that save config.json (setConfig, setInputsAllowed, saveInputTrim, removeInputTrim). Gate F #4:
+// Failed, the file system refused the save and nothing changed (the caller keeps its edit for a retry); Withheld, the
+// file of a refused studio (or one studioError() refuses) is never written and the change holds for this session only.
+inline constexpr const char* kConfigSaveFailed = "could not save config.json: nothing changed";
+inline constexpr const char* kConfigWithheld = "could not save config.json";
+
 // Task 15b, tests only: the step of the fake's BufferHal that fails (Bridge::fakeBufferFailure).
 enum class FakeBufferStep { None, Range, Set, Get, Reports };
 
@@ -201,11 +207,12 @@ public:
   // studio epoch it belongs to (moves at every rebuild of the table: setConfig). Any thread; immutable once published.
   std::shared_ptr<const StudioPortResolver> ports() const;
   uint32_t studioEpoch() const { return studioEpoch_.load(std::memory_order_acquire); }
-  // Save (a failed save keeps the new settings for this session); stop; remap; start. The input trims are not taken
-  // from `c`: they belong to saveInputTrim() and removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
-  // M7 review fix: the refusal is recomputed (studioEditRefusal) and a studio that fails studioError() is applied for
-  // this session (the start then refuses it) but never saved.
-  void setConfig(const StudioConfig& c);
+  // Save; stop; remap; start. The input trims are not taken from `c`: they belong to saveInputTrim() and
+  // removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
+  // M7 review fix: the refusal is recomputed (studioEditRefusal) and a studio that fails studioError() (or stays
+  // refused) is applied for this session (the start then refuses it) but never saved. Gate F #4: a save the file system
+  // refuses changes nothing (no stop, no epoch) and returns kConfigSaveFailed; "" otherwise.
+  std::string setConfig(const StudioConfig& c);
   void restart();                           // stop; start on the configured device
   // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
   // requested a restart (status().restartRequested, after a sample-time rewind) it does what restart() does and
@@ -259,16 +266,18 @@ public:
   bool retryInputs();
   // Main (part 2). The Device page's inputs switch (StudioConfig::inputsAllowed): stored and config.json saved without
   // a restart; off also turns the latch off (as setInputsEnabled(false): a running client with the inputs restarts once
-  // without). True when it restarted. `error` "could not save config.json": the switch holds for this session.
+  // without). True when it restarted. `error`: kConfigSaveFailed (the file system refused the save: nothing changed,
+  // gate F #4) or kConfigWithheld (a refused studio's file is never written: the switch holds for this session).
   bool setInputsAllowed(bool allowed, std::string& error);
   // Main. Stores a trim (putInputTrim) in the config and saves config.json without a restart; when its device is the
   // running one, the io thread applies it from its next cycle. False with `error`: refused ("trim out of bounds": an
-  // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), or kept for this session only
-  // ("could not save config.json"; then it applies all the same). M7: a trim given by its input number n (no inputPort)
+  // empty uid, an input outside 1..4, a gain or offset outside InputTrim's bounds), not stored (kConfigSaveFailed: the
+  // file system refused the save, gate F #4: nothing changed), or kept for this session only (kConfigWithheld: a
+  // refused studio's file is never written; it applies all the same). M7: a trim given by its input number n (no inputPort)
   // is stored by the port the instances' device's input n carries (es8.in<n> on the migrated studio), as it is applied;
   // removeInputTrim finds it the same way. removeInputTrim: the input reads untrimmed again.
-  // removeInputTrim: false with `error` "no trim stored" (nothing changed) or "could not save config.json" (removed for
-  // this session, the input untrimmed all the same).
+  // removeInputTrim: false with `error` "no trim stored" or kConfigSaveFailed (nothing changed), or kConfigWithheld
+  // (removed for this session, the input untrimmed all the same).
   bool saveInputTrim(const InputTrim& t, std::string& error);
   bool removeInputTrim(const std::string& deviceUid, int input, std::string& error);
   std::string deviceUid() const;            // the running device's UID, "" while stopped

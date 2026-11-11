@@ -870,7 +870,11 @@ struct TrimPanelModel: Equatable {
         return PortTable.errorLine(port: port, reason: d, in: ports) + "."
       }
       return "\(reference) could not be held for the run."
-    case "saveFailed": return "Measured, but not saved\(t.errorDetail.map { ": \($0)" } ?? ""); it applies until Live quits."
+    case "saveFailed":
+      // Gate F #4: the bridge's kConfigSaveFailed ("…: nothing changed") stored and applied nothing; its kConfigWithheld
+      // (a refused studio's file is never written) applies the trim for this session.
+      if let d = t.errorDetail, d.hasSuffix(": nothing changed") { return "Measured, but not saved: \(d)." }
+      return "Measured, but not saved\(t.errorDetail.map { ": \($0)" } ?? ""); it applies until Live quits."
     case "deviceRestarted": return "The audio device restarted; nothing stored."
     case "bridgeStopped": return "The audio device stopped; nothing stored."
     case "suspended": return "The instance was deactivated or bypassed; nothing stored."

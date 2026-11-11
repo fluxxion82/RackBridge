@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <filesystem>
 #include "rackbridge/config.h"
 
@@ -27,7 +28,12 @@ public:
   // file stays as the user left it. The one backup, config.v2.json: a copy of config.json made once (temporary, rename),
   // before the first save that writes the studio over a file of version 1 or 2, never replaced afterwards (writeBackup).
   // A backup that is due and fails fails the save: nothing is written, config.json stays the v1/v2 file.
-  bool save(const StudioConfig& c);
+  bool save(const StudioConfig& c) { return saveOutcome(c) == SaveOutcome::Saved; }
+  // Gate F #4: why save() returned false. Withheld: by design, a refused studio or one studioError() refuses (the file
+  // stays as the user left it; callers keep such a config for the session only, as before). Failed: the file system
+  // refused the write (an unwritable directory, a full disk, a backup that is due and fails): callers change nothing.
+  enum class SaveOutcome : uint8_t { Saved, Withheld, Failed };
+  SaveOutcome saveOutcome(const StudioConfig& c);
   // The backup's publication: `text` as config.v2.json, written to a temporary and renamed without replacing
   // (renamex_np RENAME_EXCL), so two saves racing on a first backup never replace one another's. True when it was written
   // or a config.v2.json already exists (that one stays); false when it could not be written.
@@ -39,6 +45,7 @@ public:
   // refused studio's devices. Nothing is saved: the user applies the draft.
   StudioConfig migratedDraft(const StudioConfig& c) const;
 private:
+  bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename
   std::filesystem::path dir_;
 };
 

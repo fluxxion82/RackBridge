@@ -101,6 +101,27 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.state(s), .unchanged)
   }
 
+  /// Gate F #4: config.json could not be written (an unwritable directory): the plug-in applies nothing and refuses
+  /// setStudio; the page keeps the draft, still valid, and the same Apply can be sent again.
+  func testAnApplyWhoseSaveFailedKeepsTheDraftForARetry() throws {
+    var s = try snapshot()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    p.edit { $0.remove("es3") }
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")
+    let command = p.applyCommand(s)
+    p.applied()
+    let edited = p.draft
+    s.commandError = "setStudio: could not save config.json: nothing changed"
+    _ = p.follow(s, busy: true)
+    _ = p.follow(s, busy: false)
+    XCTAssertEqual(p.draft, edited, "the draft stays")
+    XCTAssertEqual(p.state(s), .valid, "its check still holds: the studio did not move")
+    XCTAssertTrue(p.canApply(s))
+    XCTAssertEqual(p.applyCommand(s), command, "the retry sends the same Apply")
+  }
+
   func testTheRefusedStudiosRecoveryOpensAsADraftWithItsTrims() throws {
     var s = try snapshot()
     s.studio.refused = "modules[1]: unknown type 'esx8md'"

@@ -11,6 +11,7 @@
 #include "rackbridge/bridge/bridge.h"
 #include "test_scale.h"
 #include "rackbridge/bridge/input_trimmer.h"
+#include "rackbridge/studio_apply.h"
 #include <dlfcn.h>
 #include <array>
 #include <atomic>
@@ -268,7 +269,15 @@ TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never save
   REQUIRE(id != 0);
   b.requestHardware(id);
   StudioConfig on = b.config();
-  setStudioEs5(on, true);               // the v0.1 editor's ES-5 switch: the ES-5 needs out 7
+  {                                     // an ES-5 on es8 pair 4 (Task 18: as a Hardware page draft adds it): it needs out 7
+    StudioModule es5;
+    es5.id = "es5";
+    es5.type = ModuleType::Es5;
+    es5.label = "ES-5";
+    es5.host = "es8";
+    es5.pair = 4;
+    on.studio.modules.push_back(es5);
+  }
   b.setConfig(on);
   CHECK(b.config().studioRefused == "ES-5: its data output (ES-8 out 7) is not mapped");
   CHECK(bytes() == good);               // never saved
@@ -279,7 +288,9 @@ TEST_CASE("M7 review fixes: an edit that breaks an explicit studio is never save
   CHECK(b.generation() == 0);
   CHECK(b.status().error == "config.json: studio refused: ES-5: its data output (ES-8 out 7) is not mapped");
   StudioConfig off = b.config();
-  setStudioEs5(off, false);             // and back: the refusal is recomputed, the studio saved and started again
+  off.studio.modules.erase(std::remove_if(off.studio.modules.begin(), off.studio.modules.end(),
+                                          [](const StudioModule& m) { return m.type == ModuleType::Es5; }),
+                           off.studio.modules.end());   // and back: the refusal is recomputed, saved and started again
   b.setConfig(off);
   CHECK(b.config().studioRefused == "");
   CHECK(b.generation() != 0);
@@ -2644,6 +2655,103 @@ TEST_CASE("Task 16 (v9.12, T15-1): an input past the device: inputs on, status()
   CHECK_FALSE(b.status().inputsOn);
   CHECK(b.status().inputSkipped == "");
 
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+// M7 Task 18 (Step 2): the Hardware page's Apply (studioApplied, then setConfig) and the refused studio's recovery draft.
+namespace {
+StudioConfig refusedStudio(StudioConfig c) {
+  c.origin = StudioOrigin::Explicit;
+  c.studio.modules[0].outs[6] = 0;   // es8 out 7 unmapped under the ES-5: studioError refuses it
+  REQUIRE(c.studio.modules.size() >= 2);
+  REQUIRE(c.studio.modules[1].type == ModuleType::Es5);
+  return c;
+}
+void writeFile(const std::filesystem::path& p, const std::string& text) {
+  std::ofstream out(p);
+  out << text;
+}
+}  // namespace
+
+TEST_CASE("Task 18: migratedDraft from a refused studio and a config.v2.json naming an ES-8: one ES-8 on USB, valid") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  const std::filesystem::path backup = ConfigStore::defaultDir() / "config.v2.json";
+  REQUIRE_FALSE(std::filesystem::exists(backup));
+  writeFile(backup, R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es8InDeviceChannels":[1,2,3,4],"es5Enabled":false})");
+  b.setConfig(refusedStudio(saved));
+  REQUIRE(b.config().studioRefused == "ES-5: its data output (ES-8 out 7) is not mapped");
+  const StudioConfig d = b.migratedDraft();
+  REQUIRE(d.studio.modules.size() == 1);
+  CHECK(d.studio.modules[0].type == ModuleType::Es8);
+  CHECK(d.studio.modules[0].link == Es8Link::Usb);
+  CHECK(d.studio.devices[0].name == "ES-8");
+  CHECK(studioError(d.studio) == "");
+  CHECK(b.config().studioRefused != "");   // nothing applied by the draft
+  std::filesystem::remove(backup);
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 18 (Codex item 87): the recovery draft carries the backup's trims, applied and saved exactly") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  const std::filesystem::path dir = ConfigStore::defaultDir();
+  const std::filesystem::path backup = dir / "config.v2.json";
+  writeFile(backup, R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es8InDeviceChannels":[1,2,3,4],)"
+                    R"("es5Enabled":true,"es8OutScale":[1.02,1,1,1,1,1,1,1],"es8OutOffset":[0,0,-0.003,0,0,0,0,0]})");
+  StudioConfig refused = refusedStudio(saved);
+  refused.outputTrims = {{"es8.out1", {0.98, 0.0}}};   // the refused config's own trims: not the draft's
+  b.setConfig(refused);
+  REQUIRE(b.config().studioRefused != "");
+  const StudioConfig d = b.migratedDraft();
+  CHECK(d.outputTrims.size() == 2);
+  CHECK(d.outputTrims.at("es8.out1").scale == doctest::Approx(1.02));
+  CHECK(d.outputTrims.at("es8.out3").offset == doctest::Approx(-0.003));
+  // The page's Apply sends the draft's studio and its trims.
+  std::string err;
+  const auto next = studioApplied(b.config(), studioJson(d.studio), std::nullopt, d.outputTrims, {}, err);
+  REQUIRE_MESSAGE(next.has_value(), err);
+  b.setConfig(*next);
+  CHECK(b.config().studioRefused == "");
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK(back.studioRefused == "");
+  CHECK(back.origin == StudioOrigin::Explicit);
+  REQUIRE(back.outputTrims.size() == 2);
+  CHECK(back.outputTrims.at("es8.out1").scale == doctest::Approx(1.02));
+  CHECK(back.outputTrims.at("es8.out3").offset == doctest::Approx(-0.003));
+  std::filesystem::remove(backup);
+  b.setConfig(saved);
+}
+
+TEST_CASE("Task 18: an applied studio with deviceTrimMs {dev1: -0.3} moves a foreign engine's delta from 8.0 to 7.7 ms") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.deviceTrimMs.clear();
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().deltaMs == doctest::Approx(8.0));
+  std::string err;
+  const auto next = studioApplied(b.config(), studioJson(b.config().studio), std::map<std::string, double>{{"dev1", -0.3}},
+                                  std::nullopt, {}, err);
+  REQUIRE_MESSAGE(next.has_value(), err);
+  b.setConfig(*next);
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().deltaMs == doctest::Approx(7.7));
   b.detach(id);
   b.fakeStop();
   b.fakeDevices({});

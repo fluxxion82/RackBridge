@@ -511,9 +511,11 @@ struct StudioConfig: Codable, Equatable {
   var outputTrims: [String: OutputTrim] = [:]
   /// Per studio device id, milliseconds.
   var deviceTrimMs: [String: Double] = [:]
+  /// M7 Task 18 (Task 15b's key): the IO buffer size the bridge sets on a studio device, frames, by device id.
+  var deviceBufferFrames: [String: Int] = [:]
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case trimMs, outputTrims, deviceTrimMs
+    case trimMs, outputTrims, deviceTrimMs, deviceBufferFrames
   }
 
   /// `port`'s trim (absent = scale 1, offset 0).
@@ -1126,6 +1128,7 @@ extension StudioConfig {
     trimMs = c.lenientDouble(.trimMs, trimMs)
     outputTrims = c.lenient(.outputTrims, LenientMap<OutputTrim>()).values
     deviceTrimMs = c.lenient(.deviceTrimMs, LenientMap<Double>()).values.filter { $0.value.isFinite }
+    deviceBufferFrames = c.lenient(.deviceBufferFrames, LenientMap<Int>()).values
   }
 }
 

@@ -31,6 +31,25 @@ StudioConfig parse(const std::string& text) {
   return *c;
 }
 
+// M7 Task 18: setStudioEs5 went with the Device page's ES-5 switch; the tests that used it to edit a studio add or remove
+// the ES-5 on es8 pair 4 (and the expanders on its headers) by hand, as the Hardware page's draft does.
+void editEs5(StudioConfig& c, bool on) {
+  auto& mods = c.studio.modules;
+  const auto it = std::find_if(mods.begin(), mods.end(), [](const StudioModule& m) { return m.type == ModuleType::Es5 && m.host == "es8"; });
+  if (on && it == mods.end()) {
+    StudioModule es5;
+    es5.id = freeModuleId(c.studio, ModuleType::Es5);
+    es5.type = ModuleType::Es5;
+    es5.label = "ES-5";
+    es5.host = "es8";
+    es5.pair = kDefaultEs5Pair;
+    mods.push_back(es5);
+  } else if (!on && it != mods.end()) {
+    const std::string id = it->id;
+    mods.erase(std::remove_if(mods.begin(), mods.end(), [&](const StudioModule& m) { return m.id == id || m.host == id; }), mods.end());
+  }
+}
+
 }  // namespace
 
 TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
@@ -499,14 +518,14 @@ TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Ta
   j["modules"].erase(j["modules"].begin() + 2, j["modules"].end());   // no ES-5, no expanders
   StudioConfig e = parse(j.dump());
   REQUIRE(e.studioRefused == "");
-  setStudioEs5(e, true);
+  editEs5(e, true);
   CHECK(studioEditRefusal(e) == "ES-5: its data output (ES-8 out 7) is not mapped");
-  setStudioEs5(e, false);
+  editEs5(e, false);
   CHECK(studioEditRefusal(e) == "");
   j = json::parse(kTopologyA);
   j["modules"][1]["type"] = "esx8md";
   StudioConfig r = parse(j.dump());
-  setStudioEs5(r, false);
+  editEs5(r, false);
   CHECK(studioEditRefusal(r) == "modules[1]: unknown type 'esx8md'");
   StudioConfig dup;
   dup.es8OutDeviceChannels = {{11, 11, 13, 14, 15, 16, 17, 18}};
@@ -515,17 +534,8 @@ TEST_CASE("config v3 review fixes: the start check and the edit refusal (Opus Ta
   CHECK(studioEditRefusal(dup) == "");
 }
 
-TEST_CASE("config v3 review fixes: picking the device again relinks a migrated studio too (Opus Tasks 7-9 #4)") {
-  StudioConfig u;
-  u.deviceName = "ES-8";
-  syncMigratedStudio(u);
-  u.studio.devices[0].uid = "OLD-UID";
-  setStudioDeviceName(u, "ES-8");
-  CHECK(u.studio.devices[0].uid == "");
-  StudioConfig x = parse(kTopologyA);
-  setStudioDeviceName(x, "ES-8");
-  CHECK(x.studio.devices[0].uid == "");
-}
+// M7 Task 18: "picking the device again relinks" (Opus Tasks 7-9 #4) went with setStudioDeviceName: the Hardware page's
+// Replace sets a device's UID and name explicitly (HardwareDraft.replaceDevice).
 
 TEST_CASE("instance state v3 review fixes: an envelope without an input stays without one (Opus Tasks 4-5 #2)") {
   InstanceState s;
@@ -551,33 +561,17 @@ TEST_CASE("instance state v3 review fixes: an envelope without an input stays wi
   CHECK(envInputName(instanceStateFromJson(k.dump(), err)->cv.mod.env[0]) == "es8.in2");
 }
 
-TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
+TEST_CASE("config v3: the editor's output trims edit the studio (phase B; Task 18: the device and ES-5 edits went)") {
   // A migrated studio follows its v2 fields.
   StudioConfig m;
-  setStudioDeviceName(m, "ES-8");
-  setStudioEs5(m, false);
   setStudioOutputTrim(m, "es8.out2", 1.5, -0.01);   // the scale clamps to 1.1
-  CHECK(m.deviceName == "ES-8");
-  CHECK(m.studio.devices[0].name == "ES-8");
-  CHECK_FALSE(m.es5Enabled);
-  CHECK(m.studio.modules.size() == 1);
+  CHECK(m.studio.devices[0].name == "Clarett");
+  CHECK(m.studio.modules.size() == 2);
   CHECK(m.es8OutScale[1] == doctest::Approx(1.1));
   CHECK(m.outputTrims.at("es8.out2").offset == doctest::Approx(-0.01));
-  // An explicit studio: the module list and the trims change, the v2 view follows (v2View).
+  // An explicit studio: the trims change, the v2 view follows (v2View).
   StudioConfig x = parse(kTopologyA);
   x.studio.devices[0].uid = "ES8-UID";
-  setStudioDeviceName(x, "ES-8 (2)");
-  CHECK(x.studio.devices[0].name == "ES-8 (2)");
-  CHECK(x.studio.devices[0].uid == "");              // the name rule finds the new device; its UID is recorded then
-  CHECK(x.deviceName == "ES-8 (2)");
-  setStudioEs5(x, false);                             // the ES-5 and both expanders on it go
-  CHECK(x.studio.modules.size() == 2);
-  CHECK_FALSE(x.es5Enabled);
-  CHECK(studioError(x.studio) == "");
-  setStudioEs5(x, true);
-  REQUIRE(x.studio.modules.size() == 3);
-  CHECK(x.studio.modules[2].id == "es5");
-  CHECK(x.studio.modules[2].pair == 4);
   setStudioOutputTrim(x, "es3.out2", 1.0, 0.0);      // the identity removes the entry
   CHECK(x.outputTrims.count("es3.out2") == 0);
   setStudioOutputTrim(x, "es8.out1", 0.95, 0.002);
@@ -587,8 +581,6 @@ TEST_CASE("config v3: the editor's v0.1 settings edit the studio (phase B)") {
   u.studio.devices[0].uid = "CL-UID";
   syncMigratedStudio(u);
   CHECK(u.studio.devices[0].uid == "CL-UID");
-  setStudioDeviceName(u, "MOTU");
-  CHECK(u.studio.devices[0].uid == "");
 }
 
 TEST_CASE("config v3: device ids are never handed out twice in a file (review round 1: nextDeviceId)") {
@@ -697,4 +689,52 @@ TEST_CASE("Task 15b: deviceBufferFrames, per studio device id, read leniently, w
   CHECK(v2.origin == StudioOrigin::Migrated);
   CHECK(v2.deviceBufferFrames == Frames{{"dev1", 128}});
   CHECK(parse(R"({"version":2,"deviceName":"ES-8"})").deviceBufferFrames.empty());
+}
+
+TEST_CASE("Task 18 Step 2b (v9.12): the v2 file M6's Device page left: an ES-8 on USB with the Clarett's ADAT map") {
+  // M6 saved deviceName "ES-8" with the Clarett's channel map: it reads as written (no repair on load).
+  const char* m6 = R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[11,12,13,14,15,16,17,18],"es8InDeviceChannels":[13,14,15,16],"es5Enabled":true,"es8OutScale":[1.02,1,1,1,1,1,1,1]})";
+  const StudioConfig c = parse(m6);
+  REQUIRE(c.origin == StudioOrigin::Migrated);
+  REQUIRE(c.studio.modules.size() == 2);
+  const StudioModule& es8 = c.studio.modules[0];
+  CHECK(es8.id == "es8");
+  CHECK(es8.link == Es8Link::Usb);
+  CHECK(es8.outs == std::vector<int>{11, 12, 13, 14, 15, 16, 17, 18});
+  CHECK(es8.ins == std::vector<int>{13, 14, 15, 16});
+  CHECK(c.studio.modules[1].id == "es5");
+  CHECK(c.studio.modules[1].pair == 4);
+  REQUIRE(c.outputTrims.count("es8.out1") == 1);
+  CHECK(c.outputTrims.at("es8.out1").scale == doctest::Approx(1.02));
+  // A save writes it as read (explicit from then on).
+  const StudioConfig back = parse(toJson(c));
+  CHECK(back.origin == StudioOrigin::Explicit);
+  CHECK(back.studio.modules[0].outs == es8.outs);
+  CHECK(back.studio.modules[0].ins == es8.ins);
+  // On a plain ES-8 over USB (16 out, 12 in) the start refuses it with the cause and the remedy.
+  const DeviceFacts plain{"dev1", "ES8-UID", 16, 12, 0.0};
+  const std::string text = "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
+                           "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels";
+  CHECK(studioError(c.studio, {plain}) == text);
+  CHECK(studioError(back.studio, {plain}) == text);
+  // Not M6's map (ins 1-4): the range text as before.
+  Studio ins14 = c.studio;
+  ins14.modules[0].ins = {1, 2, 3, 4};
+  CHECK(studioError(ins14, {plain}) == "ES-8 out 7 is mapped to device output 17, but the device has 16 outputs");
+  // The counterexample: an aggregate named like an ES-8 with the Clarett's channels first keeps its map and starts.
+  const StudioConfig agg = parse(R"({"version":2,"deviceName":"ES-8 + Clarett"})");
+  CHECK(agg.studio.modules[0].link == Es8Link::Usb);
+  CHECK(agg.studio.modules[0].outs == std::vector<int>{11, 12, 13, 14, 15, 16, 17, 18});
+  CHECK(agg.studio.modules[0].ins == std::vector<int>{13, 14, 15, 16});
+  const DeviceFacts aggregate{"dev1", "AGG-UID", 36, 32, 0.0};
+  CHECK(studioError(agg.studio, {aggregate}) == "");
+  CHECK(studioError(parse(toJson(agg)).studio, {aggregate}) == "");
+  // The Clarett itself keeps ADAT on 11-18 and starts on 20/20.
+  const StudioConfig clarett = parse(R"({"version":2,"deviceName":"Clarett 8Pre"})");
+  CHECK(clarett.studio.modules[0].link == Es8Link::Adat);
+  CHECK(clarett.studio.modules[0].outs == std::vector<int>{11, 12, 13, 14, 15, 16, 17, 18});
+  CHECK(studioError(clarett.studio, {DeviceFacts{"dev1", "CL-UID", 20, 20, 0.0}}) == "");
+  // The batch B case (outs 1-8, ins left at 13-16) is unchanged: it starts.
+  const StudioConfig batchB = parse(R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":true})");
+  CHECK(studioError(batchB.studio, {plain}) == "");
 }

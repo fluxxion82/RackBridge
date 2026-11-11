@@ -612,6 +612,7 @@ SnapshotData studioA()
   s.timeline.liveGeneration = 1;
   s.config.outputTrims = {{"es3.out2", {0.99, 0.0}}, {"es8.out1", {1.005, 0.0005}}};
   s.config.deviceTrimMs = {{"dev1", -1.25}};
+  s.config.deviceBufferFrames = {{"dev1", 128}};   // Task 18: the Hardware page's buffer size (Task 15b's key)
   s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000}};
   setOutputVolts(s, "es3.out2", -2.5);
   return s;

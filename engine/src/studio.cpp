@@ -392,6 +392,14 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
     for (const StudioModule& m : s.modules) {
       if (moduleDevice(s, m) != d->id) continue;
       if (isBase(m)) {
+        // Task 18 Step 2b (v9.12, the owner's scenario of 2026-11-10): the map M6's Device page kept when the device was
+        // switched to "ES-8" (an ES-8 on USB on the Clarett's ADAT channels, outs 11-18 / ins 13-16 in order) on a device
+        // whose counts are a plain ES-8's over USB (16 out, 12 in; an aggregate that contains it has more) says the cause
+        // and the remedy, before the range text. Nothing repairs it: the Hardware page offers the USB channels as a draft.
+        if (m.type == ModuleType::Es8 && m.link == Es8Link::Usb && f.outputs == 16 && f.inputs == 12 &&
+            m.outs == std::vector<int>{11, 12, 13, 14, 15, 16, 17, 18} && m.ins == std::vector<int>{13, 14, 15, 16})
+          return m.label + " over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT "
+                           "ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels";
         for (size_t k = 0; k < m.outs.size(); ++k)
           if (m.outs[k] > 0 && uint32_t(m.outs[k]) > f.outputs)
             return jackName(m, "out", int(k + 1)) + " is mapped to device output " + std::to_string(m.outs[k]) + ", but the device has " +

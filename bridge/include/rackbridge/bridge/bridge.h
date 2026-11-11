@@ -353,6 +353,9 @@ public:
 
   // Any non-real-time thread (they take the bridge's mutex: never from the io thread or a host render thread).
   StudioConfig config() const;
+  // M7 Task 18 (design §5.2, v8 F4): the refused studio's recovery draft, ConfigStore::migratedDraft(config) under the
+  // mutex: config.v2.json's v2 keys migrated when that backup reads, else the v2 defaults'. Nothing is saved or applied.
+  StudioConfig migratedDraft() const;
   BridgeStatus status() const;
   std::vector<DeviceInfo> devices() const;  // cached; refreshed on kAudioHardwarePropertyDevices (empty with RACKBRIDGE_NO_DEVICE)
 

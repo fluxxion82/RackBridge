@@ -303,30 +303,18 @@ struct OutputTrimArgs
   double scale{1.0}, offset{0.0};   // finite; setStudioOutputTrim clamps them
 };
 
-// setOutputTrim {port: name, scale, offset} (M7 Task 17a, Decision 38); {out: 1-8} is es8.out<n>.
+// setOutputTrim {port: name, scale, offset} (M7 Task 17a, Decision 38; Task 18: the numeric {out: 1-8} form went).
 inline std::optional<OutputTrimArgs> parseSetOutputTrim(const nlohmann::json& j, std::string& error)
 {
+  // M7 Task 18: v0.1's numeric form ({out: n}) went with setDevice and setEs5 (Decision 39): the port by name only.
   OutputTrimArgs a;
-  if (j.contains("port"))
+  const std::optional<std::string> port = j.contains("port") ? detail::outputPortName(j["port"]) : std::nullopt;
+  if (!port)
   {
-    const std::optional<std::string> port = detail::outputPortName(j["port"]);
-    if (!port)
-    {
-      error = "setOutputTrim: \"port\" must be an output port name";
-      return std::nullopt;
-    }
-    a.port = *port;
+    error = "setOutputTrim: \"port\" must be an output port name";
+    return std::nullopt;
   }
-  else
-  {
-    const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, kEs8Outs) : std::nullopt;
-    if (!out)
-    {
-      error = "setOutputTrim: \"out\" must be an integer 1-8";
-      return std::nullopt;
-    }
-    a.port = detail::es8Out(*out);
-  }
+  a.port = *port;
   if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
   {
     error = "setOutputTrim: \"scale\" and \"offset\" must be numbers";

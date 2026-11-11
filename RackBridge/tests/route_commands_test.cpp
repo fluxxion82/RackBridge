@@ -1878,19 +1878,16 @@ TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric 
   CHECK_FALSE(parseMixerOutput(parse(R"({"slot":9,"port":"es3.out2"})"), e));
   CHECK(e == "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)");
   CHECK_FALSE(parseMixerOutput(parse(R"({"slot":1,"port":"es8.in1"})"), e));
-  // setOutputTrim {port, scale, offset}; {out: n} is es8.out<n>.
+  // setOutputTrim {port, scale, offset}; Task 18: v0.1's {out: n} is refused (the numeric form went).
   auto o = parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":1.01,"offset":-0.002})"), e);
   REQUIRE(o);
   CHECK(o->port == "es3.out2");
   CHECK(o->scale == 1.01);
   CHECK(o->offset == -0.002);
-  o = parseSetOutputTrim(parse(R"({"out":4,"scale":1,"offset":0})"), e);
-  REQUIRE(o);
-  CHECK(o->port == "es8.out4");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"out":4,"scale":1,"offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"port\" must be an output port name");
   CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":5,"scale":1,"offset":0})"), e));
   CHECK(e == "setOutputTrim: \"port\" must be an output port name");
-  CHECK_FALSE(parseSetOutputTrim(parse(R"({"out":9,"scale":1,"offset":0})"), e));
-  CHECK(e == "setOutputTrim: \"out\" must be an integer 1-8");
   CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":"1","offset":0})"), e));
   CHECK(e == "setOutputTrim: \"scale\" and \"offset\" must be numbers");
   // A route's source by name: an input port or a generator.

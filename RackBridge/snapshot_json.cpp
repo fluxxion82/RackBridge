@@ -401,7 +401,11 @@ std::string snapshotJson(const SnapshotData& s)
   json deviceTrimMs = json::object();
   for (const auto& [device, ms] : s.config.deviceTrimMs)
     deviceTrimMs[device] = ms;
-  j["config"] = {{"trimMs", s.config.trimMs}, {"outputTrims", std::move(outputTrims)}, {"deviceTrimMs", std::move(deviceTrimMs)}};
+  json deviceBufferFrames = json::object();
+  for (const auto& [device, frames] : s.config.deviceBufferFrames)
+    deviceBufferFrames[device] = frames;
+  j["config"] = {{"trimMs", s.config.trimMs}, {"outputTrims", std::move(outputTrims)}, {"deviceTrimMs", std::move(deviceTrimMs)},
+                 {"deviceBufferFrames", std::move(deviceBufferFrames)}};
   j["studio"] = studioJsonOf(s.studio);
   j["instanceDevice"] = s.instanceDevice;
   j["liveDevice"] = {{"uid", s.liveDevice.uid}, {"name", s.liveDevice.name}, {"channel", s.liveDevice.channel}};

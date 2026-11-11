@@ -1566,6 +1566,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.config.outputTrims.emplace_back(port, std::make_pair(trim.scale, trim.offset));
   for (const auto& [device, ms] : cfg.deviceTrimMs)
     d.config.deviceTrimMs.emplace_back(device, ms);
+  for (const auto& [device, frames] : cfg.deviceBufferFrames)   // M7 Task 18: the Hardware page's buffer sizes
+    d.config.deviceBufferFrames.emplace_back(device, frames);
   // The render thread's counters (atomics): MIDI events ProcessMidiMsg's ring or a block could not hold and
   // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused.
   d.producer.overflow = mAssembler.midiOverflow() + mMidiOverflow.load(std::memory_order_relaxed) + mAssembler.overflow();
@@ -1619,8 +1621,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
 
   // M7 (schema 7, Decision 37): the studio. Its ports: the bridge's table with the registry's claims and reservations,
   // under one lock (names and ordinals of one epoch; the table and cfg.studio are main's, so they belong together).
-  d.studio.json = studioJson(cfg.studio);
+  d.studio.json = plugin::studio::shownStudioJson(cfg);   // Task 18: a reader-refused studio as written (studioAsRead)
   d.studio.refused = cfg.studioRefused;
+  d.studio.check = mStudioCheck;   // Task 18: the last checkStudio's answer
+  if (!cfg.studioRefused.empty())
+    d.studio.recovery = mRecovery;   // Task 18: draftFromMigrated's draft, while the studio it recovers from is refused
   std::pair<StudioTable, std::vector<PortStatus>> held = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
     return std::make_pair(ports.table(), reg.snapshot());
   });
@@ -1706,6 +1711,14 @@ std::vector<std::pair<std::string, std::string>> RackBridge::UnresolvedNames() c
 }
 
 std::string RackBridge::SnapshotJson() { return plugin::snapshotJson(BuildSnapshot()); }
+
+std::vector<plugin::studio::Detected> RackBridge::DetectedDevices()
+{
+  std::vector<plugin::studio::Detected> out;
+  for (const bridge::DeviceInfo& d : Bridge::shared().devices())
+    out.push_back({d.uid, d.name, d.outputChannels, d.inputChannels, d.nominalRate});
+  return out;
+}
 
 void RackBridge::OnMain(std::function<void()> fn)
 {
@@ -2434,16 +2447,62 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mInputsDenied = false;
     mInputsRequested = true;
   }
-  else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5" || cmd == "setOutputTrim")
+  else if (cmd == "checkStudio")
+  {
+    // M7 Task 18 (Decision 40): the Hardware page's draft against the engine's rules and the devices present; the answer
+    // waits in the snapshot (studio.check) for the page's serial. Never touches the bridge.
+    std::string err;
+    const std::optional<plugin::studio::CheckArgs> a = plugin::studio::parseCheckStudio(j, err);
+    if (!a)
+      return err;
+    mStudioCheck = std::make_pair(a->serial, plugin::studio::checkStudioError(a->studio, DetectedDevices()));
+  }
+  else if (cmd == "setStudio")
+  {
+    // M7 Task 18: the draft applied (studioApplied: the reader, studioError against the devices present, the trims and
+    // buffer sizes by device and port), refused whole with its text, nothing changed; then, when an instance holds a port
+    // the new studio drops, only with "confirm" (the page listed them); then setConfig (saved, a new epoch, audio restarts).
+    std::string err;
+    const std::optional<plugin::studio::SetStudioArgs> a = plugin::studio::parseSetStudio(j, err);
+    if (!a)
+      return err;
+    const std::optional<Studio> draft = studioFromJson(a->studio, err);
+    if (!draft)
+      return "setStudio: " + err;
+    const std::optional<StudioConfig> next =
+        studioApplied(b.config(), a->studio, a->deviceTrimMs, a->outputTrims,
+                      plugin::studio::presentFacts(*draft, DetectedDevices()), err, a->deviceBufferFrames);
+    if (!next)
+      return "setStudio: " + err;
+    if (!a->confirm)
+    {
+      std::vector<plugin::studio::Held> held = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
+        std::vector<plugin::studio::Held> out;
+        for (const PortStatus& p : reg.snapshot())
+          if (p.owner)
+            if (const TableOutput* t = ports.table().output(portOrdinal(p.id)))
+              out.push_back(plugin::studio::Held{t->name, *p.owner});
+        return out;
+      });
+      if (const std::string loss = plugin::studio::lossText(next->studio, held); !loss.empty())
+        return "setStudio: " + loss;
+    }
+    b.setConfig(*next);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
+    mRecovery.reset();
+    mStudioCheck.reset();
+  }
+  else if (cmd == "draftFromMigrated")
+  {
+    // M7 Task 18 (v8, F4): the refused studio's one recovery: a fresh migrated studio (config.v2.json's v2 keys, else the
+    // defaults) with the backup's output trims, as a draft the page opens from studio.recovery; nothing is applied.
+    if (b.config().studioRefused.empty())
+      return "draftFromMigrated: the studio is not refused";
+    mRecovery = plugin::studio::recoveryJson(b.migratedDraft());
+  }
+  else if (cmd == "setTrimMs" || cmd == "setOutputTrim")
   {
     StudioConfig c = b.config();
-    if (cmd == "setDevice")
-    {
-      if (!j.contains("name") || !j["name"].is_string())
-        return "setDevice: \"name\" must be a string";
-      setStudioDeviceName(c, j["name"].get<std::string>());   // M7: the studio's device (es8's)
-    }
-    else if (cmd == "setTrimMs")
+    if (cmd == "setTrimMs")
     {
       if (!j.contains("value") || !j["value"].is_number())
         return "setTrimMs: \"value\" must be a number";
@@ -2465,12 +2524,6 @@ std::string RackBridge::HandleCommand(const std::string& text)
       if (!t || t->kind == JackKind::Gate)
         return "setOutputTrim: " + a->port + " is not a level output of this studio";
       setStudioOutputTrim(c, a->port, a->scale, a->offset);   // by port name (clamped there)
-    }
-    else
-    {
-      if (!j.contains("enabled") || !j["enabled"].is_boolean())
-        return "setEs5: \"enabled\" must be a boolean";
-      setStudioEs5(c, j["enabled"].get<bool>());   // M7: the ES-5 module on es8 pair 4
     }
     // M7 review fix (Opus Tasks 7-9 #1): an edit that would break a valid explicit studio is refused with its text (the
     // bridge would keep it unsaved and stopped); a studio already refused takes any edit, since one may mend it.

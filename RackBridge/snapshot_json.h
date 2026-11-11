@@ -201,6 +201,7 @@ struct SnapshotData {
     double trimMs{0};
     std::vector<std::pair<std::string, std::pair<double, double>>> outputTrims;   // port -> {scale, offset} (an object)
     std::vector<std::pair<std::string, double>> deviceTrimMs;                    // devN -> ms (an object)
+    std::vector<std::pair<std::string, uint32_t>> deviceBufferFrames;            // M7 Task 18 (Task 15b's key): devN -> frames
   };
   struct Producer {   // "producer": the render thread's counters (since the plug-in loaded)
     uint32_t overflow{0};               // MIDI events or commands a block could not take

@@ -1,0 +1,131 @@
+// M7 Task 18: the Hardware page's commands' pure parts (studio_commands.h). Compiled into the route commands' binary
+// (run_route_commands.sh; doctest's main is route_commands_test.cpp's).
+#include "doctest/doctest.h"
+#include "studio_commands.h"
+
+using nlohmann::json;
+using namespace rackbridge;
+using namespace rackbridge::plugin::studio;
+
+namespace {
+
+// The studio M6's file migrates to (v9.12 Step 2b): the ES-8 on USB on the Clarett's ADAT channels, the ES-5.
+json m6Studio() {
+  return json::parse(R"({
+    "devices": [ { "id": "dev1", "uid": "", "name": "ES-8" } ],
+    "liveDevice": { "uid": "", "name": "ES-8", "channel": 1 },
+    "modules": [
+      { "id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [11,12,13,14,15,16,17,18], "ins": [13,14,15,16] },
+      { "id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4 }
+    ]
+  })");
+}
+
+const Detected kPlainEs8{"ES8-UID", "ES-8", 16, 12, 48000.0};
+const Detected kAggregate{"AGG-UID", "ES-8 + Clarett", 36, 32, 48000.0};
+
+}  // namespace
+
+TEST_CASE("studio commands: the facts of a draft's devices are the detected devices it resolves (UID, else the name rule)") {
+  Studio s;
+  s.devices = {StudioDevice{"dev1", "ES8-UID", "ES-8"}, StudioDevice{"dev2", "", "clarett"}, StudioDevice{"dev3", "GONE", "X"}};
+  const std::vector<DeviceFacts> f = presentFacts(s, {kPlainEs8, Detected{"CL-UID", "Clarett 8Pre", 20, 20, 44100.0}});
+  REQUIRE(f.size() == 2);
+  CHECK(f[0].deviceId == "dev1");
+  CHECK(f[0].outputs == 16);
+  CHECK(f[0].inputs == 12);
+  CHECK(f[1].deviceId == "dev2");
+  CHECK(f[1].uid == "CL-UID");
+  CHECK(f[1].rate == 44100.0);
+  // Two devices matching a UID-less name: none (the name rule needs exactly one).
+  CHECK(presentFacts(s, {Detected{"A", "Clarett 8Pre", 20, 20, 0}, Detected{"B", "Clarett 4Pre", 20, 20, 0}}).empty());
+}
+
+TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioError against the detected devices") {
+  std::string e;
+  auto a = parseCheckStudio(json::parse(R"({"cmd":"checkStudio","serial":7,"studio":{"devices":[],"modules":[]}})"), e);
+  REQUIRE(a);
+  CHECK(a->serial == 7);
+  CHECK(checkStudioError(a->studio, {}) == "Live's device has neither a UID nor a name");   // no device, no module: no Live record
+  CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":-1,"studio":{}})"), e));
+  CHECK(e == "checkStudio: \"serial\" must be an integer 0-4294967295");
+  CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":1,"studio":3})"), e));
+  CHECK(e == "checkStudio: \"studio\" must be an object");
+  CHECK(checkStudioError(R"({"devices":[],"modules":[{"id":"x","type":"esx8md"}]})", {}) == "modules[0]: unknown type 'esx8md'");
+  // M6's map: refused with the cause and the remedy on a plain ES-8 detected; an aggregate's counts start it; an absent
+  // device is checked against 1-256 only.
+  const std::string m6 = m6Studio().dump();
+  CHECK(checkStudioError(m6, {kPlainEs8}) ==
+        "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT ones "
+        "(outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels");
+  CHECK(checkStudioError(m6, {kAggregate}) == "");
+  CHECK(checkStudioError(m6, {}) == "");
+}
+
+TEST_CASE("studio commands (v9.12): the USB channels repair against another module on those channels: the clash, red") {
+  // HardwareDraft.applyUsbChannelsRepair assigns exactly outs 1-8 and ins 1-4; a generic interface already on outputs
+  // 1-8 (or inputs 1-4) of the ES-8's device is the ownership pass's text, before the device facts.
+  json s = m6Studio();
+  s["modules"][0]["outs"] = json::array({1, 2, 3, 4, 5, 6, 7, 8});
+  s["modules"][0]["ins"] = json::array({1, 2, 3, 4});
+  CHECK(checkStudioError(s.dump(), {kPlainEs8}) == "");   // the repair alone starts
+  json outs = s;
+  outs["modules"].push_back(json::parse(R"({"id":"generic","type":"generic","label":"Interface","device":"dev1","outs":[1,2,3,4,5,6,7,8],"ins":[],"outVolts":10})"));
+  CHECK(checkStudioError(outs.dump(), {kPlainEs8}) == "device output 1 is mapped twice (ES-8 out 1 and Interface out 1)");
+  json ins = s;
+  ins["modules"].push_back(json::parse(R"({"id":"generic","type":"generic","label":"Interface","device":"dev1","outs":[],"ins":[1,2,3,4],"inVolts":10})"));
+  CHECK(checkStudioError(ins.dump(), {kPlainEs8}) == "device input 1 is read twice (ES-8 in 1 and Interface in 1)");
+}
+
+TEST_CASE("studio commands: setStudio's payload; absent maps stay absent") {
+  std::string e;
+  auto a = parseSetStudio(json::parse(R"({"cmd":"setStudio","studio":{"devices":[],"modules":[]}})"), e);
+  REQUIRE(a);
+  CHECK_FALSE(a->deviceTrimMs);
+  CHECK_FALSE(a->deviceBufferFrames);
+  CHECK_FALSE(a->outputTrims);
+  CHECK_FALSE(a->confirm);
+  a = parseSetStudio(json::parse(R"({"studio":{"devices":[],"modules":[]},"deviceTrimMs":{"dev1":-0.3},"deviceBufferFrames":{"dev1":128},
+                                     "outputTrims":{"es8.out1":{"offset":0,"scale":1.02}},"confirm":true})"), e);
+  REQUIRE(a);
+  CHECK(a->deviceTrimMs->at("dev1") == doctest::Approx(-0.3));
+  CHECK(a->deviceBufferFrames->at("dev1") == 128);
+  CHECK(a->outputTrims->at("es8.out1").scale == doctest::Approx(1.02));
+  CHECK(a->confirm);
+  CHECK_FALSE(parseSetStudio(json::parse(R"({"studio":{},"deviceTrimMs":{"dev1":"x"}})"), e));
+  CHECK(e == "setStudio: deviceTrimMs.dev1 is not a number");
+  CHECK_FALSE(parseSetStudio(json::parse(R"({"studio":{},"outputTrims":{"es8.out1":{"scale":"1"}}})"), e));
+  CHECK(e == "setStudio: outputTrims.es8.out1.scale is not a number");
+  CHECK_FALSE(parseSetStudio(json::parse(R"({"studio":{},"confirm":1})"), e));
+  CHECK(e == "setStudio: \"confirm\" must be a boolean");
+  CHECK_FALSE(parseSetStudio(json::parse(R"({"cmd":"setStudio"})"), e));
+  CHECK(e == "setStudio: \"studio\" must be an object");
+}
+
+TEST_CASE("studio commands: the confirmation when instances hold ports of a module the new studio drops") {
+  std::string e;
+  const std::optional<Studio> after = studioFromJson(R"({"devices":[{"id":"dev1","uid":"U","name":"ES-8"}],
+    "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]},
+               {"id":"generic","type":"generic","label":"MOTU","device":"dev1","outs":[9],"ins":[],"outVolts":10}]})", e);
+  REQUIRE_MESSAGE(after, e);
+  CHECK(lossText(*after, {}) == "");
+  CHECK(lossText(*after, {Held{"es8.out1", Claim{1, "Bass", "voice", "pitch 1"}}}) == "");
+  CHECK(lossText(*after, {Held{"es3.out1", Claim{1, "Bass", "voice", "pitch 1"}}, Held{"es3.out4", Claim{2, "Lead", "cv", "cv 2"}},
+                          Held{"es8.out2", Claim{2, "Lead", "cv", "cv 1"}}}) ==
+        "removes es3: Bass (pitch 1), Lead (cv 2) lose their ports");
+  CHECK(lossText(*after, {Held{"generic.out2", Claim{3, "Pad", "cv", "cv 3"}}}) == "removes generic.out2: Pad (cv 3) loses its port");
+}
+
+TEST_CASE("studio commands: the recovery draft's snapshot value, and the studio shown for a refused file") {
+  StudioConfig d = withMigratedStudio(StudioConfig{});
+  d.outputTrims = {{"es8.out1", {1.02, 0.0}}};
+  const json r = json::parse(recoveryJson(d));
+  CHECK(r["studio"]["modules"][0]["id"] == "es8");
+  CHECK(r["outputTrims"] == json::parse(R"({"es8.out1":{"scale":1.02,"offset":0.0}})"));
+  StudioConfig c;
+  CHECK(json::parse(shownStudioJson(c)) == json::parse(studioJson(c.studio)));
+  c.studioAsRead = R"({"modules":[{"id":"x","type":"esx8md"}],"devices":[]})";
+  CHECK(json::parse(shownStudioJson(c))["modules"][0]["type"] == "esx8md");
+  c.studioAsRead = "{ not json \"modules\"";
+  CHECK(json::parse(shownStudioJson(c))["modules"].empty());
+}

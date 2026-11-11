@@ -32,6 +32,7 @@
 #include "lease_book.h"
 #include "route_commands.h"
 #include "snapshot_json.h"
+#include "studio_commands.h"
 #include "wants.h"
 
 using namespace iplug;
@@ -175,6 +176,10 @@ private:
   // moved to another port without leaving. Our own ApplyPorts never changes it after this record.
   uint64_t mAppliedRegistryRevision{0};
   std::string mCommandError;               // why the last command was refused; "" after a valid one (snapshot: null)
+  // M7 Task 18 (the Hardware page; main thread): the last checkStudio's {serial, error} (snapshot studio.check), and the
+  // recovery draft draftFromMigrated made (snapshot studio.recovery, shown only while config.json's studio is refused).
+  std::optional<std::pair<uint32_t, std::string>> mStudioCheck;
+  std::optional<std::string> mRecovery;
   // The revision of the lease in force (Command::revision): every SetLease carries mClaimRevision + 1 and PushLease
   // advances it once the ring took the grant; ClockPorts and the settings carry it, and leaseRevision(id) /
   // clockRevision(id) report it once the renderer applied them. It starts at 1: the bridge reads 0 for "no entry"
@@ -362,6 +367,8 @@ private:
                           const rackbridge::StudioConfig& cfg);   // main
   // Schema 7 (studio.unresolved): the state's names this instance's resolver cannot place, with why. Main, under mStateMutex.
   std::vector<std::pair<std::string, std::string>> UnresolvedNames() const;
+  // M7 Task 18: the CoreAudio devices present, as the Hardware page's checks see them (studio_commands.h).
+  static std::vector<rackbridge::plugin::studio::Detected> DetectedDevices();
   double ClipNow() const { return std::chrono::duration<double>(SteadyClock::now() - mClipEpoch).count(); }
   bool mRoutesDirty{false};                          // a route edit, a new grant or new settings: a bank is owed
   // A state load (UnserializeState, any thread) or a preset counts one; the next bank published carries resetState

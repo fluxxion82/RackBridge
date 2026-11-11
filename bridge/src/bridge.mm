@@ -895,6 +895,11 @@ StudioConfig Bridge::config() const {
   return config_;
 }
 
+StudioConfig Bridge::migratedDraft() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  return store_.migratedDraft(config_);
+}
+
 void Bridge::setConfig(const StudioConfig& c) {
   std::lock_guard<std::mutex> g(mutex_);
   StudioConfig next = c;

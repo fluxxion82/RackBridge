@@ -579,48 +579,6 @@ void followStudio(StudioConfig& c) {
 }
 }  // namespace
 
-void setStudioDeviceName(StudioConfig& c, const std::string& name) {
-  if (c.origin != StudioOrigin::Explicit) {
-    c.deviceName = name;
-    syncMigratedStudio(c);
-    // Picking a device is a relink in both branches (review fix Opus Tasks 7-9 #4): the name rule finds it again.
-    if (!c.studio.devices.empty()) c.studio.devices.front().uid.clear();
-    return;
-  }
-  const std::string id = defaultInstanceDevice(c.studio);
-  for (StudioDevice& d : c.studio.devices)
-    if (d.id == id) {
-      d.name = name;
-      d.uid.clear();
-    }
-  followStudio(c);
-}
-
-void setStudioEs5(StudioConfig& c, bool on) {
-  if (c.origin != StudioOrigin::Explicit) {
-    c.es5Enabled = on;
-    syncMigratedStudio(c);
-    return;
-  }
-  const auto onEs8 = [](const StudioModule& m) { return m.type == ModuleType::Es5 && m.host == "es8"; };
-  const auto it = std::find_if(c.studio.modules.begin(), c.studio.modules.end(), onEs8);
-  if (on && it == c.studio.modules.end() && findModule(c.studio, "es8")) {
-    StudioModule es5;
-    es5.id = freeModuleId(c.studio, ModuleType::Es5);
-    es5.type = ModuleType::Es5;
-    es5.label = "ES-5";
-    es5.host = "es8";
-    es5.pair = kDefaultEs5Pair;
-    c.studio.modules.push_back(es5);
-  } else if (!on && it != c.studio.modules.end()) {
-    const std::string id = it->id;
-    c.studio.modules.erase(std::remove_if(c.studio.modules.begin(), c.studio.modules.end(),
-                                          [&](const StudioModule& m) { return m.id == id || m.host == id; }),
-                           c.studio.modules.end());
-  }
-  followStudio(c);
-}
-
 void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset) {
   const OutputTrim t{std::isfinite(scale) ? std::clamp(scale, kMinTrimScale, kMaxTrimScale) : 1.0,
                      std::isfinite(offset) ? std::clamp(offset, -kMaxTrimOffsetFs, kMaxTrimOffsetFs) : 0.0};

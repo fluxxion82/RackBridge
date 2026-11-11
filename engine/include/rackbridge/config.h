@@ -250,20 +250,17 @@ std::optional<Studio> studioFromJson(const std::string& text, std::string& error
 // M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
 // the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
 StudioConfig withMigratedStudio(StudioConfig c);
-// M7, phase B (until the editor edits the studio itself): a studio that is not explicit follows the v2 fields the editor
-// still edits (the device name, the ES-5, the output trims): its studio and output trims re-migrated, its origin kept.
+// M7, phase B: a studio that is not explicit follows its v2 fields (the reader's, and the output trims the Calibrate page
+// edits through setStudioOutputTrim): its studio and output trims re-migrated, its origin kept.
 void syncMigratedStudio(StudioConfig& c);
-// M7, phase B: the editor's v0.1 settings applied to the studio, whatever its origin, the v2 view kept in step (an
-// explicit studio's is v2View). The device: the name of module es8's device (else the first), its UID cleared
-// so the name rule finds the new one. The ES-5: one on es8 pair 4 added (id "es5", or the first free) or the ES-5 on
-// es8 removed with the expanders on its headers. An output trim by port name (bounded; the identity removes it).
-void setStudioDeviceName(StudioConfig& c, const std::string& name);
 // The refusal an edited config carries (Bridge::setConfig): a refusal the reader made for a reason other than
 // studioError() (studioAsRead kept) stays; an explicit studio's is studioError() of the edited studio, so an edit that
 // breaks it refuses it and one that mends it clears it; a migrated studio is never refused (it is v0.1's: its start
 // reports what is wrong, and nothing writes it while studioError() fails).
 std::string studioEditRefusal(const StudioConfig& c);
-void setStudioEs5(StudioConfig& c, bool on);
+// The Calibrate page's output trim, by port name (bounded; the identity removes it), whatever the studio's origin, the v2
+// view kept in step (an explicit studio's is v2View). M7 Task 18: the editor's device name and ES-5 switch went
+// (setStudioDeviceName, setStudioEs5): the Hardware page edits the studio itself (setStudio, studio_apply.h).
 void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset);
 // See fileVersion below: same parameter and rule as instanceStateFromJson.
 std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::string& error, int* fileVersion = nullptr);

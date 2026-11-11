@@ -32,7 +32,8 @@ static const NSInteger kNoCtrlTag = -1;
 // addRoute {source, dest, index, mode?, quantize?, on?, amount?, offset?, slewMs?}, editRoute {id, any route field},
 // removeRoute {id}, setMixerOutput {out, on}, setInputs {enabled}, requestInputs, startInputTrim {input, reference},
 // cancelInputTrim, closeInputTrim (M4: route_commands.h),
-// setDevice {name}, setTrimMs {value}, setEs5 {enabled}, restart.
+// setTrimMs {value}, restart; M7 Task 18 (the Hardware page; setDevice and setEs5 went): checkStudio {serial, studio},
+// setStudio {studio, deviceTrimMs?, deviceBufferFrames?, outputTrims?, confirm?}, draftFromMigrated (studio_commands.h).
 static const NSInteger kMsgTagCommand = 10;          // {"schema":1,"cmd":<one of the above>, ...}
 static const NSInteger kMsgTagRequestSnapshot = 11;  // no payload: asks for a fresh snapshot
 // No payload: the editor's root view left its superview or its window. The AUv2 closes the editor on it (it has no

@@ -361,6 +361,7 @@ final class SnapshotTests: XCTestCase {
         assertKeys(trim, OutputTrim.CodingKeys.self, "\(name).config.outputTrims.\(port)")
       }
       XCTAssertTrue(config?["deviceTrimMs"] is [String: Any], "\(name).config.deviceTrimMs is not an object")
+      XCTAssertTrue(config?["deviceBufferFrames"] is [String: Any], "\(name).config.deviceBufferFrames is not an object")
       try assertStudioKeys(top, name)
       assertKeys(top["producer"], ProducerStatus.CodingKeys.self, "\(name).producer")
       try assertCalibrationKeys(top["calibration"], name)
@@ -967,6 +968,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(byName["es5.gate1"]?.voltsFs, nil)
     XCTAssertEqual(s.config.outputTrims["es3.out2"], OutputTrim(scale: 0.99, offset: 0))
     XCTAssertEqual(s.config.deviceTrimMs, ["dev1": -1.25])
+    XCTAssertEqual(s.config.deviceBufferFrames, ["dev1": 128], "Task 18: the Hardware page's buffer size")
     XCTAssertEqual(s.mod.outputVolts["es3.out2"], -2.5)
     XCTAssertEqual(s.mod.outputVolts.count, 1)
     XCTAssertEqual(s.inputs.ports.map(\.name), ["es8.in1", "es8.in2", "es8.in3", "es8.in4"], "the instance's device's inputs")

@@ -1903,3 +1903,134 @@ class Schema7(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeSeconds:
+    """A monotonic clock in seconds that only the fake scope's waits move."""
+
+    def __init__(self):
+        self.t = 100.0
+
+    def now(self):
+        return self.t
+
+
+class SilentClickScope(FakeTimingScope):
+    """CH1 triggers on the first `triggers` arms, then never again (the click gone: the monitor knob turned down); every
+    wait takes its whole timeout on `secs`."""
+
+    def __init__(self, offsets_ms, secs, triggers=0):
+        FakeTimingScope.__init__(self, offsets_ms)
+        self.secs, self.triggers, self.waits = secs, triggers, 0
+
+    def wait_stop(self, timeout):
+        self.waits += 1
+        if self.waits <= self.triggers:
+            self.secs.t += 0.5
+            return True
+        self.secs.t += timeout
+        return False
+
+
+class GateDTooling(unittest.TestCase):
+    """GD-1, GD-2 (Gate D T1 run 1): no trigger on CH1 stops the capture within 3 beats + 5 s (6.5 s at 120 BPM) of the
+    last trigger, a pre-flight capture checks CH1 before the long run, and rb_hil ending stops it at once; device-free."""
+
+    def test_the_bound_and_its_text(self):
+        self.assertEqual(run.no_trigger_bound_s(0.5), 6.5)
+        text = run.no_trigger_text(6.5, 0.5)
+        for part in ("no trigger on CH1 within 6.5 s", "--click-level 0.5 V", "monitor knob", "outs 1-2", "CH1 probe"):
+            self.assertIn(part, text)
+
+    def test_the_preflight_capture_finds_no_click_and_stops(self):
+        r = trimmed()
+        secs = FakeSeconds()
+        scope = SilentClickScope(r["offsetsMs"], secs)
+        with self.assertRaises(run.NoTrigger) as cm:
+            run.collect_timing(scope, 200, (0.0, 30.0), 0.5, 0.5, sleep=lambda s: None, now_ns=FakeClock(r).now, clock=secs.now)
+        self.assertIn("no trigger on CH1 within 6.5 s", str(cm.exception))
+        self.assertIsInstance(cm.exception, run.Fatal)
+        self.assertEqual(scope.arms, 1, "the pre-flight capture, not the 420-arm budget")
+        self.assertEqual(secs.t - 100.0, 6.5, "it waited the bound once")
+
+    def test_a_click_lost_mid_run_stops_within_the_bound(self):
+        r = trimmed()
+        secs = FakeSeconds()
+        scope = SilentClickScope(r["offsetsMs"], secs, triggers=12)
+        with self.assertRaises(run.NoTrigger):
+            run.collect_timing(scope, 200, (0.0, 30.0), 0.5, 0.5, sleep=lambda s: None, now_ns=FakeClock(r).now, clock=secs.now)
+        self.assertLessEqual(scope.waits - 12, 4, "a few waits after the last trigger, not the remaining budget")
+
+    def test_rb_hil_ending_stops_the_capture_at_once(self):
+        r = trimmed()
+        reasons = iter([None, None, None, "rb_hil exited during the capture"])
+        scope = FakeTimingScope(r["offsetsMs"])
+        with self.assertRaises(run.HostStopped) as cm:
+            run.collect_timing(scope, 200, (0.0, 30.0), 0.5, 0.5, sleep=lambda s: None, now_ns=FakeClock(r).now,
+                               host_stopped=lambda: next(reasons, "rb_hil exited during the capture"))
+        self.assertIn("rb_hil exited", str(cm.exception))
+        self.assertLessEqual(scope.arms, 5)
+
+    def test_the_live_run_stops_rb_hil_when_no_click_triggers(self):
+        r = trimmed()
+        host = FakeTimingHost(r)
+        secs = FakeSeconds()
+        args = run.parse_args(["--timing-live", "--edges", "200", "--device-trim-ms", "-0.3"])
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(run.NoTrigger):
+                run.timing_live_one(args, SilentClickScope(r["offsetsMs"], secs), lambda: host, d, 256, 48000.0, -0.3,
+                                    sleep=lambda s: None, log=lambda *a: None, now_ns=FakeClock(r).now, clock=secs.now)
+        self.assertEqual(host.sent, ["go", "stop"], "rb_hil told to stop (its teardown restores the devices)")
+
+    def test_the_live_run_stops_when_rb_hil_exits_mid_capture(self):
+        r = trimmed()
+
+        scope = FakeTimingScope(r["offsetsMs"])
+
+        class ExitingHost(FakeTimingHost):
+            def next_event(self, timeout):
+                if scope.arms >= 4:   # rb_hil gone while the scope captures (its own timeout, a crash)
+                    raise hil_host.HostExited()
+                return FakeTimingHost.next_event(self, timeout)
+
+        host = ExitingHost(r)
+        args = run.parse_args(["--timing-live", "--edges", "200", "--device-trim-ms", "-0.3"])
+        with tempfile.TemporaryDirectory() as d:
+            res = run.timing_live_one(args, scope, lambda: host, d, 256, 48000.0, -0.3, sleep=lambda s: None,
+                                      log=lambda *a: None, now_ns=FakeClock(r).now, clock=FakeMonotonic().now)
+        self.assertEqual(res["ship"]["verdict"], "invalid")
+        self.assertTrue(has(res, "ship", "rb_hil stopped while the scope captured: rb_hil exited during the capture"))
+        self.assertLess(scope.arms, 30, "stopped at once, not after the 420-arm budget")
+        # An error event stops it the same way, with the error's text.
+        host = FakeTimingHost(r, extra=[{"ev": "error", "t_ns": 0, "message": "device lost"}])
+        with tempfile.TemporaryDirectory() as d:
+            res = run.timing_live_one(args, FakeTimingScope(r["offsetsMs"]), lambda: host, d, 256, 48000.0, -0.3,
+                                      sleep=lambda s: None, log=lambda *a: None, now_ns=FakeClock(r).now,
+                                      clock=FakeMonotonic().now)
+        self.assertTrue(has(res, "ship", "rb_hil stopped while the scope captured: rb_hil error: device lost"))
+
+    def test_the_scope_run_reports_why_it_stopped(self):
+        from unittest import mock
+        r = trimmed()
+        secs = FakeSeconds()
+        with tempfile.TemporaryDirectory() as d:
+            cfgp = os.path.join(d, "trim-config.json")
+            with open(cfgp, "w") as f:
+                json.dump({"version": 3, "trimMs": 0.0, "devices": [{"id": "dev1", "uid": "", "name": "ES-8"}],
+                           "modules": [{"id": "es8", "type": "es8", "device": "dev1"}], "deviceTrimMs": {"dev1": -0.3}}, f)
+            args = run.parse_args(["--timing-scope", "--label", "timing-clock", "--edges", "200", "--config-file", cfgp,
+                                   "--out", d])
+            with mock.patch.object(run.time, "sleep", lambda s: None), open(os.devnull, "w") as devnull:
+                old, sys.stdout = sys.stdout, devnull
+                try:
+                    with self.assertRaises(run.NoTrigger):
+                        run.timing_scope_run(args, d, scope=SilentClickScope(r["offsetsMs"], secs), clock=secs.now)
+                finally:
+                    sys.stdout = old
+            with open(os.path.join(d, "timing-report.json")) as f:
+                rep = json.load(f)
+            self.assertIn("no trigger on CH1", rep["abort"])
+            self.assertFalse(os.path.exists(os.path.join(d, "edges.json")))
+            with open(os.path.join(d, "timing-report.md")) as f:
+                self.assertIn("**stopped:** no trigger on CH1", f.read())
+

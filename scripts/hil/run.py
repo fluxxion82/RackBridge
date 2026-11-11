@@ -1081,15 +1081,78 @@ def _mono_ns():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC)   # rb_hil's event clock
 
 
+# GD-1 (Gate D T1 run 1): a click CH1 never sees (the Clarett's monitor knob turned down) once cost the whole rb_hil
+# timeout. The capture now stops when CH1 has not triggered for NO_TRIGGER_BEATS beats plus NO_TRIGGER_MARGIN_S (one arm,
+# its wait and the transfers): 6.5 s at 120 BPM, checked after every arm that did not trigger (so it stops at most one
+# capture wait, DIVS_H x timebase + 3 s, later). GD-2: the pre-flight capture before the long run waits that long once.
+NO_TRIGGER_BEATS = 3
+NO_TRIGGER_MARGIN_S = 5.0
+
+
+def no_trigger_bound_s(beat):
+    return NO_TRIGGER_BEATS * beat + NO_TRIGGER_MARGIN_S
+
+
+def no_trigger_text(bound_s, click_level):
+    return ("no trigger on CH1 within %.1f s (%d beats + %g s): check the click's level (--click-level %g V), the "
+            "Clarett's monitor knob (outs 1-2 sit behind it: knob up, speakers off at the speakers) and that the CH1 probe "
+            "is on the click's output" % (bound_s, NO_TRIGGER_BEATS, NO_TRIGGER_MARGIN_S, click_level))
+
+
+class NoTrigger(Fatal):
+    """GD-1: CH1 saw no click within the bound (exit 4)."""
+
+
+class HostStopped(Exception):
+    """GD-1: rb_hil ended (an error, its own timeout, an exit) while the scope was capturing."""
+
+
+class TriggerWatch(object):
+    """The time since CH1 last triggered (or since the watch began), by `clock` (monotonic seconds); `missed` raises
+    NoTrigger once it passes the bound, `seen` restarts it. `stop` (optional): a callable giving why rb_hil ended, or
+    None; `check` raises HostStopped then."""
+
+    def __init__(self, beat, click_level, clock=time.monotonic, stop=None):
+        self.bound, self.click_level, self.clock, self.stop = no_trigger_bound_s(beat), click_level, clock, stop
+        self.last = clock()
+
+    def seen(self):
+        self.last = self.clock()
+
+    def missed(self):
+        if self.clock() - self.last >= self.bound:
+            raise NoTrigger(no_trigger_text(self.bound, self.click_level))
+
+    def check(self):
+        why = self.stop() if self.stop else None
+        if why:
+            raise HostStopped(why)
+
+
+def click_preflight(scope, window_ms, watch):
+    """GD-2: before the long run, one capture triggered on CH1's click (the timing timebase), waited for up to the
+    watch's bound: NoTrigger when CH1 sees none (the run would otherwise spend its whole attempt budget waiting)."""
+    tb, pos = hm.timing_timebase(*window_ms)
+    scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
+    while True:
+        watch.check()
+        arm = scope.arm(tb, pos, "CHAN1", "POS", watch.click_level, free_running=True, points=hm.ES5_POINTS_DUAL)
+        if arm["state"] != "invalid" and scope.wait_stop(watch.bound):
+            watch.seen()
+            return
+        watch.missed()
+
+
 def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
-                  now_ns=_mono_ns, budget=None):
+                  now_ns=_mono_ns, budget=None, watch=None):
     """n clicks observed with their clock edges: one single-shot capture per click, triggered on CH1's rising click,
     free running (the click never stops), both channels' RAW records (6000 points each). A capture whose click has no
     clock edge on screen is a missing pulse, one with more than one edge a duplicate (both counted, and both count
     towards n: a clock that skips pulses is measured, never retried away); a capture without exactly one click, or the
     scope's own failure, is an acquisition failure (retried, at most 2n + 20 captures in all). Returns {offsetsMs,
     offsetTimesNs (now_ns when each acquisition completed: a beat or more apart for distinct clicks), missing, duplicate,
-    acquisitionFailures, requested, attempts}."""
+    acquisitionFailures, requested, attempts}. GD-1: with a `watch` (TriggerWatch), stops with NoTrigger when CH1 has not
+    triggered within its bound, and with HostStopped as soon as rb_hil has ended."""
     tb, pos = hm.timing_timebase(*window_ms)   # hm.capture_window_ms: the offsets this run can meet
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
@@ -1097,6 +1160,8 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
            "attempts": 0}
     budget = budget if budget is not None else [2 * n + 20]   # remaining attempts, shared by the caller's chunks
     while budget[0] > 0 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
+        if watch:
+            watch.check()
         budget[0] -= 1
         cap["attempts"] += 1
         arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, points=hm.ES5_POINTS_DUAL)
@@ -1106,7 +1171,11 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
             continue
         if not scope.wait_stop(hm.DIVS_H * tb + 3.0):
             cap["acquisitionFailures"].append("no trigger on the click")
+            if watch:
+                watch.missed()
             continue
+        if watch:
+            watch.seen()
         t = now_ns()   # the acquisition's time (Task 15a fixes 4): it completed, one click after the previous one
         w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
         w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
@@ -1126,7 +1195,7 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
     return cap
 
 
-def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns):
+def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns, watch=None):
     """One pulse-count sweep (Task 15a fixes 5): a single peak-detect acquisition of at least hm.PULSE_SWEEP_BEATS beats,
     triggered on a click; its clicks and clock edges (hm.sweep_record). (record, None) or (None, why)."""
     tb, pos = hm.pulse_sweep_timebase(beat)
@@ -1136,7 +1205,11 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
     if arm["state"] == "invalid":
         return None, "pulse-count sweep: %s" % arm["why"]
     if not scope.wait_stop(hm.DIVS_H * tb + 3.0):
+        if watch:
+            watch.missed()
         return None, "pulse-count sweep: no trigger on the click"
+    if watch:
+        watch.seen()
     t = now_ns()
     w1, w2 = scope.waveform(1, tb), scope.waveform(2, tb)
     if w1.get("invalid") or w2.get("invalid"):
@@ -1150,12 +1223,16 @@ SWEEP_MARGIN_S = hm.MAX_GAP_S + 1.0           # the judged span runs past the ca
 
 
 def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
-                   now_ns=_mono_ns, run_start_ns=None):
+                   now_ns=_mono_ns, run_start_ns=None, clock=time.monotonic, host_stopped=None):
     """The jitter captures and the pulse-count sweeps, scheduled by elapsed time (Task 15a fixes 6): before every
     SWEEP_CHUNK captures and after the last, sweeps are added while the sweeps' covered time is below SWEEP_TARGET of
     the time since run_start_ns plus SWEEP_MARGIN_S; a final sweep follows the last capture in any case. Every scheduled
     sweep is retried until it is acquired; one attempt budget (2n + 20 arms) serves captures and sweeps alike. A sweep
-    still not acquired when the budget runs out is recorded in pulseSweepFailures (the evidence is then incomplete)."""
+    still not acquired when the budget runs out is recorded in pulseSweepFailures (the evidence is then incomplete).
+    GD-1, GD-2: first a pre-flight capture (click_preflight); then CH1 without a trigger for 3 beats + 5 s stops the run
+    (NoTrigger, a Fatal), and `host_stopped` (a callable giving why rb_hil ended, or None) stops it at once (HostStopped)."""
+    watch = TriggerWatch(beat, click_level, clock=clock, stop=host_stopped)
+    click_preflight(scope, window_ms, watch)
     run_start = run_start_ns if run_start_ns is not None else now_ns()
     budget = [2 * n + 20]
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
@@ -1163,9 +1240,10 @@ def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=
 
     def sweep():   # one scheduled sweep, retried from the shared budget; False once it could not be had
         while budget[0] > 0:
+            watch.check()
             budget[0] -= 1
             cap["attempts"] += 1
-            rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns)
+            rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns, watch=watch)
             if rec:
                 cap["pulseSweeps"].append(rec)
                 return True
@@ -1183,7 +1261,7 @@ def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=
     while ok and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n and budget[0] > 0:
         left = n - len(cap["offsetsMs"]) - cap["missing"] - cap["duplicate"]
         part = capture_edges(scope, min(SWEEP_CHUNK, left), window_ms, click_level, sleep=sleep, log=log,
-                             now_ns=now_ns, budget=budget)
+                             now_ns=now_ns, budget=budget, watch=watch)
         for key in ("offsetsMs", "offsetTimesNs", "acquisitionFailures"):
             cap[key] += part[key]
         for key in ("missing", "duplicate", "attempts"):
@@ -1314,8 +1392,27 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
             cd = ready.get("commonDelayMs")
             log("   %s: commonDelay %s ms, %s Live blocks held" % (name, cd, ready.get("liveBlocksHeld")))
             window = hm.capture_window_ms(mode, cd if hm._finite(cd) else 0.0, device_trim_ms, 0.0)
-            cap = collect_timing(scope, args.edges, window, 60.0 / hil_cases.TIMING_TEMPO,
-                                 args.click_level, sleep=sleep, log=log, now_ns=now_ns, run_start_ns=go_ns)
+            exited = []
+
+            def host_stopped():   # GD-1: rb_hil's events read between captures; why it ended, or None
+                try:
+                    hl.drain(host)
+                except hil_host.HostExited:
+                    exited.append(True)
+                if hl.errors:
+                    return "rb_hil error: %s" % hl.errors[-1]
+                if exited or hl.done:
+                    return "rb_hil exited during the capture (its --timeout-s %d s, or a crash)" % int(60 + 10 * args.edges)
+                return None
+
+            try:
+                cap = collect_timing(scope, args.edges, window, 60.0 / hil_cases.TIMING_TEMPO,
+                                     args.click_level, sleep=sleep, log=log, now_ns=now_ns, run_start_ns=go_ns,
+                                     clock=clock, host_stopped=host_stopped)
+            except HostStopped as e:
+                invalid = ["rb_hil stopped while the scope captured: %s" % e]
+                log("   stopped: %s" % e)
+        if invalid is None:
             end = now_ns()   # the capture's end bounds the evaluated window
             log("   %d edges, %d missing, %d duplicate, %d acquisition failures" % (
                 len(cap["offsetsMs"]), cap["missing"], cap["duplicate"], len(cap["acquisitionFailures"])))
@@ -1393,6 +1490,8 @@ def write_timing_report(out, report):
         lines += _tier_lines("ship", s["ship"]) + [""] + _tier_lines("diagnostic", s["diagnostic"])
     if report.get("trim"):
         lines += ["", "**trim:** %s" % report["trim"]["text"]]
+    if report.get("abort"):   # GD-1: why the run stopped early
+        lines += ["", "**stopped:** %s" % report["abort"]]
     with open(mpath, "w") as f:
         f.write("\n".join(lines) + "\n")
     return jpath, mpath
@@ -1448,6 +1547,9 @@ def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None,
     except AbortRun as e:
         report["abort"] = str(e)
         raise Refused(str(e))
+    except Fatal as e:   # GD-1: no trigger on CH1; the report says why the run stopped
+        report["abort"] = str(e)
+        raise
     finally:
         try:
             scope.close()
@@ -1490,7 +1592,7 @@ def trim_in_force(cfg, cli_device, cli_trim):
 SNAPSHOT_MARGIN_NS = 5 * 1_000_000_000   # snapshots read from the log this far around the capture
 
 
-def timing_scope_run(args, out, scope=None):
+def timing_scope_run(args, out, scope=None, clock=time.monotonic):
     """Gate D's Part 2 (real Live playing its click; no host): the edges from the scope (saved in edges.json, or read
     back with --edges-from), the snapshots of instance --label from the plug-in's snapshots log around the capture, the
     the same evidence and the same rules as --timing-live."""
@@ -1510,7 +1612,12 @@ def timing_scope_run(args, out, scope=None):
             if args.common_delay_ms is None:   # commonDelay not given: the window spans every admitted commonDelay
                 window = (0.0 - hm.RESIDUAL_WINDOW_MS, 60.0)
             cap = collect_timing(scope, args.edges, window, 60.0 / args.tempo, args.click_level, log=print,
-                                 now_ns=time.time_ns, run_start_ns=start)
+                                 now_ns=time.time_ns, run_start_ns=start, clock=clock)
+        except Fatal as e:   # GD-1: no trigger on CH1: the report says so, no edges.json
+            report["abort"] = str(e)
+            report["finished"] = now_iso()
+            write_timing_report(out, report)
+            raise
         finally:
             try:
                 scope.close()

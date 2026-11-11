@@ -674,3 +674,47 @@ TEST_CASE("phase D fixes B (Codex fixD #6): a gap that closes an uncorrected sta
   }
   CHECK(g.reanchors() == 0);
 }
+
+namespace {
+// Phase D fixes C: a start on stamps 2 ms late for cycles 0-159 (48 kHz / 256: 853.3 ms), sample-time breaks (+48 samples)
+// at `breaks`, timestamps missing over `gaps` ([from, to) cycles); the largest error from the first ready on.
+double startUpError(const std::vector<int>& breaks, const std::vector<std::pair<int, int>>& gaps, bool& ready) {
+  Line l;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(6.0));
+  latePeriod(cs, 0, 160, 2'000'000.0);
+  for (int b : breaks)
+    for (size_t k = size_t(b); k < cs.size(); ++k) {
+      cs[k].sample += 48;
+      cs[k].truth += 48.0 * l.npf();
+    }
+  TimelineFilter f;
+  ready = false;
+  double worst = 0.0;
+  for (size_t k = 0; k < cs.size(); ++k) {
+    bool gap = false;
+    for (const auto& [from, to] : gaps) gap = gap || (int(k) >= from && int(k) < to);
+    if (gap) { f.gap(cs[k].frames); continue; }
+    const TimelineOutput o = f.update(inputOf(cs[k], l.rate));
+    ready = ready || o.ready;
+    if (o.ready) worst = std::fmax(worst, std::fabs(double(int64_t(o.hostNanos - kH0)) - cs[k].truth));
+  }
+  return worst;
+}
+}  // namespace
+
+TEST_CASE("phase D fixes C (Codex fixD2 #2): before ready, any correction window a gap closes unused restarts the warm-up") {
+  bool ready = false;
+  // Codex's sequence: a break at cycle 1 reopens the window; the gap over cycles 150-189 then closes that one unused.
+  CHECK(startUpError({1}, {{150, 190}}, ready) < 60'000.0);
+  CHECK(ready);
+  // Two breaks before ready.
+  CHECK(startUpError({1, 60}, {{150, 190}}, ready) < 60'000.0);
+  CHECK(ready);
+  CHECK(startUpError({1, 120}, {{130, 210}}, ready) < 60'000.0);
+  CHECK(ready);
+  // A gap before a break and one after it.
+  CHECK(startUpError({40}, {{20, 30}, {150, 190}}, ready) < 60'000.0);
+  CHECK(ready);
+  CHECK(startUpError({100}, {{10, 50}, {140, 260}}, ready) < 60'000.0);
+  CHECK(ready);
+}

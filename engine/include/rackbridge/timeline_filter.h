@@ -99,8 +99,9 @@ public:
   // cycle is judged against it (clamped like any stamp; a sample that does not follow is a break, as ever) and a gap
   // alone never re-anchors. Nothing is learnt from it: no slope, no step run, no ready count; its frames do count in
   // the fast-down window (time since the window opened). Before the first cycle (or after reset()) it does nothing.
-  // Phase D fixes B (Codex fixD #6): a gap that closes the start's window before ready, unused, restarts the warm-up
-  // (the next valid cycle starts afresh, ready false; the counters are kept).
+  // Phase D fixes B, C (Codex fixD #6, fixD2 #2): before ready, any window that closes without having been able to see
+  // a clean stamp restarts the warm-up: a gap that closes a window (the start's or a break's) before ready resets the
+  // filter (the next valid cycle starts afresh, ready false; the counters are kept).
   void gap(uint32_t frames) noexcept RB_NONBLOCKING;
   // The next cycle seeds afresh (as the first after construction) and ready goes false; the counters are kept.
   void reset() noexcept RB_NONBLOCKING;
@@ -128,7 +129,6 @@ private:
   double runPeriod_{0.0};
   int64_t fastFrames_{-1};   // frames since the fast-down window opened (a start, a step re-anchor, a break) up to the
                              // next cycle's start, gaps included; -1: closed
-  bool fastFromStart_{false};   // phase D fixes B: the open window is the start's (a gap that closes it before ready restarts)
   int64_t readyFrames_{0};   // frames since construction or reset() (saturates at kReadySeconds)
   // Start-up (v9.1): the stamps' per-cycle slopes.
   bool starting_{false};

@@ -15,7 +15,6 @@ void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
   slopeCount_ = 0;
   slopeNext_ = 0;
   fastFrames_ = 0;           // the fast-down window opens
-  fastFromStart_ = true;
   anchor(in);
 }
 
@@ -107,7 +106,6 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     ++reanchors_;
     anchor(in);
     fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
-    fastFromStart_ = false;
     account();         // (phase D fixes: opened at this cycle's start, so its frames count, as after a start)
     return output(rate);
   }
@@ -152,7 +150,6 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     ++reanchors_;
     anchor(in);
     fastFrames_ = 0;
-    fastFromStart_ = false;
     account();
     return output(rate);
   }
@@ -186,9 +183,11 @@ void TimelineFilter::gap(uint32_t frames) noexcept RB_NONBLOCKING {
     fastFrames_ += int64_t(frames);
     if (double(fastFrames_) > kFastDownSeconds * rate_) {
       fastFrames_ = -1;
-      // Phase D fixes B (Codex fixD #6): the gap closed the start's window before ready, unused: a start on a late
-      // period could no longer be corrected, so the warm-up starts again at the next valid cycle (counters kept).
-      if (fastFromStart_ && double(readyFrames_) < kReadySeconds * rate_) reset();
+      // Phase D fixes B, C (Codex fixD #6, fixD2 #2). The rule: before ready, any window that closes without having
+      // been able to see a clean stamp restarts the warm-up. A gap is the only way a window closes unused before ready
+      // (a window closed by valid cycles judged its last one first), whether it opened at the start or at a break.
+      // The warm-up starts again at the next valid cycle (counters kept).
+      if (double(readyFrames_) < kReadySeconds * rate_) reset();
     }
   }
 }

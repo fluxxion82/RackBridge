@@ -1,8 +1,10 @@
 #include "RackBridgeInput.h"
 #include "IPlug_include_in_plug_src.h"
 #include "IControls.h"
+#include "rackbridge/bridge/capture_hub.h"
 
 #include <CoreAudio/CoreAudio.h>
+#include <pthread.h>
 #include <sys/stat.h>
 
 #include <cstdlib>
@@ -14,12 +16,15 @@
 
 using rackbridge::input::BlockFacts;
 using rackbridge::NamedDevice;
+using rackbridge::bridge::CaptureHub;
 
 namespace {
 
 constexpr auto kConfigPoll = std::chrono::seconds(1);
 constexpr auto kHold = std::chrono::milliseconds(1000);   // a warning stays up this long after its last block
 constexpr auto kPeakHold = std::chrono::milliseconds(300);
+constexpr auto kReleaseWait = std::chrono::milliseconds(100);   // a writer's wait for the render pins before a release
+constexpr auto kOfflineShown = std::chrono::seconds(1);         // the direct line says "in a bounce" this long after one
 
 bool envFlagSet(const char* name)
 {
@@ -35,8 +40,9 @@ std::string cfString(CFStringRef s)
   return CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8) ? std::string(buf) : std::string();
 }
 
-// The output devices CoreAudio lists, each with its UID and name: the list the bridge resolves a studio device in
-// (resolveStudioDevice: a record's UID, else the name rule). Property reads only: no device is ever opened. Main only.
+// The devices CoreAudio lists (any with an output or an input stream: a studio device read only for its inputs may have
+// no output), each with its UID and name: what a studio or Live record's name is placed in (the name rule; the bridge's
+// resolveStudioDevice, and Task 19a's source rule). Property reads only: nothing is opened here. Main only.
 std::vector<NamedDevice> presentDevices()
 {
   std::vector<NamedDevice> out;
@@ -50,11 +56,13 @@ std::vector<NamedDevice> presentDevices()
     return out;
   for (const AudioDeviceID id : ids)
   {
-    AudioObjectPropertyAddress streams{kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
-                                       kAudioObjectPropertyElementMain};
-    UInt32 n = 0;
-    if (AudioObjectGetPropertyDataSize(id, &streams, 0, nullptr, &n) != noErr || n == 0)
-      continue;   // the bridge opens output devices only
+    const auto hasStreams = [id](AudioObjectPropertyScope scope) {
+      AudioObjectPropertyAddress streams{kAudioDevicePropertyStreams, scope, kAudioObjectPropertyElementMain};
+      UInt32 n = 0;
+      return AudioObjectGetPropertyDataSize(id, &streams, 0, nullptr, &n) == noErr && n > 0;
+    };
+    if (!hasStreams(kAudioObjectPropertyScopeOutput) && !hasStreams(kAudioObjectPropertyScopeInput))
+      continue;
     CFStringRef name = nullptr, uid = nullptr;
     UInt32 sz = sizeof name;
     AudioObjectPropertyAddress nameAddr{kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
@@ -196,6 +204,7 @@ RackBridgeInput::RackBridgeInput(const InstanceInfo& info)
     g->AttachControl(new ITextControl(b.GetFromTop(160.f).GetFromBottom(22.f), "", IText(13.f)), kCtrlTagStatus);
     g->AttachControl(new ITextControl(b.GetFromTop(184.f).GetFromBottom(22.f), "", IText(13.f, COLOR_ORANGE)),
                      kCtrlTagWarning);
+    g->AttachControl(new ITextControl(b.GetFromTop(206.f).GetFromBottom(22.f), "", IText(11.f)), kCtrlTagDirect);
     g->GetControlWithTag(kCtrlTagFromPicker)->Hide(true);
     mShownVersion = ~uint64_t(0);   // a new editor: OnIdle fills the picker and the texts at its next tick
   };
@@ -210,6 +219,25 @@ RackBridgeInput::~RackBridgeInput()
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (mIdleTicks.load() != 0 && std::chrono::steady_clock::now() < deadline)
     std::this_thread::yield();
+  // Task 19a: the hub references go back only once no render block can read their rings: a publication without any
+  // ring first, then the pins drained within what is left of the same deadline; else they are leaked (the device stays
+  // open for the process: never free a ring a block might still read). The AUv2's off-main disposal may run this:
+  // release() is serialised by the hub's mutex and its listener guard keeps late notifications away.
+  std::lock_guard<std::mutex> lock(mStateMutex);
+  const std::string port = rackbridge::input::effectivePort(mInputPort, GetParam(kParamInput)->Int());
+  const rackbridge::input::Publication p =
+    rackbridge::input::directPublication(mConfig, mTable, mPresent, port, mSource, std::string(), nullptr);
+  mCell.publish(p.current, p.es8);
+  if (mHeld.uid.empty() && mPendingRelease.empty())
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  const auto left = now < deadline ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now) : std::chrono::milliseconds(0);
+  if (!mRenderPins.drained(left))
+    return;   // leaked on purpose
+  if (!mHeld.uid.empty())
+    CaptureHub::shared().release(mHeld.uid);
+  for (const std::string& uid : mPendingRelease)
+    CaptureHub::shared().release(uid);
 }
 
 void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
@@ -218,10 +246,34 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   const int nOut = NOutChansConnected();
   // Decision 52: one seqlocked read (a torn one keeps the last good copy), automation's request applied while the port
   // is an es8 input, then the chosen snapshot's gain and offset, or silence when it is not valid. No lock, no string.
-  mView.update(mCell);
+  // Task 19a (Decision 55): the pins first (a ring the snapshot names stays allocated until leave()), then the snapshot's
+  // source decides: host audio (Task 19's path), a refused direct port (literal 0 V), or one host block read from the
+  // capture ring. A torn read never falls back to a remembered ring (it may be released): tornBlock.
+  mRenderPins.enter();
+  const bool fresh = mView.update(mCell);
   const rackbridge::input::InputProcessing& p = mView.chosen(mRequestedEs8.load(std::memory_order_acquire));
+  mLastFrames.store(nFrames, std::memory_order_relaxed);
   BlockFacts f;
-  rackbridge::input::playBlock(p, nIn > 0 ? inputs[0] : nullptr, nIn > 1 ? inputs[1] : nullptr, outputs, nOut, nFrames, f);
+  uint32_t direct = 0;
+  if (p.source == 1 && !fresh)
+    direct = rackbridge::input::tornBlock(mReader, GetRenderingOffline(), outputs, nOut, nFrames, mLastOut);
+  else if (p.source == 1)
+    direct = rackbridge::input::directBlock(mReader, p.ring, p.captureChannel, double(p.gain), double(p.offset), GetSampleRate(),
+                                            GetBlockSize(), GetRenderingOffline(), mDirectScratch.data(), outputs, nOut, nFrames, f,
+                                            mLastOut);
+  else if (p.source == 2)
+  {
+    mReader.rejoin();
+    rackbridge::input::zeroOutputs(outputs, nOut, nFrames, mLastOut);
+  }
+  else
+  {
+    mReader.rejoin();
+    rackbridge::input::playBlock(p, nIn > 0 ? inputs[0] : nullptr, nIn > 1 ? inputs[1] : nullptr, outputs, nOut, nFrames, f);
+  }
+  mRenderPins.leave();   // after the last ring access
+  if (direct)
+    mDirectBits.fetch_or(direct, std::memory_order_relaxed);
   // Lock-free hand-off to main: the peak as a running maximum main takes, the mean as the last block's, the warnings
   // as bits main takes.
   double peak = mPeakVolts.load(std::memory_order_relaxed);
@@ -243,12 +295,39 @@ void RackBridgeInput::OnParamChange(int paramIdx)
     mRequestedEs8.store(int8_t(std::clamp(GetParam(kParamInput)->Int(), 0, 3)), std::memory_order_release);
 }
 
+void RackBridgeInput::OnReset()
+{
+  mLastFrames.store(0, std::memory_order_relaxed);   // a reconfiguration (8192 -> 64 frames) clears the block refusal
+}
+
 void RackBridgeInput::PublishLocked()
 {
   const std::string port = rackbridge::input::effectivePort(mInputPort, GetParam(kParamInput)->Int());
-  const rackbridge::input::Publication p = rackbridge::input::publication(mConfig, mTable, mPresent, port);
+  // Task 19a: the source rule on main's cached device list (no HAL call off main), then the reference's whole
+  // transition: on main the new reference is acquired before anything is published (moving between two ports of one
+  // device never closes it); off main nothing changes and main reconciles at its next tick. An unplaced name needs no
+  // tick of its own: the config poll re-reads the device list and comes back here every second.
+  mSource = rackbridge::input::sourceOf(mConfig.studio, mTable, port, mPresent);
+  const bool onMain = pthread_main_np() != 0;
+  const rackbridge::input::DirectStep step = rackbridge::input::reconcileDirect(
+    mHeld, mSource, onMain, [this](const std::string& uid) { return CaptureHub::shared().acquire(uid, mSource.deviceName); });
+  if (step.pending && !onMain)
+    mReconcilePending = true;
+  // A direct snapshot carries the held ring only while its port is on the held device (else nullptr: 0 V "opening").
+  const rackbridge::input::Publication p =
+    rackbridge::input::directPublication(mConfig, mTable, mPresent, port, mSource, mHeld.uid, mHeld.ring);
   mCell.publish(p.current, p.es8);
   ++mSelectionVersion;
+  if (!step.retire.empty())   // published without its ring: given back once no block can still read it
+    ReleaseLocked(step.retire, kReleaseWait);
+}
+
+void RackBridgeInput::ReleaseLocked(const std::string& uid, std::chrono::milliseconds wait)
+{
+  if (mRenderPins.drained(wait))
+    CaptureHub::shared().release(uid);
+  else
+    mPendingRelease.push_back(uid);   // OnIdle retries; never released twice, never while a block may read it
 }
 
 bool RackBridgeInput::SerializeState(IByteChunk& chunk) const
@@ -380,12 +459,30 @@ void RackBridgeInput::OnIdle()
       mRequestedEs8.compare_exchange_strong(req, int8_t(-1), std::memory_order_acq_rel);   // a newer request stays
     }
   }
+  // Task 19a: a reference an off-main writer (AU's SetState) left for main; references whose drain timed out.
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mReconcilePending)
+    {
+      mReconcilePending = false;
+      PublishLocked();
+    }
+    if (!mPendingRelease.empty() && mRenderPins.drained(std::chrono::milliseconds(0)))
+    {
+      for (const std::string& uid : mPendingRelease)
+        CaptureHub::shared().release(uid);
+      mPendingRelease.clear();
+    }
+  }
   const auto now = std::chrono::steady_clock::now();
   if (now - mLastConfigPoll >= kConfigPoll)
   {
     mLastConfigPoll = now;
     LoadConfig(false);
   }
+  // The hub: Live's microphone authorization (at most once a second) and the retries of devices that are not running
+  // (every 2 s), however many instances call it.
+  CaptureHub::shared().service(now);
   const double peak = mPeakVolts.exchange(0.0, std::memory_order_relaxed);
   if (peak >= mPeakShown || now >= mPeakUntil)
   {
@@ -404,6 +501,12 @@ void RackBridgeInput::OnIdle()
   }
   else if (now >= mWarnUntil)
     mWarning.clear();
+  if (const uint32_t direct = mDirectBits.exchange(0, std::memory_order_relaxed); direct & rackbridge::input::kDirectOffline)
+  {
+    mWarning = "A bounce renders 0 V here: direct capture is real time only";
+    mWarnUntil = now + kHold;
+    mOfflineUntil = now + kOfflineShown;
+  }
 #if IPLUG_EDITOR
   if (IGraphics* g = GetUI())
   {
@@ -430,9 +533,39 @@ void RackBridgeInput::OnIdle()
         c->Hide(!fromPicker);
       if (auto* c = g->GetControlWithTag(kCtrlTagPicker))
         static_cast<PortPicker*>(c)->Set(std::move(rows), port, rackbridge::input::pickerText(v));
-      if (auto* c = g->GetControlWithTag(kCtrlTagStatus))
-        c->As<ITextControl>()->SetStr(rackbridge::input::statusText(v).c_str());
+      mShownStatus = rackbridge::input::statusText(v);
+      lock.lock();
     }
+    // Every tick (the capture's state, latency and counters move without a publication): the port and trim line, then
+    // where its samples come from; under it, for a direct, unresolved or AC-coupled port, why it plays 0 V or the drift
+    // controller's counts.
+    const rackbridge::input::SourceChoice source = mSource;
+    const std::string heldUid = mHeld.uid;
+    lock.unlock();
+    const rackbridge::bridge::CaptureDeviceStatus st = CaptureHub::shared().status(heldUid);
+    std::string status = mShownStatus, directLine;
+    if (source.known && !source.acCoupled)
+      status += " · " + rackbridge::input::sourceText(
+                          source, rackbridge::input::directLatencyMs(st.inputLatencySeconds, mReader.target(), st.rate));
+    if (source.known && (source.source != rackbridge::input::InputSource::Host || source.acCoupled))
+    {
+      const int hostBlock = std::max(GetBlockSize(), mLastFrames.load(std::memory_order_relaxed));
+      const rackbridge::input::DirectReason r = rackbridge::input::directReason(source, st.state, st.channels, st.rate,
+                                                                                GetSampleRate(), hostBlock, now < mOfflineUntil);
+      if (r != rackbridge::input::DirectReason::None)
+        directLine = rackbridge::input::directReasonText(r, source, st.error, st.channels, st.rate, GetSampleRate(), hostBlock);
+      else
+      {
+        const rackbridge::bridge::DriftCounters& n = mReader.counters;
+        directLine = rackbridge::input::driftText(n.skips.load(std::memory_order_relaxed), n.repeats.load(std::memory_order_relaxed),
+                                                  n.underruns.load(std::memory_order_relaxed),
+                                                  n.overruns.load(std::memory_order_relaxed) + n.laps.load(std::memory_order_relaxed));
+      }
+    }
+    if (auto* c = g->GetControlWithTag(kCtrlTagStatus))
+      c->As<ITextControl>()->SetStr(status.c_str());
+    if (auto* c = g->GetControlWithTag(kCtrlTagDirect))
+      c->As<ITextControl>()->SetStr(directLine.c_str());
   }
 #endif
 }

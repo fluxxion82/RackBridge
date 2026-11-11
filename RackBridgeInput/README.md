@@ -2,8 +2,16 @@
 
 The second iPlug2 plug-in of RackBridge: an audio effect (IGraphics) that applies a stored input trim to the audio
 Live hands it and outputs the calibrated volts / 10. M7: it reads a port of the studio in `config.json` ("es9.in11", picked
-in its editor and saved in its state chunk); the "Input" parameter keeps meaning ES-8 in 1-4. It builds the VST3 and the AU; it reads `config.json` only and never
-opens a device. The design and the plans live in `docs/plans/` at the repo root.
+in its editor and saved in its state chunk); the "Input" parameter keeps meaning ES-8 in 1-4. It builds the VST3 and the AU;
+it reads `config.json` and never writes it. A port on Live's device never opens one (Live's track hands it the audio); a
+port on another device is captured directly from it (design §9.3): CV and gates whose high and low phases last at least
+2 samples, ~N ms behind (the editor shows N), 0 V in a bounce (direct capture is real time only). Microphone permission:
+the plug-in shows no dialog of its own; it reads Live's authorization before it opens a capture and again at most once a
+second while one runs. Denied or restricted is 0 V with "microphone access for Live is denied or restricted (System
+Settings > Privacy & Security > Microphone)" (a running capture is closed), retried every 2 s; not yet determined, it
+starts the capture and macOS may show its own prompt, attributed to Live. Live's buffer above 4096 frames: 0 V with
+"0 V: Live's buffer is N frames; direct capture takes up to 4096". The design and the plans live in `docs/plans/` at the
+repo root.
 Build it with `scripts/check.sh --plugin` from the repo root, or with the macOS Xcode project
 `projects/RackBridgeInput-macOS.xcodeproj` (schemes `macOS-VST3`, `macOS-AUv2`).
 `input_effect_core.h` holds the effect's pure parts; `tests/run_input_effect.sh` tests them (with a TSan run of the

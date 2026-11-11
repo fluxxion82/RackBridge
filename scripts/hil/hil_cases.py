@@ -1210,6 +1210,30 @@ def mod_cases(cfg):
     return out
 
 
+# ---- M7 Task 15a: the phase-D timing case (Gate D's Part 1; run.py --timing-live) ----
+
+TOPOLOGY_A = "scripts/hil/fixtures/config-topology-a.json"   # relative to the repo: v3, no v2 device keys
+TIMING_TEMPO = 120
+TIMING_DURATION_MS = 3600000   # an hour: run.py stops rb_hil once it has the edges
+
+
+def timing_live_case(device_trim_ms=0.0, duration_ms=TIMING_DURATION_MS):
+    """Topology A (the ES-8 on USB with the ES-3 on its ADAT out and the ES-5 on pair 4, liveDevice the Clarett) with
+    deviceTrimMs.dev1 from the run's options; the plug-in's clock on es8.out1 at 1/4 (Clock: Rate index 0, 5 ms pulses),
+    the transport playing at 120 BPM from the start; rb_hil, the host as Live, clicks on Clarett out 1. No checks: the
+    timing evaluator (hil_measure.evaluate_timing) judges the run. Not part of all_cases()."""
+    tl = Timeline()
+    c = _case("timing-live", "timing", clock_env(clock="es8.out1"), tl, [], params={0: 0, 1: 5},
+              duration_ms=duration_ms, needs=["ch1", "ch2"],
+              scope={"ch1": {"scale": hm.CLICK_SCOPE[0], "offset": hm.CLICK_SCOPE[1]},
+                     "ch2": {"scale": hm.EDGE_SCOPE[0], "offset": hm.EDGE_SCOPE[1]}},
+              transport={"playing": True, "tempo": TIMING_TEMPO, "ppq": 0})
+    c["checks"] = []
+    c["config_file"] = TOPOLOGY_A
+    c["config"] = {"deviceTrimMs": {"dev1": float(device_trim_ms)}}
+    return c
+
+
 def all_cases(ch2, cfg):
     """Every case, in run order. `cfg` is the owner's config (read-only), used for out-1 expectations."""
     cases = [probe_case(ch2, cfg), transfer_case(ch2), swing_case(ch2)]

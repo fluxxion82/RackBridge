@@ -256,6 +256,12 @@ std::string snapshotJson(const SnapshotData& s)
   bj["restartRequested"] = b.restartRequested;
   bj["rewinds"] = b.rewinds;
   bj["registryRevision"] = b.registryRevision;
+  bj["foreign"] = b.foreign;   // Task 15a
+  bj["commonDelayMs"] = b.commonDelayMs;
+  bj["deltaMs"] = b.deltaMs;
+  bj["liveBlocksHeld"] = b.liveBlocksHeld;
+  bj["cuts"] = b.cuts;
+  bj["cutFenced"] = b.cutFenced;
   if (b.lastEviction)
     bj["lastEviction"] = {{"port", b.lastEviction->port},
                           {"instanceId", b.lastEviction->instanceId},
@@ -264,6 +270,30 @@ std::string snapshotJson(const SnapshotData& s)
   else
     bj["lastEviction"] = nullptr;
   j["bridge"] = std::move(bj);
+
+  const SnapshotData::Timeline& t = s.timeline;   // Task 15a
+  j["timeline"] = {{"held", t.held},
+                   {"reason", t.reason},
+                   {"locks", t.locks},
+                   {"losses", t.losses},
+                   {"maxBlocksPerCycle", t.maxBlocksPerCycle},
+                   {"lastLoss", t.lastLoss},
+                   {"lossesBy", {{"noRecord", t.lossesBy.noRecord},
+                                 {"newTimeline", t.lossesBy.newTimeline},
+                                 {"rewind", t.lossesBy.rewind},
+                                 {"stale", t.lossesBy.stale},
+                                 {"dropout", t.lossesBy.dropout},
+                                 {"mismatch", t.lossesBy.mismatch}}},
+                   {"tap", {{"before", t.tap.before}, {"after", t.tap.after}}},
+                   {"liveBreaks", t.liveBreaks},
+                   {"liveGeneration", t.liveGeneration},
+                   {"liveGaps", t.liveGaps},
+                   {"filter", {{"liveReanchors", t.filter.liveReanchors},
+                               {"liveOutliers", t.filter.liveOutliers},
+                               {"deviceReanchors", t.filter.deviceReanchors},
+                               {"deviceOutliers", t.filter.deviceOutliers},
+                               {"liveLargeOutliers", t.filter.liveLargeOutliers},
+                               {"tapEarlyStarts", t.filter.tapEarlyStarts}}}};
 
   j["config"] = {{"deviceName", s.config.deviceName}, {"es5Enabled", s.config.es5Enabled}, {"trimMs", s.config.trimMs},
                  {"es8OutScale", s.config.es8OutScale}, {"es8OutOffset", s.config.es8OutOffset}};

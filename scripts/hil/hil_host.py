@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OWNER_DIR = os.path.expanduser("~/Library/Application Support/RackBridge")
 OWNER_CONFIG = os.path.join(OWNER_DIR, "config.json")
 
@@ -65,18 +66,36 @@ def effective_config(owner, case_config):
     return cfg
 
 
+def file_config(path, case_config):
+    """M7 Task 15a: a config file (topology A) with the case's keys merged over it and trimMs forced to 0."""
+    with open(path) as f:
+        cfg = json.load(f)
+    for key, val in (case_config or {}).items():
+        if isinstance(val, dict) and isinstance(cfg.get(key), dict):
+            cfg[key] = dict(cfg[key], **val)
+        else:
+            cfg[key] = val
+    cfg["trimMs"] = 0.0
+    return cfg
+
+
 def seed_config(case, case_dir, owner=None, repo=None, synthetic=None):
     """Write <case_dir>/config/config.json and the case's tables; return the effective config.
 
     `synthetic`: {name: text} tables written directly (the table case's fallback).
+    M7 Task 15a: a case with "config_file" (a JSON file, relative to the repo) uses that file instead of the owner's
+    config, the case's "config" merged over it (a dict value one level deep, e.g. deviceTrimMs), trimMs forced to 0.
     """
-    if owner is None:
-        owner = read_owner_config()
     cdir = os.path.join(case_dir, "config")
     if _under(cdir, OWNER_DIR):
         raise RuntimeError("scratch config dir %s is under the owner's %s" % (cdir, OWNER_DIR))
     os.makedirs(os.path.join(cdir, "calibrations"), exist_ok=True)
-    cfg = effective_config(owner, case.get("config"))
+    if case.get("config_file"):
+        cfg = file_config(os.path.join(repo or REPO, case["config_file"]), case.get("config"))
+    else:
+        if owner is None:
+            owner = read_owner_config()
+        cfg = effective_config(owner, case.get("config"))
     with open(os.path.join(cdir, "config.json"), "w") as f:
         json.dump(cfg, f, sort_keys=True)
     for name, src in (case.get("tables") or {}).items():

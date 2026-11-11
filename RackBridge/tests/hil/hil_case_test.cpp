@@ -3,7 +3,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 #include "hil_case.h"
+#include "rackbridge/config.h"
+#include <cmath>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 
 using namespace rackbridge::hil;
 using json = nlohmann::json;
@@ -442,4 +446,198 @@ TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphon
   t["bridge"]["error"] = "device disabled by RACKBRIDGE_NO_DEVICE";
   t["bridge"]["generation"] = 0;
   CHECK(readiness(t, kVoiceClaims, false, true).ready);
+}
+
+// ---- Task 15a: the phase-D timing tooling's pure parts ----
+
+namespace {
+// A foreign engine's snapshot (schema 6 with Task 15a's keys): the engine on the ES-8, Live on the Clarett; the render
+// order is unknown (a foreign engine has no cycle identity to compare), the instance's FrameLock is locked.
+json foreignSnapshot() {
+  json s = runningSnapshot();
+  s["bridge"]["device"] = "ES-8";
+  s["bridge"]["renderOrder"] = "unknown";
+  s["bridge"]["foreign"] = true;
+  s["bridge"]["commonDelayMs"] = 16.833;
+  s["bridge"]["deltaMs"] = 17.5;
+  s["bridge"]["liveBlocksHeld"] = 14;
+  s["bridge"]["cuts"] = 0;
+  s["bridge"]["cutFenced"] = 0;
+  s["timeline"] = json::parse(R"({"held": false, "reason": "none", "locks": 1, "losses": 0, "maxBlocksPerCycle": 1,
+      "lastLoss": "none", "lossesBy": {"noRecord": 0, "newTimeline": 0, "rewind": 0, "stale": 0, "dropout": 0, "mismatch": 0},
+      "tap": {"before": 10, "after": 0}, "liveBreaks": 0, "liveGeneration": 3, "liveGaps": 0,
+      "filter": {"liveReanchors": 0, "liveOutliers": 2, "deviceReanchors": 0, "deviceOutliers": 0, "liveLargeOutliers": 0,
+                 "tapEarlyStarts": 0}})");
+  return s;
+}
+}  // namespace
+
+TEST_CASE("readiness (Task 15a): on a foreign timeline renderOrder unknown is accepted and the timeline must not be held") {
+  json s = foreignSnapshot();
+  CHECK(readiness(s, kVoiceClaims, true).ready);
+  s["timeline"]["held"] = true;
+  s["timeline"]["reason"] = "dropout";
+  Readiness r = readiness(s, kVoiceClaims, true);
+  CHECK_FALSE(r.ready);
+  CHECK(r.why == "timeline held: dropout");
+  json t = foreignSnapshot();
+  t.erase("timeline");   // a foreign snapshot without the timeline (an older plug-in build) is never ready
+  CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+  // Every other check stays.
+  t = foreignSnapshot();
+  t["bridge"]["generation"] = 0;
+  CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
+  t = foreignSnapshot();
+  t["ports"][3]["owner"] = nullptr;
+  CHECK(readiness(t, kVoiceClaims, true).why.find("gate1") != std::string::npos);
+  // Not foreign: the render order must still be known.
+  t = foreignSnapshot();
+  t["bridge"]["foreign"] = false;
+  CHECK(readiness(t, kVoiceClaims, true).why == "bridge.renderOrder is unknown");
+}
+
+TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the timeline ride in the event") {
+  const json ev = snapshotEvent(foreignSnapshot(), 1234);
+  CHECK(ev["ev"] == "snapshot");
+  CHECK(ev["t_ns"] == 1234);
+  const json& b = ev["bridge"];
+  CHECK(b["foreign"] == true);
+  CHECK(b["commonDelayMs"] == 16.833);
+  CHECK(b["deltaMs"] == 17.5);
+  CHECK(b["liveBlocksHeld"] == 14);
+  CHECK(b["cuts"] == 0);
+  CHECK(b["cutFenced"] == 0);
+  CHECK(b["pushFailures"] == 0);
+  CHECK(b["late"] == 0);
+  CHECK(b["dropped"] == 0);
+  CHECK(ev["timeline"]["maxBlocksPerCycle"] == 1);
+  CHECK(ev["timeline"]["lossesBy"]["dropout"] == 0);
+  CHECK(ev["timeline"]["filter"]["liveOutliers"] == 2);
+  REQUIRE(ev["mine"].size() == 2);
+  CHECK(ev["mine"][0]["port"] == "es8.out1");
+  CHECK(snapshotEvent(runningSnapshot(), 1)["timeline"] == json::object());   // absent: an empty object
+}
+
+TEST_CASE("liveDeviceIndex (Task 15a): the host plays on the studio's Live device, by UID, else the name rule") {
+  rackbridge::Studio st;
+  st.devices = {{"dev1", "es8-uid", "ES-8"}};
+  st.modules.resize(1);
+  st.modules[0].id = "es8";
+  st.modules[0].device = "dev1";
+  st.liveDevice = rackbridge::LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  const std::vector<rackbridge::NamedDevice> present = {{"es8-uid", "ES-8"}, {"clarett-uid", "Clarett 8Pre"}, {"other", "Clarett+ 4Pre"}};
+  std::string err;
+  CHECK(liveDeviceIndex(st, present, err) == 1);
+  st.liveDevice.uid = "gone-uid";   // a UID is the identity: never replaced by another of that name
+  CHECK(liveDeviceIndex(st, present, err) == -1);
+  CHECK(err == "Live's device 'Clarett 8Pre' is not connected");
+  st.liveDevice.uid = "";
+  st.liveDevice.name = "clarett 8pre";   // exact (case-insensitive) beats the substring match of the other Clarett
+  CHECK(liveDeviceIndex(st, present, err) == 1);
+  st.liveDevice.name = "Clarett";        // two substring matches: not exactly one
+  CHECK(liveDeviceIndex(st, present, err) == -1);
+  CHECK(err == "Live's device 'Clarett' not found");
+  st.liveDevice = rackbridge::LiveDevice{"", "", 1};   // an empty record: module es8's device
+  CHECK(liveDeviceIndex(st, present, err) == 0);
+  st.devices[0].uid = "";                               // a migrated record: its name rule
+  CHECK(liveDeviceIndex(st, present, err) == 0);
+}
+
+TEST_CASE("outputChannelSlot (Task 15a): a 1-based device channel in the IOProc's buffers") {
+  int buffer = -1, index = -1;
+  CHECK(outputChannelSlot({2, 8, 2}, 1, buffer, index));
+  CHECK(buffer == 0);
+  CHECK(index == 0);
+  CHECK(outputChannelSlot({2, 8, 2}, 3, buffer, index));
+  CHECK(buffer == 1);
+  CHECK(index == 0);
+  CHECK(outputChannelSlot({2, 8, 2}, 12, buffer, index));
+  CHECK(buffer == 2);
+  CHECK(index == 1);
+  CHECK_FALSE(outputChannelSlot({2, 8, 2}, 13, buffer, index));
+  CHECK_FALSE(outputChannelSlot({2, 8, 2}, 0, buffer, index));
+  CHECK_FALSE(outputChannelSlot({}, 1, buffer, index));
+}
+
+TEST_CASE("Click (Task 15a): a 1 ms full-scale pulse at every quarter note, from the exact frame of the beat") {
+  const double rate = 48000, tempo = 120;   // 24000 frames per beat; the pulse 48 frames
+  Click c;
+  c.prepare(rate);
+  CHECK(c.pulseFrames() == 48);
+  std::vector<float> out(256, 0.5f);
+  // A block starting exactly on beat 0: the pulse from frame 0 (the clock fires at the first frame at or after the beat).
+  c.render(out.data(), 256, 0.0, tempo, rate, true);
+  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i < 48 ? 1.0f : 0.0f));
+  // The beat inside a block: 1 - 100.25/24000 beats before beat 1 -> the first frame at or after it is frame 101.
+  const double ppq = 1.0 - 100.25 / 24000.0;
+  c.render(out.data(), 256, ppq, tempo, rate, true);
+  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i >= 101 && i < 149 ? 1.0f : 0.0f));
+  // A pulse that starts near the block's end continues into the next block.
+  const double late = 2.0 - 240.0 / 24000.0;   // beat 2 at frame 240: 16 frames here, 32 in the next block
+  c.render(out.data(), 256, late, tempo, rate, true);
+  int high = 0;
+  for (int i = 0; i < 256; ++i) high += out[size_t(i)] == 1.0f ? 1 : 0;
+  CHECK(high == 16);
+  CHECK(out[240] == 1.0f);
+  c.render(out.data(), 256, late + 256.0 / 24000.0, tempo, rate, true);
+  for (int i = 0; i < 256; ++i) CHECK(out[size_t(i)] == (i < 32 ? 1.0f : 0.0f));
+  // Stopped: zeros, and a pulse in flight is cut.
+  c.render(out.data(), 256, 0.0, tempo, rate, false);
+  for (float v : out) CHECK(v == 0.0f);
+  // At 44.1 kHz the pulse is 44 frames.
+  Click d;
+  d.prepare(44100);
+  CHECK(d.pulseFrames() == 44);
+}
+
+TEST_CASE("Click (Task 15a): over a run of blocks every beat gets exactly one pulse, as the clock generator places it") {
+  const double rate = 44100, tempo = 133;   // a non-integer frames-per-beat (19894.7...)
+  Click c;
+  c.prepare(rate);
+  std::vector<float> out(64);
+  double ppq = 0.25;
+  int64_t frame = 0;
+  std::vector<int64_t> rises;
+  float prev = 0;
+  for (int b = 0; b < 4000; ++b) {
+    c.render(out.data(), 64, ppq, tempo, rate, true);
+    for (int i = 0; i < 64; ++i) {
+      if (out[size_t(i)] == 1.0f && prev == 0.0f) rises.push_back(frame + i);
+      prev = out[size_t(i)];
+    }
+    frame += 64;
+    ppq += 64.0 / rate * tempo / 60.0;
+  }
+  REQUIRE(rises.size() >= 10);
+  for (size_t k = 0; k < rises.size(); ++k) {
+    // Beat n = k + 1 (beat 1 is the first at or after ppq 0.25): its first frame at or after the beat.
+    const double n = double(k + 1);
+    const int64_t want = int64_t(std::ceil((n - 1e-9 - 0.25) * 60.0 / tempo * rate));
+    CHECK(rises[k] == want);
+  }
+}
+
+TEST_CASE("config-topology-a.json (Task 15a): a v3 studio without v2 device keys that the engine reads and accepts") {
+  // run_rb_hil.sh runs this test from RackBridge/.
+  std::ifstream f("../scripts/hil/fixtures/config-topology-a.json");
+  REQUIRE(f.good());
+  std::stringstream text;
+  text << f.rdbuf();
+  const json j = json::parse(text.str());
+  for (const char* v2 : {"deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset"})
+    CHECK_FALSE(j.contains(v2));
+  std::string err;
+  const auto c = rackbridge::studioConfigFromJson(text.str(), err);
+  REQUIRE_MESSAGE(c.has_value(), err);
+  CHECK(c->origin == rackbridge::StudioOrigin::Explicit);
+  CHECK(rackbridge::studioError(c->studio).empty());
+  CHECK(c->studio.liveDevice.name == "Clarett 8Pre");
+  CHECK(c->studio.liveDevice.channel == 1);
+  CHECK(c->deviceTrimMs.at("dev1") == 0.0);
+  REQUIRE(rackbridge::findModule(c->studio, "es5"));
+  CHECK(rackbridge::findModule(c->studio, "es5")->pair == 4);
+  CHECK(rackbridge::findModule(c->studio, "es3")->outs.front() == 9);   // the ES-8's ADAT out
+  // The host as Live resolves the Clarett by name, the engine module es8's device.
+  const std::vector<rackbridge::NamedDevice> present = {{"u1", "ES-8"}, {"u2", "Clarett 8Pre"}};
+  CHECK(liveDeviceIndex(c->studio, present, err) == 1);
 }

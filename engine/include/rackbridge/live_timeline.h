@@ -92,6 +92,13 @@ public:
   // two snapshots still shows as an increment.
   uint32_t losses() const noexcept RB_NONBLOCKING { return losses_; }
   Unlock lastUnlock() const noexcept RB_NONBLOCKING { return lastUnlock_; } // why it last lost (or never got) the lock
+  // M7 Task 15a (v8, review F10, Decision 33; Codex items 85, 92, 94): the most real-time blocks a single Live cycle held,
+  // counted per cycle (never averaged) in every good window by an anchor-independent identity: a block's Live sample
+  // S = R + the window's offset, its cycle cycleStart = K.outputSample + floorDiv(S - K.outputSample, K.frames) x
+  // K.frames. The last cycle's identity and count carry into the next window (a cycle is counted once); they are forgotten
+  // at every unlock (no record, new timeline, rewind, stale, dropout, mismatch) and at reset(). Cumulative like locks()
+  // (reset() keeps it). Gate D reads it: more than 2 in real Live means the budget's factor 2 is too small.
+  uint32_t maxBlocksPerCycle() const noexcept RB_NONBLOCKING { return maxBlocksPerCycle_; }
 
 private:
   struct Block {
@@ -101,6 +108,7 @@ private:
   };
   void unlock(Unlock why) noexcept RB_NONBLOCKING;
   void confirm(const LiveCycle& next) noexcept RB_NONBLOCKING;   // the window [prev_.startNanos, next.startNanos)
+  void countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING;   // Task 15a: a good window's blocks per cycle
   bool stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING;
 
   std::array<Block, kHistory> hist_{};
@@ -116,6 +124,11 @@ private:
   uint32_t locks_{0};
   uint32_t losses_{0};
   Unlock lastUnlock_{Unlock::NoRecord};
+  // Task 15a: maxBlocksPerCycle()'s carried cycle (lastCycleStart_ is valid while haveCycle_).
+  bool haveCycle_{false};
+  int64_t lastCycleStart_{0};
+  uint32_t lastCycleBlocks_{0};
+  uint32_t maxBlocksPerCycle_{0};
 };
 
 const char* frameLockUnlockName(FrameLock::Unlock u) noexcept;   // "none", "no record", "new timeline", ...

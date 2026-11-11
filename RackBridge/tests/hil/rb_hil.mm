@@ -5,6 +5,17 @@
 //   rb_hil --check-case FILE                       parse and validate a case; no bundle (exit 0 or 2)
 //   rb_hil --self-test --bundle PATH --case FILE... [--rate 44100] [--block 512]   RACKBRIDGE_NO_DEVICE=1 required
 //   rb_hil --hardware --bundle PATH --case FILE [--auto] [--auto-hold-ms 1000] [--ready-timeout-s 10] [--timeout-s 300]
+//          [--click-out N] [--engine-buffer N] [--live-buffer N] [--device-rate R]
+//
+// M7 Task 15a, --hardware: the host is Live. It plays on the studio's Live device (config.json's liveDevice: by UID, else
+// the name rule with exactly one match; an empty record means module es8's device), never on the v2 deviceName, at that
+// device's own rate and buffer; RackBridge's engine runs on its own device at its own. Its IOProc writes zeros plus a 1 ms
+// full-scale pulse at every quarter note of its transport on channel --click-out of Live's device (default
+// liveDevice.channel; 0: no click), from the exact frame of the beat inside the block (hil_case.h Click). For Gate D's
+// runs, --engine-buffer and --live-buffer set this process's IO buffer size on the engine's and Live's device and
+// --device-rate both devices' nominal rate, before the plug-in loads (read back; a mismatch is a setup failure). On a
+// foreign timeline readiness needs the FrameLock locked (hil_case.h readiness), and a hold after ready is recorded in the
+// snapshots, not a fault (the timing case's evaluator classifies it).
 //
 // Exit codes: 0 ok; 1 a run-time check failed; 2 usage, case file or environment error; 3 hardware refused (lock
 // held, Live running, or --hardware without RACKBRIDGE_HIL=1); 4 setup failed (not ready in time); 5 bundle load or plug-in
@@ -87,6 +98,9 @@ struct Options {
   double autoHoldMs = 1000;
   double readyTimeoutS = 10;
   double timeoutS = 300;
+  int clickOut = -1;                // M7 Task 15a: -1 = liveDevice.channel, 0 = no click
+  int engineBuffer = 0, liveBuffer = 0;   // 0 = as the device is
+  double deviceRate = 0;
 };
 
 bool parseNumber(const char* s, double& out) {
@@ -97,7 +111,8 @@ bool parseNumber(const char* s, double& out) {
 
 int usage(const std::string& why) {
   return fail(kUsage, why + " (usage: rb_hil --check-case FILE | --self-test --bundle PATH --case FILE... [--rate R] [--block N]"
-                            " | --hardware --bundle PATH --case FILE [--auto] [--auto-hold-ms MS] [--ready-timeout-s S] [--timeout-s S])");
+                            " | --hardware --bundle PATH --case FILE [--auto] [--auto-hold-ms MS] [--ready-timeout-s S] [--timeout-s S]"
+                            " [--click-out N] [--engine-buffer N] [--live-buffer N] [--device-rate R])");
 }
 
 // Returns -1 when the options are fine, else the exit code.
@@ -144,6 +159,15 @@ int parseArgs(int argc, char** argv, Options& o) {
     } else if (a == "--timeout-s") {
       if (!value(v) || !parseNumber(v, d) || d <= 0) return usage("--timeout-s needs seconds");
       o.timeoutS = d;
+    } else if (a == "--click-out") {
+      if (!value(v) || !parseNumber(v, d) || d < 0 || d > 256 || d != std::floor(d)) return usage("--click-out needs a channel 1..256 (0: no click)");
+      o.clickOut = int(d);
+    } else if (a == "--engine-buffer" || a == "--live-buffer") {
+      if (!value(v) || !parseNumber(v, d) || d < 16 || d > 8192 || d != std::floor(d)) return usage(a + " needs 16..8192 frames");
+      (a == "--engine-buffer" ? o.engineBuffer : o.liveBuffer) = int(d);
+    } else if (a == "--device-rate") {
+      if (!value(v) || !parseNumber(v, d) || d < 8000 || d > 384000) return usage("--device-rate needs a sample rate");
+      o.deviceRate = d;
     } else {
       return usage("unknown argument " + a);
     }
@@ -153,6 +177,8 @@ int parseArgs(int argc, char** argv, Options& o) {
   if (o.mode != Options::CheckCase && o.bundle.empty()) return usage("no --bundle");
   if (o.mode == Options::Hardware && o.cases.size() != 1) return usage("--hardware runs one case");
   if (o.mode == Options::Hardware && (o.rateGiven || o.blockGiven)) return usage("--rate and --block come from the device with --hardware");
+  if (o.mode != Options::Hardware && (o.clickOut >= 0 || o.engineBuffer || o.liveBuffer || o.deviceRate > 0))
+    return usage("--click-out, --engine-buffer, --live-buffer and --device-rate need --hardware");
   if (o.mode == Options::SelfTest) { o.autoMode = true; o.autoHoldMs = 0; }
   return -1;
 }
@@ -290,6 +316,9 @@ struct Host {
   std::atomic<int64_t> maxLateNs{0};
   std::atomic<uint64_t> firstNs{0}, lastNs{0};
   std::atomic<int64_t> lastFrames{0};
+  // M7 Task 15a: the transport the last process() saw (the block's start), for the click (block path only).
+  double blockPpq = 0, blockTempo = 120;
+  bool blockPlaying = false;
 
   // The timeline: immutable once the pacing starts. Main starts it (go) and releases holds; the rest is the block
   // path's own.
@@ -451,6 +480,9 @@ struct Host {
     data.processContext = &ctx;
     data.inputEvents = &events;
     data.inputParameterChanges = &changes;
+    blockPpq = ctx.projectTimeMusic;   // M7 Task 15a: the click follows the ppq the plug-in is handed
+    blockTempo = ctx.tempo;
+    blockPlaying = playing;
     const uint64_t t0 = monoNs();
     p.processor->process(data);
     const int64_t took = int64_t(monoNs() - t0);
@@ -529,7 +561,32 @@ struct DeviceProc {
   uint32_t seenOverloads = 0;     // io thread
   bool havePrev = false;          // io thread
   double expectSample = 0;        // io thread
+  // M7 Task 15a: the click on channel clickOut (1-based; 0 = none) of the device's output buffers; mono scratch sized
+  // before the start (no allocation on the io thread).
+  int clickOut = 0;
+  Click click;
+  std::vector<float> clickBuf;
   explicit DeviceProc(Host& host) : h(host) {}
+
+  // The IOProc's output: zeros everywhere, the click's samples on clickOut (when a buffer carries it).
+  void writeOutput(AudioBufferList* outData, int frames) noexcept {
+    if (!outData) return;
+    for (UInt32 b = 0; b < outData->mNumberBuffers; ++b)
+      if (outData->mBuffers[b].mData) std::memset(outData->mBuffers[b].mData, 0, outData->mBuffers[b].mDataByteSize);
+    if (clickOut <= 0 || frames <= 0 || size_t(frames) > clickBuf.size()) return;
+    click.render(clickBuf.data(), frames, h.blockPpq, h.blockTempo, h.rate, h.blockPlaying);
+    std::array<uint32_t, 64> channels{};
+    const size_t n = std::min<size_t>(outData->mNumberBuffers, channels.size());
+    for (size_t b = 0; b < n; ++b) channels[b] = outData->mBuffers[b].mNumberChannels;
+    int buffer = -1, index = -1;
+    if (!outputChannelSlot(channels.data(), n, clickOut, buffer, index)) return;
+    AudioBuffer& ab = outData->mBuffers[buffer];
+    float* dst = static_cast<float*>(ab.mData);
+    const int stride = int(ab.mNumberChannels);
+    if (!dst || stride <= 0) return;
+    const int fit = std::min(frames, int(ab.mDataByteSize / (sizeof(float) * size_t(stride))));
+    for (int i = 0; i < fit; ++i) dst[size_t(i) * size_t(stride) + size_t(index)] = clickBuf[size_t(i)];
+  }
 
   static OSStatus overloadProc(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* data) {
     static_cast<DeviceProc*>(data)->overloads.fetch_add(1, std::memory_order_relaxed);
@@ -569,7 +626,8 @@ struct DeviceProc {
     }
     const int64_t took = h.processBlock(tNs, frames);
     if (took > h.maxLateNs.load(std::memory_order_relaxed)) h.maxLateNs.store(took, std::memory_order_relaxed);
-    return noErr;   // nothing is written to the device buffers
+    self.writeOutput(outData, frames);   // M7 Task 15a: zeros plus the click (it wrote nothing before)
+    return noErr;
   }
 
   // Creates the IOProc, turns its input streams off and starts it. Returns "" or the error.
@@ -643,27 +701,7 @@ struct LogTail {
   }
 };
 
-// The snapshot event: the fields the orchestrator reads, the ports this instance holds and (M4) the inputs.
-json snapshotEvent(const json& snap, uint64_t tNs) {
-  static const char* kBridge[] = {"state", "error", "warning", "device", "sampleRate", "bufferFrames", "generation", "renderOrder", "late",
-                                  "lateAnchors", "dropped", "fenced", "refused", "rejected", "pushFailures", "overloads", "rewinds"};
-  json b = json::object();
-  const json bridge = snap.value("bridge", json::object());
-  for (const char* k : kBridge)
-    if (bridge.contains(k)) b[k] = bridge[k];
-  json mine = json::array();
-  const double me = snap.value("instanceId", -1.0);
-  for (const auto& port : snap.value("ports", json::array())) {
-    const json owner = port.value("owner", json());
-    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("id", "")}});
-  }
-  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
-              {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
-              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
-              // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
-              // says whether the inputs came on and what the input read.
-              {"inputs", snap.value("inputs", json::object())}};
-}
+// The snapshot event: hil_case.h snapshotEvent (M7 Task 15a: moved there, tested in hil_case_test.cpp).
 
 // The values the settle rule compares between two snapshots.
 struct SettleKey {
@@ -751,21 +789,31 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   Host h(p);
   h.hardware = hw;
   DeviceProc dp(h);
+  std::string liveName;
   if (hw) {
+    // M7 Task 15a: the host is Live: it plays on the studio's Live device at that device's own rate and buffer.
     const auto cfg = rackbridge::bridge::ConfigStore(rackbridge::bridge::ConfigStore::defaultDir()).load();
-    const auto d = findDevice(cfg.deviceName);
-    if (!d) return fail(kSetupFailed, "no output device matches \"" + cfg.deviceName + "\"");
-    dp.dev = d->id;
+    std::vector<AudioDeviceID> ids;
+    std::vector<rackbridge::NamedDevice> named;
+    if (!outputDevicesNamed(ids, named)) return fail(kSetupFailed, "cannot list the output devices");
+    std::string derr;
+    const int li = liveDeviceIndex(cfg.studio, named, derr);
+    if (li < 0) return fail(kSetupFailed, derr);
+    dp.dev = ids[size_t(li)];
+    liveName = named[size_t(li)].name;
     Float64 sr = 0;
     UInt32 buf = 0;
     AudioValueRange range{0, 0};
-    if (getProp(d->id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr) != noErr ||
-        getProp(d->id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buf) != noErr ||
-        getProp(d->id, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, range) != noErr || sr <= 0 || buf == 0)
+    if (getProp(dp.dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, sr) != noErr ||
+        getProp(dp.dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buf) != noErr ||
+        getProp(dp.dev, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, range) != noErr || sr <= 0 || buf == 0)
       return fail(kSetupFailed, "cannot read the device's rate and buffer size");
     h.rate = sr;
     h.block = int(buf);
     h.maxBlock = int(std::clamp<double>(std::max<double>(buf, range.mMaximum), buf, 1 << 16));
+    dp.clickOut = o.clickOut >= 0 ? o.clickOut : std::max(1, cfg.studio.liveDevice.channel);
+    dp.click.prepare(h.rate);
+    dp.clickBuf.assign(size_t(h.maxBlock), 0.0f);
   } else {
     h.rate = o.rate;
     h.block = o.block;
@@ -813,8 +861,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
 
   LogTail log;
   log.begin();
-  emit(json{{"ev", "hello"}, {"t_ns", monoNs()}, {"pid", ::getpid()}, {"label", label}, {"mode", hw ? "hardware" : "self-test"},
-            {"bundle", o.bundle}, {"case", cs.name}, {"rate", h.rate}, {"block", h.block}, {"maxBlock", h.maxBlock}});
+  json hello{{"ev", "hello"}, {"t_ns", monoNs()}, {"pid", ::getpid()}, {"label", label}, {"mode", hw ? "hardware" : "self-test"},
+             {"bundle", o.bundle}, {"case", cs.name}, {"rate", h.rate}, {"block", h.block}, {"maxBlock", h.maxBlock}};
+  if (hw) {   // M7 Task 15a: the host plays on Live's device; the click's channel (0: none)
+    hello["liveDevice"] = liveName;
+    hello["clickOut"] = dp.clickOut;
+  }
+  emit(hello);
 
   PacedThread pt(h);
   int result = kOk;
@@ -899,7 +952,9 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       if (hw && bridge.value("state", "") != "running") what = "bridge.state is " + bridge.value("state", std::string("?"));
       else if (bridge.value("generation", -1.0) != rb.value("generation", -1.0)) what = "generation changed";
       else if (hw && bridge.value("renderOrder", "") != readyOrder) what = "render order changed to " + bridge.value("renderOrder", std::string("?"));
-      else if (!inSettle && !rd.ready) what = rd.why;
+      // M7 Task 15a: a hold of the foreign timeline after ready (a genuine break, a stale tap) is in the snapshots for the
+      // timing case's evaluator; it does not end the run.
+      else if (!inSettle && !rd.ready && rd.why.rfind(kTimelineHeld, 0) != 0) what = rd.why;
       if (!what.empty()) {
         emit(json{{"ev", "fault"}, {"t_ns", monoNs()}, {"what", what}});
         std::fprintf(stderr, "rb_hil: fault: %s\n", what.c_str());
@@ -916,9 +971,13 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       readySnap = snap;
       readyOrder = bridge.value("renderOrder", "");
       const double sr = bridge.value("sampleRate", 0.0);
-      const bool mismatch = hw && sr != h.rate;
+      // M7 Task 15a: a foreign engine runs at its own device's rate, not necessarily Live's.
+      const bool foreign = bridge.value("foreign", false);
+      const bool mismatch = hw && !foreign && sr != h.rate;
       emit(json{{"ev", "ready"}, {"t_ns", monoNs()}, {"generation", bridge.value("generation", 0)}, {"sampleRate", sr},
-                {"bufferFrames", bridge.value("bufferFrames", 0)}, {"renderOrder", readyOrder}, {"rateMismatch", mismatch}});
+                {"bufferFrames", bridge.value("bufferFrames", 0)}, {"renderOrder", readyOrder}, {"rateMismatch", mismatch},
+                {"foreign", foreign}, {"commonDelayMs", bridge.value("commonDelayMs", 0.0)},
+                {"liveBlocksHeld", bridge.value("liveBlocksHeld", 0)}, {"hostRate", h.rate}, {"hostBlock", h.block}});
       if (mismatch) {
         result = fail(kSetupFailed, "the bridge runs at " + std::to_string(sr) + " Hz, rb_hil at " + std::to_string(h.rate) + " Hz");
         finished = true;
@@ -1097,6 +1156,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
                          {"lateAnchors", counter(lastSnap, "bridge", "lateAnchors") - counter(readySnap, "bridge", "lateAnchors")},
                          {"dropped", counter(lastSnap, "bridge", "dropped") - counter(readySnap, "bridge", "dropped")},
                          {"pushFailures", counter(lastSnap, "bridge", "pushFailures") - counter(readySnap, "bridge", "pushFailures")},
+                         {"cuts", counter(lastSnap, "bridge", "cuts") - counter(readySnap, "bridge", "cuts")},   // M7 Task 15a
+                         {"cutFenced", counter(lastSnap, "bridge", "cutFenced") - counter(readySnap, "bridge", "cutFenced")},
                          {"overflow", counter(lastSnap, "producer", "overflow") - counter(readySnap, "producer", "overflow")},
                          {"overloads", counter(lastSnap, "bridge", "overloads") - counter(readySnap, "bridge", "overloads")}};
   }
@@ -1179,6 +1240,43 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   return kOk;
 }
 
+// M7 Task 15a: Gate D's configurations. Before the plug-in (and with it the bridge) loads: the nominal rate of the engine's
+// device (module es8's: RackBridge's one device in M7) and of Live's device, then this process's IO buffer size on each
+// (a per-process HAL setting: the bridge opens the engine's device and its timing tap Live's at it, the host's IOProc
+// Live's). Read back; -1 when done, else the exit code.
+int applyDeviceSettings(const Options& o) {
+  const auto cfg = rackbridge::bridge::ConfigStore(rackbridge::bridge::ConfigStore::defaultDir()).load();
+  std::vector<AudioDeviceID> ids;
+  std::vector<rackbridge::NamedDevice> named;
+  if (!outputDevicesNamed(ids, named)) return fail(kSetupFailed, "cannot list the output devices");
+  std::string err;
+  const int li = liveDeviceIndex(cfg.studio, named, err);
+  if (li < 0) return fail(kSetupFailed, err);
+  rackbridge::Studio engineOnly = cfg.studio;
+  engineOnly.liveDevice = rackbridge::LiveDevice{"", "", 1};   // an empty record resolves module es8's device
+  const int ei = liveDeviceIndex(engineOnly, named, err);
+  if (ei < 0) return fail(kSetupFailed, "the engine's device: " + err);
+  const AudioDeviceID live = ids[size_t(li)], engine = ids[size_t(ei)];
+  json ev{{"ev", "devices"}, {"t_ns", monoNs()}, {"engineDevice", named[size_t(ei)].name}, {"liveDevice", named[size_t(li)].name}};
+  if (o.deviceRate > 0) {
+    for (AudioDeviceID d : {engine, live})
+      if (const std::string e = setNominalRate(d, o.deviceRate); !e.empty()) return fail(kSetupFailed, e);
+    ev["rate"] = o.deviceRate;
+  }
+  if (o.engineBuffer) {
+    if (const std::string e = setBufferFrames(engine, uint32_t(o.engineBuffer)); !e.empty()) return fail(kSetupFailed, e);
+    ev["engineBuffer"] = o.engineBuffer;
+  }
+  if (o.liveBuffer) {
+    if (engine == live && o.engineBuffer && o.engineBuffer != o.liveBuffer)
+      return fail(kUsage, "--engine-buffer and --live-buffer differ but Live and the engine share one device");
+    if (const std::string e = setBufferFrames(live, uint32_t(o.liveBuffer)); !e.empty()) return fail(kSetupFailed, e);
+    ev["liveBuffer"] = o.liveBuffer;
+  }
+  emit(ev);
+  return -1;
+}
+
 int run(const Options& o) {
   if (int e = checkEnvironment(o); e >= 0) return e;
   for (const auto& path : o.cases) {
@@ -1199,6 +1297,9 @@ int run(const Options& o) {
     std::vector<AudioObjectID> none{1};
     CHECK_RUN(objectList(kAudioObjectUnknown, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, none) != noErr && none.empty());
     CHECK_RUN(disableInputStreams(kAudioObjectUnknown, nullptr) != noErr);
+  }
+  if (o.mode == Options::Hardware && (o.engineBuffer || o.liveBuffer || o.deviceRate > 0)) {
+    if (int e = applyDeviceSettings(o); e >= 0) return e;
   }
   // The plug-in reads RACKBRIDGE_LOG at construction; rb_hil reads its state back from the snapshot log.
   ::setenv("RACKBRIDGE_LOG", "1", 1);

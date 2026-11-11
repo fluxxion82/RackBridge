@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "nlohmann/json.hpp"
+#include "rackbridge/studio.h"
 
 namespace rackbridge::hil {
 
@@ -75,10 +76,53 @@ struct Readiness { bool ready; std::string why; };
 // hardware: running, no error, generation > 0, renderOrder known, no portErrors, every claim held by this instance
 // for its signal; with `inputs` (readsInputs) also inputs.on, no microphone prompt up and no refusal notice. Self-test:
 // the RACKBRIDGE_NO_DEVICE error, generation 0, no portErrors, the claims (`inputs` ignored: no device, no inputs).
+// M7 Task 15a: on a foreign timeline (bridge.foreign true) the hardware check accepts renderOrder "unknown" (a foreign
+// engine reports no render order) and requires the instance's FrameLock locked instead: timeline.held false, else
+// "timeline held: <timeline.reason>" (a snapshot without "timeline" is never ready); every other check stays.
 Readiness readiness(const nlohmann::json& snap, const std::vector<Claim>& want, bool hardware, bool inputs = false);
+// The prefix of readiness()'s reason for a held timeline: rb_hil's timing mode (--click-out) records a hold after ready
+// (the evaluator classifies it) instead of faulting on it.
+constexpr const char* kTimelineHeld = "timeline held: ";
 // The snapshot's inputs.asking: this instance's microphone prompt is up (rb_hil pauses its timeouts meanwhile).
 bool micAsking(const nlohmann::json& snap);
 // The snapshot's inputs.notice: the microphone permission was refused ("" when none).
 std::string micRefused(const nlohmann::json& snap);
+
+// rb_hil's snapshot event: the bridge fields the orchestrator reads (M7 Task 15a: also foreign, commonDelayMs, deltaMs,
+// liveBlocksHeld and the cut counters cuts and cutFenced), the ports this instance holds, the inputs (M4) and the
+// snapshot's "timeline" (Task 15a: {} when absent).
+nlohmann::json snapshotEvent(const nlohmann::json& snap, uint64_t tNs);
+
+// ---- M7 Task 15a: the native host as Live ----
+
+// The device the host plays on as Live: the studio's liveDevice by UID ("Live's device '<name>' is not connected" when
+// absent: never replaced by another of that name), else by the name rule with exactly one match ("Live's device '<name>'
+// not found"); a record with neither UID nor name means module es8's device (defaultInstanceDevice), resolved the same
+// way. The index into `present`, or -1 with `err`.
+int liveDeviceIndex(const Studio& s, const std::vector<NamedDevice>& present, std::string& err);
+// Where 1-based device channel `channel` lies in an IOProc's output buffers (`channelsPerBuffer`, interleaved): the buffer
+// and the channel's index in it. False when no buffer carries it.
+bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int channel, int& buffer, int& index) noexcept;
+inline bool outputChannelSlot(const std::vector<uint32_t>& channelsPerBuffer, int channel, int& buffer, int& index) {
+  return outputChannelSlot(channelsPerBuffer.data(), channelsPerBuffer.size(), channel, buffer, index);
+}
+// The host's click (Gate D's Part 1): zeros plus a 1 ms full-scale pulse (llround(rate / 1000) frames, 1.0) at every
+// quarter note of the host's transport while it plays, from the exact frame of the beat inside the block: beat n starts at
+// the first frame at or after it, ceil((n - 1e-9 - ppq) x rate x 60 / tempo) with ppq the block's start (the same ppq the
+// host hands the plug-in, and the clock generator's rule for a tick). A pulse continues across blocks; a stop cuts it.
+// No allocation: the host's IOProc calls render().
+class Click {
+public:
+  void prepare(double rate) noexcept;
+  int pulseFrames() const noexcept { return pulse_; }
+  void render(float* out, int frames, double ppq, double tempo, double rate, bool playing) noexcept;
+
+private:
+  int pulse_{48};
+  int remaining_{0};   // frames of a pulse still owed from the previous block
+  bool haveBeat_{false};
+  double lastBeat_{0};   // the last beat a pulse started at (while haveBeat_)
+  double lastPpq_{0};
+};
 
 }  // namespace rackbridge::hil

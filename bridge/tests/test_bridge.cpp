@@ -2332,3 +2332,51 @@ TEST_CASE("phase D fixes C (Codex fixD2 #3): a sub-device removed and added agai
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("status (Task 15a, v9.12): the cut counters come through status; dropped does not show every cut") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const BridgeStatus before = b.status();
+  CHECK(before.cuts == 0);         // since this start
+  CHECK(before.cutFenced == 0);
+  const auto dueGate = [&](uint16_t cutGeneration) {
+    Command c;
+    c.type = CommandType::SetGate;
+    c.instanceId = id;
+    c.generation = b.generation();
+    c.value = 1.f;
+    c.timeBase = rackbridge::TimeBase::DueHost;
+    c.hostNanos = 1'000'000'000'000ull;
+    c.cutGeneration = cutGeneration;
+    return c;
+  };
+  // A DueHost command stamped before a cut (an older cut generation): dropped by the fence, counted in cutFenced only.
+  REQUIRE(b.renderRing(id).push(dueGate(uint16_t(b.cutsOf(id) + 1))));
+  REQUIRE(b.fakeCycle(512));
+  CHECK(b.status().cutFenced == 1);
+  CHECK(b.status().cuts == 0);
+  CHECK(b.cutsOf(id) == 0);
+  // A current one drained in a cycle without timestamps (every fake cycle): the instance is cut (cuts) and the command
+  // is discarded as it is drained (unanchored, inside dropped).
+  REQUIRE(b.renderRing(id).push(dueGate(uint16_t(b.cutsOf(id)))));
+  REQUIRE(b.fakeCycle(512));
+  CHECK(b.status().cuts == 1);
+  CHECK(b.status().cutFenced == 1);
+  CHECK(b.cutsOf(id) == 1);
+  CHECK(b.status().dropped == before.dropped + 1);
+  b.fakeStop();
+  REQUIRE(b.fakeStart(48000.0, 512));   // a new start: the counters start again (cutsOf, the slot's generation, never resets)
+  CHECK(b.status().cuts == 0);
+  CHECK(b.status().cutFenced == 0);
+  b.fakeStop();
+  b.detach(id);
+}
+
+TEST_CASE("status (Task 15a, v9.7): the tap's large outliers and early starts come through status with the filters' counters") {
+  Bridge& b = noDeviceBridge();
+  const BridgeStatus s = b.status();
+  CHECK(s.timelineFilter.liveLargeOutliers == 0);   // no tap runs in the fake
+  CHECK(s.timelineFilter.tapEarlyStarts == 0);
+}

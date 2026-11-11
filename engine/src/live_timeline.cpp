@@ -6,6 +6,11 @@ namespace rackbridge {
 
 namespace {
 constexpr double kMaxDue = 9007199254740992.0;   // 2^53: the renderer's range for a due sample
+
+int64_t floorDiv(int64_t a, int64_t b) noexcept RB_NONBLOCKING {   // b > 0
+  const int64_t q = a / b;
+  return (a % b != 0 && a < 0) ? q - 1 : q;
+}
 }  // namespace
 
 double nanosPerFrame(double rate, double rateScalar) noexcept RB_NONBLOCKING {
@@ -52,9 +57,13 @@ void FrameLock::reset() noexcept RB_NONBLOCKING {
   locked_ = false;
   offset_ = 0;
   lastUnlock_ = Unlock::NoRecord;
+  haveCycle_ = false;   // maxBlocksPerCycle_ is cumulative: kept
+  lastCycleBlocks_ = 0;
 }
 
 void FrameLock::unlock(Unlock why) noexcept RB_NONBLOCKING {
+  haveCycle_ = false;   // Task 15a: a cycle is never continued across a loss of any kind (Codex item 94: no record too)
+  lastCycleBlocks_ = 0;
   if (locked_) ++losses_;
   if (locked_ || lastUnlock_ == Unlock::None) lastUnlock_ = why;
   locked_ = false;
@@ -89,6 +98,30 @@ void FrameLock::confirm(const LiveCycle& next) noexcept RB_NONBLOCKING {
     ++locks_;
   } else if (off != offset_) {
     unlock(Unlock::Mismatch);   // re-locked by the next good window
+  }
+  countCycles(next.startNanos, off);
+}
+
+void FrameLock::countCycles(uint64_t endNanos, int64_t off) noexcept RB_NONBLOCKING {
+  // Task 15a: a good window's blocks start at prev_.outputSample and add up to its span, so they cover whole cycles. Each
+  // block start's Live sample S = r + off (the window's own offset) names its cycle by the absolute Live sample at which
+  // that cycle begins: the same identity whichever record the window starts from. Block starts per cycle, in order, the
+  // last cycle's carried over from the previous window (cleared by unlock()).
+  const int64_t frames = int64_t(prev_.frames);
+  if (frames <= 0) return;
+  for (int i = 0; i < count_; ++i) {
+    const Block& b = hist_[size_t((head_ + i) % kHistory)];
+    if (b.h < prev_.startNanos || b.h >= endNanos) continue;
+    const int64_t s = b.r + off;
+    const int64_t cycleStart = prev_.outputSample + floorDiv(s - prev_.outputSample, frames) * frames;
+    if (haveCycle_ && cycleStart == lastCycleStart_) {
+      ++lastCycleBlocks_;
+    } else {
+      haveCycle_ = true;
+      lastCycleStart_ = cycleStart;
+      lastCycleBlocks_ = 1;
+    }
+    if (lastCycleBlocks_ > maxBlocksPerCycle_) maxBlocksPerCycle_ = lastCycleBlocks_;
   }
 }
 

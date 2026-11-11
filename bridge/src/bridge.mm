@@ -834,6 +834,8 @@ BridgeStatus Bridge::status() const {
   s.badCycles = client_.badCycles();
   s.cycles = client_.cycles();
   s.pushFailures = pushFailures_.load(std::memory_order_relaxed);
+  s.cuts = io.cuts;             // Task 15a (v9.12): since this start
+  s.cutFenced = io.cutFenced;
   s.zombies = io.zombies;
   s.rejected = io.rejected;
   s.refused = io.refused;
@@ -864,6 +866,8 @@ BridgeStatus Bridge::status() const {
   }
   s.timelineFilter.liveReanchors = tap_->filterReanchors();   // M7 v9: cumulative, any engine state
   s.timelineFilter.liveOutliers = tap_->filterOutliers();
+  s.timelineFilter.liveLargeOutliers = tap_->filterLargeOutliers();   // Task 15a (v9.7)
+  s.timelineFilter.tapEarlyStarts = tap_->earlyStarts();
   s.timelineFilter.deviceReanchors = io.timelineReanchors;
   s.timelineFilter.deviceOutliers = io.timelineOutliers;
   return s;

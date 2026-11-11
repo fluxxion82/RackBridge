@@ -477,6 +477,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   mTimelineWhy.store(uint8_t(mFrameLock.lastUnlock()), std::memory_order_relaxed);
   mTimelineLocks.store(mFrameLock.locks(), std::memory_order_relaxed);
   mTimelineLosses.store(mFrameLock.losses(), std::memory_order_relaxed);
+  mTimelineMaxBlocks.store(mFrameLock.maxBlocksPerCycle(), std::memory_order_relaxed);
   mLossTally.note(mFrameLock);
   mTimelineLastLoss.store(uint8_t(mLossTally.last), std::memory_order_relaxed);
   for (size_t r = 0; r < mLossTally.byReason.size(); ++r)
@@ -908,10 +909,11 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
   // mismatch), whether this block is held, the tap's side of Live's IOProc (blocks that read their own cycle's record /
   // an older one), the newest record's break count and generation (a loss is corroborated as a genuine break by one of
   // them moving) and its timestamp-gap count (logged, never a corroboration). For the real-Live smoke after Task 12a; the snapshot gains them in Task 15a.
+  // Task 15a (v9.12, Decision 61): cuts, the instance's cut generation (IoCore::cuts: one per cut of this instance).
   {
-    char tl[320];
+    char tl[384];
     std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
-                  " tapBreaks=%u tapGen=%u tapGaps=%u",
+                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u",
                   mTimelineLocks.load(std::memory_order_relaxed), mTimelineLosses.load(std::memory_order_relaxed),
                   frameLockUnlockName(FrameLock::Unlock(mTimelineLastLoss.load(std::memory_order_relaxed))),
                   mTimelineLossesBy[1].load(std::memory_order_relaxed), mTimelineLossesBy[2].load(std::memory_order_relaxed),
@@ -919,7 +921,7 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                   mTimelineLossesBy[5].load(std::memory_order_relaxed), mTimelineLossesBy[6].load(std::memory_order_relaxed),
                   mTimelineHeld.load(std::memory_order_relaxed) ? 1 : 0, mTapBefore.load(std::memory_order_relaxed),
                   mTapAfter.load(std::memory_order_relaxed), mTapBreaks.load(std::memory_order_relaxed),
-                  mTapGeneration.load(std::memory_order_relaxed), mTapGaps.load(std::memory_order_relaxed));
+                  mTapGeneration.load(std::memory_order_relaxed), mTapGaps.load(std::memory_order_relaxed), b.cutsOf(id));
     out += tl;
   }
   // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
@@ -1538,6 +1540,31 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.restartRequested = st.restartRequested;
   bd.rewinds = st.rewinds;
   bd.registryRevision = st.registryRevision;
+  // M7 Task 15a: the timing fields Gate D's HIL case and the owner read (additively in schema 6).
+  bd.foreign = st.foreign;
+  bd.commonDelayMs = st.commonDelayMs;
+  bd.deltaMs = st.deltaMs;
+  bd.liveBlocksHeld = st.liveBlocksHeld;
+  bd.cuts = st.cuts;
+  bd.cutFenced = st.cutFenced;
+  {
+    plugin::SnapshotData::Timeline& t = d.timeline;
+    t.held = mTimelineHeld.load(std::memory_order_relaxed);
+    t.reason = frameLockUnlockName(FrameLock::Unlock(mTimelineWhy.load(std::memory_order_relaxed)));
+    t.locks = mTimelineLocks.load(std::memory_order_relaxed);
+    t.losses = mTimelineLosses.load(std::memory_order_relaxed);
+    t.maxBlocksPerCycle = mTimelineMaxBlocks.load(std::memory_order_relaxed);
+    t.lastLoss = frameLockUnlockName(FrameLock::Unlock(mTimelineLastLoss.load(std::memory_order_relaxed)));
+    const auto by = [&](FrameLock::Unlock u) { return mTimelineLossesBy[size_t(u)].load(std::memory_order_relaxed); };
+    t.lossesBy = {by(FrameLock::Unlock::NoRecord), by(FrameLock::Unlock::NewTimeline), by(FrameLock::Unlock::Rewind),
+                  by(FrameLock::Unlock::Stale),    by(FrameLock::Unlock::Dropout),     by(FrameLock::Unlock::Mismatch)};
+    t.tap = {mTapBefore.load(std::memory_order_relaxed), mTapAfter.load(std::memory_order_relaxed)};
+    t.liveBreaks = mTapBreaks.load(std::memory_order_relaxed);
+    t.liveGeneration = mTapGeneration.load(std::memory_order_relaxed);
+    t.liveGaps = mTapGaps.load(std::memory_order_relaxed);
+    t.filter = {st.timelineFilter.liveReanchors,   st.timelineFilter.liveOutliers,      st.timelineFilter.deviceReanchors,
+                st.timelineFilter.deviceOutliers,  st.timelineFilter.liveLargeOutliers, st.timelineFilter.tapEarlyStarts};
+  }
   if (st.lastEviction)
     bd.lastEviction = plugin::SnapshotData::Eviction{st.lastEviction->portName, st.lastEviction->instanceId,
                                                      st.lastEviction->label, st.lastEviction->reason};

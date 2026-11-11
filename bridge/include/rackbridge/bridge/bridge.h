@@ -63,6 +63,11 @@ struct BridgeStatus {
   // The counters below, with cycles, rejected, refused and fenced, count since the last device start (a failed restart clears
   // nothing); zombies is cleared by a stop; rewinds is lifetime.
   uint32_t late{0}, lateAnchors{0}, dropped{0}, overloads{0}, badCycles{0}, pushFailures{0}, zombies{0};
+  // M7 Task 15a (v9.12, Decision 61): instances cut on a destination anomaly (IoCore::Counters::cuts: one per cut instance)
+  // and DueHost commands dropped by the cut-generation fence (IoCore::Counters::cutFenced). dropped includes only the
+  // commands a cut discards as they are drained (unanchored), not the pending ones cutInstance removes, so a cut with
+  // nothing newly drained moves cuts alone: Gate D requires both to stay 0, each on its own.
+  uint32_t cuts{0}, cutFenced{0};
   uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t refused{0};                       // ClockPorts the renderer refused: a port already driven by another instance's clock
@@ -97,8 +102,12 @@ struct BridgeStatus {
   // record them; the Device page does not show them). live*: the timing tap's filter (Live's device; 0 until a tap ran),
   // device*: the engine's io core (DueHost conversions). Re-anchors after a first cycle; outliers: cycles whose stamp was
   // more than 100 us off the filtered line (a late HAL anchor; > 0 with Gate D's ship tier met is the filter working).
+  // Task 15a (v9.7): liveLargeOutliers, the tap filter's outliers more than 1 ms off the line (TapPublisher::largeOutliers),
+  // and tapEarlyStarts, the tap's cycles that started before its own previous IOProc returned (TapPublisher::earlyStarts):
+  // cumulative over the tap's life, like the tap's other counters.
   struct TimelineFilterCounts {
     uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
+    uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
   } timelineFilter;
   // M7 phase D (design §8.4), while a foreign engine runs: how long after Live's audio the devices sound (commonDelay),
   // the Δ its commands carry, the Live blocks it may hold (at most kMaxLiveBlocksHeld), and the modules whose stream

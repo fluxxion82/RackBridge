@@ -385,3 +385,115 @@ TEST_CASE("stampAtHost: a timed command becomes DueHost at Live's sample plus Δ
   CHECK(silence.hostNanos == 0);
   CHECK(silence.timeBase == TimeBase::Cycle);
 }
+
+// ---- Task 15a (v8, review F10, Decision 33; Codex items 85, 92, 94): the most blocks a single Live cycle held ----
+
+namespace {
+
+// The two block distributions: two 128-frame blocks per 256-frame cycle (2), or a 64 + 128 + 64 cycle next to a
+// single-block cycle (3).
+std::vector<int> splitBlocks(bool threeAndOne, int64_t k) {
+  if (!threeAndOne) return {128, 128};
+  return k % 2 == 0 ? std::vector<int>{64, 128, 64} : std::vector<int>{256};
+}
+
+enum class Order { TapBefore, TapAfter, ReadsMissed, RecordBetween };
+
+// One Live cycle in the given order. TapBefore/TapAfter: the tap's record of cycle k before or after the cycle's blocks
+// read it. ReadsMissed (tap before): the blocks of every odd cycle read the previous record (the write was in flight),
+// so one window spans two cycles. RecordBetween (tap before): in every third cycle the next record lands between the
+// last block's host-time read and its anchor read (review round 1's case).
+struct SplitRun {
+  LiveSim live;
+  FrameLock lock;
+  LiveCycle published{};
+  bool any{false};
+  void publish(const LiveCycle& c) {   // records only move forward
+    if (!any || c.generation != published.generation || c.outputSample > published.outputSample) published = c;
+    any = true;
+  }
+  void cycle(int64_t k, const std::vector<int>& blocks, Order order) {
+    const LiveCycle c = live.cycle(k);
+    const LiveCycle before = published;
+    const bool hadBefore = any;
+    if (order != Order::TapAfter) publish(c);
+    uint64_t h = c.startNanos + 200'000;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      const bool last = i + 1 == blocks.size();
+      if (order == Order::RecordBetween && last && k % 3 == 2) publish(live.cycle(k + 1));
+      const LiveCycle* read = any ? &published : nullptr;
+      if (order == Order::ReadsMissed && k % 2 == 1) read = hadBefore ? &before : nullptr;
+      lock.onBlock(h, blocks[i], read);
+      h += 50'000;
+    }
+    if (order == Order::TapAfter) publish(c);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("frame lock (Task 15a): the most blocks per Live cycle, per cycle, in every publication order") {
+  for (Order order : {Order::TapBefore, Order::TapAfter, Order::ReadsMissed, Order::RecordBetween}) {
+    for (bool threeAndOne : {false, true}) {
+      CAPTURE(int(order));
+      CAPTURE(threeAndOne);
+      SplitRun r;
+      CHECK(r.lock.maxBlocksPerCycle() == 0);
+      for (int64_t k = 0; k < 40; ++k) r.cycle(k, splitBlocks(threeAndOne, k), order);
+      CHECK(r.lock.locked());
+      CHECK(r.lock.locks() == 1);
+      // Counted per cycle, never per window and never averaged: a window spanning a 3 + 1 pair gives 3, a 2 + 2 pair 2.
+      CHECK(r.lock.maxBlocksPerCycle() == (threeAndOne ? 3u : 2u));
+    }
+  }
+}
+
+TEST_CASE("frame lock (Task 15a): a new timeline resets the carried cycle; nothing of the old timeline is added") {
+  for (Order order : {Order::TapBefore, Order::TapAfter}) {
+    CAPTURE(int(order));
+    SplitRun r;
+    for (int64_t k = 0; k < 10; ++k) r.cycle(k, {128, 128}, order);
+    REQUIRE(r.lock.maxBlocksPerCycle() == 2);
+    // A new generation whose samples are numbered so that its first confirmed cycles begin at the Live samples of the
+    // old timeline's last confirmed ones: a carried count would add the old cycle's two blocks to the new one's.
+    r.live.generation = 8;
+    r.live.s0 = 5000 - 512;
+    for (int64_t k = 10; k < 20; ++k) r.cycle(k, {128, 128}, order);
+    CHECK(r.lock.locked());
+    CHECK(r.lock.maxBlocksPerCycle() == 2);
+  }
+}
+
+TEST_CASE("frame lock (Task 15a, Codex item 94): no record, then a restart at the same sample origin, keeps the maximum") {
+  SplitRun r;
+  for (int64_t k = 0; k < 6; ++k) r.cycle(k, {128, 128}, Order::TapBefore);   // cycle 4 confirmed: Live sample 6024
+  REQUIRE(r.lock.locked());
+  REQUIRE(r.lock.maxBlocksPerCycle() == 2);
+  LiveCycle none{};   // the tap stopped: generation 0
+  r.lock.onBlock(r.live.start(6) + 200'000, 128, &none);
+  r.lock.onBlock(r.live.start(6) + 250'000, 128, &none);
+  CHECK(r.lock.lastUnlock() == FrameLock::Unlock::NoRecord);
+  // A restart with another generation whose cycle 7 begins at Live sample 6024 again.
+  r.live.generation = 9;
+  r.live.s0 = 6024 - 7 * 256;
+  r.any = false;
+  for (int64_t k = 7; k < 12; ++k) r.cycle(k, {128, 128}, Order::TapBefore);
+  CHECK(r.lock.locked());
+  CHECK(r.lock.maxBlocksPerCycle() == 2);
+}
+
+TEST_CASE("frame lock (Task 15a): an unjudged (overflowed) window changes nothing; reset keeps the maximum") {
+  Run r;
+  r.live.B = 4096;
+  for (int64_t k = 0; k < 3; ++k) r.cycle(k, {2048, 2048}, true);
+  REQUIRE(r.lock.locked());
+  REQUIRE(r.lock.maxBlocksPerCycle() == 2);
+  std::vector<int> tiny(70, 4096 / 64);   // 70 blocks in one cycle: the history overflows, the window is not judged
+  r.cycle(3, tiny, true);
+  r.cycle(4, {2048, 2048}, true);
+  r.cycle(5, {2048, 2048}, true);
+  r.cycle(6, {2048, 2048}, true);
+  CHECK(r.lock.maxBlocksPerCycle() == 2);
+  r.lock.reset();   // cumulative like locks()
+  CHECK(r.lock.maxBlocksPerCycle() == 2);
+}

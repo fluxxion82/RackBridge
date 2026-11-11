@@ -463,6 +463,8 @@ private:
   // Review round 2: cumulative FrameLock::locks() and losses() (a loss and relock between two snapshots still counts;
   // Gate D's evaluator requires no increment after its warm-up).
   std::atomic<uint32_t> mTimelineLocks{0}, mTimelineLosses{0};
+  // M7 Task 15a (Decision 33): FrameLock::maxBlocksPerCycle(), the most blocks a single Live cycle held (cumulative).
+  std::atomic<uint32_t> mTimelineMaxBlocks{0};
   // M7 Task 12a (timeline_hold.h): each loss's reason, kept past the relock: the last one (FrameLock::Unlock) and a count per
   // reason (indexed by FrameLock::Unlock), cumulative like mTimelineLosses.
   rackbridge::bridge::TimelineLossTally mLossTally;   // render thread

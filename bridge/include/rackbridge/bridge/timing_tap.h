@@ -24,6 +24,10 @@ public:
   // M7 v9: the tap's timeline filter, cumulative over the tap's life (any thread; live_anchor.h's TapPublisher).
   uint32_t filterReanchors() const noexcept { return publisher_.reanchors(); }
   uint32_t filterOutliers() const noexcept { return publisher_.outliers(); }
+  // M7 Task 15a (v9.7): the filter's outliers more than 1 ms off the line, and the cycles that started before the tap's
+  // previous IOProc returned (live_anchor.h TapPublisher; cumulative over the tap's life, any thread).
+  uint32_t filterLargeOutliers() const noexcept { return publisher_.largeOutliers(); }
+  uint32_t earlyStarts() const noexcept { return publisher_.earlyStarts(); }
   // M7 v9.2: publish only once the engine's timeline is ready too (TapPublisher::holdUntil); call before any start.
   void holdUntil(const std::atomic<bool>& engineReady) noexcept { publisher_.holdUntil(&engineReady); }
 

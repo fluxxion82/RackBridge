@@ -1,0 +1,17 @@
+{
+  "version": 3,
+  "trimMs": 0.0,
+  "inputTrims": [],
+  "inputsAllowed": true,
+  "devices": [
+    { "id": "dev1", "uid": "", "name": "ES-8" }
+  ],
+  "liveDevice": { "uid": "", "name": "Clarett 8Pre", "channel": 1 },
+  "modules": [
+    { "id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1, 2, 3, 4, 5, 6, 7, 8], "ins": [1, 2, 3, 4] },
+    { "id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9, 10, 11, 12, 13, 14, 15, 16] },
+    { "id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4 }
+  ],
+  "outputTrims": {},
+  "deviceTrimMs": { "dev1": 0.0 }
+}

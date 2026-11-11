@@ -310,7 +310,17 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     if (state != "running") return {false, "bridge.state is " + (state.empty() ? std::string("missing") : state)};
     if (!error.empty()) return {false, "bridge.error: " + error};
     if (!(gen > 0)) return {false, "bridge.generation is 0"};
-    if (order.empty() || order == "unknown") return {false, "bridge.renderOrder is unknown"};
+    const auto fo = b.find("foreign");
+    if (fo != b.end() && fo->is_boolean() && fo->get<bool>()) {
+      // M7 Task 15a: a foreign engine has no render order; the instance's FrameLock must be locked instead.
+      const auto tl = snap.find("timeline");
+      if (tl == snap.end() || !tl->is_object()) return {false, std::string(kTimelineHeld) + "no timeline in the snapshot"};
+      const auto held = tl->find("held");
+      if (held == tl->end() || !held->is_boolean() || held->get<bool>())
+        return {false, std::string(kTimelineHeld) + str(*tl, "reason")};
+    } else if (order.empty() || order == "unknown") {
+      return {false, "bridge.renderOrder is unknown"};
+    }
   } else {
     if (error.find("RACKBRIDGE_NO_DEVICE") == std::string::npos) return {false, "bridge.error lacks RACKBRIDGE_NO_DEVICE: " + error};
     if (gen != 0) return {false, "bridge.generation is not 0"};
@@ -342,6 +352,105 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
       return {false, "inputs.on is false" + (inError.empty() ? std::string() : ": " + inError)};
   }
   return {true, ""};
+}
+
+json snapshotEvent(const json& snap, uint64_t tNs) {
+  static const char* kBridge[] = {"state",        "error",        "warning",  "device",     "sampleRate", "bufferFrames",
+                                  "generation",   "renderOrder",  "late",     "lateAnchors", "dropped",   "fenced",
+                                  "refused",      "rejected",     "pushFailures", "overloads", "rewinds",
+                                  // M7 Task 15a: the timing fields and (v9.12) the cut counters
+                                  "foreign",      "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts",    "cutFenced"};
+  json b = json::object();
+  const json bridge = snap.value("bridge", json::object());
+  for (const char* k : kBridge)
+    if (bridge.contains(k)) b[k] = bridge[k];
+  json mine = json::array();
+  const double me = snap.value("instanceId", -1.0);
+  for (const auto& port : snap.value("ports", json::array())) {
+    const json owner = port.value("owner", json());
+    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("id", "")}});
+  }
+  const json timeline = snap.value("timeline", json::object());
+  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
+              {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
+              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
+              // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
+              // says whether the inputs came on and what the input read.
+              {"inputs", snap.value("inputs", json::object())},
+              // M7 Task 15a: this instance's place on Live's timeline and the filters' counters (the timing case).
+              {"timeline", timeline.is_object() ? timeline : json::object()}};
+}
+
+int liveDeviceIndex(const Studio& s, const std::vector<NamedDevice>& present, std::string& err) {
+  std::string uid = s.liveDevice.uid, name = s.liveDevice.name;
+  if (uid.empty() && name.empty()) {   // the engine's device (v0.1): module es8's
+    const StudioDevice* d = findStudioDevice(s, defaultInstanceDevice(s));
+    if (!d) { err = "no Live device and no studio device"; return -1; }
+    uid = d->uid;
+    name = d->name;
+  }
+  if (!uid.empty()) {
+    for (size_t i = 0; i < present.size(); ++i)
+      if (present[i].uid == uid) return int(i);
+    err = "Live's device '" + name + "' is not connected";
+    return -1;
+  }
+  std::vector<std::string> names;
+  for (const auto& d : present) names.push_back(d.name);
+  const std::vector<size_t> hits = matchDeviceName(names, name);
+  if (hits.size() != 1) { err = "Live's device '" + name + "' not found"; return -1; }
+  return int(hits[0]);
+}
+
+bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int channel, int& buffer, int& index) noexcept {
+  if (channel < 1) return false;
+  int first = 1;
+  for (size_t i = 0; i < buffers; ++i) {
+    const int n = int(channelsPerBuffer[i]);
+    if (channel < first + n) {
+      buffer = int(i);
+      index = channel - first;
+      return true;
+    }
+    first += n;
+  }
+  return false;
+}
+
+void Click::prepare(double rate) noexcept {
+  pulse_ = std::max(1, int(std::llround(rate / 1000.0)));
+  remaining_ = 0;
+  haveBeat_ = false;
+}
+
+void Click::render(float* out, int frames, double ppq, double tempo, double rate, bool playing) noexcept {
+  for (int i = 0; i < frames; ++i) out[i] = 0.0f;
+  if (!playing || !(tempo > 0) || !(rate > 0) || !std::isfinite(ppq)) {
+    remaining_ = 0;
+    haveBeat_ = false;
+    return;
+  }
+  if (haveBeat_ && ppq < lastPpq_) haveBeat_ = false;   // the transport moved back: beats count afresh
+  lastPpq_ = ppq;
+  const double framesPerBeat = rate * 60.0 / tempo;
+  const int high = std::min(remaining_, frames);   // the pulse in flight from the previous block
+  for (int i = 0; i < high; ++i) out[i] = 1.0f;
+  remaining_ -= high;
+  // The first beat whose first frame is at or after this block's start: ceil((n - 1e-9 - ppq) x fpb) >= 0, i.e.
+  // n > ppq + 1e-9 - 1 / fpb (a beat just before the block's start whose first frame is the block's first is this
+  // block's). The last beat started is never started again (rounding at a block boundary).
+  double n = std::floor(ppq + 1e-9 - 1.0 / framesPerBeat) + 1.0;
+  if (haveBeat_ && n <= lastBeat_) n = lastBeat_ + 1.0;
+  for (;; n += 1.0) {
+    const double at = std::ceil((n - 1e-9 - ppq) * framesPerBeat);
+    if (!(at < double(frames))) break;
+    const int start = std::max(0, int(at));
+    const int end = std::min(frames, start + pulse_);
+    for (int i = start; i < end; ++i) out[i] = 1.0f;
+    remaining_ = start + pulse_ - end;
+    lastBeat_ = n;
+    haveBeat_ = true;
+  }
 }
 
 }  // namespace rackbridge::hil

@@ -139,6 +139,31 @@ struct SnapshotData {
     bool restartRequested{false};
     uint32_t rewinds{0};
     uint64_t registryRevision{0};          // PortRegistry::revision(): the plug-in re-tries failed claims when it moves
+    // M7 Task 15a (additively in schema 6; Task 16 keeps them in schema 7): how a foreign engine follows Live
+    // (BridgeStatus::foreign, commonDelayMs, deltaMs, liveBlocksHeld: 0 unless foreign), and (v9.12, Decision 61) the
+    // instances cut on a destination anomaly and the commands the cut-generation fence dropped, since this start.
+    bool foreign{false};
+    double commonDelayMs{0};
+    double deltaMs{0};
+    int liveBlocksHeld{0};
+    uint32_t cuts{0}, cutFenced{0};
+  };
+  // "timeline" (M7 Task 15a; Gate D and the HIL timing case read it): this instance's place on Live's timeline while its
+  // engine is foreign (FrameLock and the tap's newest record, render thread, mirrored in atomics), and the device-timeline
+  // filters' counters (BridgeStatus::timelineFilter, the same in every instance's snapshot). Cumulative counts.
+  struct Timeline {
+    bool held{false};                      // the last real-time block was suspended for an unknown Live timeline
+    std::string reason{"none"};            // frameLockUnlockName(FrameLock::lastUnlock())
+    uint32_t locks{0}, losses{0};          // FrameLock::locks(), losses()
+    uint32_t maxBlocksPerCycle{0};         // FrameLock::maxBlocksPerCycle()
+    std::string lastLoss{"none"};          // v9.7: the last loss's reason (TimelineLossTally::last)
+    struct LossesBy { uint32_t noRecord{0}, newTimeline{0}, rewind{0}, stale{0}, dropout{0}, mismatch{0}; } lossesBy;
+    struct Tap { uint32_t before{0}, after{0}; } tap;   // v9.7: TapOrderTally (which side of Live's IOProc the tap runs on)
+    uint32_t liveBreaks{0}, liveGeneration{0}, liveGaps{0};   // v9.7: the newest record's breaks, generation, gaps
+    struct Filter {                        // v9 (Decision 60), v9.7: BridgeStatus::timelineFilter
+      uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
+      uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
+    } filter;
   };
   struct Config {     // "config": the studio config's user-facing fields
     std::string deviceName;
@@ -166,6 +191,7 @@ struct SnapshotData {
   Instance instance;
   std::vector<std::pair<std::string, std::string>> portErrors;   // signal -> reason ("portErrors" object)
   Bridge bridge;
+  Timeline timeline;   // "timeline" (Task 15a)
   Config config;
   std::vector<Port> ports;
   std::vector<std::string> devices;   // output device names

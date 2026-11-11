@@ -2195,3 +2195,93 @@ TEST_CASE("timeline hold (Task 12d): the clock tally is one coherent snapshot: a
   r.io->publishClockTallySteps(id, huge, [] {});
   CHECK(tallyOf(*r.io, id).lastJumpBeats == 4294967.296);
 }
+
+TEST_CASE("timeline record (Task 15a fixes 5): one coherent record; an interrupted publication is never read half-done") {
+  TimelineRecordLock lock;
+  TimelineRecord out;
+  REQUIRE(lock.read(out));
+  CHECK(out.locks == 0);   // nothing published: the zero record
+  TimelineRecord before;
+  before.held = false;
+  before.locks = 1;
+  before.liveGeneration = 3;
+  lock.publish(before);
+  // A dropout and its relock in one later block: held true, locks 1 -> 2 when relocked, losses 0 -> 1, by reason dropout,
+  // the tap's break count with them. A reader between the two halves must see neither half alone.
+  TimelineRecord next = before;
+  next.held = true;
+  next.reason = uint8_t(FrameLock::Unlock::Dropout);
+  next.lastLoss = uint8_t(FrameLock::Unlock::Dropout);
+  next.losses = 1;
+  next.lossesBy[size_t(FrameLock::Unlock::Dropout)] = 1;
+  next.liveBreaks = 1;
+  next.maxBlocksPerCycle = 2;
+  next.tapBefore = 10;
+  next.liveGaps = 4;
+  bool readDuring = true;
+  lock.publishSteps(next, [&] {
+    TimelineRecord t;
+    t.locks = 99;
+    readDuring = lock.read(t, 8);   // a publication in flight: no read, the caller keeps its value
+    CHECK(t.locks == 99);
+  });
+  CHECK_FALSE(readDuring);
+  REQUIRE(lock.read(out));
+  CHECK(out.held);
+  CHECK(out.reason == uint8_t(FrameLock::Unlock::Dropout));
+  CHECK(out.lastLoss == uint8_t(FrameLock::Unlock::Dropout));
+  CHECK(out.locks == 1);
+  CHECK(out.losses == 1);
+  CHECK(out.lossesBy[size_t(FrameLock::Unlock::Dropout)] == 1);
+  CHECK(out.liveBreaks == 1);
+  CHECK(out.liveGeneration == 3);
+  CHECK(out.maxBlocksPerCycle == 2);
+  CHECK(out.tapBefore == 10);
+  CHECK(out.liveGaps == 4);
+  // Every field round-trips at its extremes.
+  TimelineRecord big;
+  big.held = true;
+  big.reason = 6;
+  big.lastLoss = 5;
+  big.locks = big.losses = big.maxBlocksPerCycle = big.tapBefore = big.tapAfter = 0xFFFFFFFFu;
+  big.liveBreaks = big.liveGeneration = big.liveGaps = 0xFFFFFFFEu;
+  for (auto& v : big.lossesBy) v = 0xFFFFFFFDu;
+  lock.publish(big);
+  REQUIRE(lock.read(out));
+  CHECK(out == big);
+}
+
+TEST_CASE("timeline record (Task 15a fixes 5): the record a block publishes satisfies the evaluator's accounting") {
+  // What the plug-in's ProcessBlock does each block (timelineRecordOf): FrameLock, the loss tally and the tap's record.
+  FrameLock fl;
+  TimelineLossTally tally;
+  TapOrderTally order;
+  TimelineRecord prev = timelineRecordOf(fl, tally, order, nullptr, TimelineRecord{}, true);
+  LiveCycle c{};
+  c.generation = 7;
+  c.frames = 256;
+  c.rate = 48000.0;
+  uint64_t t = 1'000'000'000;
+  int64_t s = 1000;
+  for (int k = 0; k < 40; ++k) {
+    c.startNanos = t;
+    c.outputSample = s;
+    if (k == 20) { c.breaks += 1; s += 256; }   // a dropout: the sample time skips a cycle
+    const FrameLock::Result res = fl.onBlock(t + 100'000, 256, &c);
+    tally.note(fl);
+    const TimelineRecord rec = timelineRecordOf(fl, tally, order, &c, prev, !res.locked);   // timelineBlock's held
+    CHECK(rec.held == !res.locked);
+    uint32_t by = 0;
+    for (uint32_t v : rec.lossesBy) by += v;
+    CHECK(by == rec.losses);                                                     // reasons add up to the losses
+    const int lockedNow = rec.held ? 0 : 1, lockedBefore = prev.held ? 0 : 1;
+    CHECK(int(rec.locks - prev.locks) == int(rec.losses - prev.losses) + (lockedNow - lockedBefore));   // the lock balance
+    CHECK(rec.liveBreaks == c.breaks);
+    CHECK(rec.liveGeneration == 7);
+    prev = rec;
+    t += 5'333'333;
+    s += 256;
+  }
+  CHECK(prev.losses == 1);
+  CHECK(prev.locks == 2);
+}

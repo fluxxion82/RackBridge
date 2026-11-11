@@ -458,24 +458,17 @@ private:
   // M7 phase D (design §8.3): this instance's place on Live's timeline while its engine is foreign (Bridge::timeline());
   // reset by an offline block and a reset. Read by main only through the two atomics below (the snapshot).
   rackbridge::FrameLock mFrameLock;
-  std::atomic<bool> mTimelineHeld{false};   // the last real-time block was suspended for an unknown Live timeline
-  std::atomic<uint8_t> mTimelineWhy{0};     // FrameLock::Unlock of that block (frameLockUnlockName)
-  // Review round 2: cumulative FrameLock::locks() and losses() (a loss and relock between two snapshots still counts;
-  // Gate D's evaluator requires no increment after its warm-up).
-  std::atomic<uint32_t> mTimelineLocks{0}, mTimelineLosses{0};
-  // M7 Task 15a (Decision 33): FrameLock::maxBlocksPerCycle(), the most blocks a single Live cycle held (cumulative).
-  std::atomic<uint32_t> mTimelineMaxBlocks{0};
-  // M7 Task 12a (timeline_hold.h): each loss's reason, kept past the relock: the last one (FrameLock::Unlock) and a count per
-  // reason (indexed by FrameLock::Unlock), cumulative like mTimelineLosses.
+  // M7 Task 15a fixes 5: the timeline as one coherent record (bridge/timeline_hold.h TimelineRecord): the render thread
+  // builds it each block (mTimelineRec, render thread only) and publishes it under mTimelineRecord's sequence lock; main
+  // reads it with TimelineRecordLock::read and keeps the last good one (mTimelineSeen, main only) when a read meets a
+  // publication in flight. Its fields: held, the last unlock, locks, losses, the most blocks per cycle (FrameLock), the
+  // losses by reason and the last loss (mLossTally), the tap-order tally (mTapOrder) and the tap's breaks, generation and
+  // gaps from the LiveCycle the block read.
   rackbridge::bridge::TimelineLossTally mLossTally;   // render thread
-  std::atomic<uint8_t> mTimelineLastLoss{0};
-  std::array<std::atomic<uint32_t>, rackbridge::bridge::TimelineLossTally::kReasons> mTimelineLossesBy{};
-  rackbridge::bridge::TapOrderTally mTapOrder;   // render thread; mirrored for the snapshots log's host line
-  std::atomic<uint32_t> mTapBefore{0}, mTapAfter{0};
-  // The newest record read: the tap's count of sample-time breaks of Live's device and its generation (what corroborates
-  // a loss as a genuine break: Gate D, the real-Live smoke).
-  std::atomic<uint32_t> mTapBreaks{0}, mTapGeneration{0};
-  std::atomic<uint32_t> mTapGaps{0};   // cycles without valid timestamps: logged, never a corroboration
+  rackbridge::bridge::TapOrderTally mTapOrder;        // render thread
+  rackbridge::bridge::TimelineRecord mTimelineRec;    // render thread
+  rackbridge::bridge::TimelineRecordLock mTimelineRecord;
+  rackbridge::bridge::TimelineRecord mTimelineSeen;   // main thread
 
   // ---- rings between threads ----
   // MIDI: single producer ProcessMidiMsg, consumer ProcessBlock. VST3 calls ProcessMidiMsg inside process() on the

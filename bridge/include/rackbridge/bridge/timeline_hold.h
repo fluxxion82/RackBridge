@@ -16,6 +16,7 @@
 //    Live's IOProc the tap's runs on.
 //  - The same-device path (foreign false) never touches the lock, the hold or the echo: unchanged.
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/bridge/suspension_gate.h"
@@ -149,5 +150,119 @@ inline bool performTimelineAction(Core& core, uint32_t id, const SuspensionGate&
   }
   return false;
 }
+
+// M7 Task 15a fixes 5: this instance's timeline as ONE coherent record for main (the snapshot and the host line). The
+// evaluator reconciles held, locks, losses and the reasons per snapshot interval (Gate D), so they must come from one
+// block, never from separate atomics read across a loss. Written once per real-time block by the render thread that owns
+// the FrameLock: held, the last unlock and FrameLock's counters, the loss tally (reasons, last loss), the tap-order
+// tally, and the timing tap's counters (breaks, generation, gaps) as they stood in the LiveCycle record this block read
+// from the LiveAnchorLock (itself one coherent seqlock read of what the tap's IO thread published; a block without a
+// read keeps the previous values). So the whole record is as of one block.
+struct TimelineRecord {
+  bool held{false};
+  uint8_t reason{0};     // FrameLock::lastUnlock()
+  uint8_t lastLoss{0};   // TimelineLossTally::last
+  uint32_t locks{0}, losses{0}, maxBlocksPerCycle{0};
+  std::array<uint32_t, TimelineLossTally::kReasons> lossesBy{};   // indexed by FrameLock::Unlock
+  uint32_t tapBefore{0}, tapAfter{0};
+  uint32_t liveBreaks{0}, liveGeneration{0}, liveGaps{0};
+  bool operator==(const TimelineRecord& o) const noexcept {
+    return held == o.held && reason == o.reason && lastLoss == o.lastLoss && locks == o.locks && losses == o.losses &&
+           maxBlocksPerCycle == o.maxBlocksPerCycle && lossesBy == o.lossesBy && tapBefore == o.tapBefore &&
+           tapAfter == o.tapAfter && liveBreaks == o.liveBreaks && liveGeneration == o.liveGeneration && liveGaps == o.liveGaps;
+  }
+};
+
+// The record of this block (render thread): `held` timelineBlock's held (a foreign real-time block not locked); `read`
+// the LiveCycle the block read (nullptr: none; the tap's counters stay as in `prev`).
+inline TimelineRecord timelineRecordOf(const FrameLock& lock, const TimelineLossTally& tally, const TapOrderTally& order,
+                                       const LiveCycle* read, const TimelineRecord& prev, bool held) noexcept RB_NONBLOCKING {
+  TimelineRecord r = prev;
+  r.held = held;
+  r.reason = uint8_t(lock.lastUnlock());
+  r.lastLoss = uint8_t(tally.last);
+  r.locks = lock.locks();
+  r.losses = lock.losses();
+  r.maxBlocksPerCycle = lock.maxBlocksPerCycle();
+  r.lossesBy = tally.byReason;
+  r.tapBefore = order.before;
+  r.tapAfter = order.after;
+  if (read) {
+    r.liveBreaks = read->breaks;
+    r.liveGeneration = read->generation;
+    r.liveGaps = read->gaps;
+  }
+  return r;
+}
+
+// A sequence lock over TimelineRecord (the clock tally's pattern, io_core.h): one writer (the render thread, publish),
+// readers on any thread (main). read() is bounded: false, `out` untouched, after maxSpins reads that each met a
+// publication in flight (the caller keeps its last record). Lock-free, no allocation.
+class TimelineRecordLock {
+public:
+  void publish(const TimelineRecord& r) noexcept RB_NONBLOCKING { publishSteps(r, [] {}); }
+  // The publication with a step between its halves (tests read there). The writer's only.
+  template <class Between>
+  void publishSteps(const TimelineRecord& r, Between&& between) noexcept {
+    std::array<uint32_t, kWords> w{};
+    pack(r, w);
+    const uint32_t v = seq_.load(std::memory_order_relaxed);
+    seq_.store(v + 1, std::memory_order_relaxed);   // odd: a publication is in flight
+    std::atomic_thread_fence(std::memory_order_release);
+    for (size_t i = 0; i < kWords / 2; ++i) words_[i].store(w[i], std::memory_order_relaxed);
+    between();
+    for (size_t i = kWords / 2; i < kWords; ++i) words_[i].store(w[i], std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    seq_.store(v + 2, std::memory_order_relaxed);
+  }
+  bool read(TimelineRecord& out, int maxSpins = 64) const noexcept {
+    for (int spin = 0; spin < maxSpins; ++spin) {
+      const uint32_t a = seq_.load(std::memory_order_acquire);
+      if (a & 1u) continue;
+      std::array<uint32_t, kWords> w{};
+      for (size_t i = 0; i < kWords; ++i) w[i] = words_[i].load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (seq_.load(std::memory_order_relaxed) != a) continue;
+      out = unpack(w);
+      return true;
+    }
+    return false;
+  }
+
+private:
+  static constexpr size_t kWords = 4 + TimelineLossTally::kReasons + 5;
+  static void pack(const TimelineRecord& r, std::array<uint32_t, kWords>& w) noexcept {
+    w[0] = (r.held ? 1u : 0u) | (uint32_t(r.reason) << 8) | (uint32_t(r.lastLoss) << 16);
+    w[1] = r.locks;
+    w[2] = r.losses;
+    w[3] = r.maxBlocksPerCycle;
+    for (size_t i = 0; i < r.lossesBy.size(); ++i) w[4 + i] = r.lossesBy[i];
+    const size_t t = 4 + r.lossesBy.size();
+    w[t] = r.tapBefore;
+    w[t + 1] = r.tapAfter;
+    w[t + 2] = r.liveBreaks;
+    w[t + 3] = r.liveGeneration;
+    w[t + 4] = r.liveGaps;
+  }
+  static TimelineRecord unpack(const std::array<uint32_t, kWords>& w) noexcept {
+    TimelineRecord r;
+    r.held = (w[0] & 1u) != 0;
+    r.reason = uint8_t(w[0] >> 8);
+    r.lastLoss = uint8_t(w[0] >> 16);
+    r.locks = w[1];
+    r.losses = w[2];
+    r.maxBlocksPerCycle = w[3];
+    for (size_t i = 0; i < r.lossesBy.size(); ++i) r.lossesBy[i] = w[4 + i];
+    const size_t t = 4 + r.lossesBy.size();
+    r.tapBefore = w[t];
+    r.tapAfter = w[t + 1];
+    r.liveBreaks = w[t + 2];
+    r.liveGeneration = w[t + 3];
+    r.liveGaps = w[t + 4];
+    return r;
+  }
+  std::atomic<uint32_t> seq_{0};
+  std::array<std::atomic<uint32_t>, kWords> words_{};
+};
 
 }  // namespace rackbridge::bridge

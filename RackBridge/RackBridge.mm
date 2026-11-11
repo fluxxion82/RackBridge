@@ -473,24 +473,12 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
                             bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate()), ackSeen);
   const FrameLock::Result& lock = tb.lock;   // review round 1: stamps use lock.cycle (the record the lock accepted), never a failed read's
   const bool timelineHeld = tb.held;
-  mTimelineHeld.store(timelineHeld, std::memory_order_relaxed);
-  mTimelineWhy.store(uint8_t(mFrameLock.lastUnlock()), std::memory_order_relaxed);
-  mTimelineLocks.store(mFrameLock.locks(), std::memory_order_relaxed);
-  mTimelineLosses.store(mFrameLock.losses(), std::memory_order_relaxed);
-  mTimelineMaxBlocks.store(mFrameLock.maxBlocksPerCycle(), std::memory_order_relaxed);
+  // M7 Task 15a fixes 5: one coherent record of this block's timeline for main (the snapshot's timeline, the host line).
   mLossTally.note(mFrameLock);
-  mTimelineLastLoss.store(uint8_t(mLossTally.last), std::memory_order_relaxed);
-  for (size_t r = 0; r < mLossTally.byReason.size(); ++r)
-    mTimelineLossesBy[r].store(mLossTally.byReason[r], std::memory_order_relaxed);
   if (readOk)
-  {
     mTapOrder.note(in.hostNanos, &read);
-    mTapBefore.store(mTapOrder.before, std::memory_order_relaxed);
-    mTapAfter.store(mTapOrder.after, std::memory_order_relaxed);
-    mTapBreaks.store(read.breaks, std::memory_order_relaxed);
-    mTapGeneration.store(read.generation, std::memory_order_relaxed);
-    mTapGaps.store(read.gaps, std::memory_order_relaxed);
-  }
+  mTimelineRec = bridge::timelineRecordOf(mFrameLock, mLossTally, mTapOrder, readOk ? &read : nullptr, mTimelineRec, timelineHeld);
+  mTimelineRecord.publish(mTimelineRec);
   in.offline = tb.offline;
   // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
   // the suspension (one seq_cst store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
@@ -911,17 +899,14 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
   // them moving) and its timestamp-gap count (logged, never a corroboration). For the real-Live smoke after Task 12a; the snapshot gains them in Task 15a.
   // Task 15a (v9.12, Decision 61): cuts, the instance's cut generation (IoCore::cuts: one per cut of this instance).
   {
+    (void) mTimelineRecord.read(mTimelineSeen);   // false: a publication in flight throughout; the last record read stands
+    const bridge::TimelineRecord& tr = mTimelineSeen;
     char tl[384];
     std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
                   " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u",
-                  mTimelineLocks.load(std::memory_order_relaxed), mTimelineLosses.load(std::memory_order_relaxed),
-                  frameLockUnlockName(FrameLock::Unlock(mTimelineLastLoss.load(std::memory_order_relaxed))),
-                  mTimelineLossesBy[1].load(std::memory_order_relaxed), mTimelineLossesBy[2].load(std::memory_order_relaxed),
-                  mTimelineLossesBy[3].load(std::memory_order_relaxed), mTimelineLossesBy[4].load(std::memory_order_relaxed),
-                  mTimelineLossesBy[5].load(std::memory_order_relaxed), mTimelineLossesBy[6].load(std::memory_order_relaxed),
-                  mTimelineHeld.load(std::memory_order_relaxed) ? 1 : 0, mTapBefore.load(std::memory_order_relaxed),
-                  mTapAfter.load(std::memory_order_relaxed), mTapBreaks.load(std::memory_order_relaxed),
-                  mTapGeneration.load(std::memory_order_relaxed), mTapGaps.load(std::memory_order_relaxed), b.cutsOf(id));
+                  tr.locks, tr.losses, frameLockUnlockName(FrameLock::Unlock(tr.lastLoss)), tr.lossesBy[1], tr.lossesBy[2],
+                  tr.lossesBy[3], tr.lossesBy[4], tr.lossesBy[5], tr.lossesBy[6], tr.held ? 1 : 0, tr.tapBefore, tr.tapAfter,
+                  tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id));
     out += tl;
   }
   // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
@@ -1549,19 +1534,21 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.cutFenced = st.cutFenced;
   {
     plugin::SnapshotData::Timeline& t = d.timeline;
-    t.held = mTimelineHeld.load(std::memory_order_relaxed);
-    t.reason = frameLockUnlockName(FrameLock::Unlock(mTimelineWhy.load(std::memory_order_relaxed)));
-    t.locks = mTimelineLocks.load(std::memory_order_relaxed);
-    t.losses = mTimelineLosses.load(std::memory_order_relaxed);
-    t.maxBlocksPerCycle = mTimelineMaxBlocks.load(std::memory_order_relaxed);
-    t.lastLoss = frameLockUnlockName(FrameLock::Unlock(mTimelineLastLoss.load(std::memory_order_relaxed)));
-    const auto by = [&](FrameLock::Unlock u) { return mTimelineLossesBy[size_t(u)].load(std::memory_order_relaxed); };
+    (void) mTimelineRecord.read(mTimelineSeen);   // one coherent record (Task 15a fixes 5); else the last one read
+    const bridge::TimelineRecord& tr = mTimelineSeen;
+    t.held = tr.held;
+    t.reason = frameLockUnlockName(FrameLock::Unlock(tr.reason));
+    t.locks = tr.locks;
+    t.losses = tr.losses;
+    t.maxBlocksPerCycle = tr.maxBlocksPerCycle;
+    t.lastLoss = frameLockUnlockName(FrameLock::Unlock(tr.lastLoss));
+    const auto by = [&](FrameLock::Unlock u) { return tr.lossesBy[size_t(u)]; };
     t.lossesBy = {by(FrameLock::Unlock::NoRecord), by(FrameLock::Unlock::NewTimeline), by(FrameLock::Unlock::Rewind),
                   by(FrameLock::Unlock::Stale),    by(FrameLock::Unlock::Dropout),     by(FrameLock::Unlock::Mismatch)};
-    t.tap = {mTapBefore.load(std::memory_order_relaxed), mTapAfter.load(std::memory_order_relaxed)};
-    t.liveBreaks = mTapBreaks.load(std::memory_order_relaxed);
-    t.liveGeneration = mTapGeneration.load(std::memory_order_relaxed);
-    t.liveGaps = mTapGaps.load(std::memory_order_relaxed);
+    t.tap = {tr.tapBefore, tr.tapAfter};
+    t.liveBreaks = tr.liveBreaks;
+    t.liveGeneration = tr.liveGeneration;
+    t.liveGaps = tr.liveGaps;
     t.filter = {st.timelineFilter.liveReanchors,   st.timelineFilter.liveOutliers,      st.timelineFilter.deviceReanchors,
                 st.timelineFilter.deviceOutliers,  st.timelineFilter.liveLargeOutliers, st.timelineFilter.tapEarlyStarts};
   }

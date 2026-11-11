@@ -1382,12 +1382,13 @@ struct DueRig : Rig {
   uint64_t hostOf(int64_t s) const {
     return ref.outputHostNanos + uint64_t(std::llround(double(s - ref.outputSample) * double(kCycleNanos) / kFrames));
   }
-  Command gate(bool on, int64_t s) const {
+  Command gate(bool on, int64_t s) const {   // stamped now: the instance's current cut generation (phase D fixes E)
     Command c = cmd(id, CommandType::SetGate);
     c.port = out(2);
     c.value = on ? 1.f : 0.f;
     c.timeBase = TimeBase::DueHost;
     c.hostNanos = hostOf(s);
+    c.cutGeneration = uint16_t(io->cuts(id));
     return c;
   }
 };
@@ -1572,4 +1573,26 @@ TEST_CASE("phase D fixes E (Codex fixD4 #2): every discard lowers the ports the 
     }
     CHECK(r.at(1, kFrames - 1) == 0.f);
   }
+}
+
+TEST_CASE("phase D fixes E (Codex fixD4 #1): a command stamped before a cut and pushed after it is dropped by the cut generation") {
+  // The interleaving, deterministically: the render thread reads the cut generation at its block's start and stamps a
+  // gate-on, then pauses before pushing it; the io thread drains the block's earlier command in a cycle without
+  // timestamps and cuts the instance (cuts moves); the render thread resumes and pushes the old gate-on; the next valid
+  // cycle must not apply it (counted). A command stamped after the cut plays.
+  DueRig r;
+  Command pitch = setCv(r.id, 1, 0.3f);
+  pitch.timeBase = TimeBase::DueHost;
+  pitch.hostNanos = r.hostOf(r.sample + 3 * kFrames);
+  pitch.cutGeneration = uint16_t(r.io->cuts(r.id));
+  const Command stale = r.gate(true, r.sample + 3 * kFrames + 10);   // stamped now, pushed later
+  REQUIRE(r.io->renderRing(r.id).push(pitch));
+  r.run(false);                                                       // the cut
+  REQUIRE(r.io->cuts(r.id) == 1);
+  REQUIRE(r.io->renderRing(r.id).push(stale));                        // the paused producer resumes
+  for (int k = 0; k < 6; ++k) { r.run(); CHECK(r.allZero(1)); }
+  CHECK(r.io->counters().cutFenced == 1);
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));  // stamped after the cut
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.5f);
 }

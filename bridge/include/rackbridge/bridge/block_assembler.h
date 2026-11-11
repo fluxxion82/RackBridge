@@ -50,7 +50,9 @@ public:
     uint64_t midiEpoch{0};
     // Phase D fixes D: IoCore::cuts(instanceId) read this block (Bridge::cutsOf): a value other than the last one acted on
     // means the io thread cut the instance (an anomaly: io_core.h): a Silence and a restating resync are owed, as after a
-    // refused push, so the producers forget what was cut and state every configured gate low.
+    // refused push, so the producers forget what was cut and state every configured gate low. Phase D fixes E: the caller
+    // reads it ONCE, at the block's start before any producer runs (the BlockProducer's commands carry the same value),
+    // and every command this block pushes carries it (Command::cutGeneration): the io thread's fence.
     uint32_t cuts{0};
     int octave{0};
     double fineCents{0.0};

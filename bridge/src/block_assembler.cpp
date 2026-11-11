@@ -6,8 +6,9 @@ namespace rackbridge::bridge {
 namespace {
 // M7: a foreign engine's command is stamped on Live's timeline before it is pushed (stampAtHost).
 bool pushStamped(RenderRing& ring, const Command& c, const BlockAssembler::Input& in) noexcept RB_NONBLOCKING {
-  if (!in.live) return ring.push(c);
   Command s = c;
+  s.cutGeneration = uint16_t(in.cuts);   // phase D fixes E: the block's one read of the cut generation
+  if (!in.live) return ring.push(s);
   stampAtHost(s, *in.live, in.liveSample, in.deltaNanos);
   return ring.push(s);
 }
@@ -66,6 +67,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
     s.type = CommandType::Silence;
     s.instanceId = in.instanceId;
     s.generation = in.generation;
+    s.cutGeneration = uint16_t(in.cuts);
     if (ring.push(s)) { ++res.pushed; silencePending_ = false; resyncOwed_ = false; }   // this block's resync settles it
     else { silenceRefused = true; resyncOwed_ = true; }   // both stay owed: the next block retries them
   }

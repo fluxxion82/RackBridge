@@ -344,6 +344,7 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.fenced = rs.fenced;
   c.unanchored = unanchored_.load(std::memory_order_relaxed);
   c.cuts = cuts_.load(std::memory_order_relaxed);
+  c.cutFenced = cutFenced_.load(std::memory_order_relaxed);
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
   c.zombies = zombies_.load(std::memory_order_relaxed);
@@ -438,6 +439,7 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.resetStats();   // the statistics count since this start
   unanchored_.store(0, std::memory_order_relaxed);
   cuts_.store(0, std::memory_order_relaxed);
+  cutFenced_.store(0, std::memory_order_relaxed);
   rejected_.store(0, std::memory_order_relaxed);
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
@@ -734,6 +736,13 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         continue;
       }
       int64_t due = c.dueSample;
+      // Phase D fixes E: stamped before a cut of this instance (an older cut generation): dropped, its gate's port low.
+      if (c.timeBase == TimeBase::DueHost && c.cutGeneration != uint16_t(slot.cuts.load(std::memory_order_relaxed))) {
+        cutFenced_.fetch_add(1, std::memory_order_relaxed);
+        c.dueSample = cycle.outputSample;
+        renderer_.lowerDiscardedGate(c);
+        continue;
+      }
       if (c.hostNanos != 0 && c.timeBase == TimeBase::DueHost) {
         // M7 phase D (design §8.3): a foreign engine's command carries its due host time; this device's own newest
         // cycle converts it (its own clock, its own thread). Late ones apply at the buffer's first frame, as ever.

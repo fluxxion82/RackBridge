@@ -91,6 +91,10 @@ struct Command {
   PortId port{};             // SetCv / SetGate target; ClockPorts: clock port
   PortId port2{};            // ClockPorts: run port
   PortId port3{};            // ClockPorts: reset port
+  // Phase D fixes E: the instance's cut generation (IoCore::cuts, low 16 bits) its render thread read at the start of the
+  // block that made this command (one read before any producer runs); the io thread drops a DueHost command of an older
+  // one (a cut since). In the former padding after port3: sizeof(Command) is unchanged.
+  uint16_t cutGeneration{0};
   int64_t dueSample{0};      // device sample (used when hostNanos == 0)
   uint64_t hostNanos{0};     // AudioConvertHostTimeToNanos(mach time) when the host rendered the block; 0 = use dueSample
   double ppq{0};             // Transport; SetCv with kSetCvPitch: the note

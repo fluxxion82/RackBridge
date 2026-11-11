@@ -830,3 +830,24 @@ TEST_CASE("phase D fixes D: a cut the io thread reports owes a Silence first and
   next.cuts = 1;                                     // the same count: nothing owed any more
   CHECK(a.process(next, settings, midi, r.io->renderRing(id)).pushed == 0);
 }
+
+TEST_CASE("phase D fixes E: every command of a block carries the cut generation read once at its start, the Silence included") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(voiceSettings(kGen)));
+  REQUIRE(midi.push(MidiEvent{0, 0x90, 60, 100}));
+  BlockAssembler::Input in = input(id, r.run());
+  in.cuts = 3;                                       // the generation this block read (a cut owes a Silence too)
+  const BlockAssembler::Result res = a.process(in, settings, midi, r.io->renderRing(id));
+  REQUIRE(res.pushed >= 3);
+  Command c;
+  int n = 0;
+  while (r.io->renderRing(id).pop(c)) {
+    CHECK(c.cutGeneration == 3);
+    ++n;
+  }
+  CHECK(n == res.pushed);
+}

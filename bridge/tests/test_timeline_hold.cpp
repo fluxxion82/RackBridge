@@ -1639,7 +1639,7 @@ struct Payload {
            a.revision == b.revision && a.port == b.port && a.port2 == b.port2 && a.port3 == b.port3 &&
            a.dueSample == b.dueSample && a.hostNanos == b.hostNanos && a.ppq == b.ppq && a.tempo == b.tempo &&
            a.pulseWidthMs == b.pulseWidthMs && a.slewMs == b.slewMs && a.value == b.value &&
-           a.invalidationStamp == b.invalidationStamp && a.ports == b.ports;
+           a.invalidationStamp == b.invalidationStamp && a.ports == b.ports && a.cutGeneration == b.cutGeneration;
   }
 };
 struct Trace {

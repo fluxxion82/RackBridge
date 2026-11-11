@@ -233,6 +233,7 @@ public:
     uint32_t unanchored{0};   // hostNanos commands with no cycle to map onto (no cycle yet, too old, or after an invalid cycle;
                               // phase D fixes D: and DueHost commands discarded by a cut)
     uint32_t cuts{0};         // phase D fixes D: instances cut on an anomaly (render()), since this start
+    uint32_t cutFenced{0};    // phase D fixes E: DueHost commands dropped for an older cut generation (stamped before a cut)
     uint32_t rejected{0};     // ClockPorts refused by clockPortsValid()
     uint32_t refused{0};      // ClockPorts the renderer refused: a flagged port already drives another instance's clock (Renderer::Stats::refused)
     uint32_t fenced{0};       // SetCv/SetGate/ClockPorts the leases refuse; routine after every new grant (Renderer::Stats::fenced)
@@ -556,6 +557,12 @@ public:
   bool configCached(uint32_t id) const noexcept { return slots_[slotIndex(id)].configCached; }
   // Phase D fixes D: how often the io thread cut the instance of `id`'s slot (kRenderDrainPerCycle's comment); cumulative,
   // never reset. Any thread (the render thread compares it with the last value it acted on: BlockAssembler::Input::cuts).
+  // Phase D fixes E: it is also the instance's cut generation. The render thread reads it once at the start of each block,
+  // before any producer runs, and stamps every command of that block with it (Command::cutGeneration); the io thread drops
+  // a DueHost command of an older generation (counted in cutFenced): one stamped before a cut and pushed after it (a
+  // producer paused between its stamp and its push) never acts after the cut. The fences nest and cross: the engine
+  // generation (Epoch, a restart) contains the cut generation (one instance, within one engine generation); the MIDI epoch
+  // (the plug-in's input side) and a timeline hold's sequence (ackWanted/ackDone: a handshake, not a fence) are orthogonal.
   uint32_t cuts(uint32_t id) const noexcept RB_NONBLOCKING { return slots_[slotIndex(id)].cuts.load(std::memory_order_acquire); }
 
 private:
@@ -657,7 +664,7 @@ private:
   std::atomic<uint32_t> safetyOffset_{0}, outputLatency_{0};
   std::atomic<uint64_t> silencePresentedNanos_{0};   // set by the first cycle that took the silence branch with valid timestamps
   std::atomic<uint8_t> renderOrder_{0};
-  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0}, cuts_{0};
+  std::atomic<uint32_t> zombies_{0}, unanchored_{0}, rejected_{0}, mismatched_{0}, cuts_{0}, cutFenced_{0};
   std::atomic<uint32_t> rewinds_{0}, rewindDropped_{0};
   std::atomic<bool> restartRequested_{false};   // set by the io thread on a rewind; cleared by prepare() and reclaim()
   std::atomic<uint64_t> drained_{0};

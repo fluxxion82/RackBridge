@@ -533,7 +533,11 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
   in.foreign = tl.foreign;   // M7: offsets from Live's sample, not the cycle identity (stamped below)
 
+  // Phase D fixes E: the cut generation, read once before any producer runs: the resync decision and every command of
+  // this block use this value (io_core.h IoCore::cuts: the io thread drops a command of an older one).
+  const uint32_t cutGeneration = b.cutsOf(id);
   bridge::BlockOutput out = mProducer.process(in);
+  for (int i = 0; i < out.count; ++i) out.commands[i].cutGeneration = uint16_t(cutGeneration);
   if (tl.foreign && lock.locked)   // M7: every timed command due at its Live sample's host time plus Δ
     for (int i = 0; i < out.count; ++i)
       stampAtHost(out.commands[i], lock.cycle, lock.liveSample, tl.deltaNanos);
@@ -570,7 +574,7 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // a new epoch: the assembler discards the events queued before it and forgets the notes once it applies it.
   ain.gap = mBlockGap.note(in.hostNanos, bridge::blockGapNanos(GetBlockSize(), GetSampleRate()));
   ain.midiEpoch = mMidiEpoch.load(std::memory_order_acquire);
-  ain.cuts = b.cutsOf(id);   // phase D fixes D: an io-side cut owes a Silence and a restating resync
+  ain.cuts = cutGeneration;   // phase D fixes D, E: the block's one read: a cut owes a Silence and a restating resync
   if (tl.foreign && lock.locked)   // M7: the role producers' commands likewise (block_assembler.h)
   {
     ain.live = &lock.cycle;

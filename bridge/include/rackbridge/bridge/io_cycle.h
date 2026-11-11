@@ -20,7 +20,7 @@ struct InputPlan {
   uint32_t totalStreams{0};           // the device's input streams
   uint32_t totalChannels{0};          // and their channels
   std::array<std::optional<InputChannelLocation>, InputBlock::kInputs> loc{};   // per ES-8 input; nullopt: not mapped
-  uint8_t mapped{0};                  // bit i: loc[i] is set
+  uint32_t mapped{0};                 // bit i: loc[i] is set (M7: up to kMaxDeviceInputs)
   uint64_t streamMask{0};             // the input streams to switch on (bit = stream index; streams past 63 never)
   std::string error;                  // why the plan could not be made (then on is false)
 };
@@ -30,7 +30,7 @@ struct InputPlan {
 // device input M does not exist"), a mapped channel on a stream that is not float32 ("ES-8 in N: input format is not
 // float32"), a stream index past 63, or no input mapped at all ("no ES-8 input is mapped").
 InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
-                     const std::array<int, InputBlock::kInputs>& channels);
+                     const InputChannels& channels);
 
 // Per-client IOProc state. Written on the control queue before AudioDeviceStart; afterwards only the io thread
 // touches it (lastSample/lastFrames change every cycle) until AudioDeviceStop hands it back.

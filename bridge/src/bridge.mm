@@ -632,7 +632,7 @@ void Bridge::fakeStartLocked(bool retried) {
   io_.publishEpoch(++fakeGeneration_, fakeFrames_);
 }
 
-bool Bridge::fakeCycle(int frames, const std::array<float, InputBlock::kInputs>* raw) {
+bool Bridge::fakeCycle(int frames, const std::array<float, 4>* raw) {
   std::lock_guard<std::mutex> io(fakeIo_);
   if (!fakeRunning_ || frames <= 0 || uint32_t(frames) > fakeMaxFrames_) return false;
   CycleInfo c;
@@ -642,13 +642,13 @@ bool Bridge::fakeCycle(int frames, const std::array<float, InputBlock::kInputs>*
   fakeSample_ += frames;
   InputBlock in;
   in.on = fakeInputsOn_;
-  in.mapped = fakeInputsOn_ ? uint8_t(0x0f) : uint8_t(0);
-  for (int i = 0; raw && fakeInputsOn_ && i < InputBlock::kInputs; ++i) {
+  in.mapped = fakeInputsOn_ ? 0x0fu : 0u;
+  for (int i = 0; raw && fakeInputsOn_ && i < 4; ++i) {
     const float x = (*raw)[size_t(i)];
     if (x != x) continue;   // NaN: not delivered
     std::fill(fakeIn_[size_t(i)].begin(), fakeIn_[size_t(i)].begin() + frames, x);
     in.chans[size_t(i)] = fakeIn_[size_t(i)].data();
-    in.valid = uint8_t(in.valid | (1u << i));
+    in.valid |= 1u << i;
   }
   io_.render(c, in, fakePtrs_.data(), int(fakePtrs_.size()));
   return true;
@@ -724,8 +724,8 @@ void Bridge::applyInputTrimsLocked() {
   for (int i = 1; i <= InputBlock::kInputs; ++i) {
     const TableInput* in = size_t(i - 1) < ports.size() ? ports_->table().input(ports[size_t(i - 1)]) : nullptr;
     const InputTrim* t = deviceUid_.empty() || !in ? nullptr : findInputTrim(config_, deviceUid_, in->name);
-    if (t) io_.setInputTrim(i, t->gain, t->offset, true);
-    else io_.setInputTrim(i, kUntrimmedGain, 0.0, false);
+    const AppliedInputTrim a = appliedInputTrim(in ? in->voltsFs : kUntrimmedGain, t);   // Decision 56: the port's volts
+    io_.setInputTrim(i, a.gain, a.offset, a.trimmed);
   }
 }
 

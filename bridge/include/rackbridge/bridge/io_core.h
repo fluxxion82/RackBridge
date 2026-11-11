@@ -149,7 +149,7 @@ struct InputMeter {
 struct InputsSnapshot {
   uint32_t generation{0};                    // the epoch's generation when published; 0: see above
   uint64_t cycle{0};                         // io cycles published since the last device start (0: none yet)
-  std::array<InputMeter, 4> in{};
+  std::array<InputMeter, kMaxDeviceInputs> in{};   // M7: per device-local input
   std::array<uint32_t, kMaxPorts> outputClips{};   // per output ordinal (M7): cycles whose routed value clamped, since the last start
   // M6: per output ordinal (M7), the volts at the cycle's last frame (Renderer::outputVolts: the trim undone); NaN for a
   // port not written as a level, and in the blank snapshot (nothing rendered since the start).
@@ -175,7 +175,7 @@ private:
   std::atomic<uint32_t> seq_{0};
   std::atomic<uint32_t> generation_{0};
   std::atomic<uint64_t> cycle_{0};
-  std::array<In, 4> in_{};
+  std::array<In, kMaxDeviceInputs> in_{};
   std::array<std::atomic<uint32_t>, kMaxPorts> outClips_{};
   std::array<std::atomic<float>, kMaxPorts> outVolts_{};   // M6; M7: per output ordinal
 };

@@ -51,4 +51,16 @@ double trimResidual(const InputTrimFit& fit, const TrimPoint& check);
 // The trimmed value of a raw sample.
 inline double trimmedVolts(const InputTrimFit& fit, double sample) { return fit.gain * sample + fit.offset; }
 
+// Decision 56: what an input port is read with: its stored trim when that fits the port (inputTrimFits: gain within
+// voltsFs / 2 .. x 2), else untrimmed at the port's own volts at full scale (kUntrimmedGain on an Expert Sleepers input).
+struct AppliedInputTrim {
+  double gain{kUntrimmedGain};
+  double offset{0.0};
+  bool trimmed{false};
+};
+inline AppliedInputTrim appliedInputTrim(double voltsFs, const InputTrim* stored) {
+  if (stored && inputTrimFits(stored->gain, stored->offset, voltsFs)) return {stored->gain, stored->offset, true};
+  return {voltsFs, 0.0, false};
+}
+
 }  // namespace rackbridge

@@ -47,7 +47,7 @@ enum class ClientState { Stopped, Running, DeviceLost, Error };
 // -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as M1-M3.
 struct InputRequest {
   bool on{false};
-  std::array<int, InputBlock::kInputs> channels{{-1, -1, -1, -1}};
+  InputChannels channels;   // M7: up to kMaxDeviceInputs, unmapped by default
 };
 
 // M4, start() step 7's input decision, pure (the HAL reads and the stream-usage write are the caller's). inputStreams:

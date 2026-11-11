@@ -583,3 +583,22 @@ TEST_CASE("io core inputs: readers see whole snapshots across prepare's and recl
   CHECK(torn.load() == 0);
   CHECK(reads.load() > 0);
 }
+
+TEST_CASE("io core inputs (M7): input 20 is metered, trimmed and handed to the routes like input 1") {
+  Rig r;
+  r.io->setInputTrim(20, 10.5, 0.1, true);
+  std::vector<float> x(kFrames, 0.2f);
+  const CycleInfo c = r.next();
+  InputBlock b;
+  b.on = true;
+  b.mapped = 1u << 19;
+  b.valid = 1u << 19;
+  b.chans[19] = x.data();
+  r.io->render(c, b, r.ptrs.data(), kChans);
+  const InputsSnapshot s = read(r);
+  CHECK(s.in[19].delivered);
+  CHECK(s.in[19].trimmed);
+  CHECK(s.in[19].volts == doctest::Approx(10.5 * 0.2 + 0.1));
+  CHECK_FALSE(s.in[0].delivered);
+  CHECK(r.io->counters().inputLost == 0);
+}

@@ -14,7 +14,7 @@ uint64_t toNanos(UInt64 hostTime) noexcept RB_NONBLOCKING {
 }  // namespace
 
 InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
-                     const std::array<int, InputBlock::kInputs>& channels) {
+                     const InputChannels& channels) {
   InputPlan p;
   p.totalStreams = uint32_t(channelsPerStream.size());
   for (uint32_t n : channelsPerStream) p.totalChannels += n;
@@ -35,7 +35,7 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
     if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) return refuse(name + ": input format is not float32");
     if (loc->stream > 63) return refuse(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th");
     p.loc[size_t(i)] = loc;
-    p.mapped = uint8_t(p.mapped | (1u << i));
+    p.mapped |= 1u << i;
     p.streamMask |= uint64_t(1) << loc->stream;
   }
   if (p.mapped == 0) return refuse("no ES-8 input is mapped");
@@ -118,7 +118,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
   // 2b. Inputs (M4), independently of the output.
   InputBlock& in = r.input;
   in.on = st.plan.on && st.inScratch != nullptr;
-  in.mapped = in.on ? st.plan.mapped : uint8_t(0);
+  in.mapped = in.on ? st.plan.mapped : 0u;
   const bool inputTime = inInputTime && has(inInputTime->mFlags, kAudioTimeStampSampleTimeValid) && std::isfinite(inInputTime->mSampleTime);
   // A list of one buffer is "the enabled stream alone" (resolveTap's last shape) only when the plan enables exactly one
   // stream: with two or more on it is ambiguous which stream it carries, so no input is read from it (batch B, Codex B).
@@ -141,9 +141,9 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
         const float x = src[size_t(f) * stride + tap->offset];
         if (std::isfinite(x)) dst[f] = x; else { dst[f] = 0.f; ++in.nonFinite; bad = true; }
       }
-      if (bad) in.nonFiniteInputs = uint8_t(in.nonFiniteInputs | (1u << i));
+      if (bad) in.nonFiniteInputs |= 1u << i;
       in.chans[size_t(i)] = dst;
-      in.valid = uint8_t(in.valid | (1u << i));
+      in.valid |= 1u << i;
     }
   }
 

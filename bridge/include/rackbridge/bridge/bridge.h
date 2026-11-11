@@ -321,7 +321,7 @@ public:
   // stop path (stopLocked) first waits for a fake cycle in flight and stops further ones (the device stop's
   // happens-before edge), then reclaims, as with the real client. fakeStop(): stop, and the fake mode ends.
   bool fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames = 0);
-  bool fakeCycle(int frames, const std::array<float, InputBlock::kInputs>* raw = nullptr);
+  bool fakeCycle(int frames, const std::array<float, 4>* raw = nullptr);   // raw: the device's first four inputs
   bool fakeRewind();
   void fakeStop();
   void fakeRefuseInputs(bool refuse);

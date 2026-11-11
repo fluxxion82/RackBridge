@@ -475,3 +475,24 @@ TEST_CASE("io cycle (M4): inputs are validated one by one: a bad stream loses on
   CHECK(c.lastInput.valid == 0b010);
   CHECK(c.inScratch[1][4] == -0.3f);
 }
+
+TEST_CASE("io cycle (M7): up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on its first 14 channels, a short list unmapped past it") {
+  CHECK(InputBlock::kInputs == 24);
+  InputChannels ch;
+  for (int i = 0; i < 14; ++i) ch[size_t(i)] = i;
+  const InputPlan p = planInputs({16}, {true}, ch);
+  REQUIRE(p.on);
+  CHECK(p.mapped == 0x3fffu);
+  REQUIRE(p.loc[13]);
+  CHECK(p.loc[13]->offset == 13);
+  CHECK_FALSE(p.loc[14]);
+  const InputChannels shortList{{12, 13}};
+  CHECK(shortList[1] == 13);
+  CHECK(shortList[2] == -1);
+  CHECK(shortList[23] == -1);
+  InputChannels last;
+  last[23] = 3;   // input 24 alone
+  const InputPlan q = planInputs({8}, {true}, last);
+  REQUIRE(q.on);
+  CHECK(q.mapped == (1u << 23));
+}

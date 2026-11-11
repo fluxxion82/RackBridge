@@ -185,7 +185,10 @@ RackBridgeInput::RackBridgeInput(const InstanceInfo& info)
     std::lock_guard<std::mutex> lock(mStateMutex);
     mTable = rackbridge::StudioTable(mConfig.studio);
   }
-  LoadConfig(true);   // main: the first block already has the trims (auval and the smoke test pump no idle timer)
+  // Main: the first block already has the trims (auval and the smoke test pump no idle timer). It opens no capture
+  // device and reads no microphone authorization (19a-R1): a direct port is acquired only after a real-time block asked
+  // for it (mDemand) and OnIdle took the request, so a plug-in scan, auval or a set load before playback opens nothing.
+  LoadConfig(true);
 
 #if IPLUG_EDITOR
   mMakeGraphicsFunc = [&]() { return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, 1.f); };
@@ -253,6 +256,7 @@ void RackBridgeInput::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   const bool fresh = mView.update(mCell);
   const rackbridge::input::InputProcessing& p = mView.chosen(mRequestedEs8.load(std::memory_order_acquire));
   mLastFrames.store(nFrames, std::memory_order_relaxed);
+  mDemand.request(p.source, GetRenderingOffline());   // 19a-R1: a real-time direct block asks main for the device
   BlockFacts f;
   uint32_t direct = 0;
   if (p.source == 1 && !fresh)
@@ -306,11 +310,13 @@ void RackBridgeInput::PublishLocked()
   // Task 19a: the source rule on main's cached device list (no HAL call off main), then the reference's whole
   // transition: on main the new reference is acquired before anything is published (moving between two ports of one
   // device never closes it); off main nothing changes and main reconciles at its next tick. An unplaced name needs no
-  // tick of its own: the config poll re-reads the device list and comes back here every second.
+  // tick of its own: the config poll re-reads the device list and comes back here every second. 19a-R1: nothing is
+  // acquired until a real-time block asked (mDemand), and the reference goes back once none asked for kDirectUnused.
   mSource = rackbridge::input::sourceOf(mConfig.studio, mTable, port, mPresent);
   const bool onMain = pthread_main_np() != 0;
-  const rackbridge::input::DirectStep step = rackbridge::input::reconcileDirect(
-    mHeld, mSource, onMain, [this](const std::string& uid) { return CaptureHub::shared().acquire(uid, mSource.deviceName); });
+  const auto acquire = [this](const std::string& uid) { return CaptureHub::shared().acquire(uid, mSource.deviceName); };
+  const rackbridge::input::DirectStep step =
+    rackbridge::input::reconcileDirect(mHeld, mSource, onMain, mDemand.demanded(), acquire);
   if (step.pending && !onMain)
     mReconcilePending = true;
   // A direct snapshot carries the held ring only while its port is on the held device (else nullptr: 0 V "opening").
@@ -447,6 +453,7 @@ void RackBridgeInput::OnIdle()
   } tick(mIdleTicks);
   if (mRetired.load())
     return;
+  const auto now = std::chrono::steady_clock::now();
   // The reconciliation: automation's request folded into the port (an es8 port follows it, another module's ignores it).
   // The request is read under the lock (Task 19 review #2): an AU SetState on the host's state thread clears it with the
   // recall, so an older request read before the lock could otherwise be folded over the recalled port.
@@ -459,10 +466,11 @@ void RackBridgeInput::OnIdle()
       mRequestedEs8.compare_exchange_strong(req, int8_t(-1), std::memory_order_acq_rel);   // a newer request stays
     }
   }
-  // Task 19a: a reference an off-main writer (AU's SetState) left for main; references whose drain timed out.
+  // Task 19a: a reference an off-main writer (AU's SetState) left for main; references whose drain timed out. 19a-R1:
+  // render's request for a direct port taken (the first one acquires the device), or none for kDirectUnused (released).
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (mReconcilePending)
+    if (mDemand.service(now) || mReconcilePending)
     {
       mReconcilePending = false;
       PublishLocked();
@@ -474,7 +482,6 @@ void RackBridgeInput::OnIdle()
       mPendingRelease.clear();
     }
   }
-  const auto now = std::chrono::steady_clock::now();
   if (now - mLastConfigPoll >= kConfigPoll)
   {
     mLastConfigPoll = now;
@@ -544,6 +551,7 @@ void RackBridgeInput::OnIdle()
     // controller's counts.
     const rackbridge::input::SourceChoice source = mSource;
     const std::string heldUid = mHeld.uid;
+    const bool waiting = heldUid.empty() && !mDemand.demanded();   // 19a-R1: nothing asked for the device yet
     lock.unlock();
     const rackbridge::bridge::CaptureDeviceStatus st = CaptureHub::shared().status(heldUid);
     std::string status = mShownStatus, directLine;
@@ -554,7 +562,7 @@ void RackBridgeInput::OnIdle()
     {
       const int hostBlock = std::max(GetBlockSize(), mLastFrames.load(std::memory_order_relaxed));
       rackbridge::input::DirectReason r = rackbridge::input::directReason(source, st.state, st.channels, st.rate, GetSampleRate(),
-                                                                          hostBlock, now < mOfflineUntil);
+                                                                          hostBlock, now < mOfflineUntil, waiting);
       if (r == rackbridge::input::DirectReason::None && now < mStalledUntil)
         r = rackbridge::input::DirectReason::Stalled;
       if (r != rackbridge::input::DirectReason::None)

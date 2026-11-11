@@ -49,7 +49,9 @@ using namespace igraphics;
 // selection takes mStateMutex and publishes the processing snapshots through mCell; render reads the cell (no lock, no
 // string) and OnParamChange stores the requested es8 index only (mRequestedEs8), which render applies at once while the
 // port is an es8 input and the next writer folds into mInputPort. Direct capture (Task 19a): only main acquires a hub
-// reference (a writer off main publishes a direct port without a ring: 0 V "opening", main acquires at its next tick);
+// reference, and only after a real-time block played the direct port (mDemand, 19a-R1: nothing at construction, a
+// state load, a scan or auval; released after kDirectUnused without one); a writer off main publishes a direct port
+// without a ring (0 V, main acquires at its next tick);
 // render enter()s mRenderPins before it reads the cell and leave()s after its last ring access, and a reference is
 // released only once a publication without its ring is out and the pins drained.
 class RackBridgeInput final : public Plugin
@@ -90,6 +92,9 @@ private:
   std::vector<std::string> mPendingRelease;     // under mStateMutex: references whose render drain timed out
   rackbridge::input::SourceChoice mSource;      // under mStateMutex: the effective port's source (the editor's)
   bool mReconcilePending{false};                // under mStateMutex: an off-main writer left a reference for main
+  // 19a-R1: render's request for a direct port (request(): render, lock-free); demanded()/service() under mStateMutex.
+  // No hub reference is acquired before a real-time block asked and OnIdle took it.
+  rackbridge::input::DirectDemand mDemand;
   // ---- automation -> render, writers ----
   std::atomic<int8_t> mRequestedEs8{-1};        // OnParamChange's requested es8 index (0..3), lock-free
   // ---- writers -> render ----

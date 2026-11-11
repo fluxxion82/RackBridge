@@ -643,22 +643,70 @@ inline SourceChoice sourceOf(const Studio& s, const StudioTable& t, const std::s
   return c;
 }
 
+// The device a direct choice reads ("" when it reads none: host audio, unresolved, not mapped, past the capture's
+// channels, AC-coupled).
+inline std::string directUid(const SourceChoice& c)
+{
+  return c.source == InputSource::Direct && !c.acCoupled && c.channel >= 1 && c.channel <= int(bridge::kCaptureChannels) &&
+             !c.deviceUid.empty()
+           ? c.deviceUid
+           : std::string();
+}
+
+// 19a-R1: whether an instance may hold a hub reference at all. Nothing opens a device (nor reads Live's microphone
+// authorization) at construction, at a state load, in a plug-in scan or under auval: only once a real-time render
+// block played a direct port (request(), render: one relaxed store) and main's OnIdle took that request (service()).
+// auval pumps no idle timer and a scan never renders, so neither opens anything; the device opens when a track plays a
+// direct port. A reference goes back once no real-time block asked for kDirectUnused (a deactivated device, a track
+// that stopped processing, an offline bounce: offline blocks never ask). Its next real-time block plays 0 V
+// ("opening") and asks again.
+inline constexpr std::chrono::seconds kDirectUnused{5};
+class DirectDemand
+{
+public:
+  // Render: a block that played the snapshot `source` (InputProcessing::source; 1 = direct), offline or not.
+  void request(uint8_t source, bool offline) noexcept
+  {
+    if (source == 1 && !offline)
+      asked_.store(true, std::memory_order_relaxed);
+  }
+  // Main (OnIdle, under the plug-in's mStateMutex): takes render's request; true when demanded() changed, and the
+  // caller republishes so reconcileDirect acquires or releases.
+  bool service(std::chrono::steady_clock::time_point now)
+  {
+    const bool asked = asked_.exchange(false, std::memory_order_relaxed);
+    if (asked)
+      last_ = now;
+    const bool want = asked || (demanded_ && now - last_ < kDirectUnused);
+    if (want == demanded_)
+      return false;
+    demanded_ = want;
+    return true;
+  }
+  bool demanded() const { return demanded_; }   // under mStateMutex (writers off main read it too)
+
+private:
+  std::atomic<bool> asked_{false};
+  bool demanded_{false};
+  std::chrono::steady_clock::time_point last_{};
+};
+
 // What main does with its hub reference after a writer evaluated the rule (RackBridgeInput.cpp ReconcileDirect).
 // `held` is the UID the instance holds a reference on; `onMain` false for a writer on another thread (AU's SetState),
-// which may never open a device. `pending`: main must reconcile at its next tick (a reference to change off main, or a
-// name to place again: the device list is re-read at every config poll, so a device that appears later is picked up).
+// which may never open a device; `demanded` is DirectDemand::demanded() (19a-R1: no reference until a real-time block
+// asked for it). `pending`: main must reconcile at its next tick (a reference to change off main, or a name to place
+// again: the device list is re-read at every config poll, so a device that appears later is picked up).
 struct DirectPlan {
   std::string want;        // the UID the instance should hold ("" none)
   bool acquire{false};     // main: acquire `want` (before releasing `held`)
   bool release{false};     // main: release `held` once the render pins drained
   bool pending{false};
 };
-inline DirectPlan planDirect(const SourceChoice& c, const std::string& held, bool onMain)
+inline DirectPlan planDirect(const SourceChoice& c, const std::string& held, bool onMain, bool demanded)
 {
   DirectPlan p;
-  if (c.source == InputSource::Direct && !c.acCoupled && c.channel >= 1 && c.channel <= int(bridge::kCaptureChannels) &&
-      !c.deviceUid.empty())
-    p.want = c.deviceUid;
+  if (demanded)
+    p.want = directUid(c);
   const bool unplaced =   // an AC-coupled port needs no device: nothing to place again
       !c.acCoupled && (c.source == InputSource::Unresolved || (c.source == InputSource::Direct && c.deviceUid.empty()));
   if (p.want != held)
@@ -685,14 +733,15 @@ inline uint8_t processingSource(const SourceChoice& c)
     return 2;
   if (c.source == InputSource::Host)
     return 0;
-  return planDirect(c, std::string(), true).want.empty() ? 2 : 1;
+  return directUid(c).empty() ? 2 : 1;
 }
 
 // The reference an instance holds and the whole transition a writer makes (RackBridgeInput.cpp ReconcileDirect, under
 // mStateMutex). On main, when the wanted UID differs from the held one: the old reference is saved, the new held state
 // installed (the acquired ring, or "" and nullptr when nothing is wanted), and the old UID returned in `retire` for the
 // caller to release once it has published the new state and the render pins drained. Off main nothing changes but
-// `pending`. `acquire(uid)` is CaptureHub::shared().acquire (a fake in the tests).
+// `pending`. Nothing is wanted until `demanded` (19a-R1). `acquire(uid)` is CaptureHub::shared().acquire (the real hub
+// on a fake HAL in the tests).
 template <class Ring>
 struct DirectHeld {
   std::string uid;
@@ -703,9 +752,9 @@ struct DirectStep {
   bool pending{false};  // main must reconcile at its next tick
 };
 template <class Ring, class Acquire>
-DirectStep reconcileDirect(DirectHeld<Ring>& held, const SourceChoice& c, bool onMain, Acquire&& acquire)
+DirectStep reconcileDirect(DirectHeld<Ring>& held, const SourceChoice& c, bool onMain, bool demanded, Acquire&& acquire)
 {
-  const DirectPlan p = planDirect(c, held.uid, onMain);
+  const DirectPlan p = planDirect(c, held.uid, onMain, demanded);
   DirectStep step;
   step.pending = p.pending;
   if (!onMain || p.want == held.uid)
@@ -741,17 +790,19 @@ inline Publication directPublication(const StudioConfig& cfg, const StudioTable&
 
 // Why a direct port plays 0 V (None: it plays). Checked in this order; render checks the ring's own state, rate and
 // channels again every block (a loss reaches it before main's next tick). `deviceChannels`: the device's input
-// channels as the hub opened it (0 while not open).
+// channels as the hub opened it (0 while not open). `waiting`: the instance holds no reference and DirectDemand has
+// no request (19a-R1), so a device not open yet is not "opening".
 enum class DirectReason : uint8_t
 {
   None, Unresolved, NotMapped, PastCapture, Opening, Disabled, Denied, Missing, Lost, Refused, PastDevice, RateDiffers,
   BlockTooLarge, Offline, AcCoupled,
-  Stalled   // 19a-R3: render's hold bound passed (kDirectStalled; the editor shows it from render's bit, which directReason
+  Stalled,  // 19a-R3: render's hold bound passed (kDirectStalled; the editor shows it from render's bit, which directReason
             // does not see) until the hub's watchdog turns the device Lost
+  Waiting   // 19a-R1: no reference held and no real-time block asked for one: the device opens when the track plays
 };
 
 inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceState device, uint32_t deviceChannels,
-                                 double deviceRate, double hostRate, int hostBlock, bool offline)
+                                 double deviceRate, double hostRate, int hostBlock, bool offline, bool waiting = false)
 {
   using S = bridge::CaptureDeviceState;
   if (c.acCoupled)
@@ -764,7 +815,7 @@ inline DirectReason directReason(const SourceChoice& c, bridge::CaptureDeviceSta
     return DirectReason::PastCapture;
   switch (device)
   {
-    case S::Closed: return DirectReason::Opening;
+    case S::Closed: return waiting ? DirectReason::Waiting : DirectReason::Opening;
     case S::Disabled: return DirectReason::Disabled;
     case S::Denied: return DirectReason::Denied;
     case S::Missing: return DirectReason::Missing;
@@ -815,6 +866,7 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
     case DirectReason::Offline: return "0 V in a bounce: " + c.label + " is captured directly (real time only)";
     case DirectReason::AcCoupled: return "0 V: " + c.label + ": " + kAcCoupledReason;
     case DirectReason::Stalled: return "0 V: no input from " + c.deviceName;
+    case DirectReason::Waiting: return "0 V: " + c.deviceName + " opens when Live plays this track";
   }
   return {};
 }

@@ -5,7 +5,9 @@ Live hands it and outputs the calibrated volts / 10. M7: it reads a port of the 
 in its editor and saved in its state chunk); the "Input" parameter keeps meaning ES-8 in 1-4. It builds the VST3 and the AU;
 it reads `config.json` and never writes it. A port on Live's device never opens one (Live's track hands it the audio); a
 port on another device is captured directly from it (design §9.3): CV and gates whose high and low phases last at least
-2 samples, ~N ms behind (the editor shows N), 0 V in a bounce (direct capture is real time only). Microphone permission:
+2 samples, ~N ms behind (the editor shows N), 0 V in a bounce (direct capture is real time only). The device opens only
+once Live plays the track in real time (never when the plug-in is loaded, scanned, validated by auval or recalled with a
+set) and closes 5 s after the track's last real-time block. Microphone permission:
 the plug-in shows no dialog of its own; it reads Live's authorization before it opens a capture and again at most once a
 second while one runs. Denied or restricted is 0 V with "microphone access for Live is denied or restricted (System
 Settings > Privacy & Security > Microphone)" (a running capture is closed), retried every 2 s; not yet determined, it

@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 #include "input_effect_core.h"
+#include "rackbridge/bridge/capture_hub.h"   // the real hub on a fake HAL (19a-R1, R2): no device is opened
 
 #include <array>
 #include <cmath>
@@ -676,7 +677,7 @@ TEST_CASE("M7: direct capture: two accepted names of one device are one device; 
   CHECK(c.source == InputSource::Unresolved);
   CHECK(c.unresolved == "Clarett");
   CHECK_FALSE(c.liveUnresolved);
-  CHECK(planDirect(c, "", true).want.empty());
+  CHECK(planDirect(c, "", true, true).want.empty());
   // The same record name on both sides, neither placed: one record, host audio (v0.1's single-device studio).
   s.devices[1] = {"dev2", "", "Babyface"};
   s.liveDevice = {"", "babyface", 1};
@@ -702,29 +703,29 @@ TEST_CASE("M7: direct capture: a background recall never opens a device; main do
   CHECK(c.source == InputSource::Unresolved);   // the ES-8's name places no device yet: the rule cannot tell
   CHECK(c.deviceUid.empty());
   CHECK(directReasonText(DirectReason::Unresolved, c, "", 0, 0, 0) == "0 V: 'ES-8' is not found by name (retrying)");
-  DirectPlan p = planDirect(c, "", false);
+  DirectPlan p = planDirect(c, "", false, true);
   CHECK(p.pending);   // queued for main although held and wanted are both ""
   CHECK_FALSE(p.acquire);
   CHECK(directReason(c, rackbridge::bridge::CaptureDeviceState::Closed, 0, 0, 48000.0, 256, false) == DirectReason::Unresolved);
   // Main's next tick, the list still without it: nothing to acquire, still pending (retried at every config poll).
-  p = planDirect(sourceOf(s, t, "es8.in1", noEs8), "", true);
+  p = planDirect(sourceOf(s, t, "es8.in1", noEs8), "", true, true);
   CHECK(p.pending);
   CHECK_FALSE(p.acquire);
   // The ES-8 is plugged in: the next poll's list places it, main acquires it.
-  p = planDirect(sourceOf(s, t, "es8.in1", kPresent), "", true);
+  p = planDirect(sourceOf(s, t, "es8.in1", kPresent), "", true, true);
   CHECK(p.want == "ES8-UID");
   CHECK(p.acquire);
   CHECK_FALSE(p.release);
   CHECK_FALSE(p.pending);
   // A background recall to a host-audio port while ES8-UID is held: main releases it at its next tick.
-  p = planDirect(sourceOf(s, t, "es6.in1", kPresent), "ES8-UID", false);
+  p = planDirect(sourceOf(s, t, "es6.in1", kPresent), "ES8-UID", false, true);
   CHECK(p.pending);
   CHECK_FALSE(p.release);
-  p = planDirect(sourceOf(s, t, "es6.in1", kPresent), "ES8-UID", true);
+  p = planDirect(sourceOf(s, t, "es6.in1", kPresent), "ES8-UID", true, true);
   CHECK(p.release);
   CHECK_FALSE(p.acquire);
   // The same device held: nothing to do.
-  p = planDirect(sourceOf(s, t, "es8.in2", kPresent), "ES8-UID", true);
+  p = planDirect(sourceOf(s, t, "es8.in2", kPresent), "ES8-UID", true, true);
   CHECK_FALSE(p.acquire);
   CHECK_FALSE(p.release);
   CHECK_FALSE(p.pending);
@@ -928,33 +929,193 @@ TEST_CASE("M7: direct capture: the held reference through direct, host and back,
   const StudioTable t(s);
   const SourceChoice direct = sourceOf(s, t, "es8.in1", kPresent), host = sourceOf(s, t, "es6.in1", kPresent);
   DirectHeld<FakeRing> other, mine;   // two instances
-  release(reconcileDirect(other, direct, true, acquire).retire);
+  release(reconcileDirect(other, direct, true, true, acquire).retire);
   CHECK(refs["ES8-UID"] == 1);
-  release(reconcileDirect(mine, direct, true, acquire).retire);
+  release(reconcileDirect(mine, direct, true, true, acquire).retire);
   CHECK(refs["ES8-UID"] == 2);
   CHECK(mine.ring == &es8Ring);
   // To a host-audio port: the held state is cleared before the old reference is released.
-  DirectStep step = reconcileDirect(mine, host, true, acquire);
+  DirectStep step = reconcileDirect(mine, host, true, true, acquire);
   CHECK(step.retire == "ES8-UID");
   CHECK(mine.uid.empty());
   CHECK(mine.ring == nullptr);   // nothing will republish the ring after its release
   release(step.retire);
   CHECK(refs["ES8-UID"] == 1);   // the other instance still holds it
   // More host polls: nothing more is released.
-  for (int i = 0; i < 5; ++i) release(reconcileDirect(mine, host, true, acquire).retire);
+  for (int i = 0; i < 5; ++i) release(reconcileDirect(mine, host, true, true, acquire).retire);
   CHECK(refs["ES8-UID"] == 1);
   // Back to the same direct device: acquired again, a live ring held.
-  step = reconcileDirect(mine, direct, true, acquire);
+  step = reconcileDirect(mine, direct, true, true, acquire);
   CHECK(step.retire.empty());
   CHECK(mine.uid == "ES8-UID");
   CHECK(mine.ring == &es8Ring);
   CHECK(refs["ES8-UID"] == 2);
   // Off main nothing changes but `pending`.
-  step = reconcileDirect(mine, host, false, acquire);
+  step = reconcileDirect(mine, host, false, true, acquire);
   CHECK(step.pending);
   CHECK(step.retire.empty());
   CHECK(mine.uid == "ES8-UID");
   CHECK(refs["ES8-UID"] == 2);
+}
+// ---- Task 19a fixes: the hub's HAL calls happen only after a real-time block asked (19a-R1) ----
+namespace {
+using rackbridge::bridge::CaptureHal;
+using rackbridge::bridge::CaptureHub;
+using rackbridge::bridge::CapturePermission;
+using rackbridge::bridge::CaptureDeviceFacts;
+using rackbridge::bridge::CaptureEvent;
+// A fake HAL (no CoreAudio object is ever touched): one device "ES8-UID" with 12 inputs; every entry point counted.
+// cycle() delivers one 256-frame cycle through the proc while one is started (the hub's watchdog sees a live device).
+struct CountingHal final : CaptureHal {
+  std::mutex m;
+  AudioDeviceIOProc proc{nullptr};
+  void* context{nullptr};
+  bool running{false};
+  CapturePermission perm{CapturePermission::Authorized};
+  std::atomic<int> permissions{0}, requests{0}, factReads{0}, procs{0}, starts{0}, destroys{0}, subscribes{0};
+  int calls() const { return permissions + requests + factReads + procs + starts + destroys + subscribes; }
+  void setPermission(CapturePermission p) { std::lock_guard<std::mutex> g(m); perm = p; }
+  CapturePermission permission() override { ++permissions; std::lock_guard<std::mutex> g(m); return perm; }
+  CaptureDeviceFacts facts(const std::string& uid) override {
+    ++factReads;
+    CaptureDeviceFacts f;
+    if (uid != "ES8-UID") return f;
+    f.found = true;
+    f.device = 42;
+    f.streamChannels = {12};
+    f.streamIds = {100};
+    f.float32 = true;
+    f.rate = 48000.0;
+    f.bufferFrames = 256;
+    return f;
+  }
+  std::string createProc(const CaptureDeviceFacts&, AudioDeviceIOProc p, void* ctx, AudioDeviceIOProcID& id) override {
+    ++procs;
+    proc = p;
+    context = ctx;
+    id = reinterpret_cast<AudioDeviceIOProcID>(0x1);
+    return {};
+  }
+  std::string start(AudioObjectID, AudioDeviceIOProcID) override { ++starts; running = true; return {}; }
+  void destroyProc(AudioObjectID, AudioDeviceIOProcID) override { ++destroys; running = false; }
+  void cycle() {
+    if (!running) return;
+    std::vector<float> data(256 * 12, 0.25f);
+    AudioBufferList list{};
+    list.mNumberBuffers = 1;
+    list.mBuffers[0].mNumberChannels = 12;
+    list.mBuffers[0].mDataByteSize = UInt32(data.size() * sizeof(float));
+    list.mBuffers[0].mData = data.data();
+    AudioTimeStamp ts{};
+    AudioBufferList out{};
+    proc(42, &ts, &list, &ts, &out, &ts, context);
+  }
+  void* subscribe(const CaptureDeviceFacts&, std::function<void(CaptureEvent)>) override { ++subscribes; return this; }
+  void unsubscribe(void*) override {}
+};
+}  // namespace
+
+TEST_CASE("M7: direct capture: construction, state loads, idle ticks and a render without idle open nothing (19a-R1)")
+{
+  using std::chrono::milliseconds;
+  auto* hal = new CountingHal;
+  CaptureHub hub{std::unique_ptr<CaptureHal>(hal)};
+  const Studio s = directStudio();
+  const StudioTable t(s);
+  StudioConfig cfg;
+  cfg.studio = s;
+  // es8.in1, the default port (effectivePort(nullopt, 0)): direct on topology A, as every new instance's.
+  const SourceChoice c = sourceOf(s, t, effectivePort(std::nullopt, 0), kPresent);
+  REQUIRE(processingSource(c) == 1);
+  // Not asked for: nothing to acquire; a held reference goes back.
+  CHECK(planDirect(c, "", true, false).want.empty());
+  CHECK_FALSE(planDirect(c, "", true, false).acquire);
+  CHECK(planDirect(c, "ES8-UID", true, false).release);
+  DirectHeld<rackbridge::bridge::CaptureRing> held;
+  DirectDemand demand;
+  int releases = 0;
+  // The plug-in's writer path (PublishLocked under mStateMutex, on main): the transition, then the publication.
+  const auto publish = [&] {
+    const DirectStep step = reconcileDirect(held, c, true, demand.demanded(),
+                                            [&](const std::string& uid) { return hub.acquire(uid, c.deviceName); });
+    if (!step.retire.empty()) {
+      hub.release(step.retire);
+      ++releases;
+    }
+    return directPublication(cfg, t, kPresent, "es8.in1", c, held.uid, held.ring);
+  };
+  // OnIdle: render's request taken (a change republishes), the config poll's republication, the hub's service.
+  auto now = std::chrono::steady_clock::now();
+  const auto idle = [&](milliseconds dt) {
+    now += dt;
+    if (demand.service(now))
+      publish();
+    publish();
+    hal->cycle();   // the device delivers between ticks while a capture runs (the hub's watchdog sees it alive)
+    hub.service(now);
+  };
+  // The constructor (LoadConfig(true)), then a host's state load (UnserializeState) and a scan's or a set load's idle
+  // ticks for ten seconds: no microphone authorization read, no device facts, no proc.
+  Publication pub = publish();
+  pub = publish();
+  for (int i = 0; i < 20; ++i)
+    idle(milliseconds(500));
+  CHECK(hal->calls() == 0);
+  CHECK(held.uid.empty());
+  CHECK(hub.status("ES8-UID").refs == 0);
+  CHECK(pub.current.source == 1);       // still a direct port: a real-time block plays 0 V and asks
+  CHECK(pub.current.ring == nullptr);
+  // The editor meanwhile: not "opening" (nothing is), but when it opens.
+  const DirectReason waiting = directReason(c, rackbridge::bridge::CaptureDeviceState::Closed, 0, 0.0, 48000.0, 256, false, true);
+  CHECK(waiting == DirectReason::Waiting);
+  CHECK(directReasonText(waiting, c, "", 0, 0, 0) == "0 V: ES-8 opens when Live plays this track");
+  CHECK(directReason(c, rackbridge::bridge::CaptureDeviceState::Closed, 0, 0.0, 48000.0, 256, false, false) ==
+        DirectReason::Opening);
+  // auval and an offline bounce: blocks without an idle tick, or offline blocks, still open nothing.
+  for (int i = 0; i < 100; ++i) {
+    demand.request(pub.current.source, true);   // offline
+    publish();                                  // a SetState between blocks
+  }
+  demand.request(pub.current.source, false);    // real time, but no OnIdle runs (auval pumps no idle timer)
+  publish();
+  CHECK(hal->calls() == 0);
+  CHECK(demand.demanded() == false);
+  // A host-audio port's real-time blocks ask for nothing.
+  DirectDemand hostOnly;
+  hostOnly.request(0, false);
+  CHECK_FALSE(hostOnly.service(now));
+  // The first real-time block's request, then main's next tick: the device opens (here: authorization read, facts, a
+  // proc started), and the next publication carries its ring.
+  idle(milliseconds(20));   // takes the request made above
+  CHECK(demand.demanded());
+  CHECK(held.uid == "ES8-UID");
+  CHECK(hal->permissions > 0);
+  CHECK(hal->starts == 1);
+  pub = publish();
+  CHECK(pub.current.ring == held.ring);
+  CHECK(pub.current.ring != nullptr);
+  // Blocks keep asking: kept. No real-time block for kDirectUnused: given back (the publication goes without it first).
+  for (int i = 0; i < 10; ++i) {
+    demand.request(1, false);
+    idle(milliseconds(500));
+  }
+  CHECK(held.uid == "ES8-UID");
+  CHECK(releases == 0);
+  idle(milliseconds(4000));
+  CHECK(held.uid == "ES8-UID");
+  idle(milliseconds(1500));   // 5.5 s since the last request
+  CHECK(held.uid.empty());
+  CHECK(releases == 1);
+  CHECK(hal->destroys == 1);
+  CHECK(hub.status("ES8-UID").refs == 0);
+  pub = publish();
+  CHECK(pub.current.ring == nullptr);
+  // Playing again: asked, opened again at the next tick.
+  demand.request(1, false);
+  idle(milliseconds(20));
+  CHECK(held.uid == "ES8-UID");
+  CHECK(hal->starts == 2);
+  hub.release(held.uid);
 }
 // ---- M7 Task 19a (design §9.3): the capture ring and the drift controller ----
 namespace {
@@ -1701,7 +1862,7 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   CHECK(c.known);
   CHECK(c.acCoupled);
   CHECK(c.source == InputSource::Direct);   // a foreign device: the rule names it ...
-  const DirectPlan p = planDirect(c, "", true);
+  const DirectPlan p = planDirect(c, "", true, true);
   CHECK(p.want.empty());                    // ... and nothing is wanted, acquired or retried
   CHECK_FALSE(p.acquire);
   CHECK_FALSE(p.pending);
@@ -1709,7 +1870,7 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   DirectHeld<FakeRing> held;
   for (int i = 0; i < 3; ++i)               // the config poll, OnIdle and a recall
   {
-    const DirectStep step = reconcileDirect(held, c, true, acquire);
+    const DirectStep step = reconcileDirect(held, c, true, true, acquire);
     CHECK(step.retire.empty());
     CHECK_FALSE(step.pending);
   }
@@ -1720,9 +1881,9 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
         DirectReason::AcCoupled);
   CHECK(directReasonText(DirectReason::AcCoupled, c, "", 0, 0, 0) == "0 V: MOTU in 1: AC-coupled: cannot carry CV");
   // From a held direct ES-8 port to the AC-coupled one: the reference is retired, none taken.
-  release(reconcileDirect(held, sourceOf(s, StudioTable(s), "es8.in1", kPresent), true, acquire).retire);
+  release(reconcileDirect(held, sourceOf(s, StudioTable(s), "es8.in1", kPresent), true, true, acquire).retire);
   CHECK(acquired == 1);
-  const DirectStep away = reconcileDirect(held, c, true, acquire);
+  const DirectStep away = reconcileDirect(held, c, true, true, acquire);
   CHECK(away.retire == "ES8-UID");
   CHECK(acquired == 1);
   CHECK(held.ring == nullptr);
@@ -1731,7 +1892,7 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   const SourceChoice dc = sourceOf(s, StudioTable(s), "generic.in1", kPresent);
   CHECK_FALSE(dc.acCoupled);
   CHECK(processingSource(dc) == 1);
-  CHECK(reconcileDirect(held, dc, true, acquire).retire.empty());
+  CHECK(reconcileDirect(held, dc, true, true, acquire).retire.empty());
   CHECK(acquired == 2);
   CHECK(held.uid == "MOTU-UID");
   // On Live's device (host audio) an AC-coupled port still publishes silence.
@@ -1760,7 +1921,7 @@ TEST_CASE("M7: direct capture: a recalled chunk naming an AC-coupled input on a 
   DirectHeld<rackbridge::bridge::CaptureRing> held;
   StudioTable t(c.studio);
   SourceChoice sc = sourceOf(c.studio, t, port, present);
-  CHECK(reconcileDirect(held, sc, true, acquire).retire.empty());
+  CHECK(reconcileDirect(held, sc, true, true, acquire).retire.empty());
   Publication p = directPublication(c, t, present, port, sc, held.uid, held.ring);
   CHECK(p.current.source == 2);
   CHECK(p.current.ring == nullptr);
@@ -1776,7 +1937,7 @@ TEST_CASE("M7: direct capture: a recalled chunk naming an AC-coupled input on a 
   c.studio.modules[2].inDc = true;
   t = StudioTable(c.studio);
   sc = sourceOf(c.studio, t, port, present);
-  CHECK(reconcileDirect(held, sc, true, acquire).retire.empty());
+  CHECK(reconcileDirect(held, sc, true, true, acquire).retire.empty());
   CHECK(acquired == 1);
   p = directPublication(c, t, present, port, sc, held.uid, held.ring);
   CHECK(p.current.source == 1);

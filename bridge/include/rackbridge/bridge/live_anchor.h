@@ -34,7 +34,8 @@ private:
 
 // M7 v9 (Decision 60): what the timing tap's IOProc does with each cycle. Live's device's raw stamps are never published:
 // every valid cycle goes through the tap's own TimelineFilter, and the record carries the filtered outputHostNanos and
-// rateScalar (startNanos, the HAL's "now", stays raw: FrameLock's windows are judged on it). Nothing is published until
+// rateScalar (startNanos, the HAL's "now", stays raw: FrameLock's windows are judged on it); a cycle without valid
+// timestamps advances the filter's line by its frames (TimelineFilter::gap: no re-anchor from a gap alone). Nothing is published until
 // the filter is ready (kReadySeconds of cycles), so the anchor stays at generation 0 meanwhile (TimingTap::start
 // invalidated it); a new generation (the next tap start) resets the filter. The tap's io thread only; the counters are
 // mirrored into atomics for main (Bridge::status, Task 13).

@@ -94,6 +94,12 @@ public:
   // One call per cycle, in order, on the owner's thread. Invalid input leaves the state as it was and returns its own
   // hostNanos and rateScalar with filtered and ready false.
   TimelineOutput update(const TimelineInput& in) noexcept RB_NONBLOCKING;
+  // M7 phase D fixes (Codex gate D1 #1): a cycle of `frames` without valid timestamps (the HAL synthesised them). The
+  // device's samples are taken as continuous: the line advances by the frames on its own period, so the next valid
+  // cycle is judged against it (clamped like any stamp; a sample that does not follow is a break, as ever) and a gap
+  // alone never re-anchors. Nothing is learnt from it: no slope, no step run, no ready count; its frames do count in
+  // the fast-down window (time since the window opened). Before the first cycle (or after reset()) it does nothing.
+  void gap(uint32_t frames) noexcept RB_NONBLOCKING;
   // The next cycle seeds afresh (as the first after construction) and ready goes false; the counters are kept.
   void reset() noexcept RB_NONBLOCKING;
   // Cumulative over the filter's life (reset() keeps them, like FrameLock's locks()/losses(): an owner compares two reads).
@@ -118,7 +124,8 @@ private:
   int64_t runFrames_{0};     // the current same-sign out-of-clamp run: its frames, sign and the period before it
   int runSign_{0};
   double runPeriod_{0.0};
-  int64_t fastFrames_{-1};   // frames since the fast-down window opened (a start, a step re-anchor, a break); -1: closed
+  int64_t fastFrames_{-1};   // frames since the fast-down window opened (a start, a step re-anchor, a break) up to the
+                             // next cycle's start, gaps included; -1: closed
   int64_t readyFrames_{0};   // frames since construction or reset() (saturates at kReadySeconds)
   // Start-up (v9.1): the stamps' per-cycle slopes.
   bool starting_{false};

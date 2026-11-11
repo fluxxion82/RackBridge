@@ -293,3 +293,38 @@ TEST_CASE("review round 4: a change before the listeners are installed is publis
   REQUIRE(p.snapshot(now, seq));
   CHECK(now.bufferFrames == 256);
 }
+
+TEST_CASE("phase D fixes (Codex gate D1 #1): a tap cycle without timestamps inside a late period keeps the published line") {
+  // Live's device at 48 kHz / 256 frames, ready after 1 s; cycles 300-331 a +2 ms late anchor period, cycle 310's stamps
+  // synthesised. The samples stay continuous, so cycle 311 is clamped like the late cycles before it: every record stays
+  // within 50 us of the line (before the fix it re-anchored onto the late stamp: 2 ms).
+  LiveAnchorLock lock;
+  TapPublisher pub(lock);
+  auto cycle = [](int64_t k) {
+    CycleInfo c;
+    c.outputSample = 1000 + k * 256;
+    c.cycleStartNanos = 7'000'000'000 + uint64_t(k) * 5'333'333;
+    c.outputHostNanos = c.cycleStartNanos + 4'000'000;
+    c.entryNanos = c.cycleStartNanos + 50'000;
+    c.frames = 256;
+    c.sampleRate = 48000.0;
+    return c;
+  };
+  int64_t worst = 0;
+  for (int64_t k = 0; k < 500; ++k) {
+    CycleInfo c = cycle(k);
+    if (k >= 300 && k < 332) c.outputHostNanos += 2'000'000;
+    if (k == 310) c.timestampValid = false;
+    const bool published = pub.publish(c, 1);
+    if (k < 200) continue;
+    CHECK(published == (k != 310));
+    LiveCycle got;
+    REQUIRE(lock.tryRead(got));
+    const int64_t err = int64_t(got.outputHostNanos - cycle(k == 310 ? 309 : k).outputHostNanos);
+    if ((err < 0 ? -err : err) > worst) worst = err < 0 ? -err : err;
+  }
+  CHECK(worst < 50'000);
+  CHECK(pub.reanchors() == 0);
+  CHECK(pub.gaps() == 1);
+  CHECK(pub.breaks() == 0);
+}

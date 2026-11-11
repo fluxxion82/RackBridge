@@ -474,6 +474,7 @@ TEST_CASE("rt alloc: the timeline filter (M7 v9) allocates nothing: tracking, la
       if (k >= 500) host += 1'000'000.0;                                     // a true step (re-anchors after 1 s)
       const double scalar = k >= 301 && k <= 332 ? 1.00057 : 1.00001;
       if (k == 1100) f.reset();
+      if (k == 310 || k == 1100) { f.gap(256); continue; }   // phase D fixes: a cycle without timestamps (none after reset)
       const TimelineOutput o = f.update(TimelineInput{sample, uint64_t(std::llround(host)), 256, 48000.0, scalar});
       const TimelineOutput bad = f.update(TimelineInput{sample, 1, 256, k % 2 ? 0.0 : -1.0, 1.0});   // passed through
       sum += o.hostNanos + bad.hostNanos;

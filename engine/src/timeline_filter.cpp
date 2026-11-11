@@ -105,8 +105,8 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
   if (in.sample != nextSample_) {   // a sample-time discontinuity: host time stays on the line, so keep the period
     ++reanchors_;
     anchor(in);
-    account();
     fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
+    account();         // (phase D fixes: opened at this cycle's start, so its frames count, as after a start)
     return output(rate);
   }
 
@@ -129,7 +129,10 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     runFrames_ = 0;
     runSign_ = 0;
   }
-  const bool fast = e < -kClampNanos && fastFrames_ >= 0 && double(fastFrames_ + frames) <= kFastDownSeconds * rate;
+  // Phase D fixes (Codex gate D1 #3): the window is judged at this cycle's start (the span since it opened, gaps
+  // included); `ready` counts to the end of the cycles seen. So a late period that ends within the window is corrected
+  // at its step back even when that cycle ends past it (8192-frame cycles: 853 ms of late stamps, step back at 1.024 s).
+  const bool fast = e < -kClampNanos && fastFrames_ >= 0 && double(fastFrames_) <= kFastDownSeconds * rate;
   if (fast) {   // the line started on a late stamp: restart on this one; the window is spent (one-shot)
     if (starting_) {   // the slopes so far were the late period's ramp
       period_ = 1e9 / rate;
@@ -146,8 +149,8 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     period_ = runPeriod_;
     ++reanchors_;
     anchor(in);
-    account();
     fastFrames_ = 0;
+    account();
     return output(rate);
   }
 
@@ -170,6 +173,16 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
   nextSample_ = in.sample + frames;
   account();
   return output(rate);
+}
+
+void TimelineFilter::gap(uint32_t frames) noexcept RB_NONBLOCKING {
+  if (!valid_ || frames == 0) return;
+  nextSample_ += int64_t(frames);   // the next prediction runs from sample_ on period_ across the gap
+  prevClean_ = false;               // no start-up slope across it
+  if (fastFrames_ >= 0) {           // the window is the time since it opened: the gap's frames count
+    fastFrames_ += int64_t(frames);
+    if (double(fastFrames_) > kFastDownSeconds * rate_) fastFrames_ = -1;
+  }
 }
 
 void TimelineFilter::reset() noexcept RB_NONBLOCKING {

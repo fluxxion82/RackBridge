@@ -542,3 +542,107 @@ TEST_CASE("timeline filter (Task 12a): outliers more than 1 ms off the line also
   f.reset();
   CHECK(f.largeOutliers() == 128);
 }
+
+TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period leaves the line where it was") {
+  // 48 kHz / 256 frames, a +2 ms late anchor period of 32 cycles after warm-up, its 11th cycle without valid timestamps
+  // (the HAL synthesised them: the filter is told the frames only). The device's samples are continuous, so the next
+  // valid cycle is judged against the line advanced by the gap: clamped like any late stamp, never re-anchored onto it.
+  for (const int at : {0, 10, 31}) {
+    CAPTURE(at);
+    Line l;
+    std::vector<Cycle> cs = l.make(l.cyclesIn(8.0));
+    const int k0 = l.cyclesIn(2.0);
+    latePeriod(cs, k0, 32, 2'000'000.0);
+    TimelineFilter f;
+    double maxErr = 0.0;
+    for (size_t k = 0; k < cs.size(); ++k) {
+      if (int(k) == k0 + at) { f.gap(cs[k].frames); continue; }
+      const TimelineOutput o = f.update(inputOf(cs[k], l.rate));
+      maxErr = std::fmax(maxErr, std::fabs(double(int64_t(o.hostNanos - kH0)) - cs[k].truth));
+    }
+    CHECK(maxErr < 50'000.0);   // as without the gap (a re-anchor on the late stamp: 2 ms)
+    CHECK(f.reanchors() == 0);
+    CHECK(f.outliers() == 31);
+  }
+}
+
+TEST_CASE("phase D fixes: gaps that hide a sample skip, a gap before the first cycle, and several gaps in a row") {
+  Line l;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(4.0));
+  TimelineFilter f;
+  f.gap(256);   // nothing to advance yet: no effect
+  const int k0 = l.cyclesIn(2.0);
+  for (size_t k = 0; k < cs.size(); ++k) {
+    if (int(k) >= k0 && int(k) < k0 + 3) { f.gap(cs[k].frames); continue; }   // three cycles in a row
+    f.update(inputOf(cs[k], l.rate));
+  }
+  CHECK(f.reanchors() == 0);
+  CHECK(f.outliers() == 0);
+  // A gap whose device skipped 48 samples: the next valid sample does not follow the advanced line, a break as ever.
+  std::vector<Cycle> ds = l.make(l.cyclesIn(4.0));
+  for (size_t k = size_t(k0 + 1); k < ds.size(); ++k) { ds[k].sample += 48; ds[k].truth += 48.0 * l.npf(); }
+  TimelineFilter g;
+  for (size_t k = 0; k < ds.size(); ++k) {
+    if (int(k) == k0) { g.gap(ds[k].frames); continue; }
+    g.update(inputOf(ds[k], l.rate));
+  }
+  CHECK(g.reanchors() == 1);
+}
+
+TEST_CASE("phase D fixes (Codex gate D1 #3): starts on late stamps at 4096 and 8192 frames are corrected before ready") {
+  // The fast-down window is measured to the start of the cycle being judged (the span since the window opened), ready
+  // to the end of the cycles seen: 8192-frame cycles at 48 kHz, five late (853 ms) then the step back at 853 ms, inside
+  // the window although that cycle ends at 1.024 s (Codex: ready with ~1.98 ms error before the fix).
+  for (const double rate : {44100.0, 48000.0}) {
+    for (const uint32_t frames : {4096u, 8192u}) {
+      for (const double d : {2'000'000.0, 150'000.0}) {
+        CAPTURE(rate);
+        CAPTURE(frames);
+        CAPTURE(d);
+        Line l;
+        l.rate = rate;
+        l.frames = frames;
+        l.scalar = 1.00003;
+        std::vector<Cycle> cs = l.make(l.cyclesIn(8.0));
+        const int late = int(0.9 * rate / frames);   // the late period: as many whole cycles as start before 0.9 s
+        latePeriod(cs, 0, late, d);
+        TimelineFilter f;
+        const Trace t = run(f, cs, l.rate);
+        size_t ready = 0;
+        while (ready < t.ready.size() && !t.ready[ready]) ++ready;
+        REQUIRE(ready < t.ready.size());
+        CHECK(firstReanchor(t) == late);   // the step back: fast-down
+        CHECK(f.reanchors() == 1);
+        CHECK(maxAbs(t.err, ready) < 60'000.0);
+      }
+    }
+  }
+}
+
+TEST_CASE("phase D fixes (Codex gate D1 #3): buffer changes to and from 8192 frames keep the line; a late 8192-frame cycle is clamped") {
+  Line l;
+  l.scalar = 0.99996;
+  // 3 s of 256-frame cycles, 3 s of 8192-frame cycles (one of them 2 ms late), 3 s of 512-frame cycles, continuous.
+  std::vector<Cycle> cs;
+  int64_t s = 4096;
+  double truth = 0.0;
+  const auto add = [&](uint32_t frames, double seconds) {
+    const int n = int(std::llround(seconds * l.rate / frames));
+    for (int k = 0; k < n; ++k) {
+      cs.push_back(Cycle{s, truth, 0.0, l.scalar, frames});
+      s += frames;
+      truth += frames * l.npf();
+    }
+  };
+  add(256, 3.0);
+  const size_t big = cs.size();
+  add(8192, 3.0);
+  add(512, 3.0);
+  cs[big + 8].offset = 2'000'000.0;
+  TimelineFilter f;
+  const Trace t = run(f, cs, l.rate);
+  CHECK(f.reanchors() == 0);
+  CHECK(f.outliers() == 1);
+  CHECK(maxAbs(t.err, size_t(l.cyclesIn(1.0))) < 60'000.0);
+  CHECK(std::fabs(t.err.back()) < 5'000.0);
+}

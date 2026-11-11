@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -1310,8 +1311,56 @@ TEST_CASE("io core (v9.2): the timeline filter's ready flag: false from prepare(
   CHECK_FALSE(r.io->timelineReadyFlag().load());
   r.run(false);   // a cycle with synthesised stamps feeds nothing
   CHECK_FALSE(r.io->timelineReadyFlag().load());
-  r.run();        // the 94th valid cycle (after the break the synthesised one left: a re-anchor keeps ready's count)
+  r.run();        // the 94th valid cycle (the synthesised one advanced the line; ready counts valid cycles only)
   CHECK(r.io->timelineReadyFlag().load());
   r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   CHECK_FALSE(r.io->timelineReadyFlag().load());
+}
+
+TEST_CASE("phase D fixes (Codex gate D1 #1): a cycle without timestamps inside a late period does not reorder a gate pair") {
+  // Codex's sequence: 48 kHz / 256-frame cycles, after warm-up a +2 ms late anchor period of 32 cycles whose 11th cycle
+  // has no valid timestamps. A gate-on due at N + 80 is converted before the gap; its gate-off, due at N + 128, after it.
+  // Before the fix the filter re-anchored on the late stamp after the gap: the off converted 96 frames early (N + 32),
+  // landed before the on, and the gate stayed high.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  constexpr int kF = 256;
+  const uint64_t cycleNanos = kCycleNanos * kF / kFrames;
+  for (int k = 0; k < 400; ++k) r.run(true, kF);   // about 2.1 s: ready, on the line
+  const CycleInfo ref = r.next(true, kF);          // the line (true stamps) through this cycle
+  r.io->render(ref, r.ptrs.data(), kChans);
+  const auto hostOf = [&](int64_t sample) {
+    return ref.outputHostNanos + uint64_t(std::llround(double(sample - ref.outputSample) * double(cycleNanos) / kF));
+  };
+  const int64_t n = ref.outputSample + 13 * kF;   // the first sample of the cycle after the gap's next one
+  for (int k = 1; k <= 31; ++k) {
+    CycleInfo c = r.next(k != 10, kF);
+    c.outputHostNanos += 2'000'000;                // late (synthesised for the gap)
+    if (k == 9) {
+      Command on = cmd(id, CommandType::SetGate);
+      on.port = out(2);
+      on.value = 1.f;
+      on.timeBase = TimeBase::DueHost;
+      on.hostNanos = hostOf(n + 80);
+      REQUIRE(r.io->renderRing(id).push(on));
+    }
+    if (k == 11) {
+      Command off = cmd(id, CommandType::SetGate);
+      off.port = out(2);
+      off.value = 0.f;
+      off.timeBase = TimeBase::DueHost;
+      off.hostNanos = hostOf(n + 128);
+      REQUIRE(r.io->renderRing(id).push(off));
+    }
+    r.io->render(c, r.ptrs.data(), kChans);
+    if (c.outputSample == n) {
+      CHECK(r.at(1, 70) == 0.f);
+      CHECK(r.at(1, 90) == 0.5f);    // on near N + 80 (the line within 3 frames)
+      CHECK(r.at(1, 120) == 0.5f);
+      CHECK(r.at(1, 140) == 0.f);    // off near N + 128, after the on
+    }
+  }
+  CHECK(r.at(1, kF - 1) == 0.f);
+  CHECK(r.io->counters().timelineReanchors == 0);
+  CHECK(r.io->counters().unanchored == 0);
 }

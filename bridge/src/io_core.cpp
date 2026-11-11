@@ -623,6 +623,9 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
                                tl.rateScalar});
   } else {
     anchor_.reset();
+    // Phase D fixes (Codex gate D1 #1): the device's samples go on; the filtered line advances by the cycle's frames, so
+    // the next valid cycle is not re-anchored onto a late stamp from this gap alone.
+    timeline_.gap(uint32_t(cycle.frames > 0 ? cycle.frames : 0));
   }
 
   // 2. Drain every slot.

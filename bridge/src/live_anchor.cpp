@@ -81,6 +81,7 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
     } else {
       gaps_.store(gaps_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
       if (haveNext_) nextSample_ += c.frames;
+      filter_.gap(uint32_t(c.frames));   // phase D fixes (Codex gate D1 #1): the line advances; no re-anchor from a gap
     }
   }
   if (!c.timestampValid || c.frames <= 0) return false;   // a cycle with synthesised stamps publishes nothing

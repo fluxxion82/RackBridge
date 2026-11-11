@@ -618,7 +618,8 @@ private:
   }
   CycleAnchor anchor_;                   // io thread while running; main thread only while stopped
   // M7 v9 (Decision 60): this device's timeline, filtered; only sampleAtHost (a foreign engine's DueHost commands)
-  // converts with it. io thread while running; main thread only while stopped (prepare() resets it).
+  // converts with it; a cycle without valid timestamps advances it (gap). io thread while running; main thread only
+  // while stopped (prepare() resets it).
   TimelineFilter timeline_;
   std::atomic<uint32_t> timelineReanchors_{0}, timelineOutliers_{0};   // its counters, for counters()
   std::atomic<bool> timelineReady_{false};   // v9.2: its `ready`, false from prepare() (the timing tap waits for it)

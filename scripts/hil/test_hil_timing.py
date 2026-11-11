@@ -373,6 +373,9 @@ RULES = [
     ("rb_hil error", lambda r: r["host"].update(errors=["timeout"]), "rb_hil error"),
     ("rb_hil without done", lambda r: r["host"].update(completed=False), "done event"),
     ("a missing pulse in a sweep", lambda r: r["pulseSweeps"][1]["edgesS"].pop(8), "pulse count, sweep 1"),
+    ("the final edge missing inside the derivable boundary", lambda r: r["pulseSweeps"][2]["edgesS"].pop(),
+     "pulse count, sweep 2"),
+    ("an extra clock edge in a sweep", lambda r: r["pulseSweeps"][1]["edgesS"].insert(3, 1.3), "pulse count, sweep 1"),
     ("a doubled pulse in a sweep", lambda r: r["pulseSweeps"][0]["edgesS"].insert(5, 2.25), "pulse count, sweep 0"),
     ("a clock edge far from its click in a sweep",
      lambda r: r["pulseSweeps"][0].update(edgesS=[e + (0.3 if k == 4 else 0) for k, e in enumerate(r["pulseSweeps"][0]["edgesS"])]),
@@ -486,6 +489,10 @@ for key in ("clicksS", "edgesS"):
     ADVERSARIAL += [("pulseSweeps.0." + key, "unsorted", "sw-unsorted", INC),
                     ("pulseSweeps.0." + key, "non-finite entry", "sw-nan", INC),
                     ("pulseSweeps.0." + key, "outside the sweep", "sw-outside", INC)]
+ADVERSARIAL += [("pulseSweeps.0", "empty extraction", "sw-empty", INC), ("pulseSweeps.0", "sparse", "sw-sparse", INC),
+                ("pulseSweeps.0", "truncated", "sw-truncated", INC),
+                ("pulseSweepFailures", "a failed scheduled sweep", ["pulse-count sweep: did not arm"], INC)]
+ADVERSARIAL += [("pulseSweepFailures", f, v, INC) for f, v in _forms("x")] + [("pulseSweepFailures", "list of numbers", [1], INC)]
 ADVERSARIAL += [("pulseSweeps", f, v, INC) for f, v in _forms("x")] + [("pulseSweeps", "empty", [], INC),
                 ("pulseSweeps.0", "null", None, INC), ("pulseSweeps", "coverage", "sw-coverage", INC)]
 ADVERSARIAL += [("config.tempo", f, v, INC) for f, v in (("text", "120"), ("zero", 0), ("negative", -120.0),
@@ -515,6 +522,12 @@ def apply_adversarial(r, field, form, value):
             sw[key].append(sw["startS"] + sw["spanS"] + 1.0)
         elif value == "sw-coverage":
             del r["pulseSweeps"][1:]
+        elif value == "sw-empty":
+            sw.update(clicksS=[], edgesS=[])
+        elif value == "sw-sparse":
+            sw.update(clicksS=sw["clicksS"][:2], edgesS=sw["edgesS"][:2])
+        elif value == "sw-truncated":
+            sw.update(clicksS=sw["clicksS"][:9], edgesS=sw["edgesS"][:9])
     elif value == "gap":
         del t[40:44]
     elif value == "before" and field == "endNs":
@@ -618,6 +631,8 @@ class Numbers(unittest.TestCase):
             r = trimmed()
             setv(r, 0, "bridge.commonDelayMs", cd)
             r["offsetsMs"] = [cd + residual_of(i) + (0.01 if j % 2 else -0.01) for j in range(200)]
+            for sw in r["pulseSweeps"]:
+                sw["edgesS"] = [c + cd / 1000.0 for c in sw["clicksS"] if c + cd / 1000.0 <= sw["startS"] + sw["spanS"]]
             out.append(hm.evaluate_timing(r))
         return out
 
@@ -828,9 +843,10 @@ class FakeClock:
 
 
 class FakeTimingScope:
-    def __init__(self, offsets_ms, missing_every=0, fail_every=0, fail_after=None):
+    def __init__(self, offsets_ms, missing_every=0, fail_every=0, fail_after=None, fail_sweeps=False):
         self.offsets, self.k, self.arms, self.calls = list(offsets_ms), 0, 0, []
         self.missing_every, self.fail_every, self.fail_after = missing_every, fail_every, fail_after
+        self.fail_sweeps = fail_sweeps
 
     def channel(self, ch, s, o):
         self.calls.append(("channel", ch, s, o))
@@ -838,6 +854,8 @@ class FakeTimingScope:
     def arm(self, timebase, position, source, slope, level, free_running=False, points=None, acq_type="NORM"):
         self.arms += 1
         self.calls.append(("arm", timebase, position, source, slope, level, free_running, points))
+        if self.fail_sweeps and acq_type == "PEAK":
+            return {"state": "invalid", "why": "did not arm"}
         if (self.fail_every and self.arms % self.fail_every == 0) or (self.fail_after is not None and self.arms > self.fail_after):
             return {"state": "invalid", "why": "did not arm"}
         return {"state": "armed", "why": None}
@@ -848,7 +866,7 @@ class FakeTimingScope:
     def waveform(self, ch, timebase=None, points=None):
         t0 = -timebase
         if timebase >= hm.PULSE_TIMEBASES[0]:   # a pulse-count sweep: a click and its edge every beat (peak detect)
-            beats = [0.5 * k for k in range(int(11 * timebase / 0.5) + 1)]
+            beats = [0.5 * k for k in range(-int(timebase / 0.5), int(11 * timebase / 0.5) + 1)]   # the whole window
             highs = [(b, 0.001) for b in beats] if ch == 1 else [(b + 0.001, 0.005) for b in beats]
             return dict(peak_wave(t0, t0 + hm.DIVS_H * timebase, hm.POINTS, highs, 2.0 if ch == 1 else 5.0), invalid=None)
         if ch == 1:
@@ -1021,7 +1039,7 @@ def run_scope_cli(d, edges=None, label="smoke-clock", others=(), late_at=None):
     with open(logp, "w") as f:
         f.write("\n".join(log_lines(r, shift, others=others)) + "\n")
     saved = {"offsetsMs": r["offsetsMs"], "offsetTimesNs": [t + shift for t in r["offsetTimesNs"]],
-             "pulseSweeps": [dict(sw, timeNs=sw["timeNs"] + shift) for sw in r["pulseSweeps"]],
+             "pulseSweeps": [dict(sw, timeNs=sw["timeNs"] + shift) for sw in r["pulseSweeps"]], "pulseSweepFailures": [],
              "edgesRequested": 200, "pulses": {"missing": 0, "duplicate": 0}, "acquisitionFailures": [],
              "startNs": EPOCH, "endNs": r["endNs"] + shift}
     saved.update(edges or {})
@@ -1191,6 +1209,8 @@ TIMING_SEQUENCES = (
         lambda r: (loss(r, 2), bump(r, 1, "timeline.liveBreaks", 1)), "pass"),
        ("a break before the lead support does not", lambda r: (loss(r, 3), bump(r, 1, "timeline.liveBreaks", 1)), FAIL),
        ("generation 0 while locked", lambda r: setv(r, 60, "bridge.generation", 0, 61), INC),
+       ("a sweep's last click with its edge due after the window (none recorded)",
+        lambda r: r["pulseSweeps"][0].update(clicksS=r["pulseSweeps"][0]["clicksS"] + [8.4995]), "pass"),
        ("held with generation 0 (a transient) still fails as a restart",
         lambda r: (setv(r, 60, "bridge.generation", 0, 61), setv(r, 60, "timeline.held", True, 61)), FAIL)])
 
@@ -1314,7 +1334,7 @@ def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False):
 def scope_run_evidence(beat, n=40, **flow):
     scope, clock = scope_flow(beat, **flow)
     start = int((clock() - 1.5) * S)
-    cap = run.collect_timing(scope, n, 1.0, beat, sleep=clock.sleep, now_ns=lambda: int(clock() * S))
+    cap = run.collect_timing(scope, n, 1.0, beat, sleep=clock.sleep, now_ns=lambda: int(clock() * S), run_start_ns=start)
     end = int(clock() * S)
     tmpl = trimmed()["snapshots"][1]
     snaps, t = [], start - S // 2
@@ -1325,6 +1345,7 @@ def scope_run_evidence(beat, n=40, **flow):
         s["timeline"]["filter"]["liveOutliers"] = k // 5
     return {"path": "scope", "host": None, "startNs": start, "endNs": end, "edgesRequested": n,
             "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"], "pulseSweeps": cap["pulseSweeps"],
+            "pulseSweepFailures": cap["pulseSweepFailures"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
             "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snaps,
             "config": {"liveBuffer": 256, "tempo": 60.0 / beat}}
@@ -1343,7 +1364,11 @@ class CodexRound4(unittest.TestCase):
 
     def test_1_a_clock_missing_every_other_pulse_fails_although_the_captures_see_no_gap(self):
         raw = scope_run_evidence(0.5, emits=lambda k: k % 2 == 0)
-        res = hm.evaluate_timing(raw)
+        self.assertEqual(hm.evaluate_timing(raw)["ship"]["verdict"], "fail")
+        for sw in raw["pulseSweeps"]:   # every sweep shows it, whatever the jitter captures happened to sample
+            self.assertTrue(hm.pulse_sweep_problems(sw, 0.5, 1.0)[0])
+        raw.update(pulses={"missing": 0, "duplicate": 0}, edgesRequested=len(raw["offsetsMs"]))   # Codex: captures on
+        res = hm.evaluate_timing(raw)                                                           # odd beats only
         self.assertEqual(res["ship"]["verdict"], "fail")
         self.assertTrue(has(res, "ship", "pulse count, sweep 0"), res["ship"]["reasons"])
 
@@ -1374,20 +1399,6 @@ class CodexRound4(unittest.TestCase):
         del r["pulseSweeps"]
         self.assertTrue(has(hm.evaluate_timing(r), "ship", "no pulse-count sweeps"))
 
-    def test_the_sweep_rule_on_traces(self):
-        base = {"timeNs": 0, "startS": -0.5, "spanS": 9.0, "dtS": 0.0075,
-                "clicksS": [0.5 * k for k in range(17)], "edgesS": [0.5 * k + 0.001 for k in range(17)]}
-        self.assertEqual(hm.pulse_sweep_problems(base, 0.5), [])
-        tail = dict(base, clicksS=base["clicksS"] + [8.45], spanS=9.0)   # a click whose edge falls after the window
-        self.assertEqual(hm.pulse_sweep_problems(dict(tail, startS=-0.5), 0.5)[:0], [])
-        head = dict(base, edgesS=[-0.49] + base["edgesS"])               # an edge whose click lies before the window
-        self.assertEqual(hm.pulse_sweep_problems(head, 0.5), [])
-        missing = dict(base, edgesS=[e for k, e in enumerate(base["edgesS"]) if k != 8])
-        self.assertTrue(hm.pulse_sweep_problems(missing, 0.5))
-        doubled = dict(base, edgesS=sorted(base["edgesS"] + [4.25]))
-        self.assertTrue(hm.pulse_sweep_problems(doubled, 0.5))
-        late = dict(base, edgesS=[e + (0.2 if k == 5 else 0) for k, e in enumerate(base["edgesS"])])
-        self.assertTrue(hm.pulse_sweep_problems(late, 0.5))
 
     def test_3_completion_timestamps_closer_than_a_beat_are_not_rejected(self):
         r = trimmed()   # Codex's 60 BPM case: triggers 1 s apart stamped 725 ms apart; no spacing rule any more
@@ -1402,6 +1413,88 @@ class CodexRound4(unittest.TestCase):
         r = trimmed()
         r["config"]["tempo"] = "120"
         self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "incomplete")
+
+
+def sweep_at(bpm, cd_ms, span_beats=17.0, first=0.0, start=-0.25, drop_edges=(), extra_edges=(), clicks_upto=None):
+    """A pulse-count sweep record: clicks every beat from `first`, each clock edge cd_ms after its click."""
+    beat = 60.0 / bpm
+    span = span_beats * beat
+    hi = start + span
+    clicks = []
+    t = first
+    while t <= hi + 1e-12 and (clicks_upto is None or t <= clicks_upto):
+        clicks.append(round(t, 9))
+        t += beat
+    edges_s = sorted([round(c + cd_ms / 1000.0, 9) for k, c in enumerate(clicks)
+                      if k not in drop_edges and c + cd_ms / 1000.0 <= hi] + list(extra_edges))
+    return {"timeNs": 0, "startS": start, "spanS": span, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
+
+
+SWEEP_ROWS = [   # (name, sweep, bpm, cd_ms, expected: "ok" | "fail" | "incomplete")
+    ("clean", sweep_at(120, 1.0), 120, 1.0, "ok"),
+    ("empty", dict(sweep_at(120, 1.0), clicksS=[], edgesS=[]), 120, 1.0, "incomplete"),
+    ("sparse: two pairs", dict(sweep_at(120, 1.0), clicksS=[0.0, 0.5], edgesS=[0.001, 0.501]), 120, 1.0, "incomplete"),
+    ("truncated: clicks stop half way", sweep_at(120, 1.0, clicks_upto=4.0), 120, 1.0, "incomplete"),
+    ("first click more than a beat after the start", sweep_at(120, 1.0, first=0.6, start=-0.25), 120, 1.0, "incomplete"),
+    ("a missing edge mid-sweep", sweep_at(120, 1.0, drop_edges=(7,)), 120, 1.0, "fail"),
+    ("Codex: 170 BPM, commonDelay 20 ms, the last edge due inside the window is missing",
+     sweep_at(170, 20.0, span_beats=34.3, drop_edges=(33,)), 170, 20.0, "fail"),
+    ("the last click's edge falls after the window: unpaired is allowed",
+     sweep_at(170, 20.0, span_beats=33.737), 170, 20.0, "ok"),   # the last click 10 ms before the end, its edge after it
+    ("an extra clock edge", sweep_at(120, 1.0, extra_edges=(2.25,)), 120, 1.0, "fail"),
+    ("an edge whose click would lie inside the window but is absent", sweep_at(120, 30.0, first=0.0, start=-0.02,
+                                                                              extra_edges=(0.06,)), 120, 30.0, "fail"),
+    ("an edge at the window's start whose click lies before it",
+     dict(sweep_at(120, 30.0, first=0.0, start=-0.02), edgesS=[-0.005] + sweep_at(120, 30.0, first=0.0, start=-0.02)["edgesS"]),
+     120, 30.0, "ok"),
+    ("a doubled edge", sweep_at(120, 1.0, extra_edges=(3.04,)), 120, 1.0, "fail"),
+]
+
+
+class SweepRules(unittest.TestCase):
+    def test_the_sweep_table(self):
+        for name, sw, bpm, cd, want in SWEEP_ROWS:
+            fails, incomplete = hm.pulse_sweep_problems(sw, 60.0 / bpm, cd)
+            got = "fail" if fails else "incomplete" if incomplete else "ok"
+            self.assertEqual(got, want, (name, fails, incomplete))
+
+
+class CodexRound5(unittest.TestCase):
+    def test_3_a_scheduled_sweep_that_could_not_be_acquired_is_incomplete(self):
+        r = trimmed()
+        r["pulseSweepFailures"] = ["pulse-count sweep: did not arm"]
+        res = hm.evaluate_timing(r)
+        self.assertEqual(res["ship"]["verdict"], "incomplete")
+        self.assertTrue(has(res, "ship", "scheduled pulse-count sweep"))
+        r = trimmed()
+        del r["pulseSweepFailures"]
+        self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "incomplete")
+
+    def test_3_the_collector_records_a_sweep_it_could_not_acquire(self):
+        scope = FakeTimingScope([1.0], fail_sweeps=True)
+        cap = run.collect_timing(scope, 20, 1.0, 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+                                 run_start_ns=0)
+        self.assertTrue(cap["pulseSweepFailures"])
+        self.assertEqual(cap["pulseSweeps"], [])
+
+    def test_4_and_5_clean_runs_complete_at_60_120_180_bpm_with_100_to_300_ms_transfers(self):
+        for bpm, transfer, n in ((60, 0.1, 40), (120, 0.3, 60), (180, 0.3, 200), (180, 0.1, 40)):
+            raw = scope_run_evidence(60.0 / bpm, n=n, transfer_s=transfer)
+            res = hm.evaluate_timing(raw)
+            self.assertEqual(res["ship"]["verdict"], "pass", (bpm, transfer, n, res["ship"]["reasons"]))
+            self.assertEqual(raw["pulseSweepFailures"], [])
+
+    def test_5_one_attempt_budget_across_chunks_and_sweeps(self):
+        scope = FakeTimingScope([1.0], fail_every=2)   # every other arm fails
+        cap = run.collect_timing(scope, 100, 1.0, 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+                                 run_start_ns=0)
+        self.assertLessEqual(scope.arms, 2 * 100 + 20)
+        self.assertLessEqual(cap["attempts"], 2 * 100 + 20)
+
+    def test_6_a_zero_tempo_is_refused_at_the_command_line(self):
+        for v in ("0", "-120", "nan"):
+            with self.assertRaises(SystemExit):
+                quiet(run.parse_args, ["--timing-scope", "--label", "x", "--tempo", v])
 
 if __name__ == "__main__":
     unittest.main()

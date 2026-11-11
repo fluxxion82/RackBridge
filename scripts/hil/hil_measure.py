@@ -1246,40 +1246,48 @@ class TimingEvidence(object):
     raw: str
 
 
-def pulse_sweep_problems(sweep, beat):
-    """One pulse-count sweep's failures (definite): clicks (CH1) and clock edges (CH2) in seconds within the sweep
-    [startS, startS + spanS]. An edge before the first click whose click lies before the window, and a click after the
-    last edge whose edge lies after it (each within MAX_EDGE_OFFSET_S of the window's edge), are left out; then the two
-    must alternate one to one, click first (an edge within one sample before its click counts as after it), each edge
-    within MAX_EDGE_OFFSET_S of its click, and every click and edge interval within PULSE_INTERVAL_TOLERANCE of a beat."""
-    clicks, edges_s = list(sweep["clicksS"]), list(sweep["edgesS"])
+PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around click + commonDelay: this plus two sweep points
+
+
+def pulse_sweep_problems(sweep, beat, common_delay_ms):
+    """One pulse-count sweep: (failures (definite), incomplete). The sweep is evidence only when Live's clicks fill it:
+    at least PULSE_SWEEP_BEATS of them, the first within a beat of the window's start, the last within a beat of its end,
+    every interval within PULSE_INTERVAL_TOLERANCE of a beat (so the count is the one the window holds at that phase);
+    otherwise it is incomplete (an empty, sparse or truncated extraction, or a broken reference). Then each click's clock
+    edge is due at click + commonDelay, within u = PULSE_EDGE_SLACK_S + 2 sample spacings: every click must have exactly
+    one edge there, except a click whose due edge (plus u) falls after the window's end, which may have none; every
+    edge must belong to a click, except one whose click (edge - commonDelay - u) lies before the window's start. A
+    missing, doubled or stray clock edge fails."""
+    clicks, edges_s = sweep["clicksS"], sweep["edgesS"]
     lo, hi, dt = sweep["startS"], sweep["startS"] + sweep["spanS"], sweep["dtS"]
-    while edges_s and clicks and edges_s[0] < clicks[0] - dt and edges_s[0] - lo <= MAX_EDGE_OFFSET_S:
-        edges_s.pop(0)
-    while clicks and edges_s and clicks[-1] > edges_s[-1] + dt and hi - clicks[-1] <= MAX_EDGE_OFFSET_S:
-        clicks.pop()
-    out = []
-    if len(clicks) != len(edges_s):
-        out.append("%d clicks and %d clock edges" % (len(clicks), len(edges_s)))
-    for k, (c, e) in enumerate(zip(clicks, edges_s)):
-        if not (-dt <= e - c <= MAX_EDGE_OFFSET_S):
-            out.append("clock edge %d is not its click's (%.1f ms after it)" % (k, 1000 * (e - c)))
-            break
-    for name, ts in (("click", clicks), ("clock edge", edges_s)):
-        bad = [b - a for a, b in zip(ts, ts[1:]) if abs((b - a) - beat) > PULSE_INTERVAL_TOLERANCE * beat]
-        if bad:
-            out.append("a %s interval of %.0f ms (a beat is %.0f ms: a missing or doubled pulse)"
-                       % (name, 1000 * bad[0], 1000 * beat))
-    return out
+    tol = PULSE_INTERVAL_TOLERANCE * beat
+    if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol
+            or any(abs((b - a) - beat) > tol for a, b in zip(clicks, clicks[1:]))):
+        return [], ["its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)]
+    cd, u = common_delay_ms / 1000.0, PULSE_EDGE_SLACK_S + 2 * dt
+    fails, used = [], set()
+    for k, c in enumerate(clicks):
+        mine = [i for i, e in enumerate(edges_s) if abs(e - (c + cd)) <= u]
+        used.update(mine)
+        if len(mine) > 1:
+            fails.append("click %d at %.3f s has %d clock edges (a doubled pulse)" % (k, c, len(mine)))
+        elif not mine and c + cd + u <= hi:
+            fails.append("click %d at %.3f s has no clock edge (due at %.3f s, inside the window: a missing pulse)"
+                         % (k, c, c + cd))
+    for i, e in enumerate(edges_s):
+        if i not in used and e - cd - u >= lo:
+            fails.append("a clock edge at %.3f s belongs to no click (an extra pulse)" % e)
+    return fails, []
 
 
 def _pulse_sweeps(raw_sweeps, start, end, beat):
-    """(sweeps, incomplete, definite) for the pulse-count evidence: each sweep typed (timeNs inside the run after the
-    warm-up, strictly after the previous sweep; startS, spanS, dtS finite, span and dt positive; clicksS and edgesS
-    sorted lists of finite times inside the sweep) and at least PULSE_SWEEP_BEATS beats long."""
+    """(sweeps, incomplete) for the pulse-count evidence, typed: timeNs inside the run after the warm-up and strictly
+    after the previous sweep; startS, spanS, dtS finite, span and dt positive, the span at least PULSE_SWEEP_BEATS beats;
+    clicksS and edgesS sorted lists of finite times inside the sweep. Their pulses are judged once commonDelay is known
+    (pulse_sweep_problems)."""
     if not isinstance(raw_sweeps, list) or not raw_sweeps:
-        return [], ["no pulse-count sweeps (pulseSweeps)"], []
-    out, inc, definite, last = [], [], [], None
+        return [], ["no pulse-count sweeps (pulseSweeps)"]
+    out, inc, last = [], [], None
     for k, sw in enumerate(raw_sweeps):
         ok = isinstance(sw, dict) and all(_finite(sw.get(f)) for f in ("timeNs", "startS", "spanS", "dtS"))
         ok = ok and sw["spanS"] > 0 and sw["dtS"] > 0 and all(
@@ -1297,9 +1305,8 @@ def _pulse_sweeps(raw_sweeps, start, end, beat):
         if sw["spanS"] < PULSE_SWEEP_BEATS * beat - _EPS:
             inc.append("pulse-count sweep %d spans %.1f s, less than %d beats" % (k, sw["spanS"], PULSE_SWEEP_BEATS))
             continue
-        definite += ["pulse count, sweep %d: %s" % (k, x) for x in pulse_sweep_problems(sw, beat)]
         out.append(sw)
-    return out, inc, definite
+    return out, inc
 
 
 def pulse_sweep_timebase(beat):
@@ -1376,10 +1383,14 @@ def _validate(raw):
             inc[10:] = ["... %d more" % (len(inc) - 10)]
         if _u32(requested) and len(offs) < requested:
             inc.append("%d of %d requested edges measured" % (len(offs), requested))
-    sweeps, sinc, sfail = (_pulse_sweeps(raw.get("pulseSweeps"), start, end, beat) if bounds
-                           else ([], ["pulseSweeps not checked: no run bounds"], []))
+    sweeps, sinc = (_pulse_sweeps(raw.get("pulseSweeps"), start, end, beat) if bounds
+                    else ([], ["pulseSweeps not checked: no run bounds"]))
     inc += sinc
-    definite += sfail
+    swf = raw.get("pulseSweepFailures")
+    if not isinstance(swf, list) or not all(isinstance(x, str) for x in swf):
+        inc.append("pulseSweepFailures not recorded as a list of texts")
+    else:
+        inc += ["a scheduled pulse-count sweep could not be acquired: %s" % x for x in swf]
     if inc:
         return None, inc, definite
     end_s = (end - start) / 1e9
@@ -1397,6 +1408,13 @@ def _validate(raw):
     cds = [s["bridge.commonDelayMs"] for s in snaps[b:c + 1]]
     if max(cds) - min(cds) > 1e-6:
         inc.append("commonDelay changed during the run (%.3f .. %.3f ms)" % (min(cds), max(cds)))
+        return None, inc, definite
+    sfail = []
+    for k, sw in enumerate(sweeps):
+        f, i = pulse_sweep_problems(sw, beat, cds[-1])
+        sfail += ["pulse count, sweep %d: %s" % (k, x) for x in f]
+        inc += ["pulse-count sweep %d: %s" % (k, x) for x in i]
+    definite += sfail
     if inc:
         return None, inc, definite
     return {"path": path, "host": host if path == "live" else None, "pulses": pulses, "acquisitionFailures": acq,

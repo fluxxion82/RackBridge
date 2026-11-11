@@ -105,7 +105,7 @@ def parse_args(argv):
     t.add_argument("--restart-check", action="store_true", help="checklist T7: a deliberate restart, from the log")
     t.add_argument("--at", type=_local_time, default=None, help="--restart-check: the operation's local time")
     t.add_argument("--for", dest="for_s", type=_finite_float, default=60.0, help="--restart-check: seconds after it (60)")
-    t.add_argument("--tempo", type=_finite_float, default=120.0,
+    t.add_argument("--tempo", type=_positive_float, default=120.0,
                    help="--timing-scope: Live's tempo (one click per beat; the shortest credible capture spacing)")
     t.add_argument("--edges-from", help="--timing-scope: evaluate the edges a scope run saved (edges.json), no scope")
     args = p.parse_args(argv)
@@ -152,6 +152,13 @@ def _finite_float(text):
         raise argparse.ArgumentTypeError("%r: a number" % text)
     if not math.isfinite(v):
         raise argparse.ArgumentTypeError("%r: a finite number" % text)
+    return v
+
+
+def _positive_float(text):
+    v = _finite_float(text)
+    if v <= 0:
+        raise argparse.ArgumentTypeError("%r: a positive number" % text)
     return v
 
 
@@ -1047,7 +1054,7 @@ def _mono_ns():
 
 
 def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
-                  now_ns=_mono_ns):
+                  now_ns=_mono_ns, budget=None):
     """n clicks observed with their clock edges: one single-shot capture per click, triggered on CH1's rising click,
     free running (the click never stops), both channels' RAW records (6000 points each). A capture whose click has no
     clock edge on screen is a missing pulse, one with more than one edge a duplicate (both counted, and both count
@@ -1060,7 +1067,9 @@ def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sl
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
            "attempts": 0}
-    while cap["attempts"] < 2 * n + 20 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
+    budget = budget if budget is not None else [2 * n + 20]   # remaining attempts, shared by the caller's chunks
+    while budget[0] > 0 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
+        budget[0] -= 1
         cap["attempts"] += 1
         arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, points=hm.ES5_POINTS_DUAL)
         if arm["state"] == "invalid":
@@ -1107,38 +1116,59 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
     return hm.sweep_record(w1, w2, t, click_level), None
 
 
-PULSE_SWEEP_EVERY = 50   # jitter captures between two pulse-count sweeps (a sweep also before the first and after the last)
+SWEEP_CHUNK = 10                              # jitter captures between two checks of the sweep coverage
+SWEEP_TARGET = hm.PULSE_COVERAGE + 0.05       # the coverage the collector keeps (the evaluator needs PULSE_COVERAGE)
+SWEEP_MARGIN_S = hm.MAX_GAP_S + 1.0           # the judged span runs past the capture to the closing snapshot
 
 
 def collect_timing(scope, n, common_delay_ms, beat, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
-                   now_ns=_mono_ns):
-    """The jitter captures (capture_edges, PULSE_SWEEP_EVERY at a time) and the pulse-count sweeps between them: the
-    capture's record with "pulseSweeps". A sweep that fails is an acquisition failure (reported); too few sweeps leave
-    the evidence incomplete."""
+                   now_ns=_mono_ns, run_start_ns=None):
+    """The jitter captures and the pulse-count sweeps, scheduled by elapsed time (Task 15a fixes 6): before every
+    SWEEP_CHUNK captures and after the last, sweeps are added while the sweeps' covered time is below SWEEP_TARGET of
+    the time since run_start_ns plus SWEEP_MARGIN_S; a final sweep follows the last capture in any case. Every scheduled
+    sweep is retried until it is acquired; one attempt budget (2n + 20 arms) serves captures and sweeps alike. A sweep
+    still not acquired when the budget runs out is recorded in pulseSweepFailures (the evidence is then incomplete)."""
+    run_start = run_start_ns if run_start_ns is not None else now_ns()
+    budget = [2 * n + 20]
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
-           "attempts": 0, "pulseSweeps": []}
+           "attempts": 0, "pulseSweeps": [], "pulseSweepFailures": []}
 
-    def sweep():
-        rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns)
-        (cap["pulseSweeps"].append(rec) if rec else cap["acquisitionFailures"].append(why))
-    sweep()
-    while len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
+    def sweep():   # one scheduled sweep, retried from the shared budget; False once it could not be had
+        while budget[0] > 0:
+            budget[0] -= 1
+            cap["attempts"] += 1
+            rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns)
+            if rec:
+                cap["pulseSweeps"].append(rec)
+                return True
+            cap["acquisitionFailures"].append(why)
+        cap["pulseSweepFailures"].append("no attempt left for a scheduled sweep")
+        return False
+
+    def keep_coverage():
+        while sum(sw["spanS"] for sw in cap["pulseSweeps"]) < SWEEP_TARGET * ((now_ns() - run_start) / 1e9 + SWEEP_MARGIN_S):
+            if not sweep():
+                return False
+        return True
+
+    ok = keep_coverage()
+    while ok and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n and budget[0] > 0:
         left = n - len(cap["offsetsMs"]) - cap["missing"] - cap["duplicate"]
-        part = capture_edges(scope, min(PULSE_SWEEP_EVERY, left), common_delay_ms, click_level, sleep=sleep, log=log,
-                             now_ns=now_ns)
+        part = capture_edges(scope, min(SWEEP_CHUNK, left), common_delay_ms, click_level, sleep=sleep, log=log,
+                             now_ns=now_ns, budget=budget)
         for key in ("offsetsMs", "offsetTimesNs", "acquisitionFailures"):
             cap[key] += part[key]
         for key in ("missing", "duplicate", "attempts"):
             cap[key] += part[key]
-        sweep()
-        if not part["offsetsMs"] and not part["missing"] and not part["duplicate"]:
-            break   # the scope gave nothing: the evidence stays short (incomplete)
+        ok = keep_coverage()
+    if ok:
+        ok = sweep() and keep_coverage()   # the final sweep, then the coverage up to the closing snapshot
     return cap
 
 
 def _evidence(cap, path, start_ns, end_ns, snapshots, config, host=None):
     return {"path": path, "startNs": start_ns, "endNs": end_ns, "edgesRequested": cap["requested"],
-            "pulseSweeps": cap.get("pulseSweeps"),
+            "pulseSweeps": cap.get("pulseSweeps"), "pulseSweepFailures": cap.get("pulseSweepFailures"),
             "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
             "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snapshots, "config": config, "host": host}
@@ -1242,12 +1272,13 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
                 invalid = ["configuration not applied: " + w for w in wrong]
         if invalid is None:
             host.go()
+            go_ns = now_ns()
             sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: its last snapshot is the baseline
             hl.drain(host)
             cd = ready.get("commonDelayMs")
             log("   %s: commonDelay %s ms, %s Live blocks held" % (name, cd, ready.get("liveBlocksHeld")))
             cap = collect_timing(scope, args.edges, cd if hm._finite(cd) else None, 60.0 / hil_cases.TIMING_TEMPO,
-                                 args.click_level, sleep=sleep, log=log, now_ns=now_ns)
+                                 args.click_level, sleep=sleep, log=log, now_ns=now_ns, run_start_ns=go_ns)
             end = now_ns()   # the capture's end bounds the evaluated window
             log("   %d edges, %d missing, %d duplicate, %d acquisition failures" % (
                 len(cap["offsetsMs"]), cap["missing"], cap["duplicate"], len(cap["acquisitionFailures"])))
@@ -1411,14 +1442,14 @@ def timing_scope_run(args, out, scope=None):
         time.sleep(hm.TIMING_WARMUP_S + 0.5)   # the warm-up: the evaluated edges come after it
         try:
             cap = collect_timing(scope, args.edges, args.common_delay_ms, 60.0 / args.tempo, args.click_level, log=print,
-                                 now_ns=time.time_ns)
+                                 now_ns=time.time_ns, run_start_ns=start)
         finally:
             try:
                 scope.close()
             except Exception:
                 pass
         saved = {"offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"], "edgesRequested": cap["requested"],
-                 "pulseSweeps": cap["pulseSweeps"],
+                 "pulseSweeps": cap["pulseSweeps"], "pulseSweepFailures": cap["pulseSweepFailures"],
                  "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
                  "acquisitionFailures": cap["acquisitionFailures"], "startNs": start, "endNs": time.time_ns()}
         with open(os.path.join(out, "edges.json"), "w") as f:
@@ -1435,7 +1466,7 @@ def timing_scope_run(args, out, scope=None):
     config = {"liveBuffer": args.live_buffer, "engineBuffer": args.engine_buffer, "rate": args.engine_rate,
               "deviceTrimMs": args.device_trim_ms, "trimMs": args.trim_ms, "tempo": args.tempo}
     raw = {"path": "scope", "startNs": start, "endNs": end, "edgesRequested": saved.get("edgesRequested"),
-           "pulseSweeps": saved.get("pulseSweeps"),
+           "pulseSweeps": saved.get("pulseSweeps"), "pulseSweepFailures": saved.get("pulseSweepFailures"),
            "offsetsMs": saved.get("offsetsMs"), "offsetTimesNs": saved.get("offsetTimesNs"), "pulses": saved.get("pulses"),
            "acquisitionFailures": saved.get("acquisitionFailures"), "snapshots": snapshots, "config": config,
            "host": None}

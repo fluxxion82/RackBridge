@@ -2260,3 +2260,38 @@ TEST_CASE("phase D fixes B (Codex fixD #4): an aggregate that becomes multi-outp
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("phase D fixes B (Codex fixD #5): the watch follows the sub-devices the start accepted, not those it first subscribed to") {
+  // The active list changes from A/B to A/C between the subscription and the read after it: the start must not accept
+  // A/C while its listeners still watch A/B (a later drift change on C would go unseen). The fake's watch subscribes to
+  // the list its first read saw; the gate subscribes again when the accepted list differs.
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  const StudioConfig c = aggregateStudio(saved);
+  AggregateFacts ac = passingFacts();
+  ac.subs[1] = SubDeviceFacts{"es8b-uid", "ES-8 b", 16, false, true, false};
+  ac.clockMasterUid = "es8b-uid";
+  b.fakeAggregate("agg-uid", passingFacts());
+  b.fakeAggregateChange("agg-uid", ac, 1);   // after the first read (the subscription's list): A/C
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g = b.generation();
+  REQUIRE(g != 0);
+  CHECK(b.fakeWatchedSubs() == std::vector<std::string>{"clarett-uid", "es8b-uid"});
+  b.fakeAggregateEvent();   // the queued notification of that change: the facts and the watch agree, nothing to redo
+  CHECK(b.generation() == g);
+  AggregateFacts drifted = ac;   // drift correction on C under the Clarett's clock: seen, refused
+  drifted.subs[1].driftCompensation = true;
+  drifted.clockMasterUid = "clarett-uid";
+  b.fakeAggregate("agg-uid", drifted);
+  b.fakeAggregateEvent();
+  CHECK(b.generation() == 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

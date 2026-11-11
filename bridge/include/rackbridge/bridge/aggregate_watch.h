@@ -7,6 +7,8 @@
 #include <CoreAudio/CoreAudio.h>
 #include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 #include "rackbridge/aggregate.h"
 
 namespace rackbridge::bridge {
@@ -23,6 +25,9 @@ public:
   // refuses encoded data on the aggregate; the listeners that were installed stay until stop()).
   bool start(AudioDeviceID aggregate, std::function<void()> changed);
   void stop();   // main; every listener removed, and once it returns no callback is running
+  // Phase D fixes B (Codex fixD #5): the UIDs of the sub-devices whose drift compensation this watch listens to (the
+  // active list at start()); empty when stopped. The bridge accepts facts only for the sub-devices it watches.
+  std::vector<std::string> subUids() const;
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

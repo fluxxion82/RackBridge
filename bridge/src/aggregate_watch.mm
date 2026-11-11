@@ -100,6 +100,7 @@ struct AggregateWatch::Impl {
   dispatch_queue_t queue{nullptr};
   AudioObjectPropertyListenerBlock block{nullptr};
   std::vector<std::pair<AudioObjectID, AudioObjectPropertyAddress>> installed;
+  std::vector<std::string> subs;   // phase D fixes B: the sub-devices listened to (subUids)
 };
 
 AggregateWatch::AggregateWatch() : impl_(std::make_unique<Impl>()) {
@@ -128,15 +129,20 @@ bool AggregateWatch::start(AudioDeviceID aggregate, std::function<void()> change
   for (AudioObjectPropertySelector sel : onAggregate) add(aggregate, addr(sel));
   add(aggregate, addr(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput));
   OSStatus st = noErr;
-  for (AudioObjectID sub : objectList(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList, kAudioObjectPropertyScopeGlobal, &st))
+  for (AudioObjectID sub : objectList(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList, kAudioObjectPropertyScopeGlobal, &st)) {
     add(sub, addr(kAudioSubDevicePropertyDriftCompensation));
+    impl_->subs.push_back(stringProp(sub, kAudioDevicePropertyDeviceUID));
+  }
   return ok && st == noErr;
 }
+
+std::vector<std::string> AggregateWatch::subUids() const { return impl_->subs; }
 
 void AggregateWatch::stop() {
   if (!impl_->block) return;
   for (const auto& [obj, a] : impl_->installed) AudioObjectRemovePropertyListenerBlock(obj, &a, impl_->queue, impl_->block);
   impl_->installed.clear();
+  impl_->subs.clear();
   dispatch_sync(impl_->queue, ^{});   // a callback already running finishes before the block goes
   RB_BLOCK_RELEASE(impl_->block);
   impl_->block = nullptr;

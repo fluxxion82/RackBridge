@@ -1172,6 +1172,7 @@ void Bridge::cleanupStoppedLocked() {
   aggregateToken_.fetch_add(1, std::memory_order_acq_rel);   // a change reported for the stopped engine is stale
   if (!noDevice_) aggregateWatch_->stop();
   deviceNotices_.clear();
+  fakeWatchedSubs_.clear();
   engineInfo_.reset();
   liveInfo_.reset();
   alignedDev_ = alignedLive_ = DeviceLatency{};
@@ -1265,22 +1266,40 @@ AggregateFacts Bridge::readAggregateLocked(const DeviceInfo& dev) {
 bool Bridge::aggregateGateLocked(const std::string& device, const DeviceInfo& dev, AggregateFacts& facts) {
   facts = readAggregateLocked(dev);
   if (facts.isAggregate) {
-    bool watched = !fakeAggregateWatchFails_;
-    if (!noDevice_) {
-      const uint32_t aggToken = aggregateToken_.load(std::memory_order_acquire);
-      watched = aggregateWatch_->start(dev.id, [this, aggToken, lifeline = lifeline_] {
-        auto* ev = new AggregateEvent{this, lifeline, aggToken};
-        dispatch_async_f(dispatch_get_main_queue(), ev, [](void* ctx) {
-          std::unique_ptr<AggregateEvent> e(static_cast<AggregateEvent*>(ctx));
-          if (e->lifeline->load(std::memory_order_acquire)) e->bridge->onAggregateEvent(e->token);
+    const AggregateFacts listed = facts;   // the fake's model: its first subscription finds the list this read saw
+    for (int attempt = 0;; ++attempt) {
+      bool watched = !fakeAggregateWatchFails_;
+      if (!noDevice_) {
+        const uint32_t aggToken = aggregateToken_.load(std::memory_order_acquire);
+        watched = aggregateWatch_->start(dev.id, [this, aggToken, lifeline = lifeline_] {
+          auto* ev = new AggregateEvent{this, lifeline, aggToken};
+          dispatch_async_f(dispatch_get_main_queue(), ev, [](void* ctx) {
+            std::unique_ptr<AggregateEvent> e(static_cast<AggregateEvent*>(ctx));
+            if (e->lifeline->load(std::memory_order_acquire)) e->bridge->onAggregateEvent(e->token);
+          });
         });
-      });
+      } else {   // tests: a later subscription finds the fake's facts as they stand (no read counted)
+        const auto it = fakeAggregates_.find(dev.uid);
+        fakeWatchedSubs_ = subUidsOf(attempt == 0 || it == fakeAggregates_.end() ? listed : it->second);
+      }
+      facts = readAggregateLocked(dev);   // after the subscription: from here on every change is reported
+      facts.watched = watched;
+      // Phase D fixes B (Codex fixD #5): only facts about the sub-devices the watch listens to are accepted; a list that
+      // moved between the subscription and this read subscribes again, once; a list that keeps moving is unwatched.
+      if (subUidsOf(facts) == watchedSubsLocked()) break;
+      if (attempt == 1) { facts.watched = false; break; }
     }
-    facts = readAggregateLocked(dev);   // after the subscription: from here on every change is reported
-    facts.watched = watched;
   }
   return checkAggregateLocked(device, dev.name, facts);
 }
+
+std::vector<std::string> Bridge::subUidsOf(const AggregateFacts& f) {
+  std::vector<std::string> v;
+  for (const SubDeviceFacts& sd : f.subs) v.push_back(sd.uid);
+  return v;
+}
+
+std::vector<std::string> Bridge::watchedSubsLocked() const { return noDevice_ ? fakeWatchedSubs_ : aggregateWatch_->subUids(); }
 
 bool Bridge::revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked) {
   if (!checked.isAggregate) return true;
@@ -1292,6 +1311,11 @@ bool Bridge::revalidateAggregateLocked(const std::string& device, const DeviceIn
 void Bridge::fakeAggregateChange(const std::string& uid, const AggregateFacts& facts, int afterReads) {
   std::lock_guard<std::mutex> g(mutex_);
   fakeAggregateNext_[uid] = FakeAggregateNext{facts, afterReads};
+}
+
+std::vector<std::string> Bridge::fakeWatchedSubs() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  return fakeWatchedSubs_;
 }
 
 void Bridge::fakeAggregateEvent() { onAggregateEvent(aggregateToken_.load(std::memory_order_acquire)); }
@@ -1317,6 +1341,9 @@ bool Bridge::aggregateChangedLocked() {
   if (!engineInfo_) return true;
   AggregateFacts now = readAggregateLocked(*engineInfo_);
   now.watched = checkedAggregate_.watched;   // the watch is the start's; its install result is not re-read
+  // Phase D fixes B (Codex fixD #5): a watch on other sub-devices than the list now is a change (the restart subscribes
+  // again), even when the facts equal the accepted ones.
+  if (now.isAggregate && subUidsOf(now) != watchedSubsLocked()) return true;
   return now != checkedAggregate_;
 }
 

@@ -44,6 +44,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   // note-off was lost), on a normal block as on a held one. M7 Task 12d: a gap in the instance's blocks does not: it ends a
   // timeline hold's following only (follow() and the lift's forget below), so a pause outside a hold keeps the notes.
   const bool resync = in.resetPending || in.lifted || resyncOwed_ || dropped;
+  const bool restate = resyncOwed_;   // phase D fixes C: a recovery after a refused push (its Silence pushed below)
   const bool resound = in.resound && in.lifted;   // M7 Task 12b: the lift ending a hold: one emission path (voice_producer.h)
   const bool forgetHeld = in.resetPending || in.gap || dropped || resyncOwed_;   // its notes from before it forgotten
   bool silenceRefused = false;
@@ -71,6 +72,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   vin.resound = resound;
   vin.forget = forgetHeld;
   vin.lossy = lossy;   // M7 Task 12e
+  vin.restate = restate;
   vin.instanceId = in.instanceId; vin.generation = in.generation; vin.hostNanos = in.hostNanos; vin.cycleOffset = in.cycleOffset;
   vin.offline = in.offline; vin.resetPending = resync;
   vin.settings = haveSettings_ ? &settings_ : nullptr; vin.midi = &midi_;

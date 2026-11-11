@@ -120,6 +120,10 @@ struct VoiceBlockInput {
   bool resound{false};                     // M7 Task 12b: the lift that ends a timeline hold: held notes sound again
   bool forget{false};                      // M7 Task 12b: with resound: the notes from before this block are forgotten
   bool lossy{false};                       // M7 Task 12e: this block's MIDI batch was truncated or reordered (the assembler's)
+  // Phase D fixes C (Codex fixD2 #1): with resetPending, a recovery after a refused push (the assembler's owed resync):
+  // the producer recorded what it emitted although it never entered the ring, so the resync states every configured
+  // voice's gate low (the Silence before it holds CV levels: a port these settings made a gate may still hold one).
+  bool restate{false};
   int octave{0};                           // the Voice: Octave, Fine and Bend range parameters
   double fineCents{0.0};
   double bendRange{2.0};

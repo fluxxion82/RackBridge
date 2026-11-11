@@ -396,10 +396,14 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     // Phase D fixes (found while writing Task 12b): a gate port these settings take over from one of this instance's own
     // CV levels (a CV slot, a pitch, the velocity or the mod port of the settings before) would keep that level until
     // its voice plays: nothing sounds after a resync, so it is stated low once (a calibrating voice's was, above).
-    if (s.role == Role::Voice && haveLast_)
+    // Phase D fixes C (Codex fixD2 #1): a recovery after a refused push (in.restate) states every configured gate low:
+    // what this producer emitted before may never have entered the ring, while it advanced its state (last_ included).
+    if (s.role == Role::Voice && (haveLast_ || in.restate))
       for (int v = 0; v < alloc_.voices(); ++v) {
         const RoleSettings::Voice& vs = s.voice[size_t(v)];
-        if (!vs.gatePort || vs.calibrating || !levelOf(last_, *vs.gatePort)) continue;
+        if (!vs.gatePort || vs.calibrating) continue;   // a calibrating voice's low went out above
+        if (wasHigh[size_t(v)] && wasOn[size_t(v)] == vs.gatePort) continue;   // gateOffAll lowered it
+        if (!in.restate && !levelOf(last_, *vs.gatePort)) continue;
         Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
         c.value = 0.f;
         emit(out, c);

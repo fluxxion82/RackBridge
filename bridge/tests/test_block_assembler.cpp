@@ -176,8 +176,8 @@ TEST_CASE("block assembler: a voice command the full ring refused owes a Silence
   Command first;
   CHECK(ring.peek(first));
   CHECK(first.type == CommandType::Silence);
-  CHECK(res.pushed == 1);                                             // the owed Silence; the resync has no gate left to lower
-  CHECK(res.failed == 0);
+  CHECK(res.pushed == 2);                                             // the owed Silence, then (phase D fixes C) the recovery's
+  CHECK(res.failed == 0);                                             // statement of the configured gate: low
   r.run();
   CHECK(r.at(1, kFrames - 1) == 0.f);                                 // lowered by the Silence
   CHECK(a.activeVoices() == 0);
@@ -318,8 +318,8 @@ TEST_CASE("block assembler: a mod zero the full ring refused is restored by the 
   CHECK(res.pushed == 0);
   CHECK(res.failed == 1);                                             // the zero, refused
   res = a.process(input(id, r.run()), settings, midi, ring);          // the io thread drained the ring
-  CHECK(res.pushed == 2);                                             // the owed Silence (CV levels hold), the mod value again
-  CHECK(res.failed == 0);
+  CHECK(res.pushed == 3);                                             // the owed Silence (CV levels hold), the mod value again,
+  CHECK(res.failed == 0);                                             // and (phase D fixes C) the gate stated low
   r.run(); r.run();
   CHECK(r.at(2, kFrames - 1) == 0.f);
 }
@@ -801,4 +801,61 @@ TEST_CASE("phase D fixes B (Codex fixD #2): after 170.7 ms without timestamps, s
   CHECK(n.dropped == 0);
   CHECK(n.unanchored == 0);
   CHECK(n.drained == pushed);
+}
+
+TEST_CASE("phase D fixes C (Codex fixD2 #1): a gate taken over from a CV level whose low the full ring refused is low after the recovery") {
+  // The instance drives out 2 as a CV at 5 V; new settings make out 2 a voice gate. The resync's one gate-low cannot
+  // enter the full ring (the producer has recorded the new settings all the same); the recovery's Silence holds CV
+  // levels. Before: out 2 stayed at 5 V until a note. Now every recovery after a refused push states every configured
+  // gate low.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  RoleSettings cv = cvSettings(kGen);
+  cv.cv[0].port = out(2);
+  REQUIRE(settings.push(cv));
+  BlockAssembler::Input in = input(id, r.run());
+  in.cvValues[0] = 1.0;                                        // 5 V (0..5 V range)
+  a.process(in, settings, midi, r.io->renderRing(id));
+  r.run();
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == doctest::Approx(0.5f));
+  RenderRing& ring = r.io->renderRing(id);
+  const BlockAssembler::Input next = input(id, r.run());
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}     // full
+  REQUIRE(settings.push(voiceSettings(kGen, 2)));               // out 2 is voice 1's gate now
+  BlockAssembler::Result res = a.process(next, settings, midi, ring);
+  CHECK(res.failed >= 1);                                       // the gate-low, refused
+  a.process(input(id, r.run()), settings, midi, ring);          // drained: the Silence and the recovery
+  r.run();
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);
+}
+
+TEST_CASE("phase D fixes C (audit): the CV producer re-sends a settings change's levels that the full ring refused") {
+  // CvProducer records a level as sent when it emits it; the assembler marks every refused one unsent (markUnsent), so
+  // the next block sends it again: nothing is believed sent that did not enter the ring.
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  BlockAssembler a;
+  SettingsRing settings;
+  MidiRing midi;
+  REQUIRE(settings.push(cvSettings(kGen)));
+  a.process(input(id, r.run()), settings, midi, r.io->renderRing(id));
+  RoleSettings moved = cvSettings(kGen, 2);
+  moved.cv[0].port = out(5);                                    // a settings change: the levels go to the new ports
+  RenderRing& ring = r.io->renderRing(id);
+  r.run();
+  const BlockAssembler::Input next = input(id, r.run());
+  while (ring.push(cmd(id, CommandType::ClockConfig))) {}
+  REQUIRE(settings.push(moved));
+  BlockAssembler::Result res = a.process(next, settings, midi, ring);
+  CHECK(res.failed == 2);
+  res = a.process(input(id, r.run()), settings, midi, ring);
+  CHECK(res.pushed == 2);
+  r.run();
+  r.run();
+  CHECK(r.at(4, kFrames - 1) == doctest::Approx(0.25f));       // out 5 at 2.5 V
 }

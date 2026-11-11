@@ -550,6 +550,30 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(InputsModel(failed).retry)
   }
 
+  /// Gate F #10: an input's meter and its untrimmed caption follow the port's own volts at full scale (a generic 5 V
+  /// input at full scale fills the meter and says 5 V), not the ES-8's 10 V.
+  func testInputMetersAndCaptionsUseThePortsVolts() throws {
+    var s = try Fixture.snapshot(Fixture.running)
+    let name = s.inputs.ports[1].name
+    let k = try XCTUnwrap(s.studio.ports.firstIndex { $0.name == name }, "the input is a studio port")
+    XCTAssertNil(s.inputs.ports[1].trim)
+    s.studio.ports[k].voltsFs = 5
+    s.inputs.ports[1].meter.peak = 5
+    var m = InputsModel(s)
+    XCTAssertEqual(m.rows[1].meter, 1.0, "full scale of a 5 V input")
+    XCTAssertEqual(m.rows[1].trim, "not trimmed (5 V per full scale)")
+    s.inputs.ports[1].meter.peak = 2.5
+    s.studio.ports[k].voltsFs = 8.5
+    m = InputsModel(s)
+    XCTAssertEqual(m.rows[1].meter, 2.5 / 8.5, accuracy: 1e-12)
+    XCTAssertEqual(m.rows[1].trim, "not trimmed (8.5 V per full scale)")
+    // A port the studio does not list (or one without volts) keeps the ES-8's 10 V.
+    s.studio.ports.remove(at: k)
+    m = InputsModel(s)
+    XCTAssertEqual(m.rows[1].meter, 0.25)
+    XCTAssertEqual(m.rows[1].trim, "not trimmed (10 V per full scale)")
+  }
+
   /// The plug-in's own failed start and reference loss (snapshot-inputs-failed.json, real producers: io_cycle.cpp's
   /// format refusal, the "reference" signal's port error).
   func testThePlugInsInputsFailedSnapshot() throws {

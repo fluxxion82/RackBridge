@@ -623,12 +623,12 @@ struct InputsModel: Equatable {
     let input: Int
     var id: Int { input }
     let label: String
-    /// 0...1: the held peak against the ES-8's 10 V.
+    /// 0...1: the held peak against the port's volts at full scale (gate F #10; 10 V when the studio gives none).
     let meter: Double
     /// "+2.25 V", or "—" while the input is not delivered.
     let volts: String
     let clip: Bool
-    /// "trimmed 2026-10-30 against ES-8 out 2" or "not trimmed (10 V per full scale)".
+    /// "trimmed 2026-10-30 against ES-8 out 2" or "not trimmed (10 V per full scale)" (the port's volts).
     let trim: String
     /// "read by Bass, Lead" or "no route reads it".
     let readers: String
@@ -650,11 +650,12 @@ struct InputsModel: Equatable {
     rows = i.ports.indices.map { k in
       let p = i.ports[k]
       let m = p.meter
+      let fs = InputsText.voltsFs(p.name, s.studio.ports)   // gate F #10: the port's own volts
       return Row(input: k + 1, label: RouteText.source(p.name, s),
-                 meter: m.peak.isFinite ? min(max(abs(m.peak) / 10, 0), 1) : 0,
+                 meter: m.peak.isFinite ? min(max(abs(m.peak) / fs, 0), 1) : 0,
                  volts: m.delivered ? CalibrationText.volts(m.volts) : "—",
                  clip: m.clip,
-                 trim: InputsText.trim(p.trim, running: s.bridge.state == .running, ports: s.studio.ports),
+                 trim: InputsText.trim(p.trim, running: s.bridge.state == .running, ports: s.studio.ports, voltsFs: fs),
                  readers: m.readers.isEmpty ? "no route reads it" : "read by " + m.readers.joined(separator: ", "))
     }
     var lines: [PanelLine] = []
@@ -708,10 +709,21 @@ extension InputsModel {
 }
 
 enum InputsText {
+  /// Gate F #10: an input port's volts at full scale as the studio lists it (Decision 56); 10 (the ES-8's) when the
+  /// studio does not list the port or gives no positive finite volts.
+  static func voltsFs(_ name: String, _ ports: [StudioPort]) -> Double {
+    guard let v = ports.first(where: { $0.name == name })?.voltsFs, v.isFinite, v > 0 else { return 10 }
+    return v
+  }
+
   /// The plug-in reads the stored trims for the running device only: while the audio is stopped none shows, which
   /// says nothing about config.json (fable review, v7).
-  static func trim(_ t: InputTrimStatus?, running: Bool = true, ports: [StudioPort]? = nil) -> String {
-    guard let t else { return running ? "not trimmed (10 V per full scale)" : "trim not shown while the audio is stopped" }
+  static func trim(_ t: InputTrimStatus?, running: Bool = true, ports: [StudioPort]? = nil, voltsFs: Double = 10) -> String {
+    guard let t else {
+      // Gate F #10: an untrimmed input reads its port's volts at full scale ("5 V" on a generic 5 V input).
+      let v = String(PortTable.voltsText(voltsFs).dropFirst())   // "±5 V" -> "5 V"
+      return running ? "not trimmed (\(v) per full scale)" : "trim not shown while the audio is stopped"
+    }
     let date = t.date.prefix(10)
     let ref = t.reference.isEmpty ? "" : " against \(PortTable.displayName(t.reference, in: ports))"
     return "trimmed \(date)\(ref)"

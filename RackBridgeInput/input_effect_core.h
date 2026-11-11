@@ -584,6 +584,7 @@ struct SourceChoice {
   int channel{0};           // the port's 1-based device input channel; 0 not mapped
   std::string unresolved;   // Unresolved: the name that placed no device ("ES-8", or Live's "Clarett")
   bool liveUnresolved{false};
+  size_t unresolvedMatches{0};   // Unresolved: how many present devices that name matches (0: none, 2+: ambiguous)
 };
 
 // "Clarett" and "clarett" are one record name (the name rule is case-insensitive).
@@ -593,17 +594,23 @@ inline std::string lowered(std::string s)
   return s;
 }
 
-// A studio or Live device record's CoreAudio UID: its own when it has one (present or not), else the one device of
-// `present` its name places (matchDeviceName: exact, case-insensitive, else substring; exactly one), else "".
-inline std::string resolveDeviceUid(const std::vector<NamedDevice>& present, const std::string& uid, const std::string& name)
+// The present devices a record's name matches (matchDeviceName: exact, case-insensitive, else substring).
+inline std::vector<size_t> nameMatches(const std::vector<NamedDevice>& present, const std::string& name)
 {
-  if (!uid.empty())
-    return uid;
   std::vector<std::string> names;
   names.reserve(present.size());
   for (const NamedDevice& d : present)
     names.push_back(d.name);
-  const std::vector<size_t> m = matchDeviceName(names, name);
+  return matchDeviceName(names, name);
+}
+
+// A studio or Live device record's CoreAudio UID: its own when it has one (present or not), else the one device of
+// `present` its name places (exactly one match), else "".
+inline std::string resolveDeviceUid(const std::vector<NamedDevice>& present, const std::string& uid, const std::string& name)
+{
+  if (!uid.empty())
+    return uid;
+  const std::vector<size_t> m = nameMatches(present, name);
   return m.size() == 1 ? present[m[0]].uid : std::string();
 }
 
@@ -612,6 +619,9 @@ inline std::string resolveDeviceUid(const std::vector<NamedDevice>& present, con
 // first, so two accepted names of one device ("Clarett", "Clarett 8Pre") are one device. Host: the track's input
 // carries the jack (sample-exact, as today); Direct: RackBridge Input captures the port's device; Unresolved: one of
 // the two names places no device (or several), so the rule cannot tell: 0 V, decided again at the next config poll.
+// Equal record names count as one device only while neither side resolved (both unplaced, neither with a UID: v0.1's
+// single-device studio); once one side's identity is known, the other's failed resolution is never overridden by the
+// names (gate F #6: a known Clarett and Live's ambiguous "Clarett" with two connected is Unresolved, not host audio).
 // A liveDevice with neither UID nor name is unset: host audio (v0.1's model).
 inline SourceChoice sourceOf(const Studio& s, const StudioTable& t, const std::string& port, const std::vector<NamedDevice>& present)
 {
@@ -632,13 +642,14 @@ inline SourceChoice sourceOf(const Studio& s, const StudioTable& t, const std::s
   const std::string liveUid = resolveDeviceUid(present, live.uid, live.name);
   if (!c.deviceUid.empty() && !liveUid.empty())
     c.source = c.deviceUid == liveUid ? InputSource::Host : InputSource::Direct;
-  else if (lowered(d->name) == lowered(live.name))
-    c.source = InputSource::Host;   // the same record name, both unplaced: one device, whatever it is
+  else if (c.deviceUid.empty() && liveUid.empty() && lowered(d->name) == lowered(live.name))
+    c.source = InputSource::Host;   // the same record name, neither side known nor placed: one device, whatever it is
   else
   {
     c.source = InputSource::Unresolved;
     c.liveUnresolved = liveUid.empty();
     c.unresolved = c.liveUnresolved ? live.name : d->name;
+    c.unresolvedMatches = nameMatches(present, c.unresolved).size();
   }
   return c;
 }
@@ -845,8 +856,12 @@ inline std::string directReasonText(DirectReason r, const SourceChoice& c, const
   {
     case DirectReason::None: return {};
     case DirectReason::Unresolved:
-      return c.liveUnresolved ? "0 V: Live's device '" + c.unresolved + "' is not found by name (retrying)"
-                              : "0 V: '" + (c.unresolved.empty() ? c.deviceName : c.unresolved) + "' is not found by name (retrying)";
+    {
+      const std::string why = c.unresolvedMatches > 1 ? "' matches " + std::to_string(c.unresolvedMatches) + " devices by name"
+                                                      : "' is not found by name";
+      return c.liveUnresolved ? "0 V: Live's device '" + c.unresolved + why + " (retrying)"
+                              : "0 V: '" + (c.unresolved.empty() ? c.deviceName : c.unresolved) + why + " (retrying)";
+    }
     case DirectReason::NotMapped: return "0 V: " + c.label + " is not mapped";
     case DirectReason::PastCapture:
       return "0 V: " + c.label + " is on channel " + std::to_string(c.channel) + "; direct capture reads channels 1-" +

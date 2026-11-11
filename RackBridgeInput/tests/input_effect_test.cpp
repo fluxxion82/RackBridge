@@ -692,6 +692,48 @@ TEST_CASE("M7: direct capture: two accepted names of one device are one device; 
         "0 V: Live's device 'Babyface' is not found by name (retrying)");
 }
 
+TEST_CASE("M7: direct capture: equal names never override a failed resolution when one side's identity is known (gate F #6)")
+{
+  // Codex's sequence: the studio device has a known UID and the name "Clarett"; Live is identified by the name "Clarett"
+  // only; two Claretts are connected. Live's name is ambiguous: the source cannot be told, so the port is refused (0 V,
+  // nothing opened) with the reason, never host audio by the equal names.
+  Studio s = directStudio();
+  s.devices[1] = {"dev2", "CL-A", "Clarett"};
+  s.liveDevice = {"", "Clarett", 1};
+  const std::vector<NamedDevice> two{{"CL-A", "Clarett"}, {"CL-B", "Clarett"}, {"ES8-UID", "ES-8"}};
+  SourceChoice c = sourceOf(s, StudioTable(s), "es6.in1", two);
+  CHECK(c.source == InputSource::Unresolved);
+  CHECK(c.liveUnresolved);
+  CHECK(c.unresolved == "Clarett");
+  CHECK(c.deviceUid == "CL-A");
+  CHECK(processingSource(c) == 2);
+  CHECK(planDirect(c, "", true, true).want.empty());
+  CHECK(directReason(c, rackbridge::bridge::CaptureDeviceState::Closed, 0, 0, 48000.0, 256, false) == DirectReason::Unresolved);
+  CHECK(directReasonText(DirectReason::Unresolved, c, "", 0, 0, 0) ==
+        "0 V: Live's device 'Clarett' matches 2 devices by name (retrying)");
+  // The published snapshot of that port is source 2 (literal 0 V), not host audio.
+  StudioConfig cfg;
+  cfg.studio = s;
+  const StudioTable t(s);
+  const Publication p = directPublication(cfg, t, two, "es6.in1", c, "", nullptr);
+  CHECK(p.current.source == 2);
+  // The other way round: Live known by UID, the studio's record by the ambiguous name only.
+  s.devices[1] = {"dev2", "", "Clarett"};
+  s.liveDevice = {"CL-A", "Clarett", 1};
+  c = sourceOf(s, StudioTable(s), "es6.in1", two);
+  CHECK(c.source == InputSource::Unresolved);
+  CHECK_FALSE(c.liveUnresolved);
+  CHECK(c.unresolved == "Clarett");
+  CHECK(directReasonText(DirectReason::Unresolved, c, "", 0, 0, 0) == "0 V: 'Clarett' matches 2 devices by name (retrying)");
+  // Neither side known, the same record name: one record (v0.1's single-device studio), host audio as before.
+  s.liveDevice = {"", "Clarett", 1};
+  CHECK(sourceOf(s, StudioTable(s), "es6.in1", two).source == InputSource::Host);
+  // One side known and placed, the other's name placing exactly that device: one device, host audio.
+  s.devices[1] = {"dev2", "CL-A", "Clarett"};
+  const std::vector<NamedDevice> one{{"CL-A", "Clarett"}, {"ES8-UID", "ES-8"}};
+  CHECK(sourceOf(s, StudioTable(s), "es6.in1", one).source == InputSource::Host);
+}
+
 TEST_CASE("M7: direct capture: a background recall never opens a device; main does, and picks up a device that appears later")
 {
   Studio s = directStudio();

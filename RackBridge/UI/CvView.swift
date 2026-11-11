@@ -62,7 +62,9 @@ struct CvSlotRow: View {
       }
     } label: {
       Text(Signal.title(signal))
-      if let v = OutputVolts.text(port: c.port, signal: signal, snapshot) { Text(v).monospacedDigit() }   // M6: what the jack carries
+      // M6: what the jack carries. Caption size (T18-8's topology A pages at 420 pt with Live's text): at body size the
+      // volts widened the slot's label past the window when the port carries a level.
+      if let v = OutputVolts.text(port: c.port, signal: signal, snapshot) { Text(v).font(.caption).monospacedDigit() }
     }
     PortErrorLine(signal: signal, snapshot: snapshot)
     ParamSlider(param: param, title: Signal.title(signal), readout: .cv(range: c.range))

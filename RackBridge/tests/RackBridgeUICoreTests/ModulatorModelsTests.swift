@@ -209,4 +209,47 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertEqual(sent(c.addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1), now: now)),
                    .addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1)))
   }
+
+  /// T17b-5: an Input envelope's menu model: the instance device's inputs in table order, an unmapped or AC-coupled one
+  /// greyed (its reason in the title), the current input appended disabled with the studio's reason when the menu lacks
+  /// it, `inputUnresolved` set only then.
+  func testTheEnvelopesInputMenu() {
+    var s = snapshot("cv")
+    s.useMigratedStudio(channels: [13, 14, 15, 0])   // es8.in4 not mapped
+    s.instance.cv.mod.env[0].trigger = "input"
+    s.instance.cv.mod.env[0].inputPort = "es8.in2"
+    var row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.map(\.choice.id), ["es8.in1", "es8.in2", "es8.in3", "es8.in4"])
+    XCTAssertEqual(row.inputs.map(\.enabled), [true, true, true, false])
+    XCTAssertEqual(row.inputs[3].choice.title, "ES-8 in 4 — not mapped")
+    XCTAssertNil(row.inputUnresolved)
+    s.instance.cv.mod.env[0].inputPort = "es9.in3"
+    s.studio.unresolved["es9.in3"] = "not in this studio"
+    row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.count, 5)
+    XCTAssertEqual(row.inputs.last?.choice.id, "es9.in3")
+    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — not in this studio")
+    XCTAssertEqual(row.inputs.last?.enabled, false)
+    XCTAssertEqual(row.inputUnresolved, "not in this studio")
+    // A name the menu lacks that the studio does not call unresolved (an input of another device of the snapshot).
+    s.studio.unresolved = [:]
+    row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — unknown port")
+    XCTAssertNil(row.inputUnresolved)
+  }
+
+  /// T17b-5: a route whose source the studio cannot resolve is marked (red in the row) with its reason as the note.
+  func testARouteRowsUnresolvedSource() {
+    var s = snapshot("cv")
+    s.instance.cv.routes = [RouteSettings(id: 1, source: "es9.in3", dest: "cvLevel", index: 1, on: true, amount: 1)]
+    var row = RouteRow(s.instance.cv.routes[0], s)
+    XCTAssertFalse(row.unresolved)
+    s.studio.unresolved["es9.in3"] = "not in this studio"
+    row = RouteRow(s.instance.cv.routes[0], s)
+    XCTAssertTrue(row.unresolved)
+    XCTAssertEqual(row.note, "es9.in3: not in this studio")
+    XCTAssertFalse(RouteRow(RouteSettings(id: 2, source: "es8.in1", dest: "cvLevel", index: 1, on: true, amount: 1), s).unresolved)
+    // T17b-2: the row's menu names the studio's reason for a current source it lacks.
+    XCTAssertEqual(ModSection.rowSources([], current: "es9.in3", s).map(\.choice.title), ["es9.in3 — not in this studio"])
+  }
 }

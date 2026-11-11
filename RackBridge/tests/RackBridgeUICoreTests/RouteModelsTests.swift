@@ -50,6 +50,13 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.source("es8.in5", studio), "es8.in5 (not mapped)", "no such input on the device")
     studio.studio.unresolved["es9.in3"] = "not in this studio"
     XCTAssertEqual(RouteText.source("es9.in3", studio), "es9.in3 (not in this studio)", "Task 17b: the studio's reason")
+    // T17b-4: a long CoreAudio name is shortened in the middle so the title stays within RouteText.sourceTitleLimit
+    // characters; with no room left it reads the channel alone.
+    studio.studio.devices[0].name = "Expert Sleepers ES-8 USB Audio Dev"
+    XCTAssertEqual(RouteText.source("es8.in1", studio), "ES-9 in 11 (Expert Sle\u{2026}Audio Dev 13)")
+    XCTAssertEqual(RouteText.sourceTitleLimit, 36)
+    studio.inputs.ports[0].label = "MOTU UltraLite-mk5 Rack1 in 12"
+    XCTAssertEqual(RouteText.source("es8.in1", studio), "MOTU UltraLite-mk5 Rack1 in 12 (ch 13)")
     XCTAssertEqual(RouteText.destination(dest: "pitch", index: 0), "Pitch · all voices")
     XCTAssertEqual(RouteText.destination(dest: "fine", index: 2), "Fine · voice 2")
     XCTAssertEqual(RouteText.destination(dest: "cvLevel", index: 3), "CV 3 level")
@@ -632,6 +639,25 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertTrue(c.startInputTrim(inputPort: "generic.in1", referencePort: "es8.out2", now: Date()).isEmpty)
     XCTAssertEqual(c.startInputTrim(inputPort: "es8.in3", referencePort: "es8.out2", now: Date()),
                    [.send(.startInputTrim(inputPort: "es8.in3", referencePort: "es8.out2"))])
+  }
+
+  /// T17a-2 (route_commands.h trimPortFacts' referenceWhy): the reference resolves on the instance's device and carries
+  /// a level, whatever trim entry it has; the plug-in's texts.
+  func testTrimPanelReferenceMustResolve() {
+    var s = voice()
+    s.inputs.enabled = true
+    s.inputs.on = true
+    s.studio.devices.append(StudioDeviceStatus(id: "dev2", uid: "M-UID", name: "MOTU", status: "offline"))
+    s.studio.ports += [StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev2",
+                                  channel: 1, voltsFs: 10, available: true)]
+    for name in ["generic.out1", "es9.out1", "es5.gate1", "es8.out2"] { s.config.outputTrims[name] = OutputTrim(scale: 1.01, offset: 0) }
+    let device = s.studio.devices.first { $0.id == s.instanceDevice }?.name ?? ""
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "generic.out1"),
+                   "MOTU out 1: on MOTU; this instance plays on \(device)")
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es9.out1"), "es9.out1: not in this studio")
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es5.gate1"), "ES-5 gate 1 cannot carry a level")
+    if let i = s.studio.ports.firstIndex(where: { $0.name == "es8.out2" }) { s.studio.ports[i].available = false }
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "ES-8 out 2: not mapped")
   }
 
   func testTrimPanelProgressResultAndErrors() throws {

@@ -171,14 +171,14 @@ final class PortTableTests: XCTestCase {
     ])
     let rows = PortTable.listing(ports: ports, thisInstance: 1, device: "dev1")
     XCTAssertEqual(rows.count, 16)
-    XCTAssertEqual(rows[0], PortTable.Listing(id: "es8.out1", name: "ES-8 out 1 · ±10 V", holder: "Bass", role: "voice", signal: "Pitch 1", note: nil, mine: false, device: "dev1", group: "ES-8"))
-    XCTAssertEqual(rows[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8"))
-    XCTAssertEqual(rows[10], PortTable.Listing(id: "es5.gate3", name: "ES-5 gate 3", holder: "Clock", role: "clock", signal: "Reset", note: nil, mine: true, device: "dev1", group: "ES-5"))
-    XCTAssertEqual(rows[1], PortTable.Listing(id: "es8.out2", name: "ES-8 out 2 · ±10 V", holder: "", role: "", signal: "", note: nil, mine: false, device: "dev1", group: "ES-8"))
+    XCTAssertEqual(rows[0], PortTable.Listing(id: "es8.out1", name: "ES-8 out 1 · ±10 V", holder: "Bass", role: "voice", signal: "Pitch 1", note: nil, mine: false, device: "dev1", group: "ES-8", module: "es8"))
+    XCTAssertEqual(rows[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8", module: "es8"))
+    XCTAssertEqual(rows[10], PortTable.Listing(id: "es5.gate3", name: "ES-5 gate 3", holder: "Clock", role: "clock", signal: "Reset", note: nil, mine: true, device: "dev1", group: "ES-5", module: "es5"))
+    XCTAssertEqual(rows[1], PortTable.Listing(id: "es8.out2", name: "ES-8 out 2 · ±10 V", holder: "", role: "", signal: "", note: nil, mine: false, device: "dev1", group: "ES-8", module: "es8"))
     // A reserved port lists its reason, not a holder.
     let stale = PortTable.listing(ports: try migrated(["es8.out7": PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "clock")]),
                                   thisInstance: 1)
-    XCTAssertEqual(stale[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8"))
+    XCTAssertEqual(stale[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8", module: "es8"))
     // No slot: nothing is this instance's, even a port owned by instance 0.
     let noSlot = PortTable.listing(ports: try migrated(["es8.out1": PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock")]),
                                    thisInstance: 0)
@@ -189,7 +189,7 @@ final class PortTableTests: XCTestCase {
     let listed = PortTable.listing(ports: a.studio.ports, thisInstance: a.instanceId, device: a.instanceDevice)
     XCTAssertEqual(listed.count, 24)
     XCTAssertEqual(listed.first { $0.id == "es3.out2" }, PortTable.Listing(id: "es3.out2", name: "ES-3 out 2 · ±10 V", holder: "Mod", role: "cv",
-                                                                          signal: "CV 1", note: nil, mine: true, device: "dev1", group: "ES-3"))
+                                                                          signal: "CV 1", note: nil, mine: true, device: "dev1", group: "ES-3", module: "es3"))
   }
 
   /// The Ports page tints each row by what holds it; "mine" does not change the tint (the row is bold instead).
@@ -310,5 +310,40 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(pages[1].modules[0].rows.map(\.name), ["MOTU UltraLite out 1 · ±8.5 V", "MOTU UltraLite out 2 · ±8.5 V"])
     XCTAssertEqual(pages[0].modules[1].rows.first { $0.id == "es3.out2" }?.holder, "Mod")
     XCTAssertFalse(pages.flatMap { $0.modules.flatMap(\.rows) }.contains { $0.id.contains(".in") }, "outputs only")
+  }
+
+  /// T17b-3: sections by module id, not by label: two ESX-8CVs with the same label stay two sections, each title made
+  /// unique by its module id; the Ports page and the output trims group the same way.
+  func testSectionsByModuleNotByLabel() {
+    func port(_ module: String, _ n: Int) -> StudioPort {
+      StudioPort(name: "\(module).out\(n)", label: "ESX-8CV out \(n)", kind: "level", module: module, device: "dev1", channel: 0, voltsFs: 10)
+    }
+    let ports = [port("esx8cv", 1), port("esx8cv", 2), port("esx8cv-2", 1),
+                 StudioPort(name: "es8.out1", label: "ES-8 out 1", kind: "level", module: "es8", device: "dev1", channel: 1, voltsFs: 10)]
+    let groups = PortTable.grouped(PortTable.rows(ports: ports, thisInstance: 1))
+    XCTAssertEqual(groups.map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
+    XCTAssertEqual(groups.map { $0.rows.map(\.id) }, [["esx8cv.out1", "esx8cv.out2"], ["esx8cv-2.out1"], ["es8.out1"]])
+    let page = PortTable.pages(ports: ports, devices: [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "running")], thisInstance: 1)
+    XCTAssertEqual(page.first?.modules.map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
+    var s = Snapshot()
+    s.instanceDevice = "dev1"
+    s.studio.ports = ports
+    XCTAssertEqual(OutputTrimTarget.groups(s).map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
+    XCTAssertEqual(OutputTrimTarget.groups(s).map { $0.rows.count }, [2, 1, 1])
+  }
+
+  /// T17b-1: a port label shortened to a width keeps its jack and loses the middle of its module part; a label that
+  /// fits, or one without a jack, as `MiddleTruncation` does. Widths here: one point per character.
+  func testFitLabelKeepsTheJack() {
+    let w: (String) -> Double = { Double($0.count) }
+    XCTAssertEqual(PortTable.fitLabel("ES-8 in 1", maxWidth: 10, width: w), "ES-8 in 1")
+    XCTAssertEqual(PortTable.fitLabel("MOTU UltraLite-mk5 in 12", maxWidth: 12, width: w), "MOT\u{2026}k5 in 12")
+    XCTAssertEqual(PortTable.fitLabel("MOTU UltraLite-mk5 Rack1 in 12", maxWidth: 14, width: w), "MOTU\u{2026}ck1 in 12")
+    XCTAssertEqual(PortTable.fitLabel("MOTU UltraLite-mk5 out 12", maxWidth: 6, width: w), "out 12", "no room for the module")
+    XCTAssertEqual(PortTable.fitLabel("MOTU UltraLite-mk5 out 12", maxWidth: 4, width: w), "MO\u{2026}2", "nor for the jack")
+    XCTAssertEqual(PortTable.fitLabel("generic.in12", maxWidth: 8, width: w), "gene\u{2026}n12", "no jack: the middle goes")
+    for label in ["MOTU UltraLite-mk5 Rack1 in 12", "ES-8 in 1", "x"] {
+      XCTAssertLessThanOrEqual(w(PortTable.fitLabel(label, maxWidth: 10, width: w)), 10, label)
+    }
   }
 }

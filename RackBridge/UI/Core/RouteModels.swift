@@ -203,8 +203,16 @@ enum RouteText {
     }
     if p.channel < 1 { return "\(p.label) (not mapped)" }
     let device = deviceName(s).trimmingCharacters(in: .whitespaces)
-    return "\(p.label) (\(device.isEmpty ? "input" : device) \(p.channel))"
+    // T17b-4: CoreAudio names have no length limit: the device's name loses its middle so the title stays within
+    // `sourceTitleLimit` characters (the trim panel's Input picker at 420 pt); with too little room, "ch" and the channel.
+    let room = sourceTitleLimit - p.label.count - " ( \(p.channel))".count
+    let shown = device.isEmpty ? "input" : device.count <= room ? device
+      : room >= 6 ? MiddleTruncation.fit(device, maxWidth: Double(room)) { Double($0.count) } : "ch"
+    return "\(p.label) (\(shown) \(p.channel))"
   }
+
+  /// T17b-4: the most characters `source` gives an input's title (a 24-code-point label keeps its channel).
+  static let sourceTitleLimit = 36
 
   /// The instance's device's name (`studio.devices` by `instanceDevice`); "" when the snapshot has none.
   static func deviceName(_ s: Snapshot) -> String {
@@ -801,6 +809,16 @@ struct TrimPanelModel: Equatable {
     }
     if index >= 4 { return "\(inLabel): the input trim measures inputs 1-4 only" }
     let refLabel = PortTable.displayName(ref, in: s.studio.ports)
+    // T17a-2: the reference resolves on the instance's device (the resolver's reasons) and carries a level.
+    guard let rp = s.studio.ports.first(where: { $0.name == ref && $0.kind != StudioPort.input }) else {
+      return "\(refLabel): not in this studio"
+    }
+    if rp.device != s.instanceDevice {
+      let name: (String) -> String = { id in s.studio.devices.first { $0.id == id }.map { $0.name.isEmpty ? id : $0.name } ?? id }
+      return "\(refLabel): on \(name(rp.device)); this instance plays on \(name(s.instanceDevice))"
+    }
+    if !rp.available { return "\(refLabel): not mapped" }
+    if rp.kind == StudioPort.gate { return "\(refLabel) cannot carry a level" }
     if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" { return "\(refLabel) carries the ES-5's data" }
     if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim (docs/testing/m2-output-trim.md)" }
     if s.calibration.voice != nil { return "close the calibration panel first" }

@@ -171,6 +171,13 @@ struct OutputTrimRow: View {
   /// Fit was pressed and the readings gave a trim outside the bounds; cleared when a reading changes.
   @State private var fitFailed = false
 
+  /// T18-8: the row's title with its label (the part before " · ") no wider than "ESX-8CV out 88": a 24-code-point label
+  /// loses its module's middle (the section heading names the module), so the line fits 420 pt.
+  static func shortTitle(_ title: String) -> String {
+    guard let r = title.range(of: " · ") else { return PortMenu.shortened(title, fitting: "ESX-8CV out 88") }
+    return PortMenu.shortened(String(title[..<r.lowerBound]), fitting: "ESX-8CV out 88") + title[r.lowerBound...]
+  }
+
   var body: some View {
     let port = target.port
     let t = target.testVolts
@@ -193,7 +200,11 @@ struct OutputTrimRow: View {
       // keeps more than 6 % of 420 pt free (Live's wider text; the layout harness's every-page check).
       VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(target.title).fixedSize()
+          // T18-8: a 24-code-point label shortened (its module's middle; the section heading names the module) so the
+          // line fits 420 pt; VoiceOver keeps the full label.
+          Text(OutputTrimRow.shortTitle(target.title))
+            .fixedSize()
+            .accessibilityLabel(target.title)
           Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
             .monospacedDigit()
             .lineLimit(1)

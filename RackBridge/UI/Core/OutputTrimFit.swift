@@ -93,15 +93,14 @@ struct OutputTrimTarget: Equatable, Identifiable {
   var id: String { port }
 
   static func groups(_ s: Snapshot) -> [(module: String, rows: [OutputTrimTarget])] {
-    var out: [(module: String, rows: [OutputTrimTarget])] = []
+    var rows: [(port: StudioPort, target: OutputTrimTarget)] = []
     var seen = Set<String>()
     for p in s.studio.ports where p.device == s.instanceDevice && (p.kind == "level" || p.kind == "cv12") && seen.insert(p.name).inserted {
-      let t = OutputTrimTarget(port: p.name, title: PortTable.title(p, note: nil),
-                               testVolts: OutputTrimFit.testVolts(voltsFs: p.voltsFs), reserved: PortTable.reserved(p.name, in: s.studio.ports))
-      let group = PortTable.moduleLabel(p)
-      if let i = out.firstIndex(where: { $0.module == group }) { out[i].rows.append(t) } else { out.append((group, [t])) }
+      rows.append((p, OutputTrimTarget(port: p.name, title: PortTable.title(p, note: nil),
+                                       testVolts: OutputTrimFit.testVolts(voltsFs: p.voltsFs), reserved: PortTable.reserved(p.name, in: s.studio.ports))))
     }
-    return out
+    // T17b-3: by module id (two ESX-8CVs with one label stay apart).
+    return PortTable.sections(rows) { r in (r.port.module, PortTable.moduleLabel(r.port)) }.map { ($0.module, $0.rows.map(\.target)) }
   }
 
   /// The rows' ports, in order (what `TrimReadingsView` compares).

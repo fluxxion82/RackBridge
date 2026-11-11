@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A port menu for one signal id (`Signal`) in a labelled row: see `PortMenu`.
@@ -34,7 +35,7 @@ struct PortMenu: View {
                      signal: signal),
       selected: chosen, unresolved: snapshot.studio.unresolved)
     let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id, in: snapshot.studio.ports) } ?? "None"
-    Menu(current) {
+    Menu(PortMenu.shortened(current)) {
       Button { state.setPort(signal, nil) } label: { MenuChoiceLabel(title: "None", marked: chosen == nil) }
       ForEach(PortTable.grouped(rows), id: \.module) { g in
         Section(g.module) { items(g.rows, chosen: chosen) }
@@ -43,6 +44,19 @@ struct PortMenu: View {
     .fixedSize()
     .accessibilityLabel(Signal.title(signal))
     .accessibilityValue(current)
+  }
+
+  /// T17b-1, T18-8: the closed menu's label no wider than `fitting` ("ES-5 gate 8": a Voice row holds two menus, so an
+  /// ES-8 and ES-5 pair keep their labels and two long ones still fit 420 pt): a longer label (a generic interface's 24
+  /// code points, an ESX-8CV's) loses its module's middle and keeps its jack; the items and VoiceOver keep the full label.
+  static func shortened(_ label: String, fitting: String = "ES-5 gate 8") -> String {
+    #if os(macOS)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    let width: (String) -> Double = { Double(($0 as NSString).size(withAttributes: [.font: font]).width) }
+    return PortTable.fitLabel(label, maxWidth: width(fitting), width: width)
+    #else
+    return label
+    #endif
   }
 
   private func items(_ rows: [PortRow], chosen: String?) -> some View {

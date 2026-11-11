@@ -111,14 +111,42 @@ enum PortTable {
 
   /// Task 17b: `rows` in sections by module, in the order the modules first appear (the table's ordinal order is
   /// module order): [("ES-8", [...]), ("ES-3", [...]), ("ES-5", [...])]. A row with no module label (a picker's
-  /// current choice the studio does not know) is a section of its own, "Other".
+  /// current choice the studio does not know) is a section of its own, "Other". T17b-3: keyed by module id, titled by
+  /// label (`sections`).
   static func grouped(_ rows: [PortRow]) -> [(module: String, rows: [PortRow])] {
-    var out: [(module: String, rows: [PortRow])] = []
-    for r in rows {
-      let key = r.group.isEmpty ? "Other" : r.group
-      if let i = out.firstIndex(where: { $0.module == key }) { out[i].rows.append(r) } else { out.append((key, [r])) }
+    sections(rows) { r in r.group.isEmpty ? ("", "Other") : (r.module, r.group) }
+  }
+
+  /// T17b-3: `items` in sections by module id, in first-appearance order, each titled by its module's label. Labels are
+  /// not unique (the catalogue names every ESX-8CV "ESX-8CV" until renamed): a title two sections share gets each
+  /// section's module id, "ESX-8CV (esx8cv-2)", so the titles (the views' identities) stay unique.
+  static func sections<T>(_ items: [T], key: (T) -> (module: String, label: String)) -> [(module: String, rows: [T])] {
+    var order: [(module: String, label: String, rows: [T])] = []
+    for item in items {
+      let k = key(item)
+      if let i = order.firstIndex(where: { $0.module == k.module }) { order[i].rows.append(item) } else { order.append((k.module, k.label, [item])) }
     }
-    return out
+    let labels = order.map(\.label)
+    return order.map { g in
+      let shared = labels.filter { $0 == g.label }.count > 1 && !g.module.isEmpty
+      return (shared ? "\(g.label) (\(g.module))" : g.label, g.rows)
+    }
+  }
+
+  /// T17b-1: `label` shortened to `maxWidth` (`width` measures a string): the module part loses its middle and the jack
+  /// ("in 12") stays, "MOTU\u{2026}ck1 in 12"; with no room for the module the jack alone; with no room for that, or a
+  /// label without a jack, `MiddleTruncation` of the whole. A label that fits is kept.
+  static func fitLabel(_ label: String, maxWidth: Double, width: (String) -> Double) -> String {
+    guard width(label) > maxWidth else { return label }
+    var words = label.split(separator: " ", omittingEmptySubsequences: true)
+    guard words.count >= 3, let last = words.last, Int(last) != nil else {
+      return MiddleTruncation.fit(label, maxWidth: maxWidth, width: width)
+    }
+    let jack = words.suffix(2).joined(separator: " ")
+    words.removeLast(2)
+    let module = MiddleTruncation.fit(words.joined(separator: " "), maxWidth: maxWidth - width(" " + jack), width: width)
+    if module != MiddleTruncation.ellipsis, maxWidth - width(" " + jack) > 0 { return "\(module) \(jack)" }
+    return width(jack) <= maxWidth ? jack : MiddleTruncation.fit(label, maxWidth: maxWidth, width: width)
   }
 
   /// The AC-coupling reservation the table gives an input (engine `kAcCoupledReason`).
@@ -209,9 +237,11 @@ enum PortTable {
     let note: String?
     /// Held by this instance.
     let mine: Bool
-    /// Task 17b: the studio device id ("dev1") and the module section ("ES-3") the page groups it under.
+    /// Task 17b: the studio device id ("dev1") and the module section ("ES-3") the page groups it under (T17b-3: by
+    /// module id).
     var device: String = ""
     var group: String = ""
+    var module: String = ""
   }
 
   /// The output ports of `device` in ordinal order with their holders, for the Ports page (the reservation wins over a
@@ -223,7 +253,7 @@ enum PortTable {
       return Listing(id: port.name, name: title(port, note: nil), holder: owner?.label ?? "", role: owner?.role ?? "",
                      signal: owner.map { signalTitle($0.signal) } ?? "", note: reserved,
                      mine: owner.map { $0.instanceId == thisInstance && thisInstance != 0 } ?? false,
-                     device: port.device, group: moduleLabel(port))
+                     device: port.device, group: moduleLabel(port), module: port.module)
     }
   }
 
@@ -237,10 +267,7 @@ enum PortTable {
     return ids.compactMap { id in
       let mine = lines.filter { $0.device == id }
       guard !mine.isEmpty else { return nil }
-      var modules: [(module: String, rows: [Listing])] = []
-      for l in mine {
-        if let i = modules.firstIndex(where: { $0.module == l.group }) { modules[i].rows.append(l) } else { modules.append((l.group, [l])) }
-      }
+      let modules = sections(mine) { l in (l.module, l.group) }
       let name = devices.first { $0.id == id }?.name ?? ""
       return (name.isEmpty ? id : name, modules)
     }

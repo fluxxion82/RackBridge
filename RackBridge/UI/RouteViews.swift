@@ -85,7 +85,8 @@ struct RouteRowView: View {
           .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
-          ForEach(ModSection.rowSources(sources, current: r.source), id: \.choice.id) { item in
+          // T17b-2: with the snapshot, so a current source the menu lacks reads the studio's reason.
+          ForEach(ModSection.rowSources(sources, current: r.source, state.snapshot), id: \.choice.id) { item in
             let c = item.choice
             Button { state.editRoute(id: r.id, RouteFields(source: c.id), origin: origin) } label: {
               MenuChoiceLabel(title: c.title, marked: c.id == r.source)

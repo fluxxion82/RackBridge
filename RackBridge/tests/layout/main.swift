@@ -98,6 +98,59 @@ func studioAPages() -> [(String, Snapshot, Int)] {
           ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
 }
 
+/// M7 Task 18: the Hardware page's states (name, snapshot, what the editor did): topology A with the MOTU offline and an
+/// edit whose check came back refused; the ES-8's fields open with the ES-3's removal awaiting its confirmation; an NTX-8CV
+/// and a generic interface (the unverified lines, the notes, the cabling warning) with the generic form open; the ES-8
+/// chosen over USB while it is not connected (v9.12); M6's map on a plain ES-8 with the repair offer (v9.12, Step 2b); a
+/// refused config.json with the recovery offer.
+@MainActor func hardwarePages() -> [(String, Snapshot, (RackBridgeState) -> Void)] {
+  let a = load("snapshot-studio-a")
+  var checked = a
+  checked.studio.check = StudioCheck(serial: 1, error: "ES-3 2 out 1 is mapped to device output 17, but the device has 16 outputs")
+  let addEs3: (RackBridgeState) -> Void = { st in st.setHardwareView { p in p.edit { $0.addBase("es3", device: "dev1") }; _ = p.nextCheck() } }
+  let editEs8: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.editing = "es8"; $0.removing = "es3" } }
+  var ntx = a
+  var n = HardwareDraft()
+  n.devices = [DraftDevice(id: "dev1", uid: "NTX-UID", name: "NTX-8CV"), DraftDevice(id: "dev2", uid: "MOTU-UID", name: "UltraLite-mk5")]
+  n.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 1)
+  n.addBase("ntx8cv", device: "dev1")
+  _ = n.addGeneric(device: "dev2", outs: 2, ins: 1, outVolts: 8.5, inVolts: 10)
+  n.modules[1].label = "MOTU UltraLite"
+  ntx.studio.json = n.json()
+  ntx.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "NTX-UID", name: "NTX-8CV", status: "running"),
+                        StudioDeviceStatus(id: "dev2", uid: "MOTU-UID", name: "UltraLite-mk5", status: "offline")]
+  ntx.devices = [DetectedDeviceStatus(uid: "NTX-UID", name: "NTX-8CV", outputs: 8, inputs: 0, rate: 48000),
+                 DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
+  let genericForm: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.openGeneric(device: "dev2", module: "generic"); $0.editing = "ntx8cv" } }
+  var usb = a
+  var u = HardwareDraft()
+  u.devices = [DraftDevice(id: "dev1", uid: "", name: "ES-8")]
+  u.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 1)
+  u.addBase("es8", device: "dev1")
+  u.addExpander("es5", host: "es8")
+  u.addBase("es3", device: "dev1")
+  usb.studio.json = u.json()
+  usb.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "offline")]
+  usb.devices = [DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
+  usb.bridge.error = "device 'ES-8' not found"
+  var m6 = a
+  var m = HardwareDraft()
+  m.devices = [DraftDevice(id: "dev1", uid: "", name: "ES-8")]
+  m.liveDevice = DraftLiveDevice(uid: "", name: "ES-8", channel: 1)
+  m.modules = [DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "usb", outs: Array(11...18), ins: Array(13...16)),
+               DraftModule(id: "es5", type: "es5", label: "ES-5", host: "es8", pair: 4)]
+  m6.studio.json = m.json()
+  m6.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "ES-8", outputs: 16, inputs: 12, rate: 48000),
+                DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
+  let m6Error = "config: ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
+  m6.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "error", error: m6Error)]
+  m6.bridge.error = m6Error
+  var refused = a
+  refused.studio.refused = "modules[3]: unknown type 'esx8md'"
+  return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
+          ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in })]
+}
+
 MainActor.assumeIsolated {
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
@@ -174,6 +227,15 @@ MainActor.assumeIsolated {
           render(RackBridgeRootView(state: st), "\(out)/\(name)-\(tag).png", size: size)
         }
       }
+    }
+  }
+  // M7 Task 18: the Hardware page's states, alone at the four sizes and in the whole editor at 600 and 420.
+  for (name, snap, configure) in hardwarePages() {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(st)
+    for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420"), (600.0, 2400.0, "tall600"), (420.0, 2400.0, "tall420")] {
+      render(HardwareView().environmentObject(st).environment(\.menusInert, true), "\(out)/\(name)-\(tag).png", size: CGSize(width: w, height: h))
     }
   }
 }
@@ -1587,8 +1649,21 @@ MainActor.assumeIsolated {
     spin(0.05)
     panel.orderOut(nil)
   }
+  // M7 Task 18: every Hardware page state.
+  for (name, snap, configure) in hardwarePages() {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(st)
+    let view = HardwareView().environmentObject(st).labeledContentStyle(LiveLabeledContent()).environment(\.menusInert, true)
+    let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    panel.contentView = nil
+    spin(0.05)
+    panel.orderOut(nil)
+  }
   for line in found { fail(line) }
-  print("pages checked at 420 pt with Live's widths: \(pages.count)")
+  print("pages checked at 420 pt with Live's widths: \(pages.count + hardwarePages().count)")
 }
 MainActor.assumeIsolated { sectionDone("every page's sections at 420 pt with Live's widths checked") }
 
@@ -1695,6 +1770,18 @@ MainActor.assumeIsolated {
     st.revealModulator("lfo1")   // the modulators' section open, every row collapsed
     st.toggleModulator("lfo1")
     let view = make().environmentObject(st).environment(\.menusInert, true)
+    let w = idealWidth(view)
+    if w > limit + 0.5 {
+      found.append("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(limit)) (420 pt in Live)")
+      renderIdeal(view.labeledContentStyle(LiveLabeledContent()), name, width: w)
+    }
+  }
+  // M7 Task 18: every Hardware page state.
+  for (name, snap, configure) in hardwarePages() {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(st)
+    let view = HardwareView().environmentObject(st).environment(\.menusInert, true)
     let w = idealWidth(view)
     if w > limit + 0.5 {
       found.append("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(limit)) (420 pt in Live)")

@@ -55,7 +55,7 @@ final class EditorCoreTests: XCTestCase {
 
   func testAPeriodicSnapshotInsideTheWindowLeavesBusyAlone() {
     var c = ready()
-    _ = c.send(.setEs5(false), now: t0)
+    _ = c.send(.setTrimMs(1), now: t0)
     XCTAssertEqual(c.receive(payload(label: "Renamed")), [])
     XCTAssertNotNil(c.busy, "a snapshot before the send is not the answer")
     XCTAssertEqual(c.snapshot?.instance.label, "Renamed", "but it is shown")
@@ -63,7 +63,7 @@ final class EditorCoreTests: XCTestCase {
 
   func testTheAnsweringSnapshotClearsBusy() {
     var c = ready()
-    _ = c.send(.setDevice("Clarett 8Pre"), now: t0)
+    _ = c.send(.setTrimMs(-1), now: t0)
     _ = c.tick(serial: 1, now: at(0.05))
     XCTAssertEqual(c.receive(payload()), [])
     XCTAssertNil(c.busy)
@@ -106,10 +106,10 @@ final class EditorCoreTests: XCTestCase {
     _ = c.send(.restart, now: t0)
     _ = c.tick(serial: 1, now: at(0.05))
     _ = c.receive(payload())
-    XCTAssertEqual(c.send(.setEs5(true), now: at(1)), [.schedule(serial: 2, after: EditorCore.sendDelay)])
+    XCTAssertEqual(c.send(.setTrimMs(2), now: at(1)), [.schedule(serial: 2, after: EditorCore.sendDelay)])
     XCTAssertEqual(c.tick(serial: 1, now: at(3.05)), [])
     XCTAssertNil(c.busy?.sentAt)
-    XCTAssertEqual(c.tick(serial: 2, now: at(1.05)).first, .send(.setEs5(true)))
+    XCTAssertEqual(c.tick(serial: 2, now: at(1.05)).first, .send(.setTrimMs(2)))
   }
 
   func testCommandsAreRefusedWhileBusyAndPlainOnesGoOutAtOnce() {

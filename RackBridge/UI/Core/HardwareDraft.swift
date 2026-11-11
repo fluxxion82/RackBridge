@@ -1,0 +1,566 @@
+import Foundation
+
+/// M7 (design §11.1): the Hardware page's draft of the studio: devices, modules and Live's device as the editor edits
+/// them before Apply. The plug-in validates (`checkStudio`: its studioError, the one rule set) and applies (`setStudio`);
+/// this model only edits, generates ids and channels as the engine's catalogue does, and encodes the studio JSON
+/// (config.json v3's "devices", "nextDeviceId", "liveDevice", "modules"). Review round 1: an empty Live-device record
+/// ("Same as <device>") is left out of the JSON, which the engine reads as module es8's device; device ids are never handed
+/// out twice (nextDeviceId); the catalogue's defaults apply on add and on a link change; a connected device can be
+/// replaced or removed.
+struct DraftDevice: Equatable, Codable {
+  var id: String
+  var uid: String
+  var name: String
+}
+
+struct DraftLiveDevice: Equatable, Codable {
+  var uid: String = ""
+  var name: String = ""
+  var channel: Int = 1
+}
+
+struct DraftModule: Equatable, Codable {
+  var id: String
+  var type: String            // "es8", "es3", "es9", "es6", "es5", "esx8gt", "esx8cv", "ntx8cv", "generic"
+  var label: String
+  var device: String? = nil   // a base module's
+  var link: String? = nil     // ES-8: "usb" / "adat"
+  var es7: Bool? = nil        // ES-6 with an ES-7
+  var outs: [Int]? = nil
+  var ins: [Int]? = nil
+  var host: String? = nil     // ES-5 / ESX
+  var pair: Int? = nil        // ES-5 on an ES-8 or ES-3
+  var dataChannels: [Int]? = nil   // ES-5 on an ES-9
+  var header: Int? = nil      // ESX: 2-6
+  var range: String? = nil    // ESX-8CV: "calibrated" / "wide"
+  var outVolts: Double? = nil // generic (design §4.5): volts at full scale of its outputs, 1-20; nil = not given
+  var inVolts: Double? = nil  // generic: the same for its inputs
+  var inDc: Bool? = nil       // generic: its inputs are DC-coupled (nil / false: AC-coupled, unavailable for CV)
+}
+
+struct HardwareDraft: Equatable {
+  var devices: [DraftDevice] = []
+  var liveDevice = DraftLiveDevice()
+  var modules: [DraftModule] = []
+  /// The device ids' high-water mark as config.json records it (0: not recorded, one past the highest dev<n>).
+  var nextDeviceId: Int = 0
+
+  static let displayNames = ["es8": "ES-8", "es3": "ES-3", "es9": "ES-9", "es6": "ES-6", "es5": "ES-5",
+                             "esx8gt": "ESX-8GT", "esx8cv": "ESX-8CV", "ntx8cv": "NTX-8CV", "generic": "Interface"]
+  static let baseTypes = ["es8", "es3", "es9", "es6", "ntx8cv", "generic"]
+  /// The engine catalogue's `verified` (design §4.3): the types the project has run on a rig. The page marks every
+  /// other module "not yet tested on hardware".
+  static let verifiedTypes: Set<String> = ["es8", "es3", "es5"]
+  /// The engine's kMaxGenericIdNumber: generic, generic-2 ... generic-9 (a port name stays within 15 characters).
+  static let maxGenericIdNumber = 9
+
+  /// The engine's freeModuleId: the type itself first, then "-2", "-3", ...; a deleted id comes back as its type. Nil
+  /// once a generic interface's ids up to generic-9 are taken.
+  func freeModuleId(_ type: String) -> String? {
+    let used = Set(modules.map(\.id))
+    if !used.contains(type) { return type }
+    var n = 2
+    while used.contains("\(type)-\(n)") { n += 1 }
+    if type == "generic" && n > HardwareDraft.maxGenericIdNumber { return nil }
+    return "\(type)-\(n)"
+  }
+
+  /// The engine's kDeviceIdsExhausted: every id up to dev999 was handed out in this file.
+  static let deviceIdsExhausted = 1000
+
+  /// The engine's freeDeviceId: dev<n>, n the larger of nextDeviceId and one past the highest "dev<n>" (an id handed
+  /// out once in the file is never handed out again, so a removed device's saved references cannot rebind); nil once
+  /// dev999 was handed out (review round 2: the mark is then the exhaustion sentinel, never dev999 again).
+  func freeDeviceId() -> String? {
+    let mark = deviceIdMark()
+    return mark >= HardwareDraft.deviceIdsExhausted ? nil : "dev\(mark)"
+  }
+
+  func deviceIdMark() -> Int {
+    let highest = devices.compactMap { $0.id.hasPrefix("dev") ? Int($0.id.dropFirst(3)) : nil }.max() ?? 0
+    return min(max(nextDeviceId, highest + 1), HardwareDraft.deviceIdsExhausted)
+  }
+
+  /// Adds a detected device (Add, a suggestion); returns its id, nil (nothing added) when the ids are exhausted. The
+  /// mark moves past it.
+  @discardableResult
+  mutating func addDevice(uid: String, name: String) -> String? {
+    guard let id = freeDeviceId() else { return nil }
+    devices.append(DraftDevice(id: id, uid: uid, name: name))
+    nextDeviceId = deviceIdMark()
+    return id
+  }
+
+  /// The device Live's empty record stands for: module es8's device, else the first.
+  func impliedLiveDevice() -> DraftDevice? {
+    let es8Device = modules.first { $0.id == "es8" }?.device
+    return devices.first { $0.id == es8Device } ?? devices.first
+  }
+
+  /// The Live-device picker's label for the empty record (F8): "Same as <the device it stands for>", so a studio
+  /// without an ES-8 never reads "Same as ES-8".
+  var liveDefaultLabel: String { "Same as \(impliedLiveDevice()?.name ?? "the first device")" }
+
+  /// Replaces a device's record (connected or not) with another detected device; its modules stay on it. Live's device
+  /// stays where it was: an empty record that stood for this device is written out first.
+  mutating func replaceDevice(_ id: String, uid: String, name: String) {
+    guard let i = devices.firstIndex(where: { $0.id == id }) else { return }
+    if liveDevice.uid.isEmpty && liveDevice.name.isEmpty, let implied = impliedLiveDevice(), implied.id == id {
+      liveDevice = DraftLiveDevice(uid: implied.uid, name: implied.name, channel: liveDevice.channel)
+    }
+    devices[i].uid = uid
+    devices[i].name = name
+  }
+
+  /// Removes a device with every module on it (and what they host); Live's device stays where it was.
+  mutating func removeDevice(_ id: String) {
+    if liveDevice.uid.isEmpty && liveDevice.name.isEmpty, let implied = impliedLiveDevice(), implied.id == id {
+      liveDevice = DraftLiveDevice(uid: implied.uid, name: implied.name, channel: liveDevice.channel)
+    }
+    for m in modules where m.device == id { remove(m.id) }
+    devices.removeAll { $0.id == id }
+    nextDeviceId = min(max(nextDeviceId, (Int(id.dropFirst(3)) ?? 0) + 1), HardwareDraft.deviceIdsExhausted)
+  }
+
+  /// The engine's defaultChannels (module_catalogue.cpp): an ES-8 on USB outs 1-8 / ins 1-4, an ES-8 over ADAT on a
+  /// Clarett outs 11-18 / ins 13-16, an ES-9 outs 9-16 / ins 1-14; nil where the catalogue has none.
+  static func defaultChannels(type: String, link: String, deviceName: String) -> (outs: [Int], ins: [Int])? {
+    switch type {
+    case "es8":
+      if link == "usb" { return (Array(1...8), Array(1...4)) }
+      if deviceName.lowercased().contains("clarett") { return (Array(11...18), Array(13...16)) }
+      return nil
+    case "es9": return (Array(9...16), Array(1...14))
+    case "ntx8cv": return (Array(1...8), [])
+    default: return nil
+    }
+  }
+
+  /// The type's display name, then " 2", " 3" for later ones (design §4.2).
+  func defaultLabel(_ type: String) -> String {
+    let base = HardwareDraft.displayNames[type] ?? type
+    let count = modules.filter { $0.type == type }.count
+    return count == 0 ? base : "\(base) \(count + 1)"
+  }
+
+  /// Output (or input) channels already taken on `device` by base modules (but `except`).
+  func usedChannels(device: String, inputs: Bool, except: String? = nil) -> Set<Int> {
+    var s = Set<Int>()
+    for m in modules where m.device == device && m.id != except {
+      for c in (inputs ? m.ins : m.outs) ?? [] where c > 0 { s.insert(c) }
+    }
+    return s
+  }
+
+  /// The device's next `count` free channels (catalogue rule "the device's next free 8").
+  func nextFree(device: String, count: Int, inputs: Bool, except: String? = nil) -> [Int] {
+    let used = usedChannels(device: device, inputs: inputs, except: except)
+    var out: [Int] = []
+    var c = 1
+    while out.count < count { if !used.contains(c) { out.append(c) }; c += 1 }
+    return out
+  }
+
+  /// Adds a base module on `device` with the catalogue's default channels; returns its id.
+  @discardableResult
+  mutating func addBase(_ type: String, device: String, link: String = "usb") -> String {
+    let id = freeModuleId(type) ?? type
+    var m = DraftModule(id: id, type: type, label: defaultLabel(type), device: device)
+    switch type {
+    case "es8":
+      m.link = link
+      (m.outs, m.ins) = defaultsOrFree(type: type, link: link, device: device, except: nil)
+    case "es3":
+      m.outs = nextFree(device: device, count: 8, inputs: false)
+    case "es9":
+      m.outs = Array(9...16)
+      m.ins = Array(1...14)
+    case "es6":
+      m.ins = nextFree(device: device, count: 6, inputs: true)
+    case "ntx8cv":
+      m.outs = defaultsOrFree(type: type, link: link, device: device, except: nil).0
+      m.ins = []
+    default:
+      break
+    }
+    modules.append(m)
+    return id
+  }
+
+  /// Adds a generic interface (design §4.5) on `device`: `outs` outputs and `ins` inputs on the device's next free
+  /// channels, the volts the user gave (no default: nil leaves the draft refused until given), inputs AC-coupled
+  /// unless `inDc`. Nil (nothing added) once generic-9 is taken.
+  @discardableResult
+  mutating func addGeneric(device: String, outs: Int, ins: Int, outVolts: Double?, inVolts: Double?, inDc: Bool = false) -> String? {
+    guard let id = freeModuleId("generic") else { return nil }
+    var m = DraftModule(id: id, type: "generic", label: defaultLabel("generic"), device: device)
+    m.outs = nextFree(device: device, count: max(0, outs), inputs: false)
+    m.ins = nextFree(device: device, count: max(0, ins), inputs: true)
+    m.outVolts = outVolts
+    m.inVolts = inVolts
+    m.inDc = inDc
+    modules.append(m)
+    return id
+  }
+
+  /// The catalogue's channels when every one of them is free on the device, else the device's next free ones.
+  func defaultsOrFree(type: String, link: String, device: String, except: String?) -> ([Int], [Int]) {
+    let name = devices.first { $0.id == device }?.name ?? ""
+    let usedOuts = usedChannels(device: device, inputs: false, except: except)
+    let usedIns = usedChannels(device: device, inputs: true, except: except)
+    if let d = HardwareDraft.defaultChannels(type: type, link: link, deviceName: name),
+       usedOuts.isDisjoint(with: d.outs), usedIns.isDisjoint(with: d.ins) {
+      return (d.outs, d.ins)
+    }
+    return (nextFree(device: device, count: 8, inputs: false, except: except),
+            nextFree(device: device, count: 4, inputs: true, except: except))
+  }
+
+  /// An ES-8's link changes (USB / ADAT): its channels follow the catalogue's defaults for the new link.
+  mutating func setLink(_ id: String, _ link: String) {
+    guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es8", let device = modules[i].device else { return }
+    modules[i].link = link
+    (modules[i].outs, modules[i].ins) = defaultsOrFree(type: "es8", link: link, device: device, except: id)
+  }
+
+  /// Adds an ES-5 on `host` (pair 4, or channels 7/8 on an ES-9), or an ESX on an ES-5 header.
+  @discardableResult
+  mutating func addExpander(_ type: String, host: String, header: Int? = nil) -> String {
+    let id = freeModuleId(type) ?? type
+    var m = DraftModule(id: id, type: type, label: defaultLabel(type), host: host)
+    if type == "es5" {
+      if modules.first(where: { $0.id == host })?.type == "es9" { m.dataChannels = [7, 8] } else { m.pair = 4 }
+    } else {
+      m.header = header ?? freeHeader(es5: host) ?? 2
+      if type == "esx8cv" { m.range = "calibrated" }
+    }
+    modules.append(m)
+    return id
+  }
+
+  /// The first ES-5 header 2-6 no expander uses; nil when all are taken.
+  func freeHeader(es5: String) -> Int? {
+    let used = Set(modules.filter { $0.host == es5 && $0.header != nil }.compactMap(\.header))
+    return (2...6).first { !used.contains($0) }
+  }
+
+  /// Removes a module and everything hosted on it (an ES-8's ES-5 and that ES-5's expanders).
+  mutating func remove(_ id: String) {
+    var gone: Set<String> = [id]
+    var grew = true
+    while grew {
+      grew = false
+      for m in modules where !gone.contains(m.id) && m.host.map(gone.contains) == true { gone.insert(m.id); grew = true }
+    }
+    modules.removeAll { gone.contains($0.id) }
+  }
+
+  /// The ids `remove(id)` would take with it, `id` first.
+  func removal(_ id: String) -> [String] {
+    var copy = self
+    copy.remove(id)
+    let left = Set(copy.modules.map(\.id))
+    return [id] + modules.map(\.id).filter { !left.contains($0) && $0 != id }
+  }
+
+  /// The studio JSON (config.json v3's keys) for `setStudio` / `checkStudio`. An empty Live-device record ("Same as
+  /// <device>") is left out: the engine reads a missing liveDevice as module es8's device (studioError refuses an empty one).
+  func json() -> String {
+    struct Body: Encodable {
+      let devices: [DraftDevice]; let nextDeviceId: Int?; let liveDevice: DraftLiveDevice?; let modules: [DraftModule]
+    }
+    let live = liveDevice.uid.isEmpty && liveDevice.name.isEmpty ? nil : liveDevice
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    let body = Body(devices: devices, nextDeviceId: nextDeviceId > 0 ? nextDeviceId : nil, liveDevice: live, modules: modules)
+    let data = (try? enc.encode(body)) ?? Data("{}".utf8)
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  /// Decodes the snapshot's studio JSON (an unreadable one is an empty draft).
+  static func decode(_ text: String) -> HardwareDraft {
+    struct Body: Decodable {
+      let devices: [DraftDevice]?; let nextDeviceId: Int?; let liveDevice: DraftLiveDevice?; let modules: [DraftModule]?
+    }
+    guard let b = try? JSONDecoder().decode(Body.self, from: Data(text.utf8)) else { return HardwareDraft() }
+    return HardwareDraft(devices: b.devices ?? [], liveDevice: b.liveDevice ?? DraftLiveDevice(), modules: b.modules ?? [],
+                         nextDeviceId: b.nextDeviceId ?? 0)
+  }
+}
+
+/// A detected CoreAudio device (snapshot `devices`).
+struct DetectedDevice: Equatable {
+  var uid: String
+  var name: String
+  var outputs: Int
+  var inputs: Int
+}
+
+enum HardwareSuggestions {
+  /// "ES-8 (USB, 16 out / 12 in): add an ES-8 here" for an Expert Sleepers interface the studio does not use yet (an
+  /// NTX-8CV likewise, by name; any other device can take a generic interface from the Modules menu).
+  static func suggestions(detected: [DetectedDevice], draft: HardwareDraft) -> [(uid: String, type: String, text: String)] {
+    let used = Set(draft.devices.map(\.uid))
+    var out: [(uid: String, type: String, text: String)] = []
+    for d in detected where !used.contains(d.uid) {
+      let n = d.name.uppercased()
+      let type: String? = n.contains("ES-9") ? "es9" : n.contains("ES-8") ? "es8" : n.contains("NTX-8CV") ? "ntx8cv" : nil
+      guard let t = type, let label = HardwareDraft.displayNames[t] else { continue }
+      out.append((d.uid, t, "\(d.name) (USB, \(d.outputs) out / \(d.inputs) in): add an \(label) here"))
+    }
+    return out
+  }
+}
+
+// MARK: - Task 18 Step 3 (v9.12 and the page's edits; specified, written after Step 1b's blocks)
+
+extension HardwareDraft {
+  /// The engine's kMaxLabelChars (studio.cpp labelError): 1-24 UTF-8 code points.
+  static let maxLabelScalars = 24
+
+  /// The engine's label rule (studio.cpp labelError), for immediate feedback: 1-24 code points counted as unicode
+  /// scalars (not `String.count`: "👍🏽" is two), not only spaces, no C0 control character and no DEL. The plug-in's
+  /// checkStudio stays the authority (carry-forward 161eb3f).
+  static func labelError(_ label: String) -> String? {
+    let n = label.unicodeScalars.count
+    if n < 1 || n > maxLabelScalars || label.unicodeScalars.allSatisfy({ $0 == " " }) {
+      return "The label needs 1 to \(maxLabelScalars) characters"
+    }
+    if label.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+      return "The label cannot contain control characters"
+    }
+    return nil
+  }
+
+  /// Sets a module's label when `labelError` passes; false (the draft unchanged) otherwise.
+  @discardableResult
+  mutating func setLabel(_ id: String, _ label: String) -> Bool {
+    guard HardwareDraft.labelError(label) == nil, let i = modules.firstIndex(where: { $0.id == id }) else { return false }
+    modules[i].label = label
+    return true
+  }
+
+  /// "First channel": every jack of a base module's outputs (or inputs) shifts to first, first + 1, ...
+  mutating func setFirstChannel(_ id: String, inputs: Bool, first: Int) {
+    guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+    let n = (inputs ? modules[i].ins : modules[i].outs)?.count ?? 0
+    let chans = n == 0 ? [] : Array(max(1, first)..<(max(1, first) + n))
+    if inputs { modules[i].ins = chans } else { modules[i].outs = chans }
+  }
+
+  /// One jack's channel (1-based jack; channel 0 = not mapped).
+  mutating func setChannel(_ id: String, inputs: Bool, jack: Int, channel: Int) {
+    guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+    var chans = (inputs ? modules[i].ins : modules[i].outs) ?? []
+    guard jack >= 1, jack <= chans.count else { return }
+    chans[jack - 1] = max(0, channel)
+    if inputs { modules[i].ins = chans } else { modules[i].outs = chans }
+  }
+
+  mutating func setPair(_ id: String, _ pair: Int) {
+    if let i = modules.firstIndex(where: { $0.id == id }) { modules[i].pair = pair }
+  }
+
+  mutating func setHeader(_ id: String, _ header: Int) {
+    if let i = modules.firstIndex(where: { $0.id == id }) { modules[i].header = header }
+  }
+
+  mutating func setRange(_ id: String, _ range: String) {
+    if let i = modules.firstIndex(where: { $0.id == id }) { modules[i].range = range }
+  }
+
+  mutating func setEs7(_ id: String, _ on: Bool) {
+    if let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es6" {
+      modules[i].es7 = on ? true : nil
+      let n = on ? 8 : 6
+      var ins = modules[i].ins ?? []
+      if ins.count < n, let device = modules[i].device {
+        ins += nextFree(device: device, count: n - ins.count, inputs: true, except: nil)
+      }
+      modules[i].ins = Array(ins.prefix(n))
+    }
+  }
+
+  /// A generic interface's counts (outputs 0-32, inputs 0-24), each from its first channel (nil: the device's next free
+  /// ones), its volts (nil: not given; the check says so) and its DC flag (design §4.5).
+  mutating func setGeneric(_ id: String, outs: Int, ins: Int, outFirst: Int?, inFirst: Int?, outVolts: Double?, inVolts: Double?,
+                           inDc: Bool) {
+    guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "generic", let device = modules[i].device else { return }
+    let o = min(max(outs, 0), 32), n = min(max(ins, 0), 24)
+    modules[i].outs = outFirst.map { o == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + o)) }
+      ?? nextFree(device: device, count: o, inputs: false, except: id)
+    modules[i].ins = inFirst.map { n == 0 ? [] : Array(max(1, $0)..<(max(1, $0) + n)) }
+      ?? nextFree(device: device, count: n, inputs: true, except: id)
+    modules[i].outVolts = outVolts
+    modules[i].inVolts = inVolts
+    modules[i].inDc = inDc
+  }
+
+  /// The base types the Add menu offers on `device` (design §11.1: the types that fit): every Expert Sleepers base type
+  /// and the NTX-8CV; an ES-6 only where an ES-8 or ES-3 gives it its clock. The generic interface is the menu's own
+  /// "Other interface (DC-coupled)…" entry.
+  func baseChoices(device: String) -> [String] {
+    let clocked = modules.contains { $0.device == device && ($0.type == "es8" || $0.type == "es3") }
+    return ["es8", "es3", "es9", "es6", "ntx8cv"].filter { $0 != "es6" || clocked }
+  }
+
+  /// What can sit on `host`: an ES-5 on an ES-8, ES-3 or ES-9 without one; an ESX on an ES-5 with a free header.
+  func expanderChoices(host: String) -> [String] {
+    guard let h = modules.first(where: { $0.id == host }) else { return [] }
+    switch h.type {
+    case "es8", "es3", "es9": return modules.contains { $0.host == host && $0.type == "es5" } ? [] : ["es5"]
+    case "es5": return freeHeader(es5: host) == nil ? [] : ["esx8gt", "esx8cv"]
+    default: return []
+    }
+  }
+
+  /// "outs 1–8 · ins 1–4", "on pair 7/8" (an ES-5 on an ES-8 or ES-3), "on channels 7/8" (on an ES-9), "header 2".
+  static func summary(_ m: DraftModule, in d: HardwareDraft) -> String {
+    if m.host != nil {
+      if let header = m.header { return "header \(header)" }
+      if let data = m.dataChannels, data.count == 2 { return "on channels \(data[0])/\(data[1])" }
+      if let pair = m.pair { return "on pair \(2 * pair - 1)/\(2 * pair)" }
+      return ""
+    }
+    var parts: [String] = []
+    if let o = m.outs, !o.isEmpty { parts.append("outs \(runs(o))") }
+    if let i = m.ins, !i.isEmpty { parts.append("ins \(runs(i))") }
+    return parts.isEmpty ? "no jacks" : parts.joined(separator: " · ")
+  }
+
+  /// Channels as ascending runs: [1...8] "1–8", [3, 0, 5...10] "3, 0, 5–10".
+  static func runs(_ c: [Int]) -> String {
+    var out: [String] = []
+    var i = 0
+    while i < c.count {
+      var j = i
+      while j + 1 < c.count, c[i] > 0, c[j + 1] == c[j] + 1 { j += 1 }
+      out.append(j > i ? "\(c[i])–\(c[j])" : "\(c[i])")
+      i = j + 1
+    }
+    return out.joined(separator: ", ")
+  }
+
+  /// The engine's name rule (design §4.1) over the detected devices: by UID; a record without one by its name, exact
+  /// (ignoring case) first, else contained, and only when exactly one device matches.
+  static func resolve(_ d: DraftDevice, in detected: [DetectedDevice]) -> DetectedDevice? {
+    if !d.uid.isEmpty { return detected.first { $0.uid == d.uid } }
+    let want = d.name.lowercased()
+    let exact = detected.filter { $0.name.lowercased() == want }
+    let hits = exact.isEmpty ? detected.filter { $0.name.lowercased().contains(want) } : exact
+    return hits.count == 1 ? hits[0] : nil
+  }
+
+  /// Names an ES-8 itself (F7's rule: case-insensitive "ES-8").
+  static func namesEs8(_ name: String) -> Bool { name.uppercased().contains("ES-8") }
+
+  /// An Expert Sleepers USB interface (or an NTX-8CV) by name: never a device an ES-8 sits behind over ADAT.
+  static func isExpertSleepersUsb(_ name: String) -> Bool {
+    let n = name.uppercased()
+    return n.contains("ES-8") || n.contains("ES-9") || n.contains("NTX-8CV")
+  }
+
+  /// The USB choice's device (v9.12): the detected device whose name names an ES-8, a plain one (16 out, 12 in) first;
+  /// none detected: a record {uid: "", name: "ES-8"} the name rule finds once it is connected.
+  static func usbTarget(detected: [DetectedDevice]) -> (uid: String, name: String) {
+    let named = detected.filter { namesEs8($0.name) }
+    if let d = named.first(where: { $0.outputs == 16 && $0.inputs == 12 }) ?? named.first { return (d.uid, d.name) }
+    return ("", "ES-8")
+  }
+
+  /// The ES-8's Link choices: "USB (its own device)", then "ADAT behind <device>" for each detected device that is not an
+  /// Expert Sleepers USB interface.
+  static func linkChoices(detected: [DetectedDevice]) -> [(link: String, uid: String, name: String, title: String)] {
+    let usb = usbTarget(detected: detected)
+    var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB (its own device)")]
+    for d in detected where !isExpertSleepersUsb(d.name) {
+      out.append(("adat", d.uid, d.name, "ADAT behind \(d.name)"))
+    }
+    return out
+  }
+
+  /// v9.12: the ES-8's link in one step. With one device per studio (M7) the link decides the studio's device: the ES-8's
+  /// device is replaced by the chosen one (replaceDevice: Live's device stays where it was, an implied empty record is
+  /// written out first), then setLink applies the catalogue's channels for the new link on it (USB outs 1-8 / ins 1-4;
+  /// ADAT on a Clarett outs 11-18 / ins 13-16; elsewhere the first free). The ES-5 and the expanders follow their host;
+  /// other modules on that device keep their channels (checkStudio reports a clash).
+  mutating func moveEs8(link: String, uid: String, name: String, id: String = "es8") {
+    guard let m = modules.first(where: { $0.id == id && $0.type == "es8" }), let device = m.device else { return }
+    replaceDevice(device, uid: uid, name: name)
+    setLink(id, link)
+  }
+
+  /// v9.12 (Step 2b): the ES-8 module on USB with the Clarett's ADAT channels (outs 11-18, ins 13-16, in order) whose
+  /// device the detected devices resolve to a plain ES-8 (16 outputs, 12 inputs); nil otherwise (an aggregate's counts,
+  /// an absent device, any other map).
+  func usbChannelsRepair(detected: [DetectedDevice]) -> String? {
+    for m in modules where m.type == "es8" && m.link == "usb" && m.outs == Array(11...18) && m.ins == Array(13...16) {
+      guard let dev = devices.first(where: { $0.id == m.device }), let found = HardwareDraft.resolve(dev, in: detected) else { continue }
+      if found.outputs == 16 && found.inputs == 12 { return m.id }
+    }
+    return nil
+  }
+
+  /// The repair's one button: exactly outs 1-8 and ins 1-4 (not setLink, whose defaultsOrFree falls back to the next free
+  /// channels when another module holds them); the devices and Live's device unchanged.
+  mutating func applyUsbChannelsRepair(_ id: String) {
+    guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
+    modules[i].outs = Array(1...8)
+    modules[i].ins = Array(1...4)
+  }
+
+  /// The instances that hold a port this draft no longer has ("Bass (pitch 1)", each once, in port order): a port of a
+  /// module the draft dropped, or one past a generic interface's outputs. The plug-in's setStudio asks for the same
+  /// confirmation (studio_commands.h lossText).
+  func losses(ports: [StudioPort]) -> [String] {
+    var out: [String] = []
+    for p in ports {
+      guard let owner = p.owner else { continue }
+      let module = modules.first { $0.id == p.module }
+      var gone = module == nil
+      if let m = module, m.type == "generic", let r = p.name.range(of: ".out"), let n = Int(p.name[r.upperBound...]) {
+        gone = n > (m.outs?.count ?? 0)
+      }
+      let who = "\(owner.label) (\(owner.signal))"
+      if gone && !out.contains(who) { out.append(who) }
+    }
+    return out
+  }
+
+  static func lossLine(_ holders: [String]) -> String {
+    holders.joined(separator: ", ") + (holders.count == 1 ? " loses its port" : " lose their ports")
+  }
+}
+
+extension HardwareDraft {
+  /// The page's line under a module of a type the project has not run on a rig (design §4.3).
+  static let unverifiedLine = "not yet tested on hardware"
+  /// Design §4.5: the cabling warning under a generic interface (Expert Sleepers' compatibility notes).
+  static let cablingWarning = "Use TRS-to-TS cables with the ring unconnected: a mono lead shorts a balanced output's ring"
+  /// The F14 sentence under a module's Remove (design §4.2).
+  static let removalNote = "Ports of this module are named after its type (es8.out1); sets that refer to them will show them unresolved, also if you add another module in its place."
+
+  /// The coupling note under a module (design §4.3, Decision 56); nil for none.
+  static func note(_ m: DraftModule) -> String? {
+    switch m.type {
+    case "es9": return "Turn its DC-block filters off (per input pair, in its Configurator) to read CV; the factory setting is not documented"
+    case "es6": return "An ES-6 mk3 ships with a DC-blocking jumper fitted on each input pair: remove them to read CV"
+    case "esx8cv": return m.range == "wide" ? "About ±9.1–9.5 V: measure and trim" : nil
+    case "ntx8cv": return "Tick “Enable audio channel” for each output RackBridge uses (NTX configuration tool); its CoreAudio name and channel order are not confirmed yet"
+    case "generic": return cablingWarning
+    default: return nil
+    }
+  }
+
+  /// The modules on `device` as the page's tree: each base module, then what it hosts (an ES-5, then its expanders),
+  /// with their depth.
+  func tree(device: String) -> [(module: DraftModule, depth: Int)] {
+    var out: [(module: DraftModule, depth: Int)] = []
+    func add(_ m: DraftModule, _ depth: Int) {
+      out.append((m, depth))
+      for c in modules where c.host == m.id { add(c, depth + 1) }
+    }
+    for m in modules where m.host == nil && m.device == device { add(m, 0) }
+    return out
+  }
+}

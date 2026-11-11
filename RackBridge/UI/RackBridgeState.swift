@@ -24,6 +24,12 @@ final class RackBridgeState: ObservableObject {
   @Published private(set) var disclosure = ModulatorDisclosure()
   /// M6 (design §8.3): counts the route rows' "show the source" clicks; the pages scroll to the opened row on a change.
   @Published private(set) var revealSerial = 0
+  /// M7 Task 18 (design §11.1): the Hardware page's draft, its checks and its Apply (UI/Core `HardwarePage`); kept across
+  /// snapshots and page switches for this editor's session.
+  @Published private(set) var hardware = HardwarePage()
+  /// The pending checkStudio's debounce (150 ms after the last edit, Decision 40).
+  private var hardwareCheck: Task<Void, Never>?
+  static let hardwareCheckDelay: TimeInterval = 0.15
 
   /// Fix E (review 17-18 #2): called when the editor sends an edit its history records (and when a knob's drag begins):
   /// the view controller makes the plug-in window key there, so ⌘Z goes to the editor's monitor, not to Live.
@@ -107,6 +113,13 @@ final class RackBridgeState: ObservableObject {
       var d = calibrationDrafts
       d.follow(panel, label: snapshot?.instance.label ?? "", date: now())
       if d != calibrationDrafts { calibrationDrafts = d }   // published only on a change
+    }
+    // M7 Task 18: the Hardware page's draft follows the snapshot until edited; a recovery draft that opened is checked.
+    if let s = snapshot {
+      var h = hardware
+      let due = h.follow(s, busy: core.busy != nil)
+      if h != hardware { hardware = h }
+      if due { scheduleHardwareCheck() }
     }
     // Another editor's trim reading: published at this push even when the snapshot is identical (a stopped bridge).
     if trimView.changed(trimReadingsMemory, ports: snapshot.map(OutputTrimTarget.ports) ?? []) { objectWillChange.send() }
@@ -294,6 +307,56 @@ final class RackBridgeState: ObservableObject {
     update { $0.startInputTrim(inputPort: inputPort, referencePort: referencePort, now: now()) }
   }
   func cancelInputTrim() { update { $0.cancelInputTrim(now: now()) } }
+
+  // MARK: - M7 Task 18: the Hardware page
+
+  /// One edit of the draft, then its check after the debounce.
+  func editHardware(_ f: (inout HardwareDraft) -> Void) {
+    hardware.edit(f)
+    scheduleHardwareCheck()
+  }
+  func setDeviceTrim(_ device: String, ms: Double) {
+    hardware.edit(trim: device, ms: ms)
+    scheduleHardwareCheck()
+  }
+  func setDeviceBuffer(_ device: String, frames: Int?) {
+    hardware.edit(buffer: device, frames: frames)
+    scheduleHardwareCheck()
+  }
+  /// The page's view state (open fields, the removal awaiting its confirmation, the generic form).
+  func setHardwareView(_ f: (inout HardwarePage) -> Void) {
+    var h = hardware
+    f(&h)
+    if h != hardware { hardware = h }
+  }
+  func commitGenericForm() {
+    if hardware.commitGeneric() { scheduleHardwareCheck() }
+  }
+  func revertHardware() {
+    guard let s = snapshot else { return }
+    hardwareCheck?.cancel()
+    hardware.revert(s)
+  }
+  /// Apply: only a changed draft the plug-in's latest check accepted (the button is disabled otherwise).
+  func applyHardware() {
+    guard let s = snapshot, hardware.canApply(s), editable else { return }
+    let command = hardware.applyCommand(s)
+    hardware.applied()
+    send(command)
+  }
+  /// "Start from a fresh migrated studio": the recovery draft opens when the snapshot carries it.
+  func recoverStudio() { send(hardware.askRecovery()) }
+
+  private func scheduleHardwareCheck() {
+    hardwareCheck?.cancel()
+    hardwareCheck = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(RackBridgeState.hardwareCheckDelay))
+      guard let self, !Task.isCancelled else { return }
+      // A restart in flight refuses plain commands too (EditorCore.send): the check waits for its end.
+      if self.core.busy != nil { self.scheduleHardwareCheck(); return }
+      self.send(self.hardware.nextCheck())
+    }
+  }
   func closeInputTrim() { update { $0.closeInputTrim(now: now()) } }
 
   /// Runs one event on a copy of the core, stores it (only when it changed), then carries out the effects in

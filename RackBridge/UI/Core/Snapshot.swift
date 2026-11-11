@@ -71,10 +71,6 @@ struct Snapshot: Codable, Equatable {
     case inputs, mod, trim
   }
 
-  /// Schema 7: the studio has an ES-5 module (its gates are in `studio.ports`): the Device page's ES-5 switch until the
-  /// Hardware page (Task 18) replaces it.
-  var hasEs5: Bool { studio.ports.contains { $0.module == "es5" || $0.module.hasPrefix("es5-") } }
-
   /// Decodes one `kMsgTagSnapshot` payload.
   static func decode(_ data: Data) throws -> Snapshot {
     do {

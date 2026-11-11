@@ -8,10 +8,18 @@ enum EditorCommand: Equatable {
   case setLabel(String)
   /// The signal id (`Signal`); nil frees the signal.
   case setPort(String, String?)
-  case setDevice(String)
   case setTrimMs(Double)
-  case setEs5(Bool)
   case restart
+  /// M7 Task 18 (Decision 40): the Hardware page's draft (`HardwareDraft.json()`, embedded as an object) checked by the
+  /// plug-in against the engine's rules and the devices present; the answer comes back as `studio.check` for `serial`.
+  case checkStudio(serial: Int, studio: String)
+  /// M7 Task 18: Apply. Restarts the audio. A nil map keeps the config's (the plug-in drops the entries of devices and
+  /// ports the new studio no longer has); `outputTrims` only from a recovery draft (`HardwarePage.recoveredTrims`);
+  /// `confirm` once the page listed the instances that lose ports.
+  case setStudio(studio: String, deviceTrimMs: [String: Double]?, deviceBufferFrames: [String: Int]?,
+                 outputTrims: [String: OutputTrim]?, confirm: Bool)
+  /// M7 Task 18 (v8, F4): asks for the refused studio's recovery draft (`studio.recovery`); nothing is applied.
+  case draftFromMigrated
   case setRole(String)
   /// Every key optional: only what changes is sent (`EditorCore.setVoice` works that out).
   case setVoice(mode: String?, legato: Bool?, voices: Int?, velocityRange: String?, modSource: String?)
@@ -78,10 +86,11 @@ enum EditorCommand: Equatable {
     switch self {
     case .setLabel: return "setLabel"
     case .setPort: return "setPort"
-    case .setDevice: return "setDevice"
     case .setTrimMs: return "setTrimMs"
-    case .setEs5: return "setEs5"
     case .restart: return "restart"
+    case .checkStudio: return "checkStudio"
+    case .setStudio: return "setStudio"
+    case .draftFromMigrated: return "draftFromMigrated"
     case .setRole: return "setRole"
     case .setVoice: return "setVoice"
     case .setTable: return "setTable"
@@ -119,9 +128,9 @@ enum EditorCommand: Equatable {
     switch self {
     // setInputs: off restarts a device that reads the inputs; on only saves the config (Bridge::setInputsAllowed).
     // requestInputs restarts only for a failed start (EditorCore.requestInputs raises the busy state for that case).
-    case .setDevice, .setTrimMs, .setEs5, .restart, .setOutputTrim: return true
+    case .setTrimMs, .restart, .setOutputTrim, .setStudio: return true
     case .setInputs(let on): return !on
-    case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
+    case .checkStudio, .draftFromMigrated, .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
          .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
          .removeRoute, .setMixerOutput, .requestInputs, .startInputTrim, .cancelInputTrim, .closeInputTrim,
@@ -132,15 +141,14 @@ enum EditorCommand: Equatable {
   /// What the busy state says while the command runs.
   var busyText: String {
     switch self {
-    case .setDevice: return "Switching the audio device…"
     case .setTrimMs: return "Applying the trim…"
-    case .setEs5(let on): return on ? "Enabling the ES-5…" : "Disabling the ES-5…"
     case .restart: return "Restarting audio…"
+    case .setStudio: return "Applying the studio…"
     case .setOutputTrim: return "Applying the output trim…"
     case .setInputs(let on): return on ? "Switching the inputs on…" : "Switching the inputs off…"
     case .requestInputs: return "Restarting audio…"   // busy only for a failed start's Retry
-    case .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel, .importCalibration,
-         .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
+    case .checkStudio, .draftFromMigrated, .setLabel, .setPort, .setRole, .setVoice, .setTable, .setCvSlot, .testLevel,
+         .importCalibration, .deleteCalibration, .rescanCalibrations, .openCalibration, .setListenInput, .startCalibration,
          .cancelCalibration, .saveCalibration, .closeCalibration, .selectCalibration, .addRoute, .editRoute,
          .removeRoute, .setMixerOutput, .startInputTrim, .cancelInputTrim, .closeInputTrim, .setModulator,
          .triggerEnvelope, .restoreModulation: return ""
@@ -155,10 +163,21 @@ enum EditorCommand: Equatable {
     case .setPort(let s, let p):
       o["signal"] = s
       o["port"] = p.map { $0 as Any } ?? NSNull()
-    case .setDevice(let n): o["name"] = n
     case .setTrimMs(let v): o["value"] = TrimMs.clamped(v)   // finite: JSONSerialization raises on NaN
-    case .setEs5(let on): o["enabled"] = on
-    case .restart: break
+    case .restart, .draftFromMigrated: break
+    case .checkStudio(let serial, let studio):
+      o["serial"] = serial
+      o["studio"] = EditorCommand.embedded(studio)
+    case .setStudio(let studio, let trims, let frames, let outputTrims, let confirm):
+      o["studio"] = EditorCommand.embedded(studio)
+      if let trims { o["deviceTrimMs"] = trims.filter { $0.value.isFinite } }
+      if let frames { o["deviceBufferFrames"] = frames }
+      if let outputTrims {
+        o["outputTrims"] = outputTrims.reduce(into: [String: Any]()) { r, e in
+          r[e.key] = ["scale": e.value.scale.isFinite ? e.value.scale : 1, "offset": e.value.offset.isFinite ? e.value.offset : 0]
+        }
+      }
+      o["confirm"] = confirm
     case .setRole(let r): o["role"] = r
     case .setVoice(let mode, let legato, let voices, let range, let source):
       if let mode { o["mode"] = mode }
@@ -225,6 +244,11 @@ enum EditorCommand: Equatable {
       o["routes"] = m.routeObjects
     }
     return o
+  }
+
+  /// A studio's JSON text as an object in the payload (an unreadable text is an empty object, which the plug-in refuses).
+  static func embedded(_ text: String) -> Any {
+    (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [String: Any]()
   }
 
   /// UTF-8 JSON with sorted keys.

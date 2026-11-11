@@ -10,14 +10,12 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.setLabel("")), #"{"cmd":"setLabel","label":"","schema":1}"#)
     XCTAssertEqual(text(.setPort("run", "es5.gate2")), #"{"cmd":"setPort","port":"es5.gate2","schema":1,"signal":"run"}"#)
     XCTAssertEqual(text(.setPort("reset", nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"reset"}"#)
-    XCTAssertEqual(text(.setDevice("Clarett 8Pre")), #"{"cmd":"setDevice","name":"Clarett 8Pre","schema":1}"#)
     // JSONSerialization prints 17 significant digits; the plug-in parses the same double back.
     let trim = try JSONSerialization.jsonObject(with: EditorCommand.setTrimMs(-0.3).payload) as? [String: Any]
     XCTAssertEqual(trim?["cmd"] as? String, "setTrimMs")
     XCTAssertEqual(trim?["value"] as? Double, -0.3)
     XCTAssertEqual(trim?.count, 3)
     XCTAssertEqual(text(.setTrimMs(.nan)), #"{"cmd":"setTrimMs","schema":1,"value":0}"#)
-    XCTAssertEqual(text(.setEs5(false)), #"{"cmd":"setEs5","enabled":false,"schema":1}"#)
     XCTAssertEqual(text(.restart), #"{"cmd":"restart","schema":1}"#)
     XCTAssertEqual(text(.setPort("cv3", nil)), #"{"cmd":"setPort","port":null,"schema":1,"signal":"cv3"}"#)
     XCTAssertEqual(text(.setRole("voice")), #"{"cmd":"setRole","role":"voice","schema":1}"#)
@@ -142,9 +140,10 @@ final class CommandTests: XCTestCase {
   }
 
   func testWhichCommandsRestartAudio() {
-    XCTAssertTrue(EditorCommand.setDevice("x").restartsAudio)
     XCTAssertTrue(EditorCommand.setTrimMs(0).restartsAudio)
-    XCTAssertTrue(EditorCommand.setEs5(true).restartsAudio)
+    XCTAssertTrue(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).restartsAudio)
+    XCTAssertFalse(EditorCommand.checkStudio(serial: 1, studio: "{}").restartsAudio)
+    XCTAssertFalse(EditorCommand.draftFromMigrated.restartsAudio)
     XCTAssertTrue(EditorCommand.restart.restartsAudio)
     XCTAssertFalse(EditorCommand.setLabel("x").restartsAudio)
     XCTAssertFalse(EditorCommand.setPort("clock", nil).restartsAudio)
@@ -242,28 +241,47 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(s.value(fromNormalized: .nan), 0)
   }
 
-  func testDeviceChoiceMatchesLikeTheBridge() {
-    let devices = ["MacBook Pro Speakers", "Clarett 8Pre"]
-    let (opts, sel) = DeviceChoice.options(devices: devices, configured: "clarett")
-    XCTAssertEqual(sel, "Clarett 8Pre")
-    XCTAssertEqual(opts.map(\.name), devices)
-    let (missing, msel) = DeviceChoice.options(devices: devices, configured: "ES-8")
-    XCTAssertEqual(msel, "ES-8")
-    XCTAssertEqual(missing.first, DeviceChoice.Option(name: "ES-8", title: "ES-8 (not found)", found: false))
-    XCTAssertEqual(missing.count, 3)
-    let (none, nsel) = DeviceChoice.options(devices: [], configured: "Clarett")
-    XCTAssertEqual(none.map(\.title), ["Clarett (not found)"])
-    XCTAssertEqual(nsel, "Clarett")
+  /// M7 Task 18: the device picker (DeviceChoice) went with setDevice; the Hardware page finds a UID-less device record by
+  /// the engine's name rule (HardwareDraft.resolve): a whole-name match (ignoring case) wins over a substring match, and
+  /// only exactly one match resolves.
+  func testTheNameRuleLikeTheBridge() {
+    let devices = ["X USB", "X", "Y"].map { DetectedDevice(uid: $0, name: $0, outputs: 2, inputs: 2) }
+    func find(_ name: String) -> String? { HardwareDraft.resolve(DraftDevice(id: "dev1", uid: "", name: name), in: devices)?.name }
+    XCTAssertEqual(find("X"), "X")
+    XCTAssertEqual(find("x"), "X")
+    XCTAssertEqual(find("X USB"), "X USB")
+    XCTAssertEqual(find("usb"), "X USB")
+    XCTAssertNil(find("Z"))
+    XCTAssertNil(HardwareDraft.resolve(DraftDevice(id: "dev1", uid: "", name: "x u"), in: devices + [DetectedDevice(uid: "2", name: "X USB 2", outputs: 2, inputs: 2)]))
+    XCTAssertEqual(HardwareDraft.resolve(DraftDevice(id: "dev1", uid: "Y", name: "anything"), in: devices)?.name, "Y", "by UID")
   }
 
-  /// Like `findDevice`: a whole-name match wins over an earlier substring match.
-  func testDeviceChoicePrefersAnExactName() {
-    let devices = ["X USB", "X", "Y"]
-    XCTAssertEqual(DeviceChoice.match("X", in: devices), "X")
-    XCTAssertEqual(DeviceChoice.match("x", in: devices), "X")
-    XCTAssertEqual(DeviceChoice.match("X USB", in: devices), "X USB")
-    XCTAssertEqual(DeviceChoice.match("usb", in: devices), "X USB")
-    XCTAssertEqual(DeviceChoice.options(devices: devices, configured: "X").selected, "X")
-    XCTAssertNil(DeviceChoice.match("Z", in: devices))
+  // M7 Task 18: the Hardware page's three commands (studio_commands.h reads them).
+  func testHardwarePageCommands() throws {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8")]
+    d.addBase("es8", device: "dev1")
+    XCTAssertEqual(text(.checkStudio(serial: 4, studio: d.json())),
+                   #"{"cmd":"checkStudio","schema":1,"serial":4,"studio":{"devices":[{"id":"dev1","name":"ES-8","uid":"es8-uid"}],"modules":[{"device":"dev1","id":"es8","ins":[1,2,3,4],"label":"ES-8","link":"usb","outs":[1,2,3,4,5,6,7,8],"type":"es8"}]}}"#)
+    XCTAssertEqual(text(.draftFromMigrated), #"{"cmd":"draftFromMigrated","schema":1}"#)
+    // The empty Live-device record ("Same as ES-8") is left out of the studio; no trim map unless the page sends one.
+    let plain = try JSONSerialization.jsonObject(with: EditorCommand.setStudio(studio: d.json(), deviceTrimMs: nil, deviceBufferFrames: nil,
+                                                                                outputTrims: nil, confirm: false).payload) as? [String: Any]
+    XCTAssertEqual(plain?["cmd"] as? String, "setStudio")
+    let studio = plain?["studio"] as? [String: Any]
+    XCTAssertNotNil(studio?["modules"])
+    XCTAssertNil(studio?["liveDevice"])
+    XCTAssertFalse(text(.setStudio(studio: d.json(), deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false)).contains("liveDevice"))
+    XCTAssertNil(plain?["deviceTrimMs"])
+    XCTAssertNil(plain?["outputTrims"])
+    XCTAssertEqual(plain?["confirm"] as? Bool, false)
+    // A recovery draft's Apply carries the backup's trims; a trim edit carries deviceTrimMs; a buffer, deviceBufferFrames.
+    XCTAssertTrue(text(.setStudio(studio: d.json(), deviceTrimMs: nil, deviceBufferFrames: nil,
+                                  outputTrims: ["es8.out1": OutputTrim(scale: 1.02, offset: 0)], confirm: false))
+      .contains(#""outputTrims":{"es8.out1":{"offset":0,"scale":1.02}}"#))
+    XCTAssertTrue(text(.setStudio(studio: d.json(), deviceTrimMs: ["dev1": -0.5], deviceBufferFrames: ["dev1": 128], outputTrims: nil, confirm: true))
+      .contains(#""confirm":true,"deviceBufferFrames":{"dev1":128},"deviceTrimMs":{"dev1":-0.5}"#))
+    XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
+                   "Applying the studio…")
   }
 }

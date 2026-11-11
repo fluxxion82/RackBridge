@@ -40,7 +40,9 @@ struct HeaderView: View {
           }
         }
         VStack(alignment: .leading, spacing: 6) {
-          pagePicker(role: role)
+          // M7 Task 18: five pages; on their own row (no pill line fits beside them) the small segments, so the editor's
+          // 420 pt holds them.
+          pagePicker(role: role).controlSize(.small)
           StatusPill()
         }
       }

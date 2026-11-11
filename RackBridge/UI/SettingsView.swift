@@ -1,28 +1,16 @@
 import SwiftUI
 
-/// The process-wide bridge: audio device, ES-5, trim, Restart audio, the ES-8 inputs (M4), and the statistics. Every change here stops
-/// and restarts the audio device on the plug-in's main thread (about half a second; the editor shows it busy).
+/// The process-wide bridge: trim, Restart audio, the inputs (M4), and the statistics. Every change here stops and restarts
+/// the audio device on the plug-in's main thread (about half a second; the editor shows it busy). M7 Task 18: the device
+/// picker and the ES-5 switch moved to the Hardware page (the studio's devices and modules).
 struct SettingsView: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    // Schema 7: the picker and the ES-5 switch stay until the Hardware page (Task 18): the detected devices' names, the
-    // studio's first device, and whether the studio has an ES-5 module.
-    let choice = DeviceChoice.options(devices: s.devices.map(\.name), configured: s.studio.devices.first?.name ?? "")
     let timing = StatusText.timing(s.bridge, s.timeline)
     Form {
       Section {
-        Picker("Device", selection: Binding(get: { choice.selected },
-                                            set: { if $0 != choice.selected { state.send(.setDevice($0)) } })) {
-          ForEach(Array(choice.options.enumerated()), id: \.offset) { _, o in
-            Text(o.title).tag(o.name)
-          }
-        }
-        .disabled(s.devices.isEmpty)
-        Toggle("ES-5 on ES-8 out 7", isOn: Binding(get: { s.hasEs5 },
-                                                   set: { state.send(.setEs5($0)) }))
-          .help("Encodes the ES-5's eight gates in the signal on ES-8 out 7. Off: out 7 is a plain CV/gate output, and an ES-5 still cabled to it reacts to whatever is sent there (unplug it, or expect its LEDs to follow the signal).")
         LabeledContent("Trim") {
           HStack(spacing: 8) {
             Text(StatusText.trim(state.trimShown))
@@ -41,9 +29,9 @@ struct SettingsView: View {
           Button("Restart audio") { state.send(.restart) }
         }
       } header: {
-        Text("Audio device")
+        Text("Audio")
       } footer: {
-        Text("Shared by every RackBridge instance in this process. Live must use the same device.").sectionFooter()
+        Text("Shared by every RackBridge instance in this process. The devices, the modules and Live's device are on the Hardware page.").sectionFooter()
       }
 
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs

@@ -92,26 +92,74 @@ enum StatusText {
   }
 
   /// The Device page's timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
-  /// them): `aligned` under the bridge's status, `timeline` under the counters. Nil when the engine runs on Live's device.
+  /// them): `aligned` under the bridge's status, `timeline` and `counters` under the counters. Nil when the engine runs on
+  /// Live's device.
   struct Timing: Equatable {
-    /// "Devices aligned 1.3 ms after Live's audio" (`bridge.commonDelayMs`, one decimal).
+    /// "Devices aligned 1.3 ms after Live's audio · Δ 1.2 ms · up to 16 Live blocks held · ES-8 buffer 64 frames"
+    /// (`bridge.commonDelayMs`, `deltaMs`, `liveBlocksHeld`, the engine's device and buffer; one decimal).
     let aligned: String
     /// "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle", then " · held: dropout" while the timeline
     /// is held and (v9.12) " · cut 1×, fenced 2×" while either count is above 0.
     let timeline: String
+    /// T16-1: what a user reports about an interface's timing, one line: the losses by reason with the last one, the
+    /// losses a break of Live's device corroborated, and the filters' outliers when the snapshot has them:
+    /// "Losses: dropout 1 (last dropout) · Live breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4".
+    let counters: String
   }
+
+  /// FrameLock's loss reasons in the order the plug-in names them (frameLockUnlockName).
+  private static func lossReasons(_ l: TimelineStatus.LossesBy) -> [(String, Int)] {
+    [("no record", l.noRecord), ("new timeline", l.newTimeline), ("rewind", l.rewind), ("stale", l.stale),
+     ("dropout", l.dropout), ("mismatch", l.mismatch)]
+  }
+
+  private static func ms(_ v: Double) -> String { String(format: "%.1f", v.isFinite ? v : 0) }
 
   static func timing(_ b: BridgeStatus, _ t: TimelineStatus) -> Timing? {
     guard b.foreign else { return nil }
-    let ms = String(format: "%.1f", b.commonDelayMs.isFinite ? b.commonDelayMs : 0)
+    let buffer = b.device.isEmpty ? "buffer \(b.bufferFrames) frames" : "\(b.device) buffer \(b.bufferFrames) frames"
+    let aligned = "Devices aligned \(ms(b.commonDelayMs)) ms after Live's audio · Δ \(ms(b.deltaMs)) ms · up to \(count(b.liveBlocksHeld)) Live blocks held · \(buffer)"
     var line = "Live timeline: locked \(count(t.locks))×, lost \(count(t.losses))×, at most \(count(t.maxBlocksPerCycle)) blocks per Live cycle"
     if t.held {
-      // v9.1: "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error, that.
-      let why = t.reason == "no record" ? (b.liveError.isEmpty ? "waiting for Live's timeline" : b.liveError) : t.reason
+      // v9.1: "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error (T16-1:
+      // a line of its own, `deviceLines`), the timing stopped.
+      let why = t.reason == "no record" ? (b.liveError.isEmpty ? "waiting for Live's timeline" : "Live's timing stopped") : t.reason
       line += " · held: \(why)"
     }
     if b.cuts > 0 || b.cutFenced > 0 { line += " · cut \(count(b.cuts))×, fenced \(count(b.cutFenced))×" }
-    return Timing(aligned: "Devices aligned \(ms) ms after Live's audio", timeline: line)
+    let by = lossReasons(t.lossesBy).filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }   // stable: ties keep the plug-in's order
+    var counters = by.isEmpty && t.losses == 0 ? "No losses"
+      : "Losses: " + (by.isEmpty ? count(t.losses) : by.map { "\($0.0) \(count($0.1))" }.joined(separator: ", "))
+        + (t.lastLoss == "none" || t.lastLoss.isEmpty ? "" : " (last \(t.lastLoss))")
+    counters += " · Live breaks \(count(t.liveBreaks))"
+    if let f = t.filter {
+      counters += " · outliers: Live \(count(f.liveOutliers)) (\(count(f.liveLargeOutliers)) over 1 ms), \(b.device.isEmpty ? "device" : b.device) \(count(f.deviceOutliers))"
+    }
+    return Timing(aligned: aligned, timeline: line, counters: counters)
+  }
+
+  /// T16-1: the Device page's "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
+  /// tap ("Clarett 8Pre · 48 kHz · 256 frames"; "rate unknown" while the tap does not run). Otherwise Live plays on the
+  /// engine's device or the engine is stopped: Live's device as configured and the host's rate. "–" when nothing is known.
+  static func liveRow(_ s: Snapshot) -> String {
+    let b = s.bridge
+    if b.foreign {
+      let device = b.liveDevice.isEmpty ? "Live's device" : b.liveDevice
+      guard b.liveRate > 0 else { return "\(device) · rate unknown" }
+      return b.liveBufferFrames > 0 ? "\(device) · \(sampleRate(b.liveRate)) · \(b.liveBufferFrames) frames" : "\(device) · \(sampleRate(b.liveRate))"
+    }
+    let rate = s.hostSampleRate > 0 ? sampleRate(s.hostSampleRate) : nil
+    let parts = [b.liveDevice.isEmpty ? nil : b.liveDevice, rate].compactMap { $0 }
+    return parts.isEmpty ? "–" : parts.joined(separator: " · ")
+  }
+
+  /// T16-1 (design §8.4, Task 15b): the Device page's lines under the Live row, in any state, each while the bridge
+  /// reports it: the modules' stream-latency residuals (shown, not compensated), the engine device's notices (a buffer
+  /// size not applied on Live's device, a drift-corrected sub-device) and why Live's timeline is unknown (the tap failed).
+  static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {
+    b.residuals.map { PanelLine(text: "Latency residual: \($0)", tone: .secondary) }
+      + b.deviceNotices.map { PanelLine(text: $0, tone: .warning) }
+      + (b.liveError.isEmpty ? [] : [PanelLine(text: b.liveError, tone: .error)])
   }
 
   /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:

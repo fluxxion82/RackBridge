@@ -17,7 +17,10 @@ enum Fixture {
   /// Schema 7: topology A (an ES-3 claim, a generic interface offline on dev2) and a foreign engine held after a dropout.
   static let studioA = "snapshot-studio-a"
   static let foreign = "snapshot-foreign"
-  static let all = [running, noDevice, calibration, listen, captureFailed, routes, inputsFailed, modulators, studioA, foreign]
+  /// T16-4: a config.json whose studio the reader refused (its keys as written, the recovery draft).
+  static let studioRefused = "snapshot-studio-refused"
+  static let all = [running, noDevice, calibration, listen, captureFailed, routes, inputsFailed, modulators, studioA, foreign,
+                    studioRefused]
 
   /// The inputs every panel fixture lists: the Clarett 8Pre Thunderbolt's twenty (measured 2026-10-29), then the ES-8.
   static let inputDevices = [
@@ -401,9 +404,14 @@ final class SnapshotTests: XCTestCase {
         owners += 1
       }
     }
-    XCTAssertEqual(owners, [Fixture.running: 3, Fixture.noDevice: 0, Fixture.modulators: 6, Fixture.foreign: 1][name] ?? 2, name)
+    XCTAssertEqual(owners, [Fixture.running: 3, Fixture.noDevice: 0, Fixture.modulators: 6, Fixture.foreign: 1,
+                            Fixture.studioRefused: 0][name] ?? 2, name)
     XCTAssertTrue(studio["unresolved"] is [String: Any], "\(name).studio.unresolved is an object")
-    XCTAssertTrue(studio["recovery"] is NSNull, "\(name).studio.recovery is null until Task 18")
+    if name == Fixture.studioRefused {
+      assertKeys(studio["recovery"], RecoveryDraft.CodingKeys.self, "\(name).studio.recovery")
+    } else {
+      XCTAssertTrue(studio["recovery"] is NSNull, "\(name).studio.recovery is null unless the studio is refused")
+    }
     XCTAssertTrue(studio["check"] is NSNull, "\(name).studio.check is null until Task 18")
     assertKeys(top["liveDevice"], LiveDeviceRef.CodingKeys.self, "\(name).liveDevice")
     XCTAssertTrue(top["instanceDevice"] is String, "\(name).instanceDevice")
@@ -980,10 +988,10 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual((studio["modules"] as? [[String: Any]])?.map { $0["id"] as? String }, ["es8", "es3", "es5", "generic"])
     XCTAssertTrue(s.studio.json.contains(#""outVolts":8.5"#), s.studio.json)
     XCTAssertTrue(s.studio.json.hasPrefix(#"{"devices":"#), "sorted keys")
-    // Every fixture: no recovery draft and no check yet (Task 18).
+    // Every fixture: no check; no recovery draft but the refused studio's (T16-4).
     for name in Fixture.all {
       let f = try Fixture.snapshot(name)
-      XCTAssertNil(f.studio.recovery, name)
+      XCTAssertEqual(f.studio.recovery == nil, name != Fixture.studioRefused, name)
       XCTAssertNil(f.studio.check, name)
       XCTAssertFalse(f.studio.json.isEmpty, name)
     }
@@ -1013,6 +1021,25 @@ final class SnapshotTests: XCTestCase {
                                                                             deviceOutliers: 4, liveLargeOutliers: 3, tapEarlyStarts: 1)))
     XCTAssertEqual(try Snapshot.decode(try JSONEncoder().encode(s)).timeline, s.timeline, "preserved through a round trip")
     XCTAssertEqual(s.instance.label, "Clock T")
+  }
+
+  /// T16-4: the device statuses BuildSnapshot gives (a studio device whose UID is not detected is offline), and a refused
+  /// studio: the refusal, the keys as written, the recovery draft with its trims, the bridge stopped with the reason.
+  func testDeviceStatusesAndTheRefusedStudio() throws {
+    let f = try Fixture.snapshot(Fixture.foreign)
+    XCTAssertEqual(f.studio.devices.map(\.status), ["running", "offline"], "MOTU-UID is not among the detected devices")
+    let r = try Fixture.snapshot(Fixture.studioRefused)
+    let why = try XCTUnwrap(r.studio.refused)
+    XCTAssertTrue(why.contains("esx8md"), why)
+    XCTAssertTrue(r.studio.json.contains("\"esx8md\""), "the studio as written, not the defaults")
+    XCTAssertEqual(r.bridge.state, .stopped)
+    XCTAssertEqual(r.bridge.error, "config.json: studio refused: \(why)")
+    let recovery = try XCTUnwrap(r.studio.recovery)
+    XCTAssertEqual(recovery.outputTrims["es8.out1"], OutputTrim(scale: 1.002, offset: 0.001))
+    XCTAssertTrue(recovery.studio.contains("\"modules\""))
+    for name in Fixture.all where name != Fixture.studioRefused {
+      XCTAssertNil(try Fixture.snapshot(name).studio.refused, name)
+    }
   }
 
   /// The timeline is lenient: a missing count reads 0, a missing reason "none", a missing filter nil.

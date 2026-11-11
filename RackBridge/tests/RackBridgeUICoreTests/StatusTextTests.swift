@@ -178,29 +178,42 @@ final class StatusTextTests: XCTestCase {
     XCTAssertFalse(Notices.sampleRateMismatch(s))
   }
 
-  /// The Device page's timing lines while foreign (v8 review F9/F1, v9.1, v9.12): nothing on Live's own device.
+  /// The Device page's timing lines while foreign (v8 review F9/F1, v9.1, v9.12; T16-1: Δ, the Live blocks held, the
+  /// engine's buffer, the counters a user reports): nothing on Live's own device.
   func testTimingLines() {
     var b = BridgeStatus()
+    b.device = "ES-8"
+    b.bufferFrames = 64
     var t = TimelineStatus(locks: 1, losses: 0, maxBlocksPerCycle: 2)
     XCTAssertNil(StatusText.timing(b, t), "not foreign")
     b.foreign = true
     b.commonDelayMs = 1.3
+    b.deltaMs = 1.27
+    b.liveBlocksHeld = 16
     XCTAssertEqual(StatusText.timing(b, t),
-                   StatusText.Timing(aligned: "Devices aligned 1.3 ms after Live's audio",
-                                     timeline: "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle"))
+                   StatusText.Timing(aligned: "Devices aligned 1.3 ms after Live's audio · Δ 1.3 ms · up to 16 Live blocks held · ES-8 buffer 64 frames",
+                                     timeline: "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle",
+                                     counters: "No losses · Live breaks 0"))
     b.commonDelayMs = 16.833
-    XCTAssertEqual(StatusText.timing(b, t)?.aligned, "Devices aligned 16.8 ms after Live's audio", "one decimal")
+    XCTAssertEqual(StatusText.timing(b, t)?.aligned,
+                   "Devices aligned 16.8 ms after Live's audio · Δ 1.3 ms · up to 16 Live blocks held · ES-8 buffer 64 frames", "one decimal")
+    b.deltaMs = -0.26
+    b.device = ""
+    XCTAssertEqual(StatusText.timing(b, t)?.aligned,
+                   "Devices aligned 16.8 ms after Live's audio · Δ -0.3 ms · up to 16 Live blocks held · buffer 64 frames")
     t.held = true
     t.reason = "dropout"
     t.losses = 1
+    t.lossesBy.dropout = 1
+    t.lastLoss = "dropout"
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout")
     t.reason = "no record"   // v9.1: the tap's first second after a start
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: waiting for Live's timeline")
-    b.liveError = "the timing tap stopped"
+    b.liveError = "Live's device 'Clarett 8Pre': device lost; timing stopped"   // T16-1: the error has a line of its own
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
-                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: the timing tap stopped")
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: Live's timing stopped")
     t.held = false
     b.cuts = 1   // v9.12: the cut counters while either is above 0
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
@@ -209,15 +222,63 @@ final class StatusTextTests: XCTestCase {
     b.cutFenced = 3
     XCTAssertEqual(StatusText.timing(b, t)?.timeline,
                    "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · cut 0×, fenced 3×")
+    // T16-1: the losses by reason with the last one, the corroborated breaks, the filters' outliers.
+    t.losses = 3
+    t.lossesBy.stale = 2
+    t.lastLoss = "stale"
+    t.liveBreaks = 2
+    XCTAssertEqual(StatusText.timing(b, t)?.counters, "Losses: stale 2, dropout 1 (last stale) · Live breaks 2")
+    t.filter = TimelineStatus.Filter(liveReanchors: 1, liveOutliers: 37, deviceReanchors: 0, deviceOutliers: 4, liveLargeOutliers: 3)
+    b.device = "ES-8"
+    XCTAssertEqual(StatusText.timing(b, t)?.counters,
+                   "Losses: stale 2, dropout 1 (last stale) · Live breaks 2 · outliers: Live 37 (3 over 1 ms), ES-8 4")
   }
 
   /// The plug-in's foreign fixture (snapshot-foreign.json): held after a dropout, one cut and two fenced commands.
   func testTimingLinesOnTheForeignFixture() throws {
     let s = try Fixture.snapshot(Fixture.foreign)
     XCTAssertEqual(StatusText.timing(s.bridge, s.timeline),
-                   StatusText.Timing(aligned: "Devices aligned 6.0 ms after Live's audio",
-                                     timeline: "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout · cut 1×, fenced 2×"))
+                   StatusText.Timing(aligned: "Devices aligned 6.0 ms after Live's audio · Δ 5.8 ms · up to 8 Live blocks held · ES-8 buffer 64 frames",
+                                     timeline: "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout · cut 1×, fenced 2×",
+                                     counters: "Losses: dropout 1 (last dropout) · Live breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"))
+    XCTAssertEqual(StatusText.liveRow(s), "Clarett 8Pre · 48 kHz · 256 frames")
+    XCTAssertEqual(StatusText.deviceLines(s.bridge),
+                   [PanelLine(text: "Latency residual: ES-3: +0.4 ms against ES-8", tone: .secondary),
+                    PanelLine(text: "ES-3 is on a drift-corrected sub-device", tone: .warning)])
     XCTAssertNil(StatusText.timing(try Fixture.snapshot(Fixture.running).bridge, TimelineStatus()))
+  }
+
+  /// T16-1: the Device page's "Live" row in every state: Live's device, its rate and buffer while the tap runs, the
+  /// host's rate otherwise; "–" when nothing is known.
+  func testLiveRow() throws {
+    var s = Snapshot()
+    XCTAssertEqual(StatusText.liveRow(s), "–")
+    s.hostSampleRate = 44100
+    XCTAssertEqual(StatusText.liveRow(s), "44.1 kHz")
+    s.bridge.liveDevice = "Clarett 8Pre"
+    XCTAssertEqual(StatusText.liveRow(s), "Clarett 8Pre · 44.1 kHz", "on the engine's device, or stopped: the host's rate")
+    s.bridge.foreign = true
+    XCTAssertEqual(StatusText.liveRow(s), "Clarett 8Pre · rate unknown", "foreign, the tap not running")
+    s.bridge.liveRate = 48000
+    s.bridge.liveBufferFrames = 128
+    XCTAssertEqual(StatusText.liveRow(s), "Clarett 8Pre · 48 kHz · 128 frames")
+    s.bridge.liveDevice = ""
+    XCTAssertEqual(StatusText.liveRow(s), "Live's device · 48 kHz · 128 frames")
+    XCTAssertEqual(StatusText.liveRow(try Fixture.snapshot(Fixture.running)), "Clarett 8Pre · 48 kHz")
+  }
+
+  /// T16-1: residuals, the device's notices and Live's error, each a line, in any state (the error whenever it is set,
+  /// not only while the timeline is held for want of a record); nothing when none is set.
+  func testDeviceLines() throws {
+    var b = BridgeStatus()
+    XCTAssertEqual(StatusText.deviceLines(b), [])
+    b.liveError = "Live's device 'Clarett 8Pre': device lost; timing stopped"
+    XCTAssertEqual(StatusText.deviceLines(b), [PanelLine(text: "Live's device 'Clarett 8Pre': device lost; timing stopped", tone: .error)])
+    b.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Clarett 8Pre' is Live's device, whose buffer Live sets"]
+    b.residuals = ["ES-3: +0.4 ms against ES-8", "MOTU: -0.2 ms against ES-8"]
+    XCTAssertEqual(StatusText.deviceLines(b).map(\.tone), [.secondary, .secondary, .warning, .error])
+    XCTAssertEqual(StatusText.deviceLines(b)[1].text, "Latency residual: MOTU: -0.2 ms against ES-8")
+    XCTAssertEqual(StatusText.deviceLines(try Fixture.snapshot(Fixture.running).bridge), [])
   }
 
   /// v9.12 (T15-1): an input the device cannot carry, said under the meters while the inputs are read.

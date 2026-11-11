@@ -1,5 +1,5 @@
 // Golden test for the editor snapshot: plugin::snapshotJson() (RackBridge/snapshot_json.cpp, the code the plug-in
-// runs) must produce exactly the bytes of the ten committed fixtures that the Swift decoder's tests read
+// runs) must produce exactly the bytes of the eleven committed fixtures that the Swift decoder's tests read
 // (tests/RackBridgeUICoreTests/Fixtures). Any change to a key, a type (an integer written as a double) or the
 // ordering fails here; update the fixtures deliberately with
 //   RACKBRIDGE_WRITE_FIXTURES=1 RackBridge/tests/run_snapshot_golden.sh
@@ -9,6 +9,7 @@
 //   snapshot_golden <fixture dir> --write   (re)write the fixtures
 
 #include "snapshot_json.h"
+#include "studio_commands.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -633,6 +634,7 @@ SnapshotData foreign()
   s.instance.labelFollowsTrack = false;
   s.instance.clockPort = "es8.out1";
   setStudio(s, topologyA(), "running");
+  s.studio.devices[1].status = "offline";   // T16-4: MOTU-UID is not among the detected devices, as BuildSnapshot says
   port(s, "es8.out1").owner = SnapshotData::Owner{5, "Clock T", "clock", "clock"};
   SnapshotData::Bridge& b = s.bridge;
   b.state = "running";
@@ -672,6 +674,37 @@ SnapshotData foreign()
   t.filter = {2, 37, 1, 4, 3, 1};
   s.config.deviceTrimMs = {{"dev1", -1.25}};
   s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000}};
+  return s;
+}
+
+// T16-4: a config.json whose studio the reader refused (a module of a type this build does not know): the bridge stays
+// stopped with the refusal, the page shows the studio's keys as written (studioAsRead) and the recovery draft (the v2
+// defaults' studio with the backup's output trims); the ports are those of the defaults the refused config holds.
+SnapshotData studioRefused()
+{
+  SnapshotData s = noDevice();
+  std::string error;
+  const std::optional<rackbridge::StudioConfig> cfg = rackbridge::studioConfigFromJson(R"({
+    "version": 3,
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
+    "liveDevice": {"uid": "CL-UID", "name": "Clarett 8Pre", "channel": 1},
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
+      {"id": "md", "type": "esx8md", "label": "ESX-8MD", "host": "es8", "header": 1}],
+    "nextDeviceId": 2})",
+                                                                                     error);
+  if (!cfg || cfg->studioRefused.empty())
+  {
+    std::fprintf(stderr, "FAIL: the refused studio's config.json %s\n", cfg ? "was not refused" : error.c_str());
+    std::exit(1);
+  }
+  s.studio.json = rackbridge::plugin::studio::shownStudioJson(*cfg);
+  s.studio.refused = cfg->studioRefused;
+  rackbridge::StudioConfig draft;
+  draft.outputTrims = {{"es8.out1", {1.002, 0.001}}};
+  s.studio.recovery = rackbridge::plugin::studio::recoveryJson(draft);
+  s.bridge.error = "config.json: studio refused: " + cfg->studioRefused;
+  s.devices = {clarett()};
   return s;
 }
 
@@ -741,5 +774,6 @@ int main(int argc, char** argv)
   ok = check(dir, "snapshot-modulators.json", modulators(), write) && ok;
   ok = check(dir, "snapshot-studio-a.json", studioA(), write) && ok;
   ok = check(dir, "snapshot-foreign.json", foreign(), write) && ok;
+  ok = check(dir, "snapshot-studio-refused.json", studioRefused(), write) && ok;
   return ok ? 0 : 1;
 }

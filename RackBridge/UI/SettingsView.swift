@@ -38,10 +38,15 @@ struct SettingsView: View {
 
       Section {
         StatusRow("Bridge", StatusText.statusLine(s.bridge))
+        // T16-1: Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
+        // engine's buffer; the residuals, the device's notices and the tap's error in any state while the bridge reports them.
+        StatusRow("Live", StatusText.liveRow(s))
         if let timing {   // v8 (review F9, F1): while the engine runs on another device than Live's
           StatusRow("Aligned", timing.aligned)
         }
-        StatusRow("Live", StatusText.sampleRate(s.hostSampleRate))
+        ForEach(Array(StatusText.deviceLines(s.bridge).enumerated()), id: \.offset) { _, line in
+          PanelLineView(line: line)
+        }
         StatusRow("Blocks", StatusText.blockLine(s))
         if s.bridge.restartRequested || s.bridge.rewinds > 0 {
           StatusRow("Rewinds", "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
@@ -66,6 +71,12 @@ struct SettingsView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .fitsWidth()
+            .accessibilityLabel(timing.timeline)
+          Text(timing.counters)   // T16-1: losses by reason, Live breaks, outliers (what a user reports)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
+            .accessibilityLabel("Timing counters: \(timing.counters)")
         }
       } header: {
         Text("Status")

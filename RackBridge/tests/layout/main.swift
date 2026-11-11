@@ -98,6 +98,29 @@ func studioAPages() -> [(String, Snapshot, Int)] {
           ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
 }
 
+/// T16-1: the Device page's Live lines in every state: foreign and held after a dropout (the fixture: a residual, a
+/// notice, the counters); foreign after the tap failed (Live's error, two residuals, the long buffer notice, a long
+/// CoreAudio name for Live's device); on Live's own device with the buffer notice; a refused studio (stopped).
+func devicePages() -> [(String, Snapshot)] {
+  let foreign = load("snapshot-foreign")
+  var failed = foreign
+  failed.bridge.liveDevice = "Focusrite Clarett+ 8Pre Thunderbolt Aggregate"
+  failed.bridge.liveRate = 0
+  failed.bridge.liveError = "Live's device 'Focusrite Clarett+ 8Pre Thunderbolt Aggregate': device lost; timing stopped"
+  failed.bridge.residuals = ["ES-3: +0.4 ms against ES-8", "MOTU UltraLite-mk5 Rack1: -12.3 ms against ES-8"]
+  failed.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Focusrite Clarett+ 8Pre Thunderbolt Aggregate' is Live's device, whose buffer Live sets"]
+  failed.timeline.reason = "no record"
+  failed.timeline.lossesBy = TimelineStatus.LossesBy(noRecord: 1234, newTimeline: 5, rewind: 6, stale: 78901, dropout: 2, mismatch: 3)
+  failed.timeline.lastLoss = "mismatch"
+  failed.timeline.losses = 80151
+  failed.bridge.cuts = 12345
+  failed.bridge.cutFenced = 678901
+  var same = load("snapshot-running")
+  same.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Clarett 8Pre' is Live's device, whose buffer Live sets"]
+  return [("device-foreign", foreign), ("device-foreign-tap-failed", failed), ("device-same-notice", same),
+          ("device-refused", load("snapshot-studio-refused"))]
+}
+
 /// M7 Task 18: the Hardware page's states (name, snapshot, what the editor did): topology A with the MOTU offline and an
 /// edit whose check came back refused; the ES-8's fields open with the ES-3's removal awaiting its confirmation; an NTX-8CV
 /// and a generic interface (the unverified lines, the notes, the cabling warning) with the generic form open; the ES-8
@@ -195,19 +218,18 @@ MainActor.assumeIsolated {
   squareFree.instance.voice.mod.lfo[0].width = 25
   // M7 Task 16 (schema 7): the Device page while the engine is foreign (the timing lines: aligned, the Live timeline held
   // after a dropout, the cut counters) and with an input the device cannot carry (the note under the meters).
-  let foreignEngine = load("snapshot-foreign")
   var skipped = voice
   skipped.inputs.skipped = "ES-8 in 2: device input 100 does not exist"
   let pages: [(String, Snapshot, Int, String?)] = [
     ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
-    ("device-foreign", foreignEngine, 1, nil), ("device-skipped", skipped, 1, nil),
+    ("device-skipped", skipped, 1, nil),
     ("device-denied", denied, 1, nil), ("calibrate", voice, 2, nil), ("calibrate-refused", denied, 2, nil),
     ("calibrate-entries", entries, 2, nil),
     ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
     ("cv-mod-env1", cvMod, 0, "env1"), ("mixer-mod-env1", mixerMod, 0, "env1"), ("mixer-mod-env2", mixerMod, 0, "env2"),
-  ] + studioAPages().map { ($0.0, $0.1, $0.2, nil) }
+  ] + studioAPages().map { ($0.0, $0.1, $0.2, nil) } + devicePages().map { ($0.0, $0.1, 1, nil) }
   for (name, snap, kind, open) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1635,7 +1657,7 @@ MainActor.assumeIsolated {
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
-  }
+  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) }
   for (name, snap, make) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1762,7 +1784,7 @@ MainActor.assumeIsolated {
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
-  }
+  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) }
   var found: [String] = []
   for (name, snap, make) in pages {
     let st = RackBridgeState()

@@ -212,8 +212,10 @@ public:
   // so nothing applies out of order (a gate-off never overtakes a pending gate-on) and none is lost. The bound: this
   // much audio of consecutive cycles without timestamps (0.25 s, the renderer's liveness window, after which a held
   // clock stops too). Beyond it each such cycle cuts: the DueHost commands it drains are dropped (counted in
-  // unanchored) and the instance silenced (gates low, its pending gates and CVs dropped: nothing older rises later);
-  // the notes it held are cut. A ring that fills meanwhile refuses the producer's push, which owes a Silence and a
+  // unanchored) and the instance cut (Renderer::cutInstance: the ports its dropped and pending gate commands name go
+  // low as gates, then it is silenced: nothing older rises later); the notes it held are cut. Phase D fixes B: the drain
+  // takes only the command it inspected (never one pushed after an empty inspection), and a DueHost command the shared
+  // pending list cannot take this cycle waits in its ring too (backpressure), so no command is lost to a full list. A ring that fills meanwhile refuses the producer's push, which owes a Silence and a
   // resync (block_assembler.cpp), as for any full ring. The same-device path has no DueHost command: unchanged.
   static constexpr double kUnanchoredWaitSeconds = 0.25;
   static constexpr size_t kControlDrainPerCycle = ControlRing::kCapacity;
@@ -637,6 +639,11 @@ private:
   std::atomic<bool> timelineReady_{false};   // v9.2: its `ready`, false from prepare() (the timing tap waits for it)
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
+  // Phase D fixes B, tests only (IoCoreTestAccess): called on the io thread at the render drain's race point, after a
+  // ring was inspected and before anything is taken from it (a test pushes there, as a render thread may). Null: none.
+  friend struct IoCoreTestAccess;
+  void (*drainProbe_)(void*){nullptr};
+  void* drainProbeCtx_{nullptr};
   int64_t unanchoredFrames_{0};          // phase D fixes (G2): frames of consecutive cycles without valid timestamps (io thread
                                          // while running, main while stopped)
   std::array<Slot, kMaxInstances> slots_;

@@ -3,6 +3,7 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
+#include "io_core_test_access.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1476,4 +1477,57 @@ TEST_CASE("phase D fixes (G2): past the bound of unanchored cycles the kept comm
   r.run(); r.run(); r.run();
   CHECK(r.at(1, 9) == 0.f);
   CHECK(r.at(1, 10) == 0.5f);
+}
+
+TEST_CASE("phase D fixes B (Codex fixD #1): a command pushed after an empty inspection is never taken unchecked") {
+  // The interleaving: in a cycle without timestamps the drain inspects the empty ring, the render thread then pushes a
+  // gate-off, and the drain takes from the ring. Before: the unchecked off was popped, failed to convert, was dropped
+  // (within the bound, without a silence): the gate stayed high. Now the drain takes only the command it inspected.
+  DueRig r;
+  REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 10)));
+  r.run();
+  REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+  struct Push {
+    DueRig* rig;
+    Command off;
+    bool done;
+  } push{&r, r.gate(false, r.sample + 100), false};
+  IoCoreTestAccess::setDrainProbe(*r.io, [](void* ctx) {
+    auto* p = static_cast<Push*>(ctx);
+    if (!p->done) p->done = p->rig->io->renderRing(p->rig->id).push(p->off);
+  }, &push);
+  r.run(false);
+  IoCoreTestAccess::setDrainProbe(*r.io, nullptr, nullptr);
+  if (!push.done) REQUIRE(r.io->renderRing(r.id).push(push.off));   // no inspection this cycle: the render thread pushed after it
+  CHECK(r.io->counters().unanchored == 0);                           // nothing dropped within the bound
+  r.run();
+  CHECK(r.at(1, kFrames - 1) == 0.f);                                // converted (late): the gate is low
+}
+
+TEST_CASE("phase D fixes B (Codex fixD #3): a cut leaves a port the instance turned from a CV level into a gate low") {
+  // The instance drove out 2 as a CV at 5 V; its settings made it a voice gate and the one-shot gate-low (a DueHost
+  // command) waited through cycles without timestamps until the bound cut it. Before: silenceInstance saw the port's
+  // CV level and held 5 V. Now the cut lowers the ports its cut (or pending, dropped) gate commands name.
+  for (const bool pending : {false, true}) {
+    CAPTURE(pending);
+    DueRig r;
+    Command cv = setCv(r.id, 2, 0.5f);   // 5 V at out 2, at once
+    REQUIRE(r.io->renderRing(r.id).push(cv));
+    r.run();
+    REQUIRE(r.at(1, kFrames - 1) == 0.5f);
+    if (pending) {   // the gate-low converted, due after the stretch (a large trim); the stretch's cut drops it
+      REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 40 * kFrames)));
+      r.run();
+      REQUIRE(r.io->renderRing(r.id).push(r.gate(true, r.sample + 41 * kFrames)));   // a later command, waiting
+    } else {
+      REQUIRE(r.io->renderRing(r.id).push(r.gate(false, r.sample + 100)));
+    }
+    const int within = int(IoCore::kUnanchoredWaitSeconds * kRate / kFrames);
+    for (int k = 0; k <= within; ++k) r.run(false);
+    CHECK(r.io->counters().unanchored >= 1);   // cut
+    CHECK(r.at(1, kFrames - 1) == 0.f);        // low, not the old 5 V
+    r.run();
+    r.run();
+    CHECK(r.allZero(1));
+  }
 }

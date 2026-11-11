@@ -161,6 +161,9 @@ public:
   // ModTrigger (M6: a control command; applyNow holds the instance's envelopes' Trigger buttons as it says, while the
   // instance has a route entry; a Silence, a recall and a new entry let go of them).
   bool queueCommand(const Command& c) noexcept RB_NONBLOCKING;         // held until dueSample; false (and dropped++) when full or out of range
+  // Phase D fixes B (Codex fixD #2): the pending list holds kMaxPending: IoCore leaves a foreign engine's command in its
+  // ring rather than have queueCommand drop it (backpressure).
+  bool pendingFull() const noexcept RB_NONBLOCKING { return nPending_ >= kMaxPending; }
   void applyNow(const Command& c) noexcept RB_NONBLOCKING;             // control commands: take effect from the next rendered frame
   void dropInstance(uint32_t id) noexcept RB_NONBLOCKING;              // forget its queued commands, levels and lease; free its clock and route entries
   // Every gate the instance set goes low, its pending SetCv/SetGate are dropped and its pending rises cancelled;
@@ -168,6 +171,10 @@ public:
   // owning its ports. IoCore calls it every cycle for a suspended slot, next to holdTransports(): an export never
   // leaves a gate stuck high and never changes a CV level. Any single thread that may call dropInstance().
   void silenceInstance(uint32_t id) noexcept RB_NONBLOCKING;
+  // Phase D fixes B (Codex fixD #3): silenceInstance for a cut (IoCore, past kUnanchoredWaitSeconds): first every port its
+  // pending SetGate commands name goes low as a gate (through the leases: a port no longer its own is left alone), so a
+  // port the instance drove as a CV level until a gate command it is losing made it a gate is low, not held.
+  void cutInstance(uint32_t id) noexcept RB_NONBLOCKING;
   void holdTransports(uint32_t id) noexcept RB_NONBLOCKING;            // rewrite its pending Transports to stopped (they still anchor): the bridge calls it every cycle while the host has the instance suspended
                                                                        // M5: a running one is also marked kTransportHold (the clock ignores the mark; a route entry keeps its hold)
   // M7 Task 12a: forget its pending Transports (the stops holdTransports() made of them included). IoCore calls it

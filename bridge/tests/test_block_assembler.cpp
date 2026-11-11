@@ -746,3 +746,59 @@ TEST_CASE("phase D fixes (T13-1): sixteen held instances at the largest admitted
   CHECK(n.unanchored == 0);
   CHECK(n.drained == uint64_t(200) * 2 * 16 * kHeldCommandsPerBlock);
 }
+
+TEST_CASE("phase D fixes B (Codex fixD #2): after 170.7 ms without timestamps, sixteen instances' waiting commands never overflow the pending list") {
+  // Codex's capacity case: 16 instances, Live 256 at 48 kHz in two blocks per cycle, 20 commands per block, a 512-frame
+  // destination: 16 cycles (170.7 ms) without timestamps leave 1280 commands in each ring (below its 2047) and 20480 in
+  // all, more than the shared pending list's 16384. Before: 4096 dropped at the recovery, no Silence owed. Now the drain
+  // takes from a ring only what the list can hold this cycle: the rest waits in order; nothing is dropped.
+  DeviceLatency dev, liveLat;
+  dev.rate = 48000.0;
+  dev.bufferFrames = 512;
+  dev.streams = {StreamLatency{1, 8, 0}};
+  liveLat.rate = 48000.0;
+  liveLat.bufferFrames = 256;
+  liveLat.streams = {StreamLatency{1, 8, 0}};
+  const int64_t cd = commonDelayNanos(liveLat, 1, {ForeignEngine{dev, 1}});
+  const int64_t delta = alignmentDelta(0, 0, cd, 0.0, 50.0);
+  Rig r;
+  std::array<uint32_t, 16> ids{};
+  for (uint32_t& id : ids) { id = r.io->allocate(); REQUIRE(id != 0); }
+  const uint64_t liveCycleNanos = kCycleNanos / 2;
+  const uint64_t base = r.nanos;
+  int failed = 0;
+  uint64_t pushed = 0;
+  for (int d = 0; d < 120; ++d) {
+    for (int half = 0; half < 2; ++half) {
+      const int64_t k = 2 * d + half;
+      LiveCycle live;
+      live.generation = 3;
+      live.frames = 256;
+      live.rate = 48000.0;
+      live.startNanos = base + uint64_t(k) * liveCycleNanos;
+      live.outputSample = 1000 + k * 256;
+      live.outputHostNanos = live.startNanos + liveCycleNanos;
+      for (int blk = 0; blk < 2; ++blk)
+        for (uint32_t id : ids)
+          for (int i = 0; i < 20; ++i) {
+            Command c;
+            c.type = CommandType::SetCv;
+            c.instanceId = id;
+            c.generation = kGen;
+            c.port = out(1 + i % 8);
+            c.value = 0.01f * float(i % 8);
+            c.hostNanos = live.startNanos + 100'000;
+            c.cycleOffset = i * 6;
+            stampAtHost(c, live, live.outputSample + 128 * blk, delta);
+            if (r.io->renderRing(id).push(c)) ++pushed; else ++failed;
+          }
+    }
+    r.run(!(d >= 40 && d < 56));   // cycles 40-55 without timestamps: 170.7 ms
+  }
+  for (int d = 0; d < 20; ++d) r.run();   // the rest drains
+  CHECK(failed == 0);
+  const IoCore::Counters n = r.io->counters();
+  CHECK(n.dropped == 0);
+  CHECK(n.unanchored == 0);
+  CHECK(n.drained == pushed);
+}

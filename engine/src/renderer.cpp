@@ -296,6 +296,18 @@ void Renderer::silenceInstance(uint32_t id) noexcept RB_NONBLOCKING {
   }
 }
 
+void Renderer::cutInstance(uint32_t id) noexcept RB_NONBLOCKING {
+  if (id == 0) return;
+  for (int i = 0; i < nPending_; ++i) {
+    if (pending_[i].instanceId != id || pending_[i].type != CommandType::SetGate) continue;
+    Command low = pending_[i];
+    low.value = 0.f;
+    low.flags = 0;
+    apply(low, low.dueSample);   // fenced like any gate command of its revision
+  }
+  silenceInstance(id);
+}
+
 void Renderer::holdTransports(uint32_t id) noexcept RB_NONBLOCKING {
   if (id == 0) return;
   for (int i = 0; i < nPending_; ++i)

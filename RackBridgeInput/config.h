@@ -16,7 +16,7 @@
 
 #define SHARED_RESOURCES_SUBPATH "RackBridgeInput"
 
-// An audio effect on an audio track whose input is Clarett 13-16 (mono): Live hands it one channel or two copies of it.
+// An audio effect on an audio track whose input is the port's channel (mono): Live hands it one channel or two copies of it.
 #define PLUG_CHANNEL_IO "1-1 2-2"
 
 #define PLUG_LATENCY 0
@@ -24,10 +24,11 @@
 #define PLUG_DOES_MIDI_IN 0
 #define PLUG_DOES_MIDI_OUT 0
 #define PLUG_DOES_MPE 0
-#define PLUG_DOES_STATE_CHUNKS 0
+// M7 (design §9.2, Decision 41): the state is a chunk: "RBIn", version, {"inputPort": ...}, then the parameters.
+#define PLUG_DOES_STATE_CHUNKS 1
 #define PLUG_HAS_UI 1
 #define PLUG_WIDTH 360
-#define PLUG_HEIGHT 200
+#define PLUG_HEIGHT 228   // M7: + the port picker's row
 #define PLUG_FPS 30
 #define PLUG_SHARED_RESOURCES 0
 #define PLUG_HOST_RESIZE 0

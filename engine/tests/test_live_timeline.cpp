@@ -169,20 +169,20 @@ TEST_CASE("frame lock: a rewind, a new generation and a buffer change start over
   CHECK(b1[0].liveSample == 100 + 8 * 256 + 128);
 }
 
-TEST_CASE("frame lock: a stale record (the tap stopped publishing) unlocks after four cycles") {
+TEST_CASE("frame lock: a stale record (the tap stopped publishing) unlocks after four cycles and 2.5 ms") {
   Run r;
   for (int64_t k = 0; k < 4; ++k) r.cycle(k, {256}, true);
   REQUIRE(r.lock.locked());
   // No more records: blocks keep coming in real time.
   const LiveCycle last = r.published;
-  bool unlockedAt5 = false;
+  bool unlockedAt8 = false;
   for (int64_t k = 4; k < 12; ++k) {
     const uint64_t h = r.live.start(k) + 200'000;
     const FrameLock::Result res = r.lock.onBlock(h, 256, &last);
-    if (k <= 6) CHECK(res.locked);   // within four cycles of the last record's start
-    if (k == 7) unlockedAt5 = !res.locked;
+    if (k <= 7) CHECK(res.locked);   // within four cycles (21.3 ms) plus 2.5 ms of the last record's start
+    if (k == 8) unlockedAt8 = !res.locked;
   }
-  CHECK(unlockedAt5);
+  CHECK(unlockedAt8);
   CHECK(r.lock.lastUnlock() == FrameLock::Unlock::Stale);
   // A failed read (nullptr) learns nothing new: still judged stale.
   CHECK_FALSE(r.lock.onBlock(r.live.start(12), 256, nullptr).locked);

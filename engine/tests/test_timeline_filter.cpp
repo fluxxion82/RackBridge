@@ -527,3 +527,18 @@ TEST_CASE("timeline filter (v9.1): a start at every cycle of the real Clarett cy
   MESSAGE(starts << " starts: max error from ready on " << worst / 1000.0 << " us (start at cycle " << worstStart
                  << "), at most " << worstReanchors << " re-anchors");
 }
+
+TEST_CASE("timeline filter (Task 12a): outliers more than 1 ms off the line also count as large; cumulative like the others") {
+  Line l;
+  l.frames = 64;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(10.0));
+  latePeriod(cs, l.cyclesIn(2.0), 128, 1'432'000.0);   // the largest late period seen at 64 frames (8192 frames)
+  latePeriod(cs, l.cyclesIn(5.0), 128, 900'000.0);     // below 1 ms: outliers only
+  TimelineFilter f;
+  run(f, cs, l.rate);
+  CHECK(f.outliers() == 256);
+  CHECK(f.largeOutliers() == 128);
+  CHECK(f.reanchors() == 0);
+  f.reset();
+  CHECK(f.largeOutliers() == 128);
+}

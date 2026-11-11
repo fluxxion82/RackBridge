@@ -16,7 +16,8 @@
 //    re-checks the offset. A window whose blocks do not add up (a dropout, a cycle Live did not call us in, an
 //    offline stretch) or whose offset differs unlocks until the next good window re-locks. A record of another
 //    generation, rate or buffer size, or one going backwards (a rewind), unlocks and starts over from it. A record
-//    whose start is more than kStaleCycles cycles older than the block unlocks (the publisher stopped). While
+//    whose start is more than kStaleCycles cycles plus kStaleAllowanceNanos older than the block unlocks (the publisher
+//    stopped). While
 //    unlocked the caller suspends the instance (design §8.3, "loss and recovery").
 //  - liveSampleToHost / hostToDeviceSample: the two conversions through host time (exact for one clock; drift
 //    between the two devices never accumulates because each block maps through the newest cycles of both).
@@ -36,6 +37,9 @@ struct LiveCycle {
   uint32_t frames{0};           // the cycle's frames
   double rate{0.0};             // the device's nominal rate
   double rateScalar{1.0};       // inOutputTime.mRateScalar (actual host ticks per frame / nominal); invalid reads as 1
+  uint32_t breaks{0};           // M7 Task 12a: the publisher's cumulative counts (diagnostics for the status and Gate D;
+  uint32_t gaps{0};             // FrameLock reads neither): observed sample-time breaks of the device, and cycles whose
+                                // timestamps the HAL did not deliver (a gap is never a break: its samples are unknown)
 };
 
 // Nanoseconds one device frame lasts: 1e9 x scalar / rate (a scalar that is not finite and positive counts as 1);
@@ -56,7 +60,11 @@ bool hostToDeviceSample(int64_t sample, uint64_t sampleHostNanos, double rate, d
 class FrameLock {
 public:
   static constexpr int kHistory = 64;      // blocks remembered (render-thread private)
-  static constexpr int kStaleCycles = 4;   // a newest record older than this many of its cycles is stale
+  static constexpr int kStaleCycles = 4;   // a newest record older than this many of its cycles ...
+  // ... plus this is stale (M7 Task 12a): a late anchor period's onset delays the next record by up to its size, so at
+  // small buffers four cycles alone would read a late period as a stopped publisher. The same value as Task 13 Step 3d's
+  // kLateAnchorAllowanceNanos (alignment.h), the largest late anchor allowed for.
+  static constexpr int64_t kStaleAllowanceNanos = 2'500'000;
 
   struct Result {
     bool locked{false};

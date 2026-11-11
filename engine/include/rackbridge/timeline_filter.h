@@ -51,6 +51,9 @@ inline constexpr double kTauSeconds = 2.0;
 // C, the clamp: pairs of 50-85 us late periods occur in most runs, two in a row above 100 us never did (18,500 periods);
 // it also keeps a 100 ppm rate step's peak (73 us) inside the clamp.
 inline constexpr double kClampNanos = 100'000.0;
+// M7 Task 12a: an outlier this far off the line counts in largeOutliers() too (Gate D: a run with late anchor periods
+// large enough to test Decision 60 residual risk (1) at small buffers).
+inline constexpr double kLargeOutlierNanos = 1'000'000.0;
 // The step rule's run: one late anchor period lasts 8192 frames (171-186 ms on the Clarett; the analysis's 0.3 s left
 // 61 % margin). 1 s also covers interfaces that re-anchor every 16384 or 32768 frames (372/743 ms at 44.1 kHz). Cost: a
 // true host step without a sample break is followed after 1 s (in practice such steps come with a restart or a break).
@@ -96,6 +99,7 @@ public:
   // Cumulative over the filter's life (reset() keeps them, like FrameLock's locks()/losses(): an owner compares two reads).
   uint32_t reanchors() const noexcept RB_NONBLOCKING { return reanchors_; }   // re-anchors after a first cycle, any rule
   uint32_t outliers() const noexcept RB_NONBLOCKING { return outliers_; }     // cycles whose |e| exceeded kClampNanos
+  uint32_t largeOutliers() const noexcept RB_NONBLOCKING { return largeOutliers_; }   // of them, |e| above kLargeOutlierNanos
 
 private:
   void start(const TimelineInput& in) noexcept RB_NONBLOCKING;    // the first cycle, a new rate: seed at nominal
@@ -128,6 +132,7 @@ private:
   int slopeNext_{0};
   uint32_t reanchors_{0};
   uint32_t outliers_{0};
+  uint32_t largeOutliers_{0};
 };
 
 }  // namespace rackbridge

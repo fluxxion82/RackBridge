@@ -117,6 +117,7 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
   const int sign = e > 0.0 ? 1 : -1;
   if (out) {
     ++outliers_;
+    if (std::fabs(e) > kLargeOutlierNanos) ++largeOutliers_;
     if (sign == runSign_) {
       runFrames_ += frames;
     } else {

@@ -17,10 +17,16 @@ double nanosPerFrame(double rate, double rateScalar) noexcept RB_NONBLOCKING {
 uint64_t liveSampleToHost(const LiveCycle& c, int64_t sample) noexcept RB_NONBLOCKING {
   const double npf = nanosPerFrame(c.rate, c.rateScalar);
   if (npf == 0.0) return c.outputHostNanos;
-  const double t = double(c.outputHostNanos) + double(sample - c.outputSample) * npf;
-  if (!(t > 0.0)) return 0;
-  if (t >= 18446744073709549568.0) return UINT64_MAX;   // the largest double below 2^64
-  return uint64_t(std::llround(t)) ;
+  // M7 Task 12a: the base stays an integer and only the rounded delta is added (llround of the sum was
+  // undefined at or above 2^63); saturated at 0 and UINT64_MAX.
+  const double d = std::round(double(sample - c.outputSample) * npf);
+  const uint64_t base = c.outputHostNanos;
+  if (d >= 0.0) {
+    if (d >= 18446744073709549568.0 || uint64_t(d) > UINT64_MAX - base) return UINT64_MAX;   // the largest double below 2^64
+    return base + uint64_t(d);
+  }
+  if (-d >= 18446744073709549568.0 || uint64_t(-d) >= base) return 0;
+  return base - uint64_t(-d);
 }
 
 bool hostToDeviceSample(int64_t sample, uint64_t sampleHostNanos, double rate, double rateScalar, uint64_t hostNanos,
@@ -56,7 +62,7 @@ void FrameLock::unlock(Unlock why) noexcept RB_NONBLOCKING {
 
 bool FrameLock::stale(uint64_t hostNanos) const noexcept RB_NONBLOCKING {
   const double cycle = double(prev_.frames) * nanosPerFrame(prev_.rate, prev_.rateScalar);
-  return hostNanos > prev_.startNanos && double(hostNanos - prev_.startNanos) > double(kStaleCycles) * cycle;
+  return hostNanos > prev_.startNanos && double(hostNanos - prev_.startNanos) > double(kStaleCycles) * cycle + double(kStaleAllowanceNanos);
 }
 
 void FrameLock::confirm(const LiveCycle& next) noexcept RB_NONBLOCKING {

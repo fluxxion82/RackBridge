@@ -109,7 +109,7 @@ final class RackBridgeState: ObservableObject {
       if d != calibrationDrafts { calibrationDrafts = d }   // published only on a change
     }
     // Another editor's trim reading: published at this push even when the snapshot is identical (a stopped bridge).
-    if trimView.changed(trimReadingsMemory) { objectWillChange.send() }
+    if trimView.changed(trimReadingsMemory, ports: snapshot.map(OutputTrimTarget.ports) ?? []) { objectWillChange.send() }
   }
 
   /// The calibration panel as the current snapshot shows it; nil before the first snapshot.
@@ -209,18 +209,18 @@ final class RackBridgeState: ObservableObject {
   }
   func setTable(voice: Int, name: String) { update { $0.setTable(voice: voice, name: name, now: now()) } }
   func setCvSlot(slot: Int, range: String?, slewMs: Double?) { update { $0.setCvSlot(slot: slot, range: range, slewMs: slewMs, now: now()) } }
-  func setTestLevel(out: Int, volts: Double?) { update { $0.setTestLevel(out: out, volts: volts, now: now()) } }
-  func applyOutputTrim(out: Int, scale: Double, offset: Double) {
-    update { $0.applyOutputTrim(out: out, scale: scale, offset: offset, now: now()) }
+  func setTestLevel(port: String, volts: Double?) { update { $0.setTestLevel(port: port, volts: volts, now: now()) } }
+  func applyOutputTrim(port: String, scale: Double, offset: Double) {
+    update { $0.applyOutputTrim(port: port, scale: scale, offset: offset, now: now()) }
   }
   func applyTrim() { update { $0.applyTrim(now: now()) } }
 
-  /// The DMM readings typed for ES-8 output `out` (M4 fixes), as stored.
-  func trimReading(out: Int) -> OutputTrimReadings.Pair { trimReadingsMemory.pair(out: out) }
-  /// Stores one reading (an empty text removes it) and republishes when it changed. Apply leaves the readings alone:
-  /// they are the trim's source.
-  func setTrimReading(out: Int, _ field: OutputTrimReadings.Field, _ text: String) {
-    if trimReadingsMemory.set(out: out, field, text) { objectWillChange.send() }
+  /// The DMM readings typed for output `port` (M4 fixes; Task 17b: by port), as stored, with the level they were read at.
+  func trimReading(port: String) -> OutputTrimReadings.Pair { trimReadingsMemory.pair(port: port) }
+  /// Stores one reading read at `level` (an empty text removes it) and republishes when it changed. Apply leaves the
+  /// readings alone: they are the trim's source.
+  func setTrimReading(port: String, _ field: OutputTrimReadings.Field, _ text: String, level: Double) {
+    if trimReadingsMemory.set(port: port, field, text, level: level) { objectWillChange.send() }
   }
 
   func openCalibration(voice: Int) { update { $0.openCalibration(voice: voice, now: now()) } }
@@ -244,7 +244,8 @@ final class RackBridgeState: ObservableObject {
     update { $0.editRoute(id: id, f, origin: origin, now: now()) }
   }
   func removeRoute(id: Int) { update { $0.removeRoute(id: id, now: now()) } }
-  func setMixerOutput(out: Int, on: Bool) { update { $0.setMixerOutput(out: out, on: on, now: now()) } }
+  func setMixerOutput(slot: Int, port: String?) { update { $0.setMixerOutput(slot: slot, port: port, now: now()) } }
+  func addMixerOutput(port: String) { update { $0.addMixerOutput(port: port, now: now()) } }
   /// M5: one field (or a few) of LFO / Env `index` of the active role; `origin` is the role and slot of the row the
   /// edit comes from (a stale one is discarded: EditorCore.setModulator).
   func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil) {
@@ -289,7 +290,9 @@ final class RackBridgeState: ObservableObject {
   }
   func setInputsAllowed(_ on: Bool) { update { $0.setInputsAllowed(on, now: now()) } }
   func requestInputs() { update { $0.requestInputs(now: now()) } }
-  func startInputTrim(input: Int, reference: Int) { update { $0.startInputTrim(input: input, reference: reference, now: now()) } }
+  func startInputTrim(inputPort: String, referencePort: String) {
+    update { $0.startInputTrim(inputPort: inputPort, referencePort: referencePort, now: now()) }
+  }
   func cancelInputTrim() { update { $0.cancelInputTrim(now: now()) } }
   func closeInputTrim() { update { $0.closeInputTrim(now: now()) } }
 

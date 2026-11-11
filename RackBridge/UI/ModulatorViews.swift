@@ -387,11 +387,15 @@ struct EnvRowView: View {
         // past the 336 pt a 396 pt page leaves a row.
         HStack(spacing: 4) {
           ChoiceMenu("\(row.title) trigger", row.triggers, selected: e.trigger) { set(ModulatorFields(trigger: $0)) }
-            .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an ES-8 input above a threshold. Grid: Live's song position.")
+            .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an input above a threshold. Grid: Live's song position.")
           switch row.extra {
           case .input:
-            ChoiceMenu("\(row.title) input", (1...RouteLimits.inputs).map { Choice(id: String($0), title: "ES-8 in \($0)") },
-                       selected: String(e.input)) { if let n = Int($0) { set(ModulatorFields(input: n)) } }
+            // Task 17b: by port (the instance device's inputs; an unresolved one red with its reason, as routes).
+            ChoiceMenu("\(row.title) input", row.inputs, selected: e.inputName ?? "",
+                       labels: Dictionary(row.inputs.map { ($0.choice.id, PortTable.displayName($0.choice.id)) }, uniquingKeysWith: { a, _ in a })
+                         .merging(["": "No input"]) { a, _ in a }) { set(ModulatorFields(inputPort: $0)) }
+              .foregroundStyle(row.inputUnresolved == nil ? Color.primary : Color.red)
+              .help(row.inputUnresolved.map { "\(e.inputName ?? ""): \($0)" } ?? "The input the envelope listens to")
             UnitLabel("above")
             NumericFieldView(title: "Threshold", value: e.thresholdV, format: .volts(decimals: 2), width: 64,
                              step: { KnobScale(ModulatorLimits.thresholdV, default: 1, resolution: 0.01).stepped($0, by: $1) },

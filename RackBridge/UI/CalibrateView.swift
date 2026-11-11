@@ -2,9 +2,9 @@ import SwiftUI
 
 /// The calibration panel (M3: `CalibrationPanelView`, open while a voice is being calibrated; while none is, a
 /// Calibrate… per active voice, as on the Voice page: `VoiceCalibration.entries`), the calibration library
-/// (import, delete, rescan; a selected table's curve) and the per-output trim: a test level per ES-8 output, the two
-/// DMM readings, Fit, and Apply (which restarts the audio, as every config change). Procedure:
-/// docs/testing/m2-output-trim.md.
+/// (import, delete, rescan; a selected table's curve) and the per-output trim (Task 17b: every level and Cv12 output of
+/// the instance's device, in sections by module): a test level per output at its row's level, the two DMM readings,
+/// Fit, and Apply (which restarts the audio, as every config change). Procedure: docs/testing/m2-output-trim.md.
 struct CalibrateView: View {
   @EnvironmentObject var state: RackBridgeState
   /// The table whose Delete was pressed, while its confirmation is up.
@@ -44,6 +44,12 @@ struct CalibrateView: View {
                   Text("Calibrate voice \(e.voice): \(caption)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fitsWidth()
+                }
+                if let note = e.note {   // Task 17b: the table's volts against the port's
+                  Label("Voice \(e.voice): \(note)", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     .fitsWidth()
                 }
               }
@@ -99,18 +105,22 @@ struct CalibrateView: View {
         }
 
         Section {
-          ForEach(1...8, id: \.self) { out in   // ES-8 outs 1-8 by number until Task 17b (Calibrate by port)
-            OutputTrimRow(out: out, snapshot: s) {
-              // After the focus or Return has settled; with no anchor SwiftUI scrolls only when the row is not visible,
-              // so a page that did not move stays where it is.
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { proxy.scrollTo("trim\(out)") }
+          // Task 17b: every level and Cv12 output of the instance's device, by module.
+          ForEach(OutputTrimTarget.groups(s), id: \.module) { g in
+            Text(g.module).font(.caption).foregroundStyle(.secondary)
+            ForEach(g.rows) { t in
+              OutputTrimRow(target: t, snapshot: s) {
+                // After the focus or Return has settled; with no anchor SwiftUI scrolls only when the row is not
+                // visible, so a page that did not move stays where it is.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { proxy.scrollTo("trim.\(t.port)") }
+              }
+              .id("trim.\(t.port)")
             }
-            .id("trim\(out)")
           }
         } header: {
           Text("Output trim")
         } footer: {
-          Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at +5 V and −5 V, type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot or a voice on Linear, not Test.")
+          Text("Test sends a raw level on the output (claimed as \"Test\"; it is released by Off, by leaving this page, by a role change and by a restart). Read the output with a DMM at the row's two test levels (±5 V on Expert Sleepers outputs, half the range on a smaller one), type both, press Fit, then Apply (restarts the audio). Apply switches Test off; Test bypasses the trim, so check the trimmed output through a CV slot or a voice on Linear, not Test.")
             .sectionFooter()
         }
         .disabled(s.instanceId == 0)
@@ -131,7 +141,7 @@ struct CalibrateView: View {
       .onDisappear {
         // The current snapshot, not the one this body was built from. `setTestLevel` is refused while busy (an Apply
         // restart); nothing is lost then: the restart's new generation releases the level plug-in side.
-        if let t = state.snapshot?.test, let out = t.out { state.setTestLevel(out: out, volts: nil) }
+        if let t = state.snapshot?.test { state.setTestLevel(port: t.port, volts: nil) }
         // Leaving the page ends the calibration panel and any run (design §6); a no-op while it is closed.
         state.closeCalibration()
         // M4: and the input trim run, which nothing would show (a no-op while none is shown).
@@ -141,34 +151,40 @@ struct CalibrateView: View {
   }
 }
 
-/// One ES-8 output: the test level menu, the two readings, Fit and Apply; the trim in force (or the fit, marked
-/// "pending" until it is applied: M6, review B3) under the output's name. Out 7 is greyed while the ES-5 is on (it carries the ES-5's data).
-/// The two readings live in the state (`RackBridgeState.trimReading`, the host's UserDefaults: M4 fixes), so they
-/// stay after Apply's restart, across page visits and editor sessions.
+/// One output (Task 17b: by port): the test level menu at the row's level T (`OutputTrimFit.testVolts`: ±5 V on Expert
+/// Sleepers outputs, ±4.25 V on an 8.5 V port), the two readings, Fit and Apply; the trim in force (or the fit, marked
+/// "pending" until it is applied: M6, review B3) beside the output's name. A reserved output (ES-8 out 7 carrying the
+/// ES-5's data) is greyed. The two readings and the level they were read at live in the state
+/// (`RackBridgeState.trimReading`, the host's UserDefaults: M4 fixes), so they stay after Apply's restart, across page
+/// visits and editor sessions. A pending fit is tied to its level (Codex item 83): Apply only while
+/// `OutputTrimFit.applicable(fitLevel:testVolts:readingLevel:)`.
 struct OutputTrimRow: View {
   @EnvironmentObject var state: RackBridgeState
-  let out: Int
+  let target: OutputTrimTarget
   let snapshot: Snapshot
   /// Called when a reading field gains focus or is submitted (the page keeps this row in view: M4 fixes).
   var onFieldFocus: () -> Void = {}
   @FocusState private var focused: OutputTrimReadings.Field?
-  /// The last Fit's result, until Apply or a reading changes.
+  /// The last Fit's result, until Apply or a reading changes, and the level it was made at.
   @State private var fit: OutputTrimFit.Fit?
+  @State private var fitLevel: Double?
   /// Fit was pressed and the readings gave a trim outside the bounds; cleared when a reading changes.
   @State private var fitFailed = false
 
   var body: some View {
-    // Schema 7: by the port's name; the table's reservation says the port carries the ES-5's data.
-    let port = "es8.out\(out)"
-    let es5Data = PortTable.reserved(port, in: snapshot.studio.ports) == "ES-5 data"
+    let port = target.port
+    let t = target.testVolts
+    let es5Data = target.reserved == "ES-5 data"
     let scale = snapshot.config.outputTrim(port).scale
     let offset = snapshot.config.outputTrim(port).offset
-    let mine = snapshot.test?.out == out
+    let mine = snapshot.test?.port == port
     let armed = mine ? snapshot.test?.volts : nil
     let pending = mine && snapshot.test?.pending == true   // requested, not yet at the rack (the plug-in retries)
-    let reading = state.trimReading(out: out)
+    let reading = state.trimReading(port: port)
     let plus = OutputTrimFit.reading(reading.vPlus)
     let minus = OutputTrimFit.reading(reading.vMinus)
+    let stale = OutputTrimFit.staleLine(reading, testVolts: t)
+    let label = PortTable.displayName(port, in: snapshot.studio.ports)
     // M4 fixes: one Form row per output (the trim and its caption lines), so the Form's rows do not change with the
     // snapshot's per-output state.
     VStack(alignment: .leading, spacing: 4) {
@@ -177,7 +193,7 @@ struct OutputTrimRow: View {
       // keeps more than 6 % of 420 pt free (Live's wider text; the layout harness's every-page check).
       VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text("Out \(out)").fixedSize()
+          Text(target.title).fixedSize()
           Text("\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
             .monospacedDigit()
             .lineLimit(1)
@@ -185,70 +201,85 @@ struct OutputTrimRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         HStack(spacing: 8) {
-          Menu(armed.map { Self.levelText($0) + (pending ? "…" : "") } ?? "Test") {
-            Button("+5 V") { state.setTestLevel(out: out, volts: 5) }
-            Button("0 V") { state.setTestLevel(out: out, volts: 0) }
-            Button("−5 V") { state.setTestLevel(out: out, volts: -5) }
-            Button("Off") { state.setTestLevel(out: out, volts: nil) }
+          Menu(armed.map { OutputTrimFit.levelText($0) + (pending ? "…" : "") } ?? "Test") {
+            Button(OutputTrimFit.levelText(t)) { state.setTestLevel(port: port, volts: t) }
+            Button("0 V") { state.setTestLevel(port: port, volts: 0) }
+            Button(OutputTrimFit.levelText(-t)) { state.setTestLevel(port: port, volts: -t) }
+            Button("Off") { state.setTestLevel(port: port, volts: nil) }
               .disabled(armed == nil)
           }
           .fixedSize()
-          .accessibilityLabel("Out \(out) test level")
-          .accessibilityValue(armed.map { Self.levelText($0) + (pending ? ", pending" : "") } ?? "Off")
-          TextField("V+", text: field(.vPlus), prompt: Text("V+"))
+          .accessibilityLabel("\(label) test level")
+          .accessibilityValue(armed.map { OutputTrimFit.levelText($0) + (pending ? ", pending" : "") } ?? "Off")
+          TextField("V+", text: field(.vPlus, level: t), prompt: Text("V+"))
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
             .frame(width: 60)
-            .accessibilityLabel("Out \(out) reading at +5 V")
+            .accessibilityLabel("\(label) reading at \(OutputTrimFit.levelText(t))")
             .focused($focused, equals: .vPlus)
             .onSubmit { onFieldFocus() }
-          TextField("V−", text: field(.vMinus), prompt: Text("V−"))
+          TextField("V−", text: field(.vMinus, level: t), prompt: Text("V−"))
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
             .frame(width: 60)
-            .accessibilityLabel("Out \(out) reading at −5 V")
+            .accessibilityLabel("\(label) reading at \(OutputTrimFit.levelText(-t))")
             .focused($focused, equals: .vMinus)
             .onSubmit { onFieldFocus() }
           Button("Fit") {
-            guard let p = plus, let m = minus else { return }
-            fit = OutputTrimFit.fit(vPlus: p, vMinus: m)
+            guard let p = plus, let m = minus, stale == nil else { return }
+            fit = OutputTrimFit.fit(vPlus: p, vMinus: m, testVolts: t)
+            fitLevel = fit == nil ? nil : t
             fitFailed = fit == nil
           }
-          .disabled(plus == nil || minus == nil)
+          .disabled(plus == nil || minus == nil || stale != nil)
           Button("Apply") {
-            guard let f = fit else { return }
+            guard let f = fit, OutputTrimFit.applicable(fitLevel: fitLevel, testVolts: t, readingLevel: reading.level) else { return }
             // A fit equal to the config (exact, as `EditorCore.applyOutputTrim` compares; a fit is within the bounds,
             // so its clamping changes nothing) sends nothing and restarts nothing, and the `onChange` handlers below
             // never see a change: settle the fit here and switch Test off as an applied trim does.
             if f.scale == scale && f.offset == offset {
-              fit = nil
-              if let t = snapshot.test, let out = t.out { state.setTestLevel(out: out, volts: nil) }
+              clearFit()
+              if let test = snapshot.test { state.setTestLevel(port: test.port, volts: nil) }
             } else {
-              state.applyOutputTrim(out: out, scale: f.scale, offset: f.offset)
+              state.applyOutputTrim(port: port, scale: f.scale, offset: f.offset)
             }
           }
-          .disabled(fit == nil)
+          .disabled(fit == nil || !OutputTrimFit.applicable(fitLevel: fitLevel, testVolts: t, readingLevel: reading.level))
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
       }
-      .disabled(es5Data)
+      .disabled(target.reserved != nil)
       // Also for an edit made in another editor, shown here at the next push: a fit from the old readings is dropped.
       .onChange(of: reading.vPlus) { readingChanged() }
       .onChange(of: reading.vMinus) { readingChanged() }
+      // Codex item 83: a fit belongs to its level: the port's volts changing (another editor's outVolts) or a re-read at
+      // another level drops it, whether or not a field's text changed.
+      .onChange(of: t) { readingChanged() }
+      .onChange(of: reading.level) { readingChanged() }
       // The fit stays (pending) until the config shows it; a refused apply leaves it.
-      .onChange(of: scale) { _, new in if let f = fit, f.scale == new, f.offset == offset { fit = nil } }
-      .onChange(of: offset) { _, new in if let f = fit, f.offset == new, f.scale == scale { fit = nil } }
+      .onChange(of: scale) { _, new in if let f = fit, f.scale == new, f.offset == offset { clearFit() } }
+      .onChange(of: offset) { _, new in if let f = fit, f.offset == new, f.scale == scale { clearFit() } }
       .onChange(of: focused) { _, new in if new != nil { onFieldFocus() } }
       if pending {
-        Text("Out \(out): waiting for the rack")
+        Text("\(label): waiting for the rack")
           .font(.caption)
           .foregroundStyle(.secondary)
           .fitsWidth()
       }
       if es5Data {
-        Text("Out \(out) carries the ES-5's data while the ES-5 is on.")
+        Text("\(label) carries the ES-5's data while the ES-5 is on.")
           .font(.caption)
           .foregroundStyle(.secondary)
+          .fitsWidth()
+      } else if let why = target.reserved {
+        Text("\(label): \(why)")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fitsWidth()
+      } else if let stale {
+        Text(stale)
+          .font(.caption)
+          .foregroundStyle(.orange)
           .fitsWidth()
       } else if fitFailed {
         Text("These readings give a trim outside 0.9–1.1 / ±500 mV; check the DMM and the cable.")
@@ -265,21 +296,20 @@ struct OutputTrimRow: View {
     }
   }
 
-  /// A reading field bound to the stored text.
-  private func field(_ f: OutputTrimReadings.Field) -> Binding<String> {
-    Binding(get: { f == .vPlus ? state.trimReading(out: out).vPlus : state.trimReading(out: out).vMinus },
-            set: { state.setTrimReading(out: out, f, $0) })
+  /// A reading field bound to the stored text, written as read at `level` (the row's test level).
+  private func field(_ f: OutputTrimReadings.Field, level: Double) -> Binding<String> {
+    Binding(get: { f == .vPlus ? state.trimReading(port: target.port).vPlus : state.trimReading(port: target.port).vMinus },
+            set: { state.setTrimReading(port: target.port, f, $0, level: level) })
   }
 
-  /// A fit belongs to the readings it was made from.
-  private func readingChanged() {
+  private func clearFit() {
     fit = nil
-    fitFailed = false
+    fitLevel = nil
   }
 
-  /// "+5 V", "0 V", "−5 V" (as the menu's items).
-  private static func levelText(_ volts: Double) -> String {
-    if volts == 0 { return "0 V" }
-    return String(format: "%+.0f V", volts).replacingOccurrences(of: "-", with: "\u{2212}")
+  /// A fit belongs to the readings it was made from, at their level.
+  private func readingChanged() {
+    clearFit()
+    fitFailed = false
   }
 }

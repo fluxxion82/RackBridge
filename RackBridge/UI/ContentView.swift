@@ -20,7 +20,7 @@ enum EditorPage: String, CaseIterable, Identifiable {
 
 /// Header (label, role, status, notices) over one of four pages: the active role's (Clock: ports, rate, pulse
 /// width; Voice: voices, ports, tables, pitch parameters, routes; CV: the eight slots, routes; Mixer: its outputs and
-/// their routes), Ports (who holds what), Device (audio device, ES-5, trim, restart, the ES-8 inputs, statistics) and
+/// their routes), Ports (who holds what), Device (audio device, ES-5, trim, restart, the inputs, statistics) and
 /// Calibrate (tables, output trim, test level, input trim). Sized for
 /// PLUG_WIDTH x PLUG_HEIGHT (600 x 560, config.h; M6); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
 /// (420 x 320) still works.

@@ -544,9 +544,6 @@ struct TestLevel: Codable, Equatable {
   enum CodingKeys: String, CodingKey, CaseIterable {
     case port, volts, pending
   }
-
-  /// The ES-8 output number the Calibrate page's commands still send (Task 17a sends the name); nil for another port.
-  var out: Int? { PortTable.es8OutNumber(port) }
 }
 
 struct PortOwner: Codable, Equatable {

@@ -14,25 +14,18 @@ enum RouteLimits {
   static let perMixerOutput = 4
   static let maxAmount = 2.0
   static let maxSlewMs = 10_000.0
-  static let inputs = 4
-  /// M5: route sources 1...8 (routes.h `kRouteSources`): the inputs, then LFO 1, LFO 2, Env 1, Env 2.
-  static let sources = 8
 }
 
-/// M5: a route source by its number (routes.h `RouteSource`) and its state name (config.cpp routeSourceName).
+/// A route source by its state name (config.cpp routeSourceName; Task 17b: the wire's too): an input port of the
+/// instance's device ("es8.in1", "es9.in3"), or one of the role's generators.
 enum RouteSourceId {
-  static let names = ["es8.in1", "es8.in2", "es8.in3", "es8.in4", "lfo1", "lfo2", "env1", "env2"]
+  /// M5: LFO 1, LFO 2, Env 1, Env 2.
+  static let generators = ["lfo1", "lfo2", "env1", "env2"]
 
-  /// 1...8 for a known name, 0 otherwise.
-  static func of(_ name: String) -> Int { (names.firstIndex(of: name) ?? -1) + 1 }
-  /// The generator a source names, 1-based: LFO 1-2 (5, 6), Env 1-2 (7, 8); nil otherwise.
-  static func lfo(_ id: Int) -> Int? { (5...6).contains(id) ? id - 4 : nil }
-  static func env(_ id: Int) -> Int? { (7...8).contains(id) ? id - 6 : nil }
-}
-
-extension RouteSettings {
-  /// M5: the source's number 1...8 (`RouteFields.source`); 0 for a name this editor does not know.
-  var sourceId: Int { RouteSourceId.of(source) }
+  /// The generator a source names, 1-based: "lfo1" → LFO 1, "env2" → Env 2; nil otherwise.
+  static func lfo(_ name: String) -> Int? { name == "lfo1" ? 1 : name == "lfo2" ? 2 : nil }
+  static func env(_ name: String) -> Int? { name == "env1" ? 1 : name == "env2" ? 2 : nil }
+  static func isGenerator(_ name: String) -> Bool { generators.contains(name) }
 }
 
 /// A destination's unit (design §3's table; routes.h `routeUnit`): what the offset is in and how far it goes.
@@ -98,7 +91,7 @@ struct RouteDepth: Equatable {
   let resolution: Double
   let decimals: Int
 
-  init(dest: String, mode: String, source: Int, _ s: Snapshot) {
+  init(dest: String, mode: String, source: String, _ s: Snapshot) {
     unit = RouteUnit.of(dest: dest, mode: mode)
     self.dest = dest
     self.mode = mode
@@ -113,7 +106,7 @@ struct RouteDepth: Equatable {
     }
   }
 
-  init(_ r: RouteSettings, _ s: Snapshot) { self.init(dest: r.dest, mode: r.mode, source: r.sourceId, s) }
+  init(_ r: RouteSettings, _ s: Snapshot) { self.init(dest: r.dest, mode: r.mode, source: r.source, s) }
 
   /// The router's unit per volt of a destination (routes.h routeUnit).
   static func unitPerVolt(dest: String, mode: String) -> Double {
@@ -180,23 +173,34 @@ struct RouteDepth: Equatable {
   }
 }
 
-/// A destination a route can name: its id (`dest` and `index`, as the plug-in reads them) and its title.
+/// A destination a route can name: its id (`dest` and `index`, as the plug-in reads them) and its title. Task 17b: a
+/// Mixer slot's title is its port's label (`label`); equal and hashed by `dest` and `index` alone.
 struct RouteDestination: Equatable, Hashable, Identifiable {
   let dest: String
   let index: Int
+  var label: String? = nil
   var id: String { "\(dest).\(index)" }
-  var title: String { RouteText.destination(dest: dest, index: index) }
+  var title: String { label ?? RouteText.destination(dest: dest, index: index) }
+
+  static func == (a: RouteDestination, b: RouteDestination) -> Bool { a.dest == b.dest && a.index == b.index }
+  func hash(into h: inout Hasher) {
+    h.combine(dest)
+    h.combine(index)
+  }
 }
 
 enum RouteText {
   /// The hint under the Inputs section (design §8), verbatim.
   static let inputsHint = "To hear or map an input in Live: audio track, input 13-16 (enable them as mono inputs in Live's Input Config)"
 
-  /// "ES-8 in 1 (Clarett 13)": the instance device's input `input` (its device-local number, `inputs.ports`), by its
-  /// label, and the device input carrying it (its channel; 0 = not mapped), named after the instance's device
-  /// (`studio.devices`: "Clarett" on the migrated studio, "ES-8 in 1 (ES-8 1)" on topology A).
-  static func source(_ input: Int, _ s: Snapshot) -> String {
-    guard let p = s.inputs.port(input - 1) else { return "ES-8 in \(input) (not mapped)" }
+  /// "ES-8 in 1 (Clarett 13)": the instance device's input port `name` (`inputs.ports`), by its label, and the device
+  /// input carrying it (its channel; 0 = not mapped), named after the instance's device (`studio.devices`: "Clarett" on
+  /// the migrated studio, "ES-8 in 1 (ES-8 1)" on topology A). A name the device's inputs lack reads with the studio's
+  /// reason (`studio.unresolved`), else "not mapped".
+  static func source(_ name: String, _ s: Snapshot) -> String {
+    guard let p = s.inputs.port(named: name) else {
+      return "\(PortTable.displayName(name, in: s.studio.ports)) (\(s.studio.unresolved[name] ?? "not mapped"))"
+    }
     if p.channel < 1 { return "\(p.label) (not mapped)" }
     let device = deviceName(s).trimmingCharacters(in: .whitespaces)
     return "\(p.label) (\(device.isEmpty ? "input" : device) \(p.channel))"
@@ -207,39 +211,37 @@ enum RouteText {
     s.studio.devices.first { $0.id == s.instanceDevice }?.name ?? ""
   }
 
-  /// The label of the instance device's input `input` (1-based), "ES-8 in 2"; "ES-8 in <n>" when it has none.
-  static func inputLabel(_ input: Int, _ s: Snapshot) -> String { s.inputs.port(input - 1)?.label ?? "ES-8 in \(input)" }
-
-  /// "In 2": the short source name for a route row; M5: "LFO 1", "Env 2" for the generators (`sourceTitle`).
-  static func shortSource(_ input: Int) -> String {
-    if let n = RouteSourceId.lfo(input) { return "LFO \(n)" }
-    if let n = RouteSourceId.env(input) { return "Env \(n)" }
-    return "In \(input)"
+  /// The label of the instance device's input port `name`, "ES-8 in 2"; the studio's label (or the name) when the
+  /// device's inputs lack it.
+  static func inputLabel(_ name: String, _ s: Snapshot) -> String {
+    s.inputs.port(named: name)?.label ?? PortTable.displayName(name, in: s.studio.ports)
   }
 
-  /// M6 (review A2, design §8.3): a source's one-line summary for the route rows and Add route's menu: "In 1 · +1.25 V"
-  /// (its volts while delivered, else "not read"), "LFO 1 · Sine 2.00 Hz", "Env 1 · Gate"; "?" for a source this editor
-  /// does not know.
-  static func sourceSummary(_ id: Int, _ s: Snapshot) -> String {
+  /// The short source name for a route row: an input's label ("ES-8 in 2"; Task 17b: by port, was "In 2"); M5: "LFO 1",
+  /// "Env 2" for the generators (`sourceTitle`).
+  static func shortSource(_ name: String, _ s: Snapshot? = nil) -> String {
+    if let n = RouteSourceId.lfo(name) { return "LFO \(n)" }
+    if let n = RouteSourceId.env(name) { return "Env \(n)" }
+    return s.map { inputLabel(name, $0) } ?? PortTable.displayName(name)
+  }
+
+  /// M6 (review A2, design §8.3): a source's one-line summary for the route rows and Add route's menu: "ES-8 in 1 · +1.25 V"
+  /// (its volts while delivered, else "not read"), "LFO 1 · Sine 2.00 Hz", "Env 1 · Gate".
+  static func sourceSummary(_ name: String, _ s: Snapshot) -> String {
     let mod = modulators(s)
-    if (1...RouteLimits.inputs).contains(id) {
-      let m = s.inputs.port(id - 1)?.meter ?? InputMeterStatus()
-      return "In \(id) · " + (m.delivered ? CvVolts.text(m.volts) : "not read")
-    }
-    if let n = RouteSourceId.lfo(id) { return "LFO \(n) · " + ModulatorsSection.summary(mod.lfo[n - 1]) }
-    if let n = RouteSourceId.env(id) { return "Env \(n) · " + Choices.title(of: mod.env[n - 1].trigger, in: ModulatorChoices.triggers) }
-    return "?"
+    if let n = RouteSourceId.lfo(name) { return "LFO \(n) · " + ModulatorsSection.summary(mod.lfo[n - 1]) }
+    if let n = RouteSourceId.env(name) { return "Env \(n) · " + Choices.title(of: mod.env[n - 1].trigger, in: ModulatorChoices.triggers) }
+    let m = s.inputs.port(named: name)?.meter ?? InputMeterStatus()
+    return "\(inputLabel(name, s)) · " + (m.delivered ? CvVolts.text(m.volts) : "not read")
   }
 
-  /// M5: any source by its number: an input as `source(_:_:)`, a generator "LFO 1" … "Env 2", "?" for a source this
-  /// editor does not know (0).
-  static func sourceTitle(_ id: Int, _ s: Snapshot) -> String {
-    if (1...RouteLimits.inputs).contains(id) { return source(id, s) }
-    if RouteSourceId.lfo(id) != nil || RouteSourceId.env(id) != nil { return shortSource(id) }
-    return "?"
+  /// M5: any source by its name: an input as `source(_:_:)`, a generator "LFO 1" … "Env 2".
+  static func sourceTitle(_ name: String, _ s: Snapshot) -> String {
+    RouteSourceId.isGenerator(name) ? shortSource(name) : source(name, s)
   }
 
-  /// "Pitch · all voices", "Pitch · voice 2", "Fine · voice 1", "Aux · voice 2", "CV 3 level", "Out 2".
+  /// "Pitch · all voices", "Pitch · voice 2", "Fine · voice 1", "Aux · voice 2", "CV 3 level", "Out 2" (a Mixer slot
+  /// without a snapshot at hand; `destination(dest:index:_:)` names its port).
   static func destination(dest: String, index: Int) -> String {
     switch dest {
     case "pitch", "fine", "aux":
@@ -251,8 +253,14 @@ enum RouteText {
     }
   }
 
+  /// Task 17b: as `destination(dest:index:)`, a Mixer slot named by its port's label ("ES-3 out 2").
+  static func destination(dest: String, index: Int, _ s: Snapshot) -> String {
+    if dest == "mixer", let p = s.instance.mixer.port(index) { return PortTable.displayName(p, in: s.studio.ports) }
+    return destination(dest: dest, index: index)
+  }
+
   /// The destinations a role's routes may name (config.cpp routeDestAllowed): Voice: pitch, fine and (M5) aux, all voices
-  /// or one active voice; CV: the eight slots' levels; Mixer: the outputs it claims; Clock: none.
+  /// or one active voice; CV: the eight slots' levels; Mixer: the slots that hold a port (titled by it); Clock: none.
   static func destinations(_ s: Snapshot) -> [RouteDestination] {
     switch s.instance.role {
     case "voice":
@@ -261,7 +269,9 @@ enum RouteText {
     case "cv":
       return (1...CvSettings.slotCount).map { RouteDestination(dest: "cvLevel", index: $0) }
     case "mixer":
-      return s.instance.mixer.outputs.map { RouteDestination(dest: "mixer", index: $0) }
+      return s.instance.mixer.outputs.map {
+        RouteDestination(dest: "mixer", index: $0, label: destination(dest: "mixer", index: $0, s))
+      }
     default:
       return []
     }
@@ -287,15 +297,14 @@ enum RouteText {
     }
   }
 
-  /// The ES-8 inputs 1...4 the active role's routes that are on read (config.cpp inputsReadBy): an input source, or (M5)
-  /// an envelope whose trigger is Input (its input). The Mod section's inputs line is about these.
-  static func inputsRead(_ s: Snapshot) -> Set<Int> {
+  /// The input ports the active role's routes that are on read (config.cpp inputsReadBy): an input source, or (M5) an
+  /// envelope whose trigger is Input (its `inputPort`). The Mod section's inputs line is about these.
+  static func inputsRead(_ s: Snapshot) -> Set<String> {
     let mod = modulators(s)
-    var read = Set<Int>()
+    var read = Set<String>()
     for r in routes(s) where r.on {
-      let id = r.sourceId
-      if (1...RouteLimits.inputs).contains(id) { read.insert(id) }
-      if let e = RouteSourceId.env(id), mod.env[e - 1].trigger == "input" { read.insert(mod.env[e - 1].input) }
+      if !RouteSourceId.isGenerator(r.source) { read.insert(r.source) }
+      if let e = RouteSourceId.env(r.source), mod.env[e - 1].trigger == "input", let p = mod.env[e - 1].inputName { read.insert(p) }
     }
     return read
   }
@@ -321,14 +330,17 @@ struct RouteRow: Equatable, Identifiable {
   let sourceSummary: String
   /// M6: the modulator row the source is ("lfo1" … "env2"; nil for an input): the row's arrow opens it (design §8.3).
   let sourceRow: String?
+  /// Task 17b: the source does not resolve (`studio.unresolved`): shown red, its reason in `note`.
+  let unresolved: Bool
 
   init(_ r: RouteSettings, _ s: Snapshot) {
     route = r
     depth = RouteDepth(r, s)
-    sourceSummary = RouteText.sourceSummary(r.sourceId, s)
-    sourceRow = RouteSourceId.lfo(r.sourceId).map { "lfo\($0)" } ?? RouteSourceId.env(r.sourceId).map { "env\($0)" }
-    source = RouteText.sourceTitle(r.sourceId, s)
-    destination = RouteText.destination(dest: r.dest, index: r.index)
+    sourceSummary = RouteText.sourceSummary(r.source, s)
+    sourceRow = RouteSourceId.isGenerator(r.source) ? r.source : nil
+    unresolved = s.studio.unresolved[r.source] != nil
+    source = RouteText.sourceTitle(r.source, s)
+    destination = RouteText.destination(dest: r.dest, index: r.index, s)
     unit = RouteUnit.of(dest: r.dest, mode: r.mode)
     pitch = r.dest == "pitch"
     clip = s.mod.routeClips.contains(r.id)
@@ -337,16 +349,17 @@ struct RouteRow: Equatable, Identifiable {
 
   private static func note(_ r: RouteSettings, _ s: Snapshot) -> String? {
     if !r.on { return nil }
-    let id = r.sourceId
+    let id = r.source
     let mod = RouteText.modulators(s)
-    if (1...RouteLimits.inputs).contains(id) || id == 0 {
-      let ch = (1...4).contains(r.input) ? s.inputs.port(r.input - 1)?.channel ?? 0 : 0
-      if ch < 1 { return "\(RouteText.inputLabel(r.input, s)) has no device input" }
+    if !RouteSourceId.isGenerator(id) {
+      if let why = s.studio.unresolved[id] { return "\(RouteText.inputLabel(id, s)): \(why)" }
+      if (s.inputs.port(named: id)?.channel ?? 0) < 1 { return "\(RouteText.inputLabel(id, s)) has no device input" }
     } else if let e = RouteSourceId.env(id) {
       let env = mod.env[e - 1]
       if env.trigger == "gate", s.instance.role != "voice" { return "Env \(e) is a Gate envelope: 0 V outside a Voice" }
-      if env.trigger == "input", let p = s.inputs.port(env.input - 1), p.channel < 1 {
-        return "Env \(e)'s \(p.label) has no device input"
+      if env.trigger == "input", let name = env.inputName {
+        if let why = s.studio.unresolved[name] { return "Env \(e)'s \(RouteText.inputLabel(name, s)): \(why)" }
+        if let p = s.inputs.port(named: name), p.channel < 1 { return "Env \(e)'s \(p.label) has no device input" }
       }
     }
     switch r.dest {
@@ -382,10 +395,10 @@ struct RouteRow: Equatable, Identifiable {
 struct ModSection: Equatable {
   let rows: [RouteRow]
   let destinations: [RouteDestination]
-  /// (source number, label) for the source menus: the inputs, then (M5) LFO 1, LFO 2, Env 1, Env 2.
+  /// (source name, label) for the source menus: the instance device's inputs, then (M5) LFO 1, LFO 2, Env 1, Env 2.
   let sources: [Choice]
-  /// The sources greyed in those menus (`disabledSources`).
-  let disabledSources: Set<Int>
+  /// The generators greyed in those menus (`disabledSources`).
+  let disabledSources: Set<String>
   let canAdd: Bool
   /// Why Add is disabled; nil when enabled.
   let addCaption: String?
@@ -419,60 +432,80 @@ struct ModSection: Equatable {
     inputsLine = RouteText.inputsRead(s).isEmpty ? nil : InputsText.routesLine(s.inputs)
   }
 
-  /// Every route source (M5): the four inputs, then the role's generators.
+  /// Every route source (M5): the instance device's inputs (Task 17b: by port, `inputSources`), then the role's
+  /// generators.
   static func sources(_ s: Snapshot) -> [Choice] {
-    (1...RouteLimits.sources).map { Choice(id: String($0), title: RouteText.sourceTitle($0, s)) }
+    inputSources(s).map { Choice(id: $0.id, title: RouteText.source($0.id, s)) }
+      + RouteSourceId.generators.map { Choice(id: $0, title: RouteText.sourceTitle($0, s)) }
   }
 
-  /// M5 (route_commands.h admit, decision 21): the sources no route may be added on or moved onto: Env N while it is a
-  /// Gate envelope outside a Voice (a hand-edited state; a route already reading it keeps it). Greyed in the menus.
-  static func disabledSources(_ s: Snapshot) -> Set<Int> {
+  /// M5 (route_commands.h admit, decision 21): the generators no route may be added on or moved onto: Env N while it is
+  /// a Gate envelope outside a Voice (a hand-edited state; a route already reading it keeps it). Greyed in the menus.
+  static func disabledSources(_ s: Snapshot) -> Set<String> {
     guard s.instance.role != "voice" else { return [] }
     let mod = RouteText.modulators(s)
-    return Set((1...ModulatorSettings.count).filter { mod.env[$0 - 1].trigger == "gate" }.map { $0 + 6 })
+    return Set((1...ModulatorSettings.count).filter { mod.env[$0 - 1].trigger == "gate" }.map { "env\($0)" })
+  }
+
+  /// Task 17b: a source a route may be added on or moved onto: a generator not greyed (`disabledSources`), or a
+  /// selectable input of the instance's device (`inputSources`: not AC-coupled, mapped).
+  static func isSource(_ name: String, _ s: Snapshot) -> Bool {
+    if RouteSourceId.isGenerator(name) { return !disabledSources(s).contains(name) }
+    return inputSources(s).contains { $0.id == name && $0.selectable }
   }
 
   /// M6 (design §8.1, amended in round 1): Add route's menu: every source with its summary (`RouteText.sourceSummary`),
-  /// the role's generators first (LFO 1, LFO 2, Env 1, Env 2), then the ES-8 inputs; the ones no route may be added on
-  /// greyed (`disabledSources`).
+  /// the role's generators first (LFO 1, LFO 2, Env 1, Env 2), then the instance device's inputs; the ones no route may
+  /// be added on greyed (`isSource`). Task 17b: an input the table cannot deliver reads its reason ("ES-8 in 4 — not
+  /// mapped", "MOTU in 1 — AC-coupled: cannot carry CV").
   static func addSources(_ s: Snapshot) -> [(choice: Choice, enabled: Bool)] {
     let off = disabledSources(s)
-    let order = Array(RouteLimits.inputs + 1...RouteLimits.sources) + Array(1...RouteLimits.inputs)
-    return order.map { (Choice(id: String($0), title: RouteText.sourceSummary($0, s)), !off.contains($0)) }
+    let generators = RouteSourceId.generators.map { (Choice(id: $0, title: RouteText.sourceSummary($0, s)), !off.contains($0)) }
+    let inputs = inputSources(s).map { row in
+      (Choice(id: row.id, title: row.note.map { "\(row.name) — \($0)" } ?? RouteText.sourceSummary(row.id, s)), row.selectable)
+    }
+    return generators + inputs
   }
 
   /// Fix H2 (the Live checklist, E8): a route row's source menu, the same as Add route's (`addSources`: generators first,
-  /// each with its summary, the same greying), except that the row's current source stays enabled.
-  static func rowSources(_ add: [(choice: Choice, enabled: Bool)], current: Int) -> [(choice: Choice, enabled: Bool)] {
-    add.map { ($0.choice, $0.enabled || Int($0.choice.id) == current) }
+  /// each with its summary, the same greying), except that the row's current source stays enabled; a current source the
+  /// menu lacks (an input of another device, a name the studio does not know) is appended, so the menu shows it.
+  static func rowSources(_ add: [(choice: Choice, enabled: Bool)], current: String,
+                         _ s: Snapshot? = nil) -> [(choice: Choice, enabled: Bool)] {
+    var out = add.map { ($0.choice, $0.enabled || $0.choice.id == current) }
+    if !out.contains(where: { $0.0.id == current }) {
+      let why = s?.studio.unresolved[current] ?? "unknown port"
+      out.append((Choice(id: current, title: "\(current) — \(why)"), true))
+    }
+    return out
   }
 
-  /// The ES-8 inputs alone (the trim panel's input menu).
-  static func inputSources(_ s: Snapshot) -> [Choice] {
-    (1...RouteLimits.inputs).map {
-      Choice(id: String($0), title: RouteText.source($0, s))
-    }
+  /// The instance device's input ports (`PortTable.inputRows`, table order): the route sources' inputs and the trim
+  /// panel's input menu. AC-coupled and unmapped inputs are listed with their reason, not selectable.
+  static func inputSources(_ s: Snapshot) -> [PortRow] {
+    PortTable.inputRows(ports: s.studio.ports, device: s.instanceDevice, thisInstance: s.instanceId == 0 ? 0 : 1)
   }
 
   /// The route Add sends for `source` (M6, design §8.1: the source picked from Add route's menu; the plug-in's defaults
   /// for the rest: offset 0, no slew, Calibrated, and born switched off at amount 0): onto all voices' pitch (Voice), onto
-  /// the first CV slot with a port (CV), onto `mixerOut` (Mixer); nil for Clock and a source outside 1...8.
-  static func newRoute(_ s: Snapshot, source: Int = 1, mixerOut: Int? = nil) -> RouteFields? {
-    guard (1...RouteLimits.sources).contains(source) else { return nil }
+  /// the first CV slot with a port (CV), onto Mixer slot `mixerSlot` (Mixer); nil for Clock and a source no route may be
+  /// added on (`isSource`).
+  static func newRoute(_ s: Snapshot, source: String, mixerSlot: Int? = nil) -> RouteFields? {
+    guard isSource(source, s) else { return nil }
     switch s.instance.role {
     case "voice": return RouteFields(source: source, dest: "pitch", index: 0)
     case "cv":
       let slot = (s.instance.cv.slots.firstIndex { $0.port != nil } ?? 0) + 1
       return RouteFields(source: source, dest: "cvLevel", index: slot)
     case "mixer":
-      guard let out = mixerOut, s.instance.mixer.outputs.contains(out) else { return nil }
-      return RouteFields(source: source, dest: "mixer", index: out)
+      guard let slot = mixerSlot, s.instance.mixer.port(slot) != nil else { return nil }
+      return RouteFields(source: source, dest: "mixer", index: slot)
     default: return nil
     }
   }
 }
 
-/// M6 (design §11, review B1): what an ES-8 output carries, at the io thread's last cycle (`mod.outputVolts`, the trim
+/// M6 (design §11, review B1): what an output carries, at the io thread's last cycle (`mod.outputVolts`, the trim
 /// undone), beside the port a page owns: a CV slot, a voice's pitch and Aux, a Mixer output.
 enum OutputVolts {
   /// The volts on `port` ("es8.out3", by name: schema 7); nil for no port, a gate, or no reading (not mapped, the ES-5
@@ -499,61 +532,81 @@ enum OutputVolts {
   }
 }
 
-/// One output of the Mixer page.
+/// One slot of the Mixer page (Task 17b: up to eight slots, each holding a level output of the instance's device).
 struct MixerOutputRow: Equatable, Identifiable {
-  let out: Int
-  var id: Int { out }
-  let claimed: Bool
-  /// Out 7 while the ES-5 is on carries the ES-5's data: not offered.
-  let enabled: Bool
+  /// 1...8: the routes' Mixer index.
+  let slot: Int
+  var id: Int { slot }
+  /// The slot's port by name ("es3.out2").
+  let port: String
+  /// "ES-3 out 2 · ±10 V".
+  let title: String
+  /// Why the port carries nothing now (the table's reservation: "ES-8 out 7 carries the ES-5's data").
   let caption: String?
-  /// The claim's error ("mix<n>" in portErrors), as a line.
+  /// The claim's error ("mix<slot>" in portErrors), as a line.
   let error: String?
   /// The output's routed value clamped within the last second (`mod.outputClips`).
   let clip: Bool
   let routes: [RouteRow]
   let canAdd: Bool
-  /// M6 (design §11): what the output carries while claimed ("+2.37 V"); red while it clipped (`clip`).
+  /// M6 (design §11): what the output carries while held ("+2.37 V"); red while it clipped (`clip`).
   let volts: String?
   /// M6: the count beside its Add route, "3 of 4".
   var countText: String { "\(routes.count) of \(RouteLimits.perMixerOutput)" }
 }
 
 extension MixerModel {
-  /// Fix H1 (the Live checklist, E17 step 4a): the count and Add route beside an output show only while the Mixer holds
-  /// it: claimed and the claim not refused. A refused claim's red error line is the row's only content, as for its volts
-  /// (fix E); its routes' rows (and their remove buttons) stay. At full capacity both show, Add route greyed (`canAdd`).
-  static func showsRouteControls(for o: MixerOutputRow) -> Bool { o.claimed && o.error == nil }
+  /// Fix H1 (the Live checklist, E17 step 4a): the count and Add route beside a slot show only while the Mixer holds its
+  /// port: the claim not refused. A refused claim's red error line is the row's only content, as for its volts (fix E);
+  /// its routes' rows (and their remove buttons) stay. At full capacity both show, Add route greyed (`canAdd`).
+  static func showsRouteControls(for o: MixerOutputRow) -> Bool { o.error == nil }
 }
 
-/// The Mixer page (design §8): the eight output slots, which the Mixer claims, and the routes onto each.
+/// The Mixer page (design §8; Task 17b: slots): up to eight slots, each claiming a level output of the instance's
+/// device, and the routes onto each (four per slot at most).
 enum MixerModel {
-  /// Slot `out`'s port: the one the state names, else es8.out<out> (a v0.1 state's slot n; Task 17b's slot pickers).
-  static func port(_ out: Int, _ s: Snapshot) -> String {
-    let ports = s.instance.mixer.outputPorts
-    return (ports.indices.contains(out - 1) ? ports[out - 1] : nil) ?? "es8.out\(out)"
-  }
+  static let maxSlots = 8
 
+  /// The slots that hold a port, in slot order.
   static func outputs(_ s: Snapshot) -> [MixerOutputRow] {
-    (1...8).map { out in
-      let claimed = s.instance.mixer.outputs.contains(out)
-      let port = MixerModel.port(out, s)
-      // The table's reservation says what the port carries (schema 7: no ES-5 rule of the editor's own).
-      let es5 = PortTable.reserved(port, in: s.studio.ports) == "ES-5 data"
-      let routes = s.instance.mixer.routes.filter { $0.index == out }.map { RouteRow($0, s) }
-      // A refused claim (another instance holds the output) keeps the switch on, as every refused port keeps its
-      // choice (the plug-in claims it once it is free), but adds no route meanwhile (M4 fixes).
-      let error = s.portErrors["mix\(out)"].map { PortTable.errorLine(port: port, reason: $0, in: s.studio.ports) }
-      // M6 (review E): the ES-5 said once: the claim's error says it when there is one.
-      return MixerOutputRow(out: out, claimed: claimed, enabled: !es5 || claimed,
-                            caption: es5 && error == nil ? "Out \(out) carries the ES-5's data while the ES-5 is on." : nil,
-                            error: error,
+    (1...maxSlots).compactMap { slot in
+      guard let port = s.instance.mixer.port(slot) else { return nil }
+      let studioPort = s.studio.ports.first { $0.name == port }
+      let reserved = PortTable.reserved(port, in: s.studio.ports)
+      let label = PortTable.displayName(port, in: s.studio.ports)
+      let routes = s.instance.mixer.routes.filter { $0.index == slot }.map { RouteRow($0, s) }
+      // A refused claim (another instance holds the output) keeps the slot, as every refused port keeps its choice (the
+      // plug-in claims it once it is free), but adds no route meanwhile (M4 fixes).
+      let error = s.portErrors["mix\(slot)"].map { PortTable.errorLine(port: port, reason: $0, in: s.studio.ports) }
+      // M6 (review E): the reservation said once: the claim's error says it when there is one.
+      let caption = reserved.flatMap { why in
+        error == nil ? (why == "ES-5 data" ? "\(label) carries the ES-5's data." : "\(label): \(why).") : nil
+      }
+      return MixerOutputRow(slot: slot, port: port,
+                            title: studioPort.map { PortTable.title($0, note: nil) } ?? port,
+                            caption: caption, error: error,
                             clip: s.mod.outputClips.contains(port),
                             routes: routes,
-                            canAdd: s.instanceId != 0 && claimed && error == nil && routes.count < RouteLimits.perMixerOutput,
-                            volts: claimed && error == nil ? OutputVolts.text(port: port, s) : nil)
+                            canAdd: s.instanceId != 0 && error == nil && routes.count < RouteLimits.perMixerOutput,
+                            volts: error == nil ? OutputVolts.text(port: port, s) : nil)
     }
   }
+
+  /// The first empty slot; nil when all eight hold a port (a ninth output is refused).
+  static func nextSlot(_ s: Snapshot) -> Int? { (1...maxSlots).first { s.instance.mixer.port($0) == nil } }
+
+  /// "Add output"'s menu: the instance device's free outputs that carry a level (level and Cv12 ports nobody holds, not
+  /// reserved, not already a slot's), each "<label> · ±<volts> V". Empty without an instance slot.
+  static func addChoices(_ s: Snapshot) -> [PortRow] {
+    guard s.instanceId != 0 else { return [] }
+    let held = Set(s.instance.mixer.outputPorts.compactMap { $0 })
+    return PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice).filter { r in
+      r.kind != StudioPort.gate && r.selectable && r.note == nil && !held.contains(r.id)
+    }
+  }
+
+  /// "Add output" is enabled: a free slot and a free port.
+  static func canAddOutput(_ s: Snapshot) -> Bool { nextSlot(s) != nil && !addChoices(s).isEmpty }
 }
 
 /// The Device page's Inputs section (design §8).
@@ -589,7 +642,7 @@ struct InputsModel: Equatable {
     rows = i.ports.indices.map { k in
       let p = i.ports[k]
       let m = p.meter
-      return Row(input: k + 1, label: RouteText.source(k + 1, s),
+      return Row(input: k + 1, label: RouteText.source(p.name, s),
                  meter: m.peak.isFinite ? min(max(abs(m.peak) / 10, 0), 1) : 0,
                  volts: m.delivered ? CalibrationText.volts(m.volts) : "—",
                  clip: m.clip,
@@ -667,11 +720,17 @@ enum InputsText {
   }
 }
 
-/// The Calibrate page's Trim inputs (design §7).
+/// The Calibrate page's Trim inputs (design §7; Task 17b: by port).
 struct TrimPanelModel: Equatable {
-  let inputs: [Choice]
-  /// ES-8 outs 1...8; a port the studio reserves (out 7 carrying the ES-5's data) is disabled.
-  let references: [(out: Int, enabled: Bool)]
+  /// The instance device's input ports (`ModSection.inputSources`): AC-coupled and unmapped ones listed, not selectable.
+  let inputs: [PortRow]
+  /// The instance device's outputs that carry a level (level and Cv12), each with its range; a port the studio
+  /// reserves (an ES-8 out carrying the ES-5's data) is not selectable.
+  let references: [PortRow]
+  /// The input and reference the panel shows: the ones asked for, else a running run's, else the first selectable
+  /// input and the first DMM-trimmed reference (the first selectable one when none is trimmed).
+  let input: String?
+  let reference: String?
   let startEnabled: Bool
   /// Why Start is disabled; nil when enabled.
   let startCaption: String?
@@ -683,32 +742,37 @@ struct TrimPanelModel: Equatable {
   let progress: String?
   let lines: [PanelLine]
 
-  static func == (a: TrimPanelModel, b: TrimPanelModel) -> Bool {
-    a.inputs == b.inputs && a.references.map(\.out) == b.references.map(\.out)
-      && a.references.map(\.enabled) == b.references.map(\.enabled) && a.startEnabled == b.startEnabled
-      && a.startCaption == b.startCaption && a.turnOn == b.turnOn && a.running == b.running && a.patchLine == b.patchLine
-      && a.progress == b.progress && a.lines == b.lines
-  }
-
-  init(_ s: Snapshot, input: Int, reference: Int) {
+  init(_ s: Snapshot, inputPort: String? = nil, referencePort: String? = nil) {
     let t = s.trim
     inputs = ModSection.inputSources(s)
-    references = (1...8).map { ($0, PortTable.reserved("es8.out\($0)", in: s.studio.ports) == nil) }
+    references = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice)
+      .filter { $0.kind != StudioPort.gate }
+      .map { r in
+        let why = PortTable.reserved(r.id, in: s.studio.ports)
+        let port = s.studio.ports.first { $0.name == r.id } ?? StudioPort(name: r.id, label: r.name, kind: r.kind)
+        return PortRow(id: r.id, kind: r.kind, name: r.name, title: PortTable.title(port, note: why), note: why,
+                       selectable: why == nil, module: r.module, group: r.group)
+      }
     running = [.waiting, .measuring].contains(t.phase)
-    let refName = PortTable.displayName("es8.out\(reference)", in: s.studio.ports)
-    // An ES-8 output's level depends on its load: the reference's DMM trim holds only if it was measured with the
-    // output loaded exactly as now (the input, and a scope probe if one stays on it).
-    let into = RouteText.source(input, s)
-    patchLine = TrimPanelModel.referenceTrimmed(s, reference)
+    let input = inputPort ?? t.inputPort ?? inputs.first { $0.selectable }?.id
+    let reference = referencePort ?? t.referencePort
+      ?? (references.first { $0.selectable && TrimPanelModel.referenceTrimmed(s, $0.id) } ?? references.first { $0.selectable })?.id
+    self.input = input
+    self.reference = reference
+    let refName = reference.map { PortTable.displayName($0, in: s.studio.ports) } ?? "a trimmed output"
+    // An output's level depends on its load: the reference's DMM trim holds only if it was measured with the output
+    // loaded exactly as now (the input, and a scope probe if one stays on it).
+    let into = input.map { RouteText.source($0, s) } ?? "the input"
+    patchLine = reference.map { TrimPanelModel.referenceTrimmed(s, $0) } ?? false
       ? "Patch \(refName) (trimmed with the DMM) into \(into), loaded exactly as when it was trimmed."
       : "Patch \(refName) into \(into), loaded exactly as when it is trimmed."
-    let refusal = TrimPanelModel.refusal(s, input: input, reference: reference)
+    let refusal = TrimPanelModel.refusal(s, inputPort: input, referencePort: reference)
     startEnabled = refusal == nil
     startCaption = refusal
     turnOn = InputsModel.requestEligible(s) && !s.inputs.enabled
     switch t.phase {
     case .waiting:
-      progress = "Waiting for \(PortTable.displayName(t.referencePort ?? "es8.out\(reference)", in: s.studio.ports))…"
+      progress = "Waiting for \(PortTable.displayName(t.referencePort ?? reference ?? "the reference", in: s.studio.ports))…"
     case .measuring:
       progress = t.step > 0 ? "Step \(t.step) of \(t.of) · \(CalibrationText.volts(t.volts))" : "Starting…"
     default:
@@ -718,25 +782,27 @@ struct TrimPanelModel: Equatable {
   }
 
   /// Whether the reference has a DMM trim (route_commands.h `referenceUntrimmed`: the identity trim is "none").
-  static func referenceTrimmed(_ s: Snapshot, _ reference: Int) -> Bool {
-    guard (1...8).contains(reference) else { return false }
-    return s.config.outputTrim("es8.out\(reference)") != .identity   // by name (schema 7)
+  static func referenceTrimmed(_ s: Snapshot, _ reference: String) -> Bool {
+    s.config.outputTrim(reference) != .identity
   }
 
-  /// route_commands.h `trimRefusal`, in its order, for what the snapshot shows (it lacks the device-disabled and the
-  /// deactivated checks: the plug-in's refusal then shows as the command error).
-  static func refusal(_ s: Snapshot, input: Int, reference: Int) -> String? {
+  /// route_commands.h `trimRefusal` with `trimPortFacts` (Task 17a), in its order, for what the snapshot shows (it lacks
+  /// the device-disabled and the deactivated checks: the plug-in's refusal then shows as the command error). The input's
+  /// device-local index is its position in `inputs.ports` (T16-3), which the trimmer takes as its input 1-4.
+  static func refusal(_ s: Snapshot, inputPort: String?, referencePort: String?) -> String? {
     if s.instanceId == 0 { return "no instance slot" }
     if s.bridge.state != .running { return "bridge stopped" }
     if !s.inputs.on { return "the inputs are off" }
-    if !(1...4).contains(input) || (s.inputs.port(input - 1)?.channel ?? 0) < 1 { return "the input has no device channel" }
-    let ref = "es8.out\(reference)"
-    if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" {
-      return "\(PortTable.displayName(ref, in: s.studio.ports)) carries the ES-5's data"
+    guard let input = inputPort, let ref = referencePort else { return "pick an input and a reference" }
+    let inLabel = PortTable.displayName(input, in: s.studio.ports)
+    if PortTable.reserved(input, in: s.studio.ports) == PortTable.acCoupled { return "\(inLabel) is AC-coupled: it cannot carry CV" }
+    guard let index = s.inputs.ports.firstIndex(where: { $0.name == input }), s.inputs.ports[index].channel >= 1 else {
+      return "the input has no device channel"
     }
-    if (1...8).contains(reference) && !referenceTrimmed(s, reference) {
-      return "ES-8 out \(reference) has no DMM trim (docs/testing/m2-output-trim.md)"
-    }
+    if index >= 4 { return "\(inLabel): the input trim measures inputs 1-4 only" }
+    let refLabel = PortTable.displayName(ref, in: s.studio.ports)
+    if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" { return "\(refLabel) carries the ES-5's data" }
+    if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim (docs/testing/m2-output-trim.md)" }
     if s.calibration.voice != nil { return "close the calibration panel first" }
     if [.waiting, .measuring].contains(s.trim.phase) { return "an input trim is running" }
     if let h = s.calibration.holder { return CalibrationText.holder(h) }

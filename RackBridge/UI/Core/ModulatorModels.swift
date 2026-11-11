@@ -124,6 +124,12 @@ struct EnvRow: Equatable, Identifiable {
   let routedTo: String
   let routed: Bool
   let volts: Double?
+  /// Task 17b: an Input envelope's input menu: the instance device's input ports (`ModSection.inputSources`; AC-coupled and
+  /// unmapped ones greyed with their reason), plus the current input when the menu lacks it ("es9.in3 — not in this
+  /// studio"); the selection is `settings.inputName`.
+  var inputs: [(choice: Choice, enabled: Bool)] = []
+  /// Why the current input port does not resolve (`studio.unresolved`), shown red; nil when it does.
+  var inputUnresolved: String? = nil
 
   static let fallCaption = "Loop and Grid fall to 0\u{00A0}V after the decay"   // review 13-14 #11: "0 V" never breaks
 
@@ -134,7 +140,8 @@ struct EnvRow: Equatable, Identifiable {
     a.index == b.index && a.origin == b.origin && a.settings == b.settings && a.triggers.map(\.choice) == b.triggers.map(\.choice)
       && a.triggers.map(\.enabled) == b.triggers.map(\.enabled) && a.held == b.held && a.extra == b.extra && a.note == b.note
       && a.defaults == b.defaults && a.triggerButton == b.triggerButton && a.summary == b.summary && a.routedTo == b.routedTo
-      && a.routed == b.routed && a.volts == b.volts
+      && a.routed == b.routed && a.volts == b.volts && a.inputs.map(\.choice) == b.inputs.map(\.choice)
+      && a.inputs.map(\.enabled) == b.inputs.map(\.enabled) && a.inputUnresolved == b.inputUnresolved
   }
 }
 
@@ -168,7 +175,7 @@ struct ModulatorsSection: Equatable {
     lfos = (1...ModulatorSettings.count).map { n in
       let l = mod.lfo[n - 1]
       let free = l.rateMode != "sync"
-      let to = ModulatorsSection.routedTo(source: 4 + n, s)
+      let to = ModulatorsSection.routedTo(source: "lfo\(n)", s)
       return LfoRow(index: n, origin: origin, settings: l, defaults: defaults.lfo[n - 1], free: free, widthShown: l.shape == "square",
                     resetOnPlayEnabled: free, resetOnNoteShown: voice, resetOnNoteEnabled: free,
                     summary: ModulatorsSection.summary(l), routedTo: to.text, routed: to.routed, volts: values?[n - 1])
@@ -183,13 +190,19 @@ struct ModulatorsSection: Equatable {
       case "gate" where voice: .gate
       default: .none
       }
-      let to = ModulatorsSection.routedTo(source: 6 + n, s)
+      let to = ModulatorsSection.routedTo(source: "env\(n)", s)
+      var inputs = ModSection.inputSources(s).map { (choice: Choice(id: $0.id, title: $0.title), enabled: $0.selectable) }
+      let unresolved = e.inputName.flatMap { s.studio.unresolved[$0] }
+      if let p = e.inputName, !inputs.contains(where: { $0.choice.id == p }) {
+        inputs.append((Choice(id: p, title: "\(PortTable.displayName(p, in: s.studio.ports)) — \(unresolved ?? "unknown port")"), false))
+      }
       return EnvRow(index: n, origin: origin, settings: e,
                     triggers: ModulatorChoices.triggers.map { ($0, $0.id != "gate" || voice) },
                     held: held, extra: extra,
                     note: e.trigger == "gate" && !voice ? "A Gate envelope reads 0 V outside a Voice: pick another trigger." : nil,
                     defaults: defaults.env[n - 1], triggerButton: e.trigger == "input" || (e.trigger == "gate" && voice),
-                    summary: ModulatorsSection.summary(e), routedTo: to.text, routed: to.routed, volts: values?[2 + n - 1])
+                    summary: ModulatorsSection.summary(e), routedTo: to.text, routed: to.routed, volts: values?[2 + n - 1],
+                    inputs: inputs, inputUnresolved: unresolved)
     }
     editable = s.instanceId != 0
     footer = ModulatorsSection.footerText
@@ -199,14 +212,14 @@ struct ModulatorsSection: Equatable {
     collapsedLine = "LFO 1, LFO 2, Env 1, Env 2 · " + (n == 0 ? "none routed" : "\(n) routed")
   }
 
-  /// M6 (review A2): where a generator (route source 5…8) goes: "→ " and the first route's destination (one that is on
+  /// M6 (review A2): where a generator ("lfo1" … "env2") goes: "→ " and the first route's destination (one that is on
   /// first), " +n" for the n others, " (off)" when every one is off; "not routed" when no route of the role reads it.
-  static func routedTo(source: Int, _ s: Snapshot) -> (text: String, routed: Bool) {
-    let reading = RouteText.routes(s).filter { $0.sourceId == source }
+  static func routedTo(source: String, _ s: Snapshot) -> (text: String, routed: Bool) {
+    let reading = RouteText.routes(s).filter { $0.source == source }
     guard let first = reading.first(where: \.on) ?? reading.first else { return ("not routed", false) }
     let more = reading.count > 1 ? " +\(reading.count - 1)" : ""
     let off = reading.contains(where: \.on) ? "" : " (off)"
-    return ("→ " + RouteText.destination(dest: first.dest, index: first.index) + more + off, true)
+    return ("→ " + RouteText.destination(dest: first.dest, index: first.index, s) + more + off, true)
   }
 
   /// An LFO's key values: the shape and the rate ("Sine 1.00 Hz") or, synced, the division ("Triangle 1/8.").
@@ -217,12 +230,14 @@ struct ModulatorsSection: Equatable {
   }
 
   /// An envelope's trigger and times: "Gate · A 10.0 ms · D 300 ms · S 70 % · R 300 ms"; Loop and Grid end at the decay;
-  /// Grid names its division, Input its input ("Input 3").
+  /// Grid names its division, Input its input ("Input 3" for ES-8 in 3; Task 17b: another port by its label, "Input ES-9 in 3").
   static func summary(_ e: EnvSettings) -> String {
     let ms = NumericFormat.milliseconds
     var trigger = Choices.title(of: e.trigger, in: ModulatorChoices.triggers)
     if e.trigger == "grid" { trigger += " " + DivisionChoice.title(division: e.division, kind: e.divisionKind) }
-    if e.trigger == "input" { trigger += " \(e.input)" }
+    if e.trigger == "input", let p = e.inputName {
+      trigger += " " + (PortTable.es8InNumber(p).map(String.init) ?? PortTable.displayName(p))
+    }
     var parts = [trigger, "A " + ms.text(e.attackMs), "D " + ms.text(e.decayMs)]
     if e.trigger == "gate" || e.trigger == "input" {
       parts += ["S " + NumericFormat.percent.text(e.sustain), "R " + ms.text(e.releaseMs)]

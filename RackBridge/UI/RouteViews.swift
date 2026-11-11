@@ -15,7 +15,7 @@ struct ModSectionView: View {
         RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
       }
       HStack(spacing: 8) {
-        AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerOut: nil)
+        AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerSlot: nil)
         Text(m.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         if let c = m.addCaption, !m.rows.isEmpty || c != "no destination" {
           Text(c).font(.caption).foregroundStyle(.secondary).fitsWidth(ideal: 120, lines: 1)
@@ -34,18 +34,18 @@ struct ModSectionView: View {
 }
 
 /// M6 (design §8.1): Add route as a menu of the role's sources, each with its summary ("LFO 1 · Sine 2.00 Hz"). The route
-/// is born pointing at that source, onto the role's first destination (`mixerOut` on the Mixer page), switched off.
+/// is born pointing at that source, onto the role's first destination (`mixerSlot` on the Mixer page), switched off.
 struct AddRouteMenu: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
   let enabled: Bool
-  let mixerOut: Int?
+  let mixerSlot: Int?
 
   var body: some View {
     Menu("Add route") {
       ForEach(ModSection.addSources(snapshot), id: \.choice.id) { c in
         Button(c.choice.title) {
-          if let n = Int(c.choice.id), let f = ModSection.newRoute(snapshot, source: n, mixerOut: mixerOut) { state.addRoute(f) }
+          if let f = ModSection.newRoute(snapshot, source: c.choice.id, mixerSlot: mixerSlot) { state.addRoute(f) }
         }
         .disabled(!c.enabled)
       }
@@ -76,7 +76,7 @@ struct RouteRowView: View {
     let r = row.route
     let d = row.depth
     // Fix D (Codex gate 4 #1): the knobs' unit: a change drops what they hold in the old one.
-    let unit = "\(r.dest) \(r.mode) \(r.sourceId) \(d.bipolar)"
+    let unit = "\(r.dest) \(r.mode) \(r.source) \(d.bipolar)"
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 6) {
         Toggle("On", isOn: Binding(get: { r.on }, set: { state.editRoute(id: r.id, RouteFields(on: $0), origin: origin) }))
@@ -85,15 +85,16 @@ struct RouteRowView: View {
           .accessibilityLabel("Route \(r.id) on")
           .help("Off: the route fades out over 10 ms (and in again when switched on). A new route starts off.")
         Menu {
-          ForEach(ModSection.rowSources(sources, current: r.sourceId), id: \.choice.id) { item in
+          ForEach(ModSection.rowSources(sources, current: r.source), id: \.choice.id) { item in
             let c = item.choice
-            Button { state.editRoute(id: r.id, RouteFields(source: Int(c.id)), origin: origin) } label: {
-              MenuChoiceLabel(title: c.title, marked: Int(c.id) == r.sourceId)
+            Button { state.editRoute(id: r.id, RouteFields(source: c.id), origin: origin) } label: {
+              MenuChoiceLabel(title: c.title, marked: c.id == r.source)
             }
             .disabled(!item.enabled)
           }
         } label: {
-          Text(row.sourceSummary).lineLimit(1)
+          // Task 17b: an unresolved source red (its reason in the row's note).
+          Text(row.sourceSummary).lineLimit(1).foregroundStyle(row.unresolved ? Color.red : Color.primary)
         }
         // Fix G: with no width proposed the menus ask for 110 and 100 pt, not their titles' widths: the line at its ideal
         // width stays inside 396 pt (Live laid lines out at that width).
@@ -105,8 +106,8 @@ struct RouteRowView: View {
         if let id = row.sourceRow {
           Button { state.revealModulator(id) } label: { Image(systemName: "arrow.up.forward.circle") }
             .buttonStyle(.borderless)
-            .help("Show \(RouteText.shortSource(r.sourceId)) in the modulators")
-            .accessibilityLabel("Show \(RouteText.shortSource(r.sourceId))")
+            .help("Show \(RouteText.shortSource(r.source)) in the modulators")
+            .accessibilityLabel("Show \(RouteText.shortSource(r.source))")
         }
         Image(systemName: "arrow.right").foregroundStyle(.secondary)
         Menu {
@@ -197,8 +198,9 @@ struct FieldCaption<Content: View>: View {
   }
 }
 
-/// The Mixer role (M4 design §1, §8): the eight ES-8 outputs, which ones the Mixer claims, and the routes onto each
-/// (four at most). Each claimed output carries the sum of its routes.
+/// The Mixer role (M4 design §1, §8; Task 17b: slots): up to eight slots, each claiming a level output of the
+/// instance's device ("Add output" offers the free ones, each with its range), and the routes onto each (four at most).
+/// Each slot's output carries the sum of its routes.
 struct MixerView: View {
   @EnvironmentObject var state: RackBridgeState
   @State private var releasing: Int?
@@ -208,27 +210,29 @@ struct MixerView: View {
     let outputs = MixerModel.outputs(s)
     let sources = ModSection.addSources(s)
     let destinations = RouteText.destinations(s)
+    let choices = MixerModel.addChoices(s)
     ModulatorScroll { Form {
       ModulatorsSectionView(snapshot: s, page: "mixer")   // M5: the Mixer's LFOs and envelopes, above its outputs and their routes
       Section {
         ForEach(outputs) { o in
           HStack(spacing: 8) {
-            Toggle("Out \(o.out)", isOn: Binding(get: { o.claimed }, set: { on in
-              if !on, !o.routes.isEmpty { releasing = o.out } else { state.setMixerOutput(out: o.out, on: on) }
-            }))
-            .disabled(!o.enabled)
+            Text(o.title).fitsWidth(ideal: 140, lines: 1)
             Spacer(minLength: 4)
-            if o.claimed {
-              // M6 (design §11, review B1, B3): what the output carries, red while it clipped (the dot went).
-              if let v = o.volts {
-                Text(v).monospacedDigit().foregroundStyle(o.clip ? Color.red : Color.secondary)
-                  .help(o.clip ? "Clipped: the sum hit the output's limit" : "What the output carries")
-              }
-              if MixerModel.showsRouteControls(for: o) {   // fix H1: not beside a refused claim's error
-                Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerOut: o.out)
-              }
+            // M6 (design §11, review B1, B3): what the output carries, red while it clipped (the dot went).
+            if let v = o.volts {
+              Text(v).monospacedDigit().foregroundStyle(o.clip ? Color.red : Color.secondary)
+                .help(o.clip ? "Clipped: the sum hit the output's limit" : "What the output carries")
             }
+            if MixerModel.showsRouteControls(for: o) {   // fix H1: not beside a refused claim's error
+              Text(o.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+              AddRouteMenu(snapshot: s, enabled: o.canAdd, mixerSlot: o.slot)
+            }
+            Button {
+              if o.routes.isEmpty { state.setMixerOutput(slot: o.slot, port: nil) } else { releasing = o.slot }
+            } label: { Image(systemName: "minus.circle") }
+              .buttonStyle(.borderless)
+              .help("Remove the output (and its routes); the other slots keep theirs")
+              .accessibilityLabel("Remove \(o.title)")
           }
           if let c = o.caption { Text(c).font(.caption).foregroundStyle(.secondary).fitsWidth() }
           if let e = o.error {
@@ -240,6 +244,19 @@ struct MixerView: View {
               .padding(.leading, 16)
           }
         }
+        HStack(spacing: 8) {
+          Menu("Add output") {
+            ForEach(PortTable.grouped(choices), id: \.module) { g in
+              Section(g.module) {
+                ForEach(g.rows) { r in Button(r.title) { state.addMixerOutput(port: r.id) } }
+              }
+            }
+          }
+          .controlSize(.small)
+          .fixedSize()
+          .disabled(!MixerModel.canAddOutput(s))
+          Text("\(outputs.count) of \(MixerModel.maxSlots)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
         if let line = ModSection(s).inputsLine {
           PanelLineView(line: line).font(.caption)
         }
@@ -250,21 +267,21 @@ struct MixerView: View {
           if s.instanceId == 0 {
             Text("This instance has no slot in the bridge and drives nothing.")
           }
-          Text("Each output is the sum of its routes' depths and offsets in volts, through the output's trim, within ±10 V.")
+          Text("Each output is the sum of its routes' depths and offsets in volts, through the output's trim, within the output's range.")
         }
         .sectionFooter()
       }
       .disabled(s.instanceId == 0)
     }
     .formStyle(.grouped) }
-    .confirmationDialog("Release Out \(releasing ?? 0)?",
+    .confirmationDialog("Remove \(outputs.first { $0.slot == releasing }?.title ?? "the output")?",
                         isPresented: Binding(get: { releasing != nil }, set: { if !$0 { releasing = nil } })) {
-      Button("Release and remove its routes", role: .destructive) {
-        if let o = releasing { state.setMixerOutput(out: o, on: false) }
+      Button("Remove it and its routes", role: .destructive) {
+        if let slot = releasing { state.setMixerOutput(slot: slot, port: nil) }
         releasing = nil
       }
     } message: {
-      Text("Its routes are removed with it.")
+      Text("Its routes are removed with it; the other outputs keep theirs.")
     }
   }
 }
@@ -334,26 +351,30 @@ struct InputMeterBar: View {
   }
 }
 
-/// The Calibrate page's Trim inputs (M4 design §7): pick the input and the trimmed reference output patched into it,
-/// Start (the plug-in sends −4…+4 V, fits and checks at ±3 V, then stores the trim), Cancel; the progress and the
-/// result or why it stopped. Start's enabled state and caption follow the plug-in's refusals (`TrimPanelModel`).
+/// The Calibrate page's Trim inputs (M4 design §7; Task 17b: by port): pick the input and the trimmed reference output
+/// patched into it, Start (the plug-in sends −4…+4 V at the ports' volts, fits and checks at ±3 V, then stores the
+/// trim), Cancel; the progress and the result or why it stopped. Start's enabled state and caption follow the plug-in's
+/// refusals (`TrimPanelModel`). An AC-coupled or unmapped input is listed greyed with its reason.
 struct TrimInputsSection: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
-  @State private var input = 1
-  @State private var reference = 2
+  /// The user's picks, by name; nil: the model's default (a running run's, else the first usable).
+  @State private var input: String?
+  @State private var reference: String?
 
   var body: some View {
-    let m = TrimPanelModel(snapshot, input: input, reference: reference)
+    let m = TrimPanelModel(snapshot, inputPort: input, referencePort: reference)
     Section {
       // One picker per row: side by side, "ES-8 in 1 (Clarett 13)" and the output widened the page past 420 pt.
-      Picker("Input", selection: $input) {
-        ForEach(m.inputs) { Text($0.title).tag(Int($0.id) ?? 1) }
+      Picker("Input", selection: Binding(get: { m.input ?? "" }, set: { input = $0 })) {
+        ForEach(m.inputs) { r in
+          Text(r.note == nil ? RouteText.source(r.id, snapshot) : r.title).tag(r.id).selectionDisabled(!r.selectable)
+        }
       }
       .disabled(m.running)
-      Picker("Reference", selection: $reference) {
-        ForEach(m.references, id: \.out) { r in
-          Text("ES-8 out \(r.out)").tag(r.out).selectionDisabled(!r.enabled)
+      Picker("Reference", selection: Binding(get: { m.reference ?? "" }, set: { reference = $0 })) {
+        ForEach(m.references) { r in
+          Text(r.title).tag(r.id).selectionDisabled(!r.selectable)
         }
       }
       .disabled(m.running)
@@ -362,8 +383,10 @@ struct TrimInputsSection: View {
         if m.running {
           Button("Cancel") { state.cancelInputTrim() }
         } else {
-          Button("Start") { state.startInputTrim(input: input, reference: reference) }
-            .disabled(!m.startEnabled)
+          Button("Start") {
+            if let i = m.input, let r = m.reference { state.startInputTrim(inputPort: i, referencePort: r) }
+          }
+          .disabled(!m.startEnabled)
         }
         if let p = m.progress { Text(p).monospacedDigit() }
         if !m.running, m.turnOn { Button("Turn inputs on") { state.requestInputs() } }
@@ -378,14 +401,15 @@ struct TrimInputsSection: View {
     } header: {
       Text("Trim inputs")
     } footer: {
-      Text("Patch a DMM-trimmed ES-8 output into the input; RackBridge holds that output for the run (about 5 s) and the routes reading the input at zero. An untrimmed input reads 10 V per full scale.")
+      Text("Patch a DMM-trimmed output into the input; RackBridge holds that output for the run (about 5 s) and the routes reading the input at zero. An untrimmed input reads its full scale (10 V on Expert Sleepers inputs).")
         .sectionFooter()
     }
     .disabled(snapshot.instanceId == 0)
     .onAppear {
-      // A run started before the page was left and shown again: show its input and output.
-      if let i = snapshot.trim.input { input = i }
-      if let r = snapshot.trim.reference { reference = r }
+      // A run started before the page was left and shown again: show its input and output, by name (T16-3: the
+      // input's device-local index is its position in `inputs.ports`, never its ES-8 number).
+      if let i = snapshot.trim.inputPort { input = i }
+      if let r = snapshot.trim.referencePort { reference = r }
     }
   }
 }

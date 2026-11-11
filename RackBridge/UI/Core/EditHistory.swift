@@ -17,6 +17,8 @@ struct ModulationState: Equatable {
   init(_ s: Snapshot) { self.init(mod: RouteText.modulators(s), routes: RouteText.routes(s)) }
 
   /// The four generators as `restoreModulation` carries them: `kind`, `index` and every field, as setModulator names them.
+  /// An envelope's input goes by name (`EnvSettings.inputName`, left out when it has none): v0.1's `input` number would
+  /// rebind a port that is not an ES-8 jack, or an unresolved one, to es8.in1 (T16-2).
   var generatorObjects: [[String: Any]] {
     var out: [[String: Any]] = []
     for (n, l) in mod.lfo.enumerated() {
@@ -30,7 +32,7 @@ struct ModulationState: Equatable {
       var o: [String: Any] = ["kind": ModulatorKind.env.rawValue, "index": n + 1]
       ModulatorFields(division: e.division, divisionKind: e.divisionKind, resetOnTransport: e.resetOnTransport, trigger: e.trigger,
                       attackMs: e.attackMs, decayMs: e.decayMs, releaseMs: e.releaseMs, sustain: e.sustain, curve: e.curve,
-                      input: e.input, thresholdV: e.thresholdV).write(into: &o)
+                      inputPort: e.inputName, thresholdV: e.thresholdV).write(into: &o)   // T16-2: by name, never input
       out.append(o)
     }
     return out
@@ -40,7 +42,7 @@ struct ModulationState: Equatable {
   var routeObjects: [[String: Any]] {
     routes.map { r in
       var o: [String: Any] = ["id": r.id]
-      RouteFields(source: r.sourceId, dest: r.dest, index: r.index, mode: r.mode, quantize: r.quantize, on: r.on, amount: r.amount,
+      RouteFields(source: r.source, dest: r.dest, index: r.index, mode: r.mode, quantize: r.quantize, on: r.on, amount: r.amount,
                   offset: r.offset, slewMs: r.slewMs).write(into: &o)
       return o
     }

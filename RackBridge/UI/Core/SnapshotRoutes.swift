@@ -8,11 +8,11 @@ import Foundation
 /// A route as the instance state keeps it (`instance.voice.routes`, `instance.cv.routes`, `instance.mixer.routes`).
 struct RouteSettings: Codable, Equatable, Identifiable {
   var id: Int = 0
-  /// "es8.in1" ... "es8.in4"; schema 5: "lfo1", "lfo2", "env1", "env2".
+  /// An input port by name ("es8.in1", M7: any input port, "es9.in3"); schema 5: "lfo1", "lfo2", "env1", "env2".
   var source: String = "es8.in1"
   /// "pitch", "fine", "aux" (schema 5), "cvLevel" or "mixer".
   var dest: String = "pitch"
-  /// Voice 0...4 (0 = all voices), CV slot 1...8, ES-8 out 1...8.
+  /// Voice 0...4 (0 = all voices), CV slot 1...8, Mixer slot 1...8.
   var index: Int = 0
   /// "calibrated" or "raw" (pitch routes).
   var mode: String = "calibrated"
@@ -27,11 +27,6 @@ struct RouteSettings: Codable, Equatable, Identifiable {
     case id, source, dest, index, mode, quantize, on, amount, offset, slewMs
   }
 
-  /// The ES-8 input 1...4 `source` names; 0 for anything else.
-  var input: Int {
-    guard source.hasPrefix("es8.in"), let n = Int(source.dropFirst(6)), (1...4).contains(n) else { return 0 }
-    return n
-  }
 }
 
 /// The Mixer role (`instance.mixer`): its eight output slots, the port each claims, and its routes, four per slot at most.
@@ -46,12 +41,15 @@ struct MixerSettings: Codable, Equatable {
     case outputPorts, routes, mod
   }
 
-  /// The slots 1...8 that name a port, ascending (a v0.1 state's slot n holds es8.out<n>: the editor's out number until
-  /// Task 17b's slot pickers).
+  /// The slots 1...8 that name a port, ascending. Setting it fills slot n with es8.out<n> (v0.1's meaning, which the
+  /// migrated studio keeps: the tests' and the layout harness's shorthand).
   var outputs: [Int] {
     get { outputPorts.indices.filter { outputPorts[$0] != nil }.map { $0 + 1 } }
-    set { outputPorts = (1...8).map { newValue.contains($0) ? "es8.out\($0)" : nil } }   // v0.1: slot n holds es8.out<n>
+    set { outputPorts = (1...8).map { newValue.contains($0) ? "es8.out\($0)" : nil } }
   }
+
+  /// Slot `slot`'s (1...8) port; nil for an empty slot or a slot outside 1...8.
+  func port(_ slot: Int) -> String? { outputPorts.indices.contains(slot - 1) ? outputPorts[slot - 1] : nil }
 }
 
 /// The device's inputs (`inputs`): the Device page's switch, the latch, the meters, the stored trims.
@@ -82,6 +80,9 @@ struct InputsStatus: Codable, Equatable {
 
   /// The port at device-local index `i` (0-based), or nil.
   func port(_ i: Int) -> InputPortStatus? { ports.indices.contains(i) ? ports[i] : nil }
+
+  /// Task 17b: the port named `name` (the device-local index is its position: T16-3), or nil.
+  func port(named name: String) -> InputPortStatus? { ports.first { $0.name == name } }
 }
 
 /// Schema 7: one input port of the instance's device (`inputs.ports`).
@@ -199,9 +200,6 @@ struct TrimRunStatus: Codable, Equatable {
     case inputPort, referencePort, phase, step, of, volts, error, errorDetail, atVolts, residualMv, result
   }
 
-  /// The input and reference numbers the trim commands still send (es8.in<n>, es8.out<n>; Task 17a sends names).
-  var input: Int? { inputPort.flatMap(PortTable.es8InNumber) }
-  var reference: Int? { referencePort.flatMap(PortTable.es8OutNumber) }
 }
 
 struct TrimResultStatus: Codable, Equatable {

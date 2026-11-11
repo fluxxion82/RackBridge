@@ -43,9 +43,9 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(byId["es5.gate1"]?.kind, "gate")
     XCTAssertEqual(byId["es5.gate2"]?.title, "ES-5 gate 2 — taken by Drums (gate 1)")
     XCTAssertEqual(byId["es5.gate2"]?.selectable, false)
-    XCTAssertEqual(byId["es8.out7"]?.title, "ES-8 out 7 — ES-5 data", "the table's reservation")
+    XCTAssertEqual(byId["es8.out7"]?.title, "ES-8 out 7 · ±10 V — ES-5 data", "the table's reservation")
     XCTAssertEqual(byId["es8.out7"]?.selectable, false)
-    XCTAssertEqual(byId["es8.out1"]?.title, "ES-8 out 1")
+    XCTAssertEqual(byId["es8.out1"]?.title, "ES-8 out 1 · ±10 V")
     XCTAssertEqual(byId["es8.out1"]?.note, nil)
     XCTAssertEqual(byId["es8.out1"]?.selectable, true)
     XCTAssertEqual(byId["es8.out1"]?.kind, "level")
@@ -55,10 +55,12 @@ final class PortTableTests: XCTestCase {
   func testOnlyTheInstanceDevicesPortsAndTheirReasons() throws {
     let s = try Fixture.snapshot(Fixture.studioA)
     let rows = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice, signal: "cv1")
-    XCTAssertEqual(rows.count, 24, "ES-8 outs, ES-3 outs, ES-5 gates on dev1; not the MOTU on dev2")
+    XCTAssertEqual(rows.count, 16, "ES-8 outs, ES-3 outs on dev1 (Task 17b: no gate for a CV); not the MOTU on dev2")
     XCTAssertFalse(rows.contains { $0.id.hasPrefix("generic") })
-    XCTAssertEqual(rows.first { $0.id == "es3.out2" }?.title, "ES-3 out 2", "held for this picker's signal")
-    XCTAssertEqual(rows.first { $0.id == "es3.out1" }?.title, "ES-3 out 1 — taken by Drums é (Clock)")
+    XCTAssertEqual(PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice, signal: "gate1").count, 24,
+                   "a gate picker offers the ES-5 gates too")
+    XCTAssertEqual(rows.first { $0.id == "es3.out2" }?.title, "ES-3 out 2 · ±10 V", "held for this picker's signal")
+    XCTAssertEqual(rows.first { $0.id == "es3.out1" }?.title, "ES-3 out 1 · ±10 V — taken by Drums é (Clock)")
     // Every device's ports with no device given.
     XCTAssertEqual(PortTable.rows(ports: s.studio.ports, thisInstance: 4).count, 26)
     var unavailable = s.studio.ports
@@ -66,7 +68,7 @@ final class PortTableTests: XCTestCase {
     unavailable[i].available = false
     unavailable[i].reserved = nil
     XCTAssertEqual(PortTable.rows(ports: unavailable, thisInstance: 4).first { $0.id == "es3.out8" }?.title,
-                   "ES-3 out 8 — not mapped")
+                   "ES-3 out 8 · ±10 V — not mapped")
   }
 
   func testOwnPortReadsItsSignalOnlyInOtherPickers() throws {
@@ -83,10 +85,10 @@ final class PortTableTests: XCTestCase {
   func testVoiceSignalsInThePickers() throws {
     let ports = try migrated(["es8.out3": PortOwner(instanceId: 4, label: "Bass", role: "voice", signal: "pitch1")])
     let gateRow = PortTable.rows(ports: ports, thisInstance: 4, signal: "gate1").first { $0.id == "es8.out3" }
-    XCTAssertEqual(gateRow?.title, "ES-8 out 3 — Pitch 1")
+    XCTAssertEqual(gateRow?.title, "ES-8 out 3 · ±10 V — Pitch 1")
     XCTAssertEqual(gateRow?.selectable, false)
     let pitchRow = PortTable.rows(ports: ports, thisInstance: 4, signal: "pitch1").first { $0.id == "es8.out3" }
-    XCTAssertEqual(pitchRow?.title, "ES-8 out 3")
+    XCTAssertEqual(pitchRow?.title, "ES-8 out 3 · ±10 V")
     XCTAssertEqual(pitchRow?.selectable, true)
   }
 
@@ -128,7 +130,7 @@ final class PortTableTests: XCTestCase {
     // An owner with id 0 is never "this instance".
     let owned = PortTable.rows(ports: try migrated(["es8.out1": PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock")]),
                                thisInstance: 0)
-    XCTAssertEqual(owned.first?.title, "ES-8 out 1 — taken by ? (Clock)")
+    XCTAssertEqual(owned.first?.title, "ES-8 out 1 · ±10 V — taken by ? (Clock)")
   }
 
   func testPickerRowsKeepTheCurrentChoiceVisible() throws {
@@ -169,14 +171,14 @@ final class PortTableTests: XCTestCase {
     ])
     let rows = PortTable.listing(ports: ports, thisInstance: 1, device: "dev1")
     XCTAssertEqual(rows.count, 16)
-    XCTAssertEqual(rows[0], PortTable.Listing(id: "es8.out1", name: "ES-8 out 1", holder: "Bass", role: "voice", signal: "Pitch 1", note: nil, mine: false))
-    XCTAssertEqual(rows[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7", holder: "", role: "", signal: "", note: "ES-5 data", mine: false))
-    XCTAssertEqual(rows[10], PortTable.Listing(id: "es5.gate3", name: "ES-5 gate 3", holder: "Clock", role: "clock", signal: "Reset", note: nil, mine: true))
-    XCTAssertEqual(rows[1], PortTable.Listing(id: "es8.out2", name: "ES-8 out 2", holder: "", role: "", signal: "", note: nil, mine: false))
+    XCTAssertEqual(rows[0], PortTable.Listing(id: "es8.out1", name: "ES-8 out 1 · ±10 V", holder: "Bass", role: "voice", signal: "Pitch 1", note: nil, mine: false, device: "dev1", group: "ES-8"))
+    XCTAssertEqual(rows[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8"))
+    XCTAssertEqual(rows[10], PortTable.Listing(id: "es5.gate3", name: "ES-5 gate 3", holder: "Clock", role: "clock", signal: "Reset", note: nil, mine: true, device: "dev1", group: "ES-5"))
+    XCTAssertEqual(rows[1], PortTable.Listing(id: "es8.out2", name: "ES-8 out 2 · ±10 V", holder: "", role: "", signal: "", note: nil, mine: false, device: "dev1", group: "ES-8"))
     // A reserved port lists its reason, not a holder.
     let stale = PortTable.listing(ports: try migrated(["es8.out7": PortOwner(instanceId: 1, label: "Clock", role: "clock", signal: "clock")]),
                                   thisInstance: 1)
-    XCTAssertEqual(stale[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7", holder: "", role: "", signal: "", note: "ES-5 data", mine: false))
+    XCTAssertEqual(stale[6], PortTable.Listing(id: "es8.out7", name: "ES-8 out 7 · ±10 V", holder: "", role: "", signal: "", note: "ES-5 data", mine: false, device: "dev1", group: "ES-8"))
     // No slot: nothing is this instance's, even a port owned by instance 0.
     let noSlot = PortTable.listing(ports: try migrated(["es8.out1": PortOwner(instanceId: 0, label: "?", role: "clock", signal: "clock")]),
                                    thisInstance: 0)
@@ -186,8 +188,8 @@ final class PortTableTests: XCTestCase {
     let a = try Fixture.snapshot(Fixture.studioA)
     let listed = PortTable.listing(ports: a.studio.ports, thisInstance: a.instanceId, device: a.instanceDevice)
     XCTAssertEqual(listed.count, 24)
-    XCTAssertEqual(listed.first { $0.id == "es3.out2" }, PortTable.Listing(id: "es3.out2", name: "ES-3 out 2", holder: "Mod", role: "cv",
-                                                                          signal: "CV 1", note: nil, mine: true))
+    XCTAssertEqual(listed.first { $0.id == "es3.out2" }, PortTable.Listing(id: "es3.out2", name: "ES-3 out 2 · ±10 V", holder: "Mod", role: "cv",
+                                                                          signal: "CV 1", note: nil, mine: true, device: "dev1", group: "ES-3"))
   }
 
   /// The Ports page tints each row by what holds it; "mine" does not change the tint (the row is bold instead).
@@ -215,5 +217,98 @@ final class PortTableTests: XCTestCase {
     // The legend names every tint but none, in a fixed order.
     XCTAssertEqual(PortTable.Tint.legend, [.voice, .clock, .cv, .test, .reserved, .other])
     XCTAssertEqual(PortTable.Tint.legend.map(\.title), ["Voice", "Clock", "CV", "Test level", "Reserved", "Other"])
+  }
+
+  // MARK: - Task 17b: by module and port
+
+  /// Topology A's ports in sections by module, in module order.
+  func testGroupingByModule() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)
+    let rows = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice, signal: "gate1")
+    let groups = PortTable.grouped(rows)
+    XCTAssertEqual(groups.map(\.module), ["ES-8", "ES-3", "ES-5"])
+    XCTAssertEqual(groups.map { $0.rows.count }, [8, 8, 8])
+    XCTAssertEqual(groups[1].rows.first?.id, "es3.out1")
+    XCTAssertEqual(PortTable.grouped(PortTable.rows(ports: s.studio.ports, thisInstance: 4)).map(\.module),
+                   ["ES-8", "ES-3", "ES-5", "MOTU UltraLite"], "every device's: the generic interface by its label")
+    // A current choice the studio does not know: a section of its own.
+    let picked = PortTable.pickerRows(rows, selected: "es9.out1", unresolved: s.studio.unresolved)
+    XCTAssertEqual(PortTable.grouped(picked).last?.module, "Other")
+    XCTAssertEqual(PortTable.grouped(picked).last?.rows.map(\.title), ["es9.out1 — not in this studio"])
+  }
+
+  /// A gate row is not offered to a continuous signal; a gate signal takes either.
+  func testAGateRowIsNotOfferedToAContinuousSignal() throws {
+    let ports = try migrated()
+    for signal in ["pitch1", "cv3", "aux2", "velocity", "mod"] {
+      XCTAssertFalse(PortTable.rows(ports: ports, thisInstance: 1, signal: signal).contains { $0.kind == "gate" }, signal)
+    }
+    for signal in ["gate1", "clock", "run", "reset"] {
+      XCTAssertTrue(PortTable.rows(ports: ports, thisInstance: 1, signal: signal).contains { $0.kind == "gate" }, signal)
+    }
+  }
+
+  /// The range on every level port ("±8.5 V": one decimal only when not whole), none on gates; "slow" on an ESX-8CV
+  /// output in a gate picker.
+  func testRangesAndSlowGates() {
+    let ports = [
+      StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev1", channel: 1, voltsFs: 8.5),
+      StudioPort(name: "es8.out1", label: "ES-8 out 1", kind: "level", module: "es8", device: "dev1", channel: 9, voltsFs: 10),
+      StudioPort(name: "esx8cv.out3", label: "ESX-8CV out 3", kind: "cv12", module: "esx8cv", device: "dev1"),
+      StudioPort(name: "es5.gate1", label: "ES-5 gate 1", kind: "gate", module: "es5", device: "dev1"),
+    ]
+    let cv = Dictionary(uniqueKeysWithValues: PortTable.rows(ports: ports, thisInstance: 1, signal: "cv1").map { ($0.id, $0.title) })
+    XCTAssertEqual(cv["generic.out1"], "MOTU out 1 · ±8.5 V")
+    XCTAssertEqual(cv["es8.out1"], "ES-8 out 1 · ±10 V")
+    XCTAssertEqual(cv["esx8cv.out3"], "ESX-8CV out 3", "a Cv12 output shows no range")
+    XCTAssertNil(cv["es5.gate1"])
+    let gate = Dictionary(uniqueKeysWithValues: PortTable.rows(ports: ports, thisInstance: 1, signal: "gate2").map { ($0.id, $0) })
+    XCTAssertEqual(gate["esx8cv.out3"]?.title, "ESX-8CV out 3 · slow")
+    XCTAssertEqual(gate["esx8cv.out3"]?.selectable, true, "slow stays selectable")
+    XCTAssertEqual(gate["es5.gate1"]?.title, "ES-5 gate 1", "a gate shows no range")
+    XCTAssertEqual(PortTable.rows(ports: ports, thisInstance: 1, signal: "clock").first { $0.id == "esx8cv.out3" }?.title,
+                   "ESX-8CV out 3 · slow")
+    XCTAssertEqual(PortTable.voltsText(8.5), "±8.5 V")
+    XCTAssertEqual(PortTable.voltsText(10), "±10 V")
+    XCTAssertEqual(PortTable.voltsText(2), "±2 V")
+    XCTAssertEqual(PortTable.listing(ports: ports, thisInstance: 1).first?.name, "MOTU out 1 · ±8.5 V", "the Ports page too")
+  }
+
+  /// Input rows: an AC-coupled input is offered to nothing and shown with its reason; an unmapped one likewise; an
+  /// unresolved current choice red with the studio's reason (an input mapped to channel 0 included).
+  func testInputRowsAndUnresolvedNames() throws {
+    let a = try Fixture.snapshot(Fixture.studioA)
+    let all = PortTable.inputRows(ports: a.studio.ports)
+    XCTAssertEqual(all.map(\.id), ["es8.in1", "es8.in2", "es8.in3", "es8.in4", "generic.in1"])
+    let ac = try XCTUnwrap(all.last)
+    XCTAssertFalse(ac.selectable)
+    XCTAssertEqual(ac.note, "AC-coupled: cannot carry CV")
+    XCTAssertEqual(ac.title, "MOTU UltraLite in 1 — AC-coupled: cannot carry CV")
+    XCTAssertEqual(PortTable.grouped(all).map(\.module), ["ES-8", "MOTU UltraLite"], "kept in its module's group")
+    XCTAssertEqual(PortTable.inputRows(ports: a.studio.ports, device: a.instanceDevice).count, 4, "the instance's device only")
+    XCTAssertFalse(PortTable.rows(ports: a.studio.ports, thisInstance: 4).contains { $0.id == "generic.in1" }, "never an output")
+    var m = try migrated()
+    let i = m.firstIndex { $0.name == "es8.in2" }!
+    m[i].channel = 0
+    m[i].available = false
+    m[i].reserved = "not mapped"
+    let rows = PortTable.inputRows(ports: m, device: "dev1")
+    XCTAssertEqual(rows.first { $0.id == "es8.in2" }?.title, "ES-8 in 2 — not mapped")
+    XCTAssertEqual(rows.first { $0.id == "es8.in2" }?.selectable, false)
+    let outputs = PortTable.rows(ports: m, thisInstance: 1, device: "dev1")
+    XCTAssertEqual(PortTable.pickerRows(outputs, selected: "es8.in2", unresolved: ["es8.in2": "not mapped"]).last?.title,
+                   "es8.in2 — not mapped", "a current choice the picker lacks, with the studio's reason")
+  }
+
+  /// Task 17b: the Ports page by device, then module, with holders.
+  func testThePortsPageByDeviceThenModule() throws {
+    let a = try Fixture.snapshot(Fixture.studioA)
+    let pages = PortTable.pages(ports: a.studio.ports, devices: a.studio.devices, thisInstance: a.instanceId)
+    XCTAssertEqual(pages.map(\.device), ["ES-8", "UltraLite-mk5"])
+    XCTAssertEqual(pages[0].modules.map(\.module), ["ES-8", "ES-3", "ES-5"])
+    XCTAssertEqual(pages[1].modules.map(\.module), ["MOTU UltraLite"])
+    XCTAssertEqual(pages[1].modules[0].rows.map(\.name), ["MOTU UltraLite out 1 · ±8.5 V", "MOTU UltraLite out 2 · ±8.5 V"])
+    XCTAssertEqual(pages[0].modules[1].rows.first { $0.id == "es3.out2" }?.holder, "Mod")
+    XCTAssertFalse(pages.flatMap { $0.modules.flatMap(\.rows) }.contains { $0.id.contains(".in") }, "outputs only")
   }
 }

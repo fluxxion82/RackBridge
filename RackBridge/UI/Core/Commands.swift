@@ -18,10 +18,11 @@ enum EditorCommand: Equatable {
   /// name "" = Linear.
   case setTable(voice: Int, name: String)
   case setCvSlot(slot: Int, range: String?, slewMs: Double?)
-  /// Restarts the audio (the plug-in writes the config and calls setConfig).
-  case setOutputTrim(out: Int, scale: Double, offset: Double)
-  /// volts nil = off (the plug-in disarms whatever output is armed, whatever `out` says).
-  case testLevel(out: Int, volts: Double?)
+  /// Restarts the audio (the plug-in writes the config and calls setConfig). Task 17b: a level or Cv12 output by name
+  /// (the plug-in refuses any other port).
+  case setOutputTrim(port: String, scale: Double, offset: Double)
+  /// Task 17b: an output by name. volts nil = off (the plug-in disarms whatever output is armed, whatever `port` says).
+  case testLevel(port: String, volts: Double?)
   /// `path` absolute.
   case importCalibration(path: String, name: String)
   case deleteCalibration(String)
@@ -49,14 +50,16 @@ enum EditorCommand: Equatable {
   case editRoute(id: Int, RouteFields)
   /// A removed route's contribution leaves at once (switch it off first for the 10 ms fade).
   case removeRoute(id: Int)
-  /// Claims (on) or releases ES-8 out `out` for the Mixer; off removes the routes onto it.
-  case setMixerOutput(out: Int, on: Bool)
+  /// Task 17b: Mixer slot `slot` (1...8) claims `port` (a level output by name); nil empties the slot and removes its
+  /// routes. Another port in a slot keeps the slot's routes.
+  case setMixerOutput(slot: Int, port: String?)
   /// The Device page's inputs switch (saved in config.json; off restarts the audio when the inputs are being read).
   case setInputs(Bool)
   /// Retry after the microphone was refused, or turn the inputs on before any route reads one.
   case requestInputs
-  /// The loopback trim: `reference` (ES-8 out 1–8, DMM-trimmed) patched into ES-8 in `input` (1–4).
-  case startInputTrim(input: Int, reference: Int)
+  /// The loopback trim: `referencePort` (a DMM-trimmed level output, by name) patched into `inputPort` (an input port
+  /// of the instance's device, by name).
+  case startInputTrim(inputPort: String, referencePort: String)
   /// Ends a running trim (shown as cancelled).
   case cancelInputTrim
   /// Ends any trim run and clears what it showed (leaving the Calibrate page).
@@ -170,12 +173,12 @@ enum EditorCommand: Equatable {
       o["slot"] = slot
       if let range { o["range"] = range }
       if let slew { o["slewMs"] = CvSlew.clamped(slew) }
-    case .setOutputTrim(let out, let scale, let offset):
-      o["out"] = out
+    case .setOutputTrim(let port, let scale, let offset):
+      o["port"] = port
       o["scale"] = scale.isFinite ? scale : 1
       o["offset"] = offset.isFinite ? offset : 0
-    case .testLevel(let out, let volts):
-      o["out"] = out
+    case .testLevel(let port, let volts):
+      o["port"] = port
       o["volts"] = volts.map { ($0.isFinite ? $0 : 0) as Any } ?? NSNull()
     case .importCalibration(let path, let name):
       o["path"] = path
@@ -201,14 +204,14 @@ enum EditorCommand: Equatable {
       o["id"] = id
       f.write(into: &o)
     case .removeRoute(let id): o["id"] = id
-    case .setMixerOutput(let out, let on):
-      o["out"] = out
-      o["on"] = on
+    case .setMixerOutput(let slot, let port):
+      o["slot"] = slot
+      o["port"] = port.map { $0 as Any } ?? NSNull()
     case .setInputs(let on): o["enabled"] = on
     case .requestInputs, .cancelInputTrim, .closeInputTrim: break
-    case .startInputTrim(let input, let reference):
-      o["input"] = input
-      o["reference"] = reference
+    case .startInputTrim(let inputPort, let referencePort):
+      o["inputPort"] = inputPort
+      o["referencePort"] = referencePort
     case .setModulator(let kind, let index, let f):
       o["kind"] = kind.rawValue
       o["index"] = index
@@ -257,11 +260,12 @@ struct EditStamp: Equatable {
 /// A route's fields as `addRoute` and `editRoute` carry them (route_commands.h `RouteFields`): each one optional, only
 /// the ones set are sent. A non-finite number is left out (the plug-in refuses it, and JSONSerialization raises on NaN).
 struct RouteFields: Equatable {
-  /// 1...8: ES-8 input 1...4, LFO 1...2 (5, 6), Env 1...2 (7, 8) (route_commands.h, routes.h `RouteSource`).
-  var source: Int? = nil
+  /// Task 17b: by name: an input port ("es9.in3") or a generator ("lfo1", "lfo2", "env1", "env2") (route_commands.h
+  /// `readFields`; the plug-in still reads v0.1's numbers 1...8, which the editor no longer sends).
+  var source: String? = nil
   /// "pitch", "fine", "aux" (M5), "cvLevel" or "mixer".
   var dest: String? = nil
-  /// Voice 0...4 (0 = all voices), CV slot 1...8, ES-8 out 1...8.
+  /// Voice 0...4 (0 = all voices), CV slot 1...8, Mixer slot 1...8.
   var index: Int? = nil
   /// "calibrated" or "raw".
   var mode: String? = nil
@@ -312,14 +316,15 @@ struct ModulatorFields: Equatable {
   var releaseMs: Double? = nil
   var sustain: Double? = nil
   var curve: Double? = nil
-  var input: Int? = nil
+  /// Task 17b (Codex item 89): an Input envelope's input port by name ("es9.in3"); replaces v0.1's `input` 1...4.
+  var inputPort: String? = nil
   var thresholdV: Double? = nil
 
   var isEmpty: Bool { self == ModulatorFields() }
 
   func write(into o: inout [String: Any]) {
     for (key, v) in [("shape", shape), ("rateMode", rateMode), ("division", division), ("divisionKind", divisionKind),
-                     ("polarity", polarity), ("trigger", trigger)] {
+                     ("polarity", polarity), ("trigger", trigger), ("inputPort", inputPort)] {
       if let v { o[key] = v }
     }
     for (key, v) in [("rateHz", rateHz), ("phase", phase), ("width", width), ("attackMs", attackMs), ("decayMs", decayMs),
@@ -328,7 +333,6 @@ struct ModulatorFields: Equatable {
     }
     if let resetOnTransport { o["resetOnTransport"] = resetOnTransport }
     if let resetOnNote { o["resetOnNote"] = resetOnNote }
-    if let input { o["input"] = input }
   }
 }
 
@@ -338,10 +342,18 @@ enum CvSlew {
   static func clamped(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), maxMs) : 0 }
 }
 
-/// The test level, in volts: the plug-in clamps `volts` to the ES-8's ±10 V full scale (`1 / kFsPerVolt`) and
-/// refuses a non-finite one.
+/// The test level, in volts: the plug-in clamps `volts` to the port's ±voltsFs (10 V on Expert Sleepers outputs) and
+/// never beyond ±10 V (`routes::testLevelVolts`; 10 V for a gate or Cv12 port, which has no voltsFs), and refuses a
+/// non-finite one.
 enum TestVolts {
   static let maxVolts = 10.0
+
+  /// The plug-in's clamp for a port of `voltsFs` (nil or 0: 10 V); a non-finite level is nil (refused).
+  static func clamped(_ v: Double, voltsFs: Double?) -> Double? {
+    guard v.isFinite else { return nil }
+    let fs = voltsFs.flatMap { $0.isFinite && $0 > 0 ? min($0, maxVolts) : nil } ?? maxVolts
+    return min(max(v, -fs), fs)
+  }
 }
 
 /// The trim, in 0.1 ms steps within the plug-in's ±50 ms.

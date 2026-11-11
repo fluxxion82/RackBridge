@@ -30,30 +30,30 @@ final class EditorCoreRoutesTests: XCTestCase {
 
   func testAddRoute() {
     var c = core { _ in }
-    XCTAssertEqual(sent(c.addRoute(RouteFields(source: 2, dest: "fine", index: 1), now: now)),
-                   .addRoute(RouteFields(source: 2, dest: "fine", index: 1)))
-    XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "fine", index: 3), now: now).isEmpty, "voice 3 is not active")
-    XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "cvLevel", index: 1), now: now).isEmpty, "not the Voice role's")
-    XCTAssertTrue(c.addRoute(RouteFields(source: 9, dest: "pitch", index: 0), now: now).isEmpty)
+    XCTAssertEqual(sent(c.addRoute(RouteFields(source: "es8.in2", dest: "fine", index: 1), now: now)),
+                   .addRoute(RouteFields(source: "es8.in2", dest: "fine", index: 1)))
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es8.in2", dest: "fine", index: 3), now: now).isEmpty, "voice 3 is not active")
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es8.in2", dest: "cvLevel", index: 1), now: now).isEmpty, "not the Voice role's")
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es9.in1", dest: "pitch", index: 0), now: now).isEmpty, "not an input of the device")
     XCTAssertTrue(c.addRoute(RouteFields(dest: "pitch", index: 0), now: now).isEmpty)
     c = core { s in s.instance.voice.routes = (1...8).map { RouteSettings(id: $0) } }
-    XCTAssertTrue(c.addRoute(RouteFields(source: 1, dest: "pitch", index: 0), now: now).isEmpty, "eight at most")
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es8.in1", dest: "pitch", index: 0), now: now).isEmpty, "eight at most")
     c = core { s in
       s.instance.role = "mixer"
       s.instance.mixer.outputs = [3]
       s.instance.mixer.routes = (1...4).map { RouteSettings(id: $0, dest: "mixer", index: 3) }
     }
-    XCTAssertTrue(c.addRoute(RouteFields(source: 1, dest: "mixer", index: 3), now: now).isEmpty, "four per output")
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es8.in1", dest: "mixer", index: 3), now: now).isEmpty, "four per output")
   }
 
   func testAddRouteNeedsAnInstanceSlot() {
     var c = core { s in s.instanceId = 0 }
-    XCTAssertTrue(c.addRoute(RouteFields(source: 2, dest: "fine", index: 1), now: now).isEmpty)
+    XCTAssertTrue(c.addRoute(RouteFields(source: "es8.in2", dest: "fine", index: 1), now: now).isEmpty)
   }
 
   func testEditRouteSendsOnlyWhatChanges() {
     var c = core { _ in }
-    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: 1, dest: "pitch", index: 0, on: true, amount: 0.1), now: now).isEmpty,
+    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: "es8.in1", dest: "pitch", index: 0, on: true, amount: 0.1), now: now).isEmpty,
                   "0.1 is the float the plug-in keeps: no change")
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(on: false), now: now)), .editRoute(id: 4, RouteFields(on: false)))
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(offset: 500), now: now)), .editRoute(id: 4, RouteFields(offset: 120)))
@@ -71,9 +71,12 @@ final class EditorCoreRoutesTests: XCTestCase {
       s.instance.role = "mixer"
       s.instance.mixer.outputs = [3]
     }
-    XCTAssertTrue(c.setMixerOutput(out: 3, on: true, now: now).isEmpty)
-    XCTAssertEqual(sent(c.setMixerOutput(out: 3, on: false, now: now)), .setMixerOutput(out: 3, on: false))
-    XCTAssertTrue(c.setMixerOutput(out: 7, on: true, now: now).isEmpty, "the ES-5's data")
+    XCTAssertTrue(c.setMixerOutput(slot: 3, port: "es8.out3", now: now).isEmpty, "the slot holds it already")
+    XCTAssertEqual(sent(c.setMixerOutput(slot: 3, port: nil, now: now)), .setMixerOutput(slot: 3, port: nil))
+    XCTAssertTrue(c.setMixerOutput(slot: 4, port: "es8.out7", now: now).isEmpty, "the ES-5's data")
+    XCTAssertTrue(c.setMixerOutput(slot: 4, port: "es5.gate1", now: now).isEmpty, "a gate carries no level")
+    XCTAssertEqual(sent(c.setMixerOutput(slot: 3, port: "es8.out5", now: now)), .setMixerOutput(slot: 3, port: "es8.out5"),
+                   "another port in a slot (its routes stay)")
     XCTAssertTrue(c.setInputsAllowed(true, now: now).isEmpty)
     XCTAssertTrue(c.requestInputs(now: now).isEmpty, "on and nothing refused")
     let effects = c.setInputsAllowed(false, now: now)
@@ -153,17 +156,20 @@ final class EditorCoreRoutesTests: XCTestCase {
 
   func testTrimCommands() {
     var c = core { _ in }
-    XCTAssertEqual(sent(c.startInputTrim(input: 1, reference: 2, now: now)), .startInputTrim(input: 1, reference: 2))
-    XCTAssertTrue(c.startInputTrim(input: 1, reference: 7, now: now).isEmpty, "the ES-5's data")
-    XCTAssertTrue(c.startInputTrim(input: 1, reference: 4, now: now).isEmpty, "no DMM trim on out 4")
+    XCTAssertEqual(sent(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2", now: now)),
+                   .startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2"))
+    XCTAssertTrue(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out7", now: now).isEmpty, "the ES-5's data")
+    XCTAssertTrue(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out4", now: now).isEmpty, "no DMM trim on out 4")
+    XCTAssertTrue(c.startInputTrim(inputPort: "es8.in1", referencePort: "es5.gate1", now: now).isEmpty, "not a level output")
+    XCTAssertTrue(c.startInputTrim(inputPort: "es9.in1", referencePort: "es8.out2", now: now).isEmpty, "not an input of the device")
     XCTAssertTrue(c.cancelInputTrim(now: now).isEmpty)
     XCTAssertTrue(c.closeInputTrim(now: now).isEmpty, "nothing shown")
     c = core { s in s.trim = TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .measuring) }
-    XCTAssertTrue(c.startInputTrim(input: 1, reference: 2, now: now).isEmpty)
+    XCTAssertTrue(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2", now: now).isEmpty)
     XCTAssertEqual(sent(c.cancelInputTrim(now: now)), .cancelInputTrim)
     _ = c.send(.restart, now: now)   // busy
     XCTAssertEqual(c.closeInputTrim(now: now), [.send(.closeInputTrim)], "cleanup goes out while busy")
     c = core { s in s.inputs.on = false }
-    XCTAssertTrue(c.startInputTrim(input: 1, reference: 2, now: now).isEmpty, "the inputs are off")
+    XCTAssertTrue(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2", now: now).isEmpty, "the inputs are off")
   }
 }

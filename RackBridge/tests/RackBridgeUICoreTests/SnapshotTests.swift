@@ -161,7 +161,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.instance.cv.slots[0], CvSlot(port: nil, range: "0to5", slewMs: 5))
     XCTAssertEqual(s.producer, ProducerStatus(overflow: 12, activeVoices: 2, settingsPushFailures: 1))
     XCTAssertEqual(s.test, TestLevel(port: "es8.out3", volts: 5.0, pending: false))
-    XCTAssertEqual(s.test?.out, 3)
+    XCTAssertEqual(s.test?.port, "es8.out3")
     XCTAssertEqual(s.calibrations, ["Linear check", "out2 Cwejman VCO-6 green"])
 
     // Schema 3: the panel opened on voice 1 while a Voice, aborted when the role went to Clock in the fine pass.
@@ -231,7 +231,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertTrue(Notices.list(for: s).isEmpty)
     let rows = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice)
     XCTAssertEqual(rows.filter(\.selectable).count, 15)
-    XCTAssertEqual(rows.first { !$0.selectable }?.title, "ES-8 out 7 — ES-5 data")
+    XCTAssertEqual(rows.first { !$0.selectable }?.title, "ES-8 out 7 · ±10 V — ES-5 data")
   }
 
   /// The three panel fixtures share their instance: "Bass" (1), a Voice on the running Clarett, voice 1 claimed.
@@ -491,7 +491,7 @@ final class SnapshotTests: XCTestCase {
       RouteSettings(id: 11, source: "env1", dest: "aux", index: 2, mode: "calibrated", quantize: false, on: true,
                     amount: 0.5, offset: 0, slewMs: 0),   // schema 5
     ])
-    XCTAssertEqual(s.instance.voice.routes[0].input, 2)
+    XCTAssertEqual(s.instance.voice.routes[0].source, "es8.in2")
     XCTAssertEqual(s.instance.cv.routes.map(\.id), [1])
     XCTAssertEqual(s.instance.cv.routes[0].offset, 25)
     XCTAssertEqual(s.instance.mixer.outputs, [2, 6])
@@ -522,7 +522,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.trim, TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .result, step: 7, of: 7, volts: 3,
                                          error: nil, errorDetail: nil, atVolts: 0, residualMv: 0,
                                          result: TrimResultStatus(gain: 10.42, offset: -0.012, checkMv: [0.8, -1.1])))
-    XCTAssertEqual([s.trim.input, s.trim.reference], [1, 2], "the numbers the trim commands still send")
+    XCTAssertEqual([s.trim.inputPort, s.trim.referencePort], ["es8.in1", "es8.out2"], "Task 17b: the trim commands send these names")
     let d = try Fixture.snapshot(Fixture.routes)
     XCTAssertEqual(d.instance.role, "voice")
     XCTAssertEqual(d.instance.voice.routes.map(\.amount), [0.5])
@@ -589,7 +589,7 @@ final class SnapshotTests: XCTestCase {
     """
     let s = try Snapshot.decode(Data(json.utf8))
     XCTAssertEqual(s.instance.voice.routes, [RouteSettings()], "a malformed route keeps its defaults; a non-object is skipped")
-    XCTAssertEqual(s.instance.voice.routes[0].input, 1)
+    XCTAssertEqual(s.instance.voice.routes[0].source, "es8.in1")
     XCTAssertEqual(s.instance.mixer.outputPorts, [nil, "es8.out2", nil, nil, nil, nil, nil, nil], "8 slots; a non-name is empty")
     XCTAssertEqual(s.instance.mixer.outputs, [2])
     XCTAssertEqual(s.instance.mixer.routes, [])
@@ -600,7 +600,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.mod.outputClips, ModStatus().outputClips)
     XCTAssertNil(s.trim.inputPort)
     XCTAssertEqual(s.trim.referencePort, "es8.out2")
-    XCTAssertEqual(s.trim.reference, 2)
+    XCTAssertEqual(s.trim.referencePort, "es8.out2")
     XCTAssertEqual(s.trim.phase, .unknown)
     XCTAssertNil(s.trim.result)
     var m = MixerSettings()
@@ -629,8 +629,8 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(v.mod.env[1].thresholdV, 2.5)
     XCTAssertEqual(v.routes.map(\.source), ["lfo1", "lfo2", "env1", "env2", "es8.in1", "env1", "es8.in2", "lfo1"])
     XCTAssertEqual(v.routes.filter { $0.dest == "aux" }.map(\.index), [0, 2, 1])
-    XCTAssertEqual(v.routes[4].input, 1)
-    XCTAssertEqual(v.routes[0].input, 0, "a generator source is no input")
+    XCTAssertEqual(v.routes[4].source, "es8.in1")
+    XCTAssertTrue(RouteSourceId.isGenerator(v.routes[0].source), "a generator source is no input")
     XCTAssertEqual(m.mod.values, [-2.5, 7.25, 6, 9.25])
     XCTAssertEqual(m.mod.routeClips, [8])
     // In 1 read by route 5, in 2 by Env 2 (Input): both name "Lead", as the plug-in's readers list does.
@@ -679,7 +679,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(m.lfo[1], LfoSettings())
     XCTAssertEqual(m.env[0], EnvSettings())
     XCTAssertEqual(m.env[1].trigger, "grid")
-    XCTAssertEqual(m.env[1].input, 1, "an input outside 1-4 reads 1, as normaliseEnv")
+    XCTAssertEqual(m.env[1].input, 0, "T16-2: an input outside 1-4 is no ES-8 jack: 0 (the selection is inputPort)")
     XCTAssertEqual(m.env[1].sustain, 70)
     XCTAssertNil(s.instance.voice.slots[0].auxPort)
     XCTAssertEqual(s.instance.cv.mod, ModulatorSettings())
@@ -687,6 +687,21 @@ final class SnapshotTests: XCTestCase {
     XCTAssertNil(s.mod.values, "a value that is not a number shows none")
     XCTAssertNil(try Snapshot.decode(Data(#"{"schema":7,"mod":{"values":[1,2,3]}}"#.utf8)).mod.values)
     XCTAssertEqual(try Snapshot.decode(Data(#"{"schema":7,"mod":{"values":[1,2,3,4,5]}}"#.utf8)).mod.values, [1, 2, 3, 4])
+  }
+
+  /// Task 17b (Codex item 89), T16-2: the envelope's `inputPort` is its selection; `input` 0 (not an ES-8 jack) stays 0.
+  func testTheEnvelopeInputPortDecodesAndReencodes() throws {
+    let json = #"{"schema":7,"instance":{"cv":{"mod":{"env":[{"trigger":"input","input":0,"inputPort":"es9.in3"},{"trigger":"input","input":3}]}}}}"#
+    let s = try Snapshot.decode(Data(json.utf8))
+    let e = s.instance.cv.mod.env
+    XCTAssertEqual(e[0].inputPort, "es9.in3")
+    XCTAssertEqual(e[0].input, 0, "0 stays 0")
+    XCTAssertNil(e[1].inputPort, "no key: nil")
+    XCTAssertEqual(e[1].input, 3)
+    let back = try Snapshot.decode(JSONEncoder().encode(s))
+    XCTAssertEqual(back.instance.cv.mod.env, e, "re-encodes unchanged")
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(e[0])) as? [String: Any])
+    XCTAssertEqual(object["inputPort"] as? String, "es9.in3")
   }
 
   /// Schema 6 (M6): where the generators are and what each output carries.
@@ -955,7 +970,7 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(s.mod.outputVolts["es3.out2"], -2.5)
     XCTAssertEqual(s.mod.outputVolts.count, 1)
     XCTAssertEqual(s.inputs.ports.map(\.name), ["es8.in1", "es8.in2", "es8.in3", "es8.in4"], "the instance's device's inputs")
-    XCTAssertEqual(RouteText.source(1, s), "ES-8 in 1 (ES-8 1)")
+    XCTAssertEqual(RouteText.source("es8.in1", s), "ES-8 in 1 (ES-8 1)")
     XCTAssertEqual(s.devices.map(\.uid), ["ES8-UID", "CL-UID"])
     // The studio's JSON is config.json v3's (sorted keys), the text the Hardware page reads (Task 18).
     let studio = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(s.studio.json.utf8)) as? [String: Any])

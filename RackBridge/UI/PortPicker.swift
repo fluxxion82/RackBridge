@@ -11,11 +11,12 @@ struct PortPicker: View {
   }
 }
 
-/// The bare port menu of one signal id (`Signal`), for rows that hold several (the Voice page): None, the ES-5
-/// gates, the ES-8 outputs. Ports this instance may not claim are listed disabled with the reason (taken by another
-/// instance, reserved, held by this instance for another signal); the ES-5 gates are left out while the ES-5 is
-/// disabled, except a gate still chosen, and always for a signal that carries a level (`Signal.continuous`: pitch,
-/// velocity, mod, CV need an ES-8 output).
+/// The bare port menu of one signal id (`Signal`), for rows that hold several (the Voice page): None, then the
+/// instance device's outputs in sections by module (Task 17b: `PortTable.grouped`), each level port with its range
+/// ("ES-3 out 2 · ±10 V"), an ESX-8CV output in a gate picker marked "slow". Ports this instance may not claim are listed
+/// disabled with the reason (taken by another instance, reserved, held by this instance for another signal); gates are
+/// left out for a signal that carries a level (`Signal.continuous`: pitch, velocity, mod, CV, Aux need a level). A
+/// current choice the device lacks is listed last, disabled, with the studio's reason.
 ///
 /// The rows are `Button`s in a `Menu`, not the options of a menu-style `Picker`: SwiftUI drops `.disabled` on a
 /// menu `Picker`'s options on macOS, so inside Live's plug-in window the reserved rows looked selectable. A `Menu`
@@ -35,12 +36,9 @@ struct PortMenu: View {
     let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id, in: snapshot.studio.ports) } ?? "None"
     Menu(current) {
       Button { state.setPort(signal, nil) } label: { MenuChoiceLabel(title: "None", marked: chosen == nil) }
-      // Schema 7: a gate row is the only kind a continuous signal cannot take (Task 17b groups the rows by module).
-      let gates = Signal.continuous(signal) ? [] : rows.filter { $0.kind == "gate" }
-      if !gates.isEmpty {
-        Section("ES-5 gates") { items(gates, chosen: chosen) }
+      ForEach(PortTable.grouped(rows), id: \.module) { g in
+        Section(g.module) { items(g.rows, chosen: chosen) }
       }
-      Section("ES-8 outputs") { items(rows.filter { $0.kind != "gate" }, chosen: chosen) }
     }
     .fixedSize()
     .accessibilityLabel(Signal.title(signal))

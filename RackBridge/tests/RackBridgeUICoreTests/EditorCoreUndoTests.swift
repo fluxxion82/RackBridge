@@ -59,7 +59,7 @@ final class EditorCoreUndoTests: XCTestCase {
   func testRouteEditsUndoByState() {
     var c = EditorCore()
     receive(&c, snapshot([lfo4]), at: 0)
-    let f = RouteFields(source: 6, dest: "pitch", index: 0)
+    let f = RouteFields(source: "lfo2", dest: "pitch", index: 0)
     XCTAssertEqual(c.addRoute(f, now: t0), [.send(.addRoute(f))])
     XCTAssertTrue(c.history.canUndo, "recorded at once: the state before it")
     let added = RouteSettings(id: 7, source: "lfo2", dest: "pitch", index: 0, on: false, amount: 0)

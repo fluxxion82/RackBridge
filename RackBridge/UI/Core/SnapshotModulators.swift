@@ -43,9 +43,11 @@ struct EnvSettings: Codable, Equatable {
   var sustain: Double = 70
   /// −1 (log) ... 0 (linear) ... +1 (exp).
   var curve: Double = 0
-  /// Input: ES-8 in 1...4 (kept for display until Task 17b).
+  /// Input: the ES-8 jack 1...4 the plug-in derives from `inputPort` (0 for any other port: T16-2 keeps it 0). Read,
+  /// never edited or restored: `inputPort` is the selection (Task 17b).
   var input: Int = 1
-  /// Schema 7 (Codex item 89): the input's port by name ("es8.in2"); nil when none (missing or null).
+  /// Schema 7 (Codex item 89): the input's port by name ("es8.in2"); nil when none (missing or null). Task 17b: the
+  /// envelope's selection, sent and restored by name.
   var inputPort: String? = nil
   /// Input: −10...+10 V (falls 0.2 V below it).
   var thresholdV: Double = 1
@@ -58,6 +60,10 @@ struct EnvSettings: Codable, Equatable {
   enum CodingKeys: String, CodingKey, CaseIterable {
     case trigger, attackMs, decayMs, releaseMs, sustain, curve, input, inputPort, thresholdV, division, divisionKind, resetOnTransport
   }
+
+  /// Task 17b: the input the envelope reads, by name (config.cpp `envInputName`): `inputPort`, else ES-8 in `input` (an
+  /// older state without a name); nil when neither names one.
+  var inputName: String? { inputPort ?? ((1...4).contains(input) ? "es8.in\(input)" : nil) }
 }
 
 /// A role's generators: always two LFOs and two envelopes (the decoder pads or cuts).
@@ -101,7 +107,7 @@ extension EnvSettings {
     sustain = c.lenientDouble(.sustain, sustain)
     curve = c.lenientDouble(.curve, curve)
     let n = c.lenientInt(.input, input)
-    input = (1...4).contains(n) ? n : 1
+    input = (0...4).contains(n) ? n : 0   // T16-2: 0 (not an ES-8 jack) stays 0
     inputPort = c.lenientOptionalString(.inputPort)
     thresholdV = c.lenientDouble(.thresholdV, thresholdV)
     division = c.lenientString(.division, division)

@@ -11,6 +11,7 @@ final class ModulatorModelsTests: XCTestCase {
     s.instanceId = 3
     s.instance.role = role
     s.bridge.state = .running
+    s.useMigratedStudio()   // Task 17b: route sources and envelope inputs by the device's input ports
     return s
   }
 
@@ -164,9 +165,9 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(trigger: "grid"), now: now).isEmpty,
                   "an envelope field is no LFO's")
     XCTAssertEqual(sent(c.setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0, sustain: 70,
-                                                                              input: 2), now: now)),
-                   .setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0.5, input: 2)))
-    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(input: 5), now: now).isEmpty)
+                                                                              inputPort: "es8.in2"), now: now)),
+                   .setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0.5, inputPort: "es8.in2")))
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es8.in5"), now: now).isEmpty, "not a port of the device")
     XCTAssertEqual(sent(c.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/16", divisionKind: "triplet",
                                                                               resetOnTransport: true), now: now)),
                    .setModulator(kind: .env, index: 1, ModulatorFields(division: "1/16", divisionKind: "triplet",
@@ -188,11 +189,11 @@ final class ModulatorModelsTests: XCTestCase {
       s.instance.voice.routes = [RouteSettings(id: 4, source: "lfo1", dest: "pitch", index: 0, mode: "calibrated",
                                                quantize: false, on: true, amount: 0.02, offset: 0, slewMs: 0)]
     }
-    XCTAssertEqual(sent(c.addRoute(RouteFields(source: 7, dest: "aux", index: 2), now: now)),
-                   .addRoute(RouteFields(source: 7, dest: "aux", index: 2)))
-    XCTAssertTrue(c.addRoute(RouteFields(source: 7, dest: "aux", index: 3), now: now).isEmpty, "voice 3 is not active")
-    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: 5), now: now).isEmpty, "LFO 1 already")
-    XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(source: 1), now: now)), .editRoute(id: 4, RouteFields(source: 1)))
+    XCTAssertEqual(sent(c.addRoute(RouteFields(source: "env1", dest: "aux", index: 2), now: now)),
+                   .addRoute(RouteFields(source: "env1", dest: "aux", index: 2)))
+    XCTAssertTrue(c.addRoute(RouteFields(source: "env1", dest: "aux", index: 3), now: now).isEmpty, "voice 3 is not active")
+    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: "lfo1"), now: now).isEmpty, "LFO 1 already")
+    XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(source: "es8.in1"), now: now)), .editRoute(id: 4, RouteFields(source: "es8.in1")))
     // Vibrato (design §3): amounts of 0.01-0.05 go out as typed and compare at the float the plug-in keeps.
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(amount: 0.015), now: now)), .editRoute(id: 4, RouteFields(amount: 0.015)))
     XCTAssertTrue(c.editRoute(id: 4, RouteFields(amount: 0.02), now: now).isEmpty)
@@ -202,10 +203,10 @@ final class ModulatorModelsTests: XCTestCase {
       s.instance.cv.mod.env[1].trigger = "gate"   // hand-edited
       s.instance.cv.routes = [RouteSettings(id: 2, source: "lfo1", dest: "cvLevel", index: 1)]
     }
-    XCTAssertTrue(c.addRoute(RouteFields(source: 8, dest: "cvLevel", index: 1), now: now).isEmpty,
+    XCTAssertTrue(c.addRoute(RouteFields(source: "env2", dest: "cvLevel", index: 1), now: now).isEmpty,
                   "a Gate envelope outside a Voice (route_commands.h admit)")
-    XCTAssertTrue(c.editRoute(id: 2, RouteFields(source: 8), now: now).isEmpty)
-    XCTAssertEqual(sent(c.addRoute(RouteFields(source: 7, dest: "cvLevel", index: 1), now: now)),
-                   .addRoute(RouteFields(source: 7, dest: "cvLevel", index: 1)))
+    XCTAssertTrue(c.editRoute(id: 2, RouteFields(source: "env2"), now: now).isEmpty)
+    XCTAssertEqual(sent(c.addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1), now: now)),
+                   .addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1)))
   }
 }

@@ -29,10 +29,11 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(text(.setCvSlot(slot: 8, range: "pm10", slewMs: nil)), #"{"cmd":"setCvSlot","range":"pm10","schema":1,"slot":8}"#)
     XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: 250)), #"{"cmd":"setCvSlot","schema":1,"slewMs":250,"slot":1}"#)
     XCTAssertEqual(text(.setCvSlot(slot: 1, range: nil, slewMs: .nan)), #"{"cmd":"setCvSlot","schema":1,"slewMs":0,"slot":1}"#)
-    XCTAssertEqual(text(.setOutputTrim(out: 2, scale: 1.02, offset: -0.001)),
-                   #"{"cmd":"setOutputTrim","offset":-0.001,"out":2,"scale":1.02,"schema":1}"#)
-    XCTAssertEqual(text(.testLevel(out: 3, volts: 5)), #"{"cmd":"testLevel","out":3,"schema":1,"volts":5}"#)
-    XCTAssertEqual(text(.testLevel(out: 3, volts: nil)), #"{"cmd":"testLevel","out":3,"schema":1,"volts":null}"#)
+    // Task 17b: the wire's name forms (Task 17a; the plug-in still reads the numeric ones, which the editor no longer sends).
+    XCTAssertEqual(text(.testLevel(port: "es3.out2", volts: 5)), #"{"cmd":"testLevel","port":"es3.out2","schema":1,"volts":5}"#)
+    XCTAssertEqual(text(.testLevel(port: "es3.out2", volts: nil)), #"{"cmd":"testLevel","port":"es3.out2","schema":1,"volts":null}"#)
+    XCTAssertEqual(text(.setOutputTrim(port: "es3.out2", scale: 1.01, offset: 0.002)),
+                   #"{"cmd":"setOutputTrim","offset":0.002,"port":"es3.out2","scale":1.01,"schema":1}"#)
     XCTAssertEqual(text(.importCalibration(path: "/tmp/a.txt", name: "A")),
                    #"{"cmd":"importCalibration","name":"A","path":"\/tmp\/a.txt","schema":1}"#)
     XCTAssertEqual(text(.deleteCalibration("A")), #"{"cmd":"deleteCalibration","name":"A","schema":1}"#)
@@ -55,26 +56,33 @@ final class CommandTests: XCTestCase {
 
   /// M4: the route, Mixer, inputs and trim commands as `RackBridge::HandleCommand` (route_commands.h) reads them.
   func testM4Payloads() throws {
-    XCTAssertEqual(text(.addRoute(RouteFields(source: 2, dest: "pitch", index: 0))),
-                   #"{"cmd":"addRoute","dest":"pitch","index":0,"schema":1,"source":2}"#)
-    XCTAssertEqual(text(.addRoute(RouteFields(source: 1, dest: "pitch", index: 1, mode: "raw", quantize: false, on: false,
+    XCTAssertEqual(text(.addRoute(RouteFields(source: "es8.in2", dest: "pitch", index: 0))),
+                   #"{"cmd":"addRoute","dest":"pitch","index":0,"schema":1,"source":"es8.in2"}"#)
+    XCTAssertEqual(text(.addRoute(RouteFields(source: "es8.in1", dest: "pitch", index: 1, mode: "raw", quantize: false, on: false,
                                               amount: -0.5, offset: 1.25, slewMs: 40))),
-                   #"{"amount":-0.5,"cmd":"addRoute","dest":"pitch","index":1,"mode":"raw","offset":1.25,"on":false,"quantize":false,"schema":1,"slewMs":40,"source":1}"#)
+                   #"{"amount":-0.5,"cmd":"addRoute","dest":"pitch","index":1,"mode":"raw","offset":1.25,"on":false,"quantize":false,"schema":1,"slewMs":40,"source":"es8.in1"}"#)
+    // Task 17b: the plan's lines, exactly.
+    XCTAssertEqual(text(.addRoute(RouteFields(source: "es9.in3", dest: "mixer", index: 3))),
+                   #"{"cmd":"addRoute","dest":"mixer","index":3,"schema":1,"source":"es9.in3"}"#)
+    XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in3"))),
+                   #"{"cmd":"setModulator","index":1,"inputPort":"es9.in3","kind":"env","schema":1}"#)
+    XCTAssertEqual(text(.startInputTrim(inputPort: "es9.in3", referencePort: "es3.out1")),
+                   #"{"cmd":"startInputTrim","inputPort":"es9.in3","referencePort":"es3.out1","schema":1}"#)
+    XCTAssertEqual(text(.setMixerOutput(slot: 3, port: "es3.out2")), #"{"cmd":"setMixerOutput","port":"es3.out2","schema":1,"slot":3}"#)
+    XCTAssertEqual(text(.setMixerOutput(slot: 3, port: nil)), #"{"cmd":"setMixerOutput","port":null,"schema":1,"slot":3}"#)
     XCTAssertEqual(text(.editRoute(id: 7, RouteFields(on: true))), #"{"cmd":"editRoute","id":7,"on":true,"schema":1}"#)
     XCTAssertEqual(text(.editRoute(id: 7, RouteFields(amount: .nan, offset: .infinity))),
                    #"{"cmd":"editRoute","id":7,"schema":1}"#, "a non-finite number is left out")
     XCTAssertEqual(text(.removeRoute(id: 3)), #"{"cmd":"removeRoute","id":3,"schema":1}"#)
-    XCTAssertEqual(text(.setMixerOutput(out: 6, on: true)), #"{"cmd":"setMixerOutput","on":true,"out":6,"schema":1}"#)
     XCTAssertEqual(text(.setInputs(false)), #"{"cmd":"setInputs","enabled":false,"schema":1}"#)
     XCTAssertEqual(text(.requestInputs), #"{"cmd":"requestInputs","schema":1}"#)
-    XCTAssertEqual(text(.startInputTrim(input: 1, reference: 2)), #"{"cmd":"startInputTrim","input":1,"reference":2,"schema":1}"#)
     XCTAssertEqual(text(.cancelInputTrim), #"{"cmd":"cancelInputTrim","schema":1}"#)
     XCTAssertEqual(text(.closeInputTrim), #"{"cmd":"closeInputTrim","schema":1}"#)
     XCTAssertTrue(EditorCommand.setInputs(false).restartsAudio)
     XCTAssertEqual(EditorCommand.setInputs(false).busyText, "Switching the inputs off…")
     XCTAssertEqual(EditorCommand.setInputs(true).busyText, "Switching the inputs on…")
     for cmd: EditorCommand in [.addRoute(RouteFields()), .editRoute(id: 1, RouteFields()), .removeRoute(id: 1),
-                               .setMixerOutput(out: 1, on: true), .startInputTrim(input: 1, reference: 2),
+                               .setMixerOutput(slot: 1, port: "es8.out1"), .startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2"),
                                .cancelInputTrim, .closeInputTrim] {
       XCTAssertFalse(cmd.restartsAudio, cmd.name)
       XCTAssertEqual(cmd.busyText, "", cmd.name)
@@ -105,7 +113,7 @@ final class CommandTests: XCTestCase {
     let routes = try XCTUnwrap(o["routes"] as? [[String: Any]])
     XCTAssertEqual(routes.count, 1)
     XCTAssertEqual(routes[0]["id"] as? Int, 4)
-    XCTAssertEqual(routes[0]["source"] as? Int, 6)
+    XCTAssertEqual(routes[0]["source"] as? String, "lfo2", "by name (Task 17b)")
     XCTAssertEqual(routes[0]["dest"] as? String, "aux")
     XCTAssertEqual(routes[0]["on"] as? Bool, false)
     XCTAssertEqual(routes[0]["offset"] as? Double, 1)
@@ -117,7 +125,7 @@ final class CommandTests: XCTestCase {
     XCTAssertEqual(String(decoding: EditorCommand.setLabel("x").payload(stamp: stamp), as: UTF8.self),
                    #"{"cmd":"setLabel","label":"x","schema":1}"#)
     for c in [EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 2)),
-              .addRoute(RouteFields(source: 1, dest: "pitch", index: 0)), .editRoute(id: 1, RouteFields(on: true)),
+              .addRoute(RouteFields(source: "es8.in1", dest: "pitch", index: 0)), .editRoute(id: 1, RouteFields(on: true)),
               .restoreModulation(ModulationState(mod: m, routes: []), serial: 1)] {
       XCTAssertTrue(c.takesStamp, c.name)
     }
@@ -125,8 +133,8 @@ final class CommandTests: XCTestCase {
     // M5: setModulator carries the kind, the index and only the fields given; a non-finite number is left out.
     XCTAssertEqual(text(.setModulator(kind: .lfo, index: 2, ModulatorFields(shape: "square", rateHz: 2.5, resetOnNote: true))),
                    #"{"cmd":"setModulator","index":2,"kind":"lfo","rateHz":2.5,"resetOnNote":true,"schema":1,"shape":"square"}"#)
-    XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/8", trigger: "grid", sustain: .nan, input: 3))),
-                   #"{"cmd":"setModulator","division":"1\/8","index":1,"input":3,"kind":"env","schema":1,"trigger":"grid"}"#)
+    XCTAssertEqual(text(.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/8", trigger: "grid", sustain: .nan, inputPort: "es8.in3"))),
+                   #"{"cmd":"setModulator","division":"1\/8","index":1,"inputPort":"es8.in3","kind":"env","schema":1,"trigger":"grid"}"#)
     XCTAssertFalse(EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields()).restartsAudio)
     XCTAssertEqual(EditorCommand.setModulator(kind: .lfo, index: 1, ModulatorFields()).busyText, "")
     XCTAssertTrue(ModulatorFields().isEmpty)
@@ -141,11 +149,11 @@ final class CommandTests: XCTestCase {
     XCTAssertFalse(EditorCommand.setLabel("x").restartsAudio)
     XCTAssertFalse(EditorCommand.setPort("clock", nil).restartsAudio)
     XCTAssertEqual(EditorCommand.restart.busyText, "Restarting audio…")
-    XCTAssertTrue(EditorCommand.setOutputTrim(out: 1, scale: 1, offset: 0).restartsAudio)
-    XCTAssertEqual(EditorCommand.setOutputTrim(out: 1, scale: 1, offset: 0).busyText, "Applying the output trim…")
+    XCTAssertTrue(EditorCommand.setOutputTrim(port: "es8.out1", scale: 1, offset: 0).restartsAudio)
+    XCTAssertEqual(EditorCommand.setOutputTrim(port: "es8.out1", scale: 1, offset: 0).busyText, "Applying the output trim…")
     let plain: [EditorCommand] = [
       .setRole("voice"), .setVoice(mode: "poly", legato: nil, voices: nil, velocityRange: nil, modSource: nil),
-      .setTable(voice: 1, name: ""), .setCvSlot(slot: 1, range: "pm5", slewMs: nil), .testLevel(out: 1, volts: 5),
+      .setTable(voice: 1, name: ""), .setCvSlot(slot: 1, range: "pm5", slewMs: nil), .testLevel(port: "es8.out1", volts: 5),
       .importCalibration(path: "/tmp/a.txt", name: "A"), .deleteCalibration("A"), .rescanCalibrations,
       .openCalibration(voice: 1), .setListenInput(uid: "x", channel: 1), .startCalibration(name: "x", a4: 440, lo: -4, hi: 7.5),
       .cancelCalibration, .saveCalibration(use: false), .closeCalibration, .selectCalibration(nil),

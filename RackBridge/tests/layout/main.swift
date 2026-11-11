@@ -74,6 +74,30 @@ NSApp.setActivationPolicy(.prohibited)
 
 func load(_ name: String) -> Snapshot { try! Snapshot.decode(Data(contentsOf: URL(fileURLWithPath: "\(fixtures)/\(name).json"))) }
 
+/// M7 Task 17b: topology A's pages by module and port (snapshot-studio-a: the ES-8 on USB with the ES-3 and the ES-5, a
+/// MOTU on dev2): a Mixer with slots holding ES-3 and ES-8 outputs, a Voice whose table was measured at other volts than
+/// its port's (the "recalibrate" line), the Calibrate page's trim rows by module, the MOTU's 8.5 V rows, the Ports page by
+/// device and module.
+func studioAPages() -> [(String, Snapshot, Int)] {
+  let a = load("snapshot-studio-a")
+  var mixer = a
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputPorts = ["es3.out3", nil, "es8.out4", nil, nil, nil, nil, nil]
+  mixer.instance.mixer.routes = [RouteSettings(id: 21, source: "es8.in2", dest: "mixer", index: 1, on: true, amount: 1),
+                                 RouteSettings(id: 22, source: "lfo1", dest: "mixer", index: 3, on: true, amount: 0.5)]
+  var voice = a
+  voice.instance.role = "voice"
+  voice.instance.voice.voices = 1
+  voice.instance.voice.slots[0] = VoiceSlot(pitchPort: "es3.out4", gatePort: "es5.gate2", table: "VCO-6", tableOutput: "es3.out4",
+                                            tableVoltsFs: 8.5)
+  var calibrate = voice
+  calibrate.calibration.voice = nil
+  var motu = calibrate
+  motu.instanceDevice = "dev2"
+  return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("calibrate-a", calibrate, 2),
+          ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
+}
+
 MainActor.assumeIsolated {
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
@@ -130,7 +154,7 @@ MainActor.assumeIsolated {
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
     ("cv-mod-env1", cvMod, 0, "env1"), ("mixer-mod-env1", mixerMod, 0, "env1"), ("mixer-mod-env2", mixerMod, 0, "env2"),
-  ]
+  ] + studioAPages().map { ($0.0, $0.1, $0.2, nil) }
   for (name, snap, kind, open) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -140,6 +164,7 @@ MainActor.assumeIsolated {
       switch kind {
       case 1: render(SettingsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
       case 2: render(CalibrateView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
+      case 3: render(PortsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
       default:
         if tag.hasPrefix("tall") {
           let v: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
@@ -211,7 +236,11 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
 @MainActor func trimInteraction(_ base: Snapshot) {
   let defaults = UserDefaults(suiteName: "RackBridgeLayoutHarness")!
   for out in [3, 6] {
-    for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(out: out, f)) }
+    for f in [OutputTrimReadings.Field.vPlus, .vMinus] {
+      defaults.removeObject(forKey: OutputTrimReadings.key(port: "es8.out\(out)", f))
+      defaults.removeObject(forKey: OutputTrimReadings.olderKey(out: out, f))
+    }
+    defaults.removeObject(forKey: OutputTrimReadings.levelKey(port: "es8.out\(out)"))
   }
   let memory = OutputTrimReadings(defaults: defaults)
   let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -219,7 +248,7 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
   let st = RackBridgeState(trimReadingsMemory: memory)
   let data = try! JSONEncoder().encode(base)
   st.applySnapshot(data)
-  memory.set(out: 6, .vPlus, "4.94")
+  memory.set(port: "es8.out6", .vPlus, "4.94")
   let (panel, host) = trimPanel(st)
   // 2. The field shows the stored reading (no field editor needed).
   guard let (scroll, field) = findField(out: 6, in: host) else {
@@ -267,7 +296,7 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
     print(String(format: "trim focus scroll: moved %.1f pt", dy))
     if abs(dy) > 4 { fail("scroll") }
     // 8. The typed character reached the stored reading.
-    if memory.pair(out: 6).vPlus != "4.941" { fail("out 6 V+ stored \"\(memory.pair(out: 6).vPlus)\", not \"4.941\"") }
+    if memory.pair(port: "es8.out6").vPlus != "4.941" { fail("out 6 V+ stored \"\(memory.pair(port: "es8.out6").vPlus)\", not \"4.941\"") }
   } else {
     print("NOT REPRODUCIBLE: no field editor; typing, Return and the scroll are unverified offscreen")
   }
@@ -277,7 +306,7 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
   let (panel2, host2) = trimPanel(st2)
   var published2 = 0
   let sink2 = st2.objectWillChange.sink { published2 += 1 }
-  st.setTrimReading(out: 3, .vPlus, "4.97")
+  st.setTrimReading(port: "es8.out3", .vPlus, "4.97", level: 5)
   st2.applySnapshot(data)
   spin(0.2)
   sink2.cancel()
@@ -291,7 +320,8 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
   panel.orderOut(nil)
   panel2.orderOut(nil)
   for out in [3, 6] {
-    for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(out: out, f)) }
+    for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(port: "es8.out\(out)", f)) }
+    defaults.removeObject(forKey: OutputTrimReadings.levelKey(port: "es8.out\(out)"))
   }
 }
 
@@ -1540,7 +1570,10 @@ MainActor.assumeIsolated {
     ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
     ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
     ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
-  ]
+  ] + studioAPages().map { p in
+    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
+  }
   for (name, snap, make) in pages {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1651,7 +1684,10 @@ MainActor.assumeIsolated {
     ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
     ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
     ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
-  ]
+  ] + studioAPages().map { p in
+    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
+  }
   var found: [String] = []
   for (name, snap, make) in pages {
     let st = RackBridgeState()

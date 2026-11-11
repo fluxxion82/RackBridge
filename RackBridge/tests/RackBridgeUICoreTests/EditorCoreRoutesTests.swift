@@ -15,7 +15,8 @@ final class EditorCoreRoutesTests: XCTestCase {
     s.bridge.state = .running
     s.inputs.enabled = true
     s.inputs.on = true
-    s.config.es8OutScale[1] = 0.987                 // ES-8 out 2 has its DMM trim (a trim run's reference)
+    s.useMigratedStudio()   // schema 7: the ports (out 7 reserved for the ES-5's data) and the inputs' channels
+    s.config.outputTrims["es8.out2"] = OutputTrim(scale: 0.987, offset: 0)   // ES-8 out 2 has its DMM trim (a trim run's reference)
     edit(&s)
     var c = EditorCore()
     _ = c.receive(try! JSONEncoder().encode(s), now: now)
@@ -157,7 +158,7 @@ final class EditorCoreRoutesTests: XCTestCase {
     XCTAssertTrue(c.startInputTrim(input: 1, reference: 4, now: now).isEmpty, "no DMM trim on out 4")
     XCTAssertTrue(c.cancelInputTrim(now: now).isEmpty)
     XCTAssertTrue(c.closeInputTrim(now: now).isEmpty, "nothing shown")
-    c = core { s in s.trim = TrimRunStatus(input: 1, reference: 2, phase: .measuring) }
+    c = core { s in s.trim = TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .measuring) }
     XCTAssertTrue(c.startInputTrim(input: 1, reference: 2, now: now).isEmpty)
     XCTAssertEqual(sent(c.cancelInputTrim(now: now)), .cancelInputTrim)
     _ = c.send(.restart, now: now)   // busy

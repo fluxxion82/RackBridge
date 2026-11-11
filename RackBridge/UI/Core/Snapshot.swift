@@ -1,6 +1,6 @@
 import Foundation
 
-/// Codable mirror of the plug-in's snapshot JSON (schema 6), which `rackbridge::plugin::snapshotJson()`
+/// Codable mirror of the plug-in's snapshot JSON (schema 7), which `rackbridge::plugin::snapshotJson()`
 /// (RackBridge/snapshot_json.cpp, filled by `RackBridge::BuildSnapshot()`) writes and the plug-in pushes as
 /// `kMsgTagSnapshot` while the editor is open: every 250 ms, after every command, soon after a device generation
 /// change, and once on open. The fixtures in tests/RackBridgeUICoreTests/Fixtures are that function's output
@@ -14,7 +14,7 @@ import Foundation
 /// C++ double such as 44100.0 with a fraction). Parameter values (rate, pulse width) are not in the snapshot:
 /// they reach the editor through iPlug2's parameter path.
 struct Snapshot: Codable, Equatable {
-  static let supportedSchema = 6
+  static let supportedSchema = 7
 
   var schema: Int = Snapshot.supportedSchema
   /// This instance's id in the bridge; 0 = no free instance slot (the instance is inert).
@@ -38,9 +38,17 @@ struct Snapshot: Codable, Equatable {
   /// signal ("clock", "run", "reset") → why its chosen port is not claimed.
   var portErrors: [String: String] = [:]
   var bridge = BridgeStatus()
+  /// M7 Task 15a: this instance's place on Live's timeline while its engine is foreign (the coherent record).
+  var timeline = TimelineStatus()
   var config = StudioConfig()
-  var ports: [PortStatus] = []
-  var devices: [String] = []
+  /// Schema 7 (Decision 37): the studio, its devices and every port by name (the old top-level `ports`).
+  var studio = StudioStatus()
+  /// Schema 7: the studio device id this instance plays on ("dev1").
+  var instanceDevice: String = ""
+  /// Schema 7: Live's device as the studio records it.
+  var liveDevice = LiveDeviceRef()
+  /// Schema 7: the CoreAudio devices present (were their names).
+  var devices: [DetectedDeviceStatus] = []
   var producer = ProducerStatus()
   /// The Calibrate page's test level; nil when off.
   var test: TestLevel? = nil
@@ -58,10 +66,14 @@ struct Snapshot: Codable, Equatable {
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case schema, instanceId, hostSampleRate, hostBlockSize, lastBlockFrames, lastCycleOffset, stateLoads, restoreSerial, commandError, instance
-    case portErrors, bridge, config, ports, devices, producer, test, calibrations
+    case portErrors, bridge, timeline, config, studio, instanceDevice, liveDevice, devices, producer, test, calibrations
     case calibration
     case inputs, mod, trim
   }
+
+  /// Schema 7: the studio has an ES-5 module (its gates are in `studio.ports`): the Device page's ES-5 switch until the
+  /// Hardware page (Task 18) replaces it.
+  var hasEs5: Bool { studio.ports.contains { $0.module == "es5" || $0.module.hasPrefix("es5-") } }
 
   /// Decodes one `kMsgTagSnapshot` payload.
   static func decode(_ data: Data) throws -> Snapshot {
@@ -173,11 +185,13 @@ struct VoiceSlot: Codable, Equatable {
   /// The port the table was measured on (its sidecar's output, "es8.out3"); nil for Linear, an imported table or a
   /// sidecar that names none.
   var tableOutput: String? = nil
+  /// Schema 7: the volts at full scale the table was measured at (its sidecar; Task 17a); missing reads 10.
+  var tableVoltsFs: Double = 10
   /// Schema 5: the voice's Aux output (an ES-8 out), the `Voice aux` destination; nil when none is chosen.
   var auxPort: String? = nil
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case pitchPort, gatePort, table, tableOutput, auxPort
+    case pitchPort, gatePort, table, tableOutput, tableVoltsFs, auxPort
   }
 }
 
@@ -287,6 +301,23 @@ struct BridgeStatus: Codable, Equatable {
   var rewinds: Int = 0
   /// The port registry's mutation revision (the plug-in re-tries failed claims when it moves); not displayed.
   var registryRevision: Int = 0
+  /// M7 Task 15a: the engine runs on another device than Live's (the timing tap maps Live's blocks).
+  var foreign: Bool = false
+  /// While foreign: how long after Live's audio the devices sound, the Δ the commands carry, the Live blocks held.
+  var commonDelayMs: Double = 0
+  var deltaMs: Double = 0
+  var liveBlocksHeld: Int = 0
+  /// v9.12 (Decision 61): instances cut on a destination anomaly, commands the cut-generation fence dropped.
+  var cuts: Int = 0
+  var cutFenced: Int = 0
+  /// Schema 7: Live's device as resolved (else as configured), why its timeline is unknown, its rate and buffer while the
+  /// tap runs, the modules' stream-latency residuals ("ES-3: +0.4 ms against ES-8") and the device's notices.
+  var liveDevice: String = ""
+  var liveError: String = ""
+  var liveRate: Double = 0
+  var liveBufferFrames: Int = 0
+  var residuals: [String] = []
+  var deviceNotices: [String] = []
 
   static let afterHost = "after-host"
   static let beforeHost = "before-host"
@@ -295,6 +326,169 @@ struct BridgeStatus: Codable, Equatable {
     case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clocks, renderOrder
     case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, refused, fenced
     case clockActive, evicted, lastEviction, restartRequested, rewinds, registryRevision
+    case foreign, commonDelayMs, deltaMs, liveBlocksHeld, cuts, cutFenced
+    case liveDevice, liveError, liveRate, liveBufferFrames, residuals, deviceNotices
+  }
+}
+
+/// M7 Task 15a (`timeline`): FrameLock's state and counters as one coherent record (cumulative counts), and the
+/// device-timeline filters' counters. Lenient: a missing count reads 0, a missing reason "none".
+struct TimelineStatus: Codable, Equatable {
+  var held: Bool = false
+  /// frameLockUnlockName of the last unlock: "none", "no record", "new timeline", "rewind", "stale", "dropout", "mismatch".
+  var reason: String = "none"
+  var locks: Int = 0
+  var losses: Int = 0
+  /// The most blocks a single Live cycle held (Decision 33's factor; Gate D records it).
+  var maxBlocksPerCycle: Int = 0
+  var lastLoss: String = "none"
+  var lossesBy = LossesBy()
+  var tap = Tap()
+  var liveBreaks: Int = 0
+  var liveGeneration: Int = 0
+  var liveGaps: Int = 0
+  /// Decision 60's filter counters; nil when the snapshot has none. No view shows them.
+  var filter: Filter? = nil
+
+  struct LossesBy: Codable, Equatable {
+    var noRecord: Int = 0, newTimeline: Int = 0, rewind: Int = 0, stale: Int = 0, dropout: Int = 0, mismatch: Int = 0
+    enum CodingKeys: String, CodingKey, CaseIterable { case noRecord, newTimeline, rewind, stale, dropout, mismatch }
+  }
+  struct Tap: Codable, Equatable {
+    var before: Int = 0, after: Int = 0
+    enum CodingKeys: String, CodingKey, CaseIterable { case before, after }
+  }
+  struct Filter: Codable, Equatable {
+    var liveReanchors: Int = 0, liveOutliers: Int = 0, deviceReanchors: Int = 0, deviceOutliers: Int = 0
+    var liveLargeOutliers: Int = 0, tapEarlyStarts: Int = 0
+    enum CodingKeys: String, CodingKey, CaseIterable {
+      case liveReanchors, liveOutliers, deviceReanchors, deviceOutliers, liveLargeOutliers, tapEarlyStarts
+    }
+  }
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case held, reason, locks, losses, maxBlocksPerCycle, lastLoss, lossesBy, tap, liveBreaks, liveGeneration, liveGaps, filter
+  }
+}
+
+/// Schema 7: one port of the studio (`studio.ports`, ordinal order: the table's outputs, then its inputs).
+struct StudioPort: Codable, Equatable, Identifiable {
+  /// "es3.out2": the persisted identity.
+  var name: String = ""
+  /// "ES-3 out 2": what the editor shows.
+  var label: String = ""
+  /// "level", "gate", "cv12" or "input".
+  var kind: String = "level"
+  var module: String = ""
+  /// The studio device id ("dev1").
+  var device: String = ""
+  /// 1-based device channel; 0 for gates, Cv12 outputs and unmapped ports.
+  var channel: Int = 0
+  /// Decision 56: volts at full scale (level outputs and inputs); nil for gate and Cv12 ports.
+  var voltsFs: Double? = nil
+  /// The project has run its module type on a rig.
+  var verified: Bool = false
+  var available: Bool = true
+  /// Why nobody can hold it ("ES-5 data", "not mapped", "AC-coupled: cannot carry CV"); nil otherwise.
+  var reserved: String? = nil
+  var owner: PortOwner? = nil
+  var id: String { name }
+
+  static let input = "input"
+  static let gate = "gate"
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case name, label, kind, module, device, channel, voltsFs, verified, available, reserved, owner
+  }
+}
+
+/// Schema 7: a studio device and how it stands (`studio.devices`).
+struct StudioDeviceStatus: Codable, Equatable {
+  var id: String = ""
+  var uid: String = ""
+  var name: String = ""
+  /// "running", "stopped", "offline" or "error".
+  var status: String = "stopped"
+  var error: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case id, uid, name, status, error
+  }
+}
+
+/// Schema 7: a level output's trim (`config.outputTrims`, by port name; absent = identity).
+struct OutputTrim: Codable, Equatable {
+  var scale: Double = 1
+  /// Fractions of full scale (0.01 = 100 mV).
+  var offset: Double = 0
+  static let identity = OutputTrim()
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case scale, offset
+  }
+}
+
+/// Schema 7: the refused studio's recovery draft (`studio.recovery`; Task 18 fills it).
+struct RecoveryDraft: Codable, Equatable {
+  /// The draft studio's JSON, re-encoded with sorted keys like `StudioStatus.json`.
+  var studio: String = ""
+  var outputTrims: [String: OutputTrim] = [:]
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case studio, outputTrims
+  }
+}
+
+/// Schema 7: the last checkStudio's answer (`studio.check`; Task 18).
+struct StudioCheck: Codable, Equatable {
+  var serial: Int = 0
+  /// "" = valid.
+  var error: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case serial, error
+  }
+}
+
+/// Schema 7 (`studio`): the studio as config.json v3 holds it and as it stands.
+struct StudioStatus: Codable, Equatable {
+  /// studioJson(config.studio), re-encoded from the object with sorted keys (HardwareDraft.decode reads it).
+  var json: String = ""
+  var devices: [StudioDeviceStatus] = []
+  var ports: [StudioPort] = []
+  /// This instance's references that do not resolve: name → why.
+  var unresolved: [String: String] = [:]
+  var recovery: RecoveryDraft? = nil
+  /// Why config.json's studio was refused; nil when it was not.
+  var refused: String? = nil
+  var check: StudioCheck? = nil
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case json, devices, ports, unresolved, recovery, refused, check
+  }
+}
+
+/// Schema 7 (`liveDevice`): Live's device as the studio records it.
+struct LiveDeviceRef: Codable, Equatable {
+  var uid: String = ""
+  var name: String = ""
+  var channel: Int = 1
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case uid, name, channel
+  }
+}
+
+/// Schema 7 (`devices`): a CoreAudio device present.
+struct DetectedDeviceStatus: Codable, Equatable {
+  var uid: String = ""
+  var name: String = ""
+  var outputs: Int = 0
+  var inputs: Int = 0
+  var rate: Double = 0
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case uid, name, outputs, inputs, rate
   }
 }
 
@@ -310,20 +504,20 @@ struct Eviction: Codable, Equatable {
   }
 }
 
-/// The studio config file's user-facing fields.
+/// The studio config file's user-facing fields (schema 7: no per-index arrays, no device name, no ES-5 switch).
 struct StudioConfig: Codable, Equatable {
-  /// The CoreAudio device: an exact name (case-insensitive), else the first device containing it ("Clarett").
-  var deviceName: String = "Clarett"
-  var es5Enabled: Bool = true
   var trimMs: Double = 0
-  /// The per-output trim of ES-8 outs 1–8 (always 8 values; a missing or short array decodes as identity).
-  var es8OutScale: [Double] = Array(repeating: 1, count: 8)
-  /// Fractions of full scale (0.01 = 100 mV).
-  var es8OutOffset: [Double] = Array(repeating: 0, count: 8)
+  /// Each level or Cv12 output's trim by port name; absent = identity.
+  var outputTrims: [String: OutputTrim] = [:]
+  /// Per studio device id, milliseconds.
+  var deviceTrimMs: [String: Double] = [:]
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case deviceName, es5Enabled, trimMs, es8OutScale, es8OutOffset
+    case trimMs, outputTrims, deviceTrimMs
   }
+
+  /// `port`'s trim (absent = scale 1, offset 0).
+  func outputTrim(_ port: String) -> OutputTrim { outputTrims[port] ?? .identity }
 }
 
 /// The render thread's counters since the plug-in loaded.
@@ -339,28 +533,20 @@ struct ProducerStatus: Codable, Equatable {
   }
 }
 
-/// The Calibrate page's test level: one ES-8 output held at a voltage.
+/// The Calibrate page's test level: one output held at a voltage.
 struct TestLevel: Codable, Equatable {
-  /// ES-8 out 1–8.
-  var out: Int = 1
+  /// Schema 7: the port by name ("es8.out3").
+  var port: String = ""
   var volts: Double = 0
   /// The plug-in still owes the push.
   var pending: Bool = false
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case out, volts, pending
+    case port, volts, pending
   }
-}
 
-/// One logical port of the registry: who holds it, or why nobody can.
-struct PortStatus: Codable, Equatable {
-  var id: String = ""
-  var owner: PortOwner? = nil
-  var reserved: String? = nil
-
-  enum CodingKeys: String, CodingKey, CaseIterable {
-    case id, owner, reserved
-  }
+  /// The ES-8 output number the Calibrate page's commands still send (Task 17a sends the name); nil for another port.
+  var out: Int? { PortTable.es8OutNumber(port) }
 }
 
 struct PortOwner: Codable, Equatable {
@@ -468,6 +654,96 @@ struct LenientSlots<T: Decodable>: Decodable {
   }
 }
 
+/// A string → T object whose values that are not T are dropped.
+struct LenientMap<T: Decodable>: Decodable {
+  var values: [String: T] = [:]
+  init() {}
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: AnyKey.self)
+    for k in c.allKeys {
+      if let v = try? c.decode(T.self, forKey: k) { values[k.stringValue] = v }
+    }
+  }
+  private struct AnyKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+  }
+}
+
+/// Schema 7: an embedded JSON object (`studio.json`, `studio.recovery.studio`) as text, re-encoded with sorted keys; a
+/// string (this file's own encoding of it) is taken as it is. Anything else is "".
+struct EmbeddedJSON: Decodable {
+  var text: String = ""
+  init(from decoder: Decoder) throws {
+    if let s = try? decoder.singleValueContainer().decode(String.self) {
+      text = s
+      return
+    }
+    guard let v = try? JSONValue(from: decoder), case .object = v,
+          let data = try? JSONEncoder.sorted.encode(v), let s = String(data: data, encoding: .utf8) else { return }
+    text = s
+  }
+  init() {}
+}
+
+/// Any JSON value, for re-encoding an embedded object (integers stay integers).
+enum JSONValue: Codable, Equatable {
+  case null, bool(Bool), int(Int), double(Double), string(String), array([JSONValue]), object([String: JSONValue])
+
+  init(from decoder: Decoder) throws {
+    if var a = try? decoder.unkeyedContainer() {
+      var out: [JSONValue] = []
+      while !a.isAtEnd { out.append(try a.decode(JSONValue.self)) }
+      self = .array(out)
+      return
+    }
+    if let o = try? decoder.container(keyedBy: Key.self) {
+      var out: [String: JSONValue] = [:]
+      for k in o.allKeys { out[k.stringValue] = try o.decode(JSONValue.self, forKey: k) }
+      self = .object(out)
+      return
+    }
+    let c = try decoder.singleValueContainer()
+    if c.decodeNil() { self = .null }
+    else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+    else if let i = try? c.decode(Int.self) { self = .int(i) }
+    else if let d = try? c.decode(Double.self) { self = .double(d) }
+    else { self = .string(try c.decode(String.self)) }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    switch self {
+    case .null: var c = encoder.singleValueContainer(); try c.encodeNil()
+    case .bool(let b): var c = encoder.singleValueContainer(); try c.encode(b)
+    case .int(let i): var c = encoder.singleValueContainer(); try c.encode(i)
+    case .double(let d): var c = encoder.singleValueContainer(); try c.encode(d)
+    case .string(let s): var c = encoder.singleValueContainer(); try c.encode(s)
+    case .array(let a): var c = encoder.unkeyedContainer(); for v in a { try c.encode(v) }
+    case .object(let o):
+      var c = encoder.container(keyedBy: Key.self)
+      for (k, v) in o { try c.encode(v, forKey: Key(stringValue: k)!) }
+    }
+  }
+
+  private struct Key: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+  }
+}
+
+extension JSONEncoder {
+  /// Sorted keys, no whitespace: the embedded studio's text.
+  static var sorted: JSONEncoder {
+    let e = JSONEncoder()
+    e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return e
+  }
+}
+
 /// A string → string object whose non-string values are dropped.
 private struct LenientStringMap: Decodable {
   var values: [String: String] = [:]
@@ -505,9 +781,12 @@ extension Snapshot {
     instance = c.lenient(.instance, InstanceState())
     portErrors = c.lenient(.portErrors, LenientStringMap.empty).values
     bridge = c.lenient(.bridge, BridgeStatus())
+    timeline = c.lenient(.timeline, TimelineStatus())
     config = c.lenient(.config, StudioConfig())
-    ports = c.lenient(.ports, LenientArray<PortStatus>.empty).values
-    devices = c.lenient(.devices, LenientArray<String>.empty).values
+    studio = c.lenient(.studio, StudioStatus())
+    instanceDevice = c.lenientString(.instanceDevice)
+    liveDevice = c.lenient(.liveDevice, LiveDeviceRef())
+    devices = c.lenient(.devices, LenientArray<DetectedDeviceStatus>.empty).values
     producer = c.lenient(.producer, ProducerStatus())
     test = (try? c.decodeIfPresent(TestLevel.self, forKey: .test)) ?? nil
     calibrations = c.lenient(.calibrations, LenientArray<String>.empty).values
@@ -604,6 +883,7 @@ extension VoiceSlot {
     gatePort = c.lenientOptionalString(.gatePort)
     table = c.lenientString(.table, table)
     tableOutput = c.lenientOptionalString(.tableOutput)
+    tableVoltsFs = c.lenientDouble(.tableVoltsFs, tableVoltsFs)
     auxPort = c.lenientOptionalString(.auxPort)
   }
 }
@@ -669,6 +949,165 @@ extension BridgeStatus {
     restartRequested = c.lenientBool(.restartRequested, false)
     rewinds = c.lenientInt(.rewinds)
     registryRevision = c.lenientInt(.registryRevision)
+    foreign = c.lenientBool(.foreign, false)
+    commonDelayMs = c.lenientDouble(.commonDelayMs)
+    deltaMs = c.lenientDouble(.deltaMs)
+    liveBlocksHeld = c.lenientInt(.liveBlocksHeld)
+    cuts = c.lenientInt(.cuts)
+    cutFenced = c.lenientInt(.cutFenced)
+    liveDevice = c.lenientString(.liveDevice)
+    liveError = c.lenientString(.liveError)
+    liveRate = c.lenientDouble(.liveRate)
+    liveBufferFrames = c.lenientInt(.liveBufferFrames)
+    residuals = c.lenient(.residuals, LenientArray<String>.empty).values
+    deviceNotices = c.lenient(.deviceNotices, LenientArray<String>.empty).values
+  }
+}
+
+extension TimelineStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    held = c.lenientBool(.held, false)
+    reason = c.lenientString(.reason, reason)
+    locks = c.lenientInt(.locks)
+    losses = c.lenientInt(.losses)
+    maxBlocksPerCycle = c.lenientInt(.maxBlocksPerCycle)
+    lastLoss = c.lenientString(.lastLoss, lastLoss)
+    lossesBy = c.lenient(.lossesBy, LossesBy())
+    tap = c.lenient(.tap, Tap())
+    liveBreaks = c.lenientInt(.liveBreaks)
+    liveGeneration = c.lenientInt(.liveGeneration)
+    liveGaps = c.lenientInt(.liveGaps)
+    filter = (try? c.decodeIfPresent(Filter.self, forKey: .filter)) ?? nil
+  }
+}
+
+extension TimelineStatus.LossesBy {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    noRecord = c.lenientInt(.noRecord)
+    newTimeline = c.lenientInt(.newTimeline)
+    rewind = c.lenientInt(.rewind)
+    stale = c.lenientInt(.stale)
+    dropout = c.lenientInt(.dropout)
+    mismatch = c.lenientInt(.mismatch)
+  }
+}
+
+extension TimelineStatus.Tap {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    before = c.lenientInt(.before)
+    after = c.lenientInt(.after)
+  }
+}
+
+extension TimelineStatus.Filter {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    liveReanchors = c.lenientInt(.liveReanchors)
+    liveOutliers = c.lenientInt(.liveOutliers)
+    deviceReanchors = c.lenientInt(.deviceReanchors)
+    deviceOutliers = c.lenientInt(.deviceOutliers)
+    liveLargeOutliers = c.lenientInt(.liveLargeOutliers)
+    tapEarlyStarts = c.lenientInt(.tapEarlyStarts)
+  }
+}
+
+extension StudioPort {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    name = c.lenientString(.name)
+    label = c.lenientString(.label, name)
+    kind = c.lenientString(.kind, kind)
+    module = c.lenientString(.module)
+    device = c.lenientString(.device)
+    channel = c.lenientInt(.channel)
+    voltsFs = (try? c.decodeIfPresent(Double.self, forKey: .voltsFs)).flatMap { $0 }.flatMap { $0.isFinite ? $0 : nil }
+    verified = c.lenientBool(.verified, false)
+    available = c.lenientBool(.available, true)
+    reserved = c.lenientOptionalString(.reserved)
+    owner = (try? c.decodeIfPresent(PortOwner.self, forKey: .owner)) ?? nil
+  }
+}
+
+extension StudioDeviceStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    id = c.lenientString(.id)
+    uid = c.lenientString(.uid)
+    name = c.lenientString(.name)
+    status = c.lenientString(.status, status)
+    error = c.lenientString(.error)
+  }
+}
+
+extension OutputTrim {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    scale = c.lenientDouble(.scale, scale)
+    offset = c.lenientDouble(.offset, offset)
+  }
+}
+
+extension RecoveryDraft {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    studio = c.lenient(.studio, EmbeddedJSON()).text
+    outputTrims = c.lenient(.outputTrims, LenientMap<OutputTrim>()).values
+  }
+}
+
+extension StudioCheck {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    serial = c.lenientInt(.serial)
+    error = c.lenientString(.error)
+  }
+}
+
+extension StudioStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    json = c.lenient(.json, EmbeddedJSON()).text
+    devices = c.lenient(.devices, LenientArray<StudioDeviceStatus>.empty).values
+    ports = c.lenient(.ports, LenientArray<StudioPort>.empty).values
+    unresolved = c.lenient(.unresolved, LenientMap<String>()).values
+    recovery = (try? c.decodeIfPresent(RecoveryDraft.self, forKey: .recovery)) ?? nil
+    refused = c.lenientOptionalString(.refused)
+    check = (try? c.decodeIfPresent(StudioCheck.self, forKey: .check)) ?? nil
+  }
+}
+
+extension LiveDeviceRef {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    uid = c.lenientString(.uid)
+    name = c.lenientString(.name)
+    channel = c.lenientInt(.channel, channel)
+  }
+}
+
+extension DetectedDeviceStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    uid = c.lenientString(.uid)
+    name = c.lenientString(.name)
+    outputs = c.lenientInt(.outputs)
+    inputs = c.lenientInt(.inputs)
+    rate = c.lenientDouble(.rate)
   }
 }
 
@@ -687,11 +1126,9 @@ extension StudioConfig {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
-    deviceName = c.lenientString(.deviceName, deviceName)
-    es5Enabled = c.lenientBool(.es5Enabled, es5Enabled)
     trimMs = c.lenientDouble(.trimMs, trimMs)
-    es8OutScale = c.lenient(.es8OutScale, LenientDoubles()).fitted(es8OutScale)
-    es8OutOffset = c.lenient(.es8OutOffset, LenientDoubles()).fitted(es8OutOffset)
+    outputTrims = c.lenient(.outputTrims, LenientMap<OutputTrim>()).values
+    deviceTrimMs = c.lenient(.deviceTrimMs, LenientMap<Double>()).values.filter { $0.value.isFinite }
   }
 }
 
@@ -709,19 +1146,9 @@ extension TestLevel {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
-    out = c.lenientInt(.out, out)
+    port = c.lenientString(.port)
     volts = c.lenientDouble(.volts, volts)
     pending = c.lenientBool(.pending, false)
-  }
-}
-
-extension PortStatus {
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    self.init()
-    id = c.lenientString(.id)
-    owner = (try? c.decodeIfPresent(PortOwner.self, forKey: .owner)) ?? nil
-    reserved = c.lenientOptionalString(.reserved)
   }
 }
 

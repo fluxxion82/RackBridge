@@ -116,8 +116,14 @@ MainActor.assumeIsolated {
   squareFree.instance.voice.mod.lfo[0].shape = "square"
   squareFree.instance.voice.mod.lfo[0].rateMode = "free"
   squareFree.instance.voice.mod.lfo[0].width = 25
+  // M7 Task 16 (schema 7): the Device page while the engine is foreign (the timing lines: aligned, the Live timeline held
+  // after a dropout, the cut counters) and with an input the device cannot carry (the note under the meters).
+  let foreignEngine = load("snapshot-foreign")
+  var skipped = voice
+  skipped.inputs.skipped = "ES-8 in 2: device input 100 does not exist"
   let pages: [(String, Snapshot, Int, String?)] = [
     ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
+    ("device-foreign", foreignEngine, 1, nil), ("device-skipped", skipped, 1, nil),
     ("device-denied", denied, 1, nil), ("calibrate", voice, 2, nil), ("calibrate-refused", denied, 2, nil),
     ("calibrate-entries", entries, 2, nil),
     ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
@@ -247,7 +253,7 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
     let sink = st.objectWillChange.sink { published += 1 }
     var snap = base
     for _ in 0..<3 {
-      snap.inputs.meters[0].volts += 0.25
+      snap.inputs.ports[0].meter.volts += 0.25
       snap.bridge.generation += 1
       st.applySnapshot(try! JSONEncoder().encode(snap))
       spin(0.25)

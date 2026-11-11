@@ -4,6 +4,7 @@
 // bridge's CMake build compiles it without; the Xcode project may enable it).
 #include "rackbridge/bridge/bridge.h"
 #include "rackbridge/bridge/block_producer.h"   // BlockProducer::kFallbackMaxFrames
+#include "rackbridge/bridge/io_cycle.h"         // planInputs (the fake's input plan, Task 16)
 #include <Block.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
@@ -669,6 +670,7 @@ void Bridge::fakeStartLocked(bool retried) {
       bridge->aggregateToken_.fetch_add(1, std::memory_order_acq_rel);
     }
   } failed{this, nullptr, false, config_.studio.liveDevice.uid.empty()};
+  std::optional<uint32_t> deviceInputs;   // Task 16: the fake device's input channels (its input plan below)
   if (!devices_.empty()) {
     const std::string device = ports_->device();
     StudioDevice* sd = nullptr;
@@ -757,6 +759,7 @@ void Bridge::fakeStartLocked(bool retried) {
     if (!revalidateAggregateLocked(device, *dev, aggregate)) { foreign_ = tapRunning_ = false; return; }   // before the epoch opens
     if (!foreign_) bufferNoticeLocked(device, *dev);   // Task 15b: Live's own device keeps Live's size
     uid = dev->uid;
+    deviceInputs = dev->inputChannels;
   }
   DeviceOutputTable table;
   if (const std::string e = deviceOutputTable(config_.studio, ports_->table(), ports_->device(), config_.outputTrims, table); !e.empty()) {
@@ -767,6 +770,14 @@ void Bridge::fakeStartLocked(bool retried) {
   sampleRate_ = fakeRate_;
   deviceUid_ = uid;
   applyInputTrimsLocked();
+  // Task 16 (T15-1): with a fake device, the client's input decision on it (one float32 stream of its input channels):
+  // an input it cannot carry is left out and named (status().inputSkipped). Inputs stay on as before (fakeInputsOn_).
+  std::string skipped;
+  if (deviceInputs && inputsEnabled_ && !fakeRefuseInputs_) {
+    InputChannels channels;
+    for (int i = 0; i < InputBlock::kInputs && i < table.inputs; ++i) channels[size_t(i)] = table.inputChannel[size_t(i)];
+    if (const InputPlan plan = planInputs({*deviceInputs}, {true}, channels); plan.on) skipped = plan.skipped;
+  }
   {
     std::lock_guard<std::mutex> io(fakeIo_);
     fakeBuf_.assign(32, std::vector<float>(fakeMaxFrames_, 0.f));
@@ -775,6 +786,7 @@ void Bridge::fakeStartLocked(bool retried) {
     for (auto& v : fakeIn_) v.assign(fakeMaxFrames_, 0.f);
     error_.clear();   // review fix (Opus Tasks 7-9 #6): nothing fails from here: a fake that runs reports no earlier refusal
     fakeInputsOn_ = inputsEnabled_ && !fakeRefuseInputs_;
+    fakeInputSkipped_ = std::move(skipped);
     fakeRunning_ = true;
   }
   foreignDelta_.store(foreign_ ? delta_ : kSameDevice, std::memory_order_release);   // before the epoch opens (timeline())
@@ -979,6 +991,8 @@ BridgeStatus Bridge::status() const {
   s.inputsEnabled = inputsEnabled_;
   s.inputsOn = inputsOnLocked();
   if (inputsEnabled_ && runningLocked() && !s.inputsOn) s.inputError = fakeRunning_ ? "fake inputs refused" : client_.inputError();
+  // Task 16 (T15-1): with inputs on, the client's input error is the first input its plan left out (planInputsLocked).
+  if (inputsEnabled_ && runningLocked() && s.inputsOn) s.inputSkipped = fakeRunning_ ? fakeInputSkipped_ : client_.inputError();
   s.inputLost = io.inputLost;
   s.nonFinite = io.nonFinite;
   s.deviceUid = deviceUid_;

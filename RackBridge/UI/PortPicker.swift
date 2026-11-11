@@ -29,17 +29,18 @@ struct PortMenu: View {
   var body: some View {
     let chosen = snapshot.instance.port(for: signal)
     let rows = PortTable.pickerRows(
-      PortTable.rows(ports: snapshot.ports, thisInstance: snapshot.instanceId,
-                     es5Enabled: snapshot.config.es5Enabled, signal: signal),
-      selected: chosen)
-    let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id) } ?? "None"
+      PortTable.rows(ports: snapshot.studio.ports, thisInstance: snapshot.instanceId, device: snapshot.instanceDevice,
+                     signal: signal),
+      selected: chosen, unresolved: snapshot.studio.unresolved)
+    let current = chosen.map { id in rows.first { $0.id == id }?.name ?? PortTable.displayName(id, in: snapshot.studio.ports) } ?? "None"
     Menu(current) {
       Button { state.setPort(signal, nil) } label: { MenuChoiceLabel(title: "None", marked: chosen == nil) }
-      let gates = Signal.continuous(signal) ? [] : rows.filter { $0.kind == .es5Gate }
+      // Schema 7: a gate row is the only kind a continuous signal cannot take (Task 17b groups the rows by module).
+      let gates = Signal.continuous(signal) ? [] : rows.filter { $0.kind == "gate" }
       if !gates.isEmpty {
         Section("ES-5 gates") { items(gates, chosen: chosen) }
       }
-      Section("ES-8 outputs") { items(rows.filter { $0.kind == .es8Out }, chosen: chosen) }
+      Section("ES-8 outputs") { items(rows.filter { $0.kind != "gate" }, chosen: chosen) }
     }
     .fixedSize()
     .accessibilityLabel(Signal.title(signal))
@@ -75,7 +76,8 @@ struct PortErrorLine: View {
 
   var body: some View {
     if let error = snapshot.portErrors[signal] {
-      Label(PortTable.errorLine(port: snapshot.instance.port(for: signal), reason: error), systemImage: "exclamationmark.circle")
+      Label(PortTable.errorLine(port: snapshot.instance.port(for: signal), reason: error, in: snapshot.studio.ports),
+            systemImage: "exclamationmark.circle")
         .font(.caption)
         .foregroundStyle(.red)
         .fitsWidth()

@@ -330,11 +330,14 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     return {false, "portErrors." + first.key() + ": " + (first->is_string() ? first->get<std::string>() : first->dump())};
   }
   const double me = num(snap, "instanceId");
-  const json ports = snap.contains("ports") && snap["ports"].is_array() ? snap["ports"] : json::array();
+  // Task 16 (schema 7): the claims are in studio.ports, by name (schema 6's top-level ports is gone).
+  const auto studio = snap.find("studio");
+  if (studio == snap.end() || !studio->is_object()) return {false, "no studio in the snapshot"};
+  const json ports = studio->contains("ports") && (*studio)["ports"].is_array() ? (*studio)["ports"] : json::array();
   for (const auto& c : want) {
     bool held = false;
     for (const auto& p : ports) {
-      if (!p.is_object() || str(p, "id") != c.port) continue;
+      if (!p.is_object() || str(p, "name") != c.port) continue;
       const auto o = p.find("owner");
       held = o != p.end() && o->is_object() && num(*o, "instanceId", -2) == me && str(*o, "signal") == c.signal;
       break;
@@ -366,9 +369,11 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
     if (bridge.contains(k)) b[k] = bridge[k];
   json mine = json::array();
   const double me = snap.value("instanceId", -1.0);
-  for (const auto& port : snap.value("ports", json::array())) {
+  const json studio = snap.value("studio", json::object());   // Task 16 (schema 7): studio.ports by name
+  for (const auto& port : studio.is_object() ? studio.value("ports", json::array()) : json::array()) {
+    if (!port.is_object()) continue;
     const json owner = port.value("owner", json());
-    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("id", "")}});
+    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("name", "")}});
   }
   const json timeline = snap.value("timeline", json::object());
   return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"instanceId", snap.value("instanceId", json())}, {"bridge", b}, {"producer", snap.value("producer", json::object())},

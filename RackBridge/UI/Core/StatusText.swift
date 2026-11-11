@@ -91,6 +91,36 @@ enum StatusText {
     return "Live block \(n(s.hostBlockSize)) · device buffer \(buffer) · last block \(n(s.lastBlockFrames)) · offset \(s.lastCycleOffset)"
   }
 
+  /// The Device page's timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
+  /// them): `aligned` under the bridge's status, `timeline` under the counters. Nil when the engine runs on Live's device.
+  struct Timing: Equatable {
+    /// "Devices aligned 1.3 ms after Live's audio" (`bridge.commonDelayMs`, one decimal).
+    let aligned: String
+    /// "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle", then " · held: dropout" while the timeline
+    /// is held and (v9.12) " · cut 1×, fenced 2×" while either count is above 0.
+    let timeline: String
+  }
+
+  static func timing(_ b: BridgeStatus, _ t: TimelineStatus) -> Timing? {
+    guard b.foreign else { return nil }
+    let ms = String(format: "%.1f", b.commonDelayMs.isFinite ? b.commonDelayMs : 0)
+    var line = "Live timeline: locked \(count(t.locks))×, lost \(count(t.losses))×, at most \(count(t.maxBlocksPerCycle)) blocks per Live cycle"
+    if t.held {
+      // v9.1: "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error, that.
+      let why = t.reason == "no record" ? (b.liveError.isEmpty ? "waiting for Live's timeline" : b.liveError) : t.reason
+      line += " · held: \(why)"
+    }
+    if b.cuts > 0 || b.cutFenced > 0 { line += " · cut \(count(b.cuts))×, fenced \(count(b.cutFenced))×" }
+    return Timing(aligned: "Devices aligned \(ms) ms after Live's audio", timeline: line)
+  }
+
+  /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:
+  /// "Left out: ES-8 in 2: device input 100 does not exist"; nil otherwise.
+  static func inputsSkipped(_ i: InputsStatus) -> String? {
+    guard i.on, let s = i.skipped, !s.isEmpty else { return nil }
+    return "Left out: \(s)"
+  }
+
   struct Counter: Equatable, Identifiable {
     let name: String
     let value: String
@@ -164,8 +194,10 @@ enum Notices {
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {
-      out.append(Notice(level: .warning,
-                        text: "Live runs at \(hz(s.hostSampleRate)), \(device) at \(hz(b.sampleRate)), so Live is probably on another device. Sample-exact alignment needs Live on \(device).",
+      // M7 (schema 7): Live on another device is supported (a foreign engine); the rates are information.
+      let live = b.liveRate > 0 ? b.liveRate : s.hostSampleRate
+      out.append(Notice(level: .info,
+                        text: "Live's device runs at \(StatusText.sampleRate(live)), \(device) at \(StatusText.sampleRate(b.sampleRate))",
                         action: nil, id: "rate"))
     }
     if !b.warning.isEmpty {
@@ -178,11 +210,12 @@ enum Notices {
     return out
   }
 
-  /// A heuristic for "Live is on another device": the host's rate differs from the device's while the bridge runs.
-  /// It misses another device at the same rate (nothing in the plug-in API names the host's device).
+  /// M7: the engine is foreign (Live on another device: `bridge.foreign`) and Live's device runs at another rate than the
+  /// engine's (Live's device's rate while the tap runs, else the host's). Nothing otherwise: on Live's own device the
+  /// rates agree, and the old "probably on another device" guess is gone.
   static func sampleRateMismatch(_ s: Snapshot) -> Bool {
-    s.bridge.state == .running && s.hostSampleRate > 0 && s.bridge.sampleRate > 0
-      && s.hostSampleRate != s.bridge.sampleRate
+    let live = s.bridge.liveRate > 0 ? s.bridge.liveRate : s.hostSampleRate
+    return s.bridge.foreign && s.bridge.state == .running && live > 0 && s.bridge.sampleRate > 0 && live != s.bridge.sampleRate
   }
 
   /// The Clock role has a port chosen, the device runs, none of the chosen ports is refused, but the renderer has
@@ -192,9 +225,5 @@ enum Notices {
     let chosen = ClockSignal.allCases.filter { s.instance.clock[$0] != nil }
     return s.instance.role == "clock" && s.bridge.state == .running && !chosen.isEmpty
       && !chosen.contains { s.portErrors[$0.rawValue] != nil } && !s.bridge.clockActive
-  }
-
-  private static func hz(_ v: Double) -> String {
-    v == v.rounded() ? String(format: "%.0f Hz", v) : String(format: "%.1f Hz", v)
   }
 }

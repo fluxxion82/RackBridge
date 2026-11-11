@@ -627,6 +627,43 @@ TEST_CASE("config v3: device ids are never handed out twice in a file (review ro
   CHECK(freeDeviceId(reloaded.studio) == "");
 }
 
+TEST_CASE("M7 snapshot 7: studioJson and studioFromJson round-trip a studio; the strict reader refuses") {
+  LegacyKeys k;
+  Studio s = migratedStudio(k);
+  s.devices[0].uid = "es8-uid";
+  s.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 3};
+  const std::string text = studioJson(s);
+  std::string error;
+  const std::optional<Studio> back = studioFromJson(text, error);
+  REQUIRE(back);
+  CHECK(studioJson(*back) == text);
+  CHECK(back->liveDevice.channel == 3);
+  CHECK(back->modules.size() == s.modules.size());
+  CHECK_FALSE(studioFromJson("[1]", error));
+  CHECK(error == "not an object");
+  CHECK_FALSE(studioFromJson("{\"devices\":[],\"modules\":[{\"id\":\"x\",\"type\":\"es99\"}]}", error));
+  CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("review round 1: the Hardware page's \"Same as ES-8\" omits liveDevice: it reads as es8's device and passes") {
+  // The payload HardwareDraft.json() sends for an empty Live-device choice (Task 18): no "liveDevice" key at all.
+  const char* payload = R"({"devices":[{"id":"dev1","name":"ES-8","uid":"es8-uid"}],"modules":[
+    {"device":"dev1","id":"es8","ins":[1,2,3,4],"label":"ES-8","link":"usb","outs":[1,2,3,4,5,6,7,8],"type":"es8"}],
+    "nextDeviceId":2})";
+  std::string error;
+  const std::optional<Studio> s = studioFromJson(payload, error);
+  REQUIRE_MESSAGE(s, error);
+  CHECK(s->liveDevice.uid == "es8-uid");
+  CHECK(s->liveDevice.name == "ES-8");
+  CHECK(s->liveDevice.channel == 1);
+  CHECK(studioError(*s) == "");
+  CHECK(json::parse(studioJson(*s))["nextDeviceId"] == 2);
+  // An explicit empty record is what studioError refuses (the draft never sends one).
+  Studio empty = *s;
+  empty.liveDevice = LiveDevice{"", "", 1};
+  CHECK(studioError(empty) == "Live's device has neither a UID nor a name");
+}
+
 TEST_CASE("Task 15b: deviceBufferFrames, per studio device id, read leniently, written when non-empty, kept by a save") {
   using Frames = std::map<std::string, uint32_t>;
   json j = json::parse(kTopologyA);

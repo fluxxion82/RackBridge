@@ -34,8 +34,9 @@ final class SignalsTests: XCTestCase {
   func testPortTableUsesSignalTitles() {
     XCTAssertEqual(PortTable.signalTitle("cv3"), "CV 3")
     XCTAssertEqual(PortTable.signalTitle("clock"), "Clock")
-    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "taken by Bass (pitch1)"), "ES-8 out 2 is taken by Bass (Pitch 1)")
-    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "same port as gate1"), "ES-8 out 2 is already used for Gate 1")
+    let ports = try! Fixture.snapshot(Fixture.noDevice).studio.ports   // schema 7: the labels come from the studio
+    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "taken by Bass (pitch1)", in: ports), "ES-8 out 2 is taken by Bass (Pitch 1)")
+    XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "same port as gate1", in: ports), "ES-8 out 2 is already used for Gate 1")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "no such table"), "Port: no such table")
   }
 }

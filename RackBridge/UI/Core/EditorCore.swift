@@ -114,6 +114,7 @@ struct EditorCore: Equatable {
     do {
       let s = try Snapshot.decode(data)
       if s != snapshot { snapshot = s }
+      PortTable.knownPorts = s.studio.ports   // schema 7: the labels displayName shows
       decodeError = nil
       motion.observe(s.mod, now: now)
       followHistory(s, now: now)
@@ -258,7 +259,7 @@ struct EditorCore: Equatable {
     guard let s = snapshot, (1...8).contains(out), scale.isFinite, offset.isFinite else { return [] }
     let sc = min(max(scale, OutputTrimFit.minScale), OutputTrimFit.maxScale)
     let of = min(max(offset, -OutputTrimFit.maxOffset), OutputTrimFit.maxOffset)
-    if s.config.es8OutScale[out - 1] == sc && s.config.es8OutOffset[out - 1] == of { return [] }
+    if s.config.outputTrim("es8.out\(out)") == OutputTrim(scale: sc, offset: of) { return [] }   // by name (schema 7)
     return send(.setOutputTrim(out: out, scale: sc, offset: of), now: now)
   }
 
@@ -497,10 +498,11 @@ struct EditorCore: Equatable {
     return sendRecorded(.removeRoute(id: id), now: now)
   }
 
-  /// Claims or releases a Mixer output; nothing when the state already says so, or for out 7 while the ES-5 is on.
+  /// Claims or releases a Mixer output; nothing when the state already says so, or for a port the studio reserves (out 7
+  /// carrying the ES-5's data: the table's reservation says it).
   mutating func setMixerOutput(out: Int, on: Bool, now: Date) -> [Effect] {
     guard let s = snapshot, (1...8).contains(out), s.instance.mixer.outputs.contains(out) != on else { return [] }
-    if on, s.config.es5Enabled, out == PortRef.es5DataPort.index { return [] }
+    if on, PortTable.reserved(MixerModel.port(out, s), in: s.studio.ports) != nil { return [] }
     return send(.setMixerOutput(out: out, on: on), now: now)
   }
 
@@ -534,7 +536,7 @@ struct EditorCore: Equatable {
   /// Ends any trim run and clears its lines (leaving the Calibrate page); nothing while none is shown. Cleanup, so it
   /// goes out while busy too, like closeCalibration.
   mutating func closeInputTrim(now: Date) -> [Effect] {
-    guard let s = snapshot, s.trim.input != nil else { return [] }
+    guard let s = snapshot, s.trim.inputPort != nil else { return [] }
     if busy != nil { return [.send(.closeInputTrim)] }
     return send(.closeInputTrim, now: now)
   }

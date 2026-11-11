@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// Every logical port and who holds it, in registry order (read-only; the pickers on the role pages change claims).
+/// Every output port of this instance's device and who holds it, in ordinal order (schema 7's `studio.ports`; read-only:
+/// the pickers on the role pages change claims).
 /// A test level armed on the Calibrate page shows as role "calibrate", signal "Test" while it is held.
 struct PortsView: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    let rows = PortTable.listing(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled)
+    let rows = PortTable.listing(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice)
     Form {
       Section {
         // No spacing between cells: each cell paints its part of the row's band, rounded at the row's ends.
@@ -49,7 +50,7 @@ struct PortsView: View {
       } header: {
         Text("Ports")
       } footer: {
-        Text("ES-8 outputs 1–8 and ES-5 gates 1–8 across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
+        Text("The outputs of this instance's device across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
           .sectionFooter()
       }
     }

@@ -43,8 +43,10 @@ struct EnvSettings: Codable, Equatable {
   var sustain: Double = 70
   /// −1 (log) ... 0 (linear) ... +1 (exp).
   var curve: Double = 0
-  /// Input: ES-8 in 1...4.
+  /// Input: ES-8 in 1...4 (kept for display until Task 17b).
   var input: Int = 1
+  /// Schema 7 (Codex item 89): the input's port by name ("es8.in2"); nil when none (missing or null).
+  var inputPort: String? = nil
   /// Input: −10...+10 V (falls 0.2 V below it).
   var thresholdV: Double = 1
   /// Grid: as `LfoSettings.division`.
@@ -54,7 +56,7 @@ struct EnvSettings: Codable, Equatable {
   var resetOnTransport: Bool = false
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case trigger, attackMs, decayMs, releaseMs, sustain, curve, input, thresholdV, division, divisionKind, resetOnTransport
+    case trigger, attackMs, decayMs, releaseMs, sustain, curve, input, inputPort, thresholdV, division, divisionKind, resetOnTransport
   }
 }
 
@@ -100,6 +102,7 @@ extension EnvSettings {
     curve = c.lenientDouble(.curve, curve)
     let n = c.lenientInt(.input, input)
     input = (1...4).contains(n) ? n : 1
+    inputPort = c.lenientOptionalString(.inputPort)
     thresholdV = c.lenientDouble(.thresholdV, thresholdV)
     division = c.lenientString(.division, division)
     divisionKind = c.lenientString(.divisionKind, divisionKind)

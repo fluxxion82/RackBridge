@@ -1,53 +1,12 @@
 import Foundation
 
-/// A logical output port: one of the ES-8's eight outputs or one of the ES-5's eight gates, named as the plug-in
-/// names it (`es8.out1`, `es5.gate3`).
-struct PortRef: Hashable {
-  enum Kind: Hashable { case es8Out, es5Gate }
-  let kind: Kind
-  let index: Int
-
-  static let es8Outs = 8
-  static let es5Gates = 8
-  /// ES-8 out 7 carries the ES-5's data while the ES-5 is enabled.
-  static let es5DataPort = PortRef(kind: .es8Out, index: 7)
-
-  init(kind: Kind, index: Int) {
-    self.kind = kind
-    self.index = index
-  }
-
-  /// Parses `es8.out1`..`es8.out8` and `es5.gate1`..`es5.gate8` (no leading zeros), as the engine's `parsePort`.
-  init?(id: String) {
-    let (kind, digits): (Kind, Substring)
-    if id.hasPrefix("es8.out") {
-      (kind, digits) = (.es8Out, id.dropFirst(7))
-    } else if id.hasPrefix("es5.gate") {
-      (kind, digits) = (.es5Gate, id.dropFirst(8))
-    } else {
-      return nil
-    }
-    guard !digits.isEmpty, digits.count <= 2, digits.first != "0", digits.allSatisfy({ ("0"..."9").contains($0) }),
-          let n = Int(digits), (1...(kind == .es8Out ? PortRef.es8Outs : PortRef.es5Gates)).contains(n)
-    else { return nil }
-    self.init(kind: kind, index: n)
-  }
-
-  var id: String { kind == .es8Out ? "es8.out\(index)" : "es5.gate\(index)" }
-  /// "ES-8 out 3", "ES-5 gate 1".
-  var name: String { kind == .es8Out ? "ES-8 out \(index)" : "ES-5 gate \(index)" }
-
-  /// The 16 logical ports in the registry's order: ES-8 outs 1–8, then ES-5 gates 1–8.
-  static let all: [PortRef] =
-    (1...es8Outs).map { PortRef(kind: .es8Out, index: $0) } + (1...es5Gates).map { PortRef(kind: .es5Gate, index: $0) }
-}
-
-/// One entry of a port picker.
+/// One entry of a port picker: one output port of the studio (schema 7's `studio.ports`).
 struct PortRow: Identifiable, Equatable {
-  /// The port id (`es5.gate1`), the picker's tag.
+  /// The port's name (`es5.gate1`), the picker's tag.
   let id: String
-  let kind: PortRef.Kind
-  /// "ES-5 gate 1".
+  /// The port's kind: "level", "gate" or "cv12" (a gate row is the only one a continuous signal cannot take).
+  let kind: String
+  /// The port's label, "ES-5 gate 1".
   let name: String
   /// `name`, plus " — <note>" when there is one.
   let title: String
@@ -57,14 +16,30 @@ struct PortRow: Identifiable, Equatable {
   /// This instance may claim it: not reserved, and free or already held for the picker's own signal. A port this
   /// instance holds for another signal is not selectable in a picker (with no picker context it is).
   let selectable: Bool
-  /// Not offered at all (an ES-5 gate while the ES-5 is disabled); a picker still shows its current choice.
-  let hidden: Bool
 }
 
 enum PortTable {
-  /// Display name of a port id: "ES-8 out 7"; an id the editor does not know is shown as is.
-  static func displayName(_ id: String) -> String {
-    PortRef(id: id)?.name ?? id
+  /// The last snapshot's ports (EditorCore sets them as each snapshot arrives): `displayName`'s labels where the caller
+  /// has no snapshot at hand.
+  static var knownPorts: [StudioPort] = []
+
+  /// Display name of a port name: its label in `ports` (else the last snapshot's), "ES-8 out 7"; a name the studio does
+  /// not know is shown as is.
+  static func displayName(_ id: String, in ports: [StudioPort]? = nil) -> String {
+    (ports ?? knownPorts).first { $0.name == id }?.label ?? id
+  }
+
+  /// The v0.1 wire numbers the commands still send (Task 17a sends names): `es8.out1`...`es8.out8` → 1...8 and
+  /// `es8.in1`...`es8.in<n>` → n (no leading zeros); nil for any other name.
+  static func es8OutNumber(_ name: String) -> Int? { number(name, prefix: "es8.out").flatMap { (1...8).contains($0) ? $0 : nil } }
+  static func es8InNumber(_ name: String) -> Int? { number(name, prefix: "es8.in") }
+
+  private static func number(_ name: String, prefix: String) -> Int? {
+    guard name.hasPrefix(prefix) else { return nil }
+    let digits = name.dropFirst(prefix.count)
+    guard !digits.isEmpty, digits.count <= 2, digits.first != "0", digits.allSatisfy({ ("0"..."9").contains($0) }),
+          let n = Int(digits), n >= 1 else { return nil }
+    return n
   }
 
   /// A signal's display title ("Clock", "Pitch 1", "CV 3"); an id the editor does not know ("gate 1") stays as is.
@@ -73,8 +48,8 @@ enum PortTable {
   }
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
-  static func errorLine(port: String?, reason: String) -> String {
-    let name = port.map(displayName) ?? "Port"
+  static func errorLine(port: String?, reason: String, in ports: [StudioPort]? = nil) -> String {
+    let name = port.map { displayName($0, in: ports) } ?? "Port"
     let takenBy = "taken by "
     let samePort = "same port as "
     if reason.hasPrefix(takenBy) {
@@ -94,30 +69,41 @@ enum PortTable {
     return "\(name): \(reason)"
   }
 
-  /// The 16 ports for this instance's pickers, in registry order, built from the snapshot's `ports` table.
+  /// The output ports of `device` (nil: every device) in ordinal order, the studio's inputs left out.
+  private static func outputs(_ ports: [StudioPort], device: String?) -> [StudioPort] {
+    var seen = Set<String>()
+    return ports.filter { p in
+      p.kind != StudioPort.input && (device == nil || p.device == device) && seen.insert(p.name).inserted
+    }
+  }
+
+  /// Why the port `name` cannot be held, by `ports` (the snapshot's `studio.ports`); nil when it can or is not there.
+  static func reserved(_ name: String, in ports: [StudioPort]) -> String? {
+    ports.first { $0.name == name }.flatMap(reservation)
+  }
+
+  /// Why `port` cannot be held: the table's or the registry's reservation ("ES-5 data", "not mapped"), "not mapped" for
+  /// an unavailable port the snapshot gives no reason for; nil when it can.
+  private static func reservation(_ port: StudioPort) -> String? {
+    port.reserved ?? (port.available ? nil : "not mapped")
+  }
+
+  /// This instance's pickers: the output ports of `device` (the instance's: `Snapshot.instanceDevice`) in ordinal order,
+  /// from the snapshot's `studio.ports`; each row's name is the port's label.
   ///
   /// - A port another instance holds is not selectable: " — taken by <label> (<signal>)".
-  /// - A reserved port is not selectable: " — <reason>" ("ES-5 data", "ES-5 disabled").
+  /// - A reserved or unavailable port is not selectable: " — <reason>" ("ES-5 data", "not mapped").
   /// - A port this instance holds for `signal` (or, with no `signal`, for any) is selectable; held for another
   ///   signal it reads " — <that signal's title>" ("Clock") and, when `signal` is given, is not selectable.
-  /// - With `es5Enabled` known: ES-5 gates are hidden while it is false, and ES-8 out 7 is reserved for the ES-5's
-  ///   data while it is true, also when the snapshot's table does not say so (yet).
-  /// - A port missing from `ports` counts as free.
   /// - `thisInstance` 0 (no slot) makes nothing selectable.
-  static func rows(ports: [PortStatus], thisInstance: Int, es5Enabled: Bool? = nil,
-                   signal: String? = nil) -> [PortRow] {
-    var byId: [String: PortStatus] = [:]
-    for p in ports where byId[p.id] == nil { byId[p.id] = p }
-    return PortRef.all.map { ref in
-      let status = byId[ref.id] ?? PortStatus(id: ref.id)
-      let reserved = reservation(for: ref, status: status, es5Enabled: es5Enabled)
-      let hidden = es5Enabled == false && ref.kind == .es5Gate
+  static func rows(ports: [StudioPort], thisInstance: Int, device: String? = nil, signal: String? = nil) -> [PortRow] {
+    outputs(ports, device: device).map { port in
       var note: String?
       var selectable = thisInstance != 0
-      if let reason = reserved {
+      if let reason = reservation(port) {
         note = reason
         selectable = false
-      } else if let owner = status.owner {
+      } else if let owner = port.owner {
         if owner.instanceId == thisInstance && thisInstance != 0 {
           if let s = signal, owner.signal == s {
             note = nil
@@ -130,9 +116,8 @@ enum PortTable {
           selectable = false
         }
       }
-      let title = note.map { "\(ref.name) — \($0)" } ?? ref.name
-      return PortRow(id: ref.id, kind: ref.kind, name: ref.name, title: title, note: note,
-                     selectable: selectable, hidden: hidden)
+      let title = note.map { "\(port.label) — \($0)" } ?? port.label
+      return PortRow(id: port.name, kind: port.kind, name: port.label, title: title, note: note, selectable: selectable)
     }
   }
 
@@ -147,23 +132,19 @@ enum PortTable {
     let role: String
     /// The holder's signal, titled ("Pitch 1", "Test"); "".
     let signal: String
-    /// Why nobody can hold it ("ES-5 data", "ES-5 disabled"); nil otherwise.
+    /// Why nobody can hold it ("ES-5 data", "not mapped"); nil otherwise.
     let note: String?
     /// Held by this instance.
     let mine: Bool
   }
 
-  /// The 16 ports in registry order with their holders, for the Ports page. The ES-5 rules are applied as in
-  /// `rows` (out 7 reserved while the ES-5 is on, whoever the table names as its owner; the gates marked disabled
-  /// while it is off). A port missing from `ports` is free; `thisInstance` 0 (no slot) holds nothing.
-  static func listing(ports: [PortStatus], thisInstance: Int, es5Enabled: Bool?) -> [Listing] {
-    var byId: [String: PortStatus] = [:]
-    for p in ports where byId[p.id] == nil { byId[p.id] = p }
-    return PortRef.all.map { ref in
-      let status = byId[ref.id] ?? PortStatus(id: ref.id)
-      let reserved = reservation(for: ref, status: status, es5Enabled: es5Enabled)
-      let owner = reserved == nil ? status.owner : nil
-      return Listing(id: ref.id, name: ref.name, holder: owner?.label ?? "", role: owner?.role ?? "",
+  /// The output ports of `device` in ordinal order with their holders, for the Ports page (the reservation wins over a
+  /// holder, as in `rows`). `thisInstance` 0 (no slot) holds nothing.
+  static func listing(ports: [StudioPort], thisInstance: Int, device: String? = nil) -> [Listing] {
+    outputs(ports, device: device).map { port in
+      let reserved = reservation(port)
+      let owner = reserved == nil ? port.owner : nil
+      return Listing(id: port.name, name: port.label, holder: owner?.label ?? "", role: owner?.role ?? "",
                      signal: owner.map { signalTitle($0.signal) } ?? "", note: reserved,
                      mine: owner.map { $0.instanceId == thisInstance && thisInstance != 0 } ?? false)
     }
@@ -203,24 +184,14 @@ enum PortTable {
     }
   }
 
-  /// Why `ref` cannot be held: the table's reason, else, with `es5Enabled` known, "ES-5 data" for ES-8 out 7
-  /// while the ES-5 is on and "ES-5 disabled" for a gate while it is off; nil when it can.
-  private static func reservation(for ref: PortRef, status: PortStatus, es5Enabled: Bool?) -> String? {
-    if let reason = status.reserved { return reason }
-    guard let enabled = es5Enabled else { return nil }
-    if enabled && ref == PortRef.es5DataPort { return "ES-5 data" }
-    if !enabled && ref.kind == .es5Gate { return "ES-5 disabled" }
-    return nil
-  }
-
-  /// The rows a picker lists: every row that is not hidden, plus the current choice even when it is hidden (an
-  /// ES-5 gate chosen before the ES-5 was disabled), so the picker can show what is chosen. A chosen id that is
-  /// not a known port gets a row of its own, not selectable.
-  static func pickerRows(_ rows: [PortRow], selected: String?) -> [PortRow] {
-    var out = rows.filter { !$0.hidden || $0.id == selected }
+  /// The rows a picker lists, plus the current choice when it is not among them (a port of another device, an unknown
+  /// name), so the picker can show what is chosen: a row of its own, not selectable, with the studio's reason when the
+  /// snapshot names one (`studio.unresolved`), else "unknown port".
+  static func pickerRows(_ rows: [PortRow], selected: String?, unresolved: [String: String] = [:]) -> [PortRow] {
+    var out = rows
     if let sel = selected, !rows.contains(where: { $0.id == sel }) {
-      out.append(PortRow(id: sel, kind: .es8Out, name: sel, title: "\(sel) — unknown port", note: "unknown port",
-                         selectable: false, hidden: false))
+      let note = unresolved[sel] ?? "unknown port"
+      out.append(PortRow(id: sel, kind: "level", name: sel, title: "\(sel) — \(note)", note: note, selectable: false))
     }
     return out
   }

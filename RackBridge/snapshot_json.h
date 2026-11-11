@@ -1,6 +1,6 @@
 #pragma once
 
-// The editor's snapshot (kMsgTagSnapshot, schema 6) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
+// The editor's snapshot (kMsgTagSnapshot, schema 7) as plain data and its JSON serialisation. RackBridge::BuildSnapshot
 // (RackBridge.mm, main thread) fills SnapshotData from the instance, the bridge's status, config and registry;
 // snapshotJson() is a pure function of it, so the golden test (tests/snapshot_golden.cpp, run by
 // tests/run_snapshot_golden.sh from check.sh --plugin) pins the exact bytes the plug-in sends, and the Swift
@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "rackbridge/studio_table.h"
+
 namespace rackbridge::plugin {
 
 struct SnapshotData {
@@ -23,11 +25,33 @@ struct SnapshotData {
     std::string role;
     std::string signal;
   };
-  struct Port {    // one entry of "ports" (rackbridge::PortStatus), in registry order
-    std::string id;                        // portName(): "es8.out1" ... "es5.gate8"
-    std::optional<Owner> owner;            // null when free
-    std::optional<std::string> reserved;   // null unless reserved
+  // M7 (schema 7, Decision 37): one entry of studio.ports, in ordinal order (the table's outputs, then its inputs).
+  struct Port {
+    std::string name, label;               // "es3.out2", "ES-3 out 2"
+    std::string kind;                      // "level", "gate", "cv12", "input"
+    std::string module, device;            // "es3", "dev1"
+    int channel{0};                        // 1-based device channel; 0 for gates, Cv12 outputs and unmapped ports
+    std::optional<double> voltsFs;         // Decision 56: level outputs and inputs (TableOutput/TableInput::voltsFs); null
+                                           // for gate and Cv12 ports
+    bool verified{true};                   // its module type's ModuleTypeInfo::verified
+    bool available{true};
+    std::optional<std::string> reserved;   // "ES-5 data", "not mapped", kAcCoupledReason; null unless reserved
+    std::optional<Owner> owner;            // the registry's claim; null when free and for inputs
   };
+  struct StudioDevice { std::string id, uid, name, status /* running, stopped, offline, error */, error; };
+  struct Studio {
+    std::string json;                      // studioJson(config.studio), embedded as an object (unparsable: null)
+    std::vector<StudioDevice> devices;
+    std::vector<Port> ports;
+    std::vector<std::pair<std::string, std::string>> unresolved;   // this instance's references: name -> reason (an object)
+    // The refused studio's recovery draft (Task 18 fills it; null until then), embedded as an object:
+    // {"studio": studioJson(draft.studio), "outputTrims": {port: {scale, offset}}} (Codex item 87: the trims travel with it).
+    std::optional<std::string> recovery;
+    std::string refused;                   // StudioConfig::studioRefused; "" is written as null
+    std::optional<std::pair<uint32_t, std::string>> check;   // checkStudio's {serial, error ("" = valid)}; null until Task 18
+  };
+  struct Live { std::string uid, name; int channel{1}; };   // "liveDevice": config.studio.liveDevice
+  struct Detected { std::string uid, name; uint32_t outputs{0}, inputs{0}; double rate{0}; };   // a CoreAudio device
   struct Eviction {   // bridge.lastEviction (bridge::Eviction)
     std::string port;
     uint32_t instanceId{0};
@@ -68,7 +92,8 @@ struct SnapshotData {
     double attackMs{10.0}, decayMs{300.0}, releaseMs{300.0};
     double sustain{70.0};
     double curve{0.0};
-    int input{1};                              // ES-8 in 1..4
+    int input{1};                              // ES-8 in 1..4 (es8.in<n>'s n), else 0 (Codex item 89)
+    std::string inputPort;                     // schema 7: EnvSettings::inputPort by name; "" is written as null
     double thresholdV{1.0};
     std::string division{"1/4"};
     std::string divisionKind{"straight"};
@@ -91,6 +116,7 @@ struct SnapshotData {
       std::optional<std::string> pitchPort, gatePort;
       std::string table;
       std::optional<std::string> tableOutput;
+      double tableVoltsFs{10};                 // schema 7: the table's sidecar voltsFs (Task 17a fills it; 10 until then)
       std::optional<std::string> auxPort;
     };
     struct Voice {    // instance.voice
@@ -110,7 +136,7 @@ struct SnapshotData {
     std::vector<Route> cvRoutes;               // instance.cv.routes (schema 4)
     Modulators cvMod;                          // instance.cv.mod (schema 5)
     struct Mixer {                             // instance.mixer (schema 4)
-      std::vector<int> outputs;                // the ES-8 outputs 1..8 the Mixer claims, ascending
+      std::array<std::string, 8> outputPorts{};   // schema 7: slot k's output port by name; "" is written as null
       std::vector<Route> routes;
       Modulators mod;                          // schema 5
     } mixer;
@@ -147,6 +173,12 @@ struct SnapshotData {
     double deltaMs{0};
     int liveBlocksHeld{0};
     uint32_t cuts{0}, cutFenced{0};
+    // Schema 7 (Decision 37): Live's device as resolved (BridgeStatus::liveDevice), why its timeline is unknown, its rate
+    // and buffer while the tap runs, the modules' stream-latency residuals and the device's notices.
+    std::string liveDevice, liveError;
+    double liveRate{0};
+    uint32_t liveBufferFrames{0};
+    std::vector<std::string> residuals, deviceNotices;
   };
   // "timeline" (M7 Task 15a; Gate D and the HIL timing case read it): this instance's place on Live's timeline while its
   // engine is foreign (FrameLock and the tap's newest record, render thread, mirrored in atomics), and the device-timeline
@@ -165,12 +197,10 @@ struct SnapshotData {
       uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
     } filter;
   };
-  struct Config {     // "config": the studio config's user-facing fields
-    std::string deviceName;
-    bool es5Enabled{true};
+  struct Config {     // "config": the studio config's user-facing fields (schema 7: no per-index arrays)
     double trimMs{0};
-    std::array<double, 8> es8OutScale{{1, 1, 1, 1, 1, 1, 1, 1}};    // the per-output trim (StudioConfig)
-    std::array<double, 8> es8OutOffset{{0, 0, 0, 0, 0, 0, 0, 0}};   // fractions of full scale
+    std::vector<std::pair<std::string, std::pair<double, double>>> outputTrims;   // port -> {scale, offset} (an object)
+    std::vector<std::pair<std::string, double>> deviceTrimMs;                    // devN -> ms (an object)
   };
   struct Producer {   // "producer": the render thread's counters (since the plug-in loaded)
     uint32_t overflow{0};               // MIDI events or commands a block could not take
@@ -178,7 +208,7 @@ struct SnapshotData {
     uint32_t settingsPushFailures{0};   // RoleSettings pushes the settings ring refused (retried from OnIdle)
   };
   // "test": the Calibrate page's test level; null when off. pending while the plug-in still owes the push.
-  struct Test { int out{1}; double volts{0}; bool pending{false}; };
+  struct Test { std::string port; double volts{0}; bool pending{false}; };   // schema 7: the port by name
 
   uint32_t instanceId{0};
   double hostSampleRate{0};
@@ -193,8 +223,10 @@ struct SnapshotData {
   Bridge bridge;
   Timeline timeline;   // "timeline" (Task 15a)
   Config config;
-  std::vector<Port> ports;
-  std::vector<std::string> devices;   // output device names
+  Studio studio;                      // schema 7: "studio" (the top-level "ports" is studio.ports)
+  std::string instanceDevice;         // schema 7: the studio device id the instance plays on
+  Live liveDevice;                    // schema 7
+  std::vector<Detected> devices;      // schema 7: the detected CoreAudio devices (were their names)
   Producer producer;
   std::optional<Test> test;
   std::vector<std::string> calibrations;   // "calibrations": the library's names, sorted
@@ -256,7 +288,7 @@ struct SnapshotData {
     std::optional<Library> library;
   } calibration;
 
-  // "inputs" (schema 4, M4 design §4, §8): the ES-8 inputs as the Device page shows them. The same in every instance's
+  // "inputs" (schema 4, M4 design §4, §8): the device's inputs as the Device page shows them. The same in every instance's
   // editor except notice and asking (this instance's microphone request).
   struct Inputs {
     struct Meter {
@@ -274,22 +306,23 @@ struct SnapshotData {
       std::string date;
       std::array<double, 2> checkMv{};
     };
+    // Schema 7: one of the instance's device's input ports, in table order (device-local index).
+    struct InputPort { std::string name, label; int channel{0}; Meter meter; std::optional<Trim> trim; };
     bool allowed{true};                      // StudioConfig::inputsAllowed: the Device page's switch
     bool enabled{false};                     // BridgeStatus::inputsEnabled: the latch
     bool on{false};                          // BridgeStatus::inputsOn: the running client reads them
     std::string error;                       // BridgeStatus::inputError; "" is written as null
+    std::string skipped;                     // schema 7: BridgeStatus::inputSkipped; "" is written as null
     std::string notice;                      // routes::kMicNotice while this instance's permission was refused; "" null
     bool asking{false};                      // this instance's microphone prompt is up
     uint32_t lost{0}, nonFinite{0};          // BridgeStatus::inputLost, nonFinite
-    std::array<int, 4> channels{{13, 14, 15, 16}};   // StudioConfig::es8InDeviceChannels (0 = not mapped)
-    std::array<Meter, 4> meters{};
-    std::array<std::optional<Trim>, 4> trims{};      // null: not trimmed (the input reads raw, 10 V per full scale)
+    std::vector<InputPort> ports;            // schema 7 (trim null: not trimmed, the input reads raw at its volts)
   } inputs;
 
   // "mod" (schema 4): this instance's routes at run time.
   struct Mod {
     std::vector<int> routeClips;             // the ids of its routes that clamped an output within the last second
-    std::array<bool, 8> outputClips{};       // the ES-8 outputs whose routed value clamped within the last second
+    std::vector<std::string> outputClips;    // schema 7: the outputs (by name) whose routed value clamped within the last second
     int dropped{0};                          // routes the last bank built left out (buildBank, normaliseBank),
                                              // published or not (Busy, the same bank)
     // Schema 5 (M5 design §8, the value bars): LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle
@@ -307,16 +340,17 @@ struct SnapshotData {
     // The publication the positions were read from (ModFrame::seq): the same number again is the same io frame (Codex
     // plan round 2 #5: a stalled io thread), null with `values`.
     std::optional<uint32_t> seq;
-    // Each ES-8 output's volts at the io thread's last cycle (InputsSnapshot::outputVolts: the trim undone), the same in
-    // every instance's snapshot; null for an output not mapped, the ES-5 word, or no cycle since the start.
-    std::array<std::optional<double>, 8> outputVolts{};
+    // Schema 7: each level or Cv12 output of the instance's device by name, its volts at the io thread's last cycle
+    // (InputsSnapshot::outputVolts: the trim undone), the same in every instance's snapshot (an object); null for an
+    // output not written as a level, or no cycle since the start.
+    std::vector<std::pair<std::string, std::optional<double>>> outputVolts;
   } mod;
 
   // "trim" (schema 4, design §7): this instance's input trim run on the Calibrate page.
   struct TrimRun {
     struct Result { double gain{10.0}; double offset{0.0}; std::array<double, 2> checkMv{}; };
-    std::optional<int> input;                // 1..4; null while idle
-    std::optional<int> reference;            // the reference ES-8 output 1..8; null while idle
+    std::optional<std::string> inputPort;    // schema 7: the input's port name; null while idle
+    std::optional<std::string> referencePort;   // schema 7: the reference output's port name; null while idle
     std::string phase{"idle"};               // idle, waiting (for the reference's claim), measuring, result (saved),
                                              // refused (the trimmer's check), aborted (ended by the plug-in or the user)
     int step{0};                             // 1-based, of `of` (five fit levels, two checks)
@@ -333,7 +367,14 @@ struct SnapshotData {
 };
 
 // UTF-8 JSON, keys sorted (nlohmann's default object), no whitespace, doubles with a fraction ("44100.0");
-// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 6.
+// invalid UTF-8 in a string is replaced (U+FFFD) instead of throwing. Adds "schema": 7.
 std::string snapshotJson(const SnapshotData& s);
+
+// Schema 7: studio.ports as the table gives them, before the registry: the table's outputs (ordinal order), then its
+// inputs, each with its kind, module id, device, channel, volts at full scale (level outputs and inputs; null for gate and
+// Cv12 ports), its module type's verified flag, availability and the table's reservation (an output carrying an ES-5's
+// data, kEs5DataReason; an unavailable port, kNotMappedReason; an AC-coupled input, kAcCoupledReason). No owner:
+// BuildSnapshot overlays the registry's claims and reservations by ordinal (the golden builders theirs by name).
+std::vector<SnapshotData::Port> studioPorts(const Studio& studio, const StudioTable& table);
 
 }  // namespace rackbridge::plugin

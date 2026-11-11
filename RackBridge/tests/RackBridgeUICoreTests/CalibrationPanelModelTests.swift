@@ -19,6 +19,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     s.instance.voice.slots[0].pitchPort = "es8.out1"
     s.bridge.state = .running
     s.bridge.device = "Clarett 8Pre"
+    s.useMigratedStudio()   // schema 7: the ports' labels
     s.calibration = CalibrationStatus(voice: 1, phase: phase, asking: asking, inputs: [es8, clarett], listen: listen,
                                       sweep: sweep, result: result, error: error)
     return s
@@ -430,7 +431,8 @@ final class CalibrationPanelModelTests: XCTestCase {
 
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out1")))
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: nil)))
-    XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3")),
+    XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3"),
+                                                    ports: s.studio.ports),
                    "This table was measured on ES-8 out 3; on ES-8 out 1 it is off by the difference between the two outputs (up to half a semitone).")
   }
 
@@ -457,7 +459,7 @@ final class CalibrationPanelModelTests: XCTestCase {
 
   func testTheLibraryDetail() throws {
     let s = try Fixture.snapshot(Fixture.calibration)
-    let m = LibraryTableModel(try XCTUnwrap(s.calibration.library))
+    let m = LibraryTableModel(try XCTUnwrap(s.calibration.library), ports: s.studio.ports)
     XCTAssertFalse(m.imported)
     XCTAssertEqual(m.lines, ["tracks from \u{2212}3 V to +6 V, worst residual 1.8 cents, drift 2 cents",
                              "measured on ES-8 out 1, 2026-10-29 14:05:09, A4 442 Hz, 1 note absent",

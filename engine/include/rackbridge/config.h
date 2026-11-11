@@ -242,6 +242,11 @@ const char* pitchModeName(PitchMode m);
 std::optional<PitchMode> pitchModeFromName(const std::string& name);
 
 std::string toJson(const StudioConfig& c);
+// M7 (snapshot schema 7, the editor's setStudio and checkStudio): a studio's keys ("devices", "nextDeviceId",
+// "liveDevice", "modules") as one JSON object, exactly as config.json v3 writes them, and back through config.json's strict reader (a
+// non-object entry, an unknown type, a key of the wrong type is an error, never repaired). studioError() is the caller's.
+std::string studioJson(const Studio& s);
+std::optional<Studio> studioFromJson(const std::string& text, std::string& error);
 // M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
 // the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
 StudioConfig withMigratedStudio(StudioConfig c);

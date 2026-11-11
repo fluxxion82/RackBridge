@@ -247,23 +247,26 @@ TEST_CASE("midiEntry: the VST3 mapping survives iPlug2's conversions") {
 // ---- Task 4: expected claims, snapshot lines, readiness ----
 
 namespace {
-// The shape of tests/RackBridgeUICoreTests/Fixtures/snapshot-running.json, trimmed to what readiness reads, for
-// instance 7 holding pitch1 on es8.out1 and gate1 on es5.gate1.
+// The shape of tests/RackBridgeUICoreTests/Fixtures/snapshot-running.json (schema 7, Task 16: the claims are in
+// studio.ports by name), trimmed to what readiness reads, for instance 7 holding pitch1 on es8.out1 and gate1 on
+// es5.gate1; another instance holds es8.out3; es8.out2 is free.
 json runningSnapshot() {
   return json::parse(R"({
-    "schema": 2, "instanceId": 7,
+    "schema": 7, "instanceId": 7,
     "instance": {"role": "voice", "label": "hil-42", "labelFollowsTrack": false},
     "bridge": {"state": "running", "error": "", "warning": "", "device": "Clarett 8Pre", "sampleRate": 44100.0,
                "bufferFrames": 512, "generation": 3, "cycles": 1000, "renderOrder": "after-host", "late": 0,
                "lateAnchors": 0, "dropped": 0, "fenced": 0, "refused": 0, "rejected": 0, "pushFailures": 0,
                "overloads": 0, "rewinds": 0},
     "producer": {"activeVoices": 0, "overflow": 0, "settingsPushFailures": 0},
-    "ports": [
-      {"id": "es8.out1", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "pitch1"}, "reserved": null},
-      {"id": "es8.out2", "owner": null, "reserved": null},
-      {"id": "es8.out7", "owner": null, "reserved": "ES-5 data"},
-      {"id": "es5.gate1", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "gate1"}, "reserved": null}
-    ],
+    "studio": {"ports": [
+      {"name": "es8.out1", "label": "ES-8 out 1", "kind": "level", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "pitch1"}, "reserved": null},
+      {"name": "es8.out2", "label": "ES-8 out 2", "kind": "level", "owner": null, "reserved": null},
+      {"name": "es8.out7", "label": "ES-8 out 7", "kind": "level", "owner": null, "reserved": "ES-5 data"},
+      {"name": "es5.gate1", "label": "ES-5 gate 1", "kind": "gate", "owner": {"instanceId": 7, "label": "hil-42", "role": "voice", "signal": "gate1"}, "reserved": null},
+      {"name": "es8.out3", "label": "ES-8 out 3", "kind": "level", "owner": {"instanceId": 2, "label": "Drums", "role": "cv", "signal": "cv1"}, "reserved": null},
+      {"name": "es8.in1", "label": "ES-8 in 1", "kind": "input", "owner": null, "reserved": null}
+    ]},
     "portErrors": {}, "hostBlockSize": 512, "hostSampleRate": 44100.0
   })");
 }
@@ -332,21 +335,21 @@ TEST_CASE("readiness: hardware") {
   CHECK_FALSE(readiness(s, kVoiceClaims, false).ready);   // a self-test snapshot carries the RACKBRIDGE_NO_DEVICE error
   {
     json t = s;
-    t["ports"][3]["owner"] = nullptr;   // gate1 missing
+    t["studio"]["ports"][3]["owner"] = nullptr;   // gate1 missing
     const Readiness r = readiness(t, kVoiceClaims, true);
     CHECK_FALSE(r.ready);
     CHECK(r.why.find("gate1") != std::string::npos);
   }
   {
     json t = s;
-    t["ports"][0]["owner"]["instanceId"] = 2;   // a foreign owner
+    t["studio"]["ports"][0]["owner"]["instanceId"] = 2;   // a foreign owner
     const Readiness r = readiness(t, kVoiceClaims, true);
     CHECK_FALSE(r.ready);
     CHECK(r.why.find("pitch1") != std::string::npos);
   }
   {
     json t = s;
-    t["ports"][0]["owner"]["signal"] = "pitch2";
+    t["studio"]["ports"][0]["owner"]["signal"] = "pitch2";
     CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
   }
   {
@@ -399,8 +402,31 @@ TEST_CASE("readiness: self-test") {
   t["bridge"]["error"] = "";
   CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
   t = s;
-  t["ports"][0]["owner"] = nullptr;
+  t["studio"]["ports"][0]["owner"] = nullptr;
   CHECK_FALSE(readiness(t, kVoiceClaims, false).ready);
+}
+
+TEST_CASE("readiness (Task 16, schema 7): the claims come from studio.ports by name; no studio is never ready") {
+  json s = runningSnapshot();
+  CHECK(readiness(s, kVoiceClaims, true).ready);
+  // Another instance's claim is not ours.
+  Readiness r = readiness(s, {{"cv1", "es8.out3"}}, true);
+  CHECK_FALSE(r.ready);
+  CHECK(r.why == "claim cv1 on es8.out3 not held");
+  // A free port is not held either.
+  CHECK(readiness(s, {{"pitch2", "es8.out2"}}, true).why == "claim pitch2 on es8.out2 not held");
+  // The order of studio.ports does not matter: by name.
+  std::swap(s["studio"]["ports"][0], s["studio"]["ports"][4]);
+  CHECK(readiness(s, kVoiceClaims, true).ready);
+  // Schema 6's top-level ports are no longer read.
+  json t = runningSnapshot();
+  t["ports"] = t["studio"]["ports"];
+  t.erase("studio");
+  r = readiness(t, kVoiceClaims, true);
+  CHECK_FALSE(r.ready);
+  CHECK(r.why == "no studio in the snapshot");
+  // Nothing claimed and no studio: still not ready (the self-test too).
+  CHECK(readiness(t, {}, true).why == "no studio in the snapshot");
 }
 
 TEST_CASE("readsInputs and readiness (M4): an input case waits for the microphone and inputs.on") {
@@ -488,7 +514,7 @@ TEST_CASE("readiness (Task 15a): on a foreign timeline renderOrder unknown is ac
   t["bridge"]["generation"] = 0;
   CHECK_FALSE(readiness(t, kVoiceClaims, true).ready);
   t = foreignSnapshot();
-  t["ports"][3]["owner"] = nullptr;
+  t["studio"]["ports"][3]["owner"] = nullptr;
   CHECK(readiness(t, kVoiceClaims, true).why.find("gate1") != std::string::npos);
   // Not foreign: the render order must still be known.
   t = foreignSnapshot();
@@ -514,8 +540,10 @@ TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the
   CHECK(ev["timeline"]["maxBlocksPerCycle"] == 1);
   CHECK(ev["timeline"]["lossesBy"]["dropout"] == 0);
   CHECK(ev["timeline"]["filter"]["liveOutliers"] == 2);
-  REQUIRE(ev["mine"].size() == 2);
+  REQUIRE(ev["mine"].size() == 2);   // Task 16: from studio.ports by name; another instance's es8.out3 is not mine
   CHECK(ev["mine"][0]["port"] == "es8.out1");
+  CHECK(ev["mine"][0]["signal"] == "pitch1");
+  CHECK(ev["mine"][1]["port"] == "es5.gate1");
   CHECK(snapshotEvent(runningSnapshot(), 1)["timeline"] == json::object());   // absent: an empty object
 }
 

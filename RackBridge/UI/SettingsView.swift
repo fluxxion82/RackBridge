@@ -7,7 +7,10 @@ struct SettingsView: View {
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    let choice = DeviceChoice.options(devices: s.devices, configured: s.config.deviceName)
+    // Schema 7: the picker and the ES-5 switch stay until the Hardware page (Task 18): the detected devices' names, the
+    // studio's first device, and whether the studio has an ES-5 module.
+    let choice = DeviceChoice.options(devices: s.devices.map(\.name), configured: s.studio.devices.first?.name ?? "")
+    let timing = StatusText.timing(s.bridge, s.timeline)
     Form {
       Section {
         Picker("Device", selection: Binding(get: { choice.selected },
@@ -17,7 +20,7 @@ struct SettingsView: View {
           }
         }
         .disabled(s.devices.isEmpty)
-        Toggle("ES-5 on ES-8 out 7", isOn: Binding(get: { s.config.es5Enabled },
+        Toggle("ES-5 on ES-8 out 7", isOn: Binding(get: { s.hasEs5 },
                                                    set: { state.send(.setEs5($0)) }))
           .help("Encodes the ES-5's eight gates in the signal on ES-8 out 7. Off: out 7 is a plain CV/gate output, and an ES-5 still cabled to it reacts to whatever is sent there (unplug it, or expect its LEDs to follow the signal).")
         LabeledContent("Trim") {
@@ -47,13 +50,16 @@ struct SettingsView: View {
 
       Section {
         StatusRow("Bridge", StatusText.statusLine(s.bridge))
+        if let timing {   // v8 (review F9, F1): while the engine runs on another device than Live's
+          StatusRow("Aligned", timing.aligned)
+        }
         StatusRow("Live", StatusText.sampleRate(s.hostSampleRate))
         StatusRow("Blocks", StatusText.blockLine(s))
         if s.bridge.restartRequested || s.bridge.rewinds > 0 {
           StatusRow("Rewinds", "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
         }
         if let e = s.bridge.lastEviction {
-          StatusRow("Last eviction", "\(PortTable.displayName(e.port)) from \(e.label): \(e.reason)")
+          StatusRow("Last eviction", "\(PortTable.displayName(e.port, in: s.studio.ports)) from \(e.label): \(e.reason)")
         }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 8) {
           ForEach(StatusText.counters(s.bridge)) { c in
@@ -66,6 +72,12 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
             }
           }
+        }
+        if let timing {   // under the counters: the Live timeline's locks, losses and blocks per cycle (Gate D reads it)
+          Text(timing.timeline)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
         }
       } header: {
         Text("Status")

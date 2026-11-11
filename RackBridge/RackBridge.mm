@@ -258,7 +258,7 @@ plugin::SnapshotData::Modulators snapshotModulators(const ModSettings& m)
     const EnvSettings& e = m.env[i];
     o.env[i] = {envTriggerName(e.trigger),  double(e.attackMs), double(e.decayMs),
                 double(e.releaseMs),        double(e.sustainPct), double(e.curve),
-                int(e.input),               double(e.thresholdV), divisionBaseName(e.division.base),
+                int(e.input),               e.inputPort.str(),    double(e.thresholdV), divisionBaseName(e.division.base),
                 divisionKindName(e.division.kind), e.resetOnTransport};
   }
   return o;
@@ -1465,7 +1465,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     for (size_t i = 0; i < v.slots.size(); ++i)
     {
       v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt,
-                    portString(vs.slots[i].auxPort)};
+                    10.0 /* tableVoltsFs: Task 17a fills it from the sidecar */, portString(vs.slots[i].auxPort)};
       tables[i] = vs.slots[i].table;
     }
     v.velocityPort = portString(vs.velocityPort);
@@ -1480,9 +1480,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     // M4 (schema 4): every role's routes and the Mixer's outputs, as the state keeps them.
     v.routes = snapshotRoutes(vs.routes);
     d.instance.cvRoutes = snapshotRoutes(mState.cv.routes);
-    for (int i = 0; i < MixerSettings::kOutputs; ++i)   // schema 6: the slots, numbered as the editor's ES-8 outputs
-      if (!mState.mixer.outputPorts[size_t(i)].empty())
-        d.instance.mixer.outputs.push_back(i + 1);
+    for (size_t i = 0; i < d.instance.mixer.outputPorts.size(); ++i)   // schema 7: each slot's port by name
+      d.instance.mixer.outputPorts[i] = mState.mixer.outputPorts[i];
     d.instance.mixer.routes = snapshotRoutes(mState.mixer.routes);
     // M5 (schema 5): every role's generators, as the state keeps them.
     v.mod = snapshotModulators(vs.mod);
@@ -1492,8 +1491,9 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.portErrors = mPortErrors;
     // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
     // current, the claim refused, the ring full), so the page can always switch it off.
-    if (mTestOut != 0)
-      d.test = plugin::SnapshotData::Test{mTestOut, mTestVolts, mTestDirty};
+    if (mTestOut != 0)   // schema 7: by name (Task 17a makes mTestOut a name)
+      d.test = plugin::SnapshotData::Test{"es8.out" + std::to_string(mTestOut), mTestVolts, mTestDirty};
+    d.studio.unresolved = UnresolvedNames();   // schema 7: this instance's references that do not resolve
   });
 
   const bridge::BridgeStatus st = b.status();
@@ -1532,6 +1532,12 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.liveBlocksHeld = st.liveBlocksHeld;
   bd.cuts = st.cuts;
   bd.cutFenced = st.cutFenced;
+  bd.liveDevice = st.liveDevice;   // schema 7 (Decision 37)
+  bd.liveError = st.liveError;
+  bd.liveRate = st.liveRate;
+  bd.liveBufferFrames = st.liveBufferFrames;
+  bd.residuals = st.residuals;
+  bd.deviceNotices = st.deviceNotices;
   {
     plugin::SnapshotData::Timeline& t = d.timeline;
     (void) mTimelineRecord.read(mTimelineSeen);   // one coherent record (Task 15a fixes 5); else the last one read
@@ -1557,11 +1563,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
                                                      st.lastEviction->label, st.lastEviction->reason};
 
   const StudioConfig cfg = b.config();
-  d.config.deviceName = cfg.deviceName;
-  d.config.es5Enabled = cfg.es5Enabled;
   d.config.trimMs = cfg.trimMs;
-  d.config.es8OutScale = cfg.es8OutScale;
-  d.config.es8OutOffset = cfg.es8OutOffset;
+  for (const auto& [port, trim] : cfg.outputTrims)   // schema 7: by port name
+    d.config.outputTrims.emplace_back(port, std::make_pair(trim.scale, trim.offset));
+  for (const auto& [device, ms] : cfg.deviceTrimMs)
+    d.config.deviceTrimMs.emplace_back(device, ms);
   // The render thread's counters (atomics): MIDI events ProcessMidiMsg's ring or a block could not hold and
   // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused.
   d.producer.overflow = mAssembler.midiOverflow() + mMidiOverflow.load(std::memory_order_relaxed) + mAssembler.overflow();
@@ -1593,35 +1599,109 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.mod.rates = std::array<double, 2>{{double(mf.rate[0]), double(mf.rate[1])}};   // the panels' cursor speed
     d.mod.seq = mf.seq;   // the publication: a stalled io thread repeats it
   }
-  // M6 (schema 6): each ES-8 output's volts at the io thread's last cycle (PollInputs' meters); none before a cycle.
-  for (size_t o = 0; o < d.mod.outputVolts.size(); ++o)   // M7: ES-8 out o+1, by its ordinal
-    if (const std::optional<PortId> p = Es8Out(int(o) + 1);
-        p && mInputsSnap.generation != 0 && std::isfinite(mInputsSnap.outputVolts[size_t(portOrdinal(*p))]))
-      d.mod.outputVolts[o] = double(mInputsSnap.outputVolts[size_t(portOrdinal(*p))]);
+  // M6 (schema 6): the outputs' volts at the io thread's last cycle (PollInputs' meters); none before a cycle. Schema 7:
+  // every level or Cv12 output of the instance's device, by name (its ordinal in mInputsSnap; NaN is null).
+  {
+    const StudioTable& table = Ports().table();
+    for (size_t o = 0; o < table.outputs().size(); ++o)
+    {
+      const TableOutput& t = table.outputs()[o];
+      if (t.device != Ports().device() || t.kind == JackKind::Gate)
+        continue;
+      std::optional<double> volts;
+      if (mInputsSnap.generation != 0 && o < mInputsSnap.outputVolts.size() && std::isfinite(mInputsSnap.outputVolts[o]))
+        volts = double(mInputsSnap.outputVolts[o]);
+      d.mod.outputVolts.emplace_back(t.name, volts);
+    }
+  }
   FillTrimSnapshot(d);              // M4: the trim run
 
-  // M7: the registry and the names of its epoch, under one lock.
-  using Named = std::pair<std::string, PortStatus>;
-  const std::vector<Named> named = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
-    std::vector<Named> v;
-    for (const PortStatus& p : reg.snapshot())
-      if (const TableOutput* t = ports.table().output(portOrdinal(p.id)))
-        v.emplace_back(t->name, p);
-    return v;
+  // M7 (schema 7, Decision 37): the studio. Its ports: the bridge's table with the registry's claims and reservations,
+  // under one lock (names and ordinals of one epoch; the table and cfg.studio are main's, so they belong together).
+  d.studio.json = studioJson(cfg.studio);
+  d.studio.refused = cfg.studioRefused;
+  std::pair<StudioTable, std::vector<PortStatus>> held = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
+    return std::make_pair(ports.table(), reg.snapshot());
   });
-  for (const auto& [name, p] : named)
+  d.studio.ports = plugin::studioPorts(cfg.studio, held.first);
+  for (const PortStatus& p : held.second)
   {
-    plugin::SnapshotData::Port e;
-    e.id = name;
+    const size_t o = size_t(portOrdinal(p.id));
+    if (o >= held.first.outputs().size())
+      continue;
+    plugin::SnapshotData::Port& e = d.studio.ports[o];
     if (p.owner)
       e.owner = plugin::SnapshotData::Owner{p.owner->instanceId, p.owner->label, p.owner->role, p.owner->signal};
-    e.reserved = p.reserved;
-    d.ports.push_back(std::move(e));
+    if (p.reserved)
+      e.reserved = p.reserved;
   }
-
-  for (const auto& dev : b.devices())
-    d.devices.push_back(dev.name);
+  d.instanceDevice = Ports().device();
+  d.liveDevice = {cfg.studio.liveDevice.uid, cfg.studio.liveDevice.name, cfg.studio.liveDevice.channel};
+  const std::vector<bridge::DeviceInfo> detected = b.devices();
+  for (const StudioDevice& dev : cfg.studio.devices)
+  {
+    plugin::SnapshotData::StudioDevice e{dev.id, dev.uid, dev.name, "stopped", ""};
+    if (!st.deviceUid.empty() && st.deviceUid == dev.uid)
+      e.status = "running";
+    else if (!bridge::resolveStudioDevice(detected, dev).device)
+      e.status = "offline";
+    else if (dev.id == d.instanceDevice && !st.error.empty())
+    {
+      e.status = "error";
+      e.error = st.error;
+    }
+    d.studio.devices.push_back(std::move(e));
+  }
+  for (const bridge::DeviceInfo& dev : detected)
+    d.devices.push_back({dev.uid, dev.name, dev.outputChannels, dev.inputChannels, dev.nominalRate});
   return d;
+}
+
+// M7 (schema 7, Task 16 Step 3): every name the state refers to (each role's output ports, the Mixer's slots, the input
+// routes' sources, the Input envelopes' inputs) that this instance's resolver cannot place, with the resolver's reason
+// ("not in this studio", "on ES-9; this instance plays on ES-8", "not mapped", ...), each name once. Main, under
+// mStateMutex.
+std::vector<std::pair<std::string, std::string>> RackBridge::UnresolvedNames() const
+{
+  std::vector<std::pair<std::string, std::string>> out;
+  const auto seen = [&out](const std::string& n) {
+    return std::any_of(out.begin(), out.end(), [&n](const auto& e) { return e.first == n; });
+  };
+  const auto output = [&](const std::string& name) {
+    std::string why;
+    if (!name.empty() && !seen(name) && !Ports().output(name, &why))
+      out.emplace_back(name, why);
+  };
+  const auto input = [&](const std::string& name) {
+    if (name.empty() || seen(name))
+      return;
+    if (const std::string why = Ports().inputReason(name); !why.empty())
+      out.emplace_back(name, why);
+  };
+  output(mState.clock.clockPort);
+  output(mState.clock.runPort);
+  output(mState.clock.resetPort);
+  for (const VoiceSlot& v : mState.voice.slots)
+  {
+    output(v.pitchPort);
+    output(v.gatePort);
+    output(v.auxPort);
+  }
+  output(mState.voice.velocityPort);
+  output(mState.voice.modPort);
+  for (const CvSlot& c : mState.cv.slots)
+    output(c.port);
+  for (const PortRef& p : mState.mixer.outputPorts)
+    output(p);
+  for (const std::vector<Route>* routes : {&mState.voice.routes, &mState.cv.routes, &mState.mixer.routes})
+    for (const Route& r : *routes)
+      if (isInputSource(r.source))
+        input(routeInputName(r));
+  for (const ModSettings* m : {&mState.voice.mod, &mState.cv.mod, &mState.mixer.mod})
+    for (const EnvSettings& e : m->env)
+      if (e.trigger == EnvTrigger::Input)
+        input(e.inputPort.str());
+  return out;
 }
 
 std::string RackBridge::SnapshotJson() { return plugin::snapshotJson(BuildSnapshot()); }
@@ -3521,17 +3601,14 @@ void RackBridge::PollInputs()
   bridge::InputsSnapshot snap;
   if (b.readInputs(snap))   // false: a write was in flight every spin; keep the last one
     mInputsSnap = snap;
-  std::array<uint32_t, kEs8Inputs> inputClips{};
-  for (size_t i = 0; i < inputClips.size(); ++i)
+  std::array<uint32_t, kMaxDeviceInputs> inputClips{};   // M7 (schema 7): per device-local input
+  for (size_t i = 0; i < inputClips.size() && i < mInputsSnap.in.size(); ++i)
     inputClips[i] = mInputsSnap.in[i].clips;
   // The route clip bits are positions in the bank the io thread used; the bank last pushed is that one or the next
   // (one publication in flight at most): a light may land on a neighbour for one poll after an edit.
   const uint32_t bits = b.takeRouteClips(id);
-  std::array<uint32_t, kEs8Outs> outputClips{};   // M7: the ES-8's outputs by v0.1 number, from their ordinals
-  for (int n = 1; n <= kEs8Outs; ++n)
-    if (const std::optional<PortId> p = Es8Out(n))
-      outputClips[size_t(n - 1)] = mInputsSnap.outputClips[size_t(portOrdinal(*p))];
-  mClips.update(mInputsSnap.generation, inputClips, outputClips,
+  // M7 (schema 7): per output ordinal, as published (the snapshot names them by the table).
+  mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
                 plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
   uint32_t mask = 0;
   std::string label;
@@ -3563,24 +3640,36 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   }
   in.notice = mInputsDenied && cfg.inputsAllowed && wanted != 0 ? plugin::routes::kMicNotice : "";
   in.asking = mInputsAsking;
+  in.skipped = st.inputSkipped;   // schema 7 (T15-1): the first input the plan left out, while inputs are on
   in.lost = st.inputLost;
   in.nonFinite = st.nonFinite;
-  in.channels = cfg.es8InDeviceChannels;
   const double now = ClipNow();
-  const auto readers = plugin::routes::sharedInputReaders().labels();
-  for (int i = 0; i < kEs8Inputs; ++i)
+  const auto readers = plugin::routes::sharedInputReaders().labels();   // inputs 1..4 (route sources until Task 17a)
+  // Schema 7: the device's input ports in table order (device-local index i: mInputsSnap.in[i]).
+  const StudioTable& table = Ports().table();
+  const std::vector<int> ins = table.deviceInputs(Ports().device());
+  for (size_t i = 0; i < ins.size() && i < mInputsSnap.in.size(); ++i)
   {
-    const bridge::InputMeter& m = mInputsSnap.in[size_t(i)];
-    in.meters[size_t(i)] = {double(m.peakVolts), double(m.volts), mClips.input(i, now), m.delivered, m.trimmed,
-                            readers[size_t(i)]};
+    const TableInput* p = table.input(ins[i]);
+    if (!p)
+      continue;
+    const bridge::InputMeter& m = mInputsSnap.in[i];
+    plugin::SnapshotData::Inputs::InputPort e;
+    e.name = p->name;
+    e.label = p->label;
+    e.channel = p->channel;
+    e.meter = {double(m.peakVolts), double(m.volts), mClips.input(int(i), now), m.delivered, m.trimmed,
+               i < readers.size() ? readers[i] : std::vector<std::string>{}};
     // By the input's port (batch B); phase D fixes (T15-3): only while it is applied (it fits the port's volts).
-    if (const InputTrim* t = plugin::routes::appliedDeviceInputTrim(cfg, st.deviceUid, Ports(), i))
-      in.trims[size_t(i)] = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
+    if (const InputTrim* t = plugin::routes::appliedDeviceInputTrim(cfg, st.deviceUid, Ports(), int(i)))
+      e.trim = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
+    in.ports.push_back(std::move(e));
   }
   for (const uint16_t rid : mClips.routes(now))
     d.mod.routeClips.push_back(rid);
-  for (int o = 0; o < kEs8Outs; ++o)
-    d.mod.outputClips[size_t(o)] = mClips.output(o, now);
+  for (size_t o = 0; o < table.outputs().size(); ++o)   // schema 7: by name, every output of the instance's device
+    if (table.outputs()[o].device == Ports().device() && mClips.output(int(o), now))
+      d.mod.outputClips.push_back(table.outputs()[o].name);
   d.mod.dropped = mBankDropped;
 }
 
@@ -3978,8 +4067,15 @@ void RackBridge::FillTrimSnapshot(plugin::SnapshotData& d)
   plugin::SnapshotData::TrimRun& t = d.trim;
   if (mTrim.input == 0)
     return;
-  t.input = mTrim.input;
-  t.reference = mTrim.reference;
+  // Schema 7: by name: the device's input mTrim.input (its device-local index + 1) and ES-8 out mTrim.reference (Task 17a
+  // makes both names).
+  const std::vector<int> ins = Ports().table().deviceInputs(Ports().device());
+  if (mTrim.input >= 1 && size_t(mTrim.input) <= ins.size())
+    if (const TableInput* in = Ports().table().input(ins[size_t(mTrim.input - 1)]))
+      t.inputPort = in->name;
+  if (!t.inputPort)
+    t.inputPort = "es8.in" + std::to_string(mTrim.input);
+  t.referencePort = "es8.out" + std::to_string(mTrim.reference);
   const bridge::TrimProgress p = mTrimmer ? mTrimmer->progress() : mTrim.last;
   t.step = p.step;
   t.of = p.of;

@@ -360,6 +360,8 @@ private:
   void PollInputs();
   void FillInputsSnapshot(rackbridge::plugin::SnapshotData& d, const rackbridge::bridge::BridgeStatus& st,
                           const rackbridge::StudioConfig& cfg);   // main
+  // Schema 7 (studio.unresolved): the state's names this instance's resolver cannot place, with why. Main, under mStateMutex.
+  std::vector<std::pair<std::string, std::string>> UnresolvedNames() const;
   double ClipNow() const { return std::chrono::duration<double>(SteadyClock::now() - mClipEpoch).count(); }
   bool mRoutesDirty{false};                          // a route edit, a new grant or new settings: a bank is owed
   // A state load (UnserializeState, any thread) or a preset counts one; the next bank published carries resetState

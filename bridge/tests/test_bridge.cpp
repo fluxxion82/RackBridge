@@ -2604,3 +2604,48 @@ TEST_CASE("Task 15b: on Live's own device the setting is skipped, with a notice;
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("Task 16 (v9.12, T15-1): an input past the device: inputs on, status().inputSkipped says why, inputError empty") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0, 16, 12)});
+  StudioConfig c = saved;
+  c.studio.devices[0].uid = "";
+  c.studio.devices[0].name = "ES-8";
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 13};   // the fake ES-8 has 12 inputs: in 4 cannot be carried
+  c.studio.liveDevice = LiveDevice{"", "ES-8", 1};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  b.setConfig(c);
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  b.setInputsEnabled(true);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  BridgeStatus st = b.status();
+  REQUIRE(b.generation() != 0);
+  CHECK(st.inputsOn);
+  CHECK(st.inputError == "");
+  CHECK(st.inputSkipped == "ES-8 in 4: device input 13 does not exist");
+
+  c = b.config();
+  c.studio.modules[0].ins = {1, 2, 3, 4};   // every input fits: nothing left out
+  b.setConfig(c);
+  st = b.status();
+  CHECK(st.inputsOn);
+  CHECK(st.inputSkipped == "");
+
+  c = b.config();
+  c.studio.modules[0].ins = {1, 2, 3, 13};
+  b.setConfig(c);
+  CHECK(b.status().inputSkipped != "");
+  b.setInputsEnabled(false);   // inputs off: nothing is reported as left out
+  CHECK_FALSE(b.status().inputsOn);
+  CHECK(b.status().inputSkipped == "");
+
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

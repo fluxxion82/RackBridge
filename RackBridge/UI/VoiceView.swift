@@ -73,7 +73,7 @@ struct VoiceView: View {
               .foregroundStyle(.secondary)
               .fitsWidth()
           }
-          if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1]) {
+          if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1], ports: s.studio.ports) {
             Label(note, systemImage: "exclamationmark.triangle")
               .font(.caption)
               .foregroundStyle(.orange)

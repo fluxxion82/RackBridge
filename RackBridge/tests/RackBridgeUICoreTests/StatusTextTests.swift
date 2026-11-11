@@ -156,15 +156,86 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.blockLine(s), "Live block – · device buffer – · last block 256 · offset 256")
   }
 
+  /// M7 (Task 16): Live on another device is supported (a foreign engine); differing rates are information, said only
+  /// while foreign. On Live's own device nothing is guessed any more.
   func testSampleRateWarningRule() {
     var s = running()
     s.hostSampleRate = 48000
+    XCTAssertEqual(Notices.list(for: s), [], "not foreign: no guess about Live's device")
+    s.bridge.foreign = true
+    s.bridge.device = "ES-8"
+    s.bridge.liveRate = 48000
     let n = Notices.list(for: s)
     XCTAssertEqual(n.map(\.id), ["rate"])
-    XCTAssertEqual(n.first?.text,
-                   "Live runs at 48000 Hz, Clarett 8Pre at 44100 Hz, so Live is probably on another device. Sample-exact alignment needs Live on Clarett 8Pre.")
+    XCTAssertEqual(n.first?.text, "Live's device runs at 48 kHz, ES-8 at 44.1 kHz")
+    XCTAssertEqual(n.first?.level, .info)
+    s.bridge.liveRate = 0   // the tap not running yet: the host's rate stands for Live's device
+    XCTAssertEqual(Notices.list(for: s).first?.text, "Live's device runs at 48 kHz, ES-8 at 44.1 kHz")
+    s.bridge.liveRate = 44100
+    XCTAssertFalse(Notices.sampleRateMismatch(s), "the same rate")
+    s.bridge.liveRate = 48000
     s.bridge.state = .stopped
     XCTAssertFalse(Notices.sampleRateMismatch(s))
+  }
+
+  /// The Device page's timing lines while foreign (v8 review F9/F1, v9.1, v9.12): nothing on Live's own device.
+  func testTimingLines() {
+    var b = BridgeStatus()
+    var t = TimelineStatus(locks: 1, losses: 0, maxBlocksPerCycle: 2)
+    XCTAssertNil(StatusText.timing(b, t), "not foreign")
+    b.foreign = true
+    b.commonDelayMs = 1.3
+    XCTAssertEqual(StatusText.timing(b, t),
+                   StatusText.Timing(aligned: "Devices aligned 1.3 ms after Live's audio",
+                                     timeline: "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle"))
+    b.commonDelayMs = 16.833
+    XCTAssertEqual(StatusText.timing(b, t)?.aligned, "Devices aligned 16.8 ms after Live's audio", "one decimal")
+    t.held = true
+    t.reason = "dropout"
+    t.losses = 1
+    XCTAssertEqual(StatusText.timing(b, t)?.timeline,
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout")
+    t.reason = "no record"   // v9.1: the tap's first second after a start
+    XCTAssertEqual(StatusText.timing(b, t)?.timeline,
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: waiting for Live's timeline")
+    b.liveError = "the timing tap stopped"
+    XCTAssertEqual(StatusText.timing(b, t)?.timeline,
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: the timing tap stopped")
+    t.held = false
+    b.cuts = 1   // v9.12: the cut counters while either is above 0
+    XCTAssertEqual(StatusText.timing(b, t)?.timeline,
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · cut 1×, fenced 0×")
+    b.cuts = 0
+    b.cutFenced = 3
+    XCTAssertEqual(StatusText.timing(b, t)?.timeline,
+                   "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · cut 0×, fenced 3×")
+  }
+
+  /// The plug-in's foreign fixture (snapshot-foreign.json): held after a dropout, one cut and two fenced commands.
+  func testTimingLinesOnTheForeignFixture() throws {
+    let s = try Fixture.snapshot(Fixture.foreign)
+    XCTAssertEqual(StatusText.timing(s.bridge, s.timeline),
+                   StatusText.Timing(aligned: "Devices aligned 6.0 ms after Live's audio",
+                                     timeline: "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout · cut 1×, fenced 2×"))
+    XCTAssertNil(StatusText.timing(try Fixture.snapshot(Fixture.running).bridge, TimelineStatus()))
+  }
+
+  /// v9.12 (T15-1): an input the device cannot carry, said under the meters while the inputs are read.
+  func testInputsSkippedNote() {
+    var i = InputsStatus()
+    i.skipped = "ES-8 in 2: device input 100 does not exist"
+    XCTAssertNil(StatusText.inputsSkipped(i), "inputs off: inputError says why")
+    i.on = true
+    XCTAssertEqual(StatusText.inputsSkipped(i), "Left out: ES-8 in 2: device input 100 does not exist")
+    i.skipped = nil
+    XCTAssertNil(StatusText.inputsSkipped(i))
+    var s = Snapshot()
+    s.useMigratedStudio()
+    s.inputs.allowed = true
+    s.inputs.enabled = true
+    s.inputs.on = true
+    s.inputs.skipped = "ES-8 in 4: device input 16 does not exist"
+    XCTAssertEqual(InputsModel(s).lines, [PanelLine(text: "Left out: ES-8 in 4: device input 16 does not exist", tone: .warning)])
   }
 
   func testRenderOrderBeforeHostAsksForARestart() {

@@ -295,15 +295,15 @@ enum VoiceCalibration {
     guard s.instanceId != 0, s.instance.role == "voice" else { return [] }
     let v = s.instance.voice
     return (0..<max(0, min(v.voices, v.slots.count))).map { i in
-      let port = v.slots[i].pitchPort.map(PortTable.displayName) ?? "no pitch port"
+      let port = v.slots[i].pitchPort.map { PortTable.displayName($0, in: s.studio.ports) } ?? "no pitch port"
       return Entry(voice: i + 1, title: "Voice \(i + 1) (\(port))", button: button(s, voice: i + 1))
     }
   }
 
   /// The orange note when the voice's table was measured on another output than its pitch port; nil otherwise.
-  static func tableOutputNote(_ slot: VoiceSlot) -> String? {
+  static func tableOutputNote(_ slot: VoiceSlot, ports: [StudioPort]? = nil) -> String? {
     guard let measured = slot.tableOutput, let pitch = slot.pitchPort, measured != pitch else { return nil }
-    return "This table was measured on \(PortTable.displayName(measured)); on \(PortTable.displayName(pitch)) it is off by the difference between the two outputs (up to half a semitone)."
+    return "This table was measured on \(PortTable.displayName(measured, in: ports)); on \(PortTable.displayName(pitch, in: ports)) it is off by the difference between the two outputs (up to half a semitone)."
   }
 }
 
@@ -393,7 +393,7 @@ struct CalibrationPanelModel: Equatable {
     let v = c.voice ?? 0
     voice = v
     let pitch = v >= 1 ? s.instance.voice.slots[v - 1].pitchPort : nil
-    let port = pitch.map(PortTable.displayName) ?? "the pitch output"
+    let port = pitch.map { PortTable.displayName($0, in: s.studio.ports) } ?? "the pitch output"
     title = v >= 1 ? "Calibrate voice \(v) (\(port))" : "Calibrate"
     patchHint = "\(port) → oscillator 1 V/oct; oscillator out → ES-8 in 1, or any input"
     choices = c.inputs.flatMap { d in
@@ -536,7 +536,8 @@ struct LibraryTableModel: Equatable {
   let lines: [String]
   let curve: [CurvePoint]
 
-  init(_ t: LibraryTableStatus) {
+  /// `ports`: the snapshot's `studio.ports`, for the measured output's label (schema 7).
+  init(_ t: LibraryTableStatus, ports: [StudioPort]? = nil) {
     name = t.name
     imported = t.imported
     curve = t.points
@@ -547,7 +548,7 @@ struct LibraryTableModel: Equatable {
     var l = [CalibrationText.tracked(lo: t.trackedLo, hi: t.trackedHi)
                + String(format: ", worst residual %.1f cents, drift %.0f cents", t.worstCents, abs(t.driftCents))]
     var made = "measured"
-    if let p = t.outputPort { made += " on \(PortTable.displayName(p))" }
+    if let p = t.outputPort { made += " on \(PortTable.displayName(p, in: ports))" }
     if !t.date.isEmpty { made += ", \(t.date.replacingOccurrences(of: "T", with: " "))" }
     made += String(format: ", A4 %.0f Hz", t.a4)
     if t.absent > 0 { made += ", \(t.absent) note\(t.absent == 1 ? "" : "s") absent" }

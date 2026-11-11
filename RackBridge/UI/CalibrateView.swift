@@ -76,7 +76,7 @@ struct CalibrateView: View {
             }
           }
           if let table = s.calibration.library {
-            let detail = LibraryTableModel(table)
+            let detail = LibraryTableModel(table, ports: s.studio.ports)
             if !detail.imported, !detail.curve.isEmpty { CalibrationCurveView(points: detail.curve) }
             // By offset: two equal lines would repeat an id.
             ForEach(Array(detail.lines.enumerated()), id: \.offset) {
@@ -99,7 +99,7 @@ struct CalibrateView: View {
         }
 
         Section {
-          ForEach(1...PortRef.es8Outs, id: \.self) { out in
+          ForEach(1...8, id: \.self) { out in   // ES-8 outs 1-8 by number until Task 17b (Calibrate by port)
             OutputTrimRow(out: out, snapshot: s) {
               // After the focus or Return has settled; with no anchor SwiftUI scrolls only when the row is not visible,
               // so a page that did not move stays where it is.
@@ -131,7 +131,7 @@ struct CalibrateView: View {
       .onDisappear {
         // The current snapshot, not the one this body was built from. `setTestLevel` is refused while busy (an Apply
         // restart); nothing is lost then: the restart's new generation releases the level plug-in side.
-        if let t = state.snapshot?.test { state.setTestLevel(out: t.out, volts: nil) }
+        if let t = state.snapshot?.test, let out = t.out { state.setTestLevel(out: out, volts: nil) }
         // Leaving the page ends the calibration panel and any run (design §6); a no-op while it is closed.
         state.closeCalibration()
         // M4: and the input trim run, which nothing would show (a no-op while none is shown).
@@ -158,9 +158,11 @@ struct OutputTrimRow: View {
   @State private var fitFailed = false
 
   var body: some View {
-    let es5Data = snapshot.config.es5Enabled && out == PortRef.es5DataPort.index
-    let scale = snapshot.config.es8OutScale[out - 1]
-    let offset = snapshot.config.es8OutOffset[out - 1]
+    // Schema 7: by the port's name; the table's reservation says the port carries the ES-5's data.
+    let port = "es8.out\(out)"
+    let es5Data = PortTable.reserved(port, in: snapshot.studio.ports) == "ES-5 data"
+    let scale = snapshot.config.outputTrim(port).scale
+    let offset = snapshot.config.outputTrim(port).offset
     let mine = snapshot.test?.out == out
     let armed = mine ? snapshot.test?.volts : nil
     let pending = mine && snapshot.test?.pending == true   // requested, not yet at the rack (the plug-in retries)
@@ -220,7 +222,7 @@ struct OutputTrimRow: View {
             // never see a change: settle the fit here and switch Test off as an applied trim does.
             if f.scale == scale && f.offset == offset {
               fit = nil
-              if let t = snapshot.test { state.setTestLevel(out: t.out, volts: nil) }
+              if let t = snapshot.test, let out = t.out { state.setTestLevel(out: out, volts: nil) }
             } else {
               state.applyOutputTrim(out: out, scale: f.scale, offset: f.offset)
             }
@@ -255,7 +257,7 @@ struct OutputTrimRow: View {
           .fitsWidth()
       }
       if mine, let e = snapshot.portErrors[Signal.test] {
-        Label(PortTable.errorLine(port: PortRef(kind: .es8Out, index: out).id, reason: e), systemImage: "exclamationmark.circle")
+        Label(PortTable.errorLine(port: port, reason: e, in: snapshot.studio.ports), systemImage: "exclamationmark.circle")
           .font(.caption)
           .foregroundStyle(.red)
           .fitsWidth()

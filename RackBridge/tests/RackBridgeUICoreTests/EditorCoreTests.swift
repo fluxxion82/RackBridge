@@ -122,12 +122,12 @@ final class EditorCoreTests: XCTestCase {
 
   func testAnUnreadableSnapshotDisablesTheEditorAndIsLoggedOnce() {
     var c = ready(label: "Kept")
-    let first = c.receive(Data(#"{"schema":7}"#.utf8))
-    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 7; this editor reads schema 6")])
-    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 7; this editor reads schema 6")
+    let first = c.receive(Data(#"{"schema":8}"#.utf8))
+    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 8; this editor reads schema 7")])
+    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 8; this editor reads schema 7")
     XCTAssertFalse(c.editable)
     XCTAssertEqual(c.snapshot?.instance.label, "Kept", "the last good snapshot stays (shown disabled)")
-    XCTAssertEqual(c.receive(Data(#"{"schema":7}"#.utf8)), [], "the same error is not logged every 250 ms")
+    XCTAssertEqual(c.receive(Data(#"{"schema":8}"#.utf8)), [], "the same error is not logged every 250 ms")
     XCTAssertEqual(c.receive(Data("nope".utf8)).count, 1, "a different one is")
     XCTAssertEqual(c.receive(payload()), [])
     XCTAssertNil(c.decodeError)
@@ -264,14 +264,14 @@ final class EditorCoreTests: XCTestCase {
   func testTestLevelRules() {
     var c = ready()
     XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [.send(.testLevel(out: 2, volts: 5))])
-    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5)))
+    _ = c.receive(payload(test: TestLevel(port: "es8.out2", volts: 5)))
     XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "already armed")
     XCTAssertEqual(c.setTestLevel(out: 2, volts: -5, now: t0), [.send(.testLevel(out: 2, volts: -5))])
     XCTAssertEqual(c.setTestLevel(out: 3, volts: 5, now: t0), [.send(.testLevel(out: 3, volts: 5))], "another output re-arms")
     XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))])
     _ = c.receive(payload())
     XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [], "already off")
-    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5, pending: true)))
+    _ = c.receive(payload(test: TestLevel(port: "es8.out2", volts: 5, pending: true)))
     XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))], "a pending level is armed: leaving the page releases it")
     XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "the plug-in retries a pending level itself")
   }
@@ -290,7 +290,7 @@ final class EditorCoreTests: XCTestCase {
     XCTAssertEqual(c.setTestLevel(out: 3, volts: -20, now: t0), [.send(.testLevel(out: 3, volts: -10))])
     XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "the plug-in refuses a non-finite level")
     XCTAssertEqual(c.setTestLevel(out: 3, volts: .infinity, now: t0), [])
-    _ = c.receive(payload(test: TestLevel(out: 3, volts: 10)))
+    _ = c.receive(payload(test: TestLevel(port: "es8.out3", volts: 10)))
     XCTAssertEqual(c.setTestLevel(out: 3, volts: 20, now: t0), [], "20 V is the 10 V already armed")
     XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "and NaN neither re-arms nor disarms")
   }

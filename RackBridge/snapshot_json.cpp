@@ -14,14 +14,51 @@ json optionalString(const std::optional<std::string>& s) { return s ? json(*s) :
 
 json nullIfEmpty(const std::string& s) { return s.empty() ? json(nullptr) : json(s); }
 
-// M6: numbers or null, index for index; a non-finite number is null too (JSON has no NaN).
-template <size_t N>
-json optionalNumbers(const std::array<std::optional<double>, N>& a)
+// A number or null; a non-finite number is null too (JSON has no NaN).
+json optionalNumber(const std::optional<double>& v) { return v && std::isfinite(*v) ? json(*v) : json(nullptr); }
+
+// Schema 7: an embedded JSON text (studioJson's) as an object; an unparsable text as null.
+json embedded(const std::string& text)
 {
-  json out = json::array();
-  for (const std::optional<double>& v : a)
-    out.push_back(v && std::isfinite(*v) ? json(*v) : json(nullptr));
-  return out;
+  json j = json::parse(text, nullptr, false);
+  return j.is_discarded() ? json(nullptr) : j;
+}
+
+json ownerJson(const std::optional<SnapshotData::Owner>& o)
+{
+  return o ? json{{"instanceId", o->instanceId}, {"label", o->label}, {"role", o->role}, {"signal", o->signal}} : json(nullptr);
+}
+
+json studioJsonOf(const SnapshotData::Studio& st)
+{
+  json j;
+  j["json"] = embedded(st.json);
+  json devices = json::array();
+  for (const SnapshotData::StudioDevice& d : st.devices)
+    devices.push_back({{"id", d.id}, {"uid", d.uid}, {"name", d.name}, {"status", d.status}, {"error", d.error}});
+  j["devices"] = std::move(devices);
+  json ports = json::array();
+  for (const SnapshotData::Port& p : st.ports)
+    ports.push_back({{"name", p.name},
+                     {"label", p.label},
+                     {"kind", p.kind},
+                     {"module", p.module},
+                     {"device", p.device},
+                     {"channel", p.channel},
+                     {"voltsFs", optionalNumber(p.voltsFs)},
+                     {"verified", p.verified},
+                     {"available", p.available},
+                     {"reserved", optionalString(p.reserved)},
+                     {"owner", ownerJson(p.owner)}});
+  j["ports"] = std::move(ports);
+  json unresolved = json::object();
+  for (const auto& [name, reason] : st.unresolved)
+    unresolved[name] = reason;
+  j["unresolved"] = std::move(unresolved);
+  j["recovery"] = st.recovery ? embedded(*st.recovery) : json(nullptr);
+  j["refused"] = nullIfEmpty(st.refused);
+  j["check"] = st.check ? json{{"serial", st.check->first}, {"error", st.check->second}} : json(nullptr);
+  return j;
 }
 
 // [[volts, cents], ...]
@@ -67,6 +104,7 @@ json modulatorsJson(const SnapshotData::Modulators& m)
                    {"sustain", e.sustain},
                    {"curve", e.curve},
                    {"input", e.input},
+                   {"inputPort", nullIfEmpty(e.inputPort)},
                    {"thresholdV", e.thresholdV},
                    {"division", e.division},
                    {"divisionKind", e.divisionKind},
@@ -81,30 +119,34 @@ json inputsJson(const SnapshotData::Inputs& in)
   j["enabled"] = in.enabled;
   j["on"] = in.on;
   j["error"] = nullIfEmpty(in.error);
+  j["skipped"] = nullIfEmpty(in.skipped);
   j["notice"] = nullIfEmpty(in.notice);
   j["asking"] = in.asking;
   j["lost"] = in.lost;
   j["nonFinite"] = in.nonFinite;
-  j["channels"] = in.channels;
-  json meters = json::array();
-  for (const auto& m : in.meters)
-    meters.push_back({{"peak", m.peak},           {"volts", m.volts},     {"clip", m.clip},
-                      {"delivered", m.delivered}, {"trimmed", m.trimmed}, {"readers", m.readers}});
-  j["meters"] = std::move(meters);
-  json trims = json::array();
-  for (const auto& t : in.trims)
-    trims.push_back(t ? json{{"gain", t->gain}, {"offset", t->offset}, {"reference", t->reference}, {"date", t->date},
-                             {"checkMv", t->checkMv}}
-                      : json(nullptr));
-  j["trims"] = std::move(trims);
+  json ports = json::array();
+  for (const auto& p : in.ports)
+  {
+    const auto& m = p.meter;
+    const auto& t = p.trim;
+    ports.push_back({{"name", p.name},
+                     {"label", p.label},
+                     {"channel", p.channel},
+                     {"meter", {{"peak", m.peak},           {"volts", m.volts},     {"clip", m.clip},
+                                {"delivered", m.delivered}, {"trimmed", m.trimmed}, {"readers", m.readers}}},
+                     {"trim", t ? json{{"gain", t->gain}, {"offset", t->offset}, {"reference", t->reference}, {"date", t->date},
+                                       {"checkMv", t->checkMv}}
+                                : json(nullptr)}});
+  }
+  j["ports"] = std::move(ports);
   return j;
 }
 
 json trimJson(const SnapshotData::TrimRun& t)
 {
   json j;
-  j["input"] = t.input ? json(*t.input) : json(nullptr);
-  j["reference"] = t.reference ? json(*t.reference) : json(nullptr);
+  j["inputPort"] = optionalString(t.inputPort);
+  j["referencePort"] = optionalString(t.referencePort);
   j["phase"] = t.phase;
   j["step"] = t.step;
   j["of"] = t.of;
@@ -178,10 +220,58 @@ json calibrationJson(const SnapshotData::Calibration& c)
 
 }  // namespace
 
+std::vector<SnapshotData::Port> studioPorts(const Studio& studio, const StudioTable& table)
+{
+  const auto moduleOf = [&studio](int m) -> const StudioModule* {
+    return m >= 0 && size_t(m) < studio.modules.size() ? &studio.modules[size_t(m)] : nullptr;
+  };
+  std::vector<SnapshotData::Port> ports;
+  for (const TableOutput& t : table.outputs())
+  {
+    SnapshotData::Port p;
+    p.name = t.name;
+    p.label = t.label;
+    p.kind = t.kind == JackKind::Gate ? "gate" : t.kind == JackKind::Cv12 ? "cv12" : "level";
+    const StudioModule* m = moduleOf(t.module);
+    p.module = m ? m->id : std::string();
+    p.device = t.device;
+    p.channel = t.channel;
+    if (t.kind == JackKind::Level)
+      p.voltsFs = t.voltsFs;
+    p.verified = m && moduleTypeInfo(m->type).verified;
+    p.available = t.available;
+    if (!t.reserved.empty())
+      p.reserved = t.reserved;
+    else if (!t.available)
+      p.reserved = kNotMappedReason;
+    ports.push_back(std::move(p));
+  }
+  for (const TableInput& t : table.inputs())
+  {
+    SnapshotData::Port p;
+    p.name = t.name;
+    p.label = t.label;
+    p.kind = "input";
+    const StudioModule* m = moduleOf(t.module);
+    p.module = m ? m->id : std::string();
+    p.device = t.device;
+    p.channel = t.channel;
+    p.voltsFs = t.voltsFs;
+    p.verified = m && moduleTypeInfo(m->type).verified;
+    p.available = t.available;
+    if (!t.dc)
+      p.reserved = kAcCoupledReason;
+    else if (!t.available)
+      p.reserved = kNotMappedReason;
+    ports.push_back(std::move(p));
+  }
+  return ports;
+}
+
 std::string snapshotJson(const SnapshotData& s)
 {
   json j;
-  j["schema"] = 6;
+  j["schema"] = 7;
   j["instanceId"] = s.instanceId;
   j["hostSampleRate"] = s.hostSampleRate;
   j["hostBlockSize"] = s.hostBlockSize;
@@ -206,7 +296,8 @@ std::string snapshotJson(const SnapshotData& s)
   json slots = json::array();
   for (const auto& v : s.instance.voice.slots)
     slots.push_back({{"pitchPort", optionalString(v.pitchPort)}, {"gatePort", optionalString(v.gatePort)}, {"table", v.table},
-                     {"tableOutput", optionalString(v.tableOutput)}, {"auxPort", optionalString(v.auxPort)}});
+                     {"tableOutput", optionalString(v.tableOutput)}, {"tableVoltsFs", v.tableVoltsFs},
+                     {"auxPort", optionalString(v.auxPort)}});
   voice["slots"] = std::move(slots);
   voice["velocityPort"] = optionalString(s.instance.voice.velocityPort);
   voice["velocityRange"] = s.instance.voice.velocityRange;
@@ -219,7 +310,10 @@ std::string snapshotJson(const SnapshotData& s)
   for (const auto& c : s.instance.cv)
     cvSlots.push_back({{"port", optionalString(c.port)}, {"range", c.range}, {"slewMs", c.slewMs}});
   inst["cv"] = {{"slots", std::move(cvSlots)}, {"routes", routesJson(s.instance.cvRoutes)}, {"mod", modulatorsJson(s.instance.cvMod)}};
-  inst["mixer"] = {{"outputs", s.instance.mixer.outputs},
+  json outputPorts = json::array();
+  for (const std::string& port : s.instance.mixer.outputPorts)
+    outputPorts.push_back(nullIfEmpty(port));
+  inst["mixer"] = {{"outputPorts", std::move(outputPorts)},
                    {"routes", routesJson(s.instance.mixer.routes)},
                    {"mod", modulatorsJson(s.instance.mixer.mod)}};
   j["instance"] = std::move(inst);
@@ -262,6 +356,12 @@ std::string snapshotJson(const SnapshotData& s)
   bj["liveBlocksHeld"] = b.liveBlocksHeld;
   bj["cuts"] = b.cuts;
   bj["cutFenced"] = b.cutFenced;
+  bj["liveDevice"] = b.liveDevice;   // schema 7
+  bj["liveError"] = b.liveError;
+  bj["liveRate"] = b.liveRate;
+  bj["liveBufferFrames"] = b.liveBufferFrames;
+  bj["residuals"] = b.residuals;
+  bj["deviceNotices"] = b.deviceNotices;
   if (b.lastEviction)
     bj["lastEviction"] = {{"port", b.lastEviction->port},
                           {"instanceId", b.lastEviction->instanceId},
@@ -295,14 +395,25 @@ std::string snapshotJson(const SnapshotData& s)
                                {"liveLargeOutliers", t.filter.liveLargeOutliers},
                                {"tapEarlyStarts", t.filter.tapEarlyStarts}}}};
 
-  j["config"] = {{"deviceName", s.config.deviceName}, {"es5Enabled", s.config.es5Enabled}, {"trimMs", s.config.trimMs},
-                 {"es8OutScale", s.config.es8OutScale}, {"es8OutOffset", s.config.es8OutOffset}};
+  json outputTrims = json::object();
+  for (const auto& [port, trim] : s.config.outputTrims)
+    outputTrims[port] = {{"scale", trim.first}, {"offset", trim.second}};
+  json deviceTrimMs = json::object();
+  for (const auto& [device, ms] : s.config.deviceTrimMs)
+    deviceTrimMs[device] = ms;
+  j["config"] = {{"trimMs", s.config.trimMs}, {"outputTrims", std::move(outputTrims)}, {"deviceTrimMs", std::move(deviceTrimMs)}};
+  j["studio"] = studioJsonOf(s.studio);
+  j["instanceDevice"] = s.instanceDevice;
+  j["liveDevice"] = {{"uid", s.liveDevice.uid}, {"name", s.liveDevice.name}, {"channel", s.liveDevice.channel}};
   j["producer"] = {{"overflow", s.producer.overflow}, {"activeVoices", s.producer.activeVoices},
                    {"settingsPushFailures", s.producer.settingsPushFailures}};
-  j["test"] = s.test ? json{{"out", s.test->out}, {"volts", s.test->volts}, {"pending", s.test->pending}} : json(nullptr);
+  j["test"] = s.test ? json{{"port", s.test->port}, {"volts", s.test->volts}, {"pending", s.test->pending}} : json(nullptr);
   j["calibrations"] = s.calibrations;
   j["calibration"] = calibrationJson(s.calibration);
   j["inputs"] = inputsJson(s.inputs);
+  json outputVolts = json::object();
+  for (const auto& [port, volts] : s.mod.outputVolts)
+    outputVolts[port] = optionalNumber(volts);
   j["mod"] = {{"routeClips", s.mod.routeClips},
               {"outputClips", s.mod.outputClips},
               {"dropped", s.mod.dropped},
@@ -311,26 +422,12 @@ std::string snapshotJson(const SnapshotData& s)
               {"stages", s.mod.stages ? json(*s.mod.stages) : json(nullptr)},
               {"rates", s.mod.rates ? json(*s.mod.rates) : json(nullptr)},
               {"seq", s.mod.seq ? json(*s.mod.seq) : json(nullptr)},
-              {"outputVolts", optionalNumbers(s.mod.outputVolts)}};
+              {"outputVolts", std::move(outputVolts)}};
   j["trim"] = trimJson(s.trim);
 
-  json ports = json::array();
-  for (const SnapshotData::Port& p : s.ports)
-  {
-    json e;
-    e["id"] = p.id;
-    if (p.owner)
-      e["owner"] = {{"instanceId", p.owner->instanceId}, {"label", p.owner->label}, {"role", p.owner->role}, {"signal", p.owner->signal}};
-    else
-      e["owner"] = nullptr;
-    e["reserved"] = optionalString(p.reserved);
-    ports.push_back(std::move(e));
-  }
-  j["ports"] = std::move(ports);
-
   json devices = json::array();
-  for (const auto& d : s.devices)
-    devices.push_back(d);
+  for (const SnapshotData::Detected& d : s.devices)
+    devices.push_back({{"uid", d.uid}, {"name", d.name}, {"outputs", d.outputs}, {"inputs", d.inputs}, {"rate", d.rate}});
   j["devices"] = std::move(devices);
   return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }

@@ -1267,15 +1267,17 @@ struct ClipHold
 {
   static constexpr double kHoldSeconds = 1.0;
   uint32_t generation{0};
-  std::array<uint32_t, kEs8Inputs> inputCounts{};
-  std::array<uint32_t, kEs8Outs> outputCounts{};
-  std::array<double, kEs8Inputs> inputUntil{};
-  std::array<double, kEs8Outs> outputUntil{};
+  // M7 (schema 7): per device-local input and per output ordinal (InputsSnapshot's own indices), so the snapshot names
+  // every input and level output of the instance's device.
+  std::array<uint32_t, kMaxDeviceInputs> inputCounts{};
+  std::array<uint32_t, kMaxPorts> outputCounts{};
+  std::array<double, kMaxDeviceInputs> inputUntil{};
+  std::array<double, kMaxPorts> outputUntil{};
   std::map<uint16_t, double> routeUntil;
 
   // One read of the counts (generation 0: nothing published, nothing changes). A new generation takes its counts as
   // the baseline (they restarted).
-  void update(uint32_t gen, const std::array<uint32_t, kEs8Inputs>& in, const std::array<uint32_t, kEs8Outs>& outs,
+  void update(uint32_t gen, const std::array<uint32_t, kMaxDeviceInputs>& in, const std::array<uint32_t, kMaxPorts>& outs,
               const std::vector<uint16_t>& routeIds, double now)
   {
     for (auto it = routeUntil.begin(); it != routeUntil.end();)   // an expired light is dropped (ids are not reused soon)

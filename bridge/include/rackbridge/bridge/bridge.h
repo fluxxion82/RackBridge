@@ -90,6 +90,9 @@ struct BridgeStatus {
   bool inputsEnabled{false};
   bool inputsOn{false};
   std::string inputError;
+  // M7 Task 16 (v9.12, T15-1): while inputs are on, the first input the client's plan left out and why ("ES-8 in 2: device
+  // input 100 does not exist"); "" otherwise (inputError keeps the reason while they are off).
+  std::string inputSkipped;
   uint32_t inputLost{0};     // cycles that delivered fewer inputs than mapped, since the last device start
   uint32_t nonFinite{0};     // input samples replaced by 0, since the last device start
   std::string deviceUid;     // the running device's UID ("" while stopped): the key of its input trims
@@ -562,6 +565,7 @@ private:
   bool fakeMode_{false};                    // under mutex_: between fakeStart() and fakeStop(), startLocked() starts the fake
   bool fakeRefuseInputs_{false};            // under mutex_
   bool fakeInputsOn_{false};                // written under both mutexes like fakeRunning_
+  std::string fakeInputSkipped_;            // Task 16: the fake device's plan's first left-out input (status().inputSkipped)
   uint32_t fakeGeneration_{0x40000000};
   uint32_t fakeFrames_{0};
   uint32_t fakeMaxFrames_{0};

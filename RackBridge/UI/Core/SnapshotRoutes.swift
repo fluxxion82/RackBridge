@@ -34,20 +34,27 @@ struct RouteSettings: Codable, Equatable, Identifiable {
   }
 }
 
-/// The Mixer role (`instance.mixer`): the ES-8 outputs it claims and its routes, four per output at most.
+/// The Mixer role (`instance.mixer`): its eight output slots, the port each claims, and its routes, four per slot at most.
 struct MixerSettings: Codable, Equatable {
-  /// ES-8 outs 1...8, ascending.
-  var outputs: [Int] = []
+  /// Schema 7: slot k's output port by name (index k - 1), nil for an empty slot. Always 8.
+  var outputPorts: [String?] = Array(repeating: nil, count: 8)
   var routes: [RouteSettings] = []
   /// Schema 5: the Mixer role's LFOs and envelopes.
   var mod = ModulatorSettings()
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case outputs, routes, mod
+    case outputPorts, routes, mod
+  }
+
+  /// The slots 1...8 that name a port, ascending (a v0.1 state's slot n holds es8.out<n>: the editor's out number until
+  /// Task 17b's slot pickers).
+  var outputs: [Int] {
+    get { outputPorts.indices.filter { outputPorts[$0] != nil }.map { $0 + 1 } }
+    set { outputPorts = (1...8).map { newValue.contains($0) ? "es8.out\($0)" : nil } }   // v0.1: slot n holds es8.out<n>
   }
 }
 
-/// The ES-8 inputs (`inputs`): the Device page's switch, the latch, the meters, the stored trims.
+/// The device's inputs (`inputs`): the Device page's switch, the latch, the meters, the stored trims.
 struct InputsStatus: Codable, Equatable {
   /// The Device page's switch (`StudioConfig::inputsAllowed`).
   var allowed: Bool = true
@@ -57,21 +64,40 @@ struct InputsStatus: Codable, Equatable {
   var on: Bool = false
   /// Why the latch is on and the device reads none (`BridgeStatus::inputError`).
   var error: String? = nil
+  /// Schema 7 (T15-1): while the inputs are read, the first one the device could not carry and why
+  /// (`BridgeStatus::inputSkipped`, "ES-8 in 2: device input 100 does not exist").
+  var skipped: String? = nil
   /// This instance's notice: "Inputs need microphone access" while its permission was refused (Retry asks again).
   var notice: String? = nil
   /// This instance's microphone prompt is up.
   var asking: Bool = false
   var lost: Int = 0
   var nonFinite: Int = 0
-  /// The device inputs carrying ES-8 in 1...4 (1-based; 0 = not mapped). Always 4.
-  var channels: [Int] = [13, 14, 15, 16]
-  /// Always 4.
-  var meters: [InputMeterStatus] = Array(repeating: InputMeterStatus(), count: 4)
-  /// The stored trim per input for the running device; nil = not trimmed. Always 4.
-  var trims: [InputTrimStatus?] = Array(repeating: nil, count: 4)
+  /// Schema 7: the instance's device's input ports in table order (device-local index).
+  var ports: [InputPortStatus] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case allowed, enabled, on, error, notice, asking, lost, nonFinite, channels, meters, trims
+    case allowed, enabled, on, error, skipped, notice, asking, lost, nonFinite, ports
+  }
+
+  /// The port at device-local index `i` (0-based), or nil.
+  func port(_ i: Int) -> InputPortStatus? { ports.indices.contains(i) ? ports[i] : nil }
+}
+
+/// Schema 7: one input port of the instance's device (`inputs.ports`).
+struct InputPortStatus: Codable, Equatable {
+  /// "es8.in1".
+  var name: String = ""
+  /// "ES-8 in 1".
+  var label: String = ""
+  /// The 1-based device input carrying it; 0 = not mapped.
+  var channel: Int = 0
+  var meter = InputMeterStatus()
+  /// The stored trim applied for the running device; nil = not trimmed.
+  var trim: InputTrimStatus? = nil
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case name, label, channel, meter, trim
   }
 }
 
@@ -110,8 +136,8 @@ struct InputTrimStatus: Codable, Equatable {
 struct ModStatus: Codable, Equatable {
   /// The ids of its routes that clamped an output within the last second.
   var routeClips: [Int] = []
-  /// ES-8 outs 1...8 whose routed value clamped within the last second. Always 8.
-  var outputClips: [Bool] = Array(repeating: false, count: 8)
+  /// Schema 7: the outputs (by name) whose routed value clamped within the last second.
+  var outputClips: Set<String> = []
   /// Routes the last published bank left out (a Mixer output whose claim failed, a count exceeded).
   var dropped: Int = 0
   /// Schema 5: LFO 1, LFO 2, Env 1, Env 2 in volts at the io thread's last cycle (a Gate envelope: its highest voice);
@@ -129,9 +155,9 @@ struct ModStatus: Codable, Equatable {
   /// Schema 6: the publication the positions were read from; the same number again is the same io frame (a stalled io
   /// thread). Nil with `values`.
   var seq: Int? = nil
-  /// Schema 6: each ES-8 output's volts at the io thread's last cycle (the trim undone); nil for an output not mapped,
-  /// the ES-5 word, or no cycle yet. Always 8.
-  var outputVolts: [Double?] = Array(repeating: nil, count: 8)
+  /// Schema 7: each level or Cv12 output of the instance's device by name, its volts at the io thread's last cycle (the
+  /// trim undone); absent for an output not written as a level, or no cycle yet.
+  var outputVolts: [String: Double] = [:]
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case routeClips, outputClips, dropped, values, phases, stages, rates, seq, outputVolts
@@ -153,8 +179,10 @@ enum TrimPhase: String, Codable, Equatable {
 
 /// This instance's input trim run (`trim`).
 struct TrimRunStatus: Codable, Equatable {
-  var input: Int? = nil
-  var reference: Int? = nil
+  /// Schema 7: the input's port name ("es8.in1"); nil while idle.
+  var inputPort: String? = nil
+  /// Schema 7: the reference output's port name ("es8.out2"); nil while idle.
+  var referencePort: String? = nil
   var phase: TrimPhase = .idle
   var step: Int = 0
   var of: Int = 7
@@ -168,8 +196,12 @@ struct TrimRunStatus: Codable, Equatable {
   var result: TrimResultStatus? = nil
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case input, reference, phase, step, of, volts, error, errorDetail, atVolts, residualMv, result
+    case inputPort, referencePort, phase, step, of, volts, error, errorDetail, atVolts, residualMv, result
   }
+
+  /// The input and reference numbers the trim commands still send (es8.in<n>, es8.out<n>; Task 17a sends names).
+  var input: Int? { inputPort.flatMap(PortTable.es8InNumber) }
+  var reference: Int? { referencePort.flatMap(PortTable.es8OutNumber) }
 }
 
 struct TrimResultStatus: Codable, Equatable {
@@ -206,7 +238,8 @@ extension MixerSettings {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
-    outputs = c.lenient(.outputs, LenientArray<Int>.empty).values.filter { (1...8).contains($0) }
+    let ports = c.lenient(.outputPorts, LenientSlots<String>()).values   // by slot; null or "" is an empty slot
+    outputPorts = (0..<8).map { $0 < ports.count ? ports[$0].flatMap { $0.isEmpty ? nil : $0 } : nil }
     routes = c.lenient(.routes, LenientArray<RouteSettings>.empty).values
     mod = c.lenient(.mod, ModulatorSettings())
   }
@@ -220,13 +253,24 @@ extension InputsStatus {
     enabled = c.lenientBool(.enabled, enabled)
     on = c.lenientBool(.on, on)
     error = c.lenientOptionalString(.error)
+    skipped = c.lenientOptionalString(.skipped)
     notice = c.lenientOptionalString(.notice)
     asking = c.lenientBool(.asking, asking)
     lost = c.lenientInt(.lost)
     nonFinite = c.lenientInt(.nonFinite)
-    channels = c.lenient(.channels, LenientDoubles()).fittedInts(channels)
-    meters = c.lenient(.meters, LenientSlots<InputMeterStatus>()).slotted(meters)
-    trims = c.lenient(.trims, LenientSlots<InputTrimStatus>()).slottedOptional(trims)
+    ports = c.lenient(.ports, LenientArray<InputPortStatus>.empty).values
+  }
+}
+
+extension InputPortStatus {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    name = c.lenientString(.name)
+    label = c.lenientString(.label, name)
+    channel = max(c.lenientInt(.channel), 0)
+    meter = c.lenient(.meter, InputMeterStatus())
+    trim = (try? c.decodeIfPresent(InputTrimStatus.self, forKey: .trim)) ?? nil
   }
 }
 
@@ -260,7 +304,7 @@ extension ModStatus {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
     routeClips = c.lenient(.routeClips, LenientArray<Int>.empty).values
-    outputClips = c.lenient(.outputClips, LenientSlots<Bool>()).slotted(outputClips)
+    outputClips = Set(c.lenient(.outputClips, LenientArray<String>.empty).values)
     dropped = c.lenientInt(.dropped)
     // Four numbers or nothing: a short array, or one with a non-number, shows no values rather than wrong ones.
     let v = c.lenient(.values, LenientDoubles())
@@ -273,8 +317,8 @@ extension ModStatus {
     let r = c.lenient(.rates, LenientDoubles())   // two numbers or nothing
     rates = r.values.count >= 2 && r.values.prefix(2).allSatisfy({ $0 != nil }) ? r.values.prefix(2).map { $0 ?? 0 } : nil
     seq = try? c.decodeIfPresent(Int.self, forKey: .seq)
-    let ov = c.lenient(.outputVolts, LenientDoubles()).values   // by index; a non-number (null) is no volts
-    outputVolts = (0..<8).map { $0 < ov.count ? ov[$0] : nil }
+    // Schema 7: by name; a non-number (null) is no volts.
+    outputVolts = c.lenient(.outputVolts, LenientMap<Double>()).values.filter { $0.value.isFinite }
   }
 }
 
@@ -282,8 +326,8 @@ extension TrimRunStatus {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
-    input = c.strictInt(.input).flatMap { (1...4).contains($0) ? $0 : nil }
-    reference = c.strictInt(.reference).flatMap { (1...8).contains($0) ? $0 : nil }
+    inputPort = c.lenientOptionalString(.inputPort)
+    referencePort = c.lenientOptionalString(.referencePort)
     phase = c.lenient(.phase, TrimPhase.idle)
     step = c.lenientInt(.step)
     of = c.lenientInt(.of, of)

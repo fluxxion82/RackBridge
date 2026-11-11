@@ -1841,5 +1841,65 @@ class CodexRound8(unittest.TestCase):
         self.assertEqual(saved["config"]["deviceTrimMs"], -0.3)
         self.assertEqual(saved["config"]["trimMs"], 0.0)
 
+
+FIXTURES_7 = os.path.join(HERE, "..", "..", "RackBridge", "tests", "RackBridgeUICoreTests", "Fixtures")
+TIMING_KEYS = tuple("bridge." + k for k in ("foreign", "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts", "cutFenced")) + tuple(
+    "timeline." + k for k in ("held", "reason", "locks", "losses", "maxBlocksPerCycle", "lastLoss")) + tuple(
+    "timeline.lossesBy." + r for r in hm.LOSS_REASONS) + ("timeline.tap.before", "timeline.tap.after") + tuple(
+    "timeline." + k for k in ("liveBreaks", "liveGeneration", "liveGaps")) + tuple("timeline.filter." + k for k in hm.FILTER_KEYS)
+
+
+class Schema7(unittest.TestCase):
+    """M7 Task 16 (v9.13): snapshot schema 7 keeps every path Task 15a's evaluator and readers require."""
+
+    def fixture(self, name):
+        with open(os.path.join(FIXTURES_7, name)) as f:
+            return json.load(f)
+
+    def test_the_29_timing_keys(self):
+        self.assertEqual(len(TIMING_KEYS), 29)
+        snap = self.fixture("snapshot-foreign.json")
+        self.assertEqual(snap["schema"], 7)
+        for key in TIMING_KEYS:
+            self.assertIsNotNone(hm._path(snap, key), key)
+        # The foreign fixture's timeline is not the defaults: held after one corroborated dropout.
+        self.assertIs(hm._path(snap, "timeline.held"), True)
+        self.assertEqual(hm._path(snap, "timeline.reason"), "dropout")
+        self.assertEqual(hm._path(snap, "timeline.lastLoss"), "dropout")
+        for key in ("locks", "losses", "maxBlocksPerCycle", "lossesBy.dropout", "tap.before", "tap.after", "liveBreaks",
+                    "liveGeneration", "liveGaps") + tuple("filter." + k for k in hm.FILTER_KEYS):
+            self.assertGreater(hm._path(snap, "timeline." + key), 0, key)
+        # The eight schema-6 era fixtures carry them too (at their defaults).
+        for name in sorted(os.listdir(FIXTURES_7)):
+            other = self.fixture(name)
+            self.assertEqual(other["schema"], 7, name)
+            for key in TIMING_KEYS + ("instanceId", "instance.label", "bridge.generation", "bridge.late", "bridge.dropped",
+                                      "bridge.pushFailures"):
+                self.assertIsNotNone(hm._path(other, key), "%s: %s" % (name, key))
+
+    def test_a_schema_7_snapshot_line_passes_the_field_checks_as_the_schema_6_sample_does(self):
+        snap = self.fixture("snapshot-foreign.json")
+        label = snap["instance"]["label"]
+        lines = ["%s dispose main=1 editorOpen=0" % stamp(EPOCH),
+                 "%s %s" % (stamp(EPOCH + S), json.dumps(snap, separators=(",", ":"))),
+                 "%s %s" % (stamp(EPOCH + 2 * S), json.dumps(dict(snap, instance=dict(snap["instance"], label="other"))))]
+        got = hm.snapshots_from_log(lines, label)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["instanceId"], snap["instanceId"])
+        c7, why7 = hm._compact(got[0], EPOCH)
+        self.assertIsNone(why7)
+        raw = load_raw()
+        c6, why6 = hm._compact(raw["snapshots"][0], raw["startNs"])
+        self.assertIsNone(why6)
+        self.assertEqual(sorted(c7), sorted(c6), "the same fields, typed the same way")
+        for key in hm.SNAPSHOT_REQUIRED:
+            self.assertEqual(c7[key], hm._path(snap, key), key)
+        # A required field removed from the schema-7 line is caught as on schema 6.
+        for key in hm.SNAPSHOT_REQUIRED:
+            broken = copy.deepcopy(got[0])
+            node, leaf = node_of(broken, key)
+            del node[leaf]
+            self.assertIsNotNone(hm._compact(broken, EPOCH)[1], key)
+
 if __name__ == "__main__":
     unittest.main()

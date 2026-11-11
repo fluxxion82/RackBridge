@@ -16,7 +16,7 @@ final class RouteModelsTests: XCTestCase {
     s.instance.voice.voices = voices
     s.instance.voice.slots[0].pitchPort = "es8.out1"
     s.bridge.state = .running
-    s.config.deviceName = "Clarett"
+    s.useMigratedStudio()   // schema 7: the Clarett's inputs 13-16 carry ES-8 in 1-4
     return s
   }
 
@@ -40,8 +40,14 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteUnit.percent.text(25), "+25.0 %")
     XCTAssertEqual(RouteUnit.semitones.text(-0.001), "0 st")
     XCTAssertEqual(RouteUnit.amountText(-0.5), "×\u{2212}0.50")
-    XCTAssertEqual(RouteText.source(1, channels: [13, 14, 15, 16], deviceName: "Clarett"), "ES-8 in 1 (Clarett 13)")
-    XCTAssertEqual(RouteText.source(4, channels: [13, 14, 15, 0], deviceName: "Clarett"), "ES-8 in 4 (not mapped)")
+    var studio = voice()
+    XCTAssertEqual(RouteText.source(1, studio), "ES-8 in 1 (Clarett 13)")
+    studio.useMigratedStudio(channels: [13, 14, 15, 0])
+    XCTAssertEqual(RouteText.source(4, studio), "ES-8 in 4 (not mapped)")
+    studio.inputs.ports[0].label = "ES-9 in 11"   // schema 7: the port's label and the instance device's name
+    studio.studio.devices[0].name = "ES-9"
+    XCTAssertEqual(RouteText.source(1, studio), "ES-9 in 11 (ES-9 13)")
+    XCTAssertEqual(RouteText.source(5, studio), "ES-8 in 5 (not mapped)", "no such input on the device")
     XCTAssertEqual(RouteText.destination(dest: "pitch", index: 0), "Pitch · all voices")
     XCTAssertEqual(RouteText.destination(dest: "fine", index: 2), "Fine · voice 2")
     XCTAssertEqual(RouteText.destination(dest: "cvLevel", index: 3), "CV 3 level")
@@ -69,7 +75,7 @@ final class RouteModelsTests: XCTestCase {
     s.instance.voice.routes = [route(1, "pitch", 1, source: 2), route(2, "fine", 2), route(3, "pitch", 3),
                                route(4, "pitch", 0, source: 4)]
     s.mod.routeClips = [2]
-    s.inputs.channels = [13, 14, 15, 0]
+    s.useMigratedStudio(channels: [13, 14, 15, 0])
     var m = ModSection(s)
     XCTAssertEqual(m.rows.map(\.id), [1, 2, 3, 4])
     XCTAssertEqual(m.rows[0].source, "ES-8 in 2 (Clarett 14)")
@@ -198,9 +204,9 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(m.rows[2].sourceRow, "env1")
     XCTAssertNil(m.rows[4].sourceRow, "an input has no modulator row")
     var t = s
-    t.inputs.meters[0].delivered = true
-    t.inputs.meters[0].volts = 1.25
-    t.inputs.meters[1].delivered = false
+    t.inputs.ports[0].meter.delivered = true
+    t.inputs.ports[0].meter.volts = 1.25
+    t.inputs.ports[1].meter.delivered = false
     XCTAssertEqual(RouteText.sourceSummary(1, t), "In 1 · +1.25 V")
     XCTAssertEqual(RouteText.sourceSummary(2, t), "In 2 · not read")
     XCTAssertEqual(RouteText.sourceSummary(0, t), "?")
@@ -283,7 +289,7 @@ final class RouteModelsTests: XCTestCase {
 
   func testGeneratorSourcesAndTheAuxDestination() {
     var s = voice(voices: 2)
-    s.inputs.channels = [13, 14, 15, 0]
+    s.useMigratedStudio(channels: [13, 14, 15, 0])
     s.instance.voice.slots[1].auxPort = "es8.out4"
     s.instance.voice.routes = [
       RouteSettings(id: 1, source: "lfo2", dest: "pitch", index: 0, mode: "calibrated", quantize: false, on: true,
@@ -384,14 +390,14 @@ final class RouteModelsTests: XCTestCase {
 
   func testMixerOutputs() {
     var s = Snapshot()
+    s.useMigratedStudio()   // ES-8 out 7 reserved for the ES-5's data by the table (schema 7)
     s.instanceId = 2
     s.instance.role = "mixer"
     s.instance.mixer.outputs = [2, 7]
     s.instance.mixer.routes = [route(1, "mixer", 2), route(2, "mixer", 2), route(3, "mixer", 2), route(4, "mixer", 2),
                                route(5, "mixer", 7)]
     s.portErrors["mix7"] = "ES-5 data"
-    s.mod.outputClips[1] = true
-    s.config.es5Enabled = true
+    s.mod.outputClips = ["es8.out2"]
     let rows = MixerModel.outputs(s)
     XCTAssertEqual(rows.count, 8)
     XCTAssertTrue(rows[1].claimed)
@@ -406,7 +412,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(MixerModel.outputs(s)[6].enabled)
     s.portErrors = [:]
     XCTAssertEqual(MixerModel.outputs(s)[6].caption, "Out 7 carries the ES-5's data while the ES-5 is on.", "no error: the caption")
-    s.mod.outputVolts[1] = 2.375
+    s.mod.outputVolts["es8.out2"] = 2.375
     XCTAssertEqual(MixerModel.outputs(s)[1].volts, "+2.38 V", "M6: what a claimed output carries")
     XCTAssertNil(MixerModel.outputs(s)[0].volts, "not claimed")
   }
@@ -500,15 +506,16 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(m.lines.first, PanelLine(text: "On, but not read: ES-8 in 4: input format is not float32. Retry restarts the audio once.",
                                             tone: .error))
     XCTAssertEqual(ModSection(s).inputsLine?.text, "The inputs are not read: ES-8 in 4: input format is not float32")
-    XCTAssertEqual(TrimPanelModel.lines(s.trim), [PanelLine(text: "ES-8 out 3 is taken by Drums é (CV 1).", tone: .error)])
-    XCTAssertEqual(RouteText.source(1, channels: [], deviceName: "Clarett"), "ES-8 in 1 (not mapped)")
+    XCTAssertEqual(TrimPanelModel.lines(s.trim, ports: s.studio.ports),
+                   [PanelLine(text: "ES-8 out 3 is taken by Drums é (CV 1).", tone: .error)])
+    XCTAssertEqual(RouteText.source(1, Snapshot()), "ES-8 in 1 (not mapped)")
   }
 
   func testTrimPanelRefusalsInThePlugInsOrder() {
     var s = voice()
     s.inputs.enabled = true
     s.inputs.on = true
-    s.config.es8OutScale[1] = 0.987                 // out 2 has its DMM trim; out 4 has none
+    s.config.outputTrims["es8.out2"] = OutputTrim(scale: 0.987, offset: 0)   // out 2 has its DMM trim; out 4 has none
     XCTAssertNil(TrimPanelModel.refusal(s, input: 1, reference: 2))
     var t = TrimPanelModel(s, input: 1, reference: 2)
     XCTAssertTrue(t.startEnabled)
@@ -529,7 +536,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel.refusal(s, input: 1, reference: 2), "an input trim is running")
     s.calibration.voice = 1
     XCTAssertEqual(TrimPanelModel.refusal(s, input: 1, reference: 2), "close the calibration panel first")
-    s.inputs.channels[0] = 0
+    s.useMigratedStudio(channels: [0, 14, 15, 16])
     XCTAssertEqual(TrimPanelModel.refusal(s, input: 1, reference: 2), "the input has no device channel")
     s.inputs.on = false
     XCTAssertEqual(TrimPanelModel.refusal(s, input: 1, reference: 2), "the inputs are off")
@@ -548,15 +555,16 @@ final class RouteModelsTests: XCTestCase {
 
   func testTrimPanelProgressResultAndErrors() throws {
     var s = voice()
-    s.trim = TrimRunStatus(input: 1, reference: 2, phase: .waiting)
+    s.trim = TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .waiting)
     XCTAssertEqual(TrimPanelModel(s, input: 1, reference: 2).progress, "Waiting for ES-8 out 2…")
     XCTAssertTrue(TrimPanelModel(s, input: 1, reference: 2).running)
     s.trim.phase = .measuring
     s.trim.step = 3
     s.trim.volts = 2
     XCTAssertEqual(TrimPanelModel(s, input: 1, reference: 2).progress, "Step 3 of 7 · +2.00 V")
-    let r = try Fixture.snapshot(Fixture.running).trim
-    XCTAssertEqual(TrimPanelModel.lines(r).map(\.text), [
+    let running = try Fixture.snapshot(Fixture.running)
+    let r = running.trim
+    XCTAssertEqual(TrimPanelModel.lines(r, ports: running.studio.ports).map(\.text), [
       "ES-8 in 1 trimmed: 10.420 V per full scale, offset \u{2212}12.0 mV (saved).",
       "Checks: \u{2212}3 V off by +0.8 mV, +3 V off by \u{2212}1.1 mV.",
     ])
@@ -564,8 +572,9 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel.lines(f), [PanelLine(text: "The check at +3.00 V was off by +7.2 mV (more than 5 mV): nothing stored.",
                                                        tone: .error)])
     func text(_ code: String, detail: String? = nil, at: Double = 0) -> String {
-      TrimPanelModel.error(TrimRunStatus(input: 1, reference: 2, phase: .aborted, error: code, errorDetail: detail, atVolts: at),
-                           input: "ES-8 in 1", reference: "ES-8 out 2")
+      TrimPanelModel.error(TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .aborted, error: code,
+                                         errorDetail: detail, atVolts: at),
+                           input: "ES-8 in 1", reference: "ES-8 out 2", ports: s.studio.ports)
     }
     XCTAssertEqual(text("clipping", at: 4), "Refused at +4.00 V: the input clipped (is a gain before it, or the wrong output patched?).")
     XCTAssertEqual(text("noSignal"), "No signal: is ES-8 out 2 patched into ES-8 in 1?")

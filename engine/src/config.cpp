@@ -638,6 +638,28 @@ void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale,
   followStudio(c);
 }
 
+std::string studioJson(const Studio& s) {
+  json j = json::object();
+  json devices = json::array();
+  for (const StudioDevice& d : s.devices) devices.push_back(json{{"id", d.id}, {"uid", d.uid}, {"name", d.name}});
+  j["devices"] = devices;
+  j["nextDeviceId"] = deviceIdMark(s);   // review round 1
+  j["liveDevice"] = json{{"uid", s.liveDevice.uid}, {"name", s.liveDevice.name}, {"channel", s.liveDevice.channel}};
+  json modules = json::array();
+  for (const StudioModule& m : s.modules) modules.push_back(studioModuleJson(m));
+  j["modules"] = modules;
+  return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::optional<Studio> studioFromJson(const std::string& text, std::string& error) {
+  const json j = json::parse(text, nullptr, false);
+  if (j.is_discarded()) { error = "not JSON"; return std::nullopt; }
+  if (!j.is_object()) { error = "not an object"; return std::nullopt; }
+  Studio s;
+  if (!readStudio(j, s, error)) return std::nullopt;
+  return s;
+}
+
 std::string toJson(const StudioConfig& in) {
   // M7, phase B: every studio is written as v3: its keys and none of v2's device keys (design §5.3). A studio that is
   // not explicit is the one its v2 fields migrate to (the editor still edits those), so a caller's edit of them is what

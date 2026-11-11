@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "rackbridge/bridge/aggregate_watch.h"
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/input_capture.h"
@@ -106,6 +107,8 @@ struct BridgeStatus {
   double deltaMs{0};
   int liveBlocksHeld{0};
   std::vector<std::string> residuals;
+  // M7 (design §8.6): notices of the running engine's device (level ports on a drift-corrected sub-device of an aggregate).
+  std::vector<std::string> deviceNotices;
 };
 
 // The image (the plug-in bundle's executable, or the executable that links the bridge statically) that holds the
@@ -406,6 +409,12 @@ public:
   // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
   // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
   void fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d);
+  // Tests only: the aggregate facts the fake reports for a device UID (absent: a plain device).
+  void fakeAggregate(const std::string& uid, const AggregateFacts& facts);
+  // Review round 1: the facts become `facts` after `afterReads` more reads (1: between the first read and the read after
+  // the subscription; 2: between the check and the re-read before the epoch opens); and the watch's installation fails.
+  void fakeAggregateChange(const std::string& uid, const AggregateFacts& facts, int afterReads);
+  void fakeAggregateWatchFails(bool fails);
 
 private:
   Bridge();
@@ -437,6 +446,14 @@ private:
   void dropInputReleaseLocked();            // discard it: the hold is already gone (a stop); the measurement hold goes back
   void onClientEvent(uint32_t token, ClientState st, const std::string& err);   // main thread, posted by onStateChange
   void onTapEvent(uint32_t token, ClientState st, const std::string& err);      // M7: the timing tap's, likewise
+  void onAggregateEvent(uint32_t token);                                         // M7: an aggregate property changed
+  // M7 (design §8.6): the engine device's aggregate facts against the studio; false with error_ set. Fills the notices.
+  bool checkAggregateLocked(const std::string& device, const std::string& name, const AggregateFacts& facts);
+  // Review round 1 (design §8.6): the facts (HAL, or the fake's), the gate (watch first, then the authoritative read
+  // and the check) and the re-read before the epoch opens.
+  AggregateFacts readAggregateLocked(const DeviceInfo& dev);
+  bool aggregateGateLocked(const std::string& device, const DeviceInfo& dev, AggregateFacts& facts);
+  bool revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked);
   static void handleTapEvent(void* ctx);
   // M7: a CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
   // list is refreshed once when nothing matches). nullopt when it is not there.
@@ -524,6 +541,14 @@ private:
   int64_t delta_{0}, commonDelay_{0};       // under mutex_: the running foreign engine's alignment (alignLocked)
   int liveBlocksHeld_{0};
   std::vector<std::string> residuals_;
+  // M7 (design §8.6): the running engine's aggregate notices and the watch that restarts it on a change.
+  std::vector<std::string> deviceNotices_;
+  std::unique_ptr<AggregateWatch> aggregateWatch_{std::make_unique<AggregateWatch>()};
+  std::atomic<uint32_t> aggregateToken_{0};
+  std::map<std::string, AggregateFacts> fakeAggregates_;   // under mutex_ (tests)
+  struct FakeAggregateNext { AggregateFacts facts; int reads; };
+  std::map<std::string, FakeAggregateNext> fakeAggregateNext_;   // review round 1 (fakeAggregateChange)
+  bool fakeAggregateWatchFails_{false};                         // review round 1 (fakeAggregateWatchFails)
 };
 
 }  // namespace rackbridge::bridge

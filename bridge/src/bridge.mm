@@ -68,6 +68,13 @@ struct ClientEvent {
   std::string error;
 };
 
+// M7: an aggregate property change on its way to the main thread.
+struct AggregateEvent {
+  Bridge* bridge;
+  std::shared_ptr<std::atomic<bool>> lifeline;
+  uint32_t token;
+};
+
 // M7: a timing-tap state change on its way to the main thread (as ClientEvent).
 struct TapEvent {
   Bridge* bridge;
@@ -497,6 +504,11 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   return true;
 }
 
+void Bridge::fakeAggregate(const std::string& uid, const AggregateFacts& facts) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeAggregates_[uid] = facts;
+}
+
 void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
   std::lock_guard<std::mutex> g(mutex_);
   if (noDevice_) devices_ = std::move(devs);
@@ -558,6 +570,8 @@ void Bridge::fakeStartLocked(bool retried) {
       error_ = kRateMovedAtStart;
       return;
     }
+    AggregateFacts aggregate;   // review round 1: the watch, the authoritative read, the check (aggregateGateLocked)
+    if (!aggregateGateLocked(device, *dev, aggregate)) return;
     std::optional<DeviceInfo> live;
     if (!resolveLiveLocked(*dev, live)) return;
     foreign_ = live->uid != dev->uid;
@@ -592,6 +606,7 @@ void Bridge::fakeStartLocked(bool retried) {
         fakeMaxFrames_ = std::max(fakeMaxFrames_, fakeFrames_);
       }
     }
+    if (!revalidateAggregateLocked(device, *dev, aggregate)) { foreign_ = tapRunning_ = false; return; }   // before the epoch opens
     uid = dev->uid;
   }
   DeviceOutputTable table;
@@ -817,6 +832,7 @@ BridgeStatus Bridge::status() const {
   s.nonFinite = io.nonFinite;
   s.deviceUid = deviceUid_;
   s.liveDevice = !liveDeviceName_.empty() ? liveDeviceName_ : config_.studio.liveDevice.name;
+  s.deviceNotices = deviceNotices_;
   s.foreign = foreign_ && runningLocked();
   s.liveError = liveError_;
   if (s.foreign) {
@@ -937,6 +953,14 @@ void Bridge::startLocked(bool retried) {
     return;
   }
   if (!lock_.tryLock()) { error_ = kLockHeld; return; }
+  // M7 (design §8.6): an aggregate's encoded data needs its sub-device unresampled; unreadable facts refuse it. Review
+  // round 1: its listeners first (a failure refuses encoded data), then the authoritative read and the check; the facts
+  // are read again before the epoch opens. A change after the listeners are in place restarts the engine.
+  AggregateFacts aggregate;
+  if (!aggregateGateLocked(device, *dev, aggregate)) {
+    cleanupStoppedLocked();   // the watch goes with it
+    return;
+  }
   foreign_ = live->uid != dev->uid;
   liveDeviceName_ = live->name;
   if (foreign_) {
@@ -1061,6 +1085,14 @@ void Bridge::startLocked(bool retried) {
   deviceName_ = dev->name;
   // Last: an instance that sees the new epoch may push at once. Every start (and every teardown) gives the client
   // a new generation, so commands stamped before this start are dropped on the io thread.
+  // M7 (design §8.6): the aggregate's facts once more before the epoch opens (review round 1); a change after this is
+  // reported by the watch installed at the gate and restarts this engine under a new epoch, the checks redone.
+  if (!revalidateAggregateLocked(device, *dev, aggregate)) {
+    startToken_.fetch_add(1, std::memory_order_acq_rel);
+    client_.stop();
+    cleanupStoppedLocked();
+    return;
+  }
   io_.publishEpoch(client_.generation(), accepted.bufferFrames);   // review round 3: the accepted snapshot's buffer
 }
 
@@ -1108,6 +1140,9 @@ void Bridge::cleanupStoppedLocked() {
   delta_ = commonDelay_ = 0;
   liveBlocksHeld_ = 0;
   residuals_.clear();
+  aggregateToken_.fetch_add(1, std::memory_order_acq_rel);   // a change reported for the stopped engine is stale
+  if (!noDevice_) aggregateWatch_->stop();
+  deviceNotices_.clear();
   io_.reclaim();   // epoch 0, renderer and anchor reset, rings cleared, zombies freed
   dropInputReleaseLocked();   // M4: reclaim cleared every hold; a pending release is obsolete
   sampleRate_ = 0.0;
@@ -1168,6 +1203,78 @@ uint32_t Bridge::flushLatencyLocked(const std::string& device, AudioDeviceID dev
     if (moduleDevice(config_.studio, m) == device)
       for (int ch : moduleChannelsLocked(m)) chans.push_back(ch);
   return std::max(t.outputLatency, flushLatencyFrames(lat, chans));
+
+}
+
+AggregateFacts Bridge::readAggregateLocked(const DeviceInfo& dev) {
+  AggregateFacts f;
+  if (noDevice_) {   // tests: the fake's facts, which may change after a number of reads (fakeAggregateChange)
+    const auto it = fakeAggregates_.find(dev.uid);
+    if (it == fakeAggregates_.end()) return f;
+    f = it->second;
+    if (const auto n = fakeAggregateNext_.find(dev.uid); n != fakeAggregateNext_.end() && --n->second.reads <= 0) {
+      it->second = n->second.facts;
+      fakeAggregateNext_.erase(n);
+    }
+    return f;
+  }
+  if (!readAggregateFacts(dev.id, f)) {   // the class could not be read: treated as an aggregate whose facts are unknown
+    f = AggregateFacts{};
+    f.isAggregate = true;
+    f.readable = false;
+  }
+  return f;
+}
+
+bool Bridge::aggregateGateLocked(const std::string& device, const DeviceInfo& dev, AggregateFacts& facts) {
+  facts = readAggregateLocked(dev);
+  if (facts.isAggregate) {
+    bool watched = !fakeAggregateWatchFails_;
+    if (!noDevice_) {
+      const uint32_t aggToken = aggregateToken_.load(std::memory_order_acquire);
+      watched = aggregateWatch_->start(dev.id, [this, aggToken, lifeline = lifeline_] {
+        auto* ev = new AggregateEvent{this, lifeline, aggToken};
+        dispatch_async_f(dispatch_get_main_queue(), ev, [](void* ctx) {
+          std::unique_ptr<AggregateEvent> e(static_cast<AggregateEvent*>(ctx));
+          if (e->lifeline->load(std::memory_order_acquire)) e->bridge->onAggregateEvent(e->token);
+        });
+      });
+    }
+    facts = readAggregateLocked(dev);   // after the subscription: from here on every change is reported
+    facts.watched = watched;
+  }
+  return checkAggregateLocked(device, dev.name, facts);
+}
+
+bool Bridge::revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked) {
+  if (!checked.isAggregate) return true;
+  AggregateFacts now = readAggregateLocked(dev);
+  now.watched = checked.watched;
+  return now == checked || checkAggregateLocked(device, dev.name, now);   // a change that still passes: its notices
+}
+
+void Bridge::fakeAggregateChange(const std::string& uid, const AggregateFacts& facts, int afterReads) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeAggregateNext_[uid] = FakeAggregateNext{facts, afterReads};
+}
+
+void Bridge::fakeAggregateWatchFails(bool fails) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeAggregateWatchFails_ = fails;
+}
+
+bool Bridge::checkAggregateLocked(const std::string& device, const std::string& name, const AggregateFacts& facts) {
+  const AggregateCheck c = aggregateCheck(config_.studio, device, name, facts);
+  if (!c.error.empty()) { error_ = "config: " + c.error; return false; }
+  deviceNotices_ = c.notices;
+  return true;
+}
+
+void Bridge::onAggregateEvent(uint32_t token) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (token != aggregateToken_.load(std::memory_order_acquire) || !runningLocked()) return;
+  stopLocked();
+  if (wantHardware_ > 0) startLocked();
 }
 
 bool Bridge::alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live) {

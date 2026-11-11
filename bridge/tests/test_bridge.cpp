@@ -1798,3 +1798,91 @@ TEST_CASE("review round 2: admission counts the trims; the alignment is recomput
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+TEST_CASE("M7: an aggregate's facts at a start: ES-5 data on a resampled sub-device refused, level notices shown") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "agg-uid", "Clarett + ES-8"};
+  c.studio.liveDevice = LiveDevice{"agg-uid", "Clarett + ES-8", 1};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {21, 22, 23, 24, 25, 26, 27, 28};   // the ES-8's 1-8 behind the Clarett's 20
+  c.studio.modules[0].ins = {21, 22, 23, 24};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  AggregateFacts f;
+  f.isAggregate = true;
+  f.clockMasterUid = "clarett-uid";
+  f.subs = {SubDeviceFacts{"clarett-uid", "Clarett 8Pre", 20, false, true, false}, SubDeviceFacts{"es8-uid", "ES-8", 16, true, true, false}};
+  b.fakeAggregate("agg-uid", f);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  // Without the ES-5 the ES-8's outputs run, with a notice.
+  c.studio.modules.pop_back();
+  REQUIRE(c.studio.modules.back().type == ModuleType::Es8);
+  b.setConfig(c);
+  CHECK(b.generation() != 0);
+  CHECK(b.status().deviceNotices == std::vector<std::string>{"ES-8 on ES-8: drift correction resamples its outputs"});
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("review round 1: an aggregate's listeners come first; a failed watch or a change during the start refuses its ES-5") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "agg-uid", "Clarett + ES-8"};
+  c.studio.liveDevice = LiveDevice{"agg-uid", "Clarett + ES-8", 1};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {21, 22, 23, 24, 25, 26, 27, 28};
+  c.studio.modules[0].ins = {21, 22, 23, 24};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");   // the ES-5 on the ES-8's pair 4: aggregate 27/28
+  AggregateFacts good;
+  good.isAggregate = true;
+  good.clockMasterUid = "es8-uid";
+  good.subs = {SubDeviceFacts{"clarett-uid", "Clarett 8Pre", 20, true, true, false}, SubDeviceFacts{"es8-uid", "ES-8", 16, false, true, false}};
+  AggregateFacts bad = good;
+  bad.subs[1].driftCompensation = true;
+  bad.clockMasterUid = "clarett-uid";
+  b.fakeAggregate("agg-uid", good);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);   // the ES-8 is the clock master: its words pass
+  // A listener cannot be installed: a change would go unseen, so the encoded data is refused.
+  b.fakeAggregateWatchFails(true);
+  b.restart();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-5 data on Clarett + ES-8: the aggregate's changes cannot be watched");
+  b.fakeAggregateWatchFails(false);
+  // Drift correction turned on between the first read and the subscription: the read after it sees the change.
+  b.fakeAggregateChange("agg-uid", bad, 1);
+  b.restart();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  // ... or between the check and the epoch: the re-read before it refuses the start.
+  b.fakeAggregate("agg-uid", good);
+  b.fakeAggregateChange("agg-uid", bad, 2);
+  b.restart();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: ES-5 data on ES-8: turn drift correction off and lock its clock");
+  b.fakeAggregate("agg-uid", good);
+  b.restart();
+  CHECK(b.generation() != 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}

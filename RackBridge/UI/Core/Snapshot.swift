@@ -392,6 +392,7 @@ struct StudioPort: Codable, Equatable, Identifiable {
 
   static let input = "input"
   static let gate = "gate"
+  static let cv12 = "cv12"
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case name, label, kind, module, device, channel, voltsFs, verified, available, reserved, owner

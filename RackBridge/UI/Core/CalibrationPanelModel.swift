@@ -289,6 +289,11 @@ enum VoiceCalibration {
     if s.instance.voice.slots[voice - 1].pitchPort == nil || s.portErrors[Signal.pitch(voice)] != nil {
       return off("set a pitch port first")
     }
+    // Gate F #11: openRefusal's next check, the 12-bit (Cv12) pitch port: no table can be measured or played on it.
+    if let port = s.instance.voice.slots[voice - 1].pitchPort,
+       s.studio.ports.first(where: { $0.name == port })?.kind == StudioPort.cv12 {
+      return off("\(port) is a 12-bit output: it cannot be calibrated")
+    }
     let c = s.calibration
     if let v = c.voice, [.scout, .fine].contains(c.phase) { return off("voice \(v) is calibrating") }
     // M4: this instance's own input trim run holds the process too (voice 0): the plug-in refuses it (openRefusal).

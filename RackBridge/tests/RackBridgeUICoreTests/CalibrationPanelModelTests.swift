@@ -406,6 +406,35 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(CurveScale.sweepVolts(lo: "8", hi: "7.5", points: one))
   }
 
+  /// Gate F #11: a voice whose pitch is on an ESX-8CV output (12-bit, Cv12) cannot be calibrated: the button is off with
+  /// the engine's own reason (openRefusal), before the user clicks; the Calibrate page's entry says the same.
+  func testCalibrateIsOffWithTheReasonForATwelveBitPitchPort() {
+    var s = snapshot()
+    s.calibration = CalibrationStatus()
+    var cv = StudioPort()
+    cv.name = "esx8cv.out3"
+    cv.label = "ESX-8CV out 3"
+    cv.kind = "cv12"
+    cv.module = "esx8cv"
+    s.studio.ports.append(cv)
+    s.instance.voice.slots[0].pitchPort = "esx8cv.out3"
+    let off = VoiceCalibration.Button(enabled: false, caption: "esx8cv.out3 is a 12-bit output: it cannot be calibrated")
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1), off)
+    XCTAssertEqual(VoiceCalibration.entries(s).first?.button, off)
+    // openRefusal's order: an unclaimed pitch port says so first; another voice's sweep comes after the Cv12 refusal.
+    s.portErrors["pitch1"] = "taken by CV (cv1)"
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1).caption, "set a pitch port first")
+    s.portErrors = [:]
+    s.instance.voice.slots[1].pitchPort = "es8.out3"
+    s.calibration.voice = 2
+    s.calibration.phase = .fine
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1), off)
+    // A level port calibrates as before.
+    s.calibration = CalibrationStatus()
+    s.instance.voice.slots[0].pitchPort = "es8.out1"
+    XCTAssertTrue(VoiceCalibration.button(s, voice: 1).enabled)
+  }
+
   func testTheVoiceRowButtonAndNote() {
     var s = snapshot()
     s.calibration = CalibrationStatus()

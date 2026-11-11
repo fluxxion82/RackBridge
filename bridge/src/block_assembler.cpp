@@ -1,4 +1,5 @@
 #include "rackbridge/bridge/block_assembler.h"
+#include <climits>
 
 namespace rackbridge::bridge {
 
@@ -17,13 +18,19 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   midi_.count = 0;
   // M7 Task 12b: the block's MIDI epoch (block_assembler.h); an epoch newer than the one last applied resyncs below.
   uint64_t epoch = in.midiEpoch > midiEpoch_ ? in.midiEpoch : midiEpoch_;   // 64-bit: never wraps
+  // M7 Task 12e: a batch the block truncated (more than it holds) or that the sort by offset reorders (events of several
+  // host blocks drained together): a lift block takes nothing from it (voice_producer.h); a normal block plays it as before.
+  bool lossy = false;
   {
     MidiEvent e;
+    int32_t lastOffset = INT32_MIN;
     for (int n = 0; n < kMaxMidiPops && midi.pop(e); ++n) {
       if (e.epoch < epoch) continue;   // M7 Task 12b: queued before a drop
-      if (e.epoch > epoch) { epoch = e.epoch; midi_.count = 0; }   // a drop during the drain: the events before it go too
+      if (e.epoch > epoch) { epoch = e.epoch; midi_.count = 0; lastOffset = INT32_MIN; }   // a drop during the drain: the events before it go too
+      if (e.offset < lastOffset) lossy = true;
+      lastOffset = e.offset;
       if (midi_.count < MidiBlock::kMaxEvents) midi_.events[size_t(midi_.count++)] = e;
-      else midiOverflow_.fetch_add(1, std::memory_order_relaxed);
+      else { midiOverflow_.fetch_add(1, std::memory_order_relaxed); lossy = true; }
     }
   }
   sortByOffset(midi_);
@@ -63,6 +70,7 @@ BlockAssembler::Result BlockAssembler::process(const Input& in, SettingsRing& se
   VoiceBlockInput vin;
   vin.resound = resound;
   vin.forget = forgetHeld;
+  vin.lossy = lossy;   // M7 Task 12e
   vin.instanceId = in.instanceId; vin.generation = in.generation; vin.hostNanos = in.hostNanos; vin.cycleOffset = in.cycleOffset;
   vin.offline = in.offline; vin.resetPending = resync;
   vin.settings = haveSettings_ ? &settings_ : nullptr; vin.midi = &midi_;

@@ -269,6 +269,11 @@ void VoiceProducer::event(VoiceBlockOutput& out, const VoiceBlockInput& in, cons
 }
 
 void VoiceProducer::follow(const VoiceBlockInput& in, bool held) noexcept RB_NONBLOCKING {
+  if (!resoundAtLift_) {   // M7 Task 12e: switched off: a hold keeps nothing (process() forgets on a held block)
+    holding_ = false;
+    tracking_ = false;
+    return;
+  }
   // A host reset (OnReset, an activation), a gap in the blocks or a bypass's dropped MIDI: no note before it re-sounds.
   if (in.resetPending) tracking_ = false;
   holding_ = held && in.offline && sameVoicing(in);
@@ -327,14 +332,14 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     // kMaxVoices pitches + kMaxVoices gate values (high or low) + the velocity + the mod value (10), so no budget can
     // drop one.
     if (!sameVoicing(in)) adopt(in);
-    if (!keep) {
+    if (!keep || in.lossy) {   // M7 Task 12e: a truncated or reordered lift batch keeps nothing either
       VoiceEvent ev[VoiceAllocator::kMaxEvents];
       alloc_.allOff(ev);
     }
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role != Role::Voice) return out;
-    if (in.midi) {
+    if (in.midi && !in.lossy) {   // M7 Task 12e: nothing taken from a truncated or reordered batch
       const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
       for (int i = 0; i < count; ++i) {
         VoiceBlockOutput scratch;

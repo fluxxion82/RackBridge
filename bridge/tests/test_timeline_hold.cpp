@@ -10,6 +10,7 @@
 #include "rackbridge/bridge/block_producer.h"
 #include "rackbridge/bridge/live_anchor.h"
 #include "rackbridge/bridge/timeline_hold.h"
+#include "resound_test_access.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -501,7 +502,9 @@ struct Plugin {
   struct Buffer { uint64_t start, end; bool runStart, runEnd, gateEnd, gateStart; };
   std::vector<Buffer> buffers;      // every device buffer rendered: its output span in host time and the clock's run line
 
-  explicit Plugin(uint32_t frames = 256) : F(frames) {
+  // Task 12e: the re-sound is off in production (kResoundAtLift); the fixture drives it on unless told otherwise.
+  explicit Plugin(uint32_t frames = 256, bool resound = true) : F(frames) {
+    BlockAssemblerTestAccess::setResound(assembler, resound);
     id = r.io->allocate();
     base = r.nanos;
     REQUIRE(settings.push(voice(kGen)));
@@ -743,6 +746,7 @@ TEST_CASE("timeline hold (Task 12b): the lift block fits the held-block budget: 
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
+  BlockAssemblerTestAccess::setResound(a, true);   // Task 12e: these cases drive the re-sound
   SettingsRing settings;
   MidiRing midi;
   RoleSettings s;
@@ -910,6 +914,7 @@ TEST_CASE("timeline hold (Task 12b): a new MIDI epoch in the lift block (Codex's
   // past the cap's reserve: overflow 1, four gates high).
   LiftRig g;
   BlockAssembler a;
+  BlockAssemblerTestAccess::setResound(a, true);   // Task 12e: these cases drive the re-sound
   SettingsRing settings;
   MidiRing midi;
   REQUIRE(settings.push(voiceLayout(4, VoiceMode::Mono, false, true, true, -1, 1)));
@@ -934,6 +939,7 @@ TEST_CASE("timeline hold (Task 12b): a pitch output reassigned as a gate during 
   Rig r;
   const uint32_t id = r.io->allocate();
   BlockAssembler a;
+  BlockAssemblerTestAccess::setResound(a, true);   // Task 12e: these cases drive the re-sound
   SettingsRing settings;
   MidiRing midi;
   RoleSettings s = voiceLayout(1, VoiceMode::Mono, false, false, false, 0, 1);
@@ -1008,6 +1014,8 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
   const Change changes[] = {Change::None, Change::Voicing, Change::AtoB, Change::BtoA, Change::CalibrationToC, Change::VoiceToCv,
                             Change::CvToVoice};
   LiftRig g;
+  int liftsWithoutNoteOn = 0;
+  for (bool resoundOn : {true, false})   // Task 12e: with the re-sound on (Task 12b's code) and off (production)
   for (int voices = 1; voices <= 4; ++voices)
     for (VoiceMode mode : {VoiceMode::Poly, VoiceMode::Mono})
       for (int bits = 0; bits < 8; ++bits)
@@ -1018,6 +1026,7 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
                 const bool legato = bits & 1, velocity = bits & 2, mod = bits & 4;
                 const bool reset = flags & 1, gap = flags & 2, epochChange = flags & 4;
                 auto a = std::make_unique<BlockAssembler>();
+                BlockAssemblerTestAccess::setResound(*a, resoundOn);
                 auto settings = std::make_unique<SettingsRing>();
                 auto midi = std::make_unique<MidiRing>();
                 g.outs = {};
@@ -1064,6 +1073,24 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
                     if (lv == 1.f) ++high;
                   }
                 ok = ok && levels && high == lift.gateOn;
+                // Task 12e: switched off, the lift raises a gate only for a note its own block left down.
+                bool keyDown = false;
+                {
+                  std::array<bool, 128> down{};
+                  std::vector<MidiEvent> sorted = seq;   // in the order the block plays them (sortByOffset: stable)
+                  std::stable_sort(sorted.begin(), sorted.end(), [](const MidiEvent& x, const MidiEvent& y) { return x.offset < y.offset; });
+                  for (const MidiEvent& e : sorted) {
+                    const uint8_t type = uint8_t(e.status & 0xf0);
+                    if (type == 0x90 && e.data2 > 0) down[e.data1 & 0x7f] = true;
+                    else if (type == 0x80 || type == 0x90) down[e.data1 & 0x7f] = false;
+                    else if (type == 0xb0 && (e.data1 == 123 || e.data1 == 120)) down.fill(false);
+                  }
+                  for (bool d : down) keyDown = keyDown || d;
+                }
+                if (!resoundOn && !keyDown) {
+                  ++liftsWithoutNoteOn;
+                  ok = ok && lift.gateOn == 0 && high == 0;
+                }
                 g.block(*a, *settings, *midi, {MidiEvent{0, 0xb0, 123, 0}}, epoch, false, false);
                 if (after.role == Role::Voice)
                   for (int v = 0; v < after.voices; ++v) {
@@ -1073,10 +1100,12 @@ TEST_CASE("timeline hold (Task 12b): the lift block's one emission path: every l
                 if (!ok) {
                   CAPTURE(voices); CAPTURE(int(mode)); CAPTURE(bits); CAPTURE(held); CAPTURE(flags); CAPTURE(int(change));
                   CAPTURE(seq.size()); CAPTURE(voiceCommands); CAPTURE(high); CAPTURE(lift.gateOn); CAPTURE(levels);
+                  CAPTURE(resoundOn);
                   CHECK(ok);
                 }
               }
-  CHECK(blocks == 229376);
+  CHECK(blocks == 2 * 229376);
+  CHECK(liftsWithoutNoteOn > 0);
   CHECK(most == 10);   // the bound is reached
 }
 
@@ -1599,12 +1628,26 @@ TEST_CASE("timeline hold (Task 12c): Live's freeze and a hold longer than the li
 
 namespace {
 // Task 12d: an assembler's pushed commands, block by block, with the instance id left out (two instances compared).
+// Task 12e (Codex's minor on Task 12d): the whole payload, every field but the instance id, timing included.
+struct Payload {
+  Command c;
+  bool operator==(const Payload& o) const {
+    const Command& a = c;
+    const Command& b = o.c;
+    return a.type == b.type && a.flags == b.flags && a.running == b.running && a.rate == b.rate && a.portMask == b.portMask &&
+           a.timeBase == b.timeBase && a.cycleOffset == b.cycleOffset && a.generation == b.generation &&
+           a.revision == b.revision && a.port == b.port && a.port2 == b.port2 && a.port3 == b.port3 &&
+           a.dueSample == b.dueSample && a.hostNanos == b.hostNanos && a.ppq == b.ppq && a.tempo == b.tempo &&
+           a.pulseWidthMs == b.pulseWidthMs && a.slewMs == b.slewMs && a.value == b.value &&
+           a.invalidationStamp == b.invalidationStamp && a.ports == b.ports;
+  }
+};
 struct Trace {
-  std::vector<std::vector<std::array<float, 4>>> blocks;
+  std::vector<std::vector<Payload>> blocks;
   void take(RenderRing& ring) {
-    std::vector<std::array<float, 4>> b;
+    std::vector<Payload> b;
     Command c;
-    while (ring.pop(c)) b.push_back({float(c.type), float(c.port.ordinal), c.value, float(c.flags)});
+    while (ring.pop(c)) b.push_back(Payload{c});
     blocks.push_back(b);
   }
 };
@@ -1614,17 +1657,20 @@ TEST_CASE("timeline hold (Task 12d): a pause on the same-device path keeps a hel
   // Live's own device (no foreign engine: it never holds). A note held, then a pause of 60 ms, 0.5 s or 10 s between two
   // blocks (above blockGapNanos), then blocks again and the note-off. The instance that sees the gap pushes exactly what an
   // instance without the gap rule pushes (the Task 12a tree): the note keeps sounding through the pause, as in M6.
+  // Task 12e: the whole payloads compared, and each instance rendered by its own io core: the outputs equal frame by frame.
   for (int64_t pauseMs : {60, 500, 10'000}) {
     CAPTURE(pauseMs);
-    Rig r;
-    const uint32_t ids[2] = {r.io->allocate(), r.io->allocate()};
+    Rig rigs[2];
+    const uint32_t ids[2] = {rigs[0].io->allocate(), rigs[1].io->allocate()};
+    int renderedDiffer = 0;
     BlockAssembler a[2];
+    for (BlockAssembler& x : a) BlockAssemblerTestAccess::setResound(x, true);
     SettingsRing settings[2];
     MidiRing midi[2];
     BlockGap gaps[2];
     Trace trace[2];
     for (int i = 0; i < 2; ++i) REQUIRE(settings[i].push(voiceLayout(2, VoiceMode::Poly, false, true, true, -1, 1)));
-    uint64_t h = r.nanos;
+    uint64_t h = rigs[0].nanos;
     int sawGap = 0;
     const auto block = [&](std::vector<MidiEvent> evs) {
       for (int i = 0; i < 2; ++i) {
@@ -1635,21 +1681,26 @@ TEST_CASE("timeline hold (Task 12d): a pause on the same-device path keeps a hel
         in.hostNanos = h;
         in.gap = i == 0 && gaps[i].note(h, blockGapNanos(256, 48000.0));   // instance 1: no gap rule (Task 12a)
         if (in.gap) ++sawGap;
-        a[i].process(in, settings[i], midi[i], r.io->renderRing(ids[i]));
-        trace[i].take(r.io->renderRing(ids[i]));
+        a[i].process(in, settings[i], midi[i], rigs[i].io->renderRing(ids[i]));
+        RenderRing& ring = rigs[i].io->renderRing(ids[i]);
+        trace[i].take(ring);
+        for (const Payload& pl : trace[i].blocks.back()) REQUIRE(ring.push(pl.c));   // rendered as pushed
+        rigs[i].run();
       }
+      if (rigs[0].buf != rigs[1].buf) ++renderedDiffer;
       h += 5'333'333;
     };
     for (int k = 0; k < 4; ++k) block({});
     block({MidiEvent{0, 0x90, 60, 100}});
     for (int k = 0; k < 4; ++k) block({});
     h += uint64_t(pauseMs) * 1'000'000;
-    block({});
+    block({MidiEvent{0, 0xb0, 1, 64}});   // the gap block carries a mod-wheel move: its command's timing is compared too
     CHECK(sawGap == 1);
     CHECK(a[0].activeVoices() == 1);
     for (int k = 0; k < 4; ++k) block({});
     block({MidiEvent{0, 0x80, 60, 0}});
     CHECK(trace[0].blocks == trace[1].blocks);
+    CHECK(renderedDiffer == 0);
   }
 }
 
@@ -1683,6 +1734,7 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
   live.outputHostNanos = r.nanos;
   const uint32_t ids[2] = {r.io->allocate(), r.io->allocate()};
   int runs = 0, most = 0;
+  for (bool resoundOn : {true, false})   // Task 12e: the re-sound on (Task 12b's code) and off (production)
   for (int voices = 1; voices <= 4; ++voices)
     for (VoiceMode mode : {VoiceMode::Poly, VoiceMode::Mono})
       for (int bits = 0; bits < 8; ++bits)
@@ -1693,6 +1745,7 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
               int liftVoice = 0;
               for (int i = 0; i < 2; ++i) {   // i == 0: the gap; i == 1: none
                 auto a = std::make_unique<BlockAssembler>();
+                BlockAssemblerTestAccess::setResound(*a, resoundOn);
                 auto settings = std::make_unique<SettingsRing>();
                 auto midi = std::make_unique<MidiRing>();
                 REQUIRE(settings->push(voiceLayout(voices, mode, bits & 1, bits & 2, bits & 4, -1, 1)));
@@ -1723,7 +1776,7 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
                 CHECK(a->overflow() == overflowBefore);
                 if (foreign) {
                   int voiceCommands = 0;
-                  for (const auto& c : trace[i].blocks.back()) if (c[0] != float(CommandType::Silence)) ++voiceCommands;
+                  for (const auto& c : trace[i].blocks.back()) if (c.c.type != CommandType::Silence) ++voiceCommands;
                   liftVoice = voiceCommands;
                 }
               }
@@ -1735,6 +1788,247 @@ TEST_CASE("timeline hold (Task 12d): a gap on a normal block outside a hold chan
                 CHECK(liftVoice <= 10);
               }
             }
-  CHECK(runs == 8192);
+  CHECK(runs == 2 * 8192);
   CHECK(most == 10);
+}
+
+TEST_CASE("timeline hold (Task 12e): switched off, a hold forgets its notes; only a note struck in the lift block or later sounds") {
+  // Production (kResoundAtLift false), rendered by a real io core: a note held into a genuine loss, a note struck inside
+  // the hold, a note struck in the lift block. The first two are forgotten as on the Task 12a tree; the third sounds.
+  CHECK_FALSE(kResoundAtLift);
+  for (int variant = 0; variant < 3; ++variant) {
+    CAPTURE(variant);
+    Plugin p(256, false);
+    int64_t k = 0;
+    for (; k < 20; ++k) p.cycle(k);
+    p.cycle(k++, {MidiEvent{0, 0x90, 60, 100}});
+    for (; k < 30; ++k) p.cycle(k);
+    REQUIRE(p.gateHigh());
+    p.generation = 4;
+    p.cycle(k++);   // the loss: held
+    const int liftsBefore = p.lifts;
+    if (variant == 1) p.cycle(k++, {MidiEvent{0, 0x90, 64, 100}});   // struck inside the hold (a held block)
+    bool inLift = false;
+    while (p.lifts == liftsBefore && k < 200) {
+      std::vector<MidiEvent> evs;
+      if (variant == 2) evs.push_back(MidiEvent{0, 0x90, 67, 100});   // offered to every block until the lift takes it
+      p.cycle(k++, evs);
+      if (variant == 2 && p.lifts != liftsBefore) inLift = true;
+    }
+    REQUIRE(p.lifts == liftsBefore + 1);
+    for (int i = 0; i < 20; ++i) p.cycle(k++);
+    if (variant == 2) {
+      CHECK(inLift);
+      CHECK(p.gateHigh());
+      CHECK(p.assembler.activeVoices() == 1);
+    } else {
+      CHECK_FALSE(p.gateHigh());
+      CHECK(p.assembler.activeVoices() == 0);
+    }
+  }
+}
+
+TEST_CASE("timeline hold (Task 12e): switched off, no gate stays high after a hold for a note not struck in its lift block or later (property)") {
+  // Seeded random runs around a genuine loss: notes on normal blocks, then any of a dropped note-off, a block the assembler
+  // cannot hold, reordered offsets, a gap, an offline block, or nothing, before the hold or inside it; random notes inside
+  // the hold and in the blocks around the lift. After the lift the gate may be high only if a note-on in the lift block or
+  // later left a key down. With the re-sound on (the test-only override) the same runs do break it: the property sees a
+  // re-sound.
+  for (bool resoundOn : {false, true}) {
+    CAPTURE(resoundOn);
+    uint32_t seed = 31337;
+    const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    int violations = 0, high = 0, lossyLifts = 0;
+    for (int run = 0; run < 300; ++run) {
+      Plugin p(256, resoundOn);
+      int64_t k = 0;
+      for (; k < 20; ++k) p.cycle(k);
+      std::vector<std::pair<int64_t, MidiEvent>> sent;   // the events each block consumed
+      const auto play = [&](std::vector<MidiEvent> evs) {
+        std::stable_sort(evs.begin(), evs.end(), [](const MidiEvent& x, const MidiEvent& y) { return x.offset < y.offset; });
+        for (const MidiEvent& e : evs) sent.push_back({k, e});
+        p.cycle(k++, evs);
+      };
+      const auto playRaw = [&](const std::vector<MidiEvent>& evs) {   // in the order sent (a batch the sort reorders)
+        for (const MidiEvent& e : evs) sent.push_back({k, e});
+        p.cycle(k++, evs);
+      };
+      const auto lossyBatch = [&] {   // Task 12e: a batch the block truncates, or one the sort by offset reorders
+        const uint8_t key = uint8_t(60 + rnd(4));
+        std::vector<MidiEvent> evs;
+        if (rnd(2)) {
+          evs.push_back(MidiEvent{0, 0x90, key, 100});
+          for (int i = 0; i < 255; ++i) evs.push_back(MidiEvent{0, 0xb0, 7, 0});
+          evs.push_back(MidiEvent{0, 0x80, key, 0});
+        } else {
+          evs.push_back(MidiEvent{100, 0x90, key, 100});
+          evs.push_back(MidiEvent{10, 0x80, key, 0});
+        }
+        return evs;
+      };
+      const auto randomNote = [&] {
+        const bool on = rnd(3) != 0;
+        return MidiEvent{int32_t(rnd(200)), uint8_t(on ? 0x90 : 0x80), uint8_t(60 + rnd(4)), uint8_t(on ? 100 : 0)};
+      };
+      for (int b = 0; b < 6; ++b) play(rnd(3) ? std::vector<MidiEvent>{randomNote()} : std::vector<MidiEvent>{});
+      const int loss = int(rnd(7));
+      const bool inside = rnd(2) != 0;
+      const auto applyLoss = [&] {
+        switch (loss) {
+          case 1: p.midiIn(MidiEvent{0, 0x80, uint8_t(60 + rnd(4)), 0}, true); break;
+          case 2: for (int i = 0; i < 256; ++i) REQUIRE(p.midiIn(MidiEvent{0, 0xb0, 7, 0}));
+                  REQUIRE(p.midiIn(MidiEvent{0, 0x80, uint8_t(60 + rnd(4)), 0})); break;
+          case 3: { const uint8_t key = uint8_t(60 + rnd(4)); REQUIRE(p.midiIn(MidiEvent{150, 0x90, key, 100}));
+                    REQUIRE(p.midiIn(MidiEvent{5, 0x80, key, 0})); break; }
+          case 4: for (int i = 0; i < 10; ++i) p.device(k++); break;
+          case 5: p.cycle(k++, {}, true); break;
+          default: break;
+        }
+      };
+      if (!inside) applyLoss();
+      p.generation = 4;
+      play({});
+      if (inside) applyLoss();
+      const int liftsBefore = p.lifts;
+      int64_t liftBlock = -1;
+      for (int i = 0; i < 80; ++i) {   // a freeze's lift waits 0.25 s of real time: up to 47 blocks
+        bool lossy = false;
+        if (liftBlock < 0 && rnd(3) == 0 && p.midi.empty()) { playRaw(lossyBatch()); lossy = true; }   // Task 12e: losses in held blocks and the lift block
+        else play(i < 8 && rnd(2) ? std::vector<MidiEvent>{randomNote()} : std::vector<MidiEvent>{});
+        if (liftBlock < 0 && p.lifts != liftsBefore) { liftBlock = k - 1; lossyLifts += lossy ? 1 : 0; }
+      }
+      REQUIRE(liftBlock >= 0);
+      std::array<bool, 4> down{};
+      for (const auto& [block, e] : sent) {
+        if (block < liftBlock) continue;
+        const uint8_t type = uint8_t(e.status & 0xf0);
+        if (e.data1 < 60 || e.data1 > 63) continue;
+        down[size_t(e.data1 - 60)] = type == 0x90 && e.data2 > 0;
+      }
+      const bool anyDown = down[0] || down[1] || down[2] || down[3];
+      if (p.gateHigh()) {
+        ++high;
+        if (!anyDown) ++violations;
+      }
+    }
+    CHECK(high > 0);
+    CHECK(lossyLifts > 10);   // lift blocks with a truncated or reordered batch are in the runs
+    if (!resoundOn) CHECK(violations == 0);
+    else CHECK(violations > 0);   // the property detects a re-sound
+  }
+}
+
+TEST_CASE("timeline hold (Task 12e): the switch changes nothing outside a hold: whole payloads and rendered outputs equal, both paths") {
+  // Two instances, the re-sound on (the Task 12d Part 1 code) and off (production), fed the same 200 normal blocks of
+  // random notes (a block of 260 events and budget cuts included), on Live's own device and on a foreign engine, each
+  // rendered by its own io core: every command equal field by field, every output frame equal.
+  LiveCycle live;
+  live.generation = 1;
+  live.frames = 256;
+  live.rate = 48000.0;
+  for (bool foreign : {false, true}) {
+    CAPTURE(foreign);
+    Rig rigs[2];
+    live.outputHostNanos = rigs[0].nanos;
+    const uint32_t ids[2] = {rigs[0].io->allocate(), rigs[1].io->allocate()};
+    auto a = std::make_unique<std::array<BlockAssembler, 2>>();
+    BlockAssemblerTestAccess::setResound((*a)[0], true);
+    BlockAssemblerTestAccess::setResound((*a)[1], false);
+    SettingsRing settings[2];
+    MidiRing midi[2];
+    Trace trace[2];
+    for (int i = 0; i < 2; ++i) REQUIRE(settings[i].push(voiceLayout(4, VoiceMode::Mono, false, true, true, -1, 1)));
+    uint32_t seed = 99;
+    const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    int renderedDiffer = 0;
+    for (int b = 0; b < 200; ++b) {
+      std::vector<MidiEvent> evs;
+      const int n = b % 37 == 0 ? 260 : int(rnd(12));
+      for (int e = 0; e < n; ++e)
+        evs.push_back(MidiEvent{int32_t(rnd(256)), uint8_t(rnd(2) ? 0x90 : 0x80), uint8_t(58 + rnd(12)), uint8_t(1 + rnd(127))});
+      for (int i = 0; i < 2; ++i) {
+        for (const MidiEvent& e : evs) REQUIRE(midi[i].push(e));
+        BlockAssembler::Input in;
+        in.instanceId = ids[i];
+        in.generation = kGen;
+        in.hostNanos = rigs[i].nanos;
+        if (foreign) {
+          in.live = &live;
+          in.deltaNanos = 30'000'000;
+        }
+        (*a)[size_t(i)].process(in, settings[i], midi[i], rigs[i].io->renderRing(ids[i]));
+        RenderRing& ring = rigs[i].io->renderRing(ids[i]);
+        trace[i].take(ring);
+        for (const Payload& pl : trace[i].blocks.back()) REQUIRE(ring.push(pl.c));
+        rigs[i].run();
+      }
+      if (rigs[0].buf != rigs[1].buf) ++renderedDiffer;
+    }
+    CHECK(trace[0].blocks == trace[1].blocks);
+    CHECK(renderedDiffer == 0);
+    CHECK((*a)[0].midiOverflow() > 0);
+    CHECK((*a)[0].overflow() > 0);
+  }
+}
+
+TEST_CASE("timeline hold (Task 12e): a lift block whose MIDI is truncated or reordered creates no sounding state (Codex's reproductions)") {
+  // Switched off (production). In the lift block itself: note-on 64, 255 ignored CCs and its note-off (the block holds 256:
+  // the note-off is cut), or note-on 64 at offset 100 then its note-off at offset 10 (sorted, the note-off would come
+  // first). Either raised gate 64 for good. A lossy lift batch now forgets and takes nothing: every gate ends low, the
+  // player strikes again. A clean note-on in the lift block still sounds (the control).
+  for (int variant = 0; variant < 3; ++variant) {
+    CAPTURE(variant);
+    Plugin p(256, false);
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    p.generation = 4;
+    p.cycle(k++);
+    const int liftsBefore = p.lifts;
+    const uint32_t overflowBefore = p.assembler.midiOverflow();
+    while (p.lifts == liftsBefore && k < 200) {
+      std::vector<MidiEvent> evs;
+      if (variant == 0) {
+        evs.push_back(MidiEvent{0, 0x90, 64, 100});
+        for (int i = 0; i < 255; ++i) evs.push_back(MidiEvent{0, 0xb0, 7, 0});
+        evs.push_back(MidiEvent{0, 0x80, 64, 0});
+      } else if (variant == 1) {
+        evs = {MidiEvent{100, 0x90, 64, 100}, MidiEvent{10, 0x80, 64, 0}};
+      } else {
+        evs = {MidiEvent{0, 0x90, 64, 100}};
+      }
+      p.cycle(k++, evs);
+    }
+    REQUIRE(p.lifts == liftsBefore + 1);
+    for (int i = 0; i < 20; ++i) p.cycle(k++);
+    if (variant == 0) CHECK(p.assembler.midiOverflow() > overflowBefore);
+    CHECK(p.gateHigh() == (variant == 2));
+    CHECK(p.assembler.activeVoices() == (variant == 2 ? 1 : 0));
+  }
+}
+
+TEST_CASE("timeline hold (Task 12e): known limitation since M2, unchanged: a truncated or reordered batch on a normal block can leave a note on") {
+  // The same two batches on a normal block, no hold: the block plays what it holds in offset order, as M2's assembler always
+  // has (the pop loop's 256 and the sort are unchanged since M2, the M6 tree's code): the cut note-off, or the note-off sorted
+  // before its note-on, leaves note 64 sounding with its gate high (midiOverflow counts the first). Recorded in the plan and
+  // the fix list as a known limitation, not changed by M7.
+  for (int variant = 0; variant < 2; ++variant) {
+    CAPTURE(variant);
+    Plugin p(256, false);
+    int64_t k = 0;
+    for (; k < 30; ++k) p.cycle(k);
+    const uint32_t overflowBefore = p.assembler.midiOverflow();
+    std::vector<MidiEvent> evs;
+    if (variant == 0) {
+      evs.push_back(MidiEvent{0, 0x90, 64, 100});
+      for (int i = 0; i < 255; ++i) evs.push_back(MidiEvent{0, 0xb0, 7, 0});
+      evs.push_back(MidiEvent{0, 0x80, 64, 0});
+    } else {
+      evs = {MidiEvent{100, 0x90, 64, 100}, MidiEvent{10, 0x80, 64, 0}};
+    }
+    p.cycle(k++, evs);
+    for (int i = 0; i < 20; ++i) p.cycle(k++);
+    CHECK(p.assembler.midiOverflow() == overflowBefore + (variant == 0 ? 1u : 0u));
+    CHECK(p.gateHigh());                         // the limitation, as on the M6 tree
+    CHECK(p.assembler.activeVoices() == 1);
+  }
 }

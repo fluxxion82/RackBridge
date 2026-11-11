@@ -119,6 +119,7 @@ struct VoiceBlockInput {
   const MidiBlock* midi{nullptr};          // this block's events, offsets in [0, nFrames); null = none
   bool resound{false};                     // M7 Task 12b: the lift that ends a timeline hold: held notes sound again
   bool forget{false};                      // M7 Task 12b: with resound: the notes from before this block are forgotten
+  bool lossy{false};                       // M7 Task 12e: this block's MIDI batch was truncated or reordered (the assembler's)
   int octave{0};                           // the Voice: Octave, Fine and Bend range parameters
   double fineCents{0.0};
   double bendRange{2.0};
@@ -144,6 +145,15 @@ void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING;
 // flags) and comes with a new revision or a changed flag: a mute, its end, both coalesced, or a new grant alone.
 // VoiceProducer::process() then hands over without a resync ("Calibrating voices" above).
 bool handOver(const RoleSettings& from, const RoleSettings& to) noexcept RB_NONBLOCKING;
+
+// M7 Task 12e: the re-sound after a timeline hold (Task 12b) is switched off pending Task 12f, which re-sounds only when
+// nothing can have been lost (the plan's Task 12f lists the open stuck-note findings). Off, a timeline hold forgets the
+// notes as on the Task 12a tree: follow() follows nothing, a held block forgets the notes, and the lift's single emission
+// path states only what its own block's MIDI leaves sounding. The one switch; tests turn it on for a producer through
+// VoiceProducerTestAccess (tests only, no production setter). Whatever the switch, a lift block whose MIDI batch was
+// truncated or reordered (VoiceBlockInput::lossy) creates no sounding state: it forgets the notes and takes nothing from
+// that batch, so every configured gate ends low (the player strikes again).
+inline constexpr bool kResoundAtLift = false;
 
 class VoiceProducer {
 public:
@@ -191,6 +201,8 @@ private:
   bool haveLast_{false};
   bool holding_{false};                    // M7 Task 12b: this block is a followed timeline hold (forget() keeps the notes)
   bool tracking_{false};                   // M7 Task 12b: followed since the hold opened (a resound may come at its lift)
+  bool resoundAtLift_{kResoundAtLift};     // M7 Task 12e: the switch, per producer (tests: VoiceProducerTestAccess)
+  friend struct VoiceProducerTestAccess;
 };
 
 }  // namespace rackbridge::bridge

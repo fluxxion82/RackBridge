@@ -5,6 +5,7 @@
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/voice_producer.h"
+#include "resound_test_access.h"
 #include <initializer_list>
 #include <vector>
 
@@ -41,7 +42,9 @@ struct Run {
   VoiceProducer p;
   RoleSettings s;
   uint32_t generation{kGeneration};
-  explicit Run(int voices = 2, VoiceMode mode = VoiceMode::Poly) : s(settings(voices, mode)) {}
+  explicit Run(int voices = 2, VoiceMode mode = VoiceMode::Poly) : s(settings(voices, mode)) {
+    VoiceProducerTestAccess::setResound(p, true);   // Task 12e: the re-sound is off in production; these tests drive it
+  }
   // One block: held (a timeline hold), offline (a render), resound (the lift ending the hold; the assembler's resync).
   int octave{0};
   VoiceBlockOutput block(std::initializer_list<MidiEvent> evs, bool held = false, bool offline = false, bool resound = false,

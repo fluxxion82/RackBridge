@@ -70,6 +70,7 @@ public:
   int activeVoices() const noexcept { return activeVoices_.load(std::memory_order_relaxed); }      // sounding notes (1 in unison Mono), not pairs
 
 private:
+  friend struct BlockAssemblerTestAccess;   // M7 Task 12e: tests turn the re-sound on (voice_producer.h, kResoundAtLift)
   VoiceProducer voice_;
   CvProducer cv_;
   RoleSettings settings_{};

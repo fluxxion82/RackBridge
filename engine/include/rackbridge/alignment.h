@@ -79,6 +79,9 @@ struct StreamLatency {
   uint32_t firstChannel{1};   // 1-based device channel of the stream's first channel (kAudioStreamPropertyStartingChannel)
   uint32_t channels{0};
   uint32_t latencyFrames{0};  // kAudioStreamPropertyLatency
+  bool operator==(const StreamLatency& o) const {
+    return firstChannel == o.firstChannel && channels == o.channels && latencyFrames == o.latencyFrames;
+  }
 };
 
 // One device's output timing, as the HAL reports it at a start.
@@ -89,6 +92,13 @@ struct DeviceLatency {
   uint32_t safetyOffset{0};
   uint32_t deviceLatency{0};          // kAudioDevicePropertyLatency, output scope
   std::vector<StreamLatency> streams;
+  // Phase D fixes (T11-4, T13-2): every fact the alignment and the budget read, so a notification that changes none of
+  // them restarts nothing.
+  bool operator==(const DeviceLatency& o) const {
+    return rate == o.rate && rateScalar == o.rateScalar && bufferFrames == o.bufferFrames && safetyOffset == o.safetyOffset &&
+           deviceLatency == o.deviceLatency && streams == o.streams;
+  }
+  bool operator!=(const DeviceLatency& o) const { return !(*this == o); }
 };
 
 // The stream latency of the stream that carries `channel` (1-based); the first stream's for a channel no stream

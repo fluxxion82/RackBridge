@@ -132,6 +132,9 @@ struct StudioDeviceLookup {
   std::string error;   // why there is none
 };
 StudioDeviceLookup resolveStudioDevice(const std::vector<DeviceInfo>& devices, const StudioDevice& d);
+// Phase D fixes (T13-3), pure: the HAL's latency read agrees with an accepted timing snapshot (buffer size and safety
+// offset): the start's authoritative alignment uses the read only then (else it retries, as for a moved snapshot).
+bool timingAgrees(const DeviceLatency& read, const DeviceTiming& accepted);
 // The trim a start applies, in device frames: config trimMs clamped to [-kMaxTrimMs, kMaxTrimMs], NaN or inf as 0.
 int startTrimFrames(double trimMs, double sampleRate);
 
@@ -415,6 +418,9 @@ public:
   // the subscription; 2: between the check and the re-read before the epoch opens); and the watch's installation fails.
   void fakeAggregateChange(const std::string& uid, const AggregateFacts& facts, int afterReads);
   void fakeAggregateWatchFails(bool fails);
+  // Phase D fixes (T14-5), tests only: a notification of the running engine's aggregate watch, through the real handler
+  // (onAggregateEvent, with the watch's current token).
+  void fakeAggregateEvent();
 
 private:
   Bridge();
@@ -463,6 +469,12 @@ private:
   // M7 phase D (design §8.4): a foreign engine's alignment from both devices' latencies: commonDelay, Δ (deviceTrimMs
   // of `device` included), the budget (false with error_ "<name> buffer too large for Live's block") and the residuals.
   bool alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live);
+  // Phase D fixes (T11-4, T13-2, T14-3): one mechanism for every device notification of a running engine. The facts a
+  // start checked are kept (the alignment's latency pair, the aggregate's facts); a notification re-reads them and
+  // restarts the engine only on a difference (unreadable facts count as one: the start then says why).
+  bool readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat);
+  bool foreignTimingChangedLocked();
+  bool aggregateChangedLocked();
   static void handleClientEvent(void* ctx);
 
   mutable std::mutex mutex_;                // registry, config, slot bookkeeping, status fields
@@ -543,6 +555,10 @@ private:
   std::vector<std::string> residuals_;
   // M7 (design §8.6): the running engine's aggregate notices and the watch that restarts it on a change.
   std::vector<std::string> deviceNotices_;
+  // Phase D fixes: under mutex_, the running engine's checked facts (cleared by cleanupStoppedLocked).
+  std::optional<DeviceInfo> engineInfo_, liveInfo_;   // its device and Live's, as the start resolved them
+  DeviceLatency alignedDev_, alignedLive_;            // the latency pair alignLocked last accepted
+  AggregateFacts checkedAggregate_;                   // the facts checkAggregateLocked last accepted
   std::unique_ptr<AggregateWatch> aggregateWatch_{std::make_unique<AggregateWatch>()};
   std::atomic<uint32_t> aggregateToken_{0};
   std::map<std::string, AggregateFacts> fakeAggregates_;   // under mutex_ (tests)

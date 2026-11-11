@@ -531,12 +531,16 @@ void Bridge::fakeRateAtOpen(double rate) {
 }
 
 void Bridge::fakeTimingChanged(bool liveDevice) {
-  std::lock_guard<std::mutex> g(mutex_);
-  if (!fakeRunning_) return;
-  if (liveDevice && !foreign_) return;   // Live's device is the engine's own: its event is the engine's
-  if (!foreign_) return;                 // a same-device engine republishes its buffer size (onClientEvent)
-  stopLocked();                          // a foreign engine: the alignment and the budget again, under a new epoch
-  if (wantHardware_ > 0) startLocked();
+  // Phase D fixes (T11-5): through the handlers a real client's or tap's Running event reaches, with their current tokens.
+  uint32_t token = 0;
+  {
+    std::lock_guard<std::mutex> g(mutex_);
+    if (!fakeRunning_) return;
+    if (liveDevice && !foreign_) return;   // Live's device is the engine's own: its event is the engine's
+    token = liveDevice ? tapToken_.load(std::memory_order_acquire) : startToken_.load(std::memory_order_acquire);
+  }
+  if (liveDevice) onTapEvent(token, ClientState::Running, "");
+  else onClientEvent(token, ClientState::Running, "");
 }
 
 std::string Bridge::rateRuleErrorLocked(const std::string& device, const DeviceInfo& dev, double rate) const {
@@ -580,16 +584,11 @@ void Bridge::fakeStartLocked(bool retried) {
     liveTiming_ = DeviceTiming{};
     liveTiming_.sampleRate = live->nominalRate > 0.0 ? live->nominalRate : 48000.0;
     liveTiming_.bufferFrames = 256;
+    engineInfo_ = *dev;   // phase D fixes: what a notification re-reads
+    liveInfo_ = *live;
     if (foreign_) {   // the fake's latencies: the buffers, no safety offset, no latency, one stream per device
       DeviceLatency devLat, liveLat;
-      devLat.rate = fakeRate_;
-      devLat.bufferFrames = fakeFrames_;
-      devLat.streams = {StreamLatency{1, dev->outputChannels, 0}};
-      liveLat.rate = liveTiming_.sampleRate;
-      liveLat.bufferFrames = liveTiming_.bufferFrames;
-      liveLat.streams = {StreamLatency{1, live->outputChannels, 0}};
-      if (const auto it = fakeLatencies_.find(dev->uid); it != fakeLatencies_.end()) devLat = it->second;
-      if (const auto it = fakeLatencies_.find(live->uid); it != fakeLatencies_.end()) liveLat = it->second;
+      readLatencyPairLocked(*dev, *live, devLat, liveLat);
       if (!alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
       // Review round 2: the device "opens" with the latencies a timing change left (fakeLatencyAtOpen): the authoritative
       // alignment is recomputed from them, as startLocked does after its clients' listeners are in place.
@@ -963,6 +962,8 @@ void Bridge::startLocked(bool retried) {
   }
   foreign_ = live->uid != dev->uid;
   liveDeviceName_ = live->name;
+  engineInfo_ = *dev;   // phase D fixes: what a notification re-reads
+  liveInfo_ = *live;
   if (foreign_) {
     // The tap first: the engine's alignment needs Live's buffer and latency (Task 13), and a Live timeline that cannot
     // be followed is no reason to drive the rack. Its events come to main like the engine's (onTapEvent).
@@ -983,7 +984,7 @@ void Bridge::startLocked(bool retried) {
     liveTiming_ = tap_->timing();
     liveError_.clear();
     DeviceLatency devLat, liveLat;
-    if (!readDeviceLatency(dev->id, devLat) || !readDeviceLatency(live->id, liveLat)) {
+    if (!readLatencyPairLocked(*dev, *live, devLat, liveLat)) {
       error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
       cleanupStoppedLocked();
       return;
@@ -1057,15 +1058,19 @@ void Bridge::startLocked(bool retried) {
     bool coherent = client_.timingSnapshot(accepted, seqDev) && (!foreign_ || tap_->timingSnapshot(liveNow, seqTap));
     if (coherent && foreign_) {
       DeviceLatency devLat, liveLat;
-      const bool read = readDeviceLatency(dev->id, devLat) && readDeviceLatency(live->id, liveLat);
-      if (!read || !alignLocked(device, dev->name, devLat, liveLat)) {
+      const bool read = readLatencyPairLocked(*dev, *live, devLat, liveLat);
+      // Phase D fixes (T13-3): the HAL reads must be the accepted snapshots' timing (a change the read saw before its
+      // listener published it): otherwise this attempt is not coherent and retries.
+      if (read && !(timingAgrees(devLat, accepted) && timingAgrees(liveLat, liveNow))) coherent = false;
+      else if (!read || !alignLocked(device, dev->name, devLat, liveLat)) {
         if (!read) error_ = "could not read the latencies of '" + dev->name + "' and '" + live->name + "'";
         startToken_.fetch_add(1, std::memory_order_acq_rel);
         client_.stop();
         cleanupStoppedLocked();
         return;
+      } else {
+        liveTiming_ = liveNow;
       }
-      liveTiming_ = liveNow;
     }
     if (coherent && client_.timingUnchanged(seqDev) && (!foreign_ || tap_->timingUnchanged(seqTap))) break;
     if (attempt == 1) {
@@ -1143,6 +1148,10 @@ void Bridge::cleanupStoppedLocked() {
   aggregateToken_.fetch_add(1, std::memory_order_acq_rel);   // a change reported for the stopped engine is stale
   if (!noDevice_) aggregateWatch_->stop();
   deviceNotices_.clear();
+  engineInfo_.reset();
+  liveInfo_.reset();
+  alignedDev_ = alignedLive_ = DeviceLatency{};
+  checkedAggregate_ = AggregateFacts{};
   io_.reclaim();   // epoch 0, renderer and anchor reset, rings cleared, zombies freed
   dropInputReleaseLocked();   // M4: reclaim cleared every hold; a pending release is obsolete
   sampleRate_ = 0.0;
@@ -1258,6 +1267,12 @@ void Bridge::fakeAggregateChange(const std::string& uid, const AggregateFacts& f
   fakeAggregateNext_[uid] = FakeAggregateNext{facts, afterReads};
 }
 
+void Bridge::fakeAggregateEvent() { onAggregateEvent(aggregateToken_.load(std::memory_order_acquire)); }
+
+bool timingAgrees(const DeviceLatency& read, const DeviceTiming& accepted) {
+  return read.bufferFrames == accepted.bufferFrames && read.safetyOffset == accepted.safetyOffset;
+}
+
 void Bridge::fakeAggregateWatchFails(bool fails) {
   std::lock_guard<std::mutex> g(mutex_);
   fakeAggregateWatchFails_ = fails;
@@ -1267,12 +1282,43 @@ bool Bridge::checkAggregateLocked(const std::string& device, const std::string& 
   const AggregateCheck c = aggregateCheck(config_.studio, device, name, facts);
   if (!c.error.empty()) { error_ = "config: " + c.error; return false; }
   deviceNotices_ = c.notices;
+  checkedAggregate_ = facts;   // phase D fixes (T14-3): what a notification compares against
   return true;
+}
+
+bool Bridge::aggregateChangedLocked() {
+  if (!engineInfo_) return true;
+  AggregateFacts now = readAggregateLocked(*engineInfo_);
+  now.watched = checkedAggregate_.watched;   // the watch is the start's; its install result is not re-read
+  return now != checkedAggregate_;
+}
+
+bool Bridge::readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat) {
+  if (!noDevice_) return readDeviceLatency(dev.id, devLat) && readDeviceLatency(live.id, liveLat);
+  // Tests: the fake's latencies (fakeLatency), else its buffers, no safety offset, no latency, one stream per device.
+  const auto fake = [this](const DeviceInfo& d, double rate, uint32_t frames) {
+    if (const auto it = fakeLatencies_.find(d.uid); it != fakeLatencies_.end()) return it->second;
+    DeviceLatency l;
+    l.rate = rate;
+    l.bufferFrames = frames;
+    l.streams = {StreamLatency{1, d.outputChannels, 0}};
+    return l;
+  };
+  devLat = fake(dev, fakeRate_, fakeFrames_);
+  liveLat = fake(live, liveTiming_.sampleRate, liveTiming_.bufferFrames);
+  return true;
+}
+
+bool Bridge::foreignTimingChangedLocked() {
+  DeviceLatency devLat, liveLat;
+  if (!engineInfo_ || !liveInfo_ || !readLatencyPairLocked(*engineInfo_, *liveInfo_, devLat, liveLat)) return true;
+  return devLat != alignedDev_ || liveLat != alignedLive_;
 }
 
 void Bridge::onAggregateEvent(uint32_t token) {
   std::lock_guard<std::mutex> g(mutex_);
   if (token != aggregateToken_.load(std::memory_order_acquire) || !runningLocked()) return;
+  if (!aggregateChangedLocked()) return;   // phase D fixes (T14-3): a notification that changes no checked fact
   stopLocked();
   if (wantHardware_ > 0) startLocked();
 }
@@ -1323,6 +1369,8 @@ bool Bridge::alignLocked(const std::string& device, const std::string& deviceNam
     return false;
   }
   residuals_ = latencyResiduals(dev, refLabel, ref, probes);
+  alignedDev_ = dev;   // phase D fixes (T13-2): what a timing notification compares against
+  alignedLive_ = live;
   return true;
 }
 
@@ -1337,7 +1385,9 @@ void Bridge::onTapEvent(uint32_t token, ClientState st, const std::string& err) 
   if (token != tapToken_.load(std::memory_order_acquire) || !tapRunning_) return;   // from before a restart or stop
   if (st == ClientState::Running) {
     // Live's buffer size changed: the alignment and the budget are the start's (design §8.4: recomputed under a new
-    // epoch), so the engine restarts; its instances re-lock on the new timeline.
+    // epoch), so the engine restarts; its instances re-lock on the new timeline. Phase D fixes (T13-2): only when a fact
+    // the alignment read changed (a re-announced latency restarts nothing).
+    if (!foreignTimingChangedLocked()) return;
     stopLocked();
     if (wantHardware_ > 0) startLocked();
     return;
@@ -1376,13 +1426,14 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
     // errata Task 12), so only the buffer size is republished: no anchor or renderer reset, no new generation.
     // Only while the epoch is still this generation: one the io thread closed after a rewind stays closed.
     const Epoch e = epoch();
-    if (e.generation == 0 || client_.state() != ClientState::Running) return;
+    if (e.generation == 0 || !runningLocked()) return;   // (the fake's events come here too: phase D fixes, T11-5)
     if (foreign_) {   // M7 (design §8.4): a foreign engine's alignment and budget are its start's: a new epoch
+      if (!foreignTimingChangedLocked()) return;   // phase D fixes (T11-4, T13-2): unless nothing it read changed
       stopLocked();
       if (wantHardware_ > 0) startLocked();
       return;
     }
-    const DeviceTiming t = client_.deviceTiming();   // a buffer-size or (review round 1) a latency change
+    const DeviceTiming t = timingLocked();   // a buffer-size or (review round 1) a latency change (the client's on hardware)
     io_.republishBufferFrames(e.generation, t.bufferFrames);
     io_.setOutputTiming(t.safetyOffset, flushLatencyLocked(ports_->device(), engineDevice_, t));   // the stop's wait follows it
     return;

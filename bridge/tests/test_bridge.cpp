@@ -1555,15 +1555,27 @@ TEST_CASE("review round 1: a timing change of Live's device or a foreign engine'
   const uint32_t g1 = b.generation();
   REQUIRE(g1 != 0);
   REQUIRE(b.timeline().foreign);
+  DeviceLatency liveLat;        // phase D fixes (T11-4): a restart needs a changed fact; Live's buffer grows to 512
+  liveLat.rate = 48000.0;
+  liveLat.bufferFrames = 512;
+  liveLat.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", liveLat);
   b.fakeTimingChanged(true);    // Live's device latency (or buffer) changed: alignment again, a new epoch
   const uint32_t g2 = b.generation();
   CHECK(g2 != 0);
   CHECK(g2 != g1);
   CHECK(b.timeline().foreign);
+  DeviceLatency devLat;         // the ES-8's buffer goes to 256
+  devLat.rate = 48000.0;
+  devLat.bufferFrames = 256;
+  devLat.streams = {StreamLatency{1, 16, 0}};
+  b.fakeLatency("es8-uid", devLat);
   b.fakeTimingChanged(false);   // the foreign engine's own device: likewise
   CHECK(b.generation() != g2);
   b.detach(id);
   b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeLatency("es8-uid", DeviceLatency{});
   b.fakeDevices({});
   b.setConfig(saved);
 }
@@ -1920,4 +1932,125 @@ TEST_CASE("phase D fixes (T13-4): a refusal caused by Live's output latency name
   b.fakeLatency("clarett-uid", DeviceLatency{});
   b.fakeDevices({});
   b.setConfig(saved);
+}
+
+namespace {
+// Phase D fixes: the ES-8 as the engine's device, Live on the Clarett (a foreign engine).
+StudioConfig foreignStudio(const StudioConfig& saved) {
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "es8-uid", "ES-8"};
+  c.studio.modules.resize(1);
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules[0].ins = {1, 2, 3, 4};
+  c.studio.liveDevice = LiveDevice{"clarett-uid", "Clarett 8Pre", 1};
+  c.origin = StudioOrigin::Explicit;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("phase D fixes (T11-4, T13-2, T11-5): a timing notification that changes nothing leaves a foreign engine running") {
+  // The fake's events go through the real handlers (onClientEvent, onTapEvent); each re-reads the alignment's inputs and
+  // restarts only on a difference.
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  b.setConfig(foreignStudio(saved));
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  REQUIRE(b.timeline().foreign);
+  b.fakeTimingChanged(true);    // Live's device re-announced its latency: nothing changed
+  b.fakeTimingChanged(false);   // the engine's device likewise
+  CHECK(b.generation() == g1);
+  DeviceLatency dev;            // the ES-8's safety offset moved: the alignment's input changed
+  dev.rate = 48000.0;
+  dev.bufferFrames = 128;
+  dev.safetyOffset = 24;
+  dev.streams = {StreamLatency{1, 16, 0}};
+  b.fakeLatency("es8-uid", dev);
+  b.fakeTimingChanged(false);
+  const uint32_t g2 = b.generation();
+  CHECK(g2 != 0);
+  CHECK(g2 != g1);
+  b.fakeTimingChanged(false);   // the same facts again: no second restart
+  CHECK(b.generation() == g2);
+  b.fakeTapFailed();            // the tap's later events are stale: no restart from them
+  b.fakeTimingChanged(true);
+  CHECK(b.generation() == g2);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("es8-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("phase D fixes (T14-3, T14-5): an aggregate notification restarts the engine only when the checked facts changed") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  StudioConfig c = saved;
+  c.studio.devices[0] = StudioDevice{"dev1", "agg-uid", "Clarett + ES-8"};
+  c.studio.liveDevice = LiveDevice{"agg-uid", "Clarett + ES-8", 1};
+  c.studio.modules[0].link = Es8Link::Usb;
+  c.studio.modules[0].outs = {21, 22, 23, 24, 25, 26, 27, 28};
+  c.studio.modules[0].ins = {21, 22, 23, 24};
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");   // the ES-5 on the ES-8's pair 4: aggregate 27/28
+  AggregateFacts good;
+  good.isAggregate = true;
+  good.clockMasterUid = "es8-uid";
+  good.subs = {SubDeviceFacts{"clarett-uid", "Clarett 8Pre", 20, true, true, false}, SubDeviceFacts{"es8-uid", "ES-8", 16, false, true, false}};
+  b.fakeAggregate("agg-uid", good);
+  b.setConfig(c);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  const uint32_t g1 = b.generation();
+  REQUIRE(g1 != 0);
+  b.fakeAggregateEvent();   // a notification with the same facts (a driver re-posting its stream configuration)
+  CHECK(b.generation() == g1);
+  AggregateFacts passing = good;   // the Clarett's drift correction off: changed, still passing: a restart, new notices
+  passing.subs[0].driftCompensation = false;
+  b.fakeAggregate("agg-uid", passing);
+  b.fakeAggregateEvent();
+  const uint32_t g2 = b.generation();
+  CHECK(g2 != 0);
+  CHECK(g2 != g1);
+  CHECK(b.status().deviceNotices.empty());
+  AggregateFacts bad = passing;   // the ES-8 drift-corrected under the Clarett's clock: refused while running
+  bad.subs[1].driftCompensation = true;
+  bad.clockMasterUid = "clarett-uid";
+  b.fakeAggregate("agg-uid", bad);
+  b.fakeAggregateEvent();
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error.find("ES-5 data on ES-8") != std::string::npos);
+  CHECK(b.status().deviceNotices.empty());
+  b.fakeAggregate("agg-uid", good);   // set back, then restarted: runs again
+  b.fakeAggregateEvent();             // stopped: the watch is gone, nothing restarts on its own
+  CHECK(b.generation() == 0);
+  b.restart();
+  CHECK(b.generation() != 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("phase D fixes (T13-3): the authoritative alignment's HAL reads must agree with the accepted timing snapshot") {
+  DeviceLatency lat;
+  lat.bufferFrames = 128;
+  lat.safetyOffset = 32;
+  DeviceTiming t;
+  t.bufferFrames = 128;
+  t.safetyOffset = 32;
+  CHECK(timingAgrees(lat, t));
+  t.bufferFrames = 256;   // the HAL read saw a buffer change the snapshot does not hold yet: retry
+  CHECK_FALSE(timingAgrees(lat, t));
+  t.bufferFrames = 128;
+  t.safetyOffset = 16;
+  CHECK_FALSE(timingAgrees(lat, t));
 }

@@ -1053,7 +1053,8 @@ def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sl
     clock edge on screen is a missing pulse, one with more than one edge a duplicate (both counted, and both count
     towards n: a clock that skips pulses is measured, never retried away); a capture without exactly one click, or the
     scope's own failure, is an acquisition failure (retried, at most 2n + 20 captures in all). Returns {offsetsMs,
-    offsetTimesNs (now_ns at each capture), missing, duplicate, acquisitionFailures, requested, attempts}."""
+    offsetTimesNs (now_ns when each acquisition completed: a beat or more apart for distinct clicks), missing, duplicate,
+    acquisitionFailures, requested, attempts}."""
     tb, pos = hm.timing_timebase(common_delay_ms if common_delay_ms is not None else 25.0)
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
@@ -1061,7 +1062,6 @@ def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sl
            "attempts": 0}
     while cap["attempts"] < 2 * n + 20 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
         cap["attempts"] += 1
-        t = now_ns()
         arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, points=hm.ES5_POINTS_DUAL)
         if arm["state"] == "invalid":
             cap["acquisitionFailures"].append(arm["why"])
@@ -1070,6 +1070,7 @@ def capture_edges(scope, n, common_delay_ms=None, click_level=hm.CLICK_LEVEL, sl
         if not scope.wait_stop(hm.DIVS_H * tb + 3.0):
             cap["acquisitionFailures"].append("no trigger on the click")
             continue
+        t = now_ns()   # the acquisition's time (Task 15a fixes 4): it completed, one click after the previous one
         w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
         w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
         if w1.get("invalid") or w2.get("invalid"):

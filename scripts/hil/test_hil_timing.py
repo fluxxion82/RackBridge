@@ -195,7 +195,7 @@ class CodexRound2(unittest.TestCase):
         self.assertTrue(has(res, "ship", "capture 0: captured before the warm-up ended"))
         r = trimmed()
         r["offsetTimesNs"] = [r["startNs"] + 50 * S] * 200
-        self.assertTrue(has(hm.evaluate_timing(r), "ship", "capture 1: captured less than 0.9 beat after"))
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "capture 1: acquired less than a beat"))
 
     def test_8_activity_after_the_capture_is_not_run_evidence(self):
         for k, verdict in ((CLOSE + 3, "pass"), (CLOSE + 1, "pass"), (CLOSE, "fail")):
@@ -469,6 +469,8 @@ for key in ("liveBuffer", "engineBuffer"):
 for key in ("rate", "deviceTrimMs", "trimMs"):
     ADVERSARIAL += [("config." + key, f, v, INC) for f, v in (("non-finite", float("nan")), ("wrong type", "x"), ("bool", True))]
 ADVERSARIAL += [("config", "wrong type", "x", INC)]
+ADVERSARIAL += [("config.tempo", f, v, INC) for f, v in (("text", "120"), ("zero", 0), ("negative", -120.0),
+                                                          ("non-finite", float("inf")), ("bool", True), ("list", [120]))]
 
 
 def apply_adversarial(r, field, form, value):
@@ -623,7 +625,9 @@ def restart_snaps(change=61, relock=62):
     bump(r, 0, "bridge.late", 7, change)
     setv(r, change, "bridge.generation", 4)
     bump(r, change, "timeline.liveGeneration", 1)
-    loss(r, change, "newTimeline")
+    bump(r, change, "timeline.losses", 1)            # the loss when the new timeline arrives ...
+    bump(r, change, "timeline.lossesBy.newTimeline", 1)
+    bump(r, relock, "timeline.locks", 1)             # ... and the new lock when it relocks
     setv(r, change, "timeline.held", True, relock)
     return r["snapshots"], r["startNs"] + int(60.5 * S)
 
@@ -652,11 +656,19 @@ RESTART = [
     ("a second restart", {"mutate": [_bumps(90, "bridge.generation", 1)]}, "fail", "restarted 2 times"),
     ("relocked too late", {"relock": 66}, "fail", "not locked again within 3 s"),
     ("a lock before the restart does not count", {"change": 65, "relock": 67,
-                                                    "mutate": [_bumps(61, "timeline.locks", 1)]}, "pass", None),
+                                                    "mutate": [_bumps(61, "timeline.locks", 1)]}, "fail", "unexplained relock"),
+    ("the restart's own uncounted reset (Live re-activates the plug-in)", {"mutate": [_bumps(62, "timeline.locks", 1)]},
+     "pass", None),
     ("a rewind after the operation", {"mutate": [_bumps(61, "timeline.lossesBy.rewind", 1)]}, "fail", "rewind: 1"),
     ("a mismatch after the relock", {"mutate": [_bumps(66, "timeline.lossesBy.mismatch", 1),
                                                 _bumps(66, "timeline.losses", 1), _bumps(66, "timeline.locks", 1)]},
      "fail", "mismatch: 1"),
+    ("an extra lock after the recovery", {"mutate": [_bumps(80, "timeline.locks", 1)]}, "fail", "unexplained relock"),
+    ("a reason counter going down while held", {"change": 61, "relock": 63,
+                                                "mutate": [_bumps(0, "timeline.lossesBy.rewind", 5), _bumps(62, "timeline.lossesBy.rewind", -1)]},
+     "fail", "timeline.lossesBy.rewind went down"),
+    ("a reason without its loss during the recovery", {"mutate": [_bumps(62, "timeline.lossesBy.dropout", 1)]}, "fail",
+     "loss accounting"),
     ("late after the relock, at the boundary", {"mutate": [_bumps(63, "bridge.late", 1)]}, "fail", "late: 1"),
     ("a loss after the relock, uncorroborated", {"mutate": [_bumps(80, "timeline.losses", 1),
                                                             _bumps(80, "timeline.locks", 1)]}, "fail", "relocked: 1"),
@@ -1102,6 +1114,18 @@ TIMING_SEQUENCES = (
     + [("decrease: " + key, _seq_down(key, 60), FAIL) for key in
        ("bridge.late", "bridge.cuts", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.stale")]
     + [("loss counted then taken back", lambda r: (loss(r, 60), loss(r, 61, n=-1)), FAIL),
+       ("an uncounted relock (FrameLock::reset)", lambda r: bump(r, 60, "timeline.locks", 1), FAIL),
+       ("a reason without a loss", lambda r: bump(r, 60, "timeline.lossesBy.dropout", 1), FAIL),
+       ("a loss without a reason", lambda r: (bump(r, 60, "timeline.losses", 1), bump(r, 60, "timeline.locks", 1)), FAIL),
+       ("a loss held to the next snapshot, then the relock",
+        lambda r: (bump(r, 60, "timeline.losses", 1), bump(r, 60, "timeline.lossesBy.dropout", 1),
+                   setv(r, 60, "timeline.held", True, 61), bump(r, 61, "timeline.locks", 1),
+                   bump(r, 60, "timeline.liveBreaks", 1)), "pass"),
+       ("a late snapshot moved before the baseline", lambda r: move_snapshot(r, 60, 0.5, "bridge.late"), INC),
+       ("a late snapshot moved beyond the support", lambda r: move_snapshot(r, 60, CLOSE + 5, "bridge.late"), INC),
+       ("a duplicated snapshot", lambda r: r["snapshots"].insert(60, copy.deepcopy(r["snapshots"][60])), INC),
+       ("an out-of-order snapshot after the window",
+        lambda r: r["snapshots"].insert(110, copy.deepcopy(r["snapshots"][105])), INC),
        ("identity flip inside the window", lambda r: setv(r, 60, "instanceId", 8, 61), INC),
        ("identity flip at the baseline", lambda r: setv(r, 1, "instanceId", 8, 2), INC),
        ("identity flip at the support snapshot", lambda r: setv(r, CLOSE + 1, "instanceId", 8, CLOSE + 2), "pass"),
@@ -1121,6 +1145,15 @@ TIMING_SEQUENCES = (
         lambda r: (setv(r, 60, "bridge.generation", 0, 61), setv(r, 60, "timeline.held", True, 61)), FAIL)])
 
 
+def move_snapshot(r, k, to_s, counter):
+    """Codex round 4's crop: snapshot k carries a counter increment and is moved (its list position unchanged) to another
+    time; the gap it leaves stays under 2.5 s."""
+    snap = r["snapshots"][k]
+    node, key = node_of(snap, counter)
+    node[key] += 1
+    snap["t_ns"] = r["startNs"] + int(to_s * S)
+
+
 def _t7(k_from, key, value, k_to=None):
     def f(snaps):
         for snap in snaps[k_from:k_to]:
@@ -1131,17 +1164,18 @@ def _t7(k_from, key, value, k_to=None):
 
 RESTART_SEQUENCES = [
     ("increment then reset after the relock", {"mutate": [_t7(80, "bridge.late", 1, 81)]}, "fail"),
-    ("increment then reset inside the recovery", {"mutate": [_t7(61, "bridge.cuts", 1, 62)]}, "pass"),
+    ("an increment inside the recovery is not judged", {"mutate": [_bumps(61, "bridge.cuts", 2)]}, "pass"),
+    ("a decrease inside the recovery, generation stable", {"mutate": [_t7(61, "bridge.cuts", 1, 62)]}, "fail"),
     ("decrease after the relock", {"mutate": [_t7(80, "bridge.dropped", 3), _t7(90, "bridge.dropped", 1)]}, "fail"),
     ("identity flip inside", {"mutate": [_t7(70, "instanceId", 8, 71)]}, "incomplete"),
     ("identity flip after the support", {"mutate": [_t7(113, "instanceId", 8)]}, "pass"),
     ("missing closing snapshot", {"mutate": [lambda s: s.__delitem__(slice(111, None))]}, "incomplete"),
     ("support present for a loss at the close",
-     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.locks", 1),
-                 _bumps(112, "timeline.liveBreaks", 1)]}, "pass"),
+     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.lossesBy.dropout", 1),
+                 _bumps(111, "timeline.locks", 1), _bumps(112, "timeline.liveBreaks", 1)]}, "pass"),
     ("support absent for a loss at the close",
-     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.locks", 1),
-                 lambda s: s.__delitem__(slice(112, None))]}, "fail"),
+     {"mutate": [_bumps(111, "timeline.losses", 1), _bumps(111, "timeline.lossesBy.dropout", 1),
+                 _bumps(111, "timeline.locks", 1), lambda s: s.__delitem__(slice(112, None))]}, "fail"),
     ("restart before the operation", {"change": 59, "relock": 60}, "fail"),
     ("a stopped engine's generation 0 mid-restart is one restart",
      {"mutate": [_t7(61, "bridge.generation", 0, 62), _t7(61, "timeline.held", True, 62)]}, "pass"),
@@ -1162,6 +1196,104 @@ class Sequences(unittest.TestCase):
         for name, over, want in RESTART_SEQUENCES:
             res = _restart(**over)
             self.assertEqual(res["verdict"], want, (name, res["reasons"]))
+
+
+class ClickDev:
+    """A DS1202Z-E backend on a virtual clock (hil_scope.Scope drives it): clicks every beat; a single sweep armed at t
+    triggers on the first click a division after it and stops once the post-trigger window has passed."""
+
+    def __init__(self, clock, beat):
+        self.clock, self.beat, self.armed_at, self._scal, self._offs = clock, beat, None, 0.001, 0.0
+
+    def write(self, s):
+        if s == ":SING":
+            self.armed_at = self.clock()
+
+    def query(self, q):
+        if q == ":TRIG:STAT?":
+            if self.armed_at is None:
+                return "STOP"
+            trig = math.ceil((self.armed_at + self._scal) / self.beat) * self.beat
+            return "STOP" if self.clock() >= trig + (hm.DIVS_H - 1) * self._scal else "WAIT"
+        if q == ":TIM:OFFS?":
+            return str(self._offs)
+        if q == ":TIM:SCAL?":
+            return str(self._scal)
+        if q == ":ACQ:MDEP?":
+            return str(hm.ES5_POINTS_DUAL)
+        raise AssertionError(q)
+
+
+def scope_flow(beat, doubled=0):
+    """The real Scope.arm / wait_stop flow on ClickDev; waveforms synthetic (the click at 0, its edge 1.0 ms later; every
+    `doubled`-th capture with a second edge)."""
+    import hil_scope
+    import test_hil_run as thr
+    clock = thr.Clock()
+    dev = ClickDev(clock, beat)
+    scope = hil_scope.Scope(sc=thr.fake_sc(dev), sleep=clock.sleep, clock=clock)
+    scope.dev = dev
+    scope.channel = lambda ch, scale, offset: None   # the channel settings are not what this flow tests
+    count = [0]
+
+    def waveform(ch, timebase=None, points=None):
+        t0 = -timebase
+        if ch == 1:
+            return dict(pulse_wave(t0, t0 + hm.DIVS_H * timebase, points, [(0.0, 0.001)], level=2.0), invalid=None)
+        count[0] += 1
+        highs = [(0.001, 0.0015)] + ([(0.003, 0.001)] if doubled and count[0] % doubled == 0 else [])
+        return dict(pulse_wave(t0, t0 + hm.DIVS_H * timebase, points, highs), invalid=None)
+    scope.waveform = waveform
+    return scope, clock
+
+
+def scope_run_evidence(beat, n=20, doubled=0):
+    scope, clock = scope_flow(beat, doubled)
+    start = int((clock() - 1.5) * S)
+    cap = run.capture_edges(scope, n, 1.0, sleep=clock.sleep, now_ns=lambda: int(clock() * S))
+    end = int(clock() * S)
+    tmpl = trimmed()["snapshots"][1]
+    snaps, t = [], start - S // 2
+    while t <= end + 3 * S:
+        snaps.append(dict(copy.deepcopy(tmpl), t_ns=t))
+        t += S
+    for k, s in enumerate(snaps):
+        s["timeline"]["filter"]["liveOutliers"] = k // 5
+    return {"path": "scope", "host": None, "startNs": start, "endNs": end, "edgesRequested": n,
+            "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"],
+            "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
+            "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snaps,
+            "config": {"liveBuffer": 256, "tempo": 60.0 / beat}}
+
+
+class CodexRound4(unittest.TestCase):
+    """The fourth gate's reproductions (scratchpad codexGate15ad.md); items 1, 2 and 4 are rows in the tables."""
+
+    def test_3_clean_scope_acquisitions_pass_at_60_120_and_180_bpm(self):
+        for bpm in (60, 120, 180):
+            raw = scope_run_evidence(60.0 / bpm, n=40)   # at least 10 s judged at 180 BPM too
+            gaps = [(b - a) / S for a, b in zip(raw["offsetTimesNs"], raw["offsetTimesNs"][1:])]
+            # Stamped when the acquisition completes: a beat apart, less the scope's status polling.
+            self.assertGreaterEqual(min(gaps), 60.0 / bpm - hm.CAPTURE_SPACING_TOLERANCE_S, bpm)
+            res = hm.evaluate_timing(raw)
+            self.assertEqual(res["ship"]["verdict"], "pass", (bpm, res["ship"]["reasons"]))
+
+    def test_3_a_doubled_pulse_still_fails(self):
+        res = hm.evaluate_timing(scope_run_evidence(0.5, doubled=4))
+        self.assertEqual(res["ship"]["verdict"], "fail")
+        self.assertTrue(has(res, "ship", "duplicate clock edges: 5"))
+
+    def test_3_the_spacing_rule_allows_the_scope_s_status_polling(self):
+        r = trimmed()
+        r["offsetTimesNs"] = [t + (int(0.19 * S) if i % 2 else 0) for i, t in enumerate(r["offsetTimesNs"])]
+        self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "pass")   # 0.31 s apart at 120 BPM: within 0.2 s
+        r["offsetTimesNs"][51] = r["offsetTimesNs"][50] + int(0.29 * S)
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "capture 51"))
+
+    def test_5_a_mistyped_tempo_is_incomplete_not_a_crash(self):
+        r = trimmed()
+        r["config"]["tempo"] = "120"
+        self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "incomplete")
 
 if __name__ == "__main__":
     unittest.main()

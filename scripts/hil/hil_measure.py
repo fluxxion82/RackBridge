@@ -869,6 +869,8 @@ MAX_GAP_S = 2.5              # snapshots come one a second: a gap over 2.5 inter
                              # unassessable, so the evidence is incomplete
 HELD_MAX_FRACTION = 0.01     # held in more than 1 % of the snapshots after the first lock fails
 REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisson tail is under 1 %
+CAPTURE_SPACING_TOLERANCE_S = 0.2   # captures are stamped when the acquisition completes (Scope.wait_stop returns): two
+                             # distinct clicks are a beat apart, less up to two of the scope's 0.1 s status polls
 MIN_JUDGED_S = 10.0          # the judged span (baseline to closing snapshot) is at least this, and 0.9 beat per
                              # requested edge (one click per beat: TIMING_TEMPO unless the config names the tempo)
 TIMING_TEMPO = 120.0         # the timing case's transport (hil_cases.TIMING_TEMPO)
@@ -1080,10 +1082,18 @@ def _window(raw_snaps, origin_ns, base_lo_s, base_hi_s, end_s):
     strictly after the baseline), every snapshot between them (typed, one nonzero identity, strictly increasing times, no
     gap over MAX_GAP_S), plus at most one snapshot before the baseline and one after the closing snapshot as support (they
     lend breaks to corroboration only; dropped when absent, invalid, of another instance or too far away). Snapshots
-    outside that span are not looked at. Returns (snapshots lead..support, base, close, problems)."""
+    outside that span are not judged. Before any of it, the whole supplied log must be in order: every record timed and
+    strictly later than the one before it (a duplicated, reordered or untimed record anywhere is incomplete evidence), so
+    no record can be cropped out of the window by its place. The evidence is our own tools' output, possibly partial or
+    buggy; nothing here tries to detect a forger who rewrites times consistently. Returns (snapshots lead..support, base,
+    close, problems)."""
     if not isinstance(raw_snaps, list) or not raw_snaps:
         return None, 0, 0, ["no snapshots"]
     times = [(s["t_ns"] - origin_ns) / 1e9 if isinstance(s, dict) and _finite(s.get("t_ns")) else None for s in raw_snaps]
+    disorder = [k for k, t in enumerate(times) if t is None or (k > 0 and (times[k - 1] is None or t <= times[k - 1]))]
+    if disorder:
+        return None, 0, 0, ["the snapshot log is not in time order: record %d (and %d more) untimed, repeated or earlier "
+                            "than the one before it" % (disorder[0], len(disorder) - 1)]
     base = [i for i, t in enumerate(times) if t is not None and base_lo_s <= t < base_hi_s]
     if not base:
         return None, 0, 0, ["no snapshot from %+.1f s to %+.1f s: no baseline" % (base_lo_s, base_hi_s)]
@@ -1151,6 +1161,37 @@ def _intervals(snaps):
     return out
 
 
+def _lock_balance(snaps, i):
+    """Interval i's locks - losses - change of locked (locked = not held): 0 when every new lock follows a counted loss."""
+    a, b = snaps[i], snaps[i + 1]
+    return (_counter_steps(a["timeline.locks"], b["timeline.locks"])[0]
+            - _counter_steps(a["timeline.losses"], b["timeline.losses"])[0]
+            - (int(not b["timeline.held"]) - int(not a["timeline.held"])))
+
+
+def _accounting(snaps, i):
+    """The loss accounting of interval i, from the code. engine/src/live_timeline.cpp: FrameLock::confirm increments
+    locks() each time it locks; unlock() increments losses() only when a held lock is lost; reset() (an offline render,
+    the plug-in's reset) unlocks without counting a loss. bridge/timeline_hold.h: TimelineLossTally adds every increment
+    of losses() to the reason lastUnlock() names (never None for a counted loss), and held is "foreign and not locked".
+    So in every interval: (1) the reasons' increments add up to the losses' increment; (2) locks - losses - change of
+    locked = 0, a positive balance being a lock no counted loss explains (a reset in a steady run). The plug-in stores
+    losses before the reasons in one render block; a snapshot taken between the two stores would show (1) torn for one
+    interval, a window of nanoseconds a second."""
+    out = []
+    a, b = snaps[i], snaps[i + 1]
+    total = _counter_steps(a["timeline.losses"], b["timeline.losses"])[0]
+    by = sum(_counter_steps(a["timeline.lossesBy." + r], b["timeline.lossesBy." + r])[0] for r in LOSS_REASONS)
+    if by != total:
+        out.append("loss accounting at %.1f s: losses +%d, by reason +%d" % (b["t_s"], total, by))
+    bal = _lock_balance(snaps, i)
+    if bal > 0:
+        out.append("unexplained relock at %.1f s: a lock no counted loss explains (locks, losses and held disagree)" % b["t_s"])
+    elif bal < 0:
+        out.append("lock accounting at %.1f s: locks, losses and held disagree" % b["t_s"])
+    return out
+
+
 def _steady_failures(snaps, ivs, judged, b, c):
     """The steady-run rules over snapshots b..c, every judged interval on its own (an increment that a later reset hides
     still fails; a counter that goes down fails): (failures, counters, losses, genuine, held fraction)."""
@@ -1160,6 +1201,7 @@ def _steady_failures(snaps, ivs, judged, b, c):
         for key, (inc, down) in sorted(iv["steps"].items()):
             if down:
                 fails.append("%s went down at %.1f s (a reset, or evidence that cannot be trusted)" % (key, iv["t1_s"]))
+        fails += _accounting(snaps, i)
         for key, _ in COUNTERS:
             counters[key] += iv["steps"]["bridge." + key][0]
         if iv["engineRestart"]:
@@ -1226,7 +1268,10 @@ def _validate(raw):
         inc.append("startNs and endNs not given as the run's bounds (end after start)")
     config, cinc = _config_check(raw.get("config"))
     inc += cinc
+    if cinc:
+        return None, inc, definite   # no arithmetic on a configuration that did not validate
     beat = 60.0 / (config.get("tempo") or TIMING_TEMPO)
+    spacing = max(0.0, beat - CAPTURE_SPACING_TOLERANCE_S)
     offs, times = raw.get("offsetsMs"), raw.get("offsetTimesNs")
     edges_ok = []
     if not isinstance(offs, list) or not isinstance(times, list) or len(offs) != len(times):
@@ -1237,8 +1282,9 @@ def _validate(raw):
             why = ("its offset is not a finite number" if not _finite(o) else "no capture time" if not _finite(t)
                    else "captured before the warm-up ended" if (t - start) / 1e9 <= TIMING_WARMUP_S
                    else "captured after the run's end" if t > end
-                   else "captured less than 0.9 beat after the one before it (repeated, out of order or not a new click)"
-                   if last is not None and (t - last) / 1e9 < 0.9 * beat else None)
+                   else "acquired less than a beat (less %g s) after the one before it (repeated, out of order or not a "
+                        "new click)" % CAPTURE_SPACING_TOLERANCE_S
+                   if last is not None and (t - last) / 1e9 < spacing - _EPS else None)
             if why:
                 inc.append("capture %d: %s" % (k, why))
             else:
@@ -1535,6 +1581,14 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
     for reason in ("rewind", "mismatch"):
         m = sum(ivs[k]["lossesBy"][reason] for k in range(p, n))
         fails += ["%s: %d" % (reason, m)] * bool(m)
+    # Throughout (recovery included): the timeline's counters never go down (the plug-in's and the tap's are cumulative
+    # for the instance's life), the bridge's only where the engine's generation changed (a new start counts from 0), the
+    # loss reasons add up to the losses.
+    for k in range(p, n):
+        for key, (inc, down) in sorted(ivs[k]["steps"].items()):
+            if down and not (key.startswith("bridge.") and ivs[k]["engineRestart"]):
+                fails.append("%s went down at %.1f s (a reset, or evidence that cannot be trusted)" % (key, ivs[k]["t1_s"]))
+        fails += [x for x in _accounting(snaps, k) if x.startswith("loss accounting")]
     gaps = []
     if len(changes) == 1:
         c = changes[0]
@@ -1544,12 +1598,20 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
         r = next((i for i in range(c, n + 1) if not snaps[i]["timeline.held"]
                   and _counter_steps(snaps[q]["timeline.locks"], snaps[i]["timeline.locks"])[0] > 0), None)
         res["relockS"] = None if r is None else snaps[r]["t_s"] - snaps[q]["t_s"]
+        # The relocks the restart explains: before it every lock follows a counted loss; from its start to the relock
+        # at most one more (Live re-activates the plug-in at a buffer change: FrameLock::reset, no loss counted).
+        for k in range(p, q):
+            if _lock_balance(snaps, k) != 0:
+                fails.append("unexplained relock (or lock accounting) at %.1f s before the restart" % ivs[k]["t1_s"])
+        if r is not None and sum(_lock_balance(snaps, k) for k in range(q, r)) not in (0, 1):
+            fails.append("unexplained relock during the recovery: more locks than the restart explains")
         if r is None or res["relockS"] > relock_max_s + _EPS:
             fails.append("not locked again within %g s of the restart" % relock_max_s)
         elif r == n:
             gaps.append("no snapshot after the relock: the run after it cannot be judged")
         else:
             fails += _steady_failures(snaps, ivs, list(range(r, n)), r, n)[0]
+    fails = list(dict.fromkeys(fails))   # an interval both checks saw once
     res["reasons"] = fails + ["incomplete: " + g for g in gaps]
     res["verdict"] = "fail" if fails else ("incomplete" if gaps else "pass")
     return res

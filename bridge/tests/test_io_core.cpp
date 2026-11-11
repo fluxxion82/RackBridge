@@ -3,6 +3,8 @@
 #include "doctest/doctest.h"
 #include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
+#include "rackbridge/live_timeline.h"
+#include "rackbridge/timeline_filter.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1421,41 +1423,85 @@ TEST_CASE("phase D fixes D: a cycle without timestamps cuts an instance with Due
   }
 }
 
-TEST_CASE("phase D fixes D (Codex fixD3 #2): a filter re-anchor cuts the instances with commands pending from the old line") {
-  // 48 kHz / 256: a persistent +2 ms host step at cycle 400; about 1 s later the filter's step rule re-anchors. An on
-  // converted just before (due 16 ms on) and its off drained after: mixed lines would put the off 81 frames before the on
-  // (gate high for good). The re-anchor cuts the instance: neither applies, the gate stays low. Also a sample-time break.
-  for (const bool step : {true, false}) {
-    CAPTURE(step);
-    Rig r;
-    const uint32_t id = r.io->allocate();
-    constexpr int kF = 256;
-    for (int k = 0; k < 400; ++k) r.run(true, kF);
-    const auto gate = [&](float v, uint64_t host) {
-      Command g = cmd(id, CommandType::SetGate);
-      g.port = out(2);
-      g.value = v;
-      g.timeBase = TimeBase::DueHost;
-      g.hostNanos = host;
-      REQUIRE(r.io->renderRing(id).push(g));
-    };
-    uint32_t before = r.io->counters().timelineReanchors;
-    bool pushed = false;
-    for (int k = 0; k < 400 && r.io->counters().timelineReanchors == before; ++k) {
-      CycleInfo c = r.next(true, kF);
-      if (step) c.outputHostNanos += 2'000'000;   // persistent from here
-      if (!step && k == 20) { r.sample += 48; c = r.next(true, kF); }   // 48 frames skipped
-      if (!pushed && ((step && k == 186) || (!step && k == 18))) {
-        gate(1.f, c.outputHostNanos + 16'000'000);   // pending well beyond the next cycles
-        pushed = true;
-      }
-      if (pushed && ((step && k == 187) || (!step && k == 19))) gate(0.f, c.outputHostNanos + 16'208'333);
-      r.io->render(c, r.ptrs.data(), kChans);
+TEST_CASE("phase D fixes D, E (Codex fixD3 #2, fixD4 #3): a filter re-anchor would invert a gate pair; it cuts the instance instead") {
+  // 48 kHz / 256: a persistent +2 ms host step at cycle 400 (the loop's first); about 1 s later the filter's step rule
+  // re-anchors (cycle K). An on converted on the old line two cycles before (its deadline H = that cycle's output host
+  // time + 16 ms) and its off drained in cycle K on the new line, due at H + 208333 ns. A model of the two conversions
+  // (the io core's filter and hostToDeviceSample, fed the same cycles) shows the inversion without the cut: the off lands
+  // before the on (gate high for good). With the cut neither applies: the gate stays low.
+  constexpr int kF = 256;
+  const auto cycleAt = [&](Rig& r, int k) {   // the rig's cycle k of the loop, stepped
+    CycleInfo c = r.next(true, kF);
+    (void)k;
+    c.outputHostNanos += 2'000'000;
+    return c;
+  };
+  int K = -1;   // the re-anchor cycle, from a dry run of the same rig
+  {
+    Rig dry;
+    for (int k = 0; k < 400; ++k) dry.run(true, kF);
+    const uint32_t before = dry.io->counters().timelineReanchors;
+    for (int k = 0; k < 400 && K < 0; ++k) {
+      dry.io->render(cycleAt(dry, k), dry.ptrs.data(), kChans);
+      if (dry.io->counters().timelineReanchors > before) K = k;
     }
-    REQUIRE(r.io->counters().timelineReanchors > before);
-    CHECK(r.io->cuts(id) == 1);
-    for (int k = 0; k < 12; ++k) { r.run(true, kF); CHECK(r.allZero(1)); }
   }
+  REQUIRE(K > 2);
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  TimelineFilter model;   // the io core's filter, fed the same cycles (prepare() reset it: a fresh one here)
+  const auto feed = [&](const CycleInfo& c) {
+    return model.update(TimelineInput{c.outputSample, c.outputHostNanos, uint32_t(c.frames), kRate, c.rateScalar});
+  };
+  for (int k = 0; k < 400; ++k) feed(r.run(true, kF));
+  const auto gate = [&](float v, uint64_t host) {
+    Command g = cmd(id, CommandType::SetGate);
+    g.port = out(2);
+    g.value = v;
+    g.timeBase = TimeBase::DueHost;
+    g.hostNanos = host;
+    g.cutGeneration = uint16_t(r.io->cuts(id));
+    REQUIRE(r.io->renderRing(id).push(g));
+  };
+  uint64_t H = 0;
+  int64_t onDue = 0, offDue = 0;
+  for (int k = 0; k <= K + 12; ++k) {
+    const CycleInfo c = cycleAt(r, k);
+    const TimelineOutput tl = feed(c);
+    if (k == K - 2) {
+      H = c.outputHostNanos + 16'000'000;
+      gate(1.f, H);
+      REQUIRE(hostToDeviceSample(c.outputSample, tl.hostNanos, kRate, tl.rateScalar, H, onDue));
+    }
+    if (k == K) {
+      gate(0.f, H + 208'333);
+      REQUIRE(hostToDeviceSample(c.outputSample, tl.hostNanos, kRate, tl.rateScalar, H + 208'333, offDue));
+    }
+    r.io->render(c, r.ptrs.data(), kChans);
+    CHECK(r.allZero(1));
+  }
+  CHECK(offDue < onDue);   // the model: mixed lines invert the pair (Codex: 154971 then 154890)
+  MESSAGE("on converted at " << onDue << " (old line), off at " << offDue << " (new line): " << (onDue - offDue) << " frames earlier");
+  CHECK(r.io->cuts(id) == 1);
+  CHECK(r.io->counters().unanchored == 1);   // the off, drained in the anomaly
+}
+
+TEST_CASE("phase D fixes D: a sample-time break restarts the line: an instance with commands pending from the old line is cut") {
+  Rig r;
+  const uint32_t id = r.io->allocate();
+  constexpr int kF = 256;
+  for (int k = 0; k < 400; ++k) r.run(true, kF);
+  const CycleInfo c0 = r.run(true, kF);
+  Command on = cmd(id, CommandType::SetGate);
+  on.port = out(2);
+  on.value = 1.f;
+  on.timeBase = TimeBase::DueHost;
+  on.hostNanos = c0.outputHostNanos + 16'000'000;
+  REQUIRE(r.io->renderRing(id).push(on));
+  r.run(true, kF);
+  r.sample += 48;   // 48 frames skipped: the filter re-anchors at the next cycle
+  for (int k = 0; k < 12; ++k) { r.run(true, kF); CHECK(r.allZero(1)); }
+  CHECK(r.io->cuts(id) == 1);
 }
 
 TEST_CASE("phase D fixes D: a line restart with nothing pending cuts nothing; a cycle without timestamps and nothing pending neither") {

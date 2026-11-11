@@ -1458,6 +1458,50 @@ TEST_CASE("M7: direct capture: a device that stops delivering holds at most 250 
     CHECK(block() == 0);
 }
 
+TEST_CASE("M7: direct capture: another channel of the same ring never plays the previous channel's held sample (gate F #2)")
+{
+  // Codex's sequence: channel 1 plays, its stream stops delivering until the reader is in underrun priming (holding
+  // channel 1's last sample), then the recall selects channel 2 of the same ring and stream. The held sample is channel
+  // 1's: it must not come out through channel 2's trim. DriftDevice's channel 2 values are >= 2^21, channel 1's < 2^20.
+  CaptureRing ring;
+  ring.open(4, 48000.0, 128);
+  DriftDevice dev{ring, 128, 0.0};
+  CaptureReader reader;
+  std::vector<double> scratch(rackbridge::bridge::kMaxReadBlock);
+  std::array<double, 256> l{};
+  double* outs[1] = {l.data()};
+  BlockFacts f;
+  double last = 0.0;
+  uint64_t blocks = 0;
+  const auto block = [&](int channel) {
+    dev.runTo(double(++blocks) * 256);
+    l.fill(9.0);
+    return directBlock(reader, &ring, channel, 10.0, 0.0, 48000.0, 256, false, scratch.data(), outs, 1, 256, f, last);
+  };
+  for (int k = 0; k < 10 && block(0) == kDirectPriming; ++k) {
+  }
+  for (int k = 0; k < 20; ++k)
+    REQUIRE(block(0) == 0);
+  dev.stalled = true;
+  const uint32_t underruns = reader.counters.underruns.load();
+  for (int k = 0; k < 10 && reader.counters.underruns.load() == underruns; ++k)
+    REQUIRE(block(0) == 0);
+  REQUIRE(reader.counters.underruns.load() == underruns + 1);   // priming now, holding channel 1's last sample
+  const double ch2 = double(1u << 21);   // the smallest channel-2 value (through gain 10, / 10)
+  for (int k = 0; k < 4; ++k) {   // channel 2 while channel 1's stream is still stalled: literal 0 or channel 2's own
+    const uint32_t bits = block(1);
+    CHECK((bits == 0 || bits == kDirectPriming));
+    CHECK(std::all_of(l.begin(), l.end(), [&](double v) { return v == 0.0 || v >= ch2; }));
+  }
+  dev.stalled = false;
+  for (int k = 0; k < 20; ++k) {
+    block(1);
+    CHECK(std::all_of(l.begin(), l.end(), [&](double v) { return v == 0.0 || v >= ch2; }));
+  }
+  CHECK(block(1) == 0);
+  CHECK(l[0] >= ch2);
+}
+
 TEST_CASE("M7: direct capture: a reader that stalls is overrun and resyncs; one the writer laps mid-copy too")
 {
   CaptureRing ring(1024);

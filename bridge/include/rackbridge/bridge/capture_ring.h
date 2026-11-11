@@ -209,12 +209,15 @@ public:
     const uint32_t gen = ring.generation();
     const DriftParams p = driftParams(hostBlock, ring.bufferFrames());
     target_.store(p.target, std::memory_order_relaxed);
-    if (!joined_ || ring.incarnation() != incarnation_ || gen != generation_) {   // another ring or stream
-      if (incarnation_ != ring.incarnation() || generation_ != gen) forget();   // nothing of the old one carries over
+    // The reader's identity is the ring, its stream and the channel (gate F #2): another channel of the same stream is
+    // another signal, so a sample held for one (an underrun's priming) never plays through the other's trim.
+    if (!joined_ || ring.incarnation() != incarnation_ || gen != generation_ || channel != channel_) {   // another source
+      if (incarnation_ != ring.incarnation() || generation_ != gen || channel != channel_) forget();   // nothing carries over
       joined_ = false;
       priming_ = false;
       incarnation_ = ring.incarnation();
       generation_ = gen;
+      channel_ = channel;
     }
     const uint32_t channels = ring.channels();
     const double rate = ring.rate();
@@ -378,6 +381,7 @@ private:
   uint64_t stallBound_{0};   // the hold bound in frames, for the stream of the current read
   uint64_t incarnation_{0};   // the ring this reader follows (CaptureRing::incarnation(), never an address)
   uint32_t generation_{0};
+  uint32_t channel_{0};       // the channel it follows (part of its identity with the ring and the stream)
   uint64_t pos_{0};
   double smoothed_{0.0};
   float last_{0.f};

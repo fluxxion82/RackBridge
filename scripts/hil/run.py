@@ -24,6 +24,7 @@ M7 Task 15a, Gate D (docs/testing/m7-live-checklist.md section T), CH1 on Claret
 
 import argparse
 import datetime
+import gzip
 import json
 import math
 import os
@@ -1195,9 +1196,11 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
     return cap
 
 
-def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns, watch=None):
+def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns, watch=None, raw_out=None):
     """One pulse-count sweep (Task 15a fixes 5): a single peak-detect acquisition of at least hm.PULSE_SWEEP_BEATS beats,
-    triggered on a click; its clicks and clock edges (hm.sweep_record). (record, None) or (None, why)."""
+    triggered on a click; its clicks and clock edges (hm.sweep_record). (record, None) or (None, why). raw_out, a list:
+    the record's raw CH1 and CH2 samples are appended (GD-3 rerun: a failed sweep could not be analysed from its edges;
+    they are saved beside the evidence by save_sweep_raw, never inside it)."""
     tb, pos = hm.pulse_sweep_timebase(beat)
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
@@ -1214,7 +1217,22 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
     w1, w2 = scope.waveform(1, tb), scope.waveform(2, tb)
     if w1.get("invalid") or w2.get("invalid"):
         return None, "pulse-count sweep: %s" % (w1.get("invalid") or w2.get("invalid"))
-    return hm.sweep_record(w1, w2, t, click_level), None
+    rec = hm.sweep_record(w1, w2, t, click_level)
+    if raw_out is not None:
+        raw_out.append({"timeNs": t, "timebaseS": tb, "startS": w1["times_s"][0], "dtS": rec["dtS"],
+                        "clickLevel": click_level, "ch1V": list(w1["voltages_v"]), "ch2V": list(w2["voltages_v"])})
+    return rec, None
+
+
+def save_sweep_raw(directory, cap, log=print):
+    """Each pulse-count sweep's raw CH1 and CH2 samples as sweep-NN.json.gz in `directory` (NN the index in the
+    evidence's pulseSweeps). Not evidence: never read back by the evaluator; a failure to write is logged only."""
+    for k, raw in enumerate(cap.get("sweepRaw") or []):
+        try:
+            with gzip.open(os.path.join(directory, "sweep-%02d.json.gz" % k), "wt") as f:
+                json.dump(raw, f, separators=(",", ":"))
+        except (OSError, TypeError, ValueError) as e:
+            log("   could not write the raw samples of sweep %d: %s" % (k, e))
 
 
 SWEEP_CHUNK = 10                              # jitter captures between two checks of the sweep coverage
@@ -1236,14 +1254,14 @@ def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=
     run_start = run_start_ns if run_start_ns is not None else now_ns()
     budget = [2 * n + 20]
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
-           "attempts": 0, "pulseSweeps": [], "pulseSweepFailures": []}
+           "attempts": 0, "pulseSweeps": [], "pulseSweepFailures": [], "sweepRaw": []}
 
     def sweep():   # one scheduled sweep, retried from the shared budget; False once it could not be had
         while budget[0] > 0:
             watch.check()
             budget[0] -= 1
             cap["attempts"] += 1
-            rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns, watch=watch)
+            rec, why = capture_pulse_sweep(scope, beat, click_level, now_ns, watch=watch, raw_out=cap["sweepRaw"])
             if rec:
                 cap["pulseSweeps"].append(rec)
                 return True
@@ -1446,6 +1464,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
             json.dump(raw, f)
     except (OSError, TypeError, ValueError) as e:
         log("   could not write timing.json: %s" % e)
+    save_sweep_raw(cdir, cap, log)
     return res
 
 
@@ -1639,6 +1658,7 @@ def timing_scope_run(args, out, scope=None, clock=time.monotonic):
                  "acquisitionFailures": cap["acquisitionFailures"], "startNs": start, "endNs": time.time_ns()}
         with open(os.path.join(out, "edges.json"), "w") as f:
             json.dump(saved, f)
+        save_sweep_raw(out, cap)
         time.sleep(2.5)   # the plug-in logs a snapshot a second: one after the last edge
     start, end = saved.get("startNs"), saved.get("endNs")
     snapshots = []

@@ -1479,9 +1479,9 @@ def scope_flow(beat, transfer_s=0.1, emits=lambda k: True, double_once=False, ed
             highs = [((k - k0) * beat, hm.HOST_CLICK_S) for k in ks]
         else:
             highs = [((k - k0) * beat + edge_ms / 1000.0, 0.002) for k in ks if emits(k)]
-            # A second pulse 40 ms after the first: more than two sweep samples apart (10 ms at 1 s/div). Closer pulses merge
-            # at the sweep's resolution; the jitter captures resolve them on the beats they sample.
-            highs += [((k - k0) * beat + 0.04, 0.002) for k in ks if k in doubled]
+            # A second pulse 60 ms after the first: more than hm.PULSE_HOLD_POINTS sweep samples apart (10 ms at 1 s/div).
+            # Closer pulses merge at the sweep's resolution; the jitter captures resolve them on the beats they sample.
+            highs += [((k - k0) * beat + 0.06, 0.002) for k in ks if k in doubled]
         make = peak_wave if long_sweep else pulse_wave
         return dict(make(t0, t0 + hm.DIVS_H * timebase, n, highs, 2.0 if ch == 1 else 5.0), invalid=None)
     scope.waveform = waveform
@@ -2224,7 +2224,7 @@ def gd3_sweep(click_width, phase=0.0, tau=None, cover=0.5, bpm=120.0, offset_s=0
 
 
 def gd3_problems(sw, beat, expected_ms=16.6):
-    return hm.pulse_sweep_problems(sw, beat, expected_ms, max(hm.SHIP_P2P_MS, hm.PULSE_EDGE_SLACK_S * 1000 + 2000 * sw["dtS"]))
+    return hm.pulse_sweep_problems(sw, beat, expected_ms, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
 
 
 class GateDSweepClicks(unittest.TestCase):
@@ -2280,7 +2280,7 @@ class GateDSweepClicks(unittest.TestCase):
             fails, inc = gd3_problems(sw, beat)
             self.assertEqual(inc, [])
             self.assertTrue(any("a missing pulse" in x for x in fails), fails)
-            sw, beat = gd3_sweep(hm.HOST_CLICK_S, 0.003, tau=tau, cover=0.0, extra=(3.0 + 0.003 + 0.0166 + 0.04,))
+            sw, beat = gd3_sweep(hm.HOST_CLICK_S, 0.003, tau=tau, cover=0.0, extra=(3.0 + 0.003 + 0.0166 + 0.06,))
             fails, inc = gd3_problems(sw, beat)
             self.assertEqual(inc, [])
             self.assertTrue(any("an extra pulse" in x for x in fails), fails)
@@ -2305,6 +2305,201 @@ class GateDSweepClicks(unittest.TestCase):
             c = hm.classify_capture(ch1, ch2)
             self.assertEqual(c["kind"], "ok", c)
             self.assertAlmostEqual(c["offset_s"], 0.0166, delta=2 * dt)
+
+
+# ---- GD-3 rerun (Gate D T1, 2026-11-11): a peak-detect record is min/max pairs, so a rise can read twice ----
+
+GD3_RERUN = os.path.join(HERE, "fixtures", "gate-d-t1-rerun-sweeps.json")
+CLICK_TAU_S = 0.05 / math.log(CLARETT_CLICK_V / 0.13)   # the click droops from 0.64 V to 0.13 V by its end (AC-coupled)
+
+
+def pair_trace(t0, n, dt, volts, order, fine_s=0.00025):
+    """A sweep record of n points whose neighbours are the minimum and the maximum of one two-point interval (the pair),
+    stamped one point apart. order "MN": (max, min) every pair; "NM": (min, max); "zigzag": the order flips every pair
+    (a beat is 25 pairs, so the alignment alternates beat to beat, as the run's did). A model with every second point a
+    maximum and the others a minimum of its own interval would lose 5 ms gates, which the run did not: refuted."""
+    times = [t0 + i * dt for i in range(n)]
+    steps = int(round(2 * dt / fine_s))
+    vals = []
+    for p in range(n // 2):
+        a = t0 + 2 * p * dt
+        seg = [volts(a + j * 2 * dt / steps) for j in range(steps + 1)]
+        mx, mn = max(seg), min(seg)
+        if order == "MN":
+            vals += [mx, mn]
+        elif order == "NM":
+            vals += [mn, mx]
+        else:
+            vals += [mx, mn] if p % 2 == 0 else [mn, mx]
+    return {"times_s": times, "voltages_v": vals}
+
+
+def pair_sweep(order, phase, tau=CLICK_TAU_S, offset_s=0.0166, jitter=True, drop=(), extra=(), width=hm.HOST_CLICK_S):
+    """Gate D T1's sweep as run.py takes it: rb_hil's 50 ms click every 0.5 s from `phase` after the trigger (a buffer's
+    quantisation moves each by 0 .. 4 ms, period four beats), its 5 ms clock gate offset_s after each, read as a peak-detect
+    record of min/max pairs."""
+    beat = 0.5
+    tb, pos = hm.pulse_sweep_timebase(beat)
+    t0 = pos - hm.DIVS_H / 2.0 * tb
+    ks = range(-3, 24)
+    starts = [phase + k * beat + (((k * 24000) % 256) / 48000.0 if jitter else 0.0) for k in ks]
+    gates = sorted([s + offset_s for k, s in zip(ks, starts) if k not in drop] + list(extra))
+    w1 = pair_trace(t0, hm.POINTS, hm.dt_of(tb), lambda t: click_volts(t, starts, width, tau=tau), order)
+    w2 = pair_trace(t0, hm.POINTS, hm.dt_of(tb), lambda t: 5.0 if any(
+        g <= t < g + CLOCK_GATE_S for g in gates[max(0, bisect.bisect_right(gates, t) - 2):bisect.bisect_right(gates, t)]) else 0.0, order)
+    return hm.sweep_record(w1, w2, 2 * S), beat
+
+
+PAIR_ORDERS = ("MN", "NM", "zigzag")
+PAIR_PHASES = [0.03 + 0.0275 * i for i in range(16)]   # 0.03 .. 0.44 s: 2.5 ms steps against the 20 and 40 ms pairs, 24 clicks
+
+
+class PeakDetectPairs(unittest.TestCase):
+    """GD-3 rerun: all nine sweeps of the rerun were incomplete (36 or 35 clicks, 24 beats): every second click carried a
+    second rising edge two points after its first, and the clicks' and gates' spacings alternated 0.489 / 0.511 s. The
+    record interleaves the minimum and the maximum of an interval, so the point pair that holds a rise can read
+    [high, low] and then high again; which beats it happens on depends on the pair alignment, which a buffer's jitter moves
+    from beat to beat. A rising edge is read from the running maximum of three adjacent points."""
+
+    def test_every_pair_alignment_reads_24_clicks_and_24_gates_and_no_problems(self):
+        for order in PAIR_ORDERS:
+            for phase in PAIR_PHASES:
+                for tau in (None, CLICK_TAU_S):
+                    sw, beat = pair_sweep(order, phase, tau=tau)
+                    self.assertEqual((len(sw["clicksS"]), len(sw["edgesS"])), (24, 24), (order, phase, tau))
+                    self.assertEqual(gd3_problems(sw, beat), ([], []), (order, phase, tau))
+
+    def test_the_old_reading_doubled_clicks_in_this_record(self):
+        doubled = 0
+        tb, pos = hm.pulse_sweep_timebase(0.5)
+        t0 = pos - hm.DIVS_H / 2.0 * tb
+        for order in PAIR_ORDERS:
+            for phase in PAIR_PHASES:
+                starts = [phase + k * 0.5 for k in range(-3, 24)]
+                w1 = pair_trace(t0, hm.POINTS, hm.dt_of(tb), lambda t: click_volts(t, starts, hm.HOST_CLICK_S, tau=CLICK_TAU_S), order)
+                rises = [t for t, r in hm.edges(w1["times_s"], w1["voltages_v"], hm.CLICK_LEVEL, hm.CLICK_HYSTERESIS) if r]
+                doubled += len(rises) > 24   # the reading before the fix: the raw points
+        self.assertGreater(doubled, 0)
+
+    def test_the_gates_and_clicks_keep_their_beat_spacing_within_two_points(self):
+        for order in PAIR_ORDERS:
+            for phase in PAIR_PHASES[::3]:
+                sw, beat = pair_sweep(order, phase)
+                dt = sw["dtS"]
+                for pulses in (sw["clicksS"], sw["edgesS"]):
+                    for a, b in zip(pulses, pulses[1:]):
+                        self.assertAlmostEqual(b - a, beat, delta=2.2 * dt, msg=(order, phase))
+
+    def test_a_truly_doubled_gate_or_a_truly_missing_click_still_fails(self):
+        for order in PAIR_ORDERS:
+            for phase in PAIR_PHASES[::4]:
+                # A second gate 60 ms after beat 9's: six points, two separate pulses at any alignment
+                sw, beat = pair_sweep(order, phase, extra=(phase + 9 * 0.5 + 0.0166 + 0.06 + (24000 * 9 % 256) / 48000.0,))
+                self.assertEqual(len(sw["edgesS"]), 25, (order, phase))
+                fails, inc = gd3_problems(sw, beat)
+                self.assertEqual(inc, [], (order, phase))
+                self.assertTrue(any("a doubled pulse" in x or "an extra pulse" in x for x in fails), (order, phase, fails))
+                # Beat 9 without its gate: a missing pulse
+                sw, beat = pair_sweep(order, phase, drop=(9,))
+                fails, inc = gd3_problems(sw, beat)
+                self.assertEqual(inc, [], (order, phase))
+                self.assertTrue(any("a missing pulse" in x for x in fails), (order, phase, fails))
+        # A click beat missing from the record: the clicks no longer fill it (incomplete evidence), never a pass
+        beat = 0.5
+        tb, pos = hm.pulse_sweep_timebase(beat)
+        t0 = pos - hm.DIVS_H / 2.0 * tb
+        starts = [0.2 + k * beat for k in range(-3, 24) if k != 9]
+        w1 = pair_trace(t0, hm.POINTS, hm.dt_of(tb), lambda t: click_volts(t, starts, hm.HOST_CLICK_S, tau=CLICK_TAU_S), "MN")
+        w2 = pair_trace(t0, hm.POINTS, hm.dt_of(tb), lambda t: 5.0 if any(s + 0.0166 <= t < s + 0.0216 for s in starts) else 0.0, "MN")
+        sw = hm.sweep_record(w1, w2, 2 * S)
+        self.assertEqual(len(sw["clicksS"]), 23)
+        fails, inc = gd3_problems(sw, beat)
+        self.assertTrue(inc or fails)
+
+    def test_a_single_5_ms_gate_and_a_50_ms_click_count_once_in_plain_samples_too(self):
+        for cover in (0.0, 0.5):
+            sw, beat = gd3_sweep(hm.HOST_CLICK_S, 0.0125, tau=CLICK_TAU_S, cover=cover)
+            self.assertEqual((len(sw["clicksS"]), len(sw["edgesS"])), (24, 24), cover)
+            self.assertEqual(gd3_problems(sw, beat), ([], []), cover)
+
+    def test_the_rerun_s_nine_sweeps_replayed_as_far_as_the_saved_times_allow(self):
+        """No raw samples were saved, only the rising-edge times: a rise the record reads again within three points of
+        the first is the running maximum's one rise (the earlier), so those are merged, and the rule then judges them."""
+        with open(GD3_RERUN) as f:
+            run_ = json.load(f)
+        beat = 60.0 / run_["tempo"]
+        counts = []
+        for k, sw in enumerate(run_["pulseSweeps"]):
+            self.assertGreater(len(sw["clicksS"]), 24, k)   # as recorded: 35 or 36
+            merged = dict(sw, timeNs=2 * S)
+            for key in ("clicksS", "edgesS"):
+                out = []
+                for t in sw[key]:
+                    if not out or t - out[-1] > (hm.PULSE_HOLD_POINTS + 0.5) * sw["dtS"]:
+                        out.append(t)
+                merged[key] = out
+            counts.append((len(merged["clicksS"]), len(merged["edgesS"])))
+            fails, inc = gd3_problems(merged, beat, run_["meanMs"])
+            self.assertEqual((fails, inc), ([], []), k)
+        self.assertEqual([c for c, _ in counts], [24] * 9)
+        self.assertTrue(all(e in (23, 24) for _, e in counts), counts)   # 23: the last gate is past the window's end
+
+    def test_the_edge_window_covers_a_click_and_a_gate_each_two_points_off(self):
+        dt = 0.01
+        half = hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, dt)
+        self.assertGreaterEqual(half, 1000 * (2 * dt + 0.7 * dt) + 1000 * hm.PULSE_EDGE_SLACK_S)
+        self.assertEqual(hm.pulse_edge_half_ms(100.0, dt), 100.0)
+
+
+class SweepRawSamples(unittest.TestCase):
+    """GD-3 rerun: each sweep's raw CH1 and CH2 samples are kept beside the evidence (gzip JSON per sweep), not in it."""
+
+    def test_collect_timing_keeps_one_raw_record_per_sweep_and_the_evidence_none(self):
+        scope = FakeTimingScope([1.0])
+        cap = run.collect_timing(scope, 20, (0.0, 4.0), 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+                                 run_start_ns=0)
+        self.assertTrue(cap["pulseSweeps"])
+        self.assertEqual(len(cap["sweepRaw"]), len(cap["pulseSweeps"]))
+        for sw, raw in zip(cap["pulseSweeps"], cap["sweepRaw"]):
+            self.assertEqual(raw["timeNs"], sw["timeNs"])
+            self.assertEqual((len(raw["ch1V"]), len(raw["ch2V"])), (hm.POINTS, hm.POINTS))
+            self.assertEqual(raw["startS"], sw["startS"])
+        ev = run._evidence(cap, "live", 0, 1, [], {}, "timing")
+        self.assertNotIn("ch1V", json.dumps(ev))
+        self.assertNotIn("sweepRaw", ev)
+
+    def test_a_sweep_that_was_not_acquired_leaves_no_raw_record(self):
+        cap = run.collect_timing(FakeTimingScope([1.0], fail_sweeps=True), 20, (0.0, 4.0), 0.5, sleep=lambda s: None,
+                                 now_ns=FakeClock({"startNs": 0}).now, run_start_ns=0)
+        self.assertEqual(cap["sweepRaw"], [])
+
+    def test_save_sweep_raw_writes_gzip_json_per_sweep(self):
+        cap = {"sweepRaw": [{"timeNs": 5, "startS": -1.0, "dtS": 0.01, "ch1V": [0.0, 0.64], "ch2V": [5.0, 0.0]},
+                            {"timeNs": 9, "startS": -1.0, "dtS": 0.01, "ch1V": [0.1], "ch2V": [0.2]}]}
+        with tempfile.TemporaryDirectory() as d:
+            run.save_sweep_raw(d, cap)
+            self.assertEqual(sorted(os.listdir(d)), ["sweep-00.json.gz", "sweep-01.json.gz"])
+            with gzip.open(os.path.join(d, "sweep-01.json.gz"), "rt") as f:
+                self.assertEqual(json.load(f), cap["sweepRaw"][1])
+            run.save_sweep_raw(os.path.join(d, "missing"), cap, log=lambda m: None)   # unwritable: logged, not raised
+
+    def test_a_live_run_saves_its_sweeps_in_the_case_directory_and_not_in_timing_json(self):
+        r = trimmed()
+        args = run.parse_args(["--timing-live", "--edges", "30", "--device-trim-ms", "-0.3"])
+        with tempfile.TemporaryDirectory() as d:
+            run.timing_live_one(args, FakeTimingScope(r["offsetsMs"][:30]), lambda: FakeTimingHost(r), d, 256, 48000.0, -0.3,
+                                sleep=lambda s: None, log=lambda *a: None, now_ns=FakeClock(r).now, clock=FakeMonotonic().now)
+            cdir = os.path.join(d, "timing-live-256-48000")
+            with open(os.path.join(cdir, "timing.json")) as f:
+                saved = json.load(f)
+            files = sorted(x for x in os.listdir(cdir) if x.startswith("sweep-"))
+            self.assertEqual(len(files), len(saved["pulseSweeps"]))
+            self.assertTrue(files)
+            with gzip.open(os.path.join(cdir, files[0]), "rt") as f:
+                raw = json.load(f)
+            self.assertEqual(raw["timeNs"], saved["pulseSweeps"][0]["timeNs"])
+            self.assertEqual(len(raw["ch1V"]), hm.POINTS)
+            self.assertNotIn("ch1V", json.dumps(saved))
 
 
 # ---- M7 Task 15c (S12-B): the cut record in the evaluator, and the readers that carry it ----

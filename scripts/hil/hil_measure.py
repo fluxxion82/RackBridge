@@ -878,7 +878,7 @@ REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisso
 # count CH1's clicks and CH2's clock edges: equal in number, strictly alternating click, edge (each edge within
 # MAX_EDGE_OFFSET_S of its click), every click-to-click and edge-to-edge interval within PULSE_INTERVAL_TOLERANCE of a
 # beat. The sweeps cover at least PULSE_COVERAGE of the judged span; less, or none, is incomplete evidence. A sweep's
-# resolution is its point spacing (1200 points: 10 ms at 1 s/div): two pulses closer than about two points merge there;
+# resolution is its point spacing (1200 points: 10 ms at 1 s/div): two pulses closer than about four points (PULSE_HOLD_POINTS + 1) merge there;
 # the jitter captures (microseconds) catch those on the beats they sample. Peak detect does not save a narrower pulse:
 # Gate D T1's sweeps held every 5 ms clock gate but only every other 1 ms click, so the click is HOST_CLICK_S wide.
 PULSE_SWEEP_BEATS = 16
@@ -1385,7 +1385,16 @@ class TimingEvidence(object):
     raw: str
 
 
-PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around its expected offset: at least this plus two sweep points
+PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around its expected offset: at least this plus PULSE_EDGE_POINTS points
+PULSE_EDGE_POINTS = 3        # a click and a gate each read up to two points from their place (a rise lands on either
+                             # point of a min/max pair, see _held_max), so their offset moves by up to two points: Gate D
+                             # T1 rerun, click-to-gate offsets 11.9 .. 33.9 ms around 16.6 ms at 10 ms points
+
+
+def pulse_edge_half_ms(half_ms, dt_s):
+    """The window around a click's expected clock edge (ms) that pulse_sweep_problems pairs within: the evaluator's own
+    half width, or at least PULSE_EDGE_SLACK_S plus PULSE_EDGE_POINTS sweep points."""
+    return max(half_ms, PULSE_EDGE_SLACK_S * 1000 + PULSE_EDGE_POINTS * 1000 * dt_s)
 
 
 def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
@@ -1474,13 +1483,29 @@ def pulse_sweep_timebase(beat):
     return tb, (DIVS_H / 2.0 - 1) * tb
 
 
+PULSE_HOLD_POINTS = 3   # sweep_record reads a pulse through the largest of this many adjacent points
+
+
+def _held_max(volts, n=PULSE_HOLD_POINTS):
+    """Each point's largest value among itself and the n - 1 before it. Peak detect gives a record of minima and maxima
+    of intervals, neighbours stamped one point apart (Gate D T1 rerun: every second click read as two rises two points
+    apart, and its time moved by a point or two from beat to beat with the alignment of the pairs); a pulse's rise can read
+    high, low, high there, or high, low, low, high when the pair's order flips from one pair to the next. Pulses here are
+    positive, so the largest of n neighbours is the pulse whichever of them is a minimum and whichever a maximum."""
+    return [max(volts[max(0, i - n + 1):i + 1]) for i in range(len(volts))]
+
+
 def sweep_record(w1, w2, t_ns, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
-    """A pulse-count sweep from its two waveforms: the rising clicks and clock edges, the window and its sample spacing."""
+    """A pulse-count sweep from its two waveforms: the rising clicks and clock edges, the window and its sample spacing.
+    Both channels are read through the running maximum of PULSE_HOLD_POINTS adjacent points, so no alignment or order of
+    the min/max pairs is assumed: a click or a gate counts once, at the first of its points above the level (a shift of up
+    to two points; two separate pulses closer than PULSE_HOLD_POINTS + 1 points merge, as they always did below the
+    sweep's resolution: the jitter captures catch those)."""
     times = w1["times_s"]
     return {"timeNs": t_ns, "startS": times[0], "spanS": times[-1] - times[0],
             "dtS": (times[-1] - times[0]) / max(1, len(times) - 1),
-            "clicksS": [t for t, r in edges(w1["times_s"], w1["voltages_v"], click_level, CLICK_HYSTERESIS) if r],
-            "edgesS": [t for t, r in edges(w2["times_s"], w2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]}
+            "clicksS": [t for t, r in edges(w1["times_s"], _held_max(w1["voltages_v"]), click_level, CLICK_HYSTERESIS) if r],
+            "edgesS": [t for t, r in edges(w2["times_s"], _held_max(w2["voltages_v"]), edge_level, EDGE_HYSTERESIS) if r]}
 
 
 def _validate(raw):
@@ -1584,7 +1609,7 @@ def _validate(raw):
         half = abs(config["deviceTrimMs"] + config["trimMs"]) + RESIDUAL_WINDOW_MS
     sfail = []
     for k, sw in enumerate(sweeps):
-        f, i = pulse_sweep_problems(sw, beat, expected, max(half, PULSE_EDGE_SLACK_S * 1000 + 2000 * sw["dtS"]))
+        f, i = pulse_sweep_problems(sw, beat, expected, pulse_edge_half_ms(half, sw["dtS"]))
         sfail += ["pulse count, sweep %d: %s" % (k, x) for x in f]
         inc += ["pulse-count sweep %d: %s" % (k, x) for x in i]
     definite += sfail

@@ -42,6 +42,7 @@ import hil_cases  # noqa: E402
 import hil_host  # noqa: E402
 import hil_measure as hm  # noqa: E402
 import hil_report  # noqa: E402
+import hil_scope  # noqa: E402
 
 REPO = hil_cases.REPO
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_FATAL = 0, 1, 2, 3, 4
@@ -1144,6 +1145,12 @@ def click_preflight(scope, window_ms, watch):
         watch.missed()
 
 
+def empty_record_text(e):
+    """Why an acquisition attempt failed when the scope's reply to a waveform read was empty or malformed (a capture it
+    reported stopped but holds no record of; Gate D T2). Only that read: a scope that is gone raises something else."""
+    return "scope record unreadable: %s" % e
+
+
 def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sleep, log=None,
                   now_ns=_mono_ns, budget=None, watch=None):
     """n clicks observed with their clock edges: one single-shot capture per click, triggered on CH1's rising click,
@@ -1178,8 +1185,13 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
         if watch:
             watch.seen()
         t = now_ns()   # the acquisition's time (Task 15a fixes 4): it completed, one click after the previous one
-        w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
-        w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
+        try:
+            w1 = scope.waveform(1, tb, points=hm.ES5_POINTS_DUAL)
+            w2 = scope.waveform(2, tb, points=hm.ES5_POINTS_DUAL)
+        except hil_scope.ScopeReplyError as e:   # the scope held no readable record: this attempt failed
+            cap["acquisitionFailures"].append(empty_record_text(e))
+            sleep(0.2)
+            continue
         if w1.get("invalid") or w2.get("invalid"):
             cap["acquisitionFailures"].append(w1.get("invalid") or w2.get("invalid"))
             continue
@@ -1214,7 +1226,10 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
     if watch:
         watch.seen()
     t = now_ns()
-    w1, w2 = scope.waveform(1, tb), scope.waveform(2, tb)
+    try:
+        w1, w2 = scope.waveform(1, tb), scope.waveform(2, tb)
+    except hil_scope.ScopeReplyError as e:   # as capture_edges: a failed attempt, retried by the caller
+        return None, "pulse-count sweep: %s" % empty_record_text(e)
     if w1.get("invalid") or w2.get("invalid"):
         return None, "pulse-count sweep: %s" % (w1.get("invalid") or w2.get("invalid"))
     rec = hm.sweep_record(w1, w2, t, click_level)
@@ -1296,6 +1311,18 @@ def _evidence(cap, path, start_ns, end_ns, snapshots, config, mode, host=None):
             "offsetsMs": cap["offsetsMs"], "offsetTimesNs": cap["offsetTimesNs"],
             "pulses": {"missing": cap["missing"], "duplicate": cap["duplicate"]},
             "acquisitionFailures": cap["acquisitionFailures"], "snapshots": snapshots, "config": config, "host": host}
+
+
+def scope_failures(scope):
+    """The exceptions that mean the scope itself failed during a capture (gone after _op's retries, or a reply it could
+    not make sense of outside a waveform read), as opposed to one unreadable record (hil_scope.ScopeReplyError from a
+    waveform read, which capture_edges and capture_pulse_sweep absorb as a failed attempt)."""
+    comm = getattr(scope, "comm_faults", lambda: ())()
+    return (hil_scope.ScopeMissing, hil_scope.ScopeReplyError, OSError) + tuple(comm)
+
+
+class ScopeLost(Fatal):
+    """The scope failed in the middle of a timing capture (exit 4); the report says so."""
 
 
 def _invalid_result(name, config, reasons):
@@ -1383,6 +1410,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [],
            "requested": args.edges, "attempts": 0}
     ready, stopped, invalid, code, end = None, False, None, None, None
+    scope_lost = False
     try:
         ready = hl.wait(host, ("ready", "error", "done"), TIMING_READY_S, clock=clock)
         if ready is None or ready["ev"] != "ready":
@@ -1430,6 +1458,10 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
             except HostStopped as e:
                 invalid = ["rb_hil stopped while the scope captured: %s" % e]
                 log("   stopped: %s" % e)
+            except scope_failures(scope) as e:   # the scope itself failed (gone, or its replies unusable): no evidence
+                invalid = ["scope failed while it captured: %s: %s" % (type(e).__name__, e)]
+                scope_lost = True
+                log("   stopped: %s" % invalid[0])
         if invalid is None:
             end = now_ns()   # the capture's end bounds the evaluated window
             log("   %d edges, %d missing, %d duplicate, %d acquisition failures" % (
@@ -1450,7 +1482,7 @@ def timing_live_one(args, scope, host_factory, out, engine_buffer, rate, device_
         code = host.finish(30.0)
     if invalid is not None:
         res = _invalid_result(name, config, invalid)
-        res.update(rbHilExit=code)
+        res.update(rbHilExit=code, scopeLost=scope_lost)
         return res
     start = hl.go if hl.go is not None else None
     raw = _evidence(cap, "live", start, end, hl.snapshots, config, mode,
@@ -1560,6 +1592,10 @@ def timing_live_run(args, out, scope=None, host_factory=None, preflight_fn=None,
             report["runs"].append(res)
             print("   ship %s, diagnostic %s%s" % (res["ship"]["verdict"], res["diagnostic"]["verdict"],
                   "".join("\n   - " + x for x in res["ship"]["reasons"])), flush=True)
+            if res.get("scopeLost"):   # rb_hil is stopped, the run is in the report; every further configuration would
+                report["abort"] = res["ship"]["reasons"][0] + " (the remaining configurations were not run)"   # need the scope
+                print("   " + report["abort"], flush=True)
+                break
         if args.measure_trim:
             r = report["runs"][0]
             t, why = hm.trim_recommendation(r, trim)
@@ -1647,6 +1683,11 @@ def timing_scope_run(args, out, scope=None, clock=time.monotonic):
             report["finished"] = now_iso()
             write_timing_report(out, report)
             raise
+        except scope_failures(scope) as e:   # the scope failed mid-capture: the report says so, no edges.json
+            report["abort"] = "scope failed while it captured: %s: %s" % (type(e).__name__, e)
+            report["finished"] = now_iso()
+            write_timing_report(out, report)
+            raise ScopeLost(report["abort"]) from e
         finally:
             try:
                 scope.close()

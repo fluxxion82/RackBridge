@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # run as a file 
 import hil_cases
 import hil_host
 import hil_measure as hm
+import hil_scope
 import run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -911,6 +912,22 @@ class Capture(unittest.TestCase):
         cap = run.capture_edges(FakeTimingScope([1.0], fail_after=0), 30, (0.0, 4.0), sleep=lambda s: None)
         self.assertEqual((cap["offsetsMs"], cap["attempts"]), ([], 80))
 
+    def test_an_empty_scope_record_is_a_failed_capture_retried_not_a_crash(self):
+        for reads in ({1}, {2}, {1, 2, 3}):   # CH1's read, CH2's read, three in a row
+            scope = FakeTimingScope([1.0], empty_jitter=reads)
+            cap = run.capture_edges(scope, 30, (0.0, 4.0), sleep=lambda s: None)
+            self.assertEqual(len(cap["offsetsMs"]), 30, reads)
+            self.assertEqual(len(cap["acquisitionFailures"]), len(reads) if reads != {1, 2, 3} else 3, reads)
+            self.assertTrue(all("scope record" in f and ":WAV:PRE?" in f for f in cap["acquisitionFailures"]), reads)
+            self.assertEqual(cap["attempts"], 30 + len(cap["acquisitionFailures"]))
+        scope = FakeTimingScope([1.0], empty_always="jitter")   # persistent: the shared budget runs out, no traceback
+        cap = run.capture_edges(scope, 30, (0.0, 4.0), sleep=lambda s: None)
+        self.assertEqual((cap["offsetsMs"], cap["attempts"], len(cap["acquisitionFailures"])), ([], 80, 80))
+
+    def test_a_scope_that_is_gone_is_not_a_failed_capture(self):
+        with self.assertRaises(hil_scope.ScopeMissing):
+            run.capture_edges(FakeTimingScope([1.0], lost_after=3), 30, (0.0, 4.0), sleep=lambda s: None)
+
     def test_the_timebase(self):
         self.assertEqual([hm.timing_timebase(x - 10, x + 10)[0] for x in (6.0, 18.322, 40.0)], [0.002, 0.005, 0.005])
 
@@ -955,8 +972,15 @@ class FakeClock:
 
 
 class FakeTimingScope:
-    def __init__(self, offsets_ms, missing_every=0, fail_every=0, fail_after=None, fail_sweeps=False):
+    def __init__(self, offsets_ms, missing_every=0, fail_every=0, fail_after=None, fail_sweeps=False, empty_jitter=(),
+                 empty_sweep=(), empty_always=None, lost_after=None):
+        """empty_jitter / empty_sweep: 1-based indexes of the waveform reads (of that kind) answered with the scope's
+        zero-point preamble (ScopeReplyError); empty_always "jitter" | "sweep": every such read; lost_after: every
+        waveform read after that many raises ScopeMissing (the scope gone)."""
         self.offsets, self.k, self.arms, self.calls = list(offsets_ms), 0, 0, []
+        self.empty_jitter, self.empty_sweep, self.empty_always, self.lost_after = set(empty_jitter), set(empty_sweep), empty_always, lost_after
+        self.reads = {"jitter": 0, "sweep": 0}
+        self.total_reads = 0
         self.missing_every, self.fail_every, self.fail_after = missing_every, fail_every, fail_after
         self.fail_sweeps = fail_sweeps
 
@@ -977,6 +1001,14 @@ class FakeTimingScope:
         return True
 
     def waveform(self, ch, timebase=None, points=None):
+        kind = "sweep" if timebase >= hm.PULSE_TIMEBASES[0] else "jitter"
+        self.reads[kind] += 1
+        self.total_reads += 1
+        if self.lost_after is not None and self.total_reads > self.lost_after:
+            raise hil_scope.ScopeMissing("the scope went away")
+        if self.empty_always == kind or self.reads[kind] in (self.empty_jitter if kind == "jitter" else self.empty_sweep):
+            raise hil_scope.ScopeReplyError("malformed scope reply to :WAV:PRE? after 2 attempts: "
+                                            "'2,2,0,1,0.000000,0.000000,0,0.000000,0,0' (invalid waveform point count or spacing)")
         t0 = getattr(self, "position", (hm.DIVS_H / 2.0 - 1) * timebase) - hm.DIVS_H / 2.0 * timebase
         if timebase >= hm.PULSE_TIMEBASES[0]:   # a pulse-count sweep: a click and its edge every beat (peak detect)
             beats = [0.5 * k for k in range(-int(timebase / 0.5), int(11 * timebase / 0.5) + 1)]   # the whole window
@@ -1646,6 +1678,31 @@ class CodexRound5(unittest.TestCase):
         self.assertTrue(cap["pulseSweepFailures"])
         self.assertEqual(cap["pulseSweeps"], [])
 
+    def test_an_empty_scope_record_on_a_sweep_is_a_failed_attempt_retried(self):
+        scope = FakeTimingScope([1.0], empty_sweep={1})
+        cap = run.collect_timing(scope, 20, (0.0, 4.0), 0.5, sleep=lambda s: None, now_ns=FakeClock({"startNs": 0}).now,
+                                 run_start_ns=0)
+        self.assertTrue(cap["pulseSweeps"])
+        self.assertEqual(cap["pulseSweepFailures"], [])
+        self.assertEqual(len(cap["offsetsMs"]), 20)
+        self.assertEqual(len(cap["acquisitionFailures"]), 1)
+        self.assertIn("pulse-count sweep", cap["acquisitionFailures"][0])
+        self.assertLessEqual(cap["attempts"], 2 * 20 + 20)
+
+    def test_a_persistent_empty_record_exhausts_the_budget_and_is_incomplete_evidence(self):
+        for always in ("sweep", "jitter"):
+            scope = FakeTimingScope([1.0], empty_always=always)
+            cap = run.collect_timing(scope, 20, (0.0, 4.0), 0.5, sleep=lambda s: None,
+                                     now_ns=FakeClock({"startNs": 0}).now, run_start_ns=0)
+            self.assertEqual(cap["attempts"], 2 * 20 + 20, always)
+            self.assertTrue(cap["acquisitionFailures"], always)
+            self.assertTrue(cap["pulseSweepFailures"], always)
+            raw = trimmed()
+            raw.update(offsetsMs=cap["offsetsMs"], offsetTimesNs=cap["offsetTimesNs"], pulseSweeps=cap["pulseSweeps"],
+                       pulseSweepFailures=cap["pulseSweepFailures"], acquisitionFailures=cap["acquisitionFailures"],
+                       pulses={"missing": cap["missing"], "duplicate": cap["duplicate"]}, edgesRequested=20)
+            self.assertEqual(hm.evaluate_timing(raw)["ship"]["verdict"], "incomplete", always)
+
     def test_4_and_5_clean_runs_complete_at_60_120_180_bpm_with_100_to_300_ms_transfers(self):
         for bpm, transfer, n in ((60, 0.1, 40), (120, 0.3, 60), (180, 0.3, 200), (180, 0.1, 40)):
             raw = scope_run_evidence(60.0 / bpm, n=n, transfer_s=transfer)
@@ -2118,6 +2175,58 @@ class GateDTooling(unittest.TestCase):
                                     sleep=lambda s: None, log=lambda *a: None, now_ns=FakeClock(r).now, clock=secs.now)
         self.assertEqual(host.sent, ["go", "stop"], "rb_hil told to stop (its teardown restores the devices)")
 
+    def test_the_live_run_completes_through_an_empty_scope_record(self):
+        r = trimmed()
+        for scope in (FakeTimingScope(r["offsetsMs"][:30], empty_jitter={3}), FakeTimingScope(r["offsetsMs"][:30], empty_sweep={1})):
+            host = FakeTimingHost(r)
+            args = run.parse_args(["--timing-live", "--edges", "30", "--device-trim-ms", "-0.3"])
+            with tempfile.TemporaryDirectory() as d:
+                res = run.timing_live_one(args, scope, lambda: host, d, 256, 48000.0, -0.3, sleep=lambda s: None,
+                                          log=lambda *a: None, now_ns=FakeClock(r).now, clock=FakeMonotonic().now)
+            self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])
+            self.assertEqual(len(res["acquisitionFailures"]), 1)
+            self.assertIn("scope record", res["acquisitionFailures"][0])
+            self.assertEqual(host.sent, ["go", "stop"])
+
+    def test_the_live_run_with_a_persistent_empty_record_is_incomplete_not_a_traceback(self):
+        r = trimmed()
+        for always in ("jitter", "sweep"):
+            host = FakeTimingHost(r)
+            args = run.parse_args(["--timing-live", "--edges", "30", "--device-trim-ms", "-0.3"])
+            with tempfile.TemporaryDirectory() as d:
+                res = run.timing_live_one(args, FakeTimingScope(r["offsetsMs"][:30], empty_always=always), lambda: host, d,
+                                          256, 48000.0, -0.3, sleep=lambda s: None, log=lambda *a: None,
+                                          now_ns=FakeClock(r).now, clock=FakeMonotonic().now)
+            self.assertEqual(res["ship"]["verdict"], "incomplete", (always, res["ship"]["reasons"]))
+            self.assertEqual(host.sent, ["go", "stop"], always)
+
+    def test_a_scope_lost_mid_run_ends_the_configuration_with_a_report_section_and_stops_rb_hil(self):
+        r = trimmed()
+        host = FakeTimingHost(r)
+        args = run.parse_args(["--timing-live", "--edges", "30", "--device-trim-ms", "-0.3", "--buffers", "256", "--rates", "48000,44100"])
+        scope = FakeTimingScope(r["offsetsMs"][:30], lost_after=4)
+        started = []
+        orig_start = host.start
+        host.start = lambda *a, **k: (started.append(1), orig_start(*a, **k))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.devnull, "w") as devnull:
+                old, sys.stdout = sys.stdout, devnull
+                try:
+                    code = run.timing_live_run(args, d, scope=scope, host_factory=lambda: host,
+                                               preflight_fn=lambda a: None, now_ns=FakeClock(r).now, sleep=lambda s: None)
+                finally:
+                    sys.stdout = old
+            with open(os.path.join(d, "timing-report.json")) as f:
+                rep = json.load(f)
+        self.assertEqual(code, run.EXIT_FAIL)
+        self.assertEqual(len(rep["runs"]), 1, "the configuration in progress has its section")
+        self.assertEqual(rep["runs"][0]["ship"]["verdict"], "invalid")
+        self.assertTrue(any("scope" in x for x in rep["runs"][0]["ship"]["reasons"]))
+        self.assertIn("scope", rep["abort"])
+        self.assertEqual(host.sent, ["go", "stop"])
+        self.assertEqual(len(started), 1, "no further configuration with the scope gone")
+        self.assertNotEqual(rep["set"]["ship"]["verdict"], "pass")
+
     def test_the_live_run_stops_when_rb_hil_exits_mid_capture(self):
         r = trimmed()
 
@@ -2169,6 +2278,28 @@ class GateDTooling(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "edges.json")))
             with open(os.path.join(d, "timing-report.md")) as f:
                 self.assertIn("**stopped:** no trigger on CH1", f.read())
+
+    def test_the_scope_run_reports_a_scope_lost_mid_capture(self):
+        from unittest import mock
+        r = trimmed()
+        with tempfile.TemporaryDirectory() as d:
+            cfgp = os.path.join(d, "trim-config.json")
+            with open(cfgp, "w") as f:
+                json.dump({"version": 3, "trimMs": 0.0, "devices": [{"id": "dev1", "uid": "", "name": "ES-8"}],
+                           "modules": [{"id": "es8", "type": "es8", "device": "dev1"}], "deviceTrimMs": {"dev1": -0.3}}, f)
+            args = run.parse_args(["--timing-scope", "--label", "timing-clock", "--edges", "200", "--config-file", cfgp,
+                                   "--out", d])
+            with mock.patch.object(run.time, "sleep", lambda s: None), open(os.devnull, "w") as devnull:
+                old, sys.stdout = sys.stdout, devnull
+                try:
+                    with self.assertRaises(run.ScopeLost):
+                        run.timing_scope_run(args, d, scope=FakeTimingScope(r["offsetsMs"], lost_after=4))
+                finally:
+                    sys.stdout = old
+            with open(os.path.join(d, "timing-report.json")) as f:
+                rep = json.load(f)
+            self.assertIn("scope failed while it captured", rep["abort"])
+            self.assertFalse(os.path.exists(os.path.join(d, "edges.json")))
 
 
 

@@ -109,7 +109,10 @@ def _numbers(reply, count):
 
 def _preamble(reply, allow_empty=False):
     values = _numbers(reply, 10)
-    if values[4] <= 0 or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
+    # allow_empty: a record that is not there yet reads as zero points; some scopes then also report spacing and origin
+    # zero (Gate D T2: '2,2,0,1,0.000000,0.000000,0,0.000000,0,0'), which is the same "no record", not a malformed reply.
+    spacing_ok = values[4] > 0 or (allow_empty and values[2] == 0 and values[4] == 0)
+    if not spacing_ok or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
         raise ValueError("invalid waveform point count or spacing")
     return values
 
@@ -233,6 +236,10 @@ class Scope:
 
     def idn(self):
         return self.idn_str
+
+    def comm_faults(self):
+        """The exception types a lost connection raises once _op's three attempts are used up."""
+        return tuple(self._retryable)
 
     def close(self):
         try:

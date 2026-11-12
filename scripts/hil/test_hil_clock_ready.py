@@ -15,6 +15,8 @@ from test_hil_run import FakeScope, args
 # Exact :WAV:PRE? reply saved in the a89c4fb hardware run's captures.json.
 EMPTY_RAW = '2,2,0,1,2.000000e-06,-2.000000e-03,0,2.056641e-02,-69,123'
 FULL_RAW = EMPTY_RAW.replace('2,2,0,1,', '2,2,12000,1,')
+# Gate D T2 (--timing-live): the preamble of a scope holding no record at all, spacing and origin zero too.
+NO_RECORD = '2,2,0,1,0.000000,0.000000,0,0.000000,0,0'
 
 
 class ClockCaptures(unittest.TestCase):
@@ -64,6 +66,20 @@ class RawReadiness(unittest.TestCase):
         self.assertEqual(dev.calls.count(':TRIG:STAT?'), 3)
         self.assertEqual(wf['points'], 12000)
         self.assertFalse(any(cmd in dev.writes for cmd in (':RUN', ':SING', ':STOP')))
+
+    def test_a_preamble_with_no_record_at_all_waits_for_stop_like_a_zero_point_one(self):
+        dev = ReplyDev({':WAV:PRE?': [NO_RECORD, FULL_RAW], ':TRIG:STAT?': ['STOP']})
+        wf = scope_for(dev).waveform(1, 0.002, points=12000)
+        self.assertIsNone(wf['invalid'])
+        self.assertEqual(wf['rawReadyRetries'], 1)
+        self.assertEqual(dev.calls.count(':WAV:PRE?'), 2)
+
+    def test_a_record_that_stays_absent_raises_the_scope_reply_error_after_one_wait(self):
+        dev = ReplyDev({':WAV:PRE?': [NO_RECORD], ':TRIG:STAT?': ['STOP']})
+        with self.assertRaisesRegex(hil_scope.ScopeReplyError, r':WAV:PRE\?.*0 points.*after'):
+            scope_for(dev).waveform(1, 0.002, points=12000)
+        self.assertEqual(dev.calls.count(':WAV:PRE?'), 2)
+        self.assertNotIn(':WAV:DATA?', dev.calls)
 
     def test_zero_points_after_wait_report_raw_unavailable_and_never_read_data(self):
         dev = ReplyDev({':WAV:PRE?': [EMPTY_RAW], ':TRIG:STAT?': ['STOP']})

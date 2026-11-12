@@ -1422,7 +1422,7 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     """One pulse-count sweep: (failures (definite), incomplete). The sweep is evidence only when Live's clicks fill it:
     at least PULSE_SWEEP_BEATS of them, the first within a beat of the window's start, the last within a beat of its end,
     every interval within PULSE_INTERVAL_TOLERANCE of a beat (so the count is the one the window holds at that phase);
-    otherwise it is incomplete (an empty, sparse or truncated extraction, or a broken reference). Each click's clock edge
+    otherwise it is incomplete (its clock edges are still judged by themselves: an interval off a beat is a failure) (an empty, sparse or truncated extraction, or a broken reference). Each click's clock edge
     is due at click + expected_ms (either sign), within half_ms: every click must have exactly one edge there. One to
     one at the boundaries too: only the first or the last click may lack its edge, when that edge is due outside the
     window; only the first or the last edge may lack its click, when that click lies outside it. A missing, doubled or
@@ -1439,7 +1439,11 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
             why += ("; whole beats are missing, so the sweep lost clicks between its points (%.0f ms apart): the click "
                     "must stay above its level for two points (rb_hil's is %.0f ms; Live's: a pulse clip that long)"
                     % (1000 * sweep["dtS"], 1000 * HOST_CLICK_S))
-        return [], [why]
+        # The clicks are in doubt (a dip inside one re-rises, a click is lost): the sweep is incomplete, but CH2 is
+        # judged on its own: a clock edge a beat or so apart from the next is unambiguous whatever CH1 did.
+        gate_fails = ["clock edges at %.3f s and %.3f s are %.3f s apart (a beat is %.3f s): a missing or doubled pulse"
+                      % (a, b, b - a, beat) for a, b in zip(edges_s, edges_s[1:]) if abs((b - a) - beat) > tol]
+        return gate_fails, [why]
     exp, u = expected_ms / 1000.0, half_ms / 1000.0
     fails, used, unpaired = [], set(), []
     for k, c in enumerate(clicks):
@@ -1512,17 +1516,32 @@ def pulse_sweep_timebase(beat):
     return tb, (DIVS_H / 2.0 - 1) * tb
 
 
+CLICK_CLIP_GUARD_S = 2 * HOST_CLICK_S    # a pulse already high at a record's first sample ends (for good) within this
+CLOCK_CLIP_GUARD_S = 4 * CLOCK_GATE_S    # of it; a real next pulse is a beat (at least 0.33 s) away
+
+
+def _sweep_rises(times, volts, level, hysteresis, guard_s):
+    """The rising edges of a sweep channel. A channel already above its level at the first sample is inside a pulse that
+    began before the window: whatever it does until the guard time is that pulse (Gate D T3: a one-sample dip inside a click
+    clipped by the window start re-rose, and the re-rise was counted as a click that has no clock edge), not a new pulse."""
+    rises = [t for t, r in edges(times, volts, level, hysteresis) if r]
+    if volts and volts[0] >= level + hysteresis / 2.0:
+        rises = [t for t in rises if t >= times[0] + guard_s]
+    return rises
+
+
 def sweep_record(w1, w2, t_ns, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL, acq_type="NORM"):
     """A pulse-count sweep from its two waveforms: the rising clicks and clock edges, the window and its sample spacing.
     The record is plain samples (PULSE_SWEEP_POINTS over the window), read as they are: no smoothing, so two pulses
     separated by a low point stay two. The record says how it was acquired (acqType, points: _pulse_sweeps accepts only a
     plain PULSE_SWEEP_POINTS-point record, so a legacy peak-detect or coarser one is incomplete evidence on every path,
-    including a saved record read back with --edges-from)."""
+    including a saved record read back with --edges-from). A pulse clipped by the window's start has no rise
+    (_sweep_rises)."""
     times = w1["times_s"]
     return {"timeNs": t_ns, "acqType": acq_type, "points": len(times), "startS": times[0], "spanS": times[-1] - times[0],
             "dtS": (times[-1] - times[0]) / max(1, len(times) - 1),
-            "clicksS": [t for t, r in edges(w1["times_s"], w1["voltages_v"], click_level, CLICK_HYSTERESIS) if r],
-            "edgesS": [t for t, r in edges(w2["times_s"], w2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]}
+            "clicksS": _sweep_rises(w1["times_s"], w1["voltages_v"], click_level, CLICK_HYSTERESIS, CLICK_CLIP_GUARD_S),
+            "edgesS": _sweep_rises(w2["times_s"], w2["voltages_v"], edge_level, EDGE_HYSTERESIS, CLOCK_CLIP_GUARD_S)}
 
 
 def _validate(raw):

@@ -893,8 +893,14 @@ PULSE_TIMEBASES = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0)
 MIN_JUDGED_S = 10.0          # the judged span (baseline to closing snapshot) is at least this, and 0.9 beat per
                              # requested edge (one click per beat: TIMING_TEMPO unless the config names the tempo)
 TIMING_TEMPO = 120.0         # the timing case's transport (hil_cases.TIMING_TEMPO)
-RELOCK_MAX_S = 3.0           # T7: locked again within this after the restart (1 s of tap warm-up, two cycles, and one
-                             # snapshot interval of granularity)
+# T7: locked again within RELOCK_MAX_S of the last snapshot of the old generation (Codex on 1b9c24f #2: derived, was 3 s).
+TAP_START_MAX_S = 3.0        # a filter's worst start-up without timestamp gaps (timeline_filter.h): the fast-down window
+                             # kFastDownSeconds (1 s) + a restarted start-up's cap 2 x kReadySeconds (2 s)
+FRAMELOCK_ACQUIRE_S = 0.1    # FrameLock's acquisition: two Live cycles (at most 2048 frames at 44.1 kHz each: 93 ms)
+SNAPSHOT_INTERVAL_S = 1.0    # rb_hil's snapshot period: the restart starts up to one interval after the last old snapshot,
+                             # and the lock shows up to one interval after it happens (twice in the deadline)
+ENGINE_RESTART_S = 0.9       # the device stop/start itself (the old 3 s rule's margin beyond 1 s, two cycles, 1 s)
+RELOCK_MAX_S = TAP_START_MAX_S + FRAMELOCK_ACQUIRE_S + 2 * SNAPSHOT_INTERVAL_S + ENGINE_RESTART_S   # 6.0 s
 MAX_TRIM_MS = 50.0           # StudioConfig::kMaxTrimMs
 LATE_ANCHOR_ALLOWANCE_MS = 2.5   # alignment.h kLateAnchorAllowanceNanos
 U32 = 1 << 32

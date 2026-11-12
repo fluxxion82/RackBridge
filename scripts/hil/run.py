@@ -17,7 +17,7 @@ M7 Task 15a, Gate D (docs/testing/m7-live-checklist.md section T), CH1 on Claret
       re-evaluates the edges a scope run saved (no scope).
   run.py --restart-check --label LABEL --at YYYY-MM-DDTHH:MM:SS[.f] [--for 60]
       Checklist T7: a deliberate restart (a buffer or latency change, Restart audio) at --at, from the snapshots log:
-      exactly one engine restart, locked again within 3 s, then an ordinary steady run (hil_measure.evaluate_restart).
+      exactly one engine restart, locked again within 6 s (hil_measure.RELOCK_MAX_S), then an ordinary steady run (hil_measure.evaluate_restart).
   Fail-closed: hil_measure.validate_timing builds the only record a pass can come from; evidence that is missing,
   non-finite, short or inconsistent is "incomplete", rb_hil's faults and missing or duplicated clock edges "fail".
 """

@@ -815,7 +815,11 @@ RESTART = [
      "a cut still undecided at the end"),
     ("no restart", {"change": 200, "relock": 201}, "fail", "restarted 0 times"),
     ("a second restart", {"mutate": [_bumps(90, "bridge.generation", 1)]}, "fail", "restarted 2 times"),
-    ("relocked too late", {"relock": 66}, "fail", "not locked again within 3 s"),
+    # Codex on 1b9c24f #2: the deadline is derived (RELOCK_MAX_S = 6 s): a start-up whose fast-down restarts it (ready at
+    # up to 3 s) seen 4 s after the last old snapshot passes, as does 6 s; 7 s is too late.
+    ("relocked 4 s after (a restarted start-up)", {"relock": 64}, "pass", None),
+    ("relocked at the deadline", {"relock": 66}, "pass", None),
+    ("relocked too late", {"relock": 67}, "fail", "not locked again within 6 s"),
     ("a lock before the restart does not count", {"change": 65, "relock": 67,
                                                     "mutate": [_bumps(61, "timeline.locks", 1)]}, "fail", "unexplained relock"),
     ("the restart's own uncounted reset (Live re-activates the plug-in)", {"mutate": [_bumps(62, "timeline.locks", 1)]},
@@ -2183,6 +2187,17 @@ class GateDRerunPeriod(unittest.TestCase):
             snap = json.load(f)
         self.assertEqual(hm._path(snap, "timeline.filter.livePeriodPpm"), -12.5)
         self.assertEqual(hm._path(snap, "timeline.filter.liveLastRestart"), "step")
+
+
+
+class RelockDeadline(unittest.TestCase):
+    """Codex on 1b9c24f #2: T7's deadline from its parts (named constants), not a bare 3 s."""
+
+    def test_the_deadline_is_its_parts(self):
+        self.assertEqual(hm.TAP_START_MAX_S, 3.0)   # timeline_filter.h: kFastDownSeconds + 2 x kReadySeconds
+        self.assertAlmostEqual(hm.RELOCK_MAX_S, hm.TAP_START_MAX_S + hm.FRAMELOCK_ACQUIRE_S + 2 * hm.SNAPSHOT_INTERVAL_S
+                               + hm.ENGINE_RESTART_S, places=9)
+        self.assertAlmostEqual(hm.RELOCK_MAX_S, 6.0, places=9)
 
 
 if __name__ == "__main__":

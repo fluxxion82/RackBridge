@@ -66,6 +66,65 @@ std::chrono::nanoseconds IoCore::retireTimeout(uint32_t bufferFrames, double sam
   return std::max(floor, std::chrono::nanoseconds(int64_t(std::ceil(ns))));
 }
 
+const char* cutCauseName(CutCause c) {
+  switch (c) {
+    case CutCause::DestinationBreak: return "destinationBreak";
+    case CutCause::InvalidThenBreak: return "invalidThenBreak";
+    case CutCause::InvalidContinuous: return "invalidContinuous";
+    case CutCause::InvalidTimeout: return "invalidTimeout";
+    case CutCause::ContinuousReanchor: return "continuousReanchor";
+    case CutCause::PendingFull: return "pendingFull";
+    case CutCause::Unplaceable: return "unplaceable";
+    case CutCause::OverBound: return "overBound";
+  }
+  return "?";
+}
+
+void IoCore::classifyCut(CutCause why, uint32_t discards) noexcept RB_NONBLOCKING {
+  if (why == CutCause::DestinationBreak || why == CutCause::InvalidThenBreak) {
+    ++cutRec_.eligibleCuts;
+    cutRec_.eligibleDiscards += discards;
+    return;
+  }
+  ++cutRec_.failingCuts;
+  cutRec_.failingDiscards += discards;
+  CutRecord::FailingBy& by = cutRec_.failingBy;
+  switch (why) {
+    case CutCause::InvalidContinuous: ++by.invalidContinuous; break;
+    case CutCause::InvalidTimeout: ++by.invalidTimeout; break;
+    case CutCause::ContinuousReanchor: ++by.continuousReanchor; break;
+    case CutCause::PendingFull: ++by.pendingFull; break;
+    case CutCause::Unplaceable: ++by.unplaceable; break;
+    case CutCause::OverBound: ++by.overBound; ++cutRec_.overBound; break;
+    case CutCause::DestinationBreak:
+    case CutCause::InvalidThenBreak: break;
+  }
+}
+
+// Task 15c: slot i's undecided cuts leave the gauges and are classified, in the same publication. `cause` is
+// InvalidThenBreak (the stretch ended in the break rule: the oldest cut joins this cycle's event while the bound allows,
+// every later one of the same instance is OverBound), InvalidContinuous or InvalidTimeout (every one of them).
+void IoCore::decideUndecided(size_t i, CutCause cause, uint32_t live, std::array<bool, kMaxInstances>& eligibleInEvent,
+                             uint32_t& eligibleInThisEvent) noexcept RB_NONBLOCKING {
+  Undecided& u = undecided_[i];
+  if (u.cuts == 0) return;
+  cutRec_.undecidedCuts -= u.cuts;
+  cutRec_.undecidedDiscards -= u.firstDiscards + u.restDiscards;
+  CutCause first = cause, rest = cause;
+  if (cause == CutCause::InvalidThenBreak) {
+    rest = CutCause::OverBound;
+    if (!eligibleInEvent[i] && eligibleInThisEvent < live) {
+      eligibleInEvent[i] = true;
+      ++eligibleInThisEvent;
+    } else {
+      first = CutCause::OverBound;
+    }
+  }
+  classifyCut(first, u.firstDiscards);
+  for (uint32_t k = 1; k < u.cuts; ++k) classifyCut(rest, k == 1 ? u.restDiscards : 0);
+  u = Undecided{};
+}
+
 const char* routePublishName(RoutePublish r) {
   switch (r) {
     case RoutePublish::Pushed: return "pushed";
@@ -440,6 +499,9 @@ void IoCore::prepare(const StartParams& p) {
   unanchored_.store(0, std::memory_order_relaxed);
   cuts_.store(0, std::memory_order_relaxed);
   cutFenced_.store(0, std::memory_order_relaxed);
+  undecided_ = {};          // M7 Task 15c: a start zeroes the cut record, its gauges included
+  cutRec_ = CutRecord{};
+  cutRecordLock_.publish(cutRec_);
   rejected_.store(0, std::memory_order_relaxed);
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
@@ -638,6 +700,30 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   const bool unanchoredCycle = !cycle.timestampValid;
   const bool lineRestarted = cycle.timestampValid && timeline_.lines() != lines_;
   lines_ = timeline_.lines();
+  // M7 Task 15c (S12-B): the cycle's line restart is a break of the destination itself only by the sample-time
+  // discontinuity rule. Undecided cuts (cycles without timestamps) older than the renderer's liveness window are
+  // InvalidTimeout; a valid cycle decides the rest: InvalidThenBreak (joining this cycle's event) when its restart is a
+  // break, else InvalidContinuous.
+  const bool breakRestart = lineRestarted && timeline_.lastRestart() == TimelineFilter::Restart::Break;
+  uint32_t live = 0;
+  for (const Slot& s : slots_) {
+    const uint64_t st = s.state.load(std::memory_order_acquire);
+    if (idOf(st) != 0 && phaseOf(st) == Phase::Live) ++live;
+  }
+  std::array<bool, kMaxInstances> eligibleInEvent{};
+  uint32_t eligibleInThisEvent = 0;
+  {
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    const uint64_t liveness = uint64_t(0.25 * (rate > 0.0 ? rate : 48000.0));
+    for (size_t i = 0; i < undecided_.size(); ++i) {
+      if (undecided_[i].cuts == 0) continue;
+      if (holdRendered_ - undecided_[i].firstFrame > liveness)
+        decideUndecided(i, CutCause::InvalidTimeout, live, eligibleInEvent, eligibleInThisEvent);
+      else if (cycle.timestampValid)
+        decideUndecided(i, breakRestart ? CutCause::InvalidThenBreak : CutCause::InvalidContinuous, live, eligibleInEvent,
+                        eligibleInThisEvent);
+    }
+  }
 
   // 2. Drain every slot.
   const Epoch ep = rewound ? Epoch{0, 0} : epoch();
@@ -714,6 +800,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     // Phase D fixes D: an anomaly for this instance (its DueHost commands drained here or pending predate it): cut below.
     const bool anomaly = unanchoredCycle || (lineRestarted && renderer_.hasPendingDueHost(id));
     bool cut = false;   // a DueHost command of this instance was discarded
+    uint32_t discards = 0;                         // Task 15c: the cut's discards (each also counted in unanchored)
+    CutCause plainWhy = CutCause::Unplaceable;     // Task 15c: outside an anomaly, why the first discard happened
     for (n = 0; n < kRenderDrainPerCycle && slot.render.pop(c); ++n) {
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
@@ -752,6 +840,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         const std::optional<int64_t> s = anomaly ? std::nullopt : anchor_.sampleAtHost(c.hostNanos);
         if (!s || renderer_.pendingFull()) {
           unanchored_.fetch_add(1, std::memory_order_relaxed);
+          if (discards++ == 0) plainWhy = s ? CutCause::PendingFull : CutCause::Unplaceable;
           cut = true;
           c.dueSample = cycle.outputSample;
           renderer_.lowerDiscardedGate(c);
@@ -760,7 +849,11 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         due = *s;
       } else if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
-        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
+        if (!s) {   // no cycle yet, or too old to anchor honestly: dropped, no cut (Task 15c: always failing)
+          unanchored_.fetch_add(1, std::memory_order_relaxed);
+          ++cutRec_.unanchoredOther;
+          continue;
+        }
         if (c.type == CommandType::Transport)
           renderOrder_.store(uint8_t(anchor_.hostRenderedBeforeUs(c.hostNanos) ? RenderOrder::AfterHost : RenderOrder::BeforeHost),
                              std::memory_order_relaxed);
@@ -776,6 +869,30 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.cutInstance(id);
       slot.cuts.fetch_add(1, std::memory_order_release);
       cuts_.fetch_add(1, std::memory_order_relaxed);
+      // Task 15c: classified here, at the cut. In a cycle without timestamps: undecided until the next valid cycle.
+      const size_t si = size_t(&slot - slots_.data());
+      if (unanchoredCycle) {
+        Undecided& u = undecided_[si];
+        if (u.cuts++ == 0) {
+          u.firstFrame = holdRendered_;
+          u.firstDiscards = discards;
+        } else {
+          u.restDiscards += discards;
+        }
+        ++cutRec_.undecidedCuts;
+        cutRec_.undecidedDiscards += discards;
+      } else {
+        CutCause why = anomaly ? (breakRestart ? CutCause::DestinationBreak : CutCause::ContinuousReanchor) : plainWhy;
+        if (why == CutCause::DestinationBreak) {   // the event's bound: one per instance, at most the live instances
+          if (eligibleInEvent[si] || eligibleInThisEvent >= live) {
+            why = CutCause::OverBound;
+          } else {
+            eligibleInEvent[si] = true;
+            ++eligibleInThisEvent;
+          }
+        }
+        classifyCut(why, discards);
+      }
     }
     // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current as of
     // this drain. A later slot's SetLease drained in this same cycle can still zero this slot's clock entry
@@ -829,6 +946,7 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   }
   if (drained != 0) drained_.fetch_add(drained, std::memory_order_relaxed);
   if (discarded != 0) rewindDropped_.fetch_add(discarded, std::memory_order_relaxed);
+  if (eligibleInThisEvent > 0) ++cutRec_.events;   // Task 15c: an eligible break is one event
 
   // 3. The holds this cycle renders with (read once), the inputs at the edge (M4), then render, then the clip flags.
   RouteInputs routeInputs;
@@ -901,6 +1019,12 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   meters_.generation = ep.generation;
   ++meters_.cycle;
   inputsLock_.write(meters_);   // one write: every reader sees one cycle's meters and counts
+  // M7 Task 15c: the cut record, once per render: every count as of the end of this cycle, in one publication.
+  cutRec_.cutFenced = cutFenced_.load(std::memory_order_relaxed);
+  cutRec_.mismatched = mismatched_.load(std::memory_order_relaxed);
+  cutRec_.rewindDropped = rewindDropped_.load(std::memory_order_relaxed);
+  cutRec_.rendererDropped = renderer_.stats().dropped;
+  cutRecordLock_.publish(cutRec_);
 
   // 4. The first buffer that really took the silence branch: when its last frame has left the converter.
   //    inOutputTime (outputHostNanos) already includes the safety offset on this Mac (measured), so adding it

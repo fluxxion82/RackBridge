@@ -1696,3 +1696,351 @@ TEST_CASE("phase D fixes F (Codex fixD5 #2): through the io core, a cut, Silence
     if (how == 2) r.io->setSuspended(b, false);
   }
 }
+
+// ---- M7 Task 15c (S12-B; Codex rounds 1 and 2 on v9.14): every cut classified on the io thread, at the cut ----
+
+namespace {
+
+// The record's identities against the io core's own counters (one thread here: both as of the last render()).
+void checkIdentity(const IoCore& io) {
+  CutRecord rec;
+  REQUIRE(io.cutRecord(rec));
+  const IoCore::Counters c = io.counters();
+  CHECK(rec.dropped() == c.dropped + c.unanchored + c.mismatched + c.rewindDropped);   // BridgeStatus::dropped
+  CHECK(rec.cuts() == c.cuts);                                                         // BridgeStatus::cuts
+  CHECK(rec.unanchored() == c.unanchored);
+  CHECK(rec.cutFenced == c.cutFenced);
+  CHECK(rec.rendererDropped == c.dropped);
+  CHECK(rec.mismatched == c.mismatched);
+  CHECK(rec.rewindDropped == c.rewindDropped);
+  const CutRecord::FailingBy& by = rec.failingBy;
+  CHECK(by.invalidContinuous + by.invalidTimeout + by.continuousReanchor + by.pendingFull + by.unplaceable + by.overBound ==
+        rec.failingCuts);
+  CHECK(by.overBound == rec.overBound);
+}
+
+CutRecord recordOf(const IoCore& io) {
+  CutRecord rec;
+  REQUIRE(io.cutRecord(rec));
+  return rec;
+}
+
+// Instances with DueHost commands on the rig's line (512-frame cycles at 48 kHz); every run() checks the identities.
+struct CutRig : Rig {
+  CycleInfo ref{};
+  explicit CutRig(int warm = 100) {
+    for (int k = 0; k < warm; ++k) Rig::run();   // past the filter's warm-up (ready, no fast-down window)
+    ref = Rig::run();
+  }
+  uint64_t hostOf(int64_t s) const {
+    return ref.outputHostNanos + uint64_t(std::llround(double(s - ref.outputSample) * double(kCycleNanos) / kFrames));
+  }
+  Command due(uint32_t id, int port, int64_t s) const {   // stamped now: the instance's current cut generation
+    Command c = cmd(id, CommandType::SetGate);
+    c.port = out(port);
+    c.value = 1.f;
+    c.timeBase = TimeBase::DueHost;
+    c.hostNanos = hostOf(s);
+    c.cutGeneration = uint16_t(io->cuts(id));
+    return c;
+  }
+  void push(uint32_t id, int port, int n, int64_t s) {
+    for (int i = 0; i < n; ++i) REQUIRE(io->renderRing(id).push(due(id, port, s + i)));
+  }
+  CycleInfo run(bool valid = true) {
+    const CycleInfo c = Rig::run(valid);
+    checkIdentity(*io);
+    return c;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("io core (Task 15c): a sample-time break with commands pending on two instances: one event, two eligible cuts, 6 + 6 discards") {
+  // Step 12s's 10:59:47 shape: the ES-8 broke (its samples left the line), Live untouched; both instances had commands
+  // pending from the old line and six more drained in the break's cycle.
+  CutRig r;
+  const uint32_t a = r.io->allocate(), b = r.io->allocate();
+  r.push(a, 2, 1, r.sample + 8 * kFrames);   // pending across the break
+  r.push(b, 4, 1, r.sample + 8 * kFrames);
+  r.run();
+  r.push(a, 2, 6, r.sample + 9 * kFrames);   // drained in the break's cycle
+  r.push(b, 4, 6, r.sample + 9 * kFrames);
+  r.sample += 48;                            // 48 samples skipped: the filter's break rule
+  r.run();
+  const CutRecord rec = recordOf(*r.io);
+  CHECK(rec.events == 1);
+  CHECK(rec.eligibleCuts == 2);
+  CHECK(rec.eligibleDiscards == 12);
+  CHECK(rec.failingCuts == 0);
+  CHECK(rec.failingDiscards == 0);
+  CHECK(rec.undecidedCuts == 0);
+  CHECK(r.io->counters().cuts == 2);
+  CHECK(r.io->counters().unanchored == 12);
+}
+
+TEST_CASE("io core (Task 15c): a stretch without timestamps is undecided (a gauge), then decided by the next valid cycle") {
+  for (const bool breaks : {true, false}) {
+    CAPTURE(breaks);
+    CutRig r;
+    const uint32_t a = r.io->allocate();
+    r.push(a, 2, 3, r.sample + 8 * kFrames);   // drained in the cycle without timestamps: cut, 3 discards
+    r.run(false);
+    CutRecord rec = recordOf(*r.io);
+    CHECK(rec.undecidedCuts == 1);
+    CHECK(rec.undecidedDiscards == 3);
+    CHECK(rec.eligibleCuts + rec.failingCuts == 0);
+    r.run(false);                              // nothing outstanding: the stretch goes on, nothing new
+    CHECK(recordOf(*r.io) == rec);
+    if (breaks) r.sample += 48;                // the stretch ends in a discontinuity, or with the samples on the line
+    r.run();
+    rec = recordOf(*r.io);
+    CHECK(rec.undecidedCuts == 0);             // the gauges go down by exactly what the counters go up
+    CHECK(rec.undecidedDiscards == 0);
+    if (breaks) {
+      CHECK(rec.eligibleCuts == 1);            // InvalidThenBreak, in the deciding cycle's event
+      CHECK(rec.eligibleDiscards == 3);
+      CHECK(rec.events == 1);
+      CHECK(rec.failingCuts == 0);
+    } else {
+      CHECK(rec.failingCuts == 1);             // InvalidContinuous
+      CHECK(rec.failingDiscards == 3);
+      CHECK(rec.failingBy.invalidContinuous == 1);
+      CHECK(rec.events == 0);
+      CHECK(rec.eligibleCuts == 0);
+    }
+  }
+}
+
+TEST_CASE("io core (Task 15c): a stretch without timestamps longer than 0.25 s times out: InvalidTimeout, the gauges 0 when it fires") {
+  CutRig r;
+  const uint32_t a = r.io->allocate();
+  r.push(a, 2, 2, r.sample + 8 * kFrames);
+  r.run(false);
+  REQUIRE(recordOf(*r.io).undecidedCuts == 1);
+  int fired = -1;
+  for (int k = 1; k < 30 && fired < 0; ++k) {   // 0.25 s is 12000 frames: 23.4 cycles of 512
+    r.run(false);
+    if (recordOf(*r.io).undecidedCuts == 0) fired = k;
+  }
+  CHECK(fired == 24);                           // the first cycle that starts more than 12000 frames after the cut
+  CutRecord rec = recordOf(*r.io);
+  CHECK(rec.failingBy.invalidTimeout == 1);
+  CHECK(rec.failingCuts == 1);
+  CHECK(rec.failingDiscards == 2);
+  CHECK(rec.undecidedDiscards == 0);
+  r.sample += 48;                               // a later break decides nothing: there is nothing left to decide
+  r.run();
+  rec = recordOf(*r.io);
+  CHECK(rec.events == 0);
+  CHECK(rec.eligibleCuts == 0);
+}
+
+TEST_CASE("io core (Task 15c): a fast-down and a step re-anchor on continuous samples are ContinuousReanchor (failing)") {
+  // A command due 40 ms ahead is pushed every cycle, so the instance always has one pending from the line before.
+  const auto pushAhead = [](Rig& r, uint32_t id) {
+    Command c = cmd(id, CommandType::SetGate);
+    c.port = out(2);
+    c.value = 1.f;
+    c.timeBase = TimeBase::DueHost;
+    c.hostNanos = r.nanos + 2 * kCycleNanos + 40'000'000;
+    c.cutGeneration = uint16_t(r.io->cuts(id));
+    REQUIRE(r.io->renderRing(id).push(c));
+  };
+  SUBCASE("fast-down: the start anchored on a late stamp; the step back inside the window re-anchors") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    for (int k = 0; k < 40; ++k) {
+      CycleInfo c = r.next();
+      if (k < 16) c.outputHostNanos += 1'000'000;   // a late anchor period at the start
+      if (k >= 4) pushAhead(r, id);
+      r.io->render(c, r.ptrs.data(), kChans);
+      checkIdentity(*r.io);
+    }
+    CHECK(r.io->counters().timelineReanchors == 1);
+    const CutRecord rec = recordOf(*r.io);
+    CHECK(rec.failingBy.continuousReanchor == 1);
+    CHECK(rec.failingCuts == 1);
+    CHECK(rec.failingDiscards == 1);   // the command drained in the re-anchor's cycle
+    CHECK(rec.eligibleCuts == 0);
+    CHECK(rec.events == 0);
+  }
+  SUBCASE("step: a persistent +2 ms host step re-anchors after 1 s") {
+    Rig r;
+    const uint32_t id = r.io->allocate();
+    for (int k = 0; k < 100; ++k) r.run();
+    for (int k = 0; k < 140; ++k) {
+      CycleInfo c = r.next();
+      c.outputHostNanos += 2'000'000;
+      pushAhead(r, id);
+      r.io->render(c, r.ptrs.data(), kChans);
+      checkIdentity(*r.io);
+    }
+    CHECK(r.io->counters().timelineReanchors == 1);
+    const CutRecord rec = recordOf(*r.io);
+    CHECK(rec.failingBy.continuousReanchor == 1);
+    CHECK(rec.failingCuts == 1);
+    CHECK(rec.eligibleCuts == 0);
+    CHECK(rec.events == 0);
+  }
+}
+
+TEST_CASE("io core (Task 15c): a full pending list is PendingFull; a command the line cannot place is Unplaceable (both failing)") {
+  SUBCASE("pending full") {
+    CutRig r;
+    const uint32_t a = r.io->allocate();
+    int k = 0;
+    while (recordOf(*r.io).failingCuts == 0 && k++ < 12) {   // 2047 far-future commands a cycle: 16384 fill in 9 cycles
+      for (size_t i = 0; i < RenderRing::kCapacity; ++i)
+        REQUIRE(r.io->renderRing(a).push(r.due(a, 2, r.sample + 400 * kFrames + int64_t(i))));
+      r.run();
+    }
+    const CutRecord rec = recordOf(*r.io);
+    CHECK(rec.failingBy.pendingFull == 1);
+    CHECK(rec.failingCuts == 1);
+    CHECK(rec.failingDiscards == r.io->counters().unanchored);
+    CHECK(rec.failingDiscards > 0);
+    CHECK(rec.rendererDropped == 0);   // the full list cut the instance instead of dropping silently
+  }
+  SUBCASE("unplaceable") {
+    // The device's samples near the renderer's range (2^53): a command due 50 ms on converts past it (sampleAtHost fails)
+    // in a valid cycle without an anomaly.
+    Rig r;
+    r.sample = (int64_t(1) << 53) - 4 * kFrames;
+    const uint32_t a = r.io->allocate();
+    const CycleInfo c0 = r.run();
+    Command c = cmd(a, CommandType::SetGate);
+    c.port = out(2);
+    c.value = 1.f;
+    c.timeBase = TimeBase::DueHost;
+    c.hostNanos = c0.outputHostNanos + 50'000'000;
+    c.cutGeneration = uint16_t(r.io->cuts(a));
+    REQUIRE(r.io->renderRing(a).push(c));
+    r.run();
+    checkIdentity(*r.io);
+    const CutRecord rec = recordOf(*r.io);
+    CHECK(rec.failingBy.unplaceable == 1);
+    CHECK(rec.failingCuts == 1);
+    CHECK(rec.failingDiscards == 1);
+  }
+}
+
+TEST_CASE("io core (Task 15c, Codex round 2 on v9.14): the three-plus-one: four cuts for one event, the instance's second is OverBound") {
+  // Three instances with commands pending; a cycle without timestamps cuts all three (undecided); A's producers push
+  // again and a second cycle without timestamps cuts A again; the stretch ends in a break: one event, at most one
+  // eligible cut per instance: A's second cut is OverBound (failing) and fails the run.
+  CutRig r;
+  const uint32_t a = r.io->allocate(), b = r.io->allocate(), c = r.io->allocate();
+  r.push(a, 2, 1, r.sample + 8 * kFrames);
+  r.push(b, 3, 1, r.sample + 8 * kFrames);
+  r.push(c, 4, 1, r.sample + 8 * kFrames);
+  r.run();
+  r.run(false);
+  CutRecord rec = recordOf(*r.io);
+  CHECK(rec.undecidedCuts == 3);
+  CHECK(rec.undecidedDiscards == 0);   // pending, not drained: cutInstance removes them uncounted (as before)
+  r.push(a, 2, 2, r.sample + 8 * kFrames);   // stamped after A's cut: its new generation
+  r.run(false);
+  rec = recordOf(*r.io);
+  CHECK(rec.undecidedCuts == 4);
+  CHECK(rec.undecidedDiscards == 2);
+  r.sample += 48;
+  r.run();
+  rec = recordOf(*r.io);
+  CHECK(rec.events == 1);
+  CHECK(rec.eligibleCuts == 3);
+  CHECK(rec.eligibleDiscards == 0);
+  CHECK(rec.overBound == 1);
+  CHECK(rec.failingBy.overBound == 1);
+  CHECK(rec.failingCuts == 1);
+  CHECK(rec.failingDiscards == 2);     // A's second cut's discards
+  CHECK(rec.undecidedCuts == 0);
+}
+
+TEST_CASE("io core (Task 15c): a Cycle-timebase command with no cycle to map onto is unanchoredOther: dropped, no cut") {
+  CutRig r;
+  const uint32_t a = r.io->allocate();
+  Command old = setCv(a, 2, 0.5f);
+  old.hostNanos = 1;   // older than every remembered cycle
+  REQUIRE(r.io->renderRing(a).push(old));
+  r.run();
+  const CutRecord rec = recordOf(*r.io);
+  CHECK(rec.unanchoredOther == 1);
+  CHECK(rec.dropped() == 1);
+  CHECK(rec.cuts() == 0);
+  CHECK(r.io->cuts(a) == 0);
+}
+
+TEST_CASE("io core (Task 15c): prepare() zeroes the record, its gauges included") {
+  CutRig r;
+  const uint32_t a = r.io->allocate();
+  r.push(a, 2, 3, r.sample + 8 * kFrames);
+  r.run(false);
+  REQUIRE(recordOf(*r.io).undecidedCuts == 1);
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
+  CHECK(recordOf(*r.io) == CutRecord{});
+}
+
+TEST_CASE("cut record (Task 15c): an interrupted publication is never read half-done; a cut and its discards share an interval") {
+  // The two records the io core publishes around Step 12s's break (from the io core itself), then the same pair through a
+  // publication paused between its halves while main reads twice: main keeps the last whole record both times, so across
+  // its two snapshots the two cuts and their twelve discards arrive in the same interval.
+  CutRig r;
+  const uint32_t a = r.io->allocate(), b = r.io->allocate();
+  r.push(a, 2, 1, r.sample + 8 * kFrames);
+  r.push(b, 4, 1, r.sample + 8 * kFrames);
+  r.run();
+  const CutRecord before = recordOf(*r.io);
+  r.push(a, 2, 6, r.sample + 9 * kFrames);
+  r.push(b, 4, 6, r.sample + 9 * kFrames);
+  r.sample += 48;
+  r.run();
+  const CutRecord after = recordOf(*r.io);
+  REQUIRE(after.eligibleCuts == before.eligibleCuts + 2);
+  REQUIRE(after.eligibleDiscards == before.eligibleDiscards + 12);
+
+  CutRecordLock lock;
+  CutRecord seen;                            // main's last good record
+  REQUIRE(lock.read(seen));
+  CHECK(seen == CutRecord{});                // nothing published: the zero record
+  lock.publish(before);
+  REQUIRE(lock.read(seen));
+  const CutRecord snapshot1 = seen;
+  lock.publishSteps(after, [&] {
+    for (int i = 0; i < 2; ++i) {
+      CutRecord t;
+      t.events = 99;
+      if (lock.read(t, 8)) seen = t;        // a publication in flight: no read, main keeps its last record
+      CHECK(t.events == 99);
+    }
+    CHECK(seen == before);
+  });
+  if (CutRecord t; lock.read(t)) seen = t;
+  const CutRecord snapshot2 = seen;
+  CHECK(snapshot2 == after);
+  CHECK(snapshot2.eligibleCuts - snapshot1.eligibleCuts == 2);         // the cuts ...
+  CHECK(snapshot2.eligibleDiscards - snapshot1.eligibleDiscards == 12); // ... and their discards, in the same interval
+  CHECK(snapshot2.events - snapshot1.events == 1);
+}
+
+TEST_CASE("io core (Task 15c): an event's eligible cuts are bounded by the engine's live instances") {
+  // A and B cut without timestamps (undecided); A detaches before the stretch ends (its slot retired); the break decides
+  // both: one live instance, so one eligible cut (the first slot's) and one OverBound.
+  CutRig r;
+  const uint32_t a = r.io->allocate(), b = r.io->allocate();
+  r.push(a, 2, 1, r.sample + 8 * kFrames);
+  r.push(b, 4, 1, r.sample + 8 * kFrames);
+  r.run();
+  r.run(false);
+  REQUIRE(recordOf(*r.io).undecidedCuts == 2);
+  CHECK_FALSE(r.io->retire(a, std::chrono::nanoseconds(0)));   // no wait: the next cycle acknowledges it
+  r.run(false);
+  REQUIRE(r.io->liveInstances() == 1);
+  r.sample += 48;
+  r.run();
+  const CutRecord rec = recordOf(*r.io);
+  CHECK(rec.events == 1);
+  CHECK(rec.eligibleCuts == 1);
+  CHECK(rec.overBound == 1);
+  CHECK(rec.undecidedCuts == 0);
+}

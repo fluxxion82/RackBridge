@@ -193,6 +193,125 @@ using TrimStatsRing = SpscRing<InputCycleStats, 1024>;
 enum class RoutePublish : uint8_t { Pushed, Busy, Stale, Full, NotLive };
 const char* routePublishName(RoutePublish r);   // "pushed", "busy", "stale", "full", "notLive"
 
+// M7 Task 15c (S12-B; Codex rounds 1 and 2 on v9.14: causal, not temporal; the io thread decides, the evaluator only
+// counts). Every cut (kRenderDrainPerCycle's comment) is classified on the io thread where it is decided:
+//  - eligible, a break of the destination device itself: DestinationBreak (the cycle's line restart came from the
+//    timeline filter's sample-time-discontinuity rule, TimelineFilter::Restart::Break) and InvalidThenBreak (a cut in a
+//    cycle without valid timestamps whose stretch ends, at the next valid cycle, in the break rule);
+//  - failing: InvalidContinuous (the stretch ends with the samples on the advanced line, or in another restart rule),
+//    InvalidTimeout (no valid cycle within the renderer's liveness window, 0.25 s of the device's frames, after the
+//    instance's oldest undecided cut), ContinuousReanchor (a line restart by fast-down, step, a new start or a new rate:
+//    continuous samples), PendingFull (the pending list could not take a DueHost command), Unplaceable (sampleAtHost
+//    failed in a valid cycle without an anomaly) and OverBound (below).
+// An eligible break is an event (`events`, cumulative: the newest event's id) that exists only in the cycle that decides it
+// (the break's cycle; for InvalidThenBreak the deciding valid cycle, where the stretch's undecided cuts join it), counted
+// when at least one cut is eligible in it. Within an event at most one cut per instance (slot) and at most the engine's
+// live instances are eligible; any further cut attributed to it is OverBound, at once. A cut in a cycle without timestamps
+// is undecided until the next valid cycle (or its timeout): its cut and its discards sit in the gauges undecidedCuts and
+// undecidedDiscards and move, in the same publication, into the classified counters. A cut's discards are the DueHost
+// commands it discarded as they were drained (counted in Counters::unanchored); the pending ones cutInstance removes are
+// counted nowhere, as before.
+enum class CutCause : uint8_t {
+  DestinationBreak = 0, InvalidThenBreak, InvalidContinuous, InvalidTimeout, ContinuousReanchor, PendingFull, Unplaceable,
+  OverBound
+};
+const char* cutCauseName(CutCause c);   // "destinationBreak", "invalidThenBreak", "invalidContinuous", ...
+// The record main reads (IoCore::cutRecord): monotonic since this start except the two gauges (current values). Its
+// identities, per publication: dropped() is BridgeStatus::dropped and cuts() is BridgeStatus::cuts.
+struct CutRecord {
+  uint32_t eligibleCuts{0}, eligibleDiscards{0}, events{0};
+  uint32_t failingCuts{0}, failingDiscards{0};
+  struct FailingBy {   // failing cuts by cause (their sum is failingCuts)
+    uint32_t invalidContinuous{0}, invalidTimeout{0}, continuousReanchor{0}, pendingFull{0}, unplaceable{0}, overBound{0};
+    bool operator==(const FailingBy& o) const noexcept {
+      return invalidContinuous == o.invalidContinuous && invalidTimeout == o.invalidTimeout &&
+             continuousReanchor == o.continuousReanchor && pendingFull == o.pendingFull && unplaceable == o.unplaceable &&
+             overBound == o.overBound;
+    }
+  } failingBy;
+  uint32_t overBound{0};         // cuts classified OverBound (also in failingBy)
+  uint32_t unanchoredOther{0};   // Cycle-timebase commands sampleFor() could not place (no cycle yet, too old): no cut
+  uint32_t cutFenced{0};         // DueHost commands dropped by the cut-generation fence
+  uint32_t rendererDropped{0};   // the renderer's own drops (Renderer::Stats::dropped: a full list, a due sample out of range)
+  uint32_t mismatched{0};        // commands whose instanceId was not their slot's
+  uint32_t rewindDropped{0};     // commands a rewind cycle discarded
+  uint32_t undecidedCuts{0}, undecidedDiscards{0};   // gauges: cuts (and their discards) awaiting the next valid cycle
+  uint32_t unanchored() const noexcept { return unanchoredOther + eligibleDiscards + failingDiscards + undecidedDiscards; }
+  uint32_t dropped() const noexcept { return rendererDropped + mismatched + rewindDropped + unanchored(); }
+  uint32_t cuts() const noexcept { return eligibleCuts + failingCuts + undecidedCuts; }
+  bool operator==(const CutRecord& o) const noexcept {
+    return eligibleCuts == o.eligibleCuts && eligibleDiscards == o.eligibleDiscards && events == o.events &&
+           failingCuts == o.failingCuts && failingDiscards == o.failingDiscards && failingBy == o.failingBy &&
+           overBound == o.overBound && unanchoredOther == o.unanchoredOther && cutFenced == o.cutFenced &&
+           rendererDropped == o.rendererDropped && mismatched == o.mismatched && rewindDropped == o.rewindDropped &&
+           undecidedCuts == o.undecidedCuts && undecidedDiscards == o.undecidedDiscards;
+  }
+  bool operator!=(const CutRecord& o) const noexcept { return !(*this == o); }
+};
+// A sequence lock over CutRecord (TimelineRecordLock's pattern, timeline_hold.h): one writer (the io thread once at the end
+// of every render(); main while no render runs: prepare()), readers on any thread. read() is bounded: false, `out`
+// untouched, after maxSpins reads that each met a publication in flight (the caller keeps its last record).
+class CutRecordLock {
+public:
+  void publish(const CutRecord& r) noexcept RB_NONBLOCKING { publishSteps(r, [] {}); }
+  // The publication with a step between its halves (tests read there). The writer's only.
+  template <class Between>
+  void publishSteps(const CutRecord& r, Between&& between) noexcept {
+    std::array<uint32_t, kWords> w{};
+    pack(r, w);
+    const uint32_t v = seq_.load(std::memory_order_relaxed);
+    seq_.store(v + 1, std::memory_order_relaxed);   // odd: a publication is in flight
+    std::atomic_thread_fence(std::memory_order_release);
+    for (size_t i = 0; i < kWords / 2; ++i) words_[i].store(w[i], std::memory_order_relaxed);
+    between();
+    for (size_t i = kWords / 2; i < kWords; ++i) words_[i].store(w[i], std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    seq_.store(v + 2, std::memory_order_relaxed);
+  }
+  bool read(CutRecord& out, int maxSpins = 64) const noexcept {
+    for (int spin = 0; spin < maxSpins; ++spin) {
+      const uint32_t a = seq_.load(std::memory_order_acquire);
+      if (a & 1u) continue;
+      std::array<uint32_t, kWords> w{};
+      for (size_t i = 0; i < kWords; ++i) w[i] = words_[i].load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (seq_.load(std::memory_order_relaxed) != a) continue;
+      out = unpack(w);
+      return true;
+    }
+    return false;
+  }
+
+private:
+  static constexpr size_t kWords = 19;
+  static void pack(const CutRecord& r, std::array<uint32_t, kWords>& w) noexcept {
+    w = {r.eligibleCuts, r.eligibleDiscards, r.events, r.failingCuts, r.failingDiscards, r.failingBy.invalidContinuous,
+         r.failingBy.invalidTimeout, r.failingBy.continuousReanchor, r.failingBy.pendingFull, r.failingBy.unplaceable,
+         r.failingBy.overBound, r.overBound, r.unanchoredOther, r.cutFenced, r.rendererDropped, r.mismatched,
+         r.rewindDropped, r.undecidedCuts, r.undecidedDiscards};
+  }
+  static CutRecord unpack(const std::array<uint32_t, kWords>& w) noexcept {
+    CutRecord r;
+    r.eligibleCuts = w[0];
+    r.eligibleDiscards = w[1];
+    r.events = w[2];
+    r.failingCuts = w[3];
+    r.failingDiscards = w[4];
+    r.failingBy = CutRecord::FailingBy{w[5], w[6], w[7], w[8], w[9], w[10]};
+    r.overBound = w[11];
+    r.unanchoredOther = w[12];
+    r.cutFenced = w[13];
+    r.rendererDropped = w[14];
+    r.mismatched = w[15];
+    r.rewindDropped = w[16];
+    r.undecidedCuts = w[17];
+    r.undecidedDiscards = w[18];
+    return r;
+  }
+  std::atomic<uint32_t> seq_{0};
+  std::array<std::atomic<uint32_t>, kWords> words_{};
+};
+
 // The instance-id sequence: 28 bits (the slot index rides in the low 4 bits of an id), starting at 1. Past
 // 2^28 - 1 it wraps to 1, never to 0, so an id is never 0 (ids repeat only after 2^28 attaches).
 constexpr uint32_t kInstanceSequenceMask = 0x0FFFFFFFu;
@@ -564,6 +683,10 @@ public:
   // generation (Epoch, a restart) contains the cut generation (one instance, within one engine generation); the MIDI epoch
   // (the plug-in's input side) and a timeline hold's sequence (ackWanted/ackDone: a handshake, not a fence) are orthogonal.
   uint32_t cuts(uint32_t id) const noexcept RB_NONBLOCKING { return slots_[slotIndex(id)].cuts.load(std::memory_order_acquire); }
+  // M7 Task 15c (S12-B; CutRecord): the io thread's coherent record of every cut by cause and every drop, published once at
+  // the end of every render() (prepare() publishes a zero record). Any thread; bounded: false, `out` untouched, when every
+  // read met a publication in flight (the caller keeps its last good record).
+  bool cutRecord(CutRecord& out, int maxSpins = 64) const noexcept { return cutRecordLock_.read(out, maxSpins); }
 
 private:
   enum class Phase : uint32_t { Live = 0, Retiring, Retired };
@@ -653,6 +776,20 @@ private:
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
   uint32_t lines_{0};                    // phase D fixes D: timeline_.lines() as of the last cycle (io thread; prepare())
+  // M7 Task 15c (S12-B): the cut record the io thread keeps and publishes (cutRec_), and per slot its undecided cuts (cuts in
+  // cycles without timestamps awaiting the next valid cycle): how many, the oldest one's discards and the rest's, and the
+  // frame (holdRendered_) of the oldest. io thread while running; main only while stopped (prepare()).
+  struct Undecided {
+    uint32_t cuts{0};
+    uint32_t firstDiscards{0}, restDiscards{0};
+    uint64_t firstFrame{0};
+  };
+  std::array<Undecided, kMaxInstances> undecided_{};
+  CutRecord cutRec_{};
+  CutRecordLock cutRecordLock_;
+  void classifyCut(CutCause why, uint32_t discards) noexcept RB_NONBLOCKING;   // a decided cut into cutRec_
+  void decideUndecided(size_t slot, CutCause cause, uint32_t live, std::array<bool, kMaxInstances>& eligibleInEvent,
+                       uint32_t& eligibleInThisEvent) noexcept RB_NONBLOCKING;
   std::array<Slot, kMaxInstances> slots_;
   RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
   ControlRing inertControl_;

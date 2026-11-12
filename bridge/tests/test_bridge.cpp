@@ -2451,6 +2451,54 @@ TEST_CASE("status (Task 15a, v9.12): the cut counters come through status; dropp
   b.detach(id);
 }
 
+TEST_CASE("status (Task 15c): the cut record comes through status; dropped and cuts are its totals, per status") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const auto identity = [](const BridgeStatus& s) {
+    CHECK(s.dropped == s.cutRecord.dropped());
+    CHECK(s.cuts == s.cutRecord.cuts());
+    CHECK(s.unanchored == s.cutRecord.unanchored());
+    CHECK(s.cutFenced == s.cutRecord.cutFenced);
+  };
+  CHECK(b.status().cutRecord == CutRecord{});   // a start zeroes it
+  identity(b.status());
+  const auto dueGate = [&]() {
+    Command c;
+    c.type = CommandType::SetGate;
+    c.instanceId = id;
+    c.generation = b.generation();
+    c.value = 1.f;
+    c.timeBase = rackbridge::TimeBase::DueHost;
+    c.hostNanos = 1'000'000'000'000ull;
+    c.cutGeneration = uint16_t(b.cutsOf(id));
+    return c;
+  };
+  // Two DueHost commands drained in a cycle without timestamps (every fake cycle): one cut, undecided, two discards.
+  REQUIRE(b.renderRing(id).push(dueGate()));
+  REQUIRE(b.renderRing(id).push(dueGate()));
+  REQUIRE(b.fakeCycle(512));
+  BridgeStatus s = b.status();
+  identity(s);
+  CHECK(s.cutRecord.undecidedCuts == 1);
+  CHECK(s.cutRecord.undecidedDiscards == 2);
+  CHECK(s.cuts == 1);
+  CHECK(s.dropped == 2);
+  CHECK(s.unanchored == 2);
+  // fakeRewind's first cycle is valid and continuous (the line's start, not a break): the stretch is InvalidContinuous.
+  REQUIRE(b.fakeRewind());
+  s = b.status();
+  identity(s);
+  CHECK(s.cutRecord.undecidedCuts == 0);
+  CHECK(s.cutRecord.failingCuts == 1);
+  CHECK(s.cutRecord.failingDiscards == 2);
+  CHECK(s.cutRecord.failingBy.invalidContinuous == 1);
+  CHECK(s.cuts == 1);
+  b.fakeStop();
+  b.detach(id);
+}
+
 TEST_CASE("status (Task 15a, v9.7): the tap's large outliers and early starts come through status with the filters' counters") {
   Bridge& b = noDeviceBridge();
   const BridgeStatus s = b.status();

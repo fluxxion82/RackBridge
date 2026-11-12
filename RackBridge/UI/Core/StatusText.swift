@@ -103,7 +103,8 @@ enum StatusText {
     let timeline: String
     /// T16-1: what a user reports about an interface's timing, one line: the losses by reason with the last one, the
     /// losses a break of Live's device corroborated, and the filters' outliers when the snapshot has them:
-    /// "Losses: dropout 1 (last dropout) · Live breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4".
+    /// "Losses: dropout 1 (last dropout) · Live breaks 1 · destination breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"
+    /// (Task 15c: the destination breaks are the cut record's eligible events, breaks of the engine's own device that cut).
     let counters: String
   }
 
@@ -131,7 +132,7 @@ enum StatusText {
     var counters = by.isEmpty && t.losses == 0 ? "No losses"
       : "Losses: " + (by.isEmpty ? count(t.losses) : by.map { "\($0.0) \(count($0.1))" }.joined(separator: ", "))
         + (t.lastLoss == "none" || t.lastLoss.isEmpty ? "" : " (last \(t.lastLoss))")
-    counters += " · Live breaks \(count(t.liveBreaks))"
+    counters += " · Live breaks \(count(t.liveBreaks)) · destination breaks \(count(b.cutRecord.events))"
     if let f = t.filter {
       counters += " · outliers: Live \(count(f.liveOutliers)) (\(count(f.liveLargeOutliers)) over 1 ms), \(b.device.isEmpty ? "device" : b.device) \(count(f.deviceOutliers))"
     }

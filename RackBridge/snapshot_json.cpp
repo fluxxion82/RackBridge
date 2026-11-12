@@ -356,6 +356,29 @@ std::string snapshotJson(const SnapshotData& s)
   bj["liveBlocksHeld"] = b.liveBlocksHeld;
   bj["cuts"] = b.cuts;
   bj["cutFenced"] = b.cutFenced;
+  {   // Task 15c
+    const SnapshotData::Bridge::CutRecord& r = b.cutRecord;
+    bj["cutRecord"] = {{"eligibleCuts", r.eligibleCuts},
+                       {"eligibleDiscards", r.eligibleDiscards},
+                       {"events", r.events},
+                       {"failingCuts", r.failingCuts},
+                       {"failingDiscards", r.failingDiscards},
+                       {"failingBy", {{"invalidContinuous", r.failingBy.invalidContinuous},
+                                      {"invalidTimeout", r.failingBy.invalidTimeout},
+                                      {"continuousReanchor", r.failingBy.continuousReanchor},
+                                      {"pendingFull", r.failingBy.pendingFull},
+                                      {"unplaceable", r.failingBy.unplaceable},
+                                      {"overBound", r.failingBy.overBound}}},
+                       {"overBound", r.overBound},
+                       {"unanchoredOther", r.unanchoredOther},
+                       {"cutFenced", r.cutFenced},
+                       {"rendererDropped", r.rendererDropped},
+                       {"mismatched", r.mismatched},
+                       {"rewindDropped", r.rewindDropped},
+                       {"undecidedCuts", r.undecidedCuts},
+                       {"undecidedDiscards", r.undecidedDiscards}};
+    bj["unanchored"] = b.unanchored;
+  }
   bj["liveDevice"] = b.liveDevice;   // schema 7
   bj["liveError"] = b.liveError;
   bj["liveRate"] = b.liveRate;

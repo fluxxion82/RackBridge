@@ -193,7 +193,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.timing(b, t),
                    StatusText.Timing(aligned: "Devices aligned 1.3 ms after Live's audio · Δ 1.3 ms · up to 16 Live blocks held · ES-8 buffer 64 frames",
                                      timeline: "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle",
-                                     counters: "No losses · Live breaks 0"))
+                                     counters: "No losses · Live breaks 0 · destination breaks 0"))
     b.commonDelayMs = 16.833
     XCTAssertEqual(StatusText.timing(b, t)?.aligned,
                    "Devices aligned 16.8 ms after Live's audio · Δ 1.3 ms · up to 16 Live blocks held · ES-8 buffer 64 frames", "one decimal")
@@ -227,11 +227,12 @@ final class StatusTextTests: XCTestCase {
     t.lossesBy.stale = 2
     t.lastLoss = "stale"
     t.liveBreaks = 2
-    XCTAssertEqual(StatusText.timing(b, t)?.counters, "Losses: stale 2, dropout 1 (last stale) · Live breaks 2")
+    b.cutRecord.events = 1   // Task 15c: the destination breaks (the cut record's eligible events) beside Live's
+    XCTAssertEqual(StatusText.timing(b, t)?.counters, "Losses: stale 2, dropout 1 (last stale) · Live breaks 2 · destination breaks 1")
     t.filter = TimelineStatus.Filter(liveReanchors: 1, liveOutliers: 37, deviceReanchors: 0, deviceOutliers: 4, liveLargeOutliers: 3)
     b.device = "ES-8"
     XCTAssertEqual(StatusText.timing(b, t)?.counters,
-                   "Losses: stale 2, dropout 1 (last stale) · Live breaks 2 · outliers: Live 37 (3 over 1 ms), ES-8 4")
+                   "Losses: stale 2, dropout 1 (last stale) · Live breaks 2 · destination breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4")
   }
 
   /// The plug-in's foreign fixture (snapshot-foreign.json): held after a dropout, one cut and two fenced commands.
@@ -240,7 +241,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.timing(s.bridge, s.timeline),
                    StatusText.Timing(aligned: "Devices aligned 6.0 ms after Live's audio · Δ 5.8 ms · up to 8 Live blocks held · ES-8 buffer 64 frames",
                                      timeline: "Live timeline: locked 1×, lost 1×, at most 2 blocks per Live cycle · held: dropout · cut 1×, fenced 2×",
-                                     counters: "Losses: dropout 1 (last dropout) · Live breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"))
+                                     counters: "Losses: dropout 1 (last dropout) · Live breaks 1 · destination breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"))
     XCTAssertEqual(StatusText.liveRow(s), "Clarett 8Pre · 48 kHz · 256 frames")
     XCTAssertEqual(StatusText.deviceLines(s.bridge),
                    [PanelLine(text: "Latency residual: ES-3: +0.4 ms against ES-8", tone: .secondary),

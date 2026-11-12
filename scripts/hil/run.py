@@ -1478,7 +1478,12 @@ def write_timing_report(out, report):
                   "filter: %s" % json.dumps(r.get("filter")), "",
                   "genuine breaks %s (%s per minute; the Clarett's %s per minute; review threshold %s%s)" % (
                       r.get("genuineBreaks"), _fmt(r.get("breakRatePerMin")), r.get("clarettRatePerMin"),
-                      r.get("reviewThreshold"), ", FLAGGED for review" if r.get("reviewFlag") else ""), ""]
+                      r.get("reviewThreshold"), ", FLAGGED for review" if r.get("reviewFlag") else ""), "",
+                  # Task 15c: breaks of the destination device that cut instances (eligible events), recorded as a rate
+                  "destination breaks %s (%s per minute; the reference %s per minute, owner to confirm; review threshold %s%s)" % (
+                      r.get("destinationBreaks"), _fmt(r.get("destinationRatePerMin")),
+                      _fmt(r.get("destinationReferencePerMin")), r.get("destinationReviewThreshold"),
+                      ", FLAGGED for review" if r.get("destinationReviewFlag") else ""), ""]
         lines += _tier_lines("ship", r["ship"]) + [""] + _tier_lines("diagnostic", r["diagnostic"]) + [""]
         lines += ["- note: " + n for n in r.get("notes") or []]
         lines.append("")
@@ -1486,7 +1491,10 @@ def write_timing_report(out, report):
     if s:
         lines += ["## All runs", "", "residuals spread %s ms; genuine breaks %d in %.1f min (review threshold %s%s)" % (
             _fmt(s["residualSpreadMs"]), s["genuineBreaks"], s["minutes"], s["reviewThreshold"],
-            ", FLAGGED for review" if s["reviewFlag"] else ""), ""]
+            ", FLAGGED for review" if s["reviewFlag"] else ""),
+                  "destination breaks %s (review threshold %s%s)" % (
+                      s.get("destinationBreaks"), s.get("destinationReviewThreshold"),
+                      ", FLAGGED for review" if s.get("destinationReviewFlag") else ""), ""]
         lines += _tier_lines("ship", s["ship"]) + [""] + _tier_lines("diagnostic", s["diagnostic"])
     if report.get("trim"):
         lines += ["", "**trim:** %s" % report["trim"]["text"]]

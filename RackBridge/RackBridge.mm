@@ -898,15 +898,19 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
   // an older one), the newest record's break count and generation (a loss is corroborated as a genuine break by one of
   // them moving) and its timestamp-gap count (logged, never a corroboration). For the real-Live smoke after Task 12a; the snapshot gains them in Task 15a.
   // Task 15a (v9.12, Decision 61): cuts, the instance's cut generation (IoCore::cuts: one per cut of this instance).
+  // Task 15c (S12-B): the engine's cut record after it (bridge-wide, one coherent publication): eligible cuts (destination
+  // breaks), failing cuts, the undecided gauges (cuts/discards) and the eligible events.
   {
     (void) mTimelineRecord.read(mTimelineSeen);   // false: a publication in flight throughout; the last record read stands
     const bridge::TimelineRecord& tr = mTimelineSeen;
-    char tl[384];
+    const bridge::CutRecord cr = b.status().cutRecord;
+    char tl[512];
     std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
-                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u",
+                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u cutsElig=%u cutsFail=%u undecided=%u/%u events=%u",
                   tr.locks, tr.losses, frameLockUnlockName(FrameLock::Unlock(tr.lastLoss)), tr.lossesBy[1], tr.lossesBy[2],
                   tr.lossesBy[3], tr.lossesBy[4], tr.lossesBy[5], tr.lossesBy[6], tr.held ? 1 : 0, tr.tapBefore, tr.tapAfter,
-                  tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id));
+                  tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id), cr.eligibleCuts, cr.failingCuts,
+                  cr.undecidedCuts, cr.undecidedDiscards, cr.events);
     out += tl;
   }
   // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
@@ -1530,6 +1534,26 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.liveBlocksHeld = st.liveBlocksHeld;
   bd.cuts = st.cuts;
   bd.cutFenced = st.cutFenced;
+  {   // Task 15c: the cut record, as status() read it (one coherent publication)
+    const bridge::CutRecord& r = st.cutRecord;
+    plugin::SnapshotData::Bridge::CutRecord& o = bd.cutRecord;
+    o.eligibleCuts = r.eligibleCuts;
+    o.eligibleDiscards = r.eligibleDiscards;
+    o.events = r.events;
+    o.failingCuts = r.failingCuts;
+    o.failingDiscards = r.failingDiscards;
+    o.failingBy = {r.failingBy.invalidContinuous, r.failingBy.invalidTimeout, r.failingBy.continuousReanchor,
+                   r.failingBy.pendingFull,       r.failingBy.unplaceable,    r.failingBy.overBound};
+    o.overBound = r.overBound;
+    o.unanchoredOther = r.unanchoredOther;
+    o.cutFenced = r.cutFenced;
+    o.rendererDropped = r.rendererDropped;
+    o.mismatched = r.mismatched;
+    o.rewindDropped = r.rewindDropped;
+    o.undecidedCuts = r.undecidedCuts;
+    o.undecidedDiscards = r.undecidedDiscards;
+    bd.unanchored = st.unanchored;
+  }
   bd.liveDevice = st.liveDevice;   // schema 7 (Decision 37)
   bd.liveError = st.liveError;
   bd.liveRate = st.liveRate;

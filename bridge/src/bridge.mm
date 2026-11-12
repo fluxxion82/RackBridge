@@ -995,13 +995,18 @@ BridgeStatus Bridge::status() const {
   s.renderOrder = io_.renderOrder();
   s.late = io.late;
   s.lateAnchors = io.lateAnchors;
-  s.dropped = io.dropped + io.unanchored + io.mismatched + io.rewindDropped;
+  // Task 15c: dropped, cuts, cutFenced and unanchored from the io core's one coherent cut record (the last good one when
+  // a read meets a publication), so a cut and its discards arrive together and the identities hold per status.
+  if (CutRecord rec; io_.cutRecord(rec)) cutRecordSeen_ = rec;
+  s.cutRecord = cutRecordSeen_;
+  s.dropped = s.cutRecord.dropped();
+  s.unanchored = s.cutRecord.unanchored();
   s.overloads = client_.overloads();
   s.badCycles = client_.badCycles();
   s.cycles = client_.cycles();
   s.pushFailures = pushFailures_.load(std::memory_order_relaxed);
-  s.cuts = io.cuts;             // Task 15a (v9.12): since this start
-  s.cutFenced = io.cutFenced;
+  s.cuts = s.cutRecord.cuts();   // Task 15a (v9.12): since this start; Task 15c: from the cut record
+  s.cutFenced = s.cutRecord.cutFenced;
   s.zombies = io.zombies;
   s.rejected = io.rejected;
   s.refused = io.refused;

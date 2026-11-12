@@ -91,6 +91,8 @@ struct TimelineOutput {
 
 class TimelineFilter {
 public:
+  // M7 Task 15c (S12-B): the rule that started the newest line (lastRestart()).
+  enum class Restart : uint8_t { None = 0, Start, Rate, Break, FastDown, Step };
   // One call per cycle, in order, on the owner's thread. Invalid input leaves the state as it was and returns its own
   // hostNanos and rateScalar with filtered and ready false.
   TimelineOutput update(const TimelineInput& in) noexcept RB_NONBLOCKING;
@@ -113,6 +115,12 @@ public:
   // re-anchor of any rule). A host time converted on one generation must not be mixed with one converted on another
   // (IoCore cuts the commands converted on the old line). Cumulative, like the counters.
   uint32_t lines() const noexcept RB_NONBLOCKING { return lines_; }
+  // M7 Task 15c (S12-B): which rule started the newest line (it changes exactly when lines() moves): Start (the first
+  // cycle, or the first after reset() or a warm-up restart), Rate (a new nominal rate), Break (a sample-time
+  // discontinuity: the device's samples did not follow its line), FastDown (an early stamp in the fast-down window), Step
+  // (a same-sign run past kStepSeconds); None before the first cycle. The io core classifies a cut by it: only Break is a
+  // break of the destination itself. reset() keeps it (the next cycle's Start replaces it).
+  Restart lastRestart() const noexcept RB_NONBLOCKING { return lastRestart_; }
 
 private:
   void start(const TimelineInput& in) noexcept RB_NONBLOCKING;    // the first cycle, a new rate: seed at nominal
@@ -148,6 +156,9 @@ private:
   uint32_t outliers_{0};
   uint32_t largeOutliers_{0};
   uint32_t lines_{0};
+  Restart lastRestart_{Restart::None};
 };
+
+const char* timelineRestartName(TimelineFilter::Restart r) noexcept;   // "none", "start", "rate", "break", "fast-down", "step"
 
 }  // namespace rackbridge

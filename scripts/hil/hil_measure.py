@@ -895,9 +895,28 @@ LATE_ANCHOR_ALLOWANCE_MS = 2.5   # alignment.h kLateAnchorAllowanceNanos
 U32 = 1 << 32
 LOSS_REASONS = ("noRecord", "newTimeline", "rewind", "stale", "dropout", "mismatch")
 FILTER_KEYS = ("liveReanchors", "liveOutliers", "deviceReanchors", "deviceOutliers", "liveLargeOutliers", "tapEarlyStarts")
-COUNTERS = (("late", "late"), ("dropped", "dropped"), ("pushFailures", "push failures"), ("cuts", "cuts"),
-            ("cutFenced", "cutFenced"))
-BRIDGE_REQUIRED = ("generation", "foreign", "commonDelayMs") + tuple(k for k, _ in COUNTERS)
+# M7 Task 15c (S12-B): the io thread classifies every cut where it decides it and publishes one coherent record
+# (bridge.cutRecord). Eligible cuts are breaks of the destination device itself (destination breaks: one per `events`
+# increment, a rate like Live's breaks); failing cuts, their discards and every other drop fail the run; the undecided
+# gauges (cuts in cycles without timestamps awaiting the next valid cycle) go up and down and must be 0 at the end.
+FAILING_BY = ("invalidContinuous", "invalidTimeout", "continuousReanchor", "pendingFull", "unplaceable", "overBound")
+CUT_GAUGES = ("undecidedCuts", "undecidedDiscards")
+CUT_RECORD_KEYS = ("eligibleCuts", "eligibleDiscards", "events", "failingCuts", "failingDiscards", "overBound",
+                   "unanchoredOther", "cutFenced", "rendererDropped", "mismatched", "rewindDropped") + CUT_GAUGES + tuple(
+    "failingBy." + k for k in FAILING_BY)
+# Any increment fails, each named (the bridge's late and pushFailures, and the record's failing counts and drops).
+COUNTERS = (("late", "late"), ("pushFailures", "push failures"), ("cutRecord.failingCuts", "failing cuts"),
+            ("cutRecord.failingDiscards", "failing discards"), ("cutRecord.unanchoredOther", "unanchored drops"),
+            ("cutRecord.cutFenced", "cutFenced"), ("cutRecord.rendererDropped", "renderer drops"),
+            ("cutRecord.mismatched", "mismatched"), ("cutRecord.rewindDropped", "rewind drops"))
+# Cumulative: never down in a steady run (the gauges are not counters and are never judged as such).
+MONOTONIC = ("late", "dropped", "pushFailures", "cuts", "cutFenced") + tuple(
+    "cutRecord." + k for k in CUT_RECORD_KEYS if k not in CUT_GAUGES)
+# The reference for destination breaks (Step 12s: the ES-8 on USB at 128 frames inside Live's process, 1 in 35.3
+# minutes); the owner confirms it and whether a rate is acceptable (design section 14 q12).
+DESTINATION_BREAK_RATE = 1.0 / 35.3
+BRIDGE_REQUIRED = ("generation", "foreign", "commonDelayMs", "instances", "late", "dropped", "pushFailures", "cuts",
+                   "cutFenced") + tuple("cutRecord." + k for k in CUT_RECORD_KEYS)
 TIMELINE_REQUIRED = ("held", "locks", "losses", "maxBlocksPerCycle", "liveBreaks", "liveGeneration") + tuple(
     "lossesBy." + r for r in LOSS_REASONS)
 # What every snapshot must carry, as dotted paths ("instanceId" is the instance's identity).
@@ -1100,12 +1119,55 @@ def _compact(s, origin_ns):
         return None, "%s: instanceId 0" % where
     if _path(s, "timeline.held") is False and (_path(s, "bridge.generation") == 0 or _path(s, "timeline.liveGeneration") == 0):
         return None, "%s: locked with a zero engine or tap generation" % where
+    broken = _record_identity(s)
+    if broken:
+        return None, "%s: %s (a broken record)" % (where, broken)
     c = {key: _path(s, key) for key in SNAPSHOT_REQUIRED}
     c["t_s"] = (s["t_ns"] - origin_ns) / 1e9
     for key in FILTER_KEYS:
         v = _path(s, "timeline.filter." + key)
         c["filter." + key] = v if _u32(v) else None
     return c, None
+
+
+def _record_identity(s):
+    """Task 15c: the cut record's identities in one snapshot (io_core.h CutRecord): dropped = the renderer's drops +
+    mismatched + rewind drops + unanchored drops + every cut's discards (eligible, failing, undecided); cuts = eligible +
+    failing + undecided cuts; the failing cuts by cause add up to the failing cuts; cutFenced is the record's. "" or what
+    disagrees."""
+    r = lambda k: _path(s, "bridge.cutRecord." + k)
+    dropped = (r("rendererDropped") + r("mismatched") + r("rewindDropped") + r("unanchoredOther") + r("eligibleDiscards")
+               + r("failingDiscards") + r("undecidedDiscards")) % U32
+    cuts = (r("eligibleCuts") + r("failingCuts") + r("undecidedCuts")) % U32
+    out = []
+    if dropped != _path(s, "bridge.dropped"):
+        out.append("dropped %d, the cut record's drops %d" % (_path(s, "bridge.dropped"), dropped))
+    if cuts != _path(s, "bridge.cuts"):
+        out.append("cuts %d, the cut record's cuts %d" % (_path(s, "bridge.cuts"), cuts))
+    if sum(r("failingBy." + k) for k in FAILING_BY) % U32 != r("failingCuts"):
+        out.append("the failing cuts by cause do not add up to failingCuts")
+    if r("failingBy.overBound") != r("overBound"):
+        out.append("overBound disagrees with failingBy.overBound")
+    if r("cutFenced") != _path(s, "bridge.cutFenced"):
+        out.append("cutFenced %d, the cut record's %d" % (_path(s, "bridge.cutFenced"), r("cutFenced")))
+    return "; ".join(out)
+
+
+def _event_problems(snaps, ivs, lo, hi):
+    """Task 15c: in every interval lo..hi-1 without an engine restart, the eligible cuts arrive with their events: an
+    event has at least one eligible cut, and an eligible cut belongs to an event (at most one per instance). What
+    disagrees is a broken record (incomplete evidence)."""
+    out = []
+    for i in range(lo, hi):
+        iv = ivs[i]
+        if iv["engineRestart"]:
+            continue
+        ev, cuts = iv["steps"]["bridge.cutRecord.events"][0], iv["steps"]["bridge.cutRecord.eligibleCuts"][0]
+        inst = max(snaps[i]["bridge.instances"], snaps[i + 1]["bridge.instances"], 1)
+        if ev > cuts or (cuts > 0 and ev == 0) or cuts > ev * inst:
+            out.append("at %.1f s: eligible cuts +%d against events +%d with %d instances (a broken record)"
+                       % (iv["t1_s"], cuts, ev, inst))
+    return out
 
 
 def _window(raw_snaps, origin_ns, base_lo_s, base_hi_s, end_s):
@@ -1180,7 +1242,7 @@ def _intervals(snaps):
     for k in range(len(snaps) - 1):
         a, b = snaps[k], snaps[k + 1]
         steps = {key: _counter_steps(a[key], b[key]) for key in
-                 ["bridge." + x for x, _ in COUNTERS] + ["timeline.losses", "timeline.locks", "timeline.liveBreaks"]
+                 ["bridge." + x for x in MONOTONIC] + ["timeline.losses", "timeline.locks", "timeline.liveBreaks"]
                  + ["timeline.lossesBy." + r for r in LOSS_REASONS]}
         lo = _counter_steps(a["filter.liveOutliers"] or 0, b["filter.liveOutliers"] or 0)[0]
         out.append({"t1_s": b["t_s"], "steps": steps,
@@ -1189,7 +1251,8 @@ def _intervals(snaps):
                     "liveBreaks": steps["timeline.liveBreaks"][0],
                     "tapRestart": a["timeline.liveGeneration"] != b["timeline.liveGeneration"],
                     "engineRestart": a["bridge.generation"] != b["bridge.generation"],
-                    "liveOutliers": lo, "late": steps["bridge.late"][0]})
+                    "liveOutliers": lo, "late": steps["bridge.late"][0],
+                    "events": steps["bridge.cutRecord.events"][0]})
     return out
 
 
@@ -1228,6 +1291,7 @@ def _steady_failures(snaps, ivs, judged, b, c):
     """The steady-run rules over snapshots b..c, every judged interval on its own (an increment that a later reset hides
     still fails; a counter that goes down fails): (failures, counters, losses, genuine, held fraction)."""
     fails, counters = [], {key: 0 for key, _ in COUNTERS}
+    by = {k: 0 for k in FAILING_BY}
     for i in judged:
         iv = ivs[i]
         for key, (inc, down) in sorted(iv["steps"].items()):
@@ -1236,12 +1300,20 @@ def _steady_failures(snaps, ivs, judged, b, c):
         fails += _accounting(snaps, i)
         for key, _ in COUNTERS:
             counters[key] += iv["steps"]["bridge." + key][0]
+        for k in FAILING_BY:
+            by[k] += iv["steps"]["bridge.cutRecord.failingBy." + k][0]
         if iv["engineRestart"]:
             fails.append("engine restarted (bridge.generation changed) at %.1f s" % iv["t1_s"])
         if iv["tapRestart"]:
             fails.append("liveGeneration changed at %.1f s (a tap restart)" % iv["t1_s"])
     for key, label in COUNTERS:
-        fails += ["%s: %d" % (label, counters[key])] * bool(counters[key])
+        extra = ""
+        if key == "cutRecord.failingCuts" and counters[key]:   # Task 15c: the failing cuts by cause
+            extra = " (%s)" % ", ".join("%s %d" % (k, n) for k, n in by.items() if n)
+        fails += ["%s: %d%s" % (label, counters[key], extra)] * bool(counters[key])
+    counters["failingBy"] = by
+    for key in ("eligibleCuts", "eligibleDiscards", "events"):   # Task 15c: destination breaks, recorded
+        counters[key] = sum(ivs[i]["steps"]["bridge.cutRecord." + key][0] for i in judged)
     for reason in ("rewind", "mismatch"):
         n = sum(ivs[i]["lossesBy"][reason] for i in judged)
         fails += ["%s: %d" % (reason, n)] * bool(n)
@@ -1441,6 +1513,12 @@ def _validate(raw):
     snaps, b, c, problems = _window(raw.get("snapshots"), start, -BASELINE_BEFORE_S, TIMING_WARMUP_S + _EPS, end_s)
     if problems:
         return None, problems, definite
+    # Task 15c: a cut still undecided at the closing snapshot has no cause yet; the eligible cuts arrive with their events.
+    gauges = [k for k in CUT_GAUGES if snaps[c]["bridge.cutRecord." + k]]
+    if gauges:
+        inc.append("a cut still undecided at the end (%s)" % ", ".join(
+            "%s %d" % (k, snaps[c]["bridge.cutRecord." + k]) for k in gauges))
+    inc += _event_problems(snaps, _intervals(snaps), b, c)
     need = max(MIN_JUDGED_S, 0.9 * (requested - 1) * beat)
     if snaps[c]["t_s"] - snaps[b]["t_s"] < need:
         inc.append("judged %.1f s, less than %.1f s (at least %g s, and 0.9 beat per requested edge)"
@@ -1486,9 +1564,11 @@ def judge_timing(ev):
     """Gate D's two tiers on validated evidence (validated again here, in full). Ship: peak-to-peak jitter <= 0.5 ms and
     |mean offset - commonDelay| <= 0.2 ms; diagnostic: <= 25 us RMS, <= 50 us peak-to-peak, the residual <= 0.1 ms. Both
     fail on (correctness): rb_hil's faults, errors, exit status or missing done event; missing or duplicated clock edges;
-    any increment of late, dropped, pushFailures, cuts or cutFenced in any judged interval, and any counter going down;
+    any increment of late, pushFailures or (Task 15c) the cut record's failing cuts, failing discards, unanchored drops,
+    cutFenced, renderer drops, mismatched or rewind drops in any judged interval, and any counter going down;
     an uncorroborated loss ("relocked"); a rewind or a mismatch; an engine or tap restart; held in more than 1 % of the
-    snapshots after the first lock; not locked at the end. Genuine breaks: a rate and a review flag, never a failure."""
+    snapshots after the first lock; not locked at the end. Genuine breaks (Live's) and destination breaks (eligible
+    cuts, one per event): rates and review flags, never failures."""
     if not isinstance(ev, TimingEvidence):
         raise TypeError("judge_timing takes a TimingEvidence from validate_timing")
     d, inc, _ = _validate(_json.loads(ev.raw))
@@ -1528,6 +1608,15 @@ def _judge(d):
     rate = clarett_break_rate(d["config"].get("liveBuffer"))
     threshold = poisson_review_threshold(rate * minutes) if rate is not None and minutes > 0 else None
     flag = threshold is not None and genuine >= threshold
+    dest = counters["events"]   # Task 15c: destination breaks, beside Live's
+    dthreshold = poisson_review_threshold(DESTINATION_BREAK_RATE * minutes) if minutes > 0 else None
+    dflag = dthreshold is not None and dest >= dthreshold
+    if dest or dflag:
+        notes.append("destination breaks: %d in %.1f min (%.3f per minute; %d eligible cuts, %d discards; the reference "
+                     "%.4f per minute, the ES-8 in Live at 128 frames, owner to confirm)%s"
+                     % (dest, minutes, dest / minutes if minutes else 0.0, counters["eligibleCuts"],
+                        counters["eligibleDiscards"], DESTINATION_BREAK_RATE,
+                        ": at or above the review threshold %d: for the owner's review" % dthreshold if dflag else ""))
     if genuine or flag:
         notes.append("genuine breaks: %d in %.1f min (%.3f per minute; the Clarett's measured rate %s per minute)%s"
                      % (genuine, minutes, genuine / minutes if minutes else 0.0, rate,
@@ -1573,6 +1662,9 @@ def _judge(d):
             "losses": losses, "genuineBreaks": genuine, "durationS": 60.0 * minutes,
             "breakRatePerMin": genuine / minutes if minutes else None, "clarettRatePerMin": rate,
             "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held, "filter": filt,
+            "destinationBreaks": dest, "destinationRatePerMin": dest / minutes if minutes else None,
+            "destinationReferencePerMin": DESTINATION_BREAK_RATE, "destinationReviewThreshold": dthreshold,
+            "destinationReviewFlag": dflag,
             "pulseSweeps": d["pulseSweeps"], "pulseCoveredS": d["pulseCoveredS"], "mode": d["mode"],
             "calibration": _calibration(st["meanMs"], cd, d["config"]["deviceTrimMs"]) if calibration else None,
             "lateAnchorMarginMs": margin, "ship": _tier(ship), "diagnostic": _tier(diag), "notes": notes}
@@ -1592,6 +1684,8 @@ def evaluate_timing(raw):
             "edgesRequested": raw.get("edgesRequested"), "edgesMeasured": len(offs), "commonDelayMs": None,
             "residualMs": None, "counters": {}, "losses": [], "genuineBreaks": 0, "durationS": None,
             "breakRatePerMin": None, "clarettRatePerMin": None, "reviewThreshold": None, "reviewFlag": False,
+            "destinationBreaks": 0, "destinationRatePerMin": None, "destinationReferencePerMin": DESTINATION_BREAK_RATE,
+            "destinationReviewThreshold": None, "destinationReviewFlag": False,
             "heldFraction": None, "filter": None, "lateAnchorMarginMs": None, "ship": tier,
             "diagnostic": dict(tier, reasons=list(reasons)), "notes": []}
 
@@ -1737,8 +1831,11 @@ def evaluate_timing_runs(results):
     rated = [((r.get("durationS") or 0.0) / 60.0) * r["clarettRatePerMin"] for r in results
              if r.get("clarettRatePerMin") is not None]
     threshold = poisson_review_threshold(sum(rated)) if rated else None
+    dest = sum(r.get("destinationBreaks") or 0 for r in results)   # Task 15c
+    dthreshold = poisson_review_threshold(DESTINATION_BREAK_RATE * minutes) if minutes > 0 else None
     out.update({"residualSpreadMs": spread, "genuineBreaks": genuine, "minutes": minutes, "reviewThreshold": threshold,
-                "reviewFlag": threshold is not None and genuine >= threshold})
+                "reviewFlag": threshold is not None and genuine >= threshold, "destinationBreaks": dest,
+                "destinationReviewThreshold": dthreshold, "destinationReviewFlag": dthreshold is not None and dest >= dthreshold})
     return out
 
 
@@ -1807,6 +1904,9 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
             gaps.append("no snapshot after the relock: the run after it cannot be judged")
         else:
             fails += _steady_failures(snaps, ivs, list(range(r, n)), r, n)[0]
+            gaps += _event_problems(snaps, ivs, r, n)   # Task 15c: the same record rules after the relock
+            if any(snaps[n]["bridge.cutRecord." + k] for k in CUT_GAUGES):
+                gaps.append("a cut still undecided at the end")
     fails = list(dict.fromkeys(fails))   # an interval both checks saw once
     res["reasons"] = fails + ["incomplete: " + g for g in gaps]
     res["verdict"] = "fail" if fails else ("incomplete" if gaps else "pass")

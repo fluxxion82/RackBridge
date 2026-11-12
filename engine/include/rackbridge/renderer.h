@@ -247,7 +247,7 @@ public:
     refused_.store(0, std::memory_order_relaxed);
     fenced_.store(0, std::memory_order_relaxed);
   }
-  Stats stats() const noexcept {
+  Stats stats() const noexcept RB_NONBLOCKING {   // M7 Task 15c: the io thread reads it for IoCore's cut record
     return Stats{late_.load(std::memory_order_relaxed), dropped_.load(std::memory_order_relaxed), lateAnchors_.load(std::memory_order_relaxed),
                  refused_.load(std::memory_order_relaxed), fenced_.load(std::memory_order_relaxed)};
   }

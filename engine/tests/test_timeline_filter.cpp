@@ -742,3 +742,59 @@ TEST_CASE("phase D fixes D: lines() moves at every start and re-anchor, never at
   f.update(inputOf(cs[0], l.rate));
   CHECK(f.lines() == 3);                               // a new start after reset()
 }
+
+TEST_CASE("timeline filter (Task 15c): lastRestart() names the rule of the newest new line: start, rate, break, fast-down, step") {
+  // The io core classifies a cut by the rule that restarted the line (Task 15c, S12-B): only a sample-time break is a break
+  // of the destination itself; a start, a new rate, a fast-down or a step re-anchor happened on continuous samples.
+  using R = TimelineFilter::Restart;
+  Line l;
+  {
+    TimelineFilter f;
+    CHECK(f.lastRestart() == R::None);
+    std::vector<Cycle> cs = l.make(l.cyclesIn(3.0));
+    f.update(inputOf(cs[0], l.rate));
+    CHECK(f.lastRestart() == R::Start);
+    for (size_t k = 1; k < cs.size(); ++k) f.update(inputOf(cs[k], l.rate));
+    CHECK(f.lastRestart() == R::Start);                // clamped stamps and plain cycles leave it
+    f.gap(256);
+    CHECK(f.lastRestart() == R::Start);                // a gap is no new line
+    TimelineInput broken = inputOf(cs.back(), l.rate);
+    broken.sample += 2 * 256 + 48;                     // the gap's frames, then 48 samples the device skipped
+    broken.hostNanos += uint64_t(std::llround((2 * 256 + 48) * l.npf()));
+    const uint32_t lines = f.lines();
+    f.update(broken);
+    CHECK(f.lines() == lines + 1);
+    CHECK(f.lastRestart() == R::Break);
+    TimelineInput other = broken;
+    other.rate = 44100.0;
+    f.update(other);
+    CHECK(f.lastRestart() == R::Rate);
+    f.reset();
+    f.update(inputOf(cs[0], l.rate));
+    CHECK(f.lastRestart() == R::Start);                // after reset(): a start, not a rate
+  }
+  {
+    std::vector<Cycle> cs = l.make(l.cyclesIn(4.0));
+    latePeriod(cs, 0, 32, 1'000'000.0);                // a start on a late period: fast-down at the step back
+    TimelineFilter f;
+    std::vector<R> seen;
+    for (const Cycle& c : cs) {
+      const uint32_t lines = f.lines();
+      f.update(inputOf(c, l.rate));
+      if (f.lines() != lines) seen.push_back(f.lastRestart());
+    }
+    CHECK(seen == std::vector<R>{R::Start, R::FastDown});
+  }
+  {
+    std::vector<Cycle> cs = l.make(l.cyclesIn(6.0));
+    for (size_t k = size_t(l.cyclesIn(2.0)); k < cs.size(); ++k) cs[k].truth += 1'000'000.0;   // a true host step
+    TimelineFilter f;
+    std::vector<R> seen;
+    for (const Cycle& c : cs) {
+      const uint32_t lines = f.lines();
+      f.update(inputOf(c, l.rate));
+      if (f.lines() != lines) seen.push_back(f.lastRestart());
+    }
+    CHECK(seen == std::vector<R>{R::Start, R::Step});
+  }
+}

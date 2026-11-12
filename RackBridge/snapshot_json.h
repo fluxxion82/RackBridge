@@ -173,6 +173,18 @@ struct SnapshotData {
     double deltaMs{0};
     int liveBlocksHeld{0};
     uint32_t cuts{0}, cutFenced{0};
+    // M7 Task 15c (S12-B, additively in schema 7): the io core's cut record (bridge::CutRecord: every cut by cause, every
+    // drop, the undecided gauges; BridgeStatus::cutRecord) and the commands counted unanchored (BridgeStatus::unanchored).
+    // Per snapshot dropped == the record's total drops and cuts == its eligible + failing + undecided cuts.
+    struct CutRecord {
+      uint32_t eligibleCuts{0}, eligibleDiscards{0}, events{0}, failingCuts{0}, failingDiscards{0};
+      struct FailingBy {
+        uint32_t invalidContinuous{0}, invalidTimeout{0}, continuousReanchor{0}, pendingFull{0}, unplaceable{0}, overBound{0};
+      } failingBy;
+      uint32_t overBound{0}, unanchoredOther{0}, cutFenced{0}, rendererDropped{0}, mismatched{0}, rewindDropped{0};
+      uint32_t undecidedCuts{0}, undecidedDiscards{0};
+    } cutRecord;
+    uint32_t unanchored{0};
     // Schema 7 (Decision 37): Live's device as resolved (BridgeStatus::liveDevice), why its timeline is unknown, its rate
     // and buffer while the tap runs, the modules' stream-latency residuals and the device's notices.
     std::string liveDevice, liveError;

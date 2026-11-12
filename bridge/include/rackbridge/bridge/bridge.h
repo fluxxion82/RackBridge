@@ -70,6 +70,12 @@ struct BridgeStatus {
   // commands a cut discards as they are drained (unanchored), not the pending ones cutInstance removes, so a cut with
   // nothing newly drained moves cuts alone: Gate D requires both to stay 0, each on its own.
   uint32_t cuts{0}, cutFenced{0};
+  // M7 Task 15c (S12-B): the io core's cut record (IoCore::cutRecord: every cut by cause, every drop, the undecided gauges;
+  // one coherent publication, the last good one kept when a read meets a publication), and the commands counted
+  // unanchored (its unanchored(): non-cut unanchored drops plus the cuts' discards). From Task 15c dropped, cuts, cutFenced
+  // and unanchored come from that record, so per status dropped == cutRecord.dropped() and cuts == cutRecord.cuts().
+  CutRecord cutRecord;
+  uint32_t unanchored{0};
   uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t refused{0};                       // ClockPorts the renderer refused: a port already driven by another instance's clock
@@ -553,6 +559,7 @@ private:
   uint32_t evicted_{0};
   std::optional<Eviction> lastEviction_;
   std::atomic<uint32_t> pushFailures_{0};
+  mutable CutRecord cutRecordSeen_;         // Task 15c: status()'s last good cut record (under mutex_)
   // M4: the trim run's input hold and its pending release (under mutex_).
   struct InputHold {
     uint32_t instanceId{0};

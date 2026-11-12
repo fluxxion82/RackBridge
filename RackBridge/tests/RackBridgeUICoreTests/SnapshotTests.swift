@@ -352,6 +352,10 @@ final class SnapshotTests: XCTestCase {
       try assertInputsKeys(top, name)
       let bridge = top["bridge"]
       assertKeys(bridge, BridgeStatus.CodingKeys.self, "\(name).bridge")
+      let cutRecord = (bridge as? [String: Any])?["cutRecord"]   // Task 15c
+      assertKeys(cutRecord, BridgeStatus.CutRecord.CodingKeys.self, "\(name).bridge.cutRecord")
+      assertKeys((cutRecord as? [String: Any])?["failingBy"], BridgeStatus.CutRecord.FailingBy.CodingKeys.self,
+                 "\(name).bridge.cutRecord.failingBy")
       let eviction = (bridge as? [String: Any])?["lastEviction"]
       if name == Fixture.running {
         assertKeys(eviction, Eviction.CodingKeys.self, "\(name).bridge.lastEviction")
@@ -1007,6 +1011,10 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(b.deltaMs, 5.833)
     XCTAssertEqual(b.liveBlocksHeld, 8)
     XCTAssertEqual([b.cuts, b.cutFenced], [1, 2])
+    // Task 15c: that cut is one eligible event (no discard); the record's totals are the snapshot's dropped and cuts.
+    XCTAssertEqual(b.cutRecord, BridgeStatus.CutRecord(eligibleCuts: 1, events: 1, cutFenced: 2))
+    XCTAssertEqual(b.unanchored, 0)
+    XCTAssertEqual(try Snapshot.decode(try JSONEncoder().encode(s)).bridge.cutRecord, b.cutRecord, "preserved through a round trip")
     XCTAssertEqual(b.liveDevice, "Clarett 8Pre")
     XCTAssertEqual(b.liveError, "")
     XCTAssertEqual(b.liveRate, 48000)

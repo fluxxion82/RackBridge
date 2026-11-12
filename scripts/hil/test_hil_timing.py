@@ -77,6 +77,54 @@ def loss(r, k, reason="dropout", n=1):
     bump(r, k, "timeline.lossesBy." + reason, n)
 
 
+# ---- Task 15c: the cut record (bridge.cutRecord) moves with its totals (bridge.dropped, cuts, cutFenced, unanchored) ----
+
+def _snaps(r):
+    return r["snapshots"] if isinstance(r, dict) else r
+
+
+def fix_totals(snap):
+    """The bridge's totals as the cut record gives them (io_core.h CutRecord: dropped(), cuts(), unanchored())."""
+    b = snap["bridge"]
+    c = b["cutRecord"]
+    b["unanchored"] = c["unanchoredOther"] + c["eligibleDiscards"] + c["failingDiscards"] + c["undecidedDiscards"]
+    b["dropped"] = c["rendererDropped"] + c["mismatched"] + c["rewindDropped"] + b["unanchored"]
+    b["cuts"] = c["eligibleCuts"] + c["failingCuts"] + c["undecidedCuts"]
+    b["cutFenced"] = c["cutFenced"]
+
+
+def recbump(r, k_from, field, delta=1, k_to=None):
+    """Adds delta to a cut-record field ("failingBy.unplaceable" included) in snapshots k_from .. k_to, totals with it."""
+    for snap in _snaps(r)[k_from:k_to]:
+        node, key = node_of(snap, "bridge.cutRecord." + field)
+        node[key] += delta
+        fix_totals(snap)
+
+
+def recset(r, k_from, field, value, k_to=None):
+    for snap in _snaps(r)[k_from:k_to]:
+        node, key = node_of(snap, "bridge.cutRecord." + field)
+        node[key] = value
+        fix_totals(snap)
+
+
+def failcut(r, k_from, cause, n=1, discards=0, k_to=None):
+    """n failing cuts of `cause` (and their discards) from snapshot k_from on."""
+    recbump(r, k_from, "failingCuts", n, k_to)
+    recbump(r, k_from, "failingBy." + cause, n, k_to)
+    if cause == "overBound":
+        recbump(r, k_from, "overBound", n, k_to)
+    if discards:
+        recbump(r, k_from, "failingDiscards", discards, k_to)
+
+
+def destination_break(r, k_from, cuts=1, discards=0):
+    """One eligible event (a break of the destination device) from snapshot k_from on: its cuts and their discards."""
+    recbump(r, k_from, "events", 1)
+    recbump(r, k_from, "eligibleCuts", cuts)
+    recbump(r, k_from, "eligibleDiscards", discards)
+
+
 EPOCH = 1_800_000_000 * S   # the scope path's wall clock (snapshots.log stamps)
 
 
@@ -359,10 +407,20 @@ RULES = [
     ("diagnostic jitter", lambda r: _offsets(r, lambda i, x: 1.0 + (0.03 if i % 2 else -0.03)), "jitter 30.0 us RMS"),
     ("diagnostic residual", lambda r: _offsets(r, lambda i, x: x + 0.15), "beyond +-0.1 ms"),
     ("late", lambda r: bump(r, 40, "bridge.late", 2), "late: 2"),
-    ("dropped", lambda r: bump(r, 40, "bridge.dropped", 3), "dropped: 3"),
     ("pushFailures", lambda r: bump(r, 40, "bridge.pushFailures", 1), "push failures: 1"),
-    ("cuts with nothing dropped", lambda r: bump(r, 40, "bridge.cuts", 1), "cuts: 1"),
-    ("cutFenced", lambda r: bump(r, 40, "bridge.cutFenced", 2), "cutFenced: 2"),
+    # Task 15c: each failing count of the cut record, alone (its totals with it), fails, named.
+    ("failing discards", lambda r: recbump(r, 40, "failingDiscards", 3), "failing discards: 3"),
+    ("unanchored drops (no cut)", lambda r: recbump(r, 40, "unanchoredOther", 1), "unanchored drops: 1"),
+    ("cutFenced", lambda r: recbump(r, 40, "cutFenced", 2), "cutFenced: 2"),
+    ("renderer drops", lambda r: recbump(r, 40, "rendererDropped", 3), "renderer drops: 3"),
+    ("mismatched", lambda r: recbump(r, 40, "mismatched", 1), "mismatched: 1"),
+    ("rewind drops", lambda r: recbump(r, 40, "rewindDropped", 1), "rewind drops: 1"),
+    ("the three-plus-one: one event, three eligible cuts, A's second OverBound",
+     lambda r: (setv(r, 0, "bridge.instances", 3), destination_break(r, 40, 3), failcut(r, 40, "overBound", discards=2)),
+     "failing cuts: 1 (overBound 1)"),
+    ("Codex's counter-example: a ContinuousReanchor cut beside an overload in the next interval",
+     lambda r: (failcut(r, 40, "continuousReanchor", discards=1), bump(r, 41, "bridge.overloads", 1)),
+     "failing cuts: 1 (continuousReanchor 1)"),
     ("uncorroborated loss", lambda r: loss(r, 60), "relocked: 1"),
     ("corroborated rewind", lambda r: (loss(r, 60, "rewind"), bump(r, 60, "timeline.liveBreaks", 1)), "rewind: 1"),
     ("corroborated mismatch", lambda r: (loss(r, 60, "mismatch"), bump(r, 60, "timeline.liveBreaks", 1)), "mismatch: 1"),
@@ -385,6 +443,10 @@ RULES = [
      lambda r: r["pulseSweeps"][0].update(edgesS=[e + (0.3 if k == 4 else 0) for k, e in enumerate(r["pulseSweeps"][0]["edgesS"])]),
      "pulse count, sweep 0"),
 ]
+
+
+RULES += [("failing cut: " + c, (lambda c: lambda r: failcut(r, 40, c, discards=2))(c), "failing cuts: 1 (%s 1)" % c)
+          for c in hm.FAILING_BY]
 
 
 class RuleTable(unittest.TestCase):
@@ -447,6 +509,15 @@ ADVERSARIAL += [("snapshots.60.bridge.foreign", "false", False, INC),
                 ("snapshots.60", "null", None, INC), ("snapshots.60", "wrong type", "x", INC),
                 ("snapshots.60.instanceId", "another instance", 8, INC),
                 ("snapshots", "gap", "gap", INC), ("snapshots", "empty", [], INC)]
+# Task 15c: a broken record (its identities with the totals, the events) is incomplete evidence, never a pass.
+ADVERSARIAL += [("snapshots.60.bridge.dropped", "not the record's drops", "rec-dropped", INC),
+                ("snapshots.60.bridge.cuts", "not the record's cuts", "rec-cuts", INC),
+                ("snapshots.60.bridge.cutFenced", "not the record's", "rec-fenced", INC),
+                ("snapshots.60.bridge.cutRecord.failingBy", "not adding up to failingCuts", "rec-by", INC),
+                ("snapshots.60.bridge.cutRecord.overBound", "not failingBy.overBound", "rec-over", INC),
+                ("snapshots.60.bridge.cutRecord.eligibleCuts", "without an event", "rec-noevent", INC),
+                ("snapshots.60.bridge.cutRecord.events", "without an eligible cut", "rec-nocut", INC),
+                ("snapshots.%d.bridge.cutRecord.undecidedCuts" % CLOSE, "undecided at the closing snapshot", "rec-undecided", INC)]
 ADVERSARIAL += [("mode", f, v, INC) for f, v in _forms("x")] + [("mode", "other", "trim", INC)]
 ADVERSARIAL += [("config.deviceTrimMs", "absent in a timing run", MISSING, INC)]
 for key in ("deviceTrimMs", "trimMs"):   # the trims in force (Task 15a fixes 9), in every mode
@@ -510,6 +581,25 @@ ADVERSARIAL += [("config.tempo", f, v, INC) for f, v in (("text", "120"), ("zero
 
 def apply_adversarial(r, field, form, value):
     t = r["snapshots"]
+    if isinstance(value, str) and value.startswith("rec-"):   # Task 15c
+        if value == "rec-dropped":
+            bump(r, 60, "bridge.dropped", 1)
+        elif value == "rec-cuts":
+            bump(r, 60, "bridge.cuts", 1)
+        elif value == "rec-fenced":
+            bump(r, 60, "bridge.cutFenced", 1)
+        elif value == "rec-by":
+            recbump(r, 60, "failingCuts", 1)
+        elif value == "rec-over":
+            failcut(r, 60, "overBound")
+            bump(r, 60, "bridge.cutRecord.overBound", -1)
+        elif value == "rec-noevent":
+            recbump(r, 60, "eligibleCuts", 1)
+        elif value == "rec-nocut":
+            recbump(r, 60, "events", 1)
+        elif value == "rec-undecided":
+            recbump(r, CLOSE, "undecidedCuts", 1)
+        return
     if value == "dup" and field.startswith("snapshots"):
         t[60]["t_ns"] = t[59]["t_ns"]
     elif value == "early" and field.startswith("snapshots"):
@@ -710,8 +800,14 @@ def _bumps(k, dotted, delta):
 
 RESTART = [
     ("restart and relock", {}, "pass", None),
-    ("recovery's cuts and late are not judged", {"mutate": [_bumps(61, "bridge.cuts", 2), _bumps(61, "bridge.late", 3)]},
+    ("recovery's cuts and late are not judged",
+     {"mutate": [lambda s: failcut(s, 61, "invalidContinuous", 2, discards=4), _bumps(61, "bridge.late", 3)]}, "pass", None),
+    ("a failing cut after the relock (Task 15c: the same rule)", {"mutate": [lambda s: failcut(s, 80, "pendingFull")]}, "fail",
+     "failing cuts: 1 (pendingFull 1)"),
+    ("a destination break after the relock is recorded, not failed", {"mutate": [lambda s: destination_break(s, 80, 1, 6)]},
      "pass", None),
+    ("a cut still undecided at the end", {"mutate": [lambda s: recset(s, 108, "undecidedCuts", 1)]}, "incomplete",
+     "a cut still undecided at the end"),
     ("no restart", {"change": 200, "relock": 201}, "fail", "restarted 0 times"),
     ("a second restart", {"mutate": [_bumps(90, "bridge.generation", 1)]}, "fail", "restarted 2 times"),
     ("relocked too late", {"relock": 66}, "fail", "not locked again within 3 s"),
@@ -1087,9 +1183,16 @@ class CodexRound3(unittest.TestCase):
     """The third gate's reproductions on b87022c (scratchpad codexGate15ac.md), one test each."""
 
     def test_1_an_increment_a_later_reset_hides_still_fails(self):
-        for key in ("late", "dropped", "pushFailures", "cuts", "cutFenced"):
+        for key in ("late", "pushFailures", "rendererDropped", "failingCuts", "cutFenced", "eligibleCuts"):
             r = trimmed()
-            setv(r, 60, "bridge." + key, 1, 61)   # 1 at snapshot 60, back to 0 at 61
+            if key in ("late", "pushFailures"):
+                setv(r, 60, "bridge." + key, 1, 61)   # 1 at snapshot 60, back to 0 at 61
+            else:   # Task 15c: through the cut record, its totals with it
+                recset(r, 60, key, 1, 61)
+                if key == "failingCuts":
+                    recset(r, 60, "failingBy.invalidContinuous", 1, 61)
+                if key == "eligibleCuts":
+                    recset(r, 60, "events", 1, 61)
             for res in both(r):
                 self.assertEqual(res["ship"]["verdict"], "fail", key)
                 self.assertTrue(has(res, "ship", "went down at 61.0 s"), (key, res["ship"]["reasons"]))
@@ -1199,11 +1302,36 @@ def _seq_down(key, k):
     return f
 
 
+def _seq_rec_reset(key, k):
+    return lambda r: recset(r, k, key, 1, k + 1)
+
+
+def _seq_rec_down(key, k):
+    def f(r):   # the events with their eligible cuts, so only the decrease is wrong
+        for field in ("events", "eligibleCuts", "eligibleDiscards"):
+            recset(r, 0, field, 5)
+        recset(r, k, key, 3)
+        if key == "events":
+            recset(r, k, "eligibleCuts", 5)
+    return f
+
+
 TIMING_SEQUENCES = (
-    [("increment then reset: " + key, _seq_reset("bridge." + key, 60), FAIL)
-     for key in ("late", "dropped", "pushFailures", "cuts", "cutFenced")]
+    [("increment then reset: " + key, _seq_reset("bridge." + key, 60), FAIL) for key in ("late", "pushFailures")]
+    + [("increment then reset: cutRecord." + key, _seq_rec_reset(key, 60), FAIL)
+       for key in ("rendererDropped", "unanchoredOther", "failingDiscards", "cutFenced", "mismatched", "rewindDropped")]
     + [("decrease: " + key, _seq_down(key, 60), FAIL) for key in
-       ("bridge.late", "bridge.cuts", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.stale")]
+       ("bridge.late", "timeline.losses", "timeline.locks", "timeline.liveBreaks", "timeline.lossesBy.stale")]
+    + [("decrease: cutRecord." + key, _seq_rec_down(key, 60), FAIL) for key in ("eligibleCuts", "eligibleDiscards", "events")]
+    # Task 15c: the undecided gauges go up and down (never judged as counters) and are decided in the next snapshot.
+    + [("an undecided cut decided eligible in the next snapshot",
+        lambda r: (recset(r, 60, "undecidedCuts", 1, 61), recset(r, 60, "undecidedDiscards", 3, 61),
+                   destination_break(r, 61, 1, 3)), "pass"),
+       ("an undecided cut decided failing in the next snapshot",
+        lambda r: (recset(r, 60, "undecidedCuts", 1, 61), recset(r, 60, "undecidedDiscards", 3, 61),
+                   failcut(r, 61, "invalidContinuous", discards=3)), FAIL),
+       ("an undecided cut still undecided at the closing snapshot",
+        lambda r: (recset(r, 100, "undecidedCuts", 1), recset(r, 100, "undecidedDiscards", 3)), INC)]
     + [("loss counted then taken back", lambda r: (loss(r, 60), loss(r, 61, n=-1)), FAIL),
        ("an uncounted relock (FrameLock::reset)", lambda r: bump(r, 60, "timeline.locks", 1), FAIL),
        ("a reason without a loss", lambda r: bump(r, 60, "timeline.lossesBy.dropout", 1), FAIL),
@@ -1257,9 +1385,12 @@ def _t7(k_from, key, value, k_to=None):
 
 RESTART_SEQUENCES = [
     ("increment then reset after the relock", {"mutate": [_t7(80, "bridge.late", 1, 81)]}, "fail"),
-    ("an increment inside the recovery is not judged", {"mutate": [_bumps(61, "bridge.cuts", 2)]}, "pass"),
-    ("a decrease inside the recovery, generation stable", {"mutate": [_t7(61, "bridge.cuts", 1, 62)]}, "fail"),
-    ("decrease after the relock", {"mutate": [_t7(80, "bridge.dropped", 3), _t7(90, "bridge.dropped", 1)]}, "fail"),
+    ("an increment inside the recovery is not judged", {"mutate": [lambda s: failcut(s, 61, "invalidTimeout", 2)]}, "pass"),
+    ("a decrease inside the recovery, generation stable",
+     {"mutate": [lambda s: recset(s, 61, "failingCuts", 1, 62), lambda s: recset(s, 61, "failingBy.unplaceable", 1, 62)]},
+     "fail"),
+    ("decrease after the relock", {"mutate": [lambda s: recset(s, 80, "rendererDropped", 3),
+                                              lambda s: recset(s, 90, "rendererDropped", 1)]}, "fail"),
     ("identity flip inside", {"mutate": [_t7(70, "instanceId", 8, 71)]}, "incomplete"),
     ("identity flip after the support", {"mutate": [_t7(113, "instanceId", 8)]}, "pass"),
     ("missing closing snapshot", {"mutate": [lambda s: s.__delitem__(slice(111, None))]}, "incomplete"),
@@ -1595,8 +1726,8 @@ class CodexRound6(unittest.TestCase):
         self.assertEqual(hm.evaluate_timing(r)["ship"]["verdict"], "fail")
         r = load_raw()
         r["mode"] = "calibration"
-        bump(r, 40, "bridge.cuts", 1)
-        self.assertTrue(has(hm.evaluate_timing(r), "ship", "cuts: 1"))
+        failcut(r, 40, "unplaceable")
+        self.assertTrue(has(hm.evaluate_timing(r), "ship", "failing cuts: 1 (unplaceable 1)"))
 
     def test_1_a_normal_run_needs_the_trim_in_force(self):
         r = trimmed()
@@ -2171,3 +2302,105 @@ class GateDSweepClicks(unittest.TestCase):
             c = hm.classify_capture(ch1, ch2)
             self.assertEqual(c["kind"], "ok", c)
             self.assertAlmostEqual(c["offset_s"], 0.0166, delta=2 * dt)
+
+
+# ---- M7 Task 15c (S12-B): the cut record in the evaluator, and the readers that carry it ----
+
+HIL_CPP = os.path.join(HERE, "..", "..", "RackBridge", "tests", "hil")
+
+
+def _cpp_strings(path, name):
+    """The string literals of the C++ array `name` in `path` (its initializer, comments dropped)."""
+    import re
+    with open(path) as f:
+        text = f.read()
+    m = re.search(r"\b%s\[\]\s*=\s*\{(.*?)\};" % re.escape(name), text, re.S)
+    if not m:
+        raise AssertionError("%s not found in %s" % (name, path))
+    body = re.sub(r"//[^\n]*", "", m.group(1))
+    return re.findall(r'"([^"]*)"', body)
+
+
+class CutRecordRules(unittest.TestCase):
+    def test_step_12s_shape_passes_with_one_destination_break_recorded(self):
+        # Two instances; the ES-8 broke once: one event, both instances cut, six discards each.
+        r = trimmed()
+        setv(r, 0, "bridge.instances", 2)
+        destination_break(r, 60, cuts=2, discards=12)
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])
+            self.assertEqual(res["destinationBreaks"], 1)
+            self.assertEqual((res["counters"]["eligibleCuts"], res["counters"]["eligibleDiscards"]), (2, 12))
+            self.assertAlmostEqual(res["destinationReferencePerMin"], 1 / 35.3)
+            self.assertTrue(any(n.startswith("destination breaks: 1 in") for n in res["notes"]), res["notes"])
+
+    def test_codex_counter_example_a_continuous_reanchor_beside_an_overload_fails(self):
+        r = trimmed()
+        failcut(r, 60, "continuousReanchor", discards=6)
+        bump(r, 59, "bridge.overloads", 1)   # the neighbouring interval: corroborates nothing
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("fail", "fail"))
+            self.assertTrue(has(res, "ship", "failing cuts: 1 (continuousReanchor 1)"), res["ship"]["reasons"])
+            self.assertTrue(has(res, "ship", "failing discards: 6"), res["ship"]["reasons"])
+
+    def test_destination_breaks_at_the_review_threshold_are_flagged_never_failed(self):
+        r = long_run(15)
+        setv(r, 0, "bridge.instances", 1)
+        n = hm.poisson_review_threshold(hm.DESTINATION_BREAK_RATE * 15.0)
+        for k in range(n):
+            destination_break(r, 100 + 60 * k, 1, 2)
+        res = hm.evaluate_timing(r)
+        self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])
+        self.assertEqual(res["destinationBreaks"], n)
+        self.assertTrue(res["destinationReviewFlag"])
+        self.assertTrue(any("for the owner's review" in x and x.startswith("destination") for x in res["notes"]))
+        runs = hm.evaluate_timing_runs([res])
+        self.assertEqual(runs["destinationBreaks"], n)
+
+    def test_gauges_going_down_never_read_as_a_decrease(self):
+        r = trimmed()
+        for k in (30, 50, 70):   # three stretches without timestamps, each decided eligible in the next snapshot
+            recset(r, k, "undecidedCuts", 1, k + 1)
+            recset(r, k, "undecidedDiscards", 2, k + 1)
+            destination_break(r, k + 1, 1, 2)
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])
+            self.assertFalse(any("went down" in x for x in res["ship"]["reasons"]))
+
+    def test_the_restart_check_uses_the_same_rule_after_the_relock(self):
+        good = _restart(mutate=[lambda s: destination_break(s, 80, 1, 6)])
+        self.assertEqual(good["verdict"], "pass", good["reasons"])
+        bad = _restart(mutate=[lambda s: failcut(s, 80, "overBound")])
+        self.assertEqual(bad["verdict"], "fail")
+
+
+class EvaluatorReaders(unittest.TestCase):
+    """Review fix 3 (Codex round 1 on v9.14): rb_hil's snapshotEvent carries every field the evaluator requires; the list
+    lives once (hil_case_test.cpp's kEvaluatorRequired) and is checked here against SNAPSHOT_REQUIRED."""
+
+    def test_k_evaluator_required_is_snapshot_required(self):
+        listed = _cpp_strings(os.path.join(HIL_CPP, "hil_case_test.cpp"), "kEvaluatorRequired")
+        self.assertEqual(listed, list(hm.SNAPSHOT_REQUIRED))
+
+    def test_the_foreign_fixture_through_snapshot_event_s_field_selection_passes_the_field_checks(self):
+        kept = _cpp_strings(os.path.join(HIL_CPP, "hil_case.cpp"), "kBridge")
+        for key in ("instances", "unanchored", "cutRecord", "restarts", "overloads", "badCycles"):
+            self.assertIn(key, kept)
+        with open(os.path.join(FIXTURES_7, "snapshot-foreign.json")) as f:
+            snap = json.load(f)
+        bridge = snap["bridge"]
+        ev = {"ev": "snapshot", "t_ns": 5 * S, "instanceId": snap["instanceId"],
+              "bridge": {k: bridge[k] for k in kept if k in bridge}, "timeline": snap["timeline"]}
+        c, why = hm._compact(ev, 0)
+        self.assertIsNone(why)
+        self.assertEqual(c["bridge.cutRecord.eligibleCuts"], 1)
+        self.assertEqual(c["bridge.cutRecord.events"], 1)
+        # As a run's snapshots: the trimmed sample's bridge replaced by the fixture's selection keeps the field checks.
+        r = trimmed()
+        for s7 in r["snapshots"]:
+            s7["bridge"] = dict(ev["bridge"], generation=s7["bridge"]["generation"],
+                                commonDelayMs=s7["bridge"]["commonDelayMs"])
+            s7["instanceId"] = 7
+        res = hm.evaluate_timing(r)
+        self.assertNotIn("incomplete", res["ship"]["verdict"], res["ship"]["reasons"])
+

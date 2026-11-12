@@ -126,6 +126,16 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
     huge.dueSample = std::numeric_limits<int64_t>::max();          // saturates with the trim, dropped
     pushes += r.io->renderRing(o).push(huge);
     if (b % 25 == 0) for (int i = 0; i < 300; ++i) pushes += r.io->renderRing(o).push(setCv(o, 4, 0.2f));   // pending list overflows
+    // M7 Task 15c: DueHost commands (a foreign engine's), cut in the cycles without timestamps and at the sample breaks
+    // below, classified (undecided, decided, eligible, over the bound) and published in the cut record.
+    for (int i = 0; i < 2; ++i) {
+      Command due = setCv(o, 7, 0.3f);
+      due.timeBase = rackbridge::TimeBase::DueHost;
+      due.hostNanos = r.nanos + 2 * kCycleNanos + uint64_t(i + 1) * 30'000'000;
+      due.cutGeneration = uint16_t(r.io->cuts(o));
+      pushes += r.io->renderRing(o).push(due);
+    }
+    if (b % 37 == 20) r.sample += 48;                              // a sample-time break of the device
     r.io->setSuspended(a, b % 60 >= 50);
     if (b == 200) r.io->retire(z, std::chrono::nanoseconds(0));    // no wait: a zombie that the next cycle acknowledges
     if (b == 350) r.io->setSilenced(true);
@@ -149,6 +159,9 @@ TEST_CASE("rt alloc (bridge): IoCore::render allocates nothing on any path") {
   CHECK(r.io->restartRequested());
   CHECK(r.io->renderOrder() != RenderOrder::Unknown);
   CHECK(r.io->silencePresentedNanos() != 0);
+  CutRecord rec;
+  REQUIRE(r.io->cutRecord(rec));
+  CHECK(rec.cuts() > 0);
 }
 
 TEST_CASE("rt alloc (bridge): BlockAssembler::process allocates nothing on any path") {

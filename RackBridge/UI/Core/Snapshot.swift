@@ -306,6 +306,10 @@ struct BridgeStatus: Codable, Equatable {
   /// v9.12 (Decision 61): instances cut on a destination anomaly, commands the cut-generation fence dropped.
   var cuts: Int = 0
   var cutFenced: Int = 0
+  /// M7 Task 15c: the io thread's cut record (every cut by cause, every drop, the undecided gauges) and the commands
+  /// counted unanchored. `cutRecord.events` are the destination breaks (eligible events) the Device page shows.
+  var cutRecord = CutRecord()
+  var unanchored: Int = 0
   /// Schema 7: Live's device as resolved (else as configured), why its timeline is unknown, its rate and buffer while the
   /// tap runs, the modules' stream-latency residuals ("ES-3: +0.4 ms against ES-8") and the device's notices.
   var liveDevice: String = ""
@@ -318,11 +322,31 @@ struct BridgeStatus: Codable, Equatable {
   static let afterHost = "after-host"
   static let beforeHost = "before-host"
 
+  /// M7 Task 15c (`bridge.cutRecord`): lenient, every missing count reads 0.
+  struct CutRecord: Codable, Equatable {
+    var eligibleCuts: Int = 0, eligibleDiscards: Int = 0, events: Int = 0, failingCuts: Int = 0, failingDiscards: Int = 0
+    var failingBy = FailingBy()
+    var overBound: Int = 0, unanchoredOther: Int = 0, cutFenced: Int = 0, rendererDropped: Int = 0, mismatched: Int = 0
+    var rewindDropped: Int = 0, undecidedCuts: Int = 0, undecidedDiscards: Int = 0
+
+    struct FailingBy: Codable, Equatable {
+      var invalidContinuous: Int = 0, invalidTimeout: Int = 0, continuousReanchor: Int = 0, pendingFull: Int = 0
+      var unplaceable: Int = 0, overBound: Int = 0
+      enum CodingKeys: String, CodingKey, CaseIterable {
+        case invalidContinuous, invalidTimeout, continuousReanchor, pendingFull, unplaceable, overBound
+      }
+    }
+    enum CodingKeys: String, CodingKey, CaseIterable {
+      case eligibleCuts, eligibleDiscards, events, failingCuts, failingDiscards, failingBy, overBound, unanchoredOther
+      case cutFenced, rendererDropped, mismatched, rewindDropped, undecidedCuts, undecidedDiscards
+    }
+  }
+
   enum CodingKeys: String, CodingKey, CaseIterable {
     case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clocks, renderOrder
     case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, refused, fenced
     case clockActive, evicted, lastEviction, restartRequested, rewinds, registryRevision
-    case foreign, commonDelayMs, deltaMs, liveBlocksHeld, cuts, cutFenced
+    case foreign, commonDelayMs, deltaMs, liveBlocksHeld, cuts, cutFenced, cutRecord, unanchored
     case liveDevice, liveError, liveRate, liveBufferFrames, residuals, deviceNotices
   }
 }
@@ -951,12 +975,48 @@ extension BridgeStatus {
     liveBlocksHeld = c.lenientInt(.liveBlocksHeld)
     cuts = c.lenientInt(.cuts)
     cutFenced = c.lenientInt(.cutFenced)
+    cutRecord = c.lenient(.cutRecord, CutRecord())
+    unanchored = c.lenientInt(.unanchored)
     liveDevice = c.lenientString(.liveDevice)
     liveError = c.lenientString(.liveError)
     liveRate = c.lenientDouble(.liveRate)
     liveBufferFrames = c.lenientInt(.liveBufferFrames)
     residuals = c.lenient(.residuals, LenientArray<String>.empty).values
     deviceNotices = c.lenient(.deviceNotices, LenientArray<String>.empty).values
+  }
+}
+
+extension BridgeStatus.CutRecord {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    eligibleCuts = c.lenientInt(.eligibleCuts)
+    eligibleDiscards = c.lenientInt(.eligibleDiscards)
+    events = c.lenientInt(.events)
+    failingCuts = c.lenientInt(.failingCuts)
+    failingDiscards = c.lenientInt(.failingDiscards)
+    failingBy = c.lenient(.failingBy, FailingBy())
+    overBound = c.lenientInt(.overBound)
+    unanchoredOther = c.lenientInt(.unanchoredOther)
+    cutFenced = c.lenientInt(.cutFenced)
+    rendererDropped = c.lenientInt(.rendererDropped)
+    mismatched = c.lenientInt(.mismatched)
+    rewindDropped = c.lenientInt(.rewindDropped)
+    undecidedCuts = c.lenientInt(.undecidedCuts)
+    undecidedDiscards = c.lenientInt(.undecidedDiscards)
+  }
+}
+
+extension BridgeStatus.CutRecord.FailingBy {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    invalidContinuous = c.lenientInt(.invalidContinuous)
+    invalidTimeout = c.lenientInt(.invalidTimeout)
+    continuousReanchor = c.lenientInt(.continuousReanchor)
+    pendingFull = c.lenientInt(.pendingFull)
+    unplaceable = c.lenientInt(.unplaceable)
+    overBound = c.lenientInt(.overBound)
   }
 }
 

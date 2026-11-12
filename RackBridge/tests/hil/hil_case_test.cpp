@@ -547,6 +547,58 @@ TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the
   CHECK(snapshotEvent(runningSnapshot(), 1)["timeline"] == json::object());   // absent: an empty object
 }
 
+// M7 Task 15c (review fix 3, Codex round 1 on v9.14): every dotted path the timing evaluator requires of a snapshot
+// (scripts/hil/hil_measure.py SNAPSHOT_REQUIRED, in its order; test_hil_timing.py parses this list and checks it against
+// that tuple), so snapshotEvent can never drop one silently.
+static const char* const kEvaluatorRequired[] = {
+    "instanceId",
+    "bridge.generation", "bridge.foreign", "bridge.commonDelayMs", "bridge.instances", "bridge.late", "bridge.dropped",
+    "bridge.pushFailures", "bridge.cuts", "bridge.cutFenced",
+    "bridge.cutRecord.eligibleCuts", "bridge.cutRecord.eligibleDiscards", "bridge.cutRecord.events",
+    "bridge.cutRecord.failingCuts", "bridge.cutRecord.failingDiscards", "bridge.cutRecord.overBound",
+    "bridge.cutRecord.unanchoredOther", "bridge.cutRecord.cutFenced", "bridge.cutRecord.rendererDropped",
+    "bridge.cutRecord.mismatched", "bridge.cutRecord.rewindDropped", "bridge.cutRecord.undecidedCuts",
+    "bridge.cutRecord.undecidedDiscards", "bridge.cutRecord.failingBy.invalidContinuous",
+    "bridge.cutRecord.failingBy.invalidTimeout", "bridge.cutRecord.failingBy.continuousReanchor",
+    "bridge.cutRecord.failingBy.pendingFull", "bridge.cutRecord.failingBy.unplaceable",
+    "bridge.cutRecord.failingBy.overBound",
+    "timeline.held", "timeline.locks", "timeline.losses", "timeline.maxBlocksPerCycle", "timeline.liveBreaks",
+    "timeline.liveGeneration", "timeline.lossesBy.noRecord", "timeline.lossesBy.newTimeline", "timeline.lossesBy.rewind",
+    "timeline.lossesBy.stale", "timeline.lossesBy.dropout", "timeline.lossesBy.mismatch"};
+
+TEST_CASE("snapshotEvent (Task 15c): the schema-7 foreign fixture's event carries every path the evaluator requires, typed") {
+  // run_rb_hil.sh runs this test from RackBridge/.
+  std::ifstream f("tests/RackBridgeUICoreTests/Fixtures/snapshot-foreign.json");
+  REQUIRE(f.good());
+  std::stringstream text;
+  text << f.rdbuf();
+  const json snap = json::parse(text.str());
+  const json ev = snapshotEvent(snap, 42);
+  for (const char* path : kEvaluatorRequired) {
+    CAPTURE(path);
+    const json* node = &ev;
+    std::string key;
+    std::stringstream parts(path);
+    bool present = true;
+    while (std::getline(parts, key, '.')) {
+      if (!node->is_object() || !node->contains(key)) { present = false; break; }
+      node = &(*node)[key];
+    }
+    REQUIRE(present);
+    const std::string p = path;
+    if (p == "timeline.held" || p == "bridge.foreign") CHECK(node->is_boolean());
+    else if (p == "bridge.commonDelayMs") CHECK(node->is_number());
+    else CHECK(node->is_number_unsigned());
+  }
+  // The fixture's one eligible event and its totals, and the readers' extra fields.
+  CHECK(ev["bridge"]["cutRecord"]["eligibleCuts"] == 1);
+  CHECK(ev["bridge"]["cutRecord"]["events"] == 1);
+  CHECK(ev["bridge"]["cuts"] == 1);
+  CHECK(ev["bridge"]["unanchored"] == 0);
+  CHECK(ev["bridge"].contains("overloads"));
+  CHECK(ev["bridge"].contains("badCycles"));
+}
+
 TEST_CASE("liveDeviceIndex (Task 15a): the host plays on the studio's Live device, by UID, else the name rule") {
   rackbridge::Studio st;
   st.devices = {{"dev1", "es8-uid", "ES-8"}};

@@ -99,13 +99,16 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
 
   if (!valid_ || rate != rate_) {   // the first cycle, or a new rate: a new start
     if (valid_) ++reanchors_;
+    const bool newRate = valid_;
     start(in);
+    lastRestart_ = newRate ? Restart::Rate : Restart::Start;
     account();
     return output(rate);
   }
   if (in.sample != nextSample_) {   // a sample-time discontinuity: host time stays on the line, so keep the period
     ++reanchors_;
     anchor(in);
+    lastRestart_ = Restart::Break;
     fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
     account();         // (phase D fixes: opened at this cycle's start, so its frames count, as after a start)
     return output(rate);
@@ -142,6 +145,7 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     }
     ++reanchors_;
     anchor(in);
+    lastRestart_ = Restart::FastDown;
     account();
     fastFrames_ = -1;
     return output(rate);
@@ -150,6 +154,7 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     period_ = runPeriod_;
     ++reanchors_;
     anchor(in);
+    lastRestart_ = Restart::Step;
     fastFrames_ = 0;
     account();
     return output(rate);
@@ -200,6 +205,18 @@ void TimelineFilter::reset() noexcept RB_NONBLOCKING {
   readyFrames_ = 0;
   starting_ = false;
   fastFrames_ = -1;
+}
+
+const char* timelineRestartName(TimelineFilter::Restart r) noexcept {
+  switch (r) {
+    case TimelineFilter::Restart::None: return "none";
+    case TimelineFilter::Restart::Start: return "start";
+    case TimelineFilter::Restart::Rate: return "rate";
+    case TimelineFilter::Restart::Break: return "break";
+    case TimelineFilter::Restart::FastDown: return "fast-down";
+    case TimelineFilter::Restart::Step: return "step";
+  }
+  return "?";
 }
 
 }  // namespace rackbridge

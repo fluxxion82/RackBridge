@@ -362,7 +362,11 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
                                   "generation",   "renderOrder",  "late",     "lateAnchors", "dropped",   "fenced",
                                   "refused",      "rejected",     "pushFailures", "overloads", "rewinds",
                                   // M7 Task 15a: the timing fields and (v9.12) the cut counters
-                                  "foreign",      "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts",    "cutFenced"};
+                                  "foreign",      "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts",    "cutFenced",
+                                  // M7 Task 15c: the evaluator's instances, the cut record and the commands counted
+                                  // unanchored (review fix 3: every field it requires), the restarts with their causes
+                                  // (GD-3), and overloads and badCycles for the report
+                                  "instances",    "unanchored",   "cutRecord", "restarts",  "badCycles"};
   json b = json::object();
   const json bridge = snap.value("bridge", json::object());
   for (const char* k : kBridge)

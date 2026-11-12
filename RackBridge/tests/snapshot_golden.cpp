@@ -654,6 +654,11 @@ SnapshotData foreign()
   b.liveBlocksHeld = 8;
   b.cuts = 1;
   b.cutFenced = 2;
+  // Task 15c: that cut was one eligible event (a destination break with nothing newly drained: no discard), and the
+  // fence's two drops; the record's totals are the snapshot's dropped (0) and cuts (1).
+  b.cutRecord.eligibleCuts = 1;
+  b.cutRecord.events = 1;
+  b.cutRecord.cutFenced = 2;
   b.liveDevice = "Clarett 8Pre";
   b.liveRate = 48000;
   b.liveBufferFrames = 256;

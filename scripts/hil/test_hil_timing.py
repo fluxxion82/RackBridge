@@ -2492,7 +2492,7 @@ GD3_RAW = os.path.join(HERE, "fixtures", "gate-d-t1-rerun-sweep-00.json.gz")
 CLICK_TAU_S = 0.05 / math.log(CLARETT_CLICK_V / 0.13)   # the click droops from 0.64 V to 0.13 V by its end (AC-coupled)
 
 
-def deep_sweep(phase, bpm=120.0, tau=CLICK_TAU_S, offset_s=0.0166, jitter=True, drop=(), extra=(), arrays=False, edit=None):
+def deep_sweep(phase, bpm=120.0, tau=CLICK_TAU_S, offset_s=0.0166, jitter=True, drop=(), extra=(), arrays=False, edit=None, width=hm.HOST_CLICK_S):
     """The pulse-count sweep as run.py now takes it: a plain (not peak-detect) record of hm.PULSE_SWEEP_POINTS points over
     the same window, so every point is an instantaneous sample. rb_hil's 50 ms click every beat from `phase` after the
     trigger (a 256-frame buffer's quantisation moves each by 0 .. 4 ms, period four beats at 120 BPM), its 5 ms clock gate
@@ -2506,7 +2506,7 @@ def deep_sweep(phase, bpm=120.0, tau=CLICK_TAU_S, offset_s=0.0166, jitter=True, 
     ks = range(int(math.floor((t0 - 1.0) / beat)), int(math.ceil((t0 + hm.DIVS_H * tb) / beat)) + 2)
     starts = [phase + k * beat + (((k * 24000) % 256) / 48000.0 if jitter else 0.0) for k in ks]
     gates = sorted([s_ + offset_s for k, s_ in zip(ks, starts) if k not in drop] + list(extra))
-    ch1 = [click_volts(t, starts, hm.HOST_CLICK_S, tau=tau) for t in times]
+    ch1 = [click_volts(t, starts, width, tau=tau) for t in times]
     ch2 = [5.0 if any(g <= t < g + CLOCK_GATE_S for g in gates[max(0, bisect.bisect_right(gates, t) - 2):bisect.bisect_right(gates, t)])
            else 0.0 for t in times]
     if edit:
@@ -2648,41 +2648,86 @@ def _dip_in_click(index_after_rise, k=9):
 
 class ClippedAndDippedClicks(unittest.TestCase):
     """Gate D T3, sweep 6: CH1 already high at the window's first sample (a click begun before the window) with a one-sample
-    dip inside it; the extractor took the re-rise for a click, which has no clock edge: a false 'missing pulse'.
-    (a) A channel already above its level at the first sample has no rise for that pulse: nothing before the pulse can have
-    ended counts, and the clock edge of a click before the window is the existing boundary rule's clipped edge.
-    (b) A dip inside a click elsewhere is a second rise a few points after the first: the clicks no longer fill the sweep
-    (an interval far from a beat), which is incomplete evidence, never a pass; the CH2 evidence, which the dip does not
-    touch, is still judged on its own, so a real missing or doubled clock edge fails."""
+    dip inside it; the extractor took the re-rise for a click, which has no clock edge: a false 'missing pulse'. Every rise
+    is kept (no guard on a pulse's width: Codex found a clock gate's re-rise 20 ms after a clipped one, and a 490 ms Live
+    pulse's next genuine click 8.3 ms after the window start, both erased by one), and the clicks must sit on one beat grid:
+    a rise off it is a broken reference (a dip in a click, clipped or not), so the sweep is incomplete, never a pass and never
+    a 'missing pulse'. CH2 is judged on its own, so a real missing or doubled clock edge fails whatever CH1 did."""
 
-    def test_the_real_head_gives_no_click_and_one_clock_edge(self):
+    def test_the_real_head_keeps_every_rise(self):
         with open(GD3_T3_HEAD) as f:
             head = json.load(f)
         times = [head["startS"] + i * head["dtS"] for i in range(len(head["ch1V"]))]
         rec = hm.sweep_record({"times_s": times, "voltages_v": head["ch1V"]}, {"times_s": times, "voltages_v": head["ch2V"]}, 1)
-        self.assertEqual(rec["clicksS"], [])
+        self.assertEqual(len(rec["clicksS"]), 1)   # the dip's re-rise, -0.973 s
+        self.assertAlmostEqual(rec["clicksS"][0], -0.973, delta=0.002)
         self.assertEqual(len(rec["edgesS"]), 1)
         self.assertAlmostEqual(rec["edgesS"][0], -0.987, delta=0.002)
 
-    def test_a_full_sweep_with_the_real_head_has_no_problem(self):
+    def test_sweep_6_is_incomplete_with_its_reference_broken_at_the_window_start_and_its_ch2_clean(self):
         times, ch1, ch2 = deep_sweep(-0.0036, arrays=True, edit=_splice_real_head)
         sw = hm.sweep_record({"times_s": times, "voltages_v": ch1}, {"times_s": times, "voltages_v": ch2}, 2 * S)
-        self.assertTrue(all(c > -0.9 for c in sw["clicksS"]), sw["clicksS"][:3])
-        self.assertEqual(gd3_problems(sw, 0.5), ([], []))
+        self.assertAlmostEqual(sw["clicksS"][0], -0.973, delta=0.002)
+        fails, inc = gd3_problems(sw, 0.5)
+        self.assertEqual(fails, [])   # not a 'missing pulse'; CH2 is clean
+        self.assertEqual(len(inc), 1)
+        self.assertIn("beat grid", inc[0])
+        self.assertIn("window's start", inc[0])
+        self.assertIn("-0.973", inc[0])
+        r = trimmed()
+        sw6 = r["pulseSweeps"][2]
+        sw6["clicksS"] = [-0.973, -0.5] + sw6["clicksS"]   # the dip's re-rise, then the sweep's own clicks from 0 s
+        sw6["edgesS"] = [-0.499] + sw6["edgesS"]
+        sw6.update(startS=-1.0, spanS=9.1)
+        for res in both(r):   # one broken reference makes the run's evidence incomplete: never a pass, not a failure
+            self.assertEqual(res["ship"]["verdict"], "incomplete", res["ship"]["reasons"])
+            self.assertTrue(any("beat grid" in x and "pulse-count sweep 2" in x for x in res["ship"]["reasons"]))
 
-    def test_a_channel_high_at_its_first_sample_has_no_rise_until_its_pulse_could_have_ended(self):
-        ts = [-1.0 + 0.002 * i for i in range(200)]
-        def rises(volts, guard):
-            return hm.sweep_record({"times_s": ts, "voltages_v": volts}, {"times_s": ts, "voltages_v": volts}, 1)
-        v = [4.0] * 5 + [-1.0] + [4.0] * 10 + [0.0] * 84 + [4.0] * 5 + [0.0] * 95   # clipped, with a dip; a later pulse
-        rec = rises(v, 0)
-        self.assertEqual(len(rec["clicksS"]), 1)   # the same record read as CH1 and as CH2: the later pulse only
-        self.assertGreater(rec["clicksS"][0], -0.85)
-        self.assertEqual(len(rec["edgesS"]), 1)
-        self.assertGreater(rec["edgesS"][0], -0.85)
-        low_start = [0.0] * 5 + [4.0] * 10 + [0.0] * 185
-        rec = rises(low_start, 0)
-        self.assertEqual((len(rec["clicksS"]), len(rec["edgesS"])), (1, 1))   # a record that starts low is unchanged
+    def test_a_clock_gate_re_rising_20_ms_after_a_clipped_one_is_kept_and_fails(self):
+        # Codex: gate high at the window's start (its click before it), a second 5 ms gate 20 ms after the first's start
+        bpm = 118.9124
+        beat = 60.0 / bpm
+        first = -1.0086
+        counts = []
+        for extra in ((), (first + 0.008146 + 0.02,)):
+            sw, _, _, _ = deep_sweep(first, bpm=bpm, offset_s=0.008146, jitter=False, extra=extra)
+            counts.append(len(sw["edgesS"]))
+            fails, inc = gd3_problems(sw, beat, 8.146)
+            if extra:
+                self.assertTrue(fails and inc == [], (fails, inc))
+            else:
+                self.assertEqual((fails, inc), ([], []))
+        self.assertEqual(counts[1], counts[0] + 1)   # the re-rise 20 ms after the clipped gate is kept in the record
+
+    def test_a_genuine_click_8_ms_after_the_window_start_is_kept_and_its_missing_gate_fails(self):
+        # Codex: 490 ms reference pulses at 121 BPM: a clipped pulse is high at the first sample, the next click 8.3 ms later
+        bpm = 121.0
+        beat = 60.0 / bpm
+        phase = -0.9917
+        sw, _, _, _ = deep_sweep(phase, bpm=bpm, tau=None, jitter=False, width=0.49)
+        self.assertAlmostEqual(sw["clicksS"][0], phase, delta=0.003)
+        self.assertEqual(gd3_problems(sw, beat), ([], []))
+        sw, _, _, _ = deep_sweep(phase, bpm=bpm, tau=None, jitter=False, width=0.49, drop=(0,))
+        fails, inc = gd3_problems(sw, beat)
+        self.assertTrue(any("has no clock edge" in x for x in fails), (fails, inc))
+
+    def test_the_beat_grid_is_tighter_than_the_interval_check_and_wide_enough_for_the_real_sweeps(self):
+        sw, beat, _, _ = deep_sweep(0.2)
+        late = dict(sw, clicksS=[c - 0.031 if k == 9 else c for k, c in enumerate(sw["clicksS"])])   # a 0.469 s beat
+        tol = hm.PULSE_INTERVAL_TOLERANCE * beat
+        self.assertTrue(all(abs((b - a) - beat) <= tol for a, b in zip(late["clicksS"], late["clicksS"][1:])))   # passed before
+        fails, inc = gd3_problems(late, beat)
+        self.assertTrue(inc and "beat grid" in inc[0], (fails, inc))
+        self.assertEqual(fails, [])
+        self.assertLess(hm.pulse_grid_tolerance_s(0.002, 12.0), 0.5 * tol)
+        # the real sweeps: every one of Gate D T3's other eight keeps all its clicks within a point of its grid
+        for phase in DEEP_PHASES:
+            sw, beat, _, _ = deep_sweep(phase)
+            self.assertEqual(gd3_problems(sw, beat), ([], []), phase)
+        # a tempo that is 0.02 % off over the window is still on the grid
+        sw, beat, _, _ = deep_sweep(0.2)
+        drift = dict(sw, clicksS=[c * 1.0002 for c in sw["clicksS"]], edgesS=[c * 1.0002 for c in sw["edgesS"]])
+        self.assertEqual(gd3_problems(drift, beat), ([], []))
 
     def test_a_dip_inside_a_click_makes_the_sweep_incomplete_never_a_pass(self):
         for after in (2, 4, 6):

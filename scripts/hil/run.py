@@ -1165,7 +1165,7 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
-           "attempts": 0}
+           "attempts": 0, "failedCaptures": []}
     budget = budget if budget is not None else [2 * n + 20]   # remaining attempts, shared by the caller's chunks
     while budget[0] > 0 and len(cap["offsetsMs"]) + cap["missing"] + cap["duplicate"] < n:
         if watch:
@@ -1200,6 +1200,12 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
             cap["acquisitionFailures"].append(c["why"])
         elif c["kind"] in ("missing", "duplicate"):
             cap[c["kind"]] += 1
+            # evidence only (no verdict rule reads it): what the capture saw, and both raw channels
+            cap["failedCaptures"].append({
+                "timeNs": t, "kind": c["kind"], "why": c["why"], "clicksS": c.get("clicksS"), "risesS": c.get("risesS"),
+                "clickWidthS": c.get("clickWidthS"),
+                "raw": {"ch1": {"times_s": w1["times_s"], "voltages_v": w1["voltages_v"]},
+                        "ch2": {"times_s": w2["times_s"], "voltages_v": w2["voltages_v"]}}})
         else:
             cap["offsetsMs"].append(1000.0 * c["offset_s"])
             cap["offsetTimesNs"].append(t)
@@ -1256,6 +1262,39 @@ def save_sweep_raw(directory, cap, log=print):
             log("   could not write the raw samples of sweep %d: %s" % (k, e))
 
 
+def save_failed_captures(directory, cap, log=print):
+    """Each missing or duplicate capture's raw CH1 and CH2 samples as failed-capture-NN.json.gz in `directory`; returns
+    the records without the raw samples and with their file name (None when it could not be written). Evidence only."""
+    out = []
+    for k, rec in enumerate(cap.get("failedCaptures") or []):
+        name = "failed-capture-%02d.json.gz" % k
+        slim = {key: v for key, v in rec.items() if key != "raw"}
+        try:
+            with gzip.open(os.path.join(directory, name), "wt") as f:
+                json.dump(dict(slim, **(rec.get("raw") or {})), f, separators=(",", ":"))
+            slim["file"] = name
+        except (OSError, TypeError, ValueError) as e:
+            slim["file"] = None
+            log("   could not write the raw samples of failed capture %d: %s" % (k, e))
+        out.append(slim)
+    return out
+
+
+def failed_capture_line(fc):
+    """One report line for a saved failed capture."""
+    t = fc.get("timeNs")
+    when = "?"
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        try:
+            when = datetime.datetime.fromtimestamp(t / 1e9).strftime("%H:%M:%S.%f")[:-3]
+        except (OverflowError, OSError, ValueError):
+            pass
+    w = fc.get("clickWidthS")
+    return "- failed capture %s at %s: %d click(s), %d clock rise(s), click width %s; %s" % (
+        fc.get("kind"), when, len(fc.get("clicksS") or []), len(fc.get("risesS") or []),
+        "%.3f ms" % (1000 * w) if isinstance(w, (int, float)) and not isinstance(w, bool) else "unknown", fc.get("file"))
+
+
 SWEEP_CHUNK = 10                              # jitter captures between two checks of the sweep coverage
 SWEEP_TARGET = hm.PULSE_COVERAGE + 0.05       # the coverage the collector keeps (the evaluator needs PULSE_COVERAGE)
 SWEEP_MARGIN_S = hm.MAX_GAP_S + 1.0           # the judged span runs past the capture to the closing snapshot
@@ -1275,7 +1314,7 @@ def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=
     run_start = run_start_ns if run_start_ns is not None else now_ns()
     budget = [2 * n + 20]
     cap = {"offsetsMs": [], "offsetTimesNs": [], "missing": 0, "duplicate": 0, "acquisitionFailures": [], "requested": n,
-           "attempts": 0, "pulseSweeps": [], "pulseSweepFailures": [], "sweepRaw": []}
+           "attempts": 0, "pulseSweeps": [], "pulseSweepFailures": [], "sweepRaw": [], "failedCaptures": []}
 
     def sweep():   # one scheduled sweep, retried from the shared budget; False once it could not be had
         while budget[0] > 0:
@@ -1301,7 +1340,7 @@ def collect_timing(scope, n, window_ms, beat, click_level=hm.CLICK_LEVEL, sleep=
         left = n - len(cap["offsetsMs"]) - cap["missing"] - cap["duplicate"]
         part = capture_edges(scope, min(SWEEP_CHUNK, left), window_ms, click_level, sleep=sleep, log=log,
                              now_ns=now_ns, budget=budget, watch=watch)
-        for key in ("offsetsMs", "offsetTimesNs", "acquisitionFailures"):
+        for key in ("offsetsMs", "offsetTimesNs", "acquisitionFailures", "failedCaptures"):
             cap[key] += part[key]
         for key in ("missing", "duplicate", "attempts"):
             cap[key] += part[key]
@@ -1548,6 +1587,10 @@ def write_timing_report(out, report):
         lines += _tier_lines("ship", r["ship"]) + [""] + _tier_lines("diagnostic", r["diagnostic"]) + [""]
         lines += ["- note: " + n for n in r.get("notes") or []]
         lines.append("")
+        fcs = r.get("failedCaptures") or []
+        if fcs:
+            lines += ["failed captures (evidence only, not a verdict input): %d" % len(fcs), ""]
+            lines += [failed_capture_line(x) for x in fcs] + [""]
     s = report.get("set")
     if s:
         lines += ["## All runs", "", "residuals spread %s ms; genuine breaks %d in %.1f min (review threshold %s%s)" % (
@@ -1708,6 +1751,9 @@ def timing_scope_run(args, out, scope=None, clock=time.monotonic):
         with open(os.path.join(out, "edges.json"), "w") as f:
             json.dump(saved, f)
         save_sweep_raw(out, cap)
+        saved["failedCaptures"] = save_failed_captures(out, cap)
+        with open(os.path.join(out, "edges.json"), "w") as f:
+            json.dump(saved, f)
         time.sleep(2.5)   # the plug-in logs a snapshot a second: one after the last edge
     start, end = saved.get("startNs"), saved.get("endNs")
     snapshots = []
@@ -1727,6 +1773,8 @@ def timing_scope_run(args, out, scope=None, clock=time.monotonic):
     res = hm.evaluate_timing(raw)
     res.update(name="timing-scope", config=config, label=args.label, snapshotsLog=args.snapshots_log,
                snapshotsRead=len(snapshots))
+    fcs = saved.get("failedCaptures")   # evidence only; an older edges.json has none
+    res["failedCaptures"] = [x for x in fcs if isinstance(x, dict)] if isinstance(fcs, list) else []
     report["runs"].append(res)
     report["finished"] = now_iso()
     jpath, mpath = write_timing_report(out, report)

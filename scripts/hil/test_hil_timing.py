@@ -2200,6 +2200,57 @@ class RelockDeadline(unittest.TestCase):
         self.assertAlmostEqual(hm.RELOCK_MAX_S, 6.0, places=9)
 
 
+class DupScope(FakeTimingScope):
+    """A clock with two edges after every click (a duplicate)."""
+    def waveform(self, ch, timebase=None, points=None):
+        w = super().waveform(ch, timebase, points)
+        if ch == 2 and timebase < hm.PULSE_TIMEBASES[0]:
+            t0 = w["times_s"][0]
+            return dict(pulse_wave(t0, w["times_s"][-1], points, [(0.002, 0.001), (0.005, 0.001)]), invalid=None)
+        return w
+
+
+class FailedCaptures(unittest.TestCase):
+    def test_missing_and_duplicate_captures_keep_their_evidence(self):
+        for scope, kind, rises in ((FakeTimingScope([1.0], missing_every=2), "missing", 0), (DupScope([1.0]), "duplicate", 2)):
+            cap = run.capture_edges(scope, 4, (0.0, 4.0), sleep=lambda s: None, now_ns=lambda: 123)
+            fcs = cap["failedCaptures"]
+            self.assertEqual(len(fcs), cap[kind])
+            self.assertGreater(len(fcs), 0)
+            fc = fcs[0]
+            self.assertEqual((fc["kind"], fc["timeNs"], len(fc["clicksS"]), len(fc["risesS"])), (kind, 123, 1, rises))
+            self.assertIn("clickWidthS", fc)   # None here: the 50 ms click's fall is beyond the short window
+            self.assertEqual(len(fc["raw"]["ch1"]["times_s"]), len(fc["raw"]["ch2"]["voltages_v"]))
+
+    def test_click_width_is_derived_when_the_fall_is_on_screen(self):
+        c = hm.classify_capture(pulse_wave(-0.002, 0.022, 6000, [(0.0, 0.004)], level=2.0), pulse_wave(-0.002, 0.022, 6000, []))
+        self.assertEqual(c["kind"], "missing")
+        self.assertAlmostEqual(c["clickWidthS"], 0.004, delta=0.0005)
+
+    def test_saved_files_and_report_list_them_and_an_old_edges_file_still_evaluates(self):
+        cap = run.capture_edges(FakeTimingScope([1.0], missing_every=2), 4, (0.0, 4.0), sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as d:
+            slim = run.save_failed_captures(d, cap, log=lambda m: None)
+            self.assertEqual(slim[0]["file"], "failed-capture-00.json.gz")
+            self.assertNotIn("raw", slim[0])
+            with gzip.open(os.path.join(d, slim[0]["file"]), "rt") as f:
+                body = json.load(f)
+            self.assertIn("times_s", body["ch1"])
+            self.assertIn("voltages_v", body["ch2"])
+            with_key = run_scope_cli(os.path.join(d, "a"), edges={"failedCaptures": slim}) if os.makedirs(os.path.join(d, "a")) is None else None
+            self.assertEqual(with_key["failedCaptures"], slim)
+            with open(os.path.join(d, "a", "out", "timing-report.md")) as f:
+                md = f.read()
+            self.assertIn("failed-capture-00.json.gz", md)
+            self.assertIn("failed capture missing", md)
+            os.makedirs(os.path.join(d, "b"))
+            old = run_scope_cli(os.path.join(d, "b"))
+            base = dict(with_key)
+            base["failedCaptures"] = []
+            self.assertEqual(old["failedCaptures"], [])
+            self.assertEqual((old["ship"], old["diagnostic"]), (base["ship"], base["diagnostic"]))
+
+
 if __name__ == "__main__":
     unittest.main()
 

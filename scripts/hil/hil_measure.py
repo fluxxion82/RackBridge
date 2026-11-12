@@ -987,16 +987,20 @@ def classify_capture(ch1, ch2, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
     """One single-shot capture (CH1 the click, CH2 RackBridge's clock): {"kind": "ok" (offset_s), "missing" (the click's
     clock edge is absent: a missing pulse, or an edge beyond the window), "duplicate" (more than one edge), or
     "acquisition" (not exactly one click on screen: the scope's, retried), "why"}."""
-    clicks = [t for t, r in edges(ch1["times_s"], ch1["voltages_v"], click_level, CLICK_HYSTERESIS) if r]
+    c1 = edges(ch1["times_s"], ch1["voltages_v"], click_level, CLICK_HYSTERESIS)
+    clicks = [t for t, r in c1 if r]
     rises = [t for t, r in edges(ch2["times_s"], ch2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]
     if len(clicks) != 1:
         return {"kind": "acquisition", "why": "%d clicks on screen (one expected)" % len(clicks)}
+    # evidence only: the clicks and rises found, and the click's high time (None when its fall is off screen)
+    fall = next((t for t, r in c1 if not r and t > clicks[0]), None)
+    ev = {"clicksS": clicks, "risesS": rises, "clickWidthS": None if fall is None else fall - clicks[0]}
     span = ch2["times_s"][-1] - ch2["times_s"][0] if ch2["times_s"] else 0.0
     offsets, missing, duplicates, strays = pair_clicks(clicks, rises, max(span, MAX_EDGE_OFFSET_S))
     if missing:
-        return {"kind": "missing", "why": "no clock edge on screen with the click (a missing pulse, or beyond the window)"}
+        return dict(ev, kind="missing", why="no clock edge on screen with the click (a missing pulse, or beyond the window)")
     if duplicates or strays:
-        return {"kind": "duplicate", "why": "%d clock edges with one click" % len(rises)}
+        return dict(ev, kind="duplicate", why="%d clock edges with one click" % len(rises))
     return {"kind": "ok", "offset_s": offsets[0], "why": None}
 
 

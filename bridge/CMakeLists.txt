@@ -24,6 +24,7 @@ target_compile_options(bridge_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(bridge_tests PRIVATE rackbridge_bridge Threads::Threads)
 add_test(NAME bridge_tests COMMAND bridge_tests)
 add_executable(bridge_cli tools/bridge_cli.cpp)
+target_include_directories(bridge_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/third_party)   # cli_studio.h: nlohmann
 target_compile_options(bridge_cli PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(bridge_cli PRIVATE rackbridge_bridge)
 # The IOProc core under the operator-new counter, as a process of its own (it replaces the global operator new).

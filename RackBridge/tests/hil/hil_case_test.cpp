@@ -4,6 +4,7 @@
 #include "doctest/doctest.h"
 #include "hil_case.h"
 #include "rackbridge/config.h"
+#include "rackbridge/v01_shape.h"
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -315,6 +316,52 @@ TEST_CASE("expectedClaims (M4): a Mixer's outputs, routes riding in the payload"
   CHECK(c[1].signal == "mix2");
   CHECK(c[1].port == "es8.out2");
   CHECK(refused.empty());
+}
+
+TEST_CASE("expectedClaims, readsInputs (M7 Task 22): resolved against the case's studio") {
+  std::vector<Claim> refused;
+  std::string err;
+  // The survey of output 7 runs on the case's studio without the ES-5 module (hil_host.remove_module): out 7 is claimed
+  // there, and an ES-5 gate is not in that studio, while the migrated default studio has it.
+  const std::string cv7 = R"({"role":"cv","cv":{"slots":[{"port":"es8.out7","range":"pm10","slewMs":0}]}})";
+  rackbridge::Studio noEs5 = rackbridge::migratedStudio(rackbridge::LegacyKeys{});
+  noEs5.modules.pop_back();
+  REQUIRE(noEs5.modules.size() == 1);
+  const rackbridge::StudioPortResolver withoutEs5(noEs5, rackbridge::defaultInstanceDevice(noEs5));
+  auto c = expectedClaims(cv7, withoutEs5, refused, err);
+  REQUIRE(c.size() == 1);
+  CHECK(c[0].port == "es8.out7");
+  CHECK(refused.empty());
+  const std::string gate = R"({"role":"clock","clock":{"clockPort":"es5.gate1","runPort":null,"resetPort":null}})";
+  CHECK(expectedClaims(gate, rackbridge::v01Ports(), refused, err).size() == 1);
+  CHECK(refused.empty());
+  CHECK(expectedClaims(gate, withoutEs5, refused, err).empty());
+  REQUIRE(refused.size() == 1);
+  CHECK(refused[0].signal == "clock");
+  // Topology A (the timing case's studio): an ES-3 output resolves there and not on the migrated studio.
+  std::ifstream f("../scripts/hil/fixtures/config-topology-a.json");
+  REQUIRE(f.good());
+  std::stringstream text;
+  text << f.rdbuf();
+  const auto cfg = rackbridge::studioConfigFromJson(text.str(), err);
+  REQUIRE(cfg);
+  REQUIRE(cfg->studioRefused.empty());
+  const rackbridge::StudioPortResolver topo(cfg->studio, rackbridge::defaultInstanceDevice(cfg->studio));
+  const std::string es3 = R"({"role":"cv","cv":{"slots":[{"port":"es3.out1","range":"pm10","slewMs":0}]}})";
+  c = expectedClaims(es3, topo, refused, err);
+  REQUIRE(c.size() == 1);
+  CHECK(c[0].port == "es3.out1");
+  CHECK(expectedClaims(es3, rackbridge::v01Ports(), refused, err).empty());
+  CHECK(refused.size() == 1);
+  // The old overloads are the migrated studio's.
+  CHECK(expectedClaims(gate, refused, err).size() == 1);
+  CHECK(expectedClaims(es3, refused, err).empty());
+  // An input route reads es8.in1 on both studios; es3 has no inputs.
+  const std::string loop = R"({"version":2,"role":"mixer","mixer":{"outputs":[1],"routes":[
+      {"id":1,"source":"es8.in1","dest":"mixer","index":1,"amount":1.0}]}})";
+  CHECK(readsInputs(loop, topo));
+  CHECK(readsInputs(loop));
+  CHECK(readsInputs(loop, withoutEs5));
 }
 
 TEST_CASE("snapshotLine: this label's JSON only") {

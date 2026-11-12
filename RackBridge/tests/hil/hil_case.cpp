@@ -239,7 +239,8 @@ std::optional<Case> parseCase(const std::string& text, double rate, std::string&
   return c;
 }
 
-std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err) {
+std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortResolver& ports, std::vector<Claim>& refused,
+                                  std::string& err) {
   refused.clear();
   std::vector<Claim> out;
   const auto st = instanceStateFromJson(payload, err);
@@ -247,11 +248,15 @@ std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>
     if (err.empty()) err = "not an instance state";
     return out;
   }
-  // M7: the rig's studio is the migrated one (a v2 config): v0.1's names and ordinals.
-  const plugin::Wants w = plugin::wantedPorts(*st, v01Ports(), 0);
-  for (const auto& [signal, port] : w.ports) out.push_back({signal, v01Ports().table().output(portOrdinal(port))->name});
+  // M7 Task 22: the case's studio (the plug-in resolves the same names on it, design §6.3).
+  const plugin::Wants w = plugin::wantedPorts(*st, ports, 0);
+  for (const auto& [signal, port] : w.ports) out.push_back({signal, ports.table().output(portOrdinal(port))->name});
   for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
   return out;
+}
+
+std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err) {
+  return expectedClaims(payload, v01Ports(), refused, err);
 }
 
 std::optional<json> snapshotLine(const std::string& line, const std::string& label) {
@@ -280,14 +285,16 @@ double num(const json& o, const char* key, double fallback = -1) {
 
 }  // namespace
 
-bool readsInputs(const std::string& payload) {
+bool readsInputs(const std::string& payload, const StudioPortResolver& ports) {
   std::string err;
   const auto st = instanceStateFromJson(payload, err);
   if (!st) return false;
-  // Review fix (Opus Tasks 4-5 #5): as the plug-in decides (inputsRead): through the migrated studio's resolver, so an
+  // Review fix (Opus Tasks 4-5 #5): as the plug-in decides (inputsRead): through the studio's resolver, so an
   // unresolved input reads nothing, and an Input envelope reads its input like a route.
-  return inputsReadBy(roleRoutes(*st), roleMod(*st), v01Ports()) != 0;
+  return inputsReadBy(roleRoutes(*st), roleMod(*st), ports) != 0;
 }
+
+bool readsInputs(const std::string& payload) { return readsInputs(payload, v01Ports()); }
 
 bool micAsking(const json& snap) {
   const auto in = snap.find("inputs");

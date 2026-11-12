@@ -254,6 +254,31 @@ extension HardwareDraftTests {
     XCTAssertNil(migratedClarett().usbChannelsRepair(detected: [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 16, inputs: 12)]))
   }
 
+  /// M7 Task 22: the HIL rig's frozen fixtures of M6's file (scripts/hil/fixtures). Its studio as `bridge_cli
+  /// --print-studio` printed it is m6Studio's and offers the repair on a plain ES-8; the repair gives the studio of
+  /// config-v2-m6-es8.repaired.v3.json; the aggregate named like an ES-8 is never offered it.
+  func testTheHilFixturesOfTheM6File() throws {
+    var dir = URL(fileURLWithPath: #filePath)
+    for _ in 0..<4 { dir.deleteLastPathComponent() }   // HardwareDraftTests.swift, RackBridgeUICoreTests, tests, RackBridge
+    dir.appendPathComponent("scripts/hil/fixtures")
+    func studio(_ name: String) throws -> HardwareDraft {
+      let read = HardwareDraft.read(try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8))
+      return try XCTUnwrap(read.draft, read.why ?? name)
+    }
+    let plain = [DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
+    var m6 = try studio("config-v2-m6-es8.v3.expected.json")
+    XCTAssertEqual(m6.devices, m6Studio().devices)
+    XCTAssertEqual(m6.liveDevice, m6Studio().liveDevice)
+    XCTAssertEqual(m6.modules, m6Studio().modules)
+    XCTAssertEqual(m6.usbChannelsRepair(detected: plain), "es8")
+    m6.applyUsbChannelsRepair("es8")
+    XCTAssertEqual(m6, try studio("config-v2-m6-es8.repaired.v3.json"))
+    XCTAssertNil(m6.usbChannelsRepair(detected: plain))
+    let agg = try studio("config-v2-aggregate-es8.v3.expected.json")
+    XCTAssertEqual(agg.modules[0].outs, Array(11...18))
+    XCTAssertNil(agg.usbChannelsRepair(detected: [DetectedDevice(uid: "agg", name: "ES-8 + Clarett", outputs: 36, inputs: 32)]))
+  }
+
   func testLabelsCountUnicodeScalarsAndRefuseBlankAndControls() {
     XCTAssertNil(HardwareDraft.labelError("ES-3 Bass"))
     XCTAssertNil(HardwareDraft.labelError(String(repeating: "é", count: 24)))

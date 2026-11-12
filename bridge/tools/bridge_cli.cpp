@@ -6,6 +6,7 @@
 //   bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]
 //              [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]
 //   bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]
+//   bridge_cli --print-studio
 //
 // --square, --es5-chase and --clock go through Bridge::shared(), exactly like a plug-in instance: attach, claim
 // the ports in the registry, requestHardware (device, channel map and trim from the studio config file, the
@@ -14,7 +15,9 @@
 // sampleTime + 2 * frames of one write-head read, hostNanos = 0; never deviceSampleNow(), which lags the write head by about
 // buffer + safety offset) and the bridge's current generation. On exit the instance detaches: the io thread
 // retires it (its clock and gates drop), and the bridge presents silence before it stops the device.
-// --list and --probe-buffer-size stay standalone (their own CoreAudioClient, no bridge, no lock). Ctrl-C
+// --list and --probe-buffer-size stay standalone (their own CoreAudioClient, no bridge, no lock). --print-studio (M7
+// Task 22) opens no device at all: it loads config.json ($RACKBRIDGE_CONFIG_DIR, else the user's) through ConfigStore and
+// prints the studio as v3 with its origin (cli_studio.h), writing nothing. Ctrl-C
 // (SIGINT, SIGTERM, SIGHUP) stops cleanly and, for the probe, restores the buffer size. Every producer wait goes
 // through one StopWait (stop_wait.h), which the main loop stops before the join: the main loop sees the signal
 // flag within 10 ms, so Ctrl-C or --seconds expiry never waits out a long square half period. The main loop also
@@ -35,6 +38,7 @@
 #include <string>
 #include <thread>
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/cli_studio.h"
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
 #include "rackbridge/bridge/stop_wait.h"
@@ -55,7 +59,7 @@ namespace {
 std::atomic<bool> gStop{false};
 void onSignal(int) { gStop.store(true); }
 
-enum class Mode { None, List, Square, Es5Chase, ClockRun, ProbeBuffer };
+enum class Mode { None, List, Square, Es5Chase, ClockRun, ProbeBuffer, PrintStudio };
 
 struct Options {
   Mode mode{Mode::None};
@@ -98,6 +102,9 @@ void usage() {
                "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
                "             changes the device buffer size for 3 s (or N), logs mSampleTime, restores it;\n"
                "             refuses while another process runs the device unless --force\n"
+               "  bridge_cli --print-studio\n"
+               "             loads config.json and prints its studio as v3 (the trims by name) with its origin\n"
+               "             (migrated or explicit) and a refusal; no device, nothing written\n"
                "  --seconds N: 0.5 <= N <= 86400; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
                "  --square, --es5-chase and --clock run on the bridge: device, channel map and trim come from\n"
                "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR); the hardware\n"
@@ -128,6 +135,7 @@ bool parse(int argc, char** argv, Options& o) {
       return true;
     };
     if (a == "--list") o.mode = Mode::List;
+    else if (a == "--print-studio") o.mode = Mode::PrintStudio;
     else if (a == "--help" || a == "-h") return false;
     else if (a == "--device") { if (!need(1)) return false; o.device = argv[++i]; o.deviceGiven = true; }
     else if (a == "--seconds") {
@@ -616,12 +624,26 @@ int probeBufferSize(const DeviceInfo& dev, const Options& o) {
   return 0;
 }
 
+// M7 Task 22: no device, no bridge, no lock (RACKBRIDGE_NO_DEVICE changes nothing here: nothing is opened).
+int printStudio() {
+  const auto dir = ConfigStore::defaultDir();
+  std::string out, err;
+  if (cli::printStudioFromDir(dir, out, err) != 0) {
+    std::fprintf(stderr, "%s\n", err.c_str());
+    return 1;
+  }
+  std::fprintf(stderr, "config: %s\n", (dir / "config.json").c_str());
+  std::printf("%s\n", out.c_str());
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Options o;
   if (!parse(argc, argv, o)) { usage(); return 2; }
   if (o.mode == Mode::List) return listDevices();
+  if (o.mode == Mode::PrintStudio) return printStudio();
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
   std::signal(SIGHUP, onSignal);   // a closed terminal: still stop cleanly and restore the buffer size

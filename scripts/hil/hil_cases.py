@@ -8,6 +8,7 @@ import copy
 import os
 import re
 
+import hil_host
 import hil_measure as hm
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -150,20 +151,16 @@ def diff(cid, a_check, b_check, ch=1, ch_b=2):
 
 # ---- Config helpers ----
 
+def _trim_of(cfg, port):
+    """(scale, offset) of output `port` in a v3 config (absent: the identity)."""
+    t = (cfg.get("outputTrims") or {}).get(port) or {}
+    return float(t.get("scale", 1.0)), float(t.get("offset", 0.0))
+
+
 def out1_trim(cfg, case_config=None):
-    """(scale, offset) of ES-8 out 1 after the case's config is merged over cfg."""
-    def pick(key, default):
-        v = default
-        src = cfg.get(key)
-        if isinstance(src, list) and src:
-            v = src[0]
-        cc = (case_config or {}).get(key)
-        if isinstance(cc, dict) and "0" in cc:
-            v = cc["0"]
-        elif isinstance(cc, list) and cc:
-            v = cc[0]
-        return float(v)
-    return pick("es8OutScale", 1.0), pick("es8OutOffset", 0.0)
+    """(scale, offset) of ES-8 out 1 after the case's config is merged over cfg (M7 Task 22: by name, through the
+    effective config, whatever cfg's version)."""
+    return _trim_of(hil_host.effective_config(cfg, case_config), "es8.out1")
 
 
 def _case(name, group, envelope, timeline, checks, params=None, duration_ms=None, needs=None, fatal=False,
@@ -250,8 +247,7 @@ def transfer_case(ch2, settings=None):
             checks.append(dc("%s-ch%d" % (label, ch), label, volts, mode="fixed", scale=scale,
                              offset=-volts, ch=ch, **{flag: True}))
         tl.mark(t, label)
-    config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
-              "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
+    config = identity_trims(channels)
     case = _case("transfer", "sanity", cv_env(slots), tl, checks, params={4 + ch: 25 for ch in channels},
                  config=config, fatal=True)
     counts = {str(ch): len(settings.get(ch, [])) for ch in channels}
@@ -291,8 +287,7 @@ def swing_case(ch2=False):
             tl.param(t - 400, 4 + ch, percent)
             checks.append(dc(label + "-ch%d" % ch, label, volts, ch=ch))
         tl.mark(t, label)
-    config = {"es8OutScale": {str(ch - 1): 1.0 for ch in channels},
-              "es8OutOffset": {str(ch - 1): 0.0 for ch in channels}}
+    config = identity_trims(channels)
     return _case("swing", "sanity", cv_env({ch: ("es8.out%d" % ch, "pm10", 0) for ch in channels}),
                  tl, checks, params={4 + ch: 50 for ch in channels}, config=config)
 
@@ -318,23 +313,28 @@ def survey_cases(output, check_trim=False):
     cases = [probe, transfer_case(False), final]
     for c in cases:
         c["envelope"]["cv"]["slots"][0]["port"] = "es8.out%d" % output
-        c["config"] = {} if check_trim else {"es8OutScale": {str(output - 1): 1.0}, "es8OutOffset": {str(output - 1): 0.0}}
+        c["config"] = {} if check_trim else identity_trims([output])
         c["check_trim"] = check_trim
-        # Out 7 carries ES-5 data when enabled. Release it in scratch only for this single-output survey.
+        # Out 7 carries ES-5 data when the ES-5 is on es8's pair 4. Release it in scratch only for this single-output
+        # survey: the ES-5 module removed from the case's studio (M7 Task 22, in place of es5Enabled false).
         if output == 7:
-            c["config"]["es5Enabled"] = False
+            hil_host.remove_module(c["config"], "es5")
         c["survey_output"] = output
         c["fatal"] = c["name"] != "check-trim"
     return prepare_transfers(cases, False)
 
 
 def out_trim_n(cfg, ch):
-    """(scale, offset) of ES-8 out `ch` in cfg."""
-    i = ch - 1
-    s = cfg.get("es8OutScale")
-    o = cfg.get("es8OutOffset")
-    return (float(s[i]) if isinstance(s, list) and len(s) > i else 1.0,
-            float(o[i]) if isinstance(o, list) and len(o) > i else 0.0)
+    """(scale, offset) of ES-8 out `ch` in cfg (M7 Task 22: by name, es8.out<ch>, a v2 cfg read as the engine migrates it)."""
+    return _trim_of(hil_host.v3_config(cfg), "es8.out%d" % ch)
+
+
+def identity_trims(channels):
+    """The case config that bypasses the owner's trims of ES-8 outs `channels` (output_trim by name, identity)."""
+    config = {}
+    for ch in channels:
+        hil_host.output_trim(config, "es8.out%d" % ch, 1.0, 0.0)
+    return config
 
 
 # ---- Task 8: pitch (Voice, Mono, Voices 1, pitch1 es8.out1, gate1 es5.gate1, Linear) ----
@@ -543,8 +543,9 @@ def gate_cases(cfg):
 
 # ---- Task 10: CV, slew, trim and table ----
 
-TRIM_REF = {"es8OutScale": {"0": 1.0}, "es8OutOffset": {"0": 0.0}}
-TRIM = {"es8OutScale": {"0": 1.05}, "es8OutOffset": {"0": -0.01}}
+TRIM_REF = hil_host.output_trim({}, "es8.out1", 1.0, 0.0)
+TRIM = hil_host.output_trim({}, "es8.out1", 1.05, -0.01)
+TRIM_SCALE = TRIM["outputTrims"]["es8.out1"]["scale"]
 TABLE_FILE = "SilentWay_calibration/cwjeman_VCO2RM.txt"
 TABLE_SCALES = (0.02, 0.05, 0.1, 0.2)
 TIE_V = 1e-6   # scores within a microvolt are a tie: the lower note wins
@@ -555,7 +556,7 @@ def table_volts(present):
     return [hm.raw_volts(f) for f in hm.filled(present)]
 
 
-def table_pairs(volts, trim_scale=TRIM["es8OutScale"]["0"]):
+def table_pairs(volts, trim_scale=TRIM_SCALE):
     """Every (score, a, b, s) whose endpoints meet the margin rule at s, offset -midpoint (|midpoint| <= 1.9 V).
 
     score = dist - bar: dist is the pair's smaller distance from Linear (b-a)/12 V and from Linear with the seeded trim
@@ -577,7 +578,7 @@ def table_pairs(volts, trim_scale=TRIM["es8OutScale"]["0"]):
     return out
 
 
-def table_pick(path_or_volts, trim_scale=TRIM["es8OutScale"]["0"]):
+def table_pick(path_or_volts, trim_scale=TRIM_SCALE):
     """The best pair: largest dist - bar, ties (within a microvolt) by the lowest note. Raises "table too close to
     linear" when no pair clears its bar."""
     if isinstance(path_or_volts, str):
@@ -815,7 +816,7 @@ ES5_TIMING_POLICY = "capture-relative; mark-relative latency informational"
 def _es5_metadata(case, jack):
     case["es5_jack"] = jack
     case["timing_policy"] = ES5_TIMING_POLICY
-    case["config"] = {}  # Preserve es5Enabled and every ES-8 output trim, including the ES-5 data output 7.
+    case["config"] = {}  # Preserve the ES-5 module and every output trim, including the ES-5 data output 7.
     for k in case["checks"]:
         if k["kind"] == "capture":
             k.update(points=hm.ES5_POINTS, es5_timing=True)
@@ -1039,8 +1040,10 @@ def mixer_env(outputs, routes):
 
 
 def has_input_trim(cfg, n=1):
-    """config.json holds a trim of ES-8 in n (any device: the rig runs on the studio's one interface)."""
-    return any(isinstance(t, dict) and t.get("input") == n for t in (cfg.get("inputTrims") or []))
+    """config.json holds a trim of ES-8 in n (any device: the rig runs on the studio's one interface); M7: by its input
+    port (es8.in<n>) or v0.1's input number."""
+    return any(isinstance(t, dict) and (t.get("input") == n or t.get("inputPort") == "es8.in%d" % n)
+               for t in (cfg.get("inputTrims") or []))
 
 
 def out_jack_volts(fraction, scale=1.0, offset=0.0):

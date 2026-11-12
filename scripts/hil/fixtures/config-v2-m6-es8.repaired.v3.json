@@ -1,0 +1,47 @@
+{
+  "devices": [
+    {
+      "id": "dev1",
+      "name": "ES-8",
+      "uid": ""
+    }
+  ],
+  "liveDevice": {
+    "channel": 1,
+    "name": "ES-8",
+    "uid": ""
+  },
+  "modules": [
+    {
+      "device": "dev1",
+      "id": "es8",
+      "ins": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "label": "ES-8",
+      "link": "usb",
+      "outs": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "type": "es8"
+    },
+    {
+      "host": "es8",
+      "id": "es5",
+      "label": "ES-5",
+      "pair": 4,
+      "type": "es5"
+    }
+  ],
+  "nextDeviceId": 2
+}

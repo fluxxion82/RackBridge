@@ -1,5 +1,6 @@
 """rb_hil driver and the scratch config (docs/plans/2026-10-28-hil-rig.md, Task 5 Step 3). Python 3.9, stdlib only."""
 
+import copy
 import json
 import os
 import queue
@@ -42,42 +43,195 @@ def table_file_name(name):
     return n + ".txt"
 
 
+# ---- M7 Task 22: v3 studios (design §5, §12) ----
+
+# v2's device keys: a v3 file carries none of them (design §5.3), and a case config may not override them (the
+# module-aware overrides below replace the per-index ones).
+V2_DEVICE_KEYS = ("deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset")
+STUDIO_KEYS = ("devices", "nextDeviceId", "liveDevice", "modules")
+V2_OUTS, V2_INS = list(range(11, 19)), [13, 14, 15, 16]
+SCALE_BOUNDS, OFFSET_BOUNDS = (0.9, 1.1), (-0.05, 0.05)   # StudioConfig::kMinScale/kMaxScale, kMaxOffset
+
+
+def _int_in(v, lo, hi):
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+def _version(cfg):
+    """The file's version as the engine reads it (readVersion): an integer 0..1000, else 1."""
+    v = cfg.get("version")
+    return v if _int_in(v, 0, 1000) else 1
+
+
+def _channels(cfg, key, default, lo):
+    """es8OutDeviceChannels / es8InDeviceChannels as the engine reads them: an array of exactly len(default), each
+    entry an integer lo..64 or else its default."""
+    arr = cfg.get(key)
+    out = list(default)
+    if isinstance(arr, list) and len(arr) == len(default):
+        for i, v in enumerate(arr):
+            if _int_in(v, lo, 64):
+                out[i] = v
+    return out
+
+
+def _trims(cfg, key, ident, bounds):
+    arr = cfg.get(key)
+    out = [ident] * 8
+    if isinstance(arr, list):
+        for i, v in enumerate(arr[:8]):
+            if _number(v):
+                out[i] = min(max(float(v), bounds[0]), bounds[1])
+    return out
+
+
+def migrate_v2(cfg):
+    """A v1/v2 config (or a version 3 one without "modules") as the v3 config the engine migrates it to: the Python twin
+    of engine/src/studio.cpp migratedStudio() and migratedOutputTrims() (design §5.2), which test_hil_migration.py checks
+    against bridge_cli --print-studio on the frozen v2 fixtures. Device dev1 = deviceName (uid ""), Live's device the
+    same; module es8 (link usb when the name holds "es-8", case-insensitive: F7; else adat) on the v2 channels; module
+    es5 on es8's pair 4 when es5Enabled; es8.out<n> trims for every output whose trim is not the identity; each input
+    trim gains its inputPort ("es8.in<n>"). Every other key is kept; v2's device keys are dropped."""
+    name = cfg.get("deviceName")
+    name = name if isinstance(name, str) and name else "Clarett"
+    es5 = cfg.get("es5Enabled")
+    es5 = es5 if isinstance(es5, bool) else True
+    out = {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS and k not in STUDIO_KEYS and k != "outputTrims"}
+    out["version"] = max(_version(cfg), 3)
+    out["devices"] = [{"id": "dev1", "uid": "", "name": name}]
+    out["nextDeviceId"] = 2
+    out["liveDevice"] = {"uid": "", "name": name, "channel": 1}
+    out["modules"] = [{"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1",
+                       "link": "usb" if "es-8" in name.lower() else "adat",
+                       "outs": _channels(cfg, "es8OutDeviceChannels", V2_OUTS, 1),
+                       "ins": _channels(cfg, "es8InDeviceChannels", V2_INS, 0)}]
+    if es5:
+        out["modules"].append({"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4})
+    scale, offset = _trims(cfg, "es8OutScale", 1.0, SCALE_BOUNDS), _trims(cfg, "es8OutOffset", 0.0, OFFSET_BOUNDS)
+    out["outputTrims"] = {"es8.out%d" % (i + 1): {"scale": scale[i], "offset": offset[i]}
+                          for i in range(8) if scale[i] != 1.0 or offset[i] != 0.0}
+    trims = []
+    for t in cfg.get("inputTrims") or []:
+        if isinstance(t, dict):
+            t = dict(t)
+            if not t.get("inputPort") and _int_in(t.get("input"), 1, 4):
+                t["inputPort"] = "es8.in%d" % t["input"]
+        trims.append(t)
+    out["inputTrims"] = trims
+    for key, val in (("trimMs", 0.0), ("inputsAllowed", True), ("deviceTrimMs", {})):
+        out.setdefault(key, val)
+    return out
+
+
+def v3_config(cfg):
+    """`cfg` as the v3 config the engine reads it as: an explicit studio (version 3 or later with "modules") as it is,
+    less any v2 device key; anything else migrated (migrate_v2). "modules" under a version below 3 is refused by the
+    engine (the studio is never migrated over it): ValueError here."""
+    cfg = cfg or {}
+    if "modules" not in cfg:
+        return migrate_v2(cfg)
+    if _version(cfg) < 3:
+        raise ValueError("config: \"modules\" needs \"version\" 3 or later (the engine refuses this studio)")
+    return {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS}
+
+
+def output_trim(cfg, port, scale, offset):
+    """Module-aware override (in place of es8OutScale[i] / es8OutOffset[i]): the trim of output `port` ("es8.out1") in a
+    case config, merged by name over the studio's trims. Returns cfg."""
+    cfg.setdefault("outputTrims", {})[port] = {"scale": float(scale), "offset": float(offset)}
+    return cfg
+
+
+def remove_module(cfg, module_id):
+    """Module-aware override (in place of es5Enabled: False): the case's studio without module `module_id`, the modules
+    it hosts and its output trims. Returns cfg (a case config)."""
+    ids = cfg.setdefault("removeModules", [])
+    if module_id not in ids:
+        ids.append(module_id)
+    return cfg
+
+
+def add_generic(cfg, device, outs, volts, ins=(), in_volts=None, in_dc=False, label=None, device_name=None):
+    """Decision 56: a generic interface module on studio device `device` (outputs `outs` at `volts` V full scale; inputs
+    `ins` at `in_volts`, DC-coupled when `in_dc`), added to the studio of a case config (its "studio") or of a config
+    (its "modules"). The device is added ({uid: "", name: device_name}) when the studio has none of that id. Its id
+    and label follow the engine's freeModuleId (generic, generic-2, ... generic-9; "Interface", "Interface 2", ...).
+    Returns cfg. The engine validates it (volts 1-20 V for the jacks it has; no default)."""
+    studio = cfg.get("studio") if isinstance(cfg.get("studio"), dict) else cfg
+    if not isinstance(studio.get("modules"), list):
+        raise ValueError("add_generic: no studio to add a module to (give the case config a \"studio\")")
+    devices = studio.setdefault("devices", [])
+    if not any(d.get("id") == device for d in devices):
+        if device_name is None:
+            raise ValueError("add_generic: the studio has no device %s (name it with device_name)" % device)
+        devices.append({"id": device, "uid": "", "name": device_name})
+    used = {m.get("id") for m in studio["modules"]}
+    n = 1 if "generic" not in used else next(k for k in range(2, 11) if "generic-%d" % k not in used)
+    if n > 9:
+        raise ValueError("add_generic: generic-9 is the last generic interface id")
+    studio["modules"].append({"id": "generic" if n == 1 else "generic-%d" % n, "type": "generic",
+                              "label": label or ("Interface" if n == 1 else "Interface %d" % n), "device": device,
+                              "outs": list(outs), "ins": list(ins), "outVolts": volts, "inVolts": in_volts, "inDc": bool(in_dc)})
+    return cfg
+
+
+def _without_modules(cfg, removed):
+    """cfg's modules less `removed` and, transitively, the modules hosted on a removed one; the removed modules' output
+    trims go with them."""
+    gone = set(removed)
+    while True:
+        more = {m.get("id") for m in cfg.get("modules") or [] if m.get("host") in gone} - gone
+        if not more:
+            break
+        gone |= more
+    cfg["modules"] = [m for m in cfg.get("modules") or [] if m.get("id") not in gone]
+    if isinstance(cfg.get("outputTrims"), dict):
+        cfg["outputTrims"] = {n: t for n, t in cfg["outputTrims"].items() if n.split(".")[0] not in gone}
+
+
 def effective_config(owner, case_config):
-    """The owner's config with the case's merged over it and trimMs forced to 0."""
-    cfg = dict(owner)
-    for key, val in (case_config or {}).items():
-        if key in ("es8OutScale", "es8OutOffset"):
-            continue
-        cfg[key] = val
-    if any(k in (case_config or {}) for k in ("es8OutScale", "es8OutOffset")):
-        cfg["version"] = 2
-        for key, ident in (("es8OutScale", 1.0), ("es8OutOffset", 0.0)):
-            base = owner.get(key)
-            arr = [float(base[i]) if isinstance(base, list) and len(base) > i else ident for i in range(8)]
-            over = case_config.get(key)
-            if isinstance(over, dict):
-                for i, v in over.items():
-                    arr[int(i)] = float(v)
-            elif isinstance(over, list):
-                for i, v in enumerate(over[:8]):
-                    arr[i] = float(v)
-            cfg[key] = arr
+    """M7 Task 22: the v3 config a case runs on: `owner` as v3 (v3_config: the rig's studio, migrated when the file is
+    v2), the case's studio in place of the rig's when it gives one ("studio": devices, liveDevice, modules,
+    nextDeviceId; the per-device trims and buffer sizes of devices it does not have are dropped), its module-aware
+    overrides ("removeModules", remove_module; "outputTrims" by name, output_trim), and every other key of the case
+    merged over it (a dict one level deep: liveDevice.channel, deviceTrimMs.dev1). Version 3, trimMs forced to 0.
+    A case config with v2's per-index keys (es5Enabled, es8OutScale, ...) is refused (ValueError)."""
+    cc = dict(case_config or {})
+    legacy = sorted(k for k in cc if k in V2_DEVICE_KEYS)
+    if legacy:
+        raise ValueError("case config: %s are v2's per-index keys: use remove_module / output_trim" % ", ".join(legacy))
+    cfg = v3_config(owner)
+    studio = cc.pop("studio", None)
+    if studio is not None:
+        for key in STUDIO_KEYS:
+            cfg.pop(key, None)
+            if key in studio:
+                cfg[key] = copy.deepcopy(studio[key])
+        ids = {d.get("id") for d in cfg.get("devices") or []}
+        for key in ("deviceTrimMs", "deviceBufferFrames"):
+            if isinstance(cfg.get(key), dict):
+                cfg[key] = {k: v for k, v in cfg[key].items() if k in ids}
+    _without_modules(cfg, cc.pop("removeModules", []))
+    for key, val in cc.items():
+        if isinstance(val, dict) and isinstance(cfg.get(key), dict):
+            cfg[key] = dict(cfg[key], **copy.deepcopy(val))
+        else:
+            cfg[key] = copy.deepcopy(val)
+    cfg["version"] = max(_version(cfg), 3)
     # A non-zero trim moves every deadline (bridge/src/io_core.cpp:325): the host's stamps would not match.
     cfg["trimMs"] = 0.0
     return cfg
 
 
 def file_config(path, case_config):
-    """M7 Task 15a: a config file (topology A) with the case's keys merged over it and trimMs forced to 0."""
+    """M7 Task 15a: a config file (topology A: the case's studio) with the case's keys merged over it and trimMs forced
+    to 0; Task 22: through effective_config like every other case."""
     with open(path) as f:
-        cfg = json.load(f)
-    for key, val in (case_config or {}).items():
-        if isinstance(val, dict) and isinstance(cfg.get(key), dict):
-            cfg[key] = dict(cfg[key], **val)
-        else:
-            cfg[key] = val
-    cfg["trimMs"] = 0.0
-    return cfg
+        return effective_config(json.load(f), case_config)
 
 
 def seed_config(case, case_dir, owner=None, repo=None, synthetic=None):
@@ -86,6 +240,7 @@ def seed_config(case, case_dir, owner=None, repo=None, synthetic=None):
     `synthetic`: {name: text} tables written directly (the table case's fallback).
     M7 Task 15a: a case with "config_file" (a JSON file, relative to the repo) uses that file instead of the owner's
     config, the case's "config" merged over it (a dict value one level deep, e.g. deviceTrimMs), trimMs forced to 0.
+    M7 Task 22: either way the file is v3, written by effective_config (file_config goes through it too).
     """
     cdir = os.path.join(case_dir, "config")
     if _under(cdir, OWNER_DIR):

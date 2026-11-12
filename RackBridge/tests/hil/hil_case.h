@@ -11,6 +11,7 @@
 #include <vector>
 #include "nlohmann/json.hpp"
 #include "rackbridge/studio.h"
+#include "rackbridge/studio_table.h"
 
 namespace rackbridge::hil {
 
@@ -66,12 +67,18 @@ constexpr int kMidiCCParamStart = 65538;   // iPlug2 kMIDICCParamStartIdx (IPlug
 
 struct Claim { std::string signal, port; };
 // From the instance JSON, through instanceStateFromJson + plugin::wantedPorts(state, 0): ports and refusals
-// (refused: signal and reason).
+// (refused: signal and reason). M7 Task 22: resolved against the case's studio (`ports`: the resolver of the scratch
+// config.json's studio for its instances' device, as the bridge builds it); without `ports`, the migrated default
+// studio's (v01Ports: v0.1's names and ordinals).
+std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortResolver& ports, std::vector<Claim>& refused,
+                                  std::string& err);
 std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err);
 // One snapshots.log line: "<stamp> <json>" -> the JSON when its instance.label == label, else nullopt.
 std::optional<nlohmann::json> snapshotLine(const std::string& line, const std::string& label);
 // M4: the instance JSON's active role has a route that is on and reads an ES-8 input (route_commands.h inputsRead):
 // the bridge restarts once with the duplex IOProc, after the microphone permission, before the case can be ready.
+// M7 Task 22: through the case's studio's resolver (without one, the migrated default studio's).
+bool readsInputs(const std::string& payload, const StudioPortResolver& ports);
 bool readsInputs(const std::string& payload);
 struct Readiness { bool ready; std::string why; };
 // hardware: running, no error, generation > 0, renderOrder known, no portErrors, every claim held by this instance

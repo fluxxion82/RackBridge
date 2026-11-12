@@ -1,0 +1,98 @@
+{
+  "deviceTrimMs": {},
+  "devices": [
+    {
+      "id": "dev1",
+      "name": "Clarett",
+      "uid": ""
+    }
+  ],
+  "inputTrims": [
+    {
+      "checkMv": [
+        0.4,
+        -0.3
+      ],
+      "date": "2026-10-30T09:05:00",
+      "deviceUid": "Clarett:uid",
+      "gain": 10.42,
+      "input": 1,
+      "inputPort": "es8.in1",
+      "offset": -0.012,
+      "reference": "es8.out2",
+      "referenceOffset": 0.002,
+      "referenceScale": 0.98
+    },
+    {
+      "checkMv": [
+        -0.2,
+        0.1
+      ],
+      "date": "2026-10-30T09:20:00",
+      "deviceUid": "Clarett:uid",
+      "gain": 9.87,
+      "input": 3,
+      "inputPort": "es8.in3",
+      "offset": 0.004,
+      "reference": "es8.out2",
+      "referenceOffset": 0.002,
+      "referenceScale": 0.98
+    }
+  ],
+  "inputsAllowed": true,
+  "liveDevice": {
+    "channel": 1,
+    "name": "Clarett",
+    "uid": ""
+  },
+  "modules": [
+    {
+      "device": "dev1",
+      "id": "es8",
+      "ins": [
+        13,
+        14,
+        15,
+        16
+      ],
+      "label": "ES-8",
+      "link": "adat",
+      "outs": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "type": "es8"
+    },
+    {
+      "host": "es8",
+      "id": "es5",
+      "label": "ES-5",
+      "pair": 4,
+      "type": "es5"
+    }
+  ],
+  "nextDeviceId": 2,
+  "origin": "migrated",
+  "outputTrims": {
+    "es8.out1": {
+      "offset": -0.001,
+      "scale": 1.02
+    },
+    "es8.out2": {
+      "offset": 0.002,
+      "scale": 0.98
+    },
+    "es8.out5": {
+      "offset": 0.003,
+      "scale": 1.047
+    }
+  },
+  "trimMs": -1.5,
+  "version": 3
+}

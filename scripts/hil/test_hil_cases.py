@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import tempfile
@@ -63,26 +64,108 @@ class Registry(unittest.TestCase):
         self.assertEqual(hil_cases.select(cases, "nothing"), [])
 
 
+V2_DEVICE_KEYS = ("deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset")
+STUDIO_KEYS = ("devices", "nextDeviceId", "liveDevice", "modules")
+
+
+def topology_a():
+    with open(os.path.join(hil_cases.REPO, hil_cases.TOPOLOGY_A)) as f:
+        return json.load(f)
+
+
 class SeedConfig(unittest.TestCase):
+    """M7 Task 22: the effective config is v3: the case's studio (default: the rig's migrated studio), output trims by
+    name, module-aware overrides."""
+
     def test_seed(self):
         with tempfile.TemporaryDirectory() as d:
             src = os.path.join(d, "t.txt")
             with open(src, "w") as f:
                 f.write("Silent Way Calibration Data\nversion: 1\n1 0.1\n")
-            case = {"config": {"es8OutScale": {"0": 1.05}, "es8OutOffset": {"0": -0.01}}, "tables": {"HIL-x": src}}
+            case = {"config": hil_host.output_trim({}, "es8.out1", 1.05, -0.01), "tables": {"HIL-x": src}}
+            self.assertEqual(case["config"], {"outputTrims": {"es8.out1": {"scale": 1.05, "offset": -0.01}}})
             cfg = hil_host.seed_config(case, os.path.join(d, "case"), owner=dict(OWNER_LIKE, trimMs=-3.0))
-            self.assertEqual(cfg["version"], 2)
+            self.assertEqual(cfg["version"], 3)
             self.assertEqual(cfg["trimMs"], 0.0)
-            self.assertEqual(cfg["es8OutScale"], [1.05] + [1.0] * 7)
-            self.assertEqual(cfg["es8OutOffset"], [-0.01] + [0.0] * 7)
+            self.assertEqual(cfg["outputTrims"], {"es8.out1": {"scale": 1.05, "offset": -0.01}})
+            for key in V2_DEVICE_KEYS:
+                self.assertNotIn(key, cfg)
             with open(os.path.join(d, "case", "config", "config.json")) as f:
                 self.assertEqual(json.load(f), cfg)
             self.assertTrue(os.path.exists(os.path.join(d, "case", "config", "calibrations", "hil-x.txt")))
 
-    def test_identity_untouched(self):
+    def test_no_overrides_give_the_rigs_migrated_studio(self):
         cfg = hil_host.effective_config(OWNER_LIKE, {})
+        self.assertEqual(cfg["version"], 3)
+        self.assertEqual(cfg["devices"], [{"id": "dev1", "uid": "", "name": "Clarett 8Pre"}])
+        self.assertEqual(cfg["liveDevice"], {"uid": "", "name": "Clarett 8Pre", "channel": 1})
+        self.assertEqual(cfg["modules"], [
+            {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "adat",
+             "outs": list(range(11, 19)), "ins": [13, 14, 15, 16]},
+            {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4}])
+        self.assertEqual(cfg["outputTrims"], {})
         self.assertNotIn("es8OutScale", cfg)
-        self.assertEqual(cfg["version"], 1)
+        # The owner's v2 trims by name.
+        trimmed = hil_host.effective_config(dict(OWNER_LIKE, es8OutScale=[1.02] + [1] * 7, es8OutOffset=[0] * 7 + [0.01]), {})
+        self.assertEqual(trimmed["outputTrims"], {"es8.out1": {"scale": 1.02, "offset": 0.0},
+                                                  "es8.out8": {"scale": 1.0, "offset": 0.01}})
+
+    def test_an_explicit_owner_studio_is_kept(self):
+        owner = dict(topology_a(), trimMs=1.5, outputTrims={"es3.out2": {"scale": 0.99, "offset": 0.0}},
+                     deviceBufferFrames={"dev1": 128})
+        cfg = hil_host.effective_config(owner, {})
+        self.assertEqual(cfg, dict(owner, trimMs=0.0))
+        # A case override by name lands beside the owner's trims.
+        cfg = hil_host.effective_config(owner, hil_host.output_trim({}, "es8.out1", 1.0, 0.0))
+        self.assertEqual(cfg["outputTrims"], {"es3.out2": {"scale": 0.99, "offset": 0.0},
+                                              "es8.out1": {"scale": 1.0, "offset": 0.0}})
+
+    def test_remove_module_in_place_of_es5_enabled(self):
+        case_config = hil_host.remove_module({}, "es5")
+        self.assertEqual(case_config, {"removeModules": ["es5"]})
+        cfg = hil_host.effective_config(OWNER_LIKE, case_config)
+        self.assertEqual([m["id"] for m in cfg["modules"]], ["es8"])
+        self.assertNotIn("removeModules", cfg)
+        # A module's hosted modules go with it, and so do its output trims.
+        cfg = hil_host.effective_config(dict(topology_a(), outputTrims={"es3.out1": {"scale": 1.01, "offset": 0.0},
+                                                                         "es8.out1": {"scale": 1.02, "offset": 0.0}}),
+                                        hil_host.remove_module({}, "es8"))
+        self.assertEqual([m["id"] for m in cfg["modules"]], ["es3"])
+        self.assertEqual(cfg["outputTrims"], {"es3.out1": {"scale": 1.01, "offset": 0.0}})
+
+    def test_per_index_v2_keys_are_refused_in_a_case(self):
+        for key, val in (("es5Enabled", False), ("es8OutScale", {"0": 1.0}), ("es8OutOffset", {"0": 0.0})):
+            with self.assertRaises(ValueError):
+                hil_host.effective_config(OWNER_LIKE, {key: val})
+
+    def test_a_case_studio_replaces_the_rigs(self):
+        topo = topology_a()
+        owner = dict(OWNER_LIKE, es8OutScale=[1.02] + [1] * 7, deviceTrimMs={"dev1": 0.3, "dev7": 1.0},
+                     deviceBufferFrames={"dev7": 64})
+        cfg = hil_host.effective_config(owner, {"studio": {k: topo[k] for k in ("devices", "liveDevice", "modules")}})
+        for key in ("devices", "liveDevice", "modules"):
+            self.assertEqual(cfg[key], topo[key])
+        self.assertNotIn("nextDeviceId", cfg)
+        self.assertEqual(cfg["deviceTrimMs"], {"dev1": 0.3})   # the case studio's devices only
+        self.assertEqual(cfg["deviceBufferFrames"], {})
+        self.assertEqual(cfg["outputTrims"], {"es8.out1": {"scale": 1.02, "offset": 0.0}})
+        self.assertNotIn("studio", cfg)
+
+    def test_a_case_studio_with_a_generic_module(self):
+        topo = topology_a()
+        case_config = {"studio": {k: copy.deepcopy(topo[k]) for k in ("devices", "liveDevice", "modules")}}
+        with self.assertRaises(ValueError):
+            hil_host.add_generic(case_config, "dev2", outs=[3, 4], volts=8.5)   # no dev2 and no name for it
+        hil_host.add_generic(case_config, "dev2", outs=[3, 4], volts=8.5, device_name="UltraLite-mk5")
+        cfg = hil_host.effective_config(OWNER_LIKE, case_config)
+        self.assertEqual(cfg["devices"][-1], {"id": "dev2", "uid": "", "name": "UltraLite-mk5"})
+        self.assertEqual(cfg["modules"][-1], {"id": "generic", "type": "generic", "label": "Interface", "device": "dev2",
+                                              "outs": [3, 4], "ins": [], "outVolts": 8.5, "inVolts": None, "inDc": False})
+        hil_host.add_generic(case_config, "dev2", outs=[5], volts=5, ins=[1], in_volts=10, in_dc=True)
+        g2 = hil_host.effective_config(OWNER_LIKE, case_config)["modules"][-1]
+        self.assertEqual((g2["id"], g2["label"], g2["ins"], g2["inVolts"], g2["inDc"]), ("generic-2", "Interface 2", [1], 10, True))
+        with self.assertRaises(ValueError):
+            hil_host.add_generic({}, "dev1", outs=[1], volts=10)   # no studio to add it to
 
     def test_refuses_owner_dir(self):
         with self.assertRaises(RuntimeError):
@@ -273,6 +356,15 @@ class Loopback(unittest.TestCase):
         self.assertEqual(sorted(self.cases(OWNER_LIKE)), ["loop-delay"])
         self.assertEqual(sorted(self.cases(TRIMMED)), ["loop-delay", "loop-pitch", "loop-trim-check"])
         self.assertFalse(hil_cases.has_input_trim(dict(OWNER_LIKE, inputTrims=[{"input": 2}])))
+        # M7 Task 22: a v3 owner's trim by port name.
+        self.assertTrue(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es8.in1", "deviceUid": "u"}]}))
+        self.assertFalse(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es9.in1", "deviceUid": "u"}]}))
+
+    def test_a_v3_owner_gives_the_same_cases_as_its_v2(self):
+        v3 = hil_host.v3_config(TRIMMED)
+        self.assertEqual(v3["outputTrims"]["es8.out2"], {"scale": 0.98, "offset": 0.002})
+        for ch2 in (False, True):
+            self.assertEqual(hil_cases.all_cases(ch2, v3), hil_cases.all_cases(ch2, TRIMMED))
 
     def test_valid_and_out2_allowed_only_with_the_loopback_need(self):
         for ch2 in (False, True):

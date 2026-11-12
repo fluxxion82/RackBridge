@@ -795,9 +795,12 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   h.hardware = hw;
   DeviceProc dp(h);
   std::string liveName;
+  // M7 Task 22: the case's studio (the scratch config.json run.py seeded, which the plug-in's bridge loads too): the
+  // expected claims and the inputs decision resolve against it, for its instances' device, as the bridge's resolver does.
+  const auto cfg = rackbridge::bridge::ConfigStore(rackbridge::bridge::ConfigStore::defaultDir()).load();
+  const rackbridge::StudioPortResolver casePorts(cfg.studio, rackbridge::defaultInstanceDevice(cfg.studio));
   if (hw) {
     // M7 Task 15a: the host is Live: it plays on the studio's Live device at that device's own rate and buffer.
-    const auto cfg = rackbridge::bridge::ConfigStore(rackbridge::bridge::ConfigStore::defaultDir()).load();
     std::vector<AudioDeviceID> ids;
     std::vector<rackbridge::NamedDevice> named;
     if (!outputDevicesNamed(ids, named)) return fail(kSetupFailed, "cannot list the output devices");
@@ -910,12 +913,12 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   std::vector<Claim> want, refusedClaims;
   {
     std::string cerr;
-    want = expectedClaims(*payload, refusedClaims, cerr);
+    want = expectedClaims(*payload, casePorts, refusedClaims, cerr);
   }
   // M4: a case whose routes read an ES-8 input is ready only once the inputs are on: after the microphone answer and
   // the duplex restart's new generation (the settle rule then needs two passing snapshots of that generation). While
   // the prompt is up the timeouts pause: the run waits for the answer, however long it takes.
-  bool wantInputs = readsInputs(*payload);
+  bool wantInputs = readsInputs(*payload, casePorts);
   uint64_t pausedNs = 0;          // time spent with the microphone prompt up, left out of every timeout
   bool askingNow = false;
   uint64_t lastLoopNs = 0;
@@ -1084,8 +1087,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
             // The new claims replace the old; the timeline stays stopped until two snapshots written after this
             // setState returned (both on main, so the log offset now is the boundary) are settled.
             std::string cerr;
-            want = expectedClaims(*pl, refusedClaims, cerr);
-            wantInputs = readsInputs(*pl);
+            want = expectedClaims(*pl, casePorts, refusedClaims, cerr);
+            wantInputs = readsInputs(*pl, casePorts);
             settlingIdx = e->index;
             settleBoundary = log.size();
             settleStartNs = monoNs();

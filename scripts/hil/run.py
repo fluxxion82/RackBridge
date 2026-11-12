@@ -386,6 +386,8 @@ def describe(check, ctx):
 
 
 def config_diff(owner, cfg):
+    """What the case changes in the owner's config, both as v3 (M7 Task 22: a v2 owner as the engine migrates it)."""
+    owner = hil_host.v3_config(owner)
     out = []
     for key in sorted(set(owner) | set(cfg)):
         if owner.get(key) != cfg.get(key):
@@ -1845,8 +1847,10 @@ def main(argv=None):
         print("run.py: --survey-table must be outside the repo", file=sys.stderr)
         return EXIT_USAGE
     owner = hil_host.read_owner_config()
-    if es5_jack(args) and not owner.get("es5Enabled", True):  # Absent uses the engine's enabled default.
-        print("run.py: ES-5 modes require es5Enabled in the owner config; it is false. Enable ES-5 before running.", file=sys.stderr)
+    # M7 Task 22: the ES-5 modes drive es5.gate<n>: the owner's studio (a v2 file as migrated) needs the es5 module.
+    if es5_jack(args) and not any(m.get("id") == "es5" for m in hil_host.v3_config(owner).get("modules") or []):
+        print("run.py: ES-5 modes need the ES-5 in the owner's studio; it has no es5 module (v2: es5Enabled false). "
+              "Add the ES-5 on the Hardware page before running.", file=sys.stderr)
         return EXIT_USAGE
     if args.es5_map:
         cases = hil_cases.es5_map_cases(args.es5_map, es5_jack2(args))

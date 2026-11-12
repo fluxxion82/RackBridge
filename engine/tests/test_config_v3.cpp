@@ -2,6 +2,9 @@
 #include "rackbridge/v01_shape.h"
 #include "nlohmann/json.hpp"
 #include "rackbridge/config.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 using namespace rackbridge;
 using json = nlohmann::json;
 
@@ -737,4 +740,49 @@ TEST_CASE("Task 18 Step 2b (v9.12): the v2 file M6's Device page left: an ES-8 o
   // The batch B case (outs 1-8, ins left at 13-16) is unchanged: it starts.
   const StudioConfig batchB = parse(R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":true})");
   CHECK(studioError(batchB.studio, {plain}) == "");
+}
+
+// M7 Task 22: the HIL rig's frozen fixtures of the file M6's Device page left (scripts/hil/fixtures): read as written,
+// refused on the plain ES-8's facts with the text in config-v2-m6-es8.refusal.txt (the same string as Step 2b's case,
+// inlined here), the repair draft's studio starting there; the aggregate named like an ES-8 starts on its own counts.
+TEST_CASE("Task 22: the HIL fixtures of M6's file: its refusal, the repair's studio, the aggregate") {
+  const std::filesystem::path dir =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "scripts" / "hil" / "fixtures";
+  const auto slurp = [&](const char* name) {
+    std::ifstream f(dir / name, std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), (dir / name).string());
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  };
+  const std::string inlined = "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
+                              "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels";
+  std::string refusal = slurp("config-v2-m6-es8.refusal.txt");
+  REQUIRE(!refusal.empty());
+  CHECK(refusal.back() == '\n');
+  refusal.pop_back();
+  CHECK(refusal == inlined);
+
+  const DeviceFacts plain{"dev1", "ES8-UID", 16, 12, 0.0};
+  const StudioConfig m6 = parse(slurp("config-v2-m6-es8.json"));
+  CHECK(m6.origin == StudioOrigin::Migrated);
+  REQUIRE(m6.studio.modules.size() == 2);
+  CHECK(m6.studio.modules[0].link == Es8Link::Usb);
+  CHECK(m6.studio.modules[0].outs == std::vector<int>{11, 12, 13, 14, 15, 16, 17, 18});
+  CHECK(m6.studio.modules[0].ins == std::vector<int>{13, 14, 15, 16});
+  CHECK(studioError(m6.studio) == "");   // nothing refuses it until the device's facts are known
+  CHECK(studioError(m6.studio, {plain}) == refusal);
+
+  std::string err;
+  const std::optional<Studio> repaired = studioFromJson(slurp("config-v2-m6-es8.repaired.v3.json"), err);
+  REQUIRE_MESSAGE(repaired.has_value(), err);
+  CHECK(repaired->modules[0].outs == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8});
+  CHECK(repaired->modules[0].ins == std::vector<int>{1, 2, 3, 4});
+  CHECK(repaired->devices.size() == 1);
+  CHECK(repaired->liveDevice.name == "ES-8");
+  CHECK(studioError(*repaired, {plain}) == "");
+
+  const StudioConfig agg = parse(slurp("config-v2-aggregate-es8.json"));
+  CHECK(agg.studio.devices[0].name == "ES-8 + Clarett");
+  CHECK(agg.studio.modules[0].link == Es8Link::Usb);
+  CHECK(agg.studio.modules[0].outs == m6.studio.modules[0].outs);
+  CHECK(studioError(agg.studio, {DeviceFacts{"dev1", "AGG-UID", 36, 32, 0.0}}) == "");
 }

@@ -16,6 +16,7 @@ import hil_scope
 import run
 from test_hil_run import FakeScope, FakeHost, FakeDev, fake_sc, Clock, script_for, args, OWNER_LIKE, READY, DELTA0
 from test_hil_verified import calibrated, reading
+import test_hil_cases
 
 
 def map_checks(jack):
@@ -53,9 +54,7 @@ class Map(unittest.TestCase):
             self.assertFalse(cases[1]['fatal'])
             self.assertEqual(hc.validate(cases, False)[0], [])
             for c in cases:
-                self.assertNotIn('es5Enabled', c['config'])
-                self.assertNotIn('es8OutScale', c['config'])
-                self.assertNotIn('es8OutOffset', c['config'])
+                self.assertEqual(c['config'], {})   # M7 Task 22: neither removeModules nor output trims
                 envs = [c['envelope']] + [e['state'] for e in c['timeline'] if 'state' in e]
                 self.assertTrue(all(p.startswith('es5.gate') for env in envs for p in hc.payload_ports(env)))
             checks = map_checks(jack)
@@ -197,8 +196,11 @@ class Gates(unittest.TestCase):
             for jack in range(1, 9):
                 for case in hc.es5_map_cases(jack) + hc.es5_gate_cases(jack):
                     cfg = hil_host.seed_config(case, tmp, owner=owner)
-                    for key in ('es5Enabled', 'es8OutScale', 'es8OutOffset', 'es8OutDeviceChannels'):
-                        self.assertEqual(cfg[key], owner[key])
+                    # M7 Task 22: the owner's migrated studio as it is: the ES-5 module on out 7/8, every trim by name.
+                    self.assertEqual(cfg, dict(hil_host.v3_config(owner), trimMs=0.0))
+                    self.assertEqual([m['id'] for m in cfg['modules']], ['es8', 'es5'])
+                    self.assertEqual(cfg['modules'][0]['outs'], owner['es8OutDeviceChannels'])
+                    self.assertEqual(cfg['outputTrims']['es8.out7'], {'scale': 0.97, 'offset': 0.01})
 
     def test_retargeting_and_capture_relative_policy(self):
         wanted = ['es5-sanity', 'gate-level', 'gate-width', 'retrigger', 'legato', 'poly-gates',
@@ -233,10 +235,14 @@ class CliAndReports(unittest.TestCase):
 
     def test_enabled_precondition_and_dry_runs(self):
         for mode in ('--es5-map', '--es5-gates'):
-            with tempfile.TemporaryDirectory() as tmp, patch.object(hil_host, 'read_owner_config', return_value={'es5Enabled': False}), \
-                    contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(run.main([mode, '3', '--dry-run', '--out', tmp]), 2)
-                self.assertIn('es5Enabled', err.getvalue())
+            # M7 Task 22: the owner's studio has no ES-5 module (a v2 file with es5Enabled false, or a v3 studio without).
+            topo = test_hil_cases.topology_a()
+            no_es5 = dict(topo, modules=[m for m in topo['modules'] if m['id'] != 'es5'])
+            for owner in ({'es5Enabled': False}, no_es5):
+                with tempfile.TemporaryDirectory() as tmp, patch.object(hil_host, 'read_owner_config', return_value=owner), \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(run.main([mode, '3', '--dry-run', '--out', tmp]), 2)
+                    self.assertIn('no es5 module', err.getvalue())
             with tempfile.TemporaryDirectory() as tmp, patch.object(hil_host, 'read_owner_config', return_value=OWNER_LIKE), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(run.main([mode, '3', '--dry-run', '--out', tmp, '--rb-hil', '/missing']), 0)

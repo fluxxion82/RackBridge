@@ -1,0 +1,1 @@
+ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels

@@ -397,7 +397,7 @@ json restartAttemptOf(const json& snap) {
   const double gen = bridge.value("generation", -1.0);
   for (auto it = rs.rbegin(); it != rs.rend(); ++it)
     if (it->is_object() && it->value("toGeneration", -2.0) == gen) return *it;
-  return rs.back().is_object() ? rs.back() : json();
+  return json();   // Codex review of 43aee1c #5: none reached this generation: never an unrelated older attempt
 }
 
 std::string restartText(const json& snap) {

@@ -1133,13 +1133,13 @@ def _compact(s, origin_ns):
 
 
 def restart_attempt_text(c):
-    """Task 15c (GD-3): the restart attempt that explains a compacted snapshot's engine generation (the newest whose
-    toGeneration is that generation, else the newest; rb_hil's restartText): "attempt 4: buffer, ES-8, buffer 128 ->
-    256; started", or "no attempt recorded"."""
-    rs = c.get("restarts") or []
-    if not rs:
+    """Task 15c (GD-3): the restart attempt that explains a compacted snapshot's engine generation: the newest whose
+    toGeneration is that generation (rb_hil's restartText): "attempt 4: buffer, ES-8, buffer 128 -> 256; started", or
+    "no attempt recorded" when none reached it (Codex review of 43aee1c #5: never an unrelated older attempt; a
+    device-loss stop to generation 0 has none)."""
+    a = next((x for x in reversed(c.get("restarts") or []) if x.get("toGeneration") == c["bridge.generation"]), None)
+    if a is None:
         return "no attempt recorded"
-    a = next((x for x in reversed(rs) if x.get("toGeneration") == c["bridge.generation"]), rs[-1])
     text = "attempt %s: %s" % (a.get("attempt"), a.get("cause") or "?")
     for k in ("device", "detail"):
         if a.get(k):

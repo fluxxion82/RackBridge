@@ -632,6 +632,13 @@ TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt 
   // The attempt whose toGeneration is the snapshot's, not merely the newest (a later attempt still in its stop).
   after["bridge"]["generation"] = 2;
   CHECK(restartText(after) == "attempt 3: studio, ES-8, studio epoch 1 -> 2; started");
+  // Codex review of 43aee1c #5: a generation no attempt reached (a device-loss stop to 0) is never explained by an
+  // unrelated older attempt.
+  after["bridge"]["generation"] = 0;
+  CHECK(restartText(after) == "no attempt recorded");
+  ev = restartEvent(before, after, 9);
+  CHECK(ev["attempt"] == 0);
+  CHECK(ev["cause"] == "no attempt recorded");
   json noGen = after;
   noGen["bridge"].erase("generation");
   CHECK(restartEvent(before, noGen, 1).is_null());

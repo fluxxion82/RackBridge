@@ -914,11 +914,15 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                   cr.undecidedCuts, cr.undecidedDiscards, cr.events);
     out += tl;
     // Task 15c (GD-3): in the line where the engine's generation changes, the newest restart attempt that explains it
-    // ("<attempt>:<cause>:<device>:<detail>", or "none" when no attempt is recorded).
+    // ("<attempt>:<cause>:<device>:<detail>": the newest attempt whose toGeneration is the new generation; "none" when
+    // no attempt reached it, e.g. a device-loss stop: never an unrelated older one).
     if (mHostGenerationSeen && bst.generation != mHostGeneration) {
-      const std::string why = bst.restarts.empty() ? std::string("none")
-          : std::to_string(bst.restarts.back().attempt) + ":" + bst.restarts.back().cause + ":" + bst.restarts.back().device +
-            ":" + bst.restarts.back().detail;
+      std::string why = "none";
+      for (auto it = bst.restarts.rbegin(); it != bst.restarts.rend(); ++it)
+        if (it->toGeneration == bst.generation) {
+          why = std::to_string(it->attempt) + ":" + it->cause + ":" + it->device + ":" + it->detail;
+          break;
+        }
       out += " gen=" + std::to_string(bst.generation) + " restart=\"" + why + "\"";
     }
     mHostGeneration = bst.generation;

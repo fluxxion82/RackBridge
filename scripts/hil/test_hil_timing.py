@@ -2435,8 +2435,13 @@ class RestartCauses(unittest.TestCase):
         later = dict(ATTEMPT, attempt=5, cause="restart audio", detail="", fromGeneration=6, toGeneration=0, result="")
         c = {"bridge.generation": 6, "restarts": [ATTEMPT, later]}
         self.assertEqual(hm.restart_attempt_text(c), "attempt 4: buffer, ES-8, buffer 128 -> 256; started")
-        c["bridge.generation"] = 9
-        self.assertEqual(hm.restart_attempt_text(c), "attempt 5: restart audio, ES-8")
+        c["bridge.generation"] = 9   # Codex review of 43aee1c #5: no attempt reached it: never an unrelated older one
+        self.assertEqual(hm.restart_attempt_text(c), "no attempt recorded")
+        c["bridge.generation"] = 0   # a device-loss stop: the previous start does not explain it
+        self.assertEqual(hm.restart_attempt_text({"bridge.generation": 0, "restarts": [ATTEMPT]}), "no attempt recorded")
+        refused = dict(later, toGeneration=0, result="refused: device 'ES-8' not found")
+        self.assertEqual(hm.restart_attempt_text({"bridge.generation": 0, "restarts": [ATTEMPT, refused]}),
+                         "attempt 5: restart audio, ES-8; refused: device 'ES-8' not found")
         self.assertEqual(hm.restart_attempt_text({"bridge.generation": 3, "restarts": None}), "no attempt recorded")
 
     def test_t7_prints_the_cause_of_the_restart_it_judged(self):

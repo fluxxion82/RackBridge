@@ -778,6 +778,7 @@ void Bridge::fakeStartLocked(bool retried) {
     return;
   }
   io_.prepare(IoCore::StartParams{fakeRate_, table, 0});
+  cutRecordSeen_ = CutRecord{};   // Task 15c fixes (Codex review of 43aee1c #2): a start's record is zero, never the last run's
   sampleRate_ = fakeRate_;
   deviceUid_ = uid;
   applyInputTrimsLocked();
@@ -842,6 +843,11 @@ void Bridge::fakeStop() {
   std::lock_guard<std::mutex> g(mutex_);
   fakeMode_ = false;
   stopLocked();
+}
+
+void Bridge::fakeCutRecordReadFails(bool on) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeCutRecordTorn_ = on;
 }
 
 void Bridge::fakeRefuseInputs(bool refuse) {
@@ -1007,7 +1013,7 @@ BridgeStatus Bridge::status() const {
   s.lateAnchors = io.lateAnchors;
   // Task 15c: dropped, cuts, cutFenced and unanchored from the io core's one coherent cut record (the last good one when
   // a read meets a publication), so a cut and its discards arrive together and the identities hold per status.
-  if (CutRecord rec; io_.cutRecord(rec)) cutRecordSeen_ = rec;
+  if (CutRecord rec; !fakeCutRecordTorn_ && io_.cutRecord(rec)) cutRecordSeen_ = rec;
   s.cutRecord = cutRecordSeen_;
   s.restarts = restarts_;   // Task 15c (GD-3)
   s.dropped = s.cutRecord.dropped();
@@ -1219,6 +1225,7 @@ void Bridge::startLocked(bool retried) {
   client_.stop();
   // No IOProc runs: the io-owned objects are ours. Fresh timeline.
   io_.prepare(IoCore::StartParams{rate, table, startTrimFrames(config_.trimMs, rate)});
+  cutRecordSeen_ = CutRecord{};   // Task 15c fixes (Codex review of 43aee1c #2): a start's record is zero, never the last run's
   client_.resetCounters();   // stopped just above: no IOProc, no overload listener
   // A render thread may still push: a failure landing between this store and the next read is simply counted in the new run.
   pushFailures_.store(0, std::memory_order_relaxed);

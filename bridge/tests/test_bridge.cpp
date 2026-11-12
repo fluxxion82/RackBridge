@@ -3103,3 +3103,31 @@ TEST_CASE("restarts (Task 15c, GD-3): the status keeps the newest 8, newest last
   b.detach(id);
   b.fakeStop();
 }
+
+TEST_CASE("status (Task 15c fixes, Codex review of 43aee1c #2): a torn cut-record read after a new start never shows the old run's record") {
+  Bridge& b = noDeviceBridge();
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.fakeStart(48000.0, 512));
+  Command c;
+  c.type = CommandType::SetGate;
+  c.instanceId = id;
+  c.generation = b.generation();
+  c.value = 1.f;
+  c.timeBase = rackbridge::TimeBase::DueHost;
+  c.hostNanos = 1'000'000'000'000ull;
+  c.cutGeneration = uint16_t(b.cutsOf(id));
+  REQUIRE(b.renderRing(id).push(c));
+  REQUIRE(b.fakeCycle(512));
+  REQUIRE(b.status().cuts == 1);   // the old run: one cut, one discard
+  b.fakeStop();
+  REQUIRE(b.fakeStart(48000.0, 512));
+  b.fakeCutRecordReadFails(true);   // every read meets a publication in flight
+  const BridgeStatus s = b.status();
+  CHECK(s.cutRecord == CutRecord{});   // the new start's (zero) record, never the old run's
+  CHECK(s.cuts == 0);
+  CHECK(s.dropped == 0);
+  b.fakeCutRecordReadFails(false);
+  b.fakeStop();
+  b.detach(id);
+}

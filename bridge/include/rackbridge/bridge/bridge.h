@@ -392,6 +392,8 @@ public:
   bool fakeCycle(int frames, const std::array<float, 4>* raw = nullptr);   // raw: the device's first four inputs
   bool fakeRewind();
   void fakeStop();
+  // Task 15c fixes (Codex review of 43aee1c #2), tests only: status()'s cut-record read fails (a torn read) while on.
+  void fakeCutRecordReadFails(bool on);
   void fakeRefuseInputs(bool refuse);
   uint32_t armTrimStats(int input) { return io_.armTrimStats(input); }
   bool disarmTrimStats(uint32_t arm) { return io_.disarmTrimStats(arm); }   // IoCore::disarmTrimStats
@@ -600,7 +602,8 @@ private:
   uint32_t evicted_{0};
   std::optional<Eviction> lastEviction_;
   std::atomic<uint32_t> pushFailures_{0};
-  mutable CutRecord cutRecordSeen_;         // Task 15c: status()'s last good cut record (under mutex_)
+  mutable CutRecord cutRecordSeen_;         // Task 15c: status()'s last good cut record (under mutex_; zeroed at every prepare())
+  bool fakeCutRecordTorn_{false};           // tests: every cut-record read meets a publication (fakeCutRecordReadFails)
   std::vector<RestartAttempt> restarts_;    // Task 15c (GD-3): the newest kRestartsKept attempts (under mutex_)
   uint32_t restartSeq_{0};                  // the last attempt's number
   // M4: the trim run's input hold and its pending release (under mutex_).

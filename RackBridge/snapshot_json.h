@@ -183,6 +183,7 @@ struct SnapshotData {
       } failingBy;
       uint32_t overBound{0}, unanchoredOther{0}, cutFenced{0}, rendererDropped{0}, mismatched{0}, rewindDropped{0};
       uint32_t undecidedCuts{0}, undecidedDiscards{0};
+      uint32_t untrackedCuts{0}, untrackedDiscards{0};   // Task 15c fixes: cuts the undecided table had no room for
     } cutRecord;
     uint32_t unanchored{0};
     // M7 Task 15c (GD-3, additively in schema 7): the newest engine restart attempts with their causes, newest last

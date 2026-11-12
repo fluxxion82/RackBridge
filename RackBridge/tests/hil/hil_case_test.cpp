@@ -561,7 +561,7 @@ static const char* const kEvaluatorRequired[] = {
     "bridge.cutRecord.undecidedDiscards", "bridge.cutRecord.failingBy.invalidContinuous",
     "bridge.cutRecord.failingBy.invalidTimeout", "bridge.cutRecord.failingBy.continuousReanchor",
     "bridge.cutRecord.failingBy.pendingFull", "bridge.cutRecord.failingBy.unplaceable",
-    "bridge.cutRecord.failingBy.overBound",
+    "bridge.cutRecord.failingBy.overBound", "bridge.cutRecord.untrackedCuts", "bridge.cutRecord.untrackedDiscards",
     "timeline.held", "timeline.locks", "timeline.losses", "timeline.maxBlocksPerCycle", "timeline.liveBreaks",
     "timeline.liveGeneration", "timeline.lossesBy.noRecord", "timeline.lossesBy.newTimeline", "timeline.lossesBy.rewind",
     "timeline.lossesBy.stale", "timeline.lossesBy.dropout", "timeline.lossesBy.mismatch"};

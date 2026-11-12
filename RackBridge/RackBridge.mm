@@ -907,11 +907,11 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
     const bridge::CutRecord& cr = bst.cutRecord;
     char tl[512];
     std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
-                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u cutsElig=%u cutsFail=%u undecided=%u/%u events=%u",
+                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u cutsElig=%u cutsFail=%u undecided=%u/%u events=%u untracked=%u",
                   tr.locks, tr.losses, frameLockUnlockName(FrameLock::Unlock(tr.lastLoss)), tr.lossesBy[1], tr.lossesBy[2],
                   tr.lossesBy[3], tr.lossesBy[4], tr.lossesBy[5], tr.lossesBy[6], tr.held ? 1 : 0, tr.tapBefore, tr.tapAfter,
                   tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id), cr.eligibleCuts, cr.failingCuts,
-                  cr.undecidedCuts, cr.undecidedDiscards, cr.events);
+                  cr.undecidedCuts, cr.undecidedDiscards, cr.events, cr.untrackedCuts);
     out += tl;
     // Task 15c (GD-3): in the line where the engine's generation changes, the newest restart attempt that explains it
     // ("<attempt>:<cause>:<device>:<detail>": the newest attempt whose toGeneration is the new generation; "none" when
@@ -1569,6 +1569,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     o.rewindDropped = r.rewindDropped;
     o.undecidedCuts = r.undecidedCuts;
     o.undecidedDiscards = r.undecidedDiscards;
+    o.untrackedCuts = r.untrackedCuts;
+    o.untrackedDiscards = r.untrackedDiscards;
     bd.unanchored = st.unanchored;
   }
   for (const bridge::RestartAttempt& r : st.restarts)   // Task 15c (GD-3)

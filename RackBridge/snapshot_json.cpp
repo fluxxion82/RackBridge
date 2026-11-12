@@ -376,7 +376,9 @@ std::string snapshotJson(const SnapshotData& s)
                        {"mismatched", r.mismatched},
                        {"rewindDropped", r.rewindDropped},
                        {"undecidedCuts", r.undecidedCuts},
-                       {"undecidedDiscards", r.undecidedDiscards}};
+                       {"undecidedDiscards", r.undecidedDiscards},
+                       {"untrackedCuts", r.untrackedCuts},
+                       {"untrackedDiscards", r.untrackedDiscards}};
     bj["unanchored"] = b.unanchored;
   }
   {   // Task 15c (GD-3)

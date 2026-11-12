@@ -901,9 +901,12 @@ FILTER_KEYS = ("liveReanchors", "liveOutliers", "deviceReanchors", "deviceOutlie
 # gauges (cuts in cycles without timestamps awaiting the next valid cycle) go up and down and must be 0 at the end.
 FAILING_BY = ("invalidContinuous", "invalidTimeout", "continuousReanchor", "pendingFull", "unplaceable", "overBound")
 CUT_GAUGES = ("undecidedCuts", "undecidedDiscards")
+# Codex confirmation of 4870de7 #1: cuts the io thread's undecided table had no room for: unclassified, monotonic; any
+# increment makes the evidence incomplete (never a pass, never a failing cut).
+CUT_UNTRACKED = ("untrackedCuts", "untrackedDiscards")
 CUT_RECORD_KEYS = ("eligibleCuts", "eligibleDiscards", "events", "failingCuts", "failingDiscards", "overBound",
                    "unanchoredOther", "cutFenced", "rendererDropped", "mismatched", "rewindDropped") + CUT_GAUGES + tuple(
-    "failingBy." + k for k in FAILING_BY)
+    "failingBy." + k for k in FAILING_BY) + CUT_UNTRACKED
 # Any increment fails, each named (the bridge's late and pushFailures, and the record's failing counts and drops).
 COUNTERS = (("late", "late"), ("pushFailures", "push failures"), ("cutRecord.failingCuts", "failing cuts"),
             ("cutRecord.failingDiscards", "failing discards"), ("cutRecord.unanchoredOther", "unanchored drops"),
@@ -1165,8 +1168,8 @@ def _record_identity(s):
     disagrees."""
     r = lambda k: _path(s, "bridge.cutRecord." + k)
     dropped = (r("rendererDropped") + r("mismatched") + r("rewindDropped") + r("unanchoredOther") + r("eligibleDiscards")
-               + r("failingDiscards") + r("undecidedDiscards")) % U32
-    cuts = (r("eligibleCuts") + r("failingCuts") + r("undecidedCuts")) % U32
+               + r("failingDiscards") + r("undecidedDiscards") + r("untrackedDiscards")) % U32
+    cuts = (r("eligibleCuts") + r("failingCuts") + r("undecidedCuts") + r("untrackedCuts")) % U32
     out = []
     if dropped != _path(s, "bridge.dropped"):
         out.append("dropped %d, the cut record's drops %d" % (_path(s, "bridge.dropped"), dropped))
@@ -1200,6 +1203,10 @@ def _event_problems(snaps, ivs, lo, hi):
         if ev > cuts or (cuts > 0 and ev == 0) or (discards > 0 and cuts == 0):
             out.append("at %.1f s: eligible cuts +%d, their discards +%d, events +%d (a broken record)"
                        % (iv["t1_s"], cuts, discards, ev))
+        untracked = [k for k in CUT_UNTRACKED if iv["steps"]["bridge.cutRecord." + k][0]]
+        if untracked:   # Codex confirmation of 4870de7 #1: cuts nobody could classify
+            out.append("at %.1f s: cuts the io thread could not track (%s): their cause is unknown" % (iv["t1_s"], ", ".join(
+                "%s +%d" % (k, iv["steps"]["bridge.cutRecord." + k][0]) for k in untracked)))
     return out
 
 

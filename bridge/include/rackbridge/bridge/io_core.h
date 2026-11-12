@@ -236,15 +236,22 @@ struct CutRecord {
   uint32_t mismatched{0};        // commands whose instanceId was not their slot's
   uint32_t rewindDropped{0};     // commands a rewind cycle discarded
   uint32_t undecidedCuts{0}, undecidedDiscards{0};   // gauges: cuts (and their discards) awaiting the next valid cycle
-  uint32_t unanchored() const noexcept { return unanchoredOther + eligibleDiscards + failingDiscards + undecidedDiscards; }
+  // Task 15c fixes (Codex confirmation of 4870de7 #1): cuts without timestamps (and their discards) the undecided table
+  // had no room for (more distinct instances cut in one stretch than it holds): never classified, never merged into
+  // another instance's entry; monotonic. Any increment makes Gate D's evidence incomplete.
+  uint32_t untrackedCuts{0}, untrackedDiscards{0};
+  uint32_t unanchored() const noexcept {
+    return unanchoredOther + eligibleDiscards + failingDiscards + undecidedDiscards + untrackedDiscards;
+  }
   uint32_t dropped() const noexcept { return rendererDropped + mismatched + rewindDropped + unanchored(); }
-  uint32_t cuts() const noexcept { return eligibleCuts + failingCuts + undecidedCuts; }
+  uint32_t cuts() const noexcept { return eligibleCuts + failingCuts + undecidedCuts + untrackedCuts; }
   bool operator==(const CutRecord& o) const noexcept {
     return eligibleCuts == o.eligibleCuts && eligibleDiscards == o.eligibleDiscards && events == o.events &&
            failingCuts == o.failingCuts && failingDiscards == o.failingDiscards && failingBy == o.failingBy &&
            overBound == o.overBound && unanchoredOther == o.unanchoredOther && cutFenced == o.cutFenced &&
            rendererDropped == o.rendererDropped && mismatched == o.mismatched && rewindDropped == o.rewindDropped &&
-           undecidedCuts == o.undecidedCuts && undecidedDiscards == o.undecidedDiscards;
+           undecidedCuts == o.undecidedCuts && undecidedDiscards == o.undecidedDiscards &&
+           untrackedCuts == o.untrackedCuts && untrackedDiscards == o.untrackedDiscards;
   }
   bool operator!=(const CutRecord& o) const noexcept { return !(*this == o); }
 };
@@ -283,12 +290,12 @@ public:
   }
 
 private:
-  static constexpr size_t kWords = 19;
+  static constexpr size_t kWords = 21;
   static void pack(const CutRecord& r, std::array<uint32_t, kWords>& w) noexcept {
     w = {r.eligibleCuts, r.eligibleDiscards, r.events, r.failingCuts, r.failingDiscards, r.failingBy.invalidContinuous,
          r.failingBy.invalidTimeout, r.failingBy.continuousReanchor, r.failingBy.pendingFull, r.failingBy.unplaceable,
          r.failingBy.overBound, r.overBound, r.unanchoredOther, r.cutFenced, r.rendererDropped, r.mismatched,
-         r.rewindDropped, r.undecidedCuts, r.undecidedDiscards};
+         r.rewindDropped, r.undecidedCuts, r.undecidedDiscards, r.untrackedCuts, r.untrackedDiscards};
   }
   static CutRecord unpack(const std::array<uint32_t, kWords>& w) noexcept {
     CutRecord r;
@@ -306,6 +313,8 @@ private:
     r.rewindDropped = w[16];
     r.undecidedCuts = w[17];
     r.undecidedDiscards = w[18];
+    r.untrackedCuts = w[19];
+    r.untrackedDiscards = w[20];
     return r;
   }
   std::atomic<uint32_t> seq_{0};
@@ -780,8 +789,8 @@ private:
   // fixes, Codex review of 43aee1c #3: a slot reused mid-stretch is another instance) its undecided cuts (cuts in cycles
   // without timestamps awaiting the next valid cycle): how many, the oldest one's discards and the rest's, and the frame
   // (holdRendered_) of the oldest. Twice the slots: an instance retired mid-stretch keeps its entry until it is decided;
-  // a stretch that cut more distinct instances than that folds the newest into the entry of its slot (conservative: its
-  // cuts may then read OverBound). io thread while running; main only while stopped (prepare()).
+  // a cut of a further distinct instance when every entry is taken is counted in CutRecord::untrackedCuts (never merged
+  // into another instance's entry). io thread while running; main only while stopped (prepare()).
   struct Undecided {
     uint32_t id{0};
     uint32_t cuts{0};

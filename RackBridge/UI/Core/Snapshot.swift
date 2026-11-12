@@ -330,6 +330,8 @@ struct BridgeStatus: Codable, Equatable {
     var failingBy = FailingBy()
     var overBound: Int = 0, unanchoredOther: Int = 0, cutFenced: Int = 0, rendererDropped: Int = 0, mismatched: Int = 0
     var rewindDropped: Int = 0, undecidedCuts: Int = 0, undecidedDiscards: Int = 0
+    /// Task 15c fixes: cuts the io thread's undecided table had no room for (unclassified).
+    var untrackedCuts: Int = 0, untrackedDiscards: Int = 0
 
     struct FailingBy: Codable, Equatable {
       var invalidContinuous: Int = 0, invalidTimeout: Int = 0, continuousReanchor: Int = 0, pendingFull: Int = 0
@@ -341,6 +343,7 @@ struct BridgeStatus: Codable, Equatable {
     enum CodingKeys: String, CodingKey, CaseIterable {
       case eligibleCuts, eligibleDiscards, events, failingCuts, failingDiscards, failingBy, overBound, unanchoredOther
       case cutFenced, rendererDropped, mismatched, rewindDropped, undecidedCuts, undecidedDiscards
+      case untrackedCuts, untrackedDiscards
     }
   }
 
@@ -1024,6 +1027,8 @@ extension BridgeStatus.CutRecord {
     rewindDropped = c.lenientInt(.rewindDropped)
     undecidedCuts = c.lenientInt(.undecidedCuts)
     undecidedDiscards = c.lenientInt(.undecidedDiscards)
+    untrackedCuts = c.lenientInt(.untrackedCuts)
+    untrackedDiscards = c.lenientInt(.untrackedDiscards)
   }
 }
 

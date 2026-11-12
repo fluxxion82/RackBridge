@@ -120,15 +120,18 @@ void IoCore::decideUndecided(size_t i, CutCause cause, EventMembers& event) noex
 }
 
 // Task 15c: a cut in a cycle without timestamps joins its instance's undecided entry (by id; Codex review of 43aee1c #3).
+// A full table never merges identities (Codex confirmation of 4870de7 #1): the cut is counted untracked instead.
 void IoCore::addUndecided(uint32_t id, uint32_t discards) noexcept RB_NONBLOCKING {
   Undecided* u = nullptr;
   for (Undecided& e : undecided_)
     if (e.cuts != 0 && e.id == id) u = &e;
   for (size_t i = 0; !u && i < undecided_.size(); ++i)
     if (undecided_[i].cuts == 0) u = &undecided_[i];
-  for (size_t i = 0; !u && i < undecided_.size(); ++i)   // full: fold into its slot's entry (conservative)
-    if (slotIndex(undecided_[i].id) == slotIndex(id)) u = &undecided_[i];
-  if (!u) u = &undecided_[0];
+  if (!u) {
+    ++cutRec_.untrackedCuts;
+    cutRec_.untrackedDiscards += discards;
+    return;
+  }
   if (u->cuts++ == 0) {
     u->id = id;
     u->firstFrame = holdRendered_;

@@ -87,9 +87,12 @@ def fix_totals(snap):
     """The bridge's totals as the cut record gives them (io_core.h CutRecord: dropped(), cuts(), unanchored())."""
     b = snap["bridge"]
     c = b["cutRecord"]
-    b["unanchored"] = c["unanchoredOther"] + c["eligibleDiscards"] + c["failingDiscards"] + c["undecidedDiscards"]
+    c.setdefault("untrackedCuts", 0)
+    c.setdefault("untrackedDiscards", 0)
+    b["unanchored"] = (c["unanchoredOther"] + c["eligibleDiscards"] + c["failingDiscards"] + c["undecidedDiscards"]
+                       + c["untrackedDiscards"])
     b["dropped"] = c["rendererDropped"] + c["mismatched"] + c["rewindDropped"] + b["unanchored"]
-    b["cuts"] = c["eligibleCuts"] + c["failingCuts"] + c["undecidedCuts"]
+    b["cuts"] = c["eligibleCuts"] + c["failingCuts"] + c["undecidedCuts"] + c["untrackedCuts"]
     b["cutFenced"] = c["cutFenced"]
 
 
@@ -2486,3 +2489,24 @@ class CutRecordFixes(unittest.TestCase):
         destination_break(r, 60, cuts=2, discards=4)
         for res in both(r):
             self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])
+
+
+class CutBookkeepingOverflow(unittest.TestCase):
+    """Codex confirmation of 4870de7 #1: cuts the io thread's undecided table could not track (untrackedCuts) make the
+    evidence incomplete: never a pass, never a failing cut of their own."""
+
+    def test_an_untracked_cut_is_incomplete_on_both_paths_and_in_t7(self):
+        r = trimmed()
+        recbump(r, 60, "untrackedCuts", 2)
+        recbump(r, 60, "untrackedDiscards", 2)
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("incomplete", "incomplete"), res["ship"]["reasons"])
+            self.assertTrue(has(res, "ship", "untracked"), res["ship"]["reasons"])
+            self.assertFalse(has(res, "ship", "failing cuts"), res["ship"]["reasons"])
+        t7 = _restart(mutate=[lambda s: recbump(s, 80, "untrackedCuts", 1)])
+        self.assertEqual(t7["verdict"], "incomplete", t7["reasons"])
+
+    def test_the_totals_include_them(self):
+        r = trimmed()
+        recbump(r, 60, "untrackedCuts", 1)
+        self.assertEqual(r["snapshots"][60]["bridge"]["cuts"], 1)

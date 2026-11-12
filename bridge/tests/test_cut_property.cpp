@@ -127,6 +127,10 @@ struct World {
   struct Und { uint32_t cuts{0}, first{0}, rest{0}; };
   std::map<uint32_t, Und> und;   // by instance id (Codex review of 43aee1c #3: a retired voice's successor is another instance)
   int undecidedOfRetired{0};     // non-vacuity: stretches decided with a retired instance's undecided cuts
+  // Codex confirmation of 4870de7 #1: the io core's undecided table holds 2 x IoCore::kMaxInstances instances; a cut of a
+  // further distinct instance in the same stretch is untracked (never merged into another's entry).
+  static constexpr size_t kUndecidedEntries = 2 * size_t(IoCore::kMaxInstances);
+  int churns{0};
   std::array<int, 8> byCause{};   // every classification the oracle made, over all starts (non-vacuity)
   int undecidedDecided{0};
   void classify(CutCause why, uint32_t discards) {
@@ -289,6 +293,20 @@ struct World {
     if (q < 0) { cycle(true, false); return; }
     push(q, roleGate[size_t(q)] ? 0.f : 0.001f * float(rnd(1, 900)));
     cycle(false, false);
+  }
+  // Codex confirmation of 4870de7 #1: inside one stretch without timestamps every voice is cut and handed to a new instance,
+  // `rounds` times (4 x rounds distinct instances in well under 0.25 s): more than the undecided table holds.
+  void churn(int rounds) {
+    for (int k = 0; k < rounds; ++k) {
+      for (int i = 0; i < kVoices; ++i) {
+        int q = -1;
+        for (int p = 1; p <= kPorts; ++p) if (owner[size_t(p)] == i && !bankPort[size_t(p)]) q = p;
+        if (q >= 0) push(q, roleGate[size_t(q)] ? 0.f : 0.001f * float(rnd(1, 900)));
+      }
+      cycle(false, false);
+      for (int i = 0; i < kVoices; ++i) retire(i);
+    }
+    ++churns;
   }
   // A Mixer bank of instance i on a CV port of its own, published under its current grant.
   void publishBank(int i) {
@@ -516,10 +534,15 @@ struct World {
         ++(valid ? restartCuts : invalidCuts);
         cutCleanup(i);
         if (!valid) {   // Task 15c (I5): undecided until the next valid cycle
-          Und& u = und[ids[size_t(i)]];
-          (u.cuts++ == 0 ? u.first : u.rest) += discards;
-          ++expectRec.undecidedCuts;
-          expectRec.undecidedDiscards += discards;
+          if (!und.count(ids[size_t(i)]) && und.size() >= kUndecidedEntries) {
+            ++expectRec.untrackedCuts;
+            expectRec.untrackedDiscards += discards;
+          } else {
+            Und& u = und[ids[size_t(i)]];
+            (u.cuts++ == 0 ? u.first : u.rest) += discards;
+            ++expectRec.undecidedCuts;
+            expectRec.undecidedDiscards += discards;
+          }
         } else {
           CutCause why = brk ? CutCause::DestinationBreak : CutCause::ContinuousReanchor;
           if (why == CutCause::DestinationBreak) {
@@ -579,6 +602,8 @@ struct World {
                         got.failingDiscards == expectRec.failingDiscards && got.failingBy == expectRec.failingBy &&
                         got.overBound == expectRec.overBound && got.undecidedCuts == expectRec.undecidedCuts &&
                         got.undecidedDiscards == expectRec.undecidedDiscards && got.cutFenced == expectRec.cutFenced &&
+                        got.untrackedCuts == expectRec.untrackedCuts &&
+                        got.untrackedDiscards == expectRec.untrackedDiscards &&
                         got.dropped() == n.dropped + n.unanchored + n.mismatched + n.rewindDropped && got.cuts() == n.cuts;
       if (!same) {
         CAPTURE(valid);
@@ -616,7 +641,7 @@ struct World {
 
 TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every frame: I1-I4") {
   int owedTotal = 0, settledTotal = 0, restartCutTotal = 0;
-  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0, retiredTotal = 0;   // Task 15c (I5): the eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
+  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0, retiredTotal = 0, untrackedTotal = 0;   // Task 15c (I5): the eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
   for (uint32_t seed = 1; seed <= 6; ++seed) {
     CAPTURE(seed);
     World w(seed);
@@ -632,6 +657,7 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
             if (w.owner[size_t(p)] == i && w.rnd(0, 3) == 0) w.pushNext(p, w.rnd(0, 3) == 0);
           if (w.rnd(0, 30) == 0) w.publishBank(i);
         }
+        if (w.churns == 0 && invalidLeft == 0 && step >= kSteps / 2 && w.cyclesSinceStart > 120) w.churn(9);
         if (invalidLeft == 0 && w.cyclesSinceStart > 120 && w.rnd(0, 25) == 0) invalidLeft = w.rnd(1, 4);
         const bool valid = invalidLeft == 0;
         if (!valid) --invalidLeft;
@@ -685,11 +711,14 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
     thenBreakTotal += by[size_t(CutCause::InvalidThenBreak)];
     overTotal += by[size_t(CutCause::OverBound)];
     retiredTotal += w.undecidedOfRetired;
+    CHECK(w.churns == 1);
+    untrackedTotal += int(w.expectRec.untrackedCuts);
   }
   CHECK(destinationTotal >= rbtest::atLeast(10, 4));
   CHECK(thenBreakTotal >= 1);
   if (!rbtest::kSanitized) CHECK(overTotal >= 1);
-  MESSAGE("(I5) undecided cuts of a retired instance decided: " << retiredTotal);
+  MESSAGE("(I5) undecided cuts of a retired instance decided: " << retiredTotal << "; untracked cuts: " << untrackedTotal);
+  CHECK(untrackedTotal >= 1);
   if (rbtest::kSanitized) {   // 6 seeds x (2, 1) at full size: about a quarter of that in total at a quarter of the cycles
     CHECK(restartCutTotal >= 15);
     CHECK(owedTotal >= 3);

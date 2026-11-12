@@ -2083,3 +2083,39 @@ TEST_CASE("io core (Task 15c fixes, Codex review of 43aee1c #3): undecided cuts 
     CHECK(rec.overBound == 1);
   }
 }
+
+TEST_CASE("io core (Task 15c fixes, Codex confirmation of 4870de7 #1): a bookkeeping overflow is reported, never merged into another instance") {
+  // A keeper instance stays; one slot is cut and handed to a new instance every 64-frame cycle without timestamps, 34
+  // distinct instances inside 0.25 s: the table tracks 32, the rest are counted untracked (never folded into an older
+  // instance's entry, never a false OverBound); at the break every tracked instance's one cut is eligible.
+  CutRig r;
+  const uint32_t keeper = r.io->allocate();
+  (void)keeper;
+  uint32_t cur = r.io->allocate();
+  int tracked = 0;
+  for (int k = 0; k < 34; ++k) {
+    r.push(cur, 2, 1, r.sample + 8 * kFrames);
+    r.Rig::run(false, 64);
+    checkIdentity(*r.io);
+    r.io->release(cur);   // between cycles: main is the consumer
+    const uint32_t next = r.io->allocate();
+    REQUIRE((next & 15u) == (cur & 15u));
+    cur = next;
+    tracked = k + 1 < 32 ? k + 1 : 32;
+  }
+  CutRecord rec = recordOf(*r.io);
+  CHECK(rec.undecidedCuts == uint32_t(tracked));
+  CHECK(rec.untrackedCuts == 2);
+  CHECK(rec.untrackedDiscards == 2);
+  r.sample += 48;
+  r.run();
+  rec = recordOf(*r.io);
+  CHECK(rec.events == 1);
+  CHECK(rec.eligibleCuts == 32);
+  CHECK(rec.eligibleDiscards == 32);
+  CHECK(rec.overBound == 0);
+  CHECK(rec.failingCuts == 0);
+  CHECK(rec.undecidedCuts == 0);
+  CHECK(rec.untrackedCuts == 2);   // monotonic: it stays reported
+  CHECK(r.io->counters().cuts == 34);
+}

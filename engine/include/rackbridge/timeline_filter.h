@@ -38,12 +38,14 @@
 // passes C, the run passes kStepSeconds after every anchor and every Step restores the same period (on the rig a period
 // 650 ppm short after a start-up: a Step every 1.2 s for 170 s, the clock up to 541 us early). So the second same-sign
 // Step within kChordSeconds of the line's previous Step (or of the fast-down that corrected that Step's anchor) takes
-// the period from the chord of the two raw anchor stamps, when it is within kStartSlopeGate of nominal, and ends a start-up
-// still running. A chord beyond the gate is refused: a device rate change that large is not chased silently, its Steps
+// the period from the chord of the two raw anchor stamps, when it is within kStartSlopeGate of nominal and the run's own
+// raw stamps' slope agrees with it within kChordAgreePpm (Codex on 7c036f0 #1: close same-sign host steps make a chord
+// too, but their runs are flat), and ends a start-up still running. A chord beyond the gate is refused: a device rate change that large is not chased silently, its Steps
 // go on and show in reanchors() while the in-clamp pushes learn the period. A start, a new rate or a break forgets the
 // previous Step. The start-up hands over to the loop only once its slopes cover kStartCoverFrames, and a fast-down
 // during the start-up restarts the start-up's clocks with its slopes: on the rig a fast-down 0.8 s into the start-up
-// left the median of 8 slopes, all from one HAL anchor period whose scalar was 640 ppm low.
+// left the median of 8 slopes, all from one HAL anchor period whose scalar was 640 ppm low; `ready` waits for the
+// restarted start-up (Codex on 7c036f0 #2), so no provisional median is published.
 //
 // Arithmetic: the line is kept as an integer anchor (the previous cycle's sample, a whole host nanosecond) plus a double
 // fraction in [0, 1) ns and a double period (nanoseconds per frame), so absolute host times (1e15 ns and more) lose no
@@ -73,8 +75,9 @@ inline constexpr double kStepSeconds = 1.0;
 // period of up to 0.9 s beyond the clamp is corrected when it steps back, before ready); it never fired on the real logs.
 inline constexpr double kFastDownSeconds = 1.0;
 // The output is `ready` after this much audio since construction or reset() (= the fast-down window: a start inside a
-// late anchor period of up to 0.9 s beyond the clamp is corrected by then). The tap publishes nothing before (Task 11
-// Step 3c).
+// late anchor period of up to 0.9 s beyond the clamp is corrected by then) and once the start-up has handed over (Codex
+// on 7c036f0 #2: a fast-down during the start-up restarts it, so ready then waits for the restarted start-up: at most
+// the window's 1 s + 2 x kReadySeconds, plus a cycle). The tap publishes nothing before (Task 11 Step 3c).
 inline constexpr double kReadySeconds = 1.0;
 // Start-up slopes: at most this far from nominal (0.1 %: a device's clock, never a HAL step, which moves a slope by
 // D / frames, 400 ppm and more for a 100 us step over 256 frames, mostly far more) ...
@@ -93,6 +96,15 @@ inline constexpr int64_t kStartCoverFrames = 16384;
 // filter, 2026-11-11). 3 s covers them all; two true host steps of one sign this close together are not expected (true
 // steps come with a restart or a break, which forget the previous Step).
 inline constexpr double kChordSeconds = 3.0;
+// Codex on 7c036f0 #1: the chord alone is no evidence (two close same-sign host steps make one: the second step over the
+// span). It is adopted only when the slope of the current run's own raw stamps (from the run's first stamp to the Step's,
+// more than kStepSeconds: five Clarett anchor periods) agrees with it within this: a wrong period ramps the residual
+// linearly from the anchor, so both measure the device; a host step leaves the run flat after its jump, so the run's
+// slope is the device's and the chord differs by the step over the span. 50 ppm: above the ES-8's stamp wander over a
+// second (+-12 us: about 25 ppm between the two), and an adopted chord is then within 50 ppm of a slope measured inside
+// the run, well inside the loop's capture range (about 140 ppm): no further Step follows. A late period at either end
+// of the run moves its slope by D / 1 s (100 ppm and more beyond the clamp): refused, the next Step measures again.
+inline constexpr double kChordAgreePpm = 50.0;
 }  // namespace timeline
 
 struct TimelineInput {
@@ -106,7 +118,8 @@ struct TimelineInput {
 struct TimelineOutput {
   uint64_t hostNanos{0};    // the filtered host time of the input's sample (nearest nanosecond)
   double rateScalar{1.0};   // the filtered period as a rate scalar, period × rate / 1e9 (nanosPerFrame's convention)
-  bool ready{false};        // kReadySeconds of cycles since construction or reset(); a mid-run re-anchor keeps it
+  bool ready{false};        // kReadySeconds of cycles since construction or reset() and the start-up ended (Codex on
+                            // 7c036f0 #2: never on a provisional median); a mid-run re-anchor keeps it
   bool filtered{false};     // false: invalid input (rate not finite and positive, or 0 frames), passed through unchanged
 };
 
@@ -160,6 +173,8 @@ private:
   int64_t runFrames_{0};     // the current same-sign out-of-clamp run: its frames, sign and the period before it
   int runSign_{0};
   double runPeriod_{0.0};
+  int64_t runSample_{0};     // Codex on 7c036f0 #1: the run's first raw stamp (its slope corroborates a chord)
+  uint64_t runHost_{0};
   int64_t fastFrames_{-1};   // frames since the fast-down window opened (a start, a step re-anchor, a break) up to the
                              // next cycle's start, gaps included; -1: closed
   int64_t readyFrames_{0};   // frames since construction or reset() (saturates at kReadySeconds)

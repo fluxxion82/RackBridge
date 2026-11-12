@@ -101,8 +101,9 @@ TEST_CASE("live anchor (v9): the tap publishes the filtered timeline, nothing be
 
 TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up to 32768 frames publishes only the line") {
   // Codex round 1 on v9: the stamps 2 ms late from the tap's first cycle on, the HAL scalar with the jump, for one anchor
-  // period of 8192, 16384 or 32768 frames (743 ms at 44.1 kHz). Nothing is published before ready (1 s), and every
-  // published record, the first included, is within 60 us of the line.
+  // period of 8192, 16384 or 32768 frames (743 ms at 44.1 kHz). Nothing is published before ready, and every published
+  // record, the first included, is within 60 us of the line. Codex on 7c036f0 #2: the fast-down at the step back
+  // restarts the start-up, and ready waits for it: 1 s of cycles after the fast-down (before: 1 s after the start).
   for (const uint32_t rate : {44100u, 48000u}) {
     for (const int64_t periodFrames : {8192, 16384, 32768}) {
       CAPTURE(rate);
@@ -113,7 +114,7 @@ TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up t
       const int64_t late = periodFrames / 256;
       const int64_t readyAt = (int64_t(rate) + 255) / 256 - 1;   // the cycle at which 1 s of cycles is complete
       int64_t firstPublished = -1, worst = 0;
-      for (int64_t k = 0; k < 2 * readyAt; ++k) {
+      for (int64_t k = 0; k < late + 2 * readyAt; ++k) {
         CycleInfo c;
         c.outputSample = 5000 + k * 256;
         c.cycleStartNanos = 9'000'000'000 + uint64_t(k) * cycleNanos;
@@ -133,7 +134,7 @@ TEST_CASE("live anchor (v9.1): a tap started inside a late anchor period of up t
         const int64_t err = int64_t(got.outputHostNanos - line);
         if ((err < 0 ? -err : err) > worst) worst = err < 0 ? -err : err;
       }
-      CHECK(firstPublished == readyAt);
+      CHECK(firstPublished == late + readyAt);
       CHECK(worst < 60'000);
       CHECK(pub.reanchors() == 1);   // the fast-down at the step back
     }

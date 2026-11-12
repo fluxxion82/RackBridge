@@ -870,9 +870,15 @@ TEST_CASE("Gate D rerun (the 650 ppm loop): a late period, its rebound and a fas
   CHECK(f.largeOutliers() == 32);                       // the late period, as on the rig
   MESSAGE("re-anchors " << f.reanchors() << ", outliers " << f.outliers() << ", final scalar "
                         << (t.scalar.back() - 1.0) * 1e6 << " ppm");
-  // The start-up must not hand over a period taken from one HAL anchor period: at most one Step corrects it.
+  // The start-up must not hand over a period taken from one HAL anchor period: at most one Step corrects it, and nothing
+  // is published (ready) while the restarted start-up's provisional median carries the line (Codex on 7c036f0 #2: ready
+  // at 1 s on -640 ppm, 0.637 ms early before the Step).
   CHECK(f.reanchors() <= 2);
-  CHECK(maxAbs(t.err, size_t(l.cyclesIn(2.5))) < 60'000.0);
+  size_t ready = 0;
+  while (ready < t.ready.size() && !t.ready[ready]) ++ready;
+  REQUIRE(ready < t.ready.size());
+  CHECK(maxAbs(t.err, ready) < 60'000.0);
+  CHECK(double(ready) * l.frames / l.rate < 3.0 + double(l.frames) / l.rate);
   CHECK(std::fabs(t.scalar.back() - 1.0) < 1e-6);
 }
 
@@ -1009,3 +1015,97 @@ TEST_CASE("Gate D rerun: a late anchor period at a looped Step's anchor delays t
     CHECK(std::fabs(t.scalar.back() - 1.00065) < 2e-6);
   }
 }
+
+TEST_CASE("Codex on 7c036f0 #1: close genuine host steps are never taken for a period error (no chord without slope evidence)") {
+  // 44.1 kHz / 256 frames, sample times continuous. Same-sign +-1 ms host steps 1.5 s apart (the second Step's anchor
+  // chord carries the second step: about 668 ppm), opposite-sign steps 2.2 s apart, and a step, a dropout (a sample-time
+  // break, or timestamps missing for 10 cycles) and another same-sign step. The run before each Step is flat after its
+  // jump (its own raw stamps' slope is the device's), so the chord is never corroborated: each Step restores the period
+  // from before its run, exactly, as before the chord rule (the old code: within 35 ns).
+  struct Case { double at1, d1, at2, d2; int dropout; };   // dropout: 0 none, 1 a break at 3.3 s, 2 a gap at 3.3 s
+  for (const Case c : {Case{2.0, 1'000'000.0, 3.5, 1'000'000.0, 0}, Case{2.0, -1'000'000.0, 3.5, -1'000'000.0, 0},
+                       Case{2.0, 1'000'000.0, 4.2, -1'000'000.0, 0}, Case{2.0, -1'000'000.0, 4.2, 1'000'000.0, 0},
+                       Case{2.0, 1'000'000.0, 4.0, 1'000'000.0, 1}, Case{2.0, 1'000'000.0, 3.8, 1'000'000.0, 2}}) {
+    CAPTURE(c.d1);
+    CAPTURE(c.at2);
+    CAPTURE(c.d2);
+    CAPTURE(c.dropout);
+    Line l;
+    l.rate = 44100.0;
+    l.scalar = 1.00002;
+    std::vector<Cycle> cs = l.make(l.cyclesIn(12.0));
+    for (size_t k = size_t(l.cyclesIn(c.at1)); k < cs.size(); ++k) cs[k].truth += c.d1;
+    for (size_t k = size_t(l.cyclesIn(c.at2)); k < cs.size(); ++k) cs[k].truth += c.d2;
+    const size_t drop = size_t(l.cyclesIn(3.3));
+    if (c.dropout == 1)
+      for (size_t k = drop; k < cs.size(); ++k) { cs[k].sample += 48; cs[k].truth += 48.0 * l.npf(); }
+    TimelineFilter f;
+    Restarts r;
+    Trace t;
+    for (size_t k = 0; k < cs.size(); ++k) {
+      if (c.dropout == 2 && k >= drop && k < drop + 10) {
+        f.gap(cs[k].frames);
+        t.err.push_back(0.0);
+        t.scalar.push_back(t.scalar.back());
+        t.reanchors.push_back(f.reanchors());
+        t.ready.push_back(true);
+        continue;
+      }
+      const uint32_t lines = f.lines();
+      const TimelineOutput o = f.update(inputOf(cs[k], l.rate));
+      if (f.lines() != lines) { r.seen.push_back(f.lastRestart()); r.at.push_back(k); }
+      t.err.push_back(double(int64_t(o.hostNanos - kH0)) - cs[k].truth);
+      t.scalar.push_back(o.rateScalar);
+      t.reanchors.push_back(f.reanchors());
+      t.ready.push_back(o.ready);
+    }
+    CHECK(f.reanchors() == (c.dropout == 1 ? 3u : 2u));
+    for (size_t i = 1; i < r.at.size(); ++i) {
+      if (r.seen[i] == TimelineFilter::Restart::Break) continue;
+      if (r.seen[i] == TimelineFilter::Restart::FastDown) {   // -1 ms 0.5 s after a negative Step: in its window
+        CHECK((c.d1 < 0.0 && c.d2 < 0.0 && c.at2 - c.at1 < 2.0));
+        CHECK(t.scalar[r.at[i]] == t.scalar[r.at[i] - 1]);      // a fast-down keeps the period
+        continue;
+      }
+      CHECK(r.seen[i] == TimelineFilter::Restart::Step);
+      CHECK(t.scalar[r.at[i]] == t.scalar[r.at[i] - 1 - size_t(timeline::kStepSeconds * l.rate / l.frames)]);
+    }
+    CHECK(maxAbs(t.err, r.at.back()) < 2'000.0);
+    CHECK(std::fabs(t.scalar.back() - l.scalar) < 2e-7);
+  }
+}
+
+TEST_CASE("Codex on 7c036f0 #2: time to ready at 64/256/2048 frames and 44.1/48/96 kHz, with and without a start-up fast-down") {
+  // A clean start is ready after 1 s, as ever. A start on a 2 ms late period that ends inside the start's fast-down
+  // window (as late as the window allows) restarts the start-up at the fast-down; ready waits for the restarted
+  // start-up to end: 1 s of it with slopes covering kStartCoverFrames, or 2 s of it at most. Worst case: the window's
+  // 1 s + 2 s, plus one cycle. From ready on the line is within 60 us.
+  for (const double rate : {44100.0, 48000.0, 96000.0}) {
+    for (const uint32_t frames : {64u, 256u, 2048u}) {
+      CAPTURE(rate);
+      CAPTURE(frames);
+      Line l;
+      l.rate = rate;
+      l.frames = frames;
+      l.scalar = 1.00003;
+      const double cycle = double(frames) / rate;
+      double readyAt[2]{};
+      for (int late = 0; late < 2; ++late) {
+        std::vector<Cycle> cs = l.make(l.cyclesIn(6.0));
+        if (late) latePeriod(cs, 0, int(0.95 * rate / frames), 2'000'000.0);   // its step back at <= 0.95 s
+        TimelineFilter f;
+        const Trace t = run(f, cs, l.rate);
+        size_t ready = 0;
+        while (ready < t.ready.size() && !t.ready[ready]) ++ready;
+        REQUIRE(ready < t.ready.size());
+        readyAt[late] = double(ready + 1) * cycle;   // the end of the first ready cycle
+        CHECK(maxAbs(t.err, ready) < 60'000.0);
+      }
+      CHECK(readyAt[0] <= timeline::kReadySeconds + cycle);
+      CHECK(readyAt[1] <= timeline::kFastDownSeconds + 2.0 * timeline::kReadySeconds + cycle);
+      MESSAGE("rate " << rate << ", " << frames << " frames: ready at " << readyAt[0] << " s; after a fast-down at "
+                      << int(0.95 * rate / frames) * cycle << " s: " << readyAt[1] << " s");
+    }
+  }
+}
+

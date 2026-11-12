@@ -73,7 +73,7 @@ TimelineOutput TimelineFilter::output(double rate) const noexcept RB_NONBLOCKING
   TimelineOutput o;
   o.hostNanos = hostBase_ + (frac_ >= 0.5 ? 1u : 0u);
   o.rateScalar = period_ * rate / 1e9;
-  o.ready = double(readyFrames_) >= kReadySeconds * rate;
+  o.ready = double(readyFrames_) >= kReadySeconds * rate && !starting_;   // Codex on 7c036f0 #2: not on a provisional median
   o.filtered = true;
   return o;
 }
@@ -135,6 +135,8 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       runFrames_ = frames;
       runSign_ = sign;
       runPeriod_ = period_;   // the period before this run's clamped pushes
+      runSample_ = in.sample;   // Codex on 7c036f0 #1: the run's first raw stamp
+      runHost_ = in.hostNanos;
     }
   } else {
     runFrames_ = 0;
@@ -164,14 +166,18 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     return output(rate);
   }
   if (double(runFrames_) > kStepSeconds * rate) {   // a true step: restore the period, open a fast-down window
-    // Gate D rerun: the second same-sign Step within kChordSeconds is a wrong period, not a host step: the chord of the two
-    // raw anchor stamps measures the device over more than kStepSeconds, refused beyond kStartSlopeGate of nominal.
+    // Gate D rerun: the second same-sign Step within kChordSeconds may be a wrong period: the chord of the two raw anchor
+    // stamps, refused beyond kStartSlopeGate of nominal, adopted only when the run's own slope agrees (Codex on 7c036f0
+    // #1: two close same-sign host steps make a chord too; their runs are flat).
     double period = runPeriod_;
     const int64_t span = in.sample - chordSample_;
-    if (chordBase_ && runSign_ == chordSign_ && span > 0 && double(span) <= kChordSeconds * rate) {
+    const int64_t runSpan = in.sample - runSample_;
+    if (chordBase_ && runSign_ == chordSign_ && span > 0 && double(span) <= kChordSeconds * rate && runSpan > 0) {
       const double chord = double(int64_t(in.hostNanos - chordHost_)) / double(span);
+      const double runSlope = double(int64_t(in.hostNanos - runHost_)) / double(runSpan);   // Codex on 7c036f0 #1
       const double nominal = 1e9 / rate;
-      if (std::fabs(chord - nominal) <= kStartSlopeGate * nominal) {
+      if (std::fabs(chord - nominal) <= kStartSlopeGate * nominal &&
+          std::fabs(runSlope - chord) <= kChordAgreePpm * 1e-6 * nominal) {
         period = chord;
         starting_ = false;   // a measurement over a second and more: better than the start-up's median
       }

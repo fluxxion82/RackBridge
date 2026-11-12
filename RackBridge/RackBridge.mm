@@ -1599,7 +1599,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     t.liveGeneration = tr.liveGeneration;
     t.liveGaps = tr.liveGaps;
     t.filter = {st.timelineFilter.liveReanchors,   st.timelineFilter.liveOutliers,      st.timelineFilter.deviceReanchors,
-                st.timelineFilter.deviceOutliers,  st.timelineFilter.liveLargeOutliers, st.timelineFilter.tapEarlyStarts};
+                st.timelineFilter.deviceOutliers,  st.timelineFilter.liveLargeOutliers, st.timelineFilter.tapEarlyStarts,
+                st.timelineFilter.livePeriodPpm,   st.timelineFilter.liveLastRestart};   // Gate D rerun
   }
   if (st.lastEviction)
     bd.lastEviction = plugin::SnapshotData::Eviction{st.lastEviction->portName, st.lastEviction->instanceId,

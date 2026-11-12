@@ -217,6 +217,8 @@ struct SnapshotData {
     struct Filter {                        // v9 (Decision 60), v9.7: BridgeStatus::timelineFilter
       uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
       uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
+      double livePeriodPpm{0};               // Gate D rerun: the tap filter's period, ppm from nominal (newest value)
+      std::string liveLastRestart{"none"};   // Gate D rerun: the rule of the tap filter's newest line
     } filter;
   };
   struct Config {     // "config": the studio config's user-facing fields (schema 7: no per-index arrays)

@@ -148,9 +148,14 @@ struct BridgeStatus {
   // Task 15a (v9.7): liveLargeOutliers, the tap filter's outliers more than 1 ms off the line (TapPublisher::largeOutliers),
   // and tapEarlyStarts, the tap's cycles that started before its own previous IOProc returned (TapPublisher::earlyStarts):
   // cumulative over the tap's life, like the tap's other counters.
+  // Gate D rerun (2026-11-11): livePeriodPpm, the tap filter's period in ppm from nominal (TapPublisher::periodPpm: a
+  // healthy Clarett within about 10 ppm; a start-up that went wrong shows hundreds), and liveLastRestart, the rule that
+  // started its newest line (timelineRestartName: "none" until a tap ran). Not counters: the newest values.
   struct TimelineFilterCounts {
     uint32_t liveReanchors{0}, liveOutliers{0}, deviceReanchors{0}, deviceOutliers{0};
     uint32_t liveLargeOutliers{0}, tapEarlyStarts{0};
+    double livePeriodPpm{0};
+    std::string liveLastRestart{"none"};
   } timelineFilter;
   // M7 phase D (design §8.4), while a foreign engine runs: how long after Live's audio the devices sound (commonDelay),
   // the Δ its commands carry, the Live blocks it may hold (at most kMaxLiveBlocksHeld), and the modules whose stream

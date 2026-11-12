@@ -2504,6 +2504,8 @@ TEST_CASE("status (Task 15a, v9.7): the tap's large outliers and early starts co
   const BridgeStatus s = b.status();
   CHECK(s.timelineFilter.liveLargeOutliers == 0);   // no tap runs in the fake
   CHECK(s.timelineFilter.tapEarlyStarts == 0);
+  CHECK(s.timelineFilter.livePeriodPpm == 0.0);      // Gate D rerun: the tap filter's period, and the rule of its line
+  CHECK(s.timelineFilter.liveLastRestart == "none");
 }
 
 namespace {

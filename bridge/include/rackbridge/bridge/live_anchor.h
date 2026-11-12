@@ -57,6 +57,13 @@ public:
   uint32_t breaks() const noexcept RB_NONBLOCKING { return breaks_.load(std::memory_order_relaxed); }
   // M7 Task 12a: cycles without valid timestamps (published in LiveCycle::gaps): logged, never a corroboration.
   uint32_t gaps() const noexcept RB_NONBLOCKING { return gaps_.load(std::memory_order_relaxed); }
+  // Gate D rerun (2026-11-11): the filter's period as parts per million from nominal (its output rate scalar − 1, × 1e6;
+  // negative: fewer host nanoseconds per frame than nominal, the line running ahead of a nominal device; 0 before the
+  // first filtered cycle) and the rule that started its newest line (TimelineFilter::lastRestart). Any thread.
+  double periodPpm() const noexcept RB_NONBLOCKING;
+  TimelineFilter::Restart lastRestart() const noexcept RB_NONBLOCKING {
+    return TimelineFilter::Restart(lastRestart_.load(std::memory_order_relaxed));
+  }
   // The tap's IOProc, last thing in each call: the host time it returns at (hostNanosNow()).
   void returned(uint64_t hostNanos) noexcept RB_NONBLOCKING { lastReturn_ = hostNanos; }
   // M7 v9.2: publish only while *ready is also true (the engine's own filtered timeline, IoCore::timelineReadyFlag).
@@ -70,6 +77,8 @@ private:
   uint32_t generation_{0};   // the generation the filter follows (0: none yet)
   std::atomic<uint32_t> reanchors_{0}, outliers_{0};   // the filter's cumulative counters
   std::atomic<uint32_t> largeOutliers_{0}, earlyStarts_{0}, breaks_{0}, gaps_{0};
+  std::atomic<uint64_t> periodPpmBits_{0};   // Gate D rerun: periodPpm()'s double (0 bits: 0.0)
+  std::atomic<uint8_t> lastRestart_{0};       // Gate D rerun: TimelineFilter::Restart
   uint64_t lastReturn_{0};   // the tap's previous return (0: none in this generation)
   bool haveNext_{false};     // a valid cycle seen in this generation: nextSample_ is the sample the next one starts at
                              // (gaps after it advance nextSample_ by their frames)

@@ -28,6 +28,9 @@ public:
   // previous IOProc returned (live_anchor.h TapPublisher; cumulative over the tap's life, any thread).
   uint32_t filterLargeOutliers() const noexcept { return publisher_.largeOutliers(); }
   uint32_t earlyStarts() const noexcept { return publisher_.earlyStarts(); }
+  // Gate D rerun (2026-11-11): the filter's period in ppm from nominal and the rule of its newest line (TapPublisher's).
+  double filterPeriodPpm() const noexcept { return publisher_.periodPpm(); }
+  TimelineFilter::Restart filterLastRestart() const noexcept { return publisher_.lastRestart(); }
   // M7 v9.2: publish only once the engine's timeline is ready too (TapPublisher::holdUntil); call before any start.
   void holdUntil(const std::atomic<bool>& engineReady) noexcept { publisher_.holdUntil(&engineReady); }
 

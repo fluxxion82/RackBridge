@@ -430,7 +430,9 @@ std::string snapshotJson(const SnapshotData& s)
                                {"deviceReanchors", t.filter.deviceReanchors},
                                {"deviceOutliers", t.filter.deviceOutliers},
                                {"liveLargeOutliers", t.filter.liveLargeOutliers},
-                               {"tapEarlyStarts", t.filter.tapEarlyStarts}}}};
+                               {"tapEarlyStarts", t.filter.tapEarlyStarts},
+                               {"livePeriodPpm", t.filter.livePeriodPpm},
+                               {"liveLastRestart", t.filter.liveLastRestart}}}};
 
   json outputTrims = json::object();
   for (const auto& [port, trim] : s.config.outputTrims)

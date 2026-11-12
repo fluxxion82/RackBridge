@@ -493,7 +493,7 @@ json foreignSnapshot() {
       "lastLoss": "none", "lossesBy": {"noRecord": 0, "newTimeline": 0, "rewind": 0, "stale": 0, "dropout": 0, "mismatch": 0},
       "tap": {"before": 10, "after": 0}, "liveBreaks": 0, "liveGeneration": 3, "liveGaps": 0,
       "filter": {"liveReanchors": 0, "liveOutliers": 2, "deviceReanchors": 0, "deviceOutliers": 0, "liveLargeOutliers": 0,
-                 "tapEarlyStarts": 0}})");
+                 "tapEarlyStarts": 0, "livePeriodPpm": -0.4, "liveLastRestart": "start"}})");
   return s;
 }
 }  // namespace
@@ -540,6 +540,8 @@ TEST_CASE("snapshotEvent (Task 15a): the timing fields, the cut counters and the
   CHECK(ev["timeline"]["maxBlocksPerCycle"] == 1);
   CHECK(ev["timeline"]["lossesBy"]["dropout"] == 0);
   CHECK(ev["timeline"]["filter"]["liveOutliers"] == 2);
+  CHECK(ev["timeline"]["filter"]["livePeriodPpm"] == -0.4);        // Gate D rerun: the tap filter's period and
+  CHECK(ev["timeline"]["filter"]["liveLastRestart"] == "start");   // its newest line's rule ride with the timeline
   REQUIRE(ev["mine"].size() == 2);   // Task 16: from studio.ports by name; another instance's es8.out3 is not mine
   CHECK(ev["mine"][0]["port"] == "es8.out1");
   CHECK(ev["mine"][0]["signal"] == "pitch1");

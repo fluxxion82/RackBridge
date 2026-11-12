@@ -1535,6 +1535,8 @@ def write_timing_report(out, report):
                   # Task 15c (GD-3): every observed engine generation change with the attempt that explains it
                   "restarts: %s" % ("; ".join(c.get("restarts") or []) or "none"), "",
                   "filter: %s" % json.dumps(r.get("filter")), "",
+                  # Gate D rerun: the tap filter's period (ppm from nominal) and the rule of its newest line
+                  "filter period: %s" % json.dumps(r.get("filterPeriod")), "",
                   "genuine breaks %s (%s per minute; the Clarett's %s per minute; review threshold %s%s)" % (
                       r.get("genuineBreaks"), _fmt(r.get("breakRatePerMin")), r.get("clarettRatePerMin"),
                       r.get("reviewThreshold"), ", FLAGGED for review" if r.get("reviewFlag") else ""), "",

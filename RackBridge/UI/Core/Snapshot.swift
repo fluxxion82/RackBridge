@@ -386,8 +386,11 @@ struct TimelineStatus: Codable, Equatable {
   struct Filter: Codable, Equatable {
     var liveReanchors: Int = 0, liveOutliers: Int = 0, deviceReanchors: Int = 0, deviceOutliers: Int = 0
     var liveLargeOutliers: Int = 0, tapEarlyStarts: Int = 0
+    // Gate D rerun: the tap filter's period (ppm from nominal) and the rule of its newest line (diagnostic, not shown).
+    var livePeriodPpm: Double = 0, liveLastRestart: String = "none"
     enum CodingKeys: String, CodingKey, CaseIterable {
       case liveReanchors, liveOutliers, deviceReanchors, deviceOutliers, liveLargeOutliers, tapEarlyStarts
+      case livePeriodPpm, liveLastRestart
     }
   }
 
@@ -1096,6 +1099,8 @@ extension TimelineStatus.Filter {
     deviceOutliers = c.lenientInt(.deviceOutliers)
     liveLargeOutliers = c.lenientInt(.liveLargeOutliers)
     tapEarlyStarts = c.lenientInt(.tapEarlyStarts)
+    livePeriodPpm = c.lenientDouble(.livePeriodPpm)
+    liveLastRestart = c.lenientString(.liveLastRestart, "none")
   }
 }
 

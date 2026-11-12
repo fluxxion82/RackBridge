@@ -900,6 +900,11 @@ LATE_ANCHOR_ALLOWANCE_MS = 2.5   # alignment.h kLateAnchorAllowanceNanos
 U32 = 1 << 32
 LOSS_REASONS = ("noRecord", "newTimeline", "rewind", "stale", "dropout", "mismatch")
 FILTER_KEYS = ("liveReanchors", "liveOutliers", "deviceReanchors", "deviceOutliers", "liveLargeOutliers", "tapEarlyStarts")
+# Gate D rerun (2026-11-11): the tap filter's period in ppm from nominal and the rule of its newest line (newest values, not
+# counters; absent from older builds). Reported, never judged: a healthy Clarett's period is within about 10 ppm; beyond
+# PERIOD_REVIEW_PPM (below the filter loop's capture edge, about 140 ppm) the period was wrong (the 650 ppm loop: a start-up
+# that handed over a period from one HAL anchor period, every Step restoring it).
+PERIOD_REVIEW_PPM = 100.0
 # M7 Task 15c (S12-B): the io thread classifies every cut where it decides it and publishes one coherent record
 # (bridge.cutRecord). Eligible cuts are breaks of the destination device itself (destination breaks: one per `events`
 # increment, a rate like Live's breaks); failing cuts, their discards and every other drop fail the run; the undecided
@@ -1137,7 +1142,22 @@ def _compact(s, origin_ns):
     for key in FILTER_KEYS:
         v = _path(s, "timeline.filter." + key)
         c["filter." + key] = v if _u32(v) else None
+    v = _path(s, "timeline.filter.livePeriodPpm")   # Gate D rerun: not required (older builds lack it)
+    c["filter.livePeriodPpm"] = v if _finite(v) else None
+    v = _path(s, "timeline.filter.liveLastRestart")
+    c["filter.liveLastRestart"] = v if isinstance(v, str) else None
     return c, None
+
+
+def filter_period(snaps):
+    """Gate D rerun: the tap filter's period over the run's snapshots: the newest, the largest magnitude and when (s from
+    the run's start), and the newest line's rule; None where no snapshot carried them."""
+    vals = [(s["t_s"], s.get("filter.livePeriodPpm")) for s in snaps if s.get("filter.livePeriodPpm") is not None]
+    rules = [s.get("filter.liveLastRestart") for s in snaps if s.get("filter.liveLastRestart") is not None]
+    worst = max(vals, key=lambda tv: abs(tv[1])) if vals else None
+    return {"livePeriodPpm": vals[-1][1] if vals else None, "maxAbsPpm": abs(worst[1]) if worst else None,
+            "maxAbsAtS": worst[0] if worst else None, "maxPpm": worst[1] if worst else None,
+            "liveLastRestart": rules[-1] if rules else None}
 
 
 def restart_attempt_text(c):
@@ -1821,6 +1841,13 @@ def _judge(d):
     for key in ("liveReanchors", "deviceReanchors"):
         if filt[key]:
             notes.append("%s +%d: examine (a true host step, a break, or an anchor period longer than 1 s)" % (key, filt[key]))
+    period = filter_period(snaps)
+    if period["maxAbsPpm"] is not None and period["maxAbsPpm"] > PERIOD_REVIEW_PPM:
+        notes.append("livePeriodPpm reached %+.0f ppm at %.1f s (a healthy Clarett is within about 10 ppm; review above %.0f): "
+                     "the tap filter's period was wrong%s" % (
+                         period["maxPpm"], period["maxAbsAtS"], PERIOD_REVIEW_PPM,
+                         "; with liveReanchors +%d, a Step loop (Gate D rerun: the 650 ppm loop)" % filt["liveReanchors"]
+                         if filt["liveReanchors"] else ""))
     if filt["tapEarlyStarts"]:
         notes.append("tapEarlyStarts +%d: a driver reporting the scheduled start (Decision 60 residual (1))" % filt["tapEarlyStarts"])
     if filt["liveOutliers"] == 0:
@@ -1848,7 +1875,7 @@ def _judge(d):
             "edgesMeasured": len(d["edges"]), "commonDelayMs": cd, "residualMs": residual, "counters": counters,
             "losses": losses, "genuineBreaks": genuine, "durationS": 60.0 * minutes,
             "breakRatePerMin": genuine / minutes if minutes else None, "clarettRatePerMin": rate,
-            "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held, "filter": filt,
+            "reviewThreshold": threshold, "reviewFlag": flag, "heldFraction": held, "filter": filt, "filterPeriod": period,
             "destinationBreaks": dest, "destinationRatePerMin": dest / minutes if minutes else None,
             "destinationReferencePerMin": DESTINATION_BREAK_RATE, "destinationReviewThreshold": dthreshold,
             "destinationReviewFlag": dflag,
@@ -1873,7 +1900,7 @@ def evaluate_timing(raw):
             "breakRatePerMin": None, "clarettRatePerMin": None, "reviewThreshold": None, "reviewFlag": False,
             "destinationBreaks": 0, "destinationRatePerMin": None, "destinationReferencePerMin": DESTINATION_BREAK_RATE,
             "destinationReviewThreshold": None, "destinationReviewFlag": False,
-            "heldFraction": None, "filter": None, "lateAnchorMarginMs": None, "ship": tier,
+            "heldFraction": None, "filter": None, "filterPeriod": None, "lateAnchorMarginMs": None, "ship": tier,
             "diagnostic": dict(tier, reasons=list(reasons)), "notes": []}
 
 

@@ -1058,6 +1058,8 @@ BridgeStatus Bridge::status() const {
   s.timelineFilter.liveOutliers = tap_->filterOutliers();
   s.timelineFilter.liveLargeOutliers = tap_->filterLargeOutliers();   // Task 15a (v9.7)
   s.timelineFilter.tapEarlyStarts = tap_->earlyStarts();
+  s.timelineFilter.livePeriodPpm = tap_->filterPeriodPpm();   // Gate D rerun
+  s.timelineFilter.liveLastRestart = timelineRestartName(tap_->filterLastRestart());
   s.timelineFilter.deviceReanchors = io.timelineReanchors;
   s.timelineFilter.deviceOutliers = io.timelineOutliers;
   return s;

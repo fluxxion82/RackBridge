@@ -678,7 +678,7 @@ SnapshotData foreign()
   t.liveBreaks = 1;
   t.liveGeneration = 2;
   t.liveGaps = 1;
-  t.filter = {2, 37, 1, 4, 3, 1};
+  t.filter = {2, 37, 1, 4, 3, 1, -12.5, "step"};   // Gate D rerun: the tap filter's period (ppm) and its newest line's rule
   s.config.deviceTrimMs = {{"dev1", -1.25}};
   s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000}};
   return s;

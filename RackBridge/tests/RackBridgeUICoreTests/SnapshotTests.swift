@@ -1033,7 +1033,8 @@ final class SnapshotTests: XCTestCase {
                                               tap: TimelineStatus.Tap(before: 3, after: 1197), liveBreaks: 1, liveGeneration: 2,
                                               liveGaps: 1,
                                               filter: TimelineStatus.Filter(liveReanchors: 2, liveOutliers: 37, deviceReanchors: 1,
-                                                                            deviceOutliers: 4, liveLargeOutliers: 3, tapEarlyStarts: 1)))
+                                                                            deviceOutliers: 4, liveLargeOutliers: 3, tapEarlyStarts: 1,
+                                                                            livePeriodPpm: -12.5, liveLastRestart: "step")))
     XCTAssertEqual(try Snapshot.decode(try JSONEncoder().encode(s)).timeline, s.timeline, "preserved through a round trip")
     XCTAssertEqual(s.instance.label, "Clock T")
   }

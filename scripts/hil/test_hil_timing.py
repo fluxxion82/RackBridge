@@ -2141,6 +2141,50 @@ class Schema7(unittest.TestCase):
             del node[leaf]
             self.assertIsNotNone(hm._compact(broken, EPOCH)[1], key)
 
+class GateDRerunPeriod(unittest.TestCase):
+    """Gate D rerun (2026-11-11): the tap filter's period (timeline.filter.livePeriodPpm) and the rule of its newest line
+    (liveLastRestart) are reported, never judged; a period beyond PERIOD_REVIEW_PPM is a note (the 650 ppm loop)."""
+
+    def test_an_older_build_without_the_fields_reports_none(self):
+        res = hm.evaluate_timing(trimmed())
+        self.assertEqual(verdicts(res), ("pass", "pass"))
+        self.assertIsNone(res["filterPeriod"]["livePeriodPpm"])
+        self.assertIsNone(res["filterPeriod"]["maxAbsPpm"])
+        self.assertIsNone(res["filterPeriod"]["liveLastRestart"])
+        self.assertFalse(any("livePeriodPpm" in n for n in res["notes"]))
+
+    def test_a_healthy_period_is_reported_without_a_note(self):
+        r = trimmed()
+        setv(r, 0, "timeline.filter.livePeriodPpm", -3.25)
+        setv(r, 0, "timeline.filter.liveLastRestart", "start")
+        res = hm.evaluate_timing(r)
+        self.assertEqual(verdicts(res), ("pass", "pass"))
+        self.assertEqual(res["filterPeriod"]["livePeriodPpm"], -3.25)
+        self.assertEqual(res["filterPeriod"]["maxAbsPpm"], 3.25)
+        self.assertEqual(res["filterPeriod"]["liveLastRestart"], "start")
+        self.assertFalse(any("livePeriodPpm" in n for n in res["notes"]))
+
+    def test_a_wrong_period_is_a_note_with_its_time_never_a_verdict(self):
+        r = trimmed()
+        setv(r, 0, "timeline.filter.livePeriodPpm", -3.25)
+        setv(r, 0, "timeline.filter.liveLastRestart", "start")
+        setv(r, 10, "timeline.filter.livePeriodPpm", -650.0, 40)
+        setv(r, 10, "timeline.filter.liveLastRestart", "step", 40)
+        res = hm.evaluate_timing(r)
+        self.assertEqual(verdicts(res), ("pass", "pass"))
+        self.assertEqual(res["filterPeriod"]["maxAbsPpm"], 650.0)
+        self.assertAlmostEqual(res["filterPeriod"]["maxAbsAtS"], r["snapshots"][10]["t_ns"] / 1e9 - r["startNs"] / 1e9,
+                               places=6)
+        self.assertEqual(res["filterPeriod"]["livePeriodPpm"], -3.25)   # the newest
+        self.assertTrue(any("livePeriodPpm reached -650 ppm" in n for n in res["notes"]))
+
+    def test_the_foreign_fixture_carries_them(self):
+        with open(os.path.join(FIXTURES_7, "snapshot-foreign.json")) as f:
+            snap = json.load(f)
+        self.assertEqual(hm._path(snap, "timeline.filter.livePeriodPpm"), -12.5)
+        self.assertEqual(hm._path(snap, "timeline.filter.liveLastRestart"), "step")
+
+
 if __name__ == "__main__":
     unittest.main()
 

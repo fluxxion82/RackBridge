@@ -89,6 +89,8 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   reanchors_.store(filter_.reanchors(), std::memory_order_relaxed);
   outliers_.store(filter_.outliers(), std::memory_order_relaxed);
   largeOutliers_.store(filter_.largeOutliers(), std::memory_order_relaxed);
+  if (f.filtered) periodPpmBits_.store(bits((f.rateScalar - 1.0) * 1e6), std::memory_order_relaxed);   // Gate D rerun
+  lastRestart_.store(uint8_t(filter_.lastRestart()), std::memory_order_relaxed);
   if (!f.filtered || !f.ready) return false;
   if (hold_ && !hold_->load(std::memory_order_acquire)) return false;   // v9.2: the engine's timeline still starting
   LiveCycle lc;
@@ -103,6 +105,10 @@ bool TapPublisher::publish(const CycleInfo& c, uint32_t generation) noexcept RB_
   lc.gaps = gaps_.load(std::memory_order_relaxed);
   lock_.write(lc);
   return true;
+}
+
+double TapPublisher::periodPpm() const noexcept RB_NONBLOCKING {   // Gate D rerun
+  return unbits(periodPpmBits_.load(std::memory_order_relaxed));
 }
 
 }  // namespace rackbridge::bridge

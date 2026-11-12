@@ -316,9 +316,14 @@ TEST_CASE("timeline hold (Task 12a): the tap counts starts before its own previo
     c.outputSample += 64;
     t += P;
   };
+  CHECK(pub.periodPpm() == 0.0);                         // Gate D rerun: nothing filtered yet
+  CHECK(pub.lastRestart() == TimelineFilter::Restart::None);
   for (int k = 0; k < 900; ++k) cycle(0, 20'000);       // past the filter's warm-up
   CHECK(pub.earlyStarts() == 0);
   CHECK(pub.largeOutliers() == 0);
+  // Gate D rerun: the filter's period (1'333'333 ns per 64 frames at 48 kHz: -0.25 ppm) and the rule of its newest line.
+  CHECK(pub.periodPpm() == doctest::Approx(-0.25).epsilon(0.02));
+  CHECK(pub.lastRestart() == TimelineFilter::Restart::Start);
   for (int k = 0; k < 128; ++k) cycle(1'432'000, 20'000);   // a late period of 1.43 ms (8192 frames), the actual wake
   CHECK(pub.earlyStarts() == 0);                             // each start after the previous return
   CHECK(pub.largeOutliers() == 128);

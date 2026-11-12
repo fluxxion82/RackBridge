@@ -1461,25 +1461,29 @@ def gate_fails_of(edges_s, beat, tol, lo=None, hi=None):
 def _fit_period(clicks, tol):
     """(period, rises on the fitted grid): one period fitted to the click rises, robustly: the median interval numbers the
     rises (whole steps from the middle one), a least-squares line through (number, time) gives the period, and the rises
-    farther than tol from it are left out and the line refitted once. 'On the grid' counts the rises within tol of the
-    final line, so one stray rise (a dip's re-rise) does not make another tempo of a clean one."""
+    farther than tol from it are left out and the line refitted (twice more). The support is the rises within tol of the
+    final line: none if no rise is (an unsupported fit), and (period, 0) for degenerate rises (a nonpositive interval), so
+    one stray rise does not make another tempo of a clean reference and a broken one is never called a tempo."""
     steps = [b - a for a, b in zip(clicks, clicks[1:])]
-    mid = sorted(steps)[len(steps) // 2]
+    mid = sorted(steps)[len(steps) // 2] if steps else 0.0
+    if mid <= 0:
+        return mid, 0
     ref = clicks[len(clicks) // 2]
     num = [round((c - ref) / mid) for c in clicks]
     keep = list(range(len(clicks)))
     period = mid
     for _ in range(3):
         xs, ys = [num[i] for i in keep], [clicks[i] for i in keep]
-        n = len(xs)
-        mx, my = sum(xs) / n, sum(ys) / n
+        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
         sxx = sum((x - mx) ** 2 for x in xs)
         if sxx == 0:
-            break
+            return period, 0
         period = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
         icpt = my - period * mx
-        keep = [i for i in range(len(clicks)) if abs(clicks[i] - (icpt + period * num[i])) <= tol] or keep
-    return period, len(keep)
+        keep = [i for i in range(len(clicks)) if abs(clicks[i] - (icpt + period * num[i])) <= tol]
+        if not keep:
+            return period, 0
+    return (period, len(keep)) if period > 0 else (period, 0)
 
 
 def _clicks_reach_both_ends(clicks, beat, tol, lo, hi):
@@ -1510,7 +1514,7 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
         # against --tempo 120). That is a wrong configuration: CH2 is not judged against the wrong beat. A few rises off a
         # grid that is the nominal one (a dip inside a click) are the broken reference below, with its CH2 checks.
         n = max(1, round(period / beat))
-        if (on_fit >= 0.9 * len(clicks) and abs(period - n * beat) * (sweep["spanS"] / period) > grid_tol):
+        if (period > 0 and on_fit >= 0.9 * len(clicks) and abs(period - n * beat) * (sweep["spanS"] / period) > grid_tol):
             return [], ["its clicks are regular at %.3f s (%.1f BPM), not on the %.3f s beat grid (%.1f BPM) the run is "
                         "configured for (--tempo): a wrong configuration, not judged against the wrong beat"
                         % (period, 60.0 / period, beat, 60.0 / beat)]
@@ -1574,8 +1578,8 @@ def _pulse_sweeps(raw_sweeps, start, end, beat):
         ok = isinstance(sw, dict) and all(_finite(sw.get(f)) for f in ("timeNs", "startS", "spanS", "dtS"))
         ok = ok and sw["spanS"] > 0 and sw["dtS"] > 0 and all(
             isinstance(sw.get(f), list) and all(_finite(x) for x in sw[f]) for f in ("clicksS", "edgesS"))
-        ok = ok and all(sw[f] == sorted(sw[f]) and all(sw["startS"] - _EPS <= x <= sw["startS"] + sw["spanS"] + _EPS
-                                                       for x in sw[f]) for f in ("clicksS", "edgesS"))
+        ok = ok and all(all(a < b for a, b in zip(sw[f], sw[f][1:])) and all(sw["startS"] - _EPS <= x <= sw["startS"] + sw["spanS"] + _EPS
+                                                                           for x in sw[f]) for f in ("clicksS", "edgesS"))
         if not ok:
             inc.append("pulse-count sweep %d is not a typed, ordered record" % k)
             continue

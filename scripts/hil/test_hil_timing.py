@@ -2825,6 +2825,31 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
             self.assertTrue(inc and fails, (name, inc, fails))
             self.assertFalse(any("--tempo" in x for x in inc), name)
 
+    def test_a_reference_with_no_supported_fit_is_a_broken_reference_with_ch2_judged(self):
+        # Codex: alternating clicks that lose their first 25 ms: no line fits more than half of the rises (it used to report all)
+        sw, beat, _, _ = deep_sweep(0.3, jitter=False)
+        alt = dict(sw, clicksS=[c + (0.025 if k % 2 else 0.0) for k, c in enumerate(sw["clicksS"])])
+        period, support = hm._fit_period(alt["clicksS"], hm.pulse_grid_tolerance_s(alt["dtS"], alt["spanS"]))
+        self.assertLess(support, 0.9 * len(alt["clicksS"]))
+        edges = sw["edgesS"]
+        fails, inc = gd3_problems(alt, beat)
+        self.assertEqual(fails, [])
+        self.assertTrue(inc and "--tempo" not in inc[0] and "beat grid" in inc[0], inc)
+        for name, cut in (("a missing middle gate", edges[:7] + edges[8:]), ("a 44 ms doubled gate", sorted(edges + [edges[6] + 0.044]))):
+            fails, inc = gd3_problems(dict(alt, edgesS=cut), beat)
+            self.assertTrue(inc and fails and not any("--tempo" in x for x in inc), (name, inc, fails))
+        self.assertEqual(hm._fit_period([1.0, 1.0, 1.0, 1.0], 0.006)[1], 0)   # degenerate: no support, no division by zero
+
+    def test_repeated_click_timestamps_are_incomplete_evidence_never_a_crash(self):
+        r = trimmed()
+        r["pulseSweeps"][1]["clicksS"] = [1.0, 1.0, 1.0, 1.0]
+        for res in both(r):
+            self.assertEqual(res["ship"]["verdict"], "incomplete", res["ship"]["reasons"])
+            self.assertTrue(any("typed, ordered record" in x for x in res["ship"]["reasons"]))
+        sw, beat, _, _ = deep_sweep(0.3)
+        fails, inc = gd3_problems(dict(sw, clicksS=[1.0, 1.0, 1.0, 1.0] + sw["clicksS"][4:]), beat)   # direct call: no exception
+        self.assertTrue(inc)
+
     def test_a_wrong_tempo_with_a_glitch_is_still_the_tempo_mismatch_incomplete_and_unjudged(self):
         # Expected verdict: incomplete naming --tempo, no CH2 failure: the fit takes nearly all rises (one stray allowed).
         sw, _, _, _ = deep_sweep(0.3, bpm=100.0, jitter=False)

@@ -69,11 +69,17 @@ double TimelineFilter::medianSlope() noexcept RB_NONBLOCKING {
   return scratch_[size_t(k)];
 }
 
+// Codex on 7c036f0 #2, 1b9c24f #1: the one notion of ready (the output's flag and the gap rule's "before ready"):
+// kReadySeconds of cycles and the start-up handed over, never on a provisional median.
+bool TimelineFilter::readyNow(double rate) const noexcept RB_NONBLOCKING {
+  return double(readyFrames_) >= kReadySeconds * rate && !starting_;
+}
+
 TimelineOutput TimelineFilter::output(double rate) const noexcept RB_NONBLOCKING {
   TimelineOutput o;
   o.hostNanos = hostBase_ + (frac_ >= 0.5 ? 1u : 0u);
   o.rateScalar = period_ * rate / 1e9;
-  o.ready = double(readyFrames_) >= kReadySeconds * rate && !starting_;   // Codex on 7c036f0 #2: not on a provisional median
+  o.ready = readyNow(rate);
   o.filtered = true;
   return o;
 }
@@ -228,7 +234,7 @@ void TimelineFilter::gap(uint32_t frames) noexcept RB_NONBLOCKING {
       // been able to see a clean stamp restarts the warm-up. A gap is the only way a window closes unused before ready
       // (a window closed by valid cycles judged its last one first), whether it opened at the start or at a break.
       // The warm-up starts again at the next valid cycle (counters kept).
-      if (double(readyFrames_) < kReadySeconds * rate_) reset();
+      if (!readyNow(rate_)) reset();   // Codex on 1b9c24f #1: the filter's ready, a restarted start-up included
     }
   }
 }

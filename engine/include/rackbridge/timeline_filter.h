@@ -137,7 +137,8 @@ public:
   // the fast-down window (time since the window opened). Before the first cycle (or after reset()) it does nothing.
   // Phase D fixes B, C (Codex fixD #6, fixD2 #2): before ready, any window that closes without having been able to see
   // a clean stamp restarts the warm-up: a gap that closes a window (the start's or a break's) before ready resets the
-  // filter (the next valid cycle starts afresh, ready false; the counters are kept).
+  // filter (the next valid cycle starts afresh, ready false; the counters are kept). "Before ready" is the output's ready
+  // (Codex on 1b9c24f #1): a start-up restarted by a fast-down is before ready however long the cycles have run.
   void gap(uint32_t frames) noexcept RB_NONBLOCKING;
   // The next cycle seeds afresh (as the first after construction) and ready goes false; the counters are kept.
   void reset() noexcept RB_NONBLOCKING;
@@ -162,6 +163,7 @@ private:
   void takeSlope(const TimelineInput& in) noexcept RB_NONBLOCKING;
   double medianSlope() noexcept RB_NONBLOCKING;
   TimelineOutput output(double rate) const noexcept RB_NONBLOCKING;
+  bool readyNow(double rate) const noexcept RB_NONBLOCKING;   // the output's ready (and the gap rule's "before ready")
 
   bool valid_{false};
   int64_t sample_{0};        // the previous cycle's sample ...

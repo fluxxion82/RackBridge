@@ -1109,3 +1109,32 @@ TEST_CASE("Codex on 7c036f0 #2: time to ready at 64/256/2048 frames and 44.1/48/
   }
 }
 
+
+TEST_CASE("Codex on 1b9c24f #1: a gap that closes a break's window unused during a restarted start-up restarts the warm-up") {
+  // 44.1 kHz / 256 frames: the start 2 ms late until 0.8 s (fast-down at the step back restarts the start-up), a second
+  // 2 ms late period from 1.25 s with a sample-time break inside it at 1.3 s (the break anchors on a late stamp and opens
+  // a window), timestamps missing from 1.4 s to 2.5 s (the window closes unused inside the gap). readyFrames_ had passed
+  // 1 s, so the old guard did not restart the warm-up: ready at 2.897 s, 1.960 ms late until a Step at 3.5 s. "Before
+  // ready" is now the filter's own ready (the start-up included); the error is checked from the first ready output.
+  Line l;
+  l.rate = 44100.0;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(8.0));
+  latePeriod(cs, 0, l.cyclesIn(0.8), 2'000'000.0);
+  latePeriod(cs, l.cyclesIn(1.25), 32, 2'000'000.0);
+  for (size_t k = size_t(l.cyclesIn(1.3)); k < cs.size(); ++k) { cs[k].sample += 48; cs[k].truth += 48.0 * l.npf(); }
+  const size_t g0 = size_t(l.cyclesIn(1.4)), g1 = size_t(l.cyclesIn(2.5));
+  TimelineFilter f;
+  size_t ready = 0;
+  bool seen = false;
+  double worst = 0.0;
+  for (size_t k = 0; k < cs.size(); ++k) {
+    if (k >= g0 && k < g1) { f.gap(cs[k].frames); continue; }
+    const TimelineOutput o = f.update(inputOf(cs[k], l.rate));
+    if (o.ready && !seen) { seen = true; ready = k; }
+    if (o.ready) worst = std::fmax(worst, std::fabs(double(int64_t(o.hostNanos - kH0)) - cs[k].truth));
+  }
+  REQUIRE(seen);
+  CHECK(worst < 60'000.0);
+  MESSAGE("first ready at " << double(ready + 1) * l.frames / l.rate << " s; worst from it " << worst / 1000.0 << " us; "
+                            << f.reanchors() << " re-anchors");
+}

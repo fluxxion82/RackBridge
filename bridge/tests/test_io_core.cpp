@@ -2023,24 +2023,63 @@ TEST_CASE("cut record (Task 15c): an interrupted publication is never read half-
   CHECK(snapshot2.events - snapshot1.events == 1);
 }
 
-TEST_CASE("io core (Task 15c): an event's eligible cuts are bounded by the engine's live instances") {
-  // A and B cut without timestamps (undecided); A detaches before the stretch ends (its slot retired); the break decides
-  // both: one live instance, so one eligible cut (the first slot's) and one OverBound.
-  CutRig r;
-  const uint32_t a = r.io->allocate(), b = r.io->allocate();
-  r.push(a, 2, 1, r.sample + 8 * kFrames);
-  r.push(b, 4, 1, r.sample + 8 * kFrames);
-  r.run();
-  r.run(false);
-  REQUIRE(recordOf(*r.io).undecidedCuts == 2);
-  CHECK_FALSE(r.io->retire(a, std::chrono::nanoseconds(0)));   // no wait: the next cycle acknowledges it
-  r.run(false);
-  REQUIRE(r.io->liveInstances() == 1);
-  r.sample += 48;
-  r.run();
-  const CutRecord rec = recordOf(*r.io);
-  CHECK(rec.events == 1);
-  CHECK(rec.eligibleCuts == 1);
-  CHECK(rec.overBound == 1);
-  CHECK(rec.undecidedCuts == 0);
+TEST_CASE("io core (Task 15c fixes, Codex review of 43aee1c #3): undecided cuts belong to instances, not slots") {
+  // A and B cut without timestamps (undecided); A detaches before the stretch ends (its slot retired, a zombie): both were
+  // live during the event's span, so both cuts are eligible, one per instance.
+  {
+    CutRig r;
+    const uint32_t a = r.io->allocate(), b = r.io->allocate();
+    r.push(a, 2, 1, r.sample + 8 * kFrames);
+    r.push(b, 4, 1, r.sample + 8 * kFrames);
+    r.run();
+    r.run(false);
+    REQUIRE(recordOf(*r.io).undecidedCuts == 2);
+    CHECK_FALSE(r.io->retire(a, std::chrono::nanoseconds(0)));   // no wait: the next cycle acknowledges it
+    r.run(false);
+    REQUIRE(r.io->liveInstances() == 1);
+    r.sample += 48;
+    r.run();
+    const CutRecord rec = recordOf(*r.io);
+    CHECK(rec.events == 1);
+    CHECK(rec.eligibleCuts == 2);
+    CHECK(rec.overBound == 0);
+    CHECK(rec.undecidedCuts == 0);
+  }
+  // A cut undecided, A released and its slot reused by B, B cut before the stretch ends: two distinct instances, two
+  // eligible cuts (per-slot bookkeeping made B's OverBound).
+  {
+    CutRig r;
+    const uint32_t a = r.io->allocate();
+    r.push(a, 2, 2, r.sample + 8 * kFrames);
+    r.run(false);
+    REQUIRE(recordOf(*r.io).undecidedCuts == 1);
+    r.io->release(a);                  // between cycles: main is the consumer
+    const uint32_t b = r.io->allocate();
+    REQUIRE((b & 15u) == (a & 15u));   // the same slot
+    REQUIRE(b != a);
+    r.push(b, 2, 3, r.sample + 8 * kFrames);
+    r.run(false);
+    CutRecord rec = recordOf(*r.io);
+    CHECK(rec.undecidedCuts == 2);
+    CHECK(rec.undecidedDiscards == 5);
+    r.sample += 48;
+    r.run();
+    rec = recordOf(*r.io);
+    CHECK(rec.events == 1);
+    CHECK(rec.eligibleCuts == 2);
+    CHECK(rec.eligibleDiscards == 5);
+    CHECK(rec.overBound == 0);
+    CHECK(rec.failingCuts == 0);
+    // B's own second cut in one event is still OverBound: the rule is one per instance.
+    r.push(b, 2, 1, r.sample + 8 * kFrames);
+    r.run(false);
+    r.push(b, 2, 1, r.sample + 8 * kFrames);
+    r.run(false);
+    r.sample += 48;
+    r.run();
+    rec = recordOf(*r.io);
+    CHECK(rec.events == 2);
+    CHECK(rec.eligibleCuts == 3);
+    CHECK(rec.overBound == 1);
+  }
 }

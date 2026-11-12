@@ -776,20 +776,39 @@ private:
   int64_t lastValidSample_{0};           // the last valid cycle's outputSample; io thread while running, main while stopped
   bool haveLastValid_{false};            // lastValidSample_ is set (any int64 is a legal sample)
   uint32_t lines_{0};                    // phase D fixes D: timeline_.lines() as of the last cycle (io thread; prepare())
-  // M7 Task 15c (S12-B): the cut record the io thread keeps and publishes (cutRec_), and per slot its undecided cuts (cuts in
-  // cycles without timestamps awaiting the next valid cycle): how many, the oldest one's discards and the rest's, and the
-  // frame (holdRendered_) of the oldest. io thread while running; main only while stopped (prepare()).
+  // M7 Task 15c (S12-B): the cut record the io thread keeps and publishes (cutRec_), and per instance (by its id: Task 15c
+  // fixes, Codex review of 43aee1c #3: a slot reused mid-stretch is another instance) its undecided cuts (cuts in cycles
+  // without timestamps awaiting the next valid cycle): how many, the oldest one's discards and the rest's, and the frame
+  // (holdRendered_) of the oldest. Twice the slots: an instance retired mid-stretch keeps its entry until it is decided;
+  // a stretch that cut more distinct instances than that folds the newest into the entry of its slot (conservative: its
+  // cuts may then read OverBound). io thread while running; main only while stopped (prepare()).
   struct Undecided {
+    uint32_t id{0};
     uint32_t cuts{0};
     uint32_t firstDiscards{0}, restDiscards{0};
     uint64_t firstFrame{0};
   };
-  std::array<Undecided, kMaxInstances> undecided_{};
+  static constexpr size_t kUndecidedEntries = 2 * size_t(kMaxInstances);
+  std::array<Undecided, kUndecidedEntries> undecided_{};
+  // One event's members (render()'s local): the instances with an eligible cut in it, at most `bound` (the distinct
+  // instances live during the event's span: those live in the deciding cycle and those whose undecided cuts join it).
+  struct EventMembers {
+    std::array<uint32_t, kUndecidedEntries + size_t(kMaxInstances)> ids{};
+    uint32_t n{0};
+    uint32_t bound{0};
+    bool admit(uint32_t id) noexcept RB_NONBLOCKING {   // false: already in the event, or the bound is full (OverBound)
+      for (uint32_t k = 0; k < n; ++k)
+        if (ids[k] == id) return false;
+      if (n >= bound || n >= ids.size()) return false;
+      ids[n++] = id;
+      return true;
+    }
+  };
   CutRecord cutRec_{};
   CutRecordLock cutRecordLock_;
   void classifyCut(CutCause why, uint32_t discards) noexcept RB_NONBLOCKING;   // a decided cut into cutRec_
-  void decideUndecided(size_t slot, CutCause cause, uint32_t live, std::array<bool, kMaxInstances>& eligibleInEvent,
-                       uint32_t& eligibleInThisEvent) noexcept RB_NONBLOCKING;
+  void decideUndecided(size_t entry, CutCause cause, EventMembers& event) noexcept RB_NONBLOCKING;
+  void addUndecided(uint32_t id, uint32_t discards) noexcept RB_NONBLOCKING;
   std::array<Slot, kMaxInstances> slots_;
   RenderRing inertRender_;               // permanently full: what id 0 gets in release builds
   ControlRing inertControl_;

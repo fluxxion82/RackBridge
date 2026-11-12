@@ -39,7 +39,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
+#include <map>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -122,7 +125,8 @@ struct World {
   // Task 15c (I5): the oracle's cut record and its undecided cuts per slot (voice i is slot i throughout).
   CutRecord expectRec{};
   struct Und { uint32_t cuts{0}, first{0}, rest{0}; };
-  std::array<Und, kVoices> und{};
+  std::map<uint32_t, Und> und;   // by instance id (Codex review of 43aee1c #3: a retired voice's successor is another instance)
+  int undecidedOfRetired{0};     // non-vacuity: stretches decided with a retired instance's undecided cuts
   std::array<int, 8> byCause{};   // every classification the oracle made, over all starts (non-vacuity)
   int undecidedDecided{0};
   void classify(CutCause why, uint32_t discards) {
@@ -322,7 +326,7 @@ struct World {
     pending.clear();
     inFlight.clear();
     expectRec = CutRecord{};   // Task 15c: a start zeroes the record, its gauges included
-    und.fill(Und{});
+    und.clear();
     for (PortState& s : port) s = PortState{};
     for (OLease& L : lease) L = OLease{};
     for (Bank& b : bank) b = Bank{};
@@ -451,25 +455,32 @@ struct World {
     std::array<int, kPorts + 1> before{};
     for (const Bank& b : bank) if (b.on) before[size_t(b.port)] = binding(b);
     // Task 15c (I5): a valid cycle decides every undecided cut first, slot by slot; a break's cycle is the event.
-    std::array<bool, kVoices> inEvent{};
-    uint32_t eligible = 0;
+    // The event's members, by instance; its bound: the instances live during its span (every voice's current instance,
+    // and every retired instance whose undecided cuts join it).
+    std::set<uint32_t> inEvent;
+    uint32_t bound = uint32_t(kVoices);
+    for (const auto& [id, u] : und)
+      if (std::find(ids.begin(), ids.end(), id) == ids.end()) ++bound;
+    const auto admit = [&](uint32_t id) {
+      if (inEvent.count(id) || inEvent.size() >= bound) return false;
+      inEvent.insert(id);
+      return true;
+    };
     if (valid) {
-      for (int i = 0; i < kVoices; ++i) {
-        Und& u = und[size_t(i)];
-        if (u.cuts == 0) continue;
+      for (const auto& [id, u] : und) {
         expectRec.undecidedCuts -= u.cuts;
         expectRec.undecidedDiscards -= u.first + u.rest;
         ++undecidedDecided;
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ++undecidedOfRetired;
         if (brk) {
-          const bool first = !inEvent[size_t(i)] && eligible < uint32_t(kVoices);
-          if (first) { inEvent[size_t(i)] = true; ++eligible; }
+          const bool first = admit(id);
           classify(first ? CutCause::InvalidThenBreak : CutCause::OverBound, u.first);
           for (uint32_t k = 1; k < u.cuts; ++k) classify(CutCause::OverBound, k == 1 ? u.rest : 0);
         } else {
           for (uint32_t k = 0; k < u.cuts; ++k) classify(CutCause::InvalidContinuous, k == 0 ? u.first : k == 1 ? u.rest : 0);
         }
-        u = Und{};
       }
+      und.clear();
     }
     for (int i = 0; i < kVoices; ++i) {   // slot by slot, as the io thread drains them
       if (bankPublishedPending == i + 1) {   // the SetRoutes drains (before this slot's lease changes: pushed earlier)
@@ -505,15 +516,14 @@ struct World {
         ++(valid ? restartCuts : invalidCuts);
         cutCleanup(i);
         if (!valid) {   // Task 15c (I5): undecided until the next valid cycle
-          Und& u = und[size_t(i)];
+          Und& u = und[ids[size_t(i)]];
           (u.cuts++ == 0 ? u.first : u.rest) += discards;
           ++expectRec.undecidedCuts;
           expectRec.undecidedDiscards += discards;
         } else {
           CutCause why = brk ? CutCause::DestinationBreak : CutCause::ContinuousReanchor;
           if (why == CutCause::DestinationBreak) {
-            if (inEvent[size_t(i)] || eligible >= uint32_t(kVoices)) why = CutCause::OverBound;
-            else { inEvent[size_t(i)] = true; ++eligible; }
+            if (!admit(ids[size_t(i)])) why = CutCause::OverBound;
           }
           classify(why, discards);
         }
@@ -557,7 +567,7 @@ struct World {
     std::vector<Cmd> keep;
     for (const Cmd& x : pending) if (x.due >= start + c.frames) keep.push_back(x);
     pending = keep;
-    if (eligible > 0) ++expectRec.events;
+    if (!inEvent.empty()) ++expectRec.events;
     r.io->render(c, r.ptrs.data(), kChans);
     ++cyclesSinceStart;
     {   // Task 15c (I5): the io core's record against the oracle's, and the record's identities against its counters
@@ -606,7 +616,7 @@ struct World {
 
 TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every frame: I1-I4") {
   int owedTotal = 0, settledTotal = 0, restartCutTotal = 0;
-  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0;   // Task 15c (I5): the eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
+  int destinationTotal = 0, thenBreakTotal = 0, overTotal = 0, retiredTotal = 0;   // Task 15c (I5): the eligible causes, over all seeds   // the rare mechanisms: per seed at full size, over all seeds when scaled
   for (uint32_t seed = 1; seed <= 6; ++seed) {
     CAPTURE(seed);
     World w(seed);
@@ -674,10 +684,12 @@ TEST_CASE("phase D fixes D-F: property: cut on anomaly against its oracle, every
     destinationTotal += by[size_t(CutCause::DestinationBreak)];
     thenBreakTotal += by[size_t(CutCause::InvalidThenBreak)];
     overTotal += by[size_t(CutCause::OverBound)];
+    retiredTotal += w.undecidedOfRetired;
   }
   CHECK(destinationTotal >= rbtest::atLeast(10, 4));
   CHECK(thenBreakTotal >= 1);
   if (!rbtest::kSanitized) CHECK(overTotal >= 1);
+  MESSAGE("(I5) undecided cuts of a retired instance decided: " << retiredTotal);
   if (rbtest::kSanitized) {   // 6 seeds x (2, 1) at full size: about a quarter of that in total at a quarter of the cycles
     CHECK(restartCutTotal >= 15);
     CHECK(owedTotal >= 3);

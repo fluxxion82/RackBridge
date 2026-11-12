@@ -1479,8 +1479,9 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     steps = [b - a for a, b in zip(clicks, clicks[1:])]
     if len(steps) >= 3:   # (intervals between points on a grid with tol either side differ by up to 2 tol)
         mid = sorted(steps)[len(steps) // 2]
-        # (a whole number of beats is lost clicks, below: not another tempo)
-        if abs(mid / beat - round(mid / beat)) * beat > tol and all(abs(x - mid) <= 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) for x in steps):
+        # (a whole number of beats, to the grid's tolerance, is lost clicks, below: not another tempo; 952 ms against a 500 ms
+        # beat is a 63 BPM clock, not two lost beats however loose the interval tolerance is)
+        if abs(mid - max(1, round(mid / beat)) * beat) > 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) and all(abs(x - mid) <= 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) for x in steps):
             return [], ["its clicks are regular at %.3f s (%.1f BPM), not the %.3f s beat (%.1f BPM) the run is configured for "
                         "(--tempo): a wrong configuration, not judged against the wrong beat"
                         % (sum(steps) / len(steps), 60.0 * len(steps) / (clicks[-1] - clicks[0]), beat, 60.0 / beat)]
@@ -1493,7 +1494,7 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
             # Gate D T1: whole beats missing at a steady phase is the record losing a click narrower than its points.
             why += ("; whole beats are missing, so the sweep lost clicks between its points (%.0f ms apart): the click "
                     "must stay above its level for two points (rb_hil's is %.0f ms; Live's: a pulse clip that long)"
-                    % (1000 * sweep["dtS"], HOST_CLICK_S))
+                    % (1000 * sweep["dtS"], 1000 * HOST_CLICK_S))
         # The clicks are in doubt (a dip inside one re-rises, a click is lost): the sweep is incomplete, but CH2 is
         # judged on its own: a clock edge a beat or so apart from the next is unambiguous whatever CH1 did.
         return gate_fails_of(edges_s, beat, tol, lo, hi) if ends else gate_fails_of(edges_s, beat, tol), [why]

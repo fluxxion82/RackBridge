@@ -2809,6 +2809,12 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
         sw = dict(sw, edgesS=sw["edgesS"][:3] + sw["edgesS"][4:])   # a gate lost mid-sweep: an interval two beats long
         self.assertTrue(any("apart" in x for x in gd3_problems(sw, beat)[0]))
 
+    def test_the_lost_click_diagnostic_names_the_hosts_click_width(self):
+        sw, beat, _, _ = deep_sweep(0.2)
+        sw = dict(sw, clicksS=sw["clicksS"][::2])   # every other click lost: steps of two beats
+        fails, inc = gd3_problems(sw, beat)
+        self.assertTrue(inc and "rb_hil's is 50 ms" in inc[0], inc)
+
     def test_a_sparse_or_truncated_extraction_stays_incomplete_not_a_failure(self):
         for name, sw, bpm, cd, want in SWEEP_ROWS:
             if name in ("empty", "sparse: two pairs", "truncated: clicks stop half way"):
@@ -2828,6 +2834,10 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
         for res in both(r):
             self.assertEqual(res["ship"]["verdict"], "incomplete", res["ship"]["reasons"])
             self.assertTrue(any("--tempo" in x for x in res["ship"]["reasons"]))
+        sw, _, _, _ = deep_sweep(0.2, bpm=63.0)   # 952 ms: not whole 1 s multiples, whatever the 50 ms interval tolerance says
+        fails, inc = hm.pulse_sweep_problems(sw, 0.5, 16.6, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
+        self.assertEqual(fails, [])
+        self.assertTrue(inc and "63.0 BPM" in inc[0] and "--tempo" in inc[0], inc)
         # a regular reference at the right tempo with a clock fault is still judged
         sw, beat, _, _ = deep_sweep(0.2, drop=(9,))
         self.assertTrue(gd3_problems(sw, beat)[0])

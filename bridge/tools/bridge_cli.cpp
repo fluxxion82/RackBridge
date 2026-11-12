@@ -1,12 +1,20 @@
 // bridge_cli: hardware-in-the-loop checks against the real device.
 //
 //   bridge_cli --list
-//   bridge_cli --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8
-//   bridge_cli --es5-chase [--seconds N]
-//   bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]
+//   bridge_cli [STUDIO] --square N [HZ] [AMP] [--seconds N]     port es8.out<N>, N 1..8
+//   bridge_cli [STUDIO] --es5-chase [--seconds N]               ports es5.gate1..es5.gate8
+//   bridge_cli [STUDIO] --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]
 //              [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]
+//   bridge_cli [STUDIO] --status [--seconds N]
+//   bridge_cli [STUDIO] --print-studio
 //   bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]
-//   bridge_cli --print-studio
+//   STUDIO = [--device NAME] [--live-device NAME]
+//
+// M7 Task 23: outside --probe-buffer-size, --device NAME sets the studio's record of the instances' device and
+// --live-device NAME Live's device record, for this run only (cli_run.h): config.json is read, never written; the edited
+// studio goes to a scratch directory handed to the bridge as $RACKBRIDGE_CONFIG_DIR (v3, no v2 key) and removed at the
+// end. --status starts the bridge on the studio with no port and prints its status, the M7 line included (foreign,
+// liveDevice, commonDelayMs, liveBlocksHeld, residuals, deviceNotices), which every bridge mode prints too.
 //
 // --square, --es5-chase and --clock go through Bridge::shared(), exactly like a plug-in instance: attach, claim
 // the ports in the registry, requestHardware (device, channel map and trim from the studio config file, the
@@ -38,6 +46,7 @@
 #include <string>
 #include <thread>
 #include "rackbridge/bridge/bridge.h"
+#include "rackbridge/bridge/cli_run.h"
 #include "rackbridge/bridge/cli_studio.h"
 #include "rackbridge/bridge/config_store.h"
 #include "rackbridge/bridge/coreaudio_client.h"
@@ -59,12 +68,15 @@ namespace {
 std::atomic<bool> gStop{false};
 void onSignal(int) { gStop.store(true); }
 
-enum class Mode { None, List, Square, Es5Chase, ClockRun, ProbeBuffer, PrintStudio };
+enum class Mode { None, List, Square, Es5Chase, ClockRun, ProbeBuffer, PrintStudio, Status };
 
 struct Options {
   Mode mode{Mode::None};
-  std::string device{"Clarett"};   // --probe-buffer-size only; the bridge modes use the config's deviceName
+  // --probe-buffer-size: the device to probe (default "Clarett"). Task 23: in the bridge modes and --print-studio, the
+  // studio's record of the instances' device for this run (cli::RunOverrides::device), with --live-device beside it.
+  std::string device{"Clarett"};
   bool deviceGiven{false};
+  std::optional<std::string> liveDevice;
   double seconds{0};             // 0 = until Ctrl-C (probe: 3 s after the change)
   int squareOut{1};
   double hz{1.0};
@@ -94,21 +106,30 @@ void usage() {
   std::fprintf(stderr,
                "usage:\n"
                "  bridge_cli --list\n"
-               "  bridge_cli --square OUT [HZ] [AMP] [--seconds N]      OUT = ES-8 output 1..8\n"
+               "  bridge_cli [STUDIO] --square N [HZ] [AMP] [--seconds N]    a square on port es8.out<N>, N 1..8\n"
                "             HZ in [0.1, 50] (default 1), AMP in [0, 1] (default 0.5)\n"
-               "  bridge_cli --es5-chase [--seconds N]\n"
-               "  bridge_cli --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]\n"
+               "  bridge_cli [STUDIO] --es5-chase [--seconds N]              ports es5.gate1..es5.gate8, 4 steps/s\n"
+               "  bridge_cli [STUDIO] --clock BPM [--rate 24ppqn|48ppqn|1/4|1/8|1/16|1/32]\n"
                "             [--clock-port es5.gate1] [--run-port es5.gate2] [--reset-port es5.gate3] [--seconds N]\n"
-               "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
-               "             changes the device buffer size for 3 s (or N), logs mSampleTime, restores it;\n"
-               "             refuses while another process runs the device unless --force\n"
-               "  bridge_cli --print-studio\n"
+               "             ports by name (es8.out3, es3.out1, es5.gate4, ...): the studio's\n"
+               "  bridge_cli [STUDIO] --status [--seconds N]\n"
+               "             starts the bridge on the studio with no port and prints its status each second,\n"
+               "             with Live's device: foreign, liveDevice, commonDelayMs, liveBlocksHeld, residuals,\n"
+               "             deviceNotices (every bridge mode prints that line too)\n"
+               "  bridge_cli [STUDIO] --print-studio\n"
                "             loads config.json and prints its studio as v3 (the trims by name) with its origin\n"
                "             (migrated or explicit) and a refusal; no device, nothing written\n"
+               "  bridge_cli [--device NAME] --probe-buffer-size FRAMES [--seconds N] [--force]\n"
+               "             changes the buffer size of device NAME (default Clarett) for 3 s (or N), logs\n"
+               "             mSampleTime, restores it; refuses while another process runs the device unless --force\n"
+               "  STUDIO = [--device NAME] [--live-device NAME], for this run only (config.json is not written):\n"
+               "             --device NAME: the studio's device (module es8's) is the device NAME (found by name);\n"
+               "             its modules keep their channels, its trim and buffer size are dropped\n"
+               "             --live-device NAME: Live's device is the device NAME (found by name)\n"
                "  --seconds N: 0.5 <= N <= 86400; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
-               "  --square, --es5-chase and --clock run on the bridge: device, channel map and trim come from\n"
-               "  config.json in ~/Library/Application Support/RackBridge (or $RACKBRIDGE_CONFIG_DIR); the hardware\n"
-               "  lock always lives in ~/Library/Application Support/RackBridge\n");
+               "  --square, --es5-chase, --clock and --status run on the bridge: the studio (devices, modules,\n"
+               "  Live's device) and the trims come from config.json in ~/Library/Application Support/RackBridge\n"
+               "  (or $RACKBRIDGE_CONFIG_DIR); the hardware lock always lives in ~/Library/Application Support/RackBridge\n");
 }
 
 std::optional<ClockRate> parseRate(const std::string& s) {
@@ -136,8 +157,10 @@ bool parse(int argc, char** argv, Options& o) {
     };
     if (a == "--list") o.mode = Mode::List;
     else if (a == "--print-studio") o.mode = Mode::PrintStudio;
+    else if (a == "--status") o.mode = Mode::Status;
     else if (a == "--help" || a == "-h") return false;
     else if (a == "--device") { if (!need(1)) return false; o.device = argv[++i]; o.deviceGiven = true; }
+    else if (a == "--live-device") { if (!need(1)) return false; o.liveDevice = argv[++i]; }
     else if (a == "--seconds") {
       if (!need(1)) return false;
       ++i;
@@ -201,7 +224,25 @@ bool parse(int argc, char** argv, Options& o) {
     std::fprintf(stderr, "--clock-port, --run-port and --reset-port must be three different ports\n");
     return false;
   }
+  // Task 23: --device is the probed device for --probe-buffer-size and the studio's device elsewhere; --list takes
+  // neither, and --live-device belongs to the studio modes only.
+  if (o.mode == Mode::List && (o.deviceGiven || o.liveDevice)) {
+    std::fprintf(stderr, "--list takes no --device or --live-device\n");
+    return false;
+  }
+  if (o.mode == Mode::ProbeBuffer && o.liveDevice) {
+    std::fprintf(stderr, "--live-device applies to the bridge modes and --print-studio, not to --probe-buffer-size\n");
+    return false;
+  }
   return o.mode != Mode::None;
+}
+
+// Task 23: the studio overrides of a bridge mode or --print-studio.
+cli::RunOverrides runOverrides(const Options& o) {
+  cli::RunOverrides r;
+  if (o.deviceGiven) r.device = o.device;
+  r.liveDevice = o.liveDevice;
+  return r;
 }
 
 template <typename T>
@@ -301,6 +342,7 @@ void printBridgeStatus(Bridge& b, double t, uint64_t& lastCycles) {
               st.dropped, st.overloads, st.pushFailures, st.zombies, st.rejected, st.refused, st.fenced, renderOrderName(st.renderOrder), st.clocks,
               st.generation, st.bufferFrames, now ? (long long)*now : -1LL, clientStateName(st.state), st.error.empty() ? "" : " error: ",
               st.error.c_str());
+  std::printf("%s\n", cli::liveStatusLine(st).c_str());   // Task 23: Live's device and the timing (cli_run.h)
   if (!st.warning.empty()) std::printf("  warning: %s\n", st.warning.c_str());
   std::fflush(stdout);
   lastCycles = st.cycles;
@@ -395,8 +437,9 @@ bool pushClockPorts(Bridge& b, uint32_t id, const Options& o) {
   return true;
 }
 
-int runOnBridge(const Options& given) {
-  const auto configDir = ConfigStore::defaultDir();
+// The bridge modes (--square, --es5-chase, --clock, --status) on the bridge whose config directory is `runDir` (the
+// run's edited studio) or, without one, `userDir`.
+int runSession(const Options& given, const std::filesystem::path& userDir, const std::optional<std::filesystem::path>& runDir) {
   Bridge& b = Bridge::shared();
   const StudioConfig cfg = b.config();
   // M7: the names resolved on the bridge's studio, for its instances' device.
@@ -413,30 +456,30 @@ int runOnBridge(const Options& given) {
     resolved = resolve(o.clockPortName, o.clockPort) && resolve(o.runPortName, o.runPort) && resolve(o.resetPortName, o.resetPort);
   else if (o.mode == Mode::Square)
     resolved = resolve("es8.out" + std::to_string(o.squareOut), o.squarePort);
-  else
+  else if (o.mode == Mode::Es5Chase)
     for (int g = 0; g < 8 && resolved; ++g) resolved = resolve("es5.gate" + std::to_string(g + 1), o.chasePorts[size_t(g)]);
   if (!resolved) return 2;
-  if (o.deviceGiven && o.device != cfg.deviceName) {
-    std::fprintf(stderr, "--device applies to --probe-buffer-size only; the bridge uses deviceName '%s' from %s\n", cfg.deviceName.c_str(),
-                 (configDir / "config.json").c_str());
-    return 2;
-  }
-  std::printf("config: %s  device='%s' es5Enabled=%d trimMs=%.2f\n", (configDir / "config.json").c_str(), cfg.deviceName.c_str(),
-              int(cfg.es5Enabled), cfg.trimMs);
+  // Task 23: the studio by its records (the v2 deviceName is gone from v3 files): the instances' device and Live's.
+  const std::string instanceDevice = defaultInstanceDevice(cfg.studio);
+  const StudioDevice* dev = findStudioDevice(cfg.studio, instanceDevice);
+  std::printf("config: %s%s%s  device %s '%s', Live's device '%s', trimMs=%.2f%s%s\n", (userDir / "config.json").c_str(),
+              runDir ? ", for this run " : "", runDir ? (*runDir / "config.json").c_str() : "", instanceDevice.c_str(),
+              dev ? dev->name.c_str() : "", cfg.studio.liveDevice.name.c_str(), cfg.trimMs,
+              cfg.studioRefused.empty() ? "" : " studio refused: ", cfg.studioRefused.c_str());
   std::fflush(stdout);
 
   const uint32_t id = b.attach();
   if (id == 0) { std::fprintf(stderr, "attach failed: %s\n", b.status().error.c_str()); return 1; }
 
   struct Want { PortId port; const char* signal; };
-  std::vector<Want> wants;
+  std::vector<Want> wants;   // --status claims none
   const char* role = "cv";
   if (o.mode == Mode::ClockRun) {
     role = "clock";
     wants = {{o.clockPort, "clock"}, {o.runPort, "run"}, {o.resetPort, "reset"}};
   } else if (o.mode == Mode::Square) {
     wants = {{o.squarePort, "square"}};
-  } else {
+  } else if (o.mode == Mode::Es5Chase) {
     role = "gates";
     for (const PortId g : o.chasePorts) wants.push_back({g, "chase"});
   }
@@ -470,8 +513,10 @@ int runOnBridge(const Options& given) {
     std::printf("clock: %.1f BPM, ports %s/%s/%s\n", o.bpm, o.clockPortName.c_str(), o.runPortName.c_str(), o.resetPortName.c_str());
   else if (o.mode == Mode::Square)
     std::printf("square: es8.out%d %.2f Hz amp %.2f\n", o.squareOut, o.hz, double(o.amp));
-  else
+  else if (o.mode == Mode::Es5Chase)
     std::printf("es5-chase: es5.gate1..8 at 4 steps/s\n");
+  else
+    std::printf("status: no port claimed, nothing driven\n");
   std::fflush(stdout);
 
   uint32_t portsGen = 0;
@@ -505,6 +550,41 @@ int runOnBridge(const Options& given) {
   b.detach(id);   // retire on the io thread (clock and gates drop), present silence, stop the device, release the lock
   printBridgeStatus(b, std::chrono::duration<double>(Clock::now() - t0).count(), lastCycles);
   std::printf("stopped\n");
+  return ret;
+}
+
+// Task 23: the studio for this run (--device, --live-device) is set up before Bridge::shared() reads
+// $RACKBRIDGE_CONFIG_DIR: the user's config.json read (never written), edited, written to a scratch directory that the
+// bridge then uses, and removed when the run ends.
+int runOnBridge(const Options& o) {
+  const std::filesystem::path userDir = ConfigStore::defaultDir();
+  const cli::RunOverrides over = runOverrides(o);
+  std::optional<std::filesystem::path> runDir;
+  if (over.any()) {
+    StudioConfig c;
+    std::string err;
+    if (cli::loadForRun(userDir, c, err) != 0) {
+      std::fprintf(stderr, "%s\n", err.c_str());
+      return 2;
+    }
+    std::vector<std::string> notes;
+    if (const std::string e = cli::applyRunOverrides(c, over, &notes); !e.empty()) {
+      std::fprintf(stderr, "%s\n", e.c_str());
+      return 2;
+    }
+    runDir = cli::writeRunConfig(c, err);
+    if (!runDir) {
+      std::fprintf(stderr, "%s\n", err.c_str());
+      return 1;
+    }
+    for (const std::string& n : notes) std::printf("studio: %s\n", n.c_str());
+    ::setenv("RACKBRIDGE_CONFIG_DIR", runDir->c_str(), 1);
+  }
+  const int ret = runSession(o, userDir, runDir);
+  if (runDir) {
+    std::error_code ec;
+    std::filesystem::remove_all(*runDir, ec);
+  }
   return ret;
 }
 
@@ -625,10 +705,25 @@ int probeBufferSize(const DeviceInfo& dev, const Options& o) {
 }
 
 // M7 Task 22: no device, no bridge, no lock (RACKBRIDGE_NO_DEVICE changes nothing here: nothing is opened).
-int printStudio() {
+// Task 23: with --device / --live-device, the studio this run would use (nothing written: no scratch directory either).
+int printStudio(const Options& o) {
   const auto dir = ConfigStore::defaultDir();
   std::string out, err;
-  if (cli::printStudioFromDir(dir, out, err) != 0) {
+  const cli::RunOverrides over = runOverrides(o);
+  if (over.any()) {
+    StudioConfig c;
+    std::vector<std::string> notes;
+    if (cli::loadForRun(dir, c, err) != 0) {
+      std::fprintf(stderr, "%s\n", err.c_str());
+      return 1;
+    }
+    if (const std::string e = cli::applyRunOverrides(c, over, &notes); !e.empty()) {
+      std::fprintf(stderr, "%s\n", e.c_str());
+      return 2;
+    }
+    for (const std::string& n : notes) std::fprintf(stderr, "studio: %s\n", n.c_str());
+    out = cli::printStudioText(c);
+  } else if (cli::printStudioFromDir(dir, out, err) != 0) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 1;
   }
@@ -643,7 +738,7 @@ int main(int argc, char** argv) {
   Options o;
   if (!parse(argc, argv, o)) { usage(); return 2; }
   if (o.mode == Mode::List) return listDevices();
-  if (o.mode == Mode::PrintStudio) return printStudio();
+  if (o.mode == Mode::PrintStudio) return printStudio(o);   // no device: before the signal handlers
   std::signal(SIGINT, onSignal);
   std::signal(SIGTERM, onSignal);
   std::signal(SIGHUP, onSignal);   // a closed terminal: still stop cleanly and restore the buffer size

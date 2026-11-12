@@ -2838,6 +2838,17 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
         fails, inc = hm.pulse_sweep_problems(sw, 0.5, 16.6, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
         self.assertEqual(fails, [])
         self.assertTrue(inc and "63.0 BPM" in inc[0] and "--tempo" in inc[0], inc)
+        # the sweep over tempos near 60 and 40 BPM (whole multiples of the 120 BPM beat): always incomplete, a clock failure only on the multiple
+        # (the message names --tempo unless the tempo is on the grid to its tolerance: whole beats lost, then, and CH2 is judged)
+        for lo_bpm in (56.0, 36.0):
+            for k in range(33):
+                bpm = lo_bpm + 0.25 * k
+                sw = sweep_at(bpm, 16.0, span_beats=17.0)
+                fails, inc = hm.pulse_sweep_problems(sw, 0.5, 16.0, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
+                whole = abs(bpm - lo_bpm - 4.0) < 0.01   # exactly every second (or third) beat: the clock skips beats: judged
+                self.assertTrue(inc, bpm)
+                self.assertEqual(bool(fails), whole, (bpm, fails))
+                self.assertEqual("--tempo" in inc[0], not whole, (bpm, inc))
         # a regular reference at the right tempo with a clock fault is still judged
         sw, beat, _, _ = deep_sweep(0.2, drop=(9,))
         self.assertTrue(gd3_problems(sw, beat)[0])

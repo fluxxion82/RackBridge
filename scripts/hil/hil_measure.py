@@ -1479,11 +1479,14 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     steps = [b - a for a, b in zip(clicks, clicks[1:])]
     if len(steps) >= 3:   # (intervals between points on a grid with tol either side differ by up to 2 tol)
         mid = sorted(steps)[len(steps) // 2]
-        # (a whole number of beats, to the grid's tolerance, is lost clicks, below: not another tempo; 952 ms against a 500 ms
-        # beat is a 63 BPM clock, not two lost beats however loose the interval tolerance is)
-        if abs(mid - max(1, round(mid / beat)) * beat) > 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) and all(abs(x - mid) <= 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) for x in steps):
-            return [], ["its clicks are regular at %.3f s (%.1f BPM), not the %.3f s beat (%.1f BPM) the run is configured for "
-                        "(--tempo): a wrong configuration, not judged against the wrong beat"
+        grid_tol = pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"])
+        # A regular reference (every interval alike to the grid's tolerance) whose rises do not all occupy the nominal beat
+        # grid (empty slots allowed: lost clicks at a steady phase are whole beats apart and still on it) runs at another
+        # tempo than the configured one, however near a whole multiple of the beat its intervals are (63, 60.5, 40.4 BPM
+        # against --tempo 120): a wrong configuration, not clock failures against the wrong beat.
+        if all(abs(x - mid) <= 2.0 * grid_tol for x in steps) and _off_grid(clicks, beat, grid_tol):
+            return [], ["its clicks are regular at %.3f s (%.1f BPM), not on the %.3f s beat grid (%.1f BPM) the run is "
+                        "configured for (--tempo): a wrong configuration, not judged against the wrong beat"
                         % (sum(steps) / len(steps), 60.0 * len(steps) / (clicks[-1] - clicks[0]), beat, 60.0 / beat)]
     ends = _clicks_reach_both_ends(clicks, beat, tol, lo, hi)
     if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol

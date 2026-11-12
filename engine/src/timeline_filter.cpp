@@ -14,6 +14,8 @@ void TimelineFilter::start(const TimelineInput& in) noexcept RB_NONBLOCKING {
   startFrames_ = 0;
   slopeCount_ = 0;
   slopeNext_ = 0;
+  slopeFrames_ = 0;
+  chordBase_ = false;        // a new start forgets the previous Step
   fastFrames_ = 0;           // the fast-down window opens
   anchor(in);
 }
@@ -38,6 +40,7 @@ void TimelineFilter::takeSlope(const TimelineInput& in) noexcept RB_NONBLOCKING 
   slopes_[size_t(slopeNext_)] = slope;
   slopeNext_ = (slopeNext_ + 1) % kMaxStartSlopes;
   if (slopeCount_ < kMaxStartSlopes) ++slopeCount_;
+  if (slopeFrames_ < kStartCoverFrames) slopeFrames_ += prevFrames_;
 }
 
 double TimelineFilter::medianSlope() noexcept RB_NONBLOCKING {
@@ -92,7 +95,10 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       fastFrames_ += frames;
       if (double(fastFrames_) > kFastDownSeconds * rate) fastFrames_ = -1;   // closed
     }
-    if (starting_ && ((double(readyFrames_) >= kReadySeconds * rate && slopeCount_ >= kMinStartSlopes) ||
+    // Gate D rerun: kReadySeconds of the start-up's own clock (restarted by a fast-down during it; the same as ready's
+    // otherwise) and slopes covering kStartCoverFrames, or twice that clock at most.
+    if (starting_ && ((double(startFrames_) >= kReadySeconds * rate && slopeCount_ >= kMinStartSlopes &&
+                       slopeFrames_ >= kStartCoverFrames) ||
                       double(startFrames_) >= 2.0 * kReadySeconds * rate))
       starting_ = false;   // the type-2 loop carries the period from here
   };
@@ -109,6 +115,7 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
     ++reanchors_;
     anchor(in);
     lastRestart_ = Restart::Break;
+    chordBase_ = false;   // Gate D rerun: a break forgets the previous Step
     fastFrames_ = 0;   // v9.2: the break may fall inside a late period (a HAL clock-model restart): a one-shot window
     account();         // (phase D fixes: opened at this cycle's start, so its frames count, as after a start)
     return output(rate);
@@ -142,16 +149,38 @@ TimelineOutput TimelineFilter::update(const TimelineInput& in) noexcept RB_NONBL
       period_ = 1e9 / rate;
       slopeCount_ = 0;
       slopeNext_ = 0;
+      slopeFrames_ = 0;
+      startFrames_ = 0;   // Gate D rerun: the start-up begins again here, its clock with its slopes
     }
     ++reanchors_;
     anchor(in);
     lastRestart_ = Restart::FastDown;
+    if (chordBase_) {   // Gate D rerun: this stamp corrected the previous Step's anchor; the next chord starts here
+      chordSample_ = in.sample;
+      chordHost_ = in.hostNanos;
+    }
     account();
     fastFrames_ = -1;
     return output(rate);
   }
   if (double(runFrames_) > kStepSeconds * rate) {   // a true step: restore the period, open a fast-down window
-    period_ = runPeriod_;
+    // Gate D rerun: the second same-sign Step within kChordSeconds is a wrong period, not a host step: the chord of the two
+    // raw anchor stamps measures the device over more than kStepSeconds, refused beyond kStartSlopeGate of nominal.
+    double period = runPeriod_;
+    const int64_t span = in.sample - chordSample_;
+    if (chordBase_ && runSign_ == chordSign_ && span > 0 && double(span) <= kChordSeconds * rate) {
+      const double chord = double(int64_t(in.hostNanos - chordHost_)) / double(span);
+      const double nominal = 1e9 / rate;
+      if (std::fabs(chord - nominal) <= kStartSlopeGate * nominal) {
+        period = chord;
+        starting_ = false;   // a measurement over a second and more: better than the start-up's median
+      }
+    }
+    chordBase_ = true;
+    chordSign_ = runSign_;
+    chordSample_ = in.sample;
+    chordHost_ = in.hostNanos;
+    period_ = period;
     ++reanchors_;
     anchor(in);
     lastRestart_ = Restart::Step;

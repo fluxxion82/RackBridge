@@ -33,6 +33,17 @@
 // to fast-down and leaves up to its own size (< 100 us) plus 2 us (v9.4: the start-up's rate estimate, ±100 ppm devices)
 // for the loop to pull in; a later one stays within the step rule.
 // A device that holds late stamps longer is not protected; its re-anchors show in reanchors().
+// Gate D rerun (2026-11-11): a wrong period is not a host step. A Step restores the period from before its run, which is
+// exact for a one-off host step but holds a wrong period in place: beyond about 140 ppm the loop's clamped transient
+// passes C, the run passes kStepSeconds after every anchor and every Step restores the same period (on the rig a period
+// 650 ppm short after a start-up: a Step every 1.2 s for 170 s, the clock up to 541 us early). So the second same-sign
+// Step within kChordSeconds of the line's previous Step (or of the fast-down that corrected that Step's anchor) takes
+// the period from the chord of the two raw anchor stamps, when it is within kStartSlopeGate of nominal, and ends a start-up
+// still running. A chord beyond the gate is refused: a device rate change that large is not chased silently, its Steps
+// go on and show in reanchors() while the in-clamp pushes learn the period. A start, a new rate or a break forgets the
+// previous Step. The start-up hands over to the loop only once its slopes cover kStartCoverFrames, and a fast-down
+// during the start-up restarts the start-up's clocks with its slopes: on the rig a fast-down 0.8 s into the start-up
+// left the median of 8 slopes, all from one HAL anchor period whose scalar was 640 ppm low.
 //
 // Arithmetic: the line is kept as an integer anchor (the previous cycle's sample, a whole host nanosecond) plus a double
 // fraction in [0, 1) ns and a double period (nanoseconds per frame), so absolute host times (1e15 ns and more) lose no
@@ -70,8 +81,18 @@ inline constexpr double kReadySeconds = 1.0;
 inline constexpr double kStartSlopeGate = 1e-3;
 // ... at least this many before the start-up may end (fewer: the loop's own period) ...
 inline constexpr int kMinStartSlopes = 8;
-// ... and the newest this many kept (64-frame buffers give 750 a second).
+// ... and the newest this many kept (64-frame buffers give 750 a second) ...
 inline constexpr int kMaxStartSlopes = 256;
+// ... and the start-up hands over to the loop only once its slopes cover this many frames: two of the Clarett's HAL
+// anchor periods (8192 frames, inside each of which every slope is that period's scalar), so its median never comes from
+// one anchor period alone; it is also the most the slope ring holds at 64 frames (256 slopes).
+inline constexpr int64_t kStartCoverFrames = 16384;
+// Gate D rerun: the longest span between the line's previous Step and a Step that may take the period from their chord.
+// A Step looping on a wrong period recurs after kStepSeconds of run plus the in-clamp ramp before it: 1.1-1.4 s for
+// 300-1000 ppm, up to 2.5 s near the capture edge (160-300 ppm), at 64-4096 frames and 44.1/48 kHz (replica of this
+// filter, 2026-11-11). 3 s covers them all; two true host steps of one sign this close together are not expected (true
+// steps come with a restart or a break, which forget the previous Step).
+inline constexpr double kChordSeconds = 3.0;
 }  // namespace timeline
 
 struct TimelineInput {
@@ -152,6 +173,12 @@ private:
   std::array<double, timeline::kMaxStartSlopes> scratch_{};  // medianSlope's working copy
   int slopeCount_{0};
   int slopeNext_{0};
+  int64_t slopeFrames_{0};          // the frames the slopes taken since the start-up (re)began cover (saturates)
+  // Gate D rerun: the previous Step's raw anchor stamp (or the fast-down's that corrected it) and its run's sign.
+  bool chordBase_{false};
+  int chordSign_{0};
+  int64_t chordSample_{0};
+  uint64_t chordHost_{0};
   uint32_t reanchors_{0};
   uint32_t outliers_{0};
   uint32_t largeOutliers_{0};

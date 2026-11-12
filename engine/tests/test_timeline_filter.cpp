@@ -798,3 +798,214 @@ TEST_CASE("timeline filter (Task 15c): lastRestart() names the rule of the newes
     CHECK(seen == std::vector<R>{R::Start, R::Step});
   }
 }
+
+namespace {
+// Gate D rerun (2026-11-11, timing-live-64-44100, the first run after a 48 -> 44.1 kHz change): the tap filter's period
+// came out about 650 ppm short and the step rule put it back at every Step (131 re-anchors, 23292 outliers, the clock
+// up to 541 us early for 170 s). These helpers rebuild that start-up.
+
+// The HAL's rebound after a large late period: for `cycles` cycles from k0 its scalar sits `ppm` below the truth and the
+// stamps ramp early with it (the evidence document's D / 3.6 s rule, the other way); then the line again.
+void reboundPeriod(std::vector<Cycle>& cs, int k0, int cycles, double ppm) {
+  for (int k = k0; k < k0 + cycles && k < int(cs.size()); ++k) {
+    cs[size_t(k)].offset -= ppm * 1e-6 * (cs[size_t(k)].truth - cs[size_t(k0)].truth);
+    cs[size_t(k)].scalar -= ppm * 1e-6;
+  }
+}
+
+// The rules that started each new line, in order (lines() moves exactly when lastRestart() is set).
+struct Restarts {
+  std::vector<TimelineFilter::Restart> seen;
+  std::vector<size_t> at;   // the cycle of each
+};
+
+Trace runWithRestarts(TimelineFilter& f, const std::vector<Cycle>& cs, double rate, Restarts& r) {
+  Trace t;
+  for (size_t k = 0; k < cs.size(); ++k) {
+    const uint32_t lines = f.lines();
+    const TimelineOutput o = f.update(inputOf(cs[k], rate));
+    if (f.lines() != lines) {
+      r.seen.push_back(f.lastRestart());
+      r.at.push_back(k);
+    }
+    t.err.push_back(double(int64_t(o.hostNanos - kH0)) - cs[k].truth);
+    t.scalar.push_back(o.rateScalar);
+    t.reanchors.push_back(f.reanchors());
+    t.ready.push_back(o.ready);
+  }
+  return t;
+}
+
+// From cycle k0 on the device runs `ppm` faster in host time per frame (its true period moves; the HAL follows).
+void rateStep(std::vector<Cycle>& cs, int k0, double ppm, const Line& l) {
+  const double extra = ppm * 1e-6 * l.npf() * l.frames;
+  for (size_t k = size_t(k0); k < cs.size(); ++k) {
+    cs[k].truth += extra * double(int(k) - k0);
+    cs[k].scalar += ppm * 1e-6;
+  }
+}
+}  // namespace
+
+TEST_CASE("Gate D rerun (the 650 ppm loop): a late period, its rebound and a fast-down at start-up leave no period error") {
+  // 44.1 kHz / 256 frames (the Clarett's cycles at Gate D). At 0.5 s a 2.3 ms late anchor period (32 cycles, the HAL
+  // scalar up by D / 3.6 s = 640 ppm), then one anchor period of the HAL's rebound (scalar 640 ppm low, stamps ramping
+  // early). The rebound's ramp crosses -C inside the start's fast-down window: fast-down anchors on an early stamp and
+  // discards the slopes, but the start-up kept its clocks, so it ended at ready on the median of the rebound's 8 short
+  // slopes: the period 640 ppm short, a same-sign run, and every Step restoring that period (on the rig: 2 re-anchors
+  // and 206 outliers 1.9 s after the tap's start, then one Step every 1.2 s for 170 s; this replica: the same counts).
+  Line l;
+  l.rate = 44100.0;
+  std::vector<Cycle> cs = l.make(l.cyclesIn(200.0));
+  const int k0 = int(0.5 * l.rate / l.frames);
+  latePeriod(cs, k0, 32, 2'300'000.0);
+  reboundPeriod(cs, k0 + 32, 32, 640.0);
+  TimelineFilter f;
+  Restarts r;
+  const Trace t = runWithRestarts(f, cs, l.rate, r);
+  using R = TimelineFilter::Restart;
+  REQUIRE(r.seen.size() >= 2);
+  CHECK(r.seen[0] == R::Start);
+  CHECK(r.seen[1] == R::FastDown);                      // the rebound's ramp inside the start's window
+  CHECK(double(r.at[1]) * l.frames / l.rate < 0.9);
+  CHECK(f.largeOutliers() == 32);                       // the late period, as on the rig
+  MESSAGE("re-anchors " << f.reanchors() << ", outliers " << f.outliers() << ", final scalar "
+                        << (t.scalar.back() - 1.0) * 1e6 << " ppm");
+  // The start-up must not hand over a period taken from one HAL anchor period: at most one Step corrects it.
+  CHECK(f.reanchors() <= 2);
+  CHECK(maxAbs(t.err, size_t(l.cyclesIn(2.5))) < 60'000.0);
+  CHECK(std::fabs(t.scalar.back() - 1.0) < 1e-6);
+}
+
+TEST_CASE("Gate D rerun: a period wrong by 200, 650 or 999 ppm either way is corrected at the second same-sign Step") {
+  // The device's true rate moves after the start-up (the filter's period is then wrong by that much): beyond about
+  // 140 ppm the loop's clamped transient exceeds C, the run passes kStepSeconds and the Step restores the run's period.
+  // Before the fix that period came back at every Step (650 ppm: a Step every 1.2 s for about 170 s); now the second
+  // same-sign Step within kChordSeconds takes the period from the chord of the two raw anchor stamps.
+  for (const double rate : {44100.0, 48000.0}) {
+    for (const uint32_t frames : {64u, 256u}) {
+      for (const double ppm : {200.0, -200.0, 650.0, -650.0, 999.0, -999.0}) {
+        CAPTURE(rate);
+        CAPTURE(frames);
+        CAPTURE(ppm);
+        Line l;
+        l.rate = rate;
+        l.frames = frames;
+        std::vector<Cycle> cs = l.make(l.cyclesIn(40.0));
+        rateStep(cs, l.cyclesIn(5.0), ppm, l);
+        TimelineFilter f;
+        Restarts r;
+        const Trace t = runWithRestarts(f, cs, l.rate, r);
+        using R = TimelineFilter::Restart;
+        // A period too short (ppm > 0: the line early, positive runs): Step, then the chord at the second Step. Too
+        // long (negative runs): each Step's window sees the next negative ramp cross -C first, so a fast-down follows
+        // the Step and the next chord starts at its stamp.
+        const std::vector<R> want = ppm > 0.0 ? std::vector<R>{R::Start, R::Step, R::Step}
+                                              : std::vector<R>{R::Start, R::Step, R::FastDown, R::Step};
+        CHECK(r.seen == want);
+        CHECK(f.reanchors() == uint32_t(want.size() - 1));
+        REQUIRE(!r.at.empty());
+        CHECK(maxAbs(t.err, r.at.back()) < 60'000.0);             // on the true line from the chord's Step on
+        CHECK(std::fabs(t.scalar.back() - (1.0 + ppm * 1e-6)) < 1e-6);
+      }
+    }
+  }
+}
+
+TEST_CASE("Gate D rerun: a rate change beyond the slope gate is not chased silently: the Steps go on and show") {
+  // 1500 ppm is outside kStartSlopeGate (a HAL step, never a clock): the chord is refused and the Step restores the run's
+  // period, so the loop Steps about every 1.1 s (reanchors() keeps moving, liveReanchors on the status) while its
+  // in-clamp pushes learn the period slowly; the line is never silently wrong.
+  for (const double ppm : {1500.0, -1500.0}) {
+    CAPTURE(ppm);
+    Line l;
+    l.rate = 44100.0;
+    std::vector<Cycle> cs = l.make(l.cyclesIn(25.0));
+    rateStep(cs, l.cyclesIn(5.0), ppm, l);
+    TimelineFilter f;
+    Restarts r;
+    const Trace t = runWithRestarts(f, cs, l.rate, r);
+    CHECK(f.reanchors() >= 15);   // 20 s at about one Step per 1.1-1.2 s (negative runs: each followed by a fast-down)
+    for (size_t i = 1; i < r.seen.size(); ++i)
+      CHECK((r.seen[i] == TimelineFilter::Restart::Step || r.seen[i] == TimelineFilter::Restart::FastDown));
+    CHECK(std::fabs(t.scalar.back() - 1.0) < timeline::kStartSlopeGate);   // no chord beyond the gate was adopted
+  }
+}
+
+TEST_CASE("Gate D rerun: genuine host steps restore the run's period and adopt no chord") {
+  // A single true step (no chord: there is no earlier Step), two same-sign steps further apart than kChordSeconds, and
+  // two steps of opposite sign close together: each Step restores the period from before its run, exactly (the -1 ms
+  // step 0.5 s after the first Step falls in its fast-down window: a fast-down, which keeps the period).
+  struct Case { double at1, d1, at2, d2; };
+  for (const Case c : {Case{2.0, 1'000'000.0, 0.0, 0.0}, Case{2.0, 1'000'000.0, 6.5, 1'000'000.0},
+                       Case{2.0, -1'000'000.0, 6.5, -1'000'000.0}, Case{2.0, 1'000'000.0, 3.5, -1'000'000.0}}) {
+    CAPTURE(c.at2);
+    CAPTURE(c.d2);
+    Line l;
+    l.scalar = 1.00005;
+    std::vector<Cycle> cs = l.make(l.cyclesIn(12.0));
+    for (size_t k = size_t(l.cyclesIn(c.at1)); k < cs.size(); ++k) cs[k].truth += c.d1;
+    if (c.d2 != 0.0)
+      for (size_t k = size_t(l.cyclesIn(c.at2)); k < cs.size(); ++k) cs[k].truth += c.d2;
+    TimelineFilter f;
+    Restarts r;
+    const Trace t = runWithRestarts(f, cs, l.rate, r);
+    CHECK(f.reanchors() == (c.d2 != 0.0 ? 2u : 1u));
+    for (size_t i = 1; i < r.at.size(); ++i) {
+      if (r.seen[i] == TimelineFilter::Restart::FastDown) {
+        CHECK(c.d2 < 0.0);
+        CHECK(t.scalar[r.at[i]] == t.scalar[r.at[i] - 1]);
+        continue;
+      }
+      CHECK(r.seen[i] == TimelineFilter::Restart::Step);
+      CHECK(t.scalar[r.at[i]] == t.scalar[r.at[i] - 1 - size_t(timeline::kStepSeconds * l.rate / l.frames)]);
+    }
+    CHECK(maxAbs(t.err, r.at.back()) < 2'000.0);
+    CHECK(std::fabs(t.scalar.back() - l.scalar) < 2e-7);
+  }
+}
+
+TEST_CASE("Gate D rerun: Clarett late anchor periods (the HAL scalar corrupted for one anchor period) leave the period") {
+  // After ready: late periods of 2 ms, 300 us and 80 us, each with the HAL's scalar jump (D / 3.6 s) and ramp. The
+  // filter never uses the scalar; the clamped pushes move the period by a few ppm at most and the loop pulls it back.
+  for (const double rate : {44100.0, 48000.0}) {
+    CAPTURE(rate);
+    Line l;
+    l.rate = rate;
+    l.scalar = 0.99998;
+    std::vector<Cycle> cs = l.make(l.cyclesIn(30.0));
+    latePeriod(cs, l.cyclesIn(3.0), 32, 2'000'000.0);
+    latePeriod(cs, l.cyclesIn(10.0), 32, 300'000.0);
+    latePeriod(cs, l.cyclesIn(17.0), 32, 80'000.0);
+    TimelineFilter f;
+    const Trace t = run(f, cs, l.rate);
+    CHECK(f.reanchors() == 0);
+    double worst = 0.0;
+    for (size_t k = size_t(l.cyclesIn(2.0)); k < t.scalar.size(); ++k) worst = std::fmax(worst, std::fabs(t.scalar[k] - l.scalar));
+    CHECK(worst < 10e-6);
+    CHECK(std::fabs(t.scalar.back() - l.scalar) < 1e-6);
+  }
+}
+
+TEST_CASE("Gate D rerun: a late anchor period at a looped Step's anchor delays the chord's correction, never holds it") {
+  // The chord is taken between two raw stamps; one inside a late period skews it by D / span. A 300 us late period
+  // around the second Step's anchor: that chord (about 250 ppm off) or a refusal, then the next same-sign pair corrects.
+  for (const double d : {300'000.0, 2'000'000.0}) {
+    CAPTURE(d);
+    Line l;
+    l.rate = 44100.0;
+    std::vector<Cycle> base = l.make(l.cyclesIn(40.0));
+    rateStep(base, l.cyclesIn(5.0), 650.0, l);
+    TimelineFilter probe;
+    Restarts pr;
+    runWithRestarts(probe, base, l.rate, pr);
+    REQUIRE(pr.at.size() >= 3);
+    std::vector<Cycle> cs = base;
+    latePeriod(cs, int(pr.at[2]) - 10, 32, d);   // the second Step's anchor stamp is 10 cycles into it
+    TimelineFilter f;
+    Restarts r;
+    const Trace t = runWithRestarts(f, cs, l.rate, r);
+    CHECK(f.reanchors() <= 6);
+    CHECK(maxAbs(t.err, size_t(l.cyclesIn(20.0))) < 60'000.0);
+    CHECK(std::fabs(t.scalar.back() - 1.00065) < 2e-6);
+  }
+}

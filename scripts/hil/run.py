@@ -1237,7 +1237,7 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
         return None, "pulse-count sweep: %s" % empty_record_text(e)
     if w1.get("invalid") or w2.get("invalid"):
         return None, "pulse-count sweep: %s" % (w1.get("invalid") or w2.get("invalid"))
-    rec = hm.sweep_record(w1, w2, t, click_level)
+    rec = hm.sweep_record(w1, w2, t, click_level, acq_type="NORM")
     if raw_out is not None:
         raw_out.append({"timeNs": t, "timebaseS": tb, "startS": w1["times_s"][0], "dtS": rec["dtS"],
                         "clickLevel": click_level, "points": len(w1["voltages_v"]),

@@ -1484,6 +1484,14 @@ def _pulse_sweeps(raw_sweeps, start, end, beat):
         if not ok:
             inc.append("pulse-count sweep %d is not a typed, ordered record" % k)
             continue
+        if sw.get("acqType") != "NORM" or sw.get("points") != PULSE_SWEEP_POINTS or isinstance(sw.get("points"), bool):
+            inc.append("pulse-count sweep %d was not acquired as a plain %d-point record (acqType %r, points %r): a peak-detect "
+                       "or coarser record can hide a doubled clock gate" % (k, PULSE_SWEEP_POINTS, sw.get("acqType"), sw.get("points")))
+            continue
+        if sw["dtS"] > CLOCK_GATE_S + _EPS:
+            inc.append("pulse-count sweep %d has %.2f ms points, more than the %.0f ms clock gate: a gate could fall between two"
+                       % (k, 1000 * sw["dtS"], 1000 * CLOCK_GATE_S))
+            continue
         t = sw["timeNs"]
         if (t - start) / 1e9 <= TIMING_WARMUP_S or t > end or (last is not None and t <= last):
             inc.append("pulse-count sweep %d: not inside the run after the warm-up, or not after the one before it" % k)
@@ -1504,12 +1512,14 @@ def pulse_sweep_timebase(beat):
     return tb, (DIVS_H / 2.0 - 1) * tb
 
 
-def sweep_record(w1, w2, t_ns, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
+def sweep_record(w1, w2, t_ns, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL, acq_type="NORM"):
     """A pulse-count sweep from its two waveforms: the rising clicks and clock edges, the window and its sample spacing.
     The record is plain samples (PULSE_SWEEP_POINTS over the window), read as they are: no smoothing, so two pulses
-    separated by a low point stay two."""
+    separated by a low point stay two. The record says how it was acquired (acqType, points: _pulse_sweeps accepts only a
+    plain PULSE_SWEEP_POINTS-point record, so a legacy peak-detect or coarser one is incomplete evidence on every path,
+    including a saved record read back with --edges-from)."""
     times = w1["times_s"]
-    return {"timeNs": t_ns, "startS": times[0], "spanS": times[-1] - times[0],
+    return {"timeNs": t_ns, "acqType": acq_type, "points": len(times), "startS": times[0], "spanS": times[-1] - times[0],
             "dtS": (times[-1] - times[0]) / max(1, len(times) - 1),
             "clicksS": [t for t, r in edges(w1["times_s"], w1["voltages_v"], click_level, CLICK_HYSTERESIS) if r],
             "edgesS": [t for t, r in edges(w2["times_s"], w2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]}

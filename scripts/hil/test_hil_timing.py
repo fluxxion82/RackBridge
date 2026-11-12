@@ -1664,7 +1664,7 @@ def sweep_at(bpm, cd_ms, span_beats=17.0, first=0.0, start=-0.25, drop_edges=(),
         t += beat
     edges_s = sorted([round(c + cd_ms / 1000.0, 9) for k, c in enumerate(clicks)
                       if k not in drop_edges and c + cd_ms / 1000.0 <= hi] + list(extra_edges))
-    return {"timeNs": 0, "startS": start, "spanS": span, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
+    return {"timeNs": 0, "acqType": "NORM", "points": hm.PULSE_SWEEP_POINTS, "startS": start, "spanS": span, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
 
 
 SWEEP_ROWS = [   # (name, sweep, bpm, cd_ms, expected: "ok" | "fail" | "incomplete")
@@ -1930,7 +1930,7 @@ def negative_sweep(bpm, off_ms, start, span_beats=17.0):
     hi = start + span_beats * beat
     clicks = [round(k * beat, 9) for k in range(0, int(hi / beat) + 1) if k * beat <= hi]
     edges_s = [round(c + off_ms / 1000.0, 9) for c in clicks + [clicks[-1] + beat] if start <= c + off_ms / 1000.0 <= hi]
-    return {"timeNs": 0, "startS": start, "spanS": span_beats * beat, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
+    return {"timeNs": 0, "acqType": "NORM", "points": hm.PULSE_SWEEP_POINTS, "startS": start, "spanS": span_beats * beat, "dtS": 0.005, "clicksS": clicks, "edgesS": edges_s}
 
 
 STUB = """#!%s
@@ -2619,6 +2619,58 @@ class DeepSweep(unittest.TestCase):
         rec, why = run.capture_pulse_sweep(FakeTimingScope([1.0]), 1.5)
         self.assertIsNone(rec)
         self.assertIn("5 ms", why)
+
+
+LEGACY_SWEEPS = (
+    ("a record without its acquisition format (the smoothed 10 ms records of the GD-3 rerun)",
+     lambda sw: (sw.pop("acqType"), sw.pop("points"), sw.update(dtS=0.01))),
+    ("peak detect", lambda sw: sw.update(acqType="PEAK")),
+    ("a 1200-point record", lambda sw: sw.update(points=1200)),
+    ("a deep record whose points are too far apart for a gate", lambda sw: sw.update(dtS=0.01)),
+    ("a non-integer point count", lambda sw: sw.update(points=6000.5)),
+    ("a boolean point count", lambda sw: sw.update(points=True)),
+)
+
+
+class LegacySweepsAreIncomplete(unittest.TestCase):
+    """GD-3 rerun, Codex major: the acquisition format is part of the evidence, so a saved legacy (peak-detect or coarser)
+    sweep, whose smoothing can hide a doubled clock gate, is incomplete on every path, --edges-from included."""
+
+    def test_the_sweep_record_says_how_it_was_acquired(self):
+        sw, _, _, _ = deep_sweep(0.2)
+        self.assertEqual((sw["acqType"], sw["points"]), ("NORM", hm.PULSE_SWEEP_POINTS))
+        self.assertEqual(hm.sweep_record({"times_s": [0.0, 1.0], "voltages_v": [0.0, 0.0]},
+                                         {"times_s": [0.0, 1.0], "voltages_v": [0.0, 0.0]}, 1, acq_type="PEAK")["acqType"], "PEAK")
+
+    def test_the_evaluator_refuses_each_legacy_form_on_both_paths(self):
+        for name, mutate in LEGACY_SWEEPS:
+            r = trimmed()
+            for sw in r["pulseSweeps"]:
+                mutate(sw)
+            for res in both(r):
+                self.assertEqual(res["ship"]["verdict"], "incomplete", (name, res["ship"]["reasons"]))
+                self.assertTrue(any("pulse-count sweep" in x for x in res["ship"]["reasons"]), (name, res["ship"]["reasons"]))
+        for res in both(trimmed()):   # the regenerated sample, plain 6000-point records, still passes
+            self.assertEqual(res["ship"]["verdict"], "pass", res["ship"]["reasons"])
+
+    def test_a_replay_of_the_44_ms_counterexample_through_edges_from_is_not_a_pass(self):
+        # The old smoothed record merged a second gate 44 ms after the first: its edge list looks clean and used to pass.
+        for name, mutate in LEGACY_SWEEPS:
+            r = trimmed()
+            sweeps = copy.deepcopy(r["pulseSweeps"])
+            for sw in sweeps:
+                mutate(sw)
+            with tempfile.TemporaryDirectory() as d:
+                res = run_scope_cli(d, edges={"pulseSweeps": [dict(sw, timeNs=sw["timeNs"] + EPOCH - r["startNs"]) for sw in sweeps]})
+            self.assertEqual(res["ship"]["verdict"], "incomplete", (name, res["ship"]["reasons"]))
+        with tempfile.TemporaryDirectory() as d:   # and the same file with the plain records is the pass
+            self.assertEqual(run_scope_cli(d)["ship"]["verdict"], "pass")
+        with tempfile.TemporaryDirectory() as d:   # a plain record that does show the 44 ms gate fails
+            r = trimmed()
+            sweeps = [dict(sw, timeNs=sw["timeNs"] + EPOCH - r["startNs"]) for sw in copy.deepcopy(r["pulseSweeps"])]
+            sweeps[0]["edgesS"] = sorted(sweeps[0]["edgesS"] + [sweeps[0]["edgesS"][5] + 0.044])
+            res = run_scope_cli(d, edges={"pulseSweeps": sweeps})
+            self.assertEqual(res["ship"]["verdict"], "fail", res["ship"]["reasons"])
 
 
 class SweepRawSamples(unittest.TestCase):

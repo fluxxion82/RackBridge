@@ -2764,6 +2764,75 @@ class ClippedAndDippedClicks(unittest.TestCase):
         self.assertEqual(gd3_problems(sw, beat), ([], []))
 
 
+class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
+    """Codex on 34f11eb: with a broken click reference, a clock that omitted its first or last gate, or all of them, was only
+    'incomplete' (CH2's intervals alone were judged). CH2 is judged for coverage as well when CH1's clicks reach both window
+    boundaries (the extraction is whole, only the reference is broken). And a regular reference at another tempo than the
+    configured beat is a wrong configuration: incomplete, no CH2 verdict against the wrong beat."""
+
+    def off_grid(self, **kw):
+        sw, beat, _, _ = deep_sweep(0.2, **kw)
+        sw = dict(sw, clicksS=[c - 0.031 if k == 9 else c for k, c in enumerate(sw["clicksS"])])   # 0.469 s: passes the intervals
+        return sw, beat
+
+    def test_a_broken_reference_with_every_gate_present_is_incomplete_only(self):
+        sw, beat = self.off_grid()
+        fails, inc = gd3_problems(sw, beat)
+        self.assertEqual(fails, [])
+        self.assertTrue(inc and "beat grid" in inc[0], inc)
+
+    def test_a_clock_omission_at_a_boundary_or_everywhere_fails_whatever_the_reference_did(self):
+        cases = (("the last gate", lambda e: e[:-1], "last clock edge"),
+                 ("the first gate", lambda e: e[1:], "first clock edge"),
+                 ("the first and last", lambda e: e[1:-1], "clock edge"),
+                 ("every gate", lambda e: [], "no clock edges"),
+                 ("all but one", lambda e: e[10:11], "clock edge"))
+        for name, cut, word in cases:
+            sw, beat = self.off_grid()
+            sw = dict(sw, edgesS=cut(sw["edgesS"]))
+            fails, inc = gd3_problems(sw, beat)
+            self.assertTrue(inc, name)
+            self.assertTrue(any(word in x for x in fails), (name, fails))
+            r = trimmed()
+            sweep = r["pulseSweeps"][1]
+            sweep["clicksS"] = [-0.25 + 0.001] + sweep["clicksS"]   # keep the sample's window; one click 31 ms off its grid
+            sweep["clicksS"][5] -= 0.031
+            sweep["edgesS"] = cut(sweep["edgesS"])
+            for res in both(r):
+                self.assertEqual(res["ship"]["verdict"], "fail", (name, res["ship"]["reasons"]))
+
+    def test_the_gates_of_a_clipped_pulse_at_the_boundaries_are_not_omissions(self):
+        sw, beat = self.off_grid()
+        # the first gate (its click before the window) and the last (past the end) are not edges of the record
+        self.assertGreater(sw["edgesS"][0] - sw["startS"], 0.0)
+        self.assertEqual(gd3_problems(sw, beat)[0], [])
+        sw = dict(sw, edgesS=sw["edgesS"][:3] + sw["edgesS"][4:])   # a gate lost mid-sweep: an interval two beats long
+        self.assertTrue(any("apart" in x for x in gd3_problems(sw, beat)[0]))
+
+    def test_a_sparse_or_truncated_extraction_stays_incomplete_not_a_failure(self):
+        for name, sw, bpm, cd, want in SWEEP_ROWS:
+            if name in ("empty", "sparse: two pairs", "truncated: clicks stop half way"):
+                self.assertEqual(want, "incomplete", name)
+                fails, inc = hm.pulse_sweep_problems(sw, 60.0 / bpm, cd, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
+                self.assertTrue(inc and not fails, (name, fails))
+
+    def test_a_regular_reference_at_another_tempo_is_a_wrong_configuration_not_clock_failures(self):
+        sw, _, _, _ = deep_sweep(0.2, bpm=100.0)
+        fails, inc = hm.pulse_sweep_problems(sw, 0.5, 16.6, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))   # --tempo 120
+        self.assertEqual(fails, [])
+        self.assertTrue(inc and "100.0 BPM" in inc[0] and "120.0 BPM" in inc[0] and "--tempo" in inc[0], inc)
+        sw, beat, _, _ = deep_sweep(0.2, bpm=100.0)   # configured right: it passes
+        self.assertEqual(gd3_problems(sw, beat), ([], []))
+        r = trimmed()   # a whole run configured for 120 BPM with a regular 100 BPM reference and clock: incomplete, no failure
+        r["pulseSweeps"] = [dict(sweep_at(100, 1.0, span_beats=17.0), timeNs=sw["timeNs"]) for sw in r["pulseSweeps"]]
+        for res in both(r):
+            self.assertEqual(res["ship"]["verdict"], "incomplete", res["ship"]["reasons"])
+            self.assertTrue(any("--tempo" in x for x in res["ship"]["reasons"]))
+        # a regular reference at the right tempo with a clock fault is still judged
+        sw, beat, _, _ = deep_sweep(0.2, drop=(9,))
+        self.assertTrue(gd3_problems(sw, beat)[0])
+
+
 LEGACY_SWEEPS = (
     ("a record without its acquisition format (the smoothed 10 ms records of the GD-3 rerun)",
      lambda sw: (sw.pop("acqType"), sw.pop("points"), sw.update(dtS=0.01))),

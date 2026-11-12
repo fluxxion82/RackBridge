@@ -1437,18 +1437,38 @@ def sweep_dt_problem(beat):
     return None
 
 
-def gate_fails_of(edges_s, beat, tol):
+def gate_fails_of(edges_s, beat, tol, lo=None, hi=None):
     """CH2 judged on its own (a sweep whose clicks are in doubt): consecutive clock edges a beat apart within tol; an
-    interval off a beat is a missing or doubled pulse whatever CH1 did."""
-    return ["clock edges at %.3f s and %.3f s are %.3f s apart (a beat is %.3f s): a missing or doubled pulse"
-            % (a, b, b - a, beat) for a, b in zip(edges_s, edges_s[1:]) if abs((b - a) - beat) > tol]
+    interval off a beat is a missing or doubled pulse whatever CH1 did. With lo and hi given (CH1's clicks reach both
+    boundaries, so the record is whole and only the reference is broken) also coverage: the first edge within a beat of the
+    window's start and the last within a beat of its end (a pulse clipped by a boundary is not an edge, and a healthy clock's
+    next one is a beat after it began), and some edge at all: a clock that stopped, or omitted its first or last gate."""
+    fails = ["clock edges at %.3f s and %.3f s are %.3f s apart (a beat is %.3f s): a missing or doubled pulse"
+             % (a, b, b - a, beat) for a, b in zip(edges_s, edges_s[1:]) if abs((b - a) - beat) > tol]
+    if lo is not None:
+        if not edges_s:
+            fails.append("no clock edges in the %.2f s window (a clock that stopped)" % (hi - lo))
+        else:
+            if edges_s[0] - lo > beat + tol:
+                fails.append("the first clock edge is at %.3f s, %.3f s after the window's start (a beat is %.3f s): "
+                             "a missing pulse" % (edges_s[0], edges_s[0] - lo, beat))
+            if hi - edges_s[-1] > beat + tol:
+                fails.append("the last clock edge is at %.3f s, %.3f s before the window's end (a beat is %.3f s): "
+                             "a missing pulse" % (edges_s[-1], hi - edges_s[-1], beat))
+    return fails
+
+
+def _clicks_reach_both_ends(clicks, beat, tol, lo, hi):
+    return len(clicks) >= PULSE_SWEEP_BEATS and clicks[0] - lo <= beat + tol and hi - clicks[-1] <= beat + tol
 
 
 def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     """One pulse-count sweep: (failures (definite), incomplete). The sweep is evidence only when Live's clicks fill it:
     at least PULSE_SWEEP_BEATS of them, the first within a beat of the window's start, the last within a beat of its end,
-    every interval within PULSE_INTERVAL_TOLERANCE of a beat (so the count is the one the window holds at that phase);
-    otherwise it is incomplete (its clock edges are still judged by themselves: an interval off a beat is a failure) (an empty, sparse or truncated extraction, or a broken reference). Each click's clock edge
+    every interval within PULSE_INTERVAL_TOLERANCE of a beat (so the count is the one the window holds at that phase) and all
+    on one beat grid (pulse_grid_tolerance_s); otherwise it is incomplete (an empty, sparse or truncated extraction, a broken
+    reference, or a regular one at another tempo than the configured beat: a wrong configuration), and CH2 is then judged
+    on its own where that is unambiguous (gate_fails_of). Each click's clock edge
     is due at click + expected_ms (either sign), within half_ms: every click must have exactly one edge there. One to
     one at the boundaries too: only the first or the last click may lack its edge, when that edge is due outside the
     window; only the first or the last edge may lack its click, when that click lies outside it. A missing, doubled or
@@ -1456,6 +1476,15 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     clicks, edges_s = sweep["clicksS"], sweep["edgesS"]
     lo, hi = sweep["startS"], sweep["startS"] + sweep["spanS"]
     tol = PULSE_INTERVAL_TOLERANCE * beat
+    steps = [b - a for a, b in zip(clicks, clicks[1:])]
+    if len(steps) >= 3:   # (intervals between points on a grid with tol either side differ by up to 2 tol)
+        mid = sorted(steps)[len(steps) // 2]
+        # (a whole number of beats is lost clicks, below: not another tempo)
+        if abs(mid / beat - round(mid / beat)) * beat > tol and all(abs(x - mid) <= 2.0 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]) for x in steps):
+            return [], ["its clicks are regular at %.3f s (%.1f BPM), not the %.3f s beat (%.1f BPM) the run is configured for "
+                        "(--tempo): a wrong configuration, not judged against the wrong beat"
+                        % (sum(steps) / len(steps), 60.0 * len(steps) / (clicks[-1] - clicks[0]), beat, 60.0 / beat)]
+    ends = _clicks_reach_both_ends(clicks, beat, tol, lo, hi)
     if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol
             or any(abs((b - a) - beat) > tol for a, b in zip(clicks, clicks[1:]))):
         why = "its clicks do not fill it (%d clicks over %.2f s; a beat is %.3f s)" % (len(clicks), hi - lo, beat)
@@ -1464,10 +1493,10 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
             # Gate D T1: whole beats missing at a steady phase is the record losing a click narrower than its points.
             why += ("; whole beats are missing, so the sweep lost clicks between its points (%.0f ms apart): the click "
                     "must stay above its level for two points (rb_hil's is %.0f ms; Live's: a pulse clip that long)"
-                    % (1000 * sweep["dtS"], 1000 * HOST_CLICK_S))
+                    % (1000 * sweep["dtS"], HOST_CLICK_S))
         # The clicks are in doubt (a dip inside one re-rises, a click is lost): the sweep is incomplete, but CH2 is
         # judged on its own: a clock edge a beat or so apart from the next is unambiguous whatever CH1 did.
-        return gate_fails_of(edges_s, beat, tol), [why]
+        return gate_fails_of(edges_s, beat, tol, lo, hi) if ends else gate_fails_of(edges_s, beat, tol), [why]
     off = _off_grid(clicks, beat, pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]))
     if off:
         c, dev = off[0]
@@ -1475,7 +1504,7 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
                "the reference is broken%s (a dip inside a click, clipped by the window or not), not a missing pulse"
                % (len(off), len(clicks), c, 1000 * dev, 1000 * pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"]),
                   " at the window's start" if c - lo < 0.25 * beat else ""))
-        return gate_fails_of(edges_s, beat, tol), [why]
+        return gate_fails_of(edges_s, beat, tol, lo, hi), [why]
     exp, u = expected_ms / 1000.0, half_ms / 1000.0
     fails, used, unpaired = [], set(), []
     for k, c in enumerate(clicks):

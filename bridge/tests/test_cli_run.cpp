@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <unistd.h>   // mkdtemp
 using namespace rackbridge;
@@ -73,21 +74,71 @@ TEST_CASE("bridge_cli run (Task 23): --device renames the instances' device reco
   CHECK(notes[0].find("'ES-8' -> 'ES-8 + Clarett'") != std::string::npos);
 }
 
-TEST_CASE("bridge_cli run (Task 23): the same name (any case) keeps the record, its UID and its trim") {
+TEST_CASE("bridge_cli run (Task 22/23 fixes): the same name (any case) is found by name: its UID cleared, its trim and buffer go") {
+  // resolveStudioDevice (bridge.mm) never falls back from a stored UID to the name: a unit of that name other than the
+  // recorded one would read "not connected". A name given explicitly decides, exactly as a new name does.
   StudioConfig c = parsedRun(kTopologyARun);
   cli::RunOverrides o;
   o.device = "es-8";
   o.liveDevice = "CLARETT 8PRE";
   std::vector<std::string> notes;
   CHECK(cli::applyRunOverrides(c, o, &notes) == "");
-  CHECK(c.studio.devices[0].uid == "ES8-UID");
-  CHECK(c.studio.devices[0].name == "ES-8");
-  CHECK(c.deviceTrimMs.at("dev1") == doctest::Approx(-0.45));
-  CHECK(c.deviceBufferFrames.at("dev1") == 128u);
-  CHECK(c.studio.liveDevice.uid == "CL-UID");
+  CHECK(c.studio.devices[0].uid == "");
+  CHECK(c.studio.devices[0].name == "es-8");
+  CHECK(c.deviceTrimMs.count("dev1") == 0);
+  CHECK(c.deviceBufferFrames.count("dev1") == 0);
+  CHECK(c.studio.liveDevice.uid == "");
+  CHECK(c.studio.liveDevice.name == "CLARETT 8PRE");
+  CHECK(c.studio.liveDevice.channel == 3);
+  CHECK(c.studio.modules[0].outs == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8});   // channels kept
   REQUIRE(notes.size() == 2);
-  CHECK(notes[0] == "dev1: 'ES-8' as it is");
-  CHECK(notes[1] == "Live's device: 'Clarett 8Pre' as it is");
+  CHECK(notes[0].find("dev1: 'ES-8' -> 'es-8' for this run (found by name;") == 0);
+  CHECK(notes[1] == "Live's device: 'Clarett 8Pre' -> 'CLARETT 8PRE' for this run (found by name)");
+}
+
+namespace {
+
+// writeRunConfig's file steps with one of them failing (a full disk cannot be made in a test): the real file calls,
+// except the one named, which reports failure (a short write, a failed flush, a failed close after the real close).
+struct FailingOps {
+  std::string failing;
+  std::filesystem::path opened;
+  cli::RunFileOps ops() {
+    cli::RunFileOps o;
+    o.open = [this](const char* path) -> FILE* {
+      opened = path;
+      return failing == "open" ? nullptr : std::fopen(path, "wb");
+    };
+    o.write = [this](const void* p, size_t n, FILE* f) -> size_t {
+      return failing == "write" ? std::fwrite(p, 1, n / 2, f) : std::fwrite(p, 1, n, f);
+    };
+    o.flush = [this](FILE* f) -> int { return failing == "flush" ? (std::fflush(f), EOF) : std::fflush(f); };
+    o.close = [this](FILE* f) -> int { return failing == "close" ? (std::fclose(f), EOF) : std::fclose(f); };
+    return o;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("bridge_cli run (Task 22/23 fixes): a scratch config that fails at any write step is refused and removed") {
+  const StudioConfig c = parsedRun(kTopologyARun);
+  for (const char* step : {"open", "write", "flush", "close"}) {
+    CAPTURE(step);
+    FailingOps f{step, {}};
+    std::string err;
+    const auto dir = cli::writeRunConfig(c, err, f.ops());
+    CHECK_FALSE(dir.has_value());
+    CHECK(err.find("cannot write ") == 0);
+    REQUIRE_FALSE(f.opened.empty());
+    CHECK_FALSE(std::filesystem::exists(f.opened.parent_path()));   // the scratch directory is gone
+  }
+  // The same ops failing nothing: written, and it reads back as the studio.
+  FailingOps ok{"", {}};
+  std::string err;
+  const auto dir = cli::writeRunConfig(c, err, ok.ops());
+  REQUIRE_MESSAGE(dir.has_value(), err);
+  CHECK(readAll(*dir / "config.json") == toJson(c));
+  std::filesystem::remove_all(*dir);
 }
 
 TEST_CASE("bridge_cli run (Task 23): --live-device sets Live's record by name, its channel kept; the migrated studio gets foreign") {
@@ -193,6 +244,84 @@ TEST_CASE("bridge_cli run (Task 23): loadForRun writes nothing: no file reads th
   CHECK_FALSE(std::filesystem::exists(broken / "config.json.broken"));
   std::filesystem::remove_all(empty);
   std::filesystem::remove_all(broken);
+}
+
+namespace {
+
+const char* kRunMalformed = "{not json";
+const char* kRunMalformedStudio = R"({"version":3,"modules":[)";
+const char* kRunRefusedV3 = R"({"version":3,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],"modules":[17]})";
+
+std::map<std::string, std::string> runListing(const std::filesystem::path& dir) {
+  std::map<std::string, std::string> m;
+  for (const auto& e : std::filesystem::directory_iterator(dir)) m[e.path().filename().string()] = readAll(e.path());
+  return m;
+}
+
+// `text` as config.json (none when null) in a fresh directory then made read-only (r-x): nothing can be created, renamed
+// or removed in it.
+std::filesystem::path readOnlyRunDir(const char* text) {
+  const auto d = runDir();
+  if (text) {
+    std::ofstream f(d / "config.json", std::ios::binary);
+    f << text;
+  }
+  std::filesystem::permissions(d, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+  return d;
+}
+
+}  // namespace
+
+TEST_CASE("bridge_cli run (Task 22/23 fixes): the file's bytes parsed with no directory at all") {
+  StudioConfig c;
+  std::string err;
+  CHECK(cli::runConfigFromText(kRunMalformed, "config.json", c, err) == 1);
+  CHECK(err.find("config.json is not a config (") == 0);
+  REQUIRE(cli::runConfigFromText(kRunMalformedStudio, "config.json", c, err) == 0);
+  CHECK(c.studioRefused.find("config.json does not parse: ") == 0);
+  REQUIRE(cli::runConfigFromText(kClarett, "config.json", c, err) == 0);
+  CHECK(c.origin == StudioOrigin::Migrated);
+  CHECK(c.studio.devices[0].name == "Clarett 8Pre");
+  REQUIRE(cli::runConfigFromText(kRunRefusedV3, "config.json", c, err) == 0);
+  CHECK_FALSE(c.studioRefused.empty());
+  cli::RunOverrides o;
+  o.device = "ES-8";
+  CHECK(cli::applyRunOverrides(c, o).find("config.json's studio is refused (") == 0);
+}
+
+TEST_CASE("bridge_cli run (Task 22/23 fixes): loadForRun in a read-only config directory: every case answers, nothing changes") {
+  StudioConfig c;
+  std::string err;
+  const auto missing = readOnlyRunDir(nullptr);
+  c.trimMs = 3.0;
+  REQUIRE(cli::loadForRun(missing, c, err) == 0);
+  CHECK(c.trimMs == 0.0);   // the defaults
+  CHECK(runListing(missing).empty());
+
+  const auto malformed = readOnlyRunDir(kRunMalformed);
+  CHECK(cli::loadForRun(malformed, c, err) == 1);
+  CHECK(err.find("is not a config") != std::string::npos);
+  CHECK(runListing(malformed) == std::map<std::string, std::string>{{"config.json", kRunMalformed}});
+
+  const auto v2 = readOnlyRunDir(kClarett);
+  REQUIRE(cli::loadForRun(v2, c, err) == 0);
+  CHECK(c.origin == StudioOrigin::Migrated);
+  CHECK(c.deviceTrimMs.at("dev1") == -0.45);
+  CHECK(runListing(v2) == std::map<std::string, std::string>{{"config.json", kClarett}});
+
+  const auto refused = readOnlyRunDir(kRunRefusedV3);
+  REQUIRE(cli::loadForRun(refused, c, err) == 0);
+  CHECK_FALSE(c.studioRefused.empty());
+  CHECK(runListing(refused) == std::map<std::string, std::string>{{"config.json", kRunRefusedV3}});
+
+  const auto studio = readOnlyRunDir(kRunMalformedStudio);
+  REQUIRE(cli::loadForRun(studio, c, err) == 0);
+  CHECK(c.studioRefused.find("does not parse") != std::string::npos);
+  CHECK(runListing(studio) == std::map<std::string, std::string>{{"config.json", kRunMalformedStudio}});
+  for (const auto& d : {missing, malformed, v2, refused, studio}) {
+    std::filesystem::permissions(d, std::filesystem::perms::owner_all);
+    std::filesystem::remove_all(d);
+  }
 }
 
 TEST_CASE("bridge_cli --status (Task 23): the live line names foreign, Live's device, commonDelay, blocks, residuals, notices") {

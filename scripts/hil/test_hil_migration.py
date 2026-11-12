@@ -247,10 +247,23 @@ class HostReaderTwin(unittest.TestCase):
                           ("input a float", dict(ok, input=1.0)),
                           ("not an input port", dict(ok, input=None, inputPort="es8.out1")),
                           ("a malformed port", dict(ok, input=None, inputPort="es8.in01")),
+                          ("a port with a trailing newline", dict(ok, input=None, inputPort="es8.in1\n")),
                           ("not an object", 5)):
             with self.subTest(name):
                 self.assertEqual(self.trims(bad), [])
         self.assertEqual(len(self.trims(ok)), 1)
+
+    def test_port_names_match_whole(self):
+        # splitPortName / validModuleId take the whole text: a trailing newline is not a port ("$" would accept it).
+        self.assertEqual(hil_host._port_parts("es8.in1"), ("es8", "in", 1))
+        for bad in ("es8.in1\n", "es8.in1\n\n", "es8.out2\n", "generic-2.in3\n"):
+            with self.subTest(bad):
+                self.assertIsNone(hil_host._port_parts(bad))
+        self.assertTrue(hil_host._generic_module_id("generic-2"))
+        self.assertFalse(hil_host._generic_module_id("generic-2\n"))
+        self.assertFalse(hil_host._generic_module_id("generic\n"))
+        t = {"deviceUid": "u", "inputPort": "generic.in1\n", "gain": 10.0, "offset": 0.0}
+        self.assertEqual(self.trims(t), [])
 
     def test_a_generic_inputs_gain_may_be_stored_beyond_the_es8_bounds(self):
         t = {"deviceUid": "u", "inputPort": "generic.in1", "gain": 30.0, "offset": 0.0}

@@ -4,17 +4,18 @@
 //    and --live-device NAME Live's device record, for this run only: the user's config.json is read, never written. The
 //    edited config goes to a scratch directory (writeRunConfig) that bridge_cli hands to the bridge as
 //    $RACKBRIDGE_CONFIG_DIR before Bridge::shared() reads it, written as v3 (toJson: no v2 device key). A record given a
-//    new name is found by the name rule (uid ""), its modules keep their channels, its deviceTrimMs and
-//    deviceBufferFrames are dropped (they were measured and set for the previous device; the Hardware page's Replace does
-//    the same), and Live's device stays where it was (as Replace leaves it).
+//    name (a new one or its own: Task 22/23 fixes, a stored UID never falls back to the name) is found by the name rule
+//    (uid ""), its modules keep their channels, its deviceTrimMs and deviceBufferFrames are dropped (they were measured
+//    and set for the device the UID named; the Hardware page's Replace does the same), and Live's device stays where it
+//    was (as Replace leaves it).
 //  - liveStatusLine: the M7 status fields (--status, and every bridge mode's status period): foreign, liveDevice,
 //    commonDelayMs, liveBlocksHeld, residuals, deviceNotices, and Live's timing error while there is one.
 // Header-only (nlohmann through cli_studio.h is not needed here). Main thread (allocates, reads the file system).
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,44 +33,36 @@ struct RunOverrides {
   bool any() const { return device.has_value() || liveDevice.has_value(); }
 };
 
-inline std::string lowerAscii(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
-  return s;
+// A config.json's bytes as the bridge would load them into `out` (0), with no file system access at all
+// (configFromFileText): a text that is not a config (not JSON, no "modules") is refused (1, `err`; `label` names the file).
+inline int runConfigFromText(const std::string& text, const std::string& label, StudioConfig& out, std::string& err) {
+  std::string why;
+  std::optional<StudioConfig> c = configFromFileText(text, why);
+  if (!c) {
+    err = label + " is not a config (" + why + "); left as it is";
+    return 1;
+  }
+  out = std::move(*c);
+  return 0;
 }
 
-// <dir>/config.json as the bridge would load it, without writing anything: no config.json reads the defaults (the
-// bridge would write those at its first start); a file that is not a config (not JSON, no "modules") is refused (1, `err`)
-// rather than renamed to config.json.broken by ConfigStore::load().
+// <dir>/config.json as the bridge would load it, without writing anything (Task 22/23 fixes: read once by readConfigText
+// and parsed by runConfigFromText; nothing here can create, rename or write a file): no config.json reads the defaults (the
+// bridge would write those at its first start); a file that is not a config is refused (1, `err`) rather than renamed to
+// config.json.broken as ConfigStore::load() would.
 inline int loadForRun(const std::filesystem::path& dir, StudioConfig& out, std::string& err) {
   const std::filesystem::path file = dir / "config.json";
-  std::error_code ec;
-  if (!std::filesystem::exists(file, ec)) {
-    out = StudioConfig{};
-    return 0;
-  }
-  if (!std::filesystem::is_regular_file(file, ec)) {
-    err = file.string() + " is not a file";
-    return 1;
-  }
   std::string text;
-  {
-    FILE* f = std::fopen(file.c_str(), "rb");
-    if (!f) {
-      err = "cannot read " + file.string();
-      return 1;
+  if (!readConfigText(file, text)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file, ec) && !ec) {
+      out = StudioConfig{};
+      return 0;
     }
-    char buf[4096];
-    size_t n = 0;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
-    std::fclose(f);
-  }
-  std::string why;
-  if (!studioConfigFromJson(text, why) && text.find("\"modules\"") == std::string::npos) {
-    err = file.string() + " is not a config (" + why + "); left as it is";
+    err = "cannot read " + file.string();
     return 1;
   }
-  out = ConfigStore(dir).load();
-  return 0;
+  return runConfigFromText(text, file.string(), out, err);
 }
 
 // Applies the overrides to `c` in memory: "" when applied (or nothing asked), else why not (`c` unchanged). `notes`
@@ -87,27 +80,21 @@ inline std::string applyRunOverrides(StudioConfig& c, const RunOverrides& o, std
     const std::string id = defaultInstanceDevice(next.studio);
     auto it = std::find_if(next.studio.devices.begin(), next.studio.devices.end(), [&](const StudioDevice& d) { return d.id == id; });
     if (id.empty() || it == next.studio.devices.end()) return "--device: the studio has no device to set";
-    if (lowerAscii(it->name) == lowerAscii(*o.device)) {
-      lines.push_back(id + ": '" + it->name + "' as it is");
-    } else {
-      lines.push_back(id + ": '" + it->name + "' -> '" + *o.device +
-                      "' for this run (found by name; its modules keep their channels; its trim and buffer size, the previous "
-                      "device's, are dropped)");
-      it->uid.clear();
-      it->name = *o.device;
-      next.deviceTrimMs.erase(id);
-      next.deviceBufferFrames.erase(id);
-    }
+    // Task 22/23 fixes: the same name too. A record's stored UID never falls back to its name (resolveStudioDevice), so
+    // keeping it would refuse another unit of that name as "not connected" although the user named the device.
+    lines.push_back(id + ": '" + it->name + "' -> '" + *o.device +
+                    "' for this run (found by name; its modules keep their channels; its trim and buffer size, the previous "
+                    "device's, are dropped)");
+    it->uid.clear();
+    it->name = *o.device;
+    next.deviceTrimMs.erase(id);
+    next.deviceBufferFrames.erase(id);
   }
   if (o.liveDevice) {
     LiveDevice& l = next.studio.liveDevice;
-    if (lowerAscii(l.name) == lowerAscii(*o.liveDevice)) {
-      lines.push_back("Live's device: '" + l.name + "' as it is");
-    } else {
-      lines.push_back("Live's device: '" + l.name + "' -> '" + *o.liveDevice + "' for this run (found by name)");
-      l.uid.clear();
-      l.name = *o.liveDevice;
-    }
+    lines.push_back("Live's device: '" + l.name + "' -> '" + *o.liveDevice + "' for this run (found by name)");
+    l.uid.clear();
+    l.name = *o.liveDevice;
   }
   if (const std::string e = studioError(next.studio); !e.empty()) return "with --device / --live-device the studio is refused: " + e;
   next.origin = StudioOrigin::Explicit;   // as the scratch file reads back: v3 with its studio
@@ -116,9 +103,21 @@ inline std::string applyRunOverrides(StudioConfig& c, const RunOverrides& o, std
   return {};
 }
 
+// writeRunConfig's file steps (tests inject failures: a full disk cannot be made in a test). Each mirrors its stdio call:
+// open (fopen "wb": nullptr on failure), write (fwrite of n bytes: the count written), flush and close (0, or EOF).
+struct RunFileOps {
+  std::function<FILE*(const char*)> open = [](const char* path) { return std::fopen(path, "wb"); };
+  std::function<size_t(const void*, size_t, FILE*)> write = [](const void* p, size_t n, FILE* f) { return std::fwrite(p, 1, n, f); };
+  std::function<int(FILE*)> flush = [](FILE* f) { return std::fflush(f); };
+  std::function<int(FILE*)> close = [](FILE* f) { return std::fclose(f); };
+};
+
 // A new scratch directory (under the system's temporary directory) holding `c` as config.json (toJson: v3, no v2
 // device key). Returns the directory, or nullopt with `err`. The caller removes it (std::filesystem::remove_all).
-inline std::optional<std::filesystem::path> writeRunConfig(const StudioConfig& c, std::string& err) {
+// Task 22/23 fixes: every step is checked (open, a short write, the flush, the close: a buffered write can fail only at
+// fclose, ENOSPC); on any failure the directory is removed and nullopt returned, so the caller stops before the bridge
+// would read an empty or partial file and run the defaults instead of the studio asked for.
+inline std::optional<std::filesystem::path> writeRunConfig(const StudioConfig& c, std::string& err, const RunFileOps& ops = {}) {
   std::error_code ec;
   const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
   if (ec) {
@@ -131,15 +130,19 @@ inline std::optional<std::filesystem::path> writeRunConfig(const StudioConfig& c
     return std::nullopt;
   }
   const std::filesystem::path dir = tmpl;
+  const std::filesystem::path file = dir / "config.json";
   const std::string text = toJson(c);
-  FILE* f = std::fopen((dir / "config.json").c_str(), "wb");
-  if (!f || std::fwrite(text.data(), 1, text.size(), f) != text.size()) {
-    if (f) std::fclose(f);
+  bool ok = false;
+  if (FILE* f = ops.open(file.c_str())) {
+    ok = ops.write(text.data(), text.size(), f) == text.size();
+    ok = ops.flush(f) == 0 && ok;
+    ok = ops.close(f) == 0 && ok;   // closed whatever happened before
+  }
+  if (!ok) {
     std::filesystem::remove_all(dir, ec);
-    err = "cannot write " + (dir / "config.json").string();
+    err = "cannot write " + file.string();
     return std::nullopt;
   }
-  std::fclose(f);
   return dir;
 }
 

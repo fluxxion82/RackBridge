@@ -11,7 +11,8 @@
 //   STUDIO = [--device NAME] [--live-device NAME]
 //
 // M7 Task 23: outside --probe-buffer-size, --device NAME sets the studio's record of the instances' device and
-// --live-device NAME Live's device record, for this run only (cli_run.h): config.json is read, never written; the edited
+// --live-device NAME Live's device record, for this run only (cli_run.h), found by that name (the stored UID cleared, even
+// for the record's own name; --device drops the record's trim and buffer size): config.json is read, never written; the edited
 // studio goes to a scratch directory handed to the bridge as $RACKBRIDGE_CONFIG_DIR (v3, no v2 key) and removed at the
 // end. --status starts the bridge on the studio with no port and prints its status, the M7 line included (foreign,
 // liveDevice, commonDelayMs, liveBlocksHeld, residuals, deviceNotices), which every bridge mode prints too.
@@ -24,8 +25,9 @@
 // buffer + safety offset) and the bridge's current generation. On exit the instance detaches: the io thread
 // retires it (its clock and gates drop), and the bridge presents silence before it stops the device.
 // --list and --probe-buffer-size stay standalone (their own CoreAudioClient, no bridge, no lock). --print-studio (M7
-// Task 22) opens no device at all: it loads config.json ($RACKBRIDGE_CONFIG_DIR, else the user's) through ConfigStore and
-// prints the studio as v3 with its origin (cli_studio.h), writing nothing. Ctrl-C
+// Task 22) opens no device at all: it reads config.json's bytes once ($RACKBRIDGE_CONFIG_DIR, else the user's), parses them
+// as ConfigStore::load() would but through a path that cannot write (configFromFileText), and prints the studio as v3 with
+// its origin (cli_studio.h). Ctrl-C
 // (SIGINT, SIGTERM, SIGHUP) stops cleanly and, for the probe, restores the buffer size. Every producer wait goes
 // through one StopWait (stop_wait.h), which the main loop stops before the join: the main loop sees the signal
 // flag within 10 ms, so Ctrl-C or --seconds expiry never waits out a long square half period. The main loop also
@@ -123,9 +125,10 @@ void usage() {
                "             changes the buffer size of device NAME (default Clarett) for 3 s (or N), logs\n"
                "             mSampleTime, restores it; refuses while another process runs the device unless --force\n"
                "  STUDIO = [--device NAME] [--live-device NAME], for this run only (config.json is not written):\n"
-               "             --device NAME: the studio's device (module es8's) is the device NAME (found by name);\n"
-               "             its modules keep their channels, its trim and buffer size are dropped\n"
-               "             --live-device NAME: Live's device is the device NAME (found by name)\n"
+               "             --device NAME: the studio's device (module es8's) is the device NAME, found by name\n"
+               "             (its own name too: the stored UID is cleared); its modules keep their channels, its\n"
+               "             trim and buffer size are dropped\n"
+               "             --live-device NAME: Live's device is the device NAME, found by name (UID cleared)\n"
                "  --seconds N: 0.5 <= N <= 86400; without it, runs until Ctrl-C (the probe: 3 s after the change)\n"
                "  --square, --es5-chase, --clock and --status run on the bridge: the studio (devices, modules,\n"
                "  Live's device) and the trims come from config.json in ~/Library/Application Support/RackBridge\n"

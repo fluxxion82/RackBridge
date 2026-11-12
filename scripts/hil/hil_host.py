@@ -97,14 +97,15 @@ def _above_cap(cfg):
 
 
 def _port_parts(name):
-    """splitPortName: (module, word, jack) of "<module>.<out|gate|in><n>" (n 1..99, no leading zero), else None."""
-    m = re.match(r"^([a-z0-9-]+)\.(out|gate|in)([1-9][0-9]?)$", name) if isinstance(name, str) else None
+    """splitPortName: (module, word, jack) of "<module>.<out|gate|in><n>" (n 1..99, no leading zero), else None. The whole
+    text (fullmatch: "$" would accept a trailing newline, which the C++ refuses)."""
+    m = re.fullmatch(r"([a-z0-9-]+)\.(out|gate|in)([1-9][0-9]?)", name) if isinstance(name, str) else None
     return (m.group(1), m.group(2), int(m.group(3))) if m else None
 
 
 def _generic_module_id(mid):
     """validModuleId(mid, Generic): "generic" or "generic-N", N 2..9."""
-    return mid == "generic" or bool(re.match(r"^generic-[2-9]$", mid))
+    return mid == "generic" or bool(re.fullmatch(r"generic-[2-9]", mid))
 
 
 def _input_trim_from(o):

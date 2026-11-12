@@ -1,9 +1,21 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <string>
 #include "rackbridge/config.h"
 
 namespace rackbridge::bridge {
+
+// Task 22/23 fixes: the reading half of ConfigStore::load(), which can never write (bridge_cli's --print-studio and its
+// run overrides use only these, so a file that changes between a check and a load cannot make them write).
+// readConfigText: `file`'s bytes into `out`; false when it cannot be opened or read (nothing is created). configFromFileText:
+// a config.json's bytes as load() takes them, with no file system access at all: studioConfigFromJson's config; a text that
+// does not parse but names "modules" (a hand-edited v3 studio) refused and kept as read (version 3, origin Explicit,
+// studioRefused "config.json does not parse: <error>", studioAsRead the text); nullopt with `error` for anything else (load()
+// renames such a file to config.json.broken and writes the defaults). Any thread; allocates.
+bool readConfigText(const std::filesystem::path& file, std::string& out);
+std::optional<StudioConfig> configFromFileText(const std::string& text, std::string& error);
 
 // Main thread (allocates, touches the file system). Never throws.
 class ConfigStore {

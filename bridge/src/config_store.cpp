@@ -15,9 +15,7 @@ namespace rackbridge::bridge {
 
 namespace fs = std::filesystem;
 
-namespace {
-
-bool readFile(const fs::path& p, std::string& out) {
+bool readConfigText(const fs::path& p, std::string& out) {
   FILE* f = std::fopen(p.c_str(), "rb");
   if (!f) return false;
   out.clear();
@@ -28,6 +26,23 @@ bool readFile(const fs::path& p, std::string& out) {
   std::fclose(f);
   return ok;
 }
+
+std::optional<StudioConfig> configFromFileText(const std::string& text, std::string& error) {
+  // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
+  // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
+  if (auto c = studioConfigFromJson(text, error)) return c;
+  // Review fix (Opus Phase A #6): a hand-edited v3 studio that no longer parses is refused and left as it is (design
+  // §5.2), not replaced by the defaults; M6's rename stays for any other broken file.
+  if (text.find("\"modules\"") == std::string::npos) return std::nullopt;
+  StudioConfig r;
+  r.version = 3;
+  r.origin = StudioOrigin::Explicit;
+  r.studioRefused = "config.json does not parse: " + error;
+  r.studioAsRead = text;
+  return r;
+}
+
+namespace {
 
 // Writes text to a new, uniquely named file next to `target` (mkstemp); returns its path, or empty on failure
 // (nothing left behind).
@@ -75,21 +90,9 @@ StudioConfig ConfigStore::load() {
       return d;
     }
     std::string text;
-    if (!readFile(file, text)) return StudioConfig{};
+    if (!readConfigText(file, text)) return StudioConfig{};
     std::string error;
-    // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
-    // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
-    if (auto c = studioConfigFromJson(text, error)) return *c;
-    // Review fix (Opus Phase A #6): a hand-edited v3 studio that no longer parses is refused and left as it is (design
-    // §5.2), not replaced by the defaults; M6's rename stays for any other broken file.
-    if (text.find("\"modules\"") != std::string::npos) {
-      StudioConfig r;
-      r.version = 3;
-      r.origin = StudioOrigin::Explicit;
-      r.studioRefused = "config.json does not parse: " + error;
-      r.studioAsRead = text;
-      return r;
-    }
+    if (auto c = configFromFileText(text, error)) return *c;
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
     StudioConfig d;
     if (!ec) save(d);
@@ -110,7 +113,7 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
   d.es8OutOffset = defaults.es8OutOffset;
   try {
     std::string text, error;
-    if (readFile(dir_ / "config.v2.json", text))
+    if (readConfigText(dir_ / "config.v2.json", text))
       if (const auto old = studioConfigFromJson(text, error); old && old->origin == StudioOrigin::Migrated) {
         d.deviceName = old->deviceName;
         d.es8OutDeviceChannels = old->es8OutDeviceChannels;
@@ -171,7 +174,7 @@ bool ConfigStore::write(const StudioConfig& c) {
       // stays the v1/v2 file and the next save tries again.
       std::string old, error;
       int fileVersion = 0;
-      if (readFile(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
+      if (readConfigText(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
     }
     const fs::path tmp = writeTemp(file, text);
     if (tmp.empty()) return false;

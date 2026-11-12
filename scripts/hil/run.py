@@ -1209,14 +1209,19 @@ def capture_edges(scope, n, window_ms, click_level=hm.CLICK_LEVEL, sleep=time.sl
 
 
 def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns, watch=None, raw_out=None):
-    """One pulse-count sweep (Task 15a fixes 5): a single peak-detect acquisition of at least hm.PULSE_SWEEP_BEATS beats,
-    triggered on a click; its clicks and clock edges (hm.sweep_record). (record, None) or (None, why). raw_out, a list:
+    """One pulse-count sweep (Task 15a fixes 5): a single acquisition of at least hm.PULSE_SWEEP_BEATS beats, triggered on a
+    click; its clicks and clock edges (hm.sweep_record). GD-3 rerun: a plain (normal) RAW record of hm.PULSE_SWEEP_POINTS
+    points per channel, not peak detect (whose min/max pairs read a rise twice, and whose smoothing hid a doubled gate).
+    (record, None) or (None, why). raw_out, a list:
     the record's raw CH1 and CH2 samples are appended (GD-3 rerun: a failed sweep could not be analysed from its edges;
     they are saved beside the evidence by save_sweep_raw, never inside it)."""
     tb, pos = hm.pulse_sweep_timebase(beat)
+    why = hm.sweep_dt_problem(beat)
+    if why:
+        return None, "pulse-count sweep: %s" % why
     scope.channel(1, hm.CLICK_SCOPE[0], hm.CLICK_SCOPE[1])
     scope.channel(2, hm.EDGE_SCOPE[0], hm.EDGE_SCOPE[1])
-    arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, acq_type="PEAK")
+    arm = scope.arm(tb, pos, "CHAN1", "POS", click_level, free_running=True, points=hm.PULSE_SWEEP_POINTS, acq_type="NORM")
     if arm["state"] == "invalid":
         return None, "pulse-count sweep: %s" % arm["why"]
     if not scope.wait_stop(hm.DIVS_H * tb + 3.0):
@@ -1227,7 +1232,7 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
         watch.seen()
     t = now_ns()
     try:
-        w1, w2 = scope.waveform(1, tb), scope.waveform(2, tb)
+        w1, w2 = scope.waveform(1, tb, points=hm.PULSE_SWEEP_POINTS), scope.waveform(2, tb, points=hm.PULSE_SWEEP_POINTS)
     except hil_scope.ScopeReplyError as e:   # as capture_edges: a failed attempt, retried by the caller
         return None, "pulse-count sweep: %s" % empty_record_text(e)
     if w1.get("invalid") or w2.get("invalid"):
@@ -1235,7 +1240,8 @@ def capture_pulse_sweep(scope, beat, click_level=hm.CLICK_LEVEL, now_ns=_mono_ns
     rec = hm.sweep_record(w1, w2, t, click_level)
     if raw_out is not None:
         raw_out.append({"timeNs": t, "timebaseS": tb, "startS": w1["times_s"][0], "dtS": rec["dtS"],
-                        "clickLevel": click_level, "ch1V": list(w1["voltages_v"]), "ch2V": list(w2["voltages_v"])})
+                        "clickLevel": click_level, "points": len(w1["voltages_v"]),
+                        "ch1V": [round(v, 4) for v in w1["voltages_v"]], "ch2V": [round(v, 4) for v in w2["voltages_v"]]})
     return rec, None
 
 

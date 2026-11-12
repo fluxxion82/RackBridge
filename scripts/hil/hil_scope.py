@@ -207,7 +207,7 @@ class Scope:
             for attempt in range(1, 4):
                 try:
                     if self.dev is None:
-                        self.dev = self.sc.get_scope()
+                        self.dev = self._connect()
                     return fn(self.dev)
                 except self._retryable:
                     self.sc.invalidate_scope()
@@ -217,6 +217,17 @@ class Scope:
                     self.sleep(0.2)
         finally:
             self._last_op = self.clock()
+
+    def _connect(self):
+        """The backend's get_scope, with a failure to find or open a scope that is not an I/O fault (the Rigol backend
+        raises RuntimeError when no USB scope remains after a reconnect) raised as ScopeMissing, which the runner treats
+        as the scope failing (an abort report), not as a crash. I/O faults still go to _op's retries."""
+        try:
+            return self.sc.get_scope()
+        except self._retryable:
+            raise
+        except Exception as e:
+            raise ScopeMissing("%s: %s" % (type(e).__name__, e)) from e
 
     def _changed(self):
         self._last_change = self.clock()
@@ -394,8 +405,10 @@ class Scope:
 
     def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS, acq_type="NORM"):
         """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}. acq_type "PEAK"
-        (M7 Task 15a fixes 5, the pulse-count sweep): peak detect. It does not keep every narrow pulse: Gate D T1's 1 s/div
-        sweeps held every 5 ms clock gate but only every other 1 ms click, hence rb_hil's 50 ms click (hm.HOST_CLICK_S)."""
+        is peak detect (the pulse-count sweep used it until the GD-3 rerun: its record holds a minimum and a maximum in
+        neighbouring points, so a rise can read high, low, high; the sweeps are now plain deep records). It does not keep
+        every narrow pulse: Gate D T1's 1 s/div sweeps held every 5 ms clock gate but only every other 1 ms click, hence
+        rb_hil's 50 ms click (hm.HOST_CLICK_S)."""
         self._mode = "capture"
         for attempt in range(2):
             def go(d):

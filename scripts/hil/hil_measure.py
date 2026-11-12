@@ -874,14 +874,19 @@ MAX_GAP_S = 2.5              # snapshots come one a second: a gap over 2.5 inter
 HELD_MAX_FRACTION = 0.01     # held in more than 1 % of the snapshots after the first lock fails
 REVIEW_TAIL = 0.01           # the review threshold: the smallest n whose Poisson tail is under 1 %
 # Pulse-count evidence (Task 15a fixes 5): the jitter captures sample whichever click the scope's cadence meets, so they
-# cannot show a clock that skips beats. Long single sweeps (peak detect) of at least PULSE_SWEEP_BEATS consecutive beats
-# count CH1's clicks and CH2's clock edges: equal in number, strictly alternating click, edge (each edge within
-# MAX_EDGE_OFFSET_S of its click), every click-to-click and edge-to-edge interval within PULSE_INTERVAL_TOLERANCE of a
-# beat. The sweeps cover at least PULSE_COVERAGE of the judged span; less, or none, is incomplete evidence. A sweep's
-# resolution is its point spacing (1200 points: 10 ms at 1 s/div): two pulses closer than about four points (PULSE_HOLD_POINTS + 1) merge there;
-# the jitter captures (microseconds) catch those on the beats they sample. Peak detect does not save a narrower pulse:
-# Gate D T1's sweeps held every 5 ms clock gate but only every other 1 ms click, so the click is HOST_CLICK_S wide.
+# cannot show a clock that skips beats. Long single sweeps of at least PULSE_SWEEP_BEATS consecutive beats count CH1's
+# clicks and CH2's clock edges: equal in number, strictly alternating click, edge (each edge within MAX_EDGE_OFFSET_S of
+# its click), every click-to-click and edge-to-edge interval within PULSE_INTERVAL_TOLERANCE of a beat. The sweeps cover
+# at least PULSE_COVERAGE of the judged span; less, or none, is incomplete evidence. A sweep is a plain (normal, not peak
+# detect) record of PULSE_SWEEP_POINTS points per channel, RAW memory with both channels on (2 ms at 120 BPM: a 5 ms gate
+# is two or three points, a 50 ms click twenty-five). Peak detect is not used (GD-3 rerun, Gate D T1): its record holds
+# the minimum and the maximum of an interval in neighbouring points, so a rise can read high, low, high (every second
+# click read twice), and smoothing that away hides a real doubled gate up to 44 ms apart. The resolution is the point
+# spacing: two gates closer than pulse_resolved_spacing_s() may merge in a sweep, where the jitter captures' window
+# covers them on the beats they sample; farther apart they are counted in every sweep.
 PULSE_SWEEP_BEATS = 16
+PULSE_SWEEP_POINTS = ES5_POINTS_DUAL   # per channel, CH1 and CH2 on (the DS1202Z-E halves its memory: 6k, not 12k)
+CLOCK_GATE_S = 0.005   # RackBridge's clock pulse (renderer.h pulseWidthMs), 5 V on CH2
 PULSE_INTERVAL_TOLERANCE = 0.1   # of a beat (a missing pulse doubles an interval, a doubled one halves it)
 PULSE_COVERAGE = 0.10
 PULSE_TIMEBASES = (0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0)
@@ -1385,16 +1390,32 @@ class TimingEvidence(object):
     raw: str
 
 
-PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around its expected offset: at least this plus PULSE_EDGE_POINTS points
-PULSE_EDGE_POINTS = 3        # a click and a gate each read up to two points from their place (a rise lands on either
-                             # point of a min/max pair, see _held_max), so their offset moves by up to two points: Gate D
-                             # T1 rerun, click-to-gate offsets 11.9 .. 33.9 ms around 16.6 ms at 10 ms points
+PULSE_EDGE_SLACK_S = 0.002   # a clock edge's place around its expected offset: at least this plus two sweep points
 
 
 def pulse_edge_half_ms(half_ms, dt_s):
     """The window around a click's expected clock edge (ms) that pulse_sweep_problems pairs within: the evaluator's own
-    half width, or at least PULSE_EDGE_SLACK_S plus PULSE_EDGE_POINTS sweep points."""
-    return max(half_ms, PULSE_EDGE_SLACK_S * 1000 + PULSE_EDGE_POINTS * 1000 * dt_s)
+    half width, or at least PULSE_EDGE_SLACK_S plus two sweep points (a click and a gate each read up to a point off)."""
+    return max(half_ms, PULSE_EDGE_SLACK_S * 1000 + 2000 * dt_s)
+
+
+def pulse_resolved_spacing_s(dt_s):
+    """The smallest start-to-start spacing at which two clock gates are always two pulses in a sweep: the gate's width
+    and one point (a low sample then falls between them whatever the phase). Closer ones may merge there; the jitter
+    captures' window (capture_window_ms) reaches RESIDUAL_WINDOW_MS beyond the expected edge, so it covers them on the
+    beats they sample. Farther: pulse_sweep_problems counts them (a doubled pulse inside its edge window, a stray one
+    outside), on every beat the sweeps hold."""
+    return CLOCK_GATE_S + dt_s
+
+
+def sweep_dt_problem(beat):
+    """None, or why the sweep that holds PULSE_SWEEP_BEATS beats at this beat has points too far apart to hold a clock
+    gate (a plain record samples instantaneously, so a gate narrower than the spacing may fall between two points)."""
+    dt = dt_of(pulse_sweep_timebase(beat)[0], PULSE_SWEEP_POINTS)
+    if dt > CLOCK_GATE_S:
+        return ("the sweep for a %.2f s beat has %.1f ms points, more than the clock gate's %.0f ms: a gate could fall "
+                "between two of them (slowest supported: 45 BPM)" % (beat, 1000 * dt, 1000 * CLOCK_GATE_S))
+    return None
 
 
 def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
@@ -1483,29 +1504,15 @@ def pulse_sweep_timebase(beat):
     return tb, (DIVS_H / 2.0 - 1) * tb
 
 
-PULSE_HOLD_POINTS = 3   # sweep_record reads a pulse through the largest of this many adjacent points
-
-
-def _held_max(volts, n=PULSE_HOLD_POINTS):
-    """Each point's largest value among itself and the n - 1 before it. Peak detect gives a record of minima and maxima
-    of intervals, neighbours stamped one point apart (Gate D T1 rerun: every second click read as two rises two points
-    apart, and its time moved by a point or two from beat to beat with the alignment of the pairs); a pulse's rise can read
-    high, low, high there, or high, low, low, high when the pair's order flips from one pair to the next. Pulses here are
-    positive, so the largest of n neighbours is the pulse whichever of them is a minimum and whichever a maximum."""
-    return [max(volts[max(0, i - n + 1):i + 1]) for i in range(len(volts))]
-
-
 def sweep_record(w1, w2, t_ns, click_level=CLICK_LEVEL, edge_level=GATE_LEVEL):
     """A pulse-count sweep from its two waveforms: the rising clicks and clock edges, the window and its sample spacing.
-    Both channels are read through the running maximum of PULSE_HOLD_POINTS adjacent points, so no alignment or order of
-    the min/max pairs is assumed: a click or a gate counts once, at the first of its points above the level (a shift of up
-    to two points; two separate pulses closer than PULSE_HOLD_POINTS + 1 points merge, as they always did below the
-    sweep's resolution: the jitter captures catch those)."""
+    The record is plain samples (PULSE_SWEEP_POINTS over the window), read as they are: no smoothing, so two pulses
+    separated by a low point stay two."""
     times = w1["times_s"]
     return {"timeNs": t_ns, "startS": times[0], "spanS": times[-1] - times[0],
             "dtS": (times[-1] - times[0]) / max(1, len(times) - 1),
-            "clicksS": [t for t, r in edges(w1["times_s"], _held_max(w1["voltages_v"]), click_level, CLICK_HYSTERESIS) if r],
-            "edgesS": [t for t, r in edges(w2["times_s"], _held_max(w2["voltages_v"]), edge_level, EDGE_HYSTERESIS) if r]}
+            "clicksS": [t for t, r in edges(w1["times_s"], w1["voltages_v"], click_level, CLICK_HYSTERESIS) if r],
+            "edgesS": [t for t, r in edges(w2["times_s"], w2["voltages_v"], edge_level, EDGE_HYSTERESIS) if r]}
 
 
 def _validate(raw):

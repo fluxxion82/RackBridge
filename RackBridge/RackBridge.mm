@@ -918,11 +918,13 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
     // no attempt reached it, e.g. a device-loss stop: never an unrelated older one).
     if (mHostGenerationSeen && bst.generation != mHostGeneration) {
       std::string why = "none";
-      for (auto it = bst.restarts.rbegin(); it != bst.restarts.rend(); ++it)
+      for (auto it = bst.restarts.rbegin(); it != bst.restarts.rend(); ++it) {
         if (it->toGeneration == bst.generation) {
           why = std::to_string(it->attempt) + ":" + it->cause + ":" + it->device + ":" + it->detail;
           break;
         }
+        if (it->result == "started") break;   // an attempt before the latest successful start explains nothing later
+      }
       out += " gen=" + std::to_string(bst.generation) + " restart=\"" + why + "\"";
     }
     mHostGeneration = bst.generation;

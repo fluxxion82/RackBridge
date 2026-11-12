@@ -395,8 +395,13 @@ json restartAttemptOf(const json& snap) {
   const json rs = bridge.is_object() ? bridge.value("restarts", json::array()) : json::array();
   if (!rs.is_array() || rs.empty()) return json();
   const double gen = bridge.value("generation", -1.0);
-  for (auto it = rs.rbegin(); it != rs.rend(); ++it)
-    if (it->is_object() && it->value("toGeneration", -2.0) == gen) return *it;
+  // Codex confirmation of 4870de7 #2: searched back only to the latest successful start (an older refused attempt cannot
+  // explain a later stop to 0).
+  for (auto it = rs.rbegin(); it != rs.rend(); ++it) {
+    if (!it->is_object()) continue;
+    if (it->value("toGeneration", -2.0) == gen) return *it;
+    if (it->value("result", std::string()) == "started") break;
+  }
   return json();   // Codex review of 43aee1c #5: none reached this generation: never an unrelated older attempt
 }
 

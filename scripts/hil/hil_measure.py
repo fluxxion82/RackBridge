@@ -1137,7 +1137,12 @@ def restart_attempt_text(c):
     toGeneration is that generation (rb_hil's restartText): "attempt 4: buffer, ES-8, buffer 128 -> 256; started", or
     "no attempt recorded" when none reached it (Codex review of 43aee1c #5: never an unrelated older attempt; a
     device-loss stop to generation 0 has none)."""
-    a = next((x for x in reversed(c.get("restarts") or []) if x.get("toGeneration") == c["bridge.generation"]), None)
+    rs = c.get("restarts") or []
+    # Codex confirmation of 4870de7 #2: only an attempt at or after the latest successful start can explain the current
+    # generation (an older refused attempt cannot explain a later stop to 0).
+    started = [i for i, x in enumerate(rs) if x.get("result") == "started"]
+    a = next((x for x in reversed(rs[started[-1] if started else 0:]) if x.get("toGeneration") == c["bridge.generation"]),
+             None)
     if a is None:
         return "no attempt recorded"
     text = "attempt %s: %s" % (a.get("attempt"), a.get("cause") or "?")

@@ -629,13 +629,26 @@ TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt 
   CHECK(ev["toGeneration"] == 5);
   CHECK(ev["result"] == "started");
   CHECK(restartText(after) == "attempt 4: buffer, ES-8, buffer 128 -> 256; started");
-  // The attempt whose toGeneration is the snapshot's, not merely the newest (a later attempt still in its stop).
+  // Only an attempt at or after the latest successful start explains the generation (Codex confirmation of 4870de7 #2):
+  // generation 2 after attempt 4 started generation 5 is no longer attempt 3's.
   after["bridge"]["generation"] = 2;
-  CHECK(restartText(after) == "attempt 3: studio, ES-8, studio epoch 1 -> 2; started");
+  CHECK(restartText(after) == "no attempt recorded");
   // Codex review of 43aee1c #5: a generation no attempt reached (a device-loss stop to 0) is never explained by an
   // unrelated older attempt.
   after["bridge"]["generation"] = 0;
   CHECK(restartText(after) == "no attempt recorded");
+  // Codex confirmation of 4870de7 #2: an old refused attempt (to 0) superseded by a later successful start never explains
+  // a later stop to 0; a refused attempt after the last start does.
+  json superseded = after;
+  superseded["bridge"]["restarts"] = json::parse(R"([
+    {"attempt": 2, "cause": "restart audio", "device": "ES-8", "detail": "", "fromGeneration": 1, "toGeneration": 0,
+     "result": "refused: device 'ES-8' not found"},
+    {"attempt": 3, "cause": "start", "device": "ES-8", "detail": "", "fromGeneration": 0, "toGeneration": 2,
+     "result": "started"}])");
+  CHECK(restartText(superseded) == "no attempt recorded");
+  superseded["bridge"]["restarts"].push_back(json::parse(R"({"attempt": 4, "cause": "buffer", "device": "ES-8",
+     "detail": "buffer 128 -> 256", "fromGeneration": 2, "toGeneration": 0, "result": "refused: config: x"})"));
+  CHECK(restartText(superseded) == "attempt 4: buffer, ES-8, buffer 128 -> 256; refused: config: x");
   ev = restartEvent(before, after, 9);
   CHECK(ev["attempt"] == 0);
   CHECK(ev["cause"] == "no attempt recorded");

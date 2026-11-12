@@ -94,7 +94,8 @@ std::string micRefused(const nlohmann::json& snap);
 // snapshot's "timeline" (Task 15a: {} when absent).
 nlohmann::json snapshotEvent(const nlohmann::json& snap, uint64_t tNs);
 // M7 Task 15c (GD-3): the restart attempt that explains `snap`'s engine generation (bridge.restarts: the newest whose
-// toGeneration is that generation; null when none reached it, e.g. a device-loss stop to generation 0).
+// toGeneration is that generation, searched back only to the latest successful start; null when none reached it, e.g. a
+// device-loss stop to generation 0).
 nlohmann::json restartAttemptOf(const nlohmann::json& snap);
 // "attempt 3: buffer, ES-8, buffer 128 -> 256; started", or "no attempt recorded".
 std::string restartText(const nlohmann::json& snap);

@@ -2809,6 +2809,31 @@ class CleanClockAloneInDoubtfulSweeps(unittest.TestCase):
         sw = dict(sw, edgesS=sw["edgesS"][:3] + sw["edgesS"][4:])   # a gate lost mid-sweep: an interval two beats long
         self.assertTrue(any("apart" in x for x in gd3_problems(sw, beat)[0]))
 
+    def test_one_isolated_glitch_on_the_nominal_grid_is_not_another_tempo(self):
+        # Codex on b29df6e: a one-sample dip in the initially high click, one rise 8.65 ms off a grid every other rise is on
+        sw, beat, _, _ = deep_sweep(0.3, jitter=False)
+        glitch = dict(sw, clicksS=[sw["clicksS"][0] + 0.00865] + sw["clicksS"][1:])
+        fails, inc = gd3_problems(glitch, beat)
+        self.assertEqual(fails, [])
+        self.assertTrue(inc and "beat grid" in inc[0] and "--tempo" not in inc[0], inc)
+        # CH2's checks are intact: a missing middle gate, a 44 ms doubled one, the first or the last gate fail
+        edges = sw["edgesS"]
+        for name, cut in (("a missing middle gate", edges[:7] + edges[8:]),
+                          ("a 44 ms doubled gate", sorted(edges + [edges[6] + 0.044])),
+                          ("the first gate", edges[1:]), ("the last gate", edges[:-1]), ("every gate", [])):
+            fails, inc = gd3_problems(dict(glitch, edgesS=cut), beat)
+            self.assertTrue(inc and fails, (name, inc, fails))
+            self.assertFalse(any("--tempo" in x for x in inc), name)
+
+    def test_a_wrong_tempo_with_a_glitch_is_still_the_tempo_mismatch_incomplete_and_unjudged(self):
+        # Expected verdict: incomplete naming --tempo, no CH2 failure: the fit takes nearly all rises (one stray allowed).
+        sw, _, _, _ = deep_sweep(0.3, bpm=100.0, jitter=False)
+        glitch = dict(sw, clicksS=[sw["clicksS"][0] + 0.00865] + sw["clicksS"][1:])
+        for cut in (glitch["edgesS"], glitch["edgesS"][:7] + glitch["edgesS"][8:]):
+            fails, inc = hm.pulse_sweep_problems(dict(glitch, edgesS=cut), 0.5, 16.6, hm.pulse_edge_half_ms(hm.SHIP_P2P_MS, sw["dtS"]))
+            self.assertEqual(fails, [])
+            self.assertTrue(inc and "--tempo" in inc[0], inc)
+
     def test_the_lost_click_diagnostic_names_the_hosts_click_width(self):
         sw, beat, _, _ = deep_sweep(0.2)
         sw = dict(sw, clicksS=sw["clicksS"][::2])   # every other click lost: steps of two beats

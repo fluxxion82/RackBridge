@@ -1458,6 +1458,30 @@ def gate_fails_of(edges_s, beat, tol, lo=None, hi=None):
     return fails
 
 
+def _fit_period(clicks, tol):
+    """(period, rises on the fitted grid): one period fitted to the click rises, robustly: the median interval numbers the
+    rises (whole steps from the middle one), a least-squares line through (number, time) gives the period, and the rises
+    farther than tol from it are left out and the line refitted once. 'On the grid' counts the rises within tol of the
+    final line, so one stray rise (a dip's re-rise) does not make another tempo of a clean one."""
+    steps = [b - a for a, b in zip(clicks, clicks[1:])]
+    mid = sorted(steps)[len(steps) // 2]
+    ref = clicks[len(clicks) // 2]
+    num = [round((c - ref) / mid) for c in clicks]
+    keep = list(range(len(clicks)))
+    period = mid
+    for _ in range(3):
+        xs, ys = [num[i] for i in keep], [clicks[i] for i in keep]
+        n = len(xs)
+        mx, my = sum(xs) / n, sum(ys) / n
+        sxx = sum((x - mx) ** 2 for x in xs)
+        if sxx == 0:
+            break
+        period = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+        icpt = my - period * mx
+        keep = [i for i in range(len(clicks)) if abs(clicks[i] - (icpt + period * num[i])) <= tol] or keep
+    return period, len(keep)
+
+
 def _clicks_reach_both_ends(clicks, beat, tol, lo, hi):
     return len(clicks) >= PULSE_SWEEP_BEATS and clicks[0] - lo <= beat + tol and hi - clicks[-1] <= beat + tol
 
@@ -1477,17 +1501,19 @@ def pulse_sweep_problems(sweep, beat, expected_ms, half_ms):
     lo, hi = sweep["startS"], sweep["startS"] + sweep["spanS"]
     tol = PULSE_INTERVAL_TOLERANCE * beat
     steps = [b - a for a, b in zip(clicks, clicks[1:])]
-    if len(steps) >= 3:   # (intervals between points on a grid with tol either side differ by up to 2 tol)
-        mid = sorted(steps)[len(steps) // 2]
+    if len(steps) >= 3:
         grid_tol = pulse_grid_tolerance_s(sweep["dtS"], sweep["spanS"])
-        # A regular reference (every interval alike to the grid's tolerance) whose rises do not all occupy the nominal beat
-        # grid (empty slots allowed: lost clicks at a steady phase are whole beats apart and still on it) runs at another
-        # tempo than the configured one, however near a whole multiple of the beat its intervals are (63, 60.5, 40.4 BPM
-        # against --tempo 120): a wrong configuration, not clock failures against the wrong beat.
-        if all(abs(x - mid) <= 2.0 * grid_tol for x in steps) and _off_grid(clicks, beat, grid_tol):
+        period, on_fit = _fit_period(clicks, grid_tol)
+        # Another tempo than the configured one: the record shows one consistent different cadence (nearly all rises on
+        # one fitted grid, within the grid's tolerance) whose period differs from the nominal beat, or a whole number of
+        # beats of it (lost clicks at a steady phase), by more than the tolerance allows over the window (63, 60.5, 40.4 BPM
+        # against --tempo 120). That is a wrong configuration: CH2 is not judged against the wrong beat. A few rises off a
+        # grid that is the nominal one (a dip inside a click) are the broken reference below, with its CH2 checks.
+        n = max(1, round(period / beat))
+        if (on_fit >= 0.9 * len(clicks) and abs(period - n * beat) * (sweep["spanS"] / period) > grid_tol):
             return [], ["its clicks are regular at %.3f s (%.1f BPM), not on the %.3f s beat grid (%.1f BPM) the run is "
                         "configured for (--tempo): a wrong configuration, not judged against the wrong beat"
-                        % (sum(steps) / len(steps), 60.0 * len(steps) / (clicks[-1] - clicks[0]), beat, 60.0 / beat)]
+                        % (period, 60.0 / period, beat, 60.0 / beat)]
     ends = _clicks_reach_both_ends(clicks, beat, tol, lo, hi)
     if (len(clicks) < PULSE_SWEEP_BEATS or clicks[0] - lo > beat + tol or hi - clicks[-1] > beat + tol
             or any(abs((b - a) - beat) > tol for a, b in zip(clicks, clicks[1:]))):

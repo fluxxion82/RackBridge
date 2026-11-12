@@ -357,8 +357,24 @@ class Loopback(unittest.TestCase):
         self.assertEqual(sorted(self.cases(TRIMMED)), ["loop-delay", "loop-pitch", "loop-trim-check"])
         self.assertFalse(hil_cases.has_input_trim(dict(OWNER_LIKE, inputTrims=[{"input": 2}])))
         # M7 Task 22: a v3 owner's trim by port name.
-        self.assertTrue(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es8.in1", "deviceUid": "u"}]}))
-        self.assertFalse(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es9.in1", "deviceUid": "u"}]}))
+        self.assertTrue(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es8.in1", "deviceUid": "u", "gain": 10.0, "offset": 0.0}]}))
+        self.assertFalse(hil_cases.has_input_trim({"version": 3, "inputTrims": [{"inputPort": "es9.in1", "deviceUid": "u", "gain": 10.0, "offset": 0.0}]}))
+
+    def test_out_trim_expectations_use_the_values_the_engine_reads(self):
+        # engine/src/config.cpp readOutputTrims: a finite number is clamped (scale 0.9..1.1, offset +-0.05); anything
+        # else leaves the identity; a trim that is not an object is skipped.
+        v3 = lambda t: {"version": 3, "modules": [], "outputTrims": {"es8.out1": t}}
+        for t, want in (({"scale": 1.2, "offset": 0.1}, (1.1, 0.05)),
+                        ({"scale": 0.5, "offset": -0.3}, (0.9, -0.05)),
+                        ({"scale": "1.05", "offset": True}, (1.0, 0.0)),
+                        ({"scale": float("nan"), "offset": float("inf")}, (1.0, 0.0)),
+                        ({"scale": 1.05}, (1.05, 0.0)),
+                        (5, (1.0, 0.0)), ([1.05], (1.0, 0.0))):
+            with self.subTest(t):
+                self.assertEqual(hil_cases.out1_trim(v3(t)), want)
+                self.assertEqual(hil_cases.out_trim_n(v3(t), 1), want)
+        # A case's own trim (output_trim) is read the same way.
+        self.assertEqual(hil_cases.out1_trim(TRIMMED, hil_host.output_trim({}, "es8.out1", 1.2, 0.1)), (1.1, 0.05))
 
     def test_a_v3_owner_gives_the_same_cases_as_its_v2(self):
         v3 = hil_host.v3_config(TRIMMED)

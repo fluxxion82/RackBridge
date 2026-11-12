@@ -152,9 +152,9 @@ def diff(cid, a_check, b_check, ch=1, ch_b=2):
 # ---- Config helpers ----
 
 def _trim_of(cfg, port):
-    """(scale, offset) of output `port` in a v3 config (absent: the identity)."""
-    t = (cfg.get("outputTrims") or {}).get(port) or {}
-    return float(t.get("scale", 1.0)), float(t.get("offset", 0.0))
+    """(scale, offset) of output `port` in a v3 config as the engine reads it (absent: the identity; bounded)."""
+    trims = cfg.get("outputTrims")
+    return hil_host.out_trim_values(trims.get(port) if isinstance(trims, dict) else None)
 
 
 def out1_trim(cfg, case_config=None):
@@ -1040,10 +1040,9 @@ def mixer_env(outputs, routes):
 
 
 def has_input_trim(cfg, n=1):
-    """config.json holds a trim of ES-8 in n (any device: the rig runs on the studio's one interface); M7: by its input
-    port (es8.in<n>) or v0.1's input number."""
-    return any(isinstance(t, dict) and (t.get("input") == n or t.get("inputPort") == "es8.in%d" % n)
-               for t in (cfg.get("inputTrims") or []))
+    """config.json holds a trim of ES-8 in n the engine keeps (any device: the rig runs on the studio's one interface);
+    M7: by its input port (es8.in<n>) or v0.1's input number; hil_host.read_input_trims is the engine's reader."""
+    return any(t["inputPort"] == "es8.in%d" % n for t in hil_host.read_input_trims(cfg))
 
 
 def out_jack_volts(fraction, scale=1.0, offset=0.0):

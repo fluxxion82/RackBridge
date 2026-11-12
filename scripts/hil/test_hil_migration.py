@@ -217,5 +217,98 @@ class HostMigration(unittest.TestCase):
                     self.assertNotIn(key, got)
 
 
+class HostReaderTwin(unittest.TestCase):
+    """M7 Task 22 fixes: hil_host reads a config as engine/src/config.cpp does (inputTrimFrom, trimUsable,
+    versionAboveCap), whether the file is v2 (migrated) or v3."""
+
+    V2 = {"version": 2, "deviceName": "Clarett 8Pre"}
+
+    def trims(self, *entries, **kw):
+        return hil_host.v3_config(dict(self.V2, inputTrims=list(entries), **kw))["inputTrims"]
+
+    def test_a_non_array_input_trims_is_ignored(self):
+        for bad in (True, 3, "x", {"input": 1}, None):
+            with self.subTest(bad):
+                self.assertEqual(hil_host.v3_config(dict(self.V2, inputTrims=bad))["inputTrims"], [])
+
+    def test_a_trim_the_reader_would_skip_is_dropped(self):
+        ok = {"deviceUid": "u", "input": 1, "gain": 10.0, "offset": 0.0}
+        for name, bad in (("gain above the bound", dict(ok, gain=100)),
+                          ("gain below the bound", dict(ok, gain=4.9)),
+                          ("no gain", {"deviceUid": "u", "input": 1, "offset": 0.0}),
+                          ("gain a string", dict(ok, gain="10")),
+                          ("gain a bool", dict(ok, gain=True)),
+                          ("offset above the bound", dict(ok, offset=1.5)),
+                          ("no offset", {"deviceUid": "u", "input": 1, "gain": 10.0}),
+                          ("no device", {"input": 1, "gain": 10.0, "offset": 0.0}),
+                          ("empty device", dict(ok, deviceUid="")),
+                          ("no identity", {"deviceUid": "u", "gain": 10.0, "offset": 0.0}),
+                          ("input 5", dict(ok, input=5)),
+                          ("input a float", dict(ok, input=1.0)),
+                          ("not an input port", dict(ok, input=None, inputPort="es8.out1")),
+                          ("a malformed port", dict(ok, input=None, inputPort="es8.in01")),
+                          ("not an object", 5)):
+            with self.subTest(name):
+                self.assertEqual(self.trims(bad), [])
+        self.assertEqual(len(self.trims(ok)), 1)
+
+    def test_a_generic_inputs_gain_may_be_stored_beyond_the_es8_bounds(self):
+        t = {"deviceUid": "u", "inputPort": "generic.in1", "gain": 30.0, "offset": 0.0}
+        self.assertEqual(len(self.trims(t)), 1)
+        self.assertEqual(len(self.trims(dict(t, gain=41.0))), 0)
+        self.assertEqual(len(self.trims(dict(t, inputPort="generic-2.in3", gain=0.5))), 1)
+        self.assertEqual(len(self.trims(dict(t, inputPort="generic-10.in1"))), 0)
+        self.assertEqual(len(self.trims(dict(t, inputPort="es8.in1"))), 0)
+
+    def test_identity_is_normalised(self):
+        got = self.trims({"deviceUid": "u", "input": 2, "gain": 10.0, "offset": 0.0},
+                         {"deviceUid": "u", "input": 3, "inputPort": "es8.in4", "gain": 10.0, "offset": 0.0},
+                         {"deviceUid": "u", "inputPort": "generic.in2", "gain": 10.0, "offset": 0.0})
+        self.assertEqual([(t["inputPort"], t.get("input", 0)) for t in got],
+                         [("es8.in2", 2), ("es8.in4", 4), ("generic.in2", 0)])
+
+    def test_the_first_entry_of_a_device_and_port_wins(self):
+        a = {"deviceUid": "u", "input": 1, "gain": 10.0, "offset": 0.1}
+        got = self.trims(a, dict(a, offset=0.2), dict(a, inputPort="es8.in1", offset=0.3),
+                         dict(a, deviceUid="v", offset=0.4), dict(a, gain=100, offset=0.5), dict(a, input=2, offset=0.6))
+        self.assertEqual([(t["deviceUid"], t["inputPort"], t["offset"]) for t in got],
+                         [("u", "es8.in1", 0.1), ("v", "es8.in1", 0.4), ("u", "es8.in2", 0.6)])
+
+    def test_an_invalid_first_entry_does_not_shadow_a_later_valid_one(self):
+        a = {"deviceUid": "u", "input": 1, "gain": 10.0, "offset": 0.1}
+        self.assertEqual([t["offset"] for t in self.trims(dict(a, gain=100), a)], [0.1])
+
+    def test_the_migrated_config_does_not_alias_the_owners_data(self):
+        owner = dict(self.V2, inputTrims=[{"deviceUid": "u", "input": 1, "gain": 10.0, "offset": 0.0, "checkMv": [1.0, 2.0],
+                                          "reference": "es8.out2"}])
+        before = copy.deepcopy(owner)
+        got = hil_host.v3_config(owner)
+        got["inputTrims"][0]["checkMv"][0] = 99.0
+        got["inputTrims"][0]["reference"] = "x"
+        got["inputTrims"].append({})
+        self.assertEqual(owner, before)
+
+    def test_has_input_trim_reads_what_the_engine_reads(self):
+        import hil_cases
+        ok = {"deviceUid": "u", "input": 1, "gain": 10.0, "offset": 0.0}
+        self.assertTrue(hil_cases.has_input_trim(dict(self.V2, inputTrims=[ok])))
+        self.assertFalse(hil_cases.has_input_trim(dict(self.V2, inputTrims=[dict(ok, gain=100)])))
+        self.assertFalse(hil_cases.has_input_trim(dict(self.V2, inputTrims=True)))
+        self.assertFalse(hil_cases.has_input_trim(dict(self.V2, inputTrims=[dict(ok, gain=100), dict(ok, input=2)])))
+        self.assertTrue(hil_cases.has_input_trim(dict(self.V2, inputTrims=[dict(ok, gain=100), ok])))
+
+    def test_a_version_above_the_readers_cap_is_a_newer_file(self):
+        studio = load(fixture("config-v3-generic"))
+        for version in (1001, 2 ** 40, 2 ** 64 - 1):
+            with self.subTest(version):
+                got = hil_host.v3_config(dict(studio, version=version))
+                self.assertEqual(got["modules"], studio["modules"])
+        for version in (2, 1, 0, -5, 1001.0, 2 ** 64, True, "1001", None):
+            with self.subTest(version):
+                with self.assertRaises(ValueError):
+                    hil_host.v3_config(dict(studio, version=version))
+        self.assertEqual(hil_host.effective_config(dict(studio, version=1001), {})["version"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

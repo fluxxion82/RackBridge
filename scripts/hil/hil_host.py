@@ -89,6 +89,78 @@ def _trims(cfg, key, ident, bounds):
     return out
 
 
+def _above_cap(cfg):
+    """engine/src/config.cpp versionAboveCap(): an integer "version" above readVersion's cap (1000), up to what the
+    JSON reader keeps as an integer (a larger literal is a float there): a newer file, "version 3 or more"."""
+    v = cfg.get("version")
+    return isinstance(v, int) and not isinstance(v, bool) and 1000 < v <= 2 ** 64 - 1
+
+
+def _port_parts(name):
+    """splitPortName: (module, word, jack) of "<module>.<out|gate|in><n>" (n 1..99, no leading zero), else None."""
+    m = re.match(r"^([a-z0-9-]+)\.(out|gate|in)([1-9][0-9]?)$", name) if isinstance(name, str) else None
+    return (m.group(1), m.group(2), int(m.group(3))) if m else None
+
+
+def _generic_module_id(mid):
+    """validModuleId(mid, Generic): "generic" or "generic-N", N 2..9."""
+    return mid == "generic" or bool(re.match(r"^generic-[2-9]$", mid))
+
+
+def _input_trim_from(o):
+    """engine/src/config.cpp inputTrimFrom() + fillTrimIdentity() + trimUsable(): the trim `o` as the reader keeps it (a
+    deep copy with inputPort filled from input, input only for es8.in1..4), or None when the reader skips it."""
+    if not isinstance(o, dict):
+        return None
+    uid = o.get("deviceUid")
+    uid = uid if isinstance(uid, str) and uid else ""
+    inp = o.get("input")
+    inp = inp if _int_in(inp, 1, 4) else 0
+    port = o.get("inputPort")
+    port = port if isinstance(port, str) and port else ""
+    if not port and 1 <= inp <= 4:
+        port = "es8.in%d" % inp
+    parts = _port_parts(port)
+    if not uid or parts is None or parts[1] != "in":
+        return None
+    es8_in = parts[2] if parts[0] == "es8" and 1 <= parts[2] <= 4 else 0
+    generic = _generic_module_id(parts[0])
+    lo, hi = (0.5, 40.0) if generic else (5.0, 20.0)   # InputTrim::kMinStoredGain..kMaxStoredGain, kMinTrimGain..kMaxTrimGain
+    gain, offset = o.get("gain"), o.get("offset")
+    if not (_number(gain) and lo <= gain <= hi and _number(offset) and abs(offset) <= 1.0):
+        return None
+    t = copy.deepcopy(o)
+    t["inputPort"] = port
+    if es8_in:
+        t["input"] = es8_in
+    else:
+        t.pop("input", None)
+    return t
+
+
+def read_input_trims(cfg):
+    """The input trims the engine's reader keeps from `cfg` (studioConfigFromJson): a non-array is ignored, an entry the
+    reader skips is dropped (_input_trim_from), and the first entry for a (device, input port) wins. Deep copies."""
+    arr = cfg.get("inputTrims")
+    out, seen = [], set()
+    if isinstance(arr, list):
+        for o in arr:
+            t = _input_trim_from(o)
+            if t is not None and (t["deviceUid"], t["inputPort"]) not in seen:
+                seen.add((t["deviceUid"], t["inputPort"]))
+                out.append(t)
+    return out
+
+
+def out_trim_values(t):
+    """(scale, offset) of an output trim entry as the engine reads it (readOutputTrims): a finite number is clamped to
+    0.9..1.1 / +-0.05, anything else leaves the identity; an entry that is not an object is skipped (the identity)."""
+    t = t if isinstance(t, dict) else {}
+    scale, offset = t.get("scale"), t.get("offset")
+    return (min(max(float(scale), SCALE_BOUNDS[0]), SCALE_BOUNDS[1]) if _number(scale) else 1.0,
+            min(max(float(offset), OFFSET_BOUNDS[0]), OFFSET_BOUNDS[1]) if _number(offset) else 0.0)
+
+
 def migrate_v2(cfg):
     """A v1/v2 config (or a version 3 one without "modules") as the v3 config the engine migrates it to: the Python twin
     of engine/src/studio.cpp migratedStudio() and migratedOutputTrims() (design §5.2), which test_hil_migration.py checks
@@ -114,14 +186,7 @@ def migrate_v2(cfg):
     scale, offset = _trims(cfg, "es8OutScale", 1.0, SCALE_BOUNDS), _trims(cfg, "es8OutOffset", 0.0, OFFSET_BOUNDS)
     out["outputTrims"] = {"es8.out%d" % (i + 1): {"scale": scale[i], "offset": offset[i]}
                           for i in range(8) if scale[i] != 1.0 or offset[i] != 0.0}
-    trims = []
-    for t in cfg.get("inputTrims") or []:
-        if isinstance(t, dict):
-            t = dict(t)
-            if not t.get("inputPort") and _int_in(t.get("input"), 1, 4):
-                t["inputPort"] = "es8.in%d" % t["input"]
-        trims.append(t)
-    out["inputTrims"] = trims
+    out["inputTrims"] = read_input_trims(cfg)
     for key, val in (("trimMs", 0.0), ("inputsAllowed", True), ("deviceTrimMs", {})):
         out.setdefault(key, val)
     return out
@@ -129,12 +194,13 @@ def migrate_v2(cfg):
 
 def v3_config(cfg):
     """`cfg` as the v3 config the engine reads it as: an explicit studio (version 3 or later with "modules") as it is,
-    less any v2 device key; anything else migrated (migrate_v2). "modules" under a version below 3 is refused by the
-    engine (the studio is never migrated over it): ValueError here."""
+    less any v2 device key; anything else migrated (migrate_v2). A version above the reader's cap (1000) counts as 3 or
+    later (versionAboveCap). "modules" under a version below 3 is refused by the engine (the studio is never migrated
+    over it): ValueError here."""
     cfg = cfg or {}
     if "modules" not in cfg:
         return migrate_v2(cfg)
-    if _version(cfg) < 3:
+    if _version(cfg) < 3 and not _above_cap(cfg):
         raise ValueError("config: \"modules\" needs \"version\" 3 or later (the engine refuses this studio)")
     return {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS}
 

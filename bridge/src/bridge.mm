@@ -248,7 +248,11 @@ void Bridge::requestHardware(uint32_t id) {
   bool& wants = wantsHardware_[id & uint32_t(kMaxInstances - 1)];
   if (wants) return;
   wants = true;
-  if (wantHardware_++ == 0) startLocked();
+  if (wantHardware_++ == 0) {   // Task 15c (GD-3): the first start opens an epoch: an attempt like any restart
+    const uint32_t a = beginRestartLocked("start", engineDeviceNameLocked(), "");
+    startLocked();
+    endRestartLocked(a);
+  }
 }
 
 void Bridge::detach(uint32_t id) {
@@ -336,16 +340,14 @@ bool Bridge::setInputsEnabled(bool on) {
   if (inputsEnabled_ == on || (on && !config_.inputsAllowed)) return false;
   inputsEnabled_ = on;
   if (!runningLocked() || inputsOnLocked() == on) return false;
-  stopLocked();
-  if (wantHardware_ > 0) startLocked();
+  restartEngineLocked("inputs", engineDeviceNameLocked(), on ? "inputs on" : "inputs off");   // Task 15c (GD-3)
   return true;
 }
 
 bool Bridge::retryInputs() {
   std::lock_guard<std::mutex> g(mutex_);
   if (!inputsEnabled_ || !runningLocked() || inputsOnLocked()) return false;
-  stopLocked();
-  if (wantHardware_ > 0) startLocked();
+  restartEngineLocked("inputs", engineDeviceNameLocked(), "inputs retried");   // Task 15c (GD-3)
   return true;
 }
 
@@ -365,8 +367,7 @@ bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
   if (allowed || !inputsEnabled_) return false;
   inputsEnabled_ = false;
   if (!runningLocked() || !inputsOnLocked()) return false;
-  stopLocked();
-  if (wantHardware_ > 0) startLocked();
+  restartEngineLocked("inputs", engineDeviceNameLocked(), "inputs not allowed");   // Task 15c (GD-3)
   return true;
 }
 
@@ -514,8 +515,10 @@ bool Bridge::fakeStart(double rate, uint32_t bufferFrames, uint32_t maxFrames) {
   fakeMode_ = true;
   // Review fix (Opus Tasks 7-9 #6): a refused studio never starts, the fake included. True: the fake mode is on (the later
   // plan's tests rely on it); whether the fake runs is generation() and status().error, as for any start.
+  const uint32_t a = beginRestartLocked("start", engineDeviceNameLocked(), "");   // Task 15c (GD-3)
   if (!config_.studioRefused.empty()) error_ = "config.json: studio refused: " + config_.studioRefused;
   else fakeStartLocked();
+  endRestartLocked(a);
   return true;
 }
 
@@ -930,24 +933,31 @@ std::string Bridge::setConfig(const StudioConfig& c) {
   // Gate F #4: a save the file system refuses changes nothing (no stop, no new epoch): the caller reports it and keeps
   // its edit for a retry. A withheld one (a refused studio, or one studioError() refuses) is this session's only.
   if (store_.saveOutcome(next) == ConfigStore::SaveOutcome::Failed) return kConfigSaveFailed;
+  // Task 15c (GD-3): a new studio epoch restarts a running (or wanted) engine: recorded before it acts.
+  const bool acts = runningLocked() || wantHardware_ > 0;
+  const uint32_t epochWas = studioEpoch();
+  const uint32_t a = acts ? beginRestartLocked("studio", engineDeviceNameLocked(), "") : 0;
   stopLocked();
   config_ = std::move(next);
   rebuildStudioLocked();   // M7: a new studio epoch (design §6.2)
+  if (a != 0)
+    for (RestartAttempt& r : restarts_)
+      if (r.attempt == a) r.detail = "studio epoch " + std::to_string(epochWas) + " -> " + std::to_string(studioEpoch());
   if (wantHardware_ > 0) startLocked();
+  if (a != 0) endRestartLocked(a);
   return {};
 }
 
 void Bridge::restart() {
   std::lock_guard<std::mutex> g(mutex_);
-  stopLocked();
-  if (wantHardware_ > 0) startLocked();
+  restartEngineLocked("restart audio", engineDeviceNameLocked(), "");   // Task 15c (GD-3)
 }
 
 bool Bridge::serviceRestart() {
   std::lock_guard<std::mutex> g(mutex_);
   if (!io_.restartRequested()) return false;
-  stopLocked();   // its reclaim() clears the request
-  if (wantHardware_ > 0) startLocked();
+  // Task 15c (GD-3): the io thread saw the sample time go backwards; the stop's reclaim() clears the request.
+  restartEngineLocked("rewind", engineDeviceNameLocked(), "sample time went backwards");
   return true;
 }
 
@@ -999,6 +1009,7 @@ BridgeStatus Bridge::status() const {
   // a read meets a publication), so a cut and its discards arrive together and the identities hold per status.
   if (CutRecord rec; io_.cutRecord(rec)) cutRecordSeen_ = rec;
   s.cutRecord = cutRecordSeen_;
+  s.restarts = restarts_;   // Task 15c (GD-3)
   s.dropped = s.cutRecord.dropped();
   s.unanchored = s.cutRecord.unanchored();
   s.overloads = client_.overloads();
@@ -1544,14 +1555,22 @@ bool Bridge::checkAggregateLocked(const std::string& device, const std::string& 
   return true;
 }
 
-bool Bridge::aggregateChangedLocked() {
-  if (!engineInfo_) return true;
+std::string Bridge::aggregateChangedLocked() {
+  if (!engineInfo_) return "unreadable";
   AggregateFacts now = readAggregateLocked(*engineInfo_);
   now.watched = checkedAggregate_.watched;   // the watch is the start's; its install result is not re-read
+  if (now != checkedAggregate_) return aggregateChange(checkedAggregate_, now);   // Task 15c (GD-3): which fact
   // Phase D fixes B (Codex fixD #5): a watch on other sub-devices than the list now is a change (the restart subscribes
   // again), even when the facts equal the accepted ones.
-  if (now.isAggregate && subDeviceIdentities(now) != watchedSubsLocked()) return true;   // C: the objects, not only UIDs
-  return now != checkedAggregate_;
+  if (now.isAggregate && subDeviceIdentities(now) != watchedSubsLocked()) {   // C: the objects, not only UIDs
+    const SubDeviceIdentities watched = watchedSubsLocked(), ids = subDeviceIdentities(now);
+    for (size_t i = 0; i < ids.size() && i < watched.size(); ++i)
+      if (ids[i] != watched[i])
+        return "sub-device " + now.subs[i].name + " object " + std::to_string(watched[i].second) + " -> " +
+               std::to_string(ids[i].second) + " (watched)";
+    return "watched sub-devices " + std::to_string(watched.size()) + " -> " + std::to_string(ids.size());
+  }
+  return {};
 }
 
 bool Bridge::readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat) {
@@ -1570,18 +1589,121 @@ bool Bridge::readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live
   return true;
 }
 
-bool Bridge::foreignTimingChangedLocked() {
+FactChange Bridge::foreignTimingChangedLocked(bool liveFirst, std::string& device) {
   DeviceLatency devLat, liveLat;
-  if (!engineInfo_ || !liveInfo_ || !readLatencyPairLocked(*engineInfo_, *liveInfo_, devLat, liveLat)) return true;
-  return devLat != alignedDev_ || liveLat != alignedLive_;
+  if (!engineInfo_ || !liveInfo_ || !readLatencyPairLocked(*engineInfo_, *liveInfo_, devLat, liveLat)) {
+    device = liveFirst ? liveDeviceName_ : engineDeviceNameLocked();
+    return FactChange{"unreadable", "unreadable"};
+  }
+  // Task 15c (GD-3): the first fact that differs, the event's own device first.
+  const FactChange d = latencyChange(alignedDev_, devLat), l = latencyChange(alignedLive_, liveLat);
+  const bool useLive = liveFirst ? l.changed() : (!d.changed() && l.changed());
+  device = useLive ? liveInfo_->name : engineInfo_->name;
+  return useLive ? l : d;
+}
+
+// ---- Task 15c (GD-3): why an engine restarted ----
+
+namespace {
+std::string num(double v) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.10g", v);
+  return b;
+}
+std::string yesNo(bool v) { return v ? "yes" : "no"; }
+std::string onOff(bool v) { return v ? "on" : "off"; }
+}  // namespace
+
+FactChange latencyChange(const DeviceLatency& was, const DeviceLatency& now) {
+  if (was.rate != now.rate) return {"rate", "rate " + num(was.rate) + " -> " + num(now.rate)};
+  if (was.rateScalar != now.rateScalar) return {"rate", "rate scalar " + num(was.rateScalar) + " -> " + num(now.rateScalar)};
+  if (was.bufferFrames != now.bufferFrames)
+    return {"buffer", "buffer " + std::to_string(was.bufferFrames) + " -> " + std::to_string(now.bufferFrames)};
+  if (was.safetyOffset != now.safetyOffset)
+    return {"latency", "safety offset " + std::to_string(was.safetyOffset) + " -> " + std::to_string(now.safetyOffset)};
+  if (was.deviceLatency != now.deviceLatency)
+    return {"latency", "device latency " + std::to_string(was.deviceLatency) + " -> " + std::to_string(now.deviceLatency)};
+  if (was.streams.size() != now.streams.size())
+    return {"stream layout", "streams " + std::to_string(was.streams.size()) + " -> " + std::to_string(now.streams.size())};
+  for (size_t i = 0; i < was.streams.size(); ++i) {
+    const StreamLatency &a = was.streams[i], &b = now.streams[i];
+    const std::string n = "stream " + std::to_string(i + 1);
+    if (a.firstChannel != b.firstChannel)
+      return {"stream layout", n + " first channel " + std::to_string(a.firstChannel) + " -> " + std::to_string(b.firstChannel)};
+    if (a.channels != b.channels)
+      return {"stream layout", n + " channels " + std::to_string(a.channels) + " -> " + std::to_string(b.channels)};
+    if (a.latencyFrames != b.latencyFrames)
+      return {"latency", n + " latency " + std::to_string(a.latencyFrames) + " -> " + std::to_string(b.latencyFrames)};
+  }
+  return {};
+}
+
+std::string aggregateChange(const AggregateFacts& was, const AggregateFacts& now) {
+  if (was == now) return {};
+  if (!now.readable) return "unreadable";
+  if (was.isAggregate != now.isAggregate) return "aggregate " + yesNo(was.isAggregate) + " -> " + yesNo(now.isAggregate);
+  if (was.readable != now.readable) return "readable no -> yes";
+  if (was.clockMasterUid != now.clockMasterUid) return "clock master " + was.clockMasterUid + " -> " + now.clockMasterUid;
+  if (was.clockDeviceUid != now.clockDeviceUid) return "clock device " + was.clockDeviceUid + " -> " + now.clockDeviceUid;
+  if (was.subs.size() != now.subs.size())
+    return "sub-devices " + std::to_string(was.subs.size()) + " -> " + std::to_string(now.subs.size());
+  for (size_t i = 0; i < was.subs.size(); ++i) {
+    const SubDeviceFacts &a = was.subs[i], &b = now.subs[i];
+    const std::string n = "sub-device " + (b.name.empty() ? b.uid : b.name);
+    if (a.uid != b.uid) return n + " uid " + a.uid + " -> " + b.uid;
+    if (a.objectId != b.objectId) return n + " object " + std::to_string(a.objectId) + " -> " + std::to_string(b.objectId);
+    if (a.name != b.name) return n + " name " + a.name + " -> " + b.name;
+    if (a.outputs != b.outputs) return n + " outputs " + std::to_string(a.outputs) + " -> " + std::to_string(b.outputs);
+    if (a.driftCompensation != b.driftCompensation)
+      return n + " drift correction " + onOff(a.driftCompensation) + " -> " + onOff(b.driftCompensation);
+    if (a.readable != b.readable) return n + " readable " + yesNo(a.readable) + " -> " + yesNo(b.readable);
+    if (a.isAggregate != b.isAggregate) return n + " aggregate " + yesNo(a.isAggregate) + " -> " + yesNo(b.isAggregate);
+  }
+  if (was.watched != now.watched) return "watched " + yesNo(was.watched) + " -> " + yesNo(now.watched);
+  if (was.outputs != now.outputs) return "outputs " + std::to_string(was.outputs) + " -> " + std::to_string(now.outputs);
+  return "changed";
+}
+
+std::string Bridge::engineDeviceNameLocked() const {
+  if (!deviceName_.empty()) return deviceName_;
+  for (const StudioDevice& d : config_.studio.devices)
+    if (d.id == ports_->device()) return d.name;
+  return config_.deviceName;
+}
+
+uint32_t Bridge::beginRestartLocked(const std::string& cause, const std::string& device, const std::string& detail) {
+  RestartAttempt a;
+  a.attempt = ++restartSeq_;
+  a.cause = cause;
+  a.device = device;
+  a.detail = detail;
+  a.fromGeneration = epoch().generation;
+  restarts_.push_back(std::move(a));
+  if (restarts_.size() > kRestartsKept) restarts_.erase(restarts_.begin());
+  return restartSeq_;
+}
+
+void Bridge::endRestartLocked(uint32_t attempt) {
+  for (RestartAttempt& a : restarts_) {
+    if (a.attempt != attempt) continue;
+    a.toGeneration = epoch().generation;
+    a.result = a.toGeneration != 0 ? "started" : wantHardware_ == 0 ? "stopped" : "refused: " + (error_.empty() ? std::string("not started") : error_);
+  }
+}
+
+void Bridge::restartEngineLocked(const std::string& cause, const std::string& device, const std::string& detail) {
+  const uint32_t a = beginRestartLocked(cause, device, detail);
+  stopLocked();
+  if (wantHardware_ > 0) startLocked();
+  endRestartLocked(a);
 }
 
 void Bridge::onAggregateEvent(uint32_t token) {
   std::lock_guard<std::mutex> g(mutex_);
   if (token != aggregateToken_.load(std::memory_order_acquire) || !runningLocked()) return;
-  if (!aggregateChangedLocked()) return;   // phase D fixes (T14-3): a notification that changes no checked fact
-  stopLocked();
-  if (wantHardware_ > 0) startLocked();
+  const std::string changed = aggregateChangedLocked();
+  if (changed.empty()) return;   // phase D fixes (T14-3): a notification that changes no checked fact
+  restartEngineLocked("aggregate", engineDeviceNameLocked(), changed);   // Task 15c (GD-3)
 }
 
 bool Bridge::alignLocked(const std::string& device, const std::string& deviceName, const DeviceLatency& dev, const DeviceLatency& live) {
@@ -1648,9 +1770,10 @@ void Bridge::onTapEvent(uint32_t token, ClientState st, const std::string& err) 
     // Live's buffer size changed: the alignment and the budget are the start's (design §8.4: recomputed under a new
     // epoch), so the engine restarts; its instances re-lock on the new timeline. Phase D fixes (T13-2): only when a fact
     // the alignment read changed (a re-announced latency restarts nothing).
-    if (!foreignTimingChangedLocked()) return;
-    stopLocked();
-    if (wantHardware_ > 0) startLocked();
+    std::string device;
+    const FactChange c = foreignTimingChangedLocked(true, device);
+    if (!c.changed()) return;
+    restartEngineLocked(c.cause == "unreadable" ? "tap" : c.cause, device, c.detail);   // Task 15c (GD-3)
     return;
   }
   tapFailedLocked(st, err);
@@ -1689,9 +1812,10 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
     const Epoch e = epoch();
     if (e.generation == 0 || !runningLocked()) return;   // (the fake's events come here too: phase D fixes, T11-5)
     if (foreign_) {   // M7 (design §8.4): a foreign engine's alignment and budget are its start's: a new epoch
-      if (!foreignTimingChangedLocked()) return;   // phase D fixes (T11-4, T13-2): unless nothing it read changed
-      stopLocked();
-      if (wantHardware_ > 0) startLocked();
+      std::string device;   // phase D fixes (T11-4, T13-2): unless nothing it read changed
+      const FactChange c = foreignTimingChangedLocked(false, device);
+      if (!c.changed()) return;
+      restartEngineLocked(c.cause == "unreadable" ? "latency" : c.cause, device, c.detail);   // Task 15c (GD-3)
       return;
     }
     const DeviceTiming t = timingLocked();   // a buffer-size or (review round 1) a latency change (the client's on hardware)
@@ -1701,10 +1825,13 @@ void Bridge::onClientEvent(uint32_t token, ClientState st, const std::string& er
   }
   // DeviceLost or Error: the client already tore itself down. Clean up (idempotent), then say why.
   const bool rateChange = st == ClientState::Error && err == kRateChanged;
+  // Task 15c (GD-3): a rate change restarts the engine: recorded before it acts (a lost device only stops it).
+  const uint32_t a = rateChange ? beginRestartLocked("rate", engineDeviceNameLocked(), err) : 0;
   stopLocked();
   effectiveState_ = st;
   error_ = !err.empty() ? err : st == ClientState::DeviceLost ? "device lost" : "audio error";
   if (rateChange && wantHardware_ > 0) startLocked();   // once; the new rate is validated there
+  if (a != 0) endRestartLocked(a);
 }
 
 }  // namespace rackbridge::bridge

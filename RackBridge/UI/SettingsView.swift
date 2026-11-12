@@ -78,6 +78,13 @@ struct SettingsView: View {
             .fitsWidth()
             .accessibilityLabel("Timing counters: \(timing.counters)")
         }
+        if let restart = StatusText.lastRestart(s.bridge) {   // Task 15c (GD-3): why the engine last restarted
+          Text(restart)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
+            .accessibilityLabel(restart)
+        }
       } header: {
         Text("Status")
       } footer: {

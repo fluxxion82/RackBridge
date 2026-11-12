@@ -490,6 +490,9 @@ private:
   std::atomic<uint64_t> mMidiEpoch{0};   // M7 Task 12b: bumped by each event ProcessMidiMsg drops (its only writer; never wraps)
   rackbridge::bridge::BlockGap mBlockGap;            // M7 Task 12b: render thread
   rackbridge::ClockTally mHostClockTally{};          // M7 Task 12d: main: the last coherent clock tally read
+  // M7 Task 15c (GD-3): main: the engine generation the last host line saw (its restart= names the attempt when it moves)
+  uint32_t mHostGeneration{0};
+  bool mHostGenerationSeen{false};
   // Settings: producer PushRoleSettings (main), consumer the assembler in ProcessBlock. Three usable entries; a
   // failed push is counted and retried from OnIdle (mSettingsDirty).
   rackbridge::bridge::SettingsRing mSettingsRing;

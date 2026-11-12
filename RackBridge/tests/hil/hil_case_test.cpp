@@ -597,6 +597,44 @@ TEST_CASE("snapshotEvent (Task 15c): the schema-7 foreign fixture's event carrie
   CHECK(ev["bridge"]["unanchored"] == 0);
   CHECK(ev["bridge"].contains("overloads"));
   CHECK(ev["bridge"].contains("badCycles"));
+  CHECK(ev["bridge"]["restarts"].size() == 1);   // GD-3
+}
+
+TEST_CASE("restartEvent (Task 15c, GD-3): a generation change names the attempt that explains it, or says none was recorded") {
+  json before = foreignSnapshot();
+  before["bridge"]["generation"] = 2;
+  before["bridge"]["restarts"] = json::array();
+  json after = before;
+  CHECK(restartEvent(before, after, 5).is_null());   // the same generation: no event
+  after["bridge"]["generation"] = 5;                 // one ordinary restart: stop, barrier, start (2 -> 3 -> 4 -> 5)
+  json ev = restartEvent(before, after, 9);
+  CHECK(ev["ev"] == "restart");
+  CHECK(ev["t_ns"] == 9);
+  CHECK(ev["observed"]["from"] == 2);
+  CHECK(ev["observed"]["to"] == 5);
+  CHECK(ev["attempt"] == 0);
+  CHECK(ev["cause"] == "no attempt recorded");
+  CHECK(restartText(after) == "no attempt recorded");
+  after["bridge"]["restarts"] = json::parse(R"([
+    {"attempt": 3, "cause": "studio", "device": "ES-8", "detail": "studio epoch 1 -> 2", "fromGeneration": 0,
+     "toGeneration": 2, "result": "started"},
+    {"attempt": 4, "cause": "buffer", "device": "ES-8", "detail": "buffer 128 -> 256", "fromGeneration": 2,
+     "toGeneration": 5, "result": "started"}])");
+  ev = restartEvent(before, after, 9);
+  CHECK(ev["attempt"] == 4);
+  CHECK(ev["cause"] == "buffer");
+  CHECK(ev["device"] == "ES-8");
+  CHECK(ev["detail"] == "buffer 128 -> 256");
+  CHECK(ev["fromGeneration"] == 2);
+  CHECK(ev["toGeneration"] == 5);
+  CHECK(ev["result"] == "started");
+  CHECK(restartText(after) == "attempt 4: buffer, ES-8, buffer 128 -> 256; started");
+  // The attempt whose toGeneration is the snapshot's, not merely the newest (a later attempt still in its stop).
+  after["bridge"]["generation"] = 2;
+  CHECK(restartText(after) == "attempt 3: studio, ES-8, studio epoch 1 -> 2; started");
+  json noGen = after;
+  noGen["bridge"].erase("generation");
+  CHECK(restartEvent(before, noGen, 1).is_null());
 }
 
 TEST_CASE("liveDeviceIndex (Task 15a): the host plays on the studio's Live device, by UID, else the name rule") {

@@ -903,7 +903,8 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
   {
     (void) mTimelineRecord.read(mTimelineSeen);   // false: a publication in flight throughout; the last record read stands
     const bridge::TimelineRecord& tr = mTimelineSeen;
-    const bridge::CutRecord cr = b.status().cutRecord;
+    const bridge::BridgeStatus bst = b.status();
+    const bridge::CutRecord& cr = bst.cutRecord;
     char tl[512];
     std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
                   " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u cutsElig=%u cutsFail=%u undecided=%u/%u events=%u",
@@ -912,6 +913,16 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                   tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id), cr.eligibleCuts, cr.failingCuts,
                   cr.undecidedCuts, cr.undecidedDiscards, cr.events);
     out += tl;
+    // Task 15c (GD-3): in the line where the engine's generation changes, the newest restart attempt that explains it
+    // ("<attempt>:<cause>:<device>:<detail>", or "none" when no attempt is recorded).
+    if (mHostGenerationSeen && bst.generation != mHostGeneration) {
+      const std::string why = bst.restarts.empty() ? std::string("none")
+          : std::to_string(bst.restarts.back().attempt) + ":" + bst.restarts.back().cause + ":" + bst.restarts.back().device +
+            ":" + bst.restarts.back().detail;
+      out += " gen=" + std::to_string(bst.generation) + " restart=\"" + why + "\"";
+    }
+    mHostGeneration = bst.generation;
+    mHostGenerationSeen = true;
   }
   // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
   // step in beats), stops from a stop Transport and stops from the liveness window. The io thread publishes them one cycle
@@ -1554,6 +1565,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     o.undecidedDiscards = r.undecidedDiscards;
     bd.unanchored = st.unanchored;
   }
+  for (const bridge::RestartAttempt& r : st.restarts)   // Task 15c (GD-3)
+    bd.restarts.push_back({r.attempt, r.cause, r.device, r.detail, r.fromGeneration, r.toGeneration, r.result});
   bd.liveDevice = st.liveDevice;   // schema 7 (Decision 37)
   bd.liveError = st.liveError;
   bd.liveRate = st.liveRate;

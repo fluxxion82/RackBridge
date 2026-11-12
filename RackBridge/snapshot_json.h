@@ -185,6 +185,15 @@ struct SnapshotData {
       uint32_t undecidedCuts{0}, undecidedDiscards{0};
     } cutRecord;
     uint32_t unanchored{0};
+    // M7 Task 15c (GD-3, additively in schema 7): the newest engine restart attempts with their causes, newest last
+    // (bridge::RestartAttempt, BridgeStatus::restarts).
+    struct Restart {
+      uint32_t attempt{0};
+      std::string cause, device, detail;
+      uint32_t fromGeneration{0}, toGeneration{0};
+      std::string result;
+    };
+    std::vector<Restart> restarts;
     // Schema 7 (Decision 37): Live's device as resolved (BridgeStatus::liveDevice), why its timeline is unknown, its rate
     // and buffer while the tap runs, the modules' stream-latency residuals and the device's notices.
     std::string liveDevice, liveError;

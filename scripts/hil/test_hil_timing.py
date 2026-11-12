@@ -2404,3 +2404,46 @@ class EvaluatorReaders(unittest.TestCase):
         res = hm.evaluate_timing(r)
         self.assertNotIn("incomplete", res["ship"]["verdict"], res["ship"]["reasons"])
 
+
+
+# ---- M7 Task 15c (GD-3): every observed generation change with the attempt that explains it ----
+
+ATTEMPT = {"attempt": 4, "cause": "buffer", "device": "ES-8", "detail": "buffer 128 -> 256", "fromGeneration": 3,
+           "toGeneration": 6, "result": "started"}
+
+
+class RestartCauses(unittest.TestCase):
+    def test_a_restart_still_fails_a_timing_run_and_names_its_attempt(self):
+        r = trimmed()
+        setv(r, 0, "bridge.restarts", [])
+        setv(r, 60, "bridge.generation", 6)
+        setv(r, 60, "bridge.restarts", [ATTEMPT])
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("fail", "fail"))
+            self.assertTrue(has(res, "ship", "engine restarted (bridge.generation changed) at 60.0 s: generation 3 -> 6, "
+                                             "attempt 4: buffer, ES-8, buffer 128 -> 256; started"), res["ship"]["reasons"])
+            self.assertEqual(res["counters"]["restarts"],
+                             ["60.0 s: generation 3 -> 6, attempt 4: buffer, ES-8, buffer 128 -> 256; started"])
+
+    def test_without_an_attempt_it_says_so(self):
+        r = trimmed()
+        setv(r, 60, "bridge.generation", 6)   # the sample records no attempt (restarts [])
+        for res in both(r):
+            self.assertTrue(has(res, "ship", "generation 3 -> 6, no attempt recorded"), res["ship"]["reasons"])
+
+    def test_the_attempt_whose_to_generation_is_the_snapshot_s_is_named(self):
+        later = dict(ATTEMPT, attempt=5, cause="restart audio", detail="", fromGeneration=6, toGeneration=0, result="")
+        c = {"bridge.generation": 6, "restarts": [ATTEMPT, later]}
+        self.assertEqual(hm.restart_attempt_text(c), "attempt 4: buffer, ES-8, buffer 128 -> 256; started")
+        c["bridge.generation"] = 9
+        self.assertEqual(hm.restart_attempt_text(c), "attempt 5: restart audio, ES-8")
+        self.assertEqual(hm.restart_attempt_text({"bridge.generation": 3, "restarts": None}), "no attempt recorded")
+
+    def test_t7_prints_the_cause_of_the_restart_it_judged(self):
+        def tag(snaps):
+            for s in snaps[61:]:
+                s["bridge"]["restarts"] = [dict(ATTEMPT, fromGeneration=3, toGeneration=4)]
+        res = _restart(mutate=[tag])
+        self.assertEqual(res["verdict"], "pass", res["reasons"])
+        self.assertEqual(res["attempt"], "attempt 4: buffer, ES-8, buffer 128 -> 256; started")
+        self.assertEqual(_restart()["attempt"], "no attempt recorded")

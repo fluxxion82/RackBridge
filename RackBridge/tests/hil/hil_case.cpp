@@ -390,6 +390,45 @@ json snapshotEvent(const json& snap, uint64_t tNs) {
               {"timeline", timeline.is_object() ? timeline : json::object()}};
 }
 
+json restartAttemptOf(const json& snap) {
+  const json bridge = snap.value("bridge", json::object());
+  const json rs = bridge.is_object() ? bridge.value("restarts", json::array()) : json::array();
+  if (!rs.is_array() || rs.empty()) return json();
+  const double gen = bridge.value("generation", -1.0);
+  for (auto it = rs.rbegin(); it != rs.rend(); ++it)
+    if (it->is_object() && it->value("toGeneration", -2.0) == gen) return *it;
+  return rs.back().is_object() ? rs.back() : json();
+}
+
+std::string restartText(const json& snap) {
+  const json a = restartAttemptOf(snap);
+  if (!a.is_object()) return "no attempt recorded";
+  std::string s = "attempt " + std::to_string(a.value("attempt", 0)) + ": " + a.value("cause", std::string("?"));
+  for (const char* k : {"device", "detail"}) {
+    const std::string v = a.value(k, std::string());
+    if (!v.empty()) s += ", " + v;
+  }
+  const std::string result = a.value("result", std::string());
+  return result.empty() ? s : s + "; " + result;
+}
+
+json restartEvent(const json& prev, const json& snap, uint64_t tNs) {
+  const json pb = prev.is_object() ? prev.value("bridge", json::object()) : json::object();
+  const json b = snap.is_object() ? snap.value("bridge", json::object()) : json::object();
+  if (!pb.is_object() || !b.is_object() || !pb.contains("generation") || !b.contains("generation")) return json();
+  if (pb["generation"] == b["generation"]) return json();
+  json ev = {{"ev", "restart"}, {"t_ns", tNs}, {"observed", {{"from", pb["generation"]}, {"to", b["generation"]}}}};
+  const json a = restartAttemptOf(snap);
+  if (!a.is_object()) {
+    ev["attempt"] = 0;
+    ev["cause"] = "no attempt recorded";
+    return ev;
+  }
+  for (const char* k : {"attempt", "cause", "device", "detail", "fromGeneration", "toGeneration", "result"})
+    if (a.contains(k)) ev[k] = a[k];
+  return ev;
+}
+
 int liveDeviceIndex(const Studio& s, const std::vector<NamedDevice>& present, std::string& err) {
   std::string uid = s.liveDevice.uid, name = s.liveDevice.name;
   if (uid.empty() && name.empty()) {   // the engine's device (v0.1): module es8's

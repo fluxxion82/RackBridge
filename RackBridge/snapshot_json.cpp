@@ -379,6 +379,18 @@ std::string snapshotJson(const SnapshotData& s)
                        {"undecidedDiscards", r.undecidedDiscards}};
     bj["unanchored"] = b.unanchored;
   }
+  {   // Task 15c (GD-3)
+    json rs = json::array();
+    for (const SnapshotData::Bridge::Restart& r : b.restarts)
+      rs.push_back({{"attempt", r.attempt},
+                    {"cause", r.cause},
+                    {"device", r.device},
+                    {"detail", r.detail},
+                    {"fromGeneration", r.fromGeneration},
+                    {"toGeneration", r.toGeneration},
+                    {"result", r.result}});
+    bj["restarts"] = std::move(rs);
+  }
   bj["liveDevice"] = b.liveDevice;   // schema 7
   bj["liveError"] = b.liveError;
   bj["liveRate"] = b.liveRate;

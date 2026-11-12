@@ -93,6 +93,16 @@ std::string micRefused(const nlohmann::json& snap);
 // liveBlocksHeld and the cut counters cuts and cutFenced), the ports this instance holds, the inputs (M4) and the
 // snapshot's "timeline" (Task 15a: {} when absent).
 nlohmann::json snapshotEvent(const nlohmann::json& snap, uint64_t tNs);
+// M7 Task 15c (GD-3): the restart attempt that explains `snap`'s engine generation (bridge.restarts: the newest whose
+// toGeneration is that generation, else the newest; null when none is recorded).
+nlohmann::json restartAttemptOf(const nlohmann::json& snap);
+// "attempt 3: buffer, ES-8, buffer 128 -> 256; started", or "no attempt recorded".
+std::string restartText(const nlohmann::json& snap);
+// When the engine generation moved from `prev` to `snap`: {"ev": "restart", "t_ns", "observed": {"from", "to"} (the
+// generations the snapshots show: one ordinary restart passes several, never counted), and the attempt's fields
+// (attempt, cause, device, detail, fromGeneration, toGeneration, result; cause "no attempt recorded" and attempt 0 when
+// none)}; null otherwise (or when either snapshot has no generation).
+nlohmann::json restartEvent(const nlohmann::json& prev, const nlohmann::json& snap, uint64_t tNs);
 
 // ---- M7 Task 15a: the native host as Live ----
 

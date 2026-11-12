@@ -659,6 +659,8 @@ SnapshotData foreign()
   b.cutRecord.eligibleCuts = 1;
   b.cutRecord.events = 1;
   b.cutRecord.cutFenced = 2;
+  // Task 15c (GD-3): the engine's last restart and its cause (a buffer change of the ES-8: stop, barrier, start).
+  b.restarts = {{1, "buffer", "ES-8", "buffer 128 -> 64", 1, 4, "started"}};
   b.liveDevice = "Clarett 8Pre";
   b.liveRate = 48000;
   b.liveBufferFrames = 256;

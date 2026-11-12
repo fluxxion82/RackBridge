@@ -933,6 +933,11 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
   uint64_t lastTail = 0;
 
   auto onSnapshot = [&](const json& snap, uint64_t start) {
+    // M7 Task 15c (GD-3): a moved engine generation is reported with the restart attempt that explains it.
+    if (lastSnap.is_object()) {
+      const json rs = restartEvent(lastSnap, snap, monoNs());
+      if (!rs.is_null()) emit(rs);
+    }
     lastSnap = snap;
     if (finalWait) ++snapsSinceFinalWait;
     emit(snapshotEvent(snap, monoNs()));
@@ -957,7 +962,8 @@ int runCase(const Options& o, Plugin& p, const std::string& path, const std::str
       std::string what;
       const json rb = readySnap.value("bridge", json::object());
       if (hw && bridge.value("state", "") != "running") what = "bridge.state is " + bridge.value("state", std::string("?"));
-      else if (bridge.value("generation", -1.0) != rb.value("generation", -1.0)) what = "generation changed";
+      else if (bridge.value("generation", -1.0) != rb.value("generation", -1.0))
+        what = "generation changed (" + restartText(snap) + ")";   // Task 15c (GD-3): the attempt that explains it
       else if (hw && bridge.value("renderOrder", "") != readyOrder) what = "render order changed to " + bridge.value("renderOrder", std::string("?"));
       // M7 Task 15a: a hold of the foreign timeline after ready (a genuine break, a stale tap) is in the snapshots for the
       // timing case's evaluator; it does not end the run.

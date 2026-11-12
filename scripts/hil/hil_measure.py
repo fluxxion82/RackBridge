@@ -1124,10 +1124,33 @@ def _compact(s, origin_ns):
         return None, "%s: %s (a broken record)" % (where, broken)
     c = {key: _path(s, key) for key in SNAPSHOT_REQUIRED}
     c["t_s"] = (s["t_ns"] - origin_ns) / 1e9
+    rs = _path(s, "bridge.restarts")   # Task 15c (GD-3): not required (reported, never judged)
+    c["restarts"] = [x for x in rs if isinstance(x, dict)] if isinstance(rs, list) else None
     for key in FILTER_KEYS:
         v = _path(s, "timeline.filter." + key)
         c["filter." + key] = v if _u32(v) else None
     return c, None
+
+
+def restart_attempt_text(c):
+    """Task 15c (GD-3): the restart attempt that explains a compacted snapshot's engine generation (the newest whose
+    toGeneration is that generation, else the newest; rb_hil's restartText): "attempt 4: buffer, ES-8, buffer 128 ->
+    256; started", or "no attempt recorded"."""
+    rs = c.get("restarts") or []
+    if not rs:
+        return "no attempt recorded"
+    a = next((x for x in reversed(rs) if x.get("toGeneration") == c["bridge.generation"]), rs[-1])
+    text = "attempt %s: %s" % (a.get("attempt"), a.get("cause") or "?")
+    for k in ("device", "detail"):
+        if a.get(k):
+            text += ", " + str(a[k])
+    return text + ("; " + str(a["result"]) if a.get("result") else "")
+
+
+def _generation_change(snaps, i):
+    """Interval i's engine generation change with the attempt that explains it ("generation 3 -> 6, attempt ...")."""
+    return "generation %d -> %d, %s" % (snaps[i]["bridge.generation"], snaps[i + 1]["bridge.generation"],
+                                        restart_attempt_text(snaps[i + 1]))
 
 
 def _record_identity(s):
@@ -1292,6 +1315,7 @@ def _steady_failures(snaps, ivs, judged, b, c):
     still fails; a counter that goes down fails): (failures, counters, losses, genuine, held fraction)."""
     fails, counters = [], {key: 0 for key, _ in COUNTERS}
     by = {k: 0 for k in FAILING_BY}
+    restarts = []   # Task 15c (GD-3): every observed generation change with its attempt
     for i in judged:
         iv = ivs[i]
         for key, (inc, down) in sorted(iv["steps"].items()):
@@ -1303,7 +1327,9 @@ def _steady_failures(snaps, ivs, judged, b, c):
         for k in FAILING_BY:
             by[k] += iv["steps"]["bridge.cutRecord.failingBy." + k][0]
         if iv["engineRestart"]:
-            fails.append("engine restarted (bridge.generation changed) at %.1f s" % iv["t1_s"])
+            change = _generation_change(snaps, i)
+            restarts.append("%.1f s: %s" % (iv["t1_s"], change))
+            fails.append("engine restarted (bridge.generation changed) at %.1f s: %s" % (iv["t1_s"], change))
         if iv["tapRestart"]:
             fails.append("liveGeneration changed at %.1f s (a tap restart)" % iv["t1_s"])
     for key, label in COUNTERS:
@@ -1312,6 +1338,7 @@ def _steady_failures(snaps, ivs, judged, b, c):
             extra = " (%s)" % ", ".join("%s %d" % (k, n) for k, n in by.items() if n)
         fails += ["%s: %d%s" % (label, counters[key], extra)] * bool(counters[key])
     counters["failingBy"] = by
+    counters["restarts"] = restarts
     for key in ("eligibleCuts", "eligibleDiscards", "events"):   # Task 15c: destination breaks, recorded
         counters[key] = sum(ivs[i]["steps"]["bridge.cutRecord." + key][0] for i in judged)
     for reason in ("rewind", "mismatch"):
@@ -1849,7 +1876,7 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
     no rewind or mismatch after the operation; from the relock on, the ordinary steady-run rules with the relock snapshot
     as baseline (nothing after it is swallowed). The recovery's own cuts, late, dropped and missing pulses are expected
     and not judged. {"verdict", "reasons", "restartS", "relockS"}."""
-    res = {"verdict": "incomplete", "reasons": [], "restartS": None, "relockS": None}
+    res = {"verdict": "incomplete", "reasons": [], "restartS": None, "relockS": None, "attempt": None}
     if not _finite(op_ns) or not _finite(end_ns) or end_ns <= op_ns:
         res["reasons"] = ["incomplete: the operation's time and the end after it not given"]
         return res
@@ -1888,6 +1915,7 @@ def evaluate_restart(snapshots, op_ns, end_ns, relock_max_s=RELOCK_MAX_S):
         # The restart began after the last snapshot of the old generation (q); the relock is measured from there.
         q = next(i for i in range(p + 1, n + 1) if snaps[i]["bridge.generation"] != snaps[p]["bridge.generation"]) - 1
         res["restartS"] = snaps[c]["t_s"]
+        res["attempt"] = restart_attempt_text(snaps[c])   # Task 15c (GD-3): the cause of the restart judged
         r = next((i for i in range(c, n + 1) if not snaps[i]["timeline.held"]
                   and _counter_steps(snaps[q]["timeline.locks"], snaps[i]["timeline.locks"])[0] > 0), None)
         res["relockS"] = None if r is None else snaps[r]["t_s"] - snaps[q]["t_s"]

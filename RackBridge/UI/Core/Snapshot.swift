@@ -310,6 +310,8 @@ struct BridgeStatus: Codable, Equatable {
   /// counted unanchored. `cutRecord.events` are the destination breaks (eligible events) the Device page shows.
   var cutRecord = CutRecord()
   var unanchored: Int = 0
+  /// M7 Task 15c (GD-3): the newest engine restart attempts with their causes, newest last.
+  var restarts: [RestartAttempt] = []
   /// Schema 7: Live's device as resolved (else as configured), why its timeline is unknown, its rate and buffer while the
   /// tap runs, the modules' stream-latency residuals ("ES-3: +0.4 ms against ES-8") and the device's notices.
   var liveDevice: String = ""
@@ -346,7 +348,7 @@ struct BridgeStatus: Codable, Equatable {
     case state, device, error, warning, sampleRate, bufferFrames, generation, instances, clocks, renderOrder
     case late, lateAnchors, dropped, overloads, badCycles, pushFailures, zombies, cycles, rejected, refused, fenced
     case clockActive, evicted, lastEviction, restartRequested, rewinds, registryRevision
-    case foreign, commonDelayMs, deltaMs, liveBlocksHeld, cuts, cutFenced, cutRecord, unanchored
+    case foreign, commonDelayMs, deltaMs, liveBlocksHeld, cuts, cutFenced, cutRecord, unanchored, restarts
     case liveDevice, liveError, liveRate, liveBufferFrames, residuals, deviceNotices
   }
 }
@@ -514,6 +516,23 @@ struct DetectedDeviceStatus: Codable, Equatable {
 }
 
 /// The last claim a reservation released (ES-5 enabled or disabled while an instance held the port).
+/// M7 Task 15c (GD-3, `bridge.restarts[]`): one engine restart attempt: its cause ("buffer", "latency", "rate",
+/// "stream layout", "aggregate", "tap", "studio", "restart audio", "rewind", "start", "inputs"), the device and the fact
+/// that changed, the generations before and after, and how its start ended ("started", "refused: …", "stopped").
+struct RestartAttempt: Codable, Equatable {
+  var attempt: Int = 0
+  var cause: String = ""
+  var device: String = ""
+  var detail: String = ""
+  var fromGeneration: Int = 0
+  var toGeneration: Int = 0
+  var result: String = ""
+
+  enum CodingKeys: String, CodingKey, CaseIterable {
+    case attempt, cause, device, detail, fromGeneration, toGeneration, result
+  }
+}
+
 struct Eviction: Codable, Equatable {
   var port: String = ""
   var instanceId: Int = 0
@@ -977,6 +996,7 @@ extension BridgeStatus {
     cutFenced = c.lenientInt(.cutFenced)
     cutRecord = c.lenient(.cutRecord, CutRecord())
     unanchored = c.lenientInt(.unanchored)
+    restarts = c.lenient(.restarts, LenientArray<RestartAttempt>.empty).values
     liveDevice = c.lenientString(.liveDevice)
     liveError = c.lenientString(.liveError)
     liveRate = c.lenientDouble(.liveRate)
@@ -1164,6 +1184,20 @@ extension DetectedDeviceStatus {
     outputs = c.lenientInt(.outputs)
     inputs = c.lenientInt(.inputs)
     rate = c.lenientDouble(.rate)
+  }
+}
+
+extension RestartAttempt {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    attempt = c.lenientInt(.attempt)
+    cause = c.lenientString(.cause)
+    device = c.lenientString(.device)
+    detail = c.lenientString(.detail)
+    fromGeneration = c.lenientInt(.fromGeneration)
+    toGeneration = c.lenientInt(.toGeneration)
+    result = c.lenientString(.result)
   }
 }
 

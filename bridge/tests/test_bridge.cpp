@@ -2871,3 +2871,235 @@ TEST_CASE("Task 18: an applied studio with deviceTrimMs {dev1: -0.3} moves a for
   b.fakeDevices({});
   b.setConfig(saved);
 }
+
+// ---- M7 Task 15c (GD-3): why an engine restarted ----
+
+namespace {
+// The attempts recorded since `before` (the ring keeps the newest kRestartsKept; attempt numbers are cumulative).
+std::vector<RestartAttempt> attemptsSince(const BridgeStatus& before, const BridgeStatus& now) {
+  const uint32_t last = before.restarts.empty() ? 0 : before.restarts.back().attempt;
+  std::vector<RestartAttempt> out;
+  for (const RestartAttempt& a : now.restarts)
+    if (a.attempt > last) out.push_back(a);
+  return out;
+}
+}  // namespace
+
+TEST_CASE("restarts (Task 15c, GD-3): the pure comparisons name the fact that changed") {
+  DeviceLatency a;
+  a.rate = 48000.0;
+  a.bufferFrames = 128;
+  a.safetyOffset = 32;
+  a.streams = {StreamLatency{1, 16, 0}, StreamLatency{17, 8, 0}};
+  CHECK_FALSE(latencyChange(a, a).changed());
+  DeviceLatency b = a;
+  b.bufferFrames = 256;
+  CHECK(latencyChange(a, b).cause == "buffer");
+  CHECK(latencyChange(a, b).detail == "buffer 128 -> 256");
+  b = a;
+  b.safetyOffset = 48;
+  CHECK(latencyChange(a, b).cause == "latency");
+  CHECK(latencyChange(a, b).detail == "safety offset 32 -> 48");
+  b = a;
+  b.streams[1].latencyFrames = 12;
+  CHECK(latencyChange(a, b).cause == "latency");
+  CHECK(latencyChange(a, b).detail == "stream 2 latency 0 -> 12");
+  b = a;
+  b.deviceLatency = 7;
+  CHECK(latencyChange(a, b).detail == "device latency 0 -> 7");
+  b = a;
+  b.rate = 44100.0;
+  CHECK(latencyChange(a, b).cause == "rate");
+  CHECK(latencyChange(a, b).detail == "rate 48000 -> 44100");
+  b = a;
+  b.streams.pop_back();
+  CHECK(latencyChange(a, b).cause == "stream layout");
+  CHECK(latencyChange(a, b).detail == "streams 2 -> 1");
+  b = a;
+  b.streams[1].channels = 10;
+  CHECK(latencyChange(a, b).cause == "stream layout");
+  CHECK(latencyChange(a, b).detail == "stream 2 channels 8 -> 10");
+  b = a;
+  b.rateScalar = 1.0001;
+  CHECK(latencyChange(a, b).cause == "rate");
+
+  AggregateFacts f;
+  f.isAggregate = true;
+  f.subs = {SubDeviceFacts{"es8-uid", "ES-8", 16, false, true, false, 22}};
+  CHECK(aggregateChange(f, f) == "");
+  AggregateFacts g = f;
+  g.subs[0].objectId = 23;
+  CHECK(aggregateChange(f, g) == "sub-device ES-8 object 22 -> 23");
+  g = f;
+  g.subs[0].driftCompensation = true;
+  CHECK(aggregateChange(f, g) == "sub-device ES-8 drift correction off -> on");
+  g = f;
+  g.readable = false;
+  CHECK(aggregateChange(f, g) == "unreadable");
+  g = f;
+  g.subs.push_back(SubDeviceFacts{"cl-uid", "Clarett 8Pre", 20, true, true, false, 30});
+  CHECK(aggregateChange(f, g) == "sub-devices 1 -> 2");
+  g = f;
+  g.outputs = 36;
+  CHECK(aggregateChange(f, g) == "outputs -1 -> 36");
+}
+
+TEST_CASE("restarts (Task 15c, GD-3): a buffer or latency change of a foreign engine records its cause; nothing changed, nothing recorded") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  b.setConfig(foreignStudio(saved));
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  REQUIRE(b.timeline().foreign);
+  BridgeStatus before = b.status();
+  b.fakeTimingChanged(false);   // re-announced, nothing changed: no attempt
+  b.fakeTimingChanged(true);
+  CHECK(attemptsSince(before, b.status()).empty());
+  // The ES-8's buffer 128 -> 256 (another client in this process): one attempt, from the generation before to the one after.
+  const uint32_t g1 = b.generation();
+  b.fakeTimingChanged(false, 256);
+  BridgeStatus now = b.status();
+  std::vector<RestartAttempt> got = attemptsSince(before, now);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "buffer");
+  CHECK(got[0].device == "ES-8");
+  CHECK(got[0].detail == "buffer 128 -> 256");
+  CHECK(got[0].fromGeneration == g1);
+  CHECK(got[0].toGeneration == b.generation());
+  CHECK(got[0].toGeneration != g1);
+  CHECK(got[0].result == "started");
+  CHECK(now.generation == got[0].toGeneration);
+  // A stream latency change of the ES-8: `latency`, the stream and its values.
+  before = now;
+  DeviceLatency dev;
+  dev.rate = 48000.0;
+  dev.bufferFrames = 256;
+  dev.streams = {StreamLatency{1, 16, 12}};
+  b.fakeLatency("es8-uid", dev);
+  b.fakeTimingChanged(false);
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "latency");
+  CHECK(got[0].detail == "stream 1 latency 0 -> 12");
+  CHECK(got[0].result == "started");
+  // Live's device's buffer through the tap: the cause names Live's device.
+  before = b.status();
+  b.fakeTimingChanged(true, 512);
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "buffer");
+  CHECK(got[0].device == "Clarett 8Pre");
+  CHECK(got[0].detail == "buffer 256 -> 512");
+  b.fakeLatency("es8-uid", DeviceLatency{});
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  // The aggregate: the ES-8 unplugged and plugged in again (a new object).
+  b.fakeDevices({fakeDevice("agg-uid", "Clarett + ES-8", 48000.0, 36, 32)});
+  AggregateFacts f = passingFacts();
+  f.subs[0].objectId = 21;
+  f.subs[1].objectId = 22;
+  b.fakeAggregate("agg-uid", f);
+  b.setConfig(aggregateStudio(saved));
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() != 0);
+  BridgeStatus before = b.status();
+  b.fakeAggregateEvent();   // nothing changed: nothing recorded
+  CHECK(attemptsSince(before, b.status()).empty());
+  f.subs[1].objectId = 23;
+  b.fakeAggregate("agg-uid", f);
+  b.fakeAggregateEvent();
+  std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "aggregate");
+  CHECK(got[0].device == "Clarett + ES-8");
+  CHECK(got[0].detail == "sub-device ES-8 object 22 -> 23");
+  CHECK(got[0].result == "started");
+  b.detach(id);
+  b.fakeStop();
+  b.fakeAggregate("agg-uid", AggregateFacts{});
+
+  // setConfig with a new studio, then Restart audio, then a rewind serviced.
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  b.setConfig(foreignStudio(saved));
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id2 = b.attach();
+  b.requestHardware(id2);
+  REQUIRE(b.generation() != 0);
+  before = b.status();
+  StudioConfig c = foreignStudio(saved);
+  c.studio.modules[0].label = "ES-8 left";
+  CHECK(b.setConfig(c) == "");
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "studio");
+  CHECK(got[0].result == "started");
+  CHECK(got[0].toGeneration == b.generation());
+  before = b.status();
+  b.restart();
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "restart audio");
+  CHECK(got[0].fromGeneration == before.generation);
+  CHECK(got[0].result == "started");
+  before = b.status();
+  REQUIRE(b.fakeRewind());
+  REQUIRE(b.serviceRestart());
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "rewind");
+  CHECK(got[0].result == "started");
+  b.detach(id2);
+  b.fakeStop();
+  b.setConfig(saved);
+
+  // A start refused after the change: the buffer configured, its setting failing at the restart.
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  StudioConfig r = foreignStudio(saved);
+  r.deviceBufferFrames["dev1"] = 128;
+  b.setConfig(r);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id3 = b.attach();
+  b.requestHardware(id3);
+  REQUIRE(b.generation() != 0);
+  before = b.status();
+  b.fakeBufferFailure("es8-uid", FakeBufferStep::Set);
+  b.fakeTimingChanged(false, 256);
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "buffer");
+  CHECK(got[0].detail == "buffer 128 -> 256");
+  CHECK(got[0].toGeneration == 0);
+  CHECK(got[0].result == "refused: config: 'ES-8': buffer 128 frames could not be set");
+  b.fakeBufferFailure("es8-uid", FakeBufferStep::None);
+  b.detach(id3);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("restarts (Task 15c, GD-3): the status keeps the newest 8, newest last, numbered cumulatively") {
+  Bridge& b = noDeviceBridge();
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  for (int k = 0; k < 11; ++k) b.restart();
+  const BridgeStatus s = b.status();
+  REQUIRE(s.restarts.size() == kRestartsKept);
+  for (size_t i = 1; i < s.restarts.size(); ++i) CHECK(s.restarts[i].attempt == s.restarts[i - 1].attempt + 1);
+  CHECK(s.restarts.back().cause == "restart audio");
+  CHECK(s.restarts.back().toGeneration == s.generation);
+  b.detach(id);
+  b.fakeStop();
+}

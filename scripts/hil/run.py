@@ -1475,6 +1475,8 @@ def write_timing_report(out, report):
                       _fmt(None if st["p2pMs"] is None else 1000 * st["p2pMs"], "%.1f"), _fmt(r.get("residualMs"), "%+.3f")),
                   "", "segments: %s" % json.dumps(r.get("segments")), "",
                   "counters: %s" % json.dumps(c, sort_keys=True), "",
+                  # Task 15c (GD-3): every observed engine generation change with the attempt that explains it
+                  "restarts: %s" % ("; ".join(c.get("restarts") or []) or "none"), "",
                   "filter: %s" % json.dumps(r.get("filter")), "",
                   "genuine breaks %s (%s per minute; the Clarett's %s per minute; review threshold %s%s)" % (
                       r.get("genuineBreaks"), _fmt(r.get("breakRatePerMin")), r.get("clarettRatePerMin"),
@@ -1686,10 +1688,12 @@ def restart_check_run(args, out):
     with open(os.path.join(out, "restart-report.json"), "w") as f:
         json.dump(report, f, indent=1, sort_keys=True)
     with open(os.path.join(out, "restart-report.md"), "w") as f:
-        f.write("# RackBridge restart check (%s)\n\n**%s**\n%s\nrestart at %s s, locked again %s s after it\n" % (
+        f.write("# RackBridge restart check (%s)\n\n**%s**\n%s\nrestart at %s s, locked again %s s after it\n"
+                "cause: %s\n" % (
             report["started"], res["verdict"], "".join("- %s\n" % x for x in res["reasons"]), res["restartS"],
-            res["relockS"]))
-    print("restart check: %s%s" % (res["verdict"], "".join("\n- " + x for x in res["reasons"])))
+            res["relockS"], res.get("attempt")))   # Task 15c (GD-3): the restart attempt it judged
+    print("restart check: %s%s%s" % (res["verdict"], "".join("\n- " + x for x in res["reasons"]),
+                                     "\ncause: %s" % res["attempt"] if res.get("attempt") else ""))
     return EXIT_OK if res["verdict"] == "pass" else EXIT_FAIL
 
 

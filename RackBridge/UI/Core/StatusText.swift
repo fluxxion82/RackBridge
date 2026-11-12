@@ -139,6 +139,17 @@ enum StatusText {
     return Timing(aligned: aligned, timeline: line, counters: counters)
   }
 
+  /// M7 Task 15c (GD-3): the Device page's line under the counters: the newest restart attempt and its cause,
+  /// "last restart: buffer, ES-8, 128 -> 256; started" (the detail's "buffer " dropped when it repeats the cause); nil
+  /// when none is recorded.
+  static func lastRestart(_ b: BridgeStatus) -> String? {
+    guard let r = b.restarts.last else { return nil }
+    var detail = r.detail
+    if detail.hasPrefix(r.cause + " ") { detail = String(detail.dropFirst(r.cause.count + 1)) }
+    let parts = [r.cause, r.device, detail].filter { !$0.isEmpty }
+    return "last restart: " + parts.joined(separator: ", ") + (r.result.isEmpty ? "" : "; \(r.result)")
+  }
+
   /// T16-1: the Device page's "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
   /// tap ("Clarett 8Pre · 48 kHz · 256 frames"; "rate unknown" while the tap does not run). Otherwise Live plays on the
   /// engine's device or the engine is stopped: Live's device as configured and the host's rate. "–" when nothing is known.

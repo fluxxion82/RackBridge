@@ -247,6 +247,21 @@ final class StatusTextTests: XCTestCase {
                    [PanelLine(text: "Latency residual: ES-3: +0.4 ms against ES-8", tone: .secondary),
                     PanelLine(text: "ES-3 is on a drift-corrected sub-device", tone: .warning)])
     XCTAssertNil(StatusText.timing(try Fixture.snapshot(Fixture.running).bridge, TimelineStatus()))
+    XCTAssertEqual(StatusText.lastRestart(s.bridge), "last restart: buffer, ES-8, 128 -> 64; started")   // Task 15c (GD-3)
+    XCTAssertNil(StatusText.lastRestart(try Fixture.snapshot(Fixture.running).bridge))
+  }
+
+  /// Task 15c (GD-3): the last restart's line names its cause, device and fact, and how its start ended.
+  func testLastRestartLine() {
+    var b = BridgeStatus()
+    XCTAssertNil(StatusText.lastRestart(b))
+    b.restarts = [RestartAttempt(attempt: 4, cause: "latency", device: "ES-8", detail: "stream 2 latency 0 -> 12",
+                                 fromGeneration: 2, toGeneration: 5, result: "started"),
+                  RestartAttempt(attempt: 5, cause: "restart audio", device: "ES-8", detail: "", fromGeneration: 5,
+                                 toGeneration: 0, result: "refused: device 'ES-8' not found")]
+    XCTAssertEqual(StatusText.lastRestart(b), "last restart: restart audio, ES-8; refused: device 'ES-8' not found")
+    b.restarts.removeLast()
+    XCTAssertEqual(StatusText.lastRestart(b), "last restart: latency, ES-8, stream 2 latency 0 -> 12; started")
   }
 
   /// T16-1: the Device page's "Live" row in every state: Live's device, its rate and buffer while the tap runs, the

@@ -45,6 +45,37 @@ struct CalibrationHold {
   std::string label;      // the holder's label when it began
 };
 
+// M7 Task 15c (GD-3): why an engine restarted. Every path that restarts the engine or opens a new epoch records an attempt
+// before it acts: `cause` one of "buffer", "latency", "rate", "stream layout", "aggregate", "tap", "studio",
+// "restart audio", "rewind", "start" (and "inputs": the inputs switch restarts the engine too); `device` the device whose
+// fact changed (else the engine's); `detail` the fact, from the comparison that decided it ("buffer 128 -> 256",
+// "safety offset 32 -> 48", "stream 2 latency 0 -> 12", "sub-device ES-8 object 22 -> 23", "unreadable"); `attempt` a
+// cumulative sequence; `fromGeneration` the epoch's generation before it; `toGeneration` and `result` ("started",
+// "refused: <error>", "stopped") written when that attempt's start returns. The client generations an attempt passes
+// through (one ordinary restart: the stop, the pre-start stop barrier, the start: 2 -> 3 -> 4 -> 5) are observed, never
+// counted as restarts.
+struct RestartAttempt {
+  uint32_t attempt{0};
+  std::string cause;
+  std::string device;
+  std::string detail;
+  uint32_t fromGeneration{0}, toGeneration{0};
+  std::string result;
+};
+inline constexpr size_t kRestartsKept = 8;   // BridgeStatus::restarts: the newest, newest last
+// The first fact that differs between two latency reads (Decision 31's comparison): cause "rate" (the rate or the rate
+// scalar), "buffer", "latency" (the safety offset, the device latency, a stream's latency) or "stream layout" (the
+// streams' count, first channel or channels), and the detail; an empty cause when nothing differs. Pure.
+struct FactChange {
+  std::string cause, detail;
+  bool changed() const { return !cause.empty(); }
+};
+FactChange latencyChange(const DeviceLatency& was, const DeviceLatency& now);
+// The first fact that differs between two aggregate reads ("" when none): "unreadable", "aggregate yes -> no",
+// "clock master A -> B", "clock device A -> B", "sub-devices 1 -> 2", "sub-device ES-8 object 22 -> 23" (also uid,
+// outputs, drift correction, readable, aggregate), "watched yes -> no", "outputs 36 -> 32". Pure.
+std::string aggregateChange(const AggregateFacts& was, const AggregateFacts& now);
+
 struct BridgeStatus {
   // Error also when the bridge itself could not start (lock, device lookup, map). Between the client tearing
   // itself down (device lost, audio error, sample-rate change) and the main thread handling that event, state is
@@ -76,6 +107,7 @@ struct BridgeStatus {
   // and unanchored come from that record, so per status dropped == cutRecord.dropped() and cuts == cutRecord.cuts().
   CutRecord cutRecord;
   uint32_t unanchored{0};
+  std::vector<RestartAttempt> restarts;      // M7 Task 15c (GD-3): the newest kRestartsKept attempts, newest last
   uint64_t cycles{0};                        // IOProc cycles of the client since the last device start
   uint32_t rejected{0};                      // ClockPorts commands refused on the io thread (aliased or invalid ports)
   uint32_t refused{0};                       // ClockPorts the renderer refused: a port already driven by another instance's clock
@@ -522,7 +554,9 @@ private:
   // start checked are kept (the alignment's latency pair, the aggregate's facts); a notification re-reads them and
   // restarts the engine only on a difference (unreadable facts count as one: the start then says why).
   bool readLatencyPairLocked(const DeviceInfo& dev, const DeviceInfo& live, DeviceLatency& devLat, DeviceLatency& liveLat);
-  bool foreignTimingChangedLocked();
+  // Task 15c (GD-3): which fact changed (latencyChange), the event's own device compared first (Live's for a tap event);
+  // `device` names it. An unreadable pair is cause `unreadable` (the caller names it), detail "unreadable".
+  FactChange foreignTimingChangedLocked(bool liveFirst, std::string& device);
   // Task 15b: the buffer size config.json asks for the engine's device id (deviceBufferFrames), if any; and that request
   // through the HAL's BufferHal for the device (or the fake's): requestBufferFrames' text, "" when it took.
   std::optional<uint32_t> requestedBufferLocked(const std::string& device) const;
@@ -533,7 +567,14 @@ private:
   uint32_t fakeBufferLocked(const std::string& uid) const;    // tests: a fake device's buffer: its fakeLatency record's, else
                                                               // the engine's (fakeFrames_) or Live's (liveTiming_)
   void setFakeBufferLocked(const std::string& uid, uint32_t frames);
-  bool aggregateChangedLocked();
+  std::string aggregateChangedLocked();   // Task 15c (GD-3): the fact that changed (aggregateChange), "" when none
+  // Task 15c (GD-3): the attempt recorded before a restart (restarts_), then its outcome once its start returned; and the
+  // restart itself (stop; start while wanted) between the two. The engine device's name for an attempt (the running one,
+  // else the studio's).
+  uint32_t beginRestartLocked(const std::string& cause, const std::string& device, const std::string& detail);
+  void endRestartLocked(uint32_t attempt);
+  void restartEngineLocked(const std::string& cause, const std::string& device, const std::string& detail);
+  std::string engineDeviceNameLocked() const;
   SubDeviceIdentities watchedSubsLocked() const;   // phase D fixes B, C: the aggregate watch's (or the fake's) sub-devices
   static void handleClientEvent(void* ctx);
 
@@ -560,6 +601,8 @@ private:
   std::optional<Eviction> lastEviction_;
   std::atomic<uint32_t> pushFailures_{0};
   mutable CutRecord cutRecordSeen_;         // Task 15c: status()'s last good cut record (under mutex_)
+  std::vector<RestartAttempt> restarts_;    // Task 15c (GD-3): the newest kRestartsKept attempts (under mutex_)
+  uint32_t restartSeq_{0};                  // the last attempt's number
   // M4: the trim run's input hold and its pending release (under mutex_).
   struct InputHold {
     uint32_t instanceId{0};

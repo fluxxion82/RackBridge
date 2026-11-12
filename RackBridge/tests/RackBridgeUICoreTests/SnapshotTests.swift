@@ -356,6 +356,9 @@ final class SnapshotTests: XCTestCase {
       assertKeys(cutRecord, BridgeStatus.CutRecord.CodingKeys.self, "\(name).bridge.cutRecord")
       assertKeys((cutRecord as? [String: Any])?["failingBy"], BridgeStatus.CutRecord.FailingBy.CodingKeys.self,
                  "\(name).bridge.cutRecord.failingBy")
+      let restarts = try XCTUnwrap((bridge as? [String: Any])?["restarts"] as? [Any], "\(name).bridge.restarts")   // GD-3
+      XCTAssertEqual(restarts.isEmpty, name != Fixture.foreign, "\(name): restarts only in the foreign fixture")
+      for (i, r) in restarts.enumerated() { assertKeys(r, RestartAttempt.CodingKeys.self, "\(name).bridge.restarts[\(i)]") }
       let eviction = (bridge as? [String: Any])?["lastEviction"]
       if name == Fixture.running {
         assertKeys(eviction, Eviction.CodingKeys.self, "\(name).bridge.lastEviction")
@@ -1015,6 +1018,10 @@ final class SnapshotTests: XCTestCase {
     XCTAssertEqual(b.cutRecord, BridgeStatus.CutRecord(eligibleCuts: 1, events: 1, cutFenced: 2))
     XCTAssertEqual(b.unanchored, 0)
     XCTAssertEqual(try Snapshot.decode(try JSONEncoder().encode(s)).bridge.cutRecord, b.cutRecord, "preserved through a round trip")
+    // Task 15c (GD-3): the engine's last restart and its cause.
+    XCTAssertEqual(b.restarts, [RestartAttempt(attempt: 1, cause: "buffer", device: "ES-8", detail: "buffer 128 -> 64",
+                                               fromGeneration: 1, toGeneration: 4, result: "started")])
+    XCTAssertEqual(try Snapshot.decode(try JSONEncoder().encode(s)).bridge.restarts, b.restarts, "preserved through a round trip")
     XCTAssertEqual(b.liveDevice, "Clarett 8Pre")
     XCTAssertEqual(b.liveError, "")
     XCTAssertEqual(b.liveRate, 48000)

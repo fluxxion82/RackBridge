@@ -2447,3 +2447,32 @@ class RestartCauses(unittest.TestCase):
         self.assertEqual(res["verdict"], "pass", res["reasons"])
         self.assertEqual(res["attempt"], "attempt 4: buffer, ES-8, buffer 128 -> 256; started")
         self.assertEqual(_restart()["attempt"], "no attempt recorded")
+
+
+# ---- Task 15c fixes (Codex review of 43aee1c) ----
+
+class CutRecordFixes(unittest.TestCase):
+    def test_1_eligible_discards_without_an_eligible_cut_are_a_broken_record(self):
+        r = trimmed()
+        recbump(r, 60, "eligibleDiscards", 12)   # dropped +12 with it; cuts and events unchanged
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("incomplete", "incomplete"), res["ship"]["reasons"])
+            self.assertTrue(has(res, "ship", "a broken record"), res["ship"]["reasons"])
+        t7 = _restart(mutate=[lambda s: recbump(s, 80, "eligibleDiscards", 12)])
+        self.assertEqual(t7["verdict"], "incomplete", t7["reasons"])
+        self.assertTrue(any("a broken record" in x for x in t7["reasons"]), t7["reasons"])
+
+    def test_1_undecided_discards_without_an_undecided_cut_are_a_broken_record(self):
+        r = trimmed()
+        recset(r, 60, "undecidedDiscards", 3, 61)
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("incomplete", "incomplete"), res["ship"]["reasons"])
+
+    def test_4_instances_that_join_a_break_between_snapshots_never_make_a_valid_record_incomplete(self):
+        # One instance at both ends of the interval; a second joined, was cut by the same break, and left before the
+        # closing snapshot: one event, two eligible cuts. The io thread's bound (OverBound) is the authority.
+        r = trimmed()
+        setv(r, 0, "bridge.instances", 1)
+        destination_break(r, 60, cuts=2, discards=4)
+        for res in both(r):
+            self.assertEqual(verdicts(res), ("pass", "pass"), res["ship"]["reasons"])

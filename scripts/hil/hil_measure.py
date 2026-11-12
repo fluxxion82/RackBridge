@@ -1171,25 +1171,30 @@ def _record_identity(s):
         out.append("the failing cuts by cause do not add up to failingCuts")
     if r("failingBy.overBound") != r("overBound"):
         out.append("overBound disagrees with failingBy.overBound")
+    if r("undecidedDiscards") and not r("undecidedCuts"):   # Codex review of 43aee1c #1: a discard belongs to a cut
+        out.append("undecided discards %d without an undecided cut" % r("undecidedDiscards"))
     if r("cutFenced") != _path(s, "bridge.cutFenced"):
         out.append("cutFenced %d, the cut record's %d" % (_path(s, "bridge.cutFenced"), r("cutFenced")))
     return "; ".join(out)
 
 
 def _event_problems(snaps, ivs, lo, hi):
-    """Task 15c: in every interval lo..hi-1 without an engine restart, the eligible cuts arrive with their events: an
-    event has at least one eligible cut, and an eligible cut belongs to an event (at most one per instance). What
-    disagrees is a broken record (incomplete evidence)."""
+    """Task 15c: in every interval lo..hi-1 without an engine restart, the eligible cuts arrive with their events and
+    their discards with them (one publication carries a cut, its discards and its event): an event has at least one
+    eligible cut, an eligible cut belongs to an event, an eligible discard belongs to an eligible cut. What disagrees is a
+    broken record (incomplete evidence). How many cuts one event may hold is the io thread's to decide (OverBound, failing),
+    never inferred here from the instance counts the snapshots happen to show (Codex review of 43aee1c #4)."""
     out = []
     for i in range(lo, hi):
         iv = ivs[i]
         if iv["engineRestart"]:
             continue
-        ev, cuts = iv["steps"]["bridge.cutRecord.events"][0], iv["steps"]["bridge.cutRecord.eligibleCuts"][0]
-        inst = max(snaps[i]["bridge.instances"], snaps[i + 1]["bridge.instances"], 1)
-        if ev > cuts or (cuts > 0 and ev == 0) or cuts > ev * inst:
-            out.append("at %.1f s: eligible cuts +%d against events +%d with %d instances (a broken record)"
-                       % (iv["t1_s"], cuts, ev, inst))
+        ev = iv["steps"]["bridge.cutRecord.events"][0]
+        cuts = iv["steps"]["bridge.cutRecord.eligibleCuts"][0]
+        discards = iv["steps"]["bridge.cutRecord.eligibleDiscards"][0]
+        if ev > cuts or (cuts > 0 and ev == 0) or (discards > 0 and cuts == 0):
+            out.append("at %.1f s: eligible cuts +%d, their discards +%d, events +%d (a broken record)"
+                       % (iv["t1_s"], cuts, discards, ev))
     return out
 
 

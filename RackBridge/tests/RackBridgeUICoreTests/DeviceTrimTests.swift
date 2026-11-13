@@ -64,18 +64,35 @@ final class DeviceTrimTests: XCTestCase {
   }
 
   /// The field is greyed while Live plays on this interface: the empty record ("The same interface") standing for it,
-  /// or Live's record naming it.
+  /// or (review of 0.2.1, finding 3) Live's record and this one resolving to the same connected device by the engine's
+  /// UID/name rule; when either is not connected, only the empty record greys it.
   func testLivePlaysOnThisInterface() {
+    let es8 = DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)
+    let clarett = DetectedDevice(uid: "cl-uid", name: "Clarett 8Pre", outputs: 26, inputs: 20)
+    let motu = DetectedDevice(uid: "m-uid", name: "MOTU", outputs: 8, inputs: 8)
+    let detected = [es8, clarett, motu]
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8"), DraftDevice(id: "dev2", uid: "m-uid", name: "MOTU")]
     d.addBase("es8", device: "dev1")
-    XCTAssertTrue(d.livePlaysOn("dev1"), "the empty record stands for module es8's device")
-    XCTAssertFalse(d.livePlaysOn("dev2"))
+    XCTAssertTrue(d.livePlaysOn("dev1", detected: detected), "the empty record stands for module es8's device")
+    XCTAssertFalse(d.livePlaysOn("dev2", detected: detected))
+    XCTAssertTrue(d.livePlaysOn("dev1", detected: []), "the empty record needs no connected device")
     d.liveDevice = DraftLiveDevice(uid: "cl-uid", name: "Clarett 8Pre", channel: 1)
-    XCTAssertFalse(d.livePlaysOn("dev1"), "Live on another interface: the trim applies")
+    XCTAssertFalse(d.livePlaysOn("dev1", detected: detected), "Live on another interface: the trim applies")
     d.liveDevice = DraftLiveDevice(uid: "m-uid", name: "MOTU", channel: 1)
-    XCTAssertTrue(d.livePlaysOn("dev2"), "Live's record names this interface")
-    d.liveDevice = DraftLiveDevice(uid: "", name: "motu", channel: 1)
-    XCTAssertTrue(d.livePlaysOn("dev2"), "by name (ignoring case) when the record has no UID")
+    XCTAssertTrue(d.livePlaysOn("dev2", detected: detected), "Live's record names this interface")
+    // The recovery draft's "Clarett" (no UID) and Live on the detected "Clarett 8Pre": the same device.
+    var r = HardwareDraft()
+    r.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
+    r.liveDevice = DraftLiveDevice(uid: "cl-uid", name: "Clarett 8Pre", channel: 1)
+    XCTAssertTrue(r.livePlaysOn("dev1", detected: detected), "resolved by the name rule to the same device")
+    XCTAssertFalse(r.livePlaysOn("dev1", detected: [es8]), "not connected: only the empty record greys it")
+    // Equal stored names that resolve to different devices are not the same interface.
+    var n = HardwareDraft()
+    n.devices = [DraftDevice(id: "dev1", uid: "a-uid", name: "USB Audio")]
+    n.liveDevice = DraftLiveDevice(uid: "b-uid", name: "USB Audio", channel: 1)
+    let twins = [DetectedDevice(uid: "a-uid", name: "USB Audio", outputs: 2, inputs: 2),
+                 DetectedDevice(uid: "b-uid", name: "USB Audio", outputs: 2, inputs: 2)]
+    XCTAssertFalse(n.livePlaysOn("dev1", detected: twins))
   }
 }

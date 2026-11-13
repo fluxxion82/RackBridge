@@ -515,7 +515,7 @@ private struct InterfaceAdvanced: View {
     VStack(alignment: .leading, spacing: 6) {
       if named { Text(device.name).font(.subheadline).fitsWidth() }
       // 0.01 ms steps, typed or stepped; greyed with why while Live plays on this interface (the trim has no effect then).
-      let inert = page.draft.livePlaysOn(device.id)
+      let inert = page.draft.livePlaysOn(device.id, detected: HardwarePage.detected(snapshot))
       let trim = page.deviceTrim(device.id, snapshot)
       HStack(spacing: 8) {
         Text("Timing trim").fixedSize()

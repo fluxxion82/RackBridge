@@ -77,6 +77,7 @@ struct HardwarePage: Equatable {
   struct TrimEntry: Equatable {
     var device: String
     var uid: String
+    var name: String
     var text: String
   }
   var trimEntry: TrimEntry? = nil
@@ -173,8 +174,9 @@ struct HardwarePage: Equatable {
       guard let old = before.first(where: { $0.id == d.id }), old.uid != d.uid || old.name != d.name else { continue }
       trims?[d.id] = nil
       buffers?[d.id] = nil
+      if trimEntry?.device == d.id { trimEntry = nil }   // the text was typed for the record replaced (UID or name)
     }
-    if let e = trimEntry, !draft.devices.contains(where: { $0.id == e.device && $0.uid == e.uid }) { trimEntry = nil }
+    if let e = trimEntry, !matches(e) { trimEntry = nil }
     started = true
   }
 
@@ -204,14 +206,21 @@ struct HardwarePage: Equatable {
 
   /// The timing trim field's text: the text typed for this interface, else its trim ("-0.45 ms").
   func trimText(_ device: String, _ s: Snapshot) -> String {
-    if let e = trimEntry, e.device == device, draft.devices.contains(where: { $0.id == device && $0.uid == e.uid }) { return e.text }
+    if let e = trimEntry, e.device == device, matches(e) { return e.text }
     return StatusText.deviceTrim(deviceTrim(device, s))
   }
 
   /// Text typed into interface `device`'s timing trim field (for its current identity).
   mutating func typeTrim(_ device: String, _ text: String) {
     guard let d = draft.devices.first(where: { $0.id == device }) else { return }
-    trimEntry = TrimEntry(device: device, uid: d.uid, text: text)
+    trimEntry = TrimEntry(device: device, uid: d.uid, name: d.name, text: text)
+  }
+
+  /// ↑ / ↓ in the field: from the typed value when it parses (for this interface), else from the committed trim.
+  mutating func stepTrim(_ device: String, by n: Int, _ s: Snapshot) {
+    let from = deviceTrim(device, s)
+    trimEntry = nil
+    edit(trim: device, ms: TrimMs.deviceClamped(from + Double(n) * TrimMs.deviceStep))
   }
 
   /// Return, or the field losing the keyboard: the typed text becomes the trim when it is a number and the interface is
@@ -220,8 +229,7 @@ struct HardwarePage: Equatable {
   mutating func commitTrim() -> Bool {
     guard let e = trimEntry else { return false }
     trimEntry = nil
-    guard draft.devices.contains(where: { $0.id == e.device && $0.uid == e.uid }),
-          let v = NumericFormat.deviceTrim.parse(e.text) else { return false }
+    guard matches(e), let v = NumericFormat.deviceTrim.parse(e.text) else { return false }
     edit(trim: e.device, ms: v)
     return true
   }
@@ -245,7 +253,26 @@ struct HardwarePage: Equatable {
   /// The buffer size the page shows for a device: the edited one, else the config's (nil: the device's own).
   func bufferFrames(_ device: String, _ s: Snapshot) -> Int? { effectiveBuffers(s)[device] }
 
-  private func effectiveTrims(_ s: Snapshot) -> [String: Double] { effective(s.config.deviceTrimMs, trims.map { $0.mapValues { Optional($0) } }) }
+  /// The committed trims: the config's with the edits over it.
+  private func committedTrims(_ s: Snapshot) -> [String: Double] { effective(s.config.deviceTrimMs, trims.map { $0.mapValues { Optional($0) } }) }
+  /// Confirmation review (b): the trims as the page judges them: the committed ones, with a valid typed value for the
+  /// matching interface over them (parsed and clamped) as the prospective trim.
+  private func effectiveTrims(_ s: Snapshot) -> [String: Double] {
+    var t = committedTrims(s)
+    if let p = pendingTrim() { t[p.device] = p.ms }
+    return t
+  }
+
+  /// The typed text's value, when it parses and the interface is still the one it was typed for.
+  private func pendingTrim() -> (device: String, ms: Double)? {
+    guard let e = trimEntry, matches(e), let v = NumericFormat.deviceTrim.parse(e.text) else { return nil }
+    return (e.device, TrimMs.deviceClamped(v))
+  }
+
+  /// The entry's interface is still in the draft with the identity (id, UID and name) it was typed for.
+  private func matches(_ e: TrimEntry) -> Bool {
+    draft.devices.contains { $0.id == e.device && $0.uid == e.uid && $0.name == e.name }
+  }
   private func effectiveBuffers(_ s: Snapshot) -> [String: Int] { effective(s.config.deviceBufferFrames, buffers) }
 
   /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
@@ -275,7 +302,7 @@ struct HardwarePage: Equatable {
   /// The draft differs from the studio it started from (its devices, modules, Live's device), or carries edited trims,
   /// buffer sizes or recovered output trims.
   func changed(_ s: Snapshot) -> Bool {
-    guard started else { return false }
+    guard started || trimsMoved(s) else { return false }   // a typed trim counts before it is committed
     return draft.json() != HardwareDraft.decode(base).json() || trimsMoved(s) || buffersMoved(s) || recoveredTrims != nil ||
       s.studio.refused != nil
   }

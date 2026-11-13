@@ -26,7 +26,8 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "-0.45")
     XCTAssertEqual(p.trimText("dev1", s), "-0.45")
     XCTAssertEqual(p.trimText("dev2", s), "0.00 ms", "another interface's field shows its own value")
-    XCTAssertEqual(p.deviceTrim("dev1", s), -0.1, "not applied before Return")
+    XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "the prospective trim (confirmation review b), still typed text")
+    XCTAssertNotNil(p.trimEntry)
     XCTAssertTrue(p.commitTrim())
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
     XCTAssertNil(p.trimEntry)
@@ -90,7 +91,7 @@ final class TrimEntryTests: XCTestCase {
     XCTAssertEqual(p.deviceTrim("dev1", s), 0, "the replaced record starts afresh")
     // An entry whose identity no longer matches is refused even if it survived.
     var q = page(s)
-    q.trimEntry = HardwarePage.TrimEntry(device: "dev1", uid: "OLD-UID", text: "-0.45")
+    q.trimEntry = HardwarePage.TrimEntry(device: "dev1", uid: "OLD-UID", name: "ES-8", text: "-0.45")
     XCTAssertFalse(q.commitTrim())
     XCTAssertEqual(q.deviceTrim("dev1", s), -0.1)
     // A stepper step on that interface supersedes its text.
@@ -115,5 +116,60 @@ final class TrimEntryTests: XCTestCase {
     p.commitBeforeApply()
     XCTAssertNil(p.trimEntry)
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
+  }
+
+  /// Confirmation review (a): a name-only record replaced by another name-only one (both UIDs empty) drops the text:
+  /// the same UID-or-name rule that decides `replaced(id)`.
+  func testANameOnlyReplacementDropsTheText() throws {
+    var s = try snapshot()
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
+    d.liveDevice = DraftLiveDevice(uid: "MOTU-UID", name: "UltraLite-mk5", channel: 1)
+    d.addBase("es8", device: "dev1", link: "adat")
+    s.studio.json = d.json()
+    s.config.deviceTrimMs = [:]
+    var p = page(s)
+    p.typeTrim("dev1", "-0.45")
+    p.edit { $0.moveEs8(link: "usb", uid: "", name: "ES-8") }
+    XCTAssertEqual(p.draft.devices[0].uid, "")
+    XCTAssertNil(p.trimEntry)
+    p.commitBeforeApply()
+    XCTAssertEqual(p.deviceTrim("dev1", s), 0, "the replacement inherits no pending trim")
+  }
+
+  /// Confirmation review (b): a valid typed value for the matching interface is the prospective trim: the page is
+  /// changed, a check is due and Apply can follow it; an invalid text or the current value is no change.
+  func testAValidTypedValueCountsAsAChange() throws {
+    var s = try snapshot()
+    var p = page(s)
+    p.typeTrim("dev1", "-0.1")
+    XCTAssertFalse(p.changed(s), "the current value: no change")
+    p.typeTrim("dev1", "abc")
+    XCTAssertFalse(p.changed(s), "not a number: no change")
+    p.typeTrim("dev1", "-0.45")
+    XCTAssertTrue(p.changed(s))
+    XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "shown and judged as the prospective trim")
+    XCTAssertEqual(p.state(s), .pending, "its check is due")
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: p.serial, error: "")
+    XCTAssertTrue(p.canApply(s), "Apply enabled without Return")
+    p.commitBeforeApply()
+    guard case .setStudio(_, let trims, _, _, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
+    XCTAssertEqual(trims, ["dev1": -0.45])
+    p.typeTrim("dev1", "80")
+    XCTAssertEqual(p.deviceTrim("dev1", s), TrimMs.limit, "clamped")
+  }
+
+  /// Confirmation review (c): ↑ / ↓ step from the typed value when it parses, from the committed one otherwise.
+  func testArrowStepsFromTheTypedValue() throws {
+    let s = try snapshot()
+    var p = page(s)
+    p.typeTrim("dev1", "-0.45")
+    p.stepTrim("dev1", by: 1, s)
+    XCTAssertEqual(p.deviceTrim("dev1", s), -0.44)
+    XCTAssertNil(p.trimEntry)
+    p.typeTrim("dev1", "x")
+    p.stepTrim("dev1", by: -1, s)
+    XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "an invalid text: from the committed -0.44")
   }
 }

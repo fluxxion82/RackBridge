@@ -566,18 +566,22 @@ private struct InterfaceAdvanced: View {
 /// so a Revert, a completed Apply, another editor's studio or a replaced interface cancels it, and it is committed
 /// only for the interface it was typed for: Return or the field losing the keyboard commits (a text that is not a
 /// number is dropped), Escape drops it (the editor's key monitor hands Escape to a focused field of ours), Apply
-/// commits it first. ↑ / ↓ step it by 0.01 ms.
+/// commits it first, and a page change or the editor's close flushes it (`PendingDrafts`). A valid typed value counts
+/// as a change at once (its check runs, Apply can follow). ↑ / ↓ step 0.01 ms from the typed value.
 private struct DeviceTrimField: View {
   @EnvironmentObject var state: RackBridgeState
   let device: DraftDevice
   let snapshot: Snapshot
   @FocusState private var focused: Bool
+  /// Its commit in `PendingDrafts` (a page change and the editor's close flush it); the page's guards make a flush after
+  /// a reset or a replaced interface a no-op.
+  @State private var flushToken: Int?
 
   var body: some View {
     let page = state.hardware
     let pending = page.trimEntry?.device == device.id
     TextField("\(device.name) timing trim", text: Binding(get: { state.hardware.trimText(device.id, snapshot) },
-                                                         set: { v in state.setHardwareView { $0.typeTrim(device.id, v) } }))
+                                                         set: { v in state.typeDeviceTrim(device.id, v) }))
       .labelsHidden()
       .textFieldStyle(.roundedBorder)
       .monospacedDigit()
@@ -592,12 +596,19 @@ private struct DeviceTrimField: View {
       .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in step(press.modifiers.contains(.shift) ? -10 : -1) }
       .accessibilityLabel("\(device.name) timing trim")
       .accessibilityValue(StatusText.deviceTrim(page.deviceTrim(device.id, snapshot)))
+      .onAppear {
+        let st = state   // weak: the registration must not keep the state alive
+        if flushToken == nil { flushToken = st.pendingDrafts.register { [weak st] in st?.commitDeviceTrimText() } }
+      }
+      .onDisappear {
+        state.commitDeviceTrimText()
+        if let t = flushToken { state.pendingDrafts.unregister(t) }
+        flushToken = nil
+      }
   }
 
   private func step(_ n: Int) -> KeyPress.Result {
-    state.setHardwareView { $0.cancelTrim() }
-    let v = state.hardware.deviceTrim(device.id, snapshot)
-    state.setDeviceTrim(device.id, ms: TrimMs.deviceClamped(v + Double(n) * TrimMs.deviceStep))
+    state.stepDeviceTrim(device.id, by: n)
     return .handled
   }
 }

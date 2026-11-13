@@ -7,6 +7,7 @@ import SwiftUI
 /// can be applied (`setStudio`). A refused config.json is shown as read, with the one recovery offer.
 struct HardwareView: View {
   @EnvironmentObject var state: RackBridgeState
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
@@ -32,12 +33,21 @@ struct HardwareView: View {
       AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
-    // Owner's review: a "custom" mark opened Advanced; once its rows exist, bring the field into view.
+    // Review in Live: a "custom" mark opened Advanced; once its rows exist (they are the form's own rows, so the reader
+    // finds their ids), take the request once, bring the row into view and flash it (Reduce Motion: just the scroll).
     .onChange(of: state.hardware.scrollTarget) { _, target in
-      guard let target else { return }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-        withAnimation { proxy.scrollTo(target, anchor: .top) }
-        state.setHardwareView { $0.scrollTarget = nil }
+      guard target != nil else { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+        var page = state.hardware
+        guard let id = page.takeScrollTarget() else { return }
+        if reduceMotion { page.highlighted = nil }
+        // Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen).
+        if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation { proxy.scrollTo(id, anchor: .top) } }
+        state.setHardwareView { $0 = page }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+          if reduceMotion { state.setHardwareView { $0.endHighlight(id) } }
+          else { withAnimation(.easeOut(duration: 0.4)) { state.setHardwareView { $0.endHighlight(id) } } }
+        }
       }
     }
     }
@@ -485,44 +495,71 @@ private struct ModuleEditor: View {
   }
 }
 
-/// Hardware page 0.2.1: the rare fields behind one disclosure at the bottom, closed by default (`HardwarePage.advancedOpen`,
-/// view state). Per interface record: its timing trim, buffer and removal; once: Live's output channel; per module: its
-/// first and per-jack channels, an ES-5's pair.
+/// Hardware page 0.2.1: the rare fields at the bottom, closed by default (`HardwarePage.advancedOpen`, view state). Its
+/// first row opens and closes it; open, each block is a row of the form itself (`HardwarePage.advancedRows`) with the
+/// id a "custom" mark scrolls to (review in Live: inside a DisclosureGroup's content those ids were never found, so the
+/// jump did nothing). The row a jump lands on flashes (`HardwarePage.highlighted`).
 private struct AdvancedSection: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
 
   var body: some View {
-    let draft = state.hardware.draft
-    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
+    let page = state.hardware
+    let draft = page.draft
+    let open = page.advancedOpen
     Section {
-      DisclosureGroup(isExpanded: Binding(get: { state.hardware.advancedOpen }, set: { v in state.setHardwareView { $0.advancedOpen = v } })) {
-        // Each block is a row of its own, with the id a "custom" mark scrolls to (`HardwarePage.AdvancedTarget`).
-        ForEach(draft.devices, id: \.id) { d in
-          InterfaceAdvanced(snapshot: snapshot, device: d, named: draft.devices.count > 1)
-            .id(HardwarePage.AdvancedTarget.device(d.id))
+      Button { state.setHardwareView { $0.advancedOpen.toggle() } } label: {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right").rotationEffect(.degrees(open ? 90 : 0)).font(.caption).foregroundStyle(.secondary)
+          Text("Timing trim, buffer, channels").fitsWidth()
+          Spacer(minLength: 0)
         }
-        LiveChannel().id(HardwarePage.AdvancedTarget.live)
-        if !channelled.isEmpty {
-          HStack(spacing: 4) {
-            Text("Module channels").font(.subheadline)
-            InfoButton("Channels", HardwareInfo.channels)
-          }
-          ForEach(channelled, id: \.id) { m in ModuleAdvanced(module: m).id(HardwarePage.AdvancedTarget.module(m.id)) }
-        }
-        // Owner's review: the removal last, under a heading of its own, apart from the fields above.
-        if !draft.devices.isEmpty {
-          Text("Remove").font(.subheadline).padding(.top, 6)
-          ForEach(draft.devices, id: \.id) { d in
-            InterfaceRemoval(snapshot: snapshot, device: d, named: draft.devices.count > 1)
-          }
-        }
-      } label: {
-        Text("Timing trim, buffer, channels").fitsWidth()
+        .contentShape(Rectangle())
       }
+      .buttonStyle(.plain)
       .accessibilityLabel("\(HardwareTitle.advanced): timing trim, buffer, channels")
+      .accessibilityValue(open ? "expanded" : "collapsed")
+      if open {
+        ForEach(HardwarePage.advancedRows(draft), id: \.id) { row in
+          AdvancedRowView(row: row, snapshot: snapshot)
+            .listRowBackground(page.highlighted == row.id ? Color.accentColor.opacity(0.25) : nil)
+            .id(row.id)
+        }
+      }
     } header: {
       InfoTitle(HardwareTitle.advanced, info: HardwareInfo.advanced)
+    }
+  }
+}
+
+/// One row of Advanced. Its content sits in an opaque container: a body that is a bare `switch` / `if` (or a
+/// DisclosureGroup's content, as before) is flattened into the form's rows, which drops the `.id` given outside, and a
+/// mark's `scrollTo` then found nothing (review in Live; confirmed offscreen).
+private struct AdvancedRowView: View {
+  @EnvironmentObject var state: RackBridgeState
+  let row: HardwarePage.AdvancedRow
+  let snapshot: Snapshot
+
+  var body: some View {
+    let draft = state.hardware.draft
+    let named = draft.devices.count > 1
+    VStack(alignment: .leading, spacing: 0) {
+      switch row {
+      case .interface(let id):
+        if let d = draft.devices.first(where: { $0.id == id }) { InterfaceAdvanced(snapshot: snapshot, device: d, named: named) }
+      case .live: LiveChannel()
+      case .channelsHeading:
+        HStack(spacing: 4) {
+          Text("Module channels").font(.subheadline)
+          InfoButton("Channels", HardwareInfo.channels)
+        }
+      case .module(let id):
+        if let m = draft.modules.first(where: { $0.id == id }) { ModuleAdvanced(module: m) }
+      case .removeHeading:
+        Text("Remove").font(.subheadline).padding(.top, 6)
+      case .removal(let id):
+        if let d = draft.devices.first(where: { $0.id == id }) { InterfaceRemoval(snapshot: snapshot, device: d, named: named) }
+      }
     }
   }
 }

@@ -57,4 +57,31 @@ final class CustomMarkTests: XCTestCase {
     XCTAssertEqual(HardwarePage.AdvancedTarget.module("es3"), "advanced.module.es3")
     XCTAssertEqual(HardwarePage.AdvancedTarget.live, "advanced.live")
   }
+
+  /// Review in Live: the mark's request is consumed once (it scrolls once, even with Advanced already open), and the row
+  /// it names is highlighted until the flash ends.
+  func testTheRequestIsConsumedOnceAndHighlightsItsRow() throws {
+    var p = page(try snapshot())
+    p.advancedOpen = true   // already open: the request is still made
+    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    XCTAssertEqual(p.takeScrollTarget(), "advanced.device.dev1")
+    XCTAssertNil(p.takeScrollTarget(), "consumed once")
+    XCTAssertEqual(p.highlighted, "advanced.device.dev1")
+    p.endHighlight("advanced.module.es3")
+    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "another row's end leaves it")
+    p.endHighlight("advanced.device.dev1")
+    XCTAssertNil(p.highlighted)
+  }
+
+  /// Advanced's rows, each a row of the page's form with the id a mark scrolls to: per interface its trim and buffer,
+  /// Live's channel, the module channels, then the removals.
+  func testAdvancedRowsCarryTheMarksTargets() throws {
+    let p = page(try snapshot())
+    let rows = HardwarePage.advancedRows(p.draft)
+    XCTAssertEqual(rows.map(\.id), ["advanced.device.dev1", "advanced.device.dev2", "advanced.live", "advanced.channels",
+                                    "advanced.module.es8", "advanced.module.es3", "advanced.module.es5",
+                                    "advanced.removeHeading", "advanced.remove.dev1", "advanced.remove.dev2"])
+    let custom = p.custom(try snapshot())
+    for id in custom.trims.union(custom.buffers) { XCTAssertTrue(rows.map(\.id).contains(HardwarePage.AdvancedTarget.device(id))) }
+  }
 }

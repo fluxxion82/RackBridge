@@ -533,6 +533,36 @@ MainActor.assumeIsolated {
   if menusOpened > 0 { fail("the Hardware page's width checks opened \(menusOpened) real menus") }
   print("Hardware and Ports page states checked at 396 pt and for their ideal width: \(checked)")
 
+  // Review in Live: a "custom" mark's press must scroll Advanced's row into view (with Advanced closed, and already
+  // open). Render only: the page in a short window never ordered in; the request goes in as the mark's action sets it;
+  // the page's scroll view must have moved and the row's id must be the highlighted one.
+  for (name, open) in [("Advanced closed", false), ("Advanced open", true)] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))
+    st.setHardwareView { p in
+      p.edit { $0.setFirstChannel("es3", inputs: false, first: 17) }
+      p.advancedOpen = open
+    }
+    let host = NSHostingView(rootView: AnyView(HardwareView().environmentObject(st).environment(\.menusInert, true)
+      .frame(width: 600, height: 420)))
+    host.frame = NSRect(x: 0, y: 0, width: 600, height: 420)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.4)
+    let scroll = descendants(host).compactMap { $0 as? NSScrollView }.max { $0.frame.height < $1.frame.height }
+    let before = scroll?.contentView.bounds.origin.y ?? 0
+    st.setHardwareView { $0.showInAdvanced(HardwarePage.AdvancedTarget.module("es3")) }
+    spin(1.0)
+    host.layoutSubtreeIfNeeded()
+    let after = scroll?.contentView.bounds.origin.y ?? 0
+    if scroll == nil { fail("custom mark, \(name): no scroll view found in the page") }
+    else if after <= before + 1 { fail("custom mark, \(name): the page did not scroll (\(Int(before)) → \(Int(after)))") }
+    else { print("custom mark, \(name): scrolled \(Int(before)) → \(Int(after))") }
+    if !st.hardware.advancedOpen { fail("custom mark, \(name): Advanced not open") }
+    win.contentView = nil
+  }
+
   // An info popover open while the plug-in window keeps the keyboard: Escape closes it and is consumed (Live would close
   // the plug-in window on it), through the editor's key path (`EditorRootView.performEditKey`); no popover is shown here,
   // a stand-in closer is registered instead. The window is never ordered in.

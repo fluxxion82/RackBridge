@@ -100,6 +100,46 @@ struct HardwarePage: Equatable {
     advancedOpen = true
     scrollTarget = target
   }
+
+  /// Review in Live: the row Advanced's flash marks after a mark's jump (view state).
+  var highlighted: String? = nil
+
+  /// The view takes the request once (it scrolls once); the row it names is highlighted until `endHighlight`.
+  mutating func takeScrollTarget() -> String? {
+    guard let t = scrollTarget else { return nil }
+    scrollTarget = nil
+    highlighted = t
+    return t
+  }
+
+  mutating func endHighlight(_ id: String) {
+    if highlighted == id { highlighted = nil }
+  }
+
+  /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
+  /// content were never found), with the ids marks scroll to.
+  enum AdvancedRow: Equatable {
+    case interface(String), live, channelsHeading, module(String), removeHeading, removal(String)
+
+    var id: String {
+      switch self {
+      case .interface(let d): return AdvancedTarget.device(d)
+      case .live: return AdvancedTarget.live
+      case .channelsHeading: return "advanced.channels"
+      case .module(let m): return AdvancedTarget.module(m)
+      case .removeHeading: return "advanced.removeHeading"
+      case .removal(let d): return "advanced.remove.\(d)"
+      }
+    }
+  }
+
+  static func advancedRows(_ draft: HardwareDraft) -> [AdvancedRow] {
+    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
+    var rows = draft.devices.map { AdvancedRow.interface($0.id) } + [.live]
+    if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
+    if !draft.devices.isEmpty { rows += [.removeHeading] + draft.devices.map { .removal($0.id) } }
+    return rows
+  }
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
   private(set) var advancedSettled = false
   /// The page is on screen (`appeared` / `left`).

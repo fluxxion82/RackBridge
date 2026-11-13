@@ -352,4 +352,22 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.volts("20"), 20)
     for bad in ["nan", "inf", "-inf", "1e400", "25", "0.5", "", "x"] { XCTAssertNil(HardwarePage.volts(bad), bad) }
   }
+
+  /// Hardware page 0.2.1 (step 5): Advanced is closed by default and its open state is view state only: it changes
+  /// nothing to apply, and a snapshot (another editor's studio followed) leaves it as the user set it.
+  func testAdvancedIsViewStateOnly() throws {
+    var s = try snapshot()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    XCTAssertFalse(p.advancedOpen, "closed by default")
+    p.advancedOpen = true
+    XCTAssertFalse(p.changed(s), "nothing to apply")
+    XCTAssertEqual(p.state(s), .unchanged)
+    var other = HardwareDraft.decode(s.studio.json)
+    other.remove("es3")
+    s.studio.json = other.json()
+    _ = p.follow(s, busy: false)
+    XCTAssertEqual(p.draft, other, "the untouched page followed the snapshot")
+    XCTAssertTrue(p.advancedOpen, "a snapshot never closes it")
+  }
 }

@@ -63,6 +63,10 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
+  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: timing trim, buffer, removal, Live's output channel,
+  /// first and per-jack channels, the ES-5's pair) is open. View state only: closed by default, never sent or saved, and
+  /// a snapshot leaves it as it is.
+  var advancedOpen = false
 
   /// The IO buffer sizes the page offers (Task 15b: 16-4096 frames); nil = the device's own.
   static let bufferChoices: [Int?] = [nil, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]

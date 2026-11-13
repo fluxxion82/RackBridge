@@ -28,6 +28,7 @@ struct HardwareView: View {
           }
         }
       }
+      AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
   }
@@ -222,7 +223,8 @@ private struct InterfaceSection: View {
   }
 }
 
-/// One studio device: status, Replace, Remove (with the instances that lose ports), its trim and buffer size.
+/// One interface record: its name, status, start error, notices, the replaced line, and Change… (Hardware page 0.2.1:
+/// its trim, buffer and removal are in Advanced).
 private struct DeviceRow: View {
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.menusInert) private var inert
@@ -233,7 +235,6 @@ private struct DeviceRow: View {
   var body: some View {
     let page = state.hardware
     let status = HardwarePage.statusLine(device, snapshot)
-    let removingKey = "device:\(device.id)"
     VStack(alignment: .leading, spacing: 4) {
       Text(device.name).fitsWidth()
       Caption(status, color: status.hasPrefix("running") ? .secondary : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
@@ -252,46 +253,14 @@ private struct DeviceRow: View {
           .allowsHitTesting(!inert)
           .help("Another connected interface takes this one's place; its modules stay on it. Live plays on stays where it was.")
           .accessibilityLabel("Change \(device.name)")
-        Button("Remove") { state.setHardwareView { $0.removing = removingKey } }
-          .accessibilityLabel("Remove \(device.name)")
-      }
-      if page.removing == removingKey {
-        let losses = { () -> [String] in
-          var d = page.draft
-          d.removeDevice(device.id)
-          return d.losses(ports: snapshot.studio.ports)
-        }()
-        Caption("Removes \(device.name) and every module on it." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
-                color: losses.isEmpty ? .secondary : .orange)
-        HStack(spacing: 8) {
-          Button("Remove") {
-            state.editHardware { $0.removeDevice(device.id) }
-            state.setHardwareView { $0.removing = nil }
-          }
-          Button("Keep") { state.setHardwareView { $0.removing = nil } }
-        }
-      }
-      HStack(spacing: 8) {
-        Text("Trim").fixedSize()
-        Text(StatusText.trim(page.deviceTrim(device.id, snapshot))).monospacedDigit().fixedSize()
-        Stepper("Trim", value: Binding(get: { page.deviceTrim(device.id, snapshot) },
-                                       set: { state.setDeviceTrim(device.id, ms: $0) }),
-                in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
-          .labelsHidden()
-          .accessibilityLabel("\(device.name) trim")
-        Spacer(minLength: 4)
-        Text("Buffer").fixedSize()
-        ChoiceMenu("\(device.name) buffer", HardwarePage.bufferChoices.map { Choice(id: $0.map(String.init) ?? "", title: $0.map { "\($0)" } ?? "Own") },
-                   selected: page.bufferFrames(device.id, snapshot).map(String.init) ?? "") { id in
-          state.setDeviceBuffer(device.id, frames: Int(id))
-        }
-        .help("The IO buffer size RackBridge sets on this device in Live's process (frames); Own leaves the device's. Ignored on Live's own device.")
+        Spacer(minLength: 0)
       }
     }
   }
 }
 
-/// Live's device: a detected device, or the empty record ("Same as <device>", left out of the JSON); its channel.
+/// Live plays on: a detected interface, or the empty record ("The same interface", left out of the JSON). Its output
+/// channel is in Advanced.
 private struct LiveDeviceSection: View {
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.menusInert) private var inert
@@ -321,16 +290,6 @@ private struct LiveDeviceSection: View {
           .allowsHitTesting(!inert)
           .accessibilityLabel(HardwareTitle.livePlaysOn)
         Spacer(minLength: 0)
-      }
-      LabeledContent("Channel") {
-        HStack(spacing: 6) {
-          Text("\(empty ? 1 : live.channel)").monospacedDigit().fixedSize()
-          Stepper("Channel", value: Binding(get: { live.channel },
-                                            set: { v in state.editHardware { $0.liveDevice.channel = min(max(v, 1), 64) } }),
-                  in: 1...64)
-            .labelsHidden()
-            .disabled(empty)
-        }
       }
     } header: {
       InfoTitle(HardwareTitle.livePlaysOn, info: HardwareInfo.livePlaysOn)
@@ -439,8 +398,9 @@ private struct RemoveConfirm: View {
   }
 }
 
-/// A module's fields: label; an ES-8's link (one step: its device and channels follow); first channels and per-jack
-/// channels; an ES-5's pair; an expander's header; the ESX-8CV's range; the ES-6's ES-7; a generic interface's form.
+/// A module's fields, only what a user decides (Hardware page 0.2.1): label; an ES-8's "Connected by" (one step: its
+/// device and channels follow); an expander's header; the ESX-8CV's range; the ES-6's ES-7; a generic interface's form.
+/// Channels and the ES-5's pair are in Advanced.
 private struct ModuleEditor: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -457,16 +417,6 @@ private struct ModuleEditor: View {
       }
       if let e = HardwareDraft.labelError(label) { Caption(e, color: .red) }
       if module.type == "es8" { LinkMenu(module: module, detected: detected) }
-      if module.host == nil && module.type != "generic" {
-        if let outs = module.outs, !outs.isEmpty { FirstChannel(module: module, inputs: false, channels: outs) }
-        if let ins = module.ins, !ins.isEmpty { FirstChannel(module: module, inputs: true, channels: ins) }
-        PerJackChannels(module: module)
-      }
-      if module.type == "es5", module.pair != nil {
-        ChoiceMenu("Pair", (1...4).map { Choice(id: "\($0)", title: "outs \(2 * $0 - 1)/\(2 * $0)") }, selected: "\(module.pair ?? 4)") { id in
-          state.editHardware { $0.setPair(module.id, Int(id) ?? 4) }
-        }
-      }
       if let header = module.header, let host = module.host {
         let free = (2...6).filter { h in h == header || !draft.modules.contains { $0.host == host && $0.header == h } }
         ChoiceMenu("Header", free.map { Choice(id: "\($0)", title: "header \($0)") }, selected: "\(header)") { id in
@@ -488,6 +438,148 @@ private struct ModuleEditor: View {
     .onAppear { label = module.label }
     .onChange(of: label) { _, new in
       if new != module.label, HardwareDraft.labelError(new) == nil { state.editHardware { $0.setLabel(module.id, new) } }
+    }
+  }
+}
+
+/// Hardware page 0.2.1: the rare fields behind one disclosure at the bottom, closed by default (`HardwarePage.advancedOpen`,
+/// view state). Per interface record: its timing trim, buffer and removal; once: Live's output channel; per module: its
+/// first and per-jack channels, an ES-5's pair.
+private struct AdvancedSection: View {
+  @EnvironmentObject var state: RackBridgeState
+  let snapshot: Snapshot
+
+  var body: some View {
+    let draft = state.hardware.draft
+    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
+    Section {
+      DisclosureGroup(isExpanded: Binding(get: { state.hardware.advancedOpen }, set: { v in state.setHardwareView { $0.advancedOpen = v } })) {
+        VStack(alignment: .leading, spacing: 10) {
+          ForEach(draft.devices, id: \.id) { d in
+            InterfaceAdvanced(snapshot: snapshot, device: d, named: draft.devices.count > 1)
+          }
+          LiveChannel()
+          if !channelled.isEmpty {
+            HStack(spacing: 4) {
+              Text("Module channels").font(.subheadline)
+              InfoButton("Channels", HardwareInfo.channels)
+            }
+            ForEach(channelled, id: \.id) { m in ModuleAdvanced(module: m) }
+          }
+        }
+        .padding(.vertical, 4)
+      } label: {
+        Text("Timing trim, buffer, channels").fitsWidth()
+      }
+      .accessibilityLabel("\(HardwareTitle.advanced): timing trim, buffer, channels")
+    } header: {
+      InfoTitle(HardwareTitle.advanced, info: HardwareInfo.advanced)
+    }
+  }
+}
+
+/// One interface record's rare fields: the timing trim, the buffer size, Remove interface (with its confirmation and the
+/// instances that lose ports).
+private struct InterfaceAdvanced: View {
+  @EnvironmentObject var state: RackBridgeState
+  let snapshot: Snapshot
+  let device: DraftDevice
+  /// Several records: each block is headed by its interface's name.
+  let named: Bool
+
+  var body: some View {
+    let page = state.hardware
+    let removingKey = "device:\(device.id)"
+    VStack(alignment: .leading, spacing: 6) {
+      if named { Text(device.name).font(.subheadline).fitsWidth() }
+      HStack(spacing: 8) {
+        Text("Timing trim").fixedSize()
+        InfoButton("Timing trim", HardwareInfo.timingTrim)
+        Spacer(minLength: 4)
+        Text(StatusText.trim(page.deviceTrim(device.id, snapshot))).monospacedDigit().fixedSize()
+        Stepper("Timing trim", value: Binding(get: { page.deviceTrim(device.id, snapshot) },
+                                              set: { state.setDeviceTrim(device.id, ms: $0) }),
+                in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
+          .labelsHidden()
+          .accessibilityLabel("\(device.name) timing trim")
+      }
+      HStack(spacing: 8) {
+        Text("Buffer").fixedSize()
+        InfoButton("Buffer", HardwareInfo.buffer)
+        Spacer(minLength: 4)
+        ChoiceMenu("\(device.name) buffer", HardwarePage.bufferChoices.map { Choice(id: $0.map(String.init) ?? "", title: $0.map { "\($0)" } ?? "Own") },
+                   selected: page.bufferFrames(device.id, snapshot).map(String.init) ?? "") { id in
+          state.setDeviceBuffer(device.id, frames: Int(id))
+        }
+      }
+      if page.removing == removingKey {
+        let losses = { () -> [String] in
+          var d = page.draft
+          d.removeDevice(device.id)
+          return d.losses(ports: snapshot.studio.ports)
+        }()
+        Caption("Removes \(device.name) and every module on it." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
+                color: losses.isEmpty ? .secondary : .orange)
+        HStack(spacing: 8) {
+          Button("Remove") {
+            state.editHardware { $0.removeDevice(device.id) }
+            state.setHardwareView { $0.removing = nil }
+          }
+          Button("Keep") { state.setHardwareView { $0.removing = nil } }
+        }
+      } else {
+        Button("Remove interface") { state.setHardwareView { $0.removing = removingKey } }
+          .accessibilityLabel("Remove \(device.name)")
+      }
+    }
+  }
+}
+
+/// Live's output channel (Live's main output on the interface Live plays on); greyed for "The same interface".
+private struct LiveChannel: View {
+  @EnvironmentObject var state: RackBridgeState
+
+  var body: some View {
+    let live = state.hardware.draft.liveDevice
+    let empty = live.uid.isEmpty && live.name.isEmpty
+    HStack(spacing: 6) {
+      Text("Live's output channel").fitsWidth(ideal: 150)
+      Spacer(minLength: 4)
+      Text("\(empty ? 1 : live.channel)").monospacedDigit().fixedSize()
+      Stepper("Live's output channel", value: Binding(get: { live.channel },
+                                                      set: { v in state.editHardware { $0.liveDevice.channel = min(max(v, 1), 64) } }),
+              in: 1...64)
+        .labelsHidden()
+        .disabled(empty)
+    }
+    .help("The channel of Live's main output on the interface Live plays on.")
+  }
+}
+
+/// One module's channels: First output / First input and Per-jack channels (a base module but a generic interface,
+/// whose form holds them); an ES-5's pair.
+private struct ModuleAdvanced: View {
+  @EnvironmentObject var state: RackBridgeState
+  let module: DraftModule
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(module.label).font(.subheadline).fitsWidth()
+      if module.host == nil {
+        if let outs = module.outs, !outs.isEmpty { FirstChannel(module: module, inputs: false, channels: outs) }
+        if let ins = module.ins, !ins.isEmpty { FirstChannel(module: module, inputs: true, channels: ins) }
+        PerJackChannels(module: module)
+      }
+      if module.type == "es5", module.pair != nil {
+        HStack(spacing: 8) {
+          Text("Pair").fixedSize()
+          Spacer(minLength: 4)
+          ChoiceMenu("\(module.label) pair", (1...4).map { Choice(id: "\($0)", title: "outs \(2 * $0 - 1)/\(2 * $0)") },
+                     selected: "\(module.pair ?? 4)") { id in
+            state.editHardware { $0.setPair(module.id, Int(id) ?? 4) }
+          }
+        }
+      }
     }
   }
 }

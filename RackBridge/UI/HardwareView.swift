@@ -510,6 +510,13 @@ private struct AdvancedSection: View {
           }
           ForEach(channelled, id: \.id) { m in ModuleAdvanced(module: m).id(HardwarePage.AdvancedTarget.module(m.id)) }
         }
+        // Owner's review: the removal last, under a heading of its own, apart from the fields above.
+        if !draft.devices.isEmpty {
+          Text("Remove").font(.subheadline).padding(.top, 6)
+          ForEach(draft.devices, id: \.id) { d in
+            InterfaceRemoval(snapshot: snapshot, device: d, named: draft.devices.count > 1)
+          }
+        }
       } label: {
         Text("Timing trim, buffer, channels").fitsWidth()
       }
@@ -520,8 +527,7 @@ private struct AdvancedSection: View {
   }
 }
 
-/// One interface record's rare fields: the timing trim, the buffer size, Remove interface (with its confirmation and the
-/// instances that lose ports).
+/// One interface record's rare fields: the timing trim and the buffer size (its removal is at the bottom of Advanced).
 private struct InterfaceAdvanced: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -531,7 +537,6 @@ private struct InterfaceAdvanced: View {
 
   var body: some View {
     let page = state.hardware
-    let removingKey = "device:\(device.id)"
     VStack(alignment: .leading, spacing: 6) {
       if named { Text(device.name).font(.subheadline).fitsWidth() }
       // 0.01 ms steps, typed or stepped; greyed with why while Live plays on this interface (the trim has no effect then).
@@ -559,6 +564,24 @@ private struct InterfaceAdvanced: View {
           state.setDeviceBuffer(device.id, frames: Int(id))
         }
       }
+    }
+  }
+}
+
+/// Owner's review: Remove interface, at the bottom of Advanced (after the module channels), with its confirmation and
+/// the instances that lose ports.
+private struct InterfaceRemoval: View {
+  @EnvironmentObject var state: RackBridgeState
+  let snapshot: Snapshot
+  let device: DraftDevice
+  /// Several records: the interface is named.
+  let named: Bool
+
+  var body: some View {
+    let page = state.hardware
+    let removingKey = "device:\(device.id)"
+    VStack(alignment: .leading, spacing: 6) {
+      if named { Text(device.name).font(.subheadline).fitsWidth() }
       if page.removing == removingKey {
         let losses = { () -> [String] in
           var d = page.draft

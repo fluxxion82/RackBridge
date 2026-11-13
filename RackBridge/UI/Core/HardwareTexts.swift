@@ -37,7 +37,7 @@ enum HardwareText {
 /// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,
 /// each at most three sentences. The popover holds the explanation; the page itself stays short.
 enum HardwareInfo {
-  /// A popover text's longest length in characters (three sentences of a 280 pt wide popover).
+  /// A popover text's longest length in characters (three sentences of a 240 pt wide popover).
   static let maxLength = 400
 
   static let audioInterface = "The audio interface RackBridge sends CV through. RackBridge opens it itself, so nothing has to be "

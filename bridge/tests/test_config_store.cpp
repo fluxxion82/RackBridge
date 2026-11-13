@@ -182,7 +182,7 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
 
-TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 2") {
+TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 3 (M7)") {
   const auto dir = fresh("rb-config-v1");
   const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
   spit(dir / "config.json", v1);
@@ -195,16 +195,18 @@ TEST_CASE("a version-1 file loads as version 2 with identity trims and stays unt
   CHECK(leftovers(dir).empty());
   REQUIRE(store.save(cfg));
   const std::string text = slurp(dir / "config.json");
-  CHECK(text.find("\"version\":2") != std::string::npos);
-  CHECK(text.find("\"es8OutScale\"") != std::string::npos);
-  CHECK(text.find("\"deviceName\":\"Clarett\"") != std::string::npos);
+  CHECK(text.find("\"version\":3") != std::string::npos);   // M7: the migrated studio, none of v2's device keys
+  CHECK(text.find("\"modules\"") != std::string::npos);
+  CHECK(slurp(dir / "config.v2.json") == v1);                  // the file as it was, kept once before the first v3 save
+  CHECK(text.find("\"es8OutScale\"") == std::string::npos);
+  CHECK(text.find("\"name\":\"Clarett\"") != std::string::npos);
   std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("load leaves a version-2 file untouched") {
   const auto dir = fresh("rb-config-v2");
   ConfigStore store(dir);
-  REQUIRE(store.save(StudioConfig{}));
+  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","es5Enabled":true})");   // M7: a save writes v3
   const std::string before = slurp(dir / "config.json");
   REQUIRE(before.find("\"version\":2") != std::string::npos);
   const StudioConfig cfg = store.load();
@@ -225,5 +227,216 @@ TEST_CASE("load of a version-1 file in a read-only directory returns the normali
   CHECK(cfg.trimMs == 0.5);
   for (float s : cfg.es8OutScale) CHECK(s == 1.0f);
   CHECK(slurp(dir / "config.json") == v1);   // the file stays as it was
+  std::filesystem::remove_all(dir);
+}
+
+// ---- M7: backups and recovery (design §5.2, §5.3) ------------------------------------------------------------------
+
+namespace {
+// An explicit studio: the migrated default with an ES-3 added, read back from its v3 text.
+StudioConfig explicitStudio() {
+  StudioConfig c;
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {1, 2, 3, 4, 5, 6, 7, 8};
+  c.studio.modules.push_back(es3);
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  return c;
+}
+}  // namespace
+
+TEST_CASE("M7 config store: the first v3 save keeps the v2 file once") {
+  const auto dir = fresh("rackbridge-test-config-v3");
+  spit(dir / "config.json", R"({"version":2,"deviceName":"Clarett","trimMs":1.5})");
+  ConfigStore store(dir);
+  const std::string v2text = slurp(dir / "config.json");
+  StudioConfig c = store.load();
+  CHECK(c.origin == StudioOrigin::Migrated);
+  REQUIRE(store.save(c));                                          // phase B: written as v3, the v2 file kept once
+  CHECK(slurp(dir / "config.v2.json") == v2text);
+  CHECK(store.load().origin == StudioOrigin::Explicit);           // the migration happened: its modules are explicit now
+  StudioConfig x = explicitStudio();
+  x.trimMs = 1.5;
+  REQUIRE(store.save(x));
+  CHECK(slurp(dir / "config.v2.json") == v2text);                 // the v2 file, as it was
+  CHECK(store.load().origin == StudioOrigin::Explicit);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v3.json"));   // no other backup (design §5.3)
+  x.trimMs = 2.0;
+  REQUIRE(store.save(x));
+  CHECK(slurp(dir / "config.v2.json") == v2text);                 // made once, never replaced
+  // A version-3 file without modules (an older build rewrote it) reads as v2: nothing to recover.
+  spit(dir / "config.json", R"({"version":3,"deviceName":"Clarett","es5Enabled":true})");
+  CHECK(store.load().origin == StudioOrigin::Migrated);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store: a refused studio is never saved over; its draft is a fresh migrated studio") {
+  const auto dir = fresh("rackbridge-test-config-refused");
+  const char* bad = R"({"version":3,"trimMs":3.5,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
+    "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[1,1,3,4,5,6,7,8],"ins":[1,2,3,4]}]})";
+  spit(dir / "config.json", bad);
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  CHECK(c.studioRefused == "device output 1 is mapped twice (ES-8 out 1 and out 2)");
+  c.trimMs = 3.0;
+  CHECK_FALSE(store.save(c));
+  CHECK(slurp(dir / "config.json") == bad);                       // left as it is
+  StudioConfig draft = store.migratedDraft(c);                    // no config.v2.json: from the v2 defaults
+  CHECK(draft.studioRefused == "");
+  CHECK(draft.origin == StudioOrigin::Migrated);
+  CHECK(draft.trimMs == 3.0);                                     // the config's own settings stay
+  REQUIRE(draft.studio.modules.size() == 2);
+  CHECK(draft.studio.devices[0].name == "Clarett");
+  spit(dir / "config.v2.json", R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8],"es5Enabled":false})");
+  draft = store.migratedDraft(c);                                 // from the v2 backup's keys
+  REQUIRE(draft.studio.modules.size() == 1);
+  CHECK(draft.studio.devices[0].name == "ES-8");
+  CHECK(draft.studio.modules[0].link == Es8Link::Usb);
+  CHECK(draft.studio.modules[0].outs == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8});
+  CHECK(studioError(draft.studio) == "");
+  CHECK(store.save(draft));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store review fixes: the backup is published without replacing, and a failed one fails the save (Codex A3, Opus Phase A #5)") {
+  const auto dir = fresh("rackbridge-test-config-backup");
+  ConfigStore store(dir);
+  CHECK(store.writeBackup("first"));
+  CHECK(slurp(dir / "config.v2.json") == "first");
+  CHECK(store.writeBackup("second"));                    // another save made it first: success, and that one stays
+  CHECK(slurp(dir / "config.v2.json") == "first");
+  CHECK(leftovers(dir) == std::vector<std::string>{"config.v2.json"});   // no temporary left behind
+  std::filesystem::remove(dir / "config.v2.json");
+  // A backup that is due and cannot be written: nothing is written, config.json stays the v2 file.
+  const char* v2 = R"({"version":2,"deviceName":"Clarett","trimMs":1.5})";
+  spit(dir / "config.json", v2);
+  StudioConfig c = store.load();
+  REQUIRE(::chmod(dir.c_str(), 0555) == 0);
+  CHECK_FALSE(store.writeBackup(v2));
+  CHECK_FALSE(store.save(c));
+  REQUIRE(::chmod(dir.c_str(), 0755) == 0);
+  CHECK(slurp(dir / "config.json") == v2);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refused and left as it is (Opus Phase A #6)") {
+  const auto dir = fresh("rackbridge-test-config-v3-broken");
+  const char* broken = R"({"version":3,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],, "modules":[]})";
+  spit(dir / "config.json", broken);
+  ConfigStore store(dir);
+  const StudioConfig c = store.load();
+  CHECK(c.studioRefused.rfind("config.json does not parse: ", 0) == 0);
+  CHECK(c.studioAsRead == broken);
+  CHECK(slurp(dir / "config.json") == broken);
+  CHECK_FALSE(std::filesystem::exists(dir / "config.json.broken"));
+  CHECK_FALSE(store.save(c));
+  CHECK(studioEditRefusal(c) == c.studioRefused);   // no v0.1 edit clears it
+  // Any other broken file is still kept aside as M6 did.
+  spit(dir / "config.json", "{not json");
+  CHECK(store.load().studioRefused == "");
+  CHECK(std::filesystem::exists(dir / "config.json.broken"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json carries that file's input trims as the migration keeps them") {
+  const auto dir = fresh("rackbridge-test-config-draft-input-trims");
+  ConfigStore store(dir);
+  StudioConfig c = explicitStudio();
+  c.studioRefused = "refused";
+  InputTrim own;   // the refused file's own trim: another device's input, kept
+  own.deviceUid = "ES8-UID";
+  own.inputPort = "es8.in2";
+  own.gain = 10.2;
+  own.reference = "es8.out1";
+  own.date = "2026-11-10";
+  REQUIRE(putInputTrim(c, own));
+  InputTrim stale = own;   // the refused file's trim of the backup's identity: the backup's replaces it
+  stale.deviceUid = "FocusritePCIe-00001";
+  stale.inputPort = "es8.in1";
+  stale.gain = 9.0;
+  REQUIRE(putInputTrim(c, stale));
+  StudioConfig draft = store.migratedDraft(c);   // no config.v2.json: nothing invented, the refused file's own trims
+  CHECK(draft.inputTrims.size() == 2);
+  spit(dir / "config.v2.json", R"({"version":2,"deviceName":"Clarett 8Pre","es5Enabled":true,"inputTrims":[{"input":1,)"
+                               R"("deviceUid":"FocusritePCIe-00001","gain":10.05,"offset":-0.002,"reference":"es8.out2",)"
+                               R"("referenceScale":1.006,"referenceOffset":0.001,"checkMv":[0.4,-0.3],"date":"2026-11-03"}]})");
+  const StudioConfig migrated = store.migratedDraft(StudioConfig{});
+  REQUIRE(migrated.inputTrims.size() == 1);   // what the migration of that file keeps, by port and device identity
+  draft = store.migratedDraft(c);
+  REQUIRE(draft.inputTrims.size() == 2);
+  const InputTrim* t = findInputTrim(draft, "FocusritePCIe-00001", "es8.in1");
+  REQUIRE(t != nullptr);
+  CHECK(t->input == 1);
+  CHECK(t->gain == doctest::Approx(10.05));
+  CHECK(t->offset == doctest::Approx(-0.002));
+  CHECK(t->reference == "es8.out2");
+  CHECK(t->referenceScale == doctest::Approx(1.006));
+  CHECK(t->date == "2026-11-03");
+  CHECK(findInputTrim(draft, "ES8-UID", "es8.in2") != nullptr);
+  // Review of the Gate F fixes #1: the backup's trims are merged by device UID and port, never checked against the
+  // refused studio (here a generic module named es8 whose inputs are 1 V at full scale: es8.in1's gain 10 would not fit).
+  StudioConfig odd = c;
+  odd.studio.modules[0].type = ModuleType::Generic;
+  odd.studio.modules[0].outs.clear();
+  odd.studio.modules[0].ins = {1, 2};
+  odd.studio.modules[0].inVolts = 1.0;
+  odd.inputTrims.clear();
+  draft = store.migratedDraft(odd);
+  REQUIRE(findInputTrim(draft, "FocusritePCIe-00001", "es8.in1") != nullptr);
+  CHECK(findInputTrim(draft, "FocusritePCIe-00001", "es8.in1")->gain == doctest::Approx(10.05));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store review fixes: the recovery draft carries no per-device correction (Opus Phase A #7)") {
+  const auto dir = fresh("rackbridge-test-config-draft-trims");
+  ConfigStore store(dir);
+  StudioConfig c = explicitStudio();
+  c.deviceTrimMs["dev1"] = 0.4;
+  c.deviceBufferFrames["dev1"] = 128;   // Task 15b: keyed by the refused studio's ids too
+  c.studioRefused = "refused";
+  const StudioConfig draft = store.migratedDraft(c);
+  CHECK(draft.deviceTrimMs.empty());
+  CHECK(draft.deviceBufferFrames.empty());
+  CHECK(draft.studioAsRead.empty());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store batch B: save refuses a studio studioError refuses, for every caller (Codex batch B #2)") {
+  const auto dir = fresh("rackbridge-test-config-invalid-legacy");
+  const char* dup = R"({"version":2,"deviceName":"Clarett","es8OutDeviceChannels":[11,11,13,14,15,16,17,18],"inputsAllowed":true})";
+  spit(dir / "config.json", dup);
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  REQUIRE(c.origin == StudioOrigin::Migrated);
+  REQUIRE(c.studioRefused == "");
+  REQUIRE_FALSE(studioError(c.studio).empty());   // v0.1 refused it at its start too
+  c.inputsAllowed = false;                         // the input switch's save
+  CHECK_FALSE(store.save(c));
+  CHECK(slurp(dir / "config.json") == dup);        // the legacy file stays, and re-migrates at the next load
+  CHECK_FALSE(std::filesystem::exists(dir / "config.v2.json"));
+  // The v2 fields are what the writer serialises (syncMigratedStudio): an edit of them that mends the studio saves.
+  c.es8OutDeviceChannels = {{11, 12, 13, 14, 15, 16, 17, 18}};
+  CHECK(store.save(c));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("M7 config store batch B: a v2 ES-8 with inputs past its device survives a save and a reload (Codex batch B #1)") {
+  const auto dir = fresh("rackbridge-test-config-v2-inputs");
+  spit(dir / "config.json", R"({"version":2,"deviceName":"ES-8","es8OutDeviceChannels":[1,2,3,4,5,6,7,8]})");
+  ConfigStore store(dir);
+  StudioConfig c = store.load();
+  const std::vector<DeviceFacts> es8{{"dev1", "ES8-UID", 16, 12, 0.0}};   // 12 inputs: ins 13-16 are past it
+  CHECK(studioError(c.studio, es8) == "");
+  c.trimMs = 2.0;
+  REQUIRE(store.save(c));
+  const StudioConfig back = store.load();
+  CHECK(back.origin == StudioOrigin::Explicit);
+  CHECK(back.studioRefused == "");
+  CHECK(studioError(back.studio, es8) == "");
   std::filesystem::remove_all(dir);
 }

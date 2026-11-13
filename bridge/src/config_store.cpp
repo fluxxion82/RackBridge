@@ -4,6 +4,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -14,9 +15,7 @@ namespace rackbridge::bridge {
 
 namespace fs = std::filesystem;
 
-namespace {
-
-bool readFile(const fs::path& p, std::string& out) {
+bool readConfigText(const fs::path& p, std::string& out) {
   FILE* f = std::fopen(p.c_str(), "rb");
   if (!f) return false;
   out.clear();
@@ -27,6 +26,23 @@ bool readFile(const fs::path& p, std::string& out) {
   std::fclose(f);
   return ok;
 }
+
+std::optional<StudioConfig> configFromFileText(const std::string& text, std::string& error) {
+  // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
+  // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
+  if (auto c = studioConfigFromJson(text, error)) return c;
+  // Review fix (Opus Phase A #6): a hand-edited v3 studio that no longer parses is refused and left as it is (design
+  // §5.2), not replaced by the defaults; M6's rename stays for any other broken file.
+  if (text.find("\"modules\"") == std::string::npos) return std::nullopt;
+  StudioConfig r;
+  r.version = 3;
+  r.origin = StudioOrigin::Explicit;
+  r.studioRefused = "config.json does not parse: " + error;
+  r.studioAsRead = text;
+  return r;
+}
+
+namespace {
 
 // Writes text to a new, uniquely named file next to `target` (mkstemp); returns its path, or empty on failure
 // (nothing left behind).
@@ -74,11 +90,9 @@ StudioConfig ConfigStore::load() {
       return d;
     }
     std::string text;
-    if (!readFile(file, text)) return StudioConfig{};
+    if (!readConfigText(file, text)) return StudioConfig{};
     std::string error;
-    // An older file (M1's version 1) loads as the normalised version 2 and is left as it is: rewriting it here would
-    // be a read-modify-write that can rename a stale copy over another process's newer save. The next save writes v2.
-    if (auto c = studioConfigFromJson(text, error)) return *c;
+    if (auto c = configFromFileText(text, error)) return *c;
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
     StudioConfig d;
     if (!ec) save(d);
@@ -88,13 +102,85 @@ StudioConfig ConfigStore::load() {
   }
 }
 
-bool ConfigStore::save(const StudioConfig& c) {
+StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
+  StudioConfig d = c;
+  const StudioConfig defaults;
+  d.deviceName = defaults.deviceName;
+  d.es8OutDeviceChannels = defaults.es8OutDeviceChannels;
+  d.es8InDeviceChannels = defaults.es8InDeviceChannels;
+  d.es5Enabled = defaults.es5Enabled;
+  d.es8OutScale = defaults.es8OutScale;
+  d.es8OutOffset = defaults.es8OutOffset;
+  try {
+    std::string text, error;
+    if (readConfigText(dir_ / "config.v2.json", text))
+      if (const auto old = studioConfigFromJson(text, error); old && old->origin == StudioOrigin::Migrated) {
+        d.deviceName = old->deviceName;
+        d.es8OutDeviceChannels = old->es8OutDeviceChannels;
+        d.es8InDeviceChannels = old->es8InDeviceChannels;
+        d.es5Enabled = old->es5Enabled;
+        d.es8OutScale = old->es8OutScale;
+        d.es8OutOffset = old->es8OutOffset;
+        // Gate F fixes (H6, Note 6): the backup's input trims as its migration keeps them (by input port, "es8.in<n>",
+        // and device UID), each over the refused config's trim of that identity; the refused config's others stay.
+        // Review #1: merged as the reader accepted them, never judged against the refused studio still in `d`.
+        for (const InputTrim& t : old->inputTrims) storeInputTrim(d.inputTrims, t);
+      }
+  } catch (...) {
+  }
+  // Review fix (Opus Phase A #7): the per-device corrections were keyed by the refused studio's device ids, which the
+  // draft hands out afresh (its dev1 is the migrated device, whatever the refused dev1 was): none carries over.
+  d.deviceTrimMs.clear();
+  d.deviceBufferFrames.clear();   // Task 15b: keyed by those ids too
+  return withMigratedStudio(d);
+}
+
+bool ConfigStore::writeBackup(const std::string& text) const {
+  try {
+    const fs::path dest = dir_ / "config.v2.json";
+    const fs::path t = writeTemp(dest, text);
+    if (t.empty()) return false;
+    // Atomic and never replacing: the name is published only while nothing holds it; an existing backup (another save
+    // made it first) is success, and ours goes.
+    if (::renamex_np(t.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
+    const bool exists = errno == EEXIST;
+    ::unlink(t.c_str());
+    return exists;
+  } catch (...) {
+    return false;
+  }
+}
+
+ConfigStore::SaveOutcome ConfigStore::saveOutcome(const StudioConfig& c) {
+  try {
+    if (!c.studioRefused.empty()) return SaveOutcome::Withheld;   // M7: a refused studio's file is left as it is (§5.2)
+    // Review fix batch B (Codex #2): nor is a studio studioError() refuses ever written, whoever saves (the input switch,
+    // a trim, setConfig): checked on the studio the writer serialises (toJson syncs a migrated one to its v2 fields).
+    StudioConfig written = c;
+    syncMigratedStudio(written);
+    if (!studioError(written.studio).empty()) return SaveOutcome::Withheld;
+  } catch (...) {
+    return SaveOutcome::Failed;
+  }
+  return write(c) ? SaveOutcome::Saved : SaveOutcome::Failed;
+}
+
+bool ConfigStore::write(const StudioConfig& c) {
   try {
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) return false;
     const fs::path file = dir_ / "config.json";
-    const fs::path tmp = writeTemp(file, toJson(c));
+    const std::string text = toJson(c);
+    if (struct stat st; ::lstat((dir_ / "config.v2.json").c_str(), &st) != 0) {
+      // M7: before the first v3 save over a v1/v2 file, keep that file once. Review fixes (Codex A3, Opus Phase A #5):
+      // published without replacing (writeBackup), and a backup that is due and fails fails the save, so config.json
+      // stays the v1/v2 file and the next save tries again.
+      std::string old, error;
+      int fileVersion = 0;
+      if (readConfigText(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
+    }
+    const fs::path tmp = writeTemp(file, text);
     if (tmp.empty()) return false;
     fs::rename(tmp, file, ec);
     if (ec) { std::error_code ignored; fs::remove(tmp, ignored); return false; }

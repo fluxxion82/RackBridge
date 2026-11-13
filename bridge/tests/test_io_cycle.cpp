@@ -307,9 +307,9 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   CHECK(two.loc[0]->stream == 1);
   CHECK(two.loc[0]->offset == 4);
   CHECK_FALSE(two.loc[1]);
-  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).error == "ES-8 in 1: device input 13 does not exist");
-  CHECK(planInputs({8, 12}, {true, false}, {{12, -1, -1, -1}}).error == "ES-8 in 1: input format is not float32");
-  CHECK(planInputs({20}, {true}, {{-1, -1, -1, -1}}).error == "no ES-8 input is mapped");
+  CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).error == "input 1: device input 13 does not exist");
+  CHECK(planInputs({8, 12}, {true, false}, {{12, -1, -1, -1}}).error == "input 1: input format is not float32");
+  CHECK(planInputs({20}, {true}, {{-1, -1, -1, -1}}).error == "no input is mapped");
   CHECK(planInputs({}, {}, {{12, 13, 14, 15}}).error == "the device has no input streams");
   CHECK_FALSE(planInputs({8}, {true}, {{12, -1, -1, -1}}).on);
   CHECK(planInputs({8}, {true}, {{12, -1, -1, -1}}).mapped == 0);
@@ -318,7 +318,7 @@ TEST_CASE("io cycle (M4): planInputs locates ES-8 in 1..4 and refuses what the d
   const std::vector<bool> floats(65, true);
   const InputPlan past = planInputs(mono, floats, {{64, -1, -1, -1}});
   CHECK_FALSE(past.on);
-  CHECK(past.error == "ES-8 in 1: input stream 65 is past the 64th");
+  CHECK(past.error == "input 1: input stream 65 is past the 64th");
   const InputPlan last = planInputs(mono, floats, {{63, -1, -1, -1}});   // the 64th is still fine
   REQUIRE(last.on);
   CHECK(last.streamMask == (uint64_t(1) << 63));
@@ -474,4 +474,45 @@ TEST_CASE("io cycle (M4): inputs are validated one by one: a bad stream loses on
   c.runDuplex(&now, nullFirst.abl, &inT, &outT, out.abl);
   CHECK(c.lastInput.valid == 0b010);
   CHECK(c.inScratch[1][4] == -0.3f);
+}
+
+TEST_CASE("io cycle (M7): up to kMaxDeviceInputs inputs: an ES-9's 14 jacks on its first 14 channels, a short list unmapped past it") {
+  CHECK(InputBlock::kInputs == 24);
+  InputChannels ch;
+  for (int i = 0; i < 14; ++i) ch[size_t(i)] = i;
+  const InputPlan p = planInputs({16}, {true}, ch);
+  REQUIRE(p.on);
+  CHECK(p.mapped == 0x3fffu);
+  REQUIRE(p.loc[13]);
+  CHECK(p.loc[13]->offset == 13);
+  CHECK_FALSE(p.loc[14]);
+  const InputChannels shortList{{12, 13}};
+  CHECK(shortList[1] == 13);
+  CHECK(shortList[2] == -1);
+  CHECK(shortList[23] == -1);
+  InputChannels last;
+  last[23] = 3;   // input 24 alone
+  const InputPlan q = planInputs({8}, {true}, last);
+  REQUIRE(q.on);
+  CHECK(q.mapped == (1u << 23));
+}
+
+TEST_CASE("phase D fixes (T15-1): one input the device cannot carry is left out; the others stay on") {
+  // Task 15's review: with 24 inputs one mis-set jack (an ES-6 or interface channel past the device) turned every input
+  // off. Now that input alone is skipped, its reason kept; the plan is refused only when no input can be mapped.
+  const InputPlan p = planInputs({8}, {true}, {{0, 99}});
+  REQUIRE(p.on);
+  CHECK(p.mapped == 0b1);
+  CHECK(p.loc[0]);
+  CHECK_FALSE(p.loc[1]);
+  CHECK(p.error.empty());
+  CHECK(p.skipped == "input 2: device input 100 does not exist");
+  const InputPlan f = planInputs({8, 12}, {true, false}, {{0, 12, 1}});   // the second stream is not float32
+  REQUIRE(f.on);
+  CHECK(f.mapped == 0b101);
+  CHECK(f.skipped == "input 2: input format is not float32");
+  const InputPlan none = planInputs({8}, {true}, {{99, 98}});   // nothing mappable: refused with the first reason
+  CHECK_FALSE(none.on);
+  CHECK(none.mapped == 0);
+  CHECK(none.error == "input 1: device input 100 does not exist");
 }

@@ -4,13 +4,15 @@
 
 using nlohmann::json;
 using rackbridge::PortId;
-using rackbridge::PortKind;
+using rackbridge::V01Port;
 using namespace rackbridge::plugin::cal;
 using Input = rackbridge::plugin::SnapshotData::Calibration::Input;
 
 namespace {
 json parse(const char* text) { return json::parse(text); }
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
+rackbridge::PortRef outName(int i) { return "es8.out" + std::to_string(i); }
+using rackbridge::PortRef;
 
 OpenFacts ready() {
   OpenFacts f;
@@ -211,26 +213,26 @@ TEST_CASE("calibration commands: a role, voice-port or voice-count edit moves th
   CHECK(epoch == recorded + 2);      // Voice -> Clock -> Voice: the run ends at its next check
   CHECK(std::string(roleEditCause(Role::Voice, Role::Cv)) == kRoleChanged);
   CHECK(roleEditCause(Role::Voice, Role::Voice) == nullptr);   // setRole to the role it has
-  std::optional<PortId> pitch = out(1);
-  for (const std::optional<PortId> next : {std::optional<PortId>(out(2)), std::optional<PortId>(out(1))}) {
+  PortRef pitch = outName(1);   // M7: the state's names
+  for (const PortRef& next : {outName(2), outName(1)}) {
     if (portEditCause("pitch1", pitch, next, 1))
       ++epoch;
     pitch = next;
   }
   CHECK(epoch == recorded + 4);      // pitch1 out 1 -> out 2 -> out 1
-  CHECK(std::string(portEditCause("pitch1", out(1), out(2), 1)) == kPortLost);           // the calibrated voice's own pitch port
-  CHECK(std::string(portEditCause("gate1", out(1), std::nullopt, 1)) == kVoicesChanged);  // its gate: the pitch port is unchanged
-  CHECK(std::string(portEditCause("pitch2", out(1), out(2), 1)) == kVoicesChanged);       // another voice's port
-  CHECK(std::string(portEditCause("gate4", out(1), std::nullopt, 1)) == kVoicesChanged);
-  CHECK(std::string(portEditCause("velocity", std::nullopt, out(5), 2)) == kVoicesChanged);
-  CHECK(std::string(portEditCause("mod", out(5), out(6), 2)) == kVoicesChanged);
-  CHECK(portEditCause("pitch1", out(1), out(1), 1) == nullptr);   // the same port again
+  CHECK(std::string(portEditCause("pitch1", outName(1), outName(2), 1)) == kPortLost);           // the calibrated voice's own pitch port
+  CHECK(std::string(portEditCause("gate1", outName(1), PortRef(), 1)) == kVoicesChanged);  // its gate: the pitch port is unchanged
+  CHECK(std::string(portEditCause("pitch2", outName(1), outName(2), 1)) == kVoicesChanged);       // another voice's port
+  CHECK(std::string(portEditCause("gate4", outName(1), PortRef(), 1)) == kVoicesChanged);
+  CHECK(std::string(portEditCause("velocity", PortRef(), outName(5), 2)) == kVoicesChanged);
+  CHECK(std::string(portEditCause("mod", outName(5), outName(6), 2)) == kVoicesChanged);
+  CHECK(portEditCause("pitch1", outName(1), outName(1), 1) == nullptr);   // the same port again
   for (const char* other : {"clock", "run", "reset", "cv1", "cv8", "test", "pitch5", "pitch0", "gate", "pitch12"})
-    CHECK(portEditCause(other, out(1), out(2), 1) == nullptr);
+    CHECK(portEditCause(other, outName(1), outName(2), 1) == nullptr);
   CHECK(voicePortSignal("pitch4"));
   CHECK(voicePortSignal("gate1"));
   CHECK(voicePortSignal("aux2"));   // M5: a voice's Aux port, like velocity and mod
-  CHECK(std::string(portEditCause("aux1", std::nullopt, out(5), 1)) == kVoicesChanged);
+  CHECK(std::string(portEditCause("aux1", PortRef(), outName(5), 1)) == kVoicesChanged);
   CHECK_FALSE(voicePortSignal("aux5"));
   CHECK_FALSE(voicePortSignal("pitch"));
   int voices = 2;   // a run on voice 2
@@ -351,4 +353,23 @@ TEST_CASE("calibration commands: curves, thinning, the date and the output name"
   CHECK(std::string(kRenderedOffline) == "renderedOffline");
   CHECK(std::string(kSuspended) == "suspended");
   CHECK(std::string(kStateLoaded) == "stateLoaded");
+}
+
+TEST_CASE("calibration commands (M7 Task 17a): a 12-bit output is no calibration target; any input channel may listen") {
+  // Design §10: the calibrator drives a level port; a Cv12 port (an ESX-8CV output, 12-bit, updated every 24 samples)
+  // is refused after the pitch claim and before the holder checks.
+  OpenFacts f = ready();
+  f.pitchCv12 = "esx8cv.out3";
+  CHECK(openRefusal(f) == "esx8cv.out3 is a 12-bit output: it cannot be calibrated");
+  f.pitchClaimed = false;
+  CHECK(openRefusal(f) == "set a pitch port first");
+  f = ready();
+  f.pitchCv12 = "esx8cv.out3";
+  f.bridgeRunning = false;
+  CHECK(openRefusal(f) == "bridge stopped");
+  // Decision 56 (design §4.5, §10): the listen input is any CoreAudio input channel by device UID. The studio may map
+  // MOTU-UID's channel 1 to an AC-coupled generic input (unavailable as a route source or trim input): the listen check
+  // never reads the studio, so it is accepted (a VCO's audio passes AC coupling).
+  const std::vector<Input> inputs = {{"UltraLite-mk5", "MOTU-UID", {"Mic 1", "Mic 2"}}};
+  CHECK(listenRefusal(inputs, {"MOTU-UID", 1}) == "");
 }

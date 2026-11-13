@@ -20,6 +20,12 @@ struct ClockConfig {
 };
 
 struct ClockOutputs { bool clock{false}; bool run{false}; bool reset{false}; };
+// M7 Task 12d: an instance's clock events by cause (Renderer::clockTally, the smoke's readouts): starts and jumps (the
+// generator's), stops from a stop Transport and from the liveness window (the renderer's), the newest jump's phase step.
+struct ClockTally {
+  uint32_t starts{0}, jumps{0}, stops{0}, timeouts{0};
+  double lastJumpBeats{0.0};
+};
 
 // Operating domain. Inputs outside it are rejected (or clamped, by the renderer), which keeps every
 // double-to-int64 conversion defined without checked arithmetic: |ppq| <= 1e12, tempo <= 2000 BPM, sample
@@ -62,6 +68,12 @@ public:
   bool onTransport(const TransportState& t) noexcept RB_NONBLOCKING;
   void stop() noexcept RB_NONBLOCKING;   // unconditional stop, whatever the last transport said (the renderer's liveness timeout)
   ClockOutputs at(int64_t sample) noexcept RB_NONBLOCKING;
+  // M7 Task 12d (the smoke's readouts, Renderer::clockTally): what fired the resets. Starts: the first start and every
+  // start after a stop. Jumps: a re-anchor of kJumpBeats or more, or an owed-pulse overflow; the newest one's phase step
+  // in beats (signed, the Transport's beat minus the running one; for an overflow the owed ticks in beats).
+  uint32_t starts() const noexcept { return starts_; }
+  uint32_t jumps() const noexcept { return jumps_; }
+  double lastJumpBeats() const noexcept { return lastJumpBeats_; }
 private:
   double beatAt(int64_t s) const noexcept RB_NONBLOCKING;
   double framesPerTick() const noexcept RB_NONBLOCKING;
@@ -87,6 +99,8 @@ private:
   int64_t pulseStart_{kNever};       // sample the high clock pulse rose at; kNever while low
   int64_t lastFall_{kNever};         // sample the clock last fell at, for any reason; clearPulses() keeps it
   int64_t resetStart_{kNever};
+  uint32_t starts_{0}, jumps_{0};    // M7 Task 12d
+  double pendingJumpBeats_{0.0}, lastJumpBeats_{0.0};
 };
 
 }  // namespace rackbridge

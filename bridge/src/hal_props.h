@@ -79,6 +79,24 @@ inline std::vector<AudioObjectID> objectList(AudioObjectID obj, AudioObjectPrope
   return ids;
 }
 
+// The input side's latency in seconds: buffer + safety offset + device and stream latency, over the rate (moved from
+// input_capture.mm; the capture hub reports it too).
+inline double inputLatency(AudioDeviceID dev, AudioStreamID stream, double rate) {
+  UInt32 buffer = 0, safety = 0, latency = 0, streamLatency = 0;
+  getProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, buffer);
+  getProp(dev, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput, safety);
+  getProp(dev, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput, latency);
+  getProp(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, streamLatency);
+  return rate > 0.0 ? double(buffer + safety + latency + streamLatency) / rate : 0.0;
+}
+
+// The device whose kAudioDevicePropertyDeviceUID is `uid`, else kAudioObjectUnknown (moved from input_capture.mm).
+inline AudioDeviceID deviceForUid(const std::string& uid) {
+  for (AudioDeviceID id : objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal))
+    if (stringProp(id, kAudioDevicePropertyDeviceUID) == uid) return id;
+  return kAudioObjectUnknown;
+}
+
 inline std::string statusText(const char* what, OSStatus st) {
   char buf[160];
   std::snprintf(buf, sizeof buf, "%s (status %d)", what, int(st));

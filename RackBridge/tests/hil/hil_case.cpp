@@ -1,6 +1,7 @@
 #include "hil_case.h"
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
+#include "rackbridge/v01_shape.h"
 #include "wants.h"
 #include <algorithm>
 #include <cmath>
@@ -238,7 +239,8 @@ std::optional<Case> parseCase(const std::string& text, double rate, std::string&
   return c;
 }
 
-std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err) {
+std::vector<Claim> expectedClaims(const std::string& payload, const StudioPortResolver& ports, std::vector<Claim>& refused,
+                                  std::string& err) {
   refused.clear();
   std::vector<Claim> out;
   const auto st = instanceStateFromJson(payload, err);
@@ -246,10 +248,15 @@ std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>
     if (err.empty()) err = "not an instance state";
     return out;
   }
-  const plugin::Wants w = plugin::wantedPorts(*st, 0);
-  for (const auto& [signal, port] : w.ports) out.push_back({signal, portName(port)});
+  // M7 Task 22: the case's studio (the plug-in resolves the same names on it, design §6.3).
+  const plugin::Wants w = plugin::wantedPorts(*st, ports, 0);
+  for (const auto& [signal, port] : w.ports) out.push_back({signal, ports.table().output(portOrdinal(port))->name});
   for (const auto& [signal, reason] : w.errors) refused.push_back({signal, reason});
   return out;
+}
+
+std::vector<Claim> expectedClaims(const std::string& payload, std::vector<Claim>& refused, std::string& err) {
+  return expectedClaims(payload, v01Ports(), refused, err);
 }
 
 std::optional<json> snapshotLine(const std::string& line, const std::string& label) {
@@ -278,14 +285,16 @@ double num(const json& o, const char* key, double fallback = -1) {
 
 }  // namespace
 
-bool readsInputs(const std::string& payload) {
+bool readsInputs(const std::string& payload, const StudioPortResolver& ports) {
   std::string err;
   const auto st = instanceStateFromJson(payload, err);
   if (!st) return false;
-  for (const Route& r : roleRoutes(*st))
-    if (r.on && r.source >= 1 && r.source <= kEs8Inputs) return true;
-  return false;
+  // Review fix (Opus Tasks 4-5 #5): as the plug-in decides (inputsRead): through the studio's resolver, so an
+  // unresolved input reads nothing, and an Input envelope reads its input like a route.
+  return inputsReadBy(roleRoutes(*st), roleMod(*st), ports) != 0;
 }
+
+bool readsInputs(const std::string& payload) { return readsInputs(payload, v01Ports()); }
 
 bool micAsking(const json& snap) {
   const auto in = snap.find("inputs");
@@ -308,7 +317,17 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     if (state != "running") return {false, "bridge.state is " + (state.empty() ? std::string("missing") : state)};
     if (!error.empty()) return {false, "bridge.error: " + error};
     if (!(gen > 0)) return {false, "bridge.generation is 0"};
-    if (order.empty() || order == "unknown") return {false, "bridge.renderOrder is unknown"};
+    const auto fo = b.find("foreign");
+    if (fo != b.end() && fo->is_boolean() && fo->get<bool>()) {
+      // M7 Task 15a: a foreign engine has no render order; the instance's FrameLock must be locked instead.
+      const auto tl = snap.find("timeline");
+      if (tl == snap.end() || !tl->is_object()) return {false, std::string(kTimelineHeld) + "no timeline in the snapshot"};
+      const auto held = tl->find("held");
+      if (held == tl->end() || !held->is_boolean() || held->get<bool>())
+        return {false, std::string(kTimelineHeld) + str(*tl, "reason")};
+    } else if (order.empty() || order == "unknown") {
+      return {false, "bridge.renderOrder is unknown"};
+    }
   } else {
     if (error.find("RACKBRIDGE_NO_DEVICE") == std::string::npos) return {false, "bridge.error lacks RACKBRIDGE_NO_DEVICE: " + error};
     if (gen != 0) return {false, "bridge.generation is not 0"};
@@ -318,11 +337,14 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
     return {false, "portErrors." + first.key() + ": " + (first->is_string() ? first->get<std::string>() : first->dump())};
   }
   const double me = num(snap, "instanceId");
-  const json ports = snap.contains("ports") && snap["ports"].is_array() ? snap["ports"] : json::array();
+  // Task 16 (schema 7): the claims are in studio.ports, by name (schema 6's top-level ports is gone).
+  const auto studio = snap.find("studio");
+  if (studio == snap.end() || !studio->is_object()) return {false, "no studio in the snapshot"};
+  const json ports = studio->contains("ports") && (*studio)["ports"].is_array() ? (*studio)["ports"] : json::array();
   for (const auto& c : want) {
     bool held = false;
     for (const auto& p : ports) {
-      if (!p.is_object() || str(p, "id") != c.port) continue;
+      if (!p.is_object() || str(p, "name") != c.port) continue;
       const auto o = p.find("owner");
       held = o != p.end() && o->is_object() && num(*o, "instanceId", -2) == me && str(*o, "signal") == c.signal;
       break;
@@ -340,6 +362,174 @@ Readiness readiness(const json& snap, const std::vector<Claim>& want, bool hardw
       return {false, "inputs.on is false" + (inError.empty() ? std::string() : ": " + inError)};
   }
   return {true, ""};
+}
+
+json snapshotEvent(const json& snap, uint64_t tNs) {
+  static const char* kBridge[] = {"state",        "error",        "warning",  "device",     "sampleRate", "bufferFrames",
+                                  "generation",   "renderOrder",  "late",     "lateAnchors", "dropped",   "fenced",
+                                  "refused",      "rejected",     "pushFailures", "overloads", "rewinds",
+                                  // M7 Task 15a: the timing fields and (v9.12) the cut counters
+                                  "foreign",      "commonDelayMs", "deltaMs", "liveBlocksHeld", "cuts",    "cutFenced",
+                                  // M7 Task 15c: the evaluator's instances, the cut record and the commands counted
+                                  // unanchored (review fix 3: every field it requires), the restarts with their causes
+                                  // (GD-3), and overloads and badCycles for the report
+                                  "instances",    "unanchored",   "cutRecord", "restarts",  "badCycles"};
+  json b = json::object();
+  const json bridge = snap.value("bridge", json::object());
+  for (const char* k : kBridge)
+    if (bridge.contains(k)) b[k] = bridge[k];
+  json mine = json::array();
+  const double me = snap.value("instanceId", -1.0);
+  const json studio = snap.value("studio", json::object());   // Task 16 (schema 7): studio.ports by name
+  for (const auto& port : studio.is_object() ? studio.value("ports", json::array()) : json::array()) {
+    if (!port.is_object()) continue;
+    const json owner = port.value("owner", json());
+    if (owner.is_object() && owner.value("instanceId", -2.0) == me) mine.push_back(json{{"signal", owner.value("signal", "")}, {"port", port.value("name", "")}});
+  }
+  const json timeline = snap.value("timeline", json::object());
+  return json{{"ev", "snapshot"}, {"t_ns", tNs}, {"instanceId", snap.value("instanceId", json())}, {"bridge", b}, {"producer", snap.value("producer", json::object())},
+              {"portErrors", snap.value("portErrors", json::object())}, {"mine", mine},
+              {"hostSampleRate", snap.value("hostSampleRate", json())}, {"hostBlockSize", snap.value("hostBlockSize", json())},
+              // M4: the inputs (the latch, on, meters, trims, the microphone notice): the loopback cases' report
+              // says whether the inputs came on and what the input read.
+              {"inputs", snap.value("inputs", json::object())},
+              // M7 Task 15a: this instance's place on Live's timeline and the filters' counters (the timing case).
+              {"timeline", timeline.is_object() ? timeline : json::object()}};
+}
+
+json restartAttemptOf(const json& snap) {
+  const json bridge = snap.value("bridge", json::object());
+  const json rs = bridge.is_object() ? bridge.value("restarts", json::array()) : json::array();
+  if (!rs.is_array() || rs.empty()) return json();
+  const double gen = bridge.value("generation", -1.0);
+  // Codex confirmation of 4870de7 #2: searched back only to the latest successful start (an older refused attempt cannot
+  // explain a later stop to 0).
+  for (auto it = rs.rbegin(); it != rs.rend(); ++it) {
+    if (!it->is_object()) continue;
+    if (it->value("toGeneration", -2.0) == gen) return *it;
+    if (it->value("result", std::string()) == "started") break;
+  }
+  return json();   // Codex review of 43aee1c #5: none reached this generation: never an unrelated older attempt
+}
+
+std::string restartText(const json& snap) {
+  const json a = restartAttemptOf(snap);
+  if (!a.is_object()) return "no attempt recorded";
+  std::string s = "attempt " + std::to_string(a.value("attempt", 0)) + ": " + a.value("cause", std::string("?"));
+  for (const char* k : {"device", "detail"}) {
+    const std::string v = a.value(k, std::string());
+    if (!v.empty()) s += ", " + v;
+  }
+  const std::string result = a.value("result", std::string());
+  return result.empty() ? s : s + "; " + result;
+}
+
+json restartEvent(const json& prev, const json& snap, uint64_t tNs) {
+  const json pb = prev.is_object() ? prev.value("bridge", json::object()) : json::object();
+  const json b = snap.is_object() ? snap.value("bridge", json::object()) : json::object();
+  if (!pb.is_object() || !b.is_object() || !pb.contains("generation") || !b.contains("generation")) return json();
+  if (pb["generation"] == b["generation"]) return json();
+  json ev = {{"ev", "restart"}, {"t_ns", tNs}, {"observed", {{"from", pb["generation"]}, {"to", b["generation"]}}}};
+  const json a = restartAttemptOf(snap);
+  if (!a.is_object()) {
+    ev["attempt"] = 0;
+    ev["cause"] = "no attempt recorded";
+    return ev;
+  }
+  for (const char* k : {"attempt", "cause", "device", "detail", "fromGeneration", "toGeneration", "result"})
+    if (a.contains(k)) ev[k] = a[k];
+  return ev;
+}
+
+int liveDeviceIndex(const Studio& s, const std::vector<NamedDevice>& present, std::string& err) {
+  std::string uid = s.liveDevice.uid, name = s.liveDevice.name;
+  if (uid.empty() && name.empty()) {   // the engine's device (v0.1): module es8's
+    const StudioDevice* d = findStudioDevice(s, defaultInstanceDevice(s));
+    if (!d) { err = "no Live device and no studio device"; return -1; }
+    uid = d->uid;
+    name = d->name;
+  }
+  if (!uid.empty()) {
+    for (size_t i = 0; i < present.size(); ++i)
+      if (present[i].uid == uid) return int(i);
+    err = "Live's device '" + name + "' is not connected";
+    return -1;
+  }
+  std::vector<std::string> names;
+  for (const auto& d : present) names.push_back(d.name);
+  const std::vector<size_t> hits = matchDeviceName(names, name);
+  if (hits.size() != 1) { err = "Live's device '" + name + "' not found"; return -1; }
+  return int(hits[0]);
+}
+
+bool outputChannelSlot(const uint32_t* channelsPerBuffer, size_t buffers, int channel, int& buffer, int& index) noexcept {
+  if (channel < 1) return false;
+  int first = 1;
+  for (size_t i = 0; i < buffers; ++i) {
+    const int n = int(channelsPerBuffer[i]);
+    if (channel < first + n) {
+      buffer = int(i);
+      index = channel - first;
+      return true;
+    }
+    first += n;
+  }
+  return false;
+}
+
+std::string clickChannelError(int clickOut, const Studio& s) {
+  const int ref = s.liveDevice.channel;
+  if (clickOut <= 0 || clickOut == ref) return {};
+  return "--click-out " + std::to_string(clickOut) + " differs from liveDevice.channel " + std::to_string(ref) +
+         ", the channel the alignment measures Live against: set liveDevice.channel to " + std::to_string(clickOut) +
+         " in the scratch config, or click on channel " + std::to_string(ref);
+}
+
+std::vector<std::string> SettingsRestore::restoreAll() {
+  std::vector<std::string> failed;
+  std::vector<Item> items;
+  items.swap(items_);
+  for (auto it = items.rbegin(); it != items.rend(); ++it)
+    if (const std::string e = it->restore(); !e.empty()) failed.push_back(it->what + ": " + e);
+  return failed;
+}
+
+void Click::prepare(double rate) noexcept {
+  pulse_ = std::max(1, int(std::llround(rate * kClickMs / 1000.0)));
+  remaining_ = 0;
+  haveBeat_ = false;
+}
+
+void Click::render(float* out, int frames, double ppq, double tempo, double rate, bool playing) noexcept {
+  for (int i = 0; i < frames; ++i) out[i] = 0.0f;
+  if (!playing || !(tempo > 0) || !(rate > 0) || !std::isfinite(ppq)) {
+    remaining_ = 0;
+    haveBeat_ = false;
+    return;
+  }
+  if (haveBeat_ && ppq < lastPpq_) haveBeat_ = false;   // the transport moved back: beats count afresh
+  lastPpq_ = ppq;
+  const double framesPerBeat = rate * 60.0 / tempo;
+  const int pulse = std::max(1, std::min(pulse_, int(framesPerBeat / 2.0)));   // every beat its own rise
+  remaining_ = std::min(remaining_, pulse);
+  const int high = std::min(remaining_, frames);   // the pulse in flight from the previous block
+  for (int i = 0; i < high; ++i) out[i] = 1.0f;
+  remaining_ -= high;
+  // The first beat whose first frame is at or after this block's start: ceil((n - 1e-9 - ppq) x fpb) >= 0, i.e.
+  // n > ppq + 1e-9 - 1 / fpb (a beat just before the block's start whose first frame is the block's first is this
+  // block's). The last beat started is never started again (rounding at a block boundary).
+  double n = std::floor(ppq + 1e-9 - 1.0 / framesPerBeat) + 1.0;
+  if (haveBeat_ && n <= lastBeat_) n = lastBeat_ + 1.0;
+  for (;; n += 1.0) {
+    const double at = std::ceil((n - 1e-9 - ppq) * framesPerBeat);
+    if (!(at < double(frames))) break;
+    const int start = std::max(0, int(at));
+    const int end = std::min(frames, start + pulse);
+    for (int i = start; i < end; ++i) out[i] = 1.0f;
+    remaining_ = start + pulse - end;
+    lastBeat_ = n;
+    haveBeat_ = true;
+  }
 }
 
 }  // namespace rackbridge::hil

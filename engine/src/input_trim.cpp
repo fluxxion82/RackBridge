@@ -27,7 +27,7 @@ void SampleStats::add(const SampleStats& o) {
   clipped += o.clipped;
 }
 
-bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit) {
+bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit, double voltsFs) {
   if (points == nullptr || n < 2) return false;
   double sx = 0.0, sy = 0.0;
   for (size_t i = 0; i < n; ++i) {
@@ -46,7 +46,7 @@ bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit) {
   const double gain = sxy / sxx;
   const double offset = my - gain * mx;
   if (!std::isfinite(gain) || !std::isfinite(offset)) return false;
-  if (gain < InputTrim::kMinTrimGain || gain > InputTrim::kMaxTrimGain || std::fabs(offset) > InputTrim::kMaxTrimOffset) return false;
+  if (!inputTrimFits(gain, offset, voltsFs)) return false;   // Decision 56: bounded by the input's own volts
   fit = InputTrimFit{gain, offset};
   return true;
 }

@@ -375,6 +375,18 @@ struct EnvRowView: View {
 
   private func set(_ f: ModulatorFields) { state.setModulator(kind: .env, index: row.index, f, origin: row.origin) }
 
+  /// T17b-1: an input's label as the closed Input menu shows it, measured in the menu's font: at most as wide as
+  /// "ES-8 in 12" (`PortTable.fitLabel`).
+  static func inputLabel(_ label: String) -> String {
+    #if os(macOS)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small))
+    let width: (String) -> Double = { Double(($0 as NSString).size(withAttributes: [.font: font]).width) }
+    return PortTable.fitLabel(label, maxWidth: width("ES-8 in 12"), width: width)
+    #else
+    return label
+    #endif
+  }
+
   var body: some View {
     let e = row.settings
     VStack(alignment: .leading, spacing: 6) {
@@ -387,11 +399,20 @@ struct EnvRowView: View {
         // past the 336 pt a 396 pt page leaves a row.
         HStack(spacing: 4) {
           ChoiceMenu("\(row.title) trigger", row.triggers, selected: e.trigger) { set(ModulatorFields(trigger: $0)) }
-            .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an ES-8 input above a threshold. Grid: Live's song position.")
+            .help("Loop: cycles attack and decay. Gate: each voice's gate (Voice only). Input: an input above a threshold. Grid: Live's song position.")
           switch row.extra {
           case .input:
-            ChoiceMenu("\(row.title) input", (1...RouteLimits.inputs).map { Choice(id: String($0), title: "ES-8 in \($0)") },
-                       selected: String(e.input)) { if let n = Int($0) { set(ModulatorFields(input: n)) } }
+            // Task 17b: by port (the instance device's inputs; an unresolved one red with its reason, as routes).
+            // T17b-1: the closed label no wider than "ES-8 in 12" (the line was sized for ES-8 labels): a generic
+            // interface's label loses its module's middle, keeps its jack ("MOTU…ck1 in 12"); the items, the help and
+            // VoiceOver keep the full label.
+            ChoiceMenu("\(row.title) input", row.inputs, selected: e.inputName ?? "",
+                       labels: Dictionary(row.inputs.map { ($0.choice.id, Self.inputLabel(PortTable.displayName($0.choice.id))) },
+                                          uniquingKeysWith: { a, _ in a })
+                         .merging(["": "No input"]) { a, _ in a }) { set(ModulatorFields(inputPort: $0)) }
+              .foregroundStyle(row.inputUnresolved == nil ? Color.primary : Color.red)
+              .help(row.inputUnresolved.map { "\(e.inputName ?? ""): \($0)" }
+                    ?? e.inputName.map { "\(PortTable.displayName($0)): the input the envelope listens to" } ?? "The input the envelope listens to")
             UnitLabel("above")
             NumericFieldView(title: "Threshold", value: e.thresholdV, format: .volts(decimals: 2), width: 64,
                              step: { KnobScale(ModulatorLimits.thresholdV, default: 1, resolution: 0.01).stepped($0, by: $1) },

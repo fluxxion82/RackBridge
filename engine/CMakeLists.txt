@@ -11,8 +11,13 @@ include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-Wfunction-effects RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
 if(RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
   set_source_files_properties(src/renderer.cpp src/clock_generator.cpp src/cycle_anchor.cpp src/pitch.cpp src/voice_allocator.cpp src/routes.cpp
-                              src/modulators.cpp
+                              src/modulators.cpp src/live_timeline.cpp
                               PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
+endif()
+
+# M7 v9 (Task 9c): the device-timeline filter runs on the io threads (the timing tap's, the engine's).
+if(RB_ENGINE_HAVE_WFUNCTION_EFFECTS)
+  set_source_files_properties(src/timeline_filter.cpp PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)   # the bridge adds this directory as a subproject and runs its own tests

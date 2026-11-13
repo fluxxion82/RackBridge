@@ -25,24 +25,16 @@ struct HeaderView: View {
           ForEach(Choices.roles) { Text($0.title).tag($0.id) }
         }
         .fixedSize()
-        .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the ES-8 inputs onto chosen outputs. The other roles' settings are kept.")
+        .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
       }
       .disabled(!state.editable)
-      // M4 fixes (R21): the pill and the page picker on one row, one candidate row per pill line, longest first (the
-      // full line on a wide editor, "Running · 512 frames" at the default size); when none fits, the picker first and
-      // the pill under it (its longest line that fits; a bridge's error or stop reason wraps onto two lines there).
-      ViewThatFits(in: .horizontal) {
-        ForEach(rowLines, id: \.self) { line in
-          HStack(spacing: 8) {
-            StatusPill(lines: line.map { [$0] }).fixedSize()
-            Spacer(minLength: 4)
-            pagePicker(role: role)
-          }
-        }
-        VStack(alignment: .leading, spacing: 6) {
-          pagePicker(role: role)
-          StatusPill()
-        }
+      // Gate F fixes (M1, M2, Note 4): the page picker always on its own row, the same small segments (M7 Task 18: five
+      // pages in the editor's 420 pt) at every width and for every status, and the pill under it (its longest line that
+      // fits; a bridge's error or stop reason wraps onto two lines). It was beside the pill while a pill line fitted
+      // there and above it otherwise, so a status that grew moved the picker under the pointer.
+      VStack(alignment: .leading, spacing: 6) {
+        pagePicker(role: role).controlSize(.small)
+        StatusPill()
       }
       NoticeList()
     }
@@ -62,13 +54,6 @@ struct HeaderView: View {
     .layoutPriority(1)
   }
 
-  /// The lines tried beside the picker, one row each (`StatusText.pillRowLines`); [nil] while waiting for the plug-in
-  /// or showing a decode error: one row with the pill's own text.
-  private var rowLines: [String?] {
-    guard state.decodeError == nil, let b = state.snapshot?.bridge else { return [nil] }
-    return StatusText.pillRowLines(b)
-  }
-
   /// The field shows the effective label: the track name while the label follows the track, the pinned text
   /// otherwise. A draft being typed always wins; typed text pins a label, and clearing the field and committing
   /// hands it back to the track name.
@@ -81,11 +66,9 @@ struct HeaderView: View {
 }
 
 /// The bridge's state on one line (two when no candidate fits): green while running, red for an error or a lost
-/// device, grey otherwise. `lines`: the candidates to show (nil: all of `StatusText.pillLines`); the tooltip is always
-/// the full line.
+/// device, grey otherwise. The candidates are `StatusText.pillLines`; the tooltip is always the full line.
 struct StatusPill: View {
   @EnvironmentObject var state: RackBridgeState
-  var lines: [String]? = nil
 
   var body: some View {
     let b = state.snapshot?.bridge
@@ -105,18 +88,18 @@ struct StatusPill: View {
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: true)
         } else {
-          // M4 fixes (R21): the longest line that fits on one line; when none does, the last wraps onto two lines (a
-          // stopped, lost or failed bridge's only line is the full one, with its reason). The full line is the tooltip.
-          let all = b.map(StatusText.pillLines) ?? ["Waiting for the plug-in…"]
-          let candidates = lines ?? all
+          // M4 fixes (R21): the longest line that fits on one line; when none does, the last wraps (a stopped, lost or
+          // failed bridge's only line is the full one, with its reason). Gate F fixes (Note 4): up to four lines, so a
+          // refusal with its remedy (M2's, about 210 characters) reads whole at 396 pt. The full line is the tooltip.
+          let candidates = b.map(StatusText.pillLines) ?? ["Waiting for the plug-in…"]
           ViewThatFits(in: .horizontal) {
             ForEach(candidates, id: \.self) { Text($0).lineLimit(1) }
             Text(candidates.last ?? "")
-              .lineLimit(2)
+              .lineLimit(4)
               .truncationMode(.middle)
               .fixedSize(horizontal: false, vertical: true)
           }
-          .help(all.first ?? "")
+          .help(candidates.first ?? "")
         }
       }
       .font(.callout)

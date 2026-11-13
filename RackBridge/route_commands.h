@@ -34,6 +34,7 @@
 #include "rackbridge/modulators.h"
 #include "rackbridge/ports.h"
 #include "rackbridge/routes.h"
+#include "rackbridge/studio_table.h"
 
 namespace rackbridge::plugin::routes {
 
@@ -52,7 +53,8 @@ inline constexpr const char* kSaveFailed = "saveFailed";         // Bridge::save
 // optional (only what changes).
 struct RouteFields
 {
-  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8)
+  std::optional<int> source;          // a RouteSource 1..8: ES-8 input 1..4, LFO 1..2 (5, 6), Env 1..2 (7, 8); M7: or a name
+  std::string input;                  // M7: the input port a string `source` names ("" for a wire number: 1..4 are es8.in1..4)
   std::optional<RouteDest> dest;      // "pitch", "fine", "aux" (M5), "cvLevel", "mixer"
   std::optional<int> index;           // voice 0..4 (0 = all), CV slot 1..8, ES-8 out 1..8
   std::optional<PitchMode> mode;      // "calibrated", "raw"
@@ -68,7 +70,21 @@ inline bool readFields(const nlohmann::json& j, const char* cmd, RouteFields& f,
   const std::string p = std::string(cmd) + ": ";
   if (j.contains("source"))
   {
-    f.source = cal::integerIn(j["source"], 1, kRouteSources);
+    // M7: the editor's wire numbers keep their v0.1 meaning (1..4: ES-8 in 1..4, the migrated module's inputs); a
+    // string names a generator ("lfo1") or any input port ("es9.in11"), resolved when the bank is built.
+    if (j["source"].is_string())
+    {
+      const std::string name = j["source"].get<std::string>();
+      if (const int g = routeSourceFromName(name); g > kEs8Inputs)
+        f.source = g;
+      else if ((isInputPortName(name) && !PortName::from(name).empty()) || g != 0)   // review fix (Opus Tasks 4-5 #1):
+      {                                                                              // a name too long to keep names no port
+        f.source = int(RouteSource::In1);
+        f.input = name;
+      }
+    }
+    else
+      f.source = cal::integerIn(j["source"], 1, int(RouteSource::Env2));
     if (!f.source)
     {
       error = p + "\"source\" must be an integer 1-8";
@@ -176,22 +192,166 @@ inline std::optional<uint16_t> parseRemoveRoute(const nlohmann::json& j, std::st
   return id ? std::optional<uint16_t>(uint16_t(*id)) : std::nullopt;
 }
 
+namespace detail {
+// M7 Task 17a: a string naming an output (input) port that a PortName can hold.
+inline std::optional<std::string> outputPortName(const nlohmann::json& v)
+{
+  if (!v.is_string() || !isOutputPortName(v.get<std::string>()) || PortName::from(v.get<std::string>()).empty())
+    return std::nullopt;
+  return v.get<std::string>();
+}
+inline std::optional<std::string> inputPortName(const nlohmann::json& v)
+{
+  if (!v.is_string() || !isInputPortName(v.get<std::string>()) || PortName::from(v.get<std::string>()).empty())
+    return std::nullopt;
+  return v.get<std::string>();
+}
+inline std::string es8Out(int n) { return "es8.out" + std::to_string(n); }
+}  // namespace detail
+
 struct MixerOutputArgs
 {
-  int out{1};
-  bool on{false};
+  int slot{1};        // 1..8
+  std::string port;   // the slot's port; "" empties it
+  bool numeric{false};   // v0.1's {out, on} form (T17a-3: mixerOutputRefusal)
 };
 
-// setMixerOutput {out: 1-8, on: boolean}
+// setMixerOutput {slot: 1-8, port: name or null} (M7 Task 17a, Decision 38); v0.1's {out: 1-8, on: boolean} is still
+// accepted: slot n, es8.out<n> on, empty off.
 inline std::optional<MixerOutputArgs> parseMixerOutput(const nlohmann::json& j, std::string& error)
 {
+  if (j.contains("slot"))
+  {
+    const std::optional<int> slot = cal::integerIn(j["slot"], 1, MixerSettings::kOutputs);
+    const std::optional<std::string> port =
+        !j.contains("port") ? std::nullopt : j["port"].is_null() ? std::optional<std::string>("") : detail::outputPortName(j["port"]);
+    if (!slot || !port)
+    {
+      error = "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)";
+      return std::nullopt;
+    }
+    return MixerOutputArgs{*slot, *port};
+  }
   const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, MixerSettings::kOutputs) : std::nullopt;
   if (!out || !j.contains("on") || !j["on"].is_boolean())
   {
     error = "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)";
     return std::nullopt;
   }
-  return MixerOutputArgs{*out, j["on"].get<bool>()};
+  return MixerOutputArgs{*out, j["on"].get<bool>() ? detail::es8Out(*out) : std::string(), true};
+}
+
+struct TestLevelArgs
+{
+  std::string port;              // the output to arm
+  std::optional<double> volts;   // nullopt: disarm; finite, not yet clamped (testLevelVolts)
+};
+
+// testLevel {port: name, volts: number or null} (M7 Task 17a, Decision 38); {out: 1-8} is es8.out<n>.
+inline std::optional<TestLevelArgs> parseTestLevel(const nlohmann::json& j, std::string& error)
+{
+  TestLevelArgs a;
+  if (j.contains("port"))
+  {
+    const std::optional<std::string> port = detail::outputPortName(j["port"]);
+    if (!port)
+    {
+      error = "testLevel: \"port\" must be an output port name";
+      return std::nullopt;
+    }
+    a.port = *port;
+  }
+  else
+  {
+    const std::optional<int> out = j.contains("out") ? cal::integerIn(j["out"], 1, kEs8Outs) : std::nullopt;
+    if (!out)
+    {
+      error = "testLevel: \"out\" must be an integer 1-8";
+      return std::nullopt;
+    }
+    a.port = detail::es8Out(*out);
+  }
+  if (!j.contains("volts") || (!j["volts"].is_null() && !j["volts"].is_number()))
+  {
+    error = "testLevel: \"volts\" must be a number or null";
+    return std::nullopt;
+  }
+  if (j["volts"].is_number())
+  {
+    const double v = j["volts"].get<double>();
+    if (!std::isfinite(v))
+    {
+      error = "testLevel: \"volts\" must be finite";
+      return std::nullopt;
+    }
+    a.volts = v;
+  }
+  return a;
+}
+
+// Decision 56 (Task 17a): a test level clamps to +-min(10, the port's volts at full scale); a port without volts (a Cv12
+// or gate port: 0) keeps the nominal +-10 V. The level sent stays nominal (volts x kFsPerVolt: the port's gain makes it
+// volts at the jack).
+inline double testLevelVolts(double volts, double portVoltsFs)
+{
+  const double top = std::min(10.0, portVoltsFs > 0.0 ? portVoltsFs : 10.0);
+  return std::clamp(volts, -top, top);
+}
+
+// T17a-1: testLevel's arming on the instance's resolver: a port of this instance's device that carries a level (never a
+// gate: the renderer drops a SetCv on one, and the page would show it armed), clamped by testLevelVolts to its volts at
+// full scale, an ESX-8CV output (Cv12) to its range (cv12RangeVolts: +-5.33 V calibrated, +-9.3 V wide). `studio` is the
+// one the resolver's table was built from (its modules by index).
+struct TestLevelArm
+{
+  double volts{0.0};
+  std::string error;   // "" when armed
+};
+inline TestLevelArm armTestLevel(const StudioPortResolver& ports, const Studio& studio, const std::string& name, double volts)
+{
+  const std::optional<PortId> p = ports.output(name);
+  if (!p)
+    return {0.0, "testLevel: unknown port \"" + name + "\""};
+  const TableOutput* t = ports.table().output(portOrdinal(*p));
+  if (!ports.carriesLevels(*p))
+    return {0.0, "testLevel: " + (t ? t->label : name) + " cannot carry a level"};
+  double fs = t ? t->voltsFs : 0.0;
+  if (t && t->kind == JackKind::Cv12 && t->module >= 0 && size_t(t->module) < studio.modules.size())
+    fs = cv12RangeVolts(studio.modules[size_t(t->module)].range);
+  return {testLevelVolts(volts, fs), {}};
+}
+
+struct OutputTrimArgs
+{
+  std::string port;
+  double scale{1.0}, offset{0.0};   // finite; setStudioOutputTrim clamps them
+};
+
+// setOutputTrim {port: name, scale, offset} (M7 Task 17a, Decision 38; Task 18: the numeric {out: 1-8} form went).
+inline std::optional<OutputTrimArgs> parseSetOutputTrim(const nlohmann::json& j, std::string& error)
+{
+  // M7 Task 18: v0.1's numeric form ({out: n}) went with setDevice and setEs5 (Decision 39): the port by name only.
+  OutputTrimArgs a;
+  const std::optional<std::string> port = j.contains("port") ? detail::outputPortName(j["port"]) : std::nullopt;
+  if (!port)
+  {
+    error = "setOutputTrim: \"port\" must be an output port name";
+    return std::nullopt;
+  }
+  a.port = *port;
+  if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
+  {
+    error = "setOutputTrim: \"scale\" and \"offset\" must be numbers";
+    return std::nullopt;
+  }
+  a.scale = j["scale"].get<double>();
+  a.offset = j["offset"].get<double>();
+  if (!std::isfinite(a.scale) || !std::isfinite(a.offset))
+  {
+    error = "setOutputTrim: \"scale\" and \"offset\" must be finite";
+    return std::nullopt;
+  }
+  return a;
 }
 
 // setInputs {enabled: boolean} (the Device page's switch)
@@ -207,13 +367,26 @@ inline std::optional<bool> parseSetInputs(const nlohmann::json& j, std::string& 
 
 struct TrimArgs
 {
-  int input{1};       // ES-8 input 1..4
-  int reference{2};   // the trimmed ES-8 output patched into it, 1..8
+  std::string inputPort;       // the input port to trim (M7 Task 17a: by name)
+  std::string referencePort;   // the trimmed output patched into it
 };
 
-// startInputTrim {input: 1-4, reference: 1-8}
-inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::string& error)
+// startInputTrim {inputPort: name, referencePort: name} (M7 Task 17a, Decision 38). v0.1's {input: 1-4, reference: 1-8}
+// is still accepted: the instance's device's input n (`ports`; es8.in<n> on the migrated studio, and when the device has
+// no input n) and es8.out<n>.
+inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::string& error, const StudioPortResolver& ports)
 {
+  if (j.contains("inputPort") || j.contains("referencePort"))
+  {
+    const std::optional<std::string> in = j.contains("inputPort") ? detail::inputPortName(j["inputPort"]) : std::nullopt;
+    const std::optional<std::string> ref = j.contains("referencePort") ? detail::outputPortName(j["referencePort"]) : std::nullopt;
+    if (!in || !ref)
+    {
+      error = "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)";
+      return std::nullopt;
+    }
+    return TrimArgs{*in, *ref};
+  }
   const std::optional<int> in = j.contains("input") ? cal::integerIn(j["input"], 1, kEs8Inputs) : std::nullopt;
   const std::optional<int> ref = j.contains("reference") ? cal::integerIn(j["reference"], 1, kEs8Outs) : std::nullopt;
   if (!in || !ref)
@@ -221,7 +394,12 @@ inline std::optional<TrimArgs> parseStartTrim(const nlohmann::json& j, std::stri
     error = "startInputTrim: needs \"input\" (an integer 1-4) and \"reference\" (an integer 1-8)";
     return std::nullopt;
   }
-  return TrimArgs{*in, *ref};
+  std::string input = "es8.in" + std::to_string(*in);
+  const std::vector<int> ins = ports.table().deviceInputs(ports.device());
+  if (size_t(*in) <= ins.size())
+    if (const TableInput* t = ports.table().input(ins[size_t(*in - 1)]))
+      input = t->name;
+  return TrimArgs{input, detail::es8Out(*ref)};
 }
 
 // ---- the routes against the instance state (main, under mStateMutex) -----------------------------------------
@@ -248,7 +426,13 @@ namespace detail {
 
 inline void apply(Route& r, const RouteFields& f)
 {
-  if (f.source) r.source = uint8_t(*f.source);
+  if (f.source)
+  {
+    // M7: an input route keeps its input's name (the wire's ES-8 in n is es8.in<n>); a generator route names none.
+    const bool input = isInputSource(uint8_t(*f.source));
+    r.source = input ? uint8_t(RouteSource::In1) : uint8_t(*f.source);
+    r.input = !input ? PortName{} : PortName::from(f.input.empty() ? "es8.in" + std::to_string(*f.source) : f.input);
+  }
   if (f.dest) r.dest = *f.dest;
   if (f.index) r.index = uint8_t(*f.index);
   if (f.mode) r.mode = *f.mode;
@@ -286,7 +470,7 @@ inline std::string admit(const InstanceState& s, Route& r, uint16_t replacing, i
   const std::vector<Route>& list = roleRoutes(s);
   if (r.dest == RouteDest::Mixer)
   {
-    if (!s.mixer.outputs[size_t(r.index - 1)])
+    if (s.mixer.outputPorts[size_t(r.index - 1)].empty())   // M7: index is the slot (the editor's ES-8 out n is slot n)
       return "ES-8 out " + std::to_string(r.index) + " is not one of the Mixer's outputs";
     const auto n = std::count_if(list.begin(), list.end(),
                                  [&](const Route& o) { return o.id != replacing && o.index == r.index; });
@@ -379,9 +563,12 @@ struct FadingRoutes
     if (it != published.end())
       add(*it);
   }
+  // M7: an input route's source is its input's name (the state keeps "an input" and the name; a bank the resolved index).
   static bool sameKey(const Route& a, const Route& b)
   {
-    return a.id == b.id && a.source == b.source && a.dest == b.dest && a.index == b.index && a.mode == b.mode;
+    const bool sameSource = isInputSource(a.source) && isInputSource(b.source) ? routeInputName(a) == routeInputName(b)
+                                                                               : a.source == b.source;
+    return a.id == b.id && sameSource && a.dest == b.dest && a.index == b.index && a.mode == b.mode;
   }
   // The routes the next bank carries, within the role's count (Voice, CV: eight in all; Mixer: four per output): the
   // state's routes the last bank carried on the same route key (`published`: its routes, bankRoutes; the renderer's key
@@ -553,26 +740,43 @@ inline std::string triggerEnvelope(const InstanceState& s, const TriggerArgs& a,
   return {};
 }
 
-// setMixerOutput, whatever the active role (the state keeps every role's settings): on claims ES-8 out `out` for the
-// Mixer (the next ports pass); off releases it and removes the routes onto it. Returns how many routes it removed.
-inline int setMixerOutput(InstanceState& s, int out, bool on)
+// setMixerOutput, whatever the active role (the state keeps every role's settings): a port puts it in Mixer slot `slot`
+// (1..8; the next ports pass claims it as "mix<slot>"), another port replaces it (the slot's routes stay: they name the
+// slot), "" empties the slot and removes the routes onto it. Returns how many routes it removed. M7 Task 17a: any port.
+inline int setMixerSlot(InstanceState& s, int slot, const std::string& port)
 {
-  s.mixer.outputs[size_t(out - 1)] = on;
-  if (on)
+  s.mixer.outputPorts[size_t(slot - 1)] = port;
+  if (!port.empty())
     return 0;
   const auto before = s.mixer.routes.size();
   s.mixer.routes.erase(std::remove_if(s.mixer.routes.begin(), s.mixer.routes.end(),
-                                      [&](const Route& r) { return r.index == out; }),
+                                      [&](const Route& r) { return r.index == slot; }),
                        s.mixer.routes.end());
   return int(before - s.mixer.routes.size());
 }
-
-// The ES-8 inputs the active role's routes that are on read: bit i = input i+1. Design §4: the first one asks for the
-// inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
-// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow.
-inline uint8_t inputsRead(const InstanceState& s)
+// T17a-3: v0.1's numeric form means ES-8 out n in slot n: it acts only while slot n is empty or holds es8.out<n> (in a
+// state edited by name slot n may hold another port, whose routes "off" would drop). "" when setMixerSlot may go ahead.
+inline std::string mixerOutputRefusal(const InstanceState& s, const MixerOutputArgs& a)
 {
-  return inputsReadBy(roleRoutes(s), roleMod(s));
+  if (!a.numeric || a.slot < 1 || a.slot > MixerSettings::kOutputs)
+    return {};
+  const std::string held = s.mixer.outputPorts[size_t(a.slot - 1)];
+  if (held.empty() || held == detail::es8Out(a.slot))
+    return {};
+  return "setMixerOutput: slot " + std::to_string(a.slot) + " holds " + held;
+}
+// v0.1's form (the tests, Decision 38's numeric wire): ES-8 out n in slot n, on or off.
+inline int setMixerOutput(InstanceState& s, int out, bool on)
+{
+  return setMixerSlot(s, out, on ? detail::es8Out(out) : std::string());
+}
+
+// The inputs the active role's routes that are on read: bit i = device-local input i. Design §4: the first one asks for
+// the inputs; the readers list shows it. M5 (design §5): a route that reads an Input envelope reads that envelope's input
+// (config.h inputsReadBy), so it turns the inputs on through the same latch and permission flow. M7: resolved by `ports`.
+inline uint32_t inputsRead(const InstanceState& s, const PortResolver& ports)
+{
+  return inputsReadBy(roleRoutes(s), roleMod(s), ports);
 }
 
 // ---- the modulators (M5 design §4, §5, §8; main, under mStateMutex) ------------------------------------------
@@ -597,7 +801,8 @@ struct EnvFields
   std::optional<double> attackMs, decayMs, releaseMs;   // kEnvMinMs..kEnvMaxMs
   std::optional<double> sustain;                         // percent 0..100
   std::optional<double> curve;                           // -1..+1
-  std::optional<int> input;                              // ES-8 in 1..4
+  std::optional<int> input;                              // ES-8 in 1..4 (Decision 38's numeric form: es8.in<n>)
+  std::optional<std::string> inputPort;                  // M7 Task 17a: any input port by name
   std::optional<double> thresholdV;                      // +-kEnvMaxThresholdV
   std::optional<DivisionBase> division;
   std::optional<DivisionKind> divisionKind;
@@ -736,7 +941,16 @@ inline std::optional<ModulatorArgs> parseSetModulator(const nlohmann::json& j, s
         ok = false;
       }
     }
-    if (ok && !e.trigger && !e.attackMs && !e.decayMs && !e.releaseMs && !e.sustain && !e.curve && !e.input &&
+    if (ok && j.contains("inputPort"))
+    {
+      e.inputPort = detail::inputPortName(j["inputPort"]);
+      if (!e.inputPort)
+      {
+        error = "setModulator: \"inputPort\" must be an input port name";
+        ok = false;
+      }
+    }
+    if (ok && !e.trigger && !e.attackMs && !e.decayMs && !e.releaseMs && !e.sustain && !e.curve && !e.input && !e.inputPort &&
         !e.thresholdV && !e.division && !e.divisionKind && !e.resetOnTransport)
     {
       error = "setModulator: no envelope setting given";
@@ -782,7 +996,19 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
     if (f.releaseMs) e.releaseMs = float(*f.releaseMs);
     if (f.sustain) e.sustainPct = float(*f.sustain);
     if (f.curve) e.curve = float(*f.curve);
-    if (f.input) e.input = uint8_t(*f.input);
+    if (f.input)
+    {
+      e.input = uint8_t(*f.input);
+      e.inputPort = PortName::from("es8.in" + std::to_string(*f.input));   // M7: the wire's ES-8 in n, by name
+    }
+    if (f.inputPort)   // M7 Task 17a: by name; `input` is the ES-8 number for es8.in1..4, else 0 (the bank resolves the name)
+    {
+      std::string module, word;
+      int jack = 0;
+      splitPortName(*f.inputPort, module, word, jack);
+      e.inputPort = PortName::from(*f.inputPort);
+      e.input = uint8_t(module == "es8" && jack >= 1 && jack <= kEs8Inputs ? jack : 0);
+    }
     if (f.thresholdV) e.thresholdV = float(*f.thresholdV);
     if (f.division) e.division.base = *f.division;
     if (f.divisionKind) e.division.kind = *f.divisionKind;
@@ -792,24 +1018,65 @@ inline std::string setModulator(InstanceState& s, const ModulatorArgs& a)
   return {};
 }
 
+// Review fix batch B (Codex #3): the stored trim of the instances' device's input `index` (0-based, device-local, the
+// meters' order): by the port that input carries in the table, as Bridge::applyInputTrimsLocked applies it (design §9.1:
+// trims by input port name). nullptr: no device, no such input, no trim. On the migrated studio input i is es8.in<i+1>.
+inline const InputTrim* deviceInputTrim(const StudioConfig& c, const std::string& deviceUid, const StudioPortResolver& ports, int index)
+{
+  if (deviceUid.empty() || index < 0)
+    return nullptr;
+  const std::vector<int> ins = ports.table().deviceInputs(ports.device());
+  if (size_t(index) >= ins.size())
+    return nullptr;
+  const TableInput* in = ports.table().input(ins[size_t(index)]);
+  return in ? findInputTrim(c, deviceUid, in->name) : nullptr;
+}
+
+// Phase D fixes (T15-3, Task 15's review): the trim the device input `index` is read with: its stored trim only while it
+// fits the port's volts (inputTrimFits; the io core's appliedInputTrim, Bridge::applyInputTrimsLocked), else nullptr (the
+// input reads untrimmed with its own volts). The snapshot shows this one, so the Device page never shows a trim that is
+// not applied (generic ports only: an ES-8's stored trims always fit).
+inline const InputTrim* appliedDeviceInputTrim(const StudioConfig& c, const std::string& deviceUid, const StudioPortResolver& ports, int index)
+{
+  const InputTrim* t = deviceInputTrim(c, deviceUid, ports, index);
+  if (!t)
+    return nullptr;
+  const TableInput* in = ports.table().input(ports.table().deviceInputs(ports.device())[size_t(index)]);
+  return in && inputTrimFits(t->gain, t->offset, in->voltsFs) ? t : nullptr;
+}
+
 // ---- the route bank (main, PushRoutes) ------------------------------------------------------------------------
 
 // The bank for the settings the render thread holds (`settings`: the RoleSettings last pushed, of the lease in force:
 // its ports, tables and the calibrating voice), the active role's routes and generators (M5: `mod`, read with the
-// routes) and the Mixer's claimed outputs (bit i: the instance holds "mix<i+1>"). normaliseBank() last; `dropped` is its
-// count (a Mixer route on an output whose claim failed, a route past a count). A route of a voice or slot with no port
-// stays in the bank and adds nothing. M5: each active voice's gate port (a port ordinal: the renderer reads that port's
-// gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
+// routes) and the Mixer's claimed outputs (M7: per slot, the port the instance holds as "mix<slot>", -1 none).
+// normaliseBank() last; `dropped` is its count (a Mixer route on a slot whose claim failed, a route past a count). A
+// route of a voice or slot with no port stays in the bank and adds nothing. M5: each active voice's gate port (a port
+// ordinal: the renderer reads that port's gate for the voice's envelopes) and Aux port (an ES-8 out index), both as held.
+// M7 (design §6.3, §9.1): every input name resolves through `ports` to its device-local index (the route's source, the
+// envelope's input); a route whose input does not resolve stays in the state and is left out of the bank (inactive,
+// not counted in `dropped`), an envelope's unresolved input reads low (input 0). Review fix (Opus Tasks 4-5 #4): a
+// Mixer slot whose output name does not resolve (kUnresolvedMixerSlot in `mixerClaims`: kept, not claimed, shown red,
+// Decision 13) is unresolved too: its routes are left out and not counted in `dropped`; only a slot whose claim failed
+// on a port that resolves (held by another instance) drops them.
+inline constexpr int16_t kUnresolvedMixerSlot = -2;
 inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vector<Route>& routes, const ModSettings& mod,
-                           uint8_t mixerClaims, bool resetState, int& dropped)
+                           const std::array<int16_t, kMixerOutputs>& mixerClaims, bool resetState, const PortResolver& ports,
+                           int& dropped)
 {
   RouteBank b;
   b.generation = settings.generation;
   b.revision = settings.revision;
   b.resetState = resetState;
   b.mod = mod;
-  const auto es8Index = [](const std::optional<PortId>& p) {
-    return p && p->kind == PortKind::Es8Out ? int8_t(p->index - 1) : int8_t(-1);
+  for (EnvSettings& e : b.mod.env)
+  {
+    const int i = ports.input(envInputName(e));
+    e.input = uint8_t(i >= 0 && i < kRouteInputs ? i + 1 : 0);
+  }
+  // M7: a level port's ordinal (a gate never carries a pitch, a CV or an Aux level), -1 none.
+  const auto levelPort = [&ports](const std::optional<PortId>& p) {
+    return p && ports.carriesLevels(*p) ? int16_t(portOrdinal(*p)) : int16_t(-1);
   };
   if (settings.role == Role::Voice)
   {
@@ -818,9 +1085,9 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
     {
       const bridge::RoleSettings::Voice& sv = settings.voice[size_t(v)];
       RouteBank::Voice& bv = b.voice[size_t(v)];
-      bv.out = v < settings.voices ? es8Index(sv.pitchPort) : int8_t(-1);
-      bv.gate = v < settings.voices && sv.gatePort ? int8_t(portOrdinal(*sv.gatePort)) : int8_t(-1);
-      bv.aux = v < settings.voices ? es8Index(sv.auxPort) : int8_t(-1);
+      bv.out = v < settings.voices ? levelPort(sv.pitchPort) : int16_t(-1);
+      bv.gate = v < settings.voices && sv.gatePort ? int16_t(portOrdinal(*sv.gatePort)) : int16_t(-1);
+      bv.aux = v < settings.voices ? levelPort(sv.auxPort) : int16_t(-1);
       bv.useTable = sv.useTable;
       bv.calibrating = sv.calibrating;
       if (sv.useTable)
@@ -830,15 +1097,36 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
   if (settings.role == Role::Cv)
     for (int i = 0; i < kRouteCvSlots; ++i)
     {
-      b.cv[size_t(i)].out = es8Index(settings.cv[size_t(i)].port);
+      b.cv[size_t(i)].out = levelPort(settings.cv[size_t(i)].port);
       b.cv[size_t(i)].range = settings.cv[size_t(i)].range;
     }
   if (settings.role == Role::Mixer)
-    b.mixerOutputs = mixerClaims;
-  for (const Route& r : routes)
+    for (int k = 0; k < kMixerOutputs; ++k)
+      b.mixerOutput[size_t(k)] = mixerClaims[size_t(k)] < 0 ? int16_t(-1) : mixerClaims[size_t(k)];
+  int unresolved = 0;
+  for (Route r : routes)
+  {
+    if (settings.role == Role::Mixer && r.dest == RouteDest::Mixer && r.index >= 1 && r.index <= kMixerOutputs &&
+        mixerClaims[size_t(r.index - 1)] == kUnresolvedMixerSlot)
+    {
+      ++unresolved;
+      continue;
+    }
+    if (isInputSource(r.source))
+    {
+      const int i = ports.input(routeInputName(r));
+      if (i < 0 || i >= kRouteInputs)
+      {
+        ++unresolved;
+        continue;
+      }
+      r.input = PortName::from(routeInputName(r));
+      r.source = sourceOfInput(i);
+    }
     if (b.count < kRouteBankCapacity && routeDestAllowed(settings.role, r.dest))
       b.routes[size_t(b.count++)] = r;
-  dropped = int(routes.size()) - b.count;
+  }
+  dropped = int(routes.size()) - unresolved - b.count;
   dropped += normaliseBank(b);
   return b;
 }
@@ -848,7 +1136,7 @@ inline RouteBank buildBank(const bridge::RoleSettings& settings, const std::vect
 // (sameModSettings), so a setModulator edit republishes the bank.
 inline bool sameBank(const RouteBank& a, const RouteBank& b)
 {
-  if (a.generation != b.generation || a.revision != b.revision || a.voices != b.voices || a.mixerOutputs != b.mixerOutputs ||
+  if (a.generation != b.generation || a.revision != b.revision || a.voices != b.voices || a.mixerOutput != b.mixerOutput ||
       a.count != b.count || !sameModSettings(a.mod, b.mod))
     return false;
   for (size_t v = 0; v < a.voice.size(); ++v)
@@ -864,7 +1152,7 @@ inline bool sameBank(const RouteBank& a, const RouteBank& b)
   for (int i = 0; i < a.count; ++i)
   {
     const Route &x = a.routes[size_t(i)], &y = b.routes[size_t(i)];
-    if (x.id != y.id || x.source != y.source || x.dest != y.dest || x.index != y.index || x.mode != y.mode ||
+    if (x.id != y.id || x.source != y.source || x.input != y.input || x.dest != y.dest || x.index != y.index || x.mode != y.mode ||
         x.quantize != y.quantize || x.on != y.on || x.amount != y.amount || x.offset != y.offset || x.slewMs != y.slewMs)
       return false;
   }
@@ -1086,7 +1374,7 @@ struct InputsFacts
   bool noDevice{false};           // RACKBRIDGE_NO_DEVICE: auval and the smoke test never reach AVCaptureDevice
   bool hardwareRequested{false};  // this instance rendered in real time (OnIdle asked for the hardware): never at load
   bool allowed{true};             // StudioConfig::inputsAllowed, the Device page's switch
-  uint8_t wanted{0};              // inputsRead(): the routes that are on read these inputs
+  uint32_t wanted{0};             // inputsRead(): the routes that are on read these inputs (M7: device-local)
   bool latchOn{false};            // BridgeStatus::inputsEnabled
   bool asking{false};             // this instance's requestAccessForMediaType: is pending
   bool denied{false};             // the permission was refused; until Retry
@@ -1131,34 +1419,47 @@ inline InputsRequest inputsRequest(bool latchOn, bool running, bool inputsOn)
 // the inputs its routes read) and erases it in its destructor, which the AUv2 may run off main (the host's disposal
 // thread); any instance lists them. A small mutex, never taken on the render or io thread, so any of those may block on
 // it briefly.
+// Gate F #9: kept by input port name (every device-local input, es9.in11 as much as es8.in1), so an instance on any
+// device lists its readers by the port the snapshot names.
 class InputReaders
 {
 public:
-  void set(uint32_t id, const std::string& label, uint8_t mask)
+  // The instance's label and the input ports its routes read (none: the entry goes).
+  void set(uint32_t id, const std::string& label, std::vector<std::string> ports)
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (mask == 0)
+    if (ports.empty())
       entries_.erase(id);
     else
-      entries_[id] = {label, mask};
+      entries_[id] = {label, std::move(ports)};
   }
-  void erase(uint32_t id) { set(id, {}, 0); }
-  // Per input 1..4, the labels of the instances whose routes read it, in instance id order.
-  std::array<std::vector<std::string>, kEs8Inputs> labels() const
+  void erase(uint32_t id) { set(id, {}, {}); }
+  // Per input port read by any instance, the labels of the instances whose routes read it, in instance id order.
+  std::map<std::string, std::vector<std::string>> byPort() const
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::array<std::vector<std::string>, kEs8Inputs> out;
+    std::map<std::string, std::vector<std::string>> out;
     for (const auto& [id, e] : entries_)
-      for (int i = 0; i < kEs8Inputs; ++i)
-        if (e.second & (1u << i))
-          out[size_t(i)].push_back(e.first);
+      for (const std::string& port : e.second)
+        out[port].push_back(e.first);
     return out;
   }
 
 private:
   mutable std::mutex mutex_;
-  std::map<uint32_t, std::pair<std::string, uint8_t>> entries_;
+  std::map<uint32_t, std::pair<std::string, std::vector<std::string>>> entries_;
 };
+
+// A route mask (inputsRead: bit i = the device's input i, 0-based) as the device's input port names (`deviceInputs`:
+// the table's names in device-local order); a bit past them names nothing.
+inline std::vector<std::string> inputPortNames(uint32_t mask, const std::vector<std::string>& deviceInputs)
+{
+  std::vector<std::string> out;
+  for (size_t i = 0; i < deviceInputs.size() && i < 32; ++i)
+    if ((mask & (1u << i)) && !deviceInputs[i].empty())
+      out.push_back(deviceInputs[i]);
+  return out;
+}
 
 // The image's one list; leaked like the bridge (no static destructor runs at unload).
 inline InputReaders& sharedInputReaders()
@@ -1175,15 +1476,17 @@ struct ClipHold
 {
   static constexpr double kHoldSeconds = 1.0;
   uint32_t generation{0};
-  std::array<uint32_t, kEs8Inputs> inputCounts{};
-  std::array<uint32_t, kEs8Outs> outputCounts{};
-  std::array<double, kEs8Inputs> inputUntil{};
-  std::array<double, kEs8Outs> outputUntil{};
+  // M7 (schema 7): per device-local input and per output ordinal (InputsSnapshot's own indices), so the snapshot names
+  // every input and level output of the instance's device.
+  std::array<uint32_t, kMaxDeviceInputs> inputCounts{};
+  std::array<uint32_t, kMaxPorts> outputCounts{};
+  std::array<double, kMaxDeviceInputs> inputUntil{};
+  std::array<double, kMaxPorts> outputUntil{};
   std::map<uint16_t, double> routeUntil;
 
   // One read of the counts (generation 0: nothing published, nothing changes). A new generation takes its counts as
   // the baseline (they restarted).
-  void update(uint32_t gen, const std::array<uint32_t, kEs8Inputs>& in, const std::array<uint32_t, kEs8Outs>& outs,
+  void update(uint32_t gen, const std::array<uint32_t, kMaxDeviceInputs>& in, const std::array<uint32_t, kMaxPorts>& outs,
               const std::vector<uint16_t>& routeIds, double now)
   {
     for (auto it = routeUntil.begin(); it != routeUntil.end();)   // an expired light is dropped (ids are not reused soon)
@@ -1229,10 +1532,16 @@ struct TrimFacts
   uint32_t instanceId{0};
   bool bridgeRunning{false};
   bool inputsOn{false};              // BridgeStatus::inputsOn: the running client reads the ES-8 inputs
-  bool inputMapped{true};            // the input has a device channel (StudioConfig::es8InDeviceChannels)
-  bool referenceIsEs5Data{false};    // the reference is ES-8 out 7 while the ES-5 is enabled
-  int reference{0};                  // ES-8 out 1..8, for the texts
-  bool referenceUntrimmed{false};    // its output trim is the identity (scale 1, offset 0): never measured with the DMM
+  // M7 Task 17a: the ports by name (trimPortFacts fills these from the studio table and the output trims).
+  std::string inputLabel;            // the input port's label ("ES-8 in 1", "MOTU in 3"), for the texts
+  bool inputMapped{true};            // the input port is available on the instance's device (StudioPortResolver::input)
+  bool inputAc{false};               // its reservation is kAcCoupledReason (a generic interface's AC-coupled input)
+  bool inputDelivered{true};         // it is one of the inputs the trimmer measures (device-local 1..4)
+  std::string referenceLabel;        // the reference output's label, for the texts
+  bool referenceIsEs5Data{false};    // its reservation is "ES-5 data" (an ES-5's data output)
+  bool referenceUntrimmed{false};    // no outputTrims entry: never measured with the DMM
+  std::string referenceWhy;          // T17a-2: "" when the reference resolves on the instance's device and carries a level,
+                                     // else the refusal ("<label>: <the resolver's reason>", "<label> cannot carry a level")
   bool active{true};                 // activated and not suspended (no bypass, no offline render in force)
   bool panelOpen{false};             // this instance's calibration panel is open (M3)
   bool trimming{false};              // this instance runs a trim already
@@ -1252,14 +1561,20 @@ inline std::string trimRefusal(const TrimFacts& f)
     return "bridge stopped";
   if (!f.inputsOn)
     return "the inputs are off";
+  if (f.inputAc)   // Decision 56: an AC-coupled input is unavailable everywhere, the trim included
+    return f.inputLabel + " is AC-coupled: it cannot carry CV";
   if (!f.inputMapped)
     return "the input has no device channel";
+  if (!f.inputDelivered)
+    return f.inputLabel + ": the input trim measures inputs 1-4 only";
+  if (!f.referenceWhy.empty())   // T17a-2: before the hold is taken, whatever trim entry the name has
+    return f.referenceWhy;
   if (f.referenceIsEs5Data)
-    return "ES-8 out 7 carries the ES-5's data";
+    return f.referenceLabel + " carries the ES-5's data";
   // Design §7: the reference is a DMM-trimmed output; its accuracy is the trim's limit (fable review, v7). An untrimmed
   // one would pass its own checks (measured through the same output) and store its error in every route.
   if (f.referenceUntrimmed)
-    return "ES-8 out " + std::to_string(f.reference) + " has no DMM trim (docs/testing/m2-output-trim.md)";
+    return f.referenceLabel + " has no DMM trim (docs/testing/m2-output-trim.md)";
   if (!f.active)
     return "the instance is deactivated, bypassed or rendering offline";
   if (f.panelOpen)
@@ -1271,6 +1586,28 @@ inline std::string trimRefusal(const TrimFacts& f)
   if (!f.settled)
     return "the ports are being updated; try again";
   return {};
+}
+
+// M7 Task 17a: the facts about the two ports, by name, on the instance's studio (`ports`) and the output trims in force
+// (StudioConfig::outputTrims). A name the studio does not have reads as itself in the texts.
+inline void trimPortFacts(TrimFacts& f, const StudioPortResolver& ports, const OutputTrims& trims, const std::string& inputPort,
+                          const std::string& referencePort)
+{
+  const StudioTable& table = ports.table();
+  const TableInput* in = table.input(table.inputOrdinal(inputPort));
+  f.inputLabel = in ? in->label : inputPort;
+  const std::string why = ports.inputReason(inputPort);
+  f.inputMapped = why.empty();
+  f.inputAc = why == kAcCoupledReason;
+  const int index = ports.input(inputPort);
+  f.inputDelivered = index < kEs8Inputs;   // InputTrimmer's 1..4 (an input that does not resolve is refused above)
+  const TableOutput* out = table.output(table.outputOrdinal(referencePort));
+  f.referenceLabel = out ? out->label : referencePort;
+  f.referenceIsEs5Data = out && out->reserved == kEs5DataReason;
+  f.referenceUntrimmed = trims.find(referencePort) == trims.end();
+  std::string refWhy;
+  const std::optional<PortId> ref = ports.output(referencePort, &refWhy);
+  f.referenceWhy = !ref ? f.referenceLabel + ": " + refWhy : !ports.carriesLevels(*ref) ? f.referenceLabel + " cannot carry a level" : "";
 }
 
 // The tokens a trim run takes at its start and its result's commit compares (M3's save protocol, Codex round 1 #3):
@@ -1379,18 +1716,20 @@ private:
 };
 
 // The record Bridge::saveInputTrim stores (design §7 step 5): the fit, the device, the reference output with the trim
-// it had when the run measured (StudioConfig::es8OutScale/es8OutOffset), the check residuals and the date.
-inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const InputTrimFit& fit, int reference,
-                               const StudioConfig& c, const std::array<double, 2>& checkMv, const std::tm& local)
+// it had when the run measured (M7 Task 17a: by name, from the output trims; absent = identity), the check residuals and
+// the date. `input` is the device's input n (1-based): saveInputTrim stores it by the port that input carries.
+inline InputTrim makeInputTrim(const std::string& deviceUid, int input, const InputTrimFit& fit, const std::string& referencePort,
+                               const OutputTrims& trims, const std::array<double, 2>& checkMv, const std::tm& local)
 {
   InputTrim t;
   t.deviceUid = deviceUid;
   t.input = input;
   t.gain = fit.gain;
   t.offset = fit.offset;
-  t.reference = "es8.out" + std::to_string(reference);
-  t.referenceScale = c.es8OutScale[size_t(reference - 1)];
-  t.referenceOffset = c.es8OutOffset[size_t(reference - 1)];
+  t.reference = referencePort;
+  const auto it = trims.find(referencePort);
+  t.referenceScale = it != trims.end() ? it->second.scale : 1.0;
+  t.referenceOffset = it != trims.end() ? it->second.offset : 0.0;
   t.checkMv = checkMv;
   t.date = cal::sidecarDate(local);
   return t;

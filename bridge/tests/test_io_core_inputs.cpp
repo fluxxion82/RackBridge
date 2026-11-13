@@ -1,5 +1,6 @@
 // M4: the io core's input edge (trims, meters, counters, the trim run's stream) and the route banks' publication.
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include <algorithm>
 #include <atomic>
@@ -21,7 +22,7 @@ InputsSnapshot read(const Rig& r) {
 RouteBank mixer(int o, std::vector<int> sources, float offset = 0.f, uint32_t generation = kGen) {
   RouteBank b;
   b.generation = generation;
-  b.mixerOutputs = uint8_t(1u << (o - 1));
+  mixWith(b, 1u << (o - 1));
   for (int s : sources) {
     Route r;
     r.id = uint16_t(b.count + 1);
@@ -85,7 +86,7 @@ TEST_CASE("io core inputs: the trim applies at the edge; meters, delivery and th
   r.io->render(r.next(), nf, r.ptrs.data(), kChans);
   CHECK(r.io->counters().nonFinite == 3);
   CHECK(r.io->counters().inputLost == 2);
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   CHECK(r.io->counters().inputLost == 0);                   // since the last start
   CHECK(r.io->counters().nonFinite == 0);
   s = read(r);
@@ -143,30 +144,34 @@ TEST_CASE("io core inputs: a hold settles once the io thread rendered the fade; 
   const uint32_t lifted = r.io->setInputHeld(1, false);
   framesToSettle(lifted);
   CHECK(r.at(0, kFrames - 1) == doctest::Approx(0.1));      // back in
-  const uint32_t out = r.io->setOutputHeld(1, true);        // the output this time: every route reaching it
-  CHECK(r.io->outputHeld() == 0b1);
+  const uint32_t out = r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);        // the output this time: every route reaching it
+  CHECK(r.io->outputHeld() == maskPorts(0b1));
   CHECK(framesToSettle(out) >= 481);
   CHECK(r.at(0, kFrames - 1) == 0.f);
   const uint32_t fence = r.io->holdFence(2000);             // no change: settles 2000 frames after the fade's
-  CHECK(r.io->outputHeld() == 0b1);
+  CHECK(r.io->outputHeld() == maskPorts(0b1));
   CHECK(framesToSettle(fence) >= 2481);
   CHECK(r.io->holdSettled(out));                            // an earlier ticket stays settled
   r.io->setInputHeld(3, true);
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // a start: every hold goes (its run ended)
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // a start: every hold goes (its run ended)
   CHECK(r.io->inputHeld() == 0);
-  CHECK(r.io->outputHeld() == 0);
-  CHECK(r.io->setInputHeld(9, true) != 0);                  // out of range: no change, a ticket all the same
+  CHECK(r.io->outputHeld() == maskPorts(0));
+  CHECK(r.io->setInputHeld(25, true) != 0);                 // out of range (M7: inputs 1..24): no change, a ticket all the same
   CHECK(r.io->inputHeld() == 0);
+  r.io->setInputHeld(9, true);                              // in range since M7 (review fix Opus Task 6 #7)
+  CHECK(r.io->inputHeld() == (1u << 8));
+  r.io->setInputHeld(24, true);
+  CHECK(r.io->inputHeld() == ((1u << 8) | (1u << 23)));
 }
 
 TEST_CASE("io core inputs: a later hold change never shortens an outstanding fence") {
   // Codex round 3 #2: a fence posted, then another caller's change with no fence (an output hold lifted): the fence's
   // ticket, and the later one, settle only after the fence's whole duration from its own first cycle.
   Rig r;
-  r.io->setOutputHeld(1, true);
+  r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);
   const uint32_t fence = r.io->holdFence(5000);
   r.runInputs({{0.f, 0.f, 0.f, 0.f}});                     // the fence's first cycle: 512 frames
-  const uint32_t later = r.io->setOutputHeld(1, false);    // its own need is only the fade (481 frames)
+  const uint32_t later = r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), false);    // its own need is only the fade (481 frames)
   int frames = kFrames;
   while (!r.io->holdSettled(fence) && frames < 48000) {
     r.runInputs({{0.f, 0.f, 0.f, 0.f}});
@@ -175,9 +180,9 @@ TEST_CASE("io core inputs: a later hold change never shortens an outstanding fen
   CHECK(frames >= 5000 + 481);                              // the fence's deadline, not the later change's
   CHECK(r.io->holdSettled(later));
   // Codex round 4: both writes before the io thread's next cycle: the fence is carried into the later word.
-  r.io->setOutputHeld(2, true);
+  r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), true);
   const uint32_t fence2 = r.io->holdFence(5000);
-  const uint32_t later2 = r.io->setOutputHeld(2, false);
+  const uint32_t later2 = r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), false);
   frames = 0;
   while (!r.io->holdSettled(fence2) && frames < 48000) {
     r.runInputs({{0.f, 0.f, 0.f, 0.f}});
@@ -186,7 +191,7 @@ TEST_CASE("io core inputs: a later hold change never shortens an outstanding fen
   }
   CHECK(frames >= 5000 + 481);
   // A fence the io thread already saw is not carried again: a later fenceless change settles after the fade alone.
-  const uint32_t fade = r.io->setOutputHeld(2, true);
+  const uint32_t fade = r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), true);
   frames = 0;
   while (!r.io->holdSettled(fade) && frames < 48000) {
     r.runInputs({{0.f, 0.f, 0.f, 0.f}});
@@ -203,10 +208,10 @@ TEST_CASE("io core inputs: a restart drops an unseen fence; a fresh hold settles
     r.io->setInputHeld(1, true);
     r.io->holdFence(5000);
     if (path == 0) r.io->reclaim();
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
     r.io->publishEpoch(kGen, kFrames);
     CHECK(r.io->inputHeld() == 0);
-    const uint32_t fresh = r.io->setOutputHeld(1, true);
+    const uint32_t fresh = r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);
     int frames = 0;
     while (!r.io->holdSettled(fresh) && frames < 48000) {
       r.runInputs({{0.f, 0.f, 0.f, 0.f}});
@@ -224,7 +229,7 @@ TEST_CASE("io core inputs: holds changed from another thread while the io thread
   std::atomic<int> settled{0};
   std::thread mainThread([&] {   // a trim run's entry and exit, then a calibration's output hold, over and over
     for (int k = 0; !done.load(std::memory_order_acquire); ++k) {
-      const uint32_t t = (k % 3 == 2) ? r.io->setOutputHeld(1, (k & 1) != 0) : r.io->setInputHeld(1, (k & 1) == 0);
+      const uint32_t t = (k % 3 == 2) ? r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), (k & 1) != 0) : r.io->setInputHeld(1, (k & 1) == 0);
       while (!r.io->holdSettled(t) && !done.load(std::memory_order_acquire)) std::this_thread::yield();
       if (r.io->holdSettled(t)) settled.fetch_add(1);
     }
@@ -282,7 +287,7 @@ TEST_CASE("io core inputs: prepare, reclaim and a retirement forget the banks; t
   CHECK(read(r).outputClips[2] == 0);                       // and the counts restart
   CHECK(r.io->routesAcknowledged(a));
   CHECK(r.io->activeRoutes(a) == -1);
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   r.io->publishEpoch(kGen, kFrames);
   r.runInputs({{0.6f, 0.f, 0.f, 0.f}});
   CHECK(r.allZero(2));                                      // the fresh renderer has no bank
@@ -406,11 +411,11 @@ TEST_CASE("io core inputs: a ticket taken before a reset never settles after it;
   SUBCASE("taken while stopped, before the start") {
     Rig r;
     r.io->reclaim();
-    const uint32_t t = r.io->setOutputHeld(1, true);
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});   // the start clears the hold
+    const uint32_t t = r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);
+    r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});   // the start clears the hold
     r.io->publishEpoch(kGen + 1, kFrames);
-    CHECK(r.io->outputHeld() == 0);
-    const uint32_t fresh = r.io->setOutputHeld(2, true);
+    CHECK(r.io->outputHeld() == maskPorts(0));
+    const uint32_t fresh = r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), true);
     CHECK(settleFrames(r, fresh) > 0);
     for (int i = 0; i < 20; ++i) r.runInputs({{0.f, 0.f, 0.f, 0.f}});
     CHECK_FALSE(r.io->holdSettled(t));                     // "settled" would claim a hold nobody holds
@@ -423,9 +428,9 @@ TEST_CASE("io core inputs: a ticket taken before a reset never settles after it;
     const uint32_t pending = r.io->setInputHeld(2, true);  // not yet rendered when the device stops
     r.io->reclaim();
     CHECK_FALSE(r.io->holdSettled(t));                     // the stop ended its run: no longer settled
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
     r.io->publishEpoch(kGen + 1, kFrames);
-    const uint32_t fresh = r.io->setOutputHeld(1, true);
+    const uint32_t fresh = r.io->setOutputHeld(PortId(V01Port::Es8Out, 1), true);
     CHECK(settleFrames(r, fresh) > 0);
     for (int i = 0; i < 20; ++i) r.runInputs({{0.f, 0.f, 0.f, 0.f}});
     CHECK_FALSE(r.io->holdSettled(t));
@@ -440,7 +445,7 @@ TEST_CASE("io core inputs: hold changes faster than the fade never starve an ear
     std::vector<int> takenAt, settledAt;
     int frames = 0;
     for (int c = 0; c < 300; ++c) {
-      tickets.push_back(r.io->setOutputHeld(2, (c & 1) != 0));   // another caller, every cycle
+      tickets.push_back(r.io->setOutputHeld(PortId(V01Port::Es8Out, 2), (c & 1) != 0));   // another caller, every cycle
       takenAt.push_back(frames);
       settledAt.push_back(-1);
       r.runInputs({{0.f, 0.f, 0.f, 0.f}}, true, 64);
@@ -485,7 +490,7 @@ TEST_CASE("io core inputs: trim records carry the cycle's generation; a stale di
   const uint32_t arm = r.io->armTrimStats(1);
   r.runInputs({{0.3f, 0.f, 0.f, 0.f}});
   r.io->reclaim();                                          // a restart: the arm survives it
-  r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+  r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
   r.io->publishEpoch(kGen + 1, kFrames);
   r.runInputs({{0.3f, 0.f, 0.f, 0.f}});
   InputCycleStats s;
@@ -569,7 +574,7 @@ TEST_CASE("io core inputs: readers see whole snapshots across prepare's and recl
       r.runInputs({{x, x, x, x}}, true, 64);
     }
     if (k & 1) r.io->reclaim();
-    r.io->prepare(IoCore::StartParams{kRate, identityMap(), 0});
+    r.io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), 0});
     r.io->publishEpoch(kGen + uint32_t(k), kFrames);
   }
   done.store(true, std::memory_order_release);
@@ -577,4 +582,30 @@ TEST_CASE("io core inputs: readers see whole snapshots across prepare's and recl
   b.join();
   CHECK(torn.load() == 0);
   CHECK(reads.load() > 0);
+}
+
+TEST_CASE("io core inputs (M7): input 20 is metered, trimmed and handed to the routes like input 1") {
+  Rig r;
+  const uint32_t a = r.io->allocate();
+  r.io->setInputTrim(20, 10.5, 0.1, true);
+  // Phase D fixes (T15-2): a Mixer route reading input 20 (source sourceOfInput(19)) on out 2 renders its trimmed volts.
+  REQUIRE(r.io->publishRoutes(a, mixer(2, {int(sourceOfInput(19))})) == RoutePublish::Pushed);
+  std::vector<float> x(kFrames, 0.2f);
+  for (int k = 0; k < 2; ++k) {   // the route fades in over 10 ms: the second cycle ends at full level
+    const CycleInfo c = r.next();
+    InputBlock b;
+    b.on = true;
+    b.mapped = 1u << 19;
+    b.valid = 1u << 19;
+    std::fill(x.begin(), x.end(), 0.2f);   // trimmed in place each cycle
+    b.chans[19] = x.data();
+    r.io->render(c, b, r.ptrs.data(), kChans);
+  }
+  const InputsSnapshot s = read(r);
+  CHECK(s.in[19].delivered);
+  CHECK(s.in[19].trimmed);
+  CHECK(s.in[19].volts == doctest::Approx(10.5 * 0.2 + 0.1));
+  CHECK_FALSE(s.in[0].delivered);
+  CHECK(r.io->counters().inputLost == 0);
+  CHECK(r.at(1, kFrames - 1) == doctest::Approx((10.5 * 0.2 + 0.1) / 10.0));   // 2.2 V on out 2
 }

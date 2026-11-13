@@ -39,13 +39,16 @@ All sixteen ports and which instance holds each one.
 
 ## Device
 
-- **Audio device:** pick the interface. An exact name match wins over a longer name that contains it.
-- **ES-5:** on or off.
+- The audio device, the modules (the ES-5 among them) and Live's device are on the **Hardware** page since 0.2.0.
 - **Timing trim:** applied with **Apply**.
 - **Inputs:** the "ES-8 inputs" switch and, per input, a meter, volts, clip light, trim and who's reading it. Also the microphone-permission notice with **Retry**, and how to hear an input in Live.
 - **Restart audio**, the bridge's counters, and an info line with Live's block size, the device buffer, the last block's size and its offset in the IO cycle.
 
-Changing a device setting restarts audio. That takes about half a second, and the editor shows busy meanwhile.
+Applying the trim or a studio restarts audio. That takes about half a second, and the editor shows busy meanwhile.
+
+## Hardware
+
+New in 0.2.0: the studio (the device RackBridge plays on, its modules and their channels, Live's device) as a draft you edit and apply. See [studios.md](studios.md).
 
 ## Calibrate
 

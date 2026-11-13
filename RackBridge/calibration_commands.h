@@ -36,6 +36,7 @@ inline constexpr const char* kVoicesChanged = "voicesChanged";         // the vo
 inline constexpr const char* kRoleChanged = "roleChanged";             // the instance is no longer a Voice (setRole, state load)
 inline constexpr const char* kRenderedOffline = "renderedOffline";     // Live rendered offline (export, freeze): suspended
 inline constexpr const char* kSuspended = "suspended";                 // deactivated, or bypassed (the AU's bypass deactivates)
+inline constexpr const char* kTimelineLost = "timelineLost";           // M7: Live's timeline was lost (foreign engine): suspended
 inline constexpr const char* kStateLoaded = "stateLoaded";             // a preset, an undo or the set loaded over the instance
 
 inline constexpr size_t kMaxCurvePoints = 140;   // design §5: "points is at most 140 pairs"
@@ -208,6 +209,7 @@ struct OpenFacts
   bool bridgeRunning{false};
   bool active{true};             // activated and the bridge slot not suspended (no bypass, no offline render in force)
   bool pitchClaimed{false};      // Claimed("pitch<voice>") is an ES-8 output
+  std::string pitchCv12;         // M7 Task 17a (design §10): that port's name when it is a Cv12 port (refused), else ""
   int sweepingVoice{0};          // this instance's accepted sweep (sweepActive): its voice; 0 otherwise
   std::optional<Hold> holder;    // Bridge::status().calibration
   // OnIdle has caught up: no ports pass pending (mPortsDirty) and the bridge's generation is the one it last handled.
@@ -234,6 +236,8 @@ inline std::string openRefusal(const OpenFacts& f)
     return "the instance is deactivated, bypassed or rendering offline";
   if (!f.pitchClaimed)
     return "set a pitch port first";
+  if (!f.pitchCv12.empty())   // 12-bit, updated every 24 samples: no table can be measured or played on it
+    return f.pitchCv12 + " is a 12-bit output: it cannot be calibrated";
   if (f.sweepingVoice != 0)
     return "voice " + std::to_string(f.sweepingVoice) + " is calibrating";
   // M4: this instance's own input trim run holds the process too (Bridge::tryBeginCalibration answers its holder yes,
@@ -296,8 +300,7 @@ inline const char* roleEditCause(Role from, Role to)
 // `voice` is the calibrated voice (1-based; 0 with no run). The text names what changed: portLost only for that
 // voice's own pitch port (fable round 2: "Voice 1's pitch port changed" would be wrong for voice 2's gate), else
 // voicesChanged.
-inline const char* portEditCause(const std::string& signal, const std::optional<PortId>& from,
-                                 const std::optional<PortId>& to, int voice)
+inline const char* portEditCause(const std::string& signal, const PortRef& from, const PortRef& to, int voice)
 {
   if (!voicePortSignal(signal) || from == to)
     return nullptr;

@@ -110,7 +110,10 @@ def _numbers(reply, count):
 
 def _preamble(reply, allow_empty=False):
     values = _numbers(reply, 10)
-    if values[4] <= 0 or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
+    # allow_empty: a record that is not there yet reads as zero points; some scopes then also report spacing and origin
+    # zero (Gate D T2: '2,2,0,1,0.000000,0.000000,0,0.000000,0,0'), which is the same "no record", not a malformed reply.
+    spacing_ok = values[4] > 0 or (allow_empty and values[2] == 0 and values[4] == 0)
+    if not spacing_ok or values[2] < 0 or (values[2] == 0 and not allow_empty) or not values[2].is_integer():
         raise ValueError("invalid waveform point count or spacing")
     return values
 
@@ -205,7 +208,7 @@ class Scope:
             for attempt in range(1, 4):
                 try:
                     if self.dev is None:
-                        self.dev = self.sc.get_scope()
+                        self.dev = self._connect()
                     return fn(self.dev)
                 except self._retryable:
                     self.sc.invalidate_scope()
@@ -215,6 +218,17 @@ class Scope:
                     self.sleep(0.2)
         finally:
             self._last_op = self.clock()
+
+    def _connect(self):
+        """The backend's get_scope, with a failure to find or open a scope that is not an I/O fault (the Rigol backend
+        raises RuntimeError when no USB scope remains after a reconnect) raised as ScopeMissing, which the runner treats
+        as the scope failing (an abort report), not as a crash. I/O faults still go to _op's retries."""
+        try:
+            return self.sc.get_scope()
+        except self._retryable:
+            raise
+        except Exception as e:
+            raise ScopeMissing("%s: %s" % (type(e).__name__, e)) from e
 
     def _changed(self):
         self._last_change = self.clock()
@@ -234,6 +248,10 @@ class Scope:
 
     def idn(self):
         return self.idn_str
+
+    def comm_faults(self):
+        """The exception types a lost connection raises once _op's three attempts are used up."""
+        return tuple(self._retryable)
 
     def close(self):
         try:
@@ -386,12 +404,16 @@ class Scope:
     def _status(self):
         return self._op(lambda d: self._reply(d, ":TRIG:STAT?", _status_reply))
 
-    def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS):
-        """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}."""
+    def arm(self, timebase, position, source, slope, level, free_running=False, points=hm.POINTS, acq_type="NORM"):
+        """Single-shot capture armed and waiting. Returns {"state": "armed"|"captured"|"invalid", "why"}. acq_type "PEAK"
+        is peak detect (the pulse-count sweep used it until the GD-3 rerun: its record holds a minimum and a maximum in
+        neighbouring points, so a rise can read high, low, high; the sweeps are now plain deep records). It does not keep
+        every narrow pulse: Gate D T1's 1 s/div sweeps held every 5 ms clock gate but only every other 1 ms click, hence
+        rb_hil's 50 ms click (hm.HOST_CLICK_S)."""
         self._mode = "capture"
         for attempt in range(2):
             def go(d):
-                d.write(":ACQ:TYPE NORM")
+                d.write(":ACQ:TYPE %s" % acq_type)
                 if points != hm.POINTS:
                     d.write(":RUN")  # Apply memory depth to a live acquisition before starting the single sweep.
                 self.sc.set_timebase(d, timebase, position)

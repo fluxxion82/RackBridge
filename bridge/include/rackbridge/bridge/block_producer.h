@@ -48,6 +48,10 @@
 //    real-time block starts at 0 whatever it reads.
 // This also makes a host block smaller than the device buffer exact (256-frame blocks inside 512-frame cycles get
 // 0, 256).
+// M7 phase D (design §8.3, "block identity"): for an engine on another device than Live's (foreign), the cycle identity
+// is not Live's: offsets come from Live's sample S (FrameLock), not from the cycle. The producer then stamps every
+// command with cycleOffset 0 and forgets the identity; the caller converts each command with stampAtHost()
+// (live_timeline.h) before it pushes it.
 #include <cstdint>
 #include "rackbridge/bridge/nonblocking.h"
 #include "rackbridge/command.h"
@@ -76,6 +80,7 @@ struct BlockInput {
   ClockRate rate{ClockRate::Ppqn24};
   double pulseWidthMs{5.0};
   uint64_t hostNanos{0};       // one hostNanosNow() per block, carried into every command of the block
+  bool foreign{false};         // M7: the engine is not on Live's device (Bridge::timeline()): offsets are the caller's
 };
 
 struct BlockOutput {

@@ -57,7 +57,7 @@ void normaliseEnv(EnvSettings& e) noexcept RB_NONBLOCKING {
   e.releaseMs = boundedOr(e.releaseMs, kEnvMinMs, kEnvMaxMs, def.releaseMs);
   e.sustainPct = boundedOr(e.sustainPct, 0.0, 100.0, def.sustainPct);
   e.curve = boundedOr(e.curve, -1.0, 1.0, def.curve);
-  if (e.input < 1 || e.input > 4) e.input = def.input;
+  if (e.input > kMaxDeviceInputs) e.input = def.input;   // M7: 0 is an unresolved input (reads low)
   e.thresholdV = boundedOr(e.thresholdV, -kEnvMaxThresholdV, kEnvMaxThresholdV, def.thresholdV);
   normaliseDivision(e.division);
 }

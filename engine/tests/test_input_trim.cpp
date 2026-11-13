@@ -69,6 +69,24 @@ TEST_CASE("input trim: the fit refuses a flat or implausible line and bad input"
   CHECK(f.offset == 0.5);
 }
 
+TEST_CASE("input trim: an input port is read with its stored trim when it fits the port, else at its own volts (Decision 56)") {
+  InputTrim t = trim("d", 1);   // gain 10.05
+  AppliedInputTrim a = appliedInputTrim(10.0, &t);
+  CHECK(a.trimmed);
+  CHECK(a.gain == 10.05);
+  CHECK(a.offset == -0.012);
+  a = appliedInputTrim(10.0, nullptr);
+  CHECK_FALSE(a.trimmed);
+  CHECK(a.gain == kUntrimmedGain);   // an Expert Sleepers input: 10 V per full scale, as before
+  CHECK(a.offset == 0.0);
+  a = appliedInputTrim(4.0, &t);     // a 4 V generic input: 10.05 is beyond 2 x 4 V
+  CHECK_FALSE(a.trimmed);
+  CHECK(a.gain == 4.0);
+  t.gain = 4.1;
+  CHECK(appliedInputTrim(4.0, &t).trimmed);
+  CHECK_FALSE(appliedInputTrim(10.0, &t).trimmed);   // below 10 / 2
+}
+
 TEST_CASE("input trim: window statistics add up; refusal names") {
   SampleStats a{100, 25.0, -0.1f, 0.6f, 0};
   SampleStats b{50, -5.0, -0.3f, 0.2f, 2};
@@ -212,4 +230,32 @@ TEST_CASE("input trim: toJson skips a trim a reader would refuse") {
   REQUIRE(back);
   REQUIRE(back->inputTrims.size() == 1);
   CHECK(back->inputTrims[0].input == 1);
+}
+
+TEST_CASE("input trim (M7 Task 17a): the levels scale to the narrower port; the fit is bounded by the input's volts") {
+  // Decision 56: two Expert Sleepers ports keep today's levels; a 5 V input (or reference) halves them.
+  CHECK(trimLevelScale(10.0, 10.0) == 1.0);
+  CHECK(trimLevelScale(5.0, 10.0) == 0.5);
+  CHECK(trimLevelScale(10.0, 5.0) == 0.5);
+  CHECK(trimLevelScale(20.0, 20.0) == 1.0);   // never above today's levels
+  // A 5 V input read through scaled points: gain 5.02 recovered, accepted at voltsFs 5 (2.5..10) and at 10 (5..20).
+  const double scale = trimLevelScale(5.0, 10.0);
+  std::vector<TrimPoint> p;
+  for (const double v : kTrimFitVolts) p.push_back(TrimPoint{v * scale, (v * scale - 0.01) / 5.02});
+  InputTrimFit f;
+  REQUIRE(fitInputTrim(p.data(), p.size(), f, 5.0));
+  CHECK(f.gain == doctest::Approx(5.02).epsilon(1e-12));
+  CHECK(f.offset == doctest::Approx(0.01).epsilon(1e-9));
+  InputTrimFit g;
+  CHECK(fitInputTrim(p.data(), p.size(), g, 10.0));   // 5.02 lies within 10 / 2 .. 10 x 2 (Codex item 80)
+  CHECK(fitInputTrim(p.data(), p.size(), g));         // the default is an Expert Sleepers input's (kUntrimmedGain)
+  // A 4 V input recovering 4.02: accepted at voltsFs 4, refused at 10 (below 10 / 2).
+  std::vector<TrimPoint> q;
+  for (const double v : kTrimFitVolts) q.push_back(TrimPoint{v * trimLevelScale(4.0, 10.0), v * trimLevelScale(4.0, 10.0) / 4.02});
+  InputTrimFit h;
+  REQUIRE(fitInputTrim(q.data(), q.size(), h, 4.0));
+  CHECK(h.gain == doctest::Approx(4.02).epsilon(1e-12));
+  InputTrimFit k{7.0, 0.1};
+  CHECK_FALSE(fitInputTrim(q.data(), q.size(), k, 10.0));
+  CHECK(k.gain == 7.0);   // untouched
 }

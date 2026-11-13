@@ -6,6 +6,8 @@
 // continuous signal (pitch, velocity, mod, cv) on an ES-5 gate, which carries 0 or 5 V only (a loaded state may
 // carry one; setPort refuses it at the source), and a port wanted twice within the instance (the later signal
 // fails, the test level included). The errors go to mPortErrors, which ApplyPorts publishes under mStateMutex.
+// M7 (design §6.3): the state names its ports; `ports` resolves each name on the current studio, and a name it cannot
+// resolve is an error ("es3.out2 — not in this studio"), not a claim: the name stays in the state.
 #include "rackbridge/config.h"
 #include "rackbridge/ports.h"
 
@@ -22,16 +24,26 @@ struct Wants {
 };
 
 inline bool continuousSignal(const std::string& id) {
-  return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0 || id.rfind("aux", 0) == 0;
+  return id.rfind("pitch", 0) == 0 || id == "velocity" || id == "mod" || id.rfind("cv", 0) == 0 || id.rfind("aux", 0) == 0 ||
+         id.rfind("mix", 0) == 0 ||   // M7: a Mixer output may be any port now, and it carries a level
+         id == "test" || id == "reference";   // T17a-1: a test level and the trim's reference are levels too
 }
 
-// testOut: the Calibrate page's armed output (1..8), 0 when off. referenceOut (M4): the input trim run's reference
-// output (1..8, signal "reference", role "calibrate"), 0 when no run holds one.
-inline Wants wantedPorts(const InstanceState& s, int testOut, int referenceOut = 0) {
+// M7: the Mixer's claim signal for slot k (1..8): "mix<k>" (M4's "mix<n>" on ES-8 out n: a v0.1 state's slot n holds
+// es8.out<n>, so its signals and the editor's portErrors keys stay).
+inline std::string mixerSignal(int slot) { return "mix" + std::to_string(slot); }
+
+// testPort: the Calibrate page's armed output, "" when off. referencePort (M4): the input trim run's reference output
+// (signal "reference", role "calibrate"), "" when no run holds one. M7 Task 17a: both by name; `ports` resolves every name.
+inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, const std::string& testPort,
+                         const std::string& referencePort) {
   Wants w;
-  const auto add = [&w](const std::string& signal, const std::optional<PortId>& p) {
-    if (!p) return;
-    if (continuousSignal(signal) && p->kind == PortKind::Es5Gate) { w.errors.emplace_back(signal, "needs an ES-8 output"); return; }
+  const auto add = [&w, &ports](const std::string& signal, const PortRef& name) {
+    if (name.empty()) return;
+    std::string why;
+    const std::optional<PortId> p = ports.output(name, &why);
+    if (!p) { w.errors.emplace_back(signal, name + " — " + why); return; }
+    if (continuousSignal(signal) && !ports.carriesLevels(*p)) { w.errors.emplace_back(signal, "needs an ES-8 output"); return; }
     for (const auto& [other, q] : w.ports)
       if (q == *p) { w.errors.emplace_back(signal, "same port as " + other); return; }
     w.ports.emplace_back(signal, *p);
@@ -55,14 +67,19 @@ inline Wants wantedPorts(const InstanceState& s, int testOut, int referenceOut =
       for (int i = 0; i < CvSettings::kSlots; ++i) add("cv" + std::to_string(i + 1), s.cv.slots[size_t(i)].port);
       break;
     case Role::Mixer:
-      // M4: each claimed output is its own signal, "mix<n>" on ES-8 out n (an ES-8 output by construction).
-      for (int i = 0; i < MixerSettings::kOutputs; ++i)
-        if (s.mixer.outputs[size_t(i)]) add("mix" + std::to_string(i + 1), PortId{PortKind::Es8Out, uint8_t(i + 1)});
+      // M4: each claimed output is its own signal; M7: "mix<k>" for slot k, on the port the slot names.
+      for (int i = 0; i < MixerSettings::kOutputs; ++i) add(mixerSignal(i + 1), s.mixer.outputPorts[size_t(i)]);
       break;
   }
-  if (testOut >= 1 && testOut <= kEs8Outs) add("test", PortId{PortKind::Es8Out, uint8_t(testOut)});
-  if (referenceOut >= 1 && referenceOut <= kEs8Outs) add("reference", PortId{PortKind::Es8Out, uint8_t(referenceOut)});
+  add("test", testPort);
+  add("reference", referencePort);
   return w;
+}
+
+// v0.1's numbers (the tests): testOut and referenceOut 1..8 are es8.out<n>, anything else none.
+inline Wants wantedPorts(const InstanceState& s, const PortResolver& ports, int testOut, int referenceOut = 0) {
+  const auto name = [](int n) { return n >= 1 && n <= kEs8Outs ? "es8.out" + std::to_string(n) : std::string(); };
+  return wantedPorts(s, ports, name(testOut), name(referenceOut));
 }
 
 }  // namespace rackbridge::plugin

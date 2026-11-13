@@ -160,3 +160,47 @@ TEST_CASE("calibration sidecar: non-finite numbers are written as 0; the builder
   CHECK(g.points[0].residualCents == 0.25);
   CHECK(g.points[1].residualCents == 0.0);
 }
+
+TEST_CASE("sidecar (M7): the output's name, written and read; a v0.1 sidecar's number reads as es8.out<n>") {
+  CalibrationSidecar s;
+  s.outputPort = 0;
+  s.outputPortName = "es3.out2";
+  std::string err;
+  auto back = sidecarFromJson(toJson(s), err);
+  REQUIRE(back);
+  CHECK(back->outputPortName == "es3.out2");
+  CHECK(back->outputPort == 0);
+  const auto old = sidecarFromJson(R"({"version":1,"outputPort":3})", err);
+  REQUIRE(old);
+  CHECK(old->outputPortName == "es8.out3");
+  CHECK(old->outputPort == 3);
+  CalibrationSidecar n;
+  n.outputPort = 5;   // made by older code: the name follows the number
+  back = sidecarFromJson(toJson(n), err);
+  REQUIRE(back);
+  CHECK(back->outputPortName == "es8.out5");
+}
+
+TEST_CASE("calibration sidecar (M7 Task 17a): the port's volts at full scale ride with the table") {
+  CalibrationSidecar s = sample();
+  CHECK(s.voltsFs == 10.0);   // the default: every table measured before M7 was on a 10 V port
+  s.voltsFs = 8.5;
+  std::string err;
+  auto back = sidecarFromJson(toJson(s), err);
+  REQUIRE(back);
+  CHECK(back->voltsFs == 8.5);
+  CHECK(toJson(s).find("\"voltsFs\":8.5") != std::string::npos);   // written always
+  CHECK(toJson(sample()).find("\"voltsFs\":10.0") != std::string::npos);
+  // An older sidecar (no key) reads 10, as does a value that is not a number; the version stays 1.
+  const std::string old = R"({"version":1,"outputPort":3,"a4":440.0})";
+  back = sidecarFromJson(old, err);
+  REQUIRE(back);
+  CHECK(back->voltsFs == 10.0);
+  back = sidecarFromJson(R"({"version":1,"voltsFs":"8.5"})", err);
+  REQUIRE(back);
+  CHECK(back->voltsFs == 10.0);
+  back = sidecarFromJson(R"({"version":1,"voltsFs":null})", err);
+  REQUIRE(back);
+  CHECK(back->voltsFs == 10.0);
+  CHECK(CalibrationSidecar::kVersion == 1);
+}

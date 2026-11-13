@@ -8,12 +8,12 @@ file(GLOB BRIDGE_SRC CONFIGURE_DEPENDS src/*.cpp src/*.mm)
 add_library(rackbridge_bridge STATIC ${BRIDGE_SRC})
 target_include_directories(rackbridge_bridge PUBLIC include)
 target_compile_options(rackbridge_bridge PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
-target_link_libraries(rackbridge_bridge PUBLIC rackbridge_engine "-framework CoreAudio" "-framework CoreFoundation")
+target_link_libraries(rackbridge_bridge PUBLIC rackbridge_engine "-framework CoreAudio" "-framework CoreFoundation" "-framework AVFoundation")
 # The io-thread path is annotated [[clang::nonblocking]] (nonblocking.h); let the compiler verify it where supported.
 include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-Wfunction-effects RB_HAVE_WFUNCTION_EFFECTS)
 if(RB_HAVE_WFUNCTION_EFFECTS)
-  set_source_files_properties(src/io_cycle.cpp src/io_core.cpp src/block_producer.cpp src/voice_producer.cpp src/cv_producer.cpp src/block_assembler.cpp src/suspension_gate.cpp src/bridge.mm src/coreaudio_client.mm src/input_capture.mm src/timing.cpp PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
+  set_source_files_properties(src/io_cycle.cpp src/io_core.cpp src/block_producer.cpp src/voice_producer.cpp src/cv_producer.cpp src/block_assembler.cpp src/suspension_gate.cpp src/bridge.mm src/coreaudio_client.mm src/input_capture.mm src/timing.cpp src/capture_hub.mm src/live_anchor.cpp src/timing_tap.mm PROPERTIES COMPILE_OPTIONS "-Werror=function-effects")
 endif()
 enable_testing()
 # Every tests/test_*.cpp is part of bridge_tests (test_io_core.cpp, test_block_producer.cpp, test_suspension_gate.cpp, ...).
@@ -24,6 +24,7 @@ target_compile_options(bridge_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(bridge_tests PRIVATE rackbridge_bridge Threads::Threads)
 add_test(NAME bridge_tests COMMAND bridge_tests)
 add_executable(bridge_cli tools/bridge_cli.cpp)
+target_include_directories(bridge_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../engine/third_party)   # cli_studio.h: nlohmann
 target_compile_options(bridge_cli PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(bridge_cli PRIVATE rackbridge_bridge)
 # The IOProc core under the operator-new counter, as a process of its own (it replaces the global operator new).

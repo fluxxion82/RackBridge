@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "test_scale.h"
 #include "rackbridge/bridge/timing.h"
 #include <atomic>
 #include <cmath>
@@ -66,7 +67,7 @@ TEST_CASE("a reader never sees a torn snapshot under a concurrent writer") {
   // depends on the scheduler, so the count is only required to be positive (the writer has written by now, so
   // the first successful read already sees a write).
   int good = 0, torn = 0;
-  for (int n = 0; n < 200000; ++n) {
+  for (int n = 0; n < rbtest::scaled(200000, 4); ++n) {
     TimingSnapshot r;
     if (!lock.tryRead(r, 1024)) continue;
     const int64_t i = r.sampleTime;

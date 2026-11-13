@@ -11,6 +11,7 @@ final class ModulatorModelsTests: XCTestCase {
     s.instanceId = 3
     s.instance.role = role
     s.bridge.state = .running
+    s.useMigratedStudio()   // Task 17b: route sources and envelope inputs by the device's input ports
     return s
   }
 
@@ -164,9 +165,9 @@ final class ModulatorModelsTests: XCTestCase {
     XCTAssertTrue(c.setModulator(kind: .lfo, index: 1, ModulatorFields(trigger: "grid"), now: now).isEmpty,
                   "an envelope field is no LFO's")
     XCTAssertEqual(sent(c.setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0, sustain: 70,
-                                                                              input: 2), now: now)),
-                   .setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0.5, input: 2)))
-    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(input: 5), now: now).isEmpty)
+                                                                              inputPort: "es8.in2"), now: now)),
+                   .setModulator(kind: .env, index: 2, ModulatorFields(trigger: "gate", attackMs: 0.5, inputPort: "es8.in2")))
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es8.in5"), now: now).isEmpty, "not a port of the device")
     XCTAssertEqual(sent(c.setModulator(kind: .env, index: 1, ModulatorFields(division: "1/16", divisionKind: "triplet",
                                                                               resetOnTransport: true), now: now)),
                    .setModulator(kind: .env, index: 1, ModulatorFields(division: "1/16", divisionKind: "triplet",
@@ -188,11 +189,11 @@ final class ModulatorModelsTests: XCTestCase {
       s.instance.voice.routes = [RouteSettings(id: 4, source: "lfo1", dest: "pitch", index: 0, mode: "calibrated",
                                                quantize: false, on: true, amount: 0.02, offset: 0, slewMs: 0)]
     }
-    XCTAssertEqual(sent(c.addRoute(RouteFields(source: 7, dest: "aux", index: 2), now: now)),
-                   .addRoute(RouteFields(source: 7, dest: "aux", index: 2)))
-    XCTAssertTrue(c.addRoute(RouteFields(source: 7, dest: "aux", index: 3), now: now).isEmpty, "voice 3 is not active")
-    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: 5), now: now).isEmpty, "LFO 1 already")
-    XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(source: 1), now: now)), .editRoute(id: 4, RouteFields(source: 1)))
+    XCTAssertEqual(sent(c.addRoute(RouteFields(source: "env1", dest: "aux", index: 2), now: now)),
+                   .addRoute(RouteFields(source: "env1", dest: "aux", index: 2)))
+    XCTAssertTrue(c.addRoute(RouteFields(source: "env1", dest: "aux", index: 3), now: now).isEmpty, "voice 3 is not active")
+    XCTAssertTrue(c.editRoute(id: 4, RouteFields(source: "lfo1"), now: now).isEmpty, "LFO 1 already")
+    XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(source: "es8.in1"), now: now)), .editRoute(id: 4, RouteFields(source: "es8.in1")))
     // Vibrato (design §3): amounts of 0.01-0.05 go out as typed and compare at the float the plug-in keeps.
     XCTAssertEqual(sent(c.editRoute(id: 4, RouteFields(amount: 0.015), now: now)), .editRoute(id: 4, RouteFields(amount: 0.015)))
     XCTAssertTrue(c.editRoute(id: 4, RouteFields(amount: 0.02), now: now).isEmpty)
@@ -202,10 +203,53 @@ final class ModulatorModelsTests: XCTestCase {
       s.instance.cv.mod.env[1].trigger = "gate"   // hand-edited
       s.instance.cv.routes = [RouteSettings(id: 2, source: "lfo1", dest: "cvLevel", index: 1)]
     }
-    XCTAssertTrue(c.addRoute(RouteFields(source: 8, dest: "cvLevel", index: 1), now: now).isEmpty,
+    XCTAssertTrue(c.addRoute(RouteFields(source: "env2", dest: "cvLevel", index: 1), now: now).isEmpty,
                   "a Gate envelope outside a Voice (route_commands.h admit)")
-    XCTAssertTrue(c.editRoute(id: 2, RouteFields(source: 8), now: now).isEmpty)
-    XCTAssertEqual(sent(c.addRoute(RouteFields(source: 7, dest: "cvLevel", index: 1), now: now)),
-                   .addRoute(RouteFields(source: 7, dest: "cvLevel", index: 1)))
+    XCTAssertTrue(c.editRoute(id: 2, RouteFields(source: "env2"), now: now).isEmpty)
+    XCTAssertEqual(sent(c.addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1), now: now)),
+                   .addRoute(RouteFields(source: "env1", dest: "cvLevel", index: 1)))
+  }
+
+  /// T17b-5: an Input envelope's menu model: the instance device's inputs in table order, an unmapped or AC-coupled one
+  /// greyed (its reason in the title), the current input appended disabled with the studio's reason when the menu lacks
+  /// it, `inputUnresolved` set only then.
+  func testTheEnvelopesInputMenu() {
+    var s = snapshot("cv")
+    s.useMigratedStudio(channels: [13, 14, 15, 0])   // es8.in4 not mapped
+    s.instance.cv.mod.env[0].trigger = "input"
+    s.instance.cv.mod.env[0].inputPort = "es8.in2"
+    var row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.map(\.choice.id), ["es8.in1", "es8.in2", "es8.in3", "es8.in4"])
+    XCTAssertEqual(row.inputs.map(\.enabled), [true, true, true, false])
+    XCTAssertEqual(row.inputs[3].choice.title, "ES-8 in 4 — not mapped")
+    XCTAssertNil(row.inputUnresolved)
+    s.instance.cv.mod.env[0].inputPort = "es9.in3"
+    s.studio.unresolved["es9.in3"] = "not in this studio"
+    row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.count, 5)
+    XCTAssertEqual(row.inputs.last?.choice.id, "es9.in3")
+    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — not in this studio")
+    XCTAssertEqual(row.inputs.last?.enabled, false)
+    XCTAssertEqual(row.inputUnresolved, "not in this studio")
+    // A name the menu lacks that the studio does not call unresolved (an input of another device of the snapshot).
+    s.studio.unresolved = [:]
+    row = ModulatorsSection(s).envs[0]
+    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — unknown port")
+    XCTAssertNil(row.inputUnresolved)
+  }
+
+  /// T17b-5: a route whose source the studio cannot resolve is marked (red in the row) with its reason as the note.
+  func testARouteRowsUnresolvedSource() {
+    var s = snapshot("cv")
+    s.instance.cv.routes = [RouteSettings(id: 1, source: "es9.in3", dest: "cvLevel", index: 1, on: true, amount: 1)]
+    var row = RouteRow(s.instance.cv.routes[0], s)
+    XCTAssertFalse(row.unresolved)
+    s.studio.unresolved["es9.in3"] = "not in this studio"
+    row = RouteRow(s.instance.cv.routes[0], s)
+    XCTAssertTrue(row.unresolved)
+    XCTAssertEqual(row.note, "es9.in3: not in this studio")
+    XCTAssertFalse(RouteRow(RouteSettings(id: 2, source: "es8.in1", dest: "cvLevel", index: 1, on: true, amount: 1), s).unresolved)
+    // T17b-2: the row's menu names the studio's reason for a current source it lacks.
+    XCTAssertEqual(ModSection.rowSources([], current: "es9.in3", s).map(\.choice.title), ["es9.in3 — not in this studio"])
   }
 }

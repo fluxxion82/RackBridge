@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// Every logical port and who holds it, in registry order (read-only; the pickers on the role pages change claims).
+/// Every output port of the studio and who holds it (schema 7's `studio.ports`; read-only: the pickers on the role pages
+/// change claims), by device, then module (Task 17b: `PortTable.pages`), each level port with its range.
 /// A test level armed on the Calibrate page shows as role "calibrate", signal "Test" while it is held.
 struct PortsView: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    let rows = PortTable.listing(ports: s.ports, thisInstance: s.instanceId, es5Enabled: s.config.es5Enabled)
+    let pages = PortTable.pages(ports: s.studio.ports, devices: s.studio.devices, thisInstance: s.instanceId)
     Form {
       Section {
         // No spacing between cells: each cell paints its part of the row's band, rounded at the row's ends.
@@ -18,14 +19,35 @@ struct PortsView: View {
           }
           .font(.caption)
           .foregroundStyle(.secondary)
-          ForEach(rows) { r in
-            let tint = PortTable.tint(for: r)
+          ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
             GridRow {
-              Text(r.name).fontWeight(r.mine ? .semibold : .regular).cell(tint, at: .first)
-              Text(r.note ?? r.holder).foregroundStyle(r.note == nil ? .primary : .secondary).cell(tint)
-              Text(Choices.title(of: r.role, in: Choices.roles + [Choice(id: "calibrate", title: "Calibrate")]))
-                .cell(tint)
-              Text(r.signal).cell(tint, at: .last)
+              // Unsized: a heading spans the row without widening the columns (a device's name widened the page).
+              Text(page.device).font(.headline).padding(.top, 6).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading).gridCellColumns(4).gridCellUnsizedAxes(.horizontal)
+            }
+            ForEach(Array(page.modules.enumerated()), id: \.offset) { _, module in
+              GridRow {
+                Text(module.module).font(.caption).foregroundStyle(.secondary).padding(.top, 2).lineLimit(1)
+                  .frame(maxWidth: .infinity, alignment: .leading).gridCellColumns(4).gridCellUnsizedAxes(.horizontal)
+              }
+              ForEach(module.rows) { r in
+                let tint = PortTable.tint(for: r)
+                GridRow {
+                  // The jack under its module's heading ("out 1" under "ES-3"), its range under it in small type: the
+                  // full label and range on one line widened the page past 420 pt with a generic interface's labels.
+                  let parts = r.name.components(separatedBy: " · ")
+                  let jack = parts[0].hasPrefix(r.group + " ") ? String(parts[0].dropFirst(r.group.count + 1)) : parts[0]
+                  VStack(alignment: .leading, spacing: 0) {
+                    Text(jack).fontWeight(r.mine ? .semibold : .regular)
+                    if parts.count > 1 { Text(parts.dropFirst().joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary) }
+                  }
+                  .cell(tint, at: .first)
+                  Text(r.note ?? r.holder).foregroundStyle(r.note == nil ? .primary : .secondary).cell(tint)
+                  Text(Choices.title(of: r.role, in: Choices.roles + [Choice(id: "calibrate", title: "Calibrate")]))
+                    .cell(tint)
+                  Text(r.signal).cell(tint, at: .last)
+                }
+              }
             }
           }
         }
@@ -49,7 +71,7 @@ struct PortsView: View {
       } header: {
         Text("Ports")
       } footer: {
-        Text("ES-8 outputs 1–8 and ES-5 gates 1–8 across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
+        Text("Every output of the studio, by device and module, across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
           .sectionFooter()
       }
     }

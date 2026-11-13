@@ -1,6 +1,7 @@
 // BlockProducer, the plug-in's per-block producer logic: cycle offsets, the ClockConfig record and the commands of
 // a block; then end to end through a RenderRing into IoCore with the fake cycles of io_core_fixture.h.
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/block_producer.h"
 #include <array>
@@ -608,7 +609,7 @@ TEST_CASE("block producer end to end (M5): a deactivation's stops keep the gener
     // LFO 1 onto ES-8 out 1: a free saw at 30 Hz (3.2 V a 512-frame cycle) that a transport start resets.
     RouteBank b;
     b.generation = kGen;
-    b.mixerOutputs = 0b1;
+    mixWith(b, 0b1);
     Route x;
     x.id = 1;
     x.source = uint8_t(RouteSource::Lfo1);
@@ -655,4 +656,27 @@ TEST_CASE("block producer end to end (M5): a deactivation's stops keep the gener
       CHECK(step == doctest::Approx(step > 0 ? 3.2 : -6.8).epsilon(1e-4));
     }
   }
+}
+
+TEST_CASE("M7: a foreign engine's blocks carry cycle offset 0 whatever the cycle identity says") {
+  BlockProducer p;
+  BlockInput in;
+  in.instanceId = 17;
+  in.generation = 3;
+  in.cycleReadOk = true;
+  in.cycleValid = true;
+  in.cycleGeneration = 3;
+  in.cycleSample = 1000;   // the same identity for every block: on Live's device these would be 0, 256, 512
+  in.nFrames = 256;
+  in.hostNanos = 5;
+  in.foreign = true;
+  for (int k = 0; k < 3; ++k) {
+    const BlockOutput out = p.process(in);
+    CHECK(out.cycleOffset == 0);
+    REQUIRE(out.count >= 1);
+    CHECK(out.commands[out.count - 1].cycleOffset == 0);
+    CHECK(out.commands[out.count - 1].timeBase == TimeBase::Cycle);   // the caller stamps (stampAtHost)
+  }
+  CHECK_FALSE(p.hasCycle());
+  CHECK(p.nextOffset() == 0);
 }

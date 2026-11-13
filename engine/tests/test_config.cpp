@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/config.h"
 #include <cmath>
 #include <limits>
@@ -43,17 +44,17 @@ TEST_CASE("hardware map derives from the config and clamps bad channels") {
 TEST_CASE("instance state round-trips, defaults to the clock role, and reads null ports") {
   InstanceState s;
   CHECK(s.role == Role::Clock);
-  s.label = "Clock"; s.clock.clockPort = PortId{PortKind::Es5Gate, 1}; s.clock.resetPort = PortId{PortKind::Es5Gate, 3};
+  s.label = "Clock"; s.clock.clockPort = PortRef("es5.gate1"); s.clock.resetPort = PortRef("es5.gate3");
   std::string err;
   auto back = instanceStateFromJson(toJson(s), err);
   REQUIRE(back.has_value());
   CHECK(back->label == "Clock");
-  CHECK(back->clock.clockPort == PortId{PortKind::Es5Gate, 1});
-  CHECK_FALSE(back->clock.runPort.has_value());
-  CHECK(back->clock.resetPort == PortId{PortKind::Es5Gate, 3});
+  CHECK(back->clock.clockPort == PortRef("es5.gate1"));
+  CHECK(back->clock.runPort.empty());
+  CHECK(back->clock.resetPort == PortRef("es5.gate3"));
   auto unknown = instanceStateFromJson(R"({"version":1,"role":"clock","label":"x","clock":{"clockPort":"es9.out1"}})", err);
   REQUIRE(unknown.has_value());
-  CHECK_FALSE(unknown->clock.clockPort.has_value());
+  CHECK(unknown->clock.clockPort == "es9.out1");   // M7: a name this studio does not have is kept (design §5.4)
 }
 
 // ---- Per-field parsing, ranges, trim, and never-throwing serialisation ----
@@ -178,9 +179,9 @@ TEST_CASE("instance state: per-field defaults and edge cases") {
   std::string err;
   auto e = instanceStateFromJson("{}", err);
   REQUIRE(e.has_value());
-  CHECK(e->version == 2); CHECK(e->role == Role::Clock); CHECK(e->label.empty());
-  CHECK_FALSE(e->clock.clockPort.has_value()); CHECK_FALSE(e->clock.runPort.has_value());
-  CHECK_FALSE(e->clock.resetPort.has_value());
+  CHECK(e->version == 3); CHECK(e->role == Role::Clock); CHECK(e->label.empty());   // M7: read as version 3
+  CHECK(e->clock.clockPort.empty()); CHECK(e->clock.runPort.empty());
+  CHECK(e->clock.resetPort.empty());
   for (const char* t : {"{not json", "", "[]", "\"x\"", "null"}) {
     err.clear();
     CHECK_FALSE(instanceStateFromJson(t, err).has_value());
@@ -189,14 +190,14 @@ TEST_CASE("instance state: per-field defaults and edge cases") {
   auto l = instanceStateFromJson(R"({"label":null,"clock":{"clockPort":"es5.gate1"}})", err);
   REQUIRE(l.has_value());
   CHECK(l->label.empty());
-  CHECK(l->clock.clockPort == PortId{PortKind::Es5Gate, 1});
+  CHECK(l->clock.clockPort == PortRef("es5.gate1"));
   auto r = instanceStateFromJson(R"({"role":"theremin","version":2})", err);
   REQUIRE(r.has_value());
-  CHECK(r->role == Role::Clock); CHECK(r->version == 2);
+  CHECK(r->role == Role::Clock); CHECK(r->version == 3);
   auto n = instanceStateFromJson(R"({"clock":{"clockPort":null}})", err);
   auto m = instanceStateFromJson(R"({"clock":{}})", err);
   REQUIRE(n.has_value()); REQUIRE(m.has_value());
-  CHECK_FALSE(n->clock.clockPort.has_value()); CHECK_FALSE(m->clock.clockPort.has_value());
+  CHECK(n->clock.clockPort.empty()); CHECK(m->clock.clockPort.empty());
   InstanceState s; s.version = 5; s.role = Role::Clock;
   auto back = instanceStateFromJson(toJson(s), err);
   REQUIRE(back.has_value());
@@ -233,7 +234,7 @@ TEST_CASE("studio config v2 carries a scale and offset per ES-8 output, bounded"
 
 TEST_CASE("instance state v2 keeps every role's settings and names the role") {
   InstanceState s;
-  CHECK(s.version == 2);
+  CHECK(s.version == 3);   // M7
   CHECK(s.role == Role::Clock);
   CHECK(s.voice.voices == 1);
   CHECK(s.voice.mode == VoiceMode::Mono);
@@ -241,14 +242,14 @@ TEST_CASE("instance state v2 keeps every role's settings and names the role") {
   CHECK(s.cv.slots[0].slewMs == 5.0);
   s.role = Role::Voice;
   s.voice.voices = 3; s.voice.mode = VoiceMode::Poly; s.voice.legato = true;
-  s.voice.slots[1].pitchPort = PortId{PortKind::Es8Out, 2};
-  s.voice.slots[1].gatePort = PortId{PortKind::Es5Gate, 2};
+  s.voice.slots[1].pitchPort = PortRef("es8.out2");
+  s.voice.slots[1].gatePort = PortRef("es5.gate2");
   s.voice.slots[1].table = "out2 Cwejman VCO-6 green";
-  s.voice.velocityPort = PortId{PortKind::Es8Out, 5};
+  s.voice.velocityPort = PortRef("es8.out5");
   s.voice.velocityRange = VelocityRange::V8;
-  s.voice.modPort = PortId{PortKind::Es8Out, 6};
+  s.voice.modPort = PortRef("es8.out6");
   s.voice.modSource = ModSource::Aftertouch;
-  s.cv.slots[7].port = PortId{PortKind::Es8Out, 8};
+  s.cv.slots[7].port = PortRef("es8.out8");
   s.cv.slots[7].range = CvRangeMode::Pm10;
   s.cv.slots[7].slewMs = 250.0;
   std::string err;
@@ -258,13 +259,13 @@ TEST_CASE("instance state v2 keeps every role's settings and names the role") {
   CHECK(back->voice.voices == 3);
   CHECK(back->voice.mode == VoiceMode::Poly);
   CHECK(back->voice.legato);
-  CHECK(back->voice.slots[1].pitchPort == PortId{PortKind::Es8Out, 2});
-  CHECK(back->voice.slots[1].gatePort == PortId{PortKind::Es5Gate, 2});
+  CHECK(back->voice.slots[1].pitchPort == PortRef("es8.out2"));
+  CHECK(back->voice.slots[1].gatePort == PortRef("es5.gate2"));
   CHECK(back->voice.slots[1].table == "out2 Cwejman VCO-6 green");
-  CHECK(!back->voice.slots[0].pitchPort);
+  CHECK(back->voice.slots[0].pitchPort.empty());
   CHECK(back->voice.velocityRange == VelocityRange::V8);
   CHECK(back->voice.modSource == ModSource::Aftertouch);
-  CHECK(back->cv.slots[7].port == PortId{PortKind::Es8Out, 8});
+  CHECK(back->cv.slots[7].port == PortRef("es8.out8"));
   CHECK(back->cv.slots[7].range == CvRangeMode::Pm10);
   CHECK(back->cv.slots[7].slewMs == 250.0);
   CHECK(roleName(Role::Cv) == std::string("cv"));
@@ -278,12 +279,12 @@ TEST_CASE("instance state v2 tolerates a v1 payload and bad values") {
   const auto v1 = instanceStateFromJson(R"({"version":1,"role":"clock","label":"Clock A","clock":{"clockPort":"es5.gate1","runPort":null,"resetPort":null}})", err, &fileVersion);
   REQUIRE(v1);
   CHECK(fileVersion == 1);
-  CHECK(v1->version == 2);   // a version below 2 is normalised on read: the next save writes v2; the caller sees the file's version
+  CHECK(v1->version == 3);   // a version below 3 is normalised on read (M7): the next save writes v3; the caller sees the file's version
   const auto v9 = instanceStateFromJson(R"({"version":9,"role":"cv"})", err, &fileVersion);
   REQUIRE(v9);
   CHECK(fileVersion == 9);
   CHECK(v9->version == 9);   // 2 and above are kept as read
-  CHECK(v1->clock.clockPort == PortId{PortKind::Es5Gate, 1});
+  CHECK(v1->clock.clockPort == PortRef("es5.gate1"));
   CHECK(v1->voice.voices == 1);
   CHECK(v1->cv.slots[3].slewMs == 5.0);
   const auto bad = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"voices":9,"mode":"duo","slots":[{"table":7}]},"cv":{"slots":[{"range":"pm99","slewMs":-3}]}})", err);
@@ -357,8 +358,8 @@ TEST_CASE("instance state: routes round-trip per role with stable names") {
   q.quantize = true;
   s.voice.routes = {p, q, route(9, RouteDest::VoiceFine, 2, 4)};
   s.cv.routes = {route(1, RouteDest::CvLevel, 8, 3)};
-  s.mixer.outputs[1] = true;
-  s.mixer.outputs[5] = true;
+  s.mixer.outputPorts[1] = "es8.out2";
+  s.mixer.outputPorts[5] = "es8.out6";
   s.mixer.routes = {route(2, RouteDest::Mixer, 2), route(4, RouteDest::Mixer, 6, 4)};
   const std::string text = toJson(s);
   CHECK(text.find(R"("source":"es8.in2")") != std::string::npos);
@@ -371,7 +372,8 @@ TEST_CASE("instance state: routes round-trip per role with stable names") {
   REQUIRE(back->voice.routes.size() == 3);
   const Route& b = back->voice.routes[0];
   CHECK(b.id == 3);
-  CHECK(b.source == 2);
+  CHECK(b.source == 1);                       // M7: "an input", identified by its name
+  CHECK(routeInputName(b) == "es8.in2");
   CHECK(b.dest == RouteDest::VoicePitch);
   CHECK(b.index == 0);
   CHECK(b.mode == PitchMode::Raw);
@@ -384,9 +386,9 @@ TEST_CASE("instance state: routes round-trip per role with stable names") {
   CHECK(back->voice.routes[2].dest == RouteDest::VoiceFine);
   REQUIRE(back->cv.routes.size() == 1);
   CHECK(back->cv.routes[0].index == 8);
-  CHECK(back->mixer.outputs == std::array<bool, 8>{false, true, false, false, false, true, false, false});
+  CHECK(back->mixer.outputPorts == std::array<PortRef, 8>{"", "es8.out2", "", "", "", "es8.out6", "", ""});
   REQUIRE(back->mixer.routes.size() == 2);
-  CHECK(back->mixer.routes[1].source == 4);
+  CHECK(routeInputName(back->mixer.routes[1]) == "es8.in4");
   CHECK(roleName(Role::Mixer) == std::string("mixer"));
   CHECK(roleFromName("mixer") == Role::Mixer);
 }
@@ -398,7 +400,7 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
   CHECK(m3->voice.routes.empty());
   CHECK(m3->cv.routes.empty());
   CHECK(m3->mixer.routes.empty());
-  CHECK(m3->mixer.outputs == std::array<bool, 8>{});
+  CHECK(m3->mixer.outputPorts == std::array<PortRef, 8>{});
   // Skipped one by one: no id, id 0, an unknown source or destination, a missing index, a destination of another role,
   // a repeated id; a bad optional field falls back to its default.
   const auto s = instanceStateFromJson(R"({"role":"voice","voice":{"routes":[
@@ -414,14 +416,16 @@ TEST_CASE("instance state: a state without routes, and bad routes, load as an M3
       "mixer":{"outputs":[0,1,9,"2",1.5,8,8],"routes":"none"}})",
                                        err);
   REQUIRE(s);
-  REQUIRE(s->voice.routes.size() == 1);
-  const Route& r = s->voice.routes[0];
+  REQUIRE(s->voice.routes.size() == 2);
+  CHECK(s->voice.routes[0].id == 2);   // M7: an input this studio may not have is kept, unresolved (design §5.4)
+  CHECK(routeInputName(s->voice.routes[0]) == "es8.in5");
+  const Route& r = s->voice.routes[1];
   CHECK(r.id == 6);
   CHECK(r.amount == doctest::Approx(1.0));
   CHECK(r.mode == PitchMode::Calibrated);
   CHECK(r.on);
   CHECK(r.slewMs == doctest::Approx(0.0));   // clamped by normaliseRoute
-  CHECK(s->mixer.outputs == std::array<bool, 8>{true, false, false, false, false, false, false, true});
+  CHECK(s->mixer.outputPorts == std::array<PortRef, 8>{"es8.out1", "", "", "", "", "", "", "es8.out8"});
   CHECK(s->mixer.routes.empty());
   // A finite number beyond float range lands on its field's bound, never on the default (Codex fix E3).
   const auto big = instanceStateFromJson(R"({"role":"voice","voice":{"routes":[
@@ -514,7 +518,8 @@ TEST_CASE("normaliseRoutes: the role's destinations, unique ids and the counts")
 }
 
 TEST_CASE("instance state (M5): generator sources and the Voice aux destination round-trip by name") {
-  for (int src = 1; src <= kRouteSources; ++src) CHECK(routeSourceFromName(routeSourceName(src)) == src);
+  for (int src = 1; src <= int(RouteSource::Env2); ++src) CHECK(routeSourceFromName(routeSourceName(src)) == src);
+  CHECK(routeSourceFromName("") == 0);   // M7: inputs 5..24 have no wire name; their routes name their ports
   CHECK(routeSourceName(1) == "es8.in1");
   CHECK(routeSourceName(5) == "lfo1");
   CHECK(routeSourceName(8) == "env2");
@@ -542,7 +547,7 @@ TEST_CASE("instance state (M5): generator sources and the Voice aux destination 
   CHECK(back->voice.routes[0].dest == RouteDest::VoiceAux);
   CHECK(back->voice.routes[0].source == uint8_t(RouteSource::Env1));
   CHECK(back->voice.routes[1].source == uint8_t(RouteSource::Lfo2));
-  CHECK(back->voice.routes[2].source == 3);
+  CHECK(routeInputName(back->voice.routes[2]) == "es8.in3");
   REQUIRE(back->cv.routes.size() == 1);   // an Aux route in a CV list is not the role's: never written
   CHECK(back->cv.routes[0].source == uint8_t(RouteSource::Lfo1));
 }
@@ -579,7 +584,7 @@ TEST_CASE("instance state (M5): every role's generators round-trip with stable n
   CHECK(text.find(R"("division":"1/16")") != std::string::npos);
   CHECK(text.find(R"("divisionKind":"triplet")") != std::string::npos);
   CHECK(text.find(R"("trigger":"grid")") != std::string::npos);
-  CHECK(text.find(R"("version":2)") != std::string::npos);   // additive keys: the version stays 2
+  CHECK(text.find(R"("version":3)") != std::string::npos);   // M7: version 3 (the names), M5's keys additive
   std::string err;
   const auto back = instanceStateFromJson(text, err);
   REQUIRE(back);
@@ -704,7 +709,7 @@ TEST_CASE("instance state (M5): an M4 state loads default generators; junk falls
   REQUIRE(back);
   CHECK(back->cv.mod.lfo[0].rateHz == 1.f);
   CHECK(back->cv.mod.lfo[1].rateHz == 100.f);
-  CHECK(back->cv.mod.env[0].input == 1);
+  CHECK(back->cv.mod.env[0].input == 0);   // M7 review fix: no input (unresolved, reads low) stays so, never es8.in1
   CHECK(back->cv.mod.env[1].sustainPct == 100.f);
 }
 
@@ -728,9 +733,9 @@ TEST_CASE("instance state (M5): generator names, the inputs a role's routes read
                                route(3, RouteDest::Mixer, 1, uint8_t(RouteSource::Env2)), route(4, RouteDest::Mixer, 1, 4),
                                route(5, RouteDest::Mixer, 1, uint8_t(RouteSource::Lfo1))};
   routes[3].on = false;
-  CHECK(inputsReadBy(routes, mod) == 0b0110);   // in 2 by a route, in 3 by Env 1's trigger; in 4's route is off
+  CHECK(inputsReadBy(routes, mod, v01Ports()) == 0b0110);   // in 2 by a route, in 3 by Env 1's trigger; in 4's route is off
   routes[1].on = false;
-  CHECK(inputsReadBy(routes, mod) == 0b0010);
+  CHECK(inputsReadBy(routes, mod, v01Ports()) == 0b0010);
   ModSettings other = mod;
   CHECK(sameModSettings(mod, other));
   // Every field of every generator counts: one changed at a time reads as different.
@@ -785,25 +790,25 @@ TEST_CASE("instance state (M5): a voice's Aux port round-trips per slot; an M4 s
   InstanceState s;
   s.role = Role::Voice;
   s.voice.voices = 2;
-  s.voice.slots[0].auxPort = PortId{PortKind::Es8Out, 3};
-  s.voice.slots[1].auxPort = PortId{PortKind::Es5Gate, 2};   // wants.h refuses it (a continuous signal); the state keeps it
+  s.voice.slots[0].auxPort = PortRef("es8.out3");
+  s.voice.slots[1].auxPort = PortRef("es5.gate2");   // wants.h refuses it (a continuous signal); the state keeps it
   const std::string text = toJson(s);
   CHECK(text.find(R"("auxPort":"es8.out3")") != std::string::npos);
   CHECK(text.find(R"("auxPort":null)") != std::string::npos);   // slots 3 and 4
   std::string err;
   const auto back = instanceStateFromJson(text, err);
   REQUIRE(back);
-  CHECK(back->voice.slots[0].auxPort == PortId{PortKind::Es8Out, 3});
-  CHECK(back->voice.slots[1].auxPort == PortId{PortKind::Es5Gate, 2});
-  CHECK_FALSE(back->voice.slots[2].auxPort.has_value());
+  CHECK(back->voice.slots[0].auxPort == PortRef("es8.out3"));
+  CHECK(back->voice.slots[1].auxPort == PortRef("es5.gate2"));
+  CHECK(back->voice.slots[2].auxPort.empty());
   const auto m4 = instanceStateFromJson(
       R"({"version":2,"role":"voice","voice":{"slots":[{"pitchPort":"es8.out1","gatePort":"es5.gate1","table":""}]}})", err);
   REQUIRE(m4);
-  CHECK(m4->voice.slots[0].pitchPort == PortId{PortKind::Es8Out, 1});
-  CHECK_FALSE(m4->voice.slots[0].auxPort.has_value());
+  CHECK(m4->voice.slots[0].pitchPort == PortRef("es8.out1"));
+  CHECK(m4->voice.slots[0].auxPort.empty());
   const auto junk = instanceStateFromJson(R"({"version":2,"role":"voice","voice":{"slots":[{"auxPort":"es8.out9"}]}})", err);
   REQUIRE(junk);
-  CHECK_FALSE(junk->voice.slots[0].auxPort.has_value());   // an unknown port name reads none, as pitchPort's
+  CHECK(junk->voice.slots[0].auxPort == "es8.out9");   // M7: an unknown port name is kept (unresolved), as pitchPort's
 }
 
 TEST_CASE("studio config: the inputs switch defaults on and round-trips") {

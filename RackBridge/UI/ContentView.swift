@@ -10,18 +10,18 @@ struct RackBridgeRootView: View {
   }
 }
 
-/// The pages under the header: the active role's page (titled with the role), the port table, the device, the
-/// calibration.
+/// The pages under the header: the active role's page (titled with the role), the port table, the device, the studio's
+/// hardware (M7 Task 18), the calibration.
 enum EditorPage: String, CaseIterable, Identifiable {
-  case role, ports = "Ports", device = "Device", calibrate = "Calibrate"
+  case role, ports = "Ports", device = "Device", hardware = "Hardware", calibrate = "Calibrate"
   var id: String { rawValue }
   func title(role: String) -> String { self == .role ? Choices.title(of: role, in: Choices.roles) : rawValue }
 }
 
-/// Header (label, role, status, notices) over one of four pages: the active role's (Clock: ports, rate, pulse
+/// Header (label, role, status, notices) over one of five pages: the active role's (Clock: ports, rate, pulse
 /// width; Voice: voices, ports, tables, pitch parameters, routes; CV: the eight slots, routes; Mixer: its outputs and
-/// their routes), Ports (who holds what), Device (audio device, ES-5, trim, restart, the ES-8 inputs, statistics) and
-/// Calibrate (tables, output trim, test level, input trim). Sized for
+/// their routes), Ports (who holds what), Device (trim, restart, the inputs, statistics), Hardware (M7 Task 18: the
+/// studio's devices, modules and Live's device) and Calibrate (tables, output trim, test level, input trim). Sized for
 /// PLUG_WIDTH x PLUG_HEIGHT (600 x 560, config.h; M6); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
 /// (420 x 320) still works.
 struct ContentView: View {
@@ -53,6 +53,7 @@ struct ContentView: View {
           }
         case .ports: PortsView()
         case .device: SettingsView()
+        case .hardware: HardwareView()
         case .calibrate: CalibrateView()
         }
       }

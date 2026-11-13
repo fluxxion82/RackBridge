@@ -19,6 +19,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     s.instance.voice.slots[0].pitchPort = "es8.out1"
     s.bridge.state = .running
     s.bridge.device = "Clarett 8Pre"
+    s.useMigratedStudio()   // schema 7: the ports' labels
     s.calibration = CalibrationStatus(voice: 1, phase: phase, asking: asking, inputs: [es8, clarett], listen: listen,
                                       sweep: sweep, result: result, error: error)
     return s
@@ -34,10 +35,16 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(m.stage, .idle)
     XCTAssertEqual(m.title, "Calibrate voice 1 (ES-8 out 1)")
     XCTAssertEqual(m.patchHint, "ES-8 out 1 → oscillator 1 V/oct; oscillator out → ES-8 in 1, or any input")
-    XCTAssertEqual(m.choices.map(\.title), ["ES-8 › In 1", "ES-8 › In 2", "ES-8 › In 3", "ES-8 › In 4"]
-                                            + Self.clarettChannels.map { "Clarett 8Pre › \($0)" })
-    XCTAssertEqual(m.choices[16].title, "Clarett 8Pre › ADAT 1")
-    XCTAssertEqual(m.choices[16].input, ListenInput(uid: "clarett", channel: 13), "ES-8 in 1 over ADAT")
+    // v9.12: the channels the studio's inputs map first ("Studio inputs": the migrated studio's ES-8 over ADAT, ins 13-16,
+    // its device recorded without a UID and found by the name rule), then every other channel as before.
+    XCTAssertEqual(m.studioChoices.map(\.title), (1...4).map { "ES-8 in \($0) · Clarett 8Pre › ADAT \($0)" })
+    XCTAssertEqual(m.otherChoices.map(\.title), ["ES-8 › In 1", "ES-8 › In 2", "ES-8 › In 3", "ES-8 › In 4"]
+                                                 + Self.clarettChannels.filter { !["ADAT 1", "ADAT 2", "ADAT 3", "ADAT 4"].contains($0) }
+                                                   .map { "Clarett 8Pre › \($0)" })
+    XCTAssertEqual(m.choices.map(\.id), (m.studioChoices + m.otherChoices).map(\.id))
+    XCTAssertEqual(m.choices[0].title, "ES-8 in 1 · Clarett 8Pre › ADAT 1")
+    XCTAssertEqual(m.choices[0].input, ListenInput(uid: "clarett", channel: 13), "ES-8 in 1 over ADAT")
+    XCTAssertEqual(m.choices[0].input.port, "es8.in1")
     XCTAssertEqual(m.defaultInput, ListenInput(uid: "clarett", channel: 1),
                    "the output device's first input (Input 1: the checklist picks ADAT 1)")
     XCTAssertEqual(CalibrationPanelModel(snapshot: snapshot(), lastUsed: ListenInput(uid: "es8", channel: 2),
@@ -145,6 +152,8 @@ final class CalibrationPanelModelTests: XCTestCase {
                    "Oscillator drifting, let it warm up.")
     XCTAssertEqual(CalibrationText.error("renderedOffline", detail: nil, voice: 1, port: "p", input: "x"),
                    "Live rendered offline (an export or a freeze); nothing was written.")
+    XCTAssertEqual(CalibrationText.error("timelineLost", detail: nil, voice: 1, port: "p", input: "x"),
+                   "Live's timing was lost (its device stopped or dropped out); nothing was written.")
     XCTAssertEqual(CalibrationText.error("driftReference", detail: nil, voice: 1, port: "p", input: "x"),
                    "The reference step could not be measured twice in a row, so the drift is unknown; nothing was written.")
     XCTAssertEqual(CalibrationText.error("stateLoaded", detail: nil, voice: 1, port: "p", input: "x"),
@@ -234,7 +243,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     let sweep = SweepStatus(step: 37, of: 131, volts: 0.25, hz: 329.6, points: [], drift: 0)
     let sweeping = model(snapshot(phase: .fine, listen: listening("steady"), sweep: sweep))
     XCTAssertFalse(sweeping.showsListen)
-    XCTAssertEqual(sweeping.listenSummary, "Listening on Clarett 8Pre › ADAT 1")
+    XCTAssertEqual(sweeping.listenSummary, "Listening on ES-8 in 1 · Clarett 8Pre › ADAT 1", "v9.12: by its studio port")
     let result = model(snapshot(phase: .result, result: CalibrationResultStatus()))
     XCTAssertFalse(result.showsListen)
     XCTAssertNil(result.listenSummary, "nothing listened")
@@ -397,6 +406,35 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(CurveScale.sweepVolts(lo: "8", hi: "7.5", points: one))
   }
 
+  /// Gate F #11: a voice whose pitch is on an ESX-8CV output (12-bit, Cv12) cannot be calibrated: the button is off with
+  /// the engine's own reason (openRefusal), before the user clicks; the Calibrate page's entry says the same.
+  func testCalibrateIsOffWithTheReasonForATwelveBitPitchPort() {
+    var s = snapshot()
+    s.calibration = CalibrationStatus()
+    var cv = StudioPort()
+    cv.name = "esx8cv.out3"
+    cv.label = "ESX-8CV out 3"
+    cv.kind = "cv12"
+    cv.module = "esx8cv"
+    s.studio.ports.append(cv)
+    s.instance.voice.slots[0].pitchPort = "esx8cv.out3"
+    let off = VoiceCalibration.Button(enabled: false, caption: "esx8cv.out3 is a 12-bit output: it cannot be calibrated")
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1), off)
+    XCTAssertEqual(VoiceCalibration.entries(s).first?.button, off)
+    // openRefusal's order: an unclaimed pitch port says so first; another voice's sweep comes after the Cv12 refusal.
+    s.portErrors["pitch1"] = "taken by CV (cv1)"
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1).caption, "set a pitch port first")
+    s.portErrors = [:]
+    s.instance.voice.slots[1].pitchPort = "es8.out3"
+    s.calibration.voice = 2
+    s.calibration.phase = .fine
+    XCTAssertEqual(VoiceCalibration.button(s, voice: 1), off)
+    // A level port calibrates as before.
+    s.calibration = CalibrationStatus()
+    s.instance.voice.slots[0].pitchPort = "es8.out1"
+    XCTAssertTrue(VoiceCalibration.button(s, voice: 1).enabled)
+  }
+
   func testTheVoiceRowButtonAndNote() {
     var s = snapshot()
     s.calibration = CalibrationStatus()
@@ -428,7 +466,8 @@ final class CalibrationPanelModelTests: XCTestCase {
 
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out1")))
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: nil)))
-    XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3")),
+    XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3"),
+                                                    ports: s.studio.ports),
                    "This table was measured on ES-8 out 3; on ES-8 out 1 it is off by the difference between the two outputs (up to half a semitone).")
   }
 
@@ -455,7 +494,7 @@ final class CalibrationPanelModelTests: XCTestCase {
 
   func testTheLibraryDetail() throws {
     let s = try Fixture.snapshot(Fixture.calibration)
-    let m = LibraryTableModel(try XCTUnwrap(s.calibration.library))
+    let m = LibraryTableModel(try XCTUnwrap(s.calibration.library), ports: s.studio.ports)
     XCTAssertFalse(m.imported)
     XCTAssertEqual(m.lines, ["tracks from \u{2212}3 V to +6 V, worst residual 1.8 cents, drift 2 cents",
                              "measured on ES-8 out 1, 2026-10-29 14:05:09, A4 442 Hz, 1 note absent",
@@ -476,5 +515,103 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(ListenInputMemory(defaults: defaults).load(), ListenInput(uid: "es8", channel: 2))
     defaults.set("garbage", forKey: ListenInputMemory.key)
     XCTAssertNil(memory.load())
+  }
+
+  // MARK: - v9.12 (the owner's scenario of 2026-11-10): the "Listen on" picker marks the studio's module inputs
+
+  /// Topology A: the ES-8 on USB (its own device, recorded by UID), ES-8 ins 1-4 on its channels 1-4.
+  private func topologyA(_ s: Snapshot) -> Snapshot {
+    var t = s
+    t.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "es8", name: "ES-8", status: "running")]
+    for i in t.studio.ports.indices where t.studio.ports[i].kind == StudioPort.input {
+      t.studio.ports[i].channel = Int(t.studio.ports[i].name.dropFirst("es8.in".count)) ?? 0
+    }
+    return t
+  }
+
+  func testTheStudioInputsComeFirstByTheirPort() {
+    let a = CalibrationPanelModel(snapshot: topologyA(snapshot()), lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(a.studioChoices.map(\.title), (1...4).map { "ES-8 in \($0) · ES-8 › In \($0)" }, "on the ES-8's own channels")
+    XCTAssertEqual(a.studioChoices.first?.input, ListenInput(uid: "es8", channel: 1))
+    XCTAssertEqual(a.otherChoices.count, 20, "the Clarett's channels, all of them")
+    XCTAssertEqual(a.otherChoices.first?.title, "Clarett 8Pre › Input 1")
+    // The pure function by itself: a port without a channel, or on a device the list lacks, maps nothing.
+    let choices = [InputChoice(input: ListenInput(uid: "es8", channel: 1), title: "ES-8 › In 1", device: "ES-8")]
+    let none = CalibrationPanelModel.listenSections(choices: choices,
+                                                    ports: [StudioPort(name: "es8.in1", label: "ES-8 in 1", kind: "input", device: "dev9", channel: 1)],
+                                                    devices: [StudioDeviceStatus(id: "dev1", uid: "es8", name: "ES-8")])
+    XCTAssertTrue(none.studio.isEmpty)
+    XCTAssertEqual(none.other, choices)
+  }
+
+  /// A choice made by its studio port follows the port: the ES-8 moved from the Clarett's ADAT to USB (and back), the
+  /// next panel starts on the channel the port maps now. A value stored without a port keeps its device and channel.
+  func testAStoredPortFollowsTheModuleAcrossALinkChange() throws {
+    let adat = snapshot()
+    let usb = topologyA(snapshot())
+    let picked = CalibrationPanelModel(snapshot: adat, lastUsed: nil, silentFor: 0).studioChoices[0].input
+    XCTAssertEqual(picked, ListenInput(uid: "clarett", channel: 13))
+    XCTAssertEqual(picked.port, "es8.in1")
+    // Stored as the panel stores it (UserDefaults, JSON), read back by the next panel.
+    let defaults = UserDefaults(suiteName: "RackBridgeUICoreTests.listen.\(UUID().uuidString)")!
+    let memory = ListenInputMemory(defaults: defaults)
+    memory.save(picked)
+    let onUsb = CalibrationPanelModel(snapshot: usb, lastUsed: memory.load(), silentFor: 0).defaultInput
+    XCTAssertEqual(onUsb, ListenInput(uid: "es8", channel: 1), "ES-8 in 1 where it is now")
+    XCTAssertEqual(onUsb?.port, "es8.in1")
+    memory.save(try XCTUnwrap(onUsb))
+    XCTAssertEqual(CalibrationPanelModel(snapshot: adat, lastUsed: memory.load(), silentFor: 0).defaultInput,
+                   ListenInput(uid: "clarett", channel: 13), "and back")
+    // An older stored value (no `port` key) keeps its device and channel.
+    defaults.set(Data(#"{"uid":"clarett","channel":13}"#.utf8), forKey: ListenInputMemory.key)
+    let older = try XCTUnwrap(memory.load())
+    XCTAssertNil(older.port)
+    XCTAssertEqual(CalibrationPanelModel(snapshot: usb, lastUsed: older, silentFor: 0).defaultInput, ListenInput(uid: "clarett", channel: 13))
+    // `==`, `hash` and the picker's tag stay by UID and channel.
+    XCTAssertEqual(ListenInput(uid: "es8", channel: 1, port: "es8.in1"), ListenInput(uid: "es8", channel: 1))
+    XCTAssertEqual(Set([ListenInput(uid: "es8", channel: 1, port: "es8.in1"), ListenInput(uid: "es8", channel: 1)]).count, 1)
+    XCTAssertEqual(ListenInput(uid: "es8", channel: 1, port: "es8.in1").id, "es8#1")
+  }
+
+  /// Codex item 76: the "Listen on" picker is not a port picker: an AC-coupled input (it hears a VCO's audio, which AC
+  /// coupling passes) stays listed and selectable; `listenRefusal` never reads the studio.
+  func testAnAcCoupledInputStaysAListenChoice() {
+    var s = snapshot()
+    let motu = InputDevice(device: "UltraLite-mk5", uid: "MOTU-UID", channels: ["In 1", "In 2"])
+    s.calibration.inputs.append(motu)
+    s.studio.devices.append(StudioDeviceStatus(id: "dev2", uid: "MOTU-UID", name: "UltraLite-mk5", status: "running"))
+    s.studio.ports.append(StudioPort(name: "generic.in1", label: "MOTU in 1", kind: "input", module: "generic", device: "dev2",
+                                     channel: 1, voltsFs: 10, available: false, reserved: PortTable.acCoupled))
+    let m = CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0)
+    let choice = m.choices.first { $0.input == ListenInput(uid: "MOTU-UID", channel: 1) }
+    XCTAssertEqual(choice?.title, "UltraLite-mk5 › In 1", "another device's input: an ordinary choice")
+    XCTAssertTrue(m.listenEnabled(for: choice?.input))
+    // On the instance's device it is a studio input, marked AC-coupled, still selectable.
+    s.instanceDevice = "dev2"
+    let onDevice = CalibrationPanelModel(snapshot: s, lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(onDevice.studioChoices.map(\.title), ["MOTU in 1 (AC-coupled) · UltraLite-mk5 › In 1"])
+    XCTAssertTrue(onDevice.listenEnabled(for: onDevice.studioChoices.first?.input))
+  }
+
+  /// Task 17b (Task 17a's sidecar): the table measured on the voice's pitch port at other volts than the port's now.
+  func testTheTablesVoltsAgainstThePorts() {
+    var s = snapshot()
+    s.studio.ports.append(StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev1",
+                                     channel: 21, voltsFs: 8))
+    s.instance.voice.slots[0] = VoiceSlot(pitchPort: "generic.out1", table: "VCO", tableOutput: "generic.out1", tableVoltsFs: 8.5)
+    XCTAssertEqual(VoiceCalibration.tableVoltsNote(s.instance.voice.slots[0], ports: s.studio.ports),
+                   "calibrated at ±8.5 V; the port is now ±8 V: recalibrate")
+    XCTAssertEqual(VoiceCalibration.entries(s).first?.note, "calibrated at ±8.5 V; the port is now ±8 V: recalibrate")
+    var same = s.instance.voice.slots[0]
+    same.tableVoltsFs = 8
+    XCTAssertNil(VoiceCalibration.tableVoltsNote(same, ports: s.studio.ports), "the same volts")
+    var moved = s.instance.voice.slots[0]
+    moved.tableOutput = "es8.out3"
+    XCTAssertNil(VoiceCalibration.tableVoltsNote(moved, ports: s.studio.ports), "a table moved to another port: the user's choice")
+    var linear = s.instance.voice.slots[0]
+    linear.table = ""
+    XCTAssertNil(VoiceCalibration.tableVoltsNote(linear, ports: s.studio.ports), "Linear")
+    XCTAssertNil(VoiceCalibration.tableVoltsNote(VoiceSlot(pitchPort: "es8.out1", table: "A", tableOutput: "es8.out1"),
+                                                 ports: s.studio.ports), "an ES-8 table at 10 V on an ES-8 port")
   }
 }

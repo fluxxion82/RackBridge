@@ -1,8 +1,21 @@
 #pragma once
+#include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <string>
 #include "rackbridge/config.h"
 
 namespace rackbridge::bridge {
+
+// Task 22/23 fixes: the reading half of ConfigStore::load(), which can never write (bridge_cli's --print-studio and its
+// run overrides use only these, so a file that changes between a check and a load cannot make them write).
+// readConfigText: `file`'s bytes into `out`; false when it cannot be opened or read (nothing is created). configFromFileText:
+// a config.json's bytes as load() takes them, with no file system access at all: studioConfigFromJson's config; a text that
+// does not parse but names "modules" (a hand-edited v3 studio) refused and kept as read (version 3, origin Explicit,
+// studioRefused "config.json does not parse: <error>", studioAsRead the text); nullopt with `error` for anything else (load()
+// renames such a file to config.json.broken and writes the defaults). Any thread; allocates.
+bool readConfigText(const std::filesystem::path& file, std::string& out);
+std::optional<StudioConfig> configFromFileText(const std::string& text, std::string& error);
 
 // Main thread (allocates, touches the file system). Never throws.
 class ConfigStore {
@@ -13,7 +26,8 @@ public:
   // ~/Library/Application Support/RackBridge, whatever the environment says ($HOME, else the passwd entry).
   static std::filesystem::path userDir();
   // Creates the directory and writes defaults when config.json is missing; a file that is not a JSON object
-  // is renamed to config.json.broken (replacing an older one) and defaults are written in its place. An
+  // is renamed to config.json.broken (replacing an older one) and defaults are written in its place; one that names
+  // "modules" (a hand-edited v3 studio) is refused instead and left as it is (studioRefused, studioAsRead its text). An
   // unreadable file or an unwritable directory yields the defaults without touching anything. A file whose
   // "version" is below 2 (M1's) loads as the normalised version 2 (identity trims, version 2) and the file is left
   // untouched: a save-back would be a read-modify-write that can overwrite another process's newer save (save()
@@ -21,9 +35,31 @@ public:
   StudioConfig load();
   // Atomic: writes a unique temporary (mkstemp, config.json.XXXXXX in the same directory), then renames it over
   // config.json, so two processes saving at once never interleave their bytes (the last rename wins).
-  bool save(const StudioConfig& c);
+  // M7 (design §5.2, §5.3): false, and nothing written, for a config whose studio was refused (c.studioRefused) or
+  // fails studioError() (the studio toJson would write; review fix batch B): the
+  // file stays as the user left it. The one backup, config.v2.json: a copy of config.json made once (temporary, rename),
+  // before the first save that writes the studio over a file of version 1 or 2, never replaced afterwards (writeBackup).
+  // A backup that is due and fails fails the save: nothing is written, config.json stays the v1/v2 file.
+  bool save(const StudioConfig& c) { return saveOutcome(c) == SaveOutcome::Saved; }
+  // Gate F #4: why save() returned false. Withheld: by design, a refused studio or one studioError() refuses (the file
+  // stays as the user left it; callers keep such a config for the session only, as before). Failed: the file system
+  // refused the write (an unwritable directory, a full disk, a backup that is due and fails): callers change nothing.
+  enum class SaveOutcome : uint8_t { Saved, Withheld, Failed };
+  SaveOutcome saveOutcome(const StudioConfig& c);
+  // The backup's publication: `text` as config.v2.json, written to a temporary and renamed without replacing
+  // (renamex_np RENAME_EXCL), so two saves racing on a first backup never replace one another's. True when it was written
+  // or a config.v2.json already exists (that one stays); false when it could not be written.
+  bool writeBackup(const std::string& text) const;
   const std::filesystem::path& dir() const { return dir_; }
+  // M7 (design §5.2): the refused studio's recovery draft, "start from a fresh migrated studio": c (its trims, inputs
+  // switch) with the studio config.v2.json's v2 keys migrate to when that backup reads, else
+  // the v2 defaults' (withMigratedStudio); no per-device correction (deviceTrimMs) carries over, its ids named the
+  // refused studio's devices. Gate F fixes (H6, Note 6): the backup's input trims (by input port and device UID, as its
+  // migration keeps them) over c's of the same identity; the defaults-only draft keeps c's alone. Nothing is saved: the
+  // user applies the draft.
+  StudioConfig migratedDraft(const StudioConfig& c) const;
 private:
+  bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename
   std::filesystem::path dir_;
 };
 

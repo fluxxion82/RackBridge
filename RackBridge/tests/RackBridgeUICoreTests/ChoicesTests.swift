@@ -34,7 +34,7 @@ final class ChoicesTests: XCTestCase {
   }
 
   /// The Table picker: Linear first, then the library's names; a chosen name the library lacks gets its own
-  /// row so the picker can show it (like DeviceChoice).
+  /// row so the picker can show it.
   func testTableChoice() {
     let (opts, sel) = TableChoice.options(names: ["out2 Cwejman VCO-6 green", "Linear check"], chosen: "")
     XCTAssertEqual(opts.map(\.id), ["", "out2 Cwejman VCO-6 green", "Linear check"])

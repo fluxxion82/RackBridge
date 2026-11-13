@@ -18,9 +18,15 @@ enum Signal {
   static func cv(_ slot: Int) -> String { "cv\(slot)" }
   static func table(_ voice: Int) -> String { "table\(voice)" }
 
-  /// A signal that carries a level (pitch, velocity, mod, cv, aux): an ES-8 output only. A gate signal may use either.
+  /// A signal that carries a level (pitch, velocity, mod, cv, aux): a level output only. A gate signal may use either.
   static func continuous(_ id: String) -> Bool {
     id.hasPrefix("pitch") || id == velocity || id == mod || id.hasPrefix("cv") || id.hasPrefix("aux")
+  }
+
+  /// Task 17b (design §7.3): a gate signal: a voice's gate, the Clock role's clock, run and reset. Its picker marks an
+  /// ESX-8CV output "slow" (a multiplexed DAC updates every 24 samples).
+  static func gateLike(_ id: String) -> Bool {
+    id == clock || id == run || id == reset || numbered(id, prefix: "gate", max: 4) != nil
   }
 
   /// "Pitch 1", "Gate 3", "Aux 2", "CV 5", "Table 2", "Clock"; an id the editor does not know is returned as is.

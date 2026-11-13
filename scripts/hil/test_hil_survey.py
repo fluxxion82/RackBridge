@@ -29,12 +29,18 @@ class Survey(unittest.TestCase):
             for c in cases:
                 self.assertTrue(c["fatal"])
                 self.assertEqual(set(hc.payload_ports(c["envelope"])), {"es8.out%d" % output})
+                # M7 Task 22: module-aware overrides: the surveyed output's trim by name, the ES-5 module removed
+                # for output 7 (its data pair) instead of es5Enabled false.
+                want = {"outputTrims": {"es8.out%d" % output: {"scale": 1.0, "offset": 0.0}}}
+                if output == 7:
+                    want["removeModules"] = ["es5"]
+                self.assertEqual(c["config"], want)
                 cfg = hil_host.effective_config({"es5Enabled": True, "es8OutScale": [1.05]*8,
                                                   "es8OutOffset": [0.01]*8}, c["config"])
-                self.assertEqual(cfg["es8OutScale"][output - 1], 1)
-                self.assertEqual(cfg["es8OutOffset"][output - 1], 0)
-                if output == 7:
-                    self.assertFalse(cfg["es5Enabled"])
+                self.assertEqual(cfg["outputTrims"]["es8.out%d" % output], {"scale": 1.0, "offset": 0.0})
+                self.assertEqual(cfg["outputTrims"]["es8.out%d" % (output % 8 + 1)], {"scale": 1.05, "offset": 0.01})
+                self.assertEqual([m["id"] for m in cfg["modules"]], ["es8"] if output == 7 else ["es8", "es5"])
+                self.assertNotIn("es5Enabled", cfg)
             checks = [c for c in cases[1]["checks"] if c.get("consistency_reference")]
             self.assertEqual([(c["expect"], c["scale"]) for c in checks], [(0.5, 0.05), (2.5, 0.5), (5.0, 1.0), (5.0, 5.0)])
             for c in cases[2]["checks"]:

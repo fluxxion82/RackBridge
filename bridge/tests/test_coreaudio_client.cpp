@@ -166,7 +166,7 @@ TEST_CASE("M4: step 7's input decision: output-only unless asked, planned and th
     const InputSetup s = setupInputs(on, 1, {8}, isFloat, ok);
     CHECK(s.allOff);
     CHECK_FALSE(s.plan.on);
-    CHECK(s.error == "ES-8 in 1: device input 13 does not exist");
+    CHECK(s.error == "input 1: device input 13 does not exist");
     CHECK(writes.empty());
   }
   SUBCASE("a stream configuration that disagrees with the stream list") {

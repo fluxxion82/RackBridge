@@ -114,6 +114,7 @@ struct EditorCore: Equatable {
     do {
       let s = try Snapshot.decode(data)
       if s != snapshot { snapshot = s }
+      PortTable.knownPorts = s.studio.ports   // schema 7: the labels displayName shows
       decodeError = nil
       motion.observe(s.mod, now: now)
       followHistory(s, now: now)
@@ -236,30 +237,34 @@ struct EditorCore: Equatable {
     return send(.setCvSlot(slot: slot, range: r, slewMs: sl), now: now)
   }
 
-  /// Arms (or re-aims) the test level, or turns it off; nothing when the snapshot already shows that. A level is
-  /// clamped to ±10 V as the plug-in does (so a request beyond it compares with the level the plug-in holds); a
-  /// non-finite one sends nothing (the plug-in refuses it).
-  mutating func setTestLevel(out: Int, volts: Double?, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...8).contains(out) else { return [] }
+  /// Arms (or re-aims) the test level on `port`, or turns it off (volts nil: whatever is armed); nothing when the
+  /// snapshot already shows that. A level is clamped to the port's ±voltsFs as the plug-in does (`TestVolts.clamped`:
+  /// so a request beyond it compares with the level the plug-in holds); a non-finite one sends nothing (the plug-in
+  /// refuses it), nor does arming an output the instance's device lacks (a gate, an input, a name the studio does not
+  /// know: the plug-in refuses it).
+  mutating func setTestLevel(port: String, volts: Double?, now: Date) -> [Effect] {
+    guard let s = snapshot else { return [] }
     var level: Double?
     if let v = volts {
-      guard v.isFinite else { return [] }
-      let c = min(max(v, -TestVolts.maxVolts), TestVolts.maxVolts)
-      if let t = s.test, t.out == out, t.volts == c { return [] }
+      guard let p = s.studio.ports.first(where: { $0.name == port && $0.kind != StudioPort.input && $0.kind != StudioPort.gate }),
+            let c = TestVolts.clamped(v, voltsFs: p.voltsFs) else { return [] }
+      if let t = s.test, t.port == port, t.volts == c { return [] }
       level = c
     } else if s.test == nil {
       return []
     }
-    return send(.testLevel(out: out, volts: level), now: now)
+    return send(.testLevel(port: volts == nil ? (s.test?.port ?? port) : port, volts: level), now: now)
   }
 
-  /// A restarting command; nothing when the config already holds these values.
-  mutating func applyOutputTrim(out: Int, scale: Double, offset: Double, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...8).contains(out), scale.isFinite, offset.isFinite else { return [] }
+  /// A restarting command; nothing when the config already holds these values, or for a port that is not a level or
+  /// Cv12 output of the studio (the plug-in refuses it: design §10).
+  mutating func applyOutputTrim(port: String, scale: Double, offset: Double, now: Date) -> [Effect] {
+    guard let s = snapshot, scale.isFinite, offset.isFinite,
+          s.studio.ports.contains(where: { $0.name == port && ($0.kind == "level" || $0.kind == "cv12") }) else { return [] }
     let sc = min(max(scale, OutputTrimFit.minScale), OutputTrimFit.maxScale)
     let of = min(max(offset, -OutputTrimFit.maxOffset), OutputTrimFit.maxOffset)
-    if s.config.es8OutScale[out - 1] == sc && s.config.es8OutOffset[out - 1] == of { return [] }
-    return send(.setOutputTrim(out: out, scale: sc, offset: of), now: now)
+    if s.config.outputTrim(port) == OutputTrim(scale: sc, offset: of) { return [] }
+    return send(.setOutputTrim(port: port, scale: sc, offset: of), now: now)
   }
 
   /// Applies the trim draft; nothing when there is none or it equals the config's trim (the draft is dropped),
@@ -363,7 +368,7 @@ struct EditorCore: Equatable {
   /// role does not offer (`RouteText.destinations`), past the plug-in's counts (8 per Voice or CV, 4 per Mixer output),
   /// or (M5) for a Gate envelope outside a Voice (route_commands.h admit).
   mutating func addRoute(_ f: RouteFields, now: Date) -> [Effect] {
-    guard let s = snapshot, s.instanceId != 0, let source = f.source, (1...RouteLimits.sources).contains(source), let dest = f.dest,
+    guard let s = snapshot, s.instanceId != 0, let source = f.source, ModSection.isSource(source, s), let dest = f.dest,
           let index = f.index, RouteText.destinations(s).contains(RouteDestination(dest: dest, index: index)),
           !Self.readsGateOutsideVoice(source, s) else { return [] }
     let routes = RouteText.routes(s)
@@ -385,8 +390,8 @@ struct EditorCore: Equatable {
     if let origin, origin != ModulatorOrigin(s) { return [] }
     let same = { (a: Double, b: Double) in Float(a) == Float(b) }
     var c = RouteFields()
-    if let v = f.source, v != r.sourceId {
-      guard (1...RouteLimits.sources).contains(v), !Self.readsGateOutsideVoice(v, s) else { return [] }
+    if let v = f.source, v != r.source {
+      guard ModSection.isSource(v, s), !Self.readsGateOutsideVoice(v, s) else { return [] }
       c.source = v
     }
     let dest = f.dest ?? r.dest
@@ -411,7 +416,7 @@ struct EditorCore: Equatable {
   }
 
   /// M5 (route_commands.h admit): a route source that is a Gate envelope while the role is not Voice (a hand-edited state).
-  private static func readsGateOutsideVoice(_ source: Int, _ s: Snapshot) -> Bool {
+  private static func readsGateOutsideVoice(_ source: String, _ s: Snapshot) -> Bool {
     guard let e = RouteSourceId.env(source) else { return false }
     return s.instance.role != "voice" && RouteText.modulators(s).env[e - 1].trigger == "gate"
   }
@@ -421,7 +426,9 @@ struct EditorCore: Equatable {
   /// Edits LFO or Env `index` of the active role: only the kind's fields that differ from the snapshot's (numbers clamped
   /// as the plug-in clamps them, compared at the float precision it keeps; names checked against the plug-in's) are
   /// sent. Nothing without an instance slot, for the Clock role, for an index outside 1...2, for an unknown name or a
-  /// non-finite number, for the Gate trigger outside a Voice (route_commands.h setModulator), or when nothing changes.
+  /// non-finite number, for the Gate trigger outside a Voice (route_commands.h setModulator), for an envelope input that
+  /// is not a selectable input port of the instance's device (Task 17b, Codex item 89: `inputPort` by name, of
+  /// `studio.ports`, available), or when nothing changes.
   /// `origin`: the role and slot of the row the edit comes from; nothing when the snapshot no longer shows them (a
   /// draft committed after a state load changed the role or the slot: it belongs to a generator no longer shown).
   mutating func setModulator(kind: ModulatorKind, index: Int, _ f: ModulatorFields, origin: ModulatorOrigin? = nil,
@@ -468,10 +475,10 @@ struct EditorCore: Equatable {
             let curve = number(f.curve, e.curve, ModulatorLimits.curve),
             let thresholdV = number(f.thresholdV, e.thresholdV, ModulatorLimits.thresholdV) else { return [] }
       if trigger == "gate", s.instance.role != "voice" { return [] }
-      if let v = f.input, !(1...RouteLimits.inputs).contains(v) { return [] }
+      if let v = f.inputPort, !ModSection.inputSources(s).contains(where: { $0.id == v && $0.selectable }) { return [] }
       (c.trigger, c.division, c.divisionKind) = (trigger, division, divisionKind)
       (c.attackMs, c.decayMs, c.releaseMs, c.sustain, c.curve, c.thresholdV) = (attackMs, decayMs, releaseMs, sustain, curve, thresholdV)
-      if let v = f.input, v != e.input { c.input = v }
+      if let v = f.inputPort, v != e.inputName { c.inputPort = v }
       if let v = f.resetOnTransport, v != e.resetOnTransport { c.resetOnTransport = v }
     }
     if c.isEmpty { return [] }
@@ -497,11 +504,20 @@ struct EditorCore: Equatable {
     return sendRecorded(.removeRoute(id: id), now: now)
   }
 
-  /// Claims or releases a Mixer output; nothing when the state already says so, or for out 7 while the ES-5 is on.
-  mutating func setMixerOutput(out: Int, on: Bool, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...8).contains(out), s.instance.mixer.outputs.contains(out) != on else { return [] }
-    if on, s.config.es5Enabled, out == PortRef.es5DataPort.index { return [] }
-    return send(.setMixerOutput(out: out, on: on), now: now)
+  /// Task 17b: Mixer slot `slot` (1...8) takes `port`, or empties (nil); nothing when the slot already holds it (or is
+  /// empty), for a slot outside 1...8, or for a port "Add output" does not offer (`MixerModel.addChoices`: the instance
+  /// device's free level outputs; a reserved one, out 7 carrying the ES-5's data, is not among them).
+  mutating func setMixerOutput(slot: Int, port: String?, now: Date) -> [Effect] {
+    guard let s = snapshot, (1...MixerModel.maxSlots).contains(slot), s.instance.mixer.port(slot) != port else { return [] }
+    if let p = port, !MixerModel.addChoices(s).contains(where: { $0.id == p }) { return [] }
+    return send(.setMixerOutput(slot: slot, port: port), now: now)
+  }
+
+  /// "Add output": `port` into the first empty slot; nothing when all eight hold a port (a ninth is refused) or the port
+  /// is not offered.
+  mutating func addMixerOutput(port: String, now: Date) -> [Effect] {
+    guard let s = snapshot, let slot = MixerModel.nextSlot(s) else { return [] }
+    return setMixerOutput(slot: slot, port: port, now: now)
   }
 
   /// The Device page's switch; nothing when it already reads `on`.
@@ -518,11 +534,15 @@ struct EditorCore: Equatable {
     return send(.requestInputs, now: now, restartsAudio: InputsModel.retriesFailedStart(s))
   }
 
-  /// Starts a trim run; nothing while `TrimPanelModel.refusal` says why not, or for an input or output out of range.
-  mutating func startInputTrim(input: Int, reference: Int, now: Date) -> [Effect] {
-    guard let s = snapshot, (1...4).contains(input), (1...8).contains(reference),
-          TrimPanelModel.refusal(s, input: input, reference: reference) == nil else { return [] }
-    return send(.startInputTrim(input: input, reference: reference), now: now)
+  /// Starts a trim run on `inputPort` against `referencePort` (by name); nothing while `TrimPanelModel.refusal` says why
+  /// not, or for an input or reference the panel does not offer.
+  mutating func startInputTrim(inputPort: String, referencePort: String, now: Date) -> [Effect] {
+    guard let s = snapshot else { return [] }
+    let m = TrimPanelModel(s, inputPort: inputPort, referencePort: referencePort)
+    guard m.inputs.contains(where: { $0.id == inputPort && $0.selectable }),
+          m.references.contains(where: { $0.id == referencePort && $0.selectable }),
+          TrimPanelModel.refusal(s, inputPort: inputPort, referencePort: referencePort) == nil else { return [] }
+    return send(.startInputTrim(inputPort: inputPort, referencePort: referencePort), now: now)
   }
 
   /// Cancels a running trim; nothing unless one runs (waiting or measuring).
@@ -534,7 +554,7 @@ struct EditorCore: Equatable {
   /// Ends any trim run and clears its lines (leaving the Calibrate page); nothing while none is shown. Cleanup, so it
   /// goes out while busy too, like closeCalibration.
   mutating func closeInputTrim(now: Date) -> [Effect] {
-    guard let s = snapshot, s.trim.input != nil else { return [] }
+    guard let s = snapshot, s.trim.inputPort != nil else { return [] }
     if busy != nil { return [.send(.closeInputTrim)] }
     return send(.closeInputTrim, now: now)
   }

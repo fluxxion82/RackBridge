@@ -42,13 +42,34 @@ struct InputTrimFit {
   double offset{0.0};
 };
 
+// M7 Task 17a (Decision 56): the run's levels (kTrimFitVolts, kTrimCheckVolts) scaled to the narrower of the input and
+// the reference: min(1, min(inputVolts, referenceVolts) / 10), 1 for two Expert Sleepers ports (today's levels). The
+// scaled levels are what the reference is sent and what TrimPoint::volts and the checks carry.
+inline double trimLevelScale(double inputVolts, double referenceVolts) {
+  const double v = inputVolts < referenceVolts ? inputVolts : referenceVolts;
+  return v / 10.0 < 1.0 ? v / 10.0 : 1.0;
+}
+
 // Least squares over n points (two at least). False (fit untouched): fewer than two points, a non-finite value, or a
-// gain outside InputTrim::kMinTrimGain..kMaxTrimGain or an offset beyond InputTrim::kMaxTrimOffset (the reference does
-// not reach the input: NoSignal, which also covers a flat line).
-bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit);
+// fit that does not fit an input of `voltsFs` volts at full scale (inputTrimFits: gain within voltsFs / 2 .. x 2, offset
+// within InputTrim::kMaxTrimOffset; kMinTrimGain..kMaxTrimGain on an Expert Sleepers input): the reference does not reach
+// the input (NoSignal, which also covers a flat line).
+bool fitInputTrim(const TrimPoint* points, size_t n, InputTrimFit& fit, double voltsFs = kUntrimmedGain);
 // The fit's error at a check, volts: (gain x sample + offset) - volts.
 double trimResidual(const InputTrimFit& fit, const TrimPoint& check);
 // The trimmed value of a raw sample.
 inline double trimmedVolts(const InputTrimFit& fit, double sample) { return fit.gain * sample + fit.offset; }
+
+// Decision 56: what an input port is read with: its stored trim when that fits the port (inputTrimFits: gain within
+// voltsFs / 2 .. x 2), else untrimmed at the port's own volts at full scale (kUntrimmedGain on an Expert Sleepers input).
+struct AppliedInputTrim {
+  double gain{kUntrimmedGain};
+  double offset{0.0};
+  bool trimmed{false};
+};
+inline AppliedInputTrim appliedInputTrim(double voltsFs, const InputTrim* stored) {
+  if (stored && inputTrimFits(stored->gain, stored->offset, voltsFs)) return {stored->gain, stored->offset, true};
+  return {voltsFs, 0.0, false};
+}
 
 }  // namespace rackbridge

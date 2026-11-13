@@ -66,14 +66,6 @@ enum StatusText {
     return candidates.filter { seen.insert($0).inserted }
   }
 
-  /// The lines the header tries with the pill beside the page picker, one row each, longest first; when none fits,
-  /// the picker comes first and the pill (`pillLines`) goes under it. The state word alone is never one of them: the
-  /// stacked layout's full line says more.
-  static func pillRowLines(_ b: BridgeStatus) -> [String] {
-    let lines = pillLines(b)
-    return lines.count > 1 ? Array(lines.dropLast()) : lines
-  }
-
   /// The clock section's read-only line: "trim 0.0 ms · 512 frames at 44.1 kHz".
   static func timingLine(trimMs: Double, bridge b: BridgeStatus) -> String {
     let t = "trim \(trim(trimMs))"
@@ -89,6 +81,96 @@ enum StatusText {
     func n(_ v: Int) -> String { v > 0 ? "\(v)" : "–" }
     let buffer = s.bridge.state == .running ? n(s.bridge.bufferFrames) : "–"
     return "Live block \(n(s.hostBlockSize)) · device buffer \(buffer) · last block \(n(s.lastBlockFrames)) · offset \(s.lastCycleOffset)"
+  }
+
+  /// The Device page's timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
+  /// them): `aligned` under the bridge's status, `timeline` and `counters` under the counters. Nil when the engine runs on
+  /// Live's device.
+  struct Timing: Equatable {
+    /// "Devices aligned 1.3 ms after Live's audio · Δ 1.2 ms · up to 16 Live blocks held · ES-8 buffer 64 frames"
+    /// (`bridge.commonDelayMs`, `deltaMs`, `liveBlocksHeld`, the engine's device and buffer; one decimal).
+    let aligned: String
+    /// "Live timeline: locked 1×, lost 0×, at most 2 blocks per Live cycle", then " · held: dropout" while the timeline
+    /// is held and (v9.12) " · cut 1×, fenced 2×" while either count is above 0.
+    let timeline: String
+    /// T16-1: what a user reports about an interface's timing, one line: the losses by reason with the last one, the
+    /// losses a break of Live's device corroborated, and the filters' outliers when the snapshot has them:
+    /// "Losses: dropout 1 (last dropout) · Live breaks 1 · destination breaks 1 · outliers: Live 37 (3 over 1 ms), ES-8 4"
+    /// (Task 15c: the destination breaks are the cut record's eligible events, breaks of the engine's own device that cut).
+    let counters: String
+  }
+
+  /// FrameLock's loss reasons in the order the plug-in names them (frameLockUnlockName).
+  private static func lossReasons(_ l: TimelineStatus.LossesBy) -> [(String, Int)] {
+    [("no record", l.noRecord), ("new timeline", l.newTimeline), ("rewind", l.rewind), ("stale", l.stale),
+     ("dropout", l.dropout), ("mismatch", l.mismatch)]
+  }
+
+  private static func ms(_ v: Double) -> String { String(format: "%.1f", v.isFinite ? v : 0) }
+
+  static func timing(_ b: BridgeStatus, _ t: TimelineStatus) -> Timing? {
+    guard b.foreign else { return nil }
+    let buffer = b.device.isEmpty ? "buffer \(b.bufferFrames) frames" : "\(b.device) buffer \(b.bufferFrames) frames"
+    let aligned = "Devices aligned \(ms(b.commonDelayMs)) ms after Live's audio · Δ \(ms(b.deltaMs)) ms · up to \(count(b.liveBlocksHeld)) Live blocks held · \(buffer)"
+    var line = "Live timeline: locked \(count(t.locks))×, lost \(count(t.losses))×, at most \(count(t.maxBlocksPerCycle)) blocks per Live cycle"
+    if t.held {
+      // v9.1: "no record" in the tap's first second after a start is waiting, not a fault; with the tap's error (T16-1:
+      // a line of its own, `deviceLines`), the timing stopped.
+      let why = t.reason == "no record" ? (b.liveError.isEmpty ? "waiting for Live's timeline" : "Live's timing stopped") : t.reason
+      line += " · held: \(why)"
+    }
+    if b.cuts > 0 || b.cutFenced > 0 { line += " · cut \(count(b.cuts))×, fenced \(count(b.cutFenced))×" }
+    let by = lossReasons(t.lossesBy).filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }   // stable: ties keep the plug-in's order
+    var counters = by.isEmpty && t.losses == 0 ? "No losses"
+      : "Losses: " + (by.isEmpty ? count(t.losses) : by.map { "\($0.0) \(count($0.1))" }.joined(separator: ", "))
+        + (t.lastLoss == "none" || t.lastLoss.isEmpty ? "" : " (last \(t.lastLoss))")
+    counters += " · Live breaks \(count(t.liveBreaks)) · destination breaks \(count(b.cutRecord.events))"
+    if let f = t.filter {
+      counters += " · outliers: Live \(count(f.liveOutliers)) (\(count(f.liveLargeOutliers)) over 1 ms), \(b.device.isEmpty ? "device" : b.device) \(count(f.deviceOutliers))"
+    }
+    return Timing(aligned: aligned, timeline: line, counters: counters)
+  }
+
+  /// M7 Task 15c (GD-3): the Device page's line under the counters: the newest restart attempt and its cause,
+  /// "last restart: buffer, ES-8, 128 -> 256; started" (the detail's "buffer " dropped when it repeats the cause); nil
+  /// when none is recorded.
+  static func lastRestart(_ b: BridgeStatus) -> String? {
+    guard let r = b.restarts.last else { return nil }
+    var detail = r.detail
+    if detail.hasPrefix(r.cause + " ") { detail = String(detail.dropFirst(r.cause.count + 1)) }
+    let parts = [r.cause, r.device, detail].filter { !$0.isEmpty }
+    return "last restart: " + parts.joined(separator: ", ") + (r.result.isEmpty ? "" : "; \(r.result)")
+  }
+
+  /// T16-1: the Device page's "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
+  /// tap ("Clarett 8Pre · 48 kHz · 256 frames"; "rate unknown" while the tap does not run). Otherwise Live plays on the
+  /// engine's device or the engine is stopped: Live's device as configured and the host's rate. "–" when nothing is known.
+  static func liveRow(_ s: Snapshot) -> String {
+    let b = s.bridge
+    if b.foreign {
+      let device = b.liveDevice.isEmpty ? "Live's device" : b.liveDevice
+      guard b.liveRate > 0 else { return "\(device) · rate unknown" }
+      return b.liveBufferFrames > 0 ? "\(device) · \(sampleRate(b.liveRate)) · \(b.liveBufferFrames) frames" : "\(device) · \(sampleRate(b.liveRate))"
+    }
+    let rate = s.hostSampleRate > 0 ? sampleRate(s.hostSampleRate) : nil
+    let parts = [b.liveDevice.isEmpty ? nil : b.liveDevice, rate].compactMap { $0 }
+    return parts.isEmpty ? "–" : parts.joined(separator: " · ")
+  }
+
+  /// T16-1 (design §8.4, Task 15b): the Device page's lines under the Live row, in any state, each while the bridge
+  /// reports it: the modules' stream-latency residuals (shown, not compensated), the engine device's notices (a buffer
+  /// size not applied on Live's device, a drift-corrected sub-device) and why Live's timeline is unknown (the tap failed).
+  static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {
+    b.residuals.map { PanelLine(text: "Latency residual: \($0)", tone: .secondary) }
+      + b.deviceNotices.map { PanelLine(text: $0, tone: .warning) }
+      + (b.liveError.isEmpty ? [] : [PanelLine(text: b.liveError, tone: .error)])
+  }
+
+  /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:
+  /// "Left out: ES-8 in 2: device input 100 does not exist"; nil otherwise.
+  static func inputsSkipped(_ i: InputsStatus) -> String? {
+    guard i.on, let s = i.skipped, !s.isEmpty else { return nil }
+    return "Left out: \(s)"
   }
 
   struct Counter: Equatable, Identifiable {
@@ -158,14 +240,27 @@ enum Notices {
       out.append(Notice(level: .warning, text: "The device's sample time went backwards; the audio restarts by itself.",
                         action: nil, id: "rewind"))
     }
-    if b.renderOrder == BridgeStatus.beforeHost {
+    if liveElsewhere(s) {
+      // Gate F fixes (M2, Note 1): Restart audio cannot cure this one (in place of the render-order notice it causes).
+      // Confirmation #2: the facts and the cure, no verdict: an offline render at another rate, or a rate change in
+      // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
       out.append(Notice(level: .warning,
-                        text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart audio.",
+                        text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
+                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another device, set Live's device on the "
+                          + "Hardware page.",
+                        action: nil, id: "liveElsewhere"))
+    } else if b.renderOrder == BridgeStatus.beforeHost {
+      // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
+      out.append(Notice(level: .warning,
+                        text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
+                          + "audio, or, if Live plays on another device, set Live's device on the Hardware page.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {
-      out.append(Notice(level: .warning,
-                        text: "Live runs at \(hz(s.hostSampleRate)), \(device) at \(hz(b.sampleRate)), so Live is probably on another device. Sample-exact alignment needs Live on \(device).",
+      // M7 (schema 7): Live on another device is supported (a foreign engine); the rates are information.
+      let live = b.liveRate > 0 ? b.liveRate : s.hostSampleRate
+      out.append(Notice(level: .info,
+                        text: "Live's device runs at \(StatusText.sampleRate(live)), \(device) at \(StatusText.sampleRate(b.sampleRate))",
                         action: nil, id: "rate"))
     }
     if !b.warning.isEmpty {
@@ -178,11 +273,23 @@ enum Notices {
     return out
   }
 
-  /// A heuristic for "Live is on another device": the host's rate differs from the device's while the bridge runs.
-  /// It misses another device at the same rate (nothing in the plug-in API names the host's device).
+  /// Gate F fixes (M2, Note 1; review #4): the engine runs on Live's device as the studio records it (not foreign), yet
+  /// Live's rate differs from the device's: one device runs at one rate, so Live plays on another. Block sizes are no
+  /// evidence (a host's maximum above the buffer, split blocks, an offline render's 4096 on one device): equal rates leave
+  /// the render-order notice, which names both cures. An offline render at another rate than the device's, or a rate change
+  /// in progress, gives the same mismatch on one device (the snapshot carries no offline flag), so the notice states the
+  /// rates and the cure without asserting the device.
+  static func liveElsewhere(_ s: Snapshot) -> Bool {
+    let b = s.bridge
+    return b.state == .running && !b.foreign && s.hostSampleRate > 0 && b.sampleRate > 0 && s.hostSampleRate != b.sampleRate
+  }
+
+  /// M7: the engine is foreign (Live on another device: `bridge.foreign`) and Live's device runs at another rate than the
+  /// engine's (Live's device's rate while the tap runs, else the host's). Nothing otherwise: on Live's own device the
+  /// rates agree, and the old "probably on another device" guess is gone.
   static func sampleRateMismatch(_ s: Snapshot) -> Bool {
-    s.bridge.state == .running && s.hostSampleRate > 0 && s.bridge.sampleRate > 0
-      && s.hostSampleRate != s.bridge.sampleRate
+    let live = s.bridge.liveRate > 0 ? s.bridge.liveRate : s.hostSampleRate
+    return s.bridge.foreign && s.bridge.state == .running && live > 0 && s.bridge.sampleRate > 0 && live != s.bridge.sampleRate
   }
 
   /// The Clock role has a port chosen, the device runs, none of the chosen ports is refused, but the renderer has
@@ -192,9 +299,5 @@ enum Notices {
     let chosen = ClockSignal.allCases.filter { s.instance.clock[$0] != nil }
     return s.instance.role == "clock" && s.bridge.state == .running && !chosen.isEmpty
       && !chosen.contains { s.portErrors[$0.rawValue] != nil } && !s.bridge.clockActive
-  }
-
-  private static func hz(_ v: Double) -> String {
-    v == v.rounded() ? String(format: "%.0f Hz", v) : String(format: "%.1f Hz", v)
   }
 }

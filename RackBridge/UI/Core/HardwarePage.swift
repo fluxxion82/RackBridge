@@ -1,0 +1,316 @@
+import Foundation
+
+/// M7 Task 18 (design §11.1, Decisions 39, 40): the Hardware page's state against the snapshots. The draft starts from
+/// `studio.json` and follows it until the user edits; every edit asks for a `checkStudio` (the view debounces it, 150 ms)
+/// whose answer, `studio.check`, counts only for the serial of the latest draft; Apply (`setStudio`) only for a changed
+/// draft whose latest check is valid; Revert drops the draft. The plug-in is the authority on every rule (studioError):
+/// the page never applies or saves anything the plug-in has not accepted, and a refused config.json is shown as read and
+/// replaced only by an explicit, valid Apply. Pure (UI/Core): `RackBridgeState` owns one and sends its commands.
+struct HardwarePage: Equatable {
+  enum CheckState: Equatable {
+    /// The draft is the studio as it is (nothing to apply).
+    case unchanged
+    /// Waiting for the plug-in's answer to the latest draft.
+    case pending
+    case valid
+    case error(String)
+    /// T18-1: the studio changed under a started draft (another instance applied one, or a recovery): Apply waits until
+    /// the user keeps the edits over it (`rebase`) or takes it (Revert).
+    case moved
+  }
+
+  /// The generic interface's form (design §4.5): adding one on `device`, or editing module `module`.
+  struct GenericForm: Equatable {
+    var device: String
+    var module: String? = nil
+    var label = "Interface"
+    var outs = 2
+    var ins = 0
+    var outFirst: Int? = nil
+    var inFirst: Int? = nil
+    var outVolts = ""
+    var inVolts = ""
+    var inDc = false
+    /// For a device not in the draft yet ("add an interface here"): its record.
+    var newDevice: DraftDevice? = nil
+  }
+
+  /// The studio JSON the draft started from (`studio.json`), and the draft.
+  private(set) var base = ""
+  private(set) var draft = HardwareDraft()
+  /// Gate F #7: the studio JSON the typed draft could not take (a refused config.json's key of the wrong type), as
+  /// written, with why; the page shows it instead of passing the empty draft off as the file's studio. Nil otherwise.
+  struct Unreadable: Equatable {
+    var text: String
+    var why: String
+  }
+  private(set) var unreadable: Unreadable? = nil
+  /// The per-device trims and buffer sizes the user edited, over the config's (nil: none edited); a buffer edited to the
+  /// device's own size is `.some(nil)`. T18-4: a device whose record is replaced loses its edits and the config's values.
+  private(set) var trims: [String: Double]? = nil
+  private(set) var buffers: [String: Int?]? = nil
+  /// The refused studio's recovery: its output trims, sent with Apply (`HardwareDraft.recoveredTrims` in the plan).
+  private(set) var recoveredTrims: [String: OutputTrim]? = nil
+  /// The user edited (or recovery opened) a draft: snapshots no longer replace it.
+  private(set) var started = false
+  /// The last check's serial and the draft it checked.
+  private(set) var serial = 0
+  private(set) var checked: String? = nil
+  private(set) var awaitingRecovery = false
+  private(set) var applyPending = false
+  /// View state, kept across snapshots: the module whose fields are open, the removal awaiting its confirmation, the
+  /// generic form.
+  var editing: String? = nil
+  var removing: String? = nil
+  var genericForm: GenericForm? = nil
+
+  /// The IO buffer sizes the page offers (Task 15b: 16-4096 frames); nil = the device's own.
+  static let bufferChoices: [Int?] = [nil, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
+
+  /// A snapshot arrived (`busy`: a restarting command is in flight, its answer not here yet). True when a check is due
+  /// (a recovery draft opened).
+  mutating func follow(_ s: Snapshot, busy: Bool) -> Bool {
+    if applyPending && !busy {
+      applyPending = false
+      if s.commandError == nil { reset(s) }   // applied: the studio is the snapshot's now
+      return false
+    }
+    if awaitingRecovery, let r = s.studio.recovery {
+      awaitingRecovery = false
+      base = s.studio.json
+      draft = HardwareDraft.decode(r.studio)
+      unreadable = nil
+      recoveredTrims = r.outputTrims
+      trims = nil
+      buffers = nil
+      started = true
+      return true
+    }
+    if !started && s.studio.json != base { reset(s) }
+    return false
+  }
+
+  /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
+  func moved(_ s: Snapshot) -> Bool { started && !applyPending && !awaitingRecovery && s.studio.json != base }
+
+  /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
+  mutating func rebase(_ s: Snapshot) -> EditorCommand {
+    base = s.studio.json
+    return nextCheck()
+  }
+
+  /// Drops the draft: the studio as the snapshot has it.
+  mutating func revert(_ s: Snapshot) { reset(s) }
+
+  private mutating func reset(_ s: Snapshot) {
+    base = s.studio.json
+    let read = HardwareDraft.read(base)
+    draft = read.draft ?? HardwareDraft()
+    unreadable = read.why.map { Unreadable(text: base, why: $0) }
+    trims = nil
+    buffers = nil
+    recoveredTrims = nil
+    started = false
+    editing = nil
+    removing = nil
+    genericForm = nil
+  }
+
+  /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
+  /// UID or name: Replace, the ES-8 moved) drops the trim and buffer size edited for the old one.
+  mutating func edit(_ f: (inout HardwareDraft) -> Void) {
+    let before = draft.devices
+    f(&draft)
+    for d in draft.devices {
+      guard let old = before.first(where: { $0.id == d.id }), old.uid != d.uid || old.name != d.name else { continue }
+      trims?[d.id] = nil
+      buffers?[d.id] = nil
+    }
+    started = true
+  }
+
+  /// T18-4: device `id`'s record in the draft is not the one the studio has under that id (replaced by another device):
+  /// the config's trim and buffer size, measured and set for that one, do not apply to it.
+  func replaced(_ id: String) -> Bool {
+    guard let d = draft.devices.first(where: { $0.id == id }),
+          let was = HardwareDraft.decode(base).devices.first(where: { $0.id == id }) else { return false }
+    return was.uid != d.uid || was.name != d.name
+  }
+
+  /// The config's map as it stands for the draft: its devices', a replaced device's left out, the edits over it.
+  private func effective<V>(_ config: [String: V], _ edits: [String: V?]?) -> [String: V] {
+    let ids = Set(draft.devices.map(\.id))
+    var out = config.filter { ids.contains($0.key) && !replaced($0.key) }
+    for (k, v) in edits ?? [:] where ids.contains(k) { out[k] = v }
+    return out
+  }
+
+  mutating func edit(trim device: String, ms: Double) {
+    var t = trims ?? [:]
+    t[device] = TrimMs.clamped(ms)
+    trims = t
+    started = true
+  }
+
+  mutating func edit(buffer device: String, frames: Int?) {
+    var b = buffers ?? [:]
+    b[device] = .some(frames)
+    buffers = b
+    started = true
+  }
+
+  /// The trim the page shows for a device: the edited one, else the config's (0 when none, or replaced).
+  func deviceTrim(_ device: String, _ s: Snapshot) -> Double { effectiveTrims(s)[device] ?? 0 }
+
+  /// The buffer size the page shows for a device: the edited one, else the config's (nil: the device's own).
+  func bufferFrames(_ device: String, _ s: Snapshot) -> Int? { effectiveBuffers(s)[device] }
+
+  private func effectiveTrims(_ s: Snapshot) -> [String: Double] { effective(s.config.deviceTrimMs, trims.map { $0.mapValues { Optional($0) } }) }
+  private func effectiveBuffers(_ s: Snapshot) -> [String: Int] { effective(s.config.deviceBufferFrames, buffers) }
+
+  /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
+  private func trimsMoved(_ s: Snapshot) -> Bool {
+    let ids = Set(draft.devices.map(\.id))
+    return effectiveTrims(s) != s.config.deviceTrimMs.filter { ids.contains($0.key) }
+  }
+  private func buffersMoved(_ s: Snapshot) -> Bool {
+    let ids = Set(draft.devices.map(\.id))
+    return effectiveBuffers(s) != s.config.deviceBufferFrames.filter { ids.contains($0.key) }
+  }
+
+  /// The check for the draft as it is now (the view sends it after its debounce).
+  mutating func nextCheck() -> EditorCommand {
+    serial += 1
+    let json = draft.json()
+    checked = json
+    return .checkStudio(serial: serial, studio: json)
+  }
+
+  /// Asks for the refused studio's recovery draft; it opens when the snapshot carries it.
+  mutating func askRecovery() -> EditorCommand {
+    awaitingRecovery = true
+    return .draftFromMigrated
+  }
+
+  /// The draft differs from the studio it started from (its devices, modules, Live's device), or carries edited trims,
+  /// buffer sizes or recovered output trims.
+  func changed(_ s: Snapshot) -> Bool {
+    guard started else { return false }
+    return draft.json() != HardwareDraft.decode(base).json() || trimsMoved(s) || buffersMoved(s) || recoveredTrims != nil ||
+      s.studio.refused != nil
+  }
+
+  func state(_ s: Snapshot) -> CheckState {
+    if moved(s) { return .moved }
+    guard changed(s) else { return .unchanged }
+    guard serial > 0, checked == draft.json(), let c = s.studio.check, c.serial == serial else { return .pending }
+    return c.error.isEmpty ? .valid : .error(c.error)
+  }
+
+  /// Apply is enabled only here: something changed and the plug-in's latest check of this very draft is valid.
+  func canApply(_ s: Snapshot) -> Bool { state(s) == .valid }
+
+  /// Apply's command: the draft; the per-device maps when the page changed them (an edit, or a replaced device: T18-4),
+  /// whole (setStudio replaces a map it is sent) for the draft's devices; the recovered output trims of outputs the draft
+  /// still has (T18-2: a removed module's would refuse the whole Apply); the confirmation once the page has listed the
+  /// instances that lose ports.
+  func applyCommand(_ s: Snapshot) -> EditorCommand {
+    let outputs = draft.trimmableOutputs()
+    return .setStudio(studio: draft.json(), deviceTrimMs: trimsMoved(s) ? effectiveTrims(s) : nil,
+                      deviceBufferFrames: buffersMoved(s) ? effectiveBuffers(s) : nil,
+                      outputTrims: recoveredTrims?.filter { outputs.contains($0.key) },
+                      confirm: !draft.losses(ports: s.studio.ports).isEmpty)
+  }
+
+  /// Apply went out: the answering snapshot decides (no error: the new studio; setStudio's refusal: the draft stays).
+  mutating func applied() { applyPending = true }
+
+  /// The detected devices as the draft's helpers take them.
+  static func detected(_ s: Snapshot) -> [DetectedDevice] {
+    s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
+  }
+
+  /// A device row's status: "running · 48 kHz · 128", "offline: not connected", the error, "stopped"; a device the
+  /// applied studio does not have yet, as the detected devices find it.
+  static func statusLine(_ d: DraftDevice, _ s: Snapshot) -> String {
+    guard let st = s.studio.devices.first(where: { $0.id == d.id && $0.uid == d.uid && $0.name == d.name }) else {
+      return HardwareDraft.resolve(d, in: detected(s)) == nil ? "offline: not connected" : "connected · not applied yet"
+    }
+    switch st.status {
+    case "running": return "running · \(StatusText.sampleRate(s.bridge.sampleRate)) · \(s.bridge.bufferFrames)"
+    case "offline": return "offline: not connected"
+    case "error": return st.error.isEmpty ? "error" : st.error
+    default: return st.status
+    }
+  }
+
+  /// T18-3: the bridge's notices under the device they concern: "deviceBufferFrames.<id> …" under device <id>, any other
+  /// (a drift-corrected sub-device) under the running device.
+  static func notices(_ d: DraftDevice, _ s: Snapshot) -> [String] {
+    let running = s.studio.devices.first { $0.id == d.id && $0.uid == d.uid && $0.name == d.name }?.status == "running"
+    return s.bridge.deviceNotices.filter { n in
+      if n.hasPrefix("deviceBufferFrames.") { return n.hasPrefix("deviceBufferFrames.\(d.id) ") }
+      return running
+    }
+  }
+
+  /// v9.12: the bridge's start error under an offline device ("'ES-8' is not connected", "device 'ES-8' not found").
+  static func startError(_ d: DraftDevice, _ s: Snapshot) -> String? {
+    guard statusLine(d, s).hasPrefix("offline"), !s.bridge.error.isEmpty else { return nil }
+    return s.bridge.error
+  }
+
+  /// The generic form's volts field: a number 1-20 given, else nil (not given: the check says so). T18-6: finite only
+  /// ("nan", "inf" and "1e400" parse; JSONEncoder cannot write them and the draft's JSON would read "{}").
+  static func volts(_ text: String) -> Double? {
+    guard let v = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
+          v.isFinite, (1...20).contains(v) else { return nil }
+    return v
+  }
+
+  /// Opens the generic form on `device` (a new one: `newDevice`), or on module `module` with its fields.
+  mutating func openGeneric(device: String, newDevice: DraftDevice? = nil, module: String? = nil) {
+    var f = GenericForm(device: device, newDevice: newDevice)
+    if let id = module, let m = draft.modules.first(where: { $0.id == id }) {
+      f.module = id
+      f.label = m.label
+      f.outs = m.outs?.count ?? 0
+      f.ins = m.ins?.count ?? 0
+      f.outFirst = m.outs?.first
+      f.inFirst = m.ins?.first
+      f.outVolts = m.outVolts.map { String(format: "%g", $0) } ?? ""
+      f.inVolts = m.inVolts.map { String(format: "%g", $0) } ?? ""
+      f.inDc = m.inDc ?? false
+    } else {
+      f.label = draft.defaultLabel("generic")
+    }
+    genericForm = f
+  }
+
+  /// The form's Add (or Done): the interface added (its device first, when new) or edited; false when nothing changed
+  /// (generic-9 taken, or a label the engine refuses).
+  @discardableResult
+  mutating func commitGeneric() -> Bool {
+    guard let f = genericForm, HardwareDraft.labelError(f.label) == nil else { return false }
+    var d = draft
+    var device = f.device
+    if let n = f.newDevice {
+      guard let id = d.addDevice(uid: n.uid, name: n.name) else { return false }
+      device = id
+    }
+    let id: String
+    if let m = f.module {
+      id = m
+    } else {
+      guard let added = d.addGeneric(device: device, outs: f.outs, ins: f.ins, outVolts: nil, inVolts: nil) else { return false }
+      id = added
+    }
+    d.setGeneric(id, outs: f.outs, ins: f.ins, outFirst: f.outFirst, inFirst: f.inFirst, outVolts: HardwarePage.volts(f.outVolts),
+                 inVolts: HardwarePage.volts(f.inVolts), inDc: f.inDc)
+    d.setLabel(id, f.label)
+    draft = d
+    started = true
+    genericForm = nil
+    return true
+  }
+}

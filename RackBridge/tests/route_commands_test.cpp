@@ -1,6 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "route_commands.h"
+#include "wants.h"
 #include "rackbridge/renderer.h"
 #include <atomic>
 #include <functional>
@@ -17,7 +19,7 @@ using namespace rackbridge::plugin::routes;
 
 namespace {
 json parse(const char* text) { return json::parse(text); }
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
 
 RouteFields pitch(int source, int voice)
 {
@@ -88,6 +90,8 @@ TEST_CASE("route commands: payloads") {
       {R"({"source":1,"dest":"pitch","index":1,"mode":"fast"})", "addRoute: \"mode\" must be \"calibrated\" or \"raw\""},
       {R"({"source":1,"dest":"pitch","index":1,"quantize":1})", "addRoute: \"quantize\" must be a boolean"},
       {R"({"source":1,"dest":"pitch","index":1,"slewMs":"5"})", "addRoute: \"slewMs\" must be a finite number"},
+      // Review fix (Opus Tasks 4-5 #1): a port name too long to keep names no port (never ES-8 in 1).
+      {R"({"source":"abcdefghijklmnop.in3","dest":"pitch","index":1})", "addRoute: \"source\" must be an integer 1-8"},
   };
   for (const auto& [text, why] : bad)
   {
@@ -110,20 +114,21 @@ TEST_CASE("route commands: payloads") {
   CHECK(e == "editRoute: \"offset\" must be a finite number");
   CHECK(parseRemoveRoute(parse(R"({"id":65535})"), e) == 65535);
   CHECK_FALSE(parseRemoveRoute(parse(R"({"id":"3"})"), e));
-  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);
+  const auto m = parseMixerOutput(parse(R"({"out":8,"on":true})"), e);   // v0.1's form: slot n, es8.out<n> (Decision 38)
   REQUIRE(m);
-  CHECK(m->out == 8);
-  CHECK(m->on);
+  CHECK(m->slot == 8);
+  CHECK(m->port == "es8.out8");
+  CHECK(parseMixerOutput(parse(R"({"out":2,"on":false})"), e)->port == "");
   CHECK_FALSE(parseMixerOutput(parse(R"({"out":9,"on":true})"), e));
   CHECK(e == "setMixerOutput: needs \"out\" (an integer 1-8) and \"on\" (a boolean)");
   CHECK(parseSetInputs(parse(R"({"enabled":false})"), e) == false);
   CHECK_FALSE(parseSetInputs(parse(R"({"enabled":"no"})"), e));
   CHECK(e == "setInputs: \"enabled\" must be a boolean");
-  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e);
+  const auto t = parseStartTrim(parse(R"({"input":1,"reference":2})"), e, v01Ports());   // Decision 38: still accepted
   REQUIRE(t);
-  CHECK(t->input == 1);
-  CHECK(t->reference == 2);
-  CHECK_FALSE(parseStartTrim(parse(R"({"input":5,"reference":2})"), e));
+  CHECK(t->inputPort == "es8.in1");
+  CHECK(t->referencePort == "es8.out2");
+  CHECK_FALSE(parseStartTrim(parse(R"({"input":5,"reference":2})"), e, v01Ports()));
   CHECK(e == "startInputTrim: needs \"input\" (an integer 1-4) and \"reference\" (an integer 1-8)");
 }
 
@@ -226,8 +231,8 @@ TEST_CASE("route commands: the Mixer's outputs and routes") {
   CHECK(setMixerOutput(s, 3, false) == 4);   // off removes the routes onto it
   CHECK(s.mixer.routes.size() == 1);
   CHECK(s.mixer.routes[0].index == 5);
-  CHECK_FALSE(s.mixer.outputs[2]);
-  CHECK(inputsRead(s) == 0b0001);
+  CHECK(s.mixer.outputPorts[2].empty());
+  CHECK(inputsRead(s, v01Ports()) == 0b0001);
 }
 
 TEST_CASE("route commands: the inputs the active role's routes read") {
@@ -235,11 +240,11 @@ TEST_CASE("route commands: the inputs the active role's routes read") {
   s.voice.routes = {Route{1, 2, RouteDest::VoicePitch, 1}, Route{2, 4, RouteDest::VoiceFine, 0}};
   s.voice.routes[1].on = false;
   s.cv.routes = {Route{3, 3, RouteDest::CvLevel, 1}};
-  CHECK(inputsRead(s) == 0b0010);   // a route switched off reads nothing; another role's routes neither
+  CHECK(inputsRead(s, v01Ports()) == 0b0010);   // a route switched off reads nothing; another role's routes neither
   s.role = Role::Cv;
-  CHECK(inputsRead(s) == 0b0100);
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);
   s.role = Role::Clock;
-  CHECK(inputsRead(s) == 0);
+  CHECK(inputsRead(s, v01Ports()) == 0);
 }
 
 TEST_CASE("route commands: the bank from the settings in force") {
@@ -258,7 +263,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
   std::vector<Route> routes = {Route{1, 1, RouteDest::VoicePitch, 1}, Route{2, 2, RouteDest::VoiceFine, 0},
                                Route{3, 1, RouteDest::CvLevel, 1}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, ModSettings{}, 0, true, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0), true, v01Ports(), dropped);
   CHECK(dropped == 1);   // the CV route
   CHECK(b.generation == 4);
   CHECK(b.revision == 9);
@@ -274,24 +279,24 @@ TEST_CASE("route commands: the bank from the settings in force") {
   CHECK(b.count == 2);
   CHECK(b.routes[1].id == 2);
 
-  RouteBank c = buildBank(st, routes, ModSettings{}, 0, false, dropped);
+  RouteBank c = buildBank(st, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   CHECK(sameBank(b, c));   // resetState aside
   c.routes[0].amount = 0.5f;
   CHECK_FALSE(sameBank(b, c));
   bridge::RoleSettings st2 = st;
   st2.revision = 10;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
   st2 = st;
   st2.voice[0].table[3] = 0.5f;
-  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st2, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings mx;
   mx.generation = 4;
   mx.revision = 9;
   mx.role = Role::Mixer;
   std::vector<Route> mixer = {Route{1, 1, RouteDest::Mixer, 2}, Route{2, 3, RouteDest::Mixer, 4}};
-  const RouteBank m = buildBank(mx, mixer, ModSettings{}, 0b0010, false, dropped);   // out 4's claim failed
-  CHECK(m.mixerOutputs == 0b0010);
+  const RouteBank m = buildBank(mx, mixer, ModSettings{}, mixSlots(0b0010), false, v01Ports(), dropped);   // out 4's claim failed
+  CHECK(m.mixerOutput == mixSlots(0b0010));
   CHECK(m.count == 1);
   CHECK(dropped == 1);
   CHECK(clippedIds(m, 0b1) == std::vector<uint16_t>{1});
@@ -300,7 +305,7 @@ TEST_CASE("route commands: the bank from the settings in force") {
 
   bridge::RoleSettings clock;
   clock.generation = 4;
-  const RouteBank empty = buildBank(clock, routes, ModSettings{}, 0, false, dropped);
+  const RouteBank empty = buildBank(clock, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   CHECK(empty.count == 0);
   CHECK(dropped == 3);
 }
@@ -474,18 +479,18 @@ TEST_CASE("route commands (M5): setModulator edits the active role's generator, 
 TEST_CASE("route commands (M5): the inputs read include an Input envelope's that a route reads") {
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
   s.mixer.routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::Mixer, 1}};
-  CHECK(inputsRead(s) == 0);                       // Env 2 is a Loop
+  CHECK(inputsRead(s, v01Ports()) == 0);                       // Env 2 is a Loop
   s.mixer.mod.env[1].trigger = EnvTrigger::Input;
   s.mixer.mod.env[1].input = 3;
-  CHECK(inputsRead(s) == 0b0100);                  // design §5: it turns the input path on like an input route
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);                  // design §5: it turns the input path on like an input route
   s.mixer.routes[0].on = false;
-  CHECK(inputsRead(s) == 0);
+  CHECK(inputsRead(s, v01Ports()) == 0);
   s.mixer.routes[0].on = true;
   s.mixer.mod.env[0].trigger = EnvTrigger::Input;  // an Input envelope no route reads reads nothing
   s.mixer.mod.env[0].input = 1;
-  CHECK(inputsRead(s) == 0b0100);
+  CHECK(inputsRead(s, v01Ports()) == 0b0100);
 }
 
 TEST_CASE("route commands (M5): the bank carries the generators, each active voice's gate and Aux port") {
@@ -495,7 +500,7 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   st.role = Role::Voice;
   st.voices = 2;
   st.voice[0].pitchPort = out(3);
-  st.voice[0].gatePort = PortId{PortKind::Es5Gate, 2};   // ordinal 9: ES-8 outs are 0-7, ES-5 gates 8-15
+  st.voice[0].gatePort = PortId{V01Port::Es5Gate, 2};   // ordinal 9: ES-8 outs are 0-7, ES-5 gates 8-15
   st.voice[0].auxPort = out(6);
   st.voice[1].gatePort = out(4);
   st.voice[2].gatePort = out(7);                          // voice 3 is not active
@@ -506,7 +511,7 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   mod.env[1].attackMs = 1e9f;                             // normaliseBank clamps what a stale state may hold
   const std::vector<Route> routes = {Route{1, uint8_t(RouteSource::Env2), RouteDest::VoiceAux, 1}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, mod, 0, false, dropped);
+  const RouteBank b = buildBank(st, routes, mod, mixSlots(0), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   CHECK(b.voice[0].gate == 9);
   CHECK(b.voice[0].aux == 5);
@@ -518,21 +523,21 @@ TEST_CASE("route commands (M5): the bank carries the generators, each active voi
   CHECK(b.mod.env[1].trigger == EnvTrigger::Gate);
   CHECK(b.mod.env[1].attackMs == float(kEnvMaxMs));
   CHECK(b.count == 1);
-  CHECK(sameBank(b, buildBank(st, routes, mod, 0, true, dropped)));
+  CHECK(sameBank(b, buildBank(st, routes, mod, mixSlots(0), true, v01Ports(), dropped)));
   ModSettings edited = mod;
   edited.lfo[1].phaseDeg = 45.f;                          // an edit of any generator republishes the bank
-  CHECK_FALSE(sameBank(b, buildBank(st, routes, edited, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(st, routes, edited, mixSlots(0), false, v01Ports(), dropped)));
   bridge::RoleSettings moved = st;
   moved.voice[0].auxPort = out(7);
-  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, v01Ports(), dropped)));
   moved = st;
   moved.voice[1].gatePort.reset();
-  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(moved, routes, mod, mixSlots(0), false, v01Ports(), dropped)));
   bridge::RoleSettings cv;
   cv.generation = 4;
   cv.role = Role::Cv;
   cv.voice[0].gatePort = out(1);                          // a CV bank names no voice ports, but carries its generators
-  const RouteBank c = buildBank(cv, {}, mod, 0, false, dropped);
+  const RouteBank c = buildBank(cv, {}, mod, mixSlots(0), false, v01Ports(), dropped);
   CHECK(c.voice[0].gate == -1);
   CHECK(c.mod.lfo[0].shape == LfoShape::SawDown);
 }
@@ -543,17 +548,17 @@ TEST_CASE("route commands (M6): a new route is born off, so it reads no input an
   REQUIRE(addRoute(s, pitch(1, 0), id) == "");   // ES-8 in 1 onto every voice's pitch: the old default
   CHECK_FALSE(s.voice.routes[0].on);
   CHECK(s.voice.routes[0].amount == 0.f);        // and at depth 0: switching it on moves nothing until it is raised
-  CHECK(inputsRead(s) == 0);                     // the inputs stay off: no restart, no latch
+  CHECK(inputsRead(s, v01Ports()) == 0);                     // the inputs stay off: no restart, no latch
   RouteFields on = pitch(2, 1);
   on.on = true;                                  // a payload that asks for on gets it
   REQUIRE(addRoute(s, on, id) == "");
   CHECK(s.voice.routes[1].on);
-  CHECK(inputsRead(s) == 0b0010);
+  CHECK(inputsRead(s, v01Ports()) == 0b0010);
   EditArgs e;
   e.id = s.voice.routes[0].id;
   e.fields.on = true;                            // committed: now it reads ES-8 in 1
   REQUIRE(editRoute(s, e) == "");
-  CHECK(inputsRead(s) == 0b0011);
+  CHECK(inputsRead(s, v01Ports()) == 0b0011);
 }
 
 TEST_CASE("route commands (M6): the Trigger button's payload and rules") {
@@ -741,7 +746,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   // the full output must keep the removed route fading in the bank (the new one waits for the fade).
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
   RouteFields f;
   f.source = int(RouteSource::Lfo1);
   f.dest = RouteDest::Mixer;
@@ -757,7 +762,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   FadingRoutes fading;
   int dropped = 0;
   Out1 o;
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   o.r->setRoutes(5, &b0);
   o.cycles(4);
   CHECK(o.rec.back() == doctest::Approx(0.4f));   // 4 V
@@ -767,7 +772,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   f.source = int(RouteSource::Lfo2);
   REQUIRE(addRoute(s, f, id, fading.ids()) == "");
   CHECK(id != removed.id);
-  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
   fading.published(1);
@@ -777,7 +782,7 @@ TEST_CASE("route commands (M6): a route removed and replaced at once fades out, 
   CHECK(o.rec[at + 240] == doctest::Approx(0.35f).epsilon(0.01));   // half-way down its fade
   CHECK(o.rec.back() == doctest::Approx(0.3f));
   REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(b2.count == 4);
   CHECK(b2.routes[3].id == id);
   o.r->setRoutes(5, &b2);
@@ -791,8 +796,8 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   // changed), so it waits for the fade like a new route; the removed route keeps its place and fades.
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
-  s.mixer.outputs[1] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
+  s.mixer.outputPorts[1] = "es8.out2";
   RouteFields f;
   f.source = int(RouteSource::Lfo1);
   f.dest = RouteDest::Mixer;
@@ -811,7 +816,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   FadingRoutes fading;
   int dropped = 0;
   Out1 o;
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role), ModSettings{}, 0b11, false, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role), ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   o.r->setRoutes(5, &b0);
   o.cycles(4);
   CHECK(o.rec.back() == doctest::Approx(0.4f));
@@ -825,7 +830,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   const std::vector<Route> b1Routes = fading.withFading(roleRoutes(s), s.role, bankRoutes(b0));
   CHECK(std::any_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == removed.id && !r.on; }));
   CHECK(std::none_of(b1Routes.begin(), b1Routes.end(), [&](const Route& r) { return r.id == moved; }));   // waits
-  const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, 0b11, false, dropped);
+  const RouteBank b1 = buildBank(st, b1Routes, ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   CHECK(dropped == 0);
   o.r->setRoutes(5, &b1);
   fading.published(1);
@@ -834,7 +839,7 @@ TEST_CASE("route commands (M6): a route moved onto a full output waits for the f
   CHECK(o.rec[at] > 0.399f);   // no step on out 1: the removed route still fades there
   CHECK(o.rec.back() == doctest::Approx(0.3f));
   REQUIRE(fading.expire([](uint32_t) { return true; }));   // the io thread rendered the fade
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, 0b11, false, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b1)), ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped);
   CHECK(b2.count == 4);
   o.r->setRoutes(5, &b2);
   o.cycles(4);
@@ -848,7 +853,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   // never reaches the renderer.
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
   RouteFields f;
   f.source = int(RouteSource::Lfo1);
   f.dest = RouteDest::Mixer;
@@ -863,7 +868,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   int dropped = 0;
   uint32_t faded = 0;
   const auto settled = [&](uint32_t seq) { return int32_t(faded - seq) >= 0; };
-  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b0 = buildBank(st, fading.withFading(roleRoutes(s), s.role, {}), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(b0.count == 4);
   REQUIRE(bankOwed(fading, b0, nullptr, 0, false));
   fading.published(1);   // pushed as sequence 1
@@ -871,7 +876,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   REQUIRE(removeRoute(s, gone.id) == "");
   fading.retire(gone, bankRoutes(b0));   // as HandleCommand does
   REQUIRE_FALSE(fading.empty());
-  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b1 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   REQUIRE(sameBank(b1, b0));
   CHECK_FALSE(bankOwed(fading, b1, &b0, 1, false));   // the same bank: nothing to publish...
   CHECK_FALSE(fading.expire(settled));                // ...and its fade waits on bank 1, not yet rendered
@@ -884,7 +889,7 @@ TEST_CASE("route commands (M6): an off route removed from a full bank starts its
   e.fields.on = true;
   e.fields.amount = 1.0;
   REQUIRE(editRoute(s, e) == "");
-  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, 0b1, false, dropped);
+  const RouteBank b2 = buildBank(st, fading.withFading(roleRoutes(s), s.role, bankRoutes(b0)), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(bankOwed(fading, b2, &b0, 1, false));         // it reaches the renderer
   REQUIRE(b2.count == 4);
   CHECK(std::any_of(b2.routes.begin(), b2.routes.begin() + b2.count, [&](const Route& r) { return r.id == id && r.on; }));
@@ -906,7 +911,7 @@ struct Io
     for (int i = 0; i < 8; ++i)
       m.es8OutChannel[size_t(i)] = i;
     m.es5Enabled = false;
-    io->prepare(bridge::IoCore::StartParams{48000.0, m, 0});
+    io->prepare(bridge::IoCore::StartParams{48000.0, v01OutputTable(m), 0});
     io->publishEpoch(7, 256);
     id = io->allocate();
   }
@@ -932,7 +937,7 @@ TEST_CASE("route commands (M6): a removed route leaves once the io thread render
   // route must stay (fading) until those banks have rendered a whole fade, and leave only then: no step on out 1.
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
   RouteFields f;
   f.source = int(RouteSource::Lfo1);
   f.dest = RouteDest::Mixer;
@@ -956,7 +961,7 @@ TEST_CASE("route commands (M6): a removed route leaves once the io thread render
   const auto push = [&] {   // PushRoutes' steps
     int dropped = 0;
     const std::vector<Route> carried = have ? bankRoutes(published) : std::vector<Route>{};
-    const RouteBank b = buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), mod, 0b1, false, dropped);
+    const RouteBank b = buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), mod, mixSlots(0b1), false, v01Ports(), dropped);
     CHECK(dropped == 0);
     if (!bankOwed(fading, b, have ? &published : nullptr, publishedSeq, false))
       return false;
@@ -1053,19 +1058,31 @@ TEST_CASE("route commands: the inputs' enable decision") {
   }
 }
 
-TEST_CASE("route commands: the readers of each input") {
+TEST_CASE("route commands: the readers of each input, by port name, every device-local input (gate F #9)") {
   InputReaders r;
-  r.set(7, "Bass", 0b0011);
-  r.set(3, "Lead", 0b0010);
-  auto l = r.labels();
-  CHECK(l[0] == std::vector<std::string>{"Bass"});
-  CHECK(l[1] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
-  CHECK(l[2].empty());
-  r.set(7, "Bass", 0);
+  r.set(7, "Bass", {"es8.in1", "es8.in2"});
+  r.set(3, "Lead", {"es8.in2"});
+  auto l = r.byPort();
+  CHECK(l["es8.in1"] == std::vector<std::string>{"Bass"});
+  CHECK(l["es8.in2"] == std::vector<std::string>{"Lead", "Bass"});   // instance id order
+  CHECK(l.count("es8.in3") == 0);
+  // Codex's sequence: a route reads an ES-9 input past the fourth (es9.in11): it is listed, not "no route reads it".
+  r.set(9, "Pad", {"es9.in11", "es9.in14"});
+  l = r.byPort();
+  CHECK(l["es9.in11"] == std::vector<std::string>{"Pad"});
+  CHECK(l["es9.in14"] == std::vector<std::string>{"Pad"});
+  r.set(7, "Bass", {});
   r.erase(3);
-  l = r.labels();
-  CHECK(l[1].empty());
+  r.erase(9);
+  CHECK(r.byPort().empty());
   CHECK(&sharedInputReaders() == &sharedInputReaders());
+  // A route mask (device-local bits, kRouteInputs of them) to the device's port names: bits past the fourth too.
+  std::vector<std::string> names;
+  for (int i = 1; i <= 14; ++i)
+    names.push_back("es9.in" + std::to_string(i));
+  CHECK(inputPortNames((1u << 0) | (1u << 10) | (1u << 13), names) == std::vector<std::string>{"es9.in1", "es9.in11", "es9.in14"});
+  CHECK(inputPortNames(1u << 20, names).empty());   // a bit past the device's inputs names nothing
+  CHECK(inputPortNames(0, names).empty());
 }
 
 TEST_CASE("route commands: clip lights hold for a second and restart with the generation") {
@@ -1136,7 +1153,7 @@ TEST_CASE("route commands: edits onto a full or released Mixer output, index 0, 
   // setMixerOutput off while another role is active still releases the output and removes the routes onto it.
   s.role = Role::Voice;
   CHECK(setMixerOutput(s, 2, false) == 3);
-  CHECK_FALSE(s.mixer.outputs[1]);
+  CHECK(s.mixer.outputPorts[1].empty());
   CHECK(s.mixer.routes.size() == 2);
   for (const Route& r : s.mixer.routes)
     CHECK(r.index == 6);
@@ -1154,7 +1171,7 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
   std::vector<Route> routes = {Route{1, 1, RouteDest::CvLevel, 1}, Route{2, 2, RouteDest::VoicePitch, 1},
                                Route{3, 3, RouteDest::CvLevel, 4}};
   int dropped = -1;
-  const RouteBank b = buildBank(st, routes, ModSettings{}, 0b1, false, dropped);
+  const RouteBank b = buildBank(st, routes, ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
   CHECK(dropped == 1);   // the pitch route
   CHECK(b.cv[0].out == 3);
   CHECK(b.cv[0].range == CvRangeMode::Pm5);
@@ -1162,32 +1179,32 @@ TEST_CASE("route commands: the CV role's bank, and sameBank on the CV slots, a c
   CHECK(b.cv[3].out == 7);
   CHECK(b.voices == 0);
   CHECK(b.voice[0].out == -1);
-  CHECK(b.mixerOutputs == 0);   // the claims are the Mixer role's only
+  CHECK(b.mixerOutput == mixSlots(0));   // the claims are the Mixer role's only
   REQUIRE(b.count == 2);
   CHECK(b.routes[1].id == 3);
 
   bridge::RoleSettings other = st;
   other.cv[3].port = out(7);
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
   other = st;
   other.cv[0].range = CvRangeMode::Zero10;
-  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, 0, false, dropped)));
+  CHECK_FALSE(sameBank(b, buildBank(other, routes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings vs;
   vs.role = Role::Voice;
   vs.voices = 1;
   vs.voice[0].pitchPort = out(2);
   const std::vector<Route> pitchRoutes = {Route{1, 1, RouteDest::VoicePitch, 1}};
-  const RouteBank v = buildBank(vs, pitchRoutes, ModSettings{}, 0, false, dropped);
+  const RouteBank v = buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped);
   vs.voice[0].calibrating = true;
-  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, ModSettings{}, 0, false, dropped)));
+  CHECK_FALSE(sameBank(v, buildBank(vs, pitchRoutes, ModSettings{}, mixSlots(0), false, v01Ports(), dropped)));
 
   bridge::RoleSettings mx;
   mx.role = Role::Mixer;
   const std::vector<Route> mixRoutes = {Route{1, 1, RouteDest::Mixer, 1}};
-  const RouteBank m = buildBank(mx, mixRoutes, ModSettings{}, 0b1, false, dropped);
-  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, 0b11, false, dropped)));
-  CHECK(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, 0b1, true, dropped)));
+  const RouteBank m = buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped);
+  CHECK_FALSE(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b11), false, v01Ports(), dropped)));
+  CHECK(sameBank(m, buildBank(mx, mixRoutes, ModSettings{}, mixSlots(0b1), true, v01Ports(), dropped)));
 }
 
 TEST_CASE("route commands: the trim run's refusals in order, and its record") {
@@ -1201,9 +1218,11 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
       {[](TrimFacts& g) { g.instanceId = 0; }, "no instance slot"},
       {[](TrimFacts& g) { g.bridgeRunning = false; }, "bridge stopped"},
       {[](TrimFacts& g) { g.inputsOn = false; }, "the inputs are off"},
+      {[](TrimFacts& g) { g.inputLabel = "MOTU in 1"; g.inputAc = true; g.inputMapped = false; }, "MOTU in 1 is AC-coupled: it cannot carry CV"},
       {[](TrimFacts& g) { g.inputMapped = false; }, "the input has no device channel"},
-      {[](TrimFacts& g) { g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
-      {[](TrimFacts& g) { g.reference = 4; g.referenceUntrimmed = true; }, "ES-8 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
+      {[](TrimFacts& g) { g.inputLabel = "ES-9 in 9"; g.inputDelivered = false; }, "ES-9 in 9: the input trim measures inputs 1-4 only"},
+      {[](TrimFacts& g) { g.referenceLabel = "ES-8 out 7"; g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
+      {[](TrimFacts& g) { g.referenceLabel = "ES-3 out 4"; g.referenceUntrimmed = true; }, "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
       {[](TrimFacts& g) { g.active = false; }, "the instance is deactivated, bypassed or rendering offline"},
       {[](TrimFacts& g) { g.panelOpen = true; }, "close the calibration panel first"},
       {[](TrimFacts& g) { g.trimming = true; }, "an input trim is running"},
@@ -1222,16 +1241,15 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
   both.settled = false;
   CHECK(trimRefusal(both) == "bridge stopped");   // the first that fails
 
-  StudioConfig c;
-  c.es8OutScale[1] = 1.04;
-  c.es8OutOffset[1] = -0.002;
+  OutputTrims trims;   // M7 Task 17a: the reference's trim by name, from the studio's outputTrims
+  trims["es8.out2"] = OutputTrim{1.04, -0.002};
   std::tm tm{};
   tm.tm_year = 126;
   tm.tm_mon = 9;
   tm.tm_mday = 30;
   tm.tm_hour = 9;
   tm.tm_min = 5;
-  const InputTrim t = makeInputTrim("Clarett:uid", 1, InputTrimFit{10.4, -0.012}, 2, c, {0.8, -1.1}, tm);
+  const InputTrim t = makeInputTrim("Clarett:uid", 1, InputTrimFit{10.4, -0.012}, "es8.out2", trims, {0.8, -1.1}, tm);
   CHECK(t.deviceUid == "Clarett:uid");
   CHECK(t.input == 1);
   CHECK(t.gain == 10.4);
@@ -1241,6 +1259,10 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
   CHECK(t.referenceOffset == -0.002);
   CHECK(t.checkMv == std::array<double, 2>{0.8, -1.1});
   CHECK(t.date == "2026-10-30T09:05:00");
+  const InputTrim u = makeInputTrim("ES-8:uid", 0, InputTrimFit{10.1, 0.0}, "es3.out1", trims, {0.1, 0.2}, tm);
+  CHECK(u.reference == "es3.out1");   // untrimmed in the map: identity
+  CHECK(u.referenceScale == 1.0);
+  CHECK(u.referenceOffset == 0.0);
   CHECK(std::string(kMicNotice) == "Inputs need microphone access");
   CHECK(std::string(kReferenceLost) == "referenceLost");
   CHECK(std::string(kSaveFailed) == "saveFailed");
@@ -1411,7 +1433,7 @@ TEST_CASE("route commands (M6): restoreModulation puts the role's generators and
   // A Mixer route onto a released output is left out and named; the rest applies.
   InstanceState m;
   m.role = Role::Mixer;
-  m.mixer.outputs[0] = true;
+  m.mixer.outputPorts[0] = "es8.out1";
   const json mix = parse(R"({"generators":[],"routes":[{"id":7,"source":5,"dest":"mixer","index":1},{"id":8,"source":5,"dest":"mixer","index":2}]})");
   note.clear();
   REQUIRE(restoreModulation(m, *parseRestoreModulation(mix, err), {}, removed, note) == "");
@@ -1470,7 +1492,7 @@ TEST_CASE("route commands (M6): repeated restores never cut an audible route, re
   // they never take a place from 2, which must fade out on the last restore, not drop.
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
+  s.mixer.outputPorts[0] = "es8.out1";
   RouteFields f;
   f.source = int(RouteSource::Lfo1);
   f.dest = RouteDest::Mixer;
@@ -1491,7 +1513,7 @@ TEST_CASE("route commands (M6): repeated restores never cut an audible route, re
   banks.reserve(8);   // the renderer keeps a pointer to the bank in force
   const auto publish = [&] {
     const std::vector<Route> carried = banks.empty() ? std::vector<Route>{} : bankRoutes(banks.back());
-    banks.push_back(buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), ModSettings{}, 0b1, false, dropped));
+    banks.push_back(buildBank(st, fading.withFading(roleRoutes(s), s.role, carried), ModSettings{}, mixSlots(0b1), false, v01Ports(), dropped));
     CHECK(dropped == 0);   // the selection kept the count: the bank's normalisation dropped nothing
     o.r->setRoutes(5, &banks.back());
     fading.published(++seq);
@@ -1711,4 +1733,339 @@ TEST_CASE("editor size: a save on another thread never pairs a new width with an
   stop.store(true);
   reader.join();
   CHECK(torn.load() == 0);
+}
+
+
+TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are inactive, not dropped (Decision 11, 13)") {
+  // Decision 11: a route whose input does not resolve is left out of the bank and not counted; an Input envelope's
+  // unresolved input reads low (input 0).
+  bridge::RoleSettings cv;
+  cv.generation = 1;
+  cv.role = Role::Cv;
+  cv.cv[0].port = out(1);
+  Route far{1, uint8_t(RouteSource::In1), RouteDest::CvLevel, 1};
+  far.input = PortName::from("es9.in1");
+  Route near{2, uint8_t(RouteSource::In1), RouteDest::CvLevel, 1};
+  near.input = PortName::from("es8.in2");
+  ModSettings mod;
+  mod.env[0].trigger = EnvTrigger::Input;
+  mod.env[0].inputPort = PortName::from("es9.in2");
+  int dropped = -1;
+  const RouteBank b = buildBank(cv, {far, near}, mod, mixSlots(0), false, v01Ports(), dropped);
+  CHECK(b.count == 1);
+  CHECK(b.routes[0].id == 2);
+  CHECK(dropped == 0);
+  CHECK(b.mod.env[0].input == 0);
+  // Opus Tasks 4-5 #4: a Mixer slot whose name does not resolve: its routes are inactive, not dropped; a slot whose
+  // claim failed on a port that resolves still drops them.
+  bridge::RoleSettings mx;
+  mx.generation = 1;
+  mx.role = Role::Mixer;
+  std::array<int16_t, kMixerOutputs> claims = mixSlots(0b0001);
+  claims[1] = kUnresolvedMixerSlot;   // slot 2 names es3.out2: not in this studio
+  const std::vector<Route> routes = {Route{1, 5, RouteDest::Mixer, 1}, Route{2, 5, RouteDest::Mixer, 2},
+                                     Route{3, 5, RouteDest::Mixer, 3}};
+  const RouteBank m = buildBank(mx, routes, ModSettings{}, claims, false, v01Ports(), dropped);
+  CHECK(m.mixerOutput[1] == -1);
+  CHECK(m.count == 1);
+  CHECK(dropped == 1);   // slot 3 (no claim, nothing unresolved) only
+}
+
+TEST_CASE("route commands batch B: the snapshot's trim of a device input is found by the port that input carries (Codex batch B #3)") {
+  StudioConfig c;
+  StudioModule es6;
+  es6.id = "es6";
+  es6.type = ModuleType::Es6;
+  es6.label = "ES-6";
+  es6.device = "dev1";
+  es6.ins = {1, 2, 3, 4, 5, 6};
+  c.studio.modules.insert(c.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  InputTrim six;
+  six.deviceUid = "U";
+  six.inputPort = "es6.in2";
+  six.gain = 10.5;
+  InputTrim eight = six;
+  eight.inputPort = "es8.in2";
+  eight.gain = 9.5;
+  REQUIRE(putInputTrim(c, six));
+  REQUIRE(putInputTrim(c, eight));
+  const StudioPortResolver ports(c.studio, "dev1");
+  const InputTrim* t = deviceInputTrim(c, "U", ports, 1);
+  REQUIRE(t);
+  CHECK(t->inputPort == "es6.in2");
+  CHECK(deviceInputTrim(c, "", ports, 1) == nullptr);
+  CHECK(deviceInputTrim(c, "U", ports, 99) == nullptr);
+  // The migrated studio: device input i is es8.in<i+1>, as v0.1's lookup by number.
+  StudioConfig m;
+  REQUIRE(putInputTrim(m, eight));
+  REQUIRE(deviceInputTrim(m, "U", v01Ports(), 1));
+  CHECK(deviceInputTrim(m, "U", v01Ports(), 1)->inputPort == "es8.in2");
+}
+
+TEST_CASE("phase D fixes (T15-3): the snapshot shows an input's stored trim only while it is applied (it fits the port)") {
+  // Task 15's review: the io core reads a generic input with its own volts when its stored trim no longer fits them
+  // (inputTrimFits); the Device page must not show that trim as if it were applied.
+  StudioConfig c;
+  StudioModule g;
+  g.id = "generic";
+  g.type = ModuleType::Generic;
+  g.label = "Lines";
+  g.device = "dev1";
+  g.ins = {1, 2};
+  g.inVolts = 5.0;
+  g.inDc = true;
+  c.studio.modules.insert(c.studio.modules.begin(), g);   // the device's inputs 1-2 are generic.in1..2
+  c.origin = StudioOrigin::Explicit;
+  REQUIRE(studioError(c.studio) == "");
+  InputTrim t;
+  t.deviceUid = "U";
+  t.inputPort = "generic.in1";
+  t.gain = 5.2;
+  REQUIRE(putInputTrim(c, t));
+  {
+    const StudioPortResolver ports(c.studio, "dev1");
+    REQUIRE(appliedDeviceInputTrim(c, "U", ports, 0));
+    CHECK(appliedDeviceInputTrim(c, "U", ports, 0)->gain == 5.2);
+    CHECK(appliedDeviceInputTrim(c, "U", ports, 1) == nullptr);   // none stored
+  }
+  c.studio.modules[0].inVolts = 20.0;   // 5.2 V per unit no longer fits a 20 V input (10..40): stored, not applied
+  REQUIRE(studioError(c.studio) == "");
+  const StudioPortResolver ports(c.studio, "dev1");
+  CHECK(deviceInputTrim(c, "U", ports, 0) != nullptr);
+  CHECK(appliedDeviceInputTrim(c, "U", ports, 0) == nullptr);
+  // The migrated studio's ES-8 trims always fit (5..20 stored, 10 V ports): shown as before.
+  StudioConfig m;
+  InputTrim eight = t;
+  eight.inputPort = "es8.in2";
+  eight.gain = 9.5;
+  REQUIRE(putInputTrim(m, eight));
+  CHECK(appliedDeviceInputTrim(m, "U", v01Ports(), 1) == deviceInputTrim(m, "U", v01Ports(), 1));
+}
+
+TEST_CASE("route commands (M7 Task 17a): names on the command wire; the numeric forms of Decision 38 still read") {
+  std::string e;
+  // startInputTrim by name; the numbers mean the device's input n and es8.out<n>.
+  auto t = parseStartTrim(parse(R"({"inputPort":"es9.in3","referencePort":"es3.out1"})"), e, v01Ports());
+  REQUIRE(t);
+  CHECK(t->inputPort == "es9.in3");
+  CHECK(t->referencePort == "es3.out1");
+  CHECK_FALSE(parseStartTrim(parse(R"({"inputPort":"es9.out3","referencePort":"es3.out1"})"), e, v01Ports()));
+  CHECK(e == "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)");
+  CHECK_FALSE(parseStartTrim(parse(R"({"inputPort":"es9.in3"})"), e, v01Ports()));
+  CHECK(e == "startInputTrim: needs \"inputPort\" (an input port name) and \"referencePort\" (an output port name)");
+  // testLevel {port, volts}; {out: n} is es8.out<n>; null disarms.
+  auto l = parseTestLevel(parse(R"({"port":"es3.out2","volts":5})"), e);
+  REQUIRE(l);
+  CHECK(l->port == "es3.out2");
+  CHECK(l->volts == 5.0);
+  l = parseTestLevel(parse(R"({"out":3,"volts":5})"), e);
+  REQUIRE(l);
+  CHECK(l->port == "es8.out3");
+  CHECK(l->volts == 5.0);
+  l = parseTestLevel(parse(R"({"port":"es3.out2","volts":null})"), e);
+  REQUIRE(l);
+  CHECK_FALSE(l->volts);
+  CHECK_FALSE(parseTestLevel(parse(R"({"out":9,"volts":1})"), e));
+  CHECK(e == "testLevel: \"out\" must be an integer 1-8");
+  CHECK_FALSE(parseTestLevel(parse(R"({"port":"es8.in1","volts":1})"), e));
+  CHECK(e == "testLevel: \"port\" must be an output port name");
+  CHECK_FALSE(parseTestLevel(parse(R"({"port":"es3.out2","volts":"1"})"), e));
+  CHECK(e == "testLevel: \"volts\" must be a number or null");
+  // Decision 56: the level clamps to the port's volts at full scale, at most 10 V (10 for a port without volts).
+  CHECK(testLevelVolts(12.0, 10.0) == 10.0);
+  CHECK(testLevelVolts(-7.0, 5.0) == -5.0);
+  CHECK(testLevelVolts(4.0, 5.0) == 4.0);
+  CHECK(testLevelVolts(15.0, 20.0) == 10.0);
+  CHECK(testLevelVolts(-12.0, 0.0) == -10.0);   // a Cv12 port (no gain): the nominal range
+  // setMixerOutput {slot, port|null}; v0.1's {out, on} (above).
+  auto m = parseMixerOutput(parse(R"({"slot":3,"port":"es3.out2"})"), e);
+  REQUIRE(m);
+  CHECK(m->slot == 3);
+  CHECK(m->port == "es3.out2");
+  m = parseMixerOutput(parse(R"({"slot":3,"port":null})"), e);
+  REQUIRE(m);
+  CHECK(m->slot == 3);
+  CHECK(m->port == "");
+  CHECK_FALSE(parseMixerOutput(parse(R"({"slot":9,"port":"es3.out2"})"), e));
+  CHECK(e == "setMixerOutput: needs \"slot\" (an integer 1-8) and \"port\" (an output port name or null)");
+  CHECK_FALSE(parseMixerOutput(parse(R"({"slot":1,"port":"es8.in1"})"), e));
+  // setOutputTrim {port, scale, offset}; Task 18: v0.1's {out: n} is refused (the numeric form went).
+  auto o = parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":1.01,"offset":-0.002})"), e);
+  REQUIRE(o);
+  CHECK(o->port == "es3.out2");
+  CHECK(o->scale == 1.01);
+  CHECK(o->offset == -0.002);
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"out":4,"scale":1,"offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"port\" must be an output port name");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":5,"scale":1,"offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"port\" must be an output port name");
+  CHECK_FALSE(parseSetOutputTrim(parse(R"({"port":"es3.out2","scale":"1","offset":0})"), e));
+  CHECK(e == "setOutputTrim: \"scale\" and \"offset\" must be numbers");
+  // A route's source by name: an input port or a generator.
+  auto r = parseAddRoute(parse(R"({"source":"es9.in3","dest":"pitch","index":1})"), e);
+  REQUIRE(r);
+  CHECK(r->source == int(RouteSource::In1));
+  CHECK(r->input == "es9.in3");
+  r = parseAddRoute(parse(R"({"source":"lfo1","dest":"pitch","index":1})"), e);
+  REQUIRE(r);
+  CHECK(r->source == int(RouteSource::Lfo1));
+  CHECK(r->input.empty());
+  // An Input envelope's input by name; {input: n} stays es8.in<n>.
+  auto mod = parseSetModulator(parse(R"({"kind":"env","index":1,"inputPort":"es9.in3"})"), e);
+  REQUIRE(mod);
+  REQUIRE(mod->envelope.inputPort);
+  CHECK(*mod->envelope.inputPort == "es9.in3");
+  InstanceState s = voiceState();
+  REQUIRE(setModulator(s, *mod) == "");
+  CHECK(s.voice.mod.env[0].inputPort.str() == "es9.in3");
+  CHECK(s.voice.mod.env[0].input == 0);   // not an ES-8 input: resolved by name when the bank is built
+  mod = parseSetModulator(parse(R"({"kind":"env","index":2,"inputPort":"es8.in2"})"), e);
+  REQUIRE(mod);
+  REQUIRE(setModulator(s, *mod) == "");
+  CHECK(s.voice.mod.env[1].inputPort.str() == "es8.in2");
+  CHECK(s.voice.mod.env[1].input == 2);
+  CHECK_FALSE(parseSetModulator(parse(R"({"kind":"env","index":1,"inputPort":"es9.out3"})"), e));
+  CHECK(e == "setModulator: \"inputPort\" must be an input port name");
+}
+
+TEST_CASE("route commands (M7 Task 17a): the Mixer's slots take any port; an empty slot drops its routes") {
+  InstanceState s;
+  s.role = Role::Mixer;
+  CHECK(setMixerSlot(s, 3, "es3.out2") == 0);
+  CHECK(s.mixer.outputPorts[2] == "es3.out2");
+  RouteFields f;
+  f.source = 1;
+  f.dest = RouteDest::Mixer;
+  f.index = 3;
+  uint16_t id = 0;
+  CHECK(addRoute(s, f, id) == "");
+  CHECK(setMixerSlot(s, 3, "es3.out5") == 0);   // another port: the slot's routes stay (they name the slot)
+  CHECK(s.mixer.routes.size() == 1);
+  CHECK(setMixerSlot(s, 3, "") == 1);
+  CHECK(s.mixer.outputPorts[2].empty());
+  CHECK(s.mixer.routes.empty());
+}
+
+TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the ports' labels") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
+      {"id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16]},
+      {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev1", "outs": [], "ins": [5], "inVolts": 10, "inDc": false}],
+    "nextDeviceId": 2})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  REQUIRE(studioError(*st) == "");
+  const StudioPortResolver ports(*st, "dev1");
+  OutputTrims trims;
+  trims["es8.out7"] = OutputTrim{1.01, 0.0};
+  TrimFacts base;
+  base.instanceId = 4;
+  base.bridgeRunning = true;
+  base.inputsOn = true;
+  const auto refusal = [&](const std::string& in, const std::string& ref) {
+    TrimFacts f = base;
+    trimPortFacts(f, ports, trims, in, ref);
+    return trimRefusal(f);
+  };
+  CHECK(refusal("generic.in1", "es8.out7") == "MOTU in 1 is AC-coupled: it cannot carry CV");
+  CHECK(refusal("es9.in3", "es8.out7") == "the input has no device channel");   // not in this studio
+  CHECK(refusal("es8.in2", "es8.out7") == "ES-8 out 7 carries the ES-5's data");
+  CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)");
+  trims["es3.out4"] = OutputTrim{0.99, 0.001};
+  CHECK(refusal("es8.in2", "es3.out4") == "");
+  // T17a-2: the reference resolves on the instance's device and carries a level before anything is taken, whatever
+  // trim entry it has: not in the studio, a gate, an input of another device by its reason.
+  trims["es9.out1"] = OutputTrim{1.01, 0.0};
+  trims["es5.gate1"] = OutputTrim{1.01, 0.0};
+  CHECK(refusal("es8.in2", "es9.out1") == "es9.out1: not in this studio");
+  CHECK(refusal("es8.in2", "es5.gate1") == "ES-5 gate 1 cannot carry a level");
+  CHECK_MESSAGE(refusal("es9.in3", "es9.out1") == "the input has no device channel", "the input first");
+  // The numeric form names the device's input n (here es8.in2) and es8.out<n>.
+  const auto t = parseStartTrim(parse(R"({"input":2,"reference":3})"), err, ports);
+  REQUIRE(t);
+  CHECK(t->inputPort == "es8.in2");
+  CHECK(t->referencePort == "es8.out3");
+}
+
+TEST_CASE("route commands (T17a-2): a reference on another device or not mapped is refused with the resolver's reason") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}, {"id": "dev2", "uid": "M-UID", "name": "MOTU"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,0], "ins": [1,2,3,4]},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev2", "outs": [1,2], "ins": [], "outVolts": 10}],
+    "nextDeviceId": 3})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  const StudioPortResolver ports(*st, "dev1");
+  OutputTrims trims{{"generic.out1", OutputTrim{1.01, 0.0}}, {"es8.out8", OutputTrim{1.01, 0.0}}, {"es8.out2", OutputTrim{1.01, 0.0}}};
+  TrimFacts f;
+  f.instanceId = 4;
+  f.bridgeRunning = true;
+  f.inputsOn = true;
+  TrimFacts g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "generic.out1");
+  CHECK(trimRefusal(g) == "MOTU out 1: on MOTU; this instance plays on ES-8");
+  g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "es8.out8");
+  CHECK(trimRefusal(g) == "ES-8 out 8: not mapped");
+  g = f;
+  trimPortFacts(g, ports, trims, "es8.in1", "es8.out2");
+  CHECK(trimRefusal(g) == "");
+}
+
+TEST_CASE("route commands (T17a-1): testLevel arms a port that carries a level, clamped to its volts or its ESX-8CV range") {
+  std::string err;
+  const std::optional<Studio> st = studioFromJson(R"({
+    "devices": [{"id": "dev1", "uid": "ES8-UID", "name": "ES-8"}],
+    "modules": [
+      {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
+      {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4},
+      {"id": "esx8cv", "type": "esx8cv", "label": "ESX-8CV", "host": "es5", "header": 2, "range": "calibrated"},
+      {"id": "esx8cv-2", "type": "esx8cv", "label": "ESX-8CV 2", "host": "es5", "header": 3, "range": "wide"},
+      {"id": "generic", "type": "generic", "label": "MOTU", "device": "dev1", "outs": [9,10], "ins": [], "outVolts": 5}],
+    "nextDeviceId": 2})",
+                                                     err);
+  REQUIRE_MESSAGE(st, err);
+  const StudioPortResolver ports(*st, "dev1");
+  const TestLevelArm es8 = armTestLevel(ports, *st, "es8.out1", 12.0);
+  CHECK(es8.error == "");
+  CHECK(es8.volts == 10.0);
+  CHECK(armTestLevel(ports, *st, "generic.out2", -7.0).volts == -5.0);
+  CHECK(armTestLevel(ports, *st, "esx8cv.out3", 8.0).volts == doctest::Approx(kCv12CalibratedVolts));
+  CHECK(armTestLevel(ports, *st, "esx8cv-2.out3", -12.0).volts == doctest::Approx(-kCv12WideVolts));
+  CHECK(armTestLevel(ports, *st, "esx8cv.out3", 2.5).volts == 2.5);
+  CHECK(armTestLevel(ports, *st, "es5.gate1", 5.0).error == "testLevel: ES-5 gate 1 cannot carry a level");
+  CHECK(armTestLevel(ports, *st, "es9.out1", 5.0).error == "testLevel: unknown port \"es9.out1\"");
+  // The wants refuse a stale or loaded name the same way: "test" and "reference" carry levels.
+  CHECK(rackbridge::plugin::continuousSignal("test"));
+  CHECK(rackbridge::plugin::continuousSignal("reference"));
+  CHECK_FALSE(rackbridge::plugin::continuousSignal("clock"));
+}
+
+TEST_CASE("route commands (T17a-3): the numeric setMixerOutput acts on slot n only while it is empty or holds es8.out<n>") {
+  std::string e;
+  InstanceState s;
+  s.role = Role::Mixer;
+  auto a = parseMixerOutput(nlohmann::json::parse(R"({"out":3,"on":true})"), e);
+  REQUIRE(a);
+  CHECK(a->numeric);
+  CHECK(mixerOutputRefusal(s, *a) == "");   // empty
+  setMixerSlot(s, 3, "es3.out2");
+  CHECK(mixerOutputRefusal(s, *a) == "setMixerOutput: slot 3 holds es3.out2");
+  a = parseMixerOutput(nlohmann::json::parse(R"({"out":3,"on":false})"), e);
+  REQUIRE(a);
+  CHECK_MESSAGE(mixerOutputRefusal(s, *a) == "setMixerOutput: slot 3 holds es3.out2", "off would drop another port's routes");
+  setMixerSlot(s, 3, "es8.out3");
+  CHECK(mixerOutputRefusal(s, *a) == "");
+  a = parseMixerOutput(nlohmann::json::parse(R"({"slot":3,"port":"es3.out2"})"), e);   // the name form: any port
+  REQUIRE(a);
+  CHECK_FALSE(a->numeric);
+  CHECK(mixerOutputRefusal(s, *a) == "");
 }

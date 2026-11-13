@@ -1,5 +1,6 @@
 // VoiceProducer: MIDI events of a block to commands, then end to end through IoCore with the fake cycles.
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "io_core_fixture.h"
 #include "rackbridge/bridge/voice_producer.h"
 #include "rackbridge/pitch.h"
@@ -25,7 +26,7 @@ RoleSettings voiceSettings(int voices = 1, VoiceMode mode = VoiceMode::Mono, boo
   s.legato = legato;
   for (int v = 0; v < VoiceSettings::kMaxVoices; ++v) {
     s.voice[size_t(v)].pitchPort = out(1 + v);
-    s.voice[size_t(v)].gatePort = PortId{PortKind::Es5Gate, uint8_t(1 + v)};
+    s.voice[size_t(v)].gatePort = PortId{V01Port::Es5Gate, uint8_t(1 + v)};
   }
   s.velocityPort = out(5);
   s.modPort = out(6);
@@ -75,7 +76,7 @@ TEST_CASE("voice producer: a note on sends pitch, gate and velocity at the event
   CHECK(o.commands[1].ppq == 72.0);
   CHECK(o.commands[1].slewMs == 0.0);
   CHECK(o.commands[2].type == CommandType::SetGate);
-  CHECK(o.commands[2].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[2].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[2].value == 1.f);
   CHECK(o.commands[2].flags == 0);
   CHECK(o.commands[3].type == CommandType::SetCv);
@@ -201,7 +202,7 @@ TEST_CASE("voice producer: CC123, a reset and a new generation gate the sounding
   CHECK(o.commands[0].type == CommandType::SetGate);
   CHECK(o.commands[0].value == 0.f);
   CHECK(o.commands[0].cycleOffset == 259);
-  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[1].port == PortId{V01Port::Es5Gate, 2});
   CHECK(p.activeVoices() == 0);
 
   p.process(input(s, on));
@@ -319,7 +320,7 @@ TEST_CASE("voice producer: a settings change lowers a sounding gate only on a po
   RoleSettings moved = s;
   moved.serial = 2;
   moved.revision = 4;
-  moved.voice[0].gatePort = PortId{PortKind::Es5Gate, 7};
+  moved.voice[0].gatePort = PortId{V01Port::Es5Gate, 7};
   VoiceBlockOutput o = p.process(input(moved, none));
   REQUIRE(o.count == 1);                   // the old gate port left the grant: main's shrink zeroed it
   CHECK(o.commands[0].port == out(6));     // the mod value only
@@ -328,12 +329,12 @@ TEST_CASE("voice producer: a settings change lowers a sounding gate only on a po
   RoleSettings velocity = moved;
   velocity.serial = 3;
   velocity.revision = 5;
-  velocity.voice[0].gatePort = PortId{PortKind::Es5Gate, 1};
-  velocity.velocityPort = PortId{PortKind::Es5Gate, 7};   // the sounding gate's port is the velocity port now: still ours
+  velocity.voice[0].gatePort = PortId{V01Port::Es5Gate, 1};
+  velocity.velocityPort = PortId{V01Port::Es5Gate, 7};   // the sounding gate's port is the velocity port now: still ours
   o = p.process(input(velocity, none));
   REQUIRE(o.count == 2);
   CHECK(o.commands[0].type == CommandType::SetGate);
-  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 7});
+  CHECK(o.commands[0].port == PortId{V01Port::Es5Gate, 7});
   CHECK(o.commands[0].value == 0.f);
   CHECK(o.commands[0].revision == 5);
   p.process(input(velocity, on));
@@ -500,7 +501,7 @@ TEST_CASE("voice producer: the resync after a grant that gave the old gate port 
   const auto lease = [&](uint32_t revision, uint16_t mask) {
     Command c = cmd(id, CommandType::SetLease);
     c.revision = revision;
-    c.portMask = mask;
+    c.ports = maskPorts(mask);
     REQUIRE(r.io->controlRing(id).push(c));
   };
   lease(2, 0x3);
@@ -569,11 +570,11 @@ TEST_CASE("voice producer: a grow that keeps the gate port lowers the gate under
   grown.serial = 2;
   grown.revision = 4;
   grown.voice[1].pitchPort = out(2);
-  grown.voice[1].gatePort = PortId{PortKind::Es5Gate, 2};
+  grown.voice[1].gatePort = PortId{V01Port::Es5Gate, 2};
   VoiceBlockOutput o = p.process(input(grown, none));
   REQUIRE(o.count == 2);   // the gate-off of voice 0, the mod value
   CHECK(o.commands[0].type == CommandType::SetGate);
-  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[0].value == 0.f);
   CHECK(o.commands[0].revision == 4);
   VoiceProducer q;
@@ -599,14 +600,14 @@ TEST_CASE("voice producer: mono with two voices plays both pairs in unison; the 
   CHECK(o.commands[1].port == out(1));
   CHECK(o.commands[1].value == doctest::Approx(0.1f));
   CHECK(o.commands[2].type == CommandType::SetGate);
-  CHECK(o.commands[2].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[2].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[2].value == 1.f);
   CHECK(o.commands[2].flags == 0);
   CHECK(o.commands[3].type == CommandType::SetCv);
   CHECK(o.commands[3].port == out(2));
   CHECK(o.commands[3].value == doctest::Approx(0.1f));   // the same note on the second pair
   CHECK(o.commands[4].type == CommandType::SetGate);
-  CHECK(o.commands[4].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[4].port == PortId{V01Port::Es5Gate, 2});
   CHECK(o.commands[4].value == 1.f);
   CHECK(o.commands[5].type == CommandType::SetCv);
   CHECK(o.commands[5].port == out(5));
@@ -629,10 +630,10 @@ TEST_CASE("voice producer: mono with two voices plays both pairs in unison; the 
   o = p.process(in);
   REQUIRE(o.count == 2);
   CHECK(o.commands[0].type == CommandType::SetGate);
-  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[0].value == 0.f);
   CHECK(o.commands[1].type == CommandType::SetGate);
-  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[1].port == PortId{V01Port::Es5Gate, 2});
   CHECK(o.commands[1].value == 0.f);
   CHECK(o.commands[1].cycleOffset == 286);
   CHECK(p.activeVoices() == 0);
@@ -648,12 +649,12 @@ TEST_CASE("voice producer: mono unison retriggers both gates, legato moves both 
   CHECK(o.commands[6].port == out(1));
   CHECK(o.commands[6].value == doctest::Approx(linearPitch(64.0)));
   CHECK(o.commands[7].type == CommandType::SetGate);
-  CHECK(o.commands[7].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[7].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[7].flags == kSetGateRetrigger);
   CHECK(o.commands[8].port == out(2));
   CHECK(o.commands[8].value == o.commands[6].value);
   CHECK(o.commands[9].type == CommandType::SetGate);
-  CHECK(o.commands[9].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[9].port == PortId{V01Port::Es5Gate, 2});
   CHECK(o.commands[9].flags == kSetGateRetrigger);
   CHECK(o.commands[10].port == out(5));
   CHECK(o.commands[10].value == doctest::Approx(90.f / 127.f * 0.5f));
@@ -661,9 +662,9 @@ TEST_CASE("voice producer: mono unison retriggers both gates, legato moves both 
   in.midi = &panic;
   o = p.process(in);
   REQUIRE(o.count == 2);
-  CHECK(o.commands[0].port == PortId{PortKind::Es5Gate, 1});
+  CHECK(o.commands[0].port == PortId{V01Port::Es5Gate, 1});
   CHECK(o.commands[0].value == 0.f);
-  CHECK(o.commands[1].port == PortId{PortKind::Es5Gate, 2});
+  CHECK(o.commands[1].port == PortId{V01Port::Es5Gate, 2});
   CHECK(o.commands[1].value == 0.f);
   CHECK(p.activeVoices() == 0);
 
@@ -710,9 +711,9 @@ float valueTo(const VoiceBlockOutput& o, PortId p, CommandType t) {
     if (o.commands[size_t(i)].port == p && o.commands[size_t(i)].type == t) return o.commands[size_t(i)].value;
   return -1.f;
 }
-const PortId kGate1{PortKind::Es5Gate, 1};
-const PortId kGate2{PortKind::Es5Gate, 2};
-const PortId kGate3{PortKind::Es5Gate, 3};
+const PortId kGate1{V01Port::Es5Gate, 1};
+const PortId kGate2{V01Port::Es5Gate, 2};
+const PortId kGate3{V01Port::Es5Gate, 3};
 }  // namespace
 
 TEST_CASE("voice producer: a calibrating voice's gate goes low once when the flag appears; its notes are dropped, the others play") {
@@ -1000,4 +1001,42 @@ TEST_CASE("sameSettings tells a calibrating voice apart; handOver tells a hand-o
   CHECK_FALSE(handOver(a, a));  // the same settings under a new serial alone: M2's resync
   b.voices = 1;
   CHECK_FALSE(handOver(a, b));  // the voice count is voicing: a resync
+}
+
+TEST_CASE("phase D fixes: outside a hold, a gate port these settings take over from this instance's CV levels starts low") {
+  // Found while writing Task 12b: a role change CV -> Voice left a newly assigned gate output at its old CV level until
+  // that voice played (the resync emitted no gate value). The resync now states each such gate low, once; a gate port
+  // that was no level of this instance (main's shrink zeroed it, or it was a gate already) gets nothing new.
+  VoiceProducer p;
+  const MidiBlock none;
+  RoleSettings cv = voiceSettings(2);
+  cv.role = Role::Cv;
+  cv.cv[0].port = out(7);                   // a CV level of this instance
+  p.process(input(cv, none));
+  RoleSettings voice = voiceSettings(2);
+  voice.serial = 2;
+  voice.revision = 4;
+  voice.voice[0].gatePort = out(7);         // the CV output becomes voice 1's gate
+  VoiceBlockOutput o = p.process(input(voice, none));
+  int lows = 0;
+  for (int i = 0; i < o.count; ++i)
+    if (o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == out(7)) {
+      CHECK(o.commands[size_t(i)].value == 0.f);
+      CHECK(o.commands[size_t(i)].revision == 4);
+      ++lows;
+    }
+  CHECK(lows == 1);
+  for (int i = 0; i < o.count; ++i)   // voice 2's gate (an ES-5 gate, never a level of this instance): nothing
+    CHECK_FALSE((o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == PortId{V01Port::Es5Gate, 2}));
+  // Within the Voice role: voice 2's pitch output becomes voice 1's gate (its pitch moves to out 8).
+  RoleSettings swap = voice;
+  swap.serial = 3;
+  swap.revision = 5;
+  swap.voice[0].gatePort = out(2);
+  swap.voice[1].pitchPort = out(8);
+  o = p.process(input(swap, none));
+  lows = 0;
+  for (int i = 0; i < o.count; ++i)
+    if (o.commands[size_t(i)].type == CommandType::SetGate && o.commands[size_t(i)].port == out(2) && o.commands[size_t(i)].value == 0.f) ++lows;
+  CHECK(lows == 1);
 }

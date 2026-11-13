@@ -7,11 +7,18 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "rackbridge/bridge/buffer_request.h"
 #include "rackbridge/bridge/cycle_info.h"
 #include "rackbridge/bridge/io_cycle.h"   // InputPlan
 #include "rackbridge/bridge/timing.h"
+#include "rackbridge/bridge/timing_publication.h"
+#include "rackbridge/alignment.h"
 
 namespace rackbridge::bridge {
+
+// Review round 1: start() fails with this when the nominal rate, read again once its listener is installed, is no longer
+// the rate the client opened (the bridge re-checks the studio's rate rule at the new rate).
+inline constexpr const char* kRateMovedAtStart = "sample rate changed during start";
 
 struct DeviceInfo {
   AudioDeviceID id{kAudioObjectUnknown};
@@ -20,11 +27,21 @@ struct DeviceInfo {
   uint32_t outputChannels{0};
   uint32_t inputChannels{0};
   std::vector<std::string> channelNames;   // per output channel, may be generic ("Out N")
+  std::vector<std::string> inputChannelNames;   // M7: per input channel, may be generic ("In N")
+  double nominalRate{0};                   // M7: kAudioDevicePropertyNominalSampleRate, 0 when unreadable
 };
 
 // Any non-real-time thread (allocates, makes HAL calls): the main thread and the bridge's device-list listener
 // queue call it. Devices with at least one output channel, in HAL order.
 std::vector<DeviceInfo> listOutputDevices();
+// M7 phase D (design §8.4): a device's output timing for the alignment: nominal rate, buffer size, output safety offset
+// and latency, and every output stream's first channel, channel count and latency. False when a required property
+// (rate, buffer size, the streams) cannot be read; an optional one (a stream's latency, the safety offset) reads 0.
+bool readDeviceLatency(AudioDeviceID dev, DeviceLatency& out);
+// M7 Task 15b: the HAL's BufferHal for a device (requestBufferFrames): kAudioDevicePropertyBufferFrameSizeRange (the
+// whole sizes inside it), and kAudioDevicePropertyBufferFrameSize set and read back (this process's setting; nothing
+// restores it). Main thread; compiled, never run by the tests (the first run is a hand check on hardware).
+BufferHal deviceBufferHal(AudioDeviceID dev);
 // Case-insensitive match on DeviceInfo::name: the first device whose whole name equals nameSubstring, else the first
 // whose name contains it.
 std::optional<DeviceInfo> findDevice(const std::vector<DeviceInfo>& devs, const std::string& nameSubstring);
@@ -35,7 +52,7 @@ enum class ClientState { Stopped, Running, DeviceLost, Error };
 // -1 = not mapped; HardwareMap::es8InChannel); off: every input stream off for our IOProc, as M1-M3.
 struct InputRequest {
   bool on{false};
-  std::array<int, InputBlock::kInputs> channels{{-1, -1, -1, -1}};
+  InputChannels channels;   // M7: up to kMaxDeviceInputs, unmapped by default
 };
 
 // M4, start() step 7's input decision, pure (the HAL reads and the stream-usage write are the caller's). inputStreams:
@@ -103,6 +120,10 @@ public:
   // nullopt unless a valid snapshot exists.
   std::optional<int64_t> deviceSampleNow() const;
   uint32_t generation() const { return generation_.load(std::memory_order_acquire); }   // bumped by every invalidate
+  // Review rounds 2-3: the timing as a completed publication (timing_publication.h): a coherent snapshot taken between
+  // two equal even sequence reads (false while a listener's update runs), and whether anything began since.
+  bool timingSnapshot(DeviceTiming& out, uint64_t& seq) const;
+  bool timingUnchanged(uint64_t seq) const;
   // M3: moves (seq_cst) as every teardown begins, on the client's control queue (a device loss or a sample-rate change
   // tears down there directly; stop() and a failed start reach it through runSync), before the teardown stops the
   // IOProc or removes a listener; generation() moves only at the teardown's end. The plug-in's Save compares it at

@@ -4,8 +4,25 @@ import Foundation
 struct ListenInput: Codable, Equatable, Hashable {
   var uid: String
   var channel: Int
+  /// v9.12 (the owner's scenario of 2026-11-10): the studio input port the choice was made by ("es8.in1"), when it came
+  /// from the picker's "Studio inputs": the next panel starts on the channel that port maps then (`defaultInput`), so
+  /// a moved ES-8 is found again. nil for any other choice, and for a value an older editor saved. Not part of `==`,
+  /// `hash` or the picker's tag (`id`), which stay by UID and channel, as the plug-in's `calibration.listen` is.
+  var port: String? = nil
   /// The picker's tag.
   var id: String { "\(uid)#\(channel)" }
+
+  init(uid: String, channel: Int, port: String? = nil) {
+    self.uid = uid
+    self.channel = channel
+    self.port = port
+  }
+
+  static func == (a: ListenInput, b: ListenInput) -> Bool { a.uid == b.uid && a.channel == b.channel }
+  func hash(into h: inout Hasher) {
+    h.combine(uid)
+    h.combine(channel)
+  }
 }
 
 /// The last input the user listened on, in the host's `UserDefaults` (per user, not per set: design §6).
@@ -168,6 +185,7 @@ enum CalibrationText {
     case "voicesChanged": return "The voices changed; nothing was written."
     case "roleChanged": return "The instance is no longer a Voice; nothing was written."
     case "renderedOffline": return "Live rendered offline (an export or a freeze); nothing was written."
+    case "timelineLost": return "Live's timing was lost (its device stopped or dropped out); nothing was written."
     case "suspended": return "RackBridge was deactivated or bypassed; nothing was written."
     case "stateLoaded": return "A preset or the set was loaded; nothing was written."
     case "unsupportedRate":
@@ -271,6 +289,11 @@ enum VoiceCalibration {
     if s.instance.voice.slots[voice - 1].pitchPort == nil || s.portErrors[Signal.pitch(voice)] != nil {
       return off("set a pitch port first")
     }
+    // Gate F #11: openRefusal's next check, the 12-bit (Cv12) pitch port: no table can be measured or played on it.
+    if let port = s.instance.voice.slots[voice - 1].pitchPort,
+       s.studio.ports.first(where: { $0.name == port })?.kind == StudioPort.cv12 {
+      return off("\(port) is a 12-bit output: it cannot be calibrated")
+    }
     let c = s.calibration
     if let v = c.voice, [.scout, .fine].contains(c.phase) { return off("voice \(v) is calibrating") }
     // M4: this instance's own input trim run holds the process too (voice 0): the plug-in refuses it (openRefusal).
@@ -284,6 +307,8 @@ enum VoiceCalibration {
     let voice: Int
     let title: String
     let button: Button
+    /// Task 17b: the table's volts against the port's (`tableVoltsNote`); nil when they agree.
+    var note: String? = nil
     var id: Int { voice }
   }
 
@@ -294,15 +319,26 @@ enum VoiceCalibration {
     guard s.instanceId != 0, s.instance.role == "voice" else { return [] }
     let v = s.instance.voice
     return (0..<max(0, min(v.voices, v.slots.count))).map { i in
-      let port = v.slots[i].pitchPort.map(PortTable.displayName) ?? "no pitch port"
-      return Entry(voice: i + 1, title: "Voice \(i + 1) (\(port))", button: button(s, voice: i + 1))
+      let port = v.slots[i].pitchPort.map { PortTable.displayName($0, in: s.studio.ports) } ?? "no pitch port"
+      return Entry(voice: i + 1, title: "Voice \(i + 1) (\(port))", button: button(s, voice: i + 1),
+                   note: tableVoltsNote(v.slots[i], ports: s.studio.ports))
     }
   }
 
+  /// Task 17b (Task 17a's sidecar): "calibrated at ±8.5 V; the port is now ±8 V: recalibrate" when the voice's table was
+  /// measured on its pitch port (a table moved to another port is the user's choice, as `tableOutputNote` says) at
+  /// volts other than the port's `voltsFs` now; nil otherwise (Linear, an imported table, a port without volts).
+  static func tableVoltsNote(_ slot: VoiceSlot, ports: [StudioPort]) -> String? {
+    guard !slot.table.isEmpty, let measured = slot.tableOutput, let pitch = slot.pitchPort, measured == pitch,
+          let fs = ports.first(where: { $0.name == pitch })?.voltsFs, fs.isFinite, fs > 0,
+          slot.tableVoltsFs.isFinite, abs(slot.tableVoltsFs - fs) > 1e-9 else { return nil }
+    return "calibrated at \(PortTable.voltsText(slot.tableVoltsFs)); the port is now \(PortTable.voltsText(fs)): recalibrate"
+  }
+
   /// The orange note when the voice's table was measured on another output than its pitch port; nil otherwise.
-  static func tableOutputNote(_ slot: VoiceSlot) -> String? {
+  static func tableOutputNote(_ slot: VoiceSlot, ports: [StudioPort]? = nil) -> String? {
     guard let measured = slot.tableOutput, let pitch = slot.pitchPort, measured != pitch else { return nil }
-    return "This table was measured on \(PortTable.displayName(measured)); on \(PortTable.displayName(pitch)) it is off by the difference between the two outputs (up to half a semitone)."
+    return "This table was measured on \(PortTable.displayName(measured, in: ports)); on \(PortTable.displayName(pitch, in: ports)) it is off by the difference between the two outputs (up to half a semitone)."
   }
 }
 
@@ -313,10 +349,13 @@ struct PanelLine: Equatable {
   let tone: Tone
 }
 
-/// One choice of the "Listen on" picker: "Clarett 8Pre › ADAT 1".
+/// One choice of the "Listen on" picker: "Clarett 8Pre › ADAT 1"; v9.12: a channel a studio input maps,
+/// "ES-8 in 1 · Clarett 8Pre › ADAT 1" (its `input.port` set).
 struct InputChoice: Equatable, Identifiable {
   let input: ListenInput
   let title: String
+  /// The CoreAudio device's name ("Clarett 8Pre"): a studio device recorded without a UID is found by it (the name rule).
+  var device: String = ""
   var id: String { input.id }
 }
 
@@ -340,9 +379,15 @@ struct CalibrationPanelModel: Equatable {
   let title: String
   /// "ES-8 out 1 → oscillator 1 V/oct; oscillator out → ES-8 in 1, or any input".
   let patchHint: String
+  /// Every choice: `studioChoices`, then `otherChoices`.
   let choices: [InputChoice]
-  /// The picker's starting selection: the input listened on, else the last used one, else the first channel of
-  /// the input device named like the output device, else the first input.
+  /// v9.12: the "Listen on" picker's sections (`listenSections`): the channels the studio's inputs map, titled by the
+  /// port first, in table order; then every other channel as before.
+  let studioChoices: [InputChoice]
+  let otherChoices: [InputChoice]
+  /// The picker's starting selection: the input listened on, else the last used one (v9.12: by its studio port, the
+  /// channel that port maps now, when it maps one), else the first channel of the input device named like the output
+  /// device, else the first input.
   let defaultInput: ListenInput?
   /// The listened input; nil while not listening.
   let listening: ListenInput?
@@ -392,14 +437,19 @@ struct CalibrationPanelModel: Equatable {
     let v = c.voice ?? 0
     voice = v
     let pitch = v >= 1 ? s.instance.voice.slots[v - 1].pitchPort : nil
-    let port = pitch.map(PortTable.displayName) ?? "the pitch output"
+    let port = pitch.map { PortTable.displayName($0, in: s.studio.ports) } ?? "the pitch output"
     title = v >= 1 ? "Calibrate voice \(v) (\(port))" : "Calibrate"
     patchHint = "\(port) → oscillator 1 V/oct; oscillator out → ES-8 in 1, or any input"
-    choices = c.inputs.flatMap { d in
+    let all = c.inputs.flatMap { d in
       d.channels.enumerated().map { i, name in
-        InputChoice(input: ListenInput(uid: d.uid, channel: i + 1), title: "\(d.device) › \(name)")
+        InputChoice(input: ListenInput(uid: d.uid, channel: i + 1), title: "\(d.device) › \(name)", device: d.device)
       }
     }
+    let sections = Self.listenSections(choices: all, ports: s.studio.ports.filter { $0.device == s.instanceDevice },
+                                       devices: s.studio.devices)
+    studioChoices = sections.studio
+    otherChoices = sections.other
+    choices = sections.studio + sections.other
     let listened = c.listen.map { ListenInput(uid: $0.uid, channel: $0.channel) }
     listening = listened
     if let l = listened {
@@ -409,7 +459,7 @@ struct CalibrationPanelModel: Equatable {
       listenSummary = nil
     }
     defaultInput = Self.defaultInput(inputs: c.inputs, listening: listened, lastUsed: lastUsed,
-                                     outputDevice: s.bridge.device)
+                                     outputDevice: s.bridge.device, studio: sections.studio)
 
     switch (c.voice, c.phase) {
     case (nil, _): stage = .closed
@@ -514,13 +564,45 @@ struct CalibrationPanelModel: Equatable {
     return !(stage == .listening && sel == listening && errorLine == nil)
   }
 
+  /// v9.12: the "Listen on" picker's two sections. "Studio inputs": each choice (device UID, channel) a studio input
+  /// port maps (an input of `ports` with a channel; its device's UID in `devices`, or, for a device recorded without a
+  /// UID, the CoreAudio device its name finds: the engine's name rule), titled "<label> · <device> › <channel>" ("ES-8
+  /// in 1 · Clarett 8Pre › ADAT 1"; an AC-coupled one "<label> (AC-coupled) · …", still selectable: it hears a VCO's
+  /// audio), its `input.port` set, in table order. "Other inputs": every other choice, as given.
+  static func listenSections(choices: [InputChoice], ports: [StudioPort], devices: [StudioDeviceStatus])
+    -> (studio: [InputChoice], other: [InputChoice]) {
+    let names = Array(Set(choices.map(\.device))).sorted()
+    var studio: [InputChoice] = []
+    var taken = Set<String>()
+    for p in ports where p.kind == StudioPort.input && p.channel >= 1 {
+      guard let d = devices.first(where: { $0.id == p.device }) else { continue }
+      let match: (InputChoice) -> Bool
+      if !d.uid.isEmpty {
+        match = { $0.input.uid == d.uid && $0.input.channel == p.channel }
+      } else {
+        let hits = DeviceNameRule.matches(names: names, want: d.name)
+        guard hits.count == 1 else { continue }
+        let name = names[hits[0]]
+        match = { $0.device == name && $0.input.channel == p.channel }
+      }
+      guard let c = choices.first(where: match), !taken.contains(c.id) else { continue }
+      taken.insert(c.id)
+      let label = p.reserved == PortTable.acCoupled ? "\(p.label) (AC-coupled)" : p.label
+      studio.append(InputChoice(input: ListenInput(uid: c.input.uid, channel: c.input.channel, port: p.name),
+                                title: "\(label) · \(c.title)", device: c.device))
+    }
+    return (studio, choices.filter { !taken.contains($0.id) })
+  }
+
   static func defaultInput(inputs: [InputDevice], listening: ListenInput?, lastUsed: ListenInput?,
-                           outputDevice: String) -> ListenInput? {
+                           outputDevice: String, studio: [InputChoice] = []) -> ListenInput? {
     func valid(_ i: ListenInput) -> Bool {
       inputs.contains { $0.uid == i.uid && i.channel >= 1 && i.channel <= $0.channels.count }
     }
-    if let l = listening, valid(l) { return l }
-    if let l = lastUsed, valid(l) { return l }
+    if let l = listening, valid(l) { return studio.first { $0.input == l }?.input ?? l }
+    // v9.12: a choice made by a studio port starts on the channel that port maps now (the ES-8 moved: Task 18).
+    if let port = lastUsed?.port, let c = studio.first(where: { $0.input.port == port }) { return c.input }
+    if let l = lastUsed, valid(l) { return studio.first { $0.input == l }?.input ?? ListenInput(uid: l.uid, channel: l.channel) }
     if let d = inputs.first(where: { $0.device == outputDevice && !$0.channels.isEmpty }) {
       return ListenInput(uid: d.uid, channel: 1)
     }
@@ -535,7 +617,8 @@ struct LibraryTableModel: Equatable {
   let lines: [String]
   let curve: [CurvePoint]
 
-  init(_ t: LibraryTableStatus) {
+  /// `ports`: the snapshot's `studio.ports`, for the measured output's label (schema 7).
+  init(_ t: LibraryTableStatus, ports: [StudioPort]? = nil) {
     name = t.name
     imported = t.imported
     curve = t.points
@@ -546,7 +629,7 @@ struct LibraryTableModel: Equatable {
     var l = [CalibrationText.tracked(lo: t.trackedLo, hi: t.trackedHi)
                + String(format: ", worst residual %.1f cents, drift %.0f cents", t.worstCents, abs(t.driftCents))]
     var made = "measured"
-    if let p = t.outputPort { made += " on \(PortTable.displayName(p))" }
+    if let p = t.outputPort { made += " on \(PortTable.displayName(p, in: ports))" }
     if !t.date.isEmpty { made += ", \(t.date.replacingOccurrences(of: "T", with: " "))" }
     made += String(format: ", A4 %.0f Hz", t.a4)
     if t.absent > 0 { made += ", \(t.absent) note\(t.absent == 1 ? "" : "s") absent" }
@@ -582,5 +665,17 @@ struct CalibrationDrafts: Equatable {
       name = CalibrationSettings.defaultName(label: label, voice: m.voice, date: date, calendar: calendar)
     }
     if !m.choices.contains(where: { $0.id == selection }) { selection = m.defaultInput?.id ?? "" }
+  }
+}
+
+/// The engine's device name rule (studio.cpp `matchDeviceName`): the names equal to `want` ignoring case, else the ones
+/// containing it; a device is found when exactly one matches.
+enum DeviceNameRule {
+  static func matches(names: [String], want: String) -> [Int] {
+    let w = want.lowercased()
+    guard !w.isEmpty else { return [] }
+    let lowered = names.map { $0.lowercased() }
+    let exact = lowered.indices.filter { lowered[$0] == w }
+    return exact.isEmpty ? lowered.indices.filter { lowered[$0].contains(w) } : exact
   }
 }

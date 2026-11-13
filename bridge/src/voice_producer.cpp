@@ -7,8 +7,8 @@ namespace rackbridge::bridge {
 namespace {
 // The most commands one event may need: a bend on four voices, an all-off, a Poly note (pitch, gate, velocity). The
 // commands before the event loop (a hand-over: pitch and gate x 4, the velocity and the mod value, 10 in all; a
-// resync: gate-offs, the extra gate-offs of calibrating voices, the mod value and the pitch and gate of voices back
-// from the calibrator, about 13; plus a pitch change's 4 re-sends) do not enter: the guard looks at the count.
+// resync: gate-offs, the extra gate-offs of calibrating voices, the mod value, the gate lows of ports taken over from
+// this instance's CV levels and the pitch and gate of voices back from the calibrator, about 17; plus a pitch change's 4 re-sends) do not enter: the guard looks at the count.
 // A unison Mono note needs a pitch and a gate per voice and one velocity.
 constexpr int kReserve = 4;
 int reserveFor(VoiceMode mode, int voices) noexcept RB_NONBLOCKING {
@@ -29,7 +29,7 @@ Command VoiceProducer::stamped(const VoiceBlockInput& in, int offset, CommandTyp
 }
 
 void VoiceProducer::emit(VoiceBlockOutput& out, const Command& c) noexcept RB_NONBLOCKING {
-  if (out.count >= VoiceBlockOutput::kMaxCommands) { ++out.overflow; return; }
+  if (out.count >= cap_) { ++out.overflow; return; }
   out.commands[size_t(out.count++)] = c;
 }
 
@@ -161,7 +161,27 @@ void VoiceProducer::calibrationHandover(VoiceBlockOutput& out, const VoiceBlockI
   mod(out, in, 0, uint8_t(modValue_));
 }
 
+// M7 Task 12b: the lift block's settings, taken as the resync of process() takes them, but emitting nothing: the lift's
+// Silence lowered every gate of the instance, and the final state that follows states every pitch and gate.
+void VoiceProducer::adopt(const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
+  const RoleSettings& s = *in.settings;
+  if (s.role != role_ || in.generation != generation_) { bend14_ = 8192; modValue_ = 0; lastVelocity_ = -1; }
+  role_ = s.role;
+  generation_ = in.generation;
+  serial_ = s.serial;
+  pending_ = false;
+  VoiceEvent ev[VoiceAllocator::kMaxEvents];
+  alloc_.configure(s.voices, s.mode, s.legato, ev);
+  for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) calibrating_[size_t(v)] = s.role == Role::Voice && s.voice[size_t(v)].calibrating;
+  gateHigh_.fill(false);
+  for (auto& p : gatePortUsed_) p.reset();
+  last_ = s;
+  haveLast_ = true;
+}
+
 void VoiceProducer::forget() noexcept RB_NONBLOCKING {
+  if (holding_) return;   // M7 Task 12b: a followed timeline hold keeps its notes
+  tracking_ = false;
   VoiceEvent ev[VoiceAllocator::kMaxEvents];
   alloc_.allOff(ev);
   gateHigh_.fill(false);
@@ -185,6 +205,18 @@ bool sameExceptFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_N
   for (size_t i = 0; i < a.cv.size(); ++i)
     if (a.cv[i].port != b.cv[i].port || a.cv[i].range != b.cv[i].range || a.cv[i].slewMs != b.cv[i].slewMs) return false;
   return true;
+}
+// Phase D fixes: p is a level (CV) output these settings drive: a voice's pitch, the velocity or the mod port, a CV slot.
+bool levelOf(const RoleSettings& s, PortId p) noexcept RB_NONBLOCKING {
+  if (s.role == Role::Voice) {
+    for (const RoleSettings::Voice& v : s.voice)
+      if (v.pitchPort == p) return true;
+    return s.velocityPort == p || s.modPort == p;
+  }
+  if (s.role == Role::Cv)
+    for (const RoleSettings::Cv& c : s.cv)
+      if (c.port == p) return true;
+  return false;
 }
 bool sameFlags(const RoleSettings& a, const RoleSettings& b) noexcept RB_NONBLOCKING {
   for (size_t v = 0; v < a.voice.size(); ++v)
@@ -217,14 +249,120 @@ void sortByOffset(MidiBlock& block) noexcept RB_NONBLOCKING {
   }
 }
 
+bool VoiceProducer::sameVoicing(const VoiceBlockInput& in) const noexcept RB_NONBLOCKING {
+  return !pending_ && in.instanceId != 0 && in.generation != 0 && in.settings && in.settings->generation == in.generation &&
+         in.generation == generation_ && in.settings->serial == serial_ && in.settings->role == Role::Voice &&
+         role_ == Role::Voice;
+}
+
+// One MIDI event as process()'s 4. plays it (follow() runs it into a scratch output).
+void VoiceProducer::event(VoiceBlockOutput& out, const VoiceBlockInput& in, const MidiEvent& m) noexcept RB_NONBLOCKING {
+  const RoleSettings& s = *in.settings;
+  const uint8_t type = uint8_t(m.status & 0xf0);
+  const uint8_t d1 = uint8_t(m.data1 & 0x7f), d2 = uint8_t(m.data2 & 0x7f);
+  VoiceEvent ev[VoiceAllocator::kMaxEvents];
+  if (type == 0x90 && d2 > 0) {
+    handle(out, in, m.offset, ev, alloc_.noteOn(d1, d2, ev));
+  } else if (type == 0x80 || type == 0x90) {
+    handle(out, in, m.offset, ev, alloc_.noteOff(d1, ev));
+  } else if (type == 0xe0) {
+    const int v14 = int(d1) | (int(d2) << 7);
+    if (v14 == bend14_) return;
+    bend14_ = v14;
+    bendSemis_ = double(v14 - 8192) / 8192.0 * bendRange_;
+    for (int v = 0; v < alloc_.voices(); ++v) pitch(out, in, m.offset, v);
+  } else if (type == 0xb0) {
+    if (d1 == 1 && s.modSource == ModSource::ModWheel) { modValue_ = d2; mod(out, in, m.offset, d2); }
+    else if (d1 == 120 || d1 == 123) gateOffAll(out, in, m.offset);
+  } else if (type == 0xd0 && s.modSource == ModSource::Aftertouch) {
+    modValue_ = d1;
+    mod(out, in, m.offset, d1);
+  }
+}
+
+void VoiceProducer::follow(const VoiceBlockInput& in, bool held) noexcept RB_NONBLOCKING {
+  if (!resoundAtLift_) {   // M7 Task 12e: switched off: a hold keeps nothing (process() forgets on a held block)
+    holding_ = false;
+    tracking_ = false;
+    return;
+  }
+  // A host reset (OnReset, an activation), a gap in the blocks or a bypass's dropped MIDI: no note before it re-sounds.
+  if (in.resetPending) tracking_ = false;
+  holding_ = held && in.offline && sameVoicing(in);
+  if (!holding_) return;
+  if (in.resetPending) {   // held: the notes are forgotten, and the block's own MIDI (after the discontinuity) followed
+    VoiceEvent ev[VoiceAllocator::kMaxEvents];
+    alloc_.allOff(ev);
+  }
+  tracking_ = true;
+  if (!in.midi) return;
+  const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
+  for (int i = 0; i < count; ++i) {
+    VoiceBlockOutput scratch;   // one per event: no reserve guard drops one, the state moves exactly as when playing
+    event(scratch, in, in.midi->events[size_t(i)]);
+  }
+}
+
+// M7 Task 12b: the lift that ends a timeline hold: the final state. The voices' pitches, then every configured voice's
+// gate as it ends, high for a sounding voice and low for the others (a calibrating voice too): the assembler's Silence
+// lowered every output that was a gate, but a port these settings newly name as a gate may hold a CV level (a pitch
+// output reassigned during the hold), so a low gate is stated too; then the velocity and the mod value.
+void VoiceProducer::resoundHeld(VoiceBlockOutput& out, const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
+  for (int v = 0; v < alloc_.voices(); ++v) pitch(out, in, 0, v);
+  for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
+    const RoleSettings::Voice& vs = in.settings->voice[size_t(v)];
+    if (v < alloc_.voices() && alloc_.sounding(v) && !vs.calibrating) {
+      gate(out, in, 0, v, true, false);
+      continue;
+    }
+    gateHigh_[size_t(v)] = false;
+    gatePortUsed_[size_t(v)].reset();
+    if (v < alloc_.voices() && vs.gatePort) {
+      Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+      c.value = 0.f;
+      emit(out, c);
+    }
+  }
+  if (lastVelocity_ >= 0) velocity(out, in, 0, uint8_t(lastVelocity_));
+  mod(out, in, 0, uint8_t(modValue_));
+}
+
 VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_NONBLOCKING {
   VoiceBlockOutput out;
+  cap_ = std::clamp(in.maxCommands, 1, VoiceBlockOutput::kMaxCommands);
   if (in.instanceId == 0 || in.generation == 0 || in.offline || !in.settings || in.settings->generation != in.generation) {
     forget();   // settings of another generation are no settings: main re-pushes them after a restart
     return out;
   }
   const RoleSettings& s = *in.settings;
-  if (!pending_ && !in.resetPending && in.generation == generation_ && s.serial != serial_ && haveLast_ &&
+  const bool keep = tracking_ && !in.forget && sameVoicing(in);   // M7 Task 12b: the notes followed through the hold
+  tracking_ = false;
+  holding_ = false;
+  if (in.resound) {
+    // M7 Task 12b: the lift that ends a timeline hold, one emission path whatever else this block brings (voice_producer.h):
+    // every state change first, emitting nothing (the settings, the notes kept or forgotten, the block's own MIDI folded
+    // in at its first frame: at most one Live block early, the pitch parameters), then the final state alone: at most
+    // kMaxVoices pitches + kMaxVoices gate values (high or low) + the velocity + the mod value (10), so no budget can
+    // drop one.
+    if (!sameVoicing(in)) adopt(in);
+    if (!keep || in.lossy) {   // M7 Task 12e: a truncated or reordered lift batch keeps nothing either
+      VoiceEvent ev[VoiceAllocator::kMaxEvents];
+      alloc_.allOff(ev);
+    }
+    octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
+    bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
+    if (s.role != Role::Voice) return out;
+    if (in.midi && !in.lossy) {   // M7 Task 12e: nothing taken from a truncated or reordered batch
+      const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
+      for (int i = 0; i < count; ++i) {
+        VoiceBlockOutput scratch;
+        event(scratch, in, in.midi->events[size_t(i)]);
+      }
+    }
+    resoundHeld(out, in);
+    if (out.count > 0) out.batchEnds[size_t(out.batchCount++)] = uint8_t(out.count);
+    return out;
+  } else if (!pending_ && !in.resetPending && in.generation == generation_ && s.serial != serial_ && haveLast_ &&
       s.role == Role::Voice && role_ == Role::Voice && handOver(last_, s)) {
     // A calibration's mute or its end (or both, coalesced), or a new grant alone: the voicing is unchanged, so the
     // voices are handed over and keep their notes; no gateOffAll, no allocator reset.
@@ -255,6 +393,21 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
     octave_ = in.octave; fine_ = in.fineCents; bendRange_ = in.bendRange;
     bendSemis_ = double(bend14_ - 8192) / 8192.0 * bendRange_;
     if (s.role == Role::Voice) mod(out, in, 0, uint8_t(modValue_));   // 0 too: a refused zero must not stay at the old level
+    // Phase D fixes (found while writing Task 12b): a gate port these settings take over from one of this instance's own
+    // CV levels (a CV slot, a pitch, the velocity or the mod port of the settings before) would keep that level until
+    // its voice plays: nothing sounds after a resync, so it is stated low once (a calibrating voice's was, above).
+    // Phase D fixes C (Codex fixD2 #1): a recovery after a refused push (in.restate) states every configured gate low:
+    // what this producer emitted before may never have entered the ring, while it advanced its state (last_ included).
+    if (s.role == Role::Voice && (haveLast_ || in.restate))
+      for (int v = 0; v < alloc_.voices(); ++v) {
+        const RoleSettings::Voice& vs = s.voice[size_t(v)];
+        if (!vs.gatePort || vs.calibrating) continue;   // a calibrating voice's low went out above
+        if (wasHigh[size_t(v)] && wasOn[size_t(v)] == vs.gatePort) continue;   // gateOffAll lowered it
+        if (!in.restate && !levelOf(last_, *vs.gatePort)) continue;
+        Command c = stamped(in, 0, CommandType::SetGate, *vs.gatePort);
+        c.value = 0.f;
+        emit(out, c);
+      }
     for (int v = 0; v < VoiceAllocator::kMaxVoices; ++v) {
       const bool now = s.role == Role::Voice && s.voice[size_t(v)].calibrating;
       if (calibrating_[size_t(v)] && !now && s.role == Role::Voice && v < alloc_.voices()) {   // back from the calibrator
@@ -281,7 +434,7 @@ VoiceBlockOutput VoiceProducer::process(const VoiceBlockInput& in) noexcept RB_N
   const int count = std::clamp(in.midi->count, 0, int(MidiBlock::kMaxEvents));
   const int reserve = reserveFor(s.mode, alloc_.voices());
   for (int i = 0; i < count; ++i) {
-    if (out.count > VoiceBlockOutput::kMaxCommands - reserve) { out.overflow += count - i; break; }
+    if (out.count > cap_ - reserve) { out.overflow += count - i; break; }
     const int start = out.count;
     const MidiEvent& m = in.midi->events[size_t(i)];
     const uint8_t type = uint8_t(m.status & 0xf0);

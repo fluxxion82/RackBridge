@@ -1,7 +1,7 @@
 #define PLUG_NAME "RackBridge Input"
 #define PLUG_MFR "SterlingAlbury"
-#define PLUG_VERSION_HEX 0x00000100
-#define PLUG_VERSION_STR "0.1.0"
+#define PLUG_VERSION_HEX 0x00000200
+#define PLUG_VERSION_STR "0.2.0"
 // RackBridge is 'ERJC': a unique id of its own (AU subtype, VST3 class id), the same manufacturer.
 #define PLUG_UNIQUE_ID 'RBIn'
 #define PLUG_MFR_ID 'Ster'
@@ -16,7 +16,7 @@
 
 #define SHARED_RESOURCES_SUBPATH "RackBridgeInput"
 
-// An audio effect on an audio track whose input is Clarett 13-16 (mono): Live hands it one channel or two copies of it.
+// An audio effect on an audio track whose input is the port's channel (mono): Live hands it one channel or two copies of it.
 #define PLUG_CHANNEL_IO "1-1 2-2"
 
 #define PLUG_LATENCY 0
@@ -24,10 +24,12 @@
 #define PLUG_DOES_MIDI_IN 0
 #define PLUG_DOES_MIDI_OUT 0
 #define PLUG_DOES_MPE 0
-#define PLUG_DOES_STATE_CHUNKS 0
+// M7 (design §9.2, Decision 41): the state is a chunk: "RBIn", version, {"inputPort": ...}, then the parameters.
+#define PLUG_DOES_STATE_CHUNKS 1
 #define PLUG_HAS_UI 1
 #define PLUG_WIDTH 360
-#define PLUG_HEIGHT 200
+// M7: + the port picker's row. (No trailing comment: iPlug2's parse_config.py reads the value as an int.)
+#define PLUG_HEIGHT 306
 #define PLUG_FPS 30
 #define PLUG_SHARED_RESOURCES 0
 #define PLUG_HOST_RESIZE 0

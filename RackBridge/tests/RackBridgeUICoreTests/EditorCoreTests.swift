@@ -19,6 +19,10 @@ final class EditorCoreTests: XCTestCase {
     s.instance.labelFollowsTrack = follows
     s.instance.clock.clockPort = clockPort
     s.config.trimMs = trimMs
+    s.useMigratedStudio()   // Task 17b: the test level and the trims go by the studio's ports
+    // A generic interface's 8.5 V output on the instance's device (Decision 56): its test level clamps at ±8.5 V.
+    s.studio.ports.append(StudioPort(name: "generic.out1", label: "MOTU out 1", kind: "level", module: "generic", device: "dev1",
+                                     channel: 21, voltsFs: 8.5))
     s.bridge.state = .running
     return try! JSONEncoder().encode(s)
   }
@@ -51,7 +55,7 @@ final class EditorCoreTests: XCTestCase {
 
   func testAPeriodicSnapshotInsideTheWindowLeavesBusyAlone() {
     var c = ready()
-    _ = c.send(.setEs5(false), now: t0)
+    _ = c.send(.setTrimMs(1), now: t0)
     XCTAssertEqual(c.receive(payload(label: "Renamed")), [])
     XCTAssertNotNil(c.busy, "a snapshot before the send is not the answer")
     XCTAssertEqual(c.snapshot?.instance.label, "Renamed", "but it is shown")
@@ -59,7 +63,7 @@ final class EditorCoreTests: XCTestCase {
 
   func testTheAnsweringSnapshotClearsBusy() {
     var c = ready()
-    _ = c.send(.setDevice("Clarett 8Pre"), now: t0)
+    _ = c.send(.setTrimMs(-1), now: t0)
     _ = c.tick(serial: 1, now: at(0.05))
     XCTAssertEqual(c.receive(payload()), [])
     XCTAssertNil(c.busy)
@@ -102,10 +106,10 @@ final class EditorCoreTests: XCTestCase {
     _ = c.send(.restart, now: t0)
     _ = c.tick(serial: 1, now: at(0.05))
     _ = c.receive(payload())
-    XCTAssertEqual(c.send(.setEs5(true), now: at(1)), [.schedule(serial: 2, after: EditorCore.sendDelay)])
+    XCTAssertEqual(c.send(.setTrimMs(2), now: at(1)), [.schedule(serial: 2, after: EditorCore.sendDelay)])
     XCTAssertEqual(c.tick(serial: 1, now: at(3.05)), [])
     XCTAssertNil(c.busy?.sentAt)
-    XCTAssertEqual(c.tick(serial: 2, now: at(1.05)).first, .send(.setEs5(true)))
+    XCTAssertEqual(c.tick(serial: 2, now: at(1.05)).first, .send(.setTrimMs(2)))
   }
 
   func testCommandsAreRefusedWhileBusyAndPlainOnesGoOutAtOnce() {
@@ -122,12 +126,12 @@ final class EditorCoreTests: XCTestCase {
 
   func testAnUnreadableSnapshotDisablesTheEditorAndIsLoggedOnce() {
     var c = ready(label: "Kept")
-    let first = c.receive(Data(#"{"schema":7}"#.utf8))
-    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 7; this editor reads schema 6")])
-    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 7; this editor reads schema 6")
+    let first = c.receive(Data(#"{"schema":8}"#.utf8))
+    XCTAssertEqual(first, [.log("RackBridge editor: the plug-in sent snapshot schema 8; this editor reads schema 7")])
+    XCTAssertEqual(c.decodeError, "the plug-in sent snapshot schema 8; this editor reads schema 7")
     XCTAssertFalse(c.editable)
     XCTAssertEqual(c.snapshot?.instance.label, "Kept", "the last good snapshot stays (shown disabled)")
-    XCTAssertEqual(c.receive(Data(#"{"schema":7}"#.utf8)), [], "the same error is not logged every 250 ms")
+    XCTAssertEqual(c.receive(Data(#"{"schema":8}"#.utf8)), [], "the same error is not logged every 250 ms")
     XCTAssertEqual(c.receive(Data("nope".utf8)).count, 1, "a different one is")
     XCTAssertEqual(c.receive(payload()), [])
     XCTAssertNil(c.decodeError)
@@ -263,53 +267,107 @@ final class EditorCoreTests: XCTestCase {
 
   func testTestLevelRules() {
     var c = ready()
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [.send(.testLevel(out: 2, volts: 5))])
-    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5)))
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "already armed")
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: -5, now: t0), [.send(.testLevel(out: 2, volts: -5))])
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: 5, now: t0), [.send(.testLevel(out: 3, volts: 5))], "another output re-arms")
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))])
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: 5, now: t0), [.send(.testLevel(port: "es8.out2", volts: 5))])
+    _ = c.receive(payload(test: TestLevel(port: "es8.out2", volts: 5)))
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: 5, now: t0), [], "already armed")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: -5, now: t0), [.send(.testLevel(port: "es8.out2", volts: -5))])
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: 5, now: t0), [.send(.testLevel(port: "es8.out3", volts: 5))],
+                   "another output re-arms")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: nil, now: t0), [.send(.testLevel(port: "es8.out2", volts: nil))])
+    XCTAssertEqual(c.setTestLevel(port: "es8.out5", volts: nil, now: t0), [.send(.testLevel(port: "es8.out2", volts: nil))],
+                   "off names the armed port (the plug-in disarms whatever is armed)")
     _ = c.receive(payload())
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [], "already off")
-    _ = c.receive(payload(test: TestLevel(out: 2, volts: 5, pending: true)))
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: nil, now: t0), [.send(.testLevel(out: 2, volts: nil))], "a pending level is armed: leaving the page releases it")
-    XCTAssertEqual(c.setTestLevel(out: 2, volts: 5, now: t0), [], "the plug-in retries a pending level itself")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: nil, now: t0), [], "already off")
+    _ = c.receive(payload(test: TestLevel(port: "es8.out2", volts: 5, pending: true)))
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: nil, now: t0), [.send(.testLevel(port: "es8.out2", volts: nil))],
+                   "a pending level is armed: leaving the page releases it")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: 5, now: t0), [], "the plug-in retries a pending level itself")
   }
 
   func testApplyOutputTrimIsRestartingAndSkipsTheConfigsValues() {
     var c = ready()
-    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1, offset: 0, now: t0), [], "the config's values")
-    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1.02, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertEqual(c.applyOutputTrim(port: "es8.out1", scale: 1, offset: 0, now: t0), [], "the config's values")
+    XCTAssertEqual(c.applyOutputTrim(port: "es8.out1", scale: 1.02, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
     XCTAssertEqual(c.busy?.text, "Applying the output trim…")
-    XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.02, offset: 0)))
+    XCTAssertEqual(c.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(port: "es8.out1", scale: 1.02, offset: 0)))
   }
 
-  func testTestLevelIsClampedToTenVoltsAndNonFiniteIsRefused() {
+  /// Task 17b: the plug-in clamps a test level to the port's ±voltsFs (10 V on Expert Sleepers outputs, 8.5 V here).
+  func testTestLevelIsClampedToThePortsVoltsAndNonFiniteIsRefused() {
     var c = ready()
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: 20, now: t0), [.send(.testLevel(out: 3, volts: 10))], "clamped as the plug-in does")
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: -20, now: t0), [.send(.testLevel(out: 3, volts: -10))])
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "the plug-in refuses a non-finite level")
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: .infinity, now: t0), [])
-    _ = c.receive(payload(test: TestLevel(out: 3, volts: 10)))
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: 20, now: t0), [], "20 V is the 10 V already armed")
-    XCTAssertEqual(c.setTestLevel(out: 3, volts: .nan, now: t0), [], "and NaN neither re-arms nor disarms")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: 20, now: t0), [.send(.testLevel(port: "es8.out3", volts: 10))],
+                   "clamped as the plug-in does")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: -20, now: t0), [.send(.testLevel(port: "es8.out3", volts: -10))])
+    XCTAssertEqual(c.setTestLevel(port: "generic.out1", volts: 10, now: t0), [.send(.testLevel(port: "generic.out1", volts: 8.5))])
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: .nan, now: t0), [], "the plug-in refuses a non-finite level")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: .infinity, now: t0), [])
+    _ = c.receive(payload(test: TestLevel(port: "es8.out3", volts: 10)))
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: 20, now: t0), [], "20 V is the 10 V already armed")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: .nan, now: t0), [], "and NaN neither re-arms nor disarms")
+    XCTAssertEqual(TestVolts.clamped(5, voltsFs: nil), 5, "a gate or Cv12 port: 10 V")
+    XCTAssertEqual(TestVolts.clamped(12, voltsFs: 20), 10, "never beyond ±10 V")
   }
 
   func testOutputTrimAndTestLevelBounds() {
     // Each on a fresh core: a busy one refuses everything, which would hide a missing bound.
-    for out in [0, 9] {
+    for port in ["es8.out9", "es5.gate1", "es8.in1", "es9.out1"] {
       var c = ready()
-      XCTAssertEqual(c.setTestLevel(out: out, volts: 5, now: t0), [], "out \(out)")
+      XCTAssertEqual(c.setTestLevel(port: port, volts: 5, now: t0), [], port)
       XCTAssertNil(c.busy)
       var d = ready()
-      XCTAssertEqual(d.applyOutputTrim(out: out, scale: 1.02, offset: 0, now: t0), [], "out \(out)")
+      XCTAssertEqual(d.applyOutputTrim(port: port, scale: 1.02, offset: 0, now: t0), [], port)
       XCTAssertNil(d.busy)
     }
     var c = ready()
-    XCTAssertEqual(c.applyOutputTrim(out: 1, scale: 1, offset: 0.001, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)], "the offset half differs")
+    XCTAssertEqual(c.applyOutputTrim(port: "es8.out1", scale: 1, offset: 0.001, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)], "the offset half differs")
     var d = ready()
-    XCTAssertEqual(d.applyOutputTrim(out: 1, scale: 1.5, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
-    XCTAssertEqual(d.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(out: 1, scale: 1.1, offset: 0)), "clamped to the bounds")
+    XCTAssertEqual(d.applyOutputTrim(port: "generic.out1", scale: 1.5, offset: 0, now: t0), [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertEqual(d.tick(serial: 1, now: at(0.05)).first, .send(.setOutputTrim(port: "generic.out1", scale: 1.1, offset: 0)), "clamped to the bounds")
+  }
+
+  /// Task 17b (Codex item 89): the envelope input by name: an input port of the instance's device in `studio.ports`,
+  /// available; else nothing is sent. Copied only when it differs from the snapshot's `EnvSettings.inputPort`.
+  func testTheEnvelopeInputByName() throws {
+    var s = try Snapshot.decode(payload(role: "cv"))
+    s.instance.cv.mod.env[0].trigger = "input"
+    s.instance.cv.mod.env[0].input = 0
+    s.instance.cv.mod.env[0].inputPort = "es8.in1"
+    s.studio.ports.append(StudioPort(name: "es9.in3", label: "ES-9 in 3", kind: "input", module: "es9", device: "dev1",
+                                     channel: 3, voltsFs: 10))
+    s.studio.ports.append(StudioPort(name: "generic.in1", label: "MOTU in 1", kind: "input", module: "generic", device: "dev1",
+                                     channel: 1, voltsFs: 10, available: false, reserved: PortTable.acCoupled))
+    s.studio.ports.append(StudioPort(name: "es9.in4", label: "ES-9 in 4", kind: "input", module: "es9", device: "dev2",
+                                     channel: 4, voltsFs: 10))
+    var c = EditorCore()
+    _ = c.receive(try JSONEncoder().encode(s))
+    let pick = c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in3"), now: t0)
+    XCTAssertEqual(pick, [.send(.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in3")))])
+    guard case .send(let cmd)? = pick.first else { return XCTFail("nothing sent") }
+    XCTAssertEqual(String(decoding: cmd.payload, as: UTF8.self),
+                   #"{"cmd":"setModulator","index":1,"inputPort":"es9.in3","kind":"env","schema":1}"#)
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in7"), now: t0).isEmpty, "an unknown port")
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "generic.in1"), now: t0).isEmpty, "AC-coupled")
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es9.in4"), now: t0).isEmpty, "another device's")
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es8.out1"), now: t0).isEmpty, "an output")
+    XCTAssertTrue(c.setModulator(kind: .env, index: 1, ModulatorFields(inputPort: "es8.in1"), now: t0).isEmpty, "the snapshot's already")
+  }
+
+  /// T16-2: ⌘Z restores an envelope's input by name and never as v0.1's number: an unresolved input (input 0) stays.
+  func testUndoNeverRebindsAnUnresolvedEnvelopeInput() throws {
+    var s = try Snapshot.decode(payload(role: "cv"))
+    s.instance.cv.mod.env[0].trigger = "input"
+    s.instance.cv.mod.env[0].input = 0
+    s.instance.cv.mod.env[0].inputPort = "es9.in3"
+    s.studio.unresolved["es9.in3"] = "not in this studio"
+    s.instance.cv.mod.env[1].input = 0   // neither a name nor an ES-8 jack
+    let generators = ModulationState(s).generatorObjects
+    XCTAssertEqual(generators[2]["inputPort"] as? String, "es9.in3")
+    XCTAssertNil(generators[2]["input"], "no ES-8 number: it would rebind the envelope to es8.in1")
+    XCTAssertNil(generators[3]["inputPort"], "an envelope without an input leaves it out")
+    s.instance.cv.mod.env[1].input = 2   // an older state's ES-8 jack, no name: restored by its name (config.cpp envInputName)
+    XCTAssertEqual(ModulationState(s).generatorObjects[3]["inputPort"] as? String, "es8.in2")
+    let back = try Snapshot.decode(JSONEncoder().encode(s))
+    XCTAssertEqual(back.instance.cv.mod.env[0].input, 0, "an input of 0 stays 0")
   }
 
   func testCvSlewIsClampedToThePlugInsRange() {

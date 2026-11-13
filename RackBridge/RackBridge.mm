@@ -183,9 +183,9 @@ std::string truncateLabel(std::string s, size_t maxBytes = kMaxLabelBytes)
   return s;
 }
 
-std::optional<std::string> portString(const std::optional<PortId>& p)
+std::optional<std::string> portString(const PortRef& p)
 {
-  return p ? std::optional<std::string>(portName(*p)) : std::nullopt;
+  return p.empty() ? std::nullopt : std::optional<std::string>(p);
 }
 
 // An integer JSON number in [lo, hi] (lo >= 0); nullopt for anything else (a float such as 2.5, a bool, a string).
@@ -221,7 +221,7 @@ plugin::SnapshotData::Route snapshotRoute(const Route& r)
 {
   plugin::SnapshotData::Route o;
   o.id = r.id;
-  o.source = routeSourceName(r.source);
+  o.source = isInputSource(r.source) ? routeInputName(r) : routeSourceName(r.source);   // M7: an input's port name
   o.dest = routeDestName(r.dest);
   o.index = r.index;
   o.mode = pitchModeName(r.mode);
@@ -258,7 +258,7 @@ plugin::SnapshotData::Modulators snapshotModulators(const ModSettings& m)
     const EnvSettings& e = m.env[i];
     o.env[i] = {envTriggerName(e.trigger),  double(e.attackMs), double(e.decayMs),
                 double(e.releaseMs),        double(e.sustainPct), double(e.curve),
-                int(e.input),               double(e.thresholdV), divisionBaseName(e.division.base),
+                int(e.input),               e.inputPort.str(),    double(e.thresholdV), divisionBaseName(e.division.base),
                 divisionKindName(e.division.kind), e.resetOnTransport};
   }
   return o;
@@ -295,6 +295,8 @@ RackBridge::RackBridge(const InstanceInfo& info)
   {
     std::lock_guard<std::mutex> lock(mStateMutex);   // no other thread yet; taken anyway: every mState access is under it
     mState.label = kDefaultLabel;
+    mPortsEpoch = Bridge::shared().studioEpoch();   // M7: the studio the names resolve on (before the resolver: never older)
+    mPorts = Bridge::shared().ports();
   }
   // Snapshot logging (one line a second from OnIdle: NSLog, and ~/Library/Logs/RackBridge/snapshots.log): on with
   // RACKBRIDGE_LOG in the environment, or with an (empty) file <config dir>/log-snapshots. The file works where the
@@ -441,7 +443,43 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   bridge::BlockInput in;
   in.instanceId = id;
   in.resetPending = mResetPending.exchange(false, std::memory_order_acq_rel);
-  in.offline = GetRenderingOffline();
+  in.hostNanos = bridge::hostNanosNow();   // one per block (M7: first, the frame lock places the block by it)
+  const bool renderedOffline = GetRenderingOffline();
+  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
+  // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
+  // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
+  // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
+  // sizes (host maximum, the device's maximum buffer from the stamp) only bound the count. Generation-0 blocks push
+  // nothing but track the cycle.
+  const Bridge::Epoch ep = b.epoch();   // one load per block
+  const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
+  // M7 phase D (design §8.3): an engine on another device than Live's (foreign) places each block on Live's timeline
+  // with the frame lock: S = R + offset, R the real-time frames this instance rendered, the offset confirmed from the
+  // timing tap's published cycles. Until it is known (a start, a new Live timeline, a dropout, a stale tap), the
+  // instance is suspended exactly as for an offline render (gates low, CVs hold, nothing queued; the producers forget
+  // their notes; the lift resynchronises: Silence, CVs resent, ClockConfig resent, the clock re-anchored by the next
+  // Transport). Leases and settings stay: the engine did not restart. Read after the epoch: a newer timeline belongs to
+  // a newer generation, whose commands the io thread drops.
+  // M7 Task 12a (timeline_hold.h): the lock and the gate's decision in one tested helper. A timeline hold owes no
+  // lift time; its lift waits for the io thread's echo of the hold (read first: suspendAck), an offline render's still
+  // owes offlineLiftFrames (M6 L14).
+  const Bridge::Timeline tl = b.timeline();
+  const uint32_t ackSeen = b.suspendAck(id);
+  LiveCycle read;
+  const bool readOk = tl.foreign && !renderedOffline && b.liveCycle(read);
+  const bridge::TimelineBlock tb =
+      bridge::timelineBlock(mFrameLock, mGate, tl.foreign, renderedOffline, in.resetPending, in.hostNanos, nFrames,
+                            readOk ? &read : nullptr,
+                            bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate()), ackSeen);
+  const FrameLock::Result& lock = tb.lock;   // review round 1: stamps use lock.cycle (the record the lock accepted), never a failed read's
+  const bool timelineHeld = tb.held;
+  // M7 Task 15a fixes 5: one coherent record of this block's timeline for main (the snapshot's timeline, the host line).
+  mLossTally.note(mFrameLock);
+  if (readOk)
+    mTapOrder.note(in.hostNanos, &read);
+  mTimelineRec = bridge::timelineRecordOf(mFrameLock, mLossTally, mTapOrder, readOk ? &read : nullptr, mTimelineRec, timelineHeld);
+  mTimelineRecord.publish(mTimelineRec);
+  in.offline = tb.offline;
   // The suspension gate (suspension_gate.h). An export must never touch the rack: every offline block re-asserts
   // the suspension (one seq_cst store), and the io thread holds a suspended slot's clock stopped. A suspension flag,
   // not a queued stop: a queued stop alone would not cancel running Transports still pending on the io thread.
@@ -457,37 +495,17 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   // gate suspends: every suspension IoCore::suspensions counts follows its bump, so main, which stamps a level with
   // that count before it checks the epoch, either sees this bump or stamps a count the io thread finds moved (Task 8).
   if (in.offline)
-    InvalidateCalibration(plugin::cal::kRenderedOffline);
+    InvalidateCalibration(renderedOffline ? plugin::cal::kRenderedOffline : plugin::cal::kTimelineLost);
   // M6 (Phase 0, L14): after an offline block the lift also waits for real-time blocks covering the process watchdog's
   // timeout: Live's freeze calls a frozen track's device a few times in real time after its render and then stops.
-  bool lifted = false;
-  switch (mGate.onBlock(in.offline, nFrames, bridge::SuspensionGate::offlineLiftFrames(GetBlockSize(), GetSampleRate())))
-  {
-    case bridge::SuspensionGate::Action::Suspend:
-      b.setSuspended(id, true);
-      break;
-    case bridge::SuspensionGate::Action::Lift:
-      lifted = true;
-      b.setSuspended(id, false);
-      if (!mGate.active())
-        b.setSuspended(id, true);
-      break;
-    case bridge::SuspensionGate::Action::None:
-      break;
-  }
-  if (!in.offline)
+  // M7 Task 12a: the gate decided in timelineBlock above; its action is performed here, after the calibration's epoch bump
+  // (a held block's suspension, then its hold sequence published for the io thread's echo).
+  const bool lifted = bridge::performTimelineAction(b, id, mGate, tb);
+  if (!renderedOffline)   // M7: a block held for Live's timeline is still real time (the watchdog counts it)
     mSawRealtime.store(true, std::memory_order_relaxed);
   // M4 fixes (R19): the count the process watchdog watches (OnIdle), and the log's host line.
-  (in.offline ? mOfflineBlocks : mRealtimeBlocks).fetch_add(1, std::memory_order_relaxed);
+  (renderedOffline ? mOfflineBlocks : mRealtimeBlocks).fetch_add(1, std::memory_order_relaxed);
 
-  // The producer (block_producer.h) owns the cycle offset and the ClockConfig record. A block whose IO cycle
-  // identity differs from the previous block's starts a new cycle (offset 0); the same identity is a later block of
-  // the same cycle (a loop split): the frames accumulated so far. Our IOProc publishes the identity once per cycle,
-  // before or after Live's render call in that cycle, so it changes exactly once per cycle in either order. The
-  // sizes (host maximum, the device's maximum buffer from the stamp) only bound the count. Generation-0 blocks push
-  // nothing but track the cycle.
-  const Bridge::Epoch ep = b.epoch();   // one load per block
-  const Bridge::CycleStamp cs = b.cycleStamp();   // one read per block, right after the epoch load
   in.generation = ep.generation;
   in.cycleReadOk = cs.readOk;   // false: torn read (same cycle); ok but invalid: no cycle (stamp 0, count cleared)
   in.cycleValid = cs.valid;
@@ -502,9 +520,16 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   in.tempo = GetTempo();
   in.rate = rateFromIndex(GetParam(kParamRate)->Int());
   in.pulseWidthMs = GetParam(kParamPulseWidthMs)->Value();
-  in.hostNanos = bridge::hostNanosNow();   // one per block; the bridge maps it + cycleOffset onto the cycle's output sample
+  in.foreign = tl.foreign;   // M7: offsets from Live's sample, not the cycle identity (stamped below)
 
-  const bridge::BlockOutput out = mProducer.process(in);
+  // Phase D fixes E: the cut generation, read once before any producer runs: the resync decision and every command of
+  // this block use this value (io_core.h IoCore::cuts: the io thread drops a command of an older one).
+  const uint32_t cutGeneration = b.cutsOf(id);
+  bridge::BlockOutput out = mProducer.process(in);
+  for (int i = 0; i < out.count; ++i) out.commands[i].cutGeneration = uint16_t(cutGeneration);
+  if (tl.foreign && lock.locked)   // M7: every timed command due at its Live sample's host time plus Δ
+    for (int i = 0; i < out.count; ++i)
+      stampAtHost(out.commands[i], lock.cycle, lock.liveSample, tl.deltaNanos);
   mLastCycleOffset.store(out.cycleOffset, std::memory_order_relaxed);
   // out.count is 0 offline or at generation 0 (the io thread would drop anything we push). No early return: the
   // role producers below run every block, so they forget their notes across an export or a stopped device.
@@ -532,6 +557,19 @@ void RackBridge::ProcessBlock(sample**, sample** outputs, int nFrames)
   ain.offline = in.offline;
   ain.resetPending = in.resetPending;
   ain.lifted = lifted;
+  ain.held = tb.holding;                    // M7 Task 12b: a timeline hold: the voice producer follows the notes
+  ain.resound = lifted && tb.endsHold;      // M7 Task 12b: its lift: the notes still held sound again
+  // M7 Task 12b: a gap in this instance's blocks: the held notes are forgotten. MIDI dropped (a bypass, a full ring) starts
+  // a new epoch: the assembler discards the events queued before it and forgets the notes once it applies it.
+  ain.gap = mBlockGap.note(in.hostNanos, bridge::blockGapNanos(GetBlockSize(), GetSampleRate()));
+  ain.midiEpoch = mMidiEpoch.load(std::memory_order_acquire);
+  ain.cuts = cutGeneration;   // phase D fixes D, E: the block's one read: a cut owes a Silence and a restating resync
+  if (tl.foreign && lock.locked)   // M7: the role producers' commands likewise (block_assembler.h)
+  {
+    ain.live = &lock.cycle;
+    ain.liveSample = lock.liveSample;
+    ain.deltaNanos = tl.deltaNanos;
+  }
   ain.octave = GetParam(kParamOctave)->Int();
   ain.fineCents = GetParam(kParamFine)->Value();
   ain.bendRange = GetParam(kParamBendRange)->Value();
@@ -555,12 +593,21 @@ void RackBridge::ProcessMidiMsg(const IMidiMsg& msg)
   // first block after the bypass (gate blips, a 64-command block cut, voices stuck once the ring is full): drop them
   // here. The ring itself is never discarded on the lift: the lift block's own events play. GetBypassed() is the
   // plain flag iPlug2's own render paths read on the audio thread; an event queued just before the bypass and not
-  // yet consumed still plays in the lift block.
+  // yet consumed still plays in the lift block, unless the bypass dropped an event (M7 Task 12b: a new epoch).
+  // M7 Task 12b: a dropped event may be a note-off: the held notes are forgotten, and the events still queued from before
+  // the drop are discarded (a new epoch): one of them could raise a note whose note-off is among the dropped.
+  const auto dropped = [this] { mMidiEpoch.store(mMidiEpoch.load(std::memory_order_relaxed) + 1, std::memory_order_release); };
   if (GetBypassed())
+  {
+    dropped();
     return;
-  const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2};
+  }
+  const bridge::MidiEvent e{msg.mOffset, msg.mStatus, msg.mData1, msg.mData2, mMidiEpoch.load(std::memory_order_relaxed)};
   if (!mMidiRing.push(e))
+  {
     mMidiOverflow.fetch_add(1, std::memory_order_relaxed);
+    dropped();
+  }
 }
 
 void RackBridge::OnReset()
@@ -621,6 +668,21 @@ void RackBridge::OnIdle()
     ApplyEditorSize();   // fix H3: a size the AUv2 loaded on its state thread, for the next open
   const auto now = SteadyClock::now();
   const uint32_t id = mInstanceId.load();
+  // M7 (design §6.2): a new studio epoch: the names resolve on the new table (the bridge re-took our claims by name);
+  // the pass re-reads every want. Review fixes: first, for every instance, attached or not (Opus Task 6 #5: nothing
+  // below resolves a name with the previous epoch's resolver), and the meters and clip counts cached from the old
+  // epoch go, since they are indexed by its ordinals (Codex B2; the epoch's restart publishes fresh ones).
+  if (const uint32_t epoch = Bridge::shared().studioEpoch(); epoch != mPortsEpoch)
+  {
+    std::shared_ptr<const StudioPortResolver> ports = Bridge::shared().ports();
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mPortsEpoch = epoch;
+      mPorts = std::move(ports);
+    }
+    mInputsSnap = bridge::InputsSnapshot{};
+    mPortsDirty.store(true);
+  }
   if (id != 0)
   {
     Bridge& b = Bridge::shared();
@@ -664,7 +726,7 @@ void RackBridge::OnIdle()
       {
         // The rack restarted at 0 V: an armed test level is released, and the user re-arms it.
         std::lock_guard<std::mutex> lock(mStateMutex);
-        mTestOut = 0;
+        mTestOut.clear();
         mTestDirty = false;
       }
       mPortsDirty.store(true);
@@ -830,6 +892,55 @@ std::string RackBridge::HostLine(const char* tag, SteadyClock::time_point now)
                 mHavePublishedBank ? mPublishedBank.generation : 0u, mHavePublishedBank ? mPublishedBank.revision : 0u,
                 mClaimRevision, b.leaseRevision(id), mRoutesDirty ? 1 : 0);
   std::string out = line;
+  // M7 Task 12a: Live's timeline as this instance sees it (a foreign engine only; zeros otherwise): FrameLock's cumulative
+  // locks and losses, the last loss's reason and the losses per reason (no record, new timeline, rewind, stale, dropout,
+  // mismatch), whether this block is held, the tap's side of Live's IOProc (blocks that read their own cycle's record /
+  // an older one), the newest record's break count and generation (a loss is corroborated as a genuine break by one of
+  // them moving) and its timestamp-gap count (logged, never a corroboration). For the real-Live smoke after Task 12a; the snapshot gains them in Task 15a.
+  // Task 15a (v9.12, Decision 61): cuts, the instance's cut generation (IoCore::cuts: one per cut of this instance).
+  // Task 15c (S12-B): the engine's cut record after it (bridge-wide, one coherent publication): eligible cuts (destination
+  // breaks), failing cuts, the undecided gauges (cuts/discards) and the eligible events.
+  {
+    (void) mTimelineRecord.read(mTimelineSeen);   // false: a publication in flight throughout; the last record read stands
+    const bridge::TimelineRecord& tr = mTimelineSeen;
+    const bridge::BridgeStatus bst = b.status();
+    const bridge::CutRecord& cr = bst.cutRecord;
+    char tl[512];
+    std::snprintf(tl, sizeof tl, " tlLocks=%u tlLosses=%u tlLast=\"%s\" tlBy=%u,%u,%u,%u,%u,%u tlHeld=%d tapBefore=%u tapAfter=%u"
+                  " tapBreaks=%u tapGen=%u tapGaps=%u cuts=%u cutsElig=%u cutsFail=%u undecided=%u/%u events=%u untracked=%u",
+                  tr.locks, tr.losses, frameLockUnlockName(FrameLock::Unlock(tr.lastLoss)), tr.lossesBy[1], tr.lossesBy[2],
+                  tr.lossesBy[3], tr.lossesBy[4], tr.lossesBy[5], tr.lossesBy[6], tr.held ? 1 : 0, tr.tapBefore, tr.tapAfter,
+                  tr.liveBreaks, tr.liveGeneration, tr.liveGaps, b.cutsOf(id), cr.eligibleCuts, cr.failingCuts,
+                  cr.undecidedCuts, cr.undecidedDiscards, cr.events, cr.untrackedCuts);
+    out += tl;
+    // Task 15c (GD-3): in the line where the engine's generation changes, the newest restart attempt that explains it
+    // ("<attempt>:<cause>:<device>:<detail>": the newest attempt whose toGeneration is the new generation; "none" when
+    // no attempt reached it, e.g. a device-loss stop: never an unrelated older one).
+    if (mHostGenerationSeen && bst.generation != mHostGeneration) {
+      std::string why = "none";
+      for (auto it = bst.restarts.rbegin(); it != bst.restarts.rend(); ++it) {
+        if (it->toGeneration == bst.generation) {
+          why = std::to_string(it->attempt) + ":" + it->cause + ":" + it->device + ":" + it->detail;
+          break;
+        }
+        if (it->result == "started") break;   // an attempt before the latest successful start explains nothing later
+      }
+      out += " gen=" + std::to_string(bst.generation) + " restart=\"" + why + "\"";
+    }
+    mHostGeneration = bst.generation;
+    mHostGenerationSeen = true;
+  }
+  // M7 Task 12d: for the smoke (Step 12s), a Clock instance's clock by cause: its starts, jumps (with the newest phase
+  // step in beats), stops from a stop Transport and stops from the liveness window. The io thread publishes them one cycle
+  // behind as one coherent snapshot (a read that keeps meeting a publication keeps the last one); zeros without a clock.
+  {
+    ClockTally ct;
+    if (b.clockTally(id, ct)) mHostClockTally = ct;
+    char rs[160];
+    std::snprintf(rs, sizeof rs, " clkStarts=%u clkJumps=%u clkJumpBeats=%.3f clkStops=%u clkTimeouts=%u", mHostClockTally.starts,
+                  mHostClockTally.jumps, mHostClockTally.lastJumpBeats, mHostClockTally.stops, mHostClockTally.timeouts);
+    out += rs;
+  }
   // C18 diagnostics: an instance Live never disposes of (set reload, New Live Set). The editor flag and whether its
   // view is still in a window (a VST3 host closes the view through removed(), which clears the flag), and on the
   // VST3 the component's reference count: Live's own references plus one per IPlugView not yet released.
@@ -884,8 +995,9 @@ bool RackBridge::ApplyPorts()
   //    claimed, its error is shown, and the next pass tries it again.
   std::vector<Held> claimed;
   b.withRegistry([&](PortRegistry& reg) {
-    for (const PortId p : allPorts())
+    for (int k = 0; k < reg.size(); ++k)   // M7: the registry's ports, in ordinal order
     {
+      const PortId p(k);
       const auto o = reg.owner(p);
       if (!o || o->instanceId != id)
         continue;
@@ -958,11 +1070,24 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
 {
   const uint32_t id = mInstanceId.load();
   Bridge& b = Bridge::shared();
+  // Phase D fixes E: the grant's gate identity first, same revision (command.h SetGatePorts): every discard cleanup
+  // lowers those ports. Its push failing leaves nothing changed (the pass retries), so a grant never lands without it.
+  Command g{};
+  g.type = CommandType::SetGatePorts;
+  g.instanceId = id;
+  g.generation = gen;
+  g.ports = plugin::LeaseBook::gateMaskOf(covered);
+  g.revision = mClaimRevision + 1;
+  if (!b.controlRing(id).push(g))
+  {
+    b.countPushFailure(id);
+    return false;
+  }
   Command c{};
   c.type = CommandType::SetLease;
   c.instanceId = id;
   c.generation = gen;
-  c.portMask = plugin::LeaseBook::maskOf(covered);
+  c.ports = plugin::LeaseBook::maskOf(covered);
   c.revision = mClaimRevision + 1;
   if (!b.controlRing(id).push(c))
   {
@@ -976,7 +1101,7 @@ bool RackBridge::PushLease(const std::vector<Held>& covered, uint32_t gen)
     // An armed test level is pushed again under the new grant (its SetCv carries the revision). PushLease runs
     // outside mStateMutex (ApplyPorts), so the test fields take it here.
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (mTestOut != 0)
+    if (!mTestOut.empty())
       mTestDirty = true;
   }
   return true;
@@ -1143,9 +1268,11 @@ bool RackBridge::PushRoutes()
   // One mStateMutex scope for the routes and the wants they are validated with (PushRoleSettings' rule).
   // The load count with them (route_commands.h captureRoutes): a load after this scope is never served by this bank.
   std::vector<Held> wanted;
+  std::array<PortRef, kMixerOutputs> slots{};   // the Mixer's output names, read with the routes
   const plugin::routes::RouteCapture captured =
       plugin::routes::captureRoutes(mStateMutex, mRoutesRecalls, [&](plugin::routes::RouteCapture& c) {
         wanted = WantedPorts().ports;
+        slots = mState.mixer.outputPorts;
         c.routes = roleRoutes(mState);
         c.mod = roleMod(mState);   // M5: the generators ride in the bank (setModulator republishes through sameBank)
       });
@@ -1164,10 +1291,16 @@ bool RackBridge::PushRoutes()
     mRoutesDirty = true;
     return true;
   }
-  uint8_t mixerClaims = 0;
+  // M7: per slot, the port ordinal this instance holds as "mix<slot>"; a slot whose name does not resolve is
+  // unresolved (its routes inactive, not dropped: buildBank, review fix Opus Tasks 4-5 #4).
+  std::array<int16_t, kMixerOutputs> mixerClaims{};
+  const StudioPortResolver& resolver = Ports();
   for (int i = 0; i < MixerSettings::kOutputs; ++i)
-    if (const std::optional<PortId> p = Claimed("mix" + std::to_string(i + 1)); p && *p == PortId{PortKind::Es8Out, uint8_t(i + 1)})
-      mixerClaims = uint8_t(mixerClaims | (1u << i));
+  {
+    const std::optional<PortId> p = Claimed(plugin::mixerSignal(i + 1));
+    const bool unresolved = !p && !slots[size_t(i)].empty() && !resolver.output(slots[size_t(i)]);
+    mixerClaims[size_t(i)] = p ? int16_t(portOrdinal(*p)) : unresolved ? plugin::routes::kUnresolvedMixerSlot : int16_t(-1);
+  }
   const bool recall = mRecalls.owed(captured);
   if (recall)
     mFading.clear();   // M6: a state load: nothing of the old routes fades on
@@ -1175,7 +1308,7 @@ bool RackBridge::PushRoutes()
   // M6: the fading routes keep their place; a route the last bank did not carry waits for room (Codex plan round 1 #7).
   const std::vector<Route> carried = mHavePublishedBank ? plugin::routes::bankRoutes(mPublishedBank) : std::vector<Route>{};
   const RouteBank bank = plugin::routes::buildBank(mLastSettings, mFading.withFading(captured.routes, mLastSettings.role, carried),
-                                                   captured.mod, mixerClaims, recall, dropped);
+                                                   captured.mod, mixerClaims, recall, Ports(), dropped);
   mBankDropped = dropped;   // the bank built, whether or not it is published below (Busy, the same bank)
   // M6 (Codex gate 2 #1): the same bank as published: the routes retired since wait on it (bankOwed).
   if (!plugin::routes::bankOwed(mFading, bank, mHavePublishedBank ? &mPublishedBank : nullptr, mPublishedSeq, recall))
@@ -1221,17 +1354,15 @@ bool RackBridge::PushTestLevel()
   Bridge& b = Bridge::shared();
   // One mStateMutex scope for what we publish (out, volts, dirty) and the wants it is validated with: the AU's state
   // thread may disarm the level or replace mState between two scopes (LeaseCurrent's comment).
-  int out = 0;
+  std::string out;
   double volts = 0;
-  bool dirty = false;
   std::vector<Held> wanted;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
+    if (!mTestDirty || mTestOut.empty())
+      return true;   // nothing owed: no allocation on an idle tick
     out = mTestOut;
     volts = mTestVolts;
-    dirty = mTestDirty;
-    if (!dirty || out == 0)
-      return true;   // nothing owed: no allocation on an idle tick
     wanted = WantedPorts().ports;
   }
   // Published only once the claimed test port is the armed output and the lease in force is current for these
@@ -1239,7 +1370,7 @@ bool RackBridge::PushTestLevel()
   // for good, and a push before a refused shrink's retry would reach the output armed before. Until then the flag
   // stays and OnIdle tries again (the snapshot shows the level as pending).
   const std::optional<PortId> port = Claimed("test");
-  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(out)} || !LeaseCurrent(wanted))
+  if (!port || port != Ports().output(out) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;
@@ -1248,7 +1379,7 @@ bool RackBridge::PushTestLevel()
   c.generation = b.generation();
   c.revision = mClaimRevision;
   c.port = *port;
-  c.value = float(volts * kFsPerVolt);   // a fraction of the ±10 V full scale
+  c.value = float(volts * kFsPerVolt);   // nominal (Decision 56): the port's gain makes it volts at the jack
   c.slewMs = 0.0;                  // a step
   if (!b.controlRing(id).push(c))
   {
@@ -1353,7 +1484,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     for (size_t i = 0; i < v.slots.size(); ++i)
     {
       v.slots[i] = {portString(vs.slots[i].pitchPort), portString(vs.slots[i].gatePort), vs.slots[i].table, std::nullopt,
-                    portString(vs.slots[i].auxPort)};
+                    10.0 /* tableVoltsFs: from the table's sidecar below */, portString(vs.slots[i].auxPort)};
       tables[i] = vs.slots[i].table;
     }
     v.velocityPort = portString(vs.velocityPort);
@@ -1368,9 +1499,8 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     // M4 (schema 4): every role's routes and the Mixer's outputs, as the state keeps them.
     v.routes = snapshotRoutes(vs.routes);
     d.instance.cvRoutes = snapshotRoutes(mState.cv.routes);
-    for (int i = 0; i < MixerSettings::kOutputs; ++i)
-      if (mState.mixer.outputs[size_t(i)])
-        d.instance.mixer.outputs.push_back(i + 1);
+    for (size_t i = 0; i < d.instance.mixer.outputPorts.size(); ++i)   // schema 7: each slot's port by name
+      d.instance.mixer.outputPorts[i] = mState.mixer.outputPorts[i];
     d.instance.mixer.routes = snapshotRoutes(mState.mixer.routes);
     // M5 (schema 5): every role's generators, as the state keeps them.
     v.mod = snapshotModulators(vs.mod);
@@ -1380,8 +1510,9 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.portErrors = mPortErrors;
     // Armed (requested), whether or not it has reached the rack yet: pending while the push is owed (the lease not
     // current, the claim refused, the ring full), so the page can always switch it off.
-    if (mTestOut != 0)
+    if (!mTestOut.empty())   // schema 7: by name
       d.test = plugin::SnapshotData::Test{mTestOut, mTestVolts, mTestDirty};
+    d.studio.unresolved = UnresolvedNames();   // schema 7: this instance's references that do not resolve
   });
 
   const bridge::BridgeStatus st = b.status();
@@ -1413,16 +1544,76 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
   bd.restartRequested = st.restartRequested;
   bd.rewinds = st.rewinds;
   bd.registryRevision = st.registryRevision;
+  // M7 Task 15a: the timing fields Gate D's HIL case and the owner read (additively in schema 6).
+  bd.foreign = st.foreign;
+  bd.commonDelayMs = st.commonDelayMs;
+  bd.deltaMs = st.deltaMs;
+  bd.liveBlocksHeld = st.liveBlocksHeld;
+  bd.cuts = st.cuts;
+  bd.cutFenced = st.cutFenced;
+  {   // Task 15c: the cut record, as status() read it (one coherent publication)
+    const bridge::CutRecord& r = st.cutRecord;
+    plugin::SnapshotData::Bridge::CutRecord& o = bd.cutRecord;
+    o.eligibleCuts = r.eligibleCuts;
+    o.eligibleDiscards = r.eligibleDiscards;
+    o.events = r.events;
+    o.failingCuts = r.failingCuts;
+    o.failingDiscards = r.failingDiscards;
+    o.failingBy = {r.failingBy.invalidContinuous, r.failingBy.invalidTimeout, r.failingBy.continuousReanchor,
+                   r.failingBy.pendingFull,       r.failingBy.unplaceable,    r.failingBy.overBound};
+    o.overBound = r.overBound;
+    o.unanchoredOther = r.unanchoredOther;
+    o.cutFenced = r.cutFenced;
+    o.rendererDropped = r.rendererDropped;
+    o.mismatched = r.mismatched;
+    o.rewindDropped = r.rewindDropped;
+    o.undecidedCuts = r.undecidedCuts;
+    o.undecidedDiscards = r.undecidedDiscards;
+    o.untrackedCuts = r.untrackedCuts;
+    o.untrackedDiscards = r.untrackedDiscards;
+    bd.unanchored = st.unanchored;
+  }
+  for (const bridge::RestartAttempt& r : st.restarts)   // Task 15c (GD-3)
+    bd.restarts.push_back({r.attempt, r.cause, r.device, r.detail, r.fromGeneration, r.toGeneration, r.result});
+  bd.liveDevice = st.liveDevice;   // schema 7 (Decision 37)
+  bd.liveError = st.liveError;
+  bd.liveRate = st.liveRate;
+  bd.liveBufferFrames = st.liveBufferFrames;
+  bd.residuals = st.residuals;
+  bd.deviceNotices = st.deviceNotices;
+  {
+    plugin::SnapshotData::Timeline& t = d.timeline;
+    (void) mTimelineRecord.read(mTimelineSeen);   // one coherent record (Task 15a fixes 5); else the last one read
+    const bridge::TimelineRecord& tr = mTimelineSeen;
+    t.held = tr.held;
+    t.reason = frameLockUnlockName(FrameLock::Unlock(tr.reason));
+    t.locks = tr.locks;
+    t.losses = tr.losses;
+    t.maxBlocksPerCycle = tr.maxBlocksPerCycle;
+    t.lastLoss = frameLockUnlockName(FrameLock::Unlock(tr.lastLoss));
+    const auto by = [&](FrameLock::Unlock u) { return tr.lossesBy[size_t(u)]; };
+    t.lossesBy = {by(FrameLock::Unlock::NoRecord), by(FrameLock::Unlock::NewTimeline), by(FrameLock::Unlock::Rewind),
+                  by(FrameLock::Unlock::Stale),    by(FrameLock::Unlock::Dropout),     by(FrameLock::Unlock::Mismatch)};
+    t.tap = {tr.tapBefore, tr.tapAfter};
+    t.liveBreaks = tr.liveBreaks;
+    t.liveGeneration = tr.liveGeneration;
+    t.liveGaps = tr.liveGaps;
+    t.filter = {st.timelineFilter.liveReanchors,   st.timelineFilter.liveOutliers,      st.timelineFilter.deviceReanchors,
+                st.timelineFilter.deviceOutliers,  st.timelineFilter.liveLargeOutliers, st.timelineFilter.tapEarlyStarts,
+                st.timelineFilter.livePeriodPpm,   st.timelineFilter.liveLastRestart};   // Gate D rerun
+  }
   if (st.lastEviction)
-    bd.lastEviction = plugin::SnapshotData::Eviction{portName(st.lastEviction->port), st.lastEviction->instanceId,
+    bd.lastEviction = plugin::SnapshotData::Eviction{st.lastEviction->portName, st.lastEviction->instanceId,
                                                      st.lastEviction->label, st.lastEviction->reason};
 
   const StudioConfig cfg = b.config();
-  d.config.deviceName = cfg.deviceName;
-  d.config.es5Enabled = cfg.es5Enabled;
   d.config.trimMs = cfg.trimMs;
-  d.config.es8OutScale = cfg.es8OutScale;
-  d.config.es8OutOffset = cfg.es8OutOffset;
+  for (const auto& [port, trim] : cfg.outputTrims)   // schema 7: by port name
+    d.config.outputTrims.emplace_back(port, std::make_pair(trim.scale, trim.offset));
+  for (const auto& [device, ms] : cfg.deviceTrimMs)
+    d.config.deviceTrimMs.emplace_back(device, ms);
+  for (const auto& [device, frames] : cfg.deviceBufferFrames)   // M7 Task 18: the Hardware page's buffer sizes
+    d.config.deviceBufferFrames.emplace_back(device, frames);
   // The render thread's counters (atomics): MIDI events ProcessMidiMsg's ring or a block could not hold and
   // commands a block could not fit, summed into one overflow field; the settings pushes the ring refused.
   d.producer.overflow = mAssembler.midiOverflow() + mMidiOverflow.load(std::memory_order_relaxed) + mAssembler.overflow();
@@ -1436,7 +1627,11 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     if (!tables[i].empty() && mTableErrors.count(tables[i]) == 0 &&
         std::find(d.calibrations.begin(), d.calibrations.end(), tables[i]) != d.calibrations.end())
       if (const CalibrationSidecar* sc = SidecarOf(tables[i]))
-        d.instance.voice.slots[i].tableOutput = plugin::cal::outputPortName(sc->outputPort);   // nullopt: no output named
+      {
+        if (!sc->outputPortName.empty())   // M7: the port's name (a v0.1 sidecar's number reads as es8.out<n>)
+          d.instance.voice.slots[i].tableOutput = sc->outputPortName;
+        d.instance.voice.slots[i].tableVoltsFs = sc->voltsFs;   // M7 Task 17a: the port's volts it was measured at (10 when older)
+      }
   FillCalibrationSnapshot(d, st);   // the holder (any instance's run: the other Voice rows' caption), the panel, the library curve
   FillInputsSnapshot(d, st, cfg);   // M4: the inputs, the route and output clip lights
   // M5 (design §8, schema 5): the generators' values for the value bars, from the io thread's last cycle; none while the
@@ -1453,28 +1648,123 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.mod.rates = std::array<double, 2>{{double(mf.rate[0]), double(mf.rate[1])}};   // the panels' cursor speed
     d.mod.seq = mf.seq;   // the publication: a stalled io thread repeats it
   }
-  // M6 (schema 6): each ES-8 output's volts at the io thread's last cycle (PollInputs' meters); none before a cycle.
-  for (size_t o = 0; o < d.mod.outputVolts.size(); ++o)
-    if (mInputsSnap.generation != 0 && std::isfinite(mInputsSnap.outputVolts[o]))
-      d.mod.outputVolts[o] = double(mInputsSnap.outputVolts[o]);
+  // M6 (schema 6): the outputs' volts at the io thread's last cycle (PollInputs' meters); none before a cycle. Schema 7:
+  // every level or Cv12 output of the instance's device, by name (its ordinal in mInputsSnap; NaN is null).
+  {
+    const StudioTable& table = Ports().table();
+    for (size_t o = 0; o < table.outputs().size(); ++o)
+    {
+      const TableOutput& t = table.outputs()[o];
+      if (t.device != Ports().device() || t.kind == JackKind::Gate)
+        continue;
+      std::optional<double> volts;
+      if (mInputsSnap.generation != 0 && o < mInputsSnap.outputVolts.size() && std::isfinite(mInputsSnap.outputVolts[o]))
+        volts = double(mInputsSnap.outputVolts[o]);
+      d.mod.outputVolts.emplace_back(t.name, volts);
+    }
+  }
   FillTrimSnapshot(d);              // M4: the trim run
 
-  for (const PortStatus& p : b.withRegistry([](PortRegistry& reg) { return reg.snapshot(); }))
+  // M7 (schema 7, Decision 37): the studio. Its ports: the bridge's table with the registry's claims and reservations,
+  // under one lock (names and ordinals of one epoch; the table and cfg.studio are main's, so they belong together).
+  d.studio.json = plugin::studio::shownStudioJson(cfg);   // Task 18: a reader-refused studio as written (studioAsRead)
+  d.studio.refused = cfg.studioRefused;
+  d.studio.check = mStudioCheck;   // Task 18: the last checkStudio's answer
+  if (!cfg.studioRefused.empty())
+    d.studio.recovery = mRecovery;   // Task 18: draftFromMigrated's draft, while the studio it recovers from is refused
+  std::pair<StudioTable, std::vector<PortStatus>> held = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
+    return std::make_pair(ports.table(), reg.snapshot());
+  });
+  d.studio.ports = plugin::studioPorts(cfg.studio, held.first);
+  for (const PortStatus& p : held.second)
   {
-    plugin::SnapshotData::Port e;
-    e.id = portName(p.id);
+    const size_t o = size_t(portOrdinal(p.id));
+    if (o >= held.first.outputs().size())
+      continue;
+    plugin::SnapshotData::Port& e = d.studio.ports[o];
     if (p.owner)
       e.owner = plugin::SnapshotData::Owner{p.owner->instanceId, p.owner->label, p.owner->role, p.owner->signal};
-    e.reserved = p.reserved;
-    d.ports.push_back(std::move(e));
+    if (p.reserved)
+      e.reserved = p.reserved;
   }
-
-  for (const auto& dev : b.devices())
-    d.devices.push_back(dev.name);
+  d.instanceDevice = Ports().device();
+  d.liveDevice = {cfg.studio.liveDevice.uid, cfg.studio.liveDevice.name, cfg.studio.liveDevice.channel};
+  const std::vector<bridge::DeviceInfo> detected = b.devices();
+  for (const StudioDevice& dev : cfg.studio.devices)
+  {
+    plugin::SnapshotData::StudioDevice e{dev.id, dev.uid, dev.name, "stopped", ""};
+    if (!st.deviceUid.empty() && st.deviceUid == dev.uid)
+      e.status = "running";
+    else if (!bridge::resolveStudioDevice(detected, dev).device)
+      e.status = "offline";
+    else if (dev.id == d.instanceDevice && !st.error.empty())
+    {
+      e.status = "error";
+      e.error = st.error;
+    }
+    d.studio.devices.push_back(std::move(e));
+  }
+  for (const bridge::DeviceInfo& dev : detected)
+    d.devices.push_back({dev.uid, dev.name, dev.outputChannels, dev.inputChannels, dev.nominalRate});
   return d;
 }
 
+// M7 (schema 7, Task 16 Step 3): every name the state refers to (each role's output ports, the Mixer's slots, the input
+// routes' sources, the Input envelopes' inputs) that this instance's resolver cannot place, with the resolver's reason
+// ("not in this studio", "on ES-9; this instance plays on ES-8", "not mapped", ...), each name once. Main, under
+// mStateMutex.
+std::vector<std::pair<std::string, std::string>> RackBridge::UnresolvedNames() const
+{
+  std::vector<std::pair<std::string, std::string>> out;
+  const auto seen = [&out](const std::string& n) {
+    return std::any_of(out.begin(), out.end(), [&n](const auto& e) { return e.first == n; });
+  };
+  const auto output = [&](const std::string& name) {
+    std::string why;
+    if (!name.empty() && !seen(name) && !Ports().output(name, &why))
+      out.emplace_back(name, why);
+  };
+  const auto input = [&](const std::string& name) {
+    if (name.empty() || seen(name))
+      return;
+    if (const std::string why = Ports().inputReason(name); !why.empty())
+      out.emplace_back(name, why);
+  };
+  output(mState.clock.clockPort);
+  output(mState.clock.runPort);
+  output(mState.clock.resetPort);
+  for (const VoiceSlot& v : mState.voice.slots)
+  {
+    output(v.pitchPort);
+    output(v.gatePort);
+    output(v.auxPort);
+  }
+  output(mState.voice.velocityPort);
+  output(mState.voice.modPort);
+  for (const CvSlot& c : mState.cv.slots)
+    output(c.port);
+  for (const PortRef& p : mState.mixer.outputPorts)
+    output(p);
+  for (const std::vector<Route>* routes : {&mState.voice.routes, &mState.cv.routes, &mState.mixer.routes})
+    for (const Route& r : *routes)
+      if (isInputSource(r.source))
+        input(routeInputName(r));
+  for (const ModSettings* m : {&mState.voice.mod, &mState.cv.mod, &mState.mixer.mod})
+    for (const EnvSettings& e : m->env)
+      if (e.trigger == EnvTrigger::Input)
+        input(e.inputPort.str());
+  return out;
+}
+
 std::string RackBridge::SnapshotJson() { return plugin::snapshotJson(BuildSnapshot()); }
+
+std::vector<plugin::studio::Detected> RackBridge::DetectedDevices()
+{
+  std::vector<plugin::studio::Detected> out;
+  for (const bridge::DeviceInfo& d : Bridge::shared().devices())
+    out.push_back({d.uid, d.name, d.outputChannels, d.inputChannels, d.nominalRate});
+  return out;
+}
 
 void RackBridge::OnMain(std::function<void()> fn)
 {
@@ -1521,7 +1811,7 @@ std::string RackBridge::HostTrackName() const
   return std::string(s.Get());
 }
 
-std::optional<PortId>* RackBridge::PortSlot(const std::string& signal)
+PortRef* RackBridge::PortSlot(const std::string& signal)
 {
   if (signal == "clock")
     return &mState.clock.clockPort;
@@ -1598,7 +1888,7 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mState.role = *role;
     // A role change releases the test level (design §6): the pass that follows drops "test" from the wants, and its
     // shrink zeroes the output before the registry frees it.
-    mTestOut = 0;
+    mTestOut.clear();
     mTestDirty = false;
     mPortsDirty.store(true);
     // M6: nothing of the old role's routes fades on, and its Trigger buttons let go (OnIdle pushes the release).
@@ -1614,22 +1904,26 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!j.contains("signal") || !j["signal"].is_string() || !j.contains("port"))
       return "setPort: needs \"signal\" (string) and \"port\" (string or null)";
     const std::string signal = j["signal"].get<std::string>();
-    std::optional<PortId> port;
+    PortRef port;
+    std::optional<PortId> resolved;
     if (j["port"].is_string())
     {
-      port = parsePort(j["port"].get<std::string>());
-      if (!port)
-        return "setPort: unknown port \"" + j["port"].get<std::string>() + "\"";
+      // M7: the state keeps the name; the editor picks from the studio's ports, so a name this studio cannot resolve
+      // is refused here (a loaded state may still carry one: wants.h shows it unresolved).
+      port = j["port"].get<std::string>();
+      resolved = Ports().output(port);
+      if (!resolved)
+        return "setPort: unknown port \"" + port + "\"";
     }
     else if (!j["port"].is_null())
       return "setPort: \"port\" must be a string or null";
     std::lock_guard<std::mutex> lock(mStateMutex);
     // Any signal may be set whatever the active role: the state keeps every role's settings.
-    std::optional<PortId>* slot = PortSlot(signal);
+    PortRef* slot = PortSlot(signal);
     if (!slot)
       return "setPort: unknown signal \"" + signal + "\"";
     // A gate carries 0 or 5 V only (wants.h refuses a loaded state's too; the editor hides those rows).
-    if (port && port->kind == PortKind::Es5Gate && plugin::continuousSignal(signal))
+    if (resolved && !Ports().carriesLevels(*resolved) && plugin::continuousSignal(signal))
       return "setPort: " + signal + " needs an ES-8 output";
     // M3 (design §13): a voice port's change moves the epoch at the edit itself, so A -> B -> A between two passes
     // still ends a calibration run (clock, run, reset and the CV slots are no voice's).
@@ -1747,18 +2041,20 @@ std::string RackBridge::HandleCommand(const std::string& text)
   }
   else if (cmd == "testLevel")
   {
-    const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
-    if (!out)
-      return "testLevel: \"out\" must be an integer 1-8";
-    if (!j.contains("volts") || (!j["volts"].is_null() && !j["volts"].is_number()))
-      return "testLevel: \"volts\" must be a number or null";
+    // M7 Task 17a: {port, volts}; v0.1's {out: n} is es8.out<n> (Decision 38).
+    std::string err;
+    const std::optional<plugin::routes::TestLevelArgs> a = plugin::routes::parseTestLevel(j, err);
+    if (!a)
+      return err;
     std::optional<double> volts;
-    if (j["volts"].is_number())
+    if (a->volts)
     {
-      const double v = j["volts"].get<double>();
-      if (!std::isfinite(v))
-        return "testLevel: \"volts\" must be finite";
-      volts = std::clamp(v, -1.0 / kFsPerVolt, 1.0 / kFsPerVolt);
+      // Decision 56: +-min(10, the port's volts at full scale); T17a-1: never a gate (the renderer drops a SetCv on one),
+      // an ESX-8CV output clamped to its range.
+      const plugin::routes::TestLevelArm arm = plugin::routes::armTestLevel(Ports(), b.config().studio, a->port, *a->volts);
+      if (!arm.error.empty())
+        return arm.error;
+      volts = arm.volts;
     }
     // null disarms; a number arms that output (another output re-arms). The pass that follows claims the output as
     // "test" (role "calibrate") or, disarmed, shrinks the lease, which zeroes it; PushTestLevel (OnIdle) sends the
@@ -1766,11 +2062,11 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::lock_guard<std::mutex> lock(mStateMutex);
     if (volts)
     {
-      mTestOut = *out;
+      mTestOut = a->port;
       mTestVolts = *volts;
     }
     else
-      mTestOut = 0;
+      mTestOut.clear();
     mTestDirty = true;
     mPortsDirty.store(true);
   }
@@ -1885,6 +2181,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!CalibrationMuteInForce(wanted))
       return "startCalibration: the voice is not muted yet; try again";
     bridge::CalibrationRequest r{a->a4, a->lo, a->hi};
+    // M7 Task 17a (Decision 56): the sweep stays within 90 % of the pitch port's volts at full scale.
+    const TableOutput* calOut = Ports().table().output(portOrdinal(mCal.port));
+    r.portVolts = calOut ? calOut->voltsFs : 0.0;
     if (!bridge::normaliseRequest(r, err) || !mCalibrator->start(r, err))
       return "startCalibration: " + err;
     mCal.name = a->name;
@@ -1937,7 +2236,15 @@ std::string RackBridge::HandleCommand(const std::string& text)
     std::tm local{};
     localtime_r(&now, &local);
     sc.date = plugin::cal::sidecarDate(local);
-    sc.outputPort = mCal.port.index;
+    // The output the table was measured on: its name (M7, design §5.4) and, for an ES-8 output, v0.1's number (1..8).
+    if (const TableOutput* t = Ports().table().output(portOrdinal(mCal.port)))
+    {
+      sc.outputPortName = t->name;
+      sc.voltsFs = mCal.request.portVolts;   // M7 Task 17a: the port's volts at full scale the table was measured at
+    }
+    for (int n = 1; n <= kEs8Outs; ++n)
+      if (Es8Out(n) == mCal.port)
+        sc.outputPort = n;
     for (const auto& in : mCal.inputs)
       if (in.uid == mCal.runUid)
         sc.inputDevice = in.device;
@@ -2099,13 +2406,26 @@ std::string RackBridge::HandleCommand(const std::string& text)
   }
   else if (cmd == "setMixerOutput")
   {
-    // A claim (the pass that follows: signal "mix<n>", role "mixer") or its release with the routes onto it.
+    // A claim (the pass that follows: signal "mix<slot>", role "mixer") or its release with the routes onto it. M7 Task
+    // 17a: {slot, port|null}; v0.1's {out, on} is slot n with es8.out<n> (Decision 38). A name, as setPort's: one this
+    // studio resolves to a level output (the editor offers only those; a loaded state may still carry another).
     std::string err;
     const std::optional<plugin::routes::MixerOutputArgs> a = plugin::routes::parseMixerOutput(j, err);
     if (!a)
       return err;
+    if (!a->port.empty() && j.contains("port"))
+    {
+      const std::optional<PortId> p = Ports().output(a->port);
+      if (!p)
+        return "setMixerOutput: unknown port \"" + a->port + "\"";
+      if (!Ports().carriesLevels(*p))
+        return "setMixerOutput: " + a->port + " cannot carry a level";
+    }
     std::lock_guard<std::mutex> lock(mStateMutex);
-    plugin::routes::setMixerOutput(mState, a->out, a->on);
+    // T17a-3: the numeric form acts on slot n only while it is empty or holds es8.out<n>.
+    if (const std::string refusal = plugin::routes::mixerOutputRefusal(mState, *a); !refusal.empty())
+      return refusal;
+    plugin::routes::setMixerSlot(mState, a->slot, a->port);
     mPortsDirty.store(true);
     mRoutesDirty = true;
   }
@@ -2118,20 +2438,20 @@ std::string RackBridge::HandleCommand(const std::string& text)
     if (!on)
       return err;
     b.setInputsAllowed(*on, err);
-    if (!*on)
+    if (!*on && !b.config().inputsAllowed)   // gate F #4: a refused save leaves the switch (and the request) on
       mInputsRequested = false;   // a Retry or Turn on of this instance ends with the switch (the next press asks again)
     if (!err.empty())
-      return "setInputs: " + err;   // the switch holds for this session
+      return "setInputs: " + err;   // unchanged (kConfigSaveFailed), or held for this session (kConfigWithheld)
   }
   else if (cmd == "startInputTrim")
   {
     // Design §7: validated in full before anything is taken (TakeTrim: route_commands.h trimRefusal), then the hold, the
     // input and the reference's want; OnIdle starts the run once the reference is claimed.
     std::string err;
-    const std::optional<plugin::routes::TrimArgs> a = plugin::routes::parseStartTrim(j, err);
+    const std::optional<plugin::routes::TrimArgs> a = plugin::routes::parseStartTrim(j, err, Ports());   // M7 Task 17a: by name
     if (!a)
       return err;
-    if (const std::string refusal = TakeTrim(a->input, a->reference); !refusal.empty())
+    if (const std::string refusal = TakeTrim(a->inputPort, a->referencePort); !refusal.empty())
       return "startInputTrim: " + refusal;
   }
   else if (cmd == "cancelInputTrim")
@@ -2176,16 +2496,71 @@ std::string RackBridge::HandleCommand(const std::string& text)
     mInputsDenied = false;
     mInputsRequested = true;
   }
-  else if (cmd == "setDevice" || cmd == "setTrimMs" || cmd == "setEs5" || cmd == "setOutputTrim")
+  else if (cmd == "checkStudio")
+  {
+    // M7 Task 18 (Decision 40): the Hardware page's draft against the engine's rules and the devices present; the answer
+    // waits in the snapshot (studio.check) for the page's serial. Never touches the bridge.
+    std::string err;
+    const std::optional<plugin::studio::CheckArgs> a = plugin::studio::parseCheckStudio(j, err);
+    if (!a)
+      return err;
+    mStudioCheck = std::make_pair(a->serial, plugin::studio::checkStudioError(a->studio, DetectedDevices()));
+  }
+  else if (cmd == "setStudio")
+  {
+    // M7 Task 18: the draft applied (studioApplied: the reader, studioError against the devices present, the trims and
+    // buffer sizes by device and port), refused whole with its text, nothing changed; then, when an instance holds a port
+    // the new studio drops, only with "confirm" (the page listed them); then setConfig (saved, a new epoch, audio restarts).
+    std::string err;
+    const std::optional<plugin::studio::SetStudioArgs> a = plugin::studio::parseSetStudio(j, err);
+    if (!a)
+      return err;
+    const std::optional<Studio> draft = studioFromJson(a->studio, err);
+    if (!draft)
+      return "setStudio: " + err;
+    const std::optional<StudioConfig> next =
+        studioApplied(b.config(), a->studio, a->deviceTrimMs, a->outputTrims,
+                      plugin::studio::presentFacts(*draft, DetectedDevices()), err, a->deviceBufferFrames);
+    if (!next)
+      return "setStudio: " + err;
+    if (!a->confirm)
+    {
+      std::vector<plugin::studio::Held> held = b.withStudio([](PortRegistry& reg, const StudioPortResolver& ports) {
+        std::vector<plugin::studio::Held> out;
+        for (const PortStatus& p : reg.snapshot())
+          if (p.owner)
+            if (const TableOutput* t = ports.table().output(portOrdinal(p.id)))
+              out.push_back(plugin::studio::Held{t->name, *p.owner});
+        return out;
+      });
+      if (const std::string loss = plugin::studio::lossText(next->studio, held); !loss.empty())
+        return "setStudio: " + loss;
+    }
+    // Gate F fixes (H6, Note 6): the Apply of the recovery draft (the page sends outputTrims only from it, Commands.swift)
+    // while the studio is refused carries the draft's input trims too: config.v2.json's, as the migration keeps them.
+    const bool recovery = a->outputTrims.has_value() && !b.config().studioRefused.empty();
+    StudioConfig applied = *next;
+    if (recovery)
+      applied.inputTrims = plugin::studio::recoveredInputTrims(b.config(), b.migratedDraft().inputTrims, applied.studio);
+    // Saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims. Gate F #4: a save the file
+    // system refuses changes nothing and refuses the command (the Hardware page keeps its draft for a retry).
+    if (const std::string e = b.setConfig(applied, recovery); !e.empty())
+      return "setStudio: " + e;
+    mRecovery.reset();
+    mStudioCheck.reset();
+  }
+  else if (cmd == "draftFromMigrated")
+  {
+    // M7 Task 18 (v8, F4): the refused studio's one recovery: a fresh migrated studio (config.v2.json's v2 keys, else the
+    // defaults) with the backup's output trims, as a draft the page opens from studio.recovery; nothing is applied.
+    if (b.config().studioRefused.empty())
+      return "draftFromMigrated: the studio is not refused";
+    mRecovery = plugin::studio::recoveryJson(b.migratedDraft());
+  }
+  else if (cmd == "setTrimMs" || cmd == "setOutputTrim")
   {
     StudioConfig c = b.config();
-    if (cmd == "setDevice")
-    {
-      if (!j.contains("name") || !j["name"].is_string())
-        return "setDevice: \"name\" must be a string";
-      c.deviceName = j["name"].get<std::string>();
-    }
-    else if (cmd == "setTrimMs")
+    if (cmd == "setTrimMs")
     {
       if (!j.contains("value") || !j["value"].is_number())
         return "setTrimMs: \"value\" must be a number";
@@ -2196,25 +2571,26 @@ std::string RackBridge::HandleCommand(const std::string& text)
     }
     else if (cmd == "setOutputTrim")
     {
-      const std::optional<int> out = j.contains("out") ? intIn(j["out"], 1, kEs8Outs) : std::nullopt;
-      if (!out)
-        return "setOutputTrim: \"out\" must be an integer 1-8";
-      if (!j.contains("scale") || !j["scale"].is_number() || !j.contains("offset") || !j["offset"].is_number())
-        return "setOutputTrim: \"scale\" and \"offset\" must be numbers";
-      const double scale = j["scale"].get<double>();
-      const double offset = j["offset"].get<double>();
-      if (!std::isfinite(scale) || !std::isfinite(offset))
-        return "setOutputTrim: \"scale\" and \"offset\" must be finite";
-      c.es8OutScale[size_t(*out - 1)] = std::clamp(scale, StudioConfig::kMinScale, StudioConfig::kMaxScale);
-      c.es8OutOffset[size_t(*out - 1)] = std::clamp(offset, -StudioConfig::kMaxOffset, StudioConfig::kMaxOffset);
+      // M7 Task 17a: {port, scale, offset}; v0.1's {out: n} is es8.out<n> (Decision 38). Design §10: a level or Cv12
+      // output of the studio (a gate has no trim).
+      std::string err;
+      const std::optional<plugin::routes::OutputTrimArgs> a = plugin::routes::parseSetOutputTrim(j, err);
+      if (!a)
+        return err;
+      const StudioTable table(c.studio);
+      const TableOutput* t = table.output(table.outputOrdinal(a->port));
+      if (!t || t->kind == JackKind::Gate)
+        return "setOutputTrim: " + a->port + " is not a level output of this studio";
+      setStudioOutputTrim(c, a->port, a->scale, a->offset);   // by port name (clamped there)
     }
-    else
-    {
-      if (!j.contains("enabled") || !j["enabled"].is_boolean())
-        return "setEs5: \"enabled\" must be a boolean";
-      c.es5Enabled = j["enabled"].get<bool>();
-    }
-    b.setConfig(c);   // saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims
+    // M7 review fix (Opus Tasks 7-9 #1): an edit that would break a valid explicit studio is refused with its text (the
+    // bridge would keep it unsaved and stopped); a studio already refused takes any edit, since one may mend it.
+    if (c.studioRefused.empty())
+      if (const std::string e = studioEditRefusal(c); !e.empty())
+        return cmd + ": " + e;
+    // Saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims; a refused save changes nothing.
+    if (const std::string e = b.setConfig(c); !e.empty())
+      return cmd + ": " + e;
   }
   else if (cmd == "restart")
     b.restart();
@@ -2486,7 +2862,7 @@ int RackBridge::UnserializeState(const IByteChunk& chunk, int startPos)
     // new ports use that output, wantedPorts() refuses "test" and the same shrink releases it).
     if (loaded->role != mState.role)
     {
-      mTestOut = 0;
+      mTestOut.clear();
       mTestDirty = false;
     }
     mState = std::move(*loaded);
@@ -2624,9 +3000,9 @@ void RackBridge::CloseEditor()
   {
     // Closing the editor releases the test level: nothing would show it is armed.
     std::lock_guard<std::mutex> lock(mStateMutex);
-    if (mTestOut != 0)
+    if (!mTestOut.empty())
     {
-      mTestOut = 0;
+      mTestOut.clear();
       mTestDirty = false;
       mPortsDirty.store(true);   // the pass drops "test" from the wants; its shrink zeroes the output
     }
@@ -2790,10 +3166,10 @@ void RackBridge::AbortCalibration(const std::string& reason, bool close)
   // M4 (Codex round 3 #2): the output hold goes before the measurement hold is given back, so no other run's hold
   // change follows it (its routes fade back in once a bank without the flag binds); an unacknowledged mute too.
   mCal.muteOwed = false;
-  if (mCal.routeHeldOut != 0)
+  if (mCal.routeHeldOut)
   {
-    b.setOutputHeld(mCal.routeHeldOut, false);
-    mCal.routeHeldOut = 0;
+    b.setOutputHeld(*mCal.routeHeldOut, false);
+    mCal.routeHeldOut.reset();
   }
   if (mCal.held)
   {
@@ -2845,7 +3221,7 @@ void RackBridge::CheckCalibrationRun()
     std::lock_guard<std::mutex> lock(mStateMutex);
     voiceRole = mState.role == Role::Voice;
     voices = mState.voice.voices;
-    chosen = mState.voice.slots[size_t(mCal.voice - 1)].pitchPort;
+    chosen = Ports().output(mState.voice.slots[size_t(mCal.voice - 1)].pitchPort);   // M7: the name, resolved
   }
   const std::optional<PortId> claimed = Claimed("pitch" + std::to_string(mCal.voice));
   if (const char* code = plugin::cal::runCheck(voiceRole, voices, mCal.voice, chosen, claimed, mCal.port))
@@ -2967,7 +3343,7 @@ std::string RackBridge::TakeCalibration(int voice)
   // The output client's token before the facts (the bridge's status among them): a teardown that begins after this
   // read refuses Save's commit (Bridge::clientInvalidations).
   const uint32_t clientToken = b.clientInvalidations();
-  std::optional<PortId> chosen;
+  std::optional<PortId> chosen;   // M7: the state's pitch port, resolved
   std::string label;
   uint64_t epoch;
   {
@@ -2979,11 +3355,14 @@ std::string RackBridge::TakeCalibration(int voice)
     epoch = mCalEpoch.load(std::memory_order_acquire);
     f.voiceRole = mState.role == Role::Voice;
     f.voices = mState.voice.voices;
-    chosen = mState.voice.slots[size_t(voice - 1)].pitchPort;
+    chosen = Ports().output(mState.voice.slots[size_t(voice - 1)].pitchPort);
     label = mState.label;
   }
   const std::optional<PortId> claimed = Claimed("pitch" + std::to_string(voice));
-  f.pitchClaimed = claimed && claimed == chosen && claimed->kind == PortKind::Es8Out;
+  f.pitchClaimed = claimed && claimed == chosen && Ports().carriesLevels(*claimed);
+  if (f.pitchClaimed)   // M7 Task 17a (design §10): a Cv12 port is no calibration target
+    if (const TableOutput* t = Ports().table().output(portOrdinal(*claimed)); t && t->kind == JackKind::Cv12)
+      f.pitchCv12 = t->name;
   if (id != 0 && !mNoDevice)
   {
     const bridge::BridgeStatus st = b.status();
@@ -3012,8 +3391,8 @@ std::string RackBridge::TakeCalibration(int voice)
   // M4 (design §5, Codex round 1 #10): the voice's routes fade out first. Its pitch output is held (the io thread fades
   // every route reaching it); OnIdle sets the mute once the io thread acknowledged that, so the mute's grant (which
   // fences the old bank) and every calibration level (which needs the mute in force) come after the fade.
-  mCal.routeHeldOut = mCal.port.index;
-  mCal.routeHold = b.setOutputHeld(mCal.routeHeldOut, true);
+  mCal.routeHeldOut = mCal.port;
+  mCal.routeHold = b.setOutputHeld(mCal.port, true);
   mCal.muteOwed = true;
   ++mCal.session;
   mCal.inputs = CalibrationInputs();
@@ -3211,7 +3590,7 @@ void RackBridge::FillCalibrationSnapshot(plugin::SnapshotData& d, const bridge::
       if (const CalibrationSidecar* sc = SidecarOf(l.name))
       {
         l.imported = false;
-        l.outputPort = plugin::cal::outputPortName(sc->outputPort);
+        l.outputPort = sc->outputPortName.empty() ? std::nullopt : std::optional<std::string>(sc->outputPortName);
         l.date = sc->date;
         l.a4 = sc->a4;
         l.trackedLo = sc->trackedLo;
@@ -3289,10 +3668,10 @@ void RackBridge::ServiceInputs()
   f.hardwareRequested = mHardwareRequested;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    f.wanted = plugin::routes::inputsRead(mState);
+    f.wanted = plugin::routes::inputsRead(mState, Ports());
   }
   if (mInputsRequested)
-    f.wanted = uint8_t(f.wanted | 0x0F);   // requestInputs: every input, until the latch is on
+    f.wanted |= 0x0Fu;   // requestInputs: every input, until the latch is on
   f.asking = mInputsAsking;
   f.denied = mInputsDenied;
   if (f.wanted == 0 || f.noDevice || !f.hardwareRequested || f.asking || f.denied)
@@ -3358,25 +3737,34 @@ void RackBridge::PollInputs()
   bridge::InputsSnapshot snap;
   if (b.readInputs(snap))   // false: a write was in flight every spin; keep the last one
     mInputsSnap = snap;
-  std::array<uint32_t, kEs8Inputs> inputClips{};
-  for (size_t i = 0; i < inputClips.size(); ++i)
+  std::array<uint32_t, kMaxDeviceInputs> inputClips{};   // M7 (schema 7): per device-local input
+  for (size_t i = 0; i < inputClips.size() && i < mInputsSnap.in.size(); ++i)
     inputClips[i] = mInputsSnap.in[i].clips;
   // The route clip bits are positions in the bank the io thread used; the bank last pushed is that one or the next
   // (one publication in flight at most): a light may land on a neighbour for one poll after an edit.
   const uint32_t bits = b.takeRouteClips(id);
+  // M7 (schema 7): per output ordinal, as published (the snapshot names them by the table).
   mClips.update(mInputsSnap.generation, inputClips, mInputsSnap.outputClips,
                 plugin::routes::clippedIds(mPublishedBank, bits), ClipNow());
-  uint8_t mask = 0;
+  // Gate F #9: by port name, every device-local input the routes read (es9.in11 too, not only inputs 1-4).
+  std::vector<std::string> ports;
   std::string label;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mask = plugin::routes::inputsRead(mState);
+    const StudioTable& table = Ports().table();
+    std::vector<std::string> names;
+    for (const int o : table.deviceInputs(Ports().device()))
+    {
+      const TableInput* p = table.input(o);
+      names.push_back(p ? p->name : std::string());
+    }
+    ports = plugin::routes::inputPortNames(plugin::routes::inputsRead(mState, Ports()), names);
     label = mState.label;
   }
-  if (mask != mReadersMask || label != mReadersLabel)
+  if (ports != mReadersPorts || label != mReadersLabel)
   {
-    plugin::routes::sharedInputReaders().set(id, label, mask);
-    mReadersMask = mask;
+    plugin::routes::sharedInputReaders().set(id, label, ports);
+    mReadersPorts = std::move(ports);
     mReadersLabel = label;
   }
 }
@@ -3389,30 +3777,44 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
   in.on = st.inputsOn;
   in.error = st.inputError;
   // The notice only while it can be acted on: the switch on and something of this instance asking for an input.
-  uint8_t wanted = mInputsRequested ? uint8_t(0x0F) : uint8_t(0);
+  uint32_t wanted = mInputsRequested ? 0x0Fu : 0u;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    wanted = uint8_t(wanted | plugin::routes::inputsRead(mState));
+    wanted |= plugin::routes::inputsRead(mState, Ports());
   }
   in.notice = mInputsDenied && cfg.inputsAllowed && wanted != 0 ? plugin::routes::kMicNotice : "";
   in.asking = mInputsAsking;
+  in.skipped = st.inputSkipped;   // schema 7 (T15-1): the first input the plan left out, while inputs are on
   in.lost = st.inputLost;
   in.nonFinite = st.nonFinite;
-  in.channels = cfg.es8InDeviceChannels;
   const double now = ClipNow();
-  const auto readers = plugin::routes::sharedInputReaders().labels();
-  for (int i = 0; i < kEs8Inputs; ++i)
+  const auto readers = plugin::routes::sharedInputReaders().byPort();   // gate F #9: every input, by port name
+  // Schema 7: the device's input ports in table order (device-local index i: mInputsSnap.in[i]).
+  const StudioTable& table = Ports().table();
+  const std::vector<int> ins = table.deviceInputs(Ports().device());
+  for (size_t i = 0; i < ins.size() && i < mInputsSnap.in.size(); ++i)
   {
-    const bridge::InputMeter& m = mInputsSnap.in[size_t(i)];
-    in.meters[size_t(i)] = {double(m.peakVolts), double(m.volts), mClips.input(i, now), m.delivered, m.trimmed,
-                            readers[size_t(i)]};
-    if (const InputTrim* t = st.deviceUid.empty() ? nullptr : findInputTrim(cfg, st.deviceUid, i + 1))
-      in.trims[size_t(i)] = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
+    const TableInput* p = table.input(ins[i]);
+    if (!p)
+      continue;
+    const bridge::InputMeter& m = mInputsSnap.in[i];
+    plugin::SnapshotData::Inputs::InputPort e;
+    e.name = p->name;
+    e.label = p->label;
+    e.channel = p->channel;
+    const auto r = readers.find(p->name);
+    e.meter = {double(m.peakVolts), double(m.volts), mClips.input(int(i), now), m.delivered, m.trimmed,
+               r != readers.end() ? r->second : std::vector<std::string>{}};
+    // By the input's port (batch B); phase D fixes (T15-3): only while it is applied (it fits the port's volts).
+    if (const InputTrim* t = plugin::routes::appliedDeviceInputTrim(cfg, st.deviceUid, Ports(), int(i)))
+      e.trim = plugin::SnapshotData::Inputs::Trim{t->gain, t->offset, t->reference, t->date, t->checkMv};
+    in.ports.push_back(std::move(e));
   }
   for (const uint16_t rid : mClips.routes(now))
     d.mod.routeClips.push_back(rid);
-  for (int o = 0; o < kEs8Outs; ++o)
-    d.mod.outputClips[size_t(o)] = mClips.output(o, now);
+  for (size_t o = 0; o < table.outputs().size(); ++o)   // schema 7: by name, every output of the instance's device
+    if (table.outputs()[o].device == Ports().device() && mClips.output(int(o), now))
+      d.mod.outputClips.push_back(table.outputs()[o].name);
   d.mod.dropped = mBankDropped;
 }
 
@@ -3420,7 +3822,7 @@ void RackBridge::FillInputsSnapshot(plugin::SnapshotData& d, const bridge::Bridg
 // M4: the input trim run (design §7). Main thread, except the sink (worker) and the AUv2's off-main disposal (the
 // destructor's EndTrim, under the lifeline mutex, after the last OnIdle tick and editor message).
 
-std::string RackBridge::TakeTrim(int input, int reference)
+std::string RackBridge::TakeTrim(const std::string& inputPort, const std::string& referencePort)
 {
   Bridge& b = Bridge::shared();
   const uint32_t id = mInstanceId.load();
@@ -3437,11 +3839,10 @@ std::string RackBridge::TakeTrim(int input, int reference)
     epoch = mCalEpoch.load(std::memory_order_acquire);   // with the state it goes with (TakeCalibration's rule)
     label = mState.label;
   }
+  // M7 Task 17a: the two ports by name on this instance's studio, the reference's DMM trim from the output trims.
   const StudioConfig cfg = b.config();
-  f.inputMapped = cfg.es8InDeviceChannels[size_t(input - 1)] >= 1;
-  f.referenceIsEs5Data = cfg.es5Enabled && reference == 7;   // ES-8 out 7 carries the ES-5 word
-  f.reference = reference;
-  f.referenceUntrimmed = cfg.es8OutScale[size_t(reference - 1)] == 1.0 && cfg.es8OutOffset[size_t(reference - 1)] == 0.0;
+  plugin::routes::trimPortFacts(f, Ports(), cfg.outputTrims, inputPort, referencePort);
+  const int input = Ports().input(inputPort) + 1;   // the device's input 1..4 the run measures (checked by the facts)
   if (id != 0 && !mNoDevice)
   {
     const bridge::BridgeStatus st = b.status();
@@ -3463,7 +3864,8 @@ std::string RackBridge::TakeTrim(int input, int reference)
   const uint64_t session = mTrim.session + 1;
   mTrim = TrimPanel{};
   mTrim.input = input;
-  mTrim.reference = reference;
+  mTrim.inputPort = inputPort;
+  mTrim.referencePort = referencePort;
   mTrim.generation = b.generation();
   mTrim.epoch = epoch;
   mTrim.clientInvalidations = clientToken;
@@ -3483,7 +3885,7 @@ std::string RackBridge::TakeTrim(int input, int reference)
   mTrim.held = true;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mTrimRef = reference;
+    mTrimRef = referencePort;
   }
   mPortsDirty.store(true);   // the next pass claims the reference ("reference", role "calibrate") and grants it
   return {};
@@ -3536,7 +3938,7 @@ void RackBridge::ServiceTrim()
   if (!LeaseCurrent(wanted))
     return;
   const std::optional<PortId> ref = Claimed("reference");
-  if (!ref || *ref != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)})
+  if (!ref || ref != Ports().output(mTrim.referencePort))
   {
     std::string detail;
     {
@@ -3565,7 +3967,13 @@ void RackBridge::ServiceTrim()
     mTrimLink->latencySeconds.store(b.outputLatencySeconds(), std::memory_order_release);
     mTrimSink = std::make_unique<CalibrationSink>(*this, mTrimLink, mTrim.session, true);
     mTrimSource = std::make_unique<bridge::BridgeStatsSource>(b, mTrim.input);   // arms the input's statistics
-    mTrimmer = std::make_unique<bridge::InputTrimmer>(*mTrimSink, *mTrimSource, mCalClock, mTrim.input);
+    // M7 Task 17a (Decision 56): the levels scale to the narrower port; the fit and the thresholds by the input's volts.
+    const StudioTable& table = Ports().table();
+    const TableInput* in = table.input(table.inputOrdinal(mTrim.inputPort));
+    const TableOutput* out = table.output(portOrdinal(*ref));
+    const double inputVolts = in ? in->voltsFs : kUntrimmedGain;
+    const double referenceVolts = out && out->voltsFs > 0.0 ? out->voltsFs : kUntrimmedGain;
+    mTrimmer = std::make_unique<bridge::InputTrimmer>(*mTrimSink, *mTrimSource, mCalClock, mTrim.input, inputVolts, referenceVolts);
     std::string err;
     if (!mTrimmer->start(err))
     {
@@ -3610,7 +4018,7 @@ void RackBridge::EndTrim(const std::string& reason, bool close)
     mTrim.held = false;
     {
       std::lock_guard<std::mutex> lock(mStateMutex);
-      mTrimRef = 0;
+      mTrimRef.clear();
     }
     mPortsDirty.store(true);
   }
@@ -3691,8 +4099,8 @@ void RackBridge::OnTrimOver(uint64_t session)
     // (M3's save protocol, Codex round 1 #3): an AU state load, a suspension or a client teardown between the check
     // above and here lands wholly before the commit (nothing stored) or wholly after it. The commit is the bridge's
     // config.json write (small; the AU's state thread waits for it at most once per run).
-    const InputTrim t = plugin::routes::makeInputTrim(b.deviceUid(), mTrim.input, o->fit, mTrim.reference, b.config(),
-                                                      o->checkMv, local);
+    const InputTrim t = plugin::routes::makeInputTrim(b.deviceUid(), mTrim.input, o->fit, mTrim.referencePort,
+                                                      b.config().outputTrims, o->checkMv, local);
     std::string err;
     bool saved = false;
     const char* stale = nullptr;
@@ -3723,7 +4131,7 @@ void RackBridge::OnTrimOver(uint64_t session)
     {
       mTrim.phase = "aborted";
       mTrim.error = plugin::routes::kSaveFailed;
-      mTrim.errorDetail = err;   // "could not save config.json": the trim applies for this session all the same
+      mTrim.errorDetail = err;   // kConfigSaveFailed: not stored (nothing changed); kConfigWithheld: this session only
     }
     PushSnapshot();
     return;
@@ -3771,7 +4179,7 @@ bool RackBridge::FlushTrimLevel()
     wanted = WantedPorts().ports;
   }
   const std::optional<PortId> port = Claimed("reference");
-  if (!port || *port != PortId{PortKind::Es8Out, uint8_t(mTrim.reference)} || !LeaseCurrent(wanted))
+  if (!port || port != Ports().output(mTrim.referencePort) || !LeaseCurrent(wanted))
     return true;
   Command c{};
   c.type = CommandType::SetCv;
@@ -3810,8 +4218,9 @@ void RackBridge::FillTrimSnapshot(plugin::SnapshotData& d)
   plugin::SnapshotData::TrimRun& t = d.trim;
   if (mTrim.input == 0)
     return;
-  t.input = mTrim.input;
-  t.reference = mTrim.reference;
+  // Schema 7: by name (M7 Task 17a: the names startInputTrim gave).
+  t.inputPort = mTrim.inputPort;
+  t.referencePort = mTrim.referencePort;
   const bridge::TrimProgress p = mTrimmer ? mTrimmer->progress() : mTrim.last;
   t.step = p.step;
   t.of = p.of;

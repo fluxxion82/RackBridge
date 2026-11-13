@@ -1,5 +1,6 @@
 // M5 generators through the Renderer: golden timelines with synthetic transport, inputs and gates (design §6, §7, §10).
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/renderer.h"
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@ constexpr double kRate = 48000.0;
 constexpr int kFade = 480;     // 10 ms at 48 kHz
 constexpr uint32_t kId = 5;
 
-PortId out(int n) { return PortId{PortKind::Es8Out, uint8_t(n)}; }
+PortId out(int n) { return PortId{V01Port::Es8Out, uint8_t(n)}; }
 Route route(uint16_t id, RouteDest d, uint8_t index, RouteSource source, float amount = 1.f) {
   Route r;
   r.id = id;
@@ -28,7 +29,7 @@ Route route(uint16_t id, RouteDest d, uint8_t index, RouteSource source, float a
 // A Mixer bank on ES-8 out 1 with one route from `source`.
 RouteBank mixer(RouteSource source) {
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1, source);
   b.count = 1;
   return b;
@@ -98,7 +99,7 @@ Command gate(PortId port, bool on, int64_t due, bool retrigger = false, uint32_t
   c.dueSample = due;
   return c;
 }
-const PortId kEs5Gate1{PortKind::Es5Gate, 1};
+const PortId kEs5Gate1{V01Port::Es5Gate, 1};
 // A Voice bank, two voices: voice 1's gate on ES-8 out 3 (ordinal 2) and its Aux on out 5; voice 2's gate on ES-5 gate 1
 // (ordinal 8) and its Aux on out 6. Env 1 is a Gate envelope: 1 ms attack, decay and release, sustain 50 %.
 RouteBank voices() {
@@ -167,7 +168,7 @@ TEST_CASE("generators: Grid fires on the song's quarters; a transport that goes 
   Timeline t;
   RouteBank b = mixer(RouteSource::Env1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo1);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.env[0].trigger = EnvTrigger::Grid;
   b.mod.env[0].attackMs = 1.f;    // 48 frames
@@ -263,7 +264,7 @@ TEST_CASE("generators: a Loop envelope onto a CV slot sweeps it 0-100 % at amoun
   CHECK(t.at(2, 960 + 479) == doctest::Approx(1.0));
   CHECK(t.at(2, 1919) == doctest::Approx(0.0));
   CHECK(t.at(2, 1920 + 479) == doctest::Approx(1.0));
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
 }
 
 TEST_CASE("generators: a Gate envelope runs per voice on that voice's gate, onto that voice's Aux output") {
@@ -322,7 +323,7 @@ TEST_CASE("generators: a single-voice route takes that voice's copy; a Gate enve
   b.count = 1;
   REQUIRE(normaliseBank(b) == 0);
   RouteBank m = mixer(RouteSource::Env1);   // a Mixer (no voices) whose Env 1 is a Gate envelope (hand-edited state)
-  m.mixerOutputs = 0b100;
+  mixWith(m, 0b100);
   m.routes[0].index = 3;
   m.mod.env[0].trigger = EnvTrigger::Gate;
   REQUIRE(normaliseBank(m) == 0);
@@ -396,7 +397,7 @@ TEST_CASE("generators: a voice's Aux port binds like a Mixer output: 0 V through
   Command lease;
   lease.type = CommandType::SetLease;
   lease.instanceId = 8;
-  lease.portMask = 1u << 4;
+  lease.ports = maskPorts(1u << 4);
   lease.revision = 3;
   t.r->applyNow(lease);
   Command theirs = level;
@@ -406,7 +407,7 @@ TEST_CASE("generators: a voice's Aux port binds like a Mixer output: 0 V through
   t.r->applyNow(theirs);
   t.cycles(1);
   CHECK(t.last(5) == doctest::Approx(0.2f * 1.02f + 0.01f));   // the grant's holder writes its level: the Aux yields
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
 }
 
 TEST_CASE("generators: a trigger change through a bank swap takes over from the running level: low gates and inputs release") {
@@ -625,7 +626,7 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
     t.r->queueCommand(cv);
   };
   t.cycles(4);
-  const std::array<float, 8> v = t.r->outputVolts();
+  const std::array<float, kMaxPorts> v = t.r->outputVolts();
   CHECK(v[0] == doctest::Approx(3.0).epsilon(1e-5));
   CHECK(v[1] == doctest::Approx(2.5).epsilon(1e-5));   // the trim undone: the volts the output is meant to carry
   CHECK(v[2] == 0.f);
@@ -635,7 +636,7 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
   // word's output and an unmapped one still read none. A reset forgets them: nothing rendered since.
   t.r->setSilenced(true);
   t.cycles(1);
-  const std::array<float, 8> s = t.r->outputVolts();
+  const std::array<float, kMaxPorts> s = t.r->outputVolts();
   CHECK(s[0] == 0.f);
   CHECK(s[1] == doctest::Approx(-0.003 / 1.02 * 10.0).epsilon(1e-5));   // sample 0 on a trimmed output
   CHECK(std::isnan(s[6]));
@@ -643,6 +644,53 @@ TEST_CASE("renderer: outputVolts gives each ES-8 output's last frame in volts, i
   t.r->setSilenced(false);
   t.r->reset();
   for (float x : t.r->outputVolts()) CHECK(std::isnan(x));
+}
+
+TEST_CASE("renderer: a level port's own volts at full scale (Decision 56): gained after the trim, clamped and clipped there") {
+  // Out 3 is a 5 V generic output (gain 2), out 4 an 8.5 V one with a trim; outs 1 and 2 are 10 V (gain exactly 1).
+  HardwareMap m;
+  for (int i = 0; i < 8; ++i) m.es8OutChannel[size_t(i)] = i;
+  m.es5Enabled = false;
+  DeviceOutputTable d = v01OutputTable(m);
+  d.port[2].gain = float(10.0 / 5.0);
+  d.port[3].gain = float(10.0 / 8.5);
+  d.port[3].scale = 1.02f;
+  d.port[3].offset = 0.003f;
+  const auto run = [](Timeline& t) {
+    RouteBank b = mixer(RouteSource::Lfo1);   // a Mixer on out 1: LFO 1 at amount 0 plus 3 V
+    b.routes[0].amount = 0.f;
+    b.routes[0].offset = 3.f;
+    REQUIRE(normaliseBank(b) == 0);
+    t.r->setRoutes(kId, &b);
+    t.onCycle = [&t](int64_t s) {
+      if (s != 0) return;
+      for (int n : {2, 3, 4}) {
+        Command cv;
+        cv.type = CommandType::SetCv;
+        cv.instanceId = kId + 1;
+        cv.port = out(n);
+        cv.value = n == 3 ? 0.6f : 0.25f;   // 6 V on out 3, 2.5 V on outs 2 and 4
+        t.r->queueCommand(cv);
+      }
+    };
+    t.cycles(4);
+  };
+  Timeline ref;   // the migrated table: every port 10 V
+  run(ref);
+  Timeline t;
+  t.r->setOutputTable(d);
+  run(t);
+  CHECK(t.rec[0] == ref.rec[0]);   // a 10 V port, routed or not, is bit for bit what it was
+  CHECK(t.rec[1] == ref.rec[1]);
+  CHECK(t.last(3) == 1.f);         // 6 V on a 5 V output: clamped at its full scale
+  CHECK(t.r->outputClips().test(2));
+  CHECK_FALSE(t.r->outputClips().test(1));
+  CHECK(t.last(4) == doctest::Approx((0.25 * 1.02 + 0.003) * 10.0 / 8.5).epsilon(1e-6));   // the trim, then the gain
+  const std::array<float, kMaxPorts> v = t.r->outputVolts();
+  CHECK(v[1] == doctest::Approx(2.5).epsilon(1e-5));
+  CHECK(v[2] == doctest::Approx(5.0).epsilon(1e-5));   // what the jack carries: the port's full scale
+  CHECK(v[3] == doctest::Approx(2.5).epsilon(1e-5));   // the gain and the trim undone
+  CHECK(v[0] == doctest::Approx(3.0).epsilon(1e-5));
 }
 
 TEST_CASE("generators: the Trigger command holds a Gate envelope's every voice copy high; a Silence or a recall drops it (M6)") {
@@ -839,7 +887,7 @@ Command lease(uint32_t id, uint16_t mask, uint32_t revision) {
   Command c;
   c.type = CommandType::SetLease;
   c.instanceId = id;
-  c.portMask = mask;
+  c.ports = maskPorts(mask);
   c.revision = revision;
   return c;
 }
@@ -908,7 +956,7 @@ TEST_CASE("generators: a recall (resetState) keeps the transport anchor: a synce
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.lfo[0].shape = LfoShape::SawUp;
   b.mod.lfo[0].rateMode = LfoRateMode::Sync;   // a quarter: 24000 frames at 120 BPM
@@ -934,7 +982,7 @@ TEST_CASE("generators: a Transport before the instance's first bank is not kept;
   Timeline t;
   RouteBank b = mixer(RouteSource::Lfo1);
   b.routes[1] = route(2, RouteDest::Mixer, 2, RouteSource::Lfo2);
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.count = 2;
   b.mod.lfo[0].shape = LfoShape::SawUp;
   b.mod.lfo[0].rateMode = LfoRateMode::Sync;

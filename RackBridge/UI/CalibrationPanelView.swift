@@ -48,7 +48,14 @@ struct CalibrationPanelView: View {
     VStack(alignment: .trailing, spacing: 6) {
       Picker("Listen on", selection: $state.calibrationDrafts.selection) {
         if chosen == nil { Text("Choose an input").tag("") }
-        ForEach(model.choices) { Text($0.title).tag($0.id) }
+        // v9.12 (the owner's scenario of 2026-11-10): the channels the studio's inputs map first, titled by the port
+        // ("ES-8 in 1 · Clarett 8Pre › ADAT 1"), then every other channel (AC-coupled jacks included: a VCO's audio).
+        if model.studioChoices.isEmpty {
+          ForEach(model.choices) { Text($0.title).tag($0.id) }
+        } else {
+          Section("Studio inputs") { ForEach(model.studioChoices) { Text($0.title).tag($0.id) } }
+          Section("Other inputs") { ForEach(model.otherChoices) { Text($0.title).tag($0.id) } }
+        }
       }
       .disabled(model.stage != .idle && model.stage != .listening && model.stage != .aborted)
       Button(model.listenButtonTitle) { if let c = chosen { state.setListenInput(c) } }

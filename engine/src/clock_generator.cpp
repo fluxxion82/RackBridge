@@ -74,6 +74,7 @@ bool ClockGenerator::onTransport(const TransportState& t) noexcept RB_NONBLOCKIN
     // counter keeps a tick from firing twice, and every skipped tick is owed a pulse.
     const double expected = beatAt(t.atSample);
     if (std::fabs(t.ppq - expected) >= kJumpBeats - 1e-9) {
+      pendingJumpBeats_ = t.ppq - expected;   // M7 Task 12d
       lastTick_ = int64_t(std::ceil(t.ppq * ppqn - 1e-9)) - 1;
       clearPulses();   // a pulse in flight is cut: the next at() makes it fall and starts a full gap
       resetPending_ = true;
@@ -92,11 +93,14 @@ ClockOutputs ClockGenerator::at(int64_t s) noexcept RB_NONBLOCKING {
   const double ppqn = double(cfg_.rate);
   if (t_.running && !wasRunning_) {
     wasRunning_ = true;
+    ++starts_;   // M7 Task 12d
     fireReset(s);
     // Same rule as a jump: the tick at or after the anchor fires, late if the anchor is in the past.
     lastTick_ = int64_t(std::ceil(t_.ppq * ppqn - 1e-9)) - 1;
     clearPulses();
   } else if (t_.running && resetPending_) {
+    ++jumps_;   // M7 Task 12d
+    lastJumpBeats_ = pendingJumpBeats_;
     fireReset(s);
   }
   resetPending_ = false;
@@ -107,6 +111,8 @@ ClockOutputs ClockGenerator::at(int64_t s) noexcept RB_NONBLOCKING {
       if (tick - lastTick_ > kMaxPending - pending_) {
         // More owed pulses than the cap: a jump (an anchor far in the past, or corrections the pulse train
         // cannot drain). Drop the debt and the pulse in flight, fire this tick once, reset.
+        ++jumps_;   // M7 Task 12d
+        lastJumpBeats_ = double(tick - lastTick_) / ppqn;
         clearPulses();
         lastTick_ = tick - 1;
         fireReset(s);

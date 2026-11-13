@@ -73,8 +73,15 @@ struct VoiceView: View {
               .foregroundStyle(.secondary)
               .fitsWidth()
           }
-          if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1]) {
+          if let note = VoiceCalibration.tableOutputNote(v.slots[n - 1], ports: s.studio.ports) {
             Label(note, systemImage: "exclamationmark.triangle")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .fitsWidth()
+          }
+          // Task 17b: the table measured on this port at other volts than the port's now.
+          if let note = VoiceCalibration.tableVoltsNote(v.slots[n - 1], ports: s.studio.ports) {
+            Label("Voice \(n) table: \(note)", systemImage: "exclamationmark.triangle")
               .font(.caption)
               .foregroundStyle(.orange)
               .fitsWidth()
@@ -135,7 +142,7 @@ struct VoiceView: View {
       }
 
       ModulatorsSectionView(snapshot: s, page: "voice")   // M5: the LFOs and envelopes, above the routes that read them
-      ModSectionView(snapshot: s)   // M4: the routes from the ES-8 inputs (M5: and the modulators)
+      ModSectionView(snapshot: s)   // M4: the routes from the inputs (M5: and the modulators)
     }
     .formStyle(.grouped) }
   }

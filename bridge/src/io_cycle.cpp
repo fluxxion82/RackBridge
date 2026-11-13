@@ -14,7 +14,7 @@ uint64_t toNanos(UInt64 hostTime) noexcept RB_NONBLOCKING {
 }  // namespace
 
 InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::vector<bool>& streamIsFloat32,
-                     const std::array<int, InputBlock::kInputs>& channels) {
+                     const InputChannels& channels) {
   InputPlan p;
   p.totalStreams = uint32_t(channelsPerStream.size());
   for (uint32_t n : channelsPerStream) p.totalChannels += n;
@@ -29,16 +29,18 @@ InputPlan planInputs(const std::vector<uint32_t>& channelsPerStream, const std::
   for (int i = 0; i < InputBlock::kInputs; ++i) {
     const int ch = channels[size_t(i)];
     if (ch < 0) continue;
-    const std::string name = "ES-8 in " + std::to_string(i + 1);
+    const std::string name = "input " + std::to_string(i + 1);   // M7 Task 17a: the device-local input, any module's
+    // Phase D fixes (T15-1): an input the device cannot carry is left out (its first reason kept); the rest stay on.
+    const auto skip = [&p](std::string why) { if (p.skipped.empty()) p.skipped = std::move(why); };
     const std::optional<InputChannelLocation> loc = locateInputChannel(channelsPerStream, uint32_t(ch) + 1);
-    if (!loc) return refuse(name + ": device input " + std::to_string(ch + 1) + " does not exist");
-    if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) return refuse(name + ": input format is not float32");
-    if (loc->stream > 63) return refuse(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th");
+    if (!loc) { skip(name + ": device input " + std::to_string(ch + 1) + " does not exist"); continue; }
+    if (loc->stream >= streamIsFloat32.size() || !streamIsFloat32[loc->stream]) { skip(name + ": input format is not float32"); continue; }
+    if (loc->stream > 63) { skip(name + ": input stream " + std::to_string(loc->stream + 1) + " is past the 64th"); continue; }
     p.loc[size_t(i)] = loc;
-    p.mapped = uint8_t(p.mapped | (1u << i));
+    p.mapped |= 1u << i;
     p.streamMask |= uint64_t(1) << loc->stream;
   }
-  if (p.mapped == 0) return refuse("no ES-8 input is mapped");
+  if (p.mapped == 0) return refuse(!p.skipped.empty() ? p.skipped : std::string("no input is mapped"));
   p.on = true;
   return p;
 }
@@ -49,6 +51,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
   IoCycleResult r;
   CycleInfo& cycle = r.cycle;
   cycle.entryNanos = entryNanos;
+  cycle.sampleRate = st.sampleRate;
 
   // 1. Timestamps: validate (published with the frame count, below, before rendering).
   bool valid = inOutputTime && inNow && has(inOutputTime->mFlags, kAudioTimeStampSampleTimeValid) &&
@@ -66,6 +69,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
     cycle.outputHostNanos = toNanos(inOutputTime->mHostTime);
     cycle.cycleStartNanos = toNanos(inNow->mHostTime);
     cycle.timestampValid = true;
+    cycle.rateScalar = rateScalar;   // M7: the tap publishes it; the io core converts host time with it
     snap.valid = true;
     snap.generation = generation;
     snap.sampleTime = cycle.outputSample;
@@ -116,7 +120,7 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
   // 2b. Inputs (M4), independently of the output.
   InputBlock& in = r.input;
   in.on = st.plan.on && st.inScratch != nullptr;
-  in.mapped = in.on ? st.plan.mapped : uint8_t(0);
+  in.mapped = in.on ? st.plan.mapped : 0u;
   const bool inputTime = inInputTime && has(inInputTime->mFlags, kAudioTimeStampSampleTimeValid) && std::isfinite(inInputTime->mSampleTime);
   // A list of one buffer is "the enabled stream alone" (resolveTap's last shape) only when the plan enables exactly one
   // stream: with two or more on it is ambiguous which stream it carries, so no input is read from it (batch B, Codex B).
@@ -139,9 +143,9 @@ IoCycleResult runIoCycle(const AudioTimeStamp* inNow, const AudioBufferList* inI
         const float x = src[size_t(f) * stride + tap->offset];
         if (std::isfinite(x)) dst[f] = x; else { dst[f] = 0.f; ++in.nonFinite; bad = true; }
       }
-      if (bad) in.nonFiniteInputs = uint8_t(in.nonFiniteInputs | (1u << i));
+      if (bad) in.nonFiniteInputs |= 1u << i;
       in.chans[size_t(i)] = dst;
-      in.valid = uint8_t(in.valid | (1u << i));
+      in.valid |= 1u << i;
     }
   }
 

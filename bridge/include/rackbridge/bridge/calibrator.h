@@ -139,9 +139,12 @@ struct CalibrationRequest {
   double a4{kDefaultA4};
   double lo{-4.0};
   double hi{7.5};
+  double portVolts{10.0};   // M7 Task 17a (Decision 56): the pitch port's volts at full scale (RackBridge.mm sets it)
 };
-// a4 within 415..466 Hz; lo and hi finite, clamped to ±9 V, at least 2 V apart after the clamp (three scout steps,
-// the fewest a run can track from). False with a reason.
+// a4 within 415..466 Hz; lo and hi finite, clamped to ±min(9 V, 90 % of portVolts) (9 V on a 10 V port, as before), at
+// least 2 V apart after the clamp (three scout steps, the fewest a run can track from); portVolts finite and at least
+// 1 V (kMinGenericVolts). False with a reason. The levels and the table stay nominal (sent and measured through the
+// port's gain, the table holds on its port).
 bool normaliseRequest(CalibrationRequest& r, std::string& error);
 
 struct CalibrationProgress {

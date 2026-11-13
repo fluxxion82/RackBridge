@@ -5,7 +5,7 @@
 
 using rackbridge::InstanceState;
 using rackbridge::PortId;
-using rackbridge::PortKind;
+using rackbridge::V01Port;
 using rackbridge::Role;
 using rackbridge::plugin::LeaseBook;
 using rackbridge::plugin::Wants;
@@ -14,9 +14,27 @@ using Held = LeaseBook::Held;
 using Errors = std::vector<std::pair<std::string, std::string>>;
 
 namespace {
-PortId out(int i) { return {PortKind::Es8Out, uint8_t(i)}; }
-PortId gate(int i) { return {PortKind::Es5Gate, uint8_t(i)}; }
+PortId out(int i) { return {V01Port::Es8Out, uint8_t(i)}; }
+PortId gate(int i) { return {V01Port::Es5Gate, uint8_t(i)}; }
 constexpr uint32_t kGen = 3;
+
+// M7: the state names its ports; the wants resolve them. v0.1's sixteen ports, by name, header-only for this test (the
+// plug-in's resolver is the bridge's studio table).
+struct TestPorts final : rackbridge::PortResolver {
+  std::optional<PortId> output(const std::string& name, std::string* why) const override {
+    for (int i = 1; i <= 8; ++i) {
+      if (name == "es8.out" + std::to_string(i)) return out(i);
+      if (name == "es5.gate" + std::to_string(i)) return gate(i);
+    }
+    if (why) *why = "not in this studio";
+    return std::nullopt;
+  }
+  int input(const std::string&) const override { return -1; }
+  bool carriesLevels(PortId p) const override { return p.ordinal < 8; }   // v0.1's ES-8 outputs (ordinals 0..7)
+};
+const TestPorts kPorts;
+std::string outName(int i) { return "es8.out" + std::to_string(i); }
+std::string gateName(int i) { return "es5.gate" + std::to_string(i); }
 
 // One ApplyPorts pass whose pushes all succeed, as the plug-in drives the book: shrink, registry, grant. Returns the revision.
 uint32_t pass(LeaseBook& b, const std::vector<Held>& wanted, const std::vector<Held>& claimed, uint32_t gen, uint32_t revision) {
@@ -37,7 +55,7 @@ TEST_CASE("lease book: a complete pass is current once the renderer reports its 
   b.granted(w, kGen, 2);                                 // mClaimRevision starts at 1 (Task 13): the first grant is 2
   CHECK_FALSE(b.current(w, kGen, 1));                    // the renderer still reports the previous revision
   CHECK(b.current(w, kGen, 2));
-  CHECK(LeaseBook::maskOf(w) == 0x0101);
+  CHECK(LeaseBook::maskOf(w) == (rackbridge::PortSet::of(0) | rackbridge::PortSet::of(8)));   // M7: a PortSet
   CHECK_FALSE(b.shrinkFor(w, kGen).has_value());        // the same wants again: nothing leaves ...
   CHECK_FALSE(b.grantDue(kGen));                         // ... and no grant is due
 }
@@ -146,13 +164,13 @@ TEST_CASE("wants: the Voice role's signals in order; a continuous signal on an E
   InstanceState s;
   s.role = Role::Voice;
   s.voice.voices = 2;
-  s.voice.slots[0].pitchPort = out(1); s.voice.slots[0].gatePort = gate(1);
-  s.voice.slots[1].pitchPort = gate(2);                    // a loaded state may carry this; setPort refuses it at the source
-  s.voice.slots[1].gatePort = out(4);                      // a gate on an ES-8 output is fine
-  s.voice.slots[2].pitchPort = out(5);                     // voice 3: not active with voices == 2
-  s.voice.velocityPort = out(2);
-  s.voice.modPort = gate(3);
-  const Wants w = wantedPorts(s, 0);
+  s.voice.slots[0].pitchPort = outName(1); s.voice.slots[0].gatePort = gateName(1);
+  s.voice.slots[1].pitchPort = gateName(2);                    // a loaded state may carry this; setPort refuses it at the source
+  s.voice.slots[1].gatePort = outName(4);                      // a gate on an ES-8 output is fine
+  s.voice.slots[2].pitchPort = outName(5);                     // voice 3: not active with voices == 2
+  s.voice.velocityPort = outName(2);
+  s.voice.modPort = gateName(3);
+  const Wants w = wantedPorts(s, kPorts, 0);
   CHECK(w.ports == std::vector<Held>{{"pitch1", out(1)}, {"gate1", gate(1)}, {"gate2", out(4)}, {"velocity", out(2)}});
   CHECK(w.errors == Errors{{"pitch2", "needs an ES-8 output"}, {"mod", "needs an ES-8 output"}});
 }
@@ -160,51 +178,51 @@ TEST_CASE("wants: the Voice role's signals in order; a continuous signal on an E
 TEST_CASE("wants: a port wanted twice fails the later signal; the test level is appended; Clock and CV roles; pure") {
   InstanceState s;
   s.role = Role::Clock;
-  s.clock.clockPort = gate(1); s.clock.runPort = gate(1); s.clock.resetPort = out(7);
-  Wants w = wantedPorts(s, 6);
+  s.clock.clockPort = gateName(1); s.clock.runPort = gateName(1); s.clock.resetPort = outName(7);
+  Wants w = wantedPorts(s, kPorts, 6);
   CHECK(w.ports == std::vector<Held>{{"clock", gate(1)}, {"reset", out(7)}, {"test", out(6)}});
   CHECK(w.errors == Errors{{"run", "same port as clock"}});
   s.role = Role::Cv;
-  s.cv.slots[0].port = out(8); s.cv.slots[7].port = out(3);
-  w = wantedPorts(s, 3);                                   // the test level on a port the role uses: the test fails, the role keeps it
+  s.cv.slots[0].port = outName(8); s.cv.slots[7].port = outName(3);
+  w = wantedPorts(s, kPorts, 3);                                   // the test level on a port the role uses: the test fails, the role keeps it
   CHECK(w.ports == std::vector<Held>{{"cv1", out(8)}, {"cv8", out(3)}});
   CHECK(w.errors == Errors{{"test", "same port as cv8"}});
-  CHECK(wantedPorts(s, 0).ports == std::vector<Held>{{"cv1", out(8)}, {"cv8", out(3)}});
-  CHECK(wantedPorts(s, 0).errors.empty());
-  CHECK(wantedPorts(s, 3).ports == w.ports);              // pure: the same answer every time, nothing accumulates
-  CHECK(wantedPorts(s, 3).errors == w.errors);
+  CHECK(wantedPorts(s, kPorts, 0).ports == std::vector<Held>{{"cv1", out(8)}, {"cv8", out(3)}});
+  CHECK(wantedPorts(s, kPorts, 0).errors.empty());
+  CHECK(wantedPorts(s, kPorts, 3).ports == w.ports);              // pure: the same answer every time, nothing accumulates
+  CHECK(wantedPorts(s, kPorts, 3).errors == w.errors);
 }
 
 TEST_CASE("wants (M4): the Mixer role claims its outputs as mix<n>; the trim run's reference comes last") {
   InstanceState s;
   s.role = Role::Mixer;
-  s.mixer.outputs[0] = true;
-  s.mixer.outputs[6] = true;
-  s.cv.slots[0].port = out(2);                             // another role's port: not wanted while the role is Mixer
-  Wants w = wantedPorts(s, 0, 4);
+  s.mixer.outputPorts[0] = "es8.out1";
+  s.mixer.outputPorts[6] = "es8.out7";
+  s.cv.slots[0].port = outName(2);                             // another role's port: not wanted while the role is Mixer
+  Wants w = wantedPorts(s, kPorts, 0, 4);
   CHECK(w.ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}, {"reference", out(4)}});
   CHECK(w.errors.empty());
-  w = wantedPorts(s, 4, 7);                                // the test level and the reference on taken ports fail
+  w = wantedPorts(s, kPorts, 4, 7);                                // the test level and the reference on taken ports fail
   CHECK(w.ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}, {"test", out(4)}});
   CHECK(w.errors == Errors{{"reference", "same port as mix7"}});
-  CHECK(wantedPorts(s, 0, 9).ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}});   // out of range: none
+  CHECK(wantedPorts(s, kPorts, 0, 9).ports == std::vector<Held>{{"mix1", out(1)}, {"mix7", out(7)}});   // out of range: none
 }
 
 TEST_CASE("wants (M5): each active voice's Aux port after its gate; an ES-5 gate is refused") {
   InstanceState s;
   s.role = Role::Voice;
   s.voice.voices = 3;
-  s.voice.slots[0].pitchPort = out(1); s.voice.slots[0].gatePort = gate(1); s.voice.slots[0].auxPort = out(5);
-  s.voice.slots[1].auxPort = gate(2);                      // a continuous signal: needs an ES-8 output
-  s.voice.slots[2].auxPort = out(1);                       // voice 1's pitch port
-  s.voice.slots[3].auxPort = out(8);                       // voice 4: not active with voices == 3
-  s.voice.velocityPort = out(5);                           // the Aux port of voice 1 holds it
-  const Wants w = wantedPorts(s, 0);
+  s.voice.slots[0].pitchPort = outName(1); s.voice.slots[0].gatePort = gateName(1); s.voice.slots[0].auxPort = outName(5);
+  s.voice.slots[1].auxPort = gateName(2);                      // a continuous signal: needs an ES-8 output
+  s.voice.slots[2].auxPort = outName(1);                       // voice 1's pitch port
+  s.voice.slots[3].auxPort = outName(8);                       // voice 4: not active with voices == 3
+  s.voice.velocityPort = outName(5);                           // the Aux port of voice 1 holds it
+  const Wants w = wantedPorts(s, kPorts, 0);
   CHECK(w.ports == std::vector<Held>{{"pitch1", out(1)}, {"gate1", gate(1)}, {"aux1", out(5)}});
   CHECK(w.errors == Errors{{"aux2", "needs an ES-8 output"}, {"aux3", "same port as pitch1"}, {"velocity", "same port as aux1"}});
   CHECK(rackbridge::plugin::continuousSignal("aux1"));
   s.role = Role::Cv;                                       // another role: the voices' ports are not wanted
-  CHECK(wantedPorts(s, 0).ports.empty());
+  CHECK(wantedPorts(s, kPorts, 0).ports.empty());
 }
 
 TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice port") {
@@ -213,4 +231,30 @@ TEST_CASE("voicePortsDiffer (M4): the trim run's reference claim is not a voice 
   withReference.push_back({"reference", out(2)});
   CHECK_FALSE(LeaseBook::voicePortsDiffer(voice, withReference));
   CHECK(LeaseBook::voicePortsDiffer(voice, {{"pitch1", out(1)}, {"mix2", out(2)}}));
+}
+
+TEST_CASE("wants (M7): a name the studio cannot resolve is an error, not a claim, and the state keeps it") {
+  InstanceState s;
+  s.role = Role::Voice;
+  s.voice.slots[0].pitchPort = "es3.out2";               // a module this studio does not have (design §6.3)
+  s.voice.slots[0].gatePort = gateName(1);
+  const Wants w = wantedPorts(s, kPorts, 0);
+  CHECK(w.ports == std::vector<Held>{{"gate1", gate(1)}});
+  CHECK(w.errors == Errors{{"pitch1", "es3.out2 — not in this studio"}});
+  CHECK(s.voice.slots[0].pitchPort == "es3.out2");
+  s.role = Role::Mixer;
+  s.mixer.outputPorts[2] = "es3-2.out4";
+  s.mixer.outputPorts[3] = gateName(2);                   // a Mixer output carries a level (M7: "mix" is continuous)
+  const Wants m = wantedPorts(s, kPorts, 0);
+  CHECK(m.ports.empty());
+  CHECK(m.errors == Errors{{"mix3", "es3-2.out4 — not in this studio"}, {"mix4", "needs an ES-8 output"}});
+}
+
+TEST_CASE("phase D fixes E: the gate identity a grant publishes: the ports its current role uses as gates") {
+  // SetGatePorts (command.h) carries, with the grant's revision, the ports whose signal is a voice gate: every discard
+  // cleanup lowers them (Renderer::silenceInstance), whatever they held before (a CV level the new role made a gate).
+  const std::vector<Held> held{{"pitch1", rackbridge::PortId(0)}, {"gate1", rackbridge::PortId(1)}, {"velocity", rackbridge::PortId(2)},
+                               {"gate2", rackbridge::PortId(9)}, {"clock", rackbridge::PortId(4)}, {"cv1", rackbridge::PortId(5)}};
+  CHECK(LeaseBook::gateMaskOf(held) == (rackbridge::PortSet::of(1) | rackbridge::PortSet::of(9)));
+  CHECK(LeaseBook::gateMaskOf({}) == rackbridge::PortSet{});
 }

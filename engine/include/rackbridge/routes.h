@@ -12,11 +12,15 @@
 #include "rackbridge/modulators.h"
 #include "rackbridge/nonblocking.h"
 #include "rackbridge/pitch.h"
+#include "rackbridge/port_name.h"
 #include "rackbridge/role_types.h"
+#include "rackbridge/studio_limits.h"
 
 namespace rackbridge {
 
-inline constexpr int kEs8Inputs = 4;
+inline constexpr int kEs8Inputs = 4;                 // v0.1's ES-8 inputs: the editor's wire numbers 1..4 (route_commands.h)
+inline constexpr int kRouteInputs = kMaxDeviceInputs;  // M7: a route reads any input port of its device (device-local index)
+inline constexpr int kMixerOutputs = 8;              // M7: a Mixer's output slots (design §6.4, §11.2: at most 8 outputs)
 inline constexpr int kMaxRoutesPerInstance = 8;      // a Voice or CV instance (design §3)
 inline constexpr int kMaxRoutesPerMixerOutput = 4;   // a Mixer instance, per claimed output
 inline constexpr int kRouteBankCapacity = 32;        // 8 outputs x 4: a Mixer that claims every output
@@ -33,10 +37,18 @@ enum class RouteUnit : uint8_t { Semitones = 0, Volts = 1, Cents = 2, Percent = 
 
 // M5: a route's source (design §7). The ES-8 inputs keep M4's values 1..4, so every M4 path (the state's names, the
 // commands, the editor's decode, the renderer's key) reads an input route as before; the instance's generators follow.
-// Route::source holds one of these values as a byte.
+// Route::source holds one of these values as a byte. M7 (design §9.1): a source is an input of the instance's device
+// (its device-local index: inputs 1..4 keep 1..4, inputs 5..24 take 9..28) or a generator (5..8, unchanged). In the
+// instance state an input route's identity is its input port's name (Route::input); main resolves it to the index when it
+// builds the bank (buildBank), so a state's source byte for an input route is only "an input" (In1 when unresolved).
 enum class RouteSource : uint8_t { None = 0, In1 = 1, In2 = 2, In3 = 3, In4 = 4, Lfo1 = 5, Lfo2 = 6, Env1 = 7, Env2 = 8 };
-inline constexpr int kRouteSources = 8;   // the highest valid value
-constexpr bool isInputSource(uint8_t s) noexcept RB_NONBLOCKING { return s >= 1 && s <= kEs8Inputs; }
+inline constexpr int kRouteSources = 28;   // the highest valid value: input 24
+// The device-local input index (0-based) a source reads, -1 for a generator or None; and back (0 outside 0..23).
+constexpr int inputOfSource(uint8_t s) noexcept RB_NONBLOCKING { return s >= 1 && s <= 4 ? s - 1 : (s >= 9 && s <= 28 ? s - 5 : -1); }
+constexpr uint8_t sourceOfInput(int i) noexcept RB_NONBLOCKING {
+  return i >= 0 && i < 4 ? uint8_t(i + 1) : (i >= 4 && i < kRouteInputs ? uint8_t(i + 5) : uint8_t(0));
+}
+constexpr bool isInputSource(uint8_t s) noexcept RB_NONBLOCKING { return inputOfSource(s) >= 0; }
 // The generator a source names, 0-based; -1 for any other source.
 constexpr int lfoOfSource(uint8_t s) noexcept RB_NONBLOCKING { return s == 5 ? 0 : (s == 6 ? 1 : -1); }
 constexpr int envOfSource(uint8_t s) noexcept RB_NONBLOCKING { return s == 7 ? 0 : (s == 8 ? 1 : -1); }
@@ -57,22 +69,24 @@ inline UnitInfo routeUnit(RouteDest d, PitchMode m) noexcept RB_NONBLOCKING { re
 // One route of an instance (design §3). Trivially copyable: it rides in a RouteBank.
 struct Route {
   uint16_t id{0};                          // stable within the instance (saved state); 0 = empty
-  uint8_t source{1};                       // a RouteSource: ES-8 input 1..4, LFO 1..2 (5, 6), envelope 1..2 (7, 8)
+  uint8_t source{1};                       // a RouteSource: an input (1..4, 9..28: device-local), LFO 1..2 (5, 6), envelope 1..2 (7, 8)
   RouteDest dest{RouteDest::None};
-  uint8_t index{0};                        // VoicePitch, VoiceFine, VoiceAux: voice 1..4, 0 = all voices; CvLevel: slot 1..8; Mixer: ES-8 out 1..8
+  uint8_t index{0};                        // VoicePitch, VoiceFine, VoiceAux: voice 1..4, 0 = all voices; CvLevel: slot 1..8;
+                                           // Mixer (M7): the output slot 1..8 (MixerSettings::outputPorts, RouteBank::mixerOutput)
   PitchMode mode{PitchMode::Calibrated};   // VoicePitch only
   bool quantize{false};                    // whole semitones with hysteresis: a Calibrated VoicePitch route only
   bool on{true};
   float amount{1.f};                       // -2..+2
   float offset{0.f};                       // in the destination's unit
   float slewMs{0.f};                       // 0 = none; the time to cross the unit's span
+  PortName input{};                        // M7: an input route's input port ("es8.in1"), its persisted identity; empty otherwise
 };
 
 // Main. Clamps amount to +-kMaxRouteAmount, offset to +-maxOffset and slewMs to [0, kMaxRouteSlewMs]; a non-finite
 // amount reads 1, offset and slew 0; quantize is cleared on anything but a Calibrated VoicePitch route; a mode other
 // than Raw on VoicePitch reads Calibrated, and on another destination Calibrated. False (the route is unusable: the
 // bank drops it) for id 0, a source outside 1..kRouteSources, an unknown destination or None, or an index outside its
-// destination's range.
+// destination's range (Mixer: slot 1..kMixerOutputs). M7: a generator route's input name is cleared.
 bool normaliseRoute(Route& r) noexcept RB_NONBLOCKING;
 
 // The widest offset bound of any unit (VoiceFine's +-1200 cents): routeFloat()'s bound for an offset of any destination.
@@ -93,29 +107,29 @@ struct RouteBank {
   bool resetState{false};   // a recall (state load, preset): every route restarts (slew and quantizer) and fades in
   int voices{0};            // "all voices" reaches voices 1..voices (0..4)
   struct Voice {
-    int8_t out{-1};                           // the voice's pitch port, ES-8 out index 0..7; -1: none
+    int16_t out{-1};                          // the voice's pitch port, a level port's ordinal (M7); -1: none
     bool useTable{false};
     bool calibrating{false};                  // M3: the calibrator owns the pitch; its routes are held at zero
     std::array<float, kTableNotes> table{};   // CalibrationTable::filled().cv when useTable
-    int8_t gate{-1};                          // M5: the voice's gate port, a port ordinal 0..15 (portOrdinal: ES-8 outs, then ES-5 gates); -1: none
-    int8_t aux{-1};                           // M5: the voice's Aux port, ES-8 out index 0..7; -1: none
+    int16_t gate{-1};                         // M5: the voice's gate port, a port ordinal (M7: any port, 0..kMaxPorts-1); -1: none
+    int16_t aux{-1};                          // M5: the voice's Aux port, a level port's ordinal (M7); -1: none
   };
   std::array<Voice, kRouteVoices> voice{};
   struct Cv {
-    int8_t out{-1};                           // the slot's port, ES-8 out index 0..7; -1: none
+    int16_t out{-1};                          // the slot's port, a level port's ordinal (M7); -1: none
     CvRangeMode range{CvRangeMode::Zero5};
   };
   std::array<Cv, kRouteCvSlots> cv{};
-  uint8_t mixerOutputs{0};                    // bit i: ES-8 out i+1 is this Mixer's
+  std::array<int16_t, kMixerOutputs> mixerOutput{{-1, -1, -1, -1, -1, -1, -1, -1}};   // M7: per output slot, the port ordinal this Mixer holds there; -1: none
   ModSettings mod{};                          // M5: the instance's LFOs and envelopes (design §7: settings ride in the bank)
   std::array<Route, kRouteBankCapacity> routes{};
   int count{0};
 };
 
-// Main. voices clamped to 0..4, an out or aux outside -1..7 and a gate outside -1..15 read -1, the generators'
-// settings normalised (normaliseMod), every route normalised; then, in order, a route is
-// dropped when normaliseRoute refuses it, its id repeats an earlier one's, it is a Mixer route on an output the bank
-// does not mix, or it would exceed its count (Mixer: 4 per output; any other: 8 in all). The kept routes stay in
+// Main. voices clamped to 0..4, a port (out, aux, gate, a Mixer output) outside -1..kMaxPorts-1 reads -1, the
+// generators' settings normalised (normaliseMod), every route normalised; then, in order, a route is
+// dropped when normaliseRoute refuses it, its id repeats an earlier one's, it is a Mixer route on a slot the bank
+// does not mix, or it would exceed its count (Mixer: 4 per slot; any other: 8 in all). The kept routes stay in
 // order, packed at the front. Returns how many were dropped.
 int normaliseBank(RouteBank& b) noexcept RB_NONBLOCKING;
 

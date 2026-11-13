@@ -11,6 +11,9 @@
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "rackbridge/studio.h"
+#include <csignal>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -204,7 +207,9 @@ private:
   std::atomic<uint64_t> dropped_{0};
 };
 
-// ---- CoreAudio, read only (rb_hil sets nothing on the device but its own IOProc's input-stream usage) ----
+// ---- CoreAudio (rb_hil sets nothing on a device but its own IOProc's input-stream usage, and, only when the timing
+// case asks for them (M7 Task 15a: --engine-buffer, --live-buffer, --device-rate), the IO buffer size of its own process
+// and the devices' nominal rate) ----
 
 template <typename T>
 OSStatus getProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, T& out,
@@ -252,6 +257,66 @@ inline uint32_t outputChannels(AudioDeviceID dev) {
 }
 
 struct Device { AudioDeviceID id = kAudioObjectUnknown; std::string name; };
+
+// M7 Task 15a: a device's CoreAudio UID ("" when unreadable).
+inline std::string deviceUid(AudioObjectID id) {
+  CFStringRef s = nullptr;
+  if (getProp(id, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, s) != noErr || !s) return {};
+  char buf[512];
+  std::string r = CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8) ? std::string(buf) : std::string();
+  CFRelease(s);
+  return r;
+}
+
+// M7 Task 15a: the devices with output channels, in HAL order, with their UIDs and names (what the studio's name rule and
+// UIDs resolve against). False when the device list cannot be read.
+inline bool outputDevicesNamed(std::vector<AudioDeviceID>& ids, std::vector<NamedDevice>& named) {
+  ids.clear();
+  named.clear();
+  std::vector<AudioObjectID> all;
+  if (objectList(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, all) != noErr) return false;
+  for (AudioDeviceID id : all)
+    if (outputChannels(id) > 0) {
+      ids.push_back(id);
+      named.push_back(NamedDevice{deviceUid(id), deviceName(id)});
+    }
+  return true;
+}
+
+template <typename T>
+OSStatus setProp(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, const T& value) {
+  const AudioObjectPropertyAddress a{sel, scope, kAudioObjectPropertyElementMain};
+  return AudioObjectSetPropertyData(obj, &a, 0, nullptr, sizeof(T), &value);
+}
+
+// M7 Task 15a: the IO buffer size of this process on `dev` (a per-process HAL setting: the plug-in's bridge, loaded later
+// in this process, opens the device at it), read back. "" or the error.
+inline std::string setBufferFrames(AudioDeviceID dev, uint32_t frames) {
+  const UInt32 want = frames;
+  if (const OSStatus st = setProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, want); st != noErr)
+    return "cannot set the buffer size of '" + deviceName(dev) + "' to " + std::to_string(frames) + " (status " + std::to_string(st) + ")";
+  UInt32 got = 0;
+  if (getProp(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, got) != noErr || got != want)
+    return "'" + deviceName(dev) + "' runs at " + std::to_string(got) + " frames, not " + std::to_string(frames);
+  return {};
+}
+
+// M7 Task 15a: a device's nominal rate (a device-wide setting; Live must be closed, as for every hardware run), waited for
+// up to 3 s (the HAL applies it asynchronously). "" or the error.
+// `stop` (optional): a signal flag that ends the wait early ("interrupted"; the restore path runs without one).
+inline std::string setNominalRate(AudioDeviceID dev, double rate, const volatile sig_atomic_t* stop = nullptr) {
+  Float64 now = 0;
+  if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == rate) return {};
+  const Float64 want = rate;
+  if (const OSStatus st = setProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, want); st != noErr)
+    return "cannot set '" + deviceName(dev) + "' to " + std::to_string(int(rate)) + " Hz (status " + std::to_string(st) + ")";
+  for (int i = 0; i < 300; ++i) {
+    if (getProp(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, now) == noErr && now == rate) return {};
+    if (stop && *stop) return "interrupted while '" + deviceName(dev) + "' changed to " + std::to_string(int(rate)) + " Hz";
+    usleep(10000);
+  }
+  return "'" + deviceName(dev) + "' did not change to " + std::to_string(int(rate)) + " Hz";
+}
 
 // The bridge's rule, copied from bridge/src/coreaudio_client.mm:131-140 (findDevice over listOutputDevices): among
 // the devices with output channels, in HAL order, an exact (case-insensitive) name wins over a substring.

@@ -128,6 +128,9 @@ class Settings(unittest.TestCase):
             self.assertGreaterEqual(r['bounds']['lower'], 7.19)
 
 
+OWNER_TRIMS = {'es8.out%d' % n: {'scale': 1.047, 'offset': 0.003} for n in range(1, 9)}
+
+
 class CheckTrim(unittest.TestCase):
     def test_check_trim_keeps_owner_values_and_uses_pm5(self):
         owner = {'es8OutScale': [1.047] * 8, 'es8OutOffset': [0.003] * 8, 'es5Enabled': True}
@@ -136,10 +139,9 @@ class CheckTrim(unittest.TestCase):
             self.assertEqual([c['name'] for c in cases], ['probe', 'transfer', 'check-trim'])
             for c in cases:
                 cfg = hil_host.effective_config(owner, c['config'])
-                self.assertEqual(cfg['es8OutScale'], owner['es8OutScale'])
-                self.assertEqual(cfg['es8OutOffset'], owner['es8OutOffset'])
-                if output == 7:
-                    self.assertFalse(cfg['es5Enabled'])
+                # M7 Task 22: the owner's trims by name, untouched; output 7 releases the ES-5 module (its data pair).
+                self.assertEqual(cfg['outputTrims'], OWNER_TRIMS)
+                self.assertEqual([m['id'] for m in cfg['modules']], ['es8'] if output == 7 else ['es8', 'es5'])
             case = cases[-1]
             self.assertEqual(case['envelope']['cv']['slots'][0]['range'], 'pm5')
             self.assertEqual([k['expect'] for k in case['checks'] if k['kind'] == 'dc'], [-5, 0, 5])
@@ -205,8 +207,9 @@ class CheckTrim(unittest.TestCase):
                     self.assertEqual(json.load(f)['outputs'][0]['verdict'], row['verdict'])
                 with open(os.path.join(tmp, 'check-trim', 'config', 'config.json')) as f:
                     cfg = json.load(f)
-                self.assertEqual(cfg['es8OutScale'], owner['es8OutScale'])
-                self.assertFalse(cfg['es5Enabled'])
+                self.assertEqual(cfg['version'], 3)
+                self.assertEqual(cfg['outputTrims'], OWNER_TRIMS)
+                self.assertEqual([m['id'] for m in cfg['modules']], ['es8'])
 
     def test_legacy_survey_table_migrates_without_losing_measurements(self):
         import json

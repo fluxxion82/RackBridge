@@ -20,7 +20,7 @@ constexpr double kRate = 48000.0;
 constexpr uint64_t kCycleNanos = 10'666'667;   // 512 frames at 48 kHz
 constexpr uint64_t kEntryDelay = 100'000;      // our IOProc runs 100 us into each cycle
 
-inline PortId out(int n) { return PortId{PortKind::Es8Out, uint8_t(n)}; }
+inline PortId out(int n) { return PortId{V01Port::Es8Out, uint8_t(n)}; }
 
 inline HardwareMap identityMap() {
   HardwareMap m;
@@ -38,7 +38,7 @@ struct Rig {
 
   explicit Rig(int trimFrames = 0) : buf(kChans, std::vector<float>(kFrames, 0.f)) {
     for (auto& b : buf) ptrs.push_back(b.data());
-    io->prepare(IoCore::StartParams{kRate, identityMap(), trimFrames});
+    io->prepare(IoCore::StartParams{kRate, v01OutputTable(identityMap()), trimFrames});
     io->publishEpoch(kGen, kFrames);
   }
   // The next cycle: contiguous samples, one cycle of host time later. valid = false is a cycle with synthesised timestamps.

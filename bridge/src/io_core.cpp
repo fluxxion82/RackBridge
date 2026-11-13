@@ -66,6 +66,83 @@ std::chrono::nanoseconds IoCore::retireTimeout(uint32_t bufferFrames, double sam
   return std::max(floor, std::chrono::nanoseconds(int64_t(std::ceil(ns))));
 }
 
+const char* cutCauseName(CutCause c) {
+  switch (c) {
+    case CutCause::DestinationBreak: return "destinationBreak";
+    case CutCause::InvalidThenBreak: return "invalidThenBreak";
+    case CutCause::InvalidContinuous: return "invalidContinuous";
+    case CutCause::InvalidTimeout: return "invalidTimeout";
+    case CutCause::ContinuousReanchor: return "continuousReanchor";
+    case CutCause::PendingFull: return "pendingFull";
+    case CutCause::Unplaceable: return "unplaceable";
+    case CutCause::OverBound: return "overBound";
+  }
+  return "?";
+}
+
+void IoCore::classifyCut(CutCause why, uint32_t discards) noexcept RB_NONBLOCKING {
+  if (why == CutCause::DestinationBreak || why == CutCause::InvalidThenBreak) {
+    ++cutRec_.eligibleCuts;
+    cutRec_.eligibleDiscards += discards;
+    return;
+  }
+  ++cutRec_.failingCuts;
+  cutRec_.failingDiscards += discards;
+  CutRecord::FailingBy& by = cutRec_.failingBy;
+  switch (why) {
+    case CutCause::InvalidContinuous: ++by.invalidContinuous; break;
+    case CutCause::InvalidTimeout: ++by.invalidTimeout; break;
+    case CutCause::ContinuousReanchor: ++by.continuousReanchor; break;
+    case CutCause::PendingFull: ++by.pendingFull; break;
+    case CutCause::Unplaceable: ++by.unplaceable; break;
+    case CutCause::OverBound: ++by.overBound; ++cutRec_.overBound; break;
+    case CutCause::DestinationBreak:
+    case CutCause::InvalidThenBreak: break;
+  }
+}
+
+// Task 15c: entry i's undecided cuts (one instance's) leave the gauges and are classified, in the same publication. `cause`
+// is InvalidThenBreak (the stretch ended in the break rule: the oldest cut joins this cycle's event while its members
+// admit the instance, every later one of the same instance is OverBound), InvalidContinuous or InvalidTimeout (every one).
+void IoCore::decideUndecided(size_t i, CutCause cause, EventMembers& event) noexcept RB_NONBLOCKING {
+  Undecided& u = undecided_[i];
+  if (u.cuts == 0) return;
+  cutRec_.undecidedCuts -= u.cuts;
+  cutRec_.undecidedDiscards -= u.firstDiscards + u.restDiscards;
+  CutCause first = cause, rest = cause;
+  if (cause == CutCause::InvalidThenBreak) {
+    rest = CutCause::OverBound;
+    if (!event.admit(u.id)) first = CutCause::OverBound;
+  }
+  classifyCut(first, u.firstDiscards);
+  for (uint32_t k = 1; k < u.cuts; ++k) classifyCut(rest, k == 1 ? u.restDiscards : 0);
+  u = Undecided{};
+}
+
+// Task 15c: a cut in a cycle without timestamps joins its instance's undecided entry (by id; Codex review of 43aee1c #3).
+// A full table never merges identities (Codex confirmation of 4870de7 #1): the cut is counted untracked instead.
+void IoCore::addUndecided(uint32_t id, uint32_t discards) noexcept RB_NONBLOCKING {
+  Undecided* u = nullptr;
+  for (Undecided& e : undecided_)
+    if (e.cuts != 0 && e.id == id) u = &e;
+  for (size_t i = 0; !u && i < undecided_.size(); ++i)
+    if (undecided_[i].cuts == 0) u = &undecided_[i];
+  if (!u) {
+    ++cutRec_.untrackedCuts;
+    cutRec_.untrackedDiscards += discards;
+    return;
+  }
+  if (u->cuts++ == 0) {
+    u->id = id;
+    u->firstFrame = holdRendered_;
+    u->firstDiscards = discards;
+  } else {
+    u->restDiscards += discards;
+  }
+  ++cutRec_.undecidedCuts;
+  cutRec_.undecidedDiscards += discards;
+}
+
 const char* routePublishName(RoutePublish r) {
   switch (r) {
     case RoutePublish::Pushed: return "pushed";
@@ -92,37 +169,66 @@ void IoCore::setInputTrim(int input, double gain, double offset, bool trimmed) n
   c.trimmed.store(ok && trimmed, std::memory_order_relaxed);
 }
 
-uint32_t IoCore::changeHolds(uint8_t inSet, uint8_t inClear, uint8_t outSet, uint8_t outClear, uint32_t frames) noexcept {
-  uint64_t h = holds_.load(std::memory_order_acquire);
-  for (;;) {
-    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
-    if (seq == 0) seq = 1;
-    const uint8_t in = uint8_t(((h & 0x0fu) | inSet) & uint8_t(~inClear) & 0x0fu);
-    const uint8_t out = uint8_t((((h >> 8) & 0xffu) | outSet) & uint8_t(~outClear));
-    // A fence the io thread has not seen yet survives this publication (Codex round 4): its frames carry over as a max.
-    // Neither sequence was seen, so both start at the same cycle and the max is exact; a seen one already holds its
-    // deadline there. A sequence seen between the two loads below is carried needlessly: a delay, never a shortening.
-    const uint32_t pending = holdSeenPub_.load(std::memory_order_acquire) != uint32_t(h >> 40)
-                                 ? uint32_t((h >> 16) & kMaxFenceFrames) : 0u;
-    const uint32_t fence = std::max(std::min<uint32_t>(frames, kMaxFenceFrames), pending);
-    const uint64_t n = (uint64_t(seq) << 40) | (uint64_t(fence) << 16) | (uint64_t(out) << 8) | in;
-    if (holds_.compare_exchange_weak(h, n, std::memory_order_acq_rel, std::memory_order_acquire)) return seq;
+void IoCore::publishHolds(const HoldState& h) noexcept {
+  const uint32_t v = holdsVer_.load(std::memory_order_relaxed);
+  holdsVer_.store(v + 1, std::memory_order_relaxed);   // odd: write in progress
+  std::atomic_thread_fence(std::memory_order_release);
+  holdsSeq_.store(h.seq, std::memory_order_relaxed);
+  holdsFence_.store(h.fence, std::memory_order_relaxed);
+  holdsInputs_.store(h.inputs, std::memory_order_relaxed);
+  holdsOutputs_[0].store(h.outputs.w[0], std::memory_order_relaxed);
+  holdsOutputs_[1].store(h.outputs.w[1], std::memory_order_relaxed);
+  holdsVer_.store(v + 2, std::memory_order_release);
+}
+
+bool IoCore::readHolds(HoldState& out) const noexcept RB_NONBLOCKING {
+  for (int k = 0; k < 8; ++k) {   // a writer holds the words for a few stores: a retry or two at most
+    const uint32_t v1 = holdsVer_.load(std::memory_order_acquire);
+    if (v1 & 1u) continue;
+    HoldState h;
+    h.seq = holdsSeq_.load(std::memory_order_relaxed);
+    h.fence = holdsFence_.load(std::memory_order_relaxed);
+    h.inputs = holdsInputs_.load(std::memory_order_relaxed);
+    h.outputs.w[0] = holdsOutputs_[0].load(std::memory_order_relaxed);
+    h.outputs.w[1] = holdsOutputs_[1].load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (holdsVer_.load(std::memory_order_relaxed) == v1) {
+      out = h;
+      return true;
+    }
   }
+  return false;
+}
+
+uint32_t IoCore::changeHolds(uint32_t inSet, uint32_t inClear, const PortSet& outSet, const PortSet& outClear, uint32_t frames) noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  HoldState h = holdsMain_;
+  uint32_t seq = (h.seq + 1) & 0xFFFFFFu;
+  if (seq == 0) seq = 1;
+  // A fence the io thread has not seen yet survives this publication (Codex round 4): its frames carry over as a max.
+  // Neither sequence was seen, so both start at the same cycle and the max is exact; a seen one already holds its
+  // deadline there. A sequence seen meanwhile is carried needlessly: a delay, never a shortening.
+  const uint32_t pending = holdSeenPub_.load(std::memory_order_acquire) != h.seq ? h.fence : 0u;
+  h.fence = std::max(std::min<uint32_t>(frames, kMaxFenceFrames), pending);
+  h.inputs = (h.inputs | inSet) & ~inClear;
+  h.outputs = (h.outputs | outSet) & ~outClear;
+  h.seq = seq;
+  holdsMain_ = h;
+  publishHolds(h);
+  return seq;
 }
 
 void IoCore::resetHolds() noexcept {
   // Codex round 5: a start or a stop ends every run that held or fenced anything, so nothing carries forward: the
-  // masks and the fence frames go, and the sequence still advances (a CAS loop: another thread may change a hold).
-  // Batch B: the reset's sequence becomes the base; every ticket at or before it never settles (holdSettled()).
-  uint64_t h = holds_.load(std::memory_order_acquire);
-  for (;;) {
-    uint32_t seq = (uint32_t(h >> 40) + 1) & 0xFFFFFFu;
-    if (seq == 0) seq = 1;
-    if (holds_.compare_exchange_weak(h, uint64_t(seq) << 40, std::memory_order_acq_rel, std::memory_order_acquire)) {
-      holdBase_.store(seq, std::memory_order_release);
-      return;
-    }
-  }
+  // masks and the fence frames go, and the sequence still advances. Batch B: the reset's sequence becomes the base;
+  // every ticket at or before it never settles (holdSettled()).
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  uint32_t seq = (holdsMain_.seq + 1) & 0xFFFFFFu;
+  if (seq == 0) seq = 1;
+  holdsMain_ = HoldState{};
+  holdsMain_.seq = seq;
+  publishHolds(holdsMain_);
+  holdBase_.store(seq, std::memory_order_release);
 }
 
 void IoCore::clearHoldTrack() noexcept {
@@ -130,19 +236,30 @@ void IoCore::clearHoldTrack() noexcept {
   holdSeenPub_.store(0, std::memory_order_relaxed);
   holdRendered_ = holdDeadline_ = 0;
   holdQueueHead_ = holdQueueCount_ = 0;
+  holdsRead_ = HoldState{};
 }
 
 uint32_t IoCore::setInputHeld(int input, bool held) noexcept {
-  const uint8_t bit = input >= 1 && input <= InputBlock::kInputs ? uint8_t(1u << (input - 1)) : 0;
-  return held ? changeHolds(bit, 0, 0, 0, 0) : changeHolds(0, bit, 0, 0, 0);
+  const uint32_t bit = input >= 1 && input <= kRouteInputs ? 1u << (input - 1) : 0u;
+  return held ? changeHolds(bit, 0, PortSet{}, PortSet{}, 0) : changeHolds(0, bit, PortSet{}, PortSet{}, 0);
 }
 
-uint32_t IoCore::setOutputHeld(int out, bool held) noexcept {
-  const uint8_t bit = out >= 1 && out <= 8 ? uint8_t(1u << (out - 1)) : 0;
-  return held ? changeHolds(0, 0, bit, 0, 0) : changeHolds(0, 0, 0, bit, 0);
+uint32_t IoCore::setOutputHeld(PortId out, bool held) noexcept {
+  const PortSet bit = PortSet::of(portOrdinal(out));
+  return held ? changeHolds(0, 0, bit, PortSet{}, 0) : changeHolds(0, 0, PortSet{}, bit, 0);
 }
 
-uint32_t IoCore::holdFence(uint32_t frames) noexcept { return changeHolds(0, 0, 0, 0, frames); }
+uint32_t IoCore::inputHeld() const noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  return holdsMain_.inputs;
+}
+
+PortSet IoCore::outputHeld() const noexcept {
+  std::lock_guard<std::mutex> g(holdsMutex_);
+  return holdsMain_.outputs;
+}
+
+uint32_t IoCore::holdFence(uint32_t frames) noexcept { return changeHolds(0, 0, PortSet{}, PortSet{}, frames); }
 
 void InputsSeqLock::write(const InputsSnapshot& s) noexcept RB_NONBLOCKING {
   const uint32_t v = seq_.load(std::memory_order_relaxed);
@@ -282,11 +399,8 @@ ControlRing& IoCore::controlRing(uint32_t id) noexcept {
 
 void IoCore::setSuspended(uint32_t id, bool on) noexcept {
   // seq_cst: the plug-in's lift-then-recheck against a concurrent deactivation relies on it (suspension_gate.h).
-  // The io thread's load stays relaxed: it only needs eventual visibility.
-  if (id == 0) return;
-  Slot& s = slots_[slotIndex(id)];
-  if (on) s.suspensions.fetch_add(1, std::memory_order_seq_cst);   // M3: counted first (suspensions())
-  s.suspended.store(on, std::memory_order_seq_cst);
+  // The io thread's load is an acquire (M7 Task 12c: render(), 2.).
+  setSuspendedSteps(id, on, [] {});   // M7 Task 12c: io_core.h (M3: counted first, then the flag)
 }
 
 void IoCore::invalidateCalibrationLevels(uint32_t id) noexcept {
@@ -306,6 +420,8 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.refused = rs.refused;
   c.fenced = rs.fenced;
   c.unanchored = unanchored_.load(std::memory_order_relaxed);
+  c.cuts = cuts_.load(std::memory_order_relaxed);
+  c.cutFenced = cutFenced_.load(std::memory_order_relaxed);
   c.rejected = rejected_.load(std::memory_order_relaxed);
   c.mismatched = mismatched_.load(std::memory_order_relaxed);
   c.zombies = zombies_.load(std::memory_order_relaxed);
@@ -315,6 +431,8 @@ IoCore::Counters IoCore::counters() const noexcept {
   c.inputLost = inputLost_.load(std::memory_order_relaxed);
   c.nonFinite = nonFinite_.load(std::memory_order_relaxed);
   c.trimStatsOverruns = trimStatsOverruns_.load(std::memory_order_relaxed);
+  c.timelineReanchors = timelineReanchors_.load(std::memory_order_relaxed);
+  c.timelineOutliers = timelineOutliers_.load(std::memory_order_relaxed);
   return c;
 }
 
@@ -328,11 +446,15 @@ int IoCore::liveInstances() const noexcept {
 }
 
 uint32_t IoCore::allocate() {
+  const uint32_t id = allocate(nextSeq_);
+  if (id != 0) nextSeq_ = nextInstanceSequence(nextSeq_);
+  return id;
+}
+
+uint32_t IoCore::allocate(uint32_t seq) {
   for (size_t i = 0; i < slots_.size(); ++i) {
     Slot& s = slots_[i];
     if (idOf(s.state.load(std::memory_order_acquire)) != 0) continue;   // live, or a zombie: never reused before reclaim()
-    const uint32_t seq = nextSeq_;
-    nextSeq_ = nextInstanceSequence(seq);
     const uint32_t id = (seq << 4) | uint32_t(i);
     s.suspended.store(false, std::memory_order_relaxed);
     s.state.store(pack(Phase::Live, id), std::memory_order_release);   // the rings were cleared when the slot was freed
@@ -354,7 +476,13 @@ void IoCore::freeSlot(Slot& s) {
   clearConfigCache(s);
   s.leaseRevision.store(0, std::memory_order_relaxed);
   s.clockRevision.store(0, std::memory_order_relaxed);
+  publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
   s.suspended.store(false, std::memory_order_relaxed);
+  s.ackWanted.store(0, std::memory_order_relaxed);   // M7 Task 12a: a reused slot's instance starts with no hold
+  s.ackDone.store(0, std::memory_order_relaxed);
+  s.timelineHold.store(false, std::memory_order_relaxed);   // M7 Task 12c
+  s.stopRequests.store(0, std::memory_order_relaxed);
+  s.stopsMade.store(0, std::memory_order_relaxed);
   s.state.store(0, std::memory_order_release);
 }
 
@@ -387,6 +515,11 @@ void IoCore::prepare(const StartParams& p) {
   renderer_.reset();
   renderer_.resetStats();   // the statistics count since this start
   unanchored_.store(0, std::memory_order_relaxed);
+  cuts_.store(0, std::memory_order_relaxed);
+  cutFenced_.store(0, std::memory_order_relaxed);
+  undecided_ = {};          // M7 Task 15c: a start zeroes the cut record, its gauges included
+  cutRec_ = CutRecord{};
+  cutRecordLock_.publish(cutRec_);
   rejected_.store(0, std::memory_order_relaxed);
   mismatched_.store(0, std::memory_order_relaxed);
   rewindDropped_.store(0, std::memory_order_relaxed);
@@ -398,10 +531,13 @@ void IoCore::prepare(const StartParams& p) {
   resetHolds();   // a start holds nothing and owes no fence: a run that held something ended with the restart
   clearHoldTrack();
   renderer_.setSampleRate(p.sampleRate);
-  renderer_.setHardwareMap(p.map);
+  renderer_.setOutputTable(p.table);
   renderer_.setLivenessFrames(int64_t(0.25 * p.sampleRate));
   anchor_.reset();
+  timeline_.reset();   // M7 v9: a start is a new timeline (the counters are kept)
+  timelineReady_.store(false, std::memory_order_release);
   haveLastValid_ = false;
+  lines_ = timeline_.lines();
   restartRequested_.store(false, std::memory_order_release);
   for (Slot& s : slots_) {   // nothing from before this start is applied; the fresh renderer holds no grant or entry
     s.render.clear();
@@ -410,6 +546,7 @@ void IoCore::prepare(const StartParams& p) {
     clearConfigCache(s);
     s.leaseRevision.store(0, std::memory_order_relaxed);
     s.clockRevision.store(0, std::memory_order_relaxed);
+    publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
   }
   trimFrames_.store(p.trimFrames, std::memory_order_relaxed);
   rateBits_.store(doubleBits(p.sampleRate), std::memory_order_relaxed);
@@ -421,6 +558,7 @@ void IoCore::prepare(const StartParams& p) {
 
 void IoCore::reclaim() {
   epoch_.store(0, std::memory_order_release);
+  timelineReady_.store(false, std::memory_order_release);   // M7 Task 12a: stopped, the filter is not ready (the tap waits)
   resetMeters();   // stopped: nothing delivered, no counts
   resetHolds();   // nor any hold or fence (the runs that held them end with the stop)
   clearHoldTrack();
@@ -437,13 +575,20 @@ void IoCore::reclaim() {
     if (phaseOf(st) != Phase::Live) {   // a zombie (or Retired, never freed): no consumer runs now
       freeSlot(s);
     } else {
+      // M7 Task 12a: a timeline hold's wait ends with the stop: everything the instance pushed before its request is
+      // cleared here and the renderer was reset above (no clock, nothing pending).
+      const uint32_t want = s.ackWanted.load(std::memory_order_acquire);
       s.render.clear();
       s.control.clear();
+      s.ackDone.store(want, std::memory_order_release);
+      // M7 Task 12c: the renderer reset above: no clock left to stop for the requests made so far.
+      s.stopsMade.store(s.stopRequests.load(std::memory_order_acquire), std::memory_order_relaxed);
       forgetRoutes(s);
       clearConfigCache(s);
       // The renderer reset above dropped every grant and entry: main must not read a stale grant while stopped.
       s.leaseRevision.store(0, std::memory_order_relaxed);
       s.clockRevision.store(0, std::memory_order_relaxed);
+      publishClockTally(s, ClockTally{}, [] {});   // M7 Task 12d
     }
   }
   zombies_.store(0, std::memory_order_relaxed);
@@ -527,8 +672,8 @@ void IoCore::applyInputs(const CycleInfo& cycle, const InputBlock& input, uint32
     meter.volts = float(sum / double(frames));
     if (clipped) ++meter.clips;
     out.volts[size_t(i)] = x;
-    out.valid = uint8_t(out.valid | (1u << i));
-    out.nonFinite = uint8_t(out.nonFinite | (input.nonFiniteInputs & (1u << i)));   // M5: an Input envelope reads it low
+    out.valid |= 1u << i;
+    out.nonFinite |= input.nonFiniteInputs & (1u << i);   // M5: an Input envelope reads it low
   }
 }
 
@@ -549,10 +694,57 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   }
 
   // 1. The anchor.
-  if (cycle.timestampValid)
-    anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames});
-  else
+  if (cycle.timestampValid) {
+    // M7 v9 (Decision 60): a DueHost command converts with this device's filtered timeline, never with the cycle's raw
+    // output stamps (a late HAL anchor holds them off the line for a whole anchor period). sampleFor (the Cycle time
+    // base), the render order and everything else keep the raw cycle: the same-device path is unchanged.
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    const TimelineOutput tl = timeline_.update(
+        TimelineInput{cycle.outputSample, cycle.outputHostNanos, uint32_t(cycle.frames > 0 ? cycle.frames : 0), rate, cycle.rateScalar});
+    timelineReanchors_.store(timeline_.reanchors(), std::memory_order_relaxed);
+    timelineOutliers_.store(timeline_.outliers(), std::memory_order_relaxed);
+    timelineReady_.store(tl.ready, std::memory_order_release);
+    anchor_.onCycle(CycleStamp{cycle.cycleStartNanos, cycle.entryNanos, cycle.outputSample, cycle.frames, tl.hostNanos, rate,
+                               tl.rateScalar});
+  } else {
     anchor_.reset();
+    // Phase D fixes (Codex gate D1 #1): the device's samples go on; the filtered line advances by the cycle's frames, so
+    // the next valid cycle is not re-anchored onto a late stamp from this gap alone.
+    timeline_.gap(uint32_t(cycle.frames > 0 ? cycle.frames : 0));
+  }
+  // Phase D fixes D, cut on anomaly (io_core.h): a cycle without a valid anchor converts no DueHost command; a cycle whose
+  // filtered line restarted (any re-anchor, a new start) cuts every instance with DueHost commands converted on the old
+  // line still pending (they cannot be mixed with conversions on the new one).
+  const bool unanchoredCycle = !cycle.timestampValid;
+  const bool lineRestarted = cycle.timestampValid && timeline_.lines() != lines_;
+  lines_ = timeline_.lines();
+  // M7 Task 15c (S12-B): the cycle's line restart is a break of the destination itself only by the sample-time
+  // discontinuity rule. Undecided cuts (cycles without timestamps) older than the renderer's liveness window are
+  // InvalidTimeout; a valid cycle decides the rest: InvalidThenBreak (joining this cycle's event) when its restart is a
+  // break, else InvalidContinuous.
+  const bool breakRestart = lineRestarted && timeline_.lastRestart() == TimelineFilter::Restart::Break;
+  EventMembers event;
+  {
+    const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
+    const uint64_t liveness = uint64_t(0.25 * (rate > 0.0 ? rate : 48000.0));
+    for (size_t i = 0; i < undecided_.size(); ++i)   // timed out first: those are no part of this cycle's event
+      if (undecided_[i].cuts != 0 && holdRendered_ - undecided_[i].firstFrame > liveness)
+        decideUndecided(i, CutCause::InvalidTimeout, event);
+    // The event's bound: the distinct instances live during its span (live now, or holding undecided cuts that join it).
+    for (const Slot& s : slots_) {
+      const uint64_t st = s.state.load(std::memory_order_acquire);
+      if (idOf(st) != 0 && phaseOf(st) == Phase::Live) ++event.bound;
+    }
+    for (const Undecided& u : undecided_) {
+      if (u.cuts == 0) continue;
+      const uint64_t st = slots_[slotIndex(u.id)].state.load(std::memory_order_acquire);
+      if (!(idOf(st) == u.id && phaseOf(st) == Phase::Live)) ++event.bound;
+    }
+    if (cycle.timestampValid)
+      for (size_t i = 0; i < undecided_.size(); ++i)
+        if (undecided_[i].cuts != 0)
+          decideUndecided(i, breakRestart ? CutCause::InvalidThenBreak : CutCause::InvalidContinuous, event);
+  }
 
   // 2. Drain every slot.
   const Epoch ep = rewound ? Epoch{0, 0} : epoch();
@@ -577,6 +769,9 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       slot.state.compare_exchange_strong(expected, pack(Phase::Retired, id), std::memory_order_acq_rel);
       continue;
     }
+    // M7 Task 12a: the timeline hold to acknowledge, loaded before the drains: every command the render thread
+    // pushed before its request is then visible to them (the request's release store follows its pushes).
+    const uint32_t ackWanted = slot.ackWanted.load(std::memory_order_acquire);
     Command c;
     size_t n = 0;
     for (; n < kControlDrainPerCycle && slot.control.pop(c); ++n) {
@@ -623,6 +818,11 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.applyNow(c);
     }
     drained += n;
+    // Phase D fixes D: an anomaly for this instance (its DueHost commands drained here or pending predate it): cut below.
+    const bool anomaly = unanchoredCycle || (lineRestarted && renderer_.hasPendingDueHost(id));
+    bool cut = false;   // a DueHost command of this instance was discarded
+    uint32_t discards = 0;                         // Task 15c: the cut's discards (each also counted in unanchored)
+    CutCause plainWhy = CutCause::Unplaceable;     // Task 15c: outside an anomaly, why the first discard happened
     for (n = 0; n < kRenderDrainPerCycle && slot.render.pop(c); ++n) {
       if (c.instanceId != id) { mismatched_.fetch_add(1, std::memory_order_relaxed); continue; }
       if (ep.generation == 0 || c.generation != ep.generation) { if (rewound) ++discarded; continue; }
@@ -645,9 +845,36 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
         continue;
       }
       int64_t due = c.dueSample;
-      if (c.hostNanos != 0) {
+      // Phase D fixes E: stamped before a cut of this instance (an older cut generation): dropped, its gate's port low.
+      if (c.timeBase == TimeBase::DueHost && c.cutGeneration != uint16_t(slot.cuts.load(std::memory_order_relaxed))) {
+        cutFenced_.fetch_add(1, std::memory_order_relaxed);
+        c.dueSample = cycle.outputSample;
+        renderer_.lowerDiscardedGate(c);
+        continue;
+      }
+      if (c.hostNanos != 0 && c.timeBase == TimeBase::DueHost) {
+        // M7 phase D (design §8.3): a foreign engine's command carries its due host time; this device's own newest
+        // cycle converts it (its own clock, its own thread). Late ones apply at the buffer's first frame, as ever.
+        // Phase D fixes D: cut, never kept, when it cannot be converted consistently: in an anomaly cycle (it predates the
+        // anomaly), when the device line cannot place it, or when the pending list cannot take it. Counted in unanchored;
+        // a gate command's port goes low now (it may hold a CV level still: the discard invariant, renderer.h).
+        const std::optional<int64_t> s = anomaly ? std::nullopt : anchor_.sampleAtHost(c.hostNanos);
+        if (!s || renderer_.pendingFull()) {
+          unanchored_.fetch_add(1, std::memory_order_relaxed);
+          if (discards++ == 0) plainWhy = s ? CutCause::PendingFull : CutCause::Unplaceable;
+          cut = true;
+          c.dueSample = cycle.outputSample;
+          renderer_.lowerDiscardedGate(c);
+          continue;
+        }
+        due = *s;
+      } else if (c.hostNanos != 0) {
         const std::optional<int64_t> s = anchor_.sampleFor(c.hostNanos);
-        if (!s) { unanchored_.fetch_add(1, std::memory_order_relaxed); continue; }   // no cycle yet, or too old to anchor honestly
+        if (!s) {   // no cycle yet, or too old to anchor honestly: dropped, no cut (Task 15c: always failing)
+          unanchored_.fetch_add(1, std::memory_order_relaxed);
+          ++cutRec_.unanchoredOther;
+          continue;
+        }
         if (c.type == CommandType::Transport)
           renderOrder_.store(uint8_t(anchor_.hostRenderedBeforeUs(c.hostNanos) ? RenderOrder::AfterHost : RenderOrder::BeforeHost),
                              std::memory_order_relaxed);
@@ -657,17 +884,49 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       renderer_.queueCommand(c);             // a full pending list counts in dropped; the next Transport re-anchors
     }
     drained += n;
+    // Phase D fixes D: an instance with DueHost commands drained or pending across an anomaly is cut: nothing converted
+    // before it survives, its gates go low, and its producers learn of it (cuts(): a Silence and a restating resync).
+    if (cut || (lineRestarted && anomaly) || (unanchoredCycle && renderer_.hasPendingDueHost(id))) {
+      renderer_.cutInstance(id);
+      slot.cuts.fetch_add(1, std::memory_order_release);
+      cuts_.fetch_add(1, std::memory_order_relaxed);
+      // Task 15c: classified here, at the cut. In a cycle without timestamps: undecided until the next valid cycle.
+      if (unanchoredCycle) {
+        addUndecided(id, discards);
+      } else {
+        CutCause why = anomaly ? (breakRestart ? CutCause::DestinationBreak : CutCause::ContinuousReanchor) : plainWhy;
+        // The event's bound: one per instance, at most the instances live during its span.
+        if (why == CutCause::DestinationBreak && !event.admit(id)) why = CutCause::OverBound;
+        classifyCut(why, discards);
+      }
+    }
     // Both SetLease and ClockPorts apply at drain time (applyNow), so the renderer's revisions are current as of
     // this drain. A later slot's SetLease drained in this same cycle can still zero this slot's clock entry
     // revision, so the published clockRevision can lag by one cycle (harmless: main re-polls).
     slot.leaseRevision.store(renderer_.leaseRevision(id), std::memory_order_relaxed);
     slot.clockRevision.store(renderer_.clockRevision(id), std::memory_order_relaxed);
+    publishClockTally(slot, renderer_.clockTally(id), [] {});   // M7 Task 12d: the clock's events by cause, of the last cycle
     // Read after both drains: a running Transport popped above was pushed after the render thread's lift (a seq_cst
-    // store sequenced before the push), and the pop's acquire makes that store visible here, so this load, which
-    // may stay relaxed, cannot return the suspension the lift replaced and turn that Transport into a stop. Read
-    // before the drains, a stale true would hold a Transport pushed after the lift until the next Transport.
-    const bool suspended = slot.suspended.load(std::memory_order_relaxed);
-    if (suspended) {
+    // store sequenced before the push), and the pop's acquire makes that store visible here, so this load cannot
+    // return the suspension the lift replaced and turn that Transport into a stop. Read before the drains, a stale
+    // true would hold a Transport pushed after the lift until the next Transport. M7 Task 12c: an acquire: a true read
+    // from a suspension call makes that call's earlier stores (its stop request, the timeline mark) visible below.
+    const bool suspended = slot.suspended.load(std::memory_order_acquire);
+    // M7 Task 12c (the owner's decision of 2026-11-10, option (c)): a timeline hold keeps the instance's clock running
+    // from its last applied anchor: no stop, no run-line drop, no reset at the lift, no lost pulse. Its one deadline is
+    // the renderer's liveness window (0.25 s since the last Transport it applied: then the renderer stops the clock, and
+    // the recovery's first Transport starts it with a reset, as before). A suspension of any other cause owes a stop
+    // (a stop request, io_core.h) until a suspended cycle makes it; no timeline hold and no lift takes it back. Option
+    // (a) is `keepClock = false`.
+    const uint32_t stopRequests = slot.stopRequests.load(std::memory_order_acquire);
+    const bool keepClock = suspended && slot.timelineHold.load(std::memory_order_acquire) &&
+                           stopRequests == slot.stopsMade.load(std::memory_order_relaxed);
+    if (keepClock) {
+      renderer_.silenceInstance(id);
+      renderer_.dropTransports(id);   // every cycle: nothing stamped before the loss acts during the hold or after it
+      if (ackWanted != slot.ackDone.load(std::memory_order_relaxed) && slot.render.empty())
+        slot.ackDone.store(ackWanted, std::memory_order_release);
+    } else if (suspended) {
       // Every pending Transport of this instance becomes a stop (with a positive trim one can stay pending across
       // cycles), then a stop now, then the instance is silenced: its gates low, its pending SetCv/SetGate dropped,
       // its CVs held. The clock entry and its ports stay: the next Transport after reactivation runs the clock.
@@ -680,19 +939,30 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
       stop.dueSample = cycle.outputSample;
       renderer_.applyNow(stop);
       renderer_.silenceInstance(id);
+      slot.stopsMade.store(stopRequests, std::memory_order_relaxed);   // M7 Task 12c: the requests seen so far are covered
+      // M7 Task 12a: a timeline hold is acknowledged once the slot was seen suspended with everything pushed
+      // before the request drained: the stop above, the silence, the routes' fade below, and no Transport stamped
+      // before the loss left to act after the recovery (the render thread pushes nothing until it reads the echo).
+      if (ackWanted != slot.ackDone.load(std::memory_order_relaxed) && slot.render.empty()) {
+        renderer_.dropTransports(id);
+        slot.ackDone.store(ackWanted, std::memory_order_release);
+      }
     }
     renderer_.holdRoutes(id, suspended);   // M4: a suspended instance's routes fade out (design §5)
   }
   if (drained != 0) drained_.fetch_add(drained, std::memory_order_relaxed);
   if (discarded != 0) rewindDropped_.fetch_add(discarded, std::memory_order_relaxed);
+  if (event.n > 0) ++cutRec_.events;   // Task 15c: an eligible break is one event
 
   // 3. The holds this cycle renders with (read once), the inputs at the edge (M4), then render, then the clip flags.
   RouteInputs routeInputs;
-  const uint64_t holds = holds_.load(std::memory_order_acquire);
-  if (uint32_t(holds >> 40) != holdSeen_) {   // a new change: its deadline counts from this cycle; none is ever shortened
-    holdSeen_ = uint32_t(holds >> 40);
+  HoldState holds;
+  if (readHolds(holds)) holdsRead_ = holds;   // M7: a torn read renders this cycle with the last good one
+  else holds = holdsRead_;
+  if (holds.seq != holdSeen_) {   // a new change: its deadline counts from this cycle; none is ever shortened
+    holdSeen_ = holds.seq;
     const double rate = bitsDouble(rateBits_.load(std::memory_order_relaxed));
-    const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + ((holds >> 16) & kMaxFenceFrames);
+    const uint64_t need = uint64_t(std::ceil(kRouteFadeMs * (rate > 0.0 ? rate : 48000.0) / 1000.0)) + 1 + uint64_t(holds.fence);
     holdDeadline_ = std::max(holdDeadline_, holdRendered_ + need);   // the running maximum: nondecreasing along the FIFO
     if (holdQueueCount_ < kHoldQueue) {
       holdQueue_[(holdQueueHead_ + holdQueueCount_) % kHoldQueue] = HoldPending{holdSeen_, holdDeadline_};
@@ -702,8 +972,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     }
     holdSeenPub_.store(holdSeen_, std::memory_order_release);   // its frames are in the deadline: not carried again
   }
-  routeInputs.held = uint8_t(holds & 0x0fu);
-  routeInputs.heldOutputs = uint8_t(holds >> 8);
+  routeInputs.held = holds.inputs;
+  routeInputs.heldOutputs = holds.outputs;
   applyInputs(cycle, input, ep.generation, routeInputs);
   const bool silent = renderer_.render(cycle.outputSample, cycle.frames, chans, nChans, routeInputs);
   if (cycle.frames > 0) holdRendered_ += uint64_t(cycle.frames);
@@ -717,8 +987,8 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
     --holdQueueCount_;
   }
   if (ack) holdAck_.store(ackSeq, std::memory_order_release);
-  const uint8_t oc = renderer_.outputClips();
-  for (int o = 0; o < 8; ++o) if (oc & (1u << o)) ++meters_.outputClips[size_t(o)];
+  const PortSet oc = renderer_.outputClips();
+  for (int o = 0; o < kMaxPorts; ++o) if (oc.test(o)) ++meters_.outputClips[size_t(o)];
   for (Slot& slot : slots_) {
     const uint64_t st = slot.state.load(std::memory_order_acquire);
     const uint32_t id = idOf(st);
@@ -755,6 +1025,12 @@ void IoCore::render(const CycleInfo& cycle, const InputBlock& input, float* cons
   meters_.generation = ep.generation;
   ++meters_.cycle;
   inputsLock_.write(meters_);   // one write: every reader sees one cycle's meters and counts
+  // M7 Task 15c: the cut record, once per render: every count as of the end of this cycle, in one publication.
+  cutRec_.cutFenced = cutFenced_.load(std::memory_order_relaxed);
+  cutRec_.mismatched = mismatched_.load(std::memory_order_relaxed);
+  cutRec_.rewindDropped = rewindDropped_.load(std::memory_order_relaxed);
+  cutRec_.rendererDropped = renderer_.stats().dropped;
+  cutRecordLock_.publish(cutRec_);
 
   // 4. The first buffer that really took the silence branch: when its last frame has left the converter.
   //    inOutputTime (outputHostNanos) already includes the safety offset on this Mac (measured), so adding it

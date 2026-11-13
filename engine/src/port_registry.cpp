@@ -1,4 +1,5 @@
 #include "rackbridge/port_registry.h"
+#include <algorithm>
 #include <utility>
 
 namespace rackbridge {
@@ -9,10 +10,17 @@ bool sameClaim(const Claim& a, const Claim& b) {
 }
 }  // namespace
 
-std::optional<size_t> PortRegistry::index(PortId id) {
+std::optional<size_t> PortRegistry::index(PortId id) const {
   const int i = portOrdinal(id);
-  if (i < 0) return std::nullopt;
+  if (i < 0 || i >= size()) return std::nullopt;
   return static_cast<size_t>(i);
+}
+
+void PortRegistry::reset(int ports) {
+  const size_t n = size_t(std::max(0, std::min(ports, kMaxPorts)));
+  owners_.assign(n, std::nullopt);
+  reserved_.assign(n, std::nullopt);
+  ++revision_;
 }
 
 ClaimResult PortRegistry::claim(PortId id, const Claim& c) {
@@ -76,10 +84,7 @@ std::optional<std::string> PortRegistry::reservedReason(PortId id) const {
 
 std::vector<PortStatus> PortRegistry::snapshot() const {
   std::vector<PortStatus> v;
-  for (PortId id : allPorts()) {
-    const auto i = index(id);
-    if (i) v.push_back(PortStatus{id, owners_[*i], reserved_[*i]});
-  }
+  for (size_t i = 0; i < owners_.size(); ++i) v.push_back(PortStatus{PortId(int(i)), owners_[i], reserved_[i]});
   return v;
 }
 

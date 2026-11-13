@@ -1,0 +1,47 @@
+{
+  "deviceTrimMs": {},
+  "devices": [
+    {
+      "id": "dev1",
+      "name": "Clarett",
+      "uid": ""
+    }
+  ],
+  "inputTrims": [],
+  "inputsAllowed": true,
+  "liveDevice": {
+    "channel": 1,
+    "name": "Clarett",
+    "uid": ""
+  },
+  "modules": [
+    {
+      "device": "dev1",
+      "id": "es8",
+      "ins": [
+        13,
+        14,
+        15,
+        16
+      ],
+      "label": "ES-8",
+      "link": "adat",
+      "outs": [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "type": "es8"
+    }
+  ],
+  "nextDeviceId": 2,
+  "origin": "migrated",
+  "outputTrims": {},
+  "trimMs": 0.0,
+  "version": 3
+}

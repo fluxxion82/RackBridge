@@ -1,5 +1,6 @@
 // M4 routes through the Renderer: golden timelines driven by synthetic ES-8 input buffers (design §3, §5, §10).
 #include "doctest/doctest.h"
+#include "rackbridge/v01_shape.h"
 #include "rackbridge/es5.h"
 #include "rackbridge/renderer.h"
 #include <algorithm>
@@ -22,7 +23,7 @@ HardwareMap map(bool es5 = false) {
   m.es5Enabled = es5;
   return m;
 }
-PortId out(int n) { return PortId{PortKind::Es8Out, uint8_t(n)}; }
+PortId out(int n) { return PortId{V01Port::Es8Out, uint8_t(n)}; }
 Route route(uint16_t id, RouteDest d, uint8_t index, uint8_t source = 1, float amount = 1.f, float offset = 0.f) {
   Route r;
   r.id = id;
@@ -37,7 +38,7 @@ Command lease(uint32_t id, uint16_t mask, uint32_t revision) {
   Command c;
   c.type = CommandType::SetLease;
   c.instanceId = id;
-  c.portMask = mask;
+  c.ports = maskPorts(mask);
   c.revision = revision;
   return c;
 }
@@ -97,7 +98,7 @@ struct Timeline {
       }
       ri.valid = valid;
       ri.held = held;
-      ri.heldOutputs = heldOutputs;
+      ri.heldOutputs = maskPorts(heldOutputs);
       r->render(sample, kFrames, ptrs.data(), kChans, ri);
       for (int ch = 0; ch < kChans; ++ch) rec[size_t(ch)].insert(rec[size_t(ch)].end(), buf[size_t(ch)].begin(), buf[size_t(ch)].end());
       sample += kFrames;
@@ -117,7 +118,7 @@ TEST_CASE("routes timeline: a Mixer sums two inputs through its output trim, fad
   t.in[0] = [](int64_t) { return 2.0; };
   t.in[1] = [](int64_t) { return -4.0; };
   RouteBank b;
-  b.mixerOutputs = 0b100;   // ES-8 out 3
+  mixWith(b, 0b100);   // ES-8 out 3
   b.routes[0] = route(1, RouteDest::Mixer, 3, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 3, 2, 0.5f, 1.f);   // -4 V x 0.5 + 1 V
   b.count = 2;
@@ -131,7 +132,7 @@ TEST_CASE("routes timeline: a Mixer sums two inputs through its output trim, fad
   CHECK(t.at(3, kFade - 1) == doctest::Approx(full));
   CHECK(t.last(3) == doctest::Approx(full));
   CHECK(t.last(4) == 0.f);                // nothing else is driven
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   CHECK(t.r->routeClips(5) == 0);
 }
 
@@ -139,7 +140,7 @@ TEST_CASE("routes timeline: an input lost for a cycle fades its routes out over 
   Timeline t;
   t.in[0] = [](int64_t) { return 5.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.count = 1;
   t.r->setRoutes(5, &b);
@@ -351,15 +352,15 @@ TEST_CASE("routes timeline: a CV slot adds percent of its range, clamps to it, a
   t.r->applyNow(level);
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.25));
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   t.in[1] = [](int64_t) { return 6.0; };             // + 3 V: past 5 V
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.5));
-  CHECK(t.r->outputClips() == 0b1'0000);
+  CHECK(t.r->outputClips() == maskPorts(0b1'0000));
   CHECK(t.r->routeClips(5) == 0b11);                 // both routes reach the clipped output
   t.in[1] = [](int64_t) { return 0.0; };
   t.cycles(1);
-  CHECK(t.r->outputClips() == 0);                    // per render
+  CHECK(t.r->outputClips() == maskPorts(0));                    // per render
   CHECK(t.r->routeClips(5) == 0);
 }
 
@@ -401,7 +402,7 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   t.in[0] = [](int64_t) { return 2.0; };
   RouteBank b;
   b.revision = 3;
-  b.mixerOutputs = 0b11;                             // outs 1 and 2
+  mixWith(b, 0b11);                             // outs 1 and 2
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 2);
   b.count = 2;
@@ -433,7 +434,7 @@ TEST_CASE("routes timeline: a bank adds only where its revision's lease holds th
   Timeline u;
   u.in[0] = [](int64_t) { return 1.0; };
   RouteBank a, c;
-  a.mixerOutputs = c.mixerOutputs = 0b1000;
+  mixWith(a, 0b1000); mixWith(c, 0b1000);
   a.routes[0] = c.routes[0] = route(1, RouteDest::Mixer, 4);
   a.count = c.count = 1;
   u.r->setRoutes(7, &a);
@@ -450,7 +451,7 @@ TEST_CASE("routes timeline: suspension, a route switched off and a trim run's he
   t.in[0] = [](int64_t) { return 1.0; };
   t.in[1] = [](int64_t) { return 2.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 1, 2);
   b.count = 2;
@@ -479,7 +480,7 @@ TEST_CASE("routes timeline: a route keeps its state across banks by its key; a c
   Timeline t;
   t.in[0] = [](int64_t s) { return s < 1024 ? 0.0 : 10.0; };
   RouteBank b;
-  b.mixerOutputs = 0b11;
+  mixWith(b, 0b11);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[0].slewMs = 1000.f;                       // 10 V in a second: 480 frames per 0.1 V
   b.count = 1;
@@ -507,7 +508,7 @@ TEST_CASE("routes timeline: an amount or offset edit ramps over 10 ms instead of
   Timeline t;
   t.in[0] = [](int64_t) { return 5.0; };
   RouteBank b;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);   // 5 V x 1: out 1 at 0.5 (full scale 10 V)
   b.count = 1;
   REQUIRE(normaliseBank(b) == 0);
@@ -536,7 +537,7 @@ TEST_CASE("routes timeline: ES-8 out 7 carrying the ES-5 word never binds; dropI
   Timeline t(true);
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
-  b.mixerOutputs = 0b0100'0001;                      // outs 1 and 7
+  mixWith(b, 0b0100'0001);                      // outs 1 and 7
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.routes[1] = route(2, RouteDest::Mixer, 7);
   b.count = 2;
@@ -637,7 +638,7 @@ TEST_CASE("routes timeline: a clip lights only the routes that add something") {
   t.r->applyNow(cv(5, 5, 0.2f));
   t.cycles(2);
   CHECK(t.last(5) == doctest::Approx(0.5));
-  CHECK(t.r->outputClips() == 0b1'0000);
+  CHECK(t.r->outputClips() == maskPorts(0b1'0000));
   CHECK(t.r->routeClips(5) == 0b001);
 }
 
@@ -647,7 +648,7 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
   RouteBank b;
   b.voices = 1;
   b.voice[0].out = 0;
-  b.mixerOutputs = 0b10;
+  mixWith(b, 0b10);
   b.routes[0] = route(1, RouteDest::VoicePitch, 1, 1);
   b.routes[0].quantize = true;
   b.routes[1] = route(2, RouteDest::Mixer, 2, 2);
@@ -660,7 +661,7 @@ TEST_CASE("routes timeline: a non-finite input sample counts as 0 V for the rout
   t.cycles(2);
   CHECK(t.at(1, 300) == linearPitch(60.0));
   CHECK(t.at(2, 300) == 0.f);
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   t.cycles(2);
   CHECK(t.last(1) == doctest::Approx(linearPitch(72.0)));
   CHECK(t.last(2) == doctest::Approx(0.05));
@@ -675,7 +676,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
   b.revision = 3;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);
   b.count = 1;
   for (Timeline* x : {&t, &ref}) x->r->applyNow(lease(5, 0b1, 3));
@@ -708,7 +709,7 @@ TEST_CASE("routes timeline: a stale binding yields to the new grant's commands o
   CHECK(ref.at(1, 512) == 0.5f);
   CHECK(t.at(1, 512) == 0.5f);                       // not 0.1 x 479/480: the gate, not the fading Mixer sum
   CHECK(std::equal(t.rec[0].begin() + 512, t.rec[0].end(), ref.rec[0].begin() + 512));
-  CHECK(t.r->outputClips() == 0);
+  CHECK(t.r->outputClips() == maskPorts(0));
   RouteBank empty;
   empty.revision = 4;
   t.r->setRoutes(5, &empty);
@@ -776,7 +777,7 @@ TEST_CASE("routes timeline: a stale Mixer yields only to a level set after its b
   t.in[0] = [](int64_t) { return 1.0; };
   RouteBank b;
   b.revision = 2;
-  b.mixerOutputs = 0b1;
+  mixWith(b, 0b1);
   b.routes[0] = route(1, RouteDest::Mixer, 1);   // 1 V: 0.1 of full scale
   b.count = 1;
   for (Timeline* x : {&t, &ref}) {
@@ -862,4 +863,169 @@ TEST_CASE("routes timeline: a SetRoutes is never queued and changes nothing when
   CHECK(r.stats().dropped == 1);
   r.applyNow(c);
   CHECK(r.stats().fenced == 0);
+}
+
+namespace {
+Command gatePorts(uint32_t id, uint16_t mask, uint32_t revision) {   // phase D fixes E: a grant's gate identity
+  Command c;
+  c.type = CommandType::SetGatePorts;
+  c.instanceId = id;
+  c.ports = maskPorts(mask);
+  c.revision = revision;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("phase D fixes F (Codex fixD5 #1): a cut's gate-low through a stale Mixer or Aux bank is the new grant's: the bank yields at once") {
+  // Codex's sequence: a revision-3 bank drives out 1 at 5 V (a Mixer output, or voice 1's Aux); a shrink (revision 4) and
+  // a grant making out 1 a voice gate (revision 5) drain before the bank is republished; then the instance is cut (or
+  // silenced). The cleanup's low is the ordinary gate-low of grant 5: it records revision 5, so the stale bank yields
+  // (before: the level was written without a revision and the sum faded from 4.99 V over 10 ms).
+  for (const bool aux : {false, true}) {
+    for (const bool cut : {true, false}) {
+      CAPTURE(aux);
+      CAPTURE(cut);
+      Timeline t;
+      t.in[0] = [](int64_t) { return 5.0; };
+      RouteBank b;
+      b.revision = 3;
+      if (aux) {
+        b.voices = 1;
+        b.voice[0].aux = 0;   // out 1
+        b.routes[0] = route(1, RouteDest::VoiceAux, 1);
+      } else {
+        mixWith(b, 0b1);
+        b.routes[0] = route(1, RouteDest::Mixer, 1);
+      }
+      b.count = 1;
+      t.r->applyNow(lease(5, 0b1, 3));
+      t.r->setRoutes(5, &b);
+      t.cycles(4);
+      REQUIRE(t.last(1) == doctest::Approx(0.5));
+      t.r->applyNow(lease(5, 0, 4));
+      t.r->applyNow(gatePorts(5, 0b1, 5));
+      t.r->applyNow(lease(5, 0b1, 5));
+      if (cut) t.r->cutInstance(5);
+      else t.r->silenceInstance(5);
+      t.cycles(1);
+      CHECK(t.at(1, int64_t(4 * kFrames)) == 0.f);   // the first frame after the cleanup
+      CHECK(t.last(1) == 0.f);
+      CHECK(t.r->levelOwnerOf(0) == 5u);
+    }
+  }
+}
+
+TEST_CASE("phase D fixes F (Codex fixD5 #2): with overlapping leases the cleanup leaves the earlier holder's port; the low is owed until its shrink") {
+  // A (5) holds out 2 under revision 3 at 5 V. B's (6) grant making out 2 its gate drains before A's shrink: the leases
+  // overlap and every B gate command on out 2 is fenced. B's cut or Silence does exactly what such a command may: nothing
+  // on out 2 (A's 5 V, A the owner). Once A's shrink drains (out 2 cleared to 0), the low B owes under its grant applies:
+  // out 2 is B's gate, low.
+  for (const bool cut : {true, false}) {
+    CAPTURE(cut);
+    Timeline t;
+    t.r->applyNow(lease(5, 0b10, 3));
+    t.r->applyNow(cv(5, 2, 0.5f, 0, 3));
+    t.r->applyNow(gatePorts(6, 0b10, 2));
+    t.r->applyNow(lease(6, 0b10, 2));         // overlaps A's
+    Command g;
+    g.type = CommandType::SetGate;
+    g.instanceId = 6;
+    g.revision = 2;
+    g.port = out(2);
+    g.value = 0.f;
+    t.r->applyNow(g);                          // an ordinary B gate-low: fenced
+    t.cycles(1);
+    REQUIRE(t.last(2) == 0.5f);
+    REQUIRE(t.r->levelOwnerOf(1) == 5u);
+    if (cut) t.r->cutInstance(6);
+    else t.r->silenceInstance(6);
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);                  // A's level untouched
+    CHECK(t.r->levelOwnerOf(1) == 5u);
+    t.r->applyNow(lease(5, 0, 4));             // A's shrink drains
+    t.cycles(1);
+    CHECK(t.last(2) == 0.f);
+    CHECK(t.r->levelOwnerOf(1) == 6u);         // the owed low applied: B's gate, low
+    t.r->applyNow(lease(6, 0b10, 7));          // a later grant of B: nothing more owed, nothing re-applied
+    CHECK(t.r->levelOwnerOf(1) == 6u);
+  }
+}
+
+TEST_CASE("phase D fixes F (self-review): a retriggered rise does not fire on a port another instance's overlapping lease now holds") {
+  // B (6) retriggers its gate on out 2 (low now, high 1 ms later); before the rise, A's (5) grant over out 2 drains while
+  // B's lease still holds it: overlapping leases fence both. An ordinary B gate-on would be fenced; so is the rise.
+  Timeline t;
+  t.r->applyNow(lease(6, 0b10, 1));
+  Command g;
+  g.type = CommandType::SetGate;
+  g.instanceId = 6;
+  g.revision = 1;
+  g.port = out(2);
+  g.value = 1.f;
+  t.r->applyNow(g);
+  t.cycles(1);
+  REQUIRE(t.last(2) == 0.5f);
+  g.flags = kSetGateRetrigger;
+  g.dueSample = t.sample;
+  t.r->applyNow(g);                          // low at once, the rise owed 48 frames on
+  t.r->applyNow(lease(5, 0b10, 3));          // A's grant overlaps
+  t.cycles(1);
+  CHECK(t.last(2) == 0.f);                   // the rise did not fire under the overlap
+  CHECK(t.r->levelOwnerOf(1) == 6u);
+}
+
+TEST_CASE("phase D fixes G (Codex fixD6): a retirement opens the fence: owed lows settle at once, and a fresh note is never cut by an old debt") {
+  // B (6) holds out 2 high; A's (5) grant over out 2 overlaps; B's Silence (or cut) owes the low. Retiring A removes its
+  // lease: the low applies then (before: out 2 stayed at 5 V). B's fresh gate-on afterwards sounds, and a later unrelated
+  // grant (C, 7) cuts nothing (the debt died with the low, and would die with any accepted gate command of B on out 2).
+  for (const bool cut : {false, true}) {
+    CAPTURE(cut);
+    Timeline t;
+    t.r->applyNow(gatePorts(6, 0b10, 1));
+    t.r->applyNow(lease(6, 0b10, 1));
+    Command on;
+    on.type = CommandType::SetGate;
+    on.instanceId = 6;
+    on.revision = 1;
+    on.port = out(2);
+    on.value = 1.f;
+    t.r->applyNow(on);
+    t.r->applyNow(lease(5, 0b10, 3));         // overlaps B's
+    if (cut) t.r->cutInstance(6);
+    else t.r->silenceInstance(6);
+    t.cycles(1);
+    REQUIRE(t.last(2) == 0.5f);                // owed: fenced by A's lease
+    t.r->dropInstance(5);                      // A retires
+    t.cycles(1);
+    CHECK(t.last(2) == 0.f);                   // the owed low applied at the retirement
+    CHECK(t.r->levelOwnerOf(1) == 6u);
+    t.r->applyNow(on);                         // B's fresh note
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);
+    t.r->applyNow(lease(7, 0b100, 1));         // an unrelated grant: settles nothing of B's
+    t.cycles(1);
+    CHECK(t.last(2) == 0.5f);
+  }
+}
+
+TEST_CASE("phase D fixes G: a restart (reset) ends every debt; an accepted command of the debtor makes its debt obsolete") {
+  Timeline t;
+  t.r->applyNow(gatePorts(6, 0b10, 1));
+  t.r->applyNow(lease(6, 0b10, 1));
+  Command on;
+  on.type = CommandType::SetGate;
+  on.instanceId = 6;
+  on.revision = 1;
+  on.port = out(2);
+  on.value = 1.f;
+  t.r->applyNow(on);
+  t.r->applyNow(lease(5, 0b10, 3));           // overlap: B's Silence owes the low
+  t.r->silenceInstance(6);
+  t.r->reset();                                // a restart: leases, levels and debts gone
+  t.r->applyNow(gatePorts(6, 0b10, 1));
+  t.r->applyNow(lease(6, 0b10, 1));
+  t.r->applyNow(on);
+  t.r->applyNow(lease(7, 0b100, 1));           // a grant elsewhere: no old debt fires
+  t.cycles(1);
+  CHECK(t.last(2) == 0.5f);
 }

@@ -12,7 +12,8 @@
 //     other point is dropped (NonMonotonic): an outlier on either side goes on its own, and of two points at the
 //     same volts one is kept. Fewer than two accepted points: ok is false.
 //  3. Every MIDI note whose frequency (a4 * 2^((n - 69) / 12)) lies inside the accepted span gets
-//     V = PCHIP(log2 f) (monotone cubic, Fritsch-Carlson) and cv = V / 10 (kFsPerVolt). A note strictly inside a
+//     V = PCHIP(log2 f) (monotone cubic, Fritsch-Carlson) and cv = V / 10 (kFsPerVolt, the engine's nominal unit:
+//     Decision 56; the renderer scales it to the port's own full scale, so a table holds on any port). A note strictly inside a
 //     gap wider than 1.5 grid steps (a failed or dropped step between two accepted points) stays absent, with the
 //     reason of the first failed step in that gap (none in it: Unstable, at the gap's middle volts). Notes outside
 //     the span stay absent and are not listed:

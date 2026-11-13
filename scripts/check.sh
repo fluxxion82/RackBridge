@@ -14,7 +14,8 @@
 #                               macOS-VST3, macOS-APP and macOS-AUv2 (no signing), the VST3 smoke test, then auval
 #                               on the installed AU
 #                               (section 5a; skipped only when auval is missing), and the rb_hil self-test; M4: RackBridge
-#                               Input's doctest, its VST3 and AUv2 schemes, its VST3 smoke test and auval (section 5b)
+#                               Input's doctest, its VST3 and AUv2 schemes, its VST3 smoke test, auval and (M7) its AU
+#                               state recall host (section 5b)
 #                               (RACKBRIDGE_NO_DEVICE=1; also builds rb_hil)
 #   scripts/check.sh --hil      ... plus a build of rb_hil (the hardware test host), the HIL orchestrator's unit tests and
 #                               its --dry-run (no device, no scope, nothing installed; safe with Live open). Never part of
@@ -360,7 +361,7 @@ au_validation() {
 
 # M4: auval on RackBridge Input's AU ('aufx' = PLUG_TYPE 0, 'RBIn' = PLUG_UNIQUE_ID, 'Ster' = PLUG_MFR_ID in
 # RackBridgeInput/config.h), with the same scratch environment as RackBridge's: the effect reads config.json and opens no
-# device; it must write nothing and take no lock.
+# device; it must write nothing and take no lock. M7: then its AU state recall host (run_au_recall.sh).
 input_au_validation() {
     local scratch log
     scratch="$(mktemp -d "$LOG_DIR/rackbridge-input-auval.XXXXXX")" || return 1
@@ -385,6 +386,9 @@ input_au_validation() {
     [ "$ok" -eq 1 ] || return 1
     grep -E "^WARNING" "$log" | sed 's/^/auval: RackBridge Input: /'
     echo "auval: RackBridge Input: AU VALIDATION SUCCEEDED"
+    # M7 Task 19: the state chunk recalled through the installed AU (legacy, framed, malformed, automation, a recall from
+    # a background thread while main idles and a third thread renders).
+    step "$DEFAULT_TIMEOUT" RackBridgeInput/tests/run_au_recall.sh || return 1
 }
 
 # ---------------------------------------------------------------------------------------------------------

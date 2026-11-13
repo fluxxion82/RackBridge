@@ -1,25 +1,16 @@
 import SwiftUI
 
-/// The process-wide bridge: audio device, ES-5, trim, Restart audio, the ES-8 inputs (M4), and the statistics. Every change here stops
-/// and restarts the audio device on the plug-in's main thread (about half a second; the editor shows it busy).
+/// The process-wide bridge: trim, Restart audio, the inputs (M4), and the statistics. Every change here stops and restarts
+/// the audio device on the plug-in's main thread (about half a second; the editor shows it busy). M7 Task 18: the device
+/// picker and the ES-5 switch moved to the Hardware page (the studio's devices and modules).
 struct SettingsView: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    let choice = DeviceChoice.options(devices: s.devices, configured: s.config.deviceName)
+    let timing = StatusText.timing(s.bridge, s.timeline)
     Form {
       Section {
-        Picker("Device", selection: Binding(get: { choice.selected },
-                                            set: { if $0 != choice.selected { state.send(.setDevice($0)) } })) {
-          ForEach(Array(choice.options.enumerated()), id: \.offset) { _, o in
-            Text(o.title).tag(o.name)
-          }
-        }
-        .disabled(s.devices.isEmpty)
-        Toggle("ES-5 on ES-8 out 7", isOn: Binding(get: { s.config.es5Enabled },
-                                                   set: { state.send(.setEs5($0)) }))
-          .help("Encodes the ES-5's eight gates in the signal on ES-8 out 7. Off: out 7 is a plain CV/gate output, and an ES-5 still cabled to it reacts to whatever is sent there (unplug it, or expect its LEDs to follow the signal).")
         LabeledContent("Trim") {
           HStack(spacing: 8) {
             Text(StatusText.trim(state.trimShown))
@@ -38,22 +29,30 @@ struct SettingsView: View {
           Button("Restart audio") { state.send(.restart) }
         }
       } header: {
-        Text("Audio device")
+        Text("Audio")
       } footer: {
-        Text("Shared by every RackBridge instance in this process. Live must use the same device.").sectionFooter()
+        Text("Shared by every RackBridge instance in this process. The devices, the modules and Live's device are on the Hardware page.").sectionFooter()
       }
 
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
 
       Section {
         StatusRow("Bridge", StatusText.statusLine(s.bridge))
-        StatusRow("Live", StatusText.sampleRate(s.hostSampleRate))
+        // T16-1: Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
+        // engine's buffer; the residuals, the device's notices and the tap's error in any state while the bridge reports them.
+        StatusRow("Live", StatusText.liveRow(s))
+        if let timing {   // v8 (review F9, F1): while the engine runs on another device than Live's
+          StatusRow("Aligned", timing.aligned)
+        }
+        ForEach(Array(StatusText.deviceLines(s.bridge).enumerated()), id: \.offset) { _, line in
+          PanelLineView(line: line)
+        }
         StatusRow("Blocks", StatusText.blockLine(s))
         if s.bridge.restartRequested || s.bridge.rewinds > 0 {
           StatusRow("Rewinds", "\(s.bridge.rewinds)\(s.bridge.restartRequested ? " · restart requested" : "")")
         }
         if let e = s.bridge.lastEviction {
-          StatusRow("Last eviction", "\(PortTable.displayName(e.port)) from \(e.label): \(e.reason)")
+          StatusRow("Last eviction", "\(PortTable.displayName(e.port, in: s.studio.ports)) from \(e.label): \(e.reason)")
         }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 8) {
           ForEach(StatusText.counters(s.bridge)) { c in
@@ -66,6 +65,25 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
             }
           }
+        }
+        if let timing {   // under the counters: the Live timeline's locks, losses and blocks per cycle (Gate D reads it)
+          Text(timing.timeline)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
+            .accessibilityLabel(timing.timeline)
+          Text(timing.counters)   // T16-1: losses by reason, Live breaks, outliers (what a user reports)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
+            .accessibilityLabel("Timing counters: \(timing.counters)")
+        }
+        if let restart = StatusText.lastRestart(s.bridge) {   // Task 15c (GD-3): why the engine last restarted
+          Text(restart)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fitsWidth()
+            .accessibilityLabel(restart)
         }
       } header: {
         Text("Status")

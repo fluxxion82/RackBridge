@@ -516,12 +516,16 @@ extension HardwareDraft {
     let jacks = [outs.isEmpty ? nil : count(outs.count, "output"), ins.isEmpty ? nil : count(ins.count, "input")].compactMap { $0 }
     if jacks.isEmpty { return "no jacks" }
     let channels = "channels " + [outs.isEmpty ? nil : runs(outs), ins.isEmpty ? nil : runs(ins)].compactMap { $0 }.joined(separator: " / ")
-    let ordinary = d.ordinaryChannels(m.id).map { $0.outs == outs && $0.ins == ins } ?? false
+    let ordinary = d.isOrdinary(m.id)
     let link: String?
     switch m.type {
     case "es8": link = m.link == "adat" ? "ADAT" : "USB"
     case "es9", "ntx8cv": link = "USB"
-    case "es3": link = ordinary && d.modules.contains { $0.type == "es8" && $0.link == "usb" && $0.device == m.device } ? "ES-8's ADAT out" : nil
+    // Review of 0.2.1, finding 2: only for the ES-8's own USB channels 9–16, right after its outs 1–8 (the interface is
+    // the ES-8 itself); any other map shows its channels.
+    case "es3": link = outs == Array(9...16) && d.modules.contains {
+      $0.type == "es8" && $0.link == "usb" && $0.device == m.device && $0.outs == Array(1...8)
+    } ? "ES-8's ADAT out" : nil
     default: link = nil
     }
     let showChannels = !ordinary || link == nil || link == "ADAT"
@@ -543,10 +547,17 @@ extension HardwareDraft {
   /// Hardware page 0.2.1: the base modules whose channels are not their ordinary ones (`ordinaryChannels`; a generic
   /// interface never: it has no default).
   func customChannels() -> Set<String> {
-    Set(modules.compactMap { m in
-      guard let o = ordinaryChannels(m.id) else { return nil }
-      return o.outs == (m.outs ?? []) && o.ins == (m.ins ?? []) ? nil : m.id
-    })
+    Set(modules.compactMap { m in ordinaryChannels(m.id) == nil || isOrdinary(m.id) ? nil : m.id })
+  }
+
+  /// A base module sits on its ordinary channels: the draft's own default for it (`ordinaryChannels`) and, review of
+  /// 0.2.1 finding 2, each side one ascending run (a next-free map split around another module's channels, [1, 2,
+  /// 11…16], is never ordinary). False for a module without a default.
+  func isOrdinary(_ id: String) -> Bool {
+    guard let m = modules.first(where: { $0.id == id }), let o = ordinaryChannels(id) else { return false }
+    let outs = m.outs ?? [], ins = m.ins ?? []
+    func run(_ c: [Int]) -> Bool { zip(c, c.dropFirst()).allSatisfy { $1 == $0 + 1 } }
+    return o.outs == outs && o.ins == ins && run(outs) && run(ins)
   }
 
   /// The engine's es5RightUsed: an expander sits on one of the ES-5's headers 4 to 6, so both its data channels are used.

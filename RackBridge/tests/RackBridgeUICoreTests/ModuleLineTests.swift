@@ -110,4 +110,23 @@ final class ModuleLineTests: XCTestCase {
     XCTAssertEqual(clarett().ordinaryChannels("es8")?.outs, Array(11...18))
     XCTAssertEqual(clarett().ordinaryChannels("es8")?.ins, Array(13...16))
   }
+
+  /// Review of 0.2.1, finding 2: "ES-8's ADAT out" only for the ES-8's own USB channels 9–16 right after its outs 1–8;
+  /// a next-free map that is not one contiguous run is never ordinary (an aggregate with two channels ahead of the ES-8).
+  func testTheEs8sAdatOutOnlyWhenVerified() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "agg", name: "RB Aggregate")]
+    d.addBase("es8", device: "dev1")
+    d.setFirstChannel("es8", inputs: false, first: 3)
+    d.addBase("es3", device: "dev1")
+    XCTAssertEqual(d.modules[1].outs, [1, 2, 11, 12, 13, 14, 15, 16])
+    XCTAssertEqual(line("es3", d), "8 outputs · channels 1–2, 11–16", "not the ES-8's ADAT out: its channels")
+    XCTAssertEqual(d.customChannels(), ["es8", "es3"], "a split run is never ordinary")
+    // The ES-8 behind an interface: its ADAT out is not 9–16 of that interface.
+    var c = HardwareDraft()
+    c.devices = [DraftDevice(id: "dev1", uid: "cl", name: "MOTU")]
+    c.addBase("es8", device: "dev1", link: "adat")
+    c.addBase("es3", device: "dev1")
+    XCTAssertEqual(line("es3", c), "8 outputs · channels 9–16")
+  }
 }

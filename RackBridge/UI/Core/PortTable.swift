@@ -259,8 +259,8 @@ enum PortTable {
 
   /// Task 17b: the Ports page by device, then module: each studio device (`devices`, in the studio's order; a device the
   /// list lacks is named by its id) with its outputs' lines in sections by module. Owner's review (0.2.1): `heading` is
-  /// nil with one interface (its name above a module of the same name read as a module), "On <interface>" with several
-  /// (shown in the secondary style, so it cannot be read as a module).
+  /// nil with one interface record (its name above a module of the same name read as a module), "On <interface>" with
+  /// several records, whether or not each holds outputs (shown in the secondary style, so it cannot be read as a module).
   static func pages(ports: [StudioPort], devices: [StudioDeviceStatus], thisInstance: Int)
     -> [(device: String, heading: String?, modules: [(module: String, rows: [Listing])])] {
     let lines = listing(ports: ports, thisInstance: thisInstance)
@@ -273,7 +273,10 @@ enum PortTable {
       let name = devices.first { $0.id == id }?.name ?? ""
       return (name.isEmpty ? id : name, modules)
     }
-    return found.map { ($0.device, found.count > 1 ? "On \($0.device)" : nil, $0.modules) }
+    // From the setup's interface records (before groups without outputs are dropped): a second record with only inputs
+    // or no module still makes the headings needed.
+    let several = ids.count > 1
+    return found.map { ($0.device, several ? "On \($0.device)" : nil, $0.modules) }
   }
 
   /// The background a Ports row gets, by what holds the port; the view maps each case to a colour.

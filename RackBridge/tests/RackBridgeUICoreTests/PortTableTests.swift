@@ -314,6 +314,21 @@ final class PortTableTests: XCTestCase {
     XCTAssertFalse(pages.flatMap { $0.modules.flatMap(\.rows) }.contains { $0.id.contains(".in") }, "outputs only")
   }
 
+  /// Review of 0.2.1: whether interface headings show is decided from the setup's interface records, not from the
+  /// groups that hold outputs: a second record with only inputs, or with no module, still makes it "several".
+  func testInterfaceHeadingsFollowTheRecordsNotTheOutputs() {
+    let es8 = StudioPort(name: "es8.out1", label: "ES-8 out 1", kind: "level", module: "es8", device: "dev1", channel: 1, voltsFs: 10)
+    let input = StudioPort(name: "generic.in1", label: "Interface in 1", kind: "input", module: "generic", device: "dev2", channel: 1, voltsFs: 10)
+    let devices = [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "running"),
+                   StudioDeviceStatus(id: "dev2", uid: "", name: "MOTU", status: "offline")]
+    let inputsOnly = PortTable.pages(ports: [es8, input], devices: devices, thisInstance: 1)
+    XCTAssertEqual(inputsOnly.map(\.device), ["ES-8"], "dev2 has no output: no group")
+    XCTAssertEqual(inputsOnly.map(\.heading), ["On ES-8"], "but two records: the heading stays")
+    let empty = PortTable.pages(ports: [es8], devices: devices, thisInstance: 1)
+    XCTAssertEqual(empty.map(\.heading), ["On ES-8"], "dev2 without modules: still two records")
+    XCTAssertEqual(PortTable.pages(ports: [es8], devices: [devices[0]], thisInstance: 1).map(\.heading), [nil])
+  }
+
   /// T17b-3: sections by module id, not by label: two ESX-8CVs with the same label stay two sections, each title made
   /// unique by its module id; the Ports page and the output trims group the same way.
   func testSectionsByModuleNotByLabel() {

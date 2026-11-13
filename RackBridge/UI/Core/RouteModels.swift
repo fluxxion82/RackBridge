@@ -190,8 +190,37 @@ struct RouteDestination: Equatable, Hashable, Identifiable {
 }
 
 enum RouteText {
-  /// The hint under the Inputs section (design §8), verbatim.
-  static let inputsHint = "To hear or map an input in Live: audio track, input 13-16 (enable them as mono inputs in Live's Input Config)"
+  /// The hint under the Inputs section (design §8). Gate F fixes (M2, Note 3): the channels are the instance device's input
+  /// ports' (`inputs.ports`, mapped ones, "13-16" when consecutive); on a device that is not Live's (`inputsOnLiveDevice`)
+  /// a Live track cannot hear them and RackBridge Input is what reads them (README, "RackBridge Input on another device").
+  /// Nil when no input is mapped.
+  static func inputsHint(_ s: Snapshot) -> String? {
+    let channels = s.inputs.ports.map(\.channel).filter { $0 >= 1 }
+    guard let first = channels.first, let last = channels.last else { return nil }
+    let consecutive = channels.count > 1 && channels == Array(first...max(first, last))
+    let list = consecutive ? "\(first)-\(last)" : channels.map(String.init).joined(separator: ", ")
+    if inputsOnLiveDevice(s) == false {
+      return "These inputs are \(deviceName(s)) channels \(list), not on Live's device: a Live audio track cannot hear them. "
+        + "RackBridge Input reads them directly (CV and gates; 0 V in a bounce)."
+    }
+    return "To hear or map an input in Live: audio track, input \(list) (enable them as mono inputs in Live's Input Config)"
+  }
+
+  /// Whether the instance's device is Live's device as the studio records it (`liveDevice`; RackBridge Input's rule,
+  /// input_effect_core.h sourceOf): an unset record is the same device; else both records' UIDs (a record without one
+  /// resolved by name among the connected devices), equal or not; two records neither of which is placed, by their
+  /// names. Nil when that cannot tell (one side unresolved).
+  static func inputsOnLiveDevice(_ s: Snapshot) -> Bool? {
+    let live = s.liveDevice
+    if live.uid.isEmpty && live.name.isEmpty { return true }
+    guard let dev = s.studio.devices.first(where: { $0.id == s.instanceDevice }) else { return nil }
+    let detected = s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
+    let uid = { (u: String, n: String) in u.isEmpty ? HardwareDraft.resolve(DraftDevice(id: "", uid: "", name: n), in: detected)?.uid ?? "" : u }
+    let devUid = uid(dev.uid, dev.name), liveUid = uid(live.uid, live.name)
+    if !devUid.isEmpty && !liveUid.isEmpty { return devUid == liveUid }
+    if devUid.isEmpty && liveUid.isEmpty && dev.name.lowercased() == live.name.lowercased() { return true }
+    return nil
+  }
 
   /// "ES-8 in 1 (Clarett 13)": the instance device's input port `name` (`inputs.ports`), by its label, and the device
   /// input carrying it (its channel; 0 = not mapped), named after the instance's device (`studio.devices`: "Clarett" on

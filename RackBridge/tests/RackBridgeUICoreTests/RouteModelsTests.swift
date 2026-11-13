@@ -61,8 +61,33 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.destination(dest: "fine", index: 2), "Fine · voice 2")
     XCTAssertEqual(RouteText.destination(dest: "cvLevel", index: 3), "CV 3 level")
     XCTAssertEqual(RouteText.destination(dest: "mixer", index: 2), "Out 2")
-    XCTAssertEqual(RouteText.inputsHint,
+  }
+
+  /// Gate F fixes (M2, Note 3): the Inputs footer's channels are the instance device's input ports'; on a device that is
+  /// not Live's it says so and names RackBridge Input.
+  func testInputsHintFollowsTheStudiosInputsAndLivesDevice() throws {
+    var s = voice()   // the migrated studio: the Clarett, Live's device unset (the same device), inputs 13-16
+    XCTAssertEqual(RouteText.inputsHint(s),
                    "To hear or map an input in Live: audio track, input 13-16 (enable them as mono inputs in Live's Input Config)")
+    s.useMigratedStudio(channels: [13, 14, 0, 9])
+    XCTAssertEqual(RouteText.inputsHint(s),
+                   "To hear or map an input in Live: audio track, input 13, 14, 9 (enable them as mono inputs in Live's Input Config)")
+    s.useMigratedStudio(channels: [0, 0, 0, 0])
+    XCTAssertNil(RouteText.inputsHint(s), "no input mapped: no footer")
+    s.useMigratedStudio()
+    s.liveDevice = LiveDeviceRef(uid: "", name: "clarett", channel: 1)   // the same record name, neither side placed
+    XCTAssertTrue(RouteText.inputsHint(s)?.hasPrefix("To hear or map an input in Live: audio track, input 13-16") == true)
+    // Topology A: the ES-8 on USB (inputs 1-4), Live on the Clarett 8Pre.
+    let a = try Fixture.snapshot(Fixture.studioA)
+    XCTAssertEqual(RouteText.inputsHint(a),
+                   "These inputs are ES-8 channels 1-4, not on Live's device: a Live audio track cannot hear them. RackBridge Input reads them directly (CV and gates; 0 V in a bounce).")
+    var same = a   // M2's case before step 8: Live's device recorded as the ES-8 itself
+    same.liveDevice = LiveDeviceRef(uid: "ES8-UID", name: "ES-8", channel: 1)
+    XCTAssertEqual(RouteText.inputsHint(same),
+                   "To hear or map an input in Live: audio track, input 1-4 (enable them as mono inputs in Live's Input Config)")
+    var byName = a   // Live's record without a UID: resolved by name among the connected devices
+    byName.liveDevice = LiveDeviceRef(uid: "", name: "Clarett", channel: 1)
+    XCTAssertTrue(RouteText.inputsHint(byName)?.hasPrefix("These inputs are ES-8 channels 1-4") == true)
   }
 
   func testDestinationsPerRole() {

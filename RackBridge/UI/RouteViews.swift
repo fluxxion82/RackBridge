@@ -328,7 +328,7 @@ struct InputsSectionView: View {
     } header: {
       Text("Inputs")
     } footer: {
-      Text(RouteText.inputsHint).sectionFooter()
+      if let hint = RouteText.inputsHint(snapshot) { Text(hint).sectionFooter() }
     }
   }
 }

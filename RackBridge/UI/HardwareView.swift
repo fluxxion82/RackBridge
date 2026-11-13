@@ -332,7 +332,7 @@ private struct LiveDeviceSection: View {
   }
 }
 
-/// The modules on one device, as a tree, with the Add menu.
+/// The modules on one interface, each hosted module right under its host (in the same column), with the Add menu.
 private struct ModulesSection: View {
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.menusInert) private var inert
@@ -346,7 +346,8 @@ private struct ModulesSection: View {
     let hosts = rows.map(\.module).filter { !draft.expanderChoices(host: $0.id).isEmpty }
     Section {
       ForEach(rows, id: \.module.id) { row in
-        ModuleRow(snapshot: snapshot, module: row.module, detected: detected).padding(.leading, CGFloat(row.depth) * 14)
+        // Hardware page 0.2.1: no indentation; a hosted module follows its host and its line says where it sits.
+        ModuleRow(snapshot: snapshot, module: row.module, detected: detected)
       }
       if rows.isEmpty { Caption("No module on this device.") }
       Menu {
@@ -372,7 +373,7 @@ private struct ModulesSection: View {
   }
 }
 
-/// One module: label, channels, the unverified line and the coupling note; Edit and Remove.
+/// One module: label, its line (what it gives, where it sits), the unverified line and the coupling note; Edit and Remove.
 private struct ModuleRow: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -391,7 +392,7 @@ private struct ModuleRow: View {
         Button("Remove") { state.setHardwareView { $0.removing = module.id } }
           .accessibilityLabel("Remove \(module.label)")
       }
-      Caption(HardwareDraft.summary(module, in: draft))
+      Caption(HardwareDraft.moduleLine(module, in: draft))
       if !HardwareDraft.verifiedTypes.contains(module.type) {
         Text(HardwareDraft.unverifiedLine).font(.caption2).foregroundStyle(.secondary).fitsWidth()
       }

@@ -490,18 +490,65 @@ extension HardwareDraft {
     }
   }
 
-  /// "outs 1–8 · ins 1–4", "on pair 7/8" (an ES-5 on an ES-8 or ES-3), "on channels 7/8" (on an ES-9), "header 2".
-  static func summary(_ m: DraftModule, in d: HardwareDraft) -> String {
-    if m.host != nil {
-      if let header = m.header { return "header \(header)" }
-      if let data = m.dataChannels, data.count == 2 { return "on channels \(data[0])/\(data[1])" }
-      if let pair = m.pair { return "on pair \(2 * pair - 1)/\(2 * pair)" }
-      return ""
+  /// Hardware page 0.2.1: a module's one plain line, what it gives and what it is connected to. A base module: its jacks
+  /// ("8 outputs, 4 inputs"), then "USB" for an ES-8 on USB, an ES-9 or an NTX-8CV, "ES-8's ADAT out" for an ES-3 on an
+  /// ES-8 over USB, "ADAT" for an ES-8 behind an interface; its channels ("channels 11–18 / 13–16": outputs / inputs)
+  /// behind an interface, for the other types, and wherever they are not the module's ordinary ones
+  /// (`ordinaryChannels`). A hosted module: what it gives and where it sits ("8 gates · on ES-8 (uses its output 7)",
+  /// both outputs of the pair while an expander sits on header 4–6, as the engine's es5RightUsed; "8 CV outputs · on
+  /// ES-5, header 3").
+  static func moduleLine(_ m: DraftModule, in d: HardwareDraft) -> String {
+    if let hostId = m.host {
+      let host = d.modules.first { $0.id == hostId }
+      let gives = m.type == "esx8cv" ? "8 CV outputs" : "8 gates"
+      if let header = m.header { return "\(gives) · on \(host?.label ?? hostId), header \(header)" }
+      let both = d.es5RightUsed(m.id)
+      if let data = m.dataChannels, data.count == 2 {
+        return "\(gives) · on \(host?.label ?? hostId) (uses its " + (both ? "channels \(data[0]) and \(data[1]))" : "channel \(data[0]))")
+      }
+      if let pair = m.pair {
+        return "\(gives) · on \(host?.label ?? hostId) (uses its " + (both ? "outputs \(2 * pair - 1) and \(2 * pair))" : "output \(2 * pair - 1))")
+      }
+      return gives
     }
-    var parts: [String] = []
-    if let o = m.outs, !o.isEmpty { parts.append("outs \(runs(o))") }
-    if let i = m.ins, !i.isEmpty { parts.append("ins \(runs(i))") }
-    return parts.isEmpty ? "no jacks" : parts.joined(separator: " · ")
+    let outs = m.outs ?? [], ins = m.ins ?? []
+    func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+    let jacks = [outs.isEmpty ? nil : count(outs.count, "output"), ins.isEmpty ? nil : count(ins.count, "input")].compactMap { $0 }
+    if jacks.isEmpty { return "no jacks" }
+    let channels = "channels " + [outs.isEmpty ? nil : runs(outs), ins.isEmpty ? nil : runs(ins)].compactMap { $0 }.joined(separator: " / ")
+    let ordinary = d.ordinaryChannels(m.id).map { $0.outs == outs && $0.ins == ins } ?? false
+    let link: String?
+    switch m.type {
+    case "es8": link = m.link == "adat" ? "ADAT" : "USB"
+    case "es9", "ntx8cv": link = "USB"
+    case "es3": link = ordinary && d.modules.contains { $0.type == "es8" && $0.link == "usb" && $0.device == m.device } ? "ES-8's ADAT out" : nil
+    default: link = nil
+    }
+    let showChannels = !ordinary || link == nil || link == "ADAT"
+    let place = [link, showChannels ? channels : nil].compactMap { $0 }.joined(separator: ", ")
+    return jacks.joined(separator: ", ") + " · " + place
+  }
+
+  /// The engine's es5RightUsed: an expander sits on one of the ES-5's headers 4 to 6, so both its data channels are used.
+  func es5RightUsed(_ es5: String) -> Bool {
+    modules.contains { $0.host == es5 && ($0.header.map { (4...6).contains($0) } ?? false) }
+  }
+
+  /// Hardware page 0.2.1: the channels the draft itself would give a base module on its interface and link (the same
+  /// defaults as on Add and on a change of "Connected by"), computed with that module left out of the occupied channels,
+  /// so a module on its own default run is ordinary: an ES-8 on USB at 1–8 / 1–4, behind a Clarett at 11–18 / 13–16, an
+  /// ES-3 after an ES-8 on USB at 9–16. Nil where there is no default (a generic interface: its form sets its channels)
+  /// and for a hosted module.
+  func ordinaryChannels(_ id: String) -> (outs: [Int], ins: [Int])? {
+    guard let m = modules.first(where: { $0.id == id }), m.host == nil, let device = m.device else { return nil }
+    switch m.type {
+    case "es8": return defaultsOrFree(type: "es8", link: m.link ?? "usb", device: device, except: id)
+    case "es3": return (nextFree(device: device, count: 8, inputs: false, except: id), [])
+    case "es9": return (Array(9...16), Array(1...14))
+    case "es6": return ([], nextFree(device: device, count: m.es7 == true ? 8 : 6, inputs: true, except: id))
+    case "ntx8cv": return (defaultsOrFree(type: "ntx8cv", link: "usb", device: device, except: id).0, [])
+    default: return nil
+    }
   }
 
   /// Channels as ascending runs: [1...8] "1–8", [3, 0, 5...10] "3, 0, 5–10".

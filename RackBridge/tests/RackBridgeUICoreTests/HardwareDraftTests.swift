@@ -326,11 +326,11 @@ extension HardwareDraftTests {
     XCTAssertEqual(d.modules[0].ins, Array(5...8))
     d.setPair("es5", 3)
     XCTAssertEqual(d.modules[2].pair, 3)
-    XCTAssertEqual(HardwareDraft.summary(d.modules[0], in: d), "outs 1–8 · ins 5–8")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[2], in: d), "on pair 5/6")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[0], in: d), "8 outputs, 4 inputs · USB, channels 1–8 / 5–8")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[2], in: d), "8 gates · on ES-8 (uses its output 5)")
     d.addExpander("esx8gt", host: "es5")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[3], in: d), "header 2")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[1], in: d), "outs 3, 0, 5–10")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[3], in: d), "8 gates · on ES-5, header 2")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[1], in: d), "8 outputs · channels 3, 0, 5–10")
     // A generic interface's counts and volts.
     d.devices.append(DraftDevice(id: "dev2", uid: "m", name: "MOTU"))
     let id = d.addGeneric(device: "dev2", outs: 2, ins: 0, outVolts: nil, inVolts: nil)!

@@ -1094,8 +1094,12 @@ inline std::vector<std::string> wrapText(const std::string& text, float boxWidth
       lines.push_back(line);
     line.clear();
   };
-  const auto continuation = [](const std::string& w, size_t at) {
-    return at < w.size() && (static_cast<unsigned char>(w[at]) & 0xC0) == 0x80;   // inside a UTF-8 character
+  // The end of the code point that starts at `at` (a prefix is only ever measured on such a boundary).
+  const auto codePointEnd = [](const std::string& w, size_t at) {
+    size_t e = at + 1;
+    while (e < w.size() && (static_cast<unsigned char>(w[e]) & 0xC0) == 0x80)
+      ++e;
+    return e;
   };
   size_t i = 0;
   while (i < text.size())
@@ -1113,14 +1117,18 @@ inline std::vector<std::string> wrapText(const std::string& text, float boxWidth
       continue;
     }
     flush();
-    // A word wider than the box (never one the editor writes; a device name could be): break it by whole characters.
-    while (width(word, size) > boxWidth && word.size() > 1)
+    // A word wider than the box (never one the editor writes; a device name could be): break it after the last whole code
+    // point whose prefix was measured and fits (at least one code point per line).
+    while (width(word, size) > boxWidth && codePointEnd(word, 0) < word.size())
     {
-      size_t n = 1;
-      while (n < word.size() && width(word.substr(0, n + 1), size) <= boxWidth)
-        ++n;
-      while (continuation(word, n))
-        ++n;
+      size_t n = codePointEnd(word, 0);   // the first code point goes on this line whatever its width (progress)
+      while (n < word.size())
+      {
+        const size_t e = codePointEnd(word, n);
+        if (width(word.substr(0, e), size) > boxWidth)
+          break;
+        n = e;
+      }
       lines.push_back(word.substr(0, n));
       word.erase(0, n);
     }

@@ -320,6 +320,95 @@ TEST_CASE("input effect: the status is shown whole: the port and trim, then the 
   CHECK(fitText("", kEditorTextWidth, 2, 13.f, 9.f, fakeWidth).lines.empty());
 }
 
+namespace {
+// A UTF-8-aware measure: 10 units per code point at any size (an incomplete trailing sequence counts nothing, as the
+// renderer's does), so a prefix cut inside a code point is measured short: the error the byte-counting measure cannot see.
+float cpWidth(const std::string& t, float)
+{
+  size_t n = 0;
+  for (size_t i = 0; i < t.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(t[i]);
+    if (c < 0x80 || c >= 0xC0)
+    {
+      const size_t len = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+      if (i + len <= t.size())
+        ++n;
+    }
+  }
+  return 10.f * float(n);
+}
+bool validUtf8(const std::string& t)
+{
+  for (size_t i = 0; i < t.size();)
+  {
+    const unsigned char c = static_cast<unsigned char>(t[i]);
+    const size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (len == 0 || i + len > t.size())
+      return false;
+    for (size_t k = 1; k < len; ++k)
+      if ((static_cast<unsigned char>(t[i + k]) & 0xC0) != 0x80)
+        return false;
+    i += len;
+  }
+  return true;
+}
+void checkCodePointFit(const std::string& text, int maxLines, float minSize = 13.f)
+{
+  INFO(text);
+  const FittedText f = fitText(text, 340.f, maxLines, 13.f, minSize, cpWidth);
+  for (const std::string& l : f.lines)
+  {
+    CHECK(validUtf8(l));
+    CHECK(cpWidth(l, f.size) <= 340.f);
+  }
+}
+}  // namespace
+
+TEST_CASE("input effect: text fitting measures whole code points only") {
+  // The reviewer's input: 34 characters fit 340 units; the 35th is a three-byte dash that must go to the next line.
+  const std::string dash = "\xE2\x80\x94";   // em dash
+  const FittedText f = fitText(std::string(34, 'A') + dash + "b", 340.f, 2, 13.f, 13.f, cpWidth);
+  CHECK_FALSE(f.truncated);
+  REQUIRE(f.lines.size() == 2);
+  CHECK(f.lines[0] == std::string(34, 'A'));
+  CHECK(f.lines[1] == dash + "b");
+  checkCodePointFit(std::string(34, 'A') + dash + "b", 2);
+  // Only multi-byte characters: 34 per line, never half of one.
+  std::string only;
+  for (int i = 0; i < 70; ++i)
+    only += "\xC3\xA9";   // e acute (two bytes)
+  const FittedText o = fitText(only, 340.f, 3, 13.f, 13.f, cpWidth);
+  REQUIRE(o.lines.size() == 3);
+  CHECK(cpWidth(o.lines[0], 13.f) == 340.f);
+  CHECK(cpWidth(o.lines[1], 13.f) == 340.f);
+  CHECK(o.lines[0] + o.lines[1] + o.lines[2] == only);
+  std::string cjk;
+  for (int i = 0; i < 40; ++i)
+    cjk += "\xE6\x97\xA5";   // three bytes
+  checkCodePointFit(cjk, 2);
+  // A middle dot, an en dash, a curly quote and a four-byte character at every cut position.
+  for (const char* mark : {"\xC2\xB7", "\xE2\x80\x93", "\xE2\x80\x99", "\xF0\x9F\x8E\x9B"})
+    for (int before = 30; before <= 36; ++before)
+    {
+      const std::string word = std::string(size_t(before), 'x') + mark + std::string(5, 'y');
+      checkCodePointFit(word, 2);
+      checkCodePointFit(word + " tail", 2);
+    }
+  // The ellipsis cut and the shrink step: the cut line ends on a whole code point and still fits with the ellipsis.
+  std::string long1;
+  for (int i = 0; i < 200; ++i)
+    long1 += "ab\xE2\x80\x94 ";
+  const FittedText cut = fitText(long1, 340.f, 2, 13.f, 9.f, cpWidth);
+  CHECK(cut.truncated);
+  CHECK(cpWidth(cut.lines.back(), cut.size) <= 340.f);
+  CHECK(validUtf8(cut.lines.back()));
+  CHECK(cut.lines.back().substr(cut.lines.back().size() - 3) == "\xE2\x80\xA6");
+  // The measure is size-independent here, so the shrink step ends at the minimum, truncated, never over.
+  for (const std::string& l : cut.lines)
+    CHECK(cpWidth(l, cut.size) <= 340.f);
+}
+
 TEST_CASE("M7: the state chunk: framed, round trip, v0.1 states, refusals before anything is committed")
 {
   std::vector<uint8_t> c = chunkHeader(std::string("es9.in11"));

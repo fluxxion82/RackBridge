@@ -119,7 +119,7 @@ struct HardwarePage: Equatable {
   /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
   /// content were never found), with the ids marks scroll to.
   enum AdvancedRow: Equatable {
-    case interface(String), live, channelsHeading, module(String), removeHeading, removal(String)
+    case interface(String), live, channelsHeading, module(String), removal(String)
 
     var id: String {
       switch self {
@@ -127,7 +127,6 @@ struct HardwarePage: Equatable {
       case .live: return AdvancedTarget.live
       case .channelsHeading: return "advanced.channels"
       case .module(let m): return AdvancedTarget.module(m)
-      case .removeHeading: return "advanced.removeHeading"
       case .removal(let d): return "advanced.remove.\(d)"
       }
     }
@@ -137,7 +136,7 @@ struct HardwarePage: Equatable {
     let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
     var rows = draft.devices.map { AdvancedRow.interface($0.id) } + [.live]
     if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
-    if !draft.devices.isEmpty { rows += [.removeHeading] + draft.devices.map { .removal($0.id) } }
+    rows += draft.devices.map { .removal($0.id) }   // review in Live: no heading; "Remove interface" says it
     return rows
   }
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.

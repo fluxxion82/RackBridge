@@ -552,15 +552,16 @@ private struct AdvancedRowView: View {
         HStack(spacing: 4) {
           Text("Module channels").font(.subheadline)
           InfoButton("Channels", HardwareInfo.channels)
+          Spacer(minLength: 0)
         }
       case .module(let id):
         if let m = draft.modules.first(where: { $0.id == id }) { ModuleAdvanced(module: m) }
-      case .removeHeading:
-        Text("Remove").font(.subheadline).padding(.top, 6)
       case .removal(let id):
         if let d = draft.devices.first(where: { $0.id == id }) { InterfaceRemoval(snapshot: snapshot, device: d, named: named) }
       }
     }
+    // Review in Live: every row leading-aligned like Timing trim and Buffer (a label row alone was centred).
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

@@ -80,7 +80,10 @@ final class CustomMarkTests: XCTestCase {
     let rows = HardwarePage.advancedRows(p.draft)
     XCTAssertEqual(rows.map(\.id), ["advanced.device.dev1", "advanced.device.dev2", "advanced.live", "advanced.channels",
                                     "advanced.module.es8", "advanced.module.es3", "advanced.module.es5",
-                                    "advanced.removeHeading", "advanced.remove.dev1", "advanced.remove.dev2"])
+                                    "advanced.remove.dev1", "advanced.remove.dev2"],
+                   "review in Live: no stray \"Remove\" heading; the buttons say it")
+    // Every row is one of these kinds, each drawn leading-aligned by AdvancedRowView (its frame fills the row).
+    XCTAssertFalse(rows.contains { if case .channelsHeading = $0 { return false }; return $0.id.hasSuffix("Heading") })
     let custom = p.custom(try snapshot())
     for id in custom.trims.union(custom.buffers) { XCTAssertTrue(rows.map(\.id).contains(HardwarePage.AdvancedTarget.device(id))) }
   }

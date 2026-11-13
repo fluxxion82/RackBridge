@@ -157,11 +157,12 @@ final class StatusTextTests: XCTestCase {
   }
 
   /// M7 (Task 16): Live on another device is supported (a foreign engine); differing rates are information, said only
-  /// while foreign. On Live's own device nothing is guessed any more.
+  /// while foreign. On Live's own device as the studio records it, a differing rate is no information but the Gate F
+  /// deduction that Live plays elsewhere (testLiveOnAnotherDeviceThanTheStudioSaysPointsToTheHardwarePage).
   func testSampleRateWarningRule() {
     var s = running()
     s.hostSampleRate = 48000
-    XCTAssertEqual(Notices.list(for: s), [], "not foreign: no guess about Live's device")
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "not foreign: no rate information; Live plays elsewhere")
     s.bridge.foreign = true
     s.bridge.device = "ES-8"
     s.bridge.liveRate = 48000
@@ -322,6 +323,43 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.map(\.id), ["order"])
     XCTAssertEqual(n.first?.action, .restartAudio)
     XCTAssertTrue(n.first!.text.contains("Press Restart audio"))
+  }
+
+  /// Gate F fixes (M2, Note 1): Live's block or rate differs from the engine device's buffer or rate while the studio has
+  /// Live on that device (the engine not foreign): Live plays elsewhere, which Restart audio cannot cure; the notice says so
+  /// and points to the Hardware page, in place of the render-order one.
+  func testLiveOnAnotherDeviceThanTheStudioSaysPointsToTheHardwarePage() {
+    var s = running()   // 44.1 kHz, 512 frames on both sides
+    s.bridge.device = "ES-8"
+    s.bridge.renderOrder = BridgeStatus.beforeHost
+    s.lastBlockFrames = 512
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["order"], "equal rate and buffer: the case the order notice was written for")
+    s.hostSampleRate = 48000
+    s.bridge.sampleRate = 48000
+    s.hostBlockSize = 64   // M2: Live on the Clarett at 64, the ES-8 at 512
+    s.lastBlockFrames = 64
+    var n = Notices.list(for: s)
+    XCTAssertEqual(n.map(\.id), ["liveElsewhere"])
+    XCTAssertEqual(n.first?.level, .warning)
+    XCTAssertNil(n.first?.action, "Restart audio cannot cure it")
+    XCTAssertEqual(n.first?.text, "Live plays on another device than ES-8 (Live: 64 frames at 48 kHz; ES-8: 512 frames at 48 kHz), "
+                   + "but the studio says Live's device is ES-8: set Live's device on the Hardware page.")
+    s.bridge.renderOrder = BridgeStatus.afterHost
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "whatever order the unrelated cycles give")
+    s.lastBlockFrames = 512   // a block of the device's size seen: no contrary evidence from the blocks
+    XCTAssertEqual(Notices.list(for: s).map(\.id), [])
+    s.lastBlockFrames = 0     // no block yet: the host's block size alone
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"])
+    s.hostBlockSize = 512
+    s.hostSampleRate = 44100  // the rates differ: a device runs at one rate
+    n = Notices.list(for: s)
+    XCTAssertEqual(n.map(\.id), ["liveElsewhere"])
+    XCTAssertTrue(n.first!.text.hasPrefix("Live plays on another device than ES-8 (Live: 512 frames at 44.1 kHz; ES-8: 512 frames at 48 kHz)"))
+    s.bridge.foreign = true   // the studio has Live elsewhere: the foreign engine's own lines apply
+    XCTAssertFalse(Notices.list(for: s).map(\.id).contains("liveElsewhere"))
+    s.bridge.foreign = false
+    s.bridge.state = .stopped
+    XCTAssertEqual(Notices.list(for: s).map(\.id), [])
   }
 
   func testClockPendingNotice() {

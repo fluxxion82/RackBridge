@@ -63,27 +63,6 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.pillLines(b), ["Device lost · another RackBridge bridge owns the hardware"])
   }
 
-  /// The header tries one row (pill beside the page picker) per line, longest first; the bare state word is never
-  /// one of them (the stacked layout shows the full line under the picker instead).
-  func testPillRowLines() {
-    var b = BridgeStatus()
-    b.state = .running
-    b.device = "Clarett 8Pre"
-    b.sampleRate = 44100
-    b.bufferFrames = 512
-    XCTAssertEqual(StatusText.pillRowLines(b), ["Running · Clarett 8Pre · 44.1 kHz · 512 frames",
-                                                "Running · 44.1 kHz · 512 frames", "Running · 512 frames"])
-    b.state = .stopped
-    XCTAssertEqual(StatusText.pillRowLines(b), ["Stopped · Clarett 8Pre"])
-    b.error = "device 'Clarett' not found"
-    b.state = .error
-    XCTAssertEqual(StatusText.pillRowLines(b), ["Error · device 'Clarett' not found"])
-    b.error = ""
-    XCTAssertEqual(StatusText.pillRowLines(b), ["Error"])
-    b.state = .unknown
-    XCTAssertEqual(StatusText.pillRowLines(b), ["Unknown state"])
-  }
-
   func testStatusLines() {
     var b = BridgeStatus()
     b.state = .running

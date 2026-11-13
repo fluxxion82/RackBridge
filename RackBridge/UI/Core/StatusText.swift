@@ -66,14 +66,6 @@ enum StatusText {
     return candidates.filter { seen.insert($0).inserted }
   }
 
-  /// The lines the header tries with the pill beside the page picker, one row each, longest first; when none fits,
-  /// the picker comes first and the pill (`pillLines`) goes under it. The state word alone is never one of them: the
-  /// stacked layout's full line says more.
-  static func pillRowLines(_ b: BridgeStatus) -> [String] {
-    let lines = pillLines(b)
-    return lines.count > 1 ? Array(lines.dropLast()) : lines
-  }
-
   /// The clock section's read-only line: "trim 0.0 ms · 512 frames at 44.1 kHz".
   static func timingLine(trimMs: Double, bridge b: BridgeStatus) -> String {
     let t = "trim \(trim(trimMs))"

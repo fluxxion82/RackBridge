@@ -183,7 +183,7 @@ struct HardwarePage: Equatable {
 
   mutating func edit(trim device: String, ms: Double) {
     var t = trims ?? [:]
-    t[device] = TrimMs.clamped(ms)
+    t[device] = TrimMs.deviceClamped(ms)   // 0.2.1: 0.01 ms steps (the process-wide trim keeps 0.1)
     trims = t
     started = true
   }

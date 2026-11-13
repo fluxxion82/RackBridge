@@ -29,6 +29,13 @@ enum StatusText {
     return String(format: "%+.1f ms", r)
   }
 
+  /// A device's timing trim (Hardware page 0.2.1, 0.01 ms steps): "0.00 ms", "+1.50 ms", "-0.45 ms".
+  static func deviceTrim(_ ms: Double) -> String {
+    let r = (ms * 100).rounded() / 100
+    if r == 0 { return "0.00 ms" }
+    return String(format: "%+.2f ms", r)
+  }
+
   /// The header's status pill text.
   static func statusLine(_ b: BridgeStatus) -> String {
     let device = b.device.isEmpty ? "no device" : b.device

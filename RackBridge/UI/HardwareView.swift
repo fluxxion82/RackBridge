@@ -514,17 +514,25 @@ private struct InterfaceAdvanced: View {
     let removingKey = "device:\(device.id)"
     VStack(alignment: .leading, spacing: 6) {
       if named { Text(device.name).font(.subheadline).fitsWidth() }
+      // 0.01 ms steps, typed or stepped; greyed with why while Live plays on this interface (the trim has no effect then).
+      let inert = page.draft.livePlaysOn(device.id)
+      let trim = page.deviceTrim(device.id, snapshot)
       HStack(spacing: 8) {
         Text("Timing trim").fixedSize()
         InfoButton("Timing trim", HardwareInfo.timingTrim)
         Spacer(minLength: 4)
-        Text(StatusText.trim(page.deviceTrim(device.id, snapshot))).monospacedDigit().fixedSize()
-        Stepper("Timing trim", value: Binding(get: { page.deviceTrim(device.id, snapshot) },
-                                              set: { state.setDeviceTrim(device.id, ms: $0) }),
-                in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
+        NumericFieldView(title: "\(device.name) timing trim", value: trim, format: .deviceTrim, width: 80,
+                         step: { v, n in TrimMs.deviceClamped(v + Double(n) * TrimMs.deviceStep) }) { v in
+          state.setDeviceTrim(device.id, ms: v)
+        }
+        .disabled(inert)
+        Stepper("Timing trim", value: Binding(get: { trim }, set: { state.setDeviceTrim(device.id, ms: $0) }),
+                in: -TrimMs.limit...TrimMs.limit, step: TrimMs.deviceStep)
           .labelsHidden()
           .accessibilityLabel("\(device.name) timing trim")
+          .disabled(inert)
       }
+      if inert { Caption(HardwareInfo.timingTrimNoEffect) }
       HStack(spacing: 8) {
         Text("Buffer").fixedSize()
         InfoButton("Buffer", HardwareInfo.buffer)

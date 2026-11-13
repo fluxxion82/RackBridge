@@ -1,5 +1,6 @@
 #include "doctest/doctest.h"
 #include "nlohmann/json.hpp"
+#include "rackbridge/config.h"
 #include "rackbridge/studio_apply.h"
 using namespace rackbridge;
 using json = nlohmann::json;
@@ -114,6 +115,23 @@ TEST_CASE("studioApplied: deviceTrimMs absent kept, present replacing and clampe
   const auto parsed = deviceTrimMsFromJson(R"({"dev1":-0.3})", err);
   REQUIRE(parsed);
   CHECK(parsed->at("dev1") == doctest::Approx(-0.3));
+}
+
+// Hardware page 0.2.1 (step 5c): the page's timing trim moves in 0.01 ms steps; the plug-in keeps the value it is sent
+// (parsed as a double, only clamped to its bounds) and writes it without rounding: -0.45 survives Apply and the save.
+TEST_CASE("studioApplied: a device trim of -0.45 ms survives the command, the apply and the saved file") {
+  std::string err;
+  const auto parsed = deviceTrimMsFromJson(R"({"dev1":-0.45})", err);
+  REQUIRE(parsed);
+  CHECK(parsed->at("dev1") == -0.45);
+  const auto next = apply(current(), kDraft, err, *parsed);
+  REQUIRE_MESSAGE(next.has_value(), err);
+  CHECK(next->deviceTrimMs.at("dev1") == -0.45);
+  const std::string text = toJson(*next);
+  CHECK(json::parse(text)["deviceTrimMs"]["dev1"].get<double>() == -0.45);
+  const auto back = studioConfigFromJson(text, err);
+  REQUIRE_MESSAGE(back.has_value(), err);
+  CHECK(back->deviceTrimMs.at("dev1") == -0.45);
 }
 
 TEST_CASE("studioApplied: deviceBufferFrames like deviceTrimMs (Task 15b): dropped devices' entries go, present replaces") {

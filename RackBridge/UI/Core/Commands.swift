@@ -383,12 +383,22 @@ enum TestVolts {
 /// The trim, in 0.1 ms steps within the plug-in's ±50 ms.
 enum TrimMs {
   static let limit = 50.0
+  /// The process-wide trim's step (the Device page, `setTrimMs`).
   static let step = 0.1
+  /// Hardware page 0.2.1: a device's timing trim moves in 0.01 ms steps (a measured −0.45 ms can be entered).
+  static let deviceStep = 0.01
 
-  /// Rounded to 0.1 ms and clamped to ±50; a non-finite value is 0.
+  /// The process-wide trim: rounded to 0.1 ms and clamped to ±50; a non-finite value is 0.
   static func clamped(_ v: Double) -> Double {
     guard v.isFinite else { return 0 }
     let r = (v * 10).rounded() / 10   // 0.1 ms steps; dividing keeps 0.3 at 0.3 (not 0.30000000000000004)
+    return min(max(r, -limit), limit)
+  }
+
+  /// A device's timing trim (`deviceTrimMs`): rounded to 0.01 ms and clamped to ±50; a non-finite value is 0.
+  static func deviceClamped(_ v: Double) -> Double {
+    guard v.isFinite else { return 0 }
+    let r = (v * 100).rounded() / 100   // dividing keeps -0.45 at -0.45
     return min(max(r, -limit), limit)
   }
 }

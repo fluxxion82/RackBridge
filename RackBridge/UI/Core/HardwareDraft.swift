@@ -529,6 +529,17 @@ extension HardwareDraft {
     return jacks.joined(separator: ", ") + " · " + place
   }
 
+  /// Hardware page 0.2.1: Live plays on interface record `id`: the empty record ("The same interface") stands for it
+  /// (`impliedLiveDevice`), or Live's record names it (by UID, else by name ignoring case). Its timing trim has no effect
+  /// then (the Device page's Trim applies), so the page greys the field.
+  func livePlaysOn(_ id: String) -> Bool {
+    guard let d = devices.first(where: { $0.id == id }) else { return false }
+    let live = liveDevice
+    if live.uid.isEmpty && live.name.isEmpty { return impliedLiveDevice()?.id == id }
+    if !live.uid.isEmpty && !d.uid.isEmpty { return live.uid == d.uid }
+    return !live.name.isEmpty && live.name.lowercased() == d.name.lowercased()
+  }
+
   /// Hardware page 0.2.1: the base modules whose channels are not their ordinary ones (`ordinaryChannels`; a generic
   /// interface never: it has no default).
   func customChannels() -> Set<String> {

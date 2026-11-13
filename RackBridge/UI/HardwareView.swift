@@ -201,7 +201,7 @@ private struct RepairSection: View {
   var body: some View {
     let check = state.hardware.state(snapshot)
     Section {
-      if case .error(let e) = check { Caption(StatusText.plain(e), color: .red) } else if !snapshot.bridge.error.isEmpty { Caption(StatusText.plain(snapshot.bridge.error), color: .red) }
+      if case .error(let e) = check { Caption(StatusText.plain(e), color: .red) } else if !snapshot.bridge.error.isEmpty { Caption(StatusText.plain(snapshot.bridge.error, refused: snapshot.studio.refused), color: .red) }
       WrappingButton("Use the ES-8's USB channels (outs 1–8, ins 1–4)") {
         state.editHardware { $0.applyUsbChannelsRepair(module) }
       }

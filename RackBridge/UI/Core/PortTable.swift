@@ -53,8 +53,11 @@ enum PortTable {
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
   static func errorLine(port: String?, reason: String, in ports: [StudioPort]? = nil) -> String {
-    // 0.2.1: the engine's reason in the editor's words before the port's label is put in (a label is never translated).
-    rawErrorLine(port: port, reason: StatusText.plain(reason), in: ports)
+    // 0.2.1: the engine's reason in the editor's words before the port's label is put in (a label is never translated):
+    // the claim "<port> — not in this studio" (wants.h) recognised with its own port, any other reason by its frame.
+    var why = StatusText.plain(reason)
+    if let p = port, reason == "\(p) — not in this studio" { why = "\(p) — not in this setup" }
+    return rawErrorLine(port: port, reason: why, in: ports)
   }
 
   private static func rawErrorLine(port: String?, reason: String, in ports: [StudioPort]?) -> String {

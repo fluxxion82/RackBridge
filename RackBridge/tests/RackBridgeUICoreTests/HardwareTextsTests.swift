@@ -84,7 +84,7 @@ final class HardwareTextsTests: XCTestCase {
   /// Review: the engine's and the bridge's diagnostics are shown in the page's words, at the presentation boundary only
   /// (the snapshot keeps them raw): known phrases, never a blanket replace.
   func testDiagnosticsAreShownInPlainWords() {
-    XCTAssertEqual(StatusText.plain("config.json: studio refused: device output 1 is mapped twice"),
+    XCTAssertEqual(StatusText.plain("config.json: studio refused: device output 1 is mapped twice", refused: "device output 1 is mapped twice"),
                    "config.json: setup refused: device output 1 is mapped twice")
     XCTAssertEqual(StatusText.plain("config: the studio has no device"), "config: the setup has no device")
     XCTAssertEqual(StatusText.plain("draftFromMigrated: the studio is not refused"), "draftFromMigrated: the setup is not refused")
@@ -96,13 +96,14 @@ final class HardwareTextsTests: XCTestCase {
     var b = BridgeStatus()
     b.state = .error
     b.error = "config.json: studio refused: x"
-    XCTAssertEqual(StatusText.statusLine(b), "Error · config.json: setup refused: x", "the header pill and the Bridge row")
+    XCTAssertEqual(StatusText.statusLine(b, refused: "x"), "Error · config.json: setup refused: x", "the header pill and the Bridge row")
     var s = Snapshot()
     s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "u", name: "ES-8", status: "error", error: "config: the studio has no device")]
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: "ES-8"), s), "config: the setup has no device")
     XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio"), "es9.out1: not in this setup")
-    for raw in ["config.json: studio refused: x", "config: the studio has no device", "draftFromMigrated: the studio is not refused",
-                "setOutputTrim: p is not a level output of this studio", "es9.out1 — not in this studio", "not in this studio"] {
+    XCTAssertFalse(StatusText.plain("config.json: studio refused: x", refused: "x").contains("studio"))
+    for raw in ["config: the studio has no device", "draftFromMigrated: the studio is not refused",
+                "setOutputTrim: p is not a level output of this studio", "not in this studio"] {
       XCTAssertFalse(StatusText.plain(raw).lowercased().contains("studio"), raw)
     }
   }
@@ -116,16 +117,45 @@ final class HardwareTextsTests: XCTestCase {
                      "\(label) out 1 is taken by Bass (Pitch 1)", label)
       XCTAssertEqual(PortTable.errorLine(port: "es8.out1", reason: "ES-5 data", in: ports), "\(label) out 1 carries the ES-5's data", label)
       XCTAssertEqual(PortTable.errorLine(port: "es8.out1", reason: "not in this studio", in: ports), "\(label) out 1: not in this setup", label)
-      XCTAssertEqual(StatusText.plain("config.json: studio refused: \(label): its data output (ES-8 out 7) is not mapped"),
+      XCTAssertEqual(StatusText.plain("config.json: studio refused: \(label): its data output (ES-8 out 7) is not mapped",
+                                      refused: "\(label): its data output (ES-8 out 7) is not mapped"),
                      "config.json: setup refused: \(label): its data output (ES-8 out 7) is not mapped", label)
       XCTAssertEqual(StatusText.plain("device '\(label)' not found"), "device '\(label)' not found", label)
       var s = Snapshot()
       s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "u", name: label, status: "error", error: "'\(label)' is not connected")]
       XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: label), s), "'\(label)' is not connected", label)
     }
-    XCTAssertEqual(StatusText.plain("config.json: studio refused: cannot read /Users/me/studio refused/the studio/config.json"),
+    XCTAssertEqual(StatusText.plain("config.json: studio refused: cannot read /Users/me/studio refused/the studio/config.json",
+                                    refused: "cannot read /Users/me/studio refused/the studio/config.json"),
                    "config.json: setup refused: cannot read /Users/me/studio refused/the studio/config.json", "a path stays")
-    XCTAssertEqual(StatusText.plain("es9.out1 — not in this studio"), "es9.out1 — not in this setup", "a port claim's reason (wants.h)")
+    XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "es9.out1 — not in this studio"), "es9.out1: es9.out1 — not in this setup",
+                   "a port claim's reason (wants.h: <port> — <reason>), recognised with its own port")
     XCTAssertEqual(StatusText.plain("not in this studio out 1 is gone"), "not in this studio out 1 is gone", "no frame: untouched")
+  }
+
+  /// Confirmation: a name interpolated at a message's anchored end is never translated. Per frame: the refused prefix
+  /// (bridge messages that start with a device name, "<name> buffer too large…") is translated only as the bridge builds
+  /// it, prefix + the snapshot's refused reason; the "<port> — not in this studio" claim only with its own port; the
+  /// resolver's cross-device reason ends with a device name; setOutputTrim's suffix follows one port id.
+  func testANameAtAnAnchorIsNeverTranslated() {
+    // An interface named "A — not in this studio", an input route on interface B (studio_table.cpp inputReason).
+    var s = Snapshot()
+    s.studio.unresolved["es9.in3"] = "on B; this instance plays on A — not in this studio"
+    XCTAssertEqual(RouteText.source("es9.in3", s), "es9.in3 (on B; this instance plays on A — not in this studio)")
+    XCTAssertEqual(PortTable.errorLine(port: "es9.in3", reason: "es9.in3 — on B; this instance plays on A — not in this studio"),
+                   "es9.in3: es9.in3 — on B; this instance plays on A — not in this studio")
+    // A device named like the refused frame, at the start of "<name> buffer too large…".
+    let name = "config.json: studio refused: X"
+    XCTAssertEqual(StatusText.plain("\(name) buffer too large for Live's block (256 frames against 64)", refused: nil),
+                   "\(name) buffer too large for Live's block (256 frames against 64)")
+    XCTAssertEqual(StatusText.plain("\(name) buffer too large for Live's block (256 frames against 64)", refused: "other"),
+                   "\(name) buffer too large for Live's block (256 frames against 64)")
+    var b = BridgeStatus()
+    b.state = .error
+    b.error = "\(name) buffer too large"
+    XCTAssertEqual(StatusText.statusLine(b, refused: nil), "Error · \(name) buffer too large")
+    // setOutputTrim: only one port id between its prefix and its suffix.
+    XCTAssertEqual(StatusText.plain("setOutputTrim: a b is not a level output of this studio"),
+                   "setOutputTrim: a b is not a level output of this studio", "not the frame the plug-in builds")
   }
 }

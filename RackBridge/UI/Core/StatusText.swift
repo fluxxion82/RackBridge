@@ -23,23 +23,30 @@ enum StatusText {
   }
 
   /// Review of 0.2.1: the bridge's and the engine's diagnostics in the editor's words ("setup"), at display time only
-  /// (the snapshot, the JSON and the engine keep them raw). Only each message's fixed frame is translated, anchored as
-  /// it is built; what is interpolated into it (a label, a device name, a path, a port) is never touched:
-  /// - bridge.mm: "config.json: studio refused: " + the engine's reason (a prefix);
-  /// - bridge.mm: "config: the studio has no device" (the whole text);
-  /// - RackBridge.mm: "draftFromMigrated: the studio is not refused" (the whole text);
-  /// - RackBridge.mm: "setOutputTrim: " + port + " is not a level output of this studio" (prefix and suffix);
-  /// - studio_table.cpp: "not in this studio" (a resolver's whole reason), and wants.h's "<port> — <reason>" with it.
-  static func plain(_ text: String) -> String {
-    func swapPrefix(_ raw: String, _ shown: String) -> String? { text.hasPrefix(raw) ? shown + text.dropFirst(raw.count) : nil }
-    func swapSuffix(_ raw: String, _ shown: String) -> String? { text.hasSuffix(raw) ? text.dropLast(raw.count) + shown : nil }
-    if let t = swapPrefix("config.json: studio refused: ", "config.json: setup refused: ") { return t }
+  /// (the snapshot, the JSON and the engine keep them raw). Only a message the plug-in builds with a fixed frame is
+  /// translated, recognised by that whole frame, and nothing interpolated into it (a label, a device name, a path, a
+  /// port) is touched. Whether a name can reach each frame's anchor:
+  /// - "config.json: studio refused: " + reason (bridge.mm): yes, a bridge message may start with a device name
+  ///   ("<name> buffer too large…", bridge.mm 1992/2001), so it is translated only as text == prefix + `refused` (the
+  ///   snapshot's own refused reason, a separate field);
+  /// - "config: the studio has no device", "draftFromMigrated: the studio is not refused" (whole texts): no, no producer
+  ///   emits a message that is a bare name;
+  /// - "setOutputTrim: " + port + " is not a level output of this studio" (RackBridge.mm): the suffix follows the port,
+  ///   which is one id without spaces; required so (another message ending that way is left as it is);
+  /// - "not in this studio" (studio_table.cpp, a resolver's reason, delivered as its own field): only as the whole text;
+  ///   the cross-device reason "on B; this instance plays on A" ends with a device name and is never touched. The port
+  ///   claim "<port> — <reason>" (wants.h) is translated by `PortTable.errorLine`, which knows the port.
+  static func plain(_ text: String, refused: String? = nil) -> String {
+    let refusedFrame = "config.json: studio refused: "
+    if let r = refused, !r.isEmpty, text == refusedFrame + r { return "config.json: setup refused: " + r }
     if text == "config: the studio has no device" { return "config: the setup has no device" }
     if text == "draftFromMigrated: the studio is not refused" { return "draftFromMigrated: the setup is not refused" }
-    if text.hasPrefix("setOutputTrim: "),
-       let t = swapSuffix(" is not a level output of this studio", " is not a level output of this setup") { return t }
+    let trimPrefix = "setOutputTrim: ", trimSuffix = " is not a level output of this studio"
+    if text.hasPrefix(trimPrefix), text.hasSuffix(trimSuffix), text.count > trimPrefix.count + trimSuffix.count {
+      let port = text.dropFirst(trimPrefix.count).dropLast(trimSuffix.count)
+      if !port.contains(where: \.isWhitespace) { return trimPrefix + port + " is not a level output of this setup" }
+    }
     if text == "not in this studio" { return "not in this setup" }
-    if let t = swapSuffix(" — not in this studio", " — not in this setup") { return t }
     return text
   }
 
@@ -58,10 +65,10 @@ enum StatusText {
   }
 
   /// The header's status pill text.
-  static func statusLine(_ b: BridgeStatus) -> String {
+  static func statusLine(_ b: BridgeStatus, refused: String? = nil) -> String {
     let device = b.device.isEmpty ? "no device" : b.device
     var b = b
-    b.error = plain(b.error)
+    b.error = plain(b.error, refused: refused)   // `refused`: the snapshot's studio.refused (the refusal's own frame)
     switch b.state {
     case .running:
       return "Running · \(device) · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames"
@@ -81,8 +88,8 @@ enum StatusText {
   /// alone ("Running"), except for a stopped, lost or failed bridge with a reason: that one is only the full line, so
   /// the reason is never hidden. No duplicates, order kept (the view identifies them by text): an error without a
   /// message is just ["Error"].
-  static func pillLines(_ b: BridgeStatus) -> [String] {
-    let full = statusLine(b)
+  static func pillLines(_ b: BridgeStatus, refused: String? = nil) -> [String] {
+    let full = statusLine(b, refused: refused)
     let candidates: [String]
     switch b.state {
     case .running:

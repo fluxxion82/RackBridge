@@ -91,7 +91,8 @@ struct StatusPill: View {
           // M4 fixes (R21): the longest line that fits on one line; when none does, the last wraps (a stopped, lost or
           // failed bridge's only line is the full one, with its reason). Gate F fixes (Note 4): up to four lines, so a
           // refusal with its remedy (M2's, about 210 characters) reads whole at 396 pt. The full line is the tooltip.
-          let candidates = b.map(StatusText.pillLines) ?? ["Waiting for the plug-in…"]
+          let refused = state.snapshot?.studio.refused
+          let candidates = b.map { StatusText.pillLines($0, refused: refused) } ?? ["Waiting for the plug-in…"]
           ViewThatFits(in: .horizontal) {
             ForEach(candidates, id: \.self) { Text($0).lineLimit(1) }
             Text(candidates.last ?? "")

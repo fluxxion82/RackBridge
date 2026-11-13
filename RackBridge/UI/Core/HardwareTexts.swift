@@ -25,13 +25,13 @@ enum HardwareText {
   static let refusedReadable = "The file is left as it is, and the draft below shows its setup as read. Nothing is saved until "
     + "a valid Apply."
   static let refusedUnreadable = "The file is left as it is (shown as written below). Nothing is saved until a valid Apply."
-  /// The one recovery (a draft of the settings from before 0.2.0: config.v2.json, else the defaults).
-  static let recover = "Start from your earlier settings"
-  static let recoverHelp = "A draft of the setup your settings from before 0.2.0 describe (config.v2.json, else the defaults), "
-    + "with their output trims. Edit it, then Apply."
+  /// The one recovery (a draft of the settings from before 0.2.0, config.v2.json, else the defaults), and the line
+  /// shown under it (true in both cases).
+  static let recover = "Start from a working setup"
+  static let recoverLine = "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults."
   static let unreadableTitle = "Setup as written"
   static func unreadable(_ why: String) -> String { "The draft cannot show this setup (\(why)). As written in config.json:" }
-  static let unreadableHint = "Edit config.json, or start from your earlier settings; the draft below starts empty."
+  static let unreadableHint = "Edit config.json, or start from a working setup; the draft below starts empty."
 }
 
 /// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,

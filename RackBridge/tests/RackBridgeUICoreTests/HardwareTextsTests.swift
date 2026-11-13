@@ -64,11 +64,15 @@ final class HardwareTextsTests: XCTestCase {
   /// sections, popovers, names) and the busy line of Apply.
   func testThePageSaysSetupNotStudio() {
     XCTAssertEqual(HardwareText.inUse, "This is the setup in use. Change it below; Apply restarts audio.")
+    // The recovery is true with and without config.v2.json: a working setup, said under the button in plain sight.
+    XCTAssertEqual(HardwareText.recover, "Start from a working setup")
+    XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults.")
+    XCTAssertFalse(HardwareText.unreadableHint.contains("earlier settings"))
     XCTAssertEqual(HardwareText.refused("modules[3]: unknown type 'esx8md'"), "config.json: setup refused: modules[3]: unknown type 'esx8md'")
     XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
                    "Applying the setup…")
     let texts = [HardwareText.inUse, HardwareText.moved, HardwareText.refusedTitle, HardwareText.refused("x"),
-                 HardwareText.refusedReadable, HardwareText.refusedUnreadable, HardwareText.recover, HardwareText.recoverHelp,
+                 HardwareText.refusedReadable, HardwareText.refusedUnreadable, HardwareText.recover, HardwareText.recoverLine,
                  HardwareText.unreadableTitle, HardwareText.unreadable("x"), HardwareText.unreadableHint,
                  HardwareInfo.portsLine, HardwareDraft.emptyInterfaceLine, HardwareDraft.severalInterfacesLine,
                  HardwarePage.notConnected, HardwareDraft.describe(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "x")))]

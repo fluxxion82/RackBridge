@@ -369,7 +369,7 @@ final class RackBridgeState: ObservableObject {
     hardwareCheck?.cancel()
     send(hardware.rebase(s))
   }
-  /// "Start from your earlier settings": the recovery draft opens when the snapshot carries it.
+  /// "Start from a working setup": the recovery draft opens when the snapshot carries it.
   func recoverStudio() { send(hardware.askRecovery()) }
 
   private func scheduleHardwareCheck() {

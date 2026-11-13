@@ -132,7 +132,7 @@ private struct RefusedSection: View {
       Caption(HardwareText.refused(refused), color: .red)
       Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
       WrappingButton(HardwareText.recover) { state.recoverStudio() }
-        .help(HardwareText.recoverHelp)
+      Caption(HardwareText.recoverLine)
     } header: {
       Text(HardwareText.refusedTitle)
     }

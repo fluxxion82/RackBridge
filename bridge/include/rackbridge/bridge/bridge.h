@@ -71,6 +71,9 @@ struct FactChange {
   bool changed() const { return !cause.empty(); }
 };
 FactChange latencyChange(const DeviceLatency& was, const DeviceLatency& now);
+// Gate F fixes (M2, Note 2): what a refused start's retry looks at: Live's device's rate, then its buffer size (the
+// budget's inputs Live sets), in latencyChange's words; no change for anything else (a latency, a rate scalar). Pure.
+FactChange liveRetryChange(const DeviceLatency& was, const DeviceLatency& now);
 // The first fact that differs between two aggregate reads ("" when none): "unreadable", "aggregate yes -> no",
 // "clock master A -> B", "clock device A -> B", "sub-devices 1 -> 2", "sub-device ES-8 object 22 -> 23" (also uid,
 // outputs, drift correction, readable, aggregate), "watched yes -> no", "outputs 36 -> 32". Pure.
@@ -487,6 +490,10 @@ public:
   // device), as the event would announce.
   void fakeTimingChanged(bool liveDevice, uint32_t bufferFrames = 0);
   void fakeTapFailed();   // review round 2: the fake's tap is lost, through the handler a real tap's failure reaches
+  // Gate F fixes (M2, Note 2), tests only: the refused start's listener on Live's device fired (its rate or buffer, as
+  // fakeLatency left them), through the handler a real notification reaches with the listener's token. Nothing while no
+  // refusal armed one.
+  void fakeLiveDeviceChanged();
   void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)
   // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
   // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
@@ -551,6 +558,17 @@ private:
   bool aggregateGateLocked(const std::string& device, const DeviceInfo& dev, AggregateFacts& facts);
   bool revalidateAggregateLocked(const std::string& device, const DeviceInfo& dev, const AggregateFacts& checked);
   static void handleTapEvent(void* ctx);
+  // Gate F fixes (M2, Note 2): a start the alignment refused (alignLocked's budget: Live's block size and rate are its
+  // inputs) is tried again when Live's device's rate or buffer size changes, once per change, by restartEngineLocked (the
+  // restart path, with its record: cause "rate" or "buffer", Live's device, the change), never on the audio thread and
+  // never in a loop: a listener on Live's device for those two properties posts to main; the change is judged against the
+  // facts the refusal read (liveRetryChange), and a retry refused again arms afresh at the new facts. Armed by the start
+  // paths after such a refusal; disarmed by every start attempt and every stop (a detach, Restart audio, a new studio).
+  void armLiveRetryLocked(const DeviceInfo& live, const DeviceLatency& refusedAt);
+  void disarmLiveRetryLocked();
+  void onLiveRetryEvent(uint32_t token);   // main thread
+  static void handleLiveRetryEvent(void* ctx);
+  bool readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out);   // the HAL's (or the fake's) latencies of Live's device
   // M7: a CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
   // list is refreshed once when nothing matches). nullopt when it is not there.
   std::optional<DeviceInfo> findDeviceLocked(const std::string& uid, const std::string& name);
@@ -668,6 +686,15 @@ private:
   std::unique_ptr<TimingTap> tap_{std::make_unique<TimingTap>(liveAnchor_)};
   bool tapRunning_{false};                  // under mutex_
   std::atomic<uint32_t> tapToken_{0};       // like startToken_, for the tap's events
+  // Gate F fixes (M2, Note 2): the refused start's retry (armLiveRetryLocked): Live's device and the facts the refusal
+  // read (under mutex_), the listener's token (moved by every disarm) and its block, queue and device (bridge.mm).
+  struct LiveRetry {
+    DeviceInfo live;
+    DeviceLatency refusedAt;
+  };
+  std::optional<LiveRetry> liveRetry_;
+  std::atomic<uint32_t> liveRetryToken_{0};
+  void* liveRetryListener_{nullptr};
   std::atomic<int64_t> foreignDelta_{kSameDevice};
   std::string liveDeviceName_, liveError_;  // under mutex_
   DeviceTiming liveTiming_{};               // under mutex_: the tap's timing at the start (the fake's: Live's rate, 256 frames)

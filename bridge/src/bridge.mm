@@ -85,6 +85,24 @@ struct TapEvent {
   std::string error;
 };
 
+// Gate F fixes (M2, Note 2): a notification of the refused start's listener on Live's device, on its way to main.
+struct LiveRetryEvent {
+  Bridge* bridge;
+  std::shared_ptr<std::atomic<bool>> lifeline;
+  uint32_t token;
+};
+
+// Gate F fixes (M2, Note 2): that listener: its block on Live's device's rate and buffer size, its queue.
+const AudioObjectPropertyAddress kLiveRetryProps[] = {
+    {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
+    {kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
+struct LiveRetryListener {
+  AudioObjectID device{kAudioObjectUnknown};
+  dispatch_queue_t queue{nullptr};
+  AudioObjectPropertyListenerBlock block{nullptr};
+  std::vector<AudioObjectPropertyAddress> installed;
+};
+
 // An address inside this image, for dladdr.
 void imageAnchor() {}
 
@@ -660,6 +678,7 @@ std::string Bridge::rateRuleErrorLocked(const std::string& device, const DeviceI
 }
 
 void Bridge::fakeStartLocked(bool retried) {
+  disarmLiveRetryLocked();   // Gate F fixes (M2, Note 2): as startLocked (fakeStart comes here directly)
   // M7: with a fake device list, the studio's device and Live's are resolved as with hardware (by UID, else by the name
   // rule), so the tests reach "not connected", the rate rule and a foreign engine; without one, today's "fake-device".
   std::string uid = "fake-device";
@@ -728,7 +747,11 @@ void Bridge::fakeStartLocked(bool retried) {
         }
       DeviceLatency devLat, liveLat;
       readLatencyPairLocked(*dev, *live, devLat, liveLat);
-      if (!alignLocked(device, dev->name, devLat, liveLat)) { foreign_ = tapRunning_ = false; return; }
+      if (!alignLocked(device, dev->name, devLat, liveLat)) {
+        foreign_ = tapRunning_ = false;
+        armLiveRetryLocked(*live, liveLat);   // Gate F fixes (M2, Note 2), as startLocked
+        return;
+      }
       // Review round 2: the device "opens" with the latencies a timing change left (fakeLatencyAtOpen): the authoritative
       // alignment is recomputed from them, as startLocked does after its clients' listeners are in place. Task 15b: in
       // startLocked's two attempts; an accepted buffer that is not the configured size is set once more (the second
@@ -757,6 +780,7 @@ void Bridge::fakeStartLocked(bool retried) {
         if (!alignLocked(device, dev->name, devLat, liveLat)) {
           fakeLatencyAtOpen_.clear();
           foreign_ = tapRunning_ = false;
+          armLiveRetryLocked(*live, liveLat);   // Gate F fixes (M2, Note 2), as startLocked
           return;
         }
         break;
@@ -1120,6 +1144,7 @@ void Bridge::rebuildStudioLocked() {
 
 void Bridge::startLocked(bool retried) {
   if (client_.state() == ClientState::Running || fakeRunning_) return;
+  disarmLiveRetryLocked();   // Gate F fixes (M2, Note 2): every start attempt replaces an earlier refusal's retry
   effectiveState_.reset();   // every start attempt replaces the last device event's state; a failure sets error_
   // M7 (design §5.2): a refused studio is never started, the fake included: config.json stays as the user left it.
   if (!config_.studioRefused.empty()) { error_ = "config.json: studio refused: " + config_.studioRefused; return; }
@@ -1219,6 +1244,7 @@ void Bridge::startLocked(bool retried) {
     }
     if (!alignLocked(device, dev->name, devLat, liveLat)) {   // preliminary: refuses before the device is opened
       cleanupStoppedLocked();
+      armLiveRetryLocked(*live, liveLat);   // Gate F fixes (M2, Note 2): tried again when Live's rate or buffer changes
       return;
     }
   }
@@ -1298,6 +1324,7 @@ void Bridge::startLocked(bool retried) {
         startToken_.fetch_add(1, std::memory_order_acq_rel);
         client_.stop();
         cleanupStoppedLocked();
+        if (read) armLiveRetryLocked(*live, liveLat);   // Gate F fixes (M2, Note 2): the budget refused it
         return;
       } else {
         liveTiming_ = liveNow;
@@ -1359,6 +1386,7 @@ void Bridge::startLocked(bool retried) {
 // wrong once nobody wants the hardware. onClientEvent sets them again after its stop. With RACKBRIDGE_NO_DEVICE
 // the error stays: status keeps saying why there is no hardware.
 void Bridge::stopLocked() {
+  disarmLiveRetryLocked();   // Gate F fixes (M2, Note 2): a stop (a detach, a restart, a new studio) ends a refusal's retry
   // Unconditional while the device runs: a rewind closes the epoch from the io thread before it raises the restart
   // request, and the device keeps running either way, so zeros must be presented before any stop.
   if (client_.state() == ClientState::Running) {
@@ -1612,6 +1640,79 @@ FactChange Bridge::foreignTimingChangedLocked(bool liveFirst, std::string& devic
   return useLive ? l : d;
 }
 
+// ---- Gate F fixes (M2, Note 2): a refused start tried again when Live's rate or buffer changes ----
+
+void Bridge::armLiveRetryLocked(const DeviceInfo& live, const DeviceLatency& refusedAt) {
+  disarmLiveRetryLocked();
+  liveRetry_ = LiveRetry{live, refusedAt};
+  if (noDevice_) return;   // tests: fakeLiveDeviceChanged stands for the listener
+  const uint32_t token = liveRetryToken_.load(std::memory_order_acquire);
+  auto* l = new LiveRetryListener;
+  l->device = live.id;
+  l->queue = dispatch_queue_create("com.rackbridge.liveretry", DISPATCH_QUEUE_SERIAL);
+  Bridge* const self = this;
+  const std::shared_ptr<std::atomic<bool>> life = lifeline_;
+  AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) {   // the listener's queue: post only
+    if (!life->load(std::memory_order_acquire)) return;
+    dispatch_async_f(dispatch_get_main_queue(), new LiveRetryEvent{self, life, token}, &Bridge::handleLiveRetryEvent);
+  };
+  l->block = RB_BLOCK_COPY(b);
+  for (const AudioObjectPropertyAddress& a : kLiveRetryProps)
+    if (AudioObjectAddPropertyListenerBlock(l->device, &a, l->queue, l->block) == noErr) l->installed.push_back(a);
+  // A listener that could not be installed leaves that change unseen: "Restart audio" stays the way back, as before.
+  liveRetryListener_ = l;
+}
+
+void Bridge::disarmLiveRetryLocked() {
+  liveRetryToken_.fetch_add(1, std::memory_order_acq_rel);   // a notification already posted is stale
+  liveRetry_.reset();
+  auto* l = static_cast<LiveRetryListener*>(liveRetryListener_);
+  if (!l) return;
+  liveRetryListener_ = nullptr;
+  for (const AudioObjectPropertyAddress& a : l->installed) AudioObjectRemovePropertyListenerBlock(l->device, &a, l->queue, l->block);
+  // Without the mutex's help (the block never takes it): once this returns, no listener block is still running.
+  dispatch_sync(l->queue, ^{});
+  RB_BLOCK_RELEASE(l->block);
+  RB_QUEUE_RELEASE(l->queue);
+  delete l;
+}
+
+void Bridge::handleLiveRetryEvent(void* ctx) {   // main thread
+  std::unique_ptr<LiveRetryEvent> ev(static_cast<LiveRetryEvent*>(ctx));
+  if (!ev->lifeline->load(std::memory_order_acquire)) return;
+  ev->bridge->onLiveRetryEvent(ev->token);
+}
+
+void Bridge::onLiveRetryEvent(uint32_t token) {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (token != liveRetryToken_.load(std::memory_order_acquire) || !liveRetry_ || runningLocked() || wantHardware_ == 0) return;
+  DeviceLatency now;
+  if (!readLiveLatencyLocked(liveRetry_->live, now)) return;   // unreadable: the next notification reads again
+  const FactChange c = liveRetryChange(liveRetry_->refusedAt, now);
+  if (!c.changed()) return;   // nothing the budget reads changed (re-announced, a latency alone): no attempt
+  const std::string device = liveRetry_->live.name;
+  // Once per change: the retry's own start disarms this listener and, refused again, arms one at the new facts.
+  restartEngineLocked(c.cause, device, c.detail + " (refused start retried)");
+}
+
+bool Bridge::readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out) {
+  if (!noDevice_) return readDeviceLatency(live.id, out);
+  // Tests: as readLatencyPairLocked reads Live's device for a fake start (its fakeLatency, else its rate and 256 frames).
+  if (const auto it = fakeLatencies_.find(live.uid); it != fakeLatencies_.end()) {
+    out = it->second;
+    return true;
+  }
+  out = DeviceLatency{};
+  out.rate = live.nominalRate > 0.0 ? live.nominalRate : 48000.0;
+  out.bufferFrames = 256;
+  out.streams = {StreamLatency{1, live.outputChannels, 0}};
+  return true;
+}
+
+void Bridge::fakeLiveDeviceChanged() {
+  onLiveRetryEvent(liveRetryToken_.load(std::memory_order_acquire));   // the armed listener's token, as its event carries
+}
+
 // ---- Task 15c (GD-3): why an engine restarted ----
 
 namespace {
@@ -1623,6 +1724,13 @@ std::string num(double v) {
 std::string yesNo(bool v) { return v ? "yes" : "no"; }
 std::string onOff(bool v) { return v ? "on" : "off"; }
 }  // namespace
+
+FactChange liveRetryChange(const DeviceLatency& was, const DeviceLatency& now) {
+  if (was.rate != now.rate) return {"rate", "rate " + num(was.rate) + " -> " + num(now.rate)};
+  if (was.bufferFrames != now.bufferFrames)
+    return {"buffer", "buffer " + std::to_string(was.bufferFrames) + " -> " + std::to_string(now.bufferFrames)};
+  return {};
+}
 
 FactChange latencyChange(const DeviceLatency& was, const DeviceLatency& now) {
   if (was.rate != now.rate) return {"rate", "rate " + num(was.rate) + " -> " + num(now.rate)};

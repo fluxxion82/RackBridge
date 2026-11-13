@@ -3040,6 +3040,101 @@ TEST_CASE("restarts (Task 15c, GD-3): a buffer or latency change of a foreign en
   b.setConfig(saved);
 }
 
+TEST_CASE("Gate F fixes (M2, Note 2): a start the budget refused is tried again, once per change of Live's buffer or rate") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  DeviceLatency live;   // Live on the Clarett at 64 frames, the ES-8 at 512 (M2 step 9)
+  live.rate = 48000.0;
+  live.bufferFrames = 64;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.setConfig(bufferStudio(saved, false));
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (512 frames against 64)");
+  // A notification that changes nothing the refusal read (re-announced, a latency alone): no attempt.
+  BridgeStatus before = b.status();
+  b.fakeLiveDeviceChanged();
+  live.safetyOffset = 16;
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  CHECK(attemptsSince(before, b.status()).empty());
+  // Live 64 -> 128: tried again by the restart path, refused again: the attempt says why, the text the new numbers.
+  live.bufferFrames = 128;
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "buffer");
+  CHECK(got[0].device == "Clarett 8Pre");
+  CHECK(got[0].detail == "buffer 64 -> 128 (refused start retried)");
+  CHECK(got[0].fromGeneration == 0);
+  CHECK(got[0].result == "refused: ES-8 buffer too large for Live's block (512 frames against 128)");
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (512 frames against 128)");
+  // The same facts notified again: no second attempt (once per change, no loop).
+  before = b.status();
+  b.fakeLiveDeviceChanged();
+  b.fakeLiveDeviceChanged();
+  CHECK(attemptsSince(before, b.status()).empty());
+  // A rate change of Live's device is a change too.
+  live.rate = 44100.0;
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "rate");
+  CHECK(got[0].detail == "rate 48000 -> 44100 (refused start retried)");
+  CHECK(got[0].result.rfind("refused: ES-8 buffer too large for Live's block (512 frames against 128)", 0) == 0);
+  // Live 128 -> 256 at 48 kHz: the retry starts it (22 Live blocks held in M2).
+  live.rate = 48000.0;
+  live.bufferFrames = 256;
+  b.fakeLatency("clarett-uid", live);
+  before = b.status();
+  b.fakeLiveDeviceChanged();
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].cause == "rate");   // the first fact that differs from the last refusal's: its rate, 44100 -> 48000
+  CHECK(got[0].result == "started");
+  REQUIRE(b.generation() != 0);
+  CHECK(b.status().error == "");
+  CHECK(b.timeline().foreign);
+  // Running: the refusal's watch is gone (a running engine's changes come through the tap).
+  before = b.status();
+  live.bufferFrames = 64;
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  CHECK(attemptsSince(before, b.status()).empty());
+  CHECK(b.generation() != 0);
+  // Refused again by Restart audio (Live now at 64), then nobody wants the hardware: a change tries nothing.
+  b.restart();
+  REQUIRE(b.generation() == 0);
+  b.detach(id);
+  before = b.status();
+  live.bufferFrames = 256;
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  CHECK(attemptsSince(before, b.status()).empty());
+  CHECK(b.generation() == 0);
+  // A refusal of another kind (Live's device not connected) is not tried again by a change.
+  const uint32_t id2 = b.attach();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});
+  b.requestHardware(id2);
+  REQUIRE(b.generation() == 0);
+  CHECK(b.status().error == "Live's device 'Clarett 8Pre' is not connected");
+  before = b.status();
+  b.fakeLiveDeviceChanged();
+  CHECK(attemptsSince(before, b.status()).empty());
+  b.detach(id2);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
 TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();

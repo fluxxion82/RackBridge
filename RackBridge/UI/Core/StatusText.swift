@@ -242,10 +242,12 @@ enum Notices {
     }
     if liveElsewhere(s) {
       // Gate F fixes (M2, Note 1): Restart audio cannot cure this one (in place of the render-order notice it causes).
+      // Confirmation #2: the facts and the cure, no verdict: an offline render at another rate, or a rate change in
+      // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
       out.append(Notice(level: .warning,
-                        text: "Live plays on another device than \(device) (Live at \(StatusText.sampleRate(s.hostSampleRate)), "
-                          + "\(device) at \(StatusText.sampleRate(b.sampleRate))), but the studio says Live's device is \(device): "
-                          + "set Live's device on the Hardware page.",
+                        text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
+                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another device, set Live's device on the "
+                          + "Hardware page.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
@@ -274,8 +276,9 @@ enum Notices {
   /// Gate F fixes (M2, Note 1; review #4): the engine runs on Live's device as the studio records it (not foreign), yet
   /// Live's rate differs from the device's: one device runs at one rate, so Live plays on another. Block sizes are no
   /// evidence (a host's maximum above the buffer, split blocks, an offline render's 4096 on one device): equal rates leave
-  /// the render-order notice, which names both cures. Not known here: whether an offline render at another rate than the
-  /// device's reaches the plug-in at that rate (the snapshot carries no offline flag).
+  /// the render-order notice, which names both cures. An offline render at another rate than the device's, or a rate change
+  /// in progress, gives the same mismatch on one device (the snapshot carries no offline flag), so the notice states the
+  /// rates and the cure without asserting the device.
   static func liveElsewhere(_ s: Snapshot) -> Bool {
     let b = s.bridge
     return b.state == .running && !b.foreign && s.hostSampleRate > 0 && b.sampleRate > 0 && s.hostSampleRate != b.sampleRate

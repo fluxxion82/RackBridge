@@ -335,8 +335,9 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.map(\.id), ["liveElsewhere"])
     XCTAssertEqual(n.first?.level, .warning)
     XCTAssertNil(n.first?.action, "Restart audio cannot cure it")
-    XCTAssertEqual(n.first?.text, "Live plays on another device than ES-8 (Live at 44.1 kHz, ES-8 at 48 kHz), but the studio says "
-                   + "Live's device is ES-8: set Live's device on the Hardware page.")
+    // Confirmation #2: what is known, not a verdict (an offline render or a rate change in progress gives it on one device).
+    XCTAssertEqual(n.first?.text, "Live runs at 44.1 kHz, ES-8 at 48 kHz. If Live plays on another device, set Live's device on "
+                   + "the Hardware page.")
     s.bridge.renderOrder = BridgeStatus.beforeHost
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "in place of the order notice")
     s.bridge.foreign = true   // the studio has Live elsewhere: the foreign engine's own lines apply

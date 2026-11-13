@@ -177,12 +177,11 @@ inline std::string recoveryJson(const StudioConfig& draft) {
 // recovery has no file, so its draft adds nothing to the current trims.
 inline std::vector<InputTrim> recoveredInputTrims(const StudioConfig& current, const std::vector<InputTrim>& recovered,
                                                   const Studio& applied) {
-  StudioConfig c;
-  c.inputTrims = current.inputTrims;
+  std::vector<InputTrim> out = current.inputTrims;
   const StudioTable table(applied);
-  for (const InputTrim& t : recovered)
-    if (table.inputOrdinal(t.inputPort) >= 0) putInputTrim(c, t);   // replaces the entry of its (device UID, input port)
-  return c.inputTrims;
+  for (const InputTrim& t : recovered)   // review #1: by (device UID, input port), never judged against another studio
+    if (table.inputOrdinal(t.inputPort) >= 0) storeInputTrim(out, t);
+  return out;
 }
 
 // The studio the snapshot shows as `studio.json` (Task 16: studioJson(config.studio)). Task 18: a studio the reader

@@ -268,6 +268,12 @@ bool putInputTrim(StudioConfig& c, const InputTrim& in) {
   return true;
 }
 
+void storeInputTrim(std::vector<InputTrim>& trims, const InputTrim& t) {
+  for (InputTrim& e : trims)
+    if (e.deviceUid == t.deviceUid && e.inputPort == t.inputPort) { e = t; return; }
+  trims.push_back(t);
+}
+
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input) {
   const auto it = std::find_if(c.inputTrims.begin(), c.inputTrims.end(), [&](const InputTrim& t) {
     return input >= 1 && input <= 4 && t.deviceUid == deviceUid && t.input == input;

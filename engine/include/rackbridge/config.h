@@ -109,6 +109,10 @@ const InputTrim* findInputTrim(const StudioConfig& c, const std::string& deviceU
 // (inputPort not an input port name, and input outside 1..4), or a gain or offset outside InputTrim's bounds or not
 // finite. M7: an empty inputPort is filled from input ("es8.in<n>"), and input from an es8.in1..4 inputPort (else 0).
 bool putInputTrim(StudioConfig& c, const InputTrim& t);
+// Gate F fixes (review #1): a stored trim (one a reader already accepted: config.v2.json's in the refused studio's
+// recovery) into `trims` by its (deviceUid, inputPort): replaces that entry or appends. Never checked against a studio:
+// a stored trim is kept by device and port whatever its port's volts are now (Decision 56).
+void storeInputTrim(std::vector<InputTrim>& trims, const InputTrim& t);
 // Removes the entry for (deviceUid, input); false when there was none.
 bool removeInputTrim(StudioConfig& c, const std::string& deviceUid, int input);
 // M7 review fix: removes the entry for (deviceUid, inputPort); false when there was none.

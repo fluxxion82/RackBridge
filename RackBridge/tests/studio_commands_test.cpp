@@ -177,6 +177,26 @@ TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trim
   REQUIRE(findInputTrim(back, "CL-UID", "es8.in1") != nullptr);
   CHECK(findInputTrim(back, "CL-UID", "es8.in1")->gain == doctest::Approx(9.0));
   CHECK(findInputTrim(back, "CL-UID", "es8.in4") == nullptr);
+  // Review of the Gate F fixes #1: a recovered trim is merged by device UID and port, not judged against a default
+  // studio: a generic interface's input at 20 V keeps its gain of 25 (it fits 20 V, not the default 10 V).
+  StudioModule gen;
+  gen.id = "generic";
+  gen.type = ModuleType::Generic;
+  gen.label = "Interface";
+  gen.device = "dev1";
+  gen.ins = {1, 2};
+  gen.inVolts = 20.0;
+  gen.inDc = true;
+  draft.studio.modules = {gen};
+  InputTrim wide;
+  wide.deviceUid = "CL-UID";
+  wide.inputPort = "generic.in1";
+  wide.input = 0;
+  wide.gain = 25.0;
+  got = recoveredInputTrims(current, {wide}, draft.studio);
+  back.inputTrims = got;
+  REQUIRE(findInputTrim(back, "CL-UID", "generic.in1") != nullptr);
+  CHECK(findInputTrim(back, "CL-UID", "generic.in1")->gain == doctest::Approx(25.0));
 }
 
 TEST_CASE("studio commands (T18-7, T18-8): an ES-8 moved onto its catalogue jacks keeps them; the clash is the check's") {

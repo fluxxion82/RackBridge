@@ -378,6 +378,17 @@ TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json 
   CHECK(t->referenceScale == doctest::Approx(1.006));
   CHECK(t->date == "2026-11-03");
   CHECK(findInputTrim(draft, "ES8-UID", "es8.in2") != nullptr);
+  // Review of the Gate F fixes #1: the backup's trims are merged by device UID and port, never checked against the
+  // refused studio (here a generic module named es8 whose inputs are 1 V at full scale: es8.in1's gain 10 would not fit).
+  StudioConfig odd = c;
+  odd.studio.modules[0].type = ModuleType::Generic;
+  odd.studio.modules[0].outs.clear();
+  odd.studio.modules[0].ins = {1, 2};
+  odd.studio.modules[0].inVolts = 1.0;
+  odd.inputTrims.clear();
+  draft = store.migratedDraft(odd);
+  REQUIRE(findInputTrim(draft, "FocusritePCIe-00001", "es8.in1") != nullptr);
+  CHECK(findInputTrim(draft, "FocusritePCIe-00001", "es8.in1")->gain == doctest::Approx(10.05));
   std::filesystem::remove_all(dir);
 }
 

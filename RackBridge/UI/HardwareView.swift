@@ -12,6 +12,7 @@ struct HardwareView: View {
     let s = state.snapshot ?? Snapshot()
     let page = state.hardware
     let detected = HardwarePage.detected(s)
+    ScrollViewReader { proxy in
     Form {
       if let refused = s.studio.refused { RefusedSection(refused: refused, readable: page.unreadable == nil) }
       if let raw = page.unreadable { UnreadableSection(raw: raw) }
@@ -31,23 +32,43 @@ struct HardwareView: View {
       AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
+    // Owner's review: a "custom" mark opened Advanced; once its rows exist, bring the field into view.
+    .onChange(of: state.hardware.scrollTarget) { _, target in
+      guard let target else { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        withAnimation { proxy.scrollTo(target, anchor: .top) }
+        state.setHardwareView { $0.scrollTarget = nil }
+      }
+    }
+    }
     // Hardware page 0.2.1: Advanced opens by itself once per appearance when a field is custom (`HardwarePage.appeared`).
     .onAppear { state.setHardwareView { $0.appeared(state.snapshot) } }
     .onDisappear { state.setHardwareView { $0.left() } }
   }
 }
 
-/// Hardware page 0.2.1: the small mark on a row with a field that is not its ordinary value (set in Advanced).
+/// Hardware page 0.2.1, owner's review: the mark on a row with fields that are not their ordinary values, naming them
+/// ("custom: timing trim, buffer"). A button (it takes the keyboard focus as any button does): it opens Advanced and
+/// brings those fields into view. On a line of its own under the row's name, wrapping, so it never widens the row.
 private struct CustomMark: View {
+  @EnvironmentObject var state: RackBridgeState
+  let fields: [String]
+  let target: String
+
   var body: some View {
-    Text("custom")
-      .font(.caption2)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 4)
-      .overlay(Capsule().stroke(Color.secondary.opacity(0.6), lineWidth: 0.5))
-      .fixedSize()
-      .help("Not the usual value: see Advanced")
-      .accessibilityLabel("custom: not the usual value, see Advanced")
+    Button { state.setHardwareView { $0.showInAdvanced(target) } } label: {
+      Text(HardwarePage.Custom.label(fields))
+        .font(.caption2)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .overlay(Capsule().stroke(Color.secondary.opacity(0.6), lineWidth: 0.5))
+    }
+    .buttonStyle(.borderless)
+    .foregroundStyle(.secondary)
+    .help(HardwarePage.Custom.accessibility(fields))
+    .accessibilityLabel(HardwarePage.Custom.accessibility(fields))
   }
 }
 
@@ -252,10 +273,9 @@ private struct DeviceRow: View {
     let page = state.hardware
     let status = HardwarePage.statusLine(device, snapshot)
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
-        Text(device.name).fitsWidth()
-        if page.custom(snapshot).device(device.id) { CustomMark() }
-      }
+      Text(device.name).fitsWidth()
+      let fields = page.custom(snapshot).deviceFields(device.id)
+      if !fields.isEmpty { CustomMark(fields: fields, target: HardwarePage.AdvancedTarget.device(device.id)) }
       Caption(status, color: status.hasPrefix("running") ? .secondary : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
       // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
@@ -308,9 +328,10 @@ private struct LiveDeviceSection: View {
           .fixedSize()
           .allowsHitTesting(!inert)
           .accessibilityLabel(HardwareTitle.livePlaysOn)
-        if state.hardware.custom(snapshot).liveChannel { CustomMark() }
         Spacer(minLength: 0)
       }
+      let fields = state.hardware.custom(snapshot).liveFields
+      if !fields.isEmpty { CustomMark(fields: fields, target: HardwarePage.AdvancedTarget.live) }
     } header: {
       InfoTitle(HardwareTitle.livePlaysOn, info: HardwareInfo.livePlaysOn)
     }
@@ -372,13 +393,14 @@ private struct ModuleRow: View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 8) {
         Text(module.label).fitsWidth(ideal: 120)   // beside two buttons: the row asks for no more than the page gives
-        if page.custom(snapshot).module(module.id) { CustomMark() }
         Button(editing ? "Done" : "Edit") { state.setHardwareView { $0.editing = editing ? nil : module.id } }
           .accessibilityLabel("\(editing ? "Done editing" : "Edit") \(module.label)")   // T18-8: one label per module
         Button("Remove") { state.setHardwareView { $0.removing = module.id } }
           .accessibilityLabel("Remove \(module.label)")
       }
       Caption(HardwareDraft.moduleLine(module, in: draft))
+      let fields = page.custom(snapshot).moduleFields(module.id)
+      if !fields.isEmpty { CustomMark(fields: fields, target: HardwarePage.AdvancedTarget.module(module.id)) }
       if !HardwareDraft.verifiedTypes.contains(module.type) {
         Text(HardwareDraft.unverifiedLine).font(.caption2).foregroundStyle(.secondary).fitsWidth()
       }
@@ -475,20 +497,19 @@ private struct AdvancedSection: View {
     let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
     Section {
       DisclosureGroup(isExpanded: Binding(get: { state.hardware.advancedOpen }, set: { v in state.setHardwareView { $0.advancedOpen = v } })) {
-        VStack(alignment: .leading, spacing: 10) {
-          ForEach(draft.devices, id: \.id) { d in
-            InterfaceAdvanced(snapshot: snapshot, device: d, named: draft.devices.count > 1)
-          }
-          LiveChannel()
-          if !channelled.isEmpty {
-            HStack(spacing: 4) {
-              Text("Module channels").font(.subheadline)
-              InfoButton("Channels", HardwareInfo.channels)
-            }
-            ForEach(channelled, id: \.id) { m in ModuleAdvanced(module: m) }
-          }
+        // Each block is a row of its own, with the id a "custom" mark scrolls to (`HardwarePage.AdvancedTarget`).
+        ForEach(draft.devices, id: \.id) { d in
+          InterfaceAdvanced(snapshot: snapshot, device: d, named: draft.devices.count > 1)
+            .id(HardwarePage.AdvancedTarget.device(d.id))
         }
-        .padding(.vertical, 4)
+        LiveChannel().id(HardwarePage.AdvancedTarget.live)
+        if !channelled.isEmpty {
+          HStack(spacing: 4) {
+            Text("Module channels").font(.subheadline)
+            InfoButton("Channels", HardwareInfo.channels)
+          }
+          ForEach(channelled, id: \.id) { m in ModuleAdvanced(module: m).id(HardwarePage.AdvancedTarget.module(m.id)) }
+        }
       } label: {
         Text("Timing trim, buffer, channels").fitsWidth()
       }

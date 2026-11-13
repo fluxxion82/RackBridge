@@ -325,13 +325,27 @@ func devicePages() -> [(String, Snapshot)] {
   custom.config.deviceTrimMs = [:]
   custom.config.deviceBufferFrames = [:]
   custom.devices = chain.devices
+  // Owner's review: every mark label at once (topology A's trim and buffer: "custom: timing trim, buffer"; the ES-3's
+  // channels; the ES-5's pair; Live's output channel), with 24-code-point labels, Advanced closed.
+  let customMarks: (RackBridgeState) -> Void = { st in
+    st.setHardwareView {
+      $0.edit { d in
+        d.setFirstChannel("es3", inputs: false, first: 17)
+        d.setPair("es5", 2)
+        d.liveDevice.channel = 3
+        d.setLabel("es3", "ES-3 Eurorack Case Row X")
+      }
+      $0.advancedOpen = false
+    }
+  }
   return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
           ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in }),
           ("hardware-unreadable", unreadable, { _ in }),
           ("hardware-full-chain", chain, editEsx), ("hardware-moved", a, moved), ("hardware-notice-replaced", notice, replaced),
           ("hardware-empty", empty, { _ in }), ("hardware-empty-generic", empty, emptyGeneric),
           ("hardware-two-interfaces", two, twoOpen), ("hardware-advanced-closed", a, advancedClosed),
-          ("hardware-advanced-same-interface", a, advancedSame), ("hardware-custom-channels", custom, { _ in })]
+          ("hardware-advanced-same-interface", a, advancedSame), ("hardware-custom-channels", custom, { _ in }),
+          ("hardware-custom-marks", a, customMarks)]
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
@@ -339,6 +353,7 @@ func devicePages() -> [(String, Snapshot)] {
 let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
   "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": true,
+  "hardware-custom-marks": false,
 ]
 
 MainActor.assumeIsolated {

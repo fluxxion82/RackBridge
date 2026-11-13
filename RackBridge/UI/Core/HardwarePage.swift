@@ -84,6 +84,22 @@ struct HardwarePage: Equatable {
     var baseline: Double
   }
   var trimEntry: TrimEntry? = nil
+  /// Owner's review: the Advanced row a "custom" mark asked to bring into view (`AdvancedTarget`); the view scrolls to it
+  /// once Advanced has opened, then clears it.
+  var scrollTarget: String? = nil
+
+  /// The ids of Advanced's rows a "custom" mark can take the user to.
+  enum AdvancedTarget {
+    static func device(_ id: String) -> String { "advanced.device.\(id)" }
+    static func module(_ id: String) -> String { "advanced.module.\(id)" }
+    static let live = "advanced.live"
+  }
+
+  /// A "custom" mark was pressed: Advanced opens (the user's choice) and that field is brought into view.
+  mutating func showInAdvanced(_ target: String) {
+    advancedOpen = true
+    scrollTarget = target
+  }
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
   private(set) var advancedSettled = false
   /// The page is on screen (`appeared` / `left`).
@@ -464,6 +480,18 @@ extension HardwarePage {
     var pairs: Set<String> = []
 
     var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// Owner's review: the custom fields by name, for the mark ("custom: timing trim, buffer").
+    func deviceFields(_ id: String) -> [String] {
+      (trims.contains(id) ? ["timing trim"] : []) + (buffers.contains(id) ? ["buffer"] : [])
+    }
+    func moduleFields(_ id: String) -> [String] {
+      (channels.contains(id) ? ["channels"] : []) + (pairs.contains(id) ? ["pair"] : [])
+    }
+    var liveFields: [String] { liveChannel ? ["Live's output channel"] : [] }
+    /// The mark's text: "custom: timing trim, buffer".
+    static func label(_ fields: [String]) -> String { "custom: " + fields.joined(separator: ", ") }
+    /// The mark's accessibility label (it is a button that opens Advanced at those fields).
+    static func accessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Advanced" }
     /// An interface record's row carries the mark.
     func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
     /// A module's row carries the mark.

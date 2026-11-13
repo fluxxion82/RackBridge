@@ -121,6 +121,9 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
         d.es5Enabled = old->es5Enabled;
         d.es8OutScale = old->es8OutScale;
         d.es8OutOffset = old->es8OutOffset;
+        // Gate F fixes (H6, Note 6): the backup's input trims as its migration keeps them (by input port, "es8.in<n>",
+        // and device UID), each over the refused config's trim of that identity; the refused config's others stay.
+        for (const InputTrim& t : old->inputTrims) putInputTrim(d, t);
       }
   } catch (...) {
   }

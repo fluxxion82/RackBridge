@@ -343,6 +343,44 @@ TEST_CASE("M7 config store review fixes: a v3 file that does not parse is refuse
   std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("M7 Gate F fixes (H6, Note 6): the recovery draft from config.v2.json carries that file's input trims as the migration keeps them") {
+  const auto dir = fresh("rackbridge-test-config-draft-input-trims");
+  ConfigStore store(dir);
+  StudioConfig c = explicitStudio();
+  c.studioRefused = "refused";
+  InputTrim own;   // the refused file's own trim: another device's input, kept
+  own.deviceUid = "ES8-UID";
+  own.inputPort = "es8.in2";
+  own.gain = 10.2;
+  own.reference = "es8.out1";
+  own.date = "2026-11-10";
+  REQUIRE(putInputTrim(c, own));
+  InputTrim stale = own;   // the refused file's trim of the backup's identity: the backup's replaces it
+  stale.deviceUid = "FocusritePCIe-00001";
+  stale.inputPort = "es8.in1";
+  stale.gain = 9.0;
+  REQUIRE(putInputTrim(c, stale));
+  StudioConfig draft = store.migratedDraft(c);   // no config.v2.json: nothing invented, the refused file's own trims
+  CHECK(draft.inputTrims.size() == 2);
+  spit(dir / "config.v2.json", R"({"version":2,"deviceName":"Clarett 8Pre","es5Enabled":true,"inputTrims":[{"input":1,)"
+                               R"("deviceUid":"FocusritePCIe-00001","gain":10.05,"offset":-0.002,"reference":"es8.out2",)"
+                               R"("referenceScale":1.006,"referenceOffset":0.001,"checkMv":[0.4,-0.3],"date":"2026-11-03"}]})");
+  const StudioConfig migrated = store.migratedDraft(StudioConfig{});
+  REQUIRE(migrated.inputTrims.size() == 1);   // what the migration of that file keeps, by port and device identity
+  draft = store.migratedDraft(c);
+  REQUIRE(draft.inputTrims.size() == 2);
+  const InputTrim* t = findInputTrim(draft, "FocusritePCIe-00001", "es8.in1");
+  REQUIRE(t != nullptr);
+  CHECK(t->input == 1);
+  CHECK(t->gain == doctest::Approx(10.05));
+  CHECK(t->offset == doctest::Approx(-0.002));
+  CHECK(t->reference == "es8.out2");
+  CHECK(t->referenceScale == doctest::Approx(1.006));
+  CHECK(t->date == "2026-11-03");
+  CHECK(findInputTrim(draft, "ES8-UID", "es8.in2") != nullptr);
+  std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("M7 config store review fixes: the recovery draft carries no per-device correction (Opus Phase A #7)") {
   const auto dir = fresh("rackbridge-test-config-draft-trims");
   ConfigStore store(dir);

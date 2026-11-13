@@ -54,7 +54,9 @@ public:
   // M7 (design §5.2): the refused studio's recovery draft, "start from a fresh migrated studio": c (its trims, inputs
   // switch) with the studio config.v2.json's v2 keys migrate to when that backup reads, else
   // the v2 defaults' (withMigratedStudio); no per-device correction (deviceTrimMs) carries over, its ids named the
-  // refused studio's devices. Nothing is saved: the user applies the draft.
+  // refused studio's devices. Gate F fixes (H6, Note 6): the backup's input trims (by input port and device UID, as its
+  // migration keeps them) over c's of the same identity; the defaults-only draft keeps c's alone. Nothing is saved: the
+  // user applies the draft.
   StudioConfig migratedDraft(const StudioConfig& c) const;
 private:
   bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename

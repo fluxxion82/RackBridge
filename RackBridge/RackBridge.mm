@@ -2536,9 +2536,15 @@ std::string RackBridge::HandleCommand(const std::string& text)
       if (const std::string loss = plugin::studio::lossText(next->studio, held); !loss.empty())
         return "setStudio: " + loss;
     }
+    // Gate F fixes (H6, Note 6): the Apply of the recovery draft (the page sends outputTrims only from it, Commands.swift)
+    // while the studio is refused carries the draft's input trims too: config.v2.json's, as the migration keeps them.
+    const bool recovery = a->outputTrims.has_value() && !b.config().studioRefused.empty();
+    StudioConfig applied = *next;
+    if (recovery)
+      applied.inputTrims = plugin::studio::recoveredInputTrims(b.config(), b.migratedDraft().inputTrims, applied.studio);
     // Saves, stops, remaps, restarts: the new generation makes OnIdle re-check the claims. Gate F #4: a save the file
     // system refuses changes nothing and refuses the command (the Hardware page keeps its draft for a retry).
-    if (const std::string e = b.setConfig(*next); !e.empty())
+    if (const std::string e = b.setConfig(applied, recovery); !e.empty())
       return "setStudio: " + e;
     mRecovery.reset();
     mStudioCheck.reset();

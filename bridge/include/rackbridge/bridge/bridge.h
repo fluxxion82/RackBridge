@@ -254,8 +254,10 @@ public:
   // removeInputTrim(), so a caller's older copy never wipes a newer trim. Nor is inputsAllowed (setInputsAllowed's).
   // M7 review fix: the refusal is recomputed (studioEditRefusal) and a studio that fails studioError() (or stays
   // refused) is applied for this session (the start then refuses it) but never saved. Gate F #4: a save the file system
-  // refuses changes nothing (no stop, no epoch) and returns kConfigSaveFailed; "" otherwise.
-  std::string setConfig(const StudioConfig& c);
+  // refuses changes nothing (no stop, no epoch) and returns kConfigSaveFailed; "" otherwise. Gate F fixes (H6, Note 6):
+  // withInputTrims true takes c's input trims after all, for the refused studio's recovery, whose Apply carries the
+  // backup's trims (studio_commands.h recoveredInputTrims merges them into the bridge's own).
+  std::string setConfig(const StudioConfig& c, bool withInputTrims = false);
   void restart();                           // stop; start on the configured device
   // Main thread, polled: the plug-in calls it from OnIdle, bridge_cli once per status period. When the io thread
   // requested a restart (status().restartRequested, after a sample-time rewind) it does what restart() does and

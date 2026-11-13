@@ -130,6 +130,55 @@ TEST_CASE("studio commands: the recovery draft's snapshot value, and the studio 
   CHECK(json::parse(shownStudioJson(c))["modules"].empty());
 }
 
+TEST_CASE("studio commands, Gate F fixes (H6, Note 6): the recovery's input trims on Apply, filtered to the applied studio's inputs") {
+  StudioConfig current;   // the refused file's own trims stay, whatever the applied studio holds
+  InputTrim own;
+  own.deviceUid = "ES9-UID";
+  own.inputPort = "es9.in11";
+  own.gain = 10.0;
+  REQUIRE(putInputTrim(current, own));
+  InputTrim old = own;   // the refused file's trim of the backup's identity: replaced by the backup's
+  old.deviceUid = "CL-UID";
+  old.inputPort = "es8.in1";
+  old.gain = 9.0;
+  REQUIRE(putInputTrim(current, old));
+  std::vector<InputTrim> recovered;
+  InputTrim in1 = old;
+  in1.gain = 10.05;
+  in1.reference = "es8.out2";
+  in1.date = "2026-11-03";
+  recovered.push_back(in1);
+  InputTrim in4 = in1;
+  in4.inputPort = "es8.in4";
+  in4.input = 4;
+  recovered.push_back(in4);
+  StudioConfig draft = withMigratedStudio(StudioConfig{});   // the ES-8 behind the Clarett, ins 13-16
+  std::vector<InputTrim> got = recoveredInputTrims(current, recovered, draft.studio);
+  REQUIRE(got.size() == 3);
+  StudioConfig back;
+  back.inputTrims = got;
+  REQUIRE(findInputTrim(back, "CL-UID", "es8.in1") != nullptr);
+  CHECK(findInputTrim(back, "CL-UID", "es8.in1")->gain == doctest::Approx(10.05));
+  CHECK(findInputTrim(back, "CL-UID", "es8.in1")->date == "2026-11-03");
+  CHECK(findInputTrim(back, "CL-UID", "es8.in4") != nullptr);
+  CHECK(findInputTrim(back, "ES9-UID", "es9.in11") != nullptr);
+  // T18-2's intent: a recovered trim whose port the edited draft no longer has (its ES-8 replaced by an ES-3) is not
+  // carried; the refused file's own stay as they are.
+  StudioModule es3;
+  es3.id = "es3";
+  es3.type = ModuleType::Es3;
+  es3.label = "ES-3";
+  es3.device = "dev1";
+  es3.outs = {11, 12, 13, 14, 15, 16, 17, 18};
+  draft.studio.modules = {es3};
+  got = recoveredInputTrims(current, recovered, draft.studio);
+  back.inputTrims = got;
+  CHECK(got.size() == 2);
+  REQUIRE(findInputTrim(back, "CL-UID", "es8.in1") != nullptr);
+  CHECK(findInputTrim(back, "CL-UID", "es8.in1")->gain == doctest::Approx(9.0));
+  CHECK(findInputTrim(back, "CL-UID", "es8.in4") == nullptr);
+}
+
 TEST_CASE("studio commands (T18-7, T18-8): an ES-8 moved onto its catalogue jacks keeps them; the clash is the check's") {
   // HardwareDraft.moveEs8 from topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) to ADAT behind the Clarett: the ES-8 on
   // the Clarett's ADAT outs 11-18, the ES-3 still on 9-16: the ES-3 cannot ride the ES-8's ADAT out then.

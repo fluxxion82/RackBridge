@@ -2842,6 +2842,44 @@ TEST_CASE("Task 18 (Codex item 87): the recovery draft carries the backup's trim
   b.setConfig(saved);
 }
 
+TEST_CASE("Gate F fixes (H6, Note 6): the recovery's Apply saves the backup's input trims; any other Apply keeps the bridge's") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  const std::filesystem::path dir = ConfigStore::defaultDir();
+  const std::filesystem::path backup = dir / "config.v2.json";
+  writeFile(backup, R"({"version":2,"deviceName":"Clarett 8Pre","es5Enabled":true,"es8OutScale":[1.006,1,1,1,1,1,1,1],)"
+                    R"("inputTrims":[{"input":1,"deviceUid":"FocusritePCIe-00001","gain":10.05,"offset":-0.002,)"
+                    R"("reference":"es8.out2","referenceScale":1.0,"referenceOffset":0.0,"checkMv":[0.4,-0.3],"date":"2026-11-03"}]})");
+  b.setConfig(refusedStudio(saved));
+  REQUIRE(b.config().studioRefused != "");
+  REQUIRE(b.config().inputTrims.empty());
+  const StudioConfig d = b.migratedDraft();
+  REQUIRE(d.inputTrims.size() == 1);
+  std::string err;
+  auto next = studioApplied(b.config(), studioJson(d.studio), std::nullopt, d.outputTrims, {}, err);
+  REQUIRE_MESSAGE(next.has_value(), err);
+  StudioConfig plain = *next;
+  plain.inputTrims = d.inputTrims;   // a stale copy handed to an ordinary Apply: the bridge's own trims win (batch B)
+  b.setConfig(plain);
+  CHECK(b.config().inputTrims.empty());
+  b.setConfig(refusedStudio(saved));
+  REQUIRE(b.config().studioRefused != "");
+  next->inputTrims = d.inputTrims;   // the recovery's Apply: its input trims are saved with the studio
+  b.setConfig(*next, true);
+  CHECK(b.config().studioRefused == "");
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK(back.studioRefused == "");
+  REQUIRE(back.inputTrims.size() == 1);
+  const InputTrim* t = findInputTrim(back, "FocusritePCIe-00001", "es8.in1");
+  REQUIRE(t != nullptr);
+  CHECK(t->gain == doctest::Approx(10.05));
+  CHECK(t->reference == "es8.out2");
+  CHECK(t->date == "2026-11-03");
+  CHECK(back.outputTrims.at("es8.out1").scale == doctest::Approx(1.006));
+  std::filesystem::remove(backup);
+  b.setConfig(saved, true);   // the test's own trims back
+}
+
 TEST_CASE("Task 18: an applied studio with deviceTrimMs {dev1: -0.3} moves a foreign engine's delta from 8.0 to 7.7 ms") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();

@@ -170,6 +170,21 @@ inline std::string recoveryJson(const StudioConfig& draft) {
   return o.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
+// Gate F fixes (H6, Note 6): the input trims the refused studio's recovery saves on Apply: the current config's own (the
+// refused file's, as setConfig keeps them) with the recovery draft's (`recovered`: ConfigStore::migratedDraft's, the
+// backup's trims as the migration keeps them, by input port and device UID) put over them, each only while `applied` has
+// its input port (T18-2's rule for the recovered output trims: nothing the edited draft cannot hold). The defaults-only
+// recovery has no file, so its draft adds nothing to the current trims.
+inline std::vector<InputTrim> recoveredInputTrims(const StudioConfig& current, const std::vector<InputTrim>& recovered,
+                                                  const Studio& applied) {
+  StudioConfig c;
+  c.inputTrims = current.inputTrims;
+  const StudioTable table(applied);
+  for (const InputTrim& t : recovered)
+    if (table.inputOrdinal(t.inputPort) >= 0) putInputTrim(c, t);   // replaces the entry of its (device UID, input port)
+  return c.inputTrims;
+}
+
 // The studio the snapshot shows as `studio.json` (Task 16: studioJson(config.studio)). Task 18: a studio the reader
 // refused for a reason other than studioError keeps its keys as written in studioAsRead (Codex A1): the page shows that,
 // as read (a text that is not a JSON object, a config.json that does not parse, shows an empty studio, never the

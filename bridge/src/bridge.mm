@@ -925,10 +925,11 @@ StudioConfig Bridge::migratedDraft() const {
   return store_.migratedDraft(config_);
 }
 
-std::string Bridge::setConfig(const StudioConfig& c) {
+std::string Bridge::setConfig(const StudioConfig& c, bool withInputTrims) {
   std::lock_guard<std::mutex> g(mutex_);
   StudioConfig next = c;
-  next.inputTrims = config_.inputTrims;   // the trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy)
+  // The trims are saveInputTrim's and removeInputTrim's (batch B: a stale copy); the recovery's Apply brings its own.
+  if (!withInputTrims) next.inputTrims = config_.inputTrims;
   next.inputsAllowed = config_.inputsAllowed;   // the switch is setInputsAllowed's (same reason)
   syncMigratedStudio(next);   // M7, phase B: the editor still edits the v2 fields; a migrated studio follows them
   // Review fix (Opus Tasks 7-9 #1): design §4.2, a refused studio is never applied. An explicit studio's refusal is

@@ -702,3 +702,63 @@ extension HardwareDraft {
     return out
   }
 }
+
+// MARK: - Hardware page 0.2.1: the Audio interface section
+
+extension HardwareDraft {
+  /// The empty state's line, above the connected interfaces.
+  static let emptyInterfaceLine = "Choose the interface RackBridge plays on"
+  /// Under the rows of a file with several interface records (the reader allows four; a later version plays them).
+  static let severalInterfacesLine = "This version plays on one interface at a time."
+
+  /// A connected interface offered in the empty state: Add, or the catalogue's suggestion ("add an ES-8 here", for an
+  /// NTX-8CV its own module), and "add an interface here" (the generic form) for one that is not an Expert Sleepers
+  /// USB interface.
+  struct AddRow: Equatable {
+    var device: DetectedDevice
+    var suggestion: (type: String, title: String)?
+    var generic: Bool
+    /// "ES-8 · 16 out / 12 in".
+    var title: String { "\(device.name) · \(device.outputs) out / \(device.inputs) in" }
+
+    static func == (a: AddRow, b: AddRow) -> Bool {
+      a.device == b.device && a.suggestion?.type == b.suggestion?.type && a.suggestion?.title == b.suggestion?.title && a.generic == b.generic
+    }
+  }
+
+  /// One interface's group in the Modules section: "Modules", or with several records "Modules · <its name>".
+  struct ModuleGroup: Equatable {
+    var device: String
+    var title: String
+  }
+
+  struct InterfaceSection: Equatable {
+    /// The interface records' ids, one row each.
+    var records: [String]
+    /// Only without a record: the connected interfaces to choose from.
+    var addRows: [AddRow]
+    /// Only with several records.
+    var severalLine: String?
+    var groups: [ModuleGroup]
+  }
+
+  /// What the Audio interface section shows and which module groups follow: one row per interface record (ordinarily
+  /// one); without a record, the connected interfaces as Add rows (only then: with a record they are in Change…'s menu);
+  /// with several, every record keeps its row and its group, headed by its name, and one line says this version plays
+  /// on one at a time (whether such a draft can be applied stays the plug-in's answer).
+  func interfaceSection(detected: [DetectedDevice]) -> InterfaceSection {
+    let several = devices.count > 1
+    let groups = devices.map { ModuleGroup(device: $0.id, title: several ? "\(HardwareTitle.modules) · \($0.name)" : HardwareTitle.modules) }
+    guard devices.isEmpty else {
+      return InterfaceSection(records: devices.map(\.id), addRows: [], severalLine: several ? HardwareDraft.severalInterfacesLine : nil,
+                              groups: groups)
+    }
+    let suggestions = HardwareSuggestions.suggestions(detected: detected, draft: self)
+    let rows = detected.map { d -> AddRow in
+      let sug = suggestions.first { $0.uid == d.uid }
+      return AddRow(device: d, suggestion: sug.map { ($0.type, $0.text.components(separatedBy: ": ").last ?? "Add") },
+                    generic: sug == nil && !HardwareDraft.isExpertSleepersUsb(d.name))
+    }
+    return InterfaceSection(records: [], addRows: rows, severalLine: nil, groups: [])
+  }
+}

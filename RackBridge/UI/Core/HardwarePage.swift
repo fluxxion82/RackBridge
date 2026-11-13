@@ -230,15 +230,19 @@ struct HardwarePage: Equatable {
     s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
   }
 
-  /// A device row's status: "running · 48 kHz · 128", "offline: not connected", the error, "stopped"; a device the
-  /// applied studio does not have yet, as the detected devices find it.
+  /// An interface row's status while it is not connected, with what to do (Hardware page 0.2.1; was "offline: not
+  /// connected").
+  static let notConnected = "not connected: plug it in, or choose another with \(HardwareTitle.change)"
+
+  /// A device row's status: "running · 48 kHz · 128", `notConnected`, the error, "stopped"; a device the applied studio
+  /// does not have yet, as the detected devices find it.
   static func statusLine(_ d: DraftDevice, _ s: Snapshot) -> String {
     guard let st = s.studio.devices.first(where: { $0.id == d.id && $0.uid == d.uid && $0.name == d.name }) else {
-      return HardwareDraft.resolve(d, in: detected(s)) == nil ? "offline: not connected" : "connected · not applied yet"
+      return HardwareDraft.resolve(d, in: detected(s)) == nil ? notConnected : "connected · not applied yet"
     }
     switch st.status {
     case "running": return "running · \(StatusText.sampleRate(s.bridge.sampleRate)) · \(s.bridge.bufferFrames)"
-    case "offline": return "offline: not connected"
+    case "offline": return notConnected
     case "error": return st.error.isEmpty ? "error" : st.error
     default: return st.status
     }
@@ -256,7 +260,7 @@ struct HardwarePage: Equatable {
 
   /// v9.12: the bridge's start error under an offline device ("'ES-8' is not connected", "device 'ES-8' not found").
   static func startError(_ d: DraftDevice, _ s: Snapshot) -> String? {
-    guard statusLine(d, s).hasPrefix("offline"), !s.bridge.error.isEmpty else { return nil }
+    guard statusLine(d, s) == notConnected, !s.bridge.error.isEmpty else { return nil }
     return s.bridge.error
   }
 

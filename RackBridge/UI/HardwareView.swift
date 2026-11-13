@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// M7 Task 18 (design §11.1): the Hardware page. The studio's devices (status, Replace, Remove, the per-device trim and
-/// buffer size), the detected devices and suggestions (adding a second device comes in a later build), Live's device, the
-/// modules per device as a tree (Add, Edit, Remove), the generic interface's form, and the draft's check and Apply. Every
-/// edit goes to the draft (`HardwarePage`); the plug-in checks it (`checkStudio`) and only a checked, valid draft can be
-/// applied (`setStudio`). A refused config.json is shown as read, with the one recovery offer.
+/// M7 Task 18 (design §11.1), simplified in 0.2.1: the Hardware page. Setup (the draft's check, Revert, Apply); the audio
+/// interface RackBridge plays on (status, Change…, its trim, buffer and removal; without one, the connected interfaces to
+/// choose from); the interface Live plays on; the modules per interface (Add, Edit, Remove), the generic interface's form.
+/// Every edit goes to the draft (`HardwarePage`); the plug-in checks it (`checkStudio`) and only a checked, valid draft
+/// can be applied (`setStudio`). A refused config.json is shown as read, with the one recovery offer.
 struct HardwareView: View {
   @EnvironmentObject var state: RackBridgeState
 
@@ -17,13 +17,15 @@ struct HardwareView: View {
       if let raw = page.unreadable { UnreadableSection(raw: raw) }
       ApplySection(snapshot: s)
       if let id = page.draft.usbChannelsRepair(detected: detected) { RepairSection(snapshot: s, module: id) }
-      DevicesSection(snapshot: s, detected: detected)
+      InterfaceSection(snapshot: s, detected: detected)
       if let form = page.genericForm, form.newDevice != nil { GenericFormSection(snapshot: s, form: form) }
       LiveDeviceSection(snapshot: s, detected: detected)
-      ForEach(page.draft.devices, id: \.id) { device in
-        ModulesSection(snapshot: s, device: device, detected: detected)
-        if let form = page.genericForm, form.newDevice == nil, form.device == device.id {
-          GenericFormSection(snapshot: s, form: form)
+      ForEach(page.draft.interfaceSection(detected: detected).groups, id: \.device) { group in
+        if let device = page.draft.devices.first(where: { $0.id == group.device }) {
+          ModulesSection(snapshot: s, device: device, title: group.title, detected: detected)
+          if let form = page.genericForm, form.newDevice == nil, form.device == device.id {
+            GenericFormSection(snapshot: s, form: form)
+          }
         }
       }
     }
@@ -171,45 +173,49 @@ private struct RepairSection: View {
   }
 }
 
-/// The studio's devices, then the detected ones and the suggestions.
-private struct DevicesSection: View {
+/// Hardware page 0.2.1: the Audio interface section. One row per interface record (ordinarily one); without one, the
+/// connected interfaces to choose from, with the catalogue's suggestions and the generic form's entry (only then: with an
+/// interface chosen, Change… lists the others); with several records, every row, and the line that this version plays
+/// on one at a time.
+private struct InterfaceSection: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
   let detected: [DetectedDevice]
 
   var body: some View {
     let draft = state.hardware.draft
-    // A device of the draft is found by UID, else by the name rule (a migrated record without a UID): not listed again.
-    let used = Set(draft.devices.compactMap { HardwareDraft.resolve($0, in: detected)?.uid })
-    let others = detected.filter { !used.contains($0.uid) }
-    let suggestions = HardwareSuggestions.suggestions(detected: detected, draft: draft)
-    let oneDevice = !draft.devices.isEmpty   // M7: one device per studio (phase E moved to M8)
+    let layout = draft.interfaceSection(detected: detected)
     Section {
-      ForEach(draft.devices, id: \.id) { d in DeviceRow(snapshot: snapshot, device: d, detected: detected) }
-      if draft.devices.isEmpty { Caption("No device. Add one of the devices below.") }
-      ForEach(others, id: \.uid) { d in
-        let suggestion = suggestions.first { $0.uid == d.uid }
+      ForEach(layout.records, id: \.self) { id in
+        if let d = draft.devices.first(where: { $0.id == id }) { DeviceRow(snapshot: snapshot, device: d, detected: detected) }
+      }
+      if let line = layout.severalLine { Caption(line, color: .orange) }
+      if layout.records.isEmpty {
+        Text(HardwareDraft.emptyInterfaceLine).fitsWidth()
+        if layout.addRows.isEmpty { Caption("No audio interface is connected.", color: .orange) }
+      }
+      ForEach(layout.addRows, id: \.device.uid) { row in
+        let d = row.device
         VStack(alignment: .leading, spacing: 4) {
-          Text("\(d.name) · \(d.outputs) out / \(d.inputs) in").fitsWidth()
+          Text(row.title).fitsWidth()
           HStack(spacing: 8) {
-            if let sug = suggestion {
-              WrappingButton(sug.text.components(separatedBy: ": ").last ?? "Add") {
+            if let sug = row.suggestion {
+              WrappingButton(sug.title) {
                 state.editHardware { if let id = $0.addDevice(uid: d.uid, name: d.name) { $0.addBase(sug.type, device: id) } }
               }
             } else {
               Button("Add") { state.editHardware { $0.addDevice(uid: d.uid, name: d.name) } }
-              if !HardwareDraft.isExpertSleepersUsb(d.name) {
-                WrappingButton("add an interface here") {
-                  let next = state.hardware.draft.freeDeviceId() ?? "dev?"
-                  state.setHardwareView { $0.openGeneric(device: next, newDevice: DraftDevice(id: next, uid: d.uid, name: d.name)) }
-                }
+                .accessibilityLabel("Add \(d.name)")
+            }
+            if row.generic {
+              WrappingButton("add an interface here") {
+                let next = state.hardware.draft.freeDeviceId() ?? "dev?"
+                state.setHardwareView { $0.openGeneric(device: next, newDevice: DraftDevice(id: next, uid: d.uid, name: d.name)) }
               }
             }
           }
-          .disabled(oneDevice)
         }
       }
-      if oneDevice && !others.isEmpty { Caption("Several devices come in a later build.") }
     } header: {
       InfoTitle(HardwareTitle.audioInterface, info: HardwareInfo.audioInterface)
     }
@@ -230,7 +236,7 @@ private struct DeviceRow: View {
     let removingKey = "device:\(device.id)"
     VStack(alignment: .leading, spacing: 4) {
       Text(device.name).fitsWidth()
-      Caption(status, color: status.hasPrefix("running") ? .secondary : status.hasPrefix("offline") ? .orange : status == "stopped" ? .secondary : .red)
+      Caption(status, color: status.hasPrefix("running") ? .secondary : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
       // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
       ForEach(HardwarePage.notices(device, snapshot), id: \.self) { Caption($0, color: .orange) }
@@ -338,6 +344,7 @@ private struct ModulesSection: View {
   @Environment(\.menusInert) private var inert
   let snapshot: Snapshot
   let device: DraftDevice
+  let title: String
   let detected: [DetectedDevice]
 
   var body: some View {
@@ -349,7 +356,6 @@ private struct ModulesSection: View {
         // Hardware page 0.2.1: no indentation; a hosted module follows its host and its line says where it sits.
         ModuleRow(snapshot: snapshot, module: row.module, detected: detected)
       }
-      if rows.isEmpty { Caption("No module on this device.") }
       Menu {
         ForEach(draft.baseChoices(device: device.id), id: \.self) { t in
           Button(HardwareDraft.displayNames[t] ?? t) { state.editHardware { $0.addBase(t, device: device.id) } }
@@ -365,10 +371,10 @@ private struct ModulesSection: View {
       } label: { Text("Add a module") }
         .fixedSize()
         .allowsHitTesting(!inert)
+      if rows.isEmpty { Caption("No module yet: add each module connected to this interface.") }
     } header: {
-      // Hardware page 0.2.1: the interface is named once, in its own section; a group per interface only with several.
-      InfoTitle(state.hardware.draft.devices.count > 1 ? "\(HardwareTitle.modules) · \(device.name)" : HardwareTitle.modules,
-                info: HardwareInfo.modules)
+      // Hardware page 0.2.1: the interface is named once, in its own section; its name heads a group only with several.
+      InfoTitle(title, info: HardwareInfo.modules)
     }
   }
 }

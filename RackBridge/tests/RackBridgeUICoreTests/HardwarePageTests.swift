@@ -191,7 +191,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(es8, s), "running · 44.1 kHz · 128")
     s.studio.devices[0].status = "offline"
     s.bridge.error = "'ES-8' is not connected"
-    XCTAssertEqual(HardwarePage.statusLine(es8, s), "offline: not connected")
+    XCTAssertEqual(HardwarePage.statusLine(es8, s), "not connected: plug it in, or choose another with Change…")
     XCTAssertEqual(HardwarePage.startError(es8, s), "'ES-8' is not connected")
     s.studio.devices[0].status = "error"
     s.studio.devices[0].error = "config: ES-3 needs 44.1 or 48 kHz"
@@ -200,7 +200,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(es8, s), "stopped")
     // A device of the draft the studio does not have yet: as the detected devices find it.
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "Clarett 8Pre"), s), "connected · not applied yet")
-    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "offline: not connected")
+    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "not connected: plug it in, or choose another with Change…")
   }
 
   /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state

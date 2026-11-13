@@ -88,6 +88,23 @@ final class RouteModelsTests: XCTestCase {
     var byName = a   // Live's record without a UID: resolved by name among the connected devices
     byName.liveDevice = LiveDeviceRef(uid: "", name: "Clarett", channel: 1)
     XCTAssertTrue(RouteText.inputsHint(byName)?.hasPrefix("These inputs are ES-8 channels 1-4") == true)
+    // Review #5: AC-coupled inputs (a generic interface's, inDc false) cannot be read for CV: RackBridge Input is named
+    // for the DC-coupled ones only.
+    var mixed = a
+    for n in 1...2 {
+      mixed.studio.ports.append(StudioPort(name: "generic.in\(n)", label: "MOTU in \(n)", kind: StudioPort.input, module: "generic",
+                                           device: a.instanceDevice, channel: 4 + n, voltsFs: 10, available: false,
+                                           reserved: PortTable.acCoupled))
+      mixed.inputs.ports.append(InputPortStatus(name: "generic.in\(n)", label: "MOTU in \(n)", channel: 4 + n))
+    }
+    XCTAssertEqual(RouteText.inputsHint(mixed),
+                   "These inputs are ES-8 channels 1-6, not on Live's device: a Live audio track cannot hear them. RackBridge Input "
+                   + "reads channels 1-4 directly (CV and gates; 0 V in a bounce); channels 5-6 are AC-coupled and cannot carry CV.")
+    var acOnly = mixed
+    acOnly.inputs.ports = acOnly.inputs.ports.filter { $0.name.hasPrefix("generic.") }
+    XCTAssertEqual(RouteText.inputsHint(acOnly),
+                   "These inputs are ES-8 channels 5-6, not on Live's device: a Live audio track cannot hear them, and being "
+                   + "AC-coupled they cannot carry CV (RackBridge Input does not read them).")
   }
 
   func testDestinationsPerRole() {

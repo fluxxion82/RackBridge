@@ -192,18 +192,31 @@ struct RouteDestination: Equatable, Hashable, Identifiable {
 enum RouteText {
   /// The hint under the Inputs section (design §8). Gate F fixes (M2, Note 3): the channels are the instance device's input
   /// ports' (`inputs.ports`, mapped ones, "13-16" when consecutive); on a device that is not Live's (`inputsOnLiveDevice`)
-  /// a Live track cannot hear them and RackBridge Input is what reads them (README, "RackBridge Input on another device").
-  /// Nil when no input is mapped.
+  /// a Live track cannot hear them and RackBridge Input is what reads the DC-coupled ones (README, "RackBridge Input on
+  /// another device"). Nil when no input is mapped.
   static func inputsHint(_ s: Snapshot) -> String? {
-    let channels = s.inputs.ports.map(\.channel).filter { $0 >= 1 }
-    guard let first = channels.first, let last = channels.last else { return nil }
-    let consecutive = channels.count > 1 && channels == Array(first...max(first, last))
-    let list = consecutive ? "\(first)-\(last)" : channels.map(String.init).joined(separator: ", ")
+    let mapped = s.inputs.ports.filter { $0.channel >= 1 }
+    guard !mapped.isEmpty else { return nil }
+    let all = channelList(mapped.map(\.channel))
     if inputsOnLiveDevice(s) == false {
-      return "These inputs are \(deviceName(s)) channels \(list), not on Live's device: a Live audio track cannot hear them. "
-        + "RackBridge Input reads them directly (CV and gates; 0 V in a bounce)."
+      // Review #5: RackBridge Input reads only DC-coupled inputs; an AC-coupled one (a generic interface's) cannot carry
+      // CV and is unavailable there (the studio's reservation, PortTable.acCoupled).
+      let isAc = { (p: InputPortStatus) in s.studio.ports.first { $0.name == p.name }?.reserved == PortTable.acCoupled }
+      let dc = mapped.filter { !isAc($0) }.map(\.channel), ac = mapped.filter(isAc).map(\.channel)
+      let head = "These inputs are \(deviceName(s)) channels \(all), not on Live's device: a Live audio track cannot hear them"
+      if dc.isEmpty { return head + ", and being AC-coupled they cannot carry CV (RackBridge Input does not read them)." }
+      if ac.isEmpty { return head + ". RackBridge Input reads them directly (CV and gates; 0 V in a bounce)." }
+      return head + ". RackBridge Input reads channels \(channelList(dc)) directly (CV and gates; 0 V in a bounce); channels "
+        + "\(channelList(ac)) are AC-coupled and cannot carry CV."
     }
-    return "To hear or map an input in Live: audio track, input \(list) (enable them as mono inputs in Live's Input Config)"
+    return "To hear or map an input in Live: audio track, input \(all) (enable them as mono inputs in Live's Input Config)"
+  }
+
+  /// "13-16" for consecutive ascending channels, else "13, 14, 9".
+  static func channelList(_ channels: [Int]) -> String {
+    guard let first = channels.first, let last = channels.last else { return "" }
+    let consecutive = channels.count > 1 && channels == Array(first...max(first, last))
+    return consecutive ? "\(first)-\(last)" : channels.map(String.init).joined(separator: ", ")
   }
 
   /// Whether the instance's device is Live's device as the studio records it (`liveDevice`; RackBridge Input's rule,

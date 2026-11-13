@@ -43,4 +43,20 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the Device page's Trim applies then).")
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
+
+  /// Step 2: the page's names, as the plan words them.
+  func testThePagesNames() {
+    XCTAssertEqual(HardwareTitle.setup, "Setup")
+    XCTAssertEqual(HardwareTitle.audioInterface, "Audio interface")
+    XCTAssertEqual(HardwareTitle.livePlaysOn, "Live plays on")
+    XCTAssertEqual(HardwareTitle.modules, "Modules")
+    XCTAssertEqual(HardwareTitle.change, "Change…")
+    XCTAssertEqual(HardwareTitle.sameInterface, "The same interface")
+    XCTAssertEqual(HardwareTitle.connectedBy, "Connected by")
+    for title in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced] {
+      XCTAssertNotNil(HardwareInfo.texts[title], "\(title): the info text is filed under the section's own title")
+    }
+    XCTAssertEqual(HardwareInfo.portsLine, "Shows which instance uses which jack. Change jacks on each instance's own page; "
+                   + "change the hardware on the Hardware page.")
+  }
 }

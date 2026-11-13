@@ -246,14 +246,14 @@ enum Notices {
       // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
-                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another device, set Live's device on the "
-                          + "Hardware page.",
+                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
+                          + "“Live plays on” on the Hardware page.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
                         text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                          + "audio, or, if Live plays on another device, set Live's device on the Hardware page.",
+                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” on the Hardware page.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {

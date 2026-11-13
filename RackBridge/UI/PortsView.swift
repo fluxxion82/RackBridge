@@ -11,6 +11,8 @@ struct PortsView: View {
     let pages = PortTable.pages(ports: s.studio.ports, devices: s.studio.devices, thisInstance: s.instanceId)
     Form {
       Section {
+        // Hardware page 0.2.1: the page is read-only; one line says where jacks and hardware are changed.
+        Text(HardwareInfo.portsLine).font(.caption).foregroundStyle(.secondary).fitsWidth()
         // No spacing between cells: each cell paints its part of the row's band, rounded at the row's ends.
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 2) {
           GridRow {

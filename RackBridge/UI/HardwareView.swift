@@ -146,10 +146,7 @@ private struct ApplySection: View {
           .keyboardShortcut(.defaultAction)
       }
     } header: {
-      Text("Studio")
-    } footer: {
-      Text("With Live on another device, the instances hold for about a second after Apply (waiting for Live's timeline).")
-        .sectionFooter()
+      Text(HardwareTitle.setup)
     }
   }
 }
@@ -214,7 +211,7 @@ private struct DevicesSection: View {
       }
       if oneDevice && !others.isEmpty { Caption("Several devices come in a later build.") }
     } header: {
-      InfoTitle("Devices", info: HardwareInfo.audioInterface)
+      InfoTitle(HardwareTitle.audioInterface, info: HardwareInfo.audioInterface)
     }
   }
 }
@@ -244,11 +241,11 @@ private struct DeviceRow: View {
           ForEach(detected.filter { $0.uid != device.uid }, id: \.uid) { d in
             Button(d.name) { state.editHardware { $0.replaceDevice(device.id, uid: d.uid, name: d.name) } }
           }
-        } label: { Text("Replace") }
+        } label: { Text(HardwareTitle.change) }
           .fixedSize()
           .allowsHitTesting(!inert)
-          .help("Another detected device takes this one's place; its modules stay on it. Live's device stays where it was.")
-          .accessibilityLabel("Replace \(device.name)")
+          .help("Another connected interface takes this one's place; its modules stay on it. Live plays on stays where it was.")
+          .accessibilityLabel("Change \(device.name)")
         Button("Remove") { state.setHardwareView { $0.removing = removingKey } }
           .accessibilityLabel("Remove \(device.name)")
       }
@@ -302,7 +299,8 @@ private struct LiveDeviceSection: View {
     let found = empty || HardwareDraft.resolve(DraftDevice(id: "", uid: live.uid, name: live.name), in: detected) != nil
     let current = empty ? draft.liveDefaultLabel : live.name + (found ? "" : " (not connected)")
     Section {
-      LabeledContent("Device") {
+      // Hardware page 0.2.1: always one line with the menu, never static text; its first entry "The same interface".
+      HStack(spacing: 8) {
         Menu {
           Button { state.editHardware { $0.liveDevice = DraftLiveDevice() } } label: {
             MenuChoiceLabel(title: draft.liveDefaultLabel, marked: empty)
@@ -315,6 +313,8 @@ private struct LiveDeviceSection: View {
         } label: { Text(current) }
           .fixedSize()
           .allowsHitTesting(!inert)
+          .accessibilityLabel(HardwareTitle.livePlaysOn)
+        Spacer(minLength: 0)
       }
       LabeledContent("Channel") {
         HStack(spacing: 6) {
@@ -327,9 +327,7 @@ private struct LiveDeviceSection: View {
         }
       }
     } header: {
-      InfoTitle("Live's device", info: HardwareInfo.livePlaysOn)
-    } footer: {
-      Text("Where Live plays; RackBridge aligns the other devices to it. The channel is Live's main output on it.").sectionFooter()
+      InfoTitle(HardwareTitle.livePlaysOn, info: HardwareInfo.livePlaysOn)
     }
   }
 }
@@ -367,7 +365,9 @@ private struct ModulesSection: View {
         .fixedSize()
         .allowsHitTesting(!inert)
     } header: {
-      InfoTitle("Modules on \(device.name)", info: HardwareInfo.modules)
+      // Hardware page 0.2.1: the interface is named once, in its own section; a group per interface only with several.
+      InfoTitle(state.hardware.draft.devices.count > 1 ? "\(HardwareTitle.modules) · \(device.name)" : HardwareTitle.modules,
+                info: HardwareInfo.modules)
     }
   }
 }
@@ -471,7 +471,7 @@ private struct ModuleEditor: View {
                    selected: module.range ?? "calibrated") { id in state.editHardware { $0.setRange(module.id, id) } }
       }
       if module.type == "es6" {
-        Toggle("An ES-7 adds inputs 7 and 8", isOn: Binding(get: { module.es7 == true }, set: { v in state.editHardware { $0.setEs7(module.id, v) } }))
+        Toggle("An ES-7 is fitted", isOn: Binding(get: { module.es7 == true }, set: { v in state.editHardware { $0.setEs7(module.id, v) } }))
       }
       if module.type == "generic", let device = module.device {
         WrappingButton("Edit the interface's jacks and volts…") { state.setHardwareView { $0.openGeneric(device: device, module: module.id) } }
@@ -485,7 +485,7 @@ private struct ModuleEditor: View {
   }
 }
 
-/// v9.12: the ES-8's Link, in one step (`moveEs8`): USB, or ADAT behind a detected device that is not an Expert Sleepers
+/// v9.12: the ES-8's link ("Connected by", Hardware page 0.2.1), in one step (`moveEs8`): USB, or ADAT behind a detected device that is not an Expert Sleepers
 /// USB interface; the studio's device, outputs and inputs change together.
 private struct LinkMenu: View {
   @EnvironmentObject var state: RackBridgeState
@@ -496,9 +496,9 @@ private struct LinkMenu: View {
   var body: some View {
     let choices = HardwareDraft.linkChoices(detected: detected)
     let device = state.hardware.draft.devices.first { $0.id == module.device }
-    let current = module.link == "adat" ? "ADAT behind \(device?.name ?? "?")" : "USB (its own device)"
+    let current = module.link == "adat" ? "ADAT behind \(device?.name ?? "?")" : "USB"
     HStack(spacing: 8) {
-      Text("Link").fixedSize()
+      Text(HardwareTitle.connectedBy).fixedSize()
       Menu {
         ForEach(Array(choices.enumerated()), id: \.offset) { _, c in
           Button {

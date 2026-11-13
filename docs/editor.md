@@ -39,7 +39,7 @@ All sixteen ports and which instance holds each one.
 
 ## Device
 
-- The audio device, the modules (the ES-5 among them) and Live's device are on the **Hardware** page since 0.2.0.
+- The audio interface, the modules (the ES-5 among them) and the interface Live plays on are on the **Hardware** page since 0.2.0. The Ports page itself is read-only, and its first line says so.
 - **Timing trim:** applied with **Apply**.
 - **Inputs:** the "ES-8 inputs" switch and, per input, a meter, volts, clip light, trim and who's reading it. Also the microphone-permission notice with **Retry**, and how to hear an input in Live.
 - **Restart audio**, the bridge's counters, and an info line with Live's block size, the device buffer, the last block's size and its offset in the IO cycle.
@@ -48,7 +48,7 @@ Applying the trim or a studio restarts audio. That takes about half a second, an
 
 ## Hardware
 
-New in 0.2.0: the studio (the device RackBridge plays on, its modules and their channels, Live's device) as a draft you edit and apply. See [studios.md](studios.md).
+New in 0.2.0: the setup (the audio interface RackBridge plays on, its modules and their channels, the interface Live plays on) as a draft you edit and apply. See [studios.md](studios.md).
 
 ## Calibrate
 

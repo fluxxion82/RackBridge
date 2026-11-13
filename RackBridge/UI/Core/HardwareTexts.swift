@@ -1,5 +1,17 @@
 import Foundation
 
+/// Hardware page 0.2.1: the page's names (its sections, its buttons, the Live picker's first entry).
+enum HardwareTitle {
+  static let setup = "Setup"
+  static let audioInterface = "Audio interface"
+  static let livePlaysOn = "Live plays on"
+  static let modules = "Modules"
+  static let advanced = "Advanced"
+  static let change = "Change…"
+  static let sameInterface = "The same interface"
+  static let connectedBy = "Connected by"
+}
+
 /// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,
 /// each at most three sentences. The popover holds the explanation; the page itself stays short.
 enum HardwareInfo {
@@ -33,9 +45,14 @@ enum HardwareInfo {
   static let channels = "Which of the interface's channels feeds each jack. The jacks themselves are fixed; this is for "
     + "interfaces that number their ADAT channels unusually."
 
+  /// The Ports page's line under its title (it is read-only and said so nowhere).
+  static let portsLine = "Shows which instance uses which jack. Change jacks on each instance's own page; change the hardware "
+    + "on the Hardware page."
+
   /// Every popover text by the title of the section or field it explains.
   static let texts: [String: String] = [
-    "Audio interface": audioInterface, "Live plays on": livePlaysOn, "Modules": modules, "Advanced": advanced,
+    HardwareTitle.audioInterface: audioInterface, HardwareTitle.livePlaysOn: livePlaysOn, HardwareTitle.modules: modules,
+    HardwareTitle.advanced: advanced,
     "Timing trim": timingTrim, "Buffer": buffer, "Channels": channels,
   ]
 }

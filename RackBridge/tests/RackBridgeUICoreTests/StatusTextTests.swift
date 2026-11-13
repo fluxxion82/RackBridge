@@ -315,7 +315,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.map(\.id), ["order"])
     XCTAssertEqual(n.first?.action, .restartAudio)
     XCTAssertEqual(n.first?.text, "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                   + "audio, or, if Live plays on another device, set Live's device on the Hardware page.")
+                   + "audio, or, if Live plays on another interface, choose it under “Live plays on” on the Hardware page.")
     // M2: Live on the Clarett at 64, the ES-8 at 512, both at 48 kHz: block sizes are no evidence.
     s.hostSampleRate = 48000
     s.bridge.sampleRate = 48000
@@ -336,8 +336,8 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.first?.level, .warning)
     XCTAssertNil(n.first?.action, "Restart audio cannot cure it")
     // Confirmation #2: what is known, not a verdict (an offline render or a rate change in progress gives it on one device).
-    XCTAssertEqual(n.first?.text, "Live runs at 44.1 kHz, ES-8 at 48 kHz. If Live plays on another device, set Live's device on "
-                   + "the Hardware page.")
+    XCTAssertEqual(n.first?.text, "Live runs at 44.1 kHz, ES-8 at 48 kHz. If Live plays on another interface, choose it under "
+                   + "“Live plays on” on the Hardware page.")
     s.bridge.renderOrder = BridgeStatus.beforeHost
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "in place of the order notice")
     s.bridge.foreign = true   // the studio has Live elsewhere: the foreign engine's own lines apply

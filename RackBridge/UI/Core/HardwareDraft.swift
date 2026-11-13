@@ -126,9 +126,9 @@ struct HardwareDraft: Equatable {
     return devices.first { $0.id == es8Device } ?? devices.first
   }
 
-  /// The Live-device picker's label for the empty record (F8): "Same as <the device it stands for>", so a studio
-  /// without an ES-8 never reads "Same as ES-8".
-  var liveDefaultLabel: String { "Same as \(impliedLiveDevice()?.name ?? "the first device")" }
+  /// The Live picker's label for the empty record (Hardware page 0.2.1: "The same interface", the interface RackBridge
+  /// plays on, in every studio).
+  var liveDefaultLabel: String { HardwareTitle.sameInterface }
 
   /// Replaces a device's record (connected or not) with another detected device; its modules stay on it. Live's device
   /// stays where it was: an empty record that stood for this device is written out first.
@@ -544,11 +544,11 @@ extension HardwareDraft {
     return ("", "ES-8")
   }
 
-  /// The ES-8's Link choices: "USB (its own device)", then "ADAT behind <device>" for each detected device that is not an
-  /// Expert Sleepers USB interface.
+  /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not an Expert
+  /// Sleepers USB interface.
   static func linkChoices(detected: [DetectedDevice]) -> [(link: String, uid: String, name: String, title: String)] {
     let usb = usbTarget(detected: detected)
-    var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB (its own device)")]
+    var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB")]
     for d in detected where !isExpertSleepersUsb(d.name) {
       out.append(("adat", d.uid, d.name, "ADAT behind \(d.name)"))
     }

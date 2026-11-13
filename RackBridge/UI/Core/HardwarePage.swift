@@ -112,7 +112,7 @@ struct HardwarePage: Equatable {
       started = true
       return true
     }
-    if !started && s.studio.json != base { reset(s) }
+    if !holdsEdit(s) && s.studio.json != base { reset(s) }
     if visible && !advancedSettled { decideAdvanced(s) }   // the page appeared before any snapshot: the first decides
     return false
   }
@@ -136,7 +136,18 @@ struct HardwarePage: Equatable {
   }
 
   /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
-  func moved(_ s: Snapshot) -> Bool { started && !applyPending && !awaitingRecovery && s.studio.json != base }
+  func moved(_ s: Snapshot) -> Bool { holdsEdit(s) && !applyPending && !awaitingRecovery && s.studio.json != base }
+
+  /// Confirmation round 3: the page holds an edit: the draft, a trim or a buffer edited (or a recovery opened), or a
+  /// valid typed trim that differs from the committed one. One predicate for `follow` (no snapshot replaces it), `moved`
+  /// (Keep my edits), `changed` and so the Apply gate.
+  func holdsEdit(_ s: Snapshot) -> Bool { started || pendingChanges(s) }
+
+  /// A valid typed trim for its interface that differs from the committed one (a missing entry is 0).
+  private func pendingChanges(_ s: Snapshot) -> Bool {
+    guard let p = pendingTrim() else { return false }
+    return p.ms != (committedTrims(s)[p.device] ?? 0)
+  }
 
   /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
   mutating func rebase(_ s: Snapshot) -> EditorCommand {
@@ -226,10 +237,12 @@ struct HardwarePage: Equatable {
   /// Return, or the field losing the keyboard: the typed text becomes the trim when it is a number and the interface is
   /// still the one it was typed for; it is dropped either way. True when a trim was set.
   @discardableResult
-  mutating func commitTrim() -> Bool {
+  mutating func commitTrim(_ s: Snapshot) -> Bool {
     guard let e = trimEntry else { return false }
     trimEntry = nil
     guard matches(e), let v = NumericFormat.deviceTrim.parse(e.text) else { return false }
+    // Confirmation round 3: an unchanged value (a missing entry is 0) sets nothing and leaves no entry behind.
+    guard TrimMs.deviceClamped(v) != (committedTrims(s)[e.device] ?? 0) else { return false }
     edit(trim: e.device, ms: v)
     return true
   }
@@ -238,7 +251,7 @@ struct HardwarePage: Equatable {
   mutating func cancelTrim() { trimEntry = nil }
 
   /// Apply commits a pending timing trim text first (an invalid one is dropped, as Return drops it).
-  mutating func commitBeforeApply() { commitTrim() }
+  mutating func commitBeforeApply(_ s: Snapshot) { commitTrim(s) }
 
   mutating func edit(buffer device: String, frames: Int?) {
     var b = buffers ?? [:]
@@ -277,8 +290,9 @@ struct HardwarePage: Equatable {
 
   /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
   private func trimsMoved(_ s: Snapshot) -> Bool {
-    let ids = Set(draft.devices.map(\.id))
-    return effectiveTrims(s) != s.config.deviceTrimMs.filter { ids.contains($0.key) }
+    // Confirmation round 3: numerically, a missing entry as 0 (a typed or stepped 0 where none is set is no change).
+    let eff = effectiveTrims(s), cfg = s.config.deviceTrimMs
+    return draft.devices.contains { (eff[$0.id] ?? 0) != (cfg[$0.id] ?? 0) }
   }
   private func buffersMoved(_ s: Snapshot) -> Bool {
     let ids = Set(draft.devices.map(\.id))
@@ -302,7 +316,7 @@ struct HardwarePage: Equatable {
   /// The draft differs from the studio it started from (its devices, modules, Live's device), or carries edited trims,
   /// buffer sizes or recovered output trims.
   func changed(_ s: Snapshot) -> Bool {
-    guard started || trimsMoved(s) else { return false }   // a typed trim counts before it is committed
+    guard holdsEdit(s) else { return false }   // a typed trim counts before it is committed
     return draft.json() != HardwareDraft.decode(base).json() || trimsMoved(s) || buffersMoved(s) || recoveredTrims != nil ||
       s.studio.refused != nil
   }

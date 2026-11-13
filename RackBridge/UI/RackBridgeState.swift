@@ -321,7 +321,8 @@ final class RackBridgeState: ObservableObject {
   }
   /// The timing trim field's text: committed (Return, focus lost) for the interface it was typed for.
   func commitDeviceTrimText() {
-    if hardware.commitTrim() { scheduleHardwareCheck() }
+    guard let s = snapshot else { return }
+    if hardware.commitTrim(s) { scheduleHardwareCheck() }
   }
   /// Text typed into the timing trim field: a valid value counts as a change at once, so its check is due.
   func typeDeviceTrim(_ device: String, _ text: String) {
@@ -355,7 +356,7 @@ final class RackBridgeState: ObservableObject {
   /// Apply: only a changed draft the plug-in's latest check accepted (the button is disabled otherwise).
   func applyHardware() {
     guard let s = snapshot, editable else { return }
-    hardware.commitBeforeApply()   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
+    hardware.commitBeforeApply(s)   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
     guard hardware.canApply(s) else { return }
     let command = hardware.applyCommand(s)
     hardware.applied()

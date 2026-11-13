@@ -28,7 +28,7 @@ final class TrimEntryTests: XCTestCase {
     XCTAssertEqual(p.trimText("dev2", s), "0.00 ms", "another interface's field shows its own value")
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "the prospective trim (confirmation review b), still typed text")
     XCTAssertNotNil(p.trimEntry)
-    XCTAssertTrue(p.commitTrim())
+    XCTAssertTrue(p.commitTrim(s))
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
     XCTAssertNil(p.trimEntry)
   }
@@ -37,7 +37,7 @@ final class TrimEntryTests: XCTestCase {
     let s = try snapshot()
     var p = page(s)
     p.typeTrim("dev1", "abc")
-    XCTAssertFalse(p.commitTrim(), "not a number: nothing set")
+    XCTAssertFalse(p.commitTrim(s), "not a number: nothing set")
     XCTAssertNil(p.trimEntry, "the text is dropped, as Return drops it")
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.1)
     p.typeTrim("dev1", "-0.45")
@@ -54,10 +54,11 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "-0.45")
     p.revert(s)
     XCTAssertNil(p.trimEntry, "Revert")
-    XCTAssertFalse(p.commitTrim(), "a later flush finds nothing")
+    XCTAssertFalse(p.commitTrim(s), "a later flush finds nothing")
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.1)
-    // Another editor's studio taken by an untouched page.
-    p.typeTrim("dev1", "-0.45")
+    // Another editor's studio taken by a page without an edit (an unchanged typed value is none; a changed one is kept,
+    // testATypedTrimAloneIsKeptAcrossAnotherEditorsApply).
+    p.typeTrim("dev1", "-0.10")
     var other = HardwareDraft.decode(s.studio.json)
     other.remove("es3")
     s.studio.json = other.json()
@@ -87,12 +88,12 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "-0.45")
     p.edit { $0.replaceDevice("dev1", uid: "CL-UID", name: "Clarett 8Pre") }
     XCTAssertNil(p.trimEntry)
-    XCTAssertFalse(p.commitTrim())
+    XCTAssertFalse(p.commitTrim(s))
     XCTAssertEqual(p.deviceTrim("dev1", s), 0, "the replaced record starts afresh")
     // An entry whose identity no longer matches is refused even if it survived.
     var q = page(s)
     q.trimEntry = HardwarePage.TrimEntry(device: "dev1", uid: "OLD-UID", name: "ES-8", text: "-0.45")
-    XCTAssertFalse(q.commitTrim())
+    XCTAssertFalse(q.commitTrim(s))
     XCTAssertEqual(q.deviceTrim("dev1", s), -0.1)
     // A stepper step on that interface supersedes its text.
     q.typeTrim("dev1", "-0.45")
@@ -108,12 +109,12 @@ final class TrimEntryTests: XCTestCase {
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: p.serial, error: "")
     p.typeTrim("dev1", "-0.45")
-    p.commitBeforeApply()
+    p.commitBeforeApply(s)
     XCTAssertTrue(p.canApply(s), "a trim does not change the checked studio")
     guard case .setStudio(_, let trims, _, _, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
     XCTAssertEqual(trims, ["dev1": -0.45])
     p.typeTrim("dev1", "x")
-    p.commitBeforeApply()
+    p.commitBeforeApply(s)
     XCTAssertNil(p.trimEntry)
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45)
   }
@@ -133,7 +134,7 @@ final class TrimEntryTests: XCTestCase {
     p.edit { $0.moveEs8(link: "usb", uid: "", name: "ES-8") }
     XCTAssertEqual(p.draft.devices[0].uid, "")
     XCTAssertNil(p.trimEntry)
-    p.commitBeforeApply()
+    p.commitBeforeApply(s)
     XCTAssertEqual(p.deviceTrim("dev1", s), 0, "the replacement inherits no pending trim")
   }
 
@@ -153,7 +154,7 @@ final class TrimEntryTests: XCTestCase {
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: p.serial, error: "")
     XCTAssertTrue(p.canApply(s), "Apply enabled without Return")
-    p.commitBeforeApply()
+    p.commitBeforeApply(s)
     guard case .setStudio(_, let trims, _, _, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
     XCTAssertEqual(trims, ["dev1": -0.45])
     p.typeTrim("dev1", "80")
@@ -171,5 +172,57 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "x")
     p.stepTrim("dev1", by: -1, s)
     XCTAssertEqual(p.deviceTrim("dev1", s), -0.45, "an invalid text: from the committed -0.44")
+  }
+
+  /// Confirmation round 3 (1): a typed trim alone is an edit: another editor's Apply does not discard it but offers
+  /// "Keep my edits", which keeps it; Revert drops it.
+  func testATypedTrimAloneIsKeptAcrossAnotherEditorsApply() throws {
+    var s = try snapshot()
+    var p = page(s)
+    p.typeTrim("dev1", "-0.45")
+    var other = HardwareDraft.decode(s.studio.json)
+    other.remove("es3")
+    s.studio.json = other.json()
+    _ = p.follow(s, busy: false)
+    XCTAssertNotNil(p.trimEntry, "not discarded")
+    XCTAssertEqual(p.state(s), .moved, "Keep my edits is offered")
+    XCTAssertFalse(p.canApply(s))
+    _ = p.rebase(s)
+    XCTAssertNotNil(p.trimEntry, "kept by Keep my edits")
+    s.studio.check = StudioCheck(serial: p.serial, error: "")
+    XCTAssertTrue(p.canApply(s))
+    p.commitBeforeApply(s)
+    guard case .setStudio(_, let trims, _, _, _) = p.applyCommand(s) else { return XCTFail("not setStudio") }
+    XCTAssertEqual(trims?["dev1"], -0.45)
+    p.typeTrim("dev1", "-0.3")
+    p.revert(s)
+    XCTAssertNil(p.trimEntry, "Revert drops it")
+  }
+
+  /// Confirmation round 3 (2): a zero typed where no trim is set is no change (a missing entry is 0), and committing an
+  /// unchanged value leaves nothing behind.
+  func testAnUnchangedValueIsNoChange() throws {
+    var s = try snapshot()
+    s.config.deviceTrimMs = [:]
+    var p = page(s)
+    p.typeTrim("dev1", "0")
+    XCTAssertFalse(p.changed(s))
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: p.serial, error: "")
+    XCTAssertFalse(p.canApply(s), "no needless Apply and restart")
+    XCTAssertFalse(p.commitTrim(s), "an unchanged value: nothing set")
+    XCTAssertNil(p.trimEntry)
+    XCTAssertFalse(p.changed(s))
+    p.edit(trim: "dev1", ms: 0)   // a stepper back to zero
+    XCTAssertFalse(p.changed(s), "0 against no entry: unchanged")
+    // Another editor's studio still replaces a page that holds no edit.
+    var q = page(s)
+    q.typeTrim("dev1", "0.00")
+    var other = HardwareDraft.decode(s.studio.json)
+    other.remove("es3")
+    s.studio.json = other.json()
+    _ = q.follow(s, busy: false)
+    XCTAssertEqual(q.draft, other)
+    XCTAssertNil(q.trimEntry)
   }
 }

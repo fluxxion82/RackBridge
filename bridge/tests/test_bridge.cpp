@@ -3231,6 +3231,47 @@ TEST_CASE("Gate F fixes (review #3): the refusal's watch follows Live's device o
   b.setConfig(saved);
 }
 
+TEST_CASE("Gate F fixes (confirmation #1): a notification queued before the watch retired retries nothing; the replug still does") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
+  clarett.id = 41;
+  const DeviceInfo es8 = fakeDevice("es8-uid", "ES-8", 48000.0);
+  b.fakeDevices({es8, clarett});
+  DeviceLatency live;
+  live.rate = 48000.0;
+  live.bufferFrames = 64;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.setConfig(bufferStudio(saved, false));
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() == 0);
+  CHECK(b.fakeDeliverLiveRetryPosts() == 0);
+  b.fakeLiveListenerFires();   // the property callback posts its event to main ...
+  b.fakeDevices({es8});        // ... and Live's device goes before main runs it
+  live.bufferFrames = 256;     // the retired object still reads (a change it reports)
+  b.fakeLatency("clarett-uid", live);
+  BridgeStatus before = b.status();
+  CHECK(b.fakeDeliverLiveRetryPosts() == 1);
+  CHECK(attemptsSince(before, b.status()).empty());   // no retry while Live's device is absent
+  clarett.id = 57;   // the replug: watched again, its read finds the change and queues one retry
+  b.fakeDevices({es8, clarett});
+  CHECK(b.fakeLiveWatch() == std::optional<AudioObjectID>(57));
+  CHECK(b.fakeDeliverLiveRetryPosts() == 1);
+  const std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].detail == "buffer 64 -> 256 (refused start retried)");
+  CHECK(got[0].result == "started");
+  CHECK(b.generation() != 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
 TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();

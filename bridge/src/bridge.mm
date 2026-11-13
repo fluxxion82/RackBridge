@@ -1693,6 +1693,9 @@ void Bridge::watchLiveRetryLocked() {
 }
 
 void Bridge::unwatchLiveRetryLocked() {
+  // Confirmation #1: every retirement of a registration makes its queued work stale (an event its callback posted while
+  // the queue drained below, a retry its read queued); the next registration takes the new token.
+  liveRetryToken_.fetch_add(1, std::memory_order_acq_rel);
   liveRetryWatching_ = false;
   auto* l = static_cast<LiveRetryListener*>(liveRetryListener_);
   if (!l) return;
@@ -1753,14 +1756,31 @@ void Bridge::handleLiveRetryEvent(void* ctx) {   // main thread
 
 void Bridge::onLiveRetryEvent(uint32_t token) {
   std::lock_guard<std::mutex> g(mutex_);
-  if (token != liveRetryToken_.load(std::memory_order_acquire) || !liveRetry_ || runningLocked() || wantHardware_ == 0) return;
+  if (token != liveRetryToken_.load(std::memory_order_acquire) || !liveRetry_ || !liveRetryWatching_ || runningLocked() ||
+      wantHardware_ == 0)
+    return;
+  // Confirmation #1: only while the watched object is still Live's device in the current list (never while it is absent:
+  // a retry then could only fail and end the watch the replug needs).
+  bool present = false;
+  for (const DeviceInfo& d : devices_)
+    if (d.uid == liveRetry_->live.uid && d.id == liveRetry_->live.id) present = true;
+  if (!present) return;
   DeviceLatency now;
   if (!readLiveLatencyLocked(liveRetry_->live, now)) return;   // unreadable: the next notification reads again
   const FactChange c = liveRetryChange(liveRetry_->refusedAt, now);
   if (!c.changed()) return;   // nothing the budget reads changed (re-announced, a latency alone): no attempt
   const std::string device = liveRetry_->live.name;
+  const LiveRetry was = *liveRetry_;
   // Once per change: the retry's own start disarms this listener and, refused again, arms one at the new facts.
   restartEngineLocked(c.cause, device, c.detail + " (refused start retried)");
+  // Confirmation #1: a retry that found Live's device gone after all (the list moved during its start) keeps the refusal
+  // armed, unwatched, so the replug's reconciliation registers on the device again.
+  if (!runningLocked() && !liveRetry_ && wantHardware_ > 0) {
+    bool back = false;
+    for (const DeviceInfo& d : devices_)
+      if (d.uid == was.live.uid) back = true;
+    if (!back) liveRetry_ = was;
+  }
 }
 
 bool Bridge::readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out) {
@@ -1785,6 +1805,11 @@ void Bridge::fakeLiveDeviceChanged() {
     token = liveRetryToken_.load(std::memory_order_acquire);   // the registered listener's, as its event carries
   }
   onLiveRetryEvent(token);
+}
+
+void Bridge::fakeLiveListenerFires() {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (liveRetryWatching_) fakeLiveRetryPosts_.push_back(liveRetryToken_.load(std::memory_order_acquire));
 }
 
 void Bridge::fakeLiveChangeBeforeWatch(const DeviceLatency& d) {

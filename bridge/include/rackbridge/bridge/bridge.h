@@ -500,6 +500,9 @@ public:
   // Review #2, tests only: the retries the registration's read queued for main (a real one posts them to the main queue),
   // delivered now through the handler; how many there were.
   size_t fakeDeliverLiveRetryPosts();
+  // Confirmation #1, tests only: the registered listener's callback fires and posts its event to main (queued with the
+  // posts above, delivered by fakeDeliverLiveRetryPosts); nothing while no listener is registered.
+  void fakeLiveListenerFires();
   // Review #3, tests only: the device object the refusal's listener is registered on; nullopt while none is.
   std::optional<AudioObjectID> fakeLiveWatch() const;
   void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)

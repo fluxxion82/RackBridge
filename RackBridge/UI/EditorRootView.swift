@@ -233,6 +233,12 @@ final class EditorRootView: NSView {
       let where_ = focus()
       if case .foreignText = where_ { return false }
       if case .otherEditor = where_ { return false }
+      // Hardware page 0.2.1: an info popover of ours is open while this window keeps the keyboard (a popover with only
+      // text never takes it): Escape closes the popover, both phases consumed, so Live does not close the plug-in window.
+      if InfoPopovers.closeAll() {
+        escapeTaken = true
+        return true
+      }
       let open = EditorRootView.subviewsDeep(self).compactMap { $0 as? KnobTypeInNSTextField }.filter(\.isOpen)
       if !open.isEmpty {
         open.forEach { $0.cancelOpen() }

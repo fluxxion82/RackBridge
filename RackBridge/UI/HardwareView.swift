@@ -46,6 +46,24 @@ private struct Caption: View {
   }
 }
 
+/// A section's title with its info button (Hardware page 0.2.1).
+private struct InfoTitle: View {
+  let title: String
+  let info: String
+
+  init(_ title: String, info: String) {
+    self.title = title
+    self.info = info
+  }
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Text(title)
+      InfoButton(title, info)
+    }
+  }
+}
+
 /// A button whose title wraps (a long label never widens the page).
 private struct WrappingButton: View {
   let title: String
@@ -196,7 +214,7 @@ private struct DevicesSection: View {
       }
       if oneDevice && !others.isEmpty { Caption("Several devices come in a later build.") }
     } header: {
-      Text("Devices")
+      InfoTitle("Devices", info: HardwareInfo.audioInterface)
     }
   }
 }
@@ -309,7 +327,7 @@ private struct LiveDeviceSection: View {
         }
       }
     } header: {
-      Text("Live's device")
+      InfoTitle("Live's device", info: HardwareInfo.livePlaysOn)
     } footer: {
       Text("Where Live plays; RackBridge aligns the other devices to it. The channel is Live's main output on it.").sectionFooter()
     }
@@ -349,7 +367,7 @@ private struct ModulesSection: View {
         .fixedSize()
         .allowsHitTesting(!inert)
     } header: {
-      Text("Modules on \(device.name)")
+      InfoTitle("Modules on \(device.name)", info: HardwareInfo.modules)
     }
   }
 }

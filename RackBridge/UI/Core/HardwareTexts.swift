@@ -1,0 +1,41 @@
+import Foundation
+
+/// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,
+/// each at most three sentences. The popover holds the explanation; the page itself stays short.
+enum HardwareInfo {
+  /// A popover text's longest length in characters (three sentences of a 280 pt wide popover).
+  static let maxLength = 400
+
+  static let audioInterface = "The audio interface RackBridge sends CV through. RackBridge opens it itself, so nothing has to be "
+    + "routed in Live. It can be a module with its own USB connection (an ES-8, ES-9 or NTX-8CV), an audio interface with a "
+    + "module on its ADAT ports, a DC-coupled interface of your own, or an aggregate device."
+
+  static let livePlaysOn = "The interface chosen in Live's Settings › Audio. A plug-in is not told which one that is, so it is "
+    + "set here. When it is not the interface above, RackBridge reads its clock to keep the CV in time with Live's audio, and "
+    + "the instances pause for about a second after Apply."
+
+  static let modules = "The modules connected to this interface, and the interface's channels each one uses. Add what you "
+    + "have; remove what you do not."
+
+  static let advanced = "Only needed when something is unusual: an interface that numbers its ADAT channels differently, a "
+    + "timing measurement, an ES-5 on another pair."
+
+  /// The timing trim's last sentence, also shown beside the field while it has no effect.
+  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Device page's Trim applies then)."
+
+  static let timingTrim = "When Live plays on another interface: shifts everything RackBridge plays on this one earlier or "
+    + "later against Live's audio, to correct delays the interface does not report. Measured once with a scope; leave at 0 "
+    + "otherwise. " + timingTrimNoEffect
+
+  static let buffer = "The IO buffer size RackBridge sets on this interface inside Live, in frames; Own leaves the "
+    + "interface's own. It is ignored while Live plays on this interface."
+
+  static let channels = "Which of the interface's channels feeds each jack. The jacks themselves are fixed; this is for "
+    + "interfaces that number their ADAT channels unusually."
+
+  /// Every popover text by the title of the section or field it explains.
+  static let texts: [String: String] = [
+    "Audio interface": audioInterface, "Live plays on": livePlaysOn, "Modules": modules, "Advanced": advanced,
+    "Timing trim": timingTrim, "Buffer": buffer, "Channels": channels,
+  ]
+}

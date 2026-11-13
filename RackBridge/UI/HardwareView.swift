@@ -103,18 +103,17 @@ private struct WrappingButton: View {
 private struct RefusedSection: View {
   @EnvironmentObject var state: RackBridgeState
   let refused: String
-  /// Gate F #7: the typed draft could take the file's studio (else "Studio as written" shows it).
+  /// Gate F #7: the typed draft could take the file's studio (else "Setup as written" shows it).
   var readable = true
 
   var body: some View {
     Section {
-      Caption("config.json: studio refused: \(refused)", color: .red)
-      Caption(readable ? "The file is left as it is, and the draft below shows its studio as read. Nothing is saved until a valid Apply."
-                       : "The file is left as it is (shown as written below). Nothing is saved until a valid Apply.")
-      WrappingButton("Start from a fresh migrated studio") { state.recoverStudio() }
-        .help("A draft of the studio your settings from before M7 describe (config.v2.json, else the defaults), with their output trims. Edit it, then Apply.")
+      Caption(HardwareText.refused(refused), color: .red)
+      Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
+      WrappingButton(HardwareText.recover) { state.recoverStudio() }
+        .help(HardwareText.recoverHelp)
     } header: {
-      Text("Studio refused")
+      Text(HardwareText.refusedTitle)
     }
   }
 }
@@ -126,11 +125,11 @@ private struct UnreadableSection: View {
 
   var body: some View {
     Section {
-      Caption("The draft cannot show this studio (\(raw.why)). As written in config.json:", color: .orange)
+      Caption(HardwareText.unreadable(raw.why), color: .orange)
       Text(raw.text).font(.caption.monospaced()).textSelection(.enabled).fitsWidth()
-      Caption("Edit config.json, or start from a fresh migrated studio; the draft below starts empty.")
+      Caption(HardwareText.unreadableHint)
     } header: {
-      Text("Studio as written")
+      Text(HardwareText.unreadableTitle)
     }
   }
 }
@@ -146,12 +145,12 @@ private struct ApplySection: View {
     let losses = check == .unchanged || check == .moved ? [] : page.draft.losses(ports: snapshot.studio.ports)
     Section {
       switch check {
-      case .unchanged: Caption("The studio as it is applied. Edit it below; Apply restarts audio.")
+      case .unchanged: Caption(HardwareText.inUse)
       case .pending: Caption("Checking the draft…")
       case .valid: Caption("The draft is valid.", color: .green)
       case .error(let e): Caption(e, color: .red)
       case .moved:   // T18-1: never applied over another instance's studio unasked
-        Caption("The studio changed since you started editing (another RackBridge applied one). Keep your edits to apply them over it, or Revert to take it.",
+        Caption(HardwareText.moved,
                 color: .orange)
         WrappingButton("Keep my edits") { state.rebaseHardware() }
       }

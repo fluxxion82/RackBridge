@@ -44,7 +44,7 @@ All sixteen ports and which instance holds each one.
 - **Inputs:** the "ES-8 inputs" switch and, per input, a meter, volts, clip light, trim and who's reading it. Also the microphone-permission notice with **Retry**, and how to hear an input in Live.
 - **Restart audio**, the bridge's counters, and an info line with Live's block size, the device buffer, the last block's size and its offset in the IO cycle.
 
-Applying the trim or a studio restarts audio. That takes about half a second, and the editor shows busy meanwhile.
+Applying the trim or a setup restarts audio ("Applying the setup…"). That takes about half a second, and the editor shows busy meanwhile.
 
 ## Hardware
 

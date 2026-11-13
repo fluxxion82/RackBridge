@@ -12,6 +12,28 @@ enum HardwareTitle {
   static let connectedBy = "Connected by"
 }
 
+/// Hardware page 0.2.1 (owner's review): the page's own lines, in plain words ("setup", never "studio": that stays the
+/// code's and config.json's term).
+enum HardwareText {
+  /// The Setup section's check line while nothing is edited.
+  static let inUse = "This is the setup in use. Change it below; Apply restarts audio."
+  /// T18-1: the setup changed under a started draft.
+  static let moved = "The setup changed since you started editing (another RackBridge applied one). Keep your edits to apply "
+    + "them over it, or Revert to take it."
+  static let refusedTitle = "Setup refused"
+  static func refused(_ reason: String) -> String { "config.json: setup refused: \(reason)" }
+  static let refusedReadable = "The file is left as it is, and the draft below shows its setup as read. Nothing is saved until "
+    + "a valid Apply."
+  static let refusedUnreadable = "The file is left as it is (shown as written below). Nothing is saved until a valid Apply."
+  /// The one recovery (a draft of the settings from before 0.2.0: config.v2.json, else the defaults).
+  static let recover = "Start from your earlier settings"
+  static let recoverHelp = "A draft of the setup your settings from before 0.2.0 describe (config.v2.json, else the defaults), "
+    + "with their output trims. Edit it, then Apply."
+  static let unreadableTitle = "Setup as written"
+  static func unreadable(_ why: String) -> String { "The draft cannot show this setup (\(why)). As written in config.json:" }
+  static let unreadableHint = "Edit config.json, or start from your earlier settings; the draft below starts empty."
+}
+
 /// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,
 /// each at most three sentences. The popover holds the explanation; the page itself stays short.
 enum HardwareInfo {

@@ -143,7 +143,7 @@ enum EditorCommand: Equatable {
     switch self {
     case .setTrimMs: return "Applying the trim…"
     case .restart: return "Restarting audio…"
-    case .setStudio: return "Applying the studio…"
+    case .setStudio: return "Applying the setup…"
     case .setOutputTrim: return "Applying the output trim…"
     case .setInputs(let on): return on ? "Switching the inputs on…" : "Switching the inputs off…"
     case .requestInputs: return "Restarting audio…"   // busy only for a failed start's Retry

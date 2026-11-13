@@ -73,7 +73,7 @@ struct PortsView: View {
       } header: {
         Text("Ports")
       } footer: {
-        Text("Every output of the studio, by device and module, across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
+        Text("Every output of the setup, by interface and module, across every RackBridge instance in this process. Bold: held by this instance. Rows are tinted by what holds the port; free ports stay plain.")
           .sectionFooter()
       }
     }

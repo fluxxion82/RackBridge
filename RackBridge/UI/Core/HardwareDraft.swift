@@ -347,7 +347,7 @@ struct HardwareDraft: Equatable {
       for k in keys {
         if let i = k.intValue { out += "[\(i)]" } else { out += (out.isEmpty ? "" : ".") + k.stringValue }
       }
-      return out.isEmpty ? "the studio" : out
+      return out.isEmpty ? "the setup" : out
     }
     switch d {
     case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c): return "\(path(c.codingPath)): \(c.debugDescription)"

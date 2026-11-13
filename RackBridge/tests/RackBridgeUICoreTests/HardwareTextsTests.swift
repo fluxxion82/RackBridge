@@ -59,4 +59,21 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareInfo.portsLine, "Shows which instance uses which jack. Change jacks on each instance's own page; "
                    + "change the hardware on the Hardware page.")
   }
+
+  /// The owner's review: plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
+  /// sections, popovers, names) and the busy line of Apply.
+  func testThePageSaysSetupNotStudio() {
+    XCTAssertEqual(HardwareText.inUse, "This is the setup in use. Change it below; Apply restarts audio.")
+    XCTAssertEqual(HardwareText.refused("modules[3]: unknown type 'esx8md'"), "config.json: setup refused: modules[3]: unknown type 'esx8md'")
+    XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
+                   "Applying the setup…")
+    let texts = [HardwareText.inUse, HardwareText.moved, HardwareText.refusedTitle, HardwareText.refused("x"),
+                 HardwareText.refusedReadable, HardwareText.refusedUnreadable, HardwareText.recover, HardwareText.recoverHelp,
+                 HardwareText.unreadableTitle, HardwareText.unreadable("x"), HardwareText.unreadableHint,
+                 HardwareInfo.portsLine, HardwareDraft.emptyInterfaceLine, HardwareDraft.severalInterfacesLine,
+                 HardwarePage.notConnected, HardwareDraft.describe(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "x")))]
+      + Array(HardwareInfo.texts.values)
+      + [HardwareTitle.setup, HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced]
+    for t in texts { XCTAssertFalse(t.lowercased().contains("studio"), t) }
+  }
 }

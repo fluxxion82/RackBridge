@@ -19,7 +19,8 @@
 // DirectDemand), none of this happens at load, in a scan or under auval.
 //
 // The HAL sits behind CaptureHal (capture_hub.mm's CoreAudio one; tests a fake), so the lifecycle, the listeners'
-// late notifications and the permission are tested without a device.
+// late notifications and the permission are tested without a device. The CoreAudio one's listener blocks are tested
+// too: their two CoreAudio calls sit behind CaptureListenerCalls.
 //
 // Threads:
 //  - main: acquire(), service() (OnIdle), release(); release() also from an instance's destructor on the AUv2's
@@ -117,11 +118,27 @@ public:
   // Listeners for every CaptureEvent on f.device and on each of f.streamIds (the format); each notification calls
   // sink(event) on one serial queue. nullptr: not all could be installed (none is left). unsubscribe() removes them and
   // drains the queue; a late notification may still reach the sink afterwards (CoreAudio's caveat), which is why the
-  // hub's sink goes through a guard.
+  // hub's sink goes through a guard. Every listener owns a reference to the sink (I-D3), so the sink lives as long as
+  // anything can call it.
   virtual void* subscribe(const CaptureDeviceFacts& f, std::function<void(CaptureEvent)> sink) = 0;
   virtual void unsubscribe(void* subscription) = 0;
 };
-std::unique_ptr<CaptureHal> makeCoreAudioCaptureHal();
+
+// The two CoreAudio calls behind the CoreAudio CaptureHal's subscribe() and unsubscribe():
+// AudioObjectAddPropertyListenerBlock and AudioObjectRemovePropertyListenerBlock. The queue (a dispatch_queue_t) and the
+// block (an AudioObjectPropertyListenerBlock) are passed as opaque pointers, since their types differ between
+// Objective-C++ and C++ translation units. The default makes the real calls. The tests pass a fake that keeps its own
+// copy of each block, as CoreAudio does, and calls the blocks in the orders CoreAudio can: during the device's
+// teardown, while unsubscribe() removes them, after it has returned, from another thread. That way the blocks
+// subscribe() builds, what they capture and when they are released are tested without a device (I-D3).
+class CaptureListenerCalls {
+public:
+  virtual ~CaptureListenerCalls() = default;
+  virtual OSStatus add(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) = 0;
+  virtual OSStatus remove(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) = 0;
+};
+// `listeners` null: the real CoreAudio calls.
+std::unique_ptr<CaptureHal> makeCoreAudioCaptureHal(std::shared_ptr<CaptureListenerCalls> listeners = nullptr);
 
 struct CaptureDeviceStatus {
   CaptureDeviceState state{CaptureDeviceState::Closed};

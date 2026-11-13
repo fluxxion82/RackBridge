@@ -3,6 +3,8 @@
 // here: the hub either has no HAL (RACKBRIDGE_NO_DEVICE) or the fake below.
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/capture_hub.h"
+#include <Block.h>
+#include <dispatch/dispatch.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -53,6 +55,7 @@ struct FakeHal final : CaptureHal {
   std::atomic<int> procs{0}, starts{0}, destroys{0}, subscribes{0}, unsubscribes{0}, requests{0}, factReads{0};
   std::function<void(CaptureEvent)> sink, retained;
   std::function<void()> onSubscribe;   // runs inside subscribe(): a change while the listeners go in
+  std::function<void()> onFacts;       // runs at the start of every facts() read, without the lock
   AudioDeviceIOProc proc{nullptr};
   void* context{nullptr};
   FakeHal() {
@@ -76,6 +79,9 @@ struct FakeHal final : CaptureHal {
   void setPermission(CapturePermission p) { std::lock_guard<std::mutex> g(m); perm = p; }
   CaptureDeviceFacts facts(const std::string& uid) override {
     ++factReads;
+    std::function<void()> hook;
+    { std::lock_guard<std::mutex> g(m); hook = onFacts; }
+    if (hook) hook();
     std::lock_guard<std::mutex> g(m);
     return uid == "ES8-UID" ? dev : CaptureDeviceFacts{};
   }
@@ -111,6 +117,131 @@ struct FakeHal final : CaptureHal {
 struct Rig {
   FakeHal* hal = new FakeHal;
   CaptureHub hub{std::unique_ptr<CaptureHal>(hal)};
+};
+
+// CoreAudio's listener registry under the CoreAudio CaptureHal's own subscribe()/unsubscribe() (I-D3). Like CoreAudio it
+// keeps its own copy of every block and a retain on its queue, also after a removal: a notification it had begun
+// before the removal still reaches the block afterwards ("late"). It delivers as CoreAudio does, dispatch_sync onto the
+// listener's queue from the delivering thread (HALObject::PropertiesChanged), from a snapshot taken under its lock. A
+// dead object refuses the removal (kAudioHardwareBadObjectError) and keeps the entry.
+struct FakeListenerCalls final : CaptureListenerCalls {
+  struct Entry {
+    AudioObjectID object;
+    AudioObjectPropertyAddress address;
+    dispatch_queue_t queue;
+    AudioObjectPropertyListenerBlock block;
+    bool installed;
+  };
+  std::mutex m;
+  std::vector<Entry> entries;
+  std::vector<AudioObjectID> dead;
+  std::function<void()> onRemove;   // runs (once) inside the first removal of an unsubscribe, without the lock
+  std::atomic<int> adds{0}, removes{0}, refused{0};
+  ~FakeListenerCalls() override {
+    for (Entry& e : entries) {
+      Block_release(e.block);
+      dispatch_release(e.queue);
+    }
+  }
+  OSStatus add(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) override {
+    ++adds;
+    auto* q = static_cast<dispatch_queue_t>(queue);
+    dispatch_retain(q);
+    std::lock_guard<std::mutex> g(m);
+    entries.push_back({object, address, q, Block_copy(reinterpret_cast<AudioObjectPropertyListenerBlock>(block)), true});
+    return noErr;
+  }
+  OSStatus remove(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) override {
+    ++removes;
+    std::function<void()> hook;
+    { std::lock_guard<std::mutex> g(m); hook = std::move(onRemove); onRemove = nullptr; }
+    if (hook) hook();
+    std::lock_guard<std::mutex> g(m);
+    if (std::find(dead.begin(), dead.end(), object) != dead.end()) {
+      ++refused;
+      return kAudioHardwareBadObjectError;
+    }
+    for (Entry& e : entries)
+      if (e.installed && e.object == object && e.address.mSelector == address.mSelector && e.address.mScope == address.mScope &&
+          e.queue == static_cast<dispatch_queue_t>(queue) && e.block == reinterpret_cast<AudioObjectPropertyListenerBlock>(block)) {
+        e.installed = false;
+        return noErr;
+      }
+    return kAudioHardwareUnknownPropertyError;
+  }
+  int installed() {
+    std::lock_guard<std::mutex> g(m);
+    return int(std::count_if(entries.begin(), entries.end(), [](const Entry& e) { return e.installed; }));
+  }
+  void kill(AudioObjectID object) { std::lock_guard<std::mutex> g(m); dead.push_back(object); }
+  // One notification of `selector` on `object`: every installed listener of it, and with `late` every removed one too.
+  // Returns how many blocks it called.
+  int deliver(AudioObjectID object, AudioObjectPropertySelector selector, bool late = false) {
+    std::vector<Entry> snapshot;
+    {
+      std::lock_guard<std::mutex> g(m);
+      for (const Entry& e : entries)
+        if (e.object == object && e.address.mSelector == selector && (e.installed || late)) {
+          snapshot.push_back(e);
+          Block_copy(e.block);
+          dispatch_retain(e.queue);
+        }
+    }
+    for (Entry& e : snapshot) {
+      AudioObjectPropertyListenerBlock b = e.block;
+      const AudioObjectPropertyAddress a = e.address;
+      dispatch_sync(e.queue, ^{ b(1, &a); });
+      Block_release(e.block);
+      dispatch_release(e.queue);
+    }
+    return int(snapshot.size());
+  }
+  // The device's teardown (HALDevice::Teardown): every property of the device and of its streams changes, on another
+  // thread, while the caller goes on.
+  int teardown(AudioObjectID device, const std::vector<AudioObjectID>& streams, bool late = false) {
+    int n = 0;
+    for (const AudioObjectPropertySelector sel : std::initializer_list<AudioObjectPropertySelector>{kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
+                                                  kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyStreamConfiguration,
+                                                  kAudioDevicePropertyStreams, kAudioDevicePropertyHogMode})
+      n += deliver(device, sel, late);
+    for (const AudioObjectID st : streams) n += deliver(st, kAudioStreamPropertyVirtualFormat, late);
+    return n;
+  }
+};
+
+// Overwrites the stack below the caller's frame, where a function the caller called and that returned had its frame.
+[[gnu::noinline]] void scribbleStack() {
+  volatile unsigned char junk[32768];
+  for (size_t i = 0; i < sizeof(junk); ++i) junk[i] = 0;
+}
+
+// The fake HAL's device, proc and permission, with the CoreAudio CaptureHal's listeners on FakeListenerCalls.
+struct HybridHal final : CaptureHal {
+  FakeHal* fake;
+  std::unique_ptr<CaptureHal> owned;
+  std::unique_ptr<CaptureHal> coreAudio;
+  HybridHal(FakeHal* f, std::shared_ptr<CaptureListenerCalls> calls) : fake(f), owned(f), coreAudio(makeCoreAudioCaptureHal(std::move(calls))) {}
+  CapturePermission permission() override { return fake->permission(); }
+  void requestPermission() override { fake->requestPermission(); }
+  CaptureDeviceFacts facts(const std::string& uid) override { return fake->facts(uid); }
+  std::string createProc(const CaptureDeviceFacts& f, AudioDeviceIOProc p, void* ctx, AudioDeviceIOProcID& id) override {
+    return fake->createProc(f, p, ctx, id);
+  }
+  std::string start(AudioObjectID d, AudioDeviceIOProcID id) override { return fake->start(d, id); }
+  void destroyProc(AudioObjectID d, AudioDeviceIOProcID id) override { fake->destroyProc(d, id); }
+  void* subscribe(const CaptureDeviceFacts& f, std::function<void(CaptureEvent)> sink) override {
+    ++fake->subscribes;
+    return coreAudio->subscribe(f, std::move(sink));
+  }
+  void unsubscribe(void* s) override {
+    ++fake->unsubscribes;
+    coreAudio->unsubscribe(s);
+  }
+};
+struct ListenerRig {
+  std::shared_ptr<FakeListenerCalls> calls = std::make_shared<FakeListenerCalls>();   // outlives the hub
+  FakeHal* fake = new FakeHal;
+  CaptureHub hub{std::make_unique<HybridHal>(fake, calls)};
 };
 const auto kLater = std::chrono::steady_clock::now() + std::chrono::hours(1);
 }  // namespace
@@ -534,4 +665,120 @@ TEST_CASE("capture hub: a permission withdrawn after a start closes the capture 
     CHECK(ring->generation() != g);   // readers re-prime on the new stream
     r.hub.release("ES8-UID");
   }
+}
+
+TEST_CASE("capture hub CoreAudio listeners: each block keeps the sink alive after subscribe() returned (I-D3)") {
+  // I-D3: Live crashed (SIGSEGV at 0x18) when the ES-8 was unplugged during a direct capture. The listener block was
+  // built inside a lambda that captured subscribe()'s shared sink by reference, and clang then captures that
+  // reference, not a copy: once subscribe() returned, every block pointed at its dead stack frame.
+  auto calls = std::make_shared<FakeListenerCalls>();
+  std::unique_ptr<CaptureHal> hal = makeCoreAudioCaptureHal(calls);
+  CaptureDeviceFacts f;
+  f.found = true;
+  f.device = 42;
+  f.streamIds = {100, 101};
+  std::mutex m;
+  std::vector<CaptureEvent> seen;
+  void* sub = hal->subscribe(f, [&](CaptureEvent e) { std::lock_guard<std::mutex> g(m); seen.push_back(e); });
+  REQUIRE(sub != nullptr);
+  CHECK(calls->installed() == 8);   // six on the device, the format on each of the two streams
+  scribbleStack();                  // whatever subscribe() left on the stack is gone
+  CHECK(calls->deliver(42, kAudioDevicePropertyDeviceIsAlive) == 1);
+  CHECK(calls->deliver(101, kAudioStreamPropertyVirtualFormat) == 1);
+  std::thread halThread([&] { calls->deliver(42, kAudioDevicePropertyHogMode); });   // CoreAudio's own thread
+  halThread.join();
+  {
+    std::lock_guard<std::mutex> g(m);
+    CHECK(seen == std::vector<CaptureEvent>{CaptureEvent::Alive, CaptureEvent::Format, CaptureEvent::Hog});
+  }
+  // A notification while unsubscribe() removes the listeners (another thread, before the drain), one after it returned
+  // (CoreAudio's snapshot from before the removal), one on a dead object whose removal CoreAudio refused.
+  calls->onRemove = [&] {
+    std::thread t([&] { calls->deliver(42, kAudioDevicePropertyNominalSampleRate); });
+    t.join();
+  };
+  calls->kill(100);
+  hal->unsubscribe(sub);
+  CHECK(calls->installed() == 1);   // the dead stream's
+  CHECK(calls->refused == 1);
+  scribbleStack();
+  CHECK(calls->deliver(42, kAudioDevicePropertyBufferFrameSize, true) == 1);
+  CHECK(calls->deliver(100, kAudioStreamPropertyVirtualFormat, true) == 1);
+  std::lock_guard<std::mutex> g(m);
+  CHECK(seen == std::vector<CaptureEvent>{CaptureEvent::Alive, CaptureEvent::Format, CaptureEvent::Hog, CaptureEvent::Rate,
+                                          CaptureEvent::Buffer, CaptureEvent::Format});
+}
+
+TEST_CASE("capture hub CoreAudio listeners: the ES-8 unplugged under two readers, then plugged back (I-D3)") {
+  using std::chrono::milliseconds;
+  ListenerRig r;
+  const CaptureRing* a = r.hub.acquire("ES8-UID", "ES-8");   // two RackBridge Input instances on ES-8 inputs
+  const CaptureRing* b = r.hub.acquire("ES8-UID", "ES-8");
+  REQUIRE(a == b);
+  REQUIRE(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(r.calls->installed() == 7);
+  r.fake->cycle(256);
+  scribbleStack();
+  // Unplugged: the HAL's teardown notifies every listener from its own thread while the device is already gone.
+  r.fake->change([](CaptureDeviceFacts& d) { d.found = false; });
+  std::thread teardown([&] { r.calls->teardown(42, {100}); });
+  teardown.join();
+  CaptureDeviceStatus s = r.hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Lost);
+  CHECK(s.error == "'ES-8' was lost");   // RackBridge Input: "0 V: 'ES-8' was lost (retrying)"
+  CHECK(a->state() == RingState::Lost);   // render plays 0 V from its next block, no service() needed
+  // The retry: the close removes the listeners of an object that no longer exists (refused) while the teardown is
+  // still delivering on another thread; then the open finds no device.
+  r.calls->kill(42);
+  r.calls->kill(100);
+  std::atomic<bool> stop{false};
+  std::thread stillTearingDown([&] {
+    while (!stop) r.calls->teardown(42, {100}, true);
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  r.hub.service(t0 + milliseconds(2100));
+  stop = true;
+  stillTearingDown.join();
+  s = r.hub.status("ES8-UID");
+  CHECK(s.state == CaptureDeviceState::Missing);
+  CHECK(s.error == "'ES-8' is not connected");   // "0 V: 'ES-8' is not connected (retrying)"
+  CHECK(s.refs == 2);
+  CHECK(r.calls->teardown(42, {100}, true) == 7);   // the old blocks, long after their subscription: they reach nothing
+  // Plugged back, under a new object id and stream: the next retry runs it again, the ring's count going on.
+  r.fake->change([](CaptureDeviceFacts& d) {
+    d.found = true;
+    d.device = 43;
+    d.streamIds = {110};
+  });
+  r.hub.service(t0 + milliseconds(4200));
+  CHECK(r.hub.status("ES8-UID").state == CaptureDeviceState::Running);
+  CHECK(a->state() == RingState::Running);
+  r.fake->cycle(256);
+  CHECK(a->written() == 512);
+  // The new listeners work; a notification that re-enters the hub from its own facts read (a second notification and
+  // the last release on other threads while the first is being handled) is safe too.
+  scribbleStack();
+  r.fake->change([](CaptureDeviceFacts& d) { d.bufferFrames = 128; });
+  CHECK(r.calls->deliver(43, kAudioDevicePropertyBufferFrameSize) == 1);
+  CHECK(a->bufferFrames() == 128);
+  std::thread second, releaser;
+  std::atomic<bool> armed{true};
+  r.fake->change([](CaptureDeviceFacts& d) { d.bufferFrames = 256; });
+  { std::lock_guard<std::mutex> g(r.fake->m); r.fake->onFacts = [&] {
+      if (!armed.exchange(false)) return;   // the sink's read: a second notification and the last release meanwhile
+      second = std::thread([&] { r.calls->deliver(43, kAudioDevicePropertyHogMode, true); });
+      releaser = std::thread([&] {
+        r.hub.release("ES8-UID");
+        r.hub.release("ES8-UID");
+      });
+    };
+  }
+  std::thread halThread([&] { r.calls->deliver(43, kAudioDevicePropertyBufferFrameSize); });
+  halThread.join();
+  second.join();
+  releaser.join();
+  { std::lock_guard<std::mutex> g(r.fake->m); r.fake->onFacts = nullptr; }
+  CHECK(r.hub.status("ES8-UID").refs == 0);
+  CHECK(r.calls->installed() == 7);   // only the dead device's, whose removal CoreAudio refused
+  CHECK(r.calls->teardown(43, {110}, true) == 7);   // and late ones after the last release
 }

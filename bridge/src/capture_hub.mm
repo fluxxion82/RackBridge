@@ -16,10 +16,14 @@
 #define RB_BLOCK_COPY(b) (b)
 #define RB_BLOCK_RELEASE(b) ((void)0)
 #define RB_QUEUE_RELEASE(q) ((void)0)
+#define RB_OPAQUE(p) ((__bridge void*)(p))
+#define RB_FROM_OPAQUE(T, p) ((__bridge T)(p))
 #else
 #define RB_BLOCK_COPY(b) Block_copy(b)
 #define RB_BLOCK_RELEASE(b) Block_release(b)
 #define RB_QUEUE_RELEASE(q) dispatch_release(q)
+#define RB_OPAQUE(p) ((void*)(p))
+#define RB_FROM_OPAQUE(T, p) ((T)(p))
 #endif
 
 namespace rackbridge::bridge {
@@ -78,8 +82,39 @@ void requestMicrophone() {
                                      ^(BOOL) {});
 }
 
+// The sink every listener block of one subscription calls.
+using Sink = std::shared_ptr<const std::function<void(CaptureEvent)>>;
+
+// One listener block, owning a reference to the sink (+1: Block_copy under MRC, strong under ARC). Built here, in a
+// plain function from its parameters, never inside a lambda (I-D3): a block literal inside a lambda that captured a
+// variable by reference captures that reference too, not a copy (clang). subscribe() used to build its blocks in a
+// [&] lambda, so every block pointed at subscribe()'s `shared` on its stack frame, and the first notification after
+// subscribe() returned, the ES-8's teardown when its cable was pulled, called through whatever that dead stack slot
+// held (Live: SIGSEGV at 0x18 in std::function::operator()). A block that owns the sink stays valid for as long as
+// CoreAudio holds it, also for a notification it delivers after unsubscribe() (the hub's guard makes that one do
+// nothing).
+AudioObjectPropertyListenerBlock makeListenerBlock(Sink sink, CaptureEvent e) {
+  AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) { (*sink)(e); };
+  return RB_BLOCK_COPY(b);
+}
+
+// CaptureListenerCalls' default: the real calls.
+class RealListenerCalls final : public CaptureListenerCalls {
+public:
+  OSStatus add(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) override {
+    return AudioObjectAddPropertyListenerBlock(object, &address, RB_FROM_OPAQUE(dispatch_queue_t, queue),
+                                               RB_FROM_OPAQUE(AudioObjectPropertyListenerBlock, block));
+  }
+  OSStatus remove(AudioObjectID object, const AudioObjectPropertyAddress& address, void* queue, void* block) override {
+    return AudioObjectRemovePropertyListenerBlock(object, &address, RB_FROM_OPAQUE(dispatch_queue_t, queue),
+                                                  RB_FROM_OPAQUE(AudioObjectPropertyListenerBlock, block));
+  }
+};
+
 class CoreAudioCaptureHal final : public CaptureHal {
 public:
+  explicit CoreAudioCaptureHal(std::shared_ptr<CaptureListenerCalls> listeners)
+      : listeners_(listeners ? std::move(listeners) : std::make_shared<RealListenerCalls>()) {}
   CapturePermission permission() override { return microphonePermission(); }
   void requestPermission() override { requestMicrophone(); }
 
@@ -155,25 +190,16 @@ public:
   }
 
   void* subscribe(const CaptureDeviceFacts& f, std::function<void(CaptureEvent)> sink) override {
-    const AudioObjectID device = f.device;
     auto* s = new Subscription;
     s->queue = dispatch_queue_create("com.rackbridge.capturehub", DISPATCH_QUEUE_SERIAL);
-    // The blocks capture the shared sink by value (Block_copy copy-constructs it into the heap block, ARC and MRC).
-    const auto shared = std::make_shared<std::function<void(CaptureEvent)>>(std::move(sink));
-    const auto add = [&](AudioObjectID object, const AudioObjectPropertyAddress& a, CaptureEvent e) {
-      AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) { (*shared)(e); };
-      AudioObjectPropertyListenerBlock copy = RB_BLOCK_COPY(b);
-      if (AudioObjectAddPropertyListenerBlock(object, &a, s->queue, copy) != noErr) {
-        RB_BLOCK_RELEASE(copy);
-        return false;
-      }
-      s->listeners.push_back({object, a, copy});
-      return true;
-    };
-    bool ok = add(device, kAlive, CaptureEvent::Alive) && add(device, kRate, CaptureEvent::Rate) &&
-              add(device, kBuffer, CaptureEvent::Buffer) && add(device, kConfig, CaptureEvent::Streams) &&
-              add(device, kStreams, CaptureEvent::Streams) && add(device, kHog, CaptureEvent::Hog);
-    for (const AudioObjectID st : f.streamIds) ok = ok && add(st, kFormat, CaptureEvent::Format);   // the opened streams
+    const Sink shared = std::make_shared<const std::function<void(CaptureEvent)>>(std::move(sink));
+    bool ok = listen(*s, f.device, kAlive, shared, CaptureEvent::Alive) &&
+              listen(*s, f.device, kRate, shared, CaptureEvent::Rate) &&
+              listen(*s, f.device, kBuffer, shared, CaptureEvent::Buffer) &&
+              listen(*s, f.device, kConfig, shared, CaptureEvent::Streams) &&
+              listen(*s, f.device, kStreams, shared, CaptureEvent::Streams) &&
+              listen(*s, f.device, kHog, shared, CaptureEvent::Hog);
+    for (const AudioObjectID st : f.streamIds) ok = ok && listen(*s, st, kFormat, shared, CaptureEvent::Format);   // the opened streams
     if (!ok) {
       unsubscribe(s);
       return nullptr;
@@ -184,7 +210,7 @@ public:
   void unsubscribe(void* subscription) override {
     auto* s = static_cast<Subscription*>(subscription);
     if (!s) return;
-    for (const Listener& l : s->listeners) AudioObjectRemovePropertyListenerBlock(l.object, &l.address, s->queue, l.block);
+    for (const Listener& l : s->listeners) listeners_->remove(l.object, l.address, RB_OPAQUE(s->queue), RB_OPAQUE(l.block));
     dispatch_sync(s->queue, ^{});   // a block already queued has run
     for (Listener& l : s->listeners) {
       RB_BLOCK_RELEASE(l.block);
@@ -204,11 +230,26 @@ private:
     dispatch_queue_t queue{nullptr};
     std::vector<Listener> listeners;
   };
+
+  // One listener: its block, installed on the subscription's queue and kept for unsubscribe(). False: not installed.
+  bool listen(Subscription& s, AudioObjectID object, const AudioObjectPropertyAddress& a, const Sink& sink, CaptureEvent e) {
+    AudioObjectPropertyListenerBlock block = makeListenerBlock(sink, e);
+    if (listeners_->add(object, a, RB_OPAQUE(s.queue), RB_OPAQUE(block)) != noErr) {
+      RB_BLOCK_RELEASE(block);
+      return false;
+    }
+    s.listeners.push_back({object, a, block});
+    return true;
+  }
+
+  const std::shared_ptr<CaptureListenerCalls> listeners_;
 };
 
 }  // namespace
 
-std::unique_ptr<CaptureHal> makeCoreAudioCaptureHal() { return std::make_unique<CoreAudioCaptureHal>(); }
+std::unique_ptr<CaptureHal> makeCoreAudioCaptureHal(std::shared_ptr<CaptureListenerCalls> listeners) {
+  return std::make_unique<CoreAudioCaptureHal>(std::move(listeners));
+}
 
 // ---- the proc's body ----
 

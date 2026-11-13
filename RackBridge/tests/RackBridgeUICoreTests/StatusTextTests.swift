@@ -304,41 +304,46 @@ final class StatusTextTests: XCTestCase {
     XCTAssertTrue(n.first!.text.contains("Press Restart audio"))
   }
 
-  /// Gate F fixes (M2, Note 1): Live's block or rate differs from the engine device's buffer or rate while the studio has
-  /// Live on that device (the engine not foreign): Live plays elsewhere, which Restart audio cannot cure; the notice says so
-  /// and points to the Hardware page, in place of the render-order one.
+  /// Gate F fixes (M2, Note 1; review #4): only what cannot hold on one shared device says Live plays elsewhere: Live's
+  /// rate against the engine device's (a device runs at one rate). Block sizes prove nothing (a host's maximum, a split
+  /// block, an offline render's 4096): the render-order notice then keeps Restart audio and names the other cure.
   func testLiveOnAnotherDeviceThanTheStudioSaysPointsToTheHardwarePage() {
     var s = running()   // 44.1 kHz, 512 frames on both sides
     s.bridge.device = "ES-8"
     s.bridge.renderOrder = BridgeStatus.beforeHost
-    s.lastBlockFrames = 512
-    XCTAssertEqual(Notices.list(for: s).map(\.id), ["order"], "equal rate and buffer: the case the order notice was written for")
+    var n = Notices.list(for: s)
+    XCTAssertEqual(n.map(\.id), ["order"])
+    XCTAssertEqual(n.first?.action, .restartAudio)
+    XCTAssertEqual(n.first?.text, "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
+                   + "audio, or, if Live plays on another device, set Live's device on the Hardware page.")
+    // M2: Live on the Clarett at 64, the ES-8 at 512, both at 48 kHz: block sizes are no evidence.
     s.hostSampleRate = 48000
     s.bridge.sampleRate = 48000
-    s.hostBlockSize = 64   // M2: Live on the Clarett at 64, the ES-8 at 512
+    s.hostBlockSize = 64
     s.lastBlockFrames = 64
-    var n = Notices.list(for: s)
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["order"])
+    s.hostBlockSize = 1024   // one device: a host maximum above the buffer and a split block; an offline render's 4096
+    s.lastBlockFrames = 128
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["order"])
+    s.hostBlockSize = 4096
+    s.lastBlockFrames = 4096
+    s.bridge.renderOrder = BridgeStatus.afterHost
+    XCTAssertEqual(Notices.list(for: s).map(\.id), [])
+    // The rates differ: Live cannot be on the ES-8.
+    s.hostSampleRate = 44100
+    n = Notices.list(for: s)
     XCTAssertEqual(n.map(\.id), ["liveElsewhere"])
     XCTAssertEqual(n.first?.level, .warning)
     XCTAssertNil(n.first?.action, "Restart audio cannot cure it")
-    XCTAssertEqual(n.first?.text, "Live plays on another device than ES-8 (Live: 64 frames at 48 kHz; ES-8: 512 frames at 48 kHz), "
-                   + "but the studio says Live's device is ES-8: set Live's device on the Hardware page.")
-    s.bridge.renderOrder = BridgeStatus.afterHost
-    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "whatever order the unrelated cycles give")
-    s.lastBlockFrames = 512   // a block of the device's size seen: no contrary evidence from the blocks
-    XCTAssertEqual(Notices.list(for: s).map(\.id), [])
-    s.lastBlockFrames = 0     // no block yet: the host's block size alone
-    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"])
-    s.hostBlockSize = 512
-    s.hostSampleRate = 44100  // the rates differ: a device runs at one rate
-    n = Notices.list(for: s)
-    XCTAssertEqual(n.map(\.id), ["liveElsewhere"])
-    XCTAssertTrue(n.first!.text.hasPrefix("Live plays on another device than ES-8 (Live: 512 frames at 44.1 kHz; ES-8: 512 frames at 48 kHz)"))
+    XCTAssertEqual(n.first?.text, "Live plays on another device than ES-8 (Live at 44.1 kHz, ES-8 at 48 kHz), but the studio says "
+                   + "Live's device is ES-8: set Live's device on the Hardware page.")
+    s.bridge.renderOrder = BridgeStatus.beforeHost
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "in place of the order notice")
     s.bridge.foreign = true   // the studio has Live elsewhere: the foreign engine's own lines apply
     XCTAssertFalse(Notices.list(for: s).map(\.id).contains("liveElsewhere"))
     s.bridge.foreign = false
     s.bridge.state = .stopped
-    XCTAssertEqual(Notices.list(for: s).map(\.id), [])
+    XCTAssertFalse(Notices.list(for: s).map(\.id).contains("liveElsewhere"))
   }
 
   func testClockPendingNotice() {

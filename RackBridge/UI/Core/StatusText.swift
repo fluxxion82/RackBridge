@@ -243,14 +243,15 @@ enum Notices {
     if liveElsewhere(s) {
       // Gate F fixes (M2, Note 1): Restart audio cannot cure this one (in place of the render-order notice it causes).
       out.append(Notice(level: .warning,
-                        text: "Live plays on another device than \(device) (Live: \(s.hostBlockSize) frames at "
-                          + "\(StatusText.sampleRate(s.hostSampleRate)); \(device): \(b.bufferFrames) frames at "
-                          + "\(StatusText.sampleRate(b.sampleRate))), but the studio says Live's device is \(device): "
+                        text: "Live plays on another device than \(device) (Live at \(StatusText.sampleRate(s.hostSampleRate)), "
+                          + "\(device) at \(StatusText.sampleRate(b.sampleRate))), but the studio says Live's device is \(device): "
                           + "set Live's device on the Hardware page.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
+      // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
-                        text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart audio.",
+                        text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
+                          + "audio, or, if Live plays on another device, set Live's device on the Hardware page.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {
@@ -270,16 +271,14 @@ enum Notices {
     return out
   }
 
-  /// Gate F fixes (M2, Note 1): the engine runs on Live's device as the studio records it (not foreign), yet Live's rate
-  /// differs from the device's, or Live's block size (`hostBlockSize`, and the last block when there was one) differs from
-  /// the device's buffer. The HAL's buffer size is one per process and Live sets its own device's, so on that device both
-  /// agree: Live plays on another device. Equal rates and sizes cannot tell it (then the render-order notice stays).
+  /// Gate F fixes (M2, Note 1; review #4): the engine runs on Live's device as the studio records it (not foreign), yet
+  /// Live's rate differs from the device's: one device runs at one rate, so Live plays on another. Block sizes are no
+  /// evidence (a host's maximum above the buffer, split blocks, an offline render's 4096 on one device): equal rates leave
+  /// the render-order notice, which names both cures. Not known here: whether an offline render at another rate than the
+  /// device's reaches the plug-in at that rate (the snapshot carries no offline flag).
   static func liveElsewhere(_ s: Snapshot) -> Bool {
     let b = s.bridge
-    guard b.state == .running && !b.foreign else { return false }
-    if s.hostSampleRate > 0 && b.sampleRate > 0 && s.hostSampleRate != b.sampleRate { return true }
-    return s.hostBlockSize > 0 && b.bufferFrames > 0 && s.hostBlockSize != b.bufferFrames
-      && (s.lastBlockFrames == 0 || s.lastBlockFrames != b.bufferFrames)
+    return b.state == .running && !b.foreign && s.hostSampleRate > 0 && b.sampleRate > 0 && s.hostSampleRate != b.sampleRate
   }
 
   /// M7: the engine is foreign (Live on another device: `bridge.foreign`) and Live's device runs at another rate than the

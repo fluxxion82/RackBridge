@@ -30,7 +30,8 @@ enum ECtrlTags
   kCtrlTagInputTabs,    // M7: the "Input" parameter's tabs, hidden while the port is another module's
   kCtrlTagFromPicker,   // M7: "Input: from the picker" in the tabs' place
   kCtrlTagPicker,       // M7: the port picker
-  kCtrlTagDirect        // M7 Task 19a: a direct port's line (why it plays 0 V, else the drift counts)
+  kCtrlTagDirect,       // M7 Task 19a: a direct port's line (why it plays 0 V, else the drift counts)
+  kCtrlTagSource        // the status line's second row: where the samples come from ("direct from ES-8, ~16 ms")
 };
 
 using namespace iplug;

@@ -1071,6 +1071,110 @@ inline std::string driftText(uint32_t skips, uint32_t repeats, uint32_t underrun
          n(underruns, "underrun", "underruns") + ", " + n(resyncs, "resync", "resyncs");
 }
 
+// The editor's text boxes are a fixed width with no wrapping of their own (iPlug2's ITextControl draws one line and
+// overflows a centred line on both sides). fitText lays a text out for one box: greedy word wrap at spaces (a word wider
+// than the box is broken by characters), at `size` first; when that needs more than `maxLines` lines the size shrinks by
+// 1 down to `minSize`; at `minSize` a text that still needs more lines is cut with an ellipsis on the last line
+// (`truncated`). `width(text, size)` measures a string in the box's units (the editor passes IGraphics::MeasureText; the
+// tests a fixed-advance stand-in), so this is pure. No line is empty unless the text is.
+struct FittedText
+{
+  float size{0.f};
+  std::vector<std::string> lines;
+  bool truncated{false};
+};
+
+template <class Measure>
+inline std::vector<std::string> wrapText(const std::string& text, float boxWidth, float size, Measure&& width)
+{
+  std::vector<std::string> lines;
+  std::string line;
+  const auto flush = [&] {
+    if (!line.empty())
+      lines.push_back(line);
+    line.clear();
+  };
+  const auto continuation = [](const std::string& w, size_t at) {
+    return at < w.size() && (static_cast<unsigned char>(w[at]) & 0xC0) == 0x80;   // inside a UTF-8 character
+  };
+  size_t i = 0;
+  while (i < text.size())
+  {
+    size_t j = text.find(' ', i);
+    if (j == std::string::npos)
+      j = text.size();
+    std::string word = text.substr(i, j - i);
+    i = j + 1;
+    if (word.empty())
+      continue;
+    if (!line.empty() && width(line + " " + word, size) <= boxWidth)
+    {
+      line += " " + word;
+      continue;
+    }
+    flush();
+    // A word wider than the box (never one the editor writes; a device name could be): break it by whole characters.
+    while (width(word, size) > boxWidth && word.size() > 1)
+    {
+      size_t n = 1;
+      while (n < word.size() && width(word.substr(0, n + 1), size) <= boxWidth)
+        ++n;
+      while (continuation(word, n))
+        ++n;
+      lines.push_back(word.substr(0, n));
+      word.erase(0, n);
+    }
+    line = word;
+  }
+  flush();
+  return lines;
+}
+
+template <class Measure>
+inline FittedText fitText(const std::string& text, float boxWidth, int maxLines, float size, float minSize, Measure&& width)
+{
+  FittedText out;
+  maxLines = std::max(maxLines, 1);
+  minSize = std::min(minSize, size);
+  for (float s = size;; s -= 1.f)
+  {
+    s = std::max(s, minSize);
+    out.size = s;
+    out.lines = wrapText(text, boxWidth, s, width);
+    if (int(out.lines.size()) <= maxLines)
+      return out;
+    if (s <= minSize)
+      break;
+  }
+  out.truncated = true;
+  out.lines.resize(size_t(maxLines));
+  std::string& last = out.lines.back();
+  const std::string ellipsis = "\xE2\x80\xA6";
+  while (!last.empty() && width(last + ellipsis, out.size) > boxWidth)
+  {
+    while (!last.empty() && (static_cast<unsigned char>(last.back()) & 0xC0) == 0x80)   // a whole UTF-8 character goes
+      last.pop_back();
+    if (!last.empty())
+      last.pop_back();
+  }
+  last += ellipsis;
+  return out;
+}
+
+// The editor's four text rows under the meter (RackBridgeInput.cpp's FitText boxes; the editor is PLUG_WIDTH 360 wide with
+// 10 of padding, so a box is 340 wide): the port and its trim, where its samples come from, the orange warning, the reason
+// a port plays 0 V or the drift counts.
+struct TextBox
+{
+  float size, minSize;
+  int maxLines;
+};
+inline constexpr float kEditorTextWidth = 340.f;
+inline constexpr TextBox kStatusBox{13.f, 9.f, 2}, kSourceBox{13.f, 9.f, 2}, kWarningBox{13.f, 9.f, 2}, kDirectBox{11.f, 8.f, 3};
+
+// The orange warning for a bounce (the checklist's I-D4 quotes it); RackBridgeInput.cpp shows it, the tests fit it.
+inline constexpr const char* kBounceWarning = "A bounce renders 0 V here: direct capture is real time only";
+
 // The clocks' offset the checklist reads (I-D2): 1e6 x (skips - repeats) / frames played, from two readings of the
 // counters taken `frames` apart (after a warm-up); positive: the capture device runs fast.
 inline double driftPpm(uint32_t skips0, uint32_t repeats0, uint32_t skips1, uint32_t repeats1, double frames)

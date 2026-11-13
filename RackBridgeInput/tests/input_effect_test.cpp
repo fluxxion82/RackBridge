@@ -176,6 +176,150 @@ TEST_CASE("input effect: the editor's texts") {
   CHECK(voltsText(-0.0002) == "0.000 V");
 }
 
+namespace {
+// A stand-in for the graphics' text measure: a fixed advance of 0.56 em per byte (Roboto's average is under 0.52 em, and a
+// multi-byte character such as the em dash counts once per byte), so what fits here fits on screen.
+float fakeWidth(const std::string& t, float size) { return 0.56f * size * float(t.size()); }
+std::string joined(const FittedText& f)
+{
+  std::string s;
+  for (const std::string& l : f.lines)
+    s += (s.empty() ? "" : " ") + l;
+  return s;
+}
+// A text fits its box: whole (the lines rejoin to the text), within the box's lines and width, at its own size.
+void checkFits(const std::string& text, const TextBox& box, bool mayShrink = false)
+{
+  INFO(text);
+  const FittedText f = fitText(text, kEditorTextWidth, box.maxLines, box.size, box.minSize, fakeWidth);
+  CHECK_FALSE(f.truncated);
+  CHECK((mayShrink ? f.size >= box.minSize : f.size == box.size));
+  CHECK(int(f.lines.size()) <= box.maxLines);
+  CHECK(joined(f) == text);
+  for (const std::string& l : f.lines)
+    CHECK(fakeWidth(l, f.size) <= kEditorTextWidth);
+}
+}  // namespace
+
+TEST_CASE("input effect: the status is shown whole: the port and trim, then the capture state, each fitted to its box") {
+  // The line seen cut off in Live: one centred line overflowed both sides. Now two rows.
+  Pick p;
+  p.trimmed = true;
+  p.reference = "es8.out2";
+  p.date = "2026-11-03T09:05:00";
+  p.otherDevice = true;
+  SourceChoice direct;
+  direct.known = true;
+  direct.source = InputSource::Direct;
+  direct.deviceName = "ES-8";
+  const std::string trimLine = statusText(p, "ES-8 in 1"), sourceLine = sourceText(direct, 15.6);
+  CHECK(trimLine == "ES-8 in 1: trimmed 2026-11-03 against ES-8 out 2 (another device)");
+  CHECK(sourceLine == "direct from ES-8, ~16 ms");
+  const FittedText wide = fitText(trimLine, kEditorTextWidth, kStatusBox.maxLines, kStatusBox.size, kStatusBox.minSize, fakeWidth);
+  CHECK(wide.lines.size() == 2);   // too long for one line at 13: it wraps, at a space, instead of overflowing
+  CHECK(wide.lines[0] == "ES-8 in 1: trimmed 2026-11-03 against ES-8 out");
+  CHECK(wide.lines[1] == "2 (another device)");
+  CHECK(wide.size == 13.f);
+  // The capture state is its own row: the short one stays on one line.
+  CHECK(fitText(sourceLine, kEditorTextWidth, kSourceBox.maxLines, kSourceBox.size, kSourceBox.minSize, fakeWidth).lines.size() == 1);
+
+  // The port and trim row: every text the code writes, with the longest labels a studio makes.
+  for (const char* label : {"ES-8 in 1", "Clarett 8Pre in 12", "Interface in 1", "ESX-8CV in 8", "Universal Audio Apollo Twin X in 2"})
+  {
+    Pick t;
+    t.trimmed = true;
+    t.reference = "es8.out2";
+    t.date = "2026-11-03T09:05:00";
+    const bool longest = std::string(label).size() > 20;   // a name that long may take a smaller size
+    checkFits(statusText(t, label), kStatusBox, longest);
+    t.otherDevice = true;
+    checkFits(statusText(t, label), kStatusBox, longest);
+    t.reference = "es8.out12";
+    checkFits(statusText(t, label), kStatusBox, longest);
+    Pick raw;
+    raw.voltsFs = 8.5;
+    checkFits(statusText(raw, label), kStatusBox, longest);
+  }
+  // A port that plays 0 V: "<label> — <reason> (0 V)", for the reasons the code writes.
+  for (const std::string& reason : {std::string("not in this studio"), std::string(rackbridge::kAcCoupledReason),
+                                   std::string("on ES-9; this instance plays on ES-8"), std::string("not mapped")})
+  {
+    PortView v;
+    v.label = "Clarett 8Pre in 12";
+    v.reason = reason;
+    checkFits(statusText(v), kStatusBox);
+  }
+
+  // The capture state row: the direct line with a latency, for a long device name too; "from Live's input".
+  for (const char* name : {"ES-8", "Clarett 8Pre USB", "Universal Audio Apollo Twin X USB"})
+  {
+    SourceChoice c = direct;
+    c.deviceName = name;
+    checkFits(sourceText(c, 15.6), kSourceBox);
+    checkFits(sourceText(c, 0.0), kSourceBox);
+    checkFits(sourceText(c, 123.4), kSourceBox);
+  }
+  checkFits(sourceText(SourceChoice{}, 0.0), kSourceBox);
+
+  // The warnings (orange row).
+  BlockFacts f;
+  f.channelsDiffer = true;
+  checkFits(warningText(f), kWarningBox);
+  f = {};
+  f.clipped = true;
+  checkFits(warningText(f), kWarningBox);
+  f = {};
+  f.outOfRange = true;
+  checkFits(warningText(f), kWarningBox);
+  checkFits(kBounceWarning, kWarningBox);
+
+  // The reason row (the 0 V lines and the counts): every DirectReason, a long device name, the hub's longest errors.
+  SourceChoice c = direct;
+  c.deviceName = "Universal Audio Apollo Twin X USB";
+  c.label = "Universal Audio Apollo Twin X in 12";
+  c.channel = 12;
+  c.unresolved = "Universal Audio Apollo Twin X";
+  c.unresolvedMatches = 2;
+  const std::vector<std::string> errors = {
+      std::string(rackbridge::bridge::kMicrophoneDenied), std::string(rackbridge::bridge::kMicrophoneAsking),
+      "'Universal Audio Apollo Twin X USB' is not connected", "'Universal Audio Apollo Twin X USB' was lost",
+      "'Universal Audio Apollo Twin X USB' is hogged by pid 12345",
+      "the buffer of 'Universal Audio Apollo Twin X USB' is 4096 frames (direct capture takes 1 to 1024)",
+      "unsupported input format on 'Universal Audio Apollo Twin X USB' (float32 only)"};
+  for (int r = int(DirectReason::None) + 1; r <= int(DirectReason::Asking); ++r)
+    for (const std::string& error : errors)
+      for (const bool liveUnresolved : {false, true})
+      {
+        c.liveUnresolved = liveUnresolved;
+        checkFits(directReasonText(DirectReason(r), c, error, 12, 96000.0, 44100.0, 8192), kDirectBox);
+      }
+  checkFits(driftText(4294967295u, 4294967295u, 4294967295u, 4294967295u), kDirectBox);
+  checkFits(driftText(0, 0, 0, 0), kDirectBox);
+
+  // What cannot fit is shrunk, then cut with an ellipsis (a studio's refusal text can be any length), never overflowed.
+  const std::string refusal = "ES-8 in 1 — config.json: studio refused: " + std::string(400, 'x') + " (0 V)";
+  const FittedText cut = fitText(refusal, kEditorTextWidth, 2, 13.f, 9.f, fakeWidth);
+  CHECK(cut.truncated);
+  CHECK(cut.size == 9.f);
+  CHECK(cut.lines.size() == 2);
+  CHECK(cut.lines.back().size() >= 3);
+  CHECK(cut.lines.back().substr(cut.lines.back().size() - 3) == "\xE2\x80\xA6");
+  for (const std::string& l : cut.lines)
+    CHECK(fakeWidth(l, cut.size) <= kEditorTextWidth);
+  // A word wider than the box breaks by characters; a text that needs 3 lines in a 1-line box shrinks until it fits.
+  const std::string mid(120, 'a');   // one 120-character word: breaks by characters (and shrinks to fit two lines)
+  const FittedText broken = fitText(mid, kEditorTextWidth, 2, 13.f, 9.f, fakeWidth);
+  CHECK_FALSE(broken.truncated);
+  CHECK(broken.size < 13.f);
+  CHECK(broken.lines.size() == 2);
+  CHECK(broken.lines[0] + broken.lines[1] == mid);
+  const std::string spaced = "word " + std::string(36, 'b') + " " + std::string(36, 'c') + " tail words";
+  const FittedText shrunk = fitText(spaced, kEditorTextWidth, 1, 13.f, 9.f, fakeWidth);
+  CHECK(shrunk.size < 13.f);
+  CHECK(fakeWidth(shrunk.lines[0], shrunk.size) <= kEditorTextWidth);
+  CHECK(fitText("", kEditorTextWidth, 2, 13.f, 9.f, fakeWidth).lines.empty());
+}
+
 TEST_CASE("M7: the state chunk: framed, round trip, v0.1 states, refusals before anything is committed")
 {
   std::vector<uint8_t> c = chunkHeader(std::string("es9.in11"));

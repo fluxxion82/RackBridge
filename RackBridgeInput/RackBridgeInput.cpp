@@ -111,6 +111,60 @@ private:
   double mVolts{0.0}, mPeak{0.0};
 };
 
+// A text box that shows the whole of a text (design §9.2's status lines are as long as a port, a trim date, a reference
+// and a device name): rackbridge::input::fitText wraps it to at most `maxLines` lines at `size`, shrinking to `minSize`
+// when that is not enough, measured with the graphics' own font. The lines are centred as a block. Main only (Draw).
+class FitText final : public IControl
+{
+public:
+  FitText(const IRECT& bounds, float size, float minSize, int maxLines, const IColor& color = COLOR_WHITE)
+  : IControl(bounds), mText(size, color), mBase(size), mMin(minSize), mMaxLines(maxLines)
+  {
+    mIgnoreMouse = true;
+  }
+  void SetStr(const std::string& s)
+  {
+    if (s == mStr)
+      return;
+    mStr = s;
+    mFittedWidth = -1.f;   // laid out again at the next Draw
+    SetDirty(false);
+  }
+  void Draw(IGraphics& g) override
+  {
+    if (mFittedWidth != mRECT.W())
+    {
+      mFittedWidth = mRECT.W();
+      mFit = rackbridge::input::fitText(mStr, mRECT.W(), mMaxLines, mBase, mMin, [&](const std::string& t, float size) {
+        IText measured = mText;
+        measured.mSize = size;
+        IRECT r;
+        g.MeasureText(measured, t.c_str(), r);
+        return r.W();
+      });
+    }
+    IText t = mText;
+    t.mSize = mFit.size;
+    t.mAlign = EAlign::Center;
+    t.mVAlign = EVAlign::Middle;
+    const float lh = mFit.size * 1.25f;
+    float y = mRECT.MH() - lh * float(mFit.lines.size()) / 2.f;
+    for (const std::string& line : mFit.lines)
+    {
+      g.DrawText(t, line.c_str(), IRECT(mRECT.L, y, mRECT.R, y + lh));
+      y += lh;
+    }
+  }
+
+private:
+  IText mText;
+  float mBase, mMin;
+  int mMaxLines;
+  std::string mStr;
+  float mFittedWidth{-1.f};
+  rackbridge::input::FittedText mFit;
+};
+
 // M7 (design §9.2): the port picker. A line naming the port; a click opens a menu of the studio's inputs grouped by
 // module, an AC-coupled one greyed (not selectable). Main only (the editor); the rows come from the config poll.
 class PortPicker final : public IControl
@@ -204,10 +258,17 @@ RackBridgeInput::RackBridgeInput(const InstanceInfo& info)
                      kCtrlTagPicker);
     g->AttachControl(new ITextControl(b.GetFromTop(108.f).GetFromBottom(40.f), "0.000 V", IText(36.f)), kCtrlTagVolts);
     g->AttachControl(new VoltsMeter(b.GetFromTop(132.f).GetFromBottom(18.f)), kCtrlTagMeter);
-    g->AttachControl(new ITextControl(b.GetFromTop(160.f).GetFromBottom(22.f), "", IText(13.f)), kCtrlTagStatus);
-    g->AttachControl(new ITextControl(b.GetFromTop(184.f).GetFromBottom(22.f), "", IText(13.f, COLOR_ORANGE)),
-                     kCtrlTagWarning);
-    g->AttachControl(new ITextControl(b.GetFromTop(206.f).GetFromBottom(22.f), "", IText(11.f)), kCtrlTagDirect);
+    // The four text rows under the meter (each a FitText: its lines wrap or shrink to the box): the port and its trim;
+    // where its samples come from; the orange warning; the reason it plays 0 V or the drift counts.
+    const auto row = [&](float top, float height) { return IRECT(b.L, b.T + top, b.R, b.T + top + height); };
+    using namespace rackbridge::input;
+    const auto fit = [&](float top, const TextBox& box, const IColor& color = COLOR_WHITE) {
+      return new FitText(row(top, 16.f * float(box.maxLines)), box.size, box.minSize, box.maxLines, color);
+    };
+    g->AttachControl(fit(140.f, kStatusBox), kCtrlTagStatus);
+    g->AttachControl(fit(174.f, kSourceBox), kCtrlTagSource);
+    g->AttachControl(fit(208.f, kWarningBox, COLOR_ORANGE), kCtrlTagWarning);
+    g->AttachControl(new FitText(row(242.f, 42.f), kDirectBox.size, kDirectBox.minSize, kDirectBox.maxLines), kCtrlTagDirect);
     g->GetControlWithTag(kCtrlTagFromPicker)->Hide(true);
     mShownVersion = ~uint64_t(0);   // a new editor: OnIdle fills the picker and the texts at its next tick
   };
@@ -531,7 +592,7 @@ void RackBridgeInput::OnIdle()
   const uint32_t direct = mDirectBits.exchange(0, std::memory_order_relaxed);
   if (direct & rackbridge::input::kDirectOffline)
   {
-    mWarning = "A bounce renders 0 V here: direct capture is real time only";
+    mWarning = rackbridge::input::kBounceWarning;
     mWarnUntil = now + kHold;
     mOfflineUntil = now + kOfflineShown;
   }
@@ -546,7 +607,7 @@ void RackBridgeInput::OnIdle()
     if (auto* c = g->GetControlWithTag(kCtrlTagMeter))
       static_cast<VoltsMeter*>(c)->Set(volts, mPeakShown);
     if (auto* c = g->GetControlWithTag(kCtrlTagWarning))
-      c->As<ITextControl>()->SetStr(mWarning.c_str());
+      c->As<FitText>()->SetStr(mWarning);
     // The selection's lines, when it changed (a publication) or the editor is new.
     std::unique_lock<std::mutex> lock(mStateMutex);
     if (mShownVersion != mSelectionVersion)
@@ -574,10 +635,11 @@ void RackBridgeInput::OnIdle()
     const bool waiting = heldUid.empty() && !mDemand.demanded();   // 19a-R1: nothing asked for the device yet
     lock.unlock();
     const rackbridge::bridge::CaptureDeviceStatus st = CaptureHub::shared().status(heldUid);
-    std::string status = mShownStatus, directLine;
+    const std::string status = mShownStatus;   // the port and its trim
+    std::string sourceLine, directLine;        // where its samples come from (a second line); why 0 V or the counts
     if (source.known && !source.acCoupled)
-      status += " · " + rackbridge::input::sourceText(
-                          source, rackbridge::input::directLatencyMs(st.inputLatencySeconds, mReader.target(), st.rate));
+      sourceLine = rackbridge::input::sourceText(
+          source, rackbridge::input::directLatencyMs(st.inputLatencySeconds, mReader.target(), st.rate));
     if (source.known && (source.source != rackbridge::input::InputSource::Host || source.acCoupled))
     {
       const int hostBlock = std::max(GetBlockSize(), mLastFrames.load(std::memory_order_relaxed));
@@ -596,9 +658,11 @@ void RackBridgeInput::OnIdle()
       }
     }
     if (auto* c = g->GetControlWithTag(kCtrlTagStatus))
-      c->As<ITextControl>()->SetStr(status.c_str());
+      c->As<FitText>()->SetStr(status);
+    if (auto* c = g->GetControlWithTag(kCtrlTagSource))
+      c->As<FitText>()->SetStr(sourceLine);
     if (auto* c = g->GetControlWithTag(kCtrlTagDirect))
-      c->As<ITextControl>()->SetStr(directLine.c_str());
+      c->As<FitText>()->SetStr(directLine);
   }
 #endif
 }

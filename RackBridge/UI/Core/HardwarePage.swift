@@ -79,6 +79,9 @@ struct HardwarePage: Equatable {
     var uid: String
     var name: String
     var text: String
+    /// Confirmation round 4: the committed trim the text was typed over; the entry is an edit only when its value
+    /// differs from this, whatever later snapshots commit.
+    var baseline: Double
   }
   var trimEntry: TrimEntry? = nil
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
@@ -113,6 +116,9 @@ struct HardwarePage: Equatable {
       return true
     }
     if !holdsEdit(s) && s.studio.json != base { reset(s) }
+    // An unchanged entry follows: once the committed trim moved away from the value it was typed over, it is dropped
+    // (the field shows the new value). A changed or still unparsed entry stays.
+    if let e = trimEntry, let p = pendingTrim(), p.ms == e.baseline, (committedTrims(s)[e.device] ?? 0) != e.baseline { trimEntry = nil }
     if visible && !advancedSettled { decideAdvanced(s) }   // the page appeared before any snapshot: the first decides
     return false
   }
@@ -143,10 +149,11 @@ struct HardwarePage: Equatable {
   /// (Keep my edits), `changed` and so the Apply gate.
   func holdsEdit(_ s: Snapshot) -> Bool { started || pendingChanges(s) }
 
-  /// A valid typed trim for its interface that differs from the committed one (a missing entry is 0).
+  /// A valid typed trim for its interface that differs from the value it was typed over (confirmation round 4: not from
+  /// what a later snapshot commits).
   private func pendingChanges(_ s: Snapshot) -> Bool {
-    guard let p = pendingTrim() else { return false }
-    return p.ms != (committedTrims(s)[p.device] ?? 0)
+    guard let p = pendingTrim(), let e = trimEntry else { return false }
+    return p.ms != e.baseline
   }
 
   /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
@@ -222,9 +229,11 @@ struct HardwarePage: Equatable {
   }
 
   /// Text typed into interface `device`'s timing trim field (for its current identity).
-  mutating func typeTrim(_ device: String, _ text: String) {
+  mutating func typeTrim(_ device: String, _ text: String, _ s: Snapshot) {
     guard let d = draft.devices.first(where: { $0.id == device }) else { return }
-    trimEntry = TrimEntry(device: device, uid: d.uid, name: d.name, text: text)
+    // The baseline is the committed trim at the first keystroke; later keystrokes for the same interface keep it.
+    let kept = trimEntry.flatMap { $0.device == device && matches($0) ? $0.baseline : nil }
+    trimEntry = TrimEntry(device: device, uid: d.uid, name: d.name, text: text, baseline: kept ?? (committedTrims(s)[device] ?? 0))
   }
 
   /// ↑ / ↓ in the field: from the typed value when it parses (for this interface), else from the committed trim.

@@ -326,7 +326,8 @@ final class RackBridgeState: ObservableObject {
   }
   /// Text typed into the timing trim field: a valid value counts as a change at once, so its check is due.
   func typeDeviceTrim(_ device: String, _ text: String) {
-    hardware.typeTrim(device, text)
+    guard let s = snapshot else { return }
+    hardware.typeTrim(device, text, s)
     scheduleHardwareCheck()
   }
   /// ↑ / ↓ in the timing trim field: from the typed value when it parses, else from the committed trim.

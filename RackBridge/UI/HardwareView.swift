@@ -31,6 +31,23 @@ struct HardwareView: View {
       AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
+    // Hardware page 0.2.1: Advanced opens by itself once per appearance when a field is custom (`HardwarePage.appeared`).
+    .onAppear { state.setHardwareView { $0.appeared(state.snapshot) } }
+    .onDisappear { state.setHardwareView { $0.left() } }
+  }
+}
+
+/// Hardware page 0.2.1: the small mark on a row with a field that is not its ordinary value (set in Advanced).
+private struct CustomMark: View {
+  var body: some View {
+    Text("custom")
+      .font(.caption2)
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 4)
+      .overlay(Capsule().stroke(Color.secondary.opacity(0.6), lineWidth: 0.5))
+      .fixedSize()
+      .help("Not the usual value: see Advanced")
+      .accessibilityLabel("custom: not the usual value, see Advanced")
   }
 }
 
@@ -236,7 +253,10 @@ private struct DeviceRow: View {
     let page = state.hardware
     let status = HardwarePage.statusLine(device, snapshot)
     VStack(alignment: .leading, spacing: 4) {
-      Text(device.name).fitsWidth()
+      HStack(spacing: 6) {
+        Text(device.name).fitsWidth()
+        if page.custom(snapshot).device(device.id) { CustomMark() }
+      }
       Caption(status, color: status.hasPrefix("running") ? .secondary : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
       // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
@@ -289,6 +309,7 @@ private struct LiveDeviceSection: View {
           .fixedSize()
           .allowsHitTesting(!inert)
           .accessibilityLabel(HardwareTitle.livePlaysOn)
+        if state.hardware.custom(snapshot).liveChannel { CustomMark() }
         Spacer(minLength: 0)
       }
     } header: {
@@ -352,6 +373,7 @@ private struct ModuleRow: View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 8) {
         Text(module.label).fitsWidth(ideal: 120)   // beside two buttons: the row asks for no more than the page gives
+        if page.custom(snapshot).module(module.id) { CustomMark() }
         Button(editing ? "Done" : "Edit") { state.setHardwareView { $0.editing = editing ? nil : module.id } }
           .accessibilityLabel("\(editing ? "Done editing" : "Edit") \(module.label)")   // T18-8: one label per module
         Button("Remove") { state.setHardwareView { $0.removing = module.id } }

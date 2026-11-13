@@ -65,8 +65,15 @@ struct HardwarePage: Equatable {
   var genericForm: GenericForm? = nil
   /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: timing trim, buffer, removal, Live's output channel,
   /// first and per-jack channels, the ES-5's pair) is open. View state only: closed by default, never sent or saved, and
-  /// a snapshot leaves it as it is.
-  var advancedOpen = false
+  /// a snapshot leaves it as it is. It opens by itself once when the page appears (and after Revert or a completed
+  /// Apply) if a field is custom (`custom`); the user's own open or close stands until the page is left.
+  var advancedOpen = false {
+    didSet { advancedSettled = true }
+  }
+  /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
+  private(set) var advancedSettled = false
+  /// The page is on screen (`appeared` / `left`).
+  private(set) var visible = false
 
   /// The IO buffer sizes the page offers (Task 15b: 16-4096 frames); nil = the device's own.
   static let bufferChoices: [Int?] = [nil, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
@@ -76,7 +83,10 @@ struct HardwarePage: Equatable {
   mutating func follow(_ s: Snapshot, busy: Bool) -> Bool {
     if applyPending && !busy {
       applyPending = false
-      if s.commandError == nil { reset(s) }   // applied: the studio is the snapshot's now
+      if s.commandError == nil {   // applied: the studio is the snapshot's now
+        reset(s)
+        decideAdvanced(s)
+      }
       return false
     }
     if awaitingRecovery, let r = s.studio.recovery {
@@ -91,7 +101,26 @@ struct HardwarePage: Equatable {
       return true
     }
     if !started && s.studio.json != base { reset(s) }
+    if visible && !advancedSettled { decideAdvanced(s) }   // the page appeared before any snapshot: the first decides
     return false
+  }
+
+  /// The page appeared (`s`: the snapshot it has, nil before the first): Advanced opens if a field is custom, unless its
+  /// state was decided since the page last appeared.
+  mutating func appeared(_ s: Snapshot?) {
+    visible = true
+    if let s, !advancedSettled { decideAdvanced(s) }
+  }
+
+  /// The page left the screen: the user's open or close of Advanced no longer stands.
+  mutating func left() {
+    visible = false
+    advancedSettled = false
+  }
+
+  /// Advanced opens if any field is custom, closes otherwise (on screen; off screen the next appearance decides).
+  private mutating func decideAdvanced(_ s: Snapshot) {
+    if visible { advancedOpen = custom(s).any } else { advancedSettled = false }
   }
 
   /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
@@ -103,8 +132,11 @@ struct HardwarePage: Equatable {
     return nextCheck()
   }
 
-  /// Drops the draft: the studio as the snapshot has it.
-  mutating func revert(_ s: Snapshot) { reset(s) }
+  /// Drops the draft: the studio as the snapshot has it (Advanced decided again).
+  mutating func revert(_ s: Snapshot) {
+    reset(s)
+    decideAdvanced(s)
+  }
 
   private mutating func reset(_ s: Snapshot) {
     base = s.studio.json
@@ -320,5 +352,40 @@ struct HardwarePage: Equatable {
     started = true
     genericForm = nil
     return true
+  }
+}
+
+// MARK: - Hardware page 0.2.1: "ordinary or custom"
+
+extension HardwarePage {
+  /// The fields that are not their ordinary value: a trim ≠ 0, a buffer ≠ Own (per interface record, as the page shows
+  /// them: the config's, the edits and the reset after Change… combined); Live's channel ≠ 1 (for a named interface; the
+  /// empty record's is not written); a module's channels ≠ the draft's own default for it (`HardwareDraft.customChannels`);
+  /// an ES-5's pair ≠ 4. A generic interface's volts, counts and channels are never custom (no default; its form).
+  struct Custom: Equatable {
+    var trims: Set<String> = []
+    var buffers: Set<String> = []
+    var liveChannel = false
+    var channels: Set<String> = []
+    var pairs: Set<String> = []
+
+    var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// An interface record's row carries the mark.
+    func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
+    /// A module's row carries the mark.
+    func module(_ id: String) -> Bool { channels.contains(id) || pairs.contains(id) }
+  }
+
+  func custom(_ s: Snapshot) -> Custom {
+    var c = Custom()
+    for d in draft.devices {
+      if deviceTrim(d.id, s) != 0 { c.trims.insert(d.id) }
+      if bufferFrames(d.id, s) != nil { c.buffers.insert(d.id) }
+    }
+    let live = draft.liveDevice
+    c.liveChannel = !(live.uid.isEmpty && live.name.isEmpty) && live.channel != 1
+    c.channels = draft.customChannels()
+    c.pairs = Set(draft.modules.filter { $0.type == "es5" && $0.pair != nil && $0.pair != 4 }.map(\.id))
+    return c
   }
 }

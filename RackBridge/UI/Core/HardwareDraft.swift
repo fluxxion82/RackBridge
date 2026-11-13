@@ -529,6 +529,15 @@ extension HardwareDraft {
     return jacks.joined(separator: ", ") + " · " + place
   }
 
+  /// Hardware page 0.2.1: the base modules whose channels are not their ordinary ones (`ordinaryChannels`; a generic
+  /// interface never: it has no default).
+  func customChannels() -> Set<String> {
+    Set(modules.compactMap { m in
+      guard let o = ordinaryChannels(m.id) else { return nil }
+      return o.outs == (m.outs ?? []) && o.ins == (m.ins ?? []) ? nil : m.id
+    })
+  }
+
   /// The engine's es5RightUsed: an expander sits on one of the ES-5's headers 4 to 6, so both its data channels are used.
   func es5RightUsed(_ es5: String) -> Bool {
     modules.contains { $0.host == es5 && ($0.header.map { (4...6).contains($0) } ?? false) }

@@ -3135,6 +3135,102 @@ TEST_CASE("Gate F fixes (M2, Note 2): a start the budget refused is tried again,
   b.setConfig(saved);
 }
 
+TEST_CASE("Gate F fixes (review #2): a change of Live's buffer before the refusal's listener is in place still retries once") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0), fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20)});
+  DeviceLatency live;
+  live.rate = 48000.0;
+  live.bufferFrames = 64;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.setConfig(bufferStudio(saved, false));
+  REQUIRE(b.fakeStart(48000.0, 512));
+  DeviceLatency at256 = live;   // Live moves to 256 between the refusal and the listener's registration: no notification
+  at256.bufferFrames = 256;
+  b.fakeLiveChangeBeforeWatch(at256);
+  const BridgeStatus before = b.status();
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() == 0);
+  CHECK(b.status().error == "ES-8 buffer too large for Live's block (512 frames against 64)");
+  // The registration's own read found the change and queued one retry for main.
+  CHECK(b.fakeDeliverLiveRetryPosts() == 1);
+  std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 2);   // the first start, then the retry
+  CHECK(got[1].cause == "buffer");
+  CHECK(got[1].detail == "buffer 64 -> 256 (refused start retried)");
+  CHECK(got[1].result == "started");
+  REQUIRE(b.generation() != 0);
+  CHECK(b.fakeDeliverLiveRetryPosts() == 0);
+  // Without a change before the registration nothing is queued.
+  b.fakeLatency("clarett-uid", live);   // back to 64
+  b.restart();
+  REQUIRE(b.generation() == 0);
+  CHECK(b.fakeDeliverLiveRetryPosts() == 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Gate F fixes (review #3): the refusal's watch follows Live's device out and back in under a new object id") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
+  clarett.id = 41;
+  const DeviceInfo es8 = fakeDevice("es8-uid", "ES-8", 48000.0);
+  b.fakeDevices({es8, clarett});
+  DeviceLatency live;
+  live.rate = 48000.0;
+  live.bufferFrames = 64;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.setConfig(bufferStudio(saved, false));
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() == 0);
+  REQUIRE(b.fakeLiveWatch() == std::optional<AudioObjectID>(41));
+  b.fakeDevices({es8});   // unplugged: the watch retires
+  CHECK(b.fakeLiveWatch() == std::nullopt);
+  BridgeStatus before = b.status();
+  b.fakeLiveDeviceChanged();   // no listener: nothing can arrive
+  CHECK(attemptsSince(before, b.status()).empty());
+  clarett.id = 57;   // back, same UID, a new object: watched again there; nothing changed, nothing queued
+  b.fakeDevices({es8, clarett});
+  CHECK(b.fakeLiveWatch() == std::optional<AudioObjectID>(57));
+  CHECK(b.fakeDeliverLiveRetryPosts() == 0);
+  live.bufferFrames = 256;   // a later buffer change reaches the new registration
+  b.fakeLatency("clarett-uid", live);
+  b.fakeLiveDeviceChanged();
+  std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].detail == "buffer 64 -> 256 (refused start retried)");
+  CHECK(got[0].result == "started");
+  REQUIRE(b.generation() != 0);
+  CHECK(b.fakeLiveWatch() == std::nullopt);   // running: no refusal to watch for
+  // Refused again; unplugged; Live changed while away; back under a new object: the registration's read queues the retry.
+  live.bufferFrames = 64;
+  b.fakeLatency("clarett-uid", live);
+  b.restart();
+  REQUIRE(b.generation() == 0);
+  b.fakeDevices({es8});
+  live.bufferFrames = 256;
+  b.fakeLatency("clarett-uid", live);
+  clarett.id = 63;
+  b.fakeDevices({es8, clarett});
+  CHECK(b.fakeLiveWatch() == std::optional<AudioObjectID>(63));
+  CHECK(b.fakeDeliverLiveRetryPosts() == 1);
+  CHECK(b.generation() != 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
 TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();

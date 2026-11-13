@@ -85,6 +85,12 @@ struct TapEvent {
   std::string error;
 };
 
+// Gate F fixes (review #3): the device list moved; on its way to main (the refusal's watch follows Live's device).
+struct DevicesEvent {
+  Bridge* bridge;
+  std::shared_ptr<std::atomic<bool>> lifeline;
+};
+
 // Gate F fixes (M2, Note 2): a notification of the refused start's listener on Live's device, on its way to main.
 struct LiveRetryEvent {
   Bridge* bridge;
@@ -218,8 +224,12 @@ Bridge::Bridge() {
   AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) {
     if (!life->load(std::memory_order_acquire)) return;
     std::vector<DeviceInfo> fresh = listOutputDevices();   // outside the mutex: HAL calls can take a while
-    std::lock_guard<std::mutex> g2(self->mutex_);
-    self->devices_ = std::move(fresh);
+    {
+      std::lock_guard<std::mutex> g2(self->mutex_);
+      self->devices_ = std::move(fresh);
+    }
+    // Gate F fixes (review #3): main reconciles the refused start's watch with the new list.
+    dispatch_async_f(dispatch_get_main_queue(), new DevicesEvent{self, life}, &Bridge::handleDevicesEvent);
   };
   l->block = RB_BLOCK_COPY(b);
   if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &kDevicesAddress, l->queue, l->block) != noErr) {
@@ -547,7 +557,9 @@ void Bridge::fakeAggregate(const std::string& uid, const AggregateFacts& facts) 
 
 void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
   std::lock_guard<std::mutex> g(mutex_);
-  if (noDevice_) devices_ = std::move(devs);
+  if (!noDevice_) return;
+  devices_ = std::move(devs);
+  reconcileLiveRetryLocked();   // review #3: as the device list's notification does on main
 }
 
 void Bridge::fakeLatencyAtOpen(const std::string& uid, const DeviceLatency& d) { fakeLatencyAtOpenFor(uid, d, 1); }
@@ -1645,27 +1657,43 @@ FactChange Bridge::foreignTimingChangedLocked(bool liveFirst, std::string& devic
 void Bridge::armLiveRetryLocked(const DeviceInfo& live, const DeviceLatency& refusedAt) {
   disarmLiveRetryLocked();
   liveRetry_ = LiveRetry{live, refusedAt};
-  if (noDevice_) return;   // tests: fakeLiveDeviceChanged stands for the listener
-  const uint32_t token = liveRetryToken_.load(std::memory_order_acquire);
-  auto* l = new LiveRetryListener;
-  l->device = live.id;
-  l->queue = dispatch_queue_create("com.rackbridge.liveretry", DISPATCH_QUEUE_SERIAL);
-  Bridge* const self = this;
-  const std::shared_ptr<std::atomic<bool>> life = lifeline_;
-  AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) {   // the listener's queue: post only
-    if (!life->load(std::memory_order_acquire)) return;
-    dispatch_async_f(dispatch_get_main_queue(), new LiveRetryEvent{self, life, token}, &Bridge::handleLiveRetryEvent);
-  };
-  l->block = RB_BLOCK_COPY(b);
-  for (const AudioObjectPropertyAddress& a : kLiveRetryProps)
-    if (AudioObjectAddPropertyListenerBlock(l->device, &a, l->queue, l->block) == noErr) l->installed.push_back(a);
-  // A listener that could not be installed leaves that change unseen: "Restart audio" stays the way back, as before.
-  liveRetryListener_ = l;
+  watchLiveRetryLocked();
 }
 
-void Bridge::disarmLiveRetryLocked() {
-  liveRetryToken_.fetch_add(1, std::memory_order_acq_rel);   // a notification already posted is stale
-  liveRetry_.reset();
+void Bridge::watchLiveRetryLocked() {
+  if (!liveRetry_) return;
+  const uint32_t token = liveRetryToken_.load(std::memory_order_acquire);
+  if (noDevice_) {   // tests: the registration is a flag; a change injected here comes with no notification
+    if (fakeLiveChangeBeforeWatch_) {
+      fakeLatencies_[liveRetry_->live.uid] = *fakeLiveChangeBeforeWatch_;
+      fakeLiveChangeBeforeWatch_.reset();
+    }
+  } else {
+    auto* l = new LiveRetryListener;
+    l->device = liveRetry_->live.id;
+    l->queue = dispatch_queue_create("com.rackbridge.liveretry", DISPATCH_QUEUE_SERIAL);
+    Bridge* const self = this;
+    const std::shared_ptr<std::atomic<bool>> life = lifeline_;
+    AudioObjectPropertyListenerBlock b = ^(UInt32, const AudioObjectPropertyAddress*) {   // the listener's queue: post only
+      if (!life->load(std::memory_order_acquire)) return;
+      dispatch_async_f(dispatch_get_main_queue(), new LiveRetryEvent{self, life, token}, &Bridge::handleLiveRetryEvent);
+    };
+    l->block = RB_BLOCK_COPY(b);
+    for (const AudioObjectPropertyAddress& a : kLiveRetryProps)
+      if (AudioObjectAddPropertyListenerBlock(l->device, &a, l->queue, l->block) == noErr) l->installed.push_back(a);
+    // A listener that could not be installed leaves that change unseen: "Restart audio" stays the way back, as before.
+    liveRetryListener_ = l;
+  }
+  liveRetryWatching_ = true;
+  // Review #2: the authoritative read after the registration. A change between the refusal's read and the registration
+  // sent no notification here: it is found now and queued as one retry (a notification after the registration carries
+  // the same token, and the first of the two to run makes the other stale).
+  DeviceLatency now;
+  if (readLiveLatencyLocked(liveRetry_->live, now) && liveRetryChange(liveRetry_->refusedAt, now).changed()) postLiveRetryLocked(token);
+}
+
+void Bridge::unwatchLiveRetryLocked() {
+  liveRetryWatching_ = false;
   auto* l = static_cast<LiveRetryListener*>(liveRetryListener_);
   if (!l) return;
   liveRetryListener_ = nullptr;
@@ -1675,6 +1703,46 @@ void Bridge::disarmLiveRetryLocked() {
   RB_BLOCK_RELEASE(l->block);
   RB_QUEUE_RELEASE(l->queue);
   delete l;
+}
+
+void Bridge::disarmLiveRetryLocked() {
+  liveRetryToken_.fetch_add(1, std::memory_order_acq_rel);   // a notification or a queued retry is now stale
+  unwatchLiveRetryLocked();
+  liveRetry_.reset();
+}
+
+void Bridge::reconcileLiveRetryLocked() {
+  if (!liveRetry_) return;
+  const DeviceInfo* found = nullptr;
+  for (const DeviceInfo& d : devices_)
+    if (d.uid == liveRetry_->live.uid) found = &d;
+  if (!found) {   // Live's device went away: its object (and our listener on it) with it
+    unwatchLiveRetryLocked();
+    return;
+  }
+  if (liveRetryWatching_ && found->id == liveRetry_->live.id) return;
+  unwatchLiveRetryLocked();   // back (or replaced) under another object: registered there and read again
+  liveRetry_->live = *found;
+  watchLiveRetryLocked();
+}
+
+void Bridge::postLiveRetryLocked(uint32_t token) {
+  if (noDevice_) {
+    fakeLiveRetryPosts_.push_back(token);
+    return;
+  }
+  dispatch_async_f(dispatch_get_main_queue(), new LiveRetryEvent{this, lifeline_, token}, &Bridge::handleLiveRetryEvent);
+}
+
+void Bridge::handleDevicesEvent(void* ctx) {   // main thread
+  std::unique_ptr<DevicesEvent> ev(static_cast<DevicesEvent*>(ctx));
+  if (!ev->lifeline->load(std::memory_order_acquire)) return;
+  ev->bridge->onDevicesChanged();
+}
+
+void Bridge::onDevicesChanged() {
+  std::lock_guard<std::mutex> g(mutex_);
+  reconcileLiveRetryLocked();
 }
 
 void Bridge::handleLiveRetryEvent(void* ctx) {   // main thread
@@ -1710,7 +1778,34 @@ bool Bridge::readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out) {
 }
 
 void Bridge::fakeLiveDeviceChanged() {
-  onLiveRetryEvent(liveRetryToken_.load(std::memory_order_acquire));   // the armed listener's token, as its event carries
+  uint32_t token = 0;
+  {
+    std::lock_guard<std::mutex> g(mutex_);
+    if (!liveRetryWatching_) return;   // no listener registered: nothing can arrive
+    token = liveRetryToken_.load(std::memory_order_acquire);   // the registered listener's, as its event carries
+  }
+  onLiveRetryEvent(token);
+}
+
+void Bridge::fakeLiveChangeBeforeWatch(const DeviceLatency& d) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeLiveChangeBeforeWatch_ = d;
+}
+
+size_t Bridge::fakeDeliverLiveRetryPosts() {
+  std::vector<uint32_t> posts;
+  {
+    std::lock_guard<std::mutex> g(mutex_);
+    posts.swap(fakeLiveRetryPosts_);
+  }
+  for (uint32_t token : posts) onLiveRetryEvent(token);   // as the main queue would run them, in order
+  return posts.size();
+}
+
+std::optional<AudioObjectID> Bridge::fakeLiveWatch() const {
+  std::lock_guard<std::mutex> g(mutex_);
+  if (!liveRetryWatching_ || !liveRetry_) return std::nullopt;
+  return liveRetry_->live.id;
 }
 
 // ---- Task 15c (GD-3): why an engine restarted ----

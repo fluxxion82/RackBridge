@@ -494,6 +494,14 @@ public:
   // fakeLatency left them), through the handler a real notification reaches with the listener's token. Nothing while no
   // refusal armed one.
   void fakeLiveDeviceChanged();
+  // Review #2, tests only: Live's device reports `d` (as fakeLatency) from the moment the next refusal's listener is being
+  // registered, with no notification (the change fell between the refusal's read and the registration). Once.
+  void fakeLiveChangeBeforeWatch(const DeviceLatency& d);
+  // Review #2, tests only: the retries the registration's read queued for main (a real one posts them to the main queue),
+  // delivered now through the handler; how many there were.
+  size_t fakeDeliverLiveRetryPosts();
+  // Review #3, tests only: the device object the refusal's listener is registered on; nullopt while none is.
+  std::optional<AudioObjectID> fakeLiveWatch() const;
   void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)
   // Review round 2: the latencies a fake device reports once opened (a change between the preliminary alignment and the
   // listeners' installation); the next start recomputes its alignment from them, then keeps them as fakeLatency.
@@ -564,10 +572,20 @@ private:
   // never in a loop: a listener on Live's device for those two properties posts to main; the change is judged against the
   // facts the refusal read (liveRetryChange), and a retry refused again arms afresh at the new facts. Armed by the start
   // paths after such a refusal; disarmed by every start attempt and every stop (a detach, Restart audio, a new studio).
+  // Review #2: the listener is registered first, then Live's rate and buffer are read again; a change since the refusal's
+  // read queues one retry (postLiveRetryLocked), so a change before the registration is never lost. Review #3: the
+  // registration follows Live's device by UID whenever the device list changes (reconcileLiveRetryLocked): retired while
+  // it is absent, registered again (and read again) on its new object when it comes back.
   void armLiveRetryLocked(const DeviceInfo& live, const DeviceLatency& refusedAt);
   void disarmLiveRetryLocked();
+  void watchLiveRetryLocked();     // register on liveRetry_->live.id, then the authoritative read
+  void unwatchLiveRetryLocked();   // the listener removed (the refusal stays armed)
+  void reconcileLiveRetryLocked();
+  void postLiveRetryLocked(uint32_t token);
   void onLiveRetryEvent(uint32_t token);   // main thread
   static void handleLiveRetryEvent(void* ctx);
+  void onDevicesChanged();                 // main thread: the device list moved (review #3)
+  static void handleDevicesEvent(void* ctx);
   bool readLiveLatencyLocked(const DeviceInfo& live, DeviceLatency& out);   // the HAL's (or the fake's) latencies of Live's device
   // M7: a CoreAudio device by UID, else (no UID) by the name rule with exactly one match (devices_; with hardware the
   // list is refreshed once when nothing matches). nullopt when it is not there.
@@ -695,6 +713,9 @@ private:
   std::optional<LiveRetry> liveRetry_;
   std::atomic<uint32_t> liveRetryToken_{0};
   void* liveRetryListener_{nullptr};
+  bool liveRetryWatching_{false};                    // the listener is registered on liveRetry_->live.id
+  std::optional<DeviceLatency> fakeLiveChangeBeforeWatch_;   // tests (fakeLiveChangeBeforeWatch)
+  std::vector<uint32_t> fakeLiveRetryPosts_;                 // tests: the retries queued for main
   std::atomic<int64_t> foreignDelta_{kSameDevice};
   std::string liveDeviceName_, liveError_;  // under mutex_
   DeviceTiming liveTiming_{};               // under mutex_: the tap's timing at the start (the fake's: Live's rate, 256 frames)

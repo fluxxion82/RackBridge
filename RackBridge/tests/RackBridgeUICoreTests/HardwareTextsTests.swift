@@ -80,4 +80,30 @@ final class HardwareTextsTests: XCTestCase {
       + [HardwareTitle.setup, HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced]
     for t in texts { XCTAssertFalse(t.lowercased().contains("studio"), t) }
   }
+
+  /// Review: the engine's and the bridge's diagnostics are shown in the page's words, at the presentation boundary only
+  /// (the snapshot keeps them raw): known phrases, never a blanket replace.
+  func testDiagnosticsAreShownInPlainWords() {
+    XCTAssertEqual(StatusText.plain("config.json: studio refused: device output 1 is mapped twice"),
+                   "config.json: setup refused: device output 1 is mapped twice")
+    XCTAssertEqual(StatusText.plain("config: the studio has no device"), "config: the setup has no device")
+    XCTAssertEqual(StatusText.plain("draftFromMigrated: the studio is not refused"), "draftFromMigrated: the setup is not refused")
+    XCTAssertEqual(StatusText.plain("setOutputTrim: es9.out1 is not a level output of this studio"),
+                   "setOutputTrim: es9.out1 is not a level output of this setup")
+    XCTAssertEqual(StatusText.plain("not in this studio"), "not in this setup")
+    XCTAssertEqual(StatusText.plain("device 'Studio One Interface' not found"), "device 'Studio One Interface' not found",
+                   "a device or label may hold the word")
+    var b = BridgeStatus()
+    b.state = .error
+    b.error = "config.json: studio refused: x"
+    XCTAssertEqual(StatusText.statusLine(b), "Error · config.json: setup refused: x", "the header pill and the Bridge row")
+    var s = Snapshot()
+    s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "u", name: "ES-8", status: "error", error: "config: the studio has no device")]
+    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: "ES-8"), s), "config: the setup has no device")
+    XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio"), "es9.out1: not in this setup")
+    for raw in ["config.json: studio refused: x", "config: the studio has no device", "draftFromMigrated: the studio is not refused",
+                "setOutputTrim: p is not a level output of this studio", "es9.in3 (not in this studio)"] {
+      XCTAssertFalse(StatusText.plain(raw).lowercased().contains("studio"), raw)
+    }
+  }
 }

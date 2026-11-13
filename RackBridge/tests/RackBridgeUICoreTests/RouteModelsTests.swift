@@ -49,7 +49,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(RouteText.source("es8.in1", studio), "ES-9 in 11 (ES-9 13)")
     XCTAssertEqual(RouteText.source("es8.in5", studio), "es8.in5 (not mapped)", "no such input on the device")
     studio.studio.unresolved["es9.in3"] = "not in this studio"
-    XCTAssertEqual(RouteText.source("es9.in3", studio), "es9.in3 (not in this studio)", "Task 17b: the studio's reason")
+    XCTAssertEqual(RouteText.source("es9.in3", studio), "es9.in3 (not in this setup)", "Task 17b: the studio's reason")
     // T17b-4: a long CoreAudio name is shortened in the middle so the title stays within RouteText.sourceTitleLimit
     // characters; with no room left it reads the channel alone.
     studio.studio.devices[0].name = "Expert Sleepers ES-8 USB Audio Dev"
@@ -434,7 +434,7 @@ final class RouteModelsTests: XCTestCase {
     // Task 17b: a current source the menu lacks is appended (shown, with the studio's reason).
     s.studio.unresolved["es9.in3"] = "not in this studio"
     XCTAssertEqual(ModSection.rowSources(ModSection.addSources(s), current: "es9.in3", s).last?.choice.title,
-                   "es9.in3 — not in this studio")
+                   "es9.in3 — not in this setup")
   }
 
   /// Tasks 11-12 review nit 3: a Gate envelope routed onto a voice without a gate port reads 0 V there.
@@ -720,7 +720,7 @@ final class RouteModelsTests: XCTestCase {
     let device = s.studio.devices.first { $0.id == s.instanceDevice }?.name ?? ""
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "generic.out1"),
                    "MOTU out 1: on MOTU; this instance plays on \(device)")
-    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es9.out1"), "es9.out1: not in this studio")
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es9.out1"), "es9.out1: not in this setup")
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es5.gate1"), "ES-5 gate 1 cannot carry a level")
     if let i = s.studio.ports.firstIndex(where: { $0.name == "es8.out2" }) { s.studio.ports[i].available = false }
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "ES-8 out 2: not mapped")

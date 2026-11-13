@@ -143,7 +143,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(unknown.last?.title, "es9.out1 — unknown port")
     XCTAssertEqual(unknown.last?.selectable, false)
     let why = PortTable.pickerRows(rows, selected: "es9.out1", unresolved: ["es9.out1": "not in this studio"])
-    XCTAssertEqual(why.last?.title, "es9.out1 — not in this studio", "the studio's reason")
+    XCTAssertEqual(why.last?.title, "es9.out1 — not in this setup", "the studio's reason")
   }
 
   func testErrorLineSaysWhoHoldsThePort() throws {
@@ -160,7 +160,7 @@ final class PortTableTests: XCTestCase {
                    "ES-8 out 7 carries the ES-5's data")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "boom"), "Port: boom")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "same port as clock"), "Port is already used for Clock")
-    XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio", in: ports), "es9.out1: not in this studio")
+    XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio", in: ports), "es9.out1: not in this setup")
   }
 
   /// The Ports page: one line per output of the instance's device, whoever holds it, in ordinal order.
@@ -234,7 +234,7 @@ final class PortTableTests: XCTestCase {
     // A current choice the studio does not know: a section of its own.
     let picked = PortTable.pickerRows(rows, selected: "es9.out1", unresolved: s.studio.unresolved)
     XCTAssertEqual(PortTable.grouped(picked).last?.module, "Other")
-    XCTAssertEqual(PortTable.grouped(picked).last?.rows.map(\.title), ["es9.out1 — not in this studio"])
+    XCTAssertEqual(PortTable.grouped(picked).last?.rows.map(\.title), ["es9.out1 — not in this setup"])
   }
 
   /// A gate row is not offered to a continuous signal; a gate signal takes either.

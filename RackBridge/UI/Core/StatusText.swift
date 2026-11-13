@@ -22,6 +22,21 @@ enum StatusText {
     }
   }
 
+  /// Review of 0.2.1: the bridge's and the engine's diagnostics in the editor's words, at display time only (the
+  /// snapshot, the JSON and the engine keep them raw; prefix and pattern checks run on the raw text first). Known
+  /// phrases only, never a blanket replace: a device or a label may contain the word "studio".
+  static func plain(_ text: String) -> String {
+    var t = text
+    for (raw, shown) in [("config.json: studio refused: ", "config.json: setup refused: "),
+                         ("config: the studio has no device", "config: the setup has no device"),
+                         ("the studio is not refused", "the setup is not refused"),
+                         ("is not a level output of this studio", "is not a level output of this setup"),
+                         ("not in this studio", "not in this setup")] where t.contains(raw) {
+      t = t.replacingOccurrences(of: raw, with: shown)
+    }
+    return t
+  }
+
   /// "0.0 ms", "+1.5 ms", "-0.3 ms".
   static func trim(_ ms: Double) -> String {
     let r = (ms * 10).rounded() / 10
@@ -39,6 +54,8 @@ enum StatusText {
   /// The header's status pill text.
   static func statusLine(_ b: BridgeStatus) -> String {
     let device = b.device.isEmpty ? "no device" : b.device
+    var b = b
+    b.error = plain(b.error)
     switch b.state {
     case .running:
       return "Running · \(device) · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames"
@@ -170,7 +187,7 @@ enum StatusText {
   static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {
     b.residuals.map { PanelLine(text: "Latency residual: \($0)", tone: .secondary) }
       + b.deviceNotices.map { PanelLine(text: $0, tone: .warning) }
-      + (b.liveError.isEmpty ? [] : [PanelLine(text: b.liveError, tone: .error)])
+      + (b.liveError.isEmpty ? [] : [PanelLine(text: plain(b.liveError), tone: .error)])
   }
 
   /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:
@@ -237,7 +254,7 @@ enum Notices {
       out.append(Notice(level: .error, text: "No free instance slot; reload the plug-in.", action: nil, id: "slot"))
     }
     if let e = s.commandError, !e.isEmpty {
-      out.append(Notice(level: .error, text: "Command refused: \(e)", action: nil, id: "command"))
+      out.append(Notice(level: .error, text: "Command refused: \(StatusText.plain(e))", action: nil, id: "command"))
     }
     if b.state == .lost {
       out.append(Notice(level: .error, text: "\(device) was lost. Reconnect it, then press Restart audio.",

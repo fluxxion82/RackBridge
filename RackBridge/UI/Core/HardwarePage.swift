@@ -389,7 +389,7 @@ struct HardwarePage: Equatable {
     switch st.status {
     case "running": return "running · \(StatusText.sampleRate(s.bridge.sampleRate)) · \(s.bridge.bufferFrames)"
     case "offline": return notConnected
-    case "error": return st.error.isEmpty ? "error" : st.error
+    case "error": return st.error.isEmpty ? "error" : StatusText.plain(st.error)
     default: return st.status
     }
   }
@@ -407,7 +407,7 @@ struct HardwarePage: Equatable {
   /// v9.12: the bridge's start error under an offline device ("'ES-8' is not connected", "device 'ES-8' not found").
   static func startError(_ d: DraftDevice, _ s: Snapshot) -> String? {
     guard statusLine(d, s) == notConnected, !s.bridge.error.isEmpty else { return nil }
-    return s.bridge.error
+    return StatusText.plain(s.bridge.error)
   }
 
   /// The generic form's volts field: a number 1-20 given, else nil (not given: the check says so). T18-6: finite only

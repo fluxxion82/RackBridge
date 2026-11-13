@@ -90,7 +90,7 @@ struct VoiceView: View {
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
           PortErrorLine(signal: Signal.aux(n), snapshot: s)
           if let e = s.portErrors[Signal.table(n)] {
-            Label("Table \(n): \(e); the voice plays Linear", systemImage: "exclamationmark.circle")
+            Label("Table \(n): \(StatusText.plain(e)); the voice plays Linear", systemImage: "exclamationmark.circle")
               .font(.caption)
               .foregroundStyle(.red)
               .fitsWidth()

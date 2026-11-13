@@ -228,9 +228,9 @@ final class ModulatorModelsTests: XCTestCase {
     row = ModulatorsSection(s).envs[0]
     XCTAssertEqual(row.inputs.count, 5)
     XCTAssertEqual(row.inputs.last?.choice.id, "es9.in3")
-    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — not in this studio")
+    XCTAssertEqual(row.inputs.last?.choice.title, "es9.in3 — not in this setup")
     XCTAssertEqual(row.inputs.last?.enabled, false)
-    XCTAssertEqual(row.inputUnresolved, "not in this studio")
+    XCTAssertEqual(row.inputUnresolved, "not in this setup")
     // A name the menu lacks that the studio does not call unresolved (an input of another device of the snapshot).
     s.studio.unresolved = [:]
     row = ModulatorsSection(s).envs[0]
@@ -247,9 +247,9 @@ final class ModulatorModelsTests: XCTestCase {
     s.studio.unresolved["es9.in3"] = "not in this studio"
     row = RouteRow(s.instance.cv.routes[0], s)
     XCTAssertTrue(row.unresolved)
-    XCTAssertEqual(row.note, "es9.in3: not in this studio")
+    XCTAssertEqual(row.note, "es9.in3: not in this setup")
     XCTAssertFalse(RouteRow(RouteSettings(id: 2, source: "es8.in1", dest: "cvLevel", index: 1, on: true, amount: 1), s).unresolved)
     // T17b-2: the row's menu names the studio's reason for a current source it lacks.
-    XCTAssertEqual(ModSection.rowSources([], current: "es9.in3", s).map(\.choice.title), ["es9.in3 — not in this studio"])
+    XCTAssertEqual(ModSection.rowSources([], current: "es9.in3", s).map(\.choice.title), ["es9.in3 — not in this setup"])
   }
 }

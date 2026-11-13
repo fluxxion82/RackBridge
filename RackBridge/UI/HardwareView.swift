@@ -129,7 +129,7 @@ private struct RefusedSection: View {
 
   var body: some View {
     Section {
-      Caption(HardwareText.refused(refused), color: .red)
+      Caption(HardwareText.refused(StatusText.plain(refused)), color: .red)
       Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
       WrappingButton(HardwareText.recover) { state.recoverStudio() }
       Caption(HardwareText.recoverLine)
@@ -169,13 +169,13 @@ private struct ApplySection: View {
       case .unchanged: Caption(HardwareText.inUse)
       case .pending: Caption("Checking the draft…")
       case .valid: Caption("The draft is valid.", color: .green)
-      case .error(let e): Caption(e, color: .red)
+      case .error(let e): Caption(StatusText.plain(e), color: .red)
       case .moved:   // T18-1: never applied over another instance's studio unasked
         Caption(HardwareText.moved,
                 color: .orange)
         WrappingButton("Keep my edits") { state.rebaseHardware() }
       }
-      if let e = snapshot.commandError, e.hasPrefix("setStudio:") { Caption(e, color: .red) }
+      if let e = snapshot.commandError, e.hasPrefix("setStudio:") { Caption(StatusText.plain(e), color: .red) }
       if !losses.isEmpty { Caption("Apply: \(HardwareDraft.lossLine(losses)).", color: .orange) }
       HStack(spacing: 8) {
         Button("Revert") { state.revertHardware() }
@@ -201,7 +201,7 @@ private struct RepairSection: View {
   var body: some View {
     let check = state.hardware.state(snapshot)
     Section {
-      if case .error(let e) = check { Caption(e, color: .red) } else if !snapshot.bridge.error.isEmpty { Caption(snapshot.bridge.error, color: .red) }
+      if case .error(let e) = check { Caption(StatusText.plain(e), color: .red) } else if !snapshot.bridge.error.isEmpty { Caption(StatusText.plain(snapshot.bridge.error), color: .red) }
       WrappingButton("Use the ES-8's USB channels (outs 1–8, ins 1–4)") {
         state.editHardware { $0.applyUsbChannelsRepair(module) }
       }

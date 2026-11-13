@@ -53,6 +53,10 @@ enum PortTable {
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
   static func errorLine(port: String?, reason: String, in ports: [StudioPort]? = nil) -> String {
+    StatusText.plain(rawErrorLine(port: port, reason: reason, in: ports))   // 0.2.1: the editor's words, after the checks
+  }
+
+  private static func rawErrorLine(port: String?, reason: String, in ports: [StudioPort]?) -> String {
     let name = port.map { displayName($0, in: ports) } ?? "Port"
     let takenBy = "taken by "
     let samePort = "same port as "
@@ -319,7 +323,7 @@ enum PortTable {
   static func pickerRows(_ rows: [PortRow], selected: String?, unresolved: [String: String] = [:]) -> [PortRow] {
     var out = rows
     if let sel = selected, !rows.contains(where: { $0.id == sel }) {
-      let note = unresolved[sel] ?? "unknown port"
+      let note = StatusText.plain(unresolved[sel] ?? "unknown port")
       out.append(PortRow(id: sel, kind: rows.first?.kind ?? "level", name: sel, title: "\(sel) — \(note)", note: note,
                          selectable: false))
     }

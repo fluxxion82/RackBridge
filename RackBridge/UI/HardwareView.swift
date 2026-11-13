@@ -521,11 +521,8 @@ private struct InterfaceAdvanced: View {
         Text("Timing trim").fixedSize()
         InfoButton("Timing trim", HardwareInfo.timingTrim)
         Spacer(minLength: 4)
-        NumericFieldView(title: "\(device.name) timing trim", value: trim, format: .deviceTrim, width: 80,
-                         step: { v, n in TrimMs.deviceClamped(v + Double(n) * TrimMs.deviceStep) }) { v in
-          state.setDeviceTrim(device.id, ms: v)
-        }
-        .disabled(inert)
+        DeviceTrimField(device: device, snapshot: snapshot)
+          .disabled(inert)
         Stepper("Timing trim", value: Binding(get: { trim }, set: { state.setDeviceTrim(device.id, ms: $0) }),
                 in: -TrimMs.limit...TrimMs.limit, step: TrimMs.deviceStep)
           .labelsHidden()
@@ -562,6 +559,46 @@ private struct InterfaceAdvanced: View {
           .accessibilityLabel("Remove \(device.name)")
       }
     }
+  }
+}
+
+/// Review of 0.2.1, finding 1: the timing trim's text field. Its typed text is the page's (`HardwarePage.trimEntry`),
+/// so a Revert, a completed Apply, another editor's studio or a replaced interface cancels it, and it is committed
+/// only for the interface it was typed for: Return or the field losing the keyboard commits (a text that is not a
+/// number is dropped), Escape drops it (the editor's key monitor hands Escape to a focused field of ours), Apply
+/// commits it first. ↑ / ↓ step it by 0.01 ms.
+private struct DeviceTrimField: View {
+  @EnvironmentObject var state: RackBridgeState
+  let device: DraftDevice
+  let snapshot: Snapshot
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    let page = state.hardware
+    let pending = page.trimEntry?.device == device.id
+    TextField("\(device.name) timing trim", text: Binding(get: { state.hardware.trimText(device.id, snapshot) },
+                                                         set: { v in state.setHardwareView { $0.typeTrim(device.id, v) } }))
+      .labelsHidden()
+      .textFieldStyle(.roundedBorder)
+      .monospacedDigit()
+      .multilineTextAlignment(.trailing)
+      .frame(width: 80)
+      .overlay(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(pending ? 0.18 : 0)).allowsHitTesting(false))
+      .focused($focused)
+      .onSubmit { state.commitDeviceTrimText() }
+      .onExitCommand { state.setHardwareView { $0.cancelTrim() } }
+      .onChange(of: focused) { _, f in if !f { state.commitDeviceTrimText() } }
+      .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in step(press.modifiers.contains(.shift) ? 10 : 1) }
+      .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in step(press.modifiers.contains(.shift) ? -10 : -1) }
+      .accessibilityLabel("\(device.name) timing trim")
+      .accessibilityValue(StatusText.deviceTrim(page.deviceTrim(device.id, snapshot)))
+  }
+
+  private func step(_ n: Int) -> KeyPress.Result {
+    state.setHardwareView { $0.cancelTrim() }
+    let v = state.hardware.deviceTrim(device.id, snapshot)
+    state.setDeviceTrim(device.id, ms: TrimMs.deviceClamped(v + Double(n) * TrimMs.deviceStep))
+    return .handled
   }
 }
 

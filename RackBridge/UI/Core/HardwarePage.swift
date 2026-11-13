@@ -70,6 +70,16 @@ struct HardwarePage: Equatable {
   var advancedOpen = false {
     didSet { advancedSettled = true }
   }
+  /// Review of 0.2.1, finding 1: the timing trim's text as typed and not applied yet, for one interface identity (its
+  /// id and UID). It lives here, not in the field, so every reset of the page cancels it (Revert, a completed Apply,
+  /// another editor's studio taken, the recovery draft), a replaced record cancels it, and a commit counts only for the
+  /// identity it was typed for.
+  struct TrimEntry: Equatable {
+    var device: String
+    var uid: String
+    var text: String
+  }
+  var trimEntry: TrimEntry? = nil
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
   private(set) var advancedSettled = false
   /// The page is on screen (`appeared` / `left`).
@@ -97,6 +107,7 @@ struct HardwarePage: Equatable {
       recoveredTrims = r.outputTrims
       trims = nil
       buffers = nil
+      trimEntry = nil
       started = true
       return true
     }
@@ -150,6 +161,7 @@ struct HardwarePage: Equatable {
     editing = nil
     removing = nil
     genericForm = nil
+    trimEntry = nil
   }
 
   /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
@@ -162,6 +174,7 @@ struct HardwarePage: Equatable {
       trims?[d.id] = nil
       buffers?[d.id] = nil
     }
+    if let e = trimEntry, !draft.devices.contains(where: { $0.id == e.device && $0.uid == e.uid }) { trimEntry = nil }
     started = true
   }
 
@@ -185,8 +198,39 @@ struct HardwarePage: Equatable {
     var t = trims ?? [:]
     t[device] = TrimMs.deviceClamped(ms)   // 0.2.1: 0.01 ms steps (the process-wide trim keeps 0.1)
     trims = t
+    if trimEntry?.device == device { trimEntry = nil }   // a step supersedes the text typed for that interface
     started = true
   }
+
+  /// The timing trim field's text: the text typed for this interface, else its trim ("-0.45 ms").
+  func trimText(_ device: String, _ s: Snapshot) -> String {
+    if let e = trimEntry, e.device == device, draft.devices.contains(where: { $0.id == device && $0.uid == e.uid }) { return e.text }
+    return StatusText.deviceTrim(deviceTrim(device, s))
+  }
+
+  /// Text typed into interface `device`'s timing trim field (for its current identity).
+  mutating func typeTrim(_ device: String, _ text: String) {
+    guard let d = draft.devices.first(where: { $0.id == device }) else { return }
+    trimEntry = TrimEntry(device: device, uid: d.uid, text: text)
+  }
+
+  /// Return, or the field losing the keyboard: the typed text becomes the trim when it is a number and the interface is
+  /// still the one it was typed for; it is dropped either way. True when a trim was set.
+  @discardableResult
+  mutating func commitTrim() -> Bool {
+    guard let e = trimEntry else { return false }
+    trimEntry = nil
+    guard draft.devices.contains(where: { $0.id == e.device && $0.uid == e.uid }),
+          let v = NumericFormat.deviceTrim.parse(e.text) else { return false }
+    edit(trim: e.device, ms: v)
+    return true
+  }
+
+  /// Escape: the typed text is dropped.
+  mutating func cancelTrim() { trimEntry = nil }
+
+  /// Apply commits a pending timing trim text first (an invalid one is dropped, as Return drops it).
+  mutating func commitBeforeApply() { commitTrim() }
 
   mutating func edit(buffer device: String, frames: Int?) {
     var b = buffers ?? [:]

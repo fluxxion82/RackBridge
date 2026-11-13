@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Every output port of the studio and who holds it (schema 7's `studio.ports`; read-only: the pickers on the role pages
-/// change claims), by device, then module (Task 17b: `PortTable.pages`), each level port with its range.
+/// change claims), by module (Task 17b: `PortTable.pages`; 0.2.1: under "On <interface>" only with several interfaces),
+/// each level port with its range.
 /// A test level armed on the Calibrate page shows as role "calibrate", signal "Test" while it is held.
 struct PortsView: View {
   @EnvironmentObject var state: RackBridgeState
@@ -22,14 +23,18 @@ struct PortsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
           ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
-            GridRow {
-              // Unsized: a heading spans the row without widening the columns (a device's name widened the page).
-              Text(page.device).font(.headline).padding(.top, 6).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading).gridCellColumns(4).gridCellUnsizedAxes(.horizontal)
+            // 0.2.1: no interface heading with one interface; "On <interface>" in the secondary style with several.
+            if let heading = page.heading {
+              GridRow {
+                // Unsized: a heading spans the row without widening the columns (a device's name widened the page).
+                Text(heading).font(.caption).foregroundStyle(.secondary).padding(.top, 6).lineLimit(1)
+                  .frame(maxWidth: .infinity, alignment: .leading).gridCellColumns(4).gridCellUnsizedAxes(.horizontal)
+              }
             }
             ForEach(Array(page.modules.enumerated()), id: \.offset) { _, module in
               GridRow {
-                Text(module.module).font(.caption).foregroundStyle(.secondary).padding(.top, 2).lineLimit(1)
+                // 0.2.1: the module headings are the groups' headings now (the interface's is gone or secondary).
+                Text(module.module).font(.subheadline).fontWeight(.semibold).padding(.top, 4).lineLimit(1)
                   .frame(maxWidth: .infinity, alignment: .leading).gridCellColumns(4).gridCellUnsizedAxes(.horizontal)
               }
               ForEach(module.rows) { r in

@@ -35,7 +35,7 @@ Port pickers list ports held by another instance or reserved, but disabled. ES-5
 
 ## Ports
 
-All sixteen ports and which instance holds each one.
+All sixteen ports and which instance holds each one, under their modules' headings. With several interfaces (a file a later version plays), each interface's modules come under "On <interface>"; with one, there is no interface heading.
 
 ## Device
 

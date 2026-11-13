@@ -99,7 +99,7 @@ func studioAPages() -> [(String, Snapshot, Int)] {
   var motu = calibrate
   motu.instanceDevice = "dev2"
   return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("calibrate-a", calibrate, 2),
-          ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
+          ("calibrate-motu", motu, 2), ("ports-a", a, 3), ("ports-one-interface", load("snapshot-running"), 3)]
 }
 
 /// T17b-1, T17b-4, T18-8: topology A grown to a full chain with the longest labels: a generic interface on the instance's
@@ -493,9 +493,30 @@ MainActor.assumeIsolated {
     if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width)) (420 pt in Live)") }
     checked += 1
   }
+  // 0.2.1 (owner's review): the Ports page with one interface (no interface heading) and two ("On <interface>").
+  for (name, snap) in [("Ports, two interfaces", load("snapshot-studio-a")), ("Ports, one interface", load("snapshot-running"))] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    let host = NSHostingView(rootView: AnyView(PortsView().environmentObject(st).labeledContentStyle(LiveLabeledContent())
+      .environment(\.menusInert, true).frame(width: width, height: 2400)))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 2400)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { fail("\(name) at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    win.contentView = nil
+    ideal.rootView = AnyView(PortsView().environmentObject(st).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
+    ideal.layoutSubtreeIfNeeded()
+    let w = ideal.intrinsicContentSize.width
+    ideal.rootView = AnyView(EmptyView())
+    if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width))") }
+    checked += 1
+  }
   NotificationCenter.default.removeObserver(menuGuard)
   if menusOpened > 0 { fail("the Hardware page's width checks opened \(menusOpened) real menus") }
-  print("Hardware page states checked at 396 pt and for their ideal width: \(checked)")
+  print("Hardware and Ports page states checked at 396 pt and for their ideal width: \(checked)")
 
   // An info popover open while the plug-in window keeps the keyboard: Escape closes it and is consumed (Live would close
   // the plug-in window on it), through the editor's key path (`EditorRootView.performEditKey`); no popover is shown here,

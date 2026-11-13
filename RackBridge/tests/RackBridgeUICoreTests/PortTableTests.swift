@@ -306,6 +306,8 @@ final class PortTableTests: XCTestCase {
     let pages = PortTable.pages(ports: a.studio.ports, devices: a.studio.devices, thisInstance: a.instanceId)
     XCTAssertEqual(pages.map(\.device), ["ES-8", "UltraLite-mk5"])
     XCTAssertEqual(pages[0].modules.map(\.module), ["ES-8", "ES-3", "ES-5"])
+    // The owner's review: with several interface records each group is headed "On <interface>", never like a module.
+    XCTAssertEqual(pages.map(\.heading), ["On ES-8", "On UltraLite-mk5"])
     XCTAssertEqual(pages[1].modules.map(\.module), ["MOTU UltraLite"])
     XCTAssertEqual(pages[1].modules[0].rows.map(\.name), ["MOTU UltraLite out 1 · ±8.5 V", "MOTU UltraLite out 2 · ±8.5 V"])
     XCTAssertEqual(pages[0].modules[1].rows.first { $0.id == "es3.out2" }?.holder, "Mod")
@@ -325,6 +327,9 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(groups.map { $0.rows.map(\.id) }, [["esx8cv.out1", "esx8cv.out2"], ["esx8cv-2.out1"], ["es8.out1"]])
     let page = PortTable.pages(ports: ports, devices: [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "running")], thisInstance: 1)
     XCTAssertEqual(page.first?.modules.map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
+    // One interface: no interface heading (it would read "ES-8" right above the module "ES-8").
+    XCTAssertEqual(page.count, 1)
+    XCTAssertNil(page.first?.heading)
     var s = Snapshot()
     s.instanceDevice = "dev1"
     s.studio.ports = ports

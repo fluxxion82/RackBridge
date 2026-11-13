@@ -258,19 +258,22 @@ enum PortTable {
   }
 
   /// Task 17b: the Ports page by device, then module: each studio device (`devices`, in the studio's order; a device the
-  /// list lacks is named by its id) with its outputs' lines in sections by module.
+  /// list lacks is named by its id) with its outputs' lines in sections by module. Owner's review (0.2.1): `heading` is
+  /// nil with one interface (its name above a module of the same name read as a module), "On <interface>" with several
+  /// (shown in the secondary style, so it cannot be read as a module).
   static func pages(ports: [StudioPort], devices: [StudioDeviceStatus], thisInstance: Int)
-    -> [(device: String, modules: [(module: String, rows: [Listing])])] {
+    -> [(device: String, heading: String?, modules: [(module: String, rows: [Listing])])] {
     let lines = listing(ports: ports, thisInstance: thisInstance)
     var ids = devices.map(\.id)
     for l in lines where !ids.contains(l.device) { ids.append(l.device) }
-    return ids.compactMap { id in
+    let found = ids.compactMap { id -> (device: String, modules: [(module: String, rows: [Listing])])? in
       let mine = lines.filter { $0.device == id }
       guard !mine.isEmpty else { return nil }
       let modules = sections(mine) { l in (l.module, l.group) }
       let name = devices.first { $0.id == id }?.name ?? ""
       return (name.isEmpty ? id : name, modules)
     }
+    return found.map { ($0.device, found.count > 1 ? "On \($0.device)" : nil, $0.modules) }
   }
 
   /// The background a Ports row gets, by what holds the port; the view maps each case to a colour.

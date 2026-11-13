@@ -503,6 +503,10 @@ public:
   // Confirmation #1, tests only: the registered listener's callback fires and posts its event to main (queued with the
   // posts above, delivered by fakeDeliverLiveRetryPosts); nothing while no listener is registered.
   void fakeLiveListenerFires();
+  // Confirmation #3, tests only: the next fake start finds Live's device (this UID) gone from the HAL after resolving it,
+  // as a tap start on an unplugged device fails ("Live's device '<name>': device lost"); the cached device list keeps it
+  // (the list's listener is still waiting for the mutex) until the next fakeDevices.
+  void fakeUnplugDuringNextStart(const std::string& uid);
   // Review #3, tests only: the device object the refusal's listener is registered on; nullopt while none is.
   std::optional<AudioObjectID> fakeLiveWatch() const;
   void fakeLatency(const std::string& uid, const DeviceLatency& d);   // a fake device's HAL latencies (bufferFrames 0: the buffers)
@@ -719,6 +723,8 @@ private:
   bool liveRetryWatching_{false};                    // the listener is registered on liveRetry_->live.id
   std::optional<DeviceLatency> fakeLiveChangeBeforeWatch_;   // tests (fakeLiveChangeBeforeWatch)
   std::vector<uint32_t> fakeLiveRetryPosts_;                 // tests: the retries queued for main
+  std::string fakeUnplugDuringStart_;                        // tests (fakeUnplugDuringNextStart)
+  std::optional<std::vector<DeviceInfo>> fakeHalDevices_;    // tests: the HAL's list while the cache lags behind it
   std::atomic<int64_t> foreignDelta_{kSameDevice};
   std::string liveDeviceName_, liveError_;  // under mutex_
   DeviceTiming liveTiming_{};               // under mutex_: the tap's timing at the start (the fake's: Live's rate, 256 frames)

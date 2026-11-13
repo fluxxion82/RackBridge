@@ -559,6 +559,7 @@ void Bridge::fakeDevices(std::vector<DeviceInfo> devs) {
   std::lock_guard<std::mutex> g(mutex_);
   if (!noDevice_) return;
   devices_ = std::move(devs);
+  fakeHalDevices_.reset();      // the cache has caught up with the HAL
   reconcileLiveRetryLocked();   // review #3: as the device list's notification does on main
 }
 
@@ -740,6 +741,15 @@ void Bridge::fakeStartLocked(bool retried) {
     if (!aggregateGateLocked(device, *dev, aggregate)) return;
     std::optional<DeviceInfo> live;
     if (!resolveLiveLocked(*dev, live)) return;
+    if (!fakeUnplugDuringStart_.empty() && fakeUnplugDuringStart_ == live->uid) {   // tests: gone before the tap starts
+      std::vector<DeviceInfo> hal;
+      for (const DeviceInfo& d : devices_)
+        if (d.uid != live->uid) hal.push_back(d);
+      fakeHalDevices_ = std::move(hal);
+      fakeUnplugDuringStart_.clear();
+      error_ = "Live's device '" + live->name + "': device lost";
+      return;
+    }
     foreign_ = live->uid != dev->uid;
     tapRunning_ = foreign_;   // review round 2: the fake's tap (the test writes its cycles) runs with a foreign engine
     liveDeviceName_ = live->name;
@@ -1774,12 +1784,15 @@ void Bridge::onLiveRetryEvent(uint32_t token) {
   // Once per change: the retry's own start disarms this listener and, refused again, arms one at the new facts.
   restartEngineLocked(c.cause, device, c.detail + " (refused start retried)");
   // Confirmation #1: a retry that found Live's device gone after all (the list moved during its start) keeps the refusal
-  // armed, unwatched, so the replug's reconciliation registers on the device again.
+  // armed, unwatched, so the replug's reconciliation registers on the device again. Confirmation #3: judged from the HAL's
+  // list, not the cache: the list's listener waits for this mutex, so devices_ can still name an unplugged device. A
+  // device still there after a failed retry is a refusal of another kind: nothing is re-armed (no retry loop).
   if (!runningLocked() && !liveRetry_ && wantHardware_ > 0) {
+    devices_ = noDevice_ ? (fakeHalDevices_ ? *fakeHalDevices_ : devices_) : listOutputDevices();
     bool back = false;
     for (const DeviceInfo& d : devices_)
       if (d.uid == was.live.uid) back = true;
-    if (!back) liveRetry_ = was;
+    if (!back) liveRetry_ = was;   // unwatched: reconcileLiveRetryLocked registers it when the device returns
   }
 }
 
@@ -1810,6 +1823,11 @@ void Bridge::fakeLiveDeviceChanged() {
 void Bridge::fakeLiveListenerFires() {
   std::lock_guard<std::mutex> g(mutex_);
   if (liveRetryWatching_) fakeLiveRetryPosts_.push_back(liveRetryToken_.load(std::memory_order_acquire));
+}
+
+void Bridge::fakeUnplugDuringNextStart(const std::string& uid) {
+  std::lock_guard<std::mutex> g(mutex_);
+  fakeUnplugDuringStart_ = uid;
 }
 
 void Bridge::fakeLiveChangeBeforeWatch(const DeviceLatency& d) {

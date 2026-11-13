@@ -3272,6 +3272,49 @@ TEST_CASE("Gate F fixes (confirmation #1): a notification queued before the watc
   b.setConfig(saved);
 }
 
+TEST_CASE("Gate F fixes (confirmation #3): Live's device unplugged during the retry's start: the watch comes back with the replug") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  DeviceInfo clarett = fakeDevice("clarett-uid", "Clarett 8Pre", 48000.0, 20, 20);
+  clarett.id = 41;
+  const DeviceInfo es8 = fakeDevice("es8-uid", "ES-8", 48000.0);
+  b.fakeDevices({es8, clarett});
+  DeviceLatency live;
+  live.rate = 48000.0;
+  live.bufferFrames = 64;
+  live.streams = {StreamLatency{1, 20, 0}};
+  b.fakeLatency("clarett-uid", live);
+  b.setConfig(bufferStudio(saved, false));
+  REQUIRE(b.fakeStart(48000.0, 512));
+  const uint32_t id = b.attach();
+  b.requestHardware(id);
+  REQUIRE(b.generation() == 0);
+  live.bufferFrames = 256;   // a legitimate change, notified while the device is there ...
+  b.fakeLatency("clarett-uid", live);
+  b.fakeUnplugDuringNextStart("clarett-uid");   // ... and the device goes during the retry's start (the cache still lists it)
+  BridgeStatus before = b.status();
+  b.fakeLiveDeviceChanged();
+  std::vector<RestartAttempt> got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].result.rfind("refused: Live's device 'Clarett 8Pre'", 0) == 0);
+  CHECK(b.generation() == 0);
+  b.fakeDevices({es8});   // the device list's own notification arrives after the retry
+  CHECK(b.fakeLiveWatch() == std::nullopt);
+  clarett.id = 57;   // the replug: watched again; its read queues the retry, which starts
+  b.fakeDevices({es8, clarett});
+  CHECK(b.fakeLiveWatch() == std::optional<AudioObjectID>(57));
+  CHECK(b.fakeDeliverLiveRetryPosts() == 1);
+  got = attemptsSince(before, b.status());
+  REQUIRE(got.size() == 2);
+  CHECK(got[1].result == "started");
+  CHECK(b.generation() != 0);
+  b.detach(id);
+  b.fakeStop();
+  b.fakeLatency("clarett-uid", DeviceLatency{});
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
 TEST_CASE("restarts (Task 15c, GD-3): an aggregate's re-added sub-device, a new studio, Restart audio, a rewind, a refused start") {
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();

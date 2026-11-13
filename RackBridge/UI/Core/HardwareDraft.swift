@@ -613,8 +613,23 @@ extension HardwareDraft {
   static let unverifiedLine = "not yet tested on hardware"
   /// Design §4.5: the cabling warning under a generic interface (Expert Sleepers' compatibility notes).
   static let cablingWarning = "Use TRS-to-TS cables with the ring unconnected: a mono lead shorts a balanced output's ring"
-  /// The F14 sentence under a module's Remove (design §4.2).
-  static let removalNote = "Ports of this module are named after its type (es8.out1); sets that refer to them will show them unresolved, also if you add another module in its place."
+  /// The F14 sentence under a module's Remove (design §4.2); Gate F fixes (H3, Note 5): its example is the removed
+  /// module's own first port.
+  static func removalNote(_ m: DraftModule) -> String {
+    "Ports of this module are named after its type (\(firstPort(m))); sets that refer to them will show them unresolved, also if you add another module in its place."
+  }
+
+  /// The name of a module's first port (the engine catalogue's jack words): a gate module's gate 1, an ESX-8CV's out 1,
+  /// an input-only module's in 1 (an ES-6, a generic interface without outputs), every other module's out 1.
+  static func firstPort(_ m: DraftModule) -> String {
+    switch m.type {
+    case "es5", "esx8gt": return "\(m.id).gate1"
+    case "esx8cv": return "\(m.id).out1"
+    case "es6": return "\(m.id).in1"
+    case "generic": return (m.outs ?? []).isEmpty ? "\(m.id).in1" : "\(m.id).out1"
+    default: return "\(m.id).out1"
+    }
+  }
 
   /// The coupling note under a module (design §4.3, Decision 56); nil for none.
   static func note(_ m: DraftModule) -> String? {

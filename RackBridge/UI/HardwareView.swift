@@ -402,7 +402,7 @@ private struct RemoveConfirm: View {
     VStack(alignment: .leading, spacing: 4) {
       Caption("Removes \(labels.joined(separator: ", ")).", color: .orange)
       if !losses.isEmpty { Caption(HardwareDraft.lossLine(losses) + ".", color: .orange) }
-      Caption(HardwareDraft.removalNote)
+      Caption(HardwareDraft.removalNote(module))
       HStack(spacing: 8) {
         Button("Remove") {
           state.editHardware { $0.remove(module.id) }

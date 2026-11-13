@@ -45,6 +45,27 @@ final class HardwareDraftTests: XCTestCase {
     XCTAssertEqual(d.modules.map(\.id), ["es3"])
   }
 
+  /// Gate F fixes (H3, Note 5): the removal note's example is the first port of the module being removed.
+  func testRemovalNoteNamesTheRemovedModulesFirstPort() {
+    var d = topologyA()
+    d.addExpander("esx8gt", host: "es5")
+    d.addExpander("esx8cv", host: "es5")
+    d.addBase("es6", device: "dev1")
+    d.addBase("es3", device: "dev1")
+    d.addGeneric(device: "dev1", outs: 0, ins: 2, outVolts: nil, inVolts: 10)
+    d.addGeneric(device: "dev1", outs: 4, ins: 0, outVolts: 10, inVolts: nil)
+    let note = { (id: String) in HardwareDraft.removalNote(d.modules.first { $0.id == id }!) }
+    XCTAssertEqual(note("es3"), "Ports of this module are named after its type (es3.out1); sets that refer to them will show them unresolved, also if you add another module in its place.")
+    XCTAssertTrue(note("es8").contains("(es8.out1)"))
+    XCTAssertTrue(note("es5").contains("(es5.gate1)"))
+    XCTAssertTrue(note("esx8gt").contains("(esx8gt.gate1)"))
+    XCTAssertTrue(note("esx8cv").contains("(esx8cv.out1)"))
+    XCTAssertTrue(note("es6").contains("(es6.in1)"), "an input-only module: its first input")
+    XCTAssertTrue(note("es3-2").contains("(es3-2.out1)"))
+    XCTAssertTrue(note("generic").contains("(generic.in1)"), "a generic interface without outputs")
+    XCTAssertTrue(note("generic-2").contains("(generic-2.out1)"))
+  }
+
   func testJsonRoundTripAndEs9Data() {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "es9-uid", name: "ES-9")]

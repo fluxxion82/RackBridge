@@ -129,7 +129,7 @@ private struct RefusedSection: View {
 
   var body: some View {
     Section {
-      Caption(HardwareText.refused(StatusText.plain(refused)), color: .red)
+      Caption(HardwareText.refused(refused), color: .red)   // the reason as the engine wrote it (labels inside)
       Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
       WrappingButton(HardwareText.recover) { state.recoverStudio() }
       Caption(HardwareText.recoverLine)

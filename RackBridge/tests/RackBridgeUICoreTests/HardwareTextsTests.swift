@@ -102,8 +102,30 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: "ES-8"), s), "config: the setup has no device")
     XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio"), "es9.out1: not in this setup")
     for raw in ["config.json: studio refused: x", "config: the studio has no device", "draftFromMigrated: the studio is not refused",
-                "setOutputTrim: p is not a level output of this studio", "es9.in3 (not in this studio)"] {
+                "setOutputTrim: p is not a level output of this studio", "es9.out1 — not in this studio", "not in this studio"] {
       XCTAssertFalse(StatusText.plain(raw).lowercased().contains("studio"), raw)
     }
+  }
+
+  /// Confirmation: only the engine messages' fixed frames are translated (anchored as each is built: a prefix, a suffix,
+  /// the whole text); labels, device names, paths and port names inside them stay as they are.
+  func testTheTranslationLeavesLabelsAndPathsAlone() {
+    for label in ["not in this studio", "the studio", "studio refused"] {
+      let ports = [StudioPort(name: "es8.out1", label: "\(label) out 1", kind: "level", module: "es8", device: "dev1", channel: 1, voltsFs: 10)]
+      XCTAssertEqual(PortTable.errorLine(port: "es8.out1", reason: "taken by Bass (pitch1)", in: ports),
+                     "\(label) out 1 is taken by Bass (Pitch 1)", label)
+      XCTAssertEqual(PortTable.errorLine(port: "es8.out1", reason: "ES-5 data", in: ports), "\(label) out 1 carries the ES-5's data", label)
+      XCTAssertEqual(PortTable.errorLine(port: "es8.out1", reason: "not in this studio", in: ports), "\(label) out 1: not in this setup", label)
+      XCTAssertEqual(StatusText.plain("config.json: studio refused: \(label): its data output (ES-8 out 7) is not mapped"),
+                     "config.json: setup refused: \(label): its data output (ES-8 out 7) is not mapped", label)
+      XCTAssertEqual(StatusText.plain("device '\(label)' not found"), "device '\(label)' not found", label)
+      var s = Snapshot()
+      s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "u", name: label, status: "error", error: "'\(label)' is not connected")]
+      XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: label), s), "'\(label)' is not connected", label)
+    }
+    XCTAssertEqual(StatusText.plain("config.json: studio refused: cannot read /Users/me/studio refused/the studio/config.json"),
+                   "config.json: setup refused: cannot read /Users/me/studio refused/the studio/config.json", "a path stays")
+    XCTAssertEqual(StatusText.plain("es9.out1 — not in this studio"), "es9.out1 — not in this setup", "a port claim's reason (wants.h)")
+    XCTAssertEqual(StatusText.plain("not in this studio out 1 is gone"), "not in this studio out 1 is gone", "no frame: untouched")
   }
 }

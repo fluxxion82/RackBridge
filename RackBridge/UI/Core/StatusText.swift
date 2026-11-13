@@ -22,19 +22,25 @@ enum StatusText {
     }
   }
 
-  /// Review of 0.2.1: the bridge's and the engine's diagnostics in the editor's words, at display time only (the
-  /// snapshot, the JSON and the engine keep them raw; prefix and pattern checks run on the raw text first). Known
-  /// phrases only, never a blanket replace: a device or a label may contain the word "studio".
+  /// Review of 0.2.1: the bridge's and the engine's diagnostics in the editor's words ("setup"), at display time only
+  /// (the snapshot, the JSON and the engine keep them raw). Only each message's fixed frame is translated, anchored as
+  /// it is built; what is interpolated into it (a label, a device name, a path, a port) is never touched:
+  /// - bridge.mm: "config.json: studio refused: " + the engine's reason (a prefix);
+  /// - bridge.mm: "config: the studio has no device" (the whole text);
+  /// - RackBridge.mm: "draftFromMigrated: the studio is not refused" (the whole text);
+  /// - RackBridge.mm: "setOutputTrim: " + port + " is not a level output of this studio" (prefix and suffix);
+  /// - studio_table.cpp: "not in this studio" (a resolver's whole reason), and wants.h's "<port> — <reason>" with it.
   static func plain(_ text: String) -> String {
-    var t = text
-    for (raw, shown) in [("config.json: studio refused: ", "config.json: setup refused: "),
-                         ("config: the studio has no device", "config: the setup has no device"),
-                         ("the studio is not refused", "the setup is not refused"),
-                         ("is not a level output of this studio", "is not a level output of this setup"),
-                         ("not in this studio", "not in this setup")] where t.contains(raw) {
-      t = t.replacingOccurrences(of: raw, with: shown)
-    }
-    return t
+    func swapPrefix(_ raw: String, _ shown: String) -> String? { text.hasPrefix(raw) ? shown + text.dropFirst(raw.count) : nil }
+    func swapSuffix(_ raw: String, _ shown: String) -> String? { text.hasSuffix(raw) ? text.dropLast(raw.count) + shown : nil }
+    if let t = swapPrefix("config.json: studio refused: ", "config.json: setup refused: ") { return t }
+    if text == "config: the studio has no device" { return "config: the setup has no device" }
+    if text == "draftFromMigrated: the studio is not refused" { return "draftFromMigrated: the setup is not refused" }
+    if text.hasPrefix("setOutputTrim: "),
+       let t = swapSuffix(" is not a level output of this studio", " is not a level output of this setup") { return t }
+    if text == "not in this studio" { return "not in this setup" }
+    if let t = swapSuffix(" — not in this studio", " — not in this setup") { return t }
+    return text
   }
 
   /// "0.0 ms", "+1.5 ms", "-0.3 ms".

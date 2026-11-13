@@ -53,7 +53,8 @@ enum PortTable {
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
   static func errorLine(port: String?, reason: String, in ports: [StudioPort]? = nil) -> String {
-    StatusText.plain(rawErrorLine(port: port, reason: reason, in: ports))   // 0.2.1: the editor's words, after the checks
+    // 0.2.1: the engine's reason in the editor's words before the port's label is put in (a label is never translated).
+    rawErrorLine(port: port, reason: StatusText.plain(reason), in: ports)
   }
 
   private static func rawErrorLine(port: String?, reason: String, in ports: [StudioPort]?) -> String {

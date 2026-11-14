@@ -27,14 +27,32 @@ struct RackBar: Equatable {
   static let valid = "Setup draft: valid. Apply setup restarts audio."
   static func error(_ e: String) -> String { "Setup draft: \(StatusText.plain(e))" }
 
+  /// "Changes: modules, buffer." on the check's line.
+  static func changesClause(_ kinds: [String]) -> String { "Changes: " + kinds.joined(separator: ", ") + "." }
+
+  /// The kinds of thing the draft differs in from the setup it started from (what Apply setup would apply), in plain
+  /// words: interfaces (added, removed, replaced), Live's interface, modules, timing trims, buffers, output trims of a
+  /// recovered setup. Empty when only a typed trim not yet committed, or nothing the kinds name, differs.
+  static func changes(_ page: HardwarePage, _ s: Snapshot) -> [String] {
+    let was = HardwareDraft.decode(page.base), now = page.draft
+    return [(now.devices != was.devices, "interfaces"), (now.liveDevice != was.liveDevice, "Live's interface"),
+            (now.modules != was.modules, "modules"), (page.trimsMoved(s), "timing trim"),
+            (page.buffersMoved(s), "buffer"), (page.recoveredTrims != nil, "output trims")]
+      .compactMap { $0.0 ? $0.1 : nil }
+  }
+
   init?(_ page: HardwarePage, _ s: Snapshot) {
     let check = page.state(s)
+    let kinds = RackBar.changes(page, s)
+    func with(_ text: String) -> String {
+      kinds.isEmpty ? text : text + (text.last.map { ".…?!".contains($0) } == true ? " " : ". ") + RackBar.changesClause(kinds)
+    }
     var lines: [PanelLine] = []
     switch check {
     case .unchanged: return nil
-    case .pending: lines.append(PanelLine(text: RackBar.checking, tone: .secondary))
-    case .valid: lines.append(PanelLine(text: RackBar.valid, tone: .normal))
-    case .error(let e): lines.append(PanelLine(text: RackBar.error(e), tone: .error))
+    case .pending: lines.append(PanelLine(text: with(RackBar.checking), tone: .secondary))
+    case .valid: lines.append(PanelLine(text: with(RackBar.valid), tone: .normal))
+    case .error(let e): lines.append(PanelLine(text: with(RackBar.error(e)), tone: .error))
     case .moved: lines.append(PanelLine(text: HardwareText.moved, tone: .warning))
     }
     if let e = s.commandError, e.hasPrefix(RackBar.refusedPrefix) {

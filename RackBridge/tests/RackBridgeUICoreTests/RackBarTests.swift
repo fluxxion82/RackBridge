@@ -27,7 +27,7 @@ final class RackBarTests: XCTestCase {
     var p = page(s)
     p.edit { $0.remove("es3") }
     let pending = try XCTUnwrap(RackBar(p, s))
-    XCTAssertEqual(pending.lines, [PanelLine(text: "Setup draft: checking…", tone: .secondary),
+    XCTAssertEqual(pending.lines, [PanelLine(text: "Setup draft: checking… Changes: modules.", tone: .secondary),
                                    PanelLine(text: "Apply: Drums é (clock), Mod (cv1) lose their ports.", tone: .warning)])
     XCTAssertFalse(pending.moved)
     XCTAssertTrue(pending.canRevert)
@@ -35,7 +35,7 @@ final class RackBarTests: XCTestCase {
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: 1, error: "")
     let valid = try XCTUnwrap(RackBar(p, s))
-    XCTAssertEqual(valid.lines.first, PanelLine(text: "Setup draft: valid. Apply setup restarts audio.", tone: .normal))
+    XCTAssertEqual(valid.lines.first, PanelLine(text: "Setup draft: valid. Apply setup restarts audio. Changes: modules.", tone: .normal))
     XCTAssertTrue(valid.canApply)
     if case .setStudio(_, _, _, _, let confirm) = p.applyCommand(s) { XCTAssertTrue(confirm) } else { XCTFail("not setStudio") }
   }
@@ -47,7 +47,7 @@ final class RackBarTests: XCTestCase {
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: 1, error: "not in this studio")
     let bar = try XCTUnwrap(RackBar(p, s))
-    XCTAssertEqual(bar.lines, [PanelLine(text: "Setup draft: not in this setup", tone: .error)])
+    XCTAssertEqual(bar.lines, [PanelLine(text: "Setup draft: not in this setup. Changes: modules.", tone: .error)])
     XCTAssertFalse(bar.canApply)
     XCTAssertTrue(bar.canRevert)
     s.commandError = "setStudio: ES-9 is not connected"
@@ -78,7 +78,7 @@ final class RackBarTests: XCTestCase {
     _ = p.rebase(other)   // Keep my edits
     let kept = try XCTUnwrap(RackBar(p, other))
     XCTAssertFalse(kept.moved)
-    XCTAssertEqual(kept.lines.first?.text, RackBar.checking)
+    XCTAssertEqual(kept.lines.first?.text, RackBar.checking + " Changes: Live's interface, modules.")
   }
 
   /// A typed, valid trim not yet committed is a change (0.2.1 review, finding 1): the bar shows; a trim stepped back to
@@ -94,5 +94,35 @@ final class RackBarTests: XCTestCase {
     XCTAssertNotNil(RackBar(p, s))
     p.edit(buffer: "dev1", frames: 128)
     XCTAssertNil(RackBar(p, s), "back at the applied value: nothing to apply, no bar (0.2.1's \"setup in use\")")
+  }
+
+  /// What the draft changes, by kind, on the check's line: interfaces, Live's interface, modules, timing trim, buffer.
+  func testTheCheckLineNamesTheKindsOfChange() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)   // dev1: trim -1.25 ms, buffer 128
+    func clause(_ p: HardwarePage) -> [String] { RackBar.changes(p, s) }
+    XCTAssertEqual(clause(page(s)), [])
+    var p = page(s)
+    p.edit { $0.remove("es3"); $0.removeDevice("dev2") }
+    XCTAssertEqual(clause(p), ["interfaces", "modules"])
+    p.edit { $0.liveDevice = DraftLiveDevice() }
+    p.edit(trim: "dev1", ms: 0.4)
+    p.edit(buffer: "dev1", frames: 256)
+    XCTAssertEqual(clause(p), ["interfaces", "Live's interface", "modules", "timing trim", "buffer"])
+    XCTAssertEqual(RackBar.changesClause(["modules", "buffer"]), "Changes: modules, buffer.")
+    XCTAssertEqual(RackBar(p, s)?.lines.first?.text,
+                   "Setup draft: checking… Changes: interfaces, Live's interface, modules, timing trim, buffer.")
+    var q = page(s)
+    q.edit(buffer: "dev2", frames: 256)
+    XCTAssertEqual(RackBar(q, s)?.lines.first?.text, "Setup draft: checking… Changes: buffer.")
+    q.edit(buffer: "dev2", frames: nil)
+    XCTAssertNil(RackBar(q, s), "back where it was: no bar")
+    var m = page(s)   // moved: the line is the moved text only
+    m.edit { $0.liveDevice = DraftLiveDevice() }
+    var other = s
+    var d = HardwareDraft.decode(s.studio.json)
+    d.remove("es3")
+    other.studio.json = d.json()
+    _ = m.follow(other, busy: false)
+    XCTAssertEqual(RackBar(m, other)?.lines, [PanelLine(text: HardwareText.moved, tone: .warning)])
   }
 }

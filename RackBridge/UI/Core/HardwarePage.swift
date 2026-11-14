@@ -393,12 +393,12 @@ struct HardwarePage: Equatable {
   private func effectiveBuffers(_ s: Snapshot) -> [String: Int] { effective(s.config.deviceBufferFrames, buffers) }
 
   /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
-  private func trimsMoved(_ s: Snapshot) -> Bool {
+  func trimsMoved(_ s: Snapshot) -> Bool {
     // Confirmation round 3: numerically, a missing entry as 0 (a typed or stepped 0 where none is set is no change).
     let eff = effectiveTrims(s), cfg = s.config.deviceTrimMs
     return draft.devices.contains { (eff[$0.id] ?? 0) != (cfg[$0.id] ?? 0) }
   }
-  private func buffersMoved(_ s: Snapshot) -> Bool {
+  func buffersMoved(_ s: Snapshot) -> Bool {
     let ids = Set(draft.devices.map(\.id))
     return effectiveBuffers(s) != s.config.deviceBufferFrames.filter { ids.contains($0.key) }
   }

@@ -603,8 +603,8 @@ MainActor.assumeIsolated {
     ("jack-first", voice, .jack(port: "es5.gate1"), nil, nil), ("jack-last", voice, .jack(port: "es8.in4"), nil, nil),
     ("jack-reserved", voice, .jack(port: "es8.out7"), nil, nil), ("jack-elsewhere", studioA, .jack(port: "generic.out1"), nil, nil),
     ("jack-inputs-off", inputsOff, .jack(port: "es8.in1"), nil, nil),
-    ("rack-hardware", studioA, .legacy(.hardware, from: .rack), nil, nil),
-    ("rack-device", voice, .legacy(.device, from: .rack), nil, nil),
+    ("rack-hardware", studioA, .setup(focus: nil), nil, nil),
+    ("rack-device", voice, .audio(focus: nil), nil, nil),
     ("voice-calibrate", voice, .calibrate(voice: 1), answer(voice), "panel"),   // the fixture's aborted panel, its message
     ("voice-calibrate-opening", noPanel, .calibrate(voice: 1), nil, "opening"),   // no answer yet
     ("voice-calibrate-refused", noPanel, .calibrate(voice: 1), answer(refusal), "refused"),
@@ -868,7 +868,7 @@ MainActor.assumeIsolated {
     check("rack header", width: width, { AnyView(RackHeader(place: .rack)) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: backOnHub)
     check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
-    check("rack header on a page", width: width, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) },
+    check("rack header on a page", width: width, { AnyView(RackHeader(place: .setup(focus: nil))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
     check("rack header on a jack", width: width, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
@@ -1815,7 +1815,7 @@ MainActor.assumeIsolated {
   let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                              windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
                              isARepeat: false, keyCode: 53)!
-  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [.jack(port: "es8.out1"), .tables]
+  var places: [Place] = [.role, .rack, .setup(focus: nil), .audio(focus: nil), .diagnostics, .jack(port: "es8.out1"), .tables]
   if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.calibrate(voice: 1)) }
   else { notCheckedOffscreen("Escape and ⌘Z on a voice's calibration page (voice 1 of snapshot-modulators cannot calibrate)") }
   var undos = 0, escapes = 0
@@ -3110,7 +3110,7 @@ MainActor.assumeIsolated {
     ("Back row (tables)", voice, { AnyView(InstanceBackRow(place: .tables)) }),
     ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
-    ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),
+    ("Rack header (page)", voice, { AnyView(RackHeader(place: .setup(focus: nil))) }),
     ("Rack header (jack)", voice, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) }),
     ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),

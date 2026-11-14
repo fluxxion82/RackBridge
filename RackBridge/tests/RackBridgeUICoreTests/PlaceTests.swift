@@ -1,10 +1,11 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phases A to C: the places, their level, where Back goes and what the headers call them; what the
-/// calibration page shows.
+/// Instance and Rack, phases A to D: the places, their level, where Back goes and what the headers call them; what the
+/// calibration page shows; the rows a place's focus names.
 final class PlaceTests: XCTestCase {
-  private let rackPages = Place.LegacyPage.allCases.map { Place.legacy($0, from: .rack) }
+  private let rackPages: [Place] = [.setup(focus: nil), .setup(focus: .livePlaysOn), .audio(focus: nil),
+                                    .audio(focus: .interface("dev1")), .diagnostics]
   private let jack = Place.jack(port: "es8.out3")
 
   func testLevelsAndBack() {
@@ -50,8 +51,8 @@ final class PlaceTests: XCTestCase {
   func testTitles() {
     XCTAssertNil(Place.role.title)
     XCTAssertEqual(Place.rack.title, "Rack")
-    XCTAssertEqual(Place.LegacyPage.allCases, [.hardware, .device], "phase C removed the Ports and Calibrate pages")
-    XCTAssertEqual(rackPages.map(\.title), ["Edit setup", "Audio and timing"])
+    XCTAssertEqual(rackPages.map(\.title), ["Edit setup", "Edit setup", "Audio and timing", "Audio and timing", "Diagnostics"],
+                   "a focus does not change the page's name")
     XCTAssertEqual(Place.calibrate(voice: 2).title, "Voice 2 calibration")
     XCTAssertEqual(Place.tables.title, "Calibration tables")
     XCTAssertEqual(jack.title, "es8.out3")
@@ -77,10 +78,24 @@ final class PlaceTests: XCTestCase {
     let fitted = Place.rack.backTitle(label: cjk, width: width) ?? ""
     XCTAssertEqual(fitted, "Back to \"鍵盤とシン…ラック名\"")
     XCTAssertLessThanOrEqual(width(String(fitted.dropFirst("Back to \"".count).dropLast())), Place.labelWidth)
-    XCTAssertEqual(Place.legacy(.hardware, from: .rack).backTitle(label: "Lead", width: width), "Rack")
+    for p in rackPages { XCTAssertEqual(p.backTitle(label: "Lead", width: width), "Rack", "\(p)") }
     XCTAssertEqual(jack.backTitle(label: "Lead", width: width), "Rack")
     XCTAssertEqual(Place.calibrate(voice: 1).backTitle(label: "Lead", width: width), "Voice")
     XCTAssertEqual(Place.tables.backTitle(label: "Lead", width: width), "Voice")
+  }
+
+  /// Phase D: a focus names the page's row (phase E's notices and Edit setup's custom mark open the page there); each
+  /// focus is a place of its own (`go` moves between them; `ContentView` keys the page on it). Return applies the setup
+  /// only on Edit setup, whatever its focus.
+  func testFocusRowsAndEditSetup() {
+    XCTAssertEqual(SetupFocus.audioInterface.row, "setup.audioInterface")
+    XCTAssertEqual(SetupFocus.livePlaysOn.row, "setup.livePlaysOn")
+    XCTAssertEqual([AudioFocus.playing, .timingTrim, .inputs, .interface("dev2")].map(\.row),
+                   ["audio.playing", "audio.timingTrim", "audio.inputs", "audio.interface.dev2"])
+    XCTAssertNotEqual(Place.audio(focus: nil), .audio(focus: .inputs))
+    XCTAssertTrue(Place.setup(focus: nil).isSetup)
+    XCTAssertTrue(Place.setup(focus: .audioInterface).isSetup)
+    for p in [Place.role, .rack, .audio(focus: nil), .diagnostics, jack, .tables] { XCTAssertFalse(p.isSetup, "\(p)") }
   }
 
   /// Phase B: the calibration page's three states, derived from the request and the snapshot. A latched refusal wins

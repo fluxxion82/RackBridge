@@ -2,9 +2,8 @@ import Foundation
 
 /// Where the editor is (docs/plans/2026-11-13-instance-and-rack.md §4.1). Two levels: the instance (its role page, and
 /// for a Voice the calibration page of one voice and the calibration tables) and the rack (shared by every instance in
-/// the process: the overview, one jack's detail, and the legacy pages opened from the overview). `EditorCore` owns the
-/// place; only `go`, `setRole` and `settle` change it. Each phase declares the cases it uses (phase D adds `setup`,
-/// `audio` and `diagnostics`, and removes `legacy`).
+/// the process: the overview, one jack's detail, Edit setup, Audio and timing, Diagnostics). `EditorCore` owns the place;
+/// only `go`, `setRole` and `settle` change it.
 enum Place: Hashable {
   /// The instance's role page (Clock, Voice, CV, Mixer). Where the editor opens.
   case role
@@ -12,36 +11,24 @@ enum Place: Hashable {
   case calibrate(voice: Int)
   /// Instance level: the calibration tables, opened by "Manage tables…" in a voice row's table menu.
   case tables
-  /// The rack's first page: the overview (phase C), one card per module with its jacks.
+  /// The rack's first page: the overview, one card per module with its jacks.
   case rack
-  /// Phase C: one jack of the rack (by port name, "es8.out3"), opened from its button or its In-use line on the overview,
-  /// or by Previous / Next from another jack of its module.
+  /// One jack of the rack (by port name, "es8.out3"), opened from its button or its In-use line on the overview, or by
+  /// Previous / Next from another jack of its module.
   case jack(port: String)
-  /// A 0.2.1 page shown until phase D replaces it, opened from the overview; `from` is where Back returns.
-  case legacy(LegacyPage, from: Origin)
-
-  enum LegacyPage: String, CaseIterable, Hashable {
-    case hardware, device
-
-    /// Phase C: the names the overview's rows give them (design §2.2), until phase D builds those pages.
-    var title: String {
-      switch self {
-      case .hardware: return "Edit setup"
-      case .device: return "Audio and timing"
-      }
-    }
-  }
-
-  enum Origin: Hashable {
-    /// A row of the rack's overview (the only origin).
-    case rack
-  }
+  /// Edit setup: the audio interface, Live plays on, the modules and Advanced (the setup draft's page). `focus`: a row
+  /// the page brings into view and marks when it opens.
+  case setup(focus: SetupFocus?)
+  /// Audio and timing: Playing now (the applied setup) and Part of the setup (the draft's buffers and timing trims).
+  case audio(focus: AudioFocus?)
+  /// Diagnostics: the bridge's status, counters and timing lines.
+  case diagnostics
 
   /// Shown under the rack's header (shared by every instance) rather than the instance's.
   var isRack: Bool {
     switch self {
     case .role, .calibrate, .tables: return false
-    case .rack, .jack, .legacy: return true
+    case .rack, .jack, .setup, .audio, .diagnostics: return true
     }
   }
 
@@ -50,7 +37,7 @@ enum Place: Hashable {
     switch self {
     case .role: return nil
     case .calibrate, .tables, .rack: return .role
-    case .jack, .legacy: return .rack
+    case .jack, .setup, .audio, .diagnostics: return .rack
     }
   }
 
@@ -62,12 +49,19 @@ enum Place: Hashable {
   }
 
   /// A maintenance place: one that shows a calibration panel, a test level or an input trim run (the calibration page,
-  /// a jack). Leaving it ends them (`EditorCore.depart`).
+  /// a jack). Leaving it ends them (`EditorCore.depart`). Edit setup, Audio and timing and Diagnostics hold none: their
+  /// restarting commands (Apply setup, Apply timing trim, Restart audio) find no cleanup there.
   var isMaintenance: Bool {
     switch self {
     case .calibrate, .jack: return true
     default: return false
     }
+  }
+
+  /// Edit setup, whatever its focus: Return applies the setup only there (design §2.3).
+  var isSetup: Bool {
+    if case .setup = self { return true }
+    return false
   }
 
   /// A place the editor can show: a calibration page names a voice in 1...4, a jack a port name.
@@ -79,7 +73,7 @@ enum Place: Hashable {
     }
   }
 
-  /// The title beside Back: "Rack" on the overview, the page's name on a legacy page, "Voice 2 calibration" and
+  /// The title beside Back: "Rack" on the overview, the page's name on a rack page, "Voice 2 calibration" and
   /// "Calibration tables" on the instance's pages, a jack's port name (the header shows its label: `title(ports:)`); nil
   /// on the role page (its header shows the label and the role).
   var title: String? {
@@ -89,7 +83,9 @@ enum Place: Hashable {
     case .tables: return "Calibration tables"
     case .rack: return "Rack"
     case .jack(let p): return p
-    case .legacy(let page, _): return page.title
+    case .setup: return "Edit setup"
+    case .audio: return "Audio and timing"
+    case .diagnostics: return "Diagnostics"
     }
   }
 
@@ -101,8 +97,8 @@ enum Place: Hashable {
 
   /// The Back button's text: `Back to "Lead"` on the overview (the instance's label, shortened in the middle to
   /// `labelWidth` points as `width` measures it: the view passes its button font's measure, so a wide label, CJK for one,
-  /// keeps the fixed-size button inside 396 pt; "Back" when the label is empty), "Rack" on a jack and on a page opened
-  /// from the overview, "Voice" on the calibration page and the tables; nil on the role page.
+  /// keeps the fixed-size button inside 396 pt; "Back" when the label is empty), "Rack" on every other rack page,
+  /// "Voice" on the calibration page and the tables; nil on the role page.
   func backTitle(label: String, width: (String) -> Double) -> String? {
     switch self {
     case .role: return nil
@@ -111,7 +107,7 @@ enum Place: Hashable {
       let l = label.trimmingCharacters(in: .whitespacesAndNewlines)
       if l.isEmpty { return "Back" }
       return "Back to \"\(MiddleTruncation.fit(l, maxWidth: Self.labelWidth, width: width))\""
-    case .jack, .legacy: return "Rack"
+    case .jack, .setup, .audio, .diagnostics: return "Rack"
     }
   }
 
@@ -119,6 +115,41 @@ enum Place: Hashable {
   /// font) and the button's insets the button stays under 260 pt, leaving the title room in the 372 pt a 396 pt header
   /// gives.
   static let labelWidth: Double = 150
+}
+
+/// A row of Edit setup a place brings into view and marks (instance-and-rack §4.2; phase E's notices' Show: the offline
+/// notice at the Audio interface, the sample-rate notice at Live plays on).
+enum SetupFocus: Hashable {
+  case audioInterface
+  case livePlaysOn
+
+  /// The id of the page's row (`HardwareView`).
+  var row: String {
+    switch self {
+    case .audioInterface: return "setup.audioInterface"
+    case .livePlaysOn: return "setup.livePlaysOn"
+    }
+  }
+}
+
+/// A row of Audio and timing a place brings into view and marks: Playing now's interfaces (phase E: the stopped notice),
+/// its timing trim, the inputs; an interface's block under Part of the setup (Edit setup's "custom: timing trim, buffer"
+/// mark).
+enum AudioFocus: Hashable {
+  case playing
+  case timingTrim
+  case inputs
+  case interface(String)
+
+  /// The id of the page's row (`AudioTimingView`).
+  var row: String {
+    switch self {
+    case .playing: return "audio.playing"
+    case .timingTrim: return "audio.timingTrim"
+    case .inputs: return "audio.inputs"
+    case .interface(let id): return "audio.interface.\(id)"
+    }
+  }
 }
 
 /// The calibration page's request (instance-and-rack §4.1), kept by `EditorCore` while the place is

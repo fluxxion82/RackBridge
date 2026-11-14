@@ -55,6 +55,8 @@ final class EditorCorePlaceTests: XCTestCase {
   /// Phase C: the rack's maintenance place (a test level, an input trim run), where phase A had the legacy Calibrate page.
   private let jackOut2 = Place.jack(port: "es8.out2")
   private let calibrateVoice1 = Place.calibrate(voice: 1)
+  /// Phase D: the rack pages that hold no session (Edit setup, Audio and timing, Diagnostics).
+  private let rackPages: [Place] = [.setup(focus: nil), .audio(focus: nil), .diagnostics]
   /// Leaving a Calibrate place with no level armed: the two closes, sent whatever the snapshot shows (idempotent).
   private let closes: [EditorCore.Effect] = [.send(.closeCalibration), .send(.closeInputTrim)]
 
@@ -68,9 +70,9 @@ final class EditorCorePlaceTests: XCTestCase {
     var c = core(base())
     XCTAssertEqual(c.go(.rack, now: t0), [])
     XCTAssertEqual(c.place, .rack)
-    for page in Place.LegacyPage.allCases {
-      XCTAssertEqual(c.go(.legacy(page, from: .rack), now: t0), [], "\(page)")
-      XCTAssertEqual(c.place, .legacy(page, from: .rack))
+    for page in rackPages {
+      XCTAssertEqual(c.go(page, now: t0), [], "\(page)")
+      XCTAssertEqual(c.place, page)
       XCTAssertEqual(c.go(.rack, now: t0), [], "Back from \(page)")
     }
     XCTAssertEqual(c.go(jackOut2, now: t0), [], "a jack opens nothing")
@@ -78,6 +80,37 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertEqual(c.go(.rack, now: t0), closes, "the closes go out whatever the snapshot shows")
     XCTAssertEqual(c.go(.role, now: t0), [])
     XCTAssertEqual(c.place, .role)
+  }
+
+  /// Phase D: a focus is a place of its own; moving to it, between two foci, or from a jack to a rack page opens nothing
+  /// (the jack left is ended as any maintenance place).
+  func testFociAndTheNewRackPagesOpenNothing() {
+    var c = core(base(armed))
+    _ = c.go(.rack, now: t0)
+    XCTAssertEqual(c.go(.setup(focus: .livePlaysOn), now: t0), [])
+    XCTAssertEqual(c.go(.audio(focus: .interface("dev1")), now: t0), [], "Edit setup's custom mark")
+    XCTAssertEqual(c.place, .audio(focus: .interface("dev1")))
+    XCTAssertEqual(c.go(.audio(focus: nil), now: t0), [], "the same page without its focus is another place")
+    XCTAssertEqual(c.go(.audio(focus: nil), now: t0), [], "the place shown: nothing")
+    _ = c.go(jackOut2, now: t0)
+    XCTAssertEqual(c.go(.diagnostics, now: at(1)), [.send(.testLevel(port: "es8.out2", volts: nil))] + closes)
+    XCTAssertEqual(c.place, .diagnostics)
+  }
+
+  /// Phase D: Apply setup, Apply timing trim and Restart audio from Edit setup, Audio and timing or Diagnostics raise busy
+  /// with no cleanup before them (none of the three is a maintenance place); a label draft is still committed first.
+  func testRestartingCommandsOnTheNewRackPagesSendNoCleanup() {
+    let apply = EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false)
+    for (p, command) in [(Place.setup(focus: nil), apply), (.audio(focus: nil), EditorCommand.setTrimMs(0.5)),
+                         (.audio(focus: .timingTrim), .restart), (.diagnostics, .restart)] {
+      var c = core(base(armed))
+      _ = c.go(.rack, now: t0)
+      _ = c.go(p, now: t0)
+      c.labelDraft = "Bass"
+      XCTAssertEqual(c.send(command, now: at(1)), [.send(.setLabel("Bass")), .schedule(serial: 1, after: EditorCore.sendDelay)], "\(p)")
+      XCTAssertNil(c.busy?.sentAt, "\(p)")
+      XCTAssertEqual(c.place, p)
+    }
   }
 
   func testGoIsRefusedWhileTheEditorTakesNoInput() {
@@ -284,7 +317,7 @@ final class EditorCorePlaceTests: XCTestCase {
   }
 
   func testAStateLoadOnEachPlace() {
-    let places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [calibrateVoice1, .tables, jackOut2]
+    let places: [Place] = [.role, .rack] + rackPages + [calibrateVoice1, .tables, jackOut2]
     for p in places {
       var c = core(base())
       if p.isRack, p != .rack { _ = c.go(.rack, now: t0) }
@@ -299,7 +332,7 @@ final class EditorCorePlaceTests: XCTestCase {
 
   /// The rack does not depend on the role: on every rack place a role change, acknowledged, moves nothing.
   func testARackPlaceStaysAcrossAnAcknowledgedRoleChange() {
-    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [jackOut2]
+    let places: [Place] = [.rack] + rackPages + [jackOut2]
     for p in places {
       var c = core(base(panel()))
       _ = c.go(.rack, now: t0)
@@ -315,7 +348,7 @@ final class EditorCorePlaceTests: XCTestCase {
 
   /// ⌘Z and ⇧⌘Z on every rack place: the restores go out, their acknowledgements move no place, the history moves.
   func testUndoAndRedoOnEachRackPlace() {
-    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [jackOut2]
+    let places: [Place] = [.rack] + rackPages + [jackOut2]
     for p in places {
       var c = core(base())
       var s = base()

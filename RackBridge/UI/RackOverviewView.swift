@@ -33,11 +33,11 @@ struct RackOverviewView: View {
         }
       }
       Section {
-        ForEach(RackOverviewView.rows, id: \.page) { row in
-          Button { state.go(.legacy(row.page, from: .rack)) } label: {
+        ForEach(RackOverviewView.rows, id: \.place) { row in
+          Button { state.go(row.place) } label: {
             HStack(spacing: 8) {
               VStack(alignment: .leading, spacing: 2) {
-                Text(row.page.title)
+                Text(row.place.title ?? "")
                 Text(row.line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
               }
               .frame(minWidth: 0, idealWidth: TextWidth.ideal, maxWidth: .infinity, alignment: .leading)
@@ -46,7 +46,7 @@ struct RackOverviewView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel(row.page.title)
+          .accessibilityLabel(row.place.title ?? "")
           .accessibilityHint(row.line)
         }
       }
@@ -54,11 +54,10 @@ struct RackOverviewView: View {
     .formStyle(.grouped)
   }
 
-  /// The rows under the cards (design §2.2's Edit setup and Audio and timing; Diagnostics comes with phase D). Until
-  /// phase D they open today's Hardware and Device pages.
-  static let rows: [(page: Place.LegacyPage, line: String)] = [
-    (.hardware, "The audio interface, its modules and the interface Live plays on."),
-    (.device, "Timing trim, the inputs, Restart audio and the bridge's status."),
+  /// The rows under the cards (design §2.2): Edit setup and Audio and timing (Diagnostics comes with phase D's Task 4).
+  static let rows: [(place: Place, line: String)] = [
+    (.setup(focus: nil), "The audio interface, its modules and the interface Live plays on."),
+    (.audio(focus: nil), "Timing trim, the inputs, Restart audio and the bridge's status."),
   ]
 }
 

@@ -876,7 +876,13 @@ struct TrimPanelModel: Equatable {
     if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" { return "\(refLabel) carries the ES-5's data" }
     if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim (docs/testing/m2-output-trim.md)" }
     if s.calibration.voice != nil { return "close the calibration panel first" }
-    if [.waiting, .measuring].contains(s.trim.phase) { return "an input trim is running" }
+    if [.waiting, .measuring].contains(s.trim.phase) {
+      // A run on another input (another editor of this instance started it): say which, so the disabled Start explains itself.
+      if let running = s.trim.inputPort, running != input {
+        return "an input trim is running on \(PortTable.displayName(running, in: s.studio.ports))"
+      }
+      return "an input trim is running"
+    }
     if let h = s.calibration.holder { return CalibrationText.holder(h) }
     return nil
   }

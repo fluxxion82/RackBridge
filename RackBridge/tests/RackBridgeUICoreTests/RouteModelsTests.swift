@@ -659,6 +659,12 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "voice 2 of 'Bass' is calibrating")
     s.trim.phase = .measuring
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "an input trim is running")
+    s.trim.inputPort = "es8.in1"
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "an input trim is running",
+                   "this input's own run")
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in2", referencePort: "es8.out2"), "an input trim is running on ES-8 in 1",
+                   "another input's run: which one")
+    s.trim.inputPort = nil
     s.calibration.voice = 1
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "close the calibration panel first")
     s.useMigratedStudio(channels: [0, 14, 15, 16])

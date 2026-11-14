@@ -388,7 +388,7 @@ struct TrimInputsSection: View {
         if ours, let p = m.progress { Text(p).monospacedDigit() }
       }
       .controlSize(.small)
-      if !m.running, let c = m.startCaption {
+      if !(m.running && ours), let c = m.startCaption {   // while Start is shown, also over another input's run
         Text("Start: \(c)").font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       if ours {

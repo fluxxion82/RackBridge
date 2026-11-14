@@ -162,6 +162,21 @@ final class RackOverviewTests: XCTestCase {
     XCTAssertEqual(o.cards.map(\.module), ["es8", "es5"], "the cards: the modules of the setup in use, each once")
   }
 
+  /// A refused setup may repeat a device record (the snapshot keeps both, `studio.cpp`): the device is walked once, the
+  /// first record wins, so no card and no jack shows twice (duplicate SwiftUI identities otherwise).
+  func testARefusedSetupThatRepeatsADeviceShowsItOnce() throws {
+    var s = try Fixture.snapshot(Fixture.studioRefused)
+    let first = try XCTUnwrap(s.studio.devices.first)
+    s.studio.devices.append(StudioDeviceStatus(id: first.id, uid: "", name: "Repeated", status: "offline"))
+    let o = RackOverview(s)
+    XCTAssertEqual(o.cards.map(\.module), ["es8", "es5"])
+    XCTAssertEqual(Set(o.cards.map(\.id)).count, o.cards.count, "card ids are unique")
+    let jacks = o.cards.flatMap { $0.rows.flatMap(\.jacks) }.map(\.id)
+    XCTAssertEqual(Set(jacks).count, jacks.count, "no jack twice")
+    XCTAssertEqual(o.interfaces, ["Clarett · stopped"], "the first record wins")
+    XCTAssertEqual(o.cards.map(\.heading), [nil, nil], "one interface: no heading")
+  }
+
   func testAnEmptyRackAndTheStateWords() {
     let o = RackOverview(Snapshot())
     XCTAssertEqual(o.interfaces, [])

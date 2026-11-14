@@ -82,7 +82,9 @@ struct RackOverview: Equatable {
   static let emptyText = "No modules in the setup in use. Edit setup adds them."
 
   init(_ s: Snapshot) {
-    let devices = s.studio.devices
+    // Each device once, the first record winning: a refused setup may repeat one, and the snapshot keeps both records.
+    var seenDevices = Set<String>()
+    let devices = s.studio.devices.filter { seenDevices.insert($0.id).inserted }
     interfaces = devices.map { d in "\(d.name.isEmpty ? d.id : d.name) · \(RackOverview.stateWord(d))" }
     let draft = HardwareDraft.decode(s.studio.json)
     if devices.isEmpty {

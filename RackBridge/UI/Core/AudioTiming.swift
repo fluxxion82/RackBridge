@@ -5,8 +5,8 @@ import Foundation
 ///   state with rate and buffer (`HardwarePage.statusLine`, the start error under one not connected); the alignment
 ///   lines (`StatusText.timing`, `StatusText.deviceLines`). The process-wide timing trim (`setTrimMs`, Apply timing trim)
 ///   is the view's, shown in every configuration: the bridge adds it to every command (`bridge.mm` startTrimFrames,
-///   `io_core.cpp`'s due sample), Live on its interface or not; an interface's own trim is added to it while Live plays
-///   on another interface (`alignLocked`'s delta).
+///   `io_core.cpp`'s due sample), Live on its interface or not; for a module on an interface Live does not play on, the
+///   timing trim of that output interface is added to it (`alignLocked`'s delta for the engine's device).
 /// - Part of the setup, this editor's draft (`HardwarePage`; these take effect with Apply setup): per interface of the
 ///   draft its buffer and its timing trim for Live on another interface (greyed while the draft has Live on that
 ///   interface, as 0.2.1's Advanced did), each row saying when it differs from the applied value; and, while the draft's
@@ -47,9 +47,10 @@ struct AudioTiming: Equatable {
   let liveChange: String?
 
   static let changed = "changed: applies with Apply setup"
-  /// Under Playing now's timing trim: what it shifts, and how an interface's own trim adds to it.
+  /// Under Playing now's timing trim: what it shifts, and how the trim of the interface a module plays on adds to it.
   static let playingTrimLine = "Shifts everything RackBridge plays against Live's audio, in 0.1 ms steps, whichever interface "
-    + "Live plays on. While Live plays on another interface, that interface's own timing trim (Part of the setup) is added."
+    + "Live plays on. A module on an interface Live does not play on also gets that interface's timing trim (Part of the "
+    + "setup)."
   /// Edit setup's "not connected" line names its Change… button; here the place that has it.
   static let notConnected = "not connected: plug it in, or choose another in Rack › Edit setup"
   /// Design §2.3: no conflict state for buffers and timing trims; the page states today's rule.
@@ -79,14 +80,30 @@ struct AudioTiming: Equatable {
     let was = applied.liveDevice, now = draft.liveDevice
     if was.uid == now.uid && was.name == now.name {
       liveChange = nil
-    } else if draft.livePlaysOn(s.instanceDevice, detected: detected) {
-      let own = draft.devices.first { $0.id == s.instanceDevice }?.name ?? s.instanceDevice
-      liveChange = "After Apply setup Live plays on \(own): only the timing trim under Playing now applies; \(own)'s below "
-        + "has no effect."
     } else {
-      liveChange = "After Apply setup Live plays on \(AudioTiming.liveName(draft, detected: detected)): each interface's "
-        + "timing trim below applies, added to the one under Playing now."
+      // Codex, plan confirmation: the bridge adds an interface's trim to the commands of the modules on that output
+      // interface while Live plays on another one (`alignLocked`, per engine device), so the line names the interfaces
+      // whose trim is added and the one whose trim is not, in every configuration (one or several interfaces).
+      let named = { (r: SetupRow) in r.name.isEmpty ? r.id : r.name }
+      let inert = rows.filter(\.trimInert).map(named), used = rows.filter { !$0.trimInert }.map(named)
+      let live = inert.first ?? AudioTiming.liveName(draft, detected: detected)
+      var text = "After Apply setup Live plays on \(live): "
+      if used.isEmpty {
+        text += "only the timing trim under Playing now applies" + (inert.isEmpty ? "." : "; \(AudioTiming.list(inert))'s below has no effect.")
+      } else {
+        if !inert.isEmpty { text += "\(AudioTiming.list(inert))'s timing trim below has no effect; " }
+        text += used.count == 1
+          ? "for the modules on \(used[0]), \(used[0])'s timing trim below is added to the one under Playing now."
+          : "for the modules on each of \(AudioTiming.list(used)), that interface's timing trim below is added to the one "
+            + "under Playing now."
+      }
+      liveChange = text
     }
+  }
+
+  /// "A", "A and B", "A, B and C".
+  static func list(_ names: [String]) -> String {
+    names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
   }
 
   /// The interface a Live record names: its name; a record with a UID only (a valid record, config.cpp) by the detected

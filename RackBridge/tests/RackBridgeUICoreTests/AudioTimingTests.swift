@@ -27,8 +27,8 @@ final class AudioTimingTests: XCTestCase {
     let s = try Fixture.snapshot(Fixture.running)
     let m = AudioTiming(page(s), s)
     XCTAssertEqual(AudioTiming.playingTrimLine, "Shifts everything RackBridge plays against Live's audio, in 0.1 ms steps, "
-                   + "whichever interface Live plays on. While Live plays on another interface, that interface's own timing "
-                   + "trim (Part of the setup) is added.")
+                   + "whichever interface Live plays on. A module on an interface Live does not play on also gets that "
+                   + "interface's timing trim (Part of the setup).")
     XCTAssertNil(m.aligned)
     XCTAssertEqual(m.rows.map(\.id), ["dev1"])
     XCTAssertEqual(m.rows.map(\.named), [false], "one interface: no name above its block")
@@ -81,16 +81,26 @@ final class AudioTimingTests: XCTestCase {
     var p = page(s)
     p.edit { $0.liveDevice = DraftLiveDevice() }   // "The same interface": the ES-8
     var m = AudioTiming(p, s)
-    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on ES-8: only the timing trim under Playing now applies; "
-                   + "ES-8's below has no effect.")
+    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on ES-8: ES-8's timing trim below has no effect; for the "
+                   + "modules on UltraLite-mk5, UltraLite-mk5's timing trim below is added to the one under Playing now.",
+                   "several interfaces: the one Live plays on adds nothing, the other's trim still applies")
     XCTAssertEqual(m.rows.map(\.trimInert), [true, false])
+    p.edit { $0.liveDevice = DraftLiveDevice(uid: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", channel: 1) }
+    m = AudioTiming(p, s)
+    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on MacBook Pro Speakers: for the modules on each of ES-8 and "
+                   + "UltraLite-mk5, that interface's timing trim below is added to the one under Playing now.")
+    XCTAssertEqual(m.rows.map(\.trimInert), [false, false])
     let running = try Fixture.snapshot(Fixture.running)   // Live on the Clarett, RackBridge's own interface
     var q = page(running)
     q.edit { $0.liveDevice = DraftLiveDevice(uid: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", channel: 1) }
     m = AudioTiming(q, running)
-    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on MacBook Pro Speakers: each interface's timing trim below "
-                   + "applies, added to the one under Playing now.")
+    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on MacBook Pro Speakers: for the modules on Clarett, "
+                   + "Clarett's timing trim below is added to the one under Playing now.")
     XCTAssertEqual(m.rows.map(\.trimInert), [false])
+    q = page(running)
+    q.edit { $0.liveDevice = DraftLiveDevice() }   // "The same interface": a record that differs from the applied one
+    XCTAssertEqual(AudioTiming(q, running).liveChange, "After Apply setup Live plays on Clarett: only the timing trim "
+                   + "under Playing now applies; Clarett's below has no effect.", "one interface, Live on it")
   }
 
   /// Review round 1: a Live record with a UID and no name (valid in config.json) is named by the detected device with

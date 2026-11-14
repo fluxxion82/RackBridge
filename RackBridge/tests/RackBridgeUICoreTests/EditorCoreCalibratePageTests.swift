@@ -151,6 +151,31 @@ final class EditorCoreCalibratePageTests: XCTestCase {
     XCTAssertNil(c.calibrationRequest)
   }
 
+  /// A Save the plug-in refuses (RackBridge.mm saveCalibration: a name taken, a write failure) keeps the result and the
+  /// panel and answers with a commandError: the page stays; the next Save that goes through ends the panel.
+  func testARefusedSaveKeepsTheResultAndThePage() {
+    let onResult: (inout Snapshot) -> Void = { s in
+      self.panel(1, .result)(&s)
+      s.calibration.result = CalibrationResultStatus()
+    }
+    var c = core(base())
+    _ = c.go(.calibrate(voice: 1), now: t0)
+    receive(&c, base(onResult), at: 0.1)
+    XCTAssertEqual(c.calibrationRequest, .open)
+    XCTAssertEqual(c.saveCalibration(use: false, now: at(1)), [.send(.saveCalibration(use: false, name: nil))])
+    let refusedSave = base { s in
+      onResult(&s)
+      s.commandError = "saveCalibration: a table named \"Lead\" exists"
+    }
+    XCTAssertEqual(receive(&c, refusedSave, at: 1.1), [])
+    XCTAssertEqual(c.calibrationRequest, .open)
+    XCTAssertEqual(c.place, .calibrate(voice: 1))
+    XCTAssertEqual(CalibratePage.of(voice: 1, request: c.calibrationRequest, snapshot: refusedSave), .panel)
+    _ = c.saveCalibration(use: false, now: at(2))
+    XCTAssertEqual(receive(&c, base(), at: 2.1), closes)
+    XCTAssertEqual(c.place, .role)
+  }
+
   func testThePanelsCloseReturnsToTheVoicePageWithItsSnapshot() {
     var c = core(base())
     _ = c.go(.calibrate(voice: 1), now: t0)

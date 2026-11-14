@@ -388,9 +388,6 @@ MainActor.assumeIsolated {
                                                 quantize: false, on: true, amount: 2, offset: -10, slewMs: 10000)]
   mixer.portErrors["mix7"] = "ES-5 data"
   let denied = load("snapshot-routes")
-  // M4 fixes (R21): the Calibrate page with no panel open shows "Calibrate a voice" (one row per active voice).
-  var entries = voice
-  entries.calibration.voice = nil
   // M5: the dense Voice page as the plug-in sends it; a CV page with a Grid and an Input envelope and a square LFO; a
   // Mixer with a Loop and a Gate envelope (hand-edited: the note shows) and generator routes.
   let dense = load("snapshot-modulators")
@@ -423,7 +420,6 @@ MainActor.assumeIsolated {
     ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
     ("device-skipped", skipped, 1, nil),
     ("device-denied", denied, 1, nil), ("calibrate", voice, 2, nil), ("calibrate-refused", denied, 2, nil),
-    ("calibrate-entries", entries, 2, nil),
     ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
@@ -485,13 +481,23 @@ func notCheckedOffscreen(_ what: String) { print("NOT CHECKED offscreen (Live it
 
 @MainActor func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap { descendants($0) } }
 
-// MARK: - Instance and Rack, phase A: the two levels' renders (render only, both modes)
+// MARK: - Instance and Rack, phases A and B: the two levels' renders (render only, both modes)
+
+/// Phase B: what a voice's calibration page shows for `st` ("panel", "opening", "refused"), from the state's own request.
+@MainActor func calibratePageKind(_ st: RackBridgeState, voice: Int) -> String {
+  switch CalibratePage.of(voice: voice, request: st.calibrationRequest, snapshot: st.snapshot ?? Snapshot()) {
+  case .panel: return "panel"
+  case .opening: return "opening"
+  case .refused: return "refused"
+  }
+}
 
 MainActor.assumeIsolated {
   // Each place of the two levels in the whole editor at 600 x 560 and 420 x 320, reached through the adapter
   // (`RackBridgeState.go`) as the buttons do: the hub's pages through the hub. snapshot-running: instance 7 "Clock A",
   // an aborted calibration panel on voice 1 with no holder, a test level armed on ES-8 out 3, an input trim shown on
-  // ES-8 in 1, voice 1's pitch on ES-8 out 3.
+  // ES-8 in 1, voice 1's pitch on ES-8 out 3. Phase B: a voice's calibration page in its three states (the default
+  // sendCommand answers nothing, so the plug-in's answer is applied after `go`: `answer`) and the tables.
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
   voice.instance.voice.voices = 2
@@ -506,24 +512,49 @@ MainActor.assumeIsolated {
   wrapping.bridge.error = "config: ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
     + "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
   let studioA = load("snapshot-studio-a")
-  let entries: [(String, Snapshot, Place)] = [
-    ("rack-hub", voice, .rack), ("rack-hub-notice", order, .rack), ("rack-hub-long-label", longLabel, .rack),
-    ("rack-hub-wide-label", wideLabel, .rack),
-    ("rack-ports", studioA, .legacy(.ports, from: .rack)), ("rack-hardware", studioA, .legacy(.hardware, from: .rack)),
-    ("rack-device", voice, .legacy(.device, from: .rack)), ("rack-calibrate", voice, .legacy(.calibrate, from: .rack)),
-    ("voice-calibrate", voice, .calibrate(voice: 1)),   // the open goes to the default no-op sendCommand
-    ("voice-status-wrapping", wrapping, .role),
+  var noPanel = voice
+  noPanel.calibration = CalibrationStatus()
+  var refusal = noPanel   // another instance holds the run: the plug-in's refusal of the open
+  refusal.commandError = "openCalibration: voice 2 of 'Bass' is calibrating"
+  refusal.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Bass")
+  let result = load("snapshot-calibration")   // a result on voice 1; the library's table selected (its curve)
+  var noTables = noPanel
+  noTables.calibrations = []
+  var longTable = result   // a 60-byte name (the library allows 64): shortened in the middle, Delete beside it
+  longTable.calibrations = ["Cwejman VCO-6 green, left case, after a long warm-up, run 12"]
+  let answer: (Snapshot) -> (@MainActor (RackBridgeState) -> Void) = { s in { $0.applySnapshot(try! JSONEncoder().encode(s)) } }
+  // (PNG name, snapshot, place, the plug-in's answer after go, what a calibration page must show)
+  let entries: [(String, Snapshot, Place, (@MainActor (RackBridgeState) -> Void)?, String?)] = [
+    ("rack-hub", voice, .rack, nil, nil), ("rack-hub-notice", order, .rack, nil, nil),
+    ("rack-hub-long-label", longLabel, .rack, nil, nil), ("rack-hub-wide-label", wideLabel, .rack, nil, nil),
+    ("rack-ports", studioA, .legacy(.ports, from: .rack), nil, nil),
+    ("rack-hardware", studioA, .legacy(.hardware, from: .rack), nil, nil),
+    ("rack-device", voice, .legacy(.device, from: .rack), nil, nil),
+    ("rack-calibrate", voice, .legacy(.calibrate, from: .rack), nil, nil),   // phase B: output and input trim only
+    ("voice-calibrate", voice, .calibrate(voice: 1), answer(voice), "panel"),   // the fixture's aborted panel, its message
+    ("voice-calibrate-opening", noPanel, .calibrate(voice: 1), nil, "opening"),   // no answer yet
+    ("voice-calibrate-refused", noPanel, .calibrate(voice: 1), answer(refusal), "refused"),
+    ("voice-calibrate-listen", load("snapshot-listen"), .calibrate(voice: 1), nil, "panel"),   // open already: nothing sent
+    ("voice-calibrate-result", result, .calibrate(voice: 1), nil, "panel"),
+    ("voice-tables", result, .tables, nil, nil),
+    ("voice-tables-empty", noTables, .tables, nil, nil),
+    ("voice-tables-long-name", longTable, .tables, nil, nil),
+    ("voice-status-wrapping", wrapping, .role, nil, nil),
   ]
   var rendered = 0
-  for (name, snap, place) in entries {
+  for (name, snap, place, after, kind) in entries {
     for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420")] {
       let st = RackBridgeState()
       st.applySnapshot(try! JSONEncoder().encode(snap))
-      if case .legacy(_, .rack) = place { st.go(.rack) }
+      if case .legacy = place { st.go(.rack) }
       st.go(place)
+      after?(st)
       if st.place != place {
         fail("could not reach \(place) for \(name)")
         continue
+      }
+      if let kind, case .calibrate(let v) = place, calibratePageKind(st, voice: v) != kind {
+        fail("\(name): the calibration page shows \(calibratePageKind(st, voice: v)), not \(kind)")
       }
       render(RackBridgeRootView(state: st), "\(out)/\(name)-\(tag).png", size: CGSize(width: w, height: h))
       rendered += 1
@@ -762,6 +793,8 @@ MainActor.assumeIsolated {
     check("rack header on a page", width: width, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
     check("back row", width: width, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) },
+          [("short", short, nil), ("wrapping", wrapping, nil)], title: { _ in "‹ Voice" })
+    check("back row, tables", width: width, { AnyView(InstanceBackRow(place: .tables)) },
           [("short", short, nil), ("wrapping", wrapping, nil)], title: { _ in "‹ Voice" })
   }
   if compared == 0 { fail("the header place check compared no frame") }
@@ -1649,8 +1682,12 @@ MainActor.assumeIsolated {
   }
   spin(0.2)
   if cmds != ["openCalibration"] || st.place != .calibrate(voice: 1) { fail("Calibrate… sent \(cmds) and went to \(st.place)") }
+  if calibratePageKind(st, voice: 1) != "opening" { fail("before the plug-in's answer the page shows \(calibratePageKind(st, voice: 1))") }
   st.applySnapshot(try! JSONEncoder().encode(open))   // the plug-in opened the panel
   spin(0.3)
+  if st.calibrationRequest != .open || calibratePageKind(st, voice: 1) != "panel" {
+    fail("after the plug-in's answer the request is \(String(describing: st.calibrationRequest)), the page \(calibratePageKind(st, voice: 1))")
+  }
   if let b = descendants(host).compactMap({ $0 as? NSButton }).first(where: { $0.title == "‹ Voice" }) { b.performClick(nil) }
   else if let r = focusRingFrame(host, title: "‹ Voice") { click(panel, r) }
   else if let ax = axElement(host, "Back to the Voice page") { _ = ax.accessibilityPerformPress() }
@@ -1701,13 +1738,13 @@ MainActor.assumeIsolated {
   let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                              windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
                              isARepeat: false, keyCode: 53)!
-  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) }
+  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [.tables]
   if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.calibrate(voice: 1)) }
-  else { notCheckedOffscreen("Escape and ⌘Z on the voice row's Calibrate page (voice 1 of snapshot-modulators cannot calibrate)") }
+  else { notCheckedOffscreen("Escape and ⌘Z on a voice's calibration page (voice 1 of snapshot-modulators cannot calibrate)") }
   var undos = 0, escapes = 0
   for (i, p) in places.enumerated() {
     // Through the role page first: a calibration place is not entered straight from another one (`go` refuses it),
-    // and the list ends with the hub's Calibrate followed by the voice row's.
+    // and the list has the hub's Calibrate, then the tables, then a voice's calibration page.
     if st.place != .role { st.go(.role); spin(0.2) }
     st.go(p)
     spin(0.3)
@@ -1731,6 +1768,239 @@ MainActor.assumeIsolated {
   print("keys on the levels: ⌘Z on \(undos) places, Escape on \(escapes)")
 }
 MainActor.assumeIsolated { sectionDone("Escape and ⌘Z on each place checked") }
+
+// MARK: - Instance and Rack, phase B: the calibration page and the tables through the adapter
+
+/// A `RackBridgeState` on a scripted plug-in: each command's name goes into `sent`; `answer` (by command name) gives the
+/// snapshot the plug-in pushes inside the send, as RackBridge.mm's OnMessage does; nil pushes none.
+@MainActor final class ScriptedEditor {
+  var sent: [String] = []
+  var answer: (String) -> Snapshot? = { _ in nil }
+  private(set) var st: RackBridgeState!
+
+  init(_ first: Snapshot) {
+    st = RackBridgeState(sendCommand: { [unowned self] data in
+      let cmd = commandName(data)
+      self.sent.append(cmd)
+      if let s = self.answer(cmd) { self.st.applySnapshot(try! JSONEncoder().encode(s)) }
+    })
+    push(first)
+  }
+
+  func push(_ s: Snapshot) { st.applySnapshot(try! JSONEncoder().encode(s)) }
+}
+
+/// snapshot-running as a Voice with `voices` voices (voice 1 on ES-8 out 3, voice 2 on ES-8 out 2), with no panel, no
+/// test level, no input trim run and no command error: nothing for Back to end but what the check opens.
+@MainActor func calibrationFixture(voices: Int = 1) -> Snapshot {
+  var s = load("snapshot-running")
+  s.instance.role = "voice"
+  s.instance.voice.voices = voices
+  s.calibration = CalibrationStatus()
+  s.test = nil
+  s.trim = TrimRunStatus()
+  s.commandError = nil
+  return s
+}
+
+/// `s` with this instance's panel open on `voice`, holding the run.
+@MainActor func withPanel(_ s: Snapshot, voice: Int) -> Snapshot {
+  var o = s
+  o.calibration.voice = voice
+  o.calibration.phase = .idle
+  o.calibration.holder = CalibrationHolder(instanceId: s.instanceId, voice: voice, label: s.instance.label)
+  return o
+}
+
+/// The Back row's button pressed: a click at its focus ring, else through the adapter (a Live item).
+@MainActor func pressBack(_ panel: NSPanel, _ host: NSView, _ st: RackBridgeState) {
+  if let r = focusRingFrame(host, title: "‹ Voice") { click(panel, r) }
+  else {
+    notCheckedOffscreen("the Back row's button (no focus ring); Back checked through RackBridgeState.go")
+    st.go(.role)
+  }
+  spin(0.2)
+}
+
+MainActor.assumeIsolated {
+  // 8. Calibrate… refused by the plug-in (another instance took the run): the page stays and shows the refusal; a later
+  //    command's snapshot clears commandError (and the header's notice) but not the page's text; Back sends the two
+  //    closes once (no-ops at the plug-in), and nothing more at the page's teardown.
+  let s = calibrationFixture()
+  var refusal = s
+  refusal.commandError = "openCalibration: voice 2 of 'Bass' is calibrating"
+  refusal.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Bass")
+  var later = refusal
+  later.commandError = nil
+  let ed = ScriptedEditor(s)
+  ed.answer = { cmd in cmd == "openCalibration" ? refusal : cmd == "setLabel" ? later : nil }
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  if let r = focusRingFrame(host, title: "Calibrate…", small: true) { click(panel, r) }
+  else {
+    notCheckedOffscreen("the voice row's Calibrate… button (no focus ring); the refusal checked through RackBridgeState.go")
+    ed.st.go(.calibrate(voice: 1))
+  }
+  spin(0.2)
+  let want = CalibrationRequest.refused("voice 2 of 'Bass' is calibrating")
+  if ed.sent != ["openCalibration"] || ed.st.place != .calibrate(voice: 1) { fail("Calibrate… sent \(ed.sent) and went to \(ed.st.place)") }
+  if ed.st.calibrationRequest != want { fail("the refused open left the request \(String(describing: ed.st.calibrationRequest))") }
+  if calibratePageKind(ed.st, voice: 1) != "refused" { fail("the refused page shows \(calibratePageKind(ed.st, voice: 1))") }
+  ed.st.labelDraft = "Lead"   // a later command from the header
+  ed.st.commitLabel()
+  spin(0.1)
+  if ed.st.snapshot?.commandError != nil { fail("the later command's snapshot still carries \(ed.st.snapshot?.commandError ?? "")") }
+  if ed.st.calibrationRequest != want { fail("after a later command the request is \(String(describing: ed.st.calibrationRequest))") }
+  ed.sent = []
+  pressBack(panel, host, ed.st)
+  if ed.sent != ["closeCalibration", "closeInputTrim"] { fail("Back from the refused page sent \(ed.sent)") }
+  if ed.st.place != .role || ed.st.calibrationRequest != nil { fail("Back went to \(ed.st.place), request \(String(describing: ed.st.calibrationRequest))") }
+  panel.contentView = nil
+  spin(0.2)
+  if ed.sent.count != 2 { fail("the refused page's teardown sent \(ed.sent.dropFirst(2))") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("a refused Calibrate… checked") }
+
+MainActor.assumeIsolated {
+  // 9. Manage tables… then Back: nothing sent either way. The item is in the voice row's table menu, which this harness
+  //    never opens (a real menu would pop up on the owner's screen): its wiring is a Live item, the sequence runs
+  //    through RackBridgeState.go. Back is the Back row's button.
+  var s = load("snapshot-calibration")   // a Voice; the library's table selected
+  s.calibration.voice = nil
+  s.calibration.phase = .idle
+  s.calibration.holder = nil
+  let ed = ScriptedEditor(s)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  notCheckedOffscreen("the table menu's Manage tables… item (the harness opens no menu); the tables page reached through RackBridgeState.go")
+  ed.st.go(.tables)
+  spin(0.3)
+  if ed.st.place != .tables || !ed.sent.isEmpty { fail("Manage tables… went to \(ed.st.place) and sent \(ed.sent)") }
+  if focusRingFrame(host, title: "Rescan") == nil { notCheckedOffscreen("the tables page's Rescan button (no focus ring): the page's content") }
+  pressBack(panel, host, ed.st)
+  if ed.st.place != .role || !ed.sent.isEmpty { fail("Back from the tables went to \(ed.st.place) and sent \(ed.sent)") }
+  panel.contentView = nil
+  spin(0.2)
+  if !ed.sent.isEmpty { fail("the tables page's teardown sent \(ed.sent)") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("Manage tables… then Back checked") }
+
+MainActor.assumeIsolated {
+  // 10. A role change while the calibration page shows the panel. By the user (the header's role picker calls
+  //     RackBridgeState.setRole; the picker is a menu this harness never opens): the closes go out before setRole and
+  //     the editor is on the role page, nothing more at the teardown. By a state load (a snapshot with another role):
+  //     the forced exit sends the closes and applies no typed draft.
+  let s = calibrationFixture()
+  let open = withPanel(s, voice: 1)
+  var cv = s
+  cv.instance.role = "cv"
+  let ed = ScriptedEditor(s)
+  ed.answer = { cmd in cmd == "openCalibration" ? open : cmd == "setRole" ? cv : nil }
+  let (panel, _) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.calibrate(voice: 1))
+  spin(0.2)
+  if ed.st.calibrationRequest != .open { fail("the open's answer left the request \(String(describing: ed.st.calibrationRequest))") }
+  ed.sent = []
+  ed.st.setRole("cv")
+  spin(0.3)
+  if ed.sent != ["closeCalibration", "closeInputTrim", "setRole"] { fail("a role change on the calibration page sent \(ed.sent)") }
+  if ed.st.place != .role { fail("after the role change the editor is at \(ed.st.place)") }
+  panel.contentView = nil
+  spin(0.2)
+  if ed.sent.count != 3 { fail("the calibration page's teardown sent \(ed.sent.dropFirst(3))") }
+  panel.orderOut(nil)
+
+  let ed2 = ScriptedEditor(s)
+  ed2.answer = { cmd in cmd == "openCalibration" ? open : nil }
+  ed2.st.go(.calibrate(voice: 1))
+  var applied = 0
+  _ = ed2.st.pendingDrafts.register { applied += 1 }
+  ed2.sent = []
+  var loaded = open   // the plug-in invalidates the run on a role change and keeps the panel
+  loaded.instance.role = "cv"
+  loaded.stateLoads += 1
+  loaded.calibration.phase = .aborted
+  loaded.calibration.error = "roleChanged"
+  loaded.calibration.holder = nil
+  ed2.push(loaded)
+  if ed2.sent != ["closeCalibration", "closeInputTrim"] { fail("a role-changing state load on the calibration page sent \(ed2.sent)") }
+  if ed2.st.place != .role { fail("after the state load the editor is at \(ed2.st.place)") }
+  if applied != 0 { fail("the state load's forced exit applied a typed draft") }
+}
+MainActor.assumeIsolated { sectionDone("a role change on the calibration page checked") }
+
+MainActor.assumeIsolated {
+  // 11. The voice removed under its calibration page (a state load of the same role with one voice fewer). The plug-in
+  //     ends the run ("voicesChanged") and keeps the aborted panel: the page stays, shows it, sends nothing; Back closes
+  //     it. A page that shows no panel for a voice no longer active (refused here) goes back to the Voice page with the
+  //     closes.
+  let s = calibrationFixture(voices: 2)
+  let open = withPanel(s, voice: 2)
+  var fewer = open
+  fewer.instance.voice.voices = 1
+  fewer.stateLoads += 1
+  fewer.calibration.phase = .aborted
+  fewer.calibration.error = "voicesChanged"
+  fewer.calibration.holder = nil
+  let ed = ScriptedEditor(s)
+  ed.answer = { cmd in cmd == "openCalibration" ? open : nil }
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.calibrate(voice: 2))
+  spin(0.2)
+  ed.sent = []
+  ed.push(fewer)
+  spin(0.2)
+  if ed.st.place != .calibrate(voice: 2) || !ed.sent.isEmpty { fail("the aborted panel of a removed voice: at \(ed.st.place), sent \(ed.sent)") }
+  if calibratePageKind(ed.st, voice: 2) != "panel" { fail("the aborted panel of a removed voice is not shown: \(calibratePageKind(ed.st, voice: 2))") }
+  pressBack(panel, host, ed.st)
+  if ed.sent != ["closeCalibration", "closeInputTrim"] || ed.st.place != .role { fail("Back from the aborted panel sent \(ed.sent), at \(ed.st.place)") }
+  panel.contentView = nil
+  spin(0.2)
+  panel.orderOut(nil)
+
+  var refusal = s
+  refusal.commandError = "openCalibration: voice 2 of 'Bass' is calibrating"
+  refusal.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Bass")
+  let ed2 = ScriptedEditor(s)
+  ed2.answer = { cmd in cmd == "openCalibration" ? refusal : nil }
+  ed2.st.go(.calibrate(voice: 2))
+  if calibratePageKind(ed2.st, voice: 2) != "refused" { fail("voice 2's refused page shows \(calibratePageKind(ed2.st, voice: 2))") }
+  ed2.sent = []
+  var gone = s
+  gone.instance.voice.voices = 1
+  gone.stateLoads += 1
+  ed2.push(gone)
+  if ed2.sent != ["closeCalibration", "closeInputTrim"] || ed2.st.place != .role {
+    fail("the refused page of a removed voice sent \(ed2.sent), at \(ed2.st.place)")
+  }
+}
+MainActor.assumeIsolated { sectionDone("a voice removed under its calibration page checked") }
+
+MainActor.assumeIsolated {
+  // 12. The panel's own Close: closeCalibration; its answer shows no panel, so the page goes back to the Voice page and
+  //     sends the closes of any exit (no-ops by then): closeCalibration, closeCalibration, closeInputTrim.
+  let s = calibrationFixture()
+  let open = withPanel(s, voice: 1)
+  let ed = ScriptedEditor(s)
+  ed.answer = { cmd in cmd == "openCalibration" ? open : cmd == "closeCalibration" ? s : nil }
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.calibrate(voice: 1))
+  spin(0.3)
+  ed.sent = []
+  if let r = focusRingFrame(host, title: "Close", small: true) { click(panel, r) }
+  else {
+    notCheckedOffscreen("the panel's Close button (no focus ring); Close checked through RackBridgeState.closeCalibration")
+    ed.st.closeCalibration()
+  }
+  spin(0.2)
+  if ed.sent != ["closeCalibration", "closeCalibration", "closeInputTrim"] { fail("the panel's Close sent \(ed.sent)") }
+  if ed.st.place != .role { fail("after the panel's Close the editor is at \(ed.st.place)") }
+  panel.contentView = nil
+  spin(0.2)
+  if ed.sent.count != 3 { fail("the page's teardown after Close sent \(ed.sent.dropFirst(3))") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("the panel's Close back to the Voice page checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 
@@ -2488,8 +2758,12 @@ MainActor.assumeIsolated {
   var voice = running
   voice.instance.role = "voice"
   voice.instance.voice.voices = 2
-  var entries = voice
+  var entries = voice   // phase B: no panel (a calibration page opening or refused)
   entries.calibration.voice = nil
+  var noTables = entries
+  noTables.calibrations = []
+  var longTable = load("snapshot-calibration")
+  longTable.calibrations = ["Cwejman VCO-6 green, left case, after a long warm-up, run 12"]   // 60 bytes (the library allows 64)
   var cv = running
   cv.instance.role = "cv"
   var mixer = running
@@ -2505,7 +2779,8 @@ MainActor.assumeIsolated {
   var found: [String] = []
   let pages: [(String, Snapshot, () -> AnyView)] = [
     ("Instance header", voice, { AnyView(InstanceHeader()) }),
-    ("Back row", voice, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) }),
+    ("Back row (calibration)", voice, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) }),
+    ("Back row (tables)", voice, { AnyView(InstanceBackRow(place: .tables)) }),
     ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),
@@ -2517,10 +2792,16 @@ MainActor.assumeIsolated {
     ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
     ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
-    ("Calibrate (panel)", voice, { AnyView(CalibrateView()) }), ("Calibrate (entries)", entries, { AnyView(CalibrateView()) }),
-    ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
-    ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
-    ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
+    ("Output and input trim", voice, { AnyView(CalibrateView()) }),
+    ("Output and input trim (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (opening)", entries, { AnyView(CalibratePageView(voice: 1, request: .requested)) }),
+    ("Calibration page (refused)", entries, { AnyView(CalibratePageView(voice: 1, request: .refused("voice 2 of 'Bass' is calibrating"))) }),
+    ("Calibration tables", load("snapshot-calibration"), { AnyView(TablesView()) }),
+    ("Calibration tables (none)", noTables, { AnyView(TablesView()) }),
+    ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
@@ -2616,8 +2897,12 @@ MainActor.assumeIsolated {
   var voice = running
   voice.instance.role = "voice"
   voice.instance.voice.voices = 2
-  var entries = voice
+  var entries = voice   // phase B: no panel (a calibration page opening or refused)
   entries.calibration.voice = nil
+  var noTables = entries
+  noTables.calibrations = []
+  var longTable = load("snapshot-calibration")
+  longTable.calibrations = ["Cwejman VCO-6 green, left case, after a long warm-up, run 12"]   // 60 bytes (the library allows 64)
   var cv = running
   cv.instance.role = "cv"
   cv.instance.cv.routes += [RouteSettings(id: 11, source: "es8.in2", dest: "cvLevel", index: 1, mode: "calibrated",
@@ -2653,10 +2938,16 @@ MainActor.assumeIsolated {
     ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
     ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
-    ("Calibrate (panel)", voice, { AnyView(CalibrateView()) }), ("Calibrate (entries)", entries, { AnyView(CalibrateView()) }),
-    ("Calibrate (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
-    ("Calibrate (table)", load("snapshot-calibration"), { AnyView(CalibrateView()) }),
-    ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
+    ("Output and input trim", voice, { AnyView(CalibrateView()) }),
+    ("Output and input trim (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
+    ("Calibration page (opening)", entries, { AnyView(CalibratePageView(voice: 1, request: .requested)) }),
+    ("Calibration page (refused)", entries, { AnyView(CalibratePageView(voice: 1, request: .refused("voice 2 of 'Bass' is calibrating"))) }),
+    ("Calibration tables", load("snapshot-calibration"), { AnyView(TablesView()) }),
+    ("Calibration tables (none)", noTables, { AnyView(TablesView()) }),
+    ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })

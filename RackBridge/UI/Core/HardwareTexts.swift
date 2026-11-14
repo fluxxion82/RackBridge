@@ -89,9 +89,14 @@ enum SetupSteps {
     case .offline?, .noInterface?: break
     default: return []
     }
-    return [draft.devices.isEmpty ? "1. Under \(HardwareTitle.audioInterface), add the interface RackBridge plays on."
-              : "1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",
-            "2. Under \(HardwareTitle.modules), remove what you do not have and add what you do.",
-            "3. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."]
+    let apply = "3. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."
+    // No interface record in the draft: the lines stand inside the Audio interface section, and Modules is not on the page
+    // until an interface is added, so each line says what is there when it is read.
+    if draft.devices.isEmpty {
+      return ["1. Press Add next to the interface RackBridge plays on (below).",
+              "2. \(HardwareTitle.modules) appears then: remove what you do not have and add what you do.", apply]
+    }
+    return ["1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",
+            "2. Under \(HardwareTitle.modules), remove what you do not have and add what you do.", apply]
   }
 }

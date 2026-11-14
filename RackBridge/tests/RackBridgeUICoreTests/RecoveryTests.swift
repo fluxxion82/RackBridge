@@ -54,8 +54,13 @@ final class RecoveryTests: XCTestCase {
     ])
     var empty = draft
     empty.devices = []
-    XCTAssertEqual(SetupSteps.lines(off, draft: empty).first, "1. Under Audio interface, add the interface RackBridge plays on.",
-                   "no record in the draft: no Change… to press")
+    let noInterface = [
+      "1. Press Add next to the interface RackBridge plays on (below).",
+      "2. Modules appears then: remove what you do not have and add what you do.",
+      "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
+    ]
+    XCTAssertEqual(SetupSteps.lines(off, draft: empty), noInterface,
+                   "no record in the draft: no Change… to press, and no Modules section yet")
     XCTAssertEqual(SetupSteps.lines(try running(), draft: draft), [], "playing")
     XCTAssertEqual(SetupSteps.lines(try running { offline(&$0); $0.bridge.state = .lost }, draft: draft), [], "lost takes precedence")
     let refused = try Fixture.snapshot(Fixture.studioRefused)
@@ -63,8 +68,7 @@ final class RecoveryTests: XCTestCase {
     XCTAssertEqual(SetupSteps.lines(try running { $0.bridge.state = .stopped }, draft: draft), [], "stopped, the interface here")
     var none = try running { $0.bridge.state = .stopped }
     none.studio.devices = []
-    XCTAssertEqual(SetupSteps.lines(none, draft: empty).first, "1. Under Audio interface, add the interface RackBridge plays on.",
-                   "no interface in the setup (review round 1): the lines, naming the section's Add")
+    XCTAssertEqual(SetupSteps.lines(none, draft: empty), noInterface, "no interface in the setup: each line true as it is read (the lines stand inside Audio interface; Modules is not on the page yet)")
   }
 
   /// Review round 1 of phase E: a recovery asked for from a snapshot that no longer shows the setup refused is not sent;

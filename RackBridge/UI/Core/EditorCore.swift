@@ -84,6 +84,9 @@ struct EditorCore: Equatable {
   /// Where the editor is (instance-and-rack §4.1): changed only by `go`, `setRole` and `settle`. Each editor opens on
   /// the role page (a new `EditorCore` per editor session).
   private(set) var place: Place = .role
+  /// The calibration page's request while the place is `.calibrate(voice:)` (instance-and-rack §4.1), nil on every other
+  /// place: set by `go`, followed by `settle`, cleared by `leave`.
+  private(set) var calibrationRequest: CalibrationRequest?
   /// The port of a test level this editor armed since the last readable snapshot (nil once one arrived): leaving the
   /// place releases it even when no snapshot shows it yet. The release is the one cleanup kept behind a guard:
   /// RackBridge.mm's testLevel with null volts always marks the ports dirty (a ports pass), so it is not a free no-op.
@@ -582,32 +585,36 @@ struct EditorCore: Equatable {
 
   // MARK: - Navigation (instance-and-rack §4.1)
 
-  /// A user's navigation (the Rack button, Back, a hub row, Calibrate… on a voice row): the cleanups of the place left
-  /// (`depart`), then the opening command of the place entered. Nothing while the editor takes no input (busy, no
-  /// snapshot, an unreadable one), for the place already shown, for a place phase A cannot show, or from one
-  /// calibration place straight to another (no view offers it, and a close followed at once by an open is refused by
-  /// the plug-in while the ports settle: RackBridge.mm AbortCalibration marks them dirty when it lifts a mute,
-  /// TakeCalibration refuses until they are clean). The legacy Calibrate page opened from voice row `n` sends
-  /// `openCalibration(n)` (none when the panel is already open for it); when `VoiceCalibration.button` declines (the
-  /// button is disabled: no pitch port, another instance calibrating …) nothing is sent and the place does not change.
-  /// The adapter flushes the typed drafts before calling this.
+  /// A user's navigation (the Rack button, Back, a hub row, Calibrate… on a voice row, Manage tables…): the cleanups of
+  /// the place left (`depart`), then the opening command of the place entered. Nothing while the editor takes no input
+  /// (busy, no snapshot, an unreadable one), for the place already shown, for a calibration page of a voice outside
+  /// 1...4, or from one calibration place straight to another (no view offers it, and a close followed at once by an
+  /// open is refused by the plug-in while the ports settle: RackBridge.mm AbortCalibration marks them dirty when it lifts
+  /// a mute, TakeCalibration refuses until they are clean). The calibration page of voice `n` sends `openCalibration(n)`
+  /// and its request is `.requested`; when the panel is open for `n` already nothing is sent and the request is `.open`;
+  /// when `VoiceCalibration.button` declines (the button is disabled: no pitch port, another instance calibrating …)
+  /// nothing is sent and the place does not change. The adapter flushes the typed drafts before calling this.
   mutating func go(_ to: Place, now: Date) -> [Effect] {
     guard editable, let s = snapshot, to != place, to.isValid else { return [] }
     if place.isCalibration && to.isCalibration { return [] }
-    if case .legacy(.calibrate, .voice(let n)) = to, !VoiceCalibration.button(s, voice: n).enabled { return [] }
+    if case .calibrate(let n) = to, !VoiceCalibration.button(s, voice: n).enabled { return [] }
     var effects = leave(to: to)
-    if case .legacy(.calibrate, .voice(let n)) = to { effects += openCalibration(voice: n, now: now) }
+    if case .calibrate(let n) = to {
+      let open = openCalibration(voice: n, now: now)
+      calibrationRequest = open.isEmpty ? .open : .requested
+      effects += open
+    }
     return effects
   }
 
   /// The commands that end the instance's maintenance `place` showed (a test level, a calibration panel, an input trim
   /// run). Cleanups: they go out while busy too. Used by every change of place (`go`, `setRole`, `settle`) and before a
-  /// restart (`send`). Phase A: only the legacy Calibrate page holds any, all three as its `onDisappear` did, in its
-  /// order. `closeCalibration` and `closeInputTrim` go out whatever the snapshot shows (a panel or a run opened by a
-  /// command whose snapshot has not come yet is ended too; commands reach the plug-in in order): with nothing open the
-  /// plug-in returns at once (AbortCalibration and EndTrim's first lines), so they are idempotent. The release goes out
-  /// when the snapshot shows a level or this editor armed one since the last snapshot (`testArmSent`): a release with
-  /// nothing armed still makes a ports pass.
+  /// restart (`send`). The calibration page and the legacy Calibrate page hold them, all three in the order of 0.2.1's
+  /// `onDisappear`. `closeCalibration` and `closeInputTrim` go out whatever the snapshot shows (a panel or a run opened
+  /// by a command whose snapshot has not come yet is ended too; commands reach the plug-in in order): with nothing open
+  /// the plug-in returns at once (AbortCalibration and EndTrim's first lines), so they are idempotent. The release goes
+  /// out when the snapshot shows a level or this editor armed one since the last snapshot (`testArmSent`): a release
+  /// with nothing armed still makes a ports pass.
   mutating func depart(from place: Place) -> [Effect] {
     guard let s = snapshot, place.isCalibration else { return [] }
     var effects: [Effect] = []
@@ -619,21 +626,45 @@ struct EditorCore: Equatable {
     return effects
   }
 
-  /// `depart` from the current place, then `to` is the place.
+  /// `depart` from the current place, then `to` is the place, with no calibration request (`go` sets the new one).
   private mutating func leave(to: Place) -> [Effect] {
     let effects = depart(from: place)
     place = to
+    calibrationRequest = nil
     return effects
   }
 
-  /// Each readable snapshot: moves the place only when it has become impossible. Phase A: a role changed under the
-  /// editor (a state load; the user's own change left the place in `setRole`, and an undo restores modulators and
-  /// routes, never the role) takes an instance place other than the role page back to it; rack places stay. A forced
-  /// exit sends the cleanups like any other (from this snapshot) but no flush: the adapter does not flush here.
+  /// Each readable snapshot: follows the calibration page's request and moves the place only when it has become
+  /// impossible. A forced exit sends the cleanups like any other (from this snapshot) but no flush: the adapter does not
+  /// flush here.
+  /// - A role changed under the editor (a state load; the user's own change left the place in `setRole`, and an undo
+  ///   restores modulators and routes, never the role) takes an instance place other than the role page back to it;
+  ///   rack places stay.
+  /// - On the calibration page of voice `v`: a request still `.requested` becomes `.refused` when the snapshot carries
+  ///   the plug-in's `openCalibration` refusal (checked first: a refused re-open leaves an aborted panel showing), else
+  ///   `.open` when it shows `v`'s panel. An `.open` page whose snapshot shows no panel, or another voice's, goes back
+  ///   to the role page (Save, Discard and Close end the panel; so does a restart's cleanup). A page of a voice that is
+  ///   no longer active and has no panel goes back too (an aborted panel of that voice stays until Back, with its
+  ///   message: the plug-in keeps it after "voicesChanged").
   private mutating func settle(roleBefore: String?) -> [Effect] {
-    guard let s = snapshot, let before = roleBefore, before != s.instance.role, !place.isRack, place != .role
-    else { return [] }
-    return leave(to: .role)
+    guard let s = snapshot else { return [] }
+    if let before = roleBefore, before != s.instance.role, !place.isRack, place != .role { return leave(to: .role) }
+    guard case .calibrate(let v) = place else { return [] }
+    let shown = s.calibration.voice == v
+    switch calibrationRequest {
+    case .requested?:
+      if let e = s.commandError, e.hasPrefix(CalibrationRequest.refusalPrefix) {
+        calibrationRequest = .refused(String(e.dropFirst(CalibrationRequest.refusalPrefix.count)))
+      } else if shown {
+        calibrationRequest = .open
+      }
+    case .open?:
+      if !shown { return leave(to: .role) }
+    case .refused?, nil:
+      break
+    }
+    if !shown, v > s.instance.voice.voices { return leave(to: .role) }
+    return []
   }
 
   // MARK: - Undo (M6)

@@ -511,7 +511,7 @@ MainActor.assumeIsolated {
     ("rack-hub-wide-label", wideLabel, .rack),
     ("rack-ports", studioA, .legacy(.ports, from: .rack)), ("rack-hardware", studioA, .legacy(.hardware, from: .rack)),
     ("rack-device", voice, .legacy(.device, from: .rack)), ("rack-calibrate", voice, .legacy(.calibrate, from: .rack)),
-    ("voice-calibrate", voice, .legacy(.calibrate, from: .voice(1))),   // the open goes to the default no-op sendCommand
+    ("voice-calibrate", voice, .calibrate(voice: 1)),   // the open goes to the default no-op sendCommand
     ("voice-status-wrapping", wrapping, .role),
   ]
   var rendered = 0
@@ -761,7 +761,7 @@ MainActor.assumeIsolated {
     check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
     check("rack header on a page", width: width, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
-    check("back row", width: width, { AnyView(InstanceBackRow(place: .legacy(.calibrate, from: .voice(1)))) },
+    check("back row", width: width, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) },
           [("short", short, nil), ("wrapping", wrapping, nil)], title: { _ in "‹ Voice" })
   }
   if compared == 0 { fail("the header place check compared no frame") }
@@ -1645,10 +1645,10 @@ MainActor.assumeIsolated {
   else if let r = focusRingFrame(host, title: "Calibrate…", small: true) { click(panel, r) }
   else {
     notCheckedOffscreen("the voice row's Calibrate… button (no accessibility element); its sequence checked through RackBridgeState.go")
-    st.go(.legacy(.calibrate, from: .voice(1)))
+    st.go(.calibrate(voice: 1))
   }
   spin(0.2)
-  if cmds != ["openCalibration"] || st.place != .legacy(.calibrate, from: .voice(1)) { fail("Calibrate… sent \(cmds) and went to \(st.place)") }
+  if cmds != ["openCalibration"] || st.place != .calibrate(voice: 1) { fail("Calibrate… sent \(cmds) and went to \(st.place)") }
   st.applySnapshot(try! JSONEncoder().encode(open))   // the plug-in opened the panel
   spin(0.3)
   if let b = descendants(host).compactMap({ $0 as? NSButton }).first(where: { $0.title == "‹ Voice" }) { b.performClick(nil) }
@@ -1702,7 +1702,7 @@ MainActor.assumeIsolated {
                              windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
                              isARepeat: false, keyCode: 53)!
   var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) }
-  if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.legacy(.calibrate, from: .voice(1))) }
+  if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.calibrate(voice: 1)) }
   else { notCheckedOffscreen("Escape and ⌘Z on the voice row's Calibrate page (voice 1 of snapshot-modulators cannot calibrate)") }
   var undos = 0, escapes = 0
   for (i, p) in places.enumerated() {
@@ -2505,7 +2505,7 @@ MainActor.assumeIsolated {
   var found: [String] = []
   let pages: [(String, Snapshot, () -> AnyView)] = [
     ("Instance header", voice, { AnyView(InstanceHeader()) }),
-    ("Back row", voice, { AnyView(InstanceBackRow(place: .legacy(.calibrate, from: .voice(1)))) }),
+    ("Back row", voice, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) }),
     ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),

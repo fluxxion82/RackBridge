@@ -35,6 +35,7 @@ struct ContentView: View {
           case "mixer": MixerView()
           default: ClockView()
           }
+        case .calibrate, .tables: CalibrateView()   // phase B Task 2 gives each its own page
         case .rack: RackHubView()
         case .legacy(.ports, _): PortsView()
         case .legacy(.device, _): SettingsView()

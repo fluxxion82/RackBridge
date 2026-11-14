@@ -213,7 +213,7 @@ struct CalibrateButton: View {
     let b = VoiceCalibration.button(snapshot, voice: voice)
     Button("Calibrate…") {
       if opensPage {
-        state.go(.legacy(.calibrate, from: .voice(voice)))
+        state.go(.calibrate(voice: voice))
       } else {
         state.openCalibration(voice: voice)   // already on the page; a no-op when the panel is open for this voice
       }

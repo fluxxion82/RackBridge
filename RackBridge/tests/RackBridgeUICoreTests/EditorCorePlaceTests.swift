@@ -2,7 +2,7 @@ import XCTest
 @testable import RackBridgeUICore
 
 /// Instance and Rack, phase A (design §4.1): `EditorCore` owns the place. Scripted snapshot sequences: every transition,
-/// the cleanups of the place left (`depart`), the opening of the legacy Calibrate page from a voice row, the forced
+/// the cleanups of the place left (`depart`), the opening of a voice's calibration page (phase B), the forced
 /// exits (`settle`), the cleanups before a restart and the test level's release while busy.
 final class EditorCorePlaceTests: XCTestCase {
   private let t0 = Date(timeIntervalSinceReferenceDate: 20_000)
@@ -53,7 +53,7 @@ final class EditorCorePlaceTests: XCTestCase {
 
   private let startTrim = EditorCommand.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2")
   private let calibrateFromRack = Place.legacy(.calibrate, from: .rack)
-  private let calibrateVoice1 = Place.legacy(.calibrate, from: .voice(1))
+  private let calibrateVoice1 = Place.calibrate(voice: 1)
   /// Leaving a Calibrate place with no level armed: the two closes, sent whatever the snapshot shows (idempotent).
   private let closes: [EditorCore.Effect] = [.send(.closeCalibration), .send(.closeInputTrim)]
 
@@ -96,8 +96,8 @@ final class EditorCorePlaceTests: XCTestCase {
   func testTheShownPlaceAndInvalidPlacesDoNothing() {
     var c = core(base(panel()))
     XCTAssertEqual(c.go(.role, now: t0), [])
-    XCTAssertEqual(c.go(.legacy(.ports, from: .voice(1)), now: t0), [])
-    XCTAssertEqual(c.go(.legacy(.calibrate, from: .voice(9)), now: t0), [])
+    XCTAssertEqual(c.go(.calibrate(voice: 9), now: t0), [])
+    XCTAssertEqual(c.go(.calibrate(voice: 0), now: t0), [])
     XCTAssertEqual(c.place, .role)
   }
 
@@ -123,7 +123,7 @@ final class EditorCorePlaceTests: XCTestCase {
 
   func testADeclinedOpenChangesNoPlace() {
     var c = core(base())
-    XCTAssertEqual(c.go(.legacy(.calibrate, from: .voice(2)), now: t0), [], "voice 2 has no pitch port")
+    XCTAssertEqual(c.go(.calibrate(voice: 2), now: t0), [], "voice 2 has no pitch port")
     XCTAssertEqual(c.place, .role)
     c = core(base { $0.calibration.holder = CalibrationHolder(instanceId: 4, voice: 1, label: "Bass") })
     XCTAssertEqual(c.go(calibrateVoice1, now: t0), [], "another instance calibrates")
@@ -191,7 +191,7 @@ final class EditorCorePlaceTests: XCTestCase {
     _ = c.go(calibrateVoice1, now: t0)
     receive(&c, base(panel()), at: 0.1)
     XCTAssertEqual(c.go(calibrateFromRack, now: at(1)), [])
-    XCTAssertEqual(c.go(.legacy(.calibrate, from: .voice(2)), now: at(1)), [])
+    XCTAssertEqual(c.go(.calibrate(voice: 2), now: at(1)), [])
     XCTAssertEqual(c.place, calibrateVoice1)
   }
 
@@ -284,7 +284,7 @@ final class EditorCorePlaceTests: XCTestCase {
   }
 
   func testAStateLoadOnEachPlace() {
-    let places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [calibrateVoice1]
+    let places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [calibrateVoice1, .tables]
     for p in places {
       var c = core(base())
       if p.isRack, p != .rack { _ = c.go(.rack, now: t0) }

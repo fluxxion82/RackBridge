@@ -459,6 +459,81 @@ let hardwareAdvancedExpected: [String: Bool] = [
           ("Diagnostics, tap failed", failed, { _ in }, { AnyView(DiagnosticsView()) })]
 }
 
+/// Phase E: snapshot-running (instance 7 "Clock A", a Clock; the ES-8 behind the Clarett, "dev1") playing with no notice
+/// (its command refusal, rewind, bridge warning, test level, trim run and aborted panel cleared), then `edit`.
+func problemFixture(_ edit: (inout Snapshot) -> Void) -> Snapshot {
+  var s = load("snapshot-running")
+  s.commandError = nil
+  s.bridge.restartRequested = false
+  s.bridge.warning = ""
+  s.test = nil
+  s.trim = TrimRunStatus()
+  s.calibration = CalibrationStatus()
+  edit(&s)
+  return s
+}
+
+/// Phase E: the setup's interface not connected (a first use's default setup, a cable out): its record offline, the
+/// bridge stopped with the start error RackBridge's bridge gives then.
+func goOffline(_ s: inout Snapshot) {
+  s.bridge.state = .stopped
+  s.bridge.error = "'Clarett' is not connected"
+  s.studio.devices[0].status = "offline"
+}
+
+/// Phase E: the rack's problems and the running notices with Show: the interface not connected; failed (an error at its
+/// start); lost; Live on another interface at another rate (44.1 kHz against the Clarett's 48); three notices (the
+/// rewind, Live elsewhere, the bridge's warning); the header crowded (a refused command over four lines at 420 pt, the
+/// offline notice, the rewind, the bridge's warning), and crowded while playing (the long command and the rewind above
+/// Live elsewhere's Show: 0.2.1's cut hid that row whole).
+func offlineFixture() -> Snapshot { problemFixture(goOffline) }
+func failedFixture() -> Snapshot {
+  problemFixture { s in
+    s.bridge.state = .error
+    s.bridge.error = "could not read the sample rate of 'Clarett'"
+    s.studio.devices[0].status = "error"
+    s.studio.devices[0].error = s.bridge.error
+  }
+}
+func lostFixture() -> Snapshot { problemFixture { s in s.bridge.state = .lost; s.studio.devices[0].status = "offline" } }
+func elsewhereFixture() -> Snapshot { problemFixture { $0.hostSampleRate = 44100 } }
+func threeFixture() -> Snapshot {
+  problemFixture { s in
+    s.hostSampleRate = 44100
+    s.bridge.restartRequested = true
+    s.bridge.warning = "silence not confirmed before stop"
+  }
+}
+func crowdedFixture() -> Snapshot {
+  problemFixture { s in
+    goOffline(&s)
+    s.commandError = "setStudio: ES-3 2 out 1 is mapped to device output 17, but the device has 16 outputs; ES-5: its data "
+      + "output (ES-8 out 7) is not mapped; MOTU UltraLite-mk5 Rack1: channel 3 is used twice"
+    s.bridge.restartRequested = true
+    s.bridge.warning = "silence not confirmed before stop"
+  }
+}
+/// Review round 1 of phase E: the setup with no record of the instance's interface (the bridge stopped with "config: the
+/// setup has no device"): the draft has no interface either, so Edit setup offers its Add rows.
+func noInterfaceFixture() -> Snapshot {
+  problemFixture { s in
+    s.bridge.state = .stopped
+    s.bridge.error = "config: the studio has no device"
+    s.studio.devices = []
+    var d = HardwareDraft.decode(s.studio.json)
+    d.devices = []
+    s.studio.json = d.json()
+  }
+}
+func crowdedPlayingFixture() -> Snapshot {
+  var s = crowdedFixture()
+  s.bridge.state = .running
+  s.bridge.error = ""
+  s.studio.devices[0].status = "running"
+  s.hostSampleRate = 44100
+  return s
+}
+
 MainActor.assumeIsolated {
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
@@ -695,6 +770,21 @@ MainActor.assumeIsolated {
     ("voice-tables-empty", noTables, .tables, nil, nil),
     ("voice-tables-long-name", longTable, .tables, nil, nil),
     ("voice-status-wrapping", wrapping, .role, nil, nil),
+    // Phase E: the notices with Show on the instance level (each kind, three, the header crowded) and the rack's; the
+    // overview's recovery in each state; each Show's place with its focus (scrolled and flashed in the render).
+    ("notice-offline", offlineFixture(), .role, nil, nil), ("notice-refused", load("snapshot-studio-refused"), .role, nil, nil),
+    ("notice-failed", failedFixture(), .role, nil, nil), ("notice-elsewhere", elsewhereFixture(), .role, nil, nil),
+    ("notices-three", threeFixture(), .role, nil, nil), ("notices-crowded", crowdedFixture(), .role, nil, nil),
+    ("notices-crowded-playing", crowdedPlayingFixture(), .role, nil, nil),
+    ("rack-overview-offline", offlineFixture(), .rack, nil, nil),
+    ("rack-overview-refused", load("snapshot-studio-refused"), .rack, nil, nil),
+    ("rack-overview-failed", failedFixture(), .rack, nil, nil), ("rack-overview-lost", lostFixture(), .rack, nil, nil),
+    ("rack-setup-offline", offlineFixture(), .setup(focus: .audioInterface), nil, nil),
+    ("rack-setup-refused", load("snapshot-studio-refused"), .setup(focus: .refused), nil, nil),
+    ("rack-audio-failed", failedFixture(), .audio(focus: .playing), nil, nil),
+    ("rack-setup-crowded", crowdedFixture(), .setup(focus: nil), nil, nil),
+    ("rack-setup-no-interface", noInterfaceFixture(), .setup(focus: .audioInterface), nil, nil),
+    ("jack-failed", failedFixture(), .jack(port: "es8.out3"), nil, nil),   // the rack header says why on a jack too
   ]
   var rendered = 0
   for (name, snap, place, after, kind) in entries {
@@ -1098,13 +1188,16 @@ MainActor.assumeIsolated {
   }
   for width in [396.0, 420.0, 600.0, 900.0] {
     check("instance header", width: width, { AnyView(InstanceHeader()) },
-          [("short", short, nil), ("long", long, nil), ("wrapping", wrapping, nil), ("a setup draft", short, draft)],
+          [("short", short, nil), ("long", long, nil), ("wrapping", wrapping, nil), ("a setup draft", short, draft),
+           ("crowded notices", crowdedFixture(), nil)],
           title: { _ in "Rack" })
     check("rack header", width: width, { AnyView(RackHeader(place: .rack)) },
-          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: backOnHub)
+          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable),
+           ("crowded notices", crowdedFixture(), nil)], title: backOnHub)
     check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
     check("rack header on a page", width: width, { AnyView(RackHeader(place: .setup(focus: nil))) },
-          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
+          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable),
+           ("crowded notices", crowdedFixture(), nil)], title: { _ in "‹ Rack" })
     check("rack header on a jack", width: width, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
     check("back row", width: width, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) },
@@ -1143,6 +1236,47 @@ MainActor.assumeIsolated {
     }
   }
   print("the Rack button's dot checked in \(dots) states")
+  // Phase E: a notice's Show stays in view and the list keeps 0.2.1's height (72 pt; past it a text is cut short, its
+  // tooltip whole): one notice, three, the header crowded (a four-line command refusal above the offline notice, two more
+  // under it) and crowded while playing (the command and the rewind above Live elsewhere's Show), at 396, 420 and 600 pt,
+  // on both headers. The one Show button (a small push button) must lie inside the notice area, above the header's bottom
+  // padding: a row cut by the list's clip keeps its focus ring where it was laid out, below that line. The list may add
+  // no more than its 72 pt and its 8 pt spacing to the header.
+  var shows = 0
+  for width in [396.0, 420.0, 600.0] {
+    for (header, make) in [("instance header", { AnyView(InstanceHeader()) }), ("rack header", { AnyView(RackHeader(place: .rack)) }),
+                           ("rack header on a page", { AnyView(RackHeader(place: .setup(focus: nil))) })] as [(String, () -> AnyView)] {
+      @MainActor func height(_ snap: Snapshot) -> CGFloat {
+        let st = RackBridgeState()
+        st.applySnapshot(try! JSONEncoder().encode(snap))
+        let fit = NSHostingView(rootView: AnyView(make().environmentObject(st).frame(width: width)))
+        fit.layoutSubtreeIfNeeded()
+        return fit.fittingSize.height
+      }
+      let bare = height(problemFixture { _ in })
+      for (name, snap) in [("one notice", offlineFixture()), ("three notices", threeFixture()), ("crowded", crowdedFixture()),
+                           ("crowded, playing", crowdedPlayingFixture())] {
+        let h = height(snap)
+        if h - bare > NoticeList.maxHeight + 8.5 {
+          fail("\(header) at \(Int(width)) pt, \(name): the notices take \(Int(h - bare)) pt, more than \(Int(NoticeList.maxHeight)) and the spacing")
+        }
+        let st = RackBridgeState()
+        st.applySnapshot(try! JSONEncoder().encode(snap))
+        inHeaderWindow(AnyView(make().environmentObject(st)), width: width) { host in
+          guard let r = focusRingFrame(host, title: "Show", small: true) else {
+            fail("\(header) at \(Int(width)) pt, \(name): no single Show button")
+            return
+          }
+          let listBottom = 260 - h + 12   // window coordinates grow upwards; the header is at the top of the 260 pt window
+          if r.minY < listBottom - 1 || r.maxY > 260 || r.maxX > width {
+            fail("\(header) at \(Int(width)) pt, \(name): the Show button at \(r) is outside the notice area (its bottom at y \(Int(listBottom)))")
+          }
+          shows += 1
+        }
+      }
+    }
+  }
+  print("notices' Show buttons in view: \(shows)")
 }
 MainActor.assumeIsolated { sectionDone("the Rack button's and Back's place across status lines and notices checked") }
 
@@ -2873,6 +3007,389 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the bar's moved state and its two choices checked") }
 
+// MARK: - Instance and Rack, phase E: the notices' Show and the overview's recovery through the adapter
+
+/// Phase E (review round 1): a typed draft as a field registers it (`PendingDrafts`). When the adapter's flush runs it,
+/// it writes "flush" into the editor's `sent` (so its order against the commands shows) and notes the place it ran in.
+@MainActor final class FlushWatch {
+  var places: [Place] = []
+  private var token = 0
+  private weak var st: RackBridgeState?
+
+  init(_ ed: ScriptedEditor) {
+    st = ed.st
+    token = ed.st.pendingDrafts.register { [unowned self, unowned ed] in
+      self.places.append(ed.st.place)
+      ed.sent.append("flush")
+    }
+  }
+
+  func stop() { st?.pendingDrafts.unregister(token) }
+}
+
+/// Phase E: the header's Show button under `host` clicked at its focus ring: the topmost ring as wide as a small push
+/// button titled "Show" (a page may hold another small button as wide: the calibration panel's Close); false (and a
+/// FAIL naming `check`) when there is none.
+@MainActor func pressShow(_ check: String, _ panel: NSPanel, _ host: NSView, _ st: RackBridgeState) -> Bool {
+  guard let r = focusRingFrames(host, title: "Show", small: true).max(by: { $0.maxY < $1.maxY }) else {
+    fail("\(check): no Show button on \(st.place)")
+    return false
+  }
+  click(panel, r)
+  return true
+}
+
+MainActor.assumeIsolated {
+  // 22. Show from the instance level to each kind of place: Edit setup at the Audio interface (the interface not
+  //     connected: the numbered lines), at the refused setup's reason, at Live plays on (Live elsewhere); Audio and timing
+  //     at Playing now (the interface failed); Edit setup at its Add rows (no interface in the setup); and from the
+  //     crowded header at 420 x 320. Each: a typed draft applied first, on the place left (the adapter's flush, review
+  //     round 1), then nothing sent (no maintenance place left), the place and its focus reached, the row's flash drawn
+  //     in the window, gone after 1.2 s.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  let cases: [(String, Snapshot, Place, CGSize)] = [
+    ("not connected", offlineFixture(), .setup(focus: .audioInterface), CGSize(width: 600, height: 560)),
+    ("refused", load("snapshot-studio-refused"), .setup(focus: .refused), CGSize(width: 600, height: 560)),
+    ("Live elsewhere", elsewhereFixture(), .setup(focus: .livePlaysOn), CGSize(width: 600, height: 560)),
+    ("failed", failedFixture(), .audio(focus: .playing), CGSize(width: 600, height: 560)),
+    ("no interface", noInterfaceFixture(), .setup(focus: .audioInterface), CGSize(width: 600, height: 560)),
+    ("crowded, 420 x 320", crowdedFixture(), .setup(focus: .audioInterface), CGSize(width: 420, height: 320)),
+  ]
+  for (name, snap, target, size) in cases {
+    let ed = ScriptedEditor(snap)
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: size)
+    spin(0.3)
+    let flush = FlushWatch(ed)
+    if pressShow("check 22, \(name)", panel, host, ed.st) {
+      spin(0.6)
+      host.layoutSubtreeIfNeeded()
+      let row = target.rowInPlace(for: target)   // the focus's row
+      if ed.st.place != target || ed.sent != ["flush"] || flush.places != [.role] {
+        fail("check 22, \(name): Show went to \(ed.st.place) and sent \(ed.sent), the draft applied on \(flush.places)")
+      }
+      if ed.st.hardware.highlighted != row { fail("check 22, \(name): the flash names \(String(describing: ed.st.hardware.highlighted)), not \(String(describing: row))") }
+      let band = flashBand(host)
+      if band == nil { fail("check 22, \(name): the row's flash is not drawn in the window") }
+      spin(1.2)
+      if flashBand(host) != nil { fail("check 22, \(name): the flash is still drawn after 1.2 s") }
+      print("check 22, \(name): Show opened \(ed.st.place)" + (band.map { ", flash drawn at y \(Int($0))" } ?? ""))
+    }
+    flush.stop()
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+}
+MainActor.assumeIsolated { sectionDone("Show from the instance level to each place checked") }
+
+MainActor.assumeIsolated {
+  // 23. Show on the page it points to scrolls there without leaving (design §4.2): on Edit setup with no focus, the
+  //     offline notice's Show; on Audio and timing at an interface's block, the failed notice's Show (back up to Playing
+  //     now). The place stays, no typed draft is applied (the page is not left), nothing is sent, the row flashes.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  for (name, snap, page, row) in [("Edit setup", offlineFixture(), Place.setup(focus: nil), SetupFocus.audioInterface.row),
+                                  ("Audio and timing", failedFixture(), Place.audio(focus: .interface("dev1")), AudioFocus.playing.row)] {
+    let ed = ScriptedEditor(snap)
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+    ed.st.go(.rack)
+    ed.st.go(page)
+    spin(1.8)   // a focus's own flash (Audio and timing at the interface) is over
+    var applied = 0
+    let token = ed.st.pendingDrafts.register { applied += 1 }
+    ed.sent = []
+    if pressShow("check 23, \(name)", panel, host, ed.st) {
+      spin(0.6)
+      host.layoutSubtreeIfNeeded()
+      if ed.st.place != page || applied != 0 || !ed.sent.isEmpty {
+        fail("check 23, \(name): Show moved the editor to \(ed.st.place), applied \(applied) drafts, sent \(ed.sent)")
+      }
+      if ed.st.hardware.highlighted != row || flashBand(host) == nil {
+        fail("check 23, \(name): the flash names \(String(describing: ed.st.hardware.highlighted)), drawn: \(flashBand(host) != nil)")
+      }
+    }
+    ed.st.pendingDrafts.unregister(token)
+    spin(1.3)
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+}
+MainActor.assumeIsolated { sectionDone("Show on the page it points to checked") }
+
+MainActor.assumeIsolated {
+  // 29. A Show pressed on its own page, then the page left within the jump's 0.15 s delay (review round 1 and the plan's
+  //     confirmation): the old page's callback neither takes the request through its gone scroll view nor flashes a row
+  //     for the page arrived at; the request is dropped with the page (none waits for a later Edit setup). Three ways
+  //     on: another page (Audio and timing); Edit setup again with no focus (the same place, a new page: a place
+  //     comparison alone let the old callback take the request); Edit setup at Live plays on (a newer focus jump: it
+  //     lands, and the abandoned request does not wait on).
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  for (name, next, row) in [("to Audio and timing", Place.audio(focus: nil), nil as String?),
+                            ("back to Edit setup", Place.setup(focus: nil), nil),
+                            ("back to Edit setup at Live plays on", Place.setup(focus: .livePlaysOn), SetupFocus.livePlaysOn.row)] {
+    let ed = ScriptedEditor(offlineFixture())
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+    ed.st.go(.rack)
+    ed.st.go(.setup(focus: nil))
+    spin(0.5)
+    if pressShow("check 29, \(name)", panel, host, ed.st) {
+      spin(0.05)   // the page has seen the request (its callback waits for the delay)
+      if ed.st.hardware.scrollTarget != SetupFocus.audioInterface.row {
+        notCheckedOffscreen("check 29, \(name): the request was taken before the page was left")
+      }
+      ed.st.go(.rack)
+      ed.st.go(next)
+      spin(0.6)
+      host.layoutSubtreeIfNeeded()
+      if ed.st.hardware.scrollTarget != nil || ed.st.hardware.highlighted != row || (flashBand(host) != nil) != (row != nil) {
+        fail("check 29, \(name): after leaving Edit setup the request is \(String(describing: ed.st.hardware.scrollTarget)), the flash "
+             + "names \(String(describing: ed.st.hardware.highlighted)), drawn: \(flashBand(host) != nil)")
+      }
+      spin(1.3)
+    }
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+}
+MainActor.assumeIsolated { sectionDone("Show then leaving the page within the jump's delay checked") }
+
+MainActor.assumeIsolated {
+  // 29b. Two editors (two instances, two RackBridgeStates; the plan's confirmation: the jump's activation was
+  //      process-wide). A's Show on its Edit setup and B's Edit setup at Live plays on (a focus jump) within one delay,
+  //      in both orders: neither cancels nor takes the other's; both rows flash, each in its own window.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  for showFirst in [true, false] {
+    let name = showFirst ? "A's Show first" : "B's focus first"
+    let a = ScriptedEditor(offlineFixture()), b = ScriptedEditor(offlineFixture())
+    let (pa, ha) = offscreenPanel(RackBridgeRootView(state: a.st), size: CGSize(width: 600, height: 560))
+    let (pb, hb) = offscreenPanel(RackBridgeRootView(state: b.st), size: CGSize(width: 600, height: 560))
+    a.st.go(.rack)
+    a.st.go(.setup(focus: nil))
+    b.st.go(.rack)
+    spin(0.5)
+    var pressed = true
+    if showFirst {
+      pressed = pressShow("check 29b, \(name)", pa, ha, a.st)
+      spin(0.05)
+      b.st.go(.setup(focus: .livePlaysOn))
+    } else {
+      b.st.go(.setup(focus: .livePlaysOn))
+      spin(0.05)   // B's page appeared: its focus jump waits for the delay
+      pressed = pressShow("check 29b, \(name)", pa, ha, a.st)
+    }
+    if pressed {
+      spin(0.6)
+      ha.layoutSubtreeIfNeeded()
+      hb.layoutSubtreeIfNeeded()
+      if a.st.hardware.scrollTarget != nil || a.st.hardware.highlighted != SetupFocus.audioInterface.row || flashBand(ha) == nil {
+        fail("check 29b, \(name): A's request is \(String(describing: a.st.hardware.scrollTarget)), its flash names "
+             + "\(String(describing: a.st.hardware.highlighted)), drawn: \(flashBand(ha) != nil)")
+      }
+      if b.st.hardware.highlighted != SetupFocus.livePlaysOn.row || flashBand(hb) == nil {
+        fail("check 29b, \(name): B's focus flash names \(String(describing: b.st.hardware.highlighted)), drawn: \(flashBand(hb) != nil)")
+      }
+      if a.st.place != .setup(focus: nil) || b.st.place != .setup(focus: .livePlaysOn) {
+        fail("check 29b, \(name): A at \(a.st.place), B at \(b.st.place)")
+      }
+      spin(1.3)
+    }
+    for p in [pa, pb] {
+      p.contentView = nil
+      spin(0.1)
+      p.orderOut(nil)
+    }
+  }
+}
+MainActor.assumeIsolated { sectionDone("two editors' jumps checked") }
+
+MainActor.assumeIsolated {
+  // 24. Show while busy (an audio restart under way, no answer yet): refused: disabled, and a click on it or the
+  //     adapter's own call moves nothing and sends nothing (design §2.3: no navigation under the busy overlay).
+  let ed = ScriptedEditor(offlineFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  spin(0.3)
+  let ring = focusRingFrame(host, title: "Show", small: true)
+  if ring == nil { fail("check 24: no Show button before the restart") }
+  ed.st.send(.restart)
+  spin(0.2)   // the restart goes out; its answer never comes (busy stays up to its 3 s timeout)
+  ed.sent = []
+  if ed.st.canShow(.setup(focus: .audioInterface)) { fail("check 24: Show is enabled while busy") }
+  if let ring { click(panel, ring) }
+  spin(0.3)
+  ed.st.show(.setup(focus: .audioInterface))
+  if ed.st.place != .role || !ed.sent.isEmpty { fail("check 24: Show while busy went to \(ed.st.place), sent \(ed.sent)") }
+  if ed.st.core.busy == nil { fail("check 24: busy ended before the check") }
+}
+MainActor.assumeIsolated { sectionDone("Show while busy checked") }
+
+MainActor.assumeIsolated {
+  // 25. Show from a jack's page with a test level armed (Live elsewhere's Show, in the rack header): a typed draft is
+  //     applied first, on the jack (the adapter's flush), then the jack's cleanups (the release, then the two closes, as
+  //     Back sends them), then Edit setup at Live plays on, flashed.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  var s = elsewhereFixture()
+  s.test = TestLevel(port: "es8.out2", volts: 5)
+  let ed = ScriptedEditor(s)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  ed.st.go(.rack)
+  ed.st.go(.jack(port: "es8.out2"))
+  spin(0.3)
+  ed.sent = []
+  let flush = FlushWatch(ed)
+  defer { flush.stop() }
+  guard pressShow("check 25", panel, host, ed.st) else { return }
+  spin(0.6)
+  host.layoutSubtreeIfNeeded()
+  if ed.sent != ["flush", "testLevel", "closeCalibration", "closeInputTrim"] || flush.places != [.jack(port: "es8.out2")] {
+    fail("check 25: Show from the jack sent \(ed.sent), the draft applied on \(flush.places)")
+  }
+  if ed.st.place != .setup(focus: .livePlaysOn) || flashBand(host) == nil {
+    fail("check 25: Show from the jack went to \(ed.st.place), flash drawn: \(flashBand(host) != nil)")
+  }
+  spin(1.3)
+}
+MainActor.assumeIsolated { sectionDone("Show from a jack with a test level armed checked") }
+
+MainActor.assumeIsolated {
+  // 26. Between calibration places (no notice leads to one, design §4.2): on voice 1's calibration page a Show into
+  //     voice 2's is refused (disabled; the adapter's call moves nothing, applies no draft, sends nothing, as go refuses
+  //     it); Live elsewhere's Show (the instance header) applies the typed draft on the calibration page, closes the
+  //     panel, then goes to Edit setup.
+  var s = withPanel(calibrationFixture(voices: 2), voice: 1)
+  s.hostSampleRate = 44100
+  let ed = ScriptedEditor(s)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  ed.st.go(.calibrate(voice: 1))
+  spin(0.3)
+  if ed.st.place != .calibrate(voice: 1) || !ed.sent.isEmpty { fail("check 26: voice 1's page at \(ed.st.place), sent \(ed.sent)") }
+  let flush = FlushWatch(ed)
+  defer { flush.stop() }
+  if ed.st.canShow(.calibrate(voice: 2)) { fail("check 26: a Show into voice 2's calibration page is enabled on voice 1's") }
+  ed.st.show(.calibrate(voice: 2))
+  if ed.st.place != .calibrate(voice: 1) || !ed.sent.isEmpty {
+    fail("check 26: a Show into another calibration page went to \(ed.st.place), sent \(ed.sent)")
+  }
+  guard pressShow("check 26", panel, host, ed.st) else { return }
+  spin(0.6)
+  if ed.sent != ["flush", "closeCalibration", "closeInputTrim"] || flush.places != [.calibrate(voice: 1)]
+    || ed.st.place != .setup(focus: .livePlaysOn) {
+    fail("check 26: Show from the calibration page sent \(ed.sent), at \(ed.st.place), the draft applied on \(flush.places)")
+  }
+  spin(1.3)
+}
+MainActor.assumeIsolated { sectionDone("Show from a calibration page checked") }
+
+MainActor.assumeIsolated {
+  // 27. A notice whose condition ends while its place is shown: the offline notice's Show to Edit setup (the numbered
+  //     lines); the interface comes back (a playing snapshot): the notice and its Show go, the numbered lines go, the
+  //     place stays, nothing is sent; the overview then offers no recovery.
+  let ed = ScriptedEditor(offlineFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  spin(0.3)
+  guard pressShow("check 27", panel, host, ed.st) else { return }
+  spin(0.3)
+  let place = ed.st.place
+  if place != .setup(focus: .audioInterface) || SetupSteps.lines(ed.st.snapshot!, draft: ed.st.hardware.draft).isEmpty {
+    fail("check 27: Show went to \(place), numbered lines \(SetupSteps.lines(ed.st.snapshot!, draft: ed.st.hardware.draft))")
+  }
+  ed.sent = []
+  ed.push(problemFixture { _ in })
+  spin(0.3)
+  if focusRingFrame(host, title: "Show", small: true) != nil { fail("check 27: the Show button stayed after the interface came back") }
+  if !SetupSteps.lines(ed.st.snapshot!, draft: ed.st.hardware.draft).isEmpty { fail("check 27: the numbered lines stayed") }
+  if ed.st.place != place || !ed.sent.isEmpty { fail("check 27: the interface's return moved the editor to \(ed.st.place), sent \(ed.sent)") }
+  ed.st.go(.rack)
+  spin(0.3)
+  if RackOverview(ed.st.snapshot!).recovery != nil || focusRingFrame(host, title: "Edit setup") != nil {
+    fail("check 27: the overview still offers a recovery")
+  }
+}
+MainActor.assumeIsolated { sectionDone("a notice whose condition ends on its place checked") }
+
+MainActor.assumeIsolated {
+  // 28. The overview's recovery (design §2.2). A refused setup: Start from a working setup opens Edit setup at the reason
+  //     and asks for the recovery draft (the plug-in's answer carries it: the recovered draft opens, its check follows);
+  //     with a draft of this editor's own it opens Edit setup and asks nothing (a held draft is never replaced from
+  //     outside Edit setup). The interface not connected: Edit setup opens at the Audio interface; failed: Audio and
+  //     timing at Playing now.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  let refused = load("snapshot-studio-refused")
+  @MainActor func onOverview(_ snap: Snapshot, _ body: (ScriptedEditor, NSPanel, NSView) -> Void) {
+    let ed = ScriptedEditor(snap)
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+    body(ed, panel, host)
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  onOverview(refused) { ed, panel, host in
+    ed.answer = { $0 == "draftFromMigrated" ? refused : nil }   // the refused snapshot carries the recovery draft
+    ed.st.go(.rack)
+    spin(0.3)
+    guard tap("check 28", panel, host, HardwareText.recover, ed.st) else { return }
+    spin(0.3)
+    if ed.st.place != .setup(focus: .refused) || ed.sent.first != "draftFromMigrated" || ed.sent.filter({ $0 == "draftFromMigrated" }).count != 1 {
+      fail("check 28: Start from a working setup went to \(ed.st.place), sent \(ed.sent)")
+    }
+    if !ed.st.hardware.holdsEdit(refused) { fail("check 28: the recovery draft did not open") }
+  }
+  onOverview(refused) { ed, panel, host in
+    ed.st.go(.rack)
+    ed.st.go(.setup(focus: nil))
+    ed.st.editHardware { $0.liveDevice = DraftLiveDevice() }   // a draft of this editor's own
+    spin(0.5)
+    let draft = ed.st.hardware.draft
+    ed.st.go(.rack)
+    spin(0.3)
+    ed.sent = []
+    guard tap("check 28", panel, host, HardwareText.recover, ed.st) else { return }
+    spin(0.3)
+    if ed.st.place != .setup(focus: .refused) || ed.sent.contains("draftFromMigrated") || ed.st.hardware.draft != draft {
+      fail("check 28: with a draft held Start from a working setup went to \(ed.st.place), sent \(ed.sent), draft kept: \(ed.st.hardware.draft == draft)")
+    }
+  }
+  for (name, snap, button, target) in [("not connected", offlineFixture(), "Edit setup", Place.setup(focus: .audioInterface)),
+                                       ("failed", failedFixture(), "Audio and timing", Place.audio(focus: .playing))] {
+    onOverview(snap) { ed, panel, host in
+      ed.st.go(.rack)
+      spin(0.3)
+      guard tap("check 28, \(name)", panel, host, button, ed.st) else { return }
+      spin(0.6)
+      host.layoutSubtreeIfNeeded()
+      if ed.st.place != target || flashBand(host) == nil { fail("check 28, \(name): \(button) went to \(ed.st.place), flash drawn: \(flashBand(host) != nil)") }
+      spin(1.3)
+    }
+  }
+}
+MainActor.assumeIsolated { sectionDone("the overview's recovery checked") }
+
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 
 /// The Trigger button alone, centred in a non-key panel (the plug-in window that is not key): a press and a release
@@ -3656,6 +4173,12 @@ MainActor.assumeIsolated {
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (page)", voice, { AnyView(RackHeader(place: .setup(focus: nil))) }),
     ("Rack header (jack)", voice, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) }),
+    ("Instance header (notices crowded)", crowdedFixture(), { AnyView(InstanceHeader()) }),
+    ("Rack header (notices crowded)", crowdedFixture(), { AnyView(RackHeader(place: .setup(focus: nil))) }),
+    ("Instance header (notices crowded, playing)", crowdedPlayingFixture(), { AnyView(InstanceHeader()) }),
+    ("Rack overview (not connected)", offlineFixture(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (failed)", failedFixture(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (lost)", lostFixture(), { AnyView(RackOverviewView()) }),
     ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),
     ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
@@ -3820,6 +4343,9 @@ MainActor.assumeIsolated {
     ("Voice (errors)", voiceErrors, { rolePage(voiceErrors) }), ("Voice", voice, { rolePage(voice) }),
     ("Voice (Raw routes)", voiceRaw, { rolePage(voiceRaw) }),
     ("Rack overview", running, { AnyView(RackOverviewView()) }),
+    ("Rack overview (not connected)", offlineFixture(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (failed)", failedFixture(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (lost)", lostFixture(), { AnyView(RackOverviewView()) }),
     ("CV", cv, { rolePage(cv) }), ("Mixer", mixer, { rolePage(mixer) }), ("Clock", running, { AnyView(ClockView()) }),
     ("Audio and timing", running, { AnyView(AudioTimingView()) }),
     ("Audio and timing (denied)", load("snapshot-routes"), { AnyView(AudioTimingView()) }),

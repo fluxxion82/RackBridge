@@ -272,7 +272,12 @@ enum StatusText {
 /// One line under the header, shown while its condition holds.
 struct Notice: Equatable, Identifiable {
   enum Level: Equatable { case error, warning, info }
-  enum Action: Equatable { case restartAudio }
+  /// A notice's one button (instance-and-rack §4.2): Restart audio, or Show, which opens the place where the problem is
+  /// fixed (`RackBridgeState.show`).
+  enum Action: Equatable {
+    case restartAudio
+    case show(Place)
+  }
   let level: Level
   let text: String
   let action: Action?
@@ -281,8 +286,11 @@ struct Notice: Equatable, Identifiable {
 }
 
 enum Notices {
-  /// Every notice that applies to `s`, most severe first.
-  static func list(for s: Snapshot) -> [Notice] {
+  /// Every notice that applies to `s`, in a fixed order: no slot, a refused command, the rack's problem (`RackProblem`: at
+  /// most one of refused, lost, offline, no interface, stopped), the rewind, Live elsewhere or the render order, the
+  /// rates, the bridge's warning, the clock pending. A notice has at most one action (design §4.2). `rack`: the rack
+  /// header's list, whose problem notice carries its reason (`RackProblem.notice`).
+  static func list(for s: Snapshot, rack: Bool = false) -> [Notice] {
     var out: [Notice] = []
     let b = s.bridge
     let device = b.device.isEmpty ? "the device" : b.device
@@ -292,10 +300,7 @@ enum Notices {
     if let e = s.commandError, !e.isEmpty {
       out.append(Notice(level: .error, text: "Command refused: \(StatusText.plain(e))", action: nil, id: "command"))
     }
-    if b.state == .lost {
-      out.append(Notice(level: .error, text: "\(device) was lost. Reconnect it, then press Restart audio.",
-                        action: .restartAudio, id: "lost"))
-    }
+    if let p = RackProblem(s) { out.append(p.notice(rack: rack)) }
     if b.restartRequested {
       out.append(Notice(level: .warning, text: "The device's sample time went backwards; the audio restarts by itself.",
                         action: nil, id: "rewind"))
@@ -304,16 +309,17 @@ enum Notices {
       // Gate F fixes (M2, Note 1): Restart audio cannot cure this one (in place of the render-order notice it causes).
       // Confirmation #2: the facts and the cure, no verdict: an offline render at another rate, or a rate change in
       // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
+      // Phase E: Show opens Edit setup at Live plays on (design §4.2).
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
                           + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
-                          + "“Live plays on” in Rack › Edit setup.",
-                        action: nil, id: "liveElsewhere"))
+                          + "“Live plays on”.",
+                        action: .show(.setup(focus: .livePlaysOn)), id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
                         text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” in Rack › Edit setup.",
+                          + "audio, or, if Live plays on another interface, choose it in Rack › Edit setup › Live plays on.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {
@@ -331,6 +337,14 @@ enum Notices {
                         action: nil, id: "clockPending"))
     }
     return out
+  }
+
+  /// The instance's interface as the applied setup records it (`studio.devices`, the record of `instanceDevice`; the first
+  /// of an id, as on the overview), when its status is "offline" (RackBridge.mm: the record resolves to no connected
+  /// device): its name, else its id; nil otherwise.
+  static func offlineInterface(_ s: Snapshot) -> String? {
+    guard let d = s.studio.devices.first(where: { $0.id == s.instanceDevice }), d.status == "offline" else { return nil }
+    return d.name.isEmpty ? d.id : d.name
   }
 
   /// Gate F fixes (M2, Note 1; review #4): the engine runs on Live's device as the studio records it (not foreign), yet
@@ -359,5 +373,79 @@ enum Notices {
     let chosen = ClockSignal.allCases.filter { s.instance.clock[$0] != nil }
     return s.instance.role == "clock" && s.bridge.state == .running && !chosen.isEmpty
       && !chosen.contains { s.portErrors[$0.rawValue] != nil } && !s.bridge.clockActive
+  }
+}
+
+/// Why the rack does not play (instance-and-rack §4.2, phase E), the first that applies of: the setup in config.json
+/// refused (the bridge never starts a refused setup: bridge.mm startLocked), the interface lost while playing, the
+/// instance's interface not connected, the audio stopped or failed; nil while it plays or before its state is known.
+/// One source for the header's notice (`notice`), the overview's recovery line (`RackOverview.recovery`) and Edit setup's
+/// numbered lines (`SetupSteps`), so they never disagree.
+enum RackProblem: Equatable {
+  /// `studio.refused`, the reader's reason.
+  case refused(String)
+  /// `bridge.state` lost; the bridge's device ("the device" when it names none).
+  case lost(device: String)
+  /// The instance's interface not connected (`Notices.offlineInterface`); its name.
+  case offline(interface: String)
+  /// The bridge stopped and the applied setup has no record of the instance's interface (`instanceDevice`): nothing to
+  /// start (the bridge's "config: the setup has no device", bridge.mm startLocked).
+  case noInterface
+  /// `bridge.state` stopped or error, none of the above; `failed`: error; `reason`: the bridge's error in the editor's
+  /// words (`StatusText.plain`), "" when it gives none.
+  case stopped(failed: Bool, reason: String)
+
+  init?(_ s: Snapshot) {
+    let b = s.bridge
+    if let r = s.studio.refused { self = .refused(r) }
+    else if b.state == .lost { self = .lost(device: b.device.isEmpty ? "the device" : b.device) }
+    else if let name = Notices.offlineInterface(s) { self = .offline(interface: name) }
+    else if b.state == .stopped || b.state == .error {
+      if !s.studio.devices.contains(where: { $0.id == s.instanceDevice }) { self = .noInterface }
+      else { self = .stopped(failed: b.state == .error, reason: StatusText.plain(b.error, refused: s.studio.refused)) }
+    }
+    else { return nil }
+  }
+
+  /// The place a Show leads to: Edit setup at the refused setup's reason (its Start from a working setup under it), at
+  /// the Audio interface (Change…, or its Add rows when the setup has no interface), Audio and timing at Playing now
+  /// (each interface's state, Restart audio); nil for a lost interface, whose button is Restart audio (as 0.2.1).
+  var place: Place? {
+    switch self {
+    case .refused: return .setup(focus: .refused)
+    case .lost: return nil
+    case .offline, .noInterface: return .setup(focus: .audioInterface)
+    case .stopped: return .audio(focus: .playing)
+    }
+  }
+
+  /// The header's notice. On the rack level (`rack`) the refused setup's reason and the stopped interface's error are in
+  /// the text, since the rack header has no status line (cut short at the list's height, its tooltip has it whole); on
+  /// the instance level they are left out, since the status line beside it shows them ("Stopped · …").
+  func notice(rack: Bool) -> Notice {
+    let show = place.map(Notice.Action.show)
+    switch self {
+    case .refused(let reason):
+      return Notice(level: .error,
+                    text: rack ? "The setup in config.json was refused: \(StatusText.pageNames(reason)). Nothing plays until a "
+                      + "working setup is applied." : "The setup in config.json was refused; nothing plays until a working setup "
+                      + "is applied.",
+                    action: show, id: "refused")
+    case .lost(let device):
+      return Notice(level: .error, text: "\(device) was lost. Reconnect it, then press Restart audio.",
+                    action: .restartAudio, id: "lost")
+    case .offline(let name):
+      // Design §2.4: the first use (the default setup's interface is not here) and an unplugged cable alike.
+      return Notice(level: .warning, text: "\(name) is not connected. Plug it in, or choose the interface RackBridge plays on.",
+                    action: show, id: "offline")
+    case .noInterface:
+      return Notice(level: .error, text: "The setup has no audio interface, so nothing plays. Choose the one RackBridge plays on.",
+                    action: show, id: "noInterface")
+    case .stopped(let failed, let reason):
+      return Notice(level: failed ? .error : .warning,
+                    text: rack && !reason.isEmpty ? "The audio interface is not running: \(reason)"
+                      : "The audio interface is not running, so nothing plays.",
+                    action: show, id: "stopped")
+    }
   }
 }

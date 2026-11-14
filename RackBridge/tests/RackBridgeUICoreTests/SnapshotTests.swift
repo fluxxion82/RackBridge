@@ -231,7 +231,7 @@ final class SnapshotTests: XCTestCase {
 
     XCTAssertEqual(StatusText.statusLine(s.bridge), "Stopped · Clarett")
     XCTAssertEqual(StatusText.blockLine(s), "Live block 512 · device buffer – · last block – · offset 0")
-    XCTAssertTrue(Notices.list(for: s).isEmpty)
+    XCTAssertEqual(Notices.list(for: s).map(\.id), ["stopped"], "phase E: a stopped bridge is the rack's problem")
     let rows = PortTable.rows(ports: s.studio.ports, thisInstance: s.instanceId, device: s.instanceDevice)
     XCTAssertEqual(rows.filter(\.selectable).count, 15)
     XCTAssertEqual(rows.first { !$0.selectable }?.title, "ES-8 out 7 · ±10 V — ES-5 data")

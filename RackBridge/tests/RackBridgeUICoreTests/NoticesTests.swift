@@ -1,0 +1,190 @@
+import XCTest
+@testable import RackBridgeUICore
+
+/// Instance and Rack, phase E (design §4.2): the notice table. Each notice's predicate and its one action; the rack's
+/// problem (`RackProblem`: refused, lost, offline, stopped) at most once, in that precedence; the other notices listed
+/// beside it as before, whatever the bridge's state.
+final class NoticesTests: XCTestCase {
+  /// Instance 1 playing on the migrated ES-8 setup (interface "dev1", "Clarett"), Live on it at its rate.
+  private func playing(_ edit: (inout Snapshot) -> Void = { _ in }) -> Snapshot {
+    var s = Snapshot()
+    s.instanceId = 1
+    s.useMigratedStudio()
+    s.studio.devices[0].status = "running"
+    s.hostSampleRate = 48000
+    s.bridge.state = .running
+    s.bridge.device = "Clarett"
+    s.bridge.sampleRate = 48000
+    s.bridge.bufferFrames = 128
+    s.bridge.renderOrder = BridgeStatus.afterHost
+    edit(&s)
+    return s
+  }
+
+  private func ids(_ s: Snapshot) -> [String] { Notices.list(for: s).map(\.id) }
+  private func notice(_ s: Snapshot, _ id: String) -> Notice? { Notices.list(for: s).first { $0.id == id } }
+
+  private let refused: (inout Snapshot) -> Void = { s in
+    s.studio.refused = "modules[1]: unknown type 'esx8md'"
+    s.bridge.state = .stopped
+    s.bridge.error = "config.json: studio refused: modules[1]: unknown type 'esx8md'"
+    s.studio.devices[0].status = "error"
+  }
+  private let lost: (inout Snapshot) -> Void = { s in
+    s.bridge.state = .lost
+    s.studio.devices[0].status = "offline"   // unplugged while playing: the record resolves to nothing either
+  }
+  private let offline: (inout Snapshot) -> Void = { s in
+    s.bridge.state = .stopped
+    s.bridge.error = "'Clarett' is not connected"
+    s.studio.devices[0].status = "offline"
+  }
+  private let stopped: (inout Snapshot) -> Void = { s in
+    s.bridge.state = .stopped
+    s.studio.devices[0].status = "stopped"
+  }
+
+  func testAPlayingRackHasNoProblem() {
+    XCTAssertNil(RackProblem(playing()))
+    XCTAssertEqual(ids(playing()), [])
+    XCTAssertNil(RackProblem(playing { $0.bridge.state = .unknown }), "no state known yet (before the first start)")
+  }
+
+  /// refused: `studio.refused` set (the bridge never starts it). Show: Edit setup at the refused setup's reason.
+  func testRefused() throws {
+    let s = playing(refused)
+    XCTAssertEqual(RackProblem(s), .refused("modules[1]: unknown type 'esx8md'"))
+    XCTAssertEqual(ids(s), ["refused"])
+    let n = try XCTUnwrap(notice(s, "refused"))
+    XCTAssertEqual(n.level, .error)
+    XCTAssertEqual(n.text, "The setup in config.json was refused; nothing plays until a working setup is applied.")
+    XCTAssertEqual(n.action, .show(.setup(focus: .refused)))
+    XCTAssertEqual(ids(try Fixture.snapshot(Fixture.studioRefused)), ["refused"], "the plug-in's refused snapshot")
+  }
+
+  /// lost: as 0.2.1 (its text, Restart audio).
+  func testLost() throws {
+    let s = playing(lost)
+    XCTAssertEqual(RackProblem(s), .lost(device: "Clarett"))
+    XCTAssertEqual(ids(s), ["lost"], "not also offline")
+    let n = try XCTUnwrap(notice(s, "lost"))
+    XCTAssertEqual(n.text, "Clarett was lost. Reconnect it, then press Restart audio.")
+    XCTAssertEqual(n.action, .restartAudio)
+    XCTAssertEqual(notice(playing { lost(&$0); $0.bridge.device = "" }, "lost")?.text,
+                   "the device was lost. Reconnect it, then press Restart audio.")
+  }
+
+  /// offline: the instance's interface record has status offline (design §2.4: the first use and an unplugged cable).
+  /// Show: Edit setup at the Audio interface. Another interface of the setup offline is not this notice.
+  func testOffline() throws {
+    let s = playing(offline)
+    XCTAssertEqual(RackProblem(s), .offline(interface: "Clarett"))
+    XCTAssertEqual(ids(s), ["offline"], "not also stopped")
+    let n = try XCTUnwrap(notice(s, "offline"))
+    XCTAssertEqual(n.level, .warning)
+    XCTAssertEqual(n.text, "Clarett is not connected. Plug it in, or choose the interface RackBridge plays on.")
+    XCTAssertEqual(n.action, .show(.setup(focus: .audioInterface)))
+    XCTAssertEqual(RackProblem(playing { offline(&$0); $0.studio.devices[0].name = "" }), .offline(interface: "dev1"),
+                   "a record without a name: its id")
+    let a = try Fixture.snapshot(Fixture.studioA)   // the MOTU on dev2 offline, the instance playing on dev1
+    XCTAssertEqual(a.studio.devices.map(\.status), ["running", "offline"])
+    XCTAssertNil(Notices.offlineInterface(a), "another interface of the setup")
+    XCTAssertFalse(ids(a).contains("offline"))
+    var onMotu = a
+    onMotu.instanceDevice = "dev2"
+    XCTAssertEqual(Notices.offlineInterface(onMotu), "UltraLite-mk5", "the instance's own interface")
+  }
+
+  /// stopped: the bridge stopped or failed, none of the three above. Show: Audio and timing at Playing now.
+  func testStopped() throws {
+    let s = playing(stopped)
+    XCTAssertEqual(RackProblem(s), .stopped(failed: false, reason: ""))
+    let n = try XCTUnwrap(notice(s, "stopped"))
+    XCTAssertEqual(n.level, .warning)
+    XCTAssertEqual(n.text, "The audio interface is not running, so nothing plays.")
+    XCTAssertEqual(n.action, .show(.audio(focus: .playing)))
+    let failed = playing { stopped(&$0); $0.bridge.state = .error; $0.bridge.error = "could not read the sample rate of 'Clarett'" }
+    XCTAssertEqual(RackProblem(failed), .stopped(failed: true, reason: "could not read the sample rate of 'Clarett'"))
+    XCTAssertEqual(notice(failed, "stopped")?.level, .error)
+    XCTAssertEqual(ids(try Fixture.snapshot(Fixture.noDevice)), ["stopped"], "the plug-in's snapshot with no device")
+  }
+
+  /// noInterface: stopped, and the applied setup has no record of the instance's interface (the bridge's "config: the
+  /// setup has no device"). Show: Edit setup at the Audio interface, where its Add rows are (Audio and timing has no row
+  /// for it and cannot add one).
+  func testNoInterface() throws {
+    let s = playing { s in
+      s.bridge.state = .stopped
+      s.bridge.error = "config: the studio has no device"
+      s.studio.devices = []
+    }
+    XCTAssertEqual(RackProblem(s), .noInterface)
+    let n = try XCTUnwrap(notice(s, "noInterface"))
+    XCTAssertEqual(n.text, "The setup has no audio interface, so nothing plays. Choose the one RackBridge plays on.")
+    XCTAssertEqual(n.action, .show(.setup(focus: .audioInterface)))
+    XCTAssertEqual(ids(s), ["noInterface"], "not also stopped")
+    XCTAssertEqual(RackProblem(playing { stopped(&$0); $0.instanceDevice = "dev2" }), .noInterface, "no record of its own")
+    XCTAssertNil(RackProblem(playing { $0.studio.devices = [] }), "playing: no problem, whatever the records say")
+  }
+
+  /// Design §2.1 and review round 1: the rack header has no status line, so there the refused and the stopped notices say
+  /// why; the instance level keeps the short text beside its status line, which says it.
+  func testTheRackLevelSaysWhy() throws {
+    let refusedSnap = playing(refused)
+    XCTAssertEqual(Notices.list(for: refusedSnap, rack: true).first?.text,
+                   "The setup in config.json was refused: modules[1]: unknown type 'esx8md'. Nothing plays until a working "
+                   + "setup is applied.")
+    XCTAssertEqual(Notices.list(for: refusedSnap).first?.text,
+                   "The setup in config.json was refused; nothing plays until a working setup is applied.")
+    let failed = playing { stopped(&$0); $0.bridge.state = .error; $0.bridge.error = "could not read the sample rate of 'Clarett'" }
+    XCTAssertEqual(Notices.list(for: failed, rack: true).first?.text,
+                   "The audio interface is not running: could not read the sample rate of 'Clarett'")
+    XCTAssertEqual(Notices.list(for: failed).first?.text, "The audio interface is not running, so nothing plays.")
+    XCTAssertEqual(Notices.list(for: playing(stopped), rack: true).first?.text,
+                   "The audio interface is not running, so nothing plays.", "no reason given: the short text")
+    XCTAssertEqual(Notices.list(for: failed, rack: true).map(\.action), Notices.list(for: failed).map(\.action),
+                   "the same action on both levels")
+  }
+
+  /// Of refused, lost, offline, no interface and stopped at most one is listed, in that order of precedence.
+  func testThePrecedence() {
+    XCTAssertEqual(ids(playing { lost(&$0); refused(&$0) }), ["refused"])
+    XCTAssertEqual(ids(playing { offline(&$0); refused(&$0) }), ["refused"])
+    XCTAssertEqual(ids(playing { offline(&$0); $0.bridge.state = .lost }), ["lost"])
+    XCTAssertEqual(ids(playing { offline(&$0); $0.bridge.state = .error }), ["offline"])
+    XCTAssertEqual(ids(playing { stopped(&$0); $0.bridge.state = .error }), ["stopped"])
+    XCTAssertEqual(ids(playing { refused(&$0); $0.studio.devices = [] }), ["refused"])
+  }
+
+  /// The other notices keep their place and their action around the problem, whatever the state (design §2.1).
+  func testTheOtherNoticesStayBesideTheProblem() throws {
+    let s = playing { s in
+      offline(&s)
+      s.instanceId = 0
+      s.commandError = "unknown command \"x\""
+      s.bridge.restartRequested = true
+      s.bridge.warning = "silence not confirmed before stop"
+    }
+    let n = Notices.list(for: s)
+    XCTAssertEqual(n.map(\.id), ["slot", "command", "offline", "rewind", "bridgeWarning"])
+    XCTAssertEqual(n.map(\.action), [nil, nil, .show(.setup(focus: .audioInterface)), nil, nil])
+  }
+
+  /// liveElsewhere: Show opens Edit setup at Live plays on (Restart audio cannot cure it); order keeps Restart audio and
+  /// names the place by its path; the rate stays information; the clock pending has no action.
+  func testTheRunningNoticesActions() throws {
+    let elsewhere = playing { $0.hostSampleRate = 44100 }
+    let l = try XCTUnwrap(notice(elsewhere, "liveElsewhere"))
+    XCTAssertEqual(l.action, .show(.setup(focus: .livePlaysOn)))
+    XCTAssertEqual(l.text, "Live runs at 44.1 kHz, Clarett at 48 kHz. If Live plays on another interface, choose it under "
+                   + "“Live plays on”.")
+    let order = try XCTUnwrap(notice(playing { $0.bridge.renderOrder = BridgeStatus.beforeHost }, "order"))
+    XCTAssertEqual(order.action, .restartAudio)
+    XCTAssertTrue(order.text.hasSuffix("choose it in Rack › Edit setup › Live plays on."))
+    let rate = try XCTUnwrap(notice(playing { $0.bridge.foreign = true; $0.bridge.liveRate = 44100 }, "rate"))
+    XCTAssertNil(rate.action)
+    var clock = playing()
+    clock.instance.clock.clockPort = "es5.gate1"
+    XCTAssertEqual(Notices.list(for: clock).map(\.action), [nil], "clockPending")
+  }
+}

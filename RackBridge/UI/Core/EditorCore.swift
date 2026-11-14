@@ -598,10 +598,7 @@ struct EditorCore: Equatable {
   /// disabled: no pitch port, another instance calibrating …) nothing is sent and the place does not change. The adapter
   /// flushes the typed drafts before calling this.
   mutating func go(_ to: Place, now: Date) -> [Effect] {
-    guard editable, let s = snapshot, to != place, to.isValid else { return [] }
-    if place.isMaintenance && to.isCalibration { return [] }
-    if case .calibrate(let n) = to, !VoiceCalibration.button(s, voice: n).enabled { return [] }
-    if case .jack(let p) = to, !s.studio.ports.contains(where: { $0.name == p }) { return [] }
+    guard canGo(to) else { return [] }
     var effects = leave(to: to)
     if case .calibrate(let n) = to {
       let open = openCalibration(voice: n, now: now)
@@ -609,6 +606,26 @@ struct EditorCore: Equatable {
       effects += open
     }
     return effects
+  }
+
+  /// Whether `go(to)` moves the editor (phase E: a notice's Show is enabled by it). Every refusal `go` documents: the
+  /// editor takes no input, `to` is the place shown or not a valid one, a calibration page entered straight from a
+  /// maintenance place (a jack, another calibration page), a calibration page whose voice row's button is disabled, a
+  /// jack the setup does not have.
+  func canGo(_ to: Place) -> Bool {
+    guard editable, let s = snapshot, to != place, to.isValid else { return false }
+    if place.isMaintenance && to.isCalibration { return false }
+    if case .calibrate(let n) = to, !VoiceCalibration.button(s, voice: n).enabled { return false }
+    if case .jack(let p) = to, !s.studio.ports.contains(where: { $0.name == p }) { return false }
+    return true
+  }
+
+  /// Phase E: whether a notice's Show for `to` does something: on the page it points to it scrolls to its row
+  /// (`Place.rowInPlace`), elsewhere it goes (`canGo`); never while the editor takes no input. So a Show leading from a
+  /// calibration page or a jack straight into a calibration page is disabled, as `go` refuses it (no notice leads to
+  /// one: design §4.2).
+  func canShow(_ to: Place) -> Bool {
+    editable && (place.rowInPlace(for: to) != nil || canGo(to))
   }
 
   /// The commands that end the instance's maintenance `place` showed (a test level, a calibration panel, an input trim

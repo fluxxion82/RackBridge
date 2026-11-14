@@ -115,19 +115,56 @@ enum Place: Hashable {
   /// font) and the button's insets the button stays under 260 pt, leaving the title room in the 372 pt a 396 pt header
   /// gives.
   static let labelWidth: Double = 150
+
+  /// Phase E: the place by its path ("Rack › Edit setup › Audio interface"), as texts name places (design §2.3): a
+  /// notice's Show says where it leads in its tooltip and its accessibility label.
+  var path: String {
+    switch self {
+    case .role: return "this instance's page"
+    case .calibrate, .tables: return title ?? ""
+    case .rack: return "Rack"
+    case .jack(let p): return "Rack › \(p)"
+    case .setup(let f): return "Rack › Edit setup" + (f.map { " › \($0.title)" } ?? "")
+    case .audio(let f): return "Rack › Audio and timing" + (f.map { " › \($0.title)" } ?? "")
+    case .diagnostics: return "Rack › Diagnostics"
+    }
+  }
+
+  /// Phase E (design §4.2: "Pressing Show on the page it points to scrolls to the row"): the row a Show for `to` brings
+  /// into view without leaving this place, when `to` is this same page (Edit setup or Audio and timing, whatever either
+  /// focus) with a focus; nil when Show goes through `go`. Scrolling in place keeps the page (no flush, no rebuild).
+  func rowInPlace(for to: Place) -> String? {
+    switch (self, to) {
+    case (.setup, .setup(let f?)): return f.row
+    case (.audio, .audio(let f?)): return f.row
+    default: return nil
+    }
+  }
 }
 
 /// A row of Edit setup a place brings into view and marks (instance-and-rack §4.2; phase E's notices' Show: the offline
-/// notice at the Audio interface, the sample-rate notice at Live plays on).
+/// notice at the Audio interface, the sample-rate notice at Live plays on, the refused notice at the refused setup's
+/// reason, over Start from a working setup).
 enum SetupFocus: Hashable {
   case audioInterface
   case livePlaysOn
+  case refused
 
   /// The id of the page's row (`HardwareView`).
   var row: String {
     switch self {
     case .audioInterface: return "setup.audioInterface"
     case .livePlaysOn: return "setup.livePlaysOn"
+    case .refused: return "setup.refused"
+    }
+  }
+
+  /// The section it is in, as the page titles it (`Place.path`).
+  var title: String {
+    switch self {
+    case .audioInterface: return HardwareTitle.audioInterface
+    case .livePlaysOn: return HardwareTitle.livePlaysOn
+    case .refused: return HardwareText.refusedTitle
     }
   }
 }
@@ -148,6 +185,15 @@ enum AudioFocus: Hashable {
     case .timingTrim: return "audio.timingTrim"
     case .inputs: return "audio.inputs"
     case .interface(let id): return "audio.interface.\(id)"
+    }
+  }
+
+  /// The section it is in, as the page titles it (`Place.path`).
+  var title: String {
+    switch self {
+    case .playing, .timingTrim: return "Playing now"
+    case .inputs: return "Inputs"
+    case .interface: return "Part of the setup"
     }
   }
 }

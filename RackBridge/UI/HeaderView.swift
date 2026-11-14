@@ -170,7 +170,7 @@ struct RackHeader: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .textSelection(.enabled)
       }
-      NoticeList()
+      NoticeList(rack: true)   // phase E: the problem's reason in its notice (this header has no status line)
     }
     .padding(12)
   }
@@ -182,9 +182,11 @@ struct RackHeader: View {
 struct NoticeList: View {
   @EnvironmentObject var state: RackBridgeState
   static let maxHeight: CGFloat = 72
+  /// Phase E: the rack header's list (`Notices.list(for:rack:)`).
+  var rack = false
 
   var body: some View {
-    let notices = state.decodeError == nil ? (state.snapshot.map(Notices.list) ?? []) : []
+    let notices = state.decodeError == nil ? (state.snapshot.map { Notices.list(for: $0, rack: rack) } ?? []) : []
     if !notices.isEmpty {
       // Plain rows, no ScrollView and no ViewThatFits. In Live's plug-in windows (2026-11-04, render-order and
       // sample-rate notices at 520 x 420) a ViewThatFits laid the rows out at their one-line width (the header grew

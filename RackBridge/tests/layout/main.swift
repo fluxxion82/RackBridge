@@ -547,7 +547,10 @@ MainActor.assumeIsolated {
 
   // Review in Live: a "custom" mark's press must scroll Advanced's row into view (with Advanced closed, and already
   // open). Render only: the page in a short window never ordered in; the request goes in as the mark's action sets it;
-  // the page's scroll view must have moved and the row's id must be the highlighted one.
+  // the page's scroll view must have moved. Without the scroll animation: offscreen it may never advance (it did not
+  // with the displays in another state), while the check is about the row's id being found.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
   for (name, open) in [("Advanced closed", false), ("Advanced open", true)] {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))

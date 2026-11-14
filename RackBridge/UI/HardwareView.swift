@@ -6,6 +6,9 @@ import SwiftUI
 /// Every edit goes to the draft (`HardwarePage`); the plug-in checks it (`checkStudio`) and only a checked, valid draft
 /// can be applied (`setStudio`). A refused config.json is shown as read, with the one recovery offer.
 struct HardwareView: View {
+  /// Test hook (the layout harness only): an animated scroll in a window that is never on screen may never advance, so
+  /// the harness checks where a mark's jump lands without the animation. True otherwise.
+  @MainActor static var animatesScroll = true
   @EnvironmentObject var state: RackBridgeState
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -42,7 +45,8 @@ struct HardwareView: View {
         guard let flash = page.takeScrollTarget() else { return }
         if reduceMotion { page.clearHighlight() }
         // Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen).
-        if reduceMotion { proxy.scrollTo(flash.id, anchor: .top) } else { withAnimation { proxy.scrollTo(flash.id, anchor: .top) } }
+        if reduceMotion || !HardwareView.animatesScroll { proxy.scrollTo(flash.id, anchor: .top) }
+        else { withAnimation { proxy.scrollTo(flash.id, anchor: .top) } }
         state.setHardwareView { $0 = page }
         // Only this activation's flash ends (a later press on the same row keeps its own).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {

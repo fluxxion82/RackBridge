@@ -298,23 +298,28 @@ private struct InterfaceSection: View {
       if let line = layout.severalLine { Caption(line, color: .orange) }
       if layout.records.isEmpty {
         Text(HardwareDraft.emptyInterfaceLine).fitsWidth()
-        if layout.addRows.isEmpty { Caption("No audio interface is connected.", color: .orange) }
+        // Phase G: the dead end, stated: no interface connected, nothing can be added.
+        if layout.addRows.isEmpty { Caption(HardwareText.noneConnected, color: .orange) }
       }
       ForEach(layout.addRows, id: \.device.uid) { row in
         let d = row.device
         VStack(alignment: .leading, spacing: 4) {
           Text(row.title).fitsWidth()
-          HStack(spacing: 8) {
+          // Phase G: the row's buttons one under the other (side by side the two texts asked for more than 396 pt).
+          VStack(alignment: .leading, spacing: 4) {
             if let sug = row.suggestion {
-              WrappingButton(sug.title) {
-                state.editHardware { if let id = $0.addDevice(uid: d.uid, name: d.name) { $0.addBase(sug.type, device: id) } }
+              // Phase G: the interface and its module, whose Edit form opens with what it assumed.
+              Button(sug.title) {
+                state.addHardware { draft in draft.addDevice(uid: d.uid, name: d.name).map { draft.addBase(sug.type, device: $0) } }
               }
+              .fixedSize()
             } else {
-              Button("Add") { state.editHardware { $0.addDevice(uid: d.uid, name: d.name) } }
-                .accessibilityLabel("Add \(d.name)")
+              Button(HardwareText.addAsInterface) { state.editHardware { $0.addDevice(uid: d.uid, name: d.name) } }
+                .fixedSize()
+                .accessibilityLabel("Add \(d.name) as the interface")
             }
             if row.generic {
-              WrappingButton("add an interface here") {
+              WrappingButton(HardwareText.addOwnJacks) {
                 let next = state.hardware.draft.freeDeviceId() ?? "dev?"
                 state.setHardwareView { $0.openGeneric(device: next, newDevice: DraftDevice(id: next, uid: d.uid, name: d.name)) }
               }
@@ -348,12 +353,26 @@ private struct DeviceRow: View {
           state.go(.audio(focus: .interface(device.id)))
         }
       }
-      Caption(status, color: status.hasPrefix("running") ? .secondary : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
+      // Phase G: "connected · not applied yet" (an interface just added) is information, not an error.
+      Caption(status, color: status.hasPrefix("running") || status.hasPrefix("connected") ? .secondary
+                : status == HardwarePage.notConnected ? .orange : status == "stopped" ? .secondary : .red)
       if let e = HardwarePage.startError(device, snapshot) { Caption(e, color: .orange) }
       // T18-3: the bridge's notices for this device (a buffer size not applied on Live's own device, …).
       ForEach(HardwarePage.notices(device, snapshot), id: \.self) { Caption($0, color: .orange) }
       // T18-4: a replaced record starts without the trim and buffer size of the device it replaced.
       if page.replaced(device.id) { Caption("Replaced: its trim and buffer size start afresh (those were the previous device's).") }
+      // Phase G: Change… chose an interface that cannot hold the modules as mapped: one sentence here, two ways on.
+      if let misfit = page.misfit(device.id, detected: detected) {
+        Caption(misfit, color: .orange)
+        if page.removing == StartEmpty.key(device.id) {
+          StartEmpty(snapshot: snapshot, device: device)
+        } else {
+          HStack(spacing: 8) {
+            Button(HardwareText.keepModules) { state.setHardwareView { $0.keepModules(device.id) } }.fixedSize()
+            Button(HardwareText.startEmpty) { state.setHardwareView { $0.removing = StartEmpty.key(device.id) } }.fixedSize()
+          }
+        }
+      }
       HStack(spacing: 8) {
         Menu {
           ForEach(detected.filter { $0.uid != device.uid }, id: \.uid) { d in
@@ -374,6 +393,35 @@ private struct DeviceRow: View {
       if page.removing == InterfaceRemoval.key(device.id) { InterfaceRemoval(snapshot: snapshot, device: device) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)   // phase D: a focus's flash spans the row
+  }
+}
+
+/// Phase G: "Start this interface empty"'s confirmation, under the interface's row: the modules that go and the instances
+/// that lose ports (as a module's Remove lists them), then Remove or Keep.
+private struct StartEmpty: View {
+  @EnvironmentObject var state: RackBridgeState
+  let snapshot: Snapshot
+  let device: DraftDevice
+
+  /// The page's `removing` value while this interface's emptying awaits its confirmation.
+  static func key(_ device: String) -> String { "empty:\(device)" }
+
+  var body: some View {
+    let page = state.hardware
+    let labels = page.draft.tree(device: device.id).map(\.module.label)
+    let losses = page.emptyLosses(device.id, snapshot)
+    VStack(alignment: .leading, spacing: 4) {
+      Caption("Removes \(labels.joined(separator: ", ")) from \(device.name)." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
+              color: .orange)
+      HStack(spacing: 8) {
+        Button(HardwareText.removeModules) {
+          state.editHardware { $0.emptyDevice(device.id) }
+          state.setHardwareView { $0.removing = nil }
+        }
+        .fixedSize()
+        Button("Keep") { state.setHardwareView { $0.removing = nil } }
+      }
+    }
   }
 }
 
@@ -441,14 +489,17 @@ private struct ModulesSection: View {
         ModuleRow(snapshot: snapshot, module: row.module, detected: detected)
       }
       Menu {
+        // Phase G: a module added opens in its Edit form, showing what it assumed (host, pair, channels) to change.
         ForEach(draft.baseChoices(device: device.id), id: \.self) { t in
-          Button(HardwareDraft.displayNames[t] ?? t) { state.editHardware { $0.addBase(t, device: device.id) } }
+          Button(HardwareDraft.displayNames[t] ?? t) { state.addHardware { $0.addBase(t, device: device.id) } }
         }
-        Button("Other interface (DC-coupled)…") { state.setHardwareView { $0.openGeneric(device: device.id) } }
+        Button(HardwareText.ownJacks) { state.setHardwareView { $0.openGeneric(device: device.id) } }
         ForEach(hosts, id: \.id) { h in
           Section("On \(h.label)") {
             ForEach(draft.expanderChoices(host: h.id), id: \.self) { t in
-              Button(HardwareDraft.displayNames[t] ?? t) { state.editHardware { $0.addExpander(t, host: h.id) } }
+              Button(HardwareDraft.displayNames[t] ?? t) {
+                state.addHardware { $0.addExpander(t, host: h.id) }
+              }
             }
           }
         }
@@ -543,11 +594,24 @@ private struct ModuleEditor: View {
   var body: some View {
     let draft = state.hardware.draft
     VStack(alignment: .leading, spacing: 6) {
+      // Phase G: what the module uses, in plain words, then the check's error when it names this module.
+      Caption(HardwareDraft.placement(module, in: draft))
+      if let e = state.hardware.fieldError(module, snapshot) { Caption(e, color: .red) }
       HStack(spacing: 8) {
         Text("Label").fixedSize()
         TextField("Label", text: $label).labelsHidden()
       }
       if let e = HardwareDraft.labelError(label) { Caption(e, color: .red) }
+      if let host = module.host {
+        // Phase G: an ES-5 on any ES-8, ES-3 or ES-9 without one; an ESX on any ES-5 with a free header.
+        HStack(spacing: 8) {
+          Text("On").fixedSize()
+          ChoiceMenu("\(module.label) on", draft.hostChoices(module.id).map { Choice(id: $0.id, title: $0.label) }, selected: host) { id in
+            state.editHardware { $0.setHost(module.id, id) }
+          }
+          Spacer(minLength: 0)
+        }
+      }
       if module.type == "es8" { LinkMenu(module: module, detected: detected) }
       if let header = module.header, let host = module.host {
         let free = (2...6).filter { h in h == header || !draft.modules.contains { $0.host == host && $0.header == h } }
@@ -634,10 +698,12 @@ private struct InterfaceRemoval: View {
       Caption("Removes \(device.name) and every module on it." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
               color: losses.isEmpty ? .secondary : .orange)
       HStack(spacing: 8) {
-        Button("Remove") {
+        // Phase G: named as the row's button it confirms (a module row's Remove is another button on the same page).
+        Button(HardwareText.removeInterface) {
           state.editHardware { $0.removeDevice(device.id) }
           state.setHardwareView { $0.removing = nil }
         }
+        .fixedSize()
         Button("Keep") { state.setHardwareView { $0.removing = nil } }
       }
     }

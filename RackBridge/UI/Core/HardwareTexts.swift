@@ -67,6 +67,8 @@ enum HardwareText {
   /// Change… under modules the chosen interface cannot hold (`HardwareDraft.misfit`): the two ways on.
   static let keepModules = "Keep the modules"
   static let startEmpty = "Start this interface empty"
+  /// "Start this interface empty"'s confirmation button.
+  static let removeModules = "Remove these modules"
   /// The interface row's removal (Phase G: in the Audio interface section, beside Change…).
   static let removeInterface = "Remove interface"
 }

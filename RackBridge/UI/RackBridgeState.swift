@@ -358,6 +358,11 @@ final class RackBridgeState: ObservableObject {
     hardware.edit(f)
     scheduleHardwareCheck()
   }
+  /// Phase G: a module added (`f` returns its id): its Edit form opens at once (`HardwarePage.add`), and the check is due.
+  func addHardware(_ f: (inout HardwareDraft) -> String?) {
+    hardware.add(f)
+    scheduleHardwareCheck()
+  }
   func setDeviceTrim(_ device: String, ms: Double) {
     hardware.edit(trim: device, ms: ms)
     scheduleHardwareCheck()

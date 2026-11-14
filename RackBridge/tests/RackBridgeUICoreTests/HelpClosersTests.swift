@@ -1,0 +1,36 @@
+import XCTest
+@testable import RackBridgeUICore
+
+/// Review: the open info texts are registered per editor (its root view), each under an identity of its own, so one
+/// editor's button never removes another's registration and Escape in one editor closes only its own texts.
+final class HelpClosersTests: XCTestCase {
+  final class Editor {}
+
+  func testTwoEditorsDoNotTouchEachOthersTexts() {
+    let closers = HelpClosers()
+    let a = Editor(), b = Editor()
+    var closedA = 0, closedB = 0
+    let idA = UUID(), idB = UUID()
+    closers.opened(idA, owner: a) { closedA += 1 }   // "Audio interface" open in editor A
+    closers.opened(idB, owner: b) { closedB += 1 }   // the same title in editor B
+    closers.closed(idB)                               // B's button goes away
+    XCTAssertTrue(closers.closeAll(owner: a), "A's text is still registered: Escape in A is A's")
+    XCTAssertEqual(closedA, 1)
+    XCTAssertEqual(closedB, 0)
+    XCTAssertFalse(closers.closeAll(owner: a), "nothing open in A any more: Escape is Live's")
+    XCTAssertFalse(closers.closeAll(owner: b))
+  }
+
+  func testTwoTextsWithTheSameTitleInOneEditorBothClose() {
+    let closers = HelpClosers()
+    let a = Editor(), b = Editor()
+    var closed = 0
+    closers.opened(UUID(), owner: a) { closed += 1 }
+    closers.opened(UUID(), owner: a) { closed += 1 }
+    var otherClosed = 0
+    closers.opened(UUID(), owner: b) { otherClosed += 1 }
+    XCTAssertTrue(closers.closeAll(owner: a))
+    XCTAssertEqual(closed, 2, "neither overwrote the other")
+    XCTAssertEqual(otherClosed, 0, "another editor's text stays open")
+  }
+}

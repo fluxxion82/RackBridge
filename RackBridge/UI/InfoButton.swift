@@ -5,12 +5,15 @@ import SwiftUI
 /// inline, under the title (`InfoHelpText`), pushing the content down. A real button: it takes the keyboard focus as any
 /// button does, and VoiceOver reads it as "About <title>" with "shown" or "hidden". Its state is the page's
 /// (`HardwarePage.helpOpen`, view state). Escape closes every open text first: the editor's key monitor
-/// (`EditorRootView.performEditKey`) asks `InfoHelp.closeAll` and consumes the key, so it never reaches Live, which closes
+/// (`EditorRootView.performEditKey`) asks `InfoHelp.shared.closeAll(owner:)` for its own editor and consumes the key, so it never reaches Live, which closes
 /// the plug-in window on Escape (M6).
 struct InfoButton: View {
   @EnvironmentObject var state: RackBridgeState
   let title: String
   let key: String
+  /// Review: this button's own identity in the editor's registrations, and the editor that owns it.
+  @State private var id = UUID()
+  @State private var owner = OwnerBox()
 
   /// `key`: the text's key in `HardwarePage.helpOpen` (the section's title when omitted).
   init(_ title: String, key: String? = nil) {
@@ -27,14 +30,52 @@ struct InfoButton: View {
     .accessibilityLabel("About \(title)")
     .accessibilityValue(open ? "shown" : "hidden")
     .help("About \(title)")
+    .background(OwnerProbe { found in
+      owner.object = found
+      register(state.hardware.helpOpen.contains(key))
+    })
     .onChange(of: open) { _, now in register(now) }
     .onAppear { register(open) }
-    .onDisappear { InfoHelp.closed(key) }
+    .onDisappear { InfoHelp.shared.closed(id) }
   }
 
+  /// Registered under its own id with its editor while open (never under the title: review, two editors).
   private func register(_ open: Bool) {
+    guard open, let o = owner.object else { InfoHelp.shared.closed(id); return }
     let st = state, k = key
-    if open { InfoHelp.opened(k) { [weak st] in st?.setHardwareView { $0.helpOpen.remove(k) } } } else { InfoHelp.closed(k) }
+    InfoHelp.shared.opened(id, owner: o) { [weak st] in st?.setHardwareView { $0.helpOpen.remove(k) } }
+  }
+}
+
+/// The editor a button belongs to, found once it is in a window.
+private final class OwnerBox {
+  weak var object: AnyObject?
+}
+
+/// Finds the owning editor's root view (`EditorRootView`) above it, else its window (the layout harness has no root).
+private struct OwnerProbe: NSViewRepresentable {
+  let found: (AnyObject?) -> Void
+
+  func makeNSView(context: Context) -> ProbeView {
+    let v = ProbeView()
+    v.found = found
+    return v
+  }
+
+  func updateNSView(_ v: ProbeView, context: Context) { v.found = found }
+
+  final class ProbeView: NSView {
+    var found: ((AnyObject?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      var up = superview
+      while let v = up {
+        if v is EditorRootView { found?(v); return }
+        up = v.superview
+      }
+      found?(window)
+    }
   }
 }
 
@@ -56,20 +97,8 @@ struct InfoHelpText: View {
   }
 }
 
-/// The info texts open now, each with what closes it: Escape in the editor's window closes them (`EditorRootView`).
+/// The process's registrations of open info texts, each scoped to its editor (`HelpClosers`, UI/Core).
 @MainActor
 enum InfoHelp {
-  private static var open: [String: () -> Void] = [:]
-
-  static func opened(_ key: String, close: @escaping () -> Void) { open[key] = close }
-  static func closed(_ key: String) { open[key] = nil }
-
-  /// Closes every open info text; true when one was open (the Escape that closed it is consumed).
-  static func closeAll() -> Bool {
-    guard !open.isEmpty else { return false }
-    let closers = Array(open.values)
-    open = [:]
-    closers.forEach { $0() }
-    return true
-  }
+  static let shared = HelpClosers()
 }

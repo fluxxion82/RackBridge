@@ -588,9 +588,14 @@ MainActor.assumeIsolated {
     print("info text Escape: skipped (an event cannot name a window that was never ordered in)")
   } else {
     var closed = 0
-    InfoHelp.opened("probe") { closed += 1 }
+    var otherClosed = 0
+    let otherEditor = EditorRootView()
+    InfoHelp.shared.opened(UUID(), owner: root) { closed += 1 }
+    InfoHelp.shared.opened(UUID(), owner: otherEditor) { otherClosed += 1 }
     if !root.performEditKey(esc) { fail("Escape with an info text open was not consumed: it would reach Live") }
     if closed != 1 { fail("Escape closed \(closed) info texts, not the one open") }
+    if otherClosed != 0 { fail("Escape in one editor closed another editor's info text") }
+    InfoHelp.shared.closeAll(owner: otherEditor)
     if root.performEditKey(esc) { fail("Escape with no info text open was consumed: it must stay Live's") }
     print("info text Escape checked")
   }

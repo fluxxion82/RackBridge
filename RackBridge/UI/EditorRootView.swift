@@ -235,7 +235,7 @@ final class EditorRootView: NSView {
       if case .otherEditor = where_ { return false }
       // Hardware page 0.2.1: an info text of ours is open (inline, under its title): Escape closes it first, both phases
       // consumed, so Live does not close the plug-in window.
-      if InfoHelp.closeAll() {
+      if InfoHelp.shared.closeAll(owner: self) {   // this editor's texts only (review: two editors)
         escapeTaken = true
         return true
       }

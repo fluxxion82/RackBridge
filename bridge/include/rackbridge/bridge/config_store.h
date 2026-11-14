@@ -1,4 +1,5 @@
 #pragma once
+#include <sys/types.h>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -31,7 +32,7 @@ public:
   // instead and left as it is (studioRefused, studioAsRead its text). A file that exists but cannot be read
   // (permissions, an I/O error; Phase G review round 1) yields the first-run setup refused with why and the path
   // ("<path> cannot be read (…)", studioAsRead "{}" so no edit clears it): nothing is saved over it (saveOutcome
-  // withholds a refused studio), and a setup applied later (which clears the refusal) first moves the file aside as
+  // withholds a refused studio), and a setup applied later (which clears the refusal) first keeps it as
   // config.json.unreadable (write). An unwritable directory yields the first-run setup without touching anything. A file whose
   // "version" is below 2 (M1's) loads as the normalised version 2 (identity trims, version 2) and the file is left
   // untouched: a save-back would be a read-modify-write that can overwrite another process's newer save (save()
@@ -44,6 +45,11 @@ public:
   // file stays as the user left it. The one backup, config.v2.json: a copy of config.json made once (temporary, rename),
   // before the first save that writes the studio over a file of version 1 or 2, never replaced afterwards (writeBackup).
   // A backup that is due and fails fails the save: nothing is written, config.json stays the v1/v2 file.
+  // Phase G review round 2: over the file the last load found unreadable, the complete temporary is written and synced,
+  // then that file is hard-linked to the first free recovery name (config.json.unreadable, then .unreadable.1, .2, …;
+  // never replacing one), then the temporary is renamed over config.json. That file is never moved, renamed or deleted:
+  // a link that cannot be made, or an install that fails, fails the save with config.json as it was (the temporary
+  // removed). A different file at config.json by then (another store saved first) is saved over without a copy.
   bool save(const StudioConfig& c) { return saveOutcome(c) == SaveOutcome::Saved; }
   // Gate F #4: why save() returned false. Withheld: by design, a refused studio or one studioError() refuses (the file
   // stays as the user left it; callers keep such a config for the session only, as before). Failed: the file system
@@ -62,12 +68,27 @@ public:
   // migration keeps them) over c's of the same identity; the defaults-only draft keeps c's alone. Nothing is saved: the
   // user applies the draft.
   StudioConfig migratedDraft(const StudioConfig& c) const;
+  // TEST-ONLY seam: the file operations write() makes on the way to config.json; nullptr is the real call.
+  struct FileOps {
+    int (*fsync)(int fd) = nullptr;                         // the temporary's sync
+    int (*link)(const char* from, const char* to) = nullptr;     // the recovery copy of an unreadable config.json
+    int (*rename)(const char* from, const char* to) = nullptr;   // the install over config.json
+  };
+  void setFileOpsForTesting(const FileOps& ops) { ops_ = ops; }
 private:
   bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename
   StudioConfig unreadableConfig(const std::filesystem::path& file, const std::string& why);
+  // write()'s recovery copy: true when the file found unreadable is linked to a recovery name (or one already is), is
+  // gone, or was replaced by another file since the load; false when it is there and no link could be made.
+  bool keepUnreadable(const std::filesystem::path& file);
   std::filesystem::path dir_;
-  // Phase G review round 1: the last load found config.json but could not read it; the next write keeps it aside first.
+  FileOps ops_;
+  // Phase G review: the last load found config.json but could not read it (that file's device and inode, when stat
+  // told them); the next write keeps it, and only a successful install clears this.
   bool unreadable_{false};
+  bool unreadableKnown_{false};
+  dev_t unreadableDev_{0};
+  ino_t unreadableIno_{0};
 };
 
 // flock(LOCK_EX | LOCK_NB) on <dir>/bridge.lock. flock locks belong to the open file description, so two

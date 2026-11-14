@@ -47,7 +47,7 @@ namespace {
 
 // Writes text to a new, uniquely named file next to `target` (mkstemp); returns its path, or empty on failure
 // (nothing left behind).
-fs::path writeTemp(const fs::path& target, const std::string& text) {
+fs::path writeTemp(const fs::path& target, const std::string& text, int (*syncFile)(int) = ::fsync) {
   std::string tmpl = target.string() + ".XXXXXX";
   const int fd = ::mkstemp(tmpl.data());
   if (fd < 0) return {};
@@ -56,7 +56,7 @@ fs::path writeTemp(const fs::path& target, const std::string& text) {
   if (!f) { ::close(fd); ::unlink(tmpl.c_str()); return {}; }
   bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
   ok = std::fflush(f) == 0 && ok;
-  ok = ::fsync(::fileno(f)) == 0 && ok;
+  ok = syncFile(::fileno(f)) == 0 && ok;
   ok = std::fclose(f) == 0 && ok;
   if (!ok) { ::unlink(tmpl.c_str()); return {}; }
   return fs::path(tmpl);
@@ -107,6 +107,10 @@ StudioConfig ConfigStore::load() {
 
 StudioConfig ConfigStore::unreadableConfig(const fs::path& file, const std::string& why) {
   unreadable_ = true;
+  struct stat st;
+  unreadableKnown_ = ::stat(file.c_str(), &st) == 0;   // which file it was: write() keeps that one, never a replacement
+  unreadableDev_ = unreadableKnown_ ? st.st_dev : 0;
+  unreadableIno_ = unreadableKnown_ ? st.st_ino : 0;
   StudioConfig c = firstRunConfig();
   c.studioRefused = file.string() + " cannot be read (" + why + ")";
   c.studioAsRead = "{}";   // a refusal no edit recomputes (studioEditRefusal); an applied setup clears it (studio_apply)
@@ -194,30 +198,21 @@ bool ConfigStore::write(const StudioConfig& c) {
       int fileVersion = 0;
       if (readConfigText(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
     }
-    const fs::path tmp = writeTemp(file, text);   // written and synced completely before anything is touched
+    int (*const renameFile)(const char*, const char*) = ops_.rename ? ops_.rename : ::rename;
+    const fs::path tmp = writeTemp(file, text, ops_.fsync ? ops_.fsync : ::fsync);   // complete and synced first
     if (tmp.empty()) return false;
-    // Phase G review round 1: the file the last load could not read is kept, not replaced. Only now that the replacement
-    // is complete: a hard link (the original stays at config.json until the final rename), else a rename that is undone
-    // when the install fails; on any failure before the install the original is still at config.json.
-    bool moved = false, linked = false;
-    const fs::path aside = dir_ / "config.json.unreadable";
-    if (unreadable_ && (fs::exists(file, ec) || ec)) {
-      std::error_code ignored;
-      fs::remove(aside, ignored);   // replaces an older .unreadable
-      if (::link(file.c_str(), aside.c_str()) == 0) {
-        linked = true;
-      } else {
-        fs::rename(file, aside, ec);
-        if (ec) { fs::remove(tmp, ignored); return false; }
-        moved = true;
-      }
-    }
-    fs::rename(tmp, file, ec);
-    if (ec) {
+    // Phase G review round 2: the file the last load could not read is kept, never moved, renamed or deleted: a hard
+    // link to a free recovery name (link never replaces), made only now that the replacement is complete. When no link
+    // can be made the save fails and config.json stays as it was. Another store's replacement (a different file at
+    // config.json) is not kept: that save is an ordinary save over it.
+    if (unreadable_ && !keepUnreadable(file)) {
       std::error_code ignored;
       fs::remove(tmp, ignored);
-      if (moved) fs::rename(aside, file, ignored);
-      if (linked) fs::remove(aside, ignored);
+      return false;
+    }
+    if (renameFile(tmp.c_str(), file.c_str()) != 0) {   // the original, never moved, is still at config.json
+      std::error_code ignored;
+      fs::remove(tmp, ignored);
       return false;
     }
     unreadable_ = false;
@@ -225,6 +220,26 @@ bool ConfigStore::write(const StudioConfig& c) {
   } catch (...) {
     return false;
   }
+}
+
+bool ConfigStore::keepUnreadable(const fs::path& file) {
+  struct stat now;
+  if (::stat(file.c_str(), &now) != 0) {
+    if (errno == ENOENT) return true;   // gone: nothing to keep
+  } else if (unreadableKnown_ && (now.st_dev != unreadableDev_ || now.st_ino != unreadableIno_)) {
+    return true;                        // replaced since the load (another store's save): not the file found unreadable
+  }
+  int (*const linkFile)(const char*, const char*) = ops_.link ? ops_.link : ::link;
+  for (int n = 0; n < 1000; ++n) {
+    const fs::path name = dir_ / ("config.json.unreadable" + (n == 0 ? std::string() : "." + std::to_string(n)));
+    if (linkFile(file.c_str(), name.c_str()) == 0) return true;
+    if (errno != EEXIST) return false;
+    struct stat there;   // a copy already made of this very file (an earlier save whose install failed) is enough
+    if (::stat(name.c_str(), &there) == 0 && ::stat(file.c_str(), &now) == 0 && there.st_dev == now.st_dev &&
+        there.st_ino == now.st_ino)
+      return true;
+  }
+  return false;
 }
 
 fs::path HardwareLock::defaultDir() {

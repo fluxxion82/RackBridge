@@ -1,10 +1,12 @@
 #include "doctest/doctest.h"
 #include "rackbridge/bridge/config_store.h"
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <thread>
 #include <sys/stat.h>   // chmod
@@ -313,6 +315,146 @@ TEST_CASE("Phase G review: a failed save over an unreadable config.json leaves t
   CHECK_FALSE(std::filesystem::exists(dir / "config.json.unreadable"));
   REQUIRE(::chmod((dir / "config.json").c_str(), 0644) == 0);
   CHECK(slurp(dir / "config.json") == good);
+  std::filesystem::remove_all(dir);
+}
+
+// ---- Phase G review round 2: the unreadable original is never moved, its recovery copies never replaced -------------
+
+namespace {
+const char* kUnreadableOriginal = R"({"version":3,"devices":[{"id":"dev1","uid":"ES8-UID","name":"ES-8"}],"liveDevice":{"name":"ES-8"},
+  "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]}]})";
+
+// kUnreadableOriginal as dir's config.json at mode 000; false when it stays readable (running as root): skip.
+bool writeUnreadableOriginal(const std::filesystem::path& dir) {
+  spit(dir / "config.json", kUnreadableOriginal);
+  REQUIRE(::chmod((dir / "config.json").c_str(), 0000) == 0);
+  if (FILE* f = std::fopen((dir / "config.json").c_str(), "rb")) {
+    std::fclose(f);
+    MESSAGE("skipped: the file stays readable at mode 000 (running as root)");
+    return false;
+  }
+  return true;
+}
+
+// Every name in dir; config.json and its recovery copies made readable (a hard-linked copy shares the original's mode).
+std::set<std::string> namesReadable(const std::filesystem::path& dir) {
+  std::set<std::string> out;
+  for (const auto& e : std::filesystem::directory_iterator(dir)) {
+    const std::string n = e.path().filename().string();
+    if (n == "config.json" || n.rfind("config.json.unreadable", 0) == 0) ::chmod(e.path().c_str(), 0644);
+    out.insert(n);
+  }
+  return out;
+}
+
+// config.json, read through a fresh store, is the original, byte for byte and as a config.
+void checkOriginalAtConfigJson(const std::filesystem::path& dir) {
+  CHECK(slurp(dir / "config.json") == kUnreadableOriginal);
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK(back.studioRefused == "");
+  REQUIRE(back.studio.devices.size() == 1);
+  CHECK(back.studio.devices[0].uid == "ES8-UID");
+  CHECK(back.studio.modules.size() == 1);
+}
+
+int failIO(int) { errno = EIO; return -1; }
+int failLink(const char*, const char*) { errno = EPERM; return -1; }   // e.g. a file system without hard links
+int failRename(const char*, const char*) { errno = EIO; return -1; }
+
+StudioConfig appliedSetup(double trim) {
+  StudioConfig c = explicitStudio();
+  c.trimMs = trim;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("Phase G review round 2: a temporary that cannot be written fails the save; nothing else changes") {
+  const auto dir = fresh("rackbridge-test-unreadable-fsync");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  spit(dir / "config.json.unreadable", "an older copy");
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  ConfigStore::FileOps ops;
+  ops.fsync = failIO;
+  store.setFileOpsForTesting(ops);
+  CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});   // no temporary, no copy
+  CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
+  checkOriginalAtConfigJson(dir);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 2: when no hard link can be made the save fails and config.json is never moved") {
+  const auto dir = fresh("rackbridge-test-unreadable-link");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  spit(dir / "config.json.unreadable", "an older copy");
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  ConfigStore::FileOps ops;
+  ops.link = failLink;
+  store.setFileOpsForTesting(ops);
+  CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});
+  CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
+  checkOriginalAtConfigJson(dir);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 2: a failed install leaves the original at config.json; the retry makes no second copy") {
+  const auto dir = fresh("rackbridge-test-unreadable-rename");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  spit(dir / "config.json.unreadable", "an older copy");
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  ConfigStore::FileOps ops;
+  ops.rename = failRename;
+  store.setFileOpsForTesting(ops);
+  CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
+  // The copy made before the install stays (copies are never deleted); the older one is not replaced.
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable", "config.json.unreadable.1"});
+  CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
+  CHECK(slurp(dir / "config.json.unreadable.1") == kUnreadableOriginal);
+  checkOriginalAtConfigJson(dir);
+  store.setFileOpsForTesting({});
+  REQUIRE(store.save(appliedSetup(2.0)));   // the retry: config.json.unreadable.1 already is this file
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable", "config.json.unreadable.1"});
+  CHECK(slurp(dir / "config.json.unreadable.1") == kUnreadableOriginal);
+  CHECK(ConfigStore(dir).load().trimMs == 2.0);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 2: two stores over one unreadable file: the second save keeps no copy of the first's") {
+  const auto dir = fresh("rackbridge-test-unreadable-two");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  ConfigStore a(dir), b(dir);
+  REQUIRE(a.load().studioRefused != "");
+  REQUIRE(b.load().studioRefused != "");
+  REQUIRE(a.save(appliedSetup(1.0)));
+  REQUIRE(b.save(appliedSetup(3.0)));   // last writer wins, as for any other save
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});
+  CHECK(slurp(dir / "config.json.unreadable") == kUnreadableOriginal);
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK(back.trimMs == 3.0);
+  CHECK(back.studioRefused == "");
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 2: a successful save keeps the original under the first free name and installs the setup") {
+  const auto dir = fresh("rackbridge-test-unreadable-ok");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  spit(dir / "config.json.unreadable", "an older copy");
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  REQUIRE(store.save(appliedSetup(2.0)));
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable", "config.json.unreadable.1"});
+  CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
+  CHECK(slurp(dir / "config.json.unreadable.1") == kUnreadableOriginal);
+  const StudioConfig back = ConfigStore(dir).load();
+  CHECK(back.trimMs == 2.0);
+  CHECK(back.studio.modules.size() == appliedSetup(2.0).studio.modules.size());
+  CHECK(back.studioRefused == "");
+  REQUIRE(store.save(appliedSetup(4.0)));   // an ordinary save afterwards makes no further copy
+  CHECK(namesReadable(dir).size() == 3);
   std::filesystem::remove_all(dir);
 }
 

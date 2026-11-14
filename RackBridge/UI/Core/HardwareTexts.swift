@@ -21,7 +21,8 @@ enum HardwareText {
   static let moved = "The setup changed since you started editing (another RackBridge applied one). Keep your edits to apply "
     + "them over it, or Revert to take it."
   static let refusedTitle = "Setup refused"
-  static func refused(_ reason: String) -> String { "config.json: setup refused: \(reason)" }
+  /// The engine's reason as written, but for the page names `StatusText.pageNames` translates.
+  static func refused(_ reason: String) -> String { "config.json: setup refused: \(StatusText.pageNames(reason))" }
   static let refusedReadable = "The file is left as it is, and the draft below shows its setup as read. Nothing is saved until "
     + "a valid Apply."
   static let refusedUnreadable = "The file is left as it is (shown as written below). Nothing is saved until a valid Apply."
@@ -55,7 +56,7 @@ enum HardwareInfo {
     + "timing measurement, an ES-5 on another pair."
 
   /// The timing trim's last sentence, also shown beside the field while it has no effect.
-  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Device page's Trim applies then)."
+  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Trim in Rack › Device applies then)."
 
   static let timingTrim = "When Live plays on another interface: shifts everything RackBridge plays on this one earlier or "
     + "later against Live's audio, to correct delays the interface does not report. Measured once with a scope; leave at 0 "
@@ -69,7 +70,7 @@ enum HardwareInfo {
 
   /// The Ports page's line under its title (it is read-only and said so nowhere).
   static let portsLine = "Shows which instance uses which jack. Change jacks on each instance's own page; change the hardware "
-    + "on the Hardware page."
+    + "in Rack › Hardware."
 
   /// Every info text by the title of the section or field it explains.
   static let texts: [String: String] = [

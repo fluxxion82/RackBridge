@@ -37,6 +37,23 @@ enum StatusText {
   ///   the cross-device reason "on B; this instance plays on A" ends with a device name and is never touched. The port
   ///   claim "<port> — <reason>" (wants.h) is translated by `PortTable.errorLine`, which knows the port.
   static func plain(_ text: String, refused: String? = nil) -> String {
+    pageNames(setupWords(text, refused: refused))
+  }
+
+  /// Instance and Rack, phase A: the fixed plug-in and engine texts that name a 0.2.1 page, by the place that has it now
+  /// (the engine and the plug-in are not changed: design §2.5). Exact texts only: the engine's ES-8-over-USB refusal
+  /// ends with ": on the Hardware page, use the ES-8's USB channels" (engine/src/studio.cpp:401-402, after the module's
+  /// label), and RackBridge.mm's requestInputs refusal is one whole text.
+  static func pageNames(_ text: String) -> String {
+    let usb = ": on the Hardware page, use the ES-8's USB channels"
+    if text.hasSuffix(usb) { return text.dropLast(usb.count) + ": in Rack › Hardware, use the ES-8's USB channels" }
+    if text == "requestInputs: the inputs are switched off on the Device page" {
+      return "requestInputs: the inputs are switched off in Rack › Device"
+    }
+    return text
+  }
+
+  private static func setupWords(_ text: String, refused: String?) -> String {
     let refusedFrame = "config.json: studio refused: "
     if let r = refused, !r.isEmpty, text == refusedFrame + r { return "config.json: setup refused: " + r }
     if text == "config: the studio has no device" { return "config: the setup has no device" }
@@ -290,13 +307,13 @@ enum Notices {
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
                           + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
-                          + "“Live plays on” on the Hardware page.",
+                          + "“Live plays on” in Rack › Hardware.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
                         text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” on the Hardware page.",
+                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” in Rack › Hardware.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {

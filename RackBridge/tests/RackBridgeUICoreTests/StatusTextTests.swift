@@ -315,7 +315,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n.map(\.id), ["order"])
     XCTAssertEqual(n.first?.action, .restartAudio)
     XCTAssertEqual(n.first?.text, "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                   + "audio, or, if Live plays on another interface, choose it under “Live plays on” on the Hardware page.")
+                   + "audio, or, if Live plays on another interface, choose it under “Live plays on” in Rack › Hardware.")
     // M2: Live on the Clarett at 64, the ES-8 at 512, both at 48 kHz: block sizes are no evidence.
     s.hostSampleRate = 48000
     s.bridge.sampleRate = 48000
@@ -337,7 +337,7 @@ final class StatusTextTests: XCTestCase {
     XCTAssertNil(n.first?.action, "Restart audio cannot cure it")
     // Confirmation #2: what is known, not a verdict (an offline render or a rate change in progress gives it on one device).
     XCTAssertEqual(n.first?.text, "Live runs at 44.1 kHz, ES-8 at 48 kHz. If Live plays on another interface, choose it under "
-                   + "“Live plays on” on the Hardware page.")
+                   + "“Live plays on” in Rack › Hardware.")
     s.bridge.renderOrder = BridgeStatus.beforeHost
     XCTAssertEqual(Notices.list(for: s).map(\.id), ["liveElsewhere"], "in place of the order notice")
     s.bridge.foreign = true   // the studio has Live elsewhere: the foreign engine's own lines apply
@@ -417,5 +417,28 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.instanceLine(b), "Error")
     b.state = .unknown
     XCTAssertEqual(StatusText.instanceLine(b), "Unknown state")
+  }
+
+  /// Instance and Rack, phase A: the engine's and the plug-in's fixed texts that name a 0.2.1 page read as the place that
+  /// has it now, wherever `plain` shows them (the status line, the command notice, the refused frame).
+  func testPlainNamesThePlacesNotThePages() {
+    let usb = "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT "
+      + "ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
+    let fixed = "ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's ADAT "
+      + "ones (outs 11–18, ins 13–16): in Rack › Hardware, use the ES-8's USB channels"
+    XCTAssertEqual(StatusText.plain(usb), fixed)
+    XCTAssertEqual(StatusText.plain("config.json: studio refused: " + usb, refused: usb), "config.json: setup refused: " + fixed)
+    var b = running().bridge
+    b.state = .error
+    b.error = "config.json: studio refused: " + usb
+    XCTAssertEqual(StatusText.instanceLine(b, refused: usb), "Error · config.json: setup refused: " + fixed)
+    XCTAssertEqual(StatusText.plain("requestInputs: the inputs are switched off on the Device page"),
+                   "requestInputs: the inputs are switched off in Rack › Device")
+    var s = running()
+    s.commandError = "requestInputs: the inputs are switched off on the Device page"
+    XCTAssertEqual(Notices.list(for: s).first { $0.id == "command" }?.text,
+                   "Command refused: requestInputs: the inputs are switched off in Rack › Device")
+    XCTAssertEqual(StatusText.plain("on the Hardware page, use the ES-8's USB channels"),
+                   "on the Hardware page, use the ES-8's USB channels", "only the engine's exact ending, after its colon")
   }
 }

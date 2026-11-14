@@ -338,7 +338,7 @@ final class RouteModelsTests: XCTestCase {
     s.inputs.allowed = false
     XCTAssertEqual(ModSection(s).inputsLine?.tone, .warning)
     s.inputs.notice = "Inputs need microphone access"
-    XCTAssertEqual(ModSection(s).inputsLine?.text, "Inputs need microphone access: Retry on the Device page.")
+    XCTAssertEqual(ModSection(s).inputsLine?.text, "Inputs need microphone access: Retry in Rack › Device.")
     s.instance.voice.routes[0].on = false
     XCTAssertNil(ModSection(s).inputsLine, "no route on: nothing to say")
   }

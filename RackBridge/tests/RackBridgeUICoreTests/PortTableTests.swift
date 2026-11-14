@@ -155,7 +155,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "same port as run", in: ports),
                    "ES-8 out 2 is already used for Run")
     XCTAssertEqual(PortTable.errorLine(port: "es5.gate3", reason: "ES-5 disabled", in: ports),
-                   "ES-5 gate 3 needs the ES-5, which is off (Device page)")
+                   "ES-5 gate 3 needs the ES-5, which is off (Rack › Hardware)")
     XCTAssertEqual(PortTable.errorLine(port: "es8.out7", reason: "ES-5 data", in: ports),
                    "ES-8 out 7 carries the ES-5's data")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "boom"), "Port: boom")

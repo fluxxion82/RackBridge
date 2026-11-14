@@ -76,7 +76,7 @@ enum PortTable {
     if reason.hasPrefix(samePort) {
       return "\(name) is already used for \(signalTitle(String(reason.dropFirst(samePort.count))))"
     }
-    if reason == "ES-5 disabled" { return "\(name) needs the ES-5, which is off (Device page)" }
+    if reason == "ES-5 disabled" { return "\(name) needs the ES-5, which is off (Rack › Hardware)" }
     if reason == "ES-5 data" { return "\(name) carries the ES-5's data" }
     return "\(name): \(reason)"
   }

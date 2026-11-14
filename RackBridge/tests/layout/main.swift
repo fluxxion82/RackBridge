@@ -55,6 +55,11 @@ final class OffscreenWindow: NSWindow {
 typealias InertPanel = OffscreenPanel
 @MainActor
 func render<V: View>(_ view: V, _ path: String, size: CGSize) {
+  autoreleasepool { renderPage(view, path, size: size) }   // each page's views go now (AttributeGraph's table is finite)
+}
+
+@MainActor
+private func renderPage<V: View>(_ view: V, _ path: String, size: CGSize) {
   let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
   host.frame = NSRect(origin: .zero, size: size)
   let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -1552,28 +1557,30 @@ MainActor.assumeIsolated {
   for (page, base, everyRow) in [("Voice", load("snapshot-modulators"), true), ("Voice, Raw routes", voiceRaw, false), ("CV", cv, true),
                                  ("Mixer", mixer, true), ("CV, long labels", cvLong, true)] {
     for (width, whole) in [(420.0, true), (420.0, false), (400.0, false), (396.0, false)] where !whole || page == "Voice" {
-      let st = RackBridgeState()
-      st.applySnapshot(try! JSONEncoder().encode(base))
-      let pageView: AnyView = base.instance.role == "voice" ? AnyView(VoiceView()) :
-        base.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
-      let view: AnyView = whole ? AnyView(RackBridgeRootView(state: st)) : AnyView(pageView.environmentObject(st))
-      let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
-      for (name, snap, open, sectionOpen) in rowStates(base) where everyRow || open == nil {
-        st.applySnapshot(try! JSONEncoder().encode(snap))
-        st.revealModulator(open ?? "lfo1")
-        if open == nil { st.toggleModulator("lfo1") }
-        if !sectionOpen { st.toggleModulatorsSection(routed: true) }
-        host.layoutSubtreeIfNeeded()
-        spin(0.02)
-        states += 1
-        let past = pastTheWindow(host, width: width)
-        if !past.isEmpty {
-          found.append("\(page)\(whole ? " (whole editor)" : ""), \(name), at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))")
+      autoreleasepool {   // the page's views go now (AttributeGraph's table is finite)
+        let st = RackBridgeState()
+        st.applySnapshot(try! JSONEncoder().encode(base))
+        let pageView: AnyView = base.instance.role == "voice" ? AnyView(VoiceView()) :
+          base.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
+        let view: AnyView = whole ? AnyView(RackBridgeRootView(state: st)) : AnyView(pageView.environmentObject(st))
+        let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+        for (name, snap, open, sectionOpen) in rowStates(base) where everyRow || open == nil {
+          st.applySnapshot(try! JSONEncoder().encode(snap))
+          st.revealModulator(open ?? "lfo1")
+          if open == nil { st.toggleModulator("lfo1") }
+          if !sectionOpen { st.toggleModulatorsSection(routed: true) }
+          host.layoutSubtreeIfNeeded()
+          spin(0.02)
+          states += 1
+          let past = pastTheWindow(host, width: width)
+          if !past.isEmpty {
+            found.append("\(page)\(whole ? " (whole editor)" : ""), \(name), at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))")
+          }
         }
+        panel.contentView = nil
+        spin(0.05)
+        panel.orderOut(nil)
       }
-      panel.contentView = nil
-      spin(0.05)
-      panel.orderOut(nil)
     }
   }
   for line in found.prefix(16) { fail(line) }
@@ -1999,12 +2006,14 @@ MainActor.assumeIsolated {
     st.revealModulator("lfo1")   // the modulators' section open, every row collapsed
     st.toggleModulator("lfo1")
     let view = make().environmentObject(st).labeledContentStyle(LiveLabeledContent()).environment(\.menusInert, true)
-    let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
-    let past = pastTheWindow(host, width: width)
-    if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
-    panel.contentView = nil
-    spin(0.05)
-    panel.orderOut(nil)
+    autoreleasepool {   // the page's views go now, not at the process's end (AttributeGraph's table is finite)
+      let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+      let past = pastTheWindow(host, width: width)
+      if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+      panel.contentView = nil
+      spin(0.05)
+      panel.orderOut(nil)
+    }
   }
   // M7 Task 18: every Hardware page state.
   for (name, snap, configure) in hardwarePages() {
@@ -2012,12 +2021,14 @@ MainActor.assumeIsolated {
     st.applySnapshot(try! JSONEncoder().encode(snap))
     configure(st)
     let view = HardwareView().environmentObject(st).labeledContentStyle(LiveLabeledContent()).environment(\.menusInert, true)
-    let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
-    let past = pastTheWindow(host, width: width)
-    if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
-    panel.contentView = nil
-    spin(0.05)
-    panel.orderOut(nil)
+    autoreleasepool {
+      let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
+      let past = pastTheWindow(host, width: width)
+      if !past.isEmpty { found.append("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+      panel.contentView = nil
+      spin(0.05)
+      panel.orderOut(nil)
+    }
   }
   for line in found { fail(line) }
   print("pages checked at 420 pt with Live's widths: \(pages.count + hardwarePages().count)")

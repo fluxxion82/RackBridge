@@ -178,7 +178,7 @@ struct TableMenu: View {
 
   var body: some View {
     let choice = TableChoice.options(names: names, chosen: chosen)
-    let current = choice.options.first { $0.id == choice.selected }?.title ?? "Linear"
+    let current = choice.options.first { $0.id == choice.selected }?.title ?? TableChoice.linearTitle
     Menu {
       ForEach(choice.options) { o in
         Button { state.setTable(voice: voice, name: o.id) } label: {
@@ -196,8 +196,10 @@ struct TableMenu: View {
     // the tooltip.
     // Fix G: with no width proposed it asks for 80 pt, not its title's width (Live laid the line out at that width).
     .frame(minWidth: 0, idealWidth: 80, maxWidth: Self.maxWidth, alignment: .trailing)
-    .help(current)
-    .accessibilityLabel("Table \(voice)")
+    // No visible label: beside the pitch and gate menus a "Calibration" caption left the menu room for "Lin…" only. The
+    // accessibility label and the tooltip name it.
+    .help("Calibration: \(current)")
+    .accessibilityLabel("Calibration \(voice)")
     .accessibilityValue(current)
   }
 }

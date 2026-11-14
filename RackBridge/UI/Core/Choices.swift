@@ -56,8 +56,11 @@ enum TableChoice {
     let found: Bool
   }
 
+  /// The menu's name for id "" (the stored value stays "").
+  static let linearTitle = "Linear (uncalibrated)"
+
   static func options(names: [String], chosen: String) -> (options: [Option], selected: String) {
-    var opts = [Option(id: "", title: "Linear", found: true)] + names.map { Option(id: $0, title: $0, found: true) }
+    var opts = [Option(id: "", title: linearTitle, found: true)] + names.map { Option(id: $0, title: $0, found: true) }
     if !chosen.isEmpty, !names.contains(chosen) {
       opts.append(Option(id: chosen, title: "\(chosen) (missing)", found: false))
     }

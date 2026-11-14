@@ -81,6 +81,13 @@ struct EditorCore: Equatable {
   /// edits of one field are one undo step (Codex plan round 1 #8).
   private(set) var gesture: Int?
   private var gestures = 0
+  /// Where the editor is (instance-and-rack §4.1): changed only by `go`, `setRole` and `settle`. Each editor opens on
+  /// the role page (a new `EditorCore` per editor session).
+  private(set) var place: Place = .role
+  /// The port of a test level this editor armed since the last readable snapshot (nil once one arrived): leaving the
+  /// place releases it even when no snapshot shows it yet. The release is the one cleanup kept behind a guard:
+  /// RackBridge.mm's testLevel with null volts always marks the ports dirty (a ports pass), so it is not a free no-op.
+  private var testArmSent: String?
 
   struct HistoryScope: Equatable {
     let instanceId: Int
@@ -111,6 +118,7 @@ struct EditorCore: Equatable {
   /// A `kMsgTagSnapshot` payload, arrived at `now` (the silence timer and the Start window).
   mutating func receive(_ data: Data, now: Date = Date()) -> [Effect] {
     var effects: [Effect] = []
+    let roleBefore = snapshot?.instance.role
     do {
       let s = try Snapshot.decode(data)
       if s != snapshot { snapshot = s }
@@ -132,6 +140,8 @@ struct EditorCore: Equatable {
         if s.calibration.voice == nil || s.calibration.phase != .listen { startPending = false }
         else if let sent = startSentAt, now.timeIntervalSince(sent) > Self.startPendingWindow { startPending = false }
       }
+      testArmSent = nil
+      effects += settle(roleBefore: roleBefore)
     } catch {
       let text = (error as? SnapshotError)?.description ?? "the snapshot could not be read: \(error)"
       if text != decodeError { effects.append(.log("RackBridge editor: \(text)")) }
@@ -197,10 +207,15 @@ struct EditorCore: Equatable {
     return send(.setPort(signal, port), now: now)
   }
 
-  /// Switches the instance's role (`Choices.roles`); nothing for the active role or an unknown id.
+  /// Switches the instance's role (`Choices.roles`); nothing for the active role, an unknown id or while busy. An
+  /// instance place other than the role page is left first (its cleanups, then the role page: instance-and-rack §4.1;
+  /// the plug-in invalidates a calibration on a role change but leaves its panel, which would block the input trim). A
+  /// rack place stays: the rack does not depend on the role.
   mutating func setRole(_ role: String, now: Date) -> [Effect] {
-    guard let s = snapshot, Choices.roles.contains(where: { $0.id == role }), s.instance.role != role else { return [] }
-    return send(.setRole(role), now: now)
+    guard busy == nil, let s = snapshot, Choices.roles.contains(where: { $0.id == role }), s.instance.role != role
+    else { return [] }
+    let cleanups = place.isRack ? [] : leave(to: .role)
+    return cleanups + send(.setRole(role), now: now)
   }
 
   /// Sends the keys that differ from the snapshot's voice settings; nothing when none do or `voices` is out of 1...4.
@@ -253,7 +268,9 @@ struct EditorCore: Equatable {
     } else if s.test == nil {
       return []
     }
-    return send(.testLevel(port: volts == nil ? (s.test?.port ?? port) : port, volts: level), now: now)
+    let effects = send(.testLevel(port: volts == nil ? (s.test?.port ?? port) : port, volts: level), now: now)
+    if level != nil, !effects.isEmpty { testArmSent = port }
+    return effects
   }
 
   /// A restarting command; nothing when the config already holds these values, or for a port that is not a level or
@@ -557,6 +574,62 @@ struct EditorCore: Equatable {
     guard let s = snapshot, s.trim.inputPort != nil else { return [] }
     if busy != nil { return [.send(.closeInputTrim)] }
     return send(.closeInputTrim, now: now)
+  }
+
+  // MARK: - Navigation (instance-and-rack §4.1)
+
+  /// A user's navigation (the Rack button, Back, a hub row, Calibrate… on a voice row): the cleanups of the place left
+  /// (`depart`), then the opening command of the place entered. Nothing while the editor takes no input (busy, no
+  /// snapshot, an unreadable one), for the place already shown, for a place phase A cannot show, or from one
+  /// calibration place straight to another (no view offers it, and a close followed at once by an open is refused by
+  /// the plug-in while the ports settle: RackBridge.mm AbortCalibration marks them dirty when it lifts a mute,
+  /// TakeCalibration refuses until they are clean). The legacy Calibrate page opened from voice row `n` sends
+  /// `openCalibration(n)` (none when the panel is already open for it); when `VoiceCalibration.button` declines (the
+  /// button is disabled: no pitch port, another instance calibrating …) nothing is sent and the place does not change.
+  /// The adapter flushes the typed drafts before calling this.
+  mutating func go(_ to: Place, now: Date) -> [Effect] {
+    guard editable, let s = snapshot, to != place, to.isValid else { return [] }
+    if place.isCalibration && to.isCalibration { return [] }
+    if case .legacy(.calibrate, .voice(let n)) = to, !VoiceCalibration.button(s, voice: n).enabled { return [] }
+    var effects = leave(to: to)
+    if case .legacy(.calibrate, .voice(let n)) = to { effects += openCalibration(voice: n, now: now) }
+    return effects
+  }
+
+  /// The commands that end the instance's maintenance `place` showed (a test level, a calibration panel, an input trim
+  /// run). Cleanups: they go out while busy too. Used by every change of place (`go`, `setRole`, `settle`) and before a
+  /// restart (`send`). Phase A: only the legacy Calibrate page holds any, all three as its `onDisappear` did, in its
+  /// order. `closeCalibration` and `closeInputTrim` go out whatever the snapshot shows (a panel or a run opened by a
+  /// command whose snapshot has not come yet is ended too; commands reach the plug-in in order): with nothing open the
+  /// plug-in returns at once (AbortCalibration and EndTrim's first lines), so they are idempotent. The release goes out
+  /// when the snapshot shows a level or this editor armed one since the last snapshot (`testArmSent`): a release with
+  /// nothing armed still makes a ports pass.
+  mutating func depart(from place: Place) -> [Effect] {
+    guard let s = snapshot, place.isCalibration else { return [] }
+    var effects: [Effect] = []
+    if let port = s.test?.port ?? testArmSent { effects.append(.send(.testLevel(port: port, volts: nil))) }
+    testArmSent = nil
+    startPending = false
+    effects.append(.send(.closeCalibration))
+    effects.append(.send(.closeInputTrim))
+    return effects
+  }
+
+  /// `depart` from the current place, then `to` is the place.
+  private mutating func leave(to: Place) -> [Effect] {
+    let effects = depart(from: place)
+    place = to
+    return effects
+  }
+
+  /// Each readable snapshot: moves the place only when it has become impossible. Phase A: a role changed under the
+  /// editor (a state load; the user's own change left the place in `setRole`, and an undo restores modulators and
+  /// routes, never the role) takes an instance place other than the role page back to it; rack places stay. A forced
+  /// exit sends the cleanups like any other (from this snapshot) but no flush: the adapter does not flush here.
+  private mutating func settle(roleBefore: String?) -> [Effect] {
+    guard let s = snapshot, let before = roleBefore, before != s.instance.role, !place.isRack, place != .role
+    else { return [] }
+    return leave(to: .role)
   }
 
   // MARK: - Undo (M6)

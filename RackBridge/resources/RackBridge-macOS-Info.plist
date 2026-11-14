@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>RackBridge</string>
 	<key>CFBundleGetInfoString</key>
-	<string>RackBridge v0.2.0 Copyright 2026 Sterling Albury</string>
+	<string>RackBridge v0.2.1 Copyright 2026 Sterling Albury</string>
 	<key>CFBundleIconFile</key>
 	<string>RackBridge.icns</string>
 	<key>CFBundleIdentifier</key>
@@ -19,11 +19,11 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.2.1</string>
 	<key>CFBundleSignature</key>
 	<string>ERJC</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>0.2.1</string>
 	<key>CSResourcesFileMapped</key>
 	<true/>
 	<key>LSApplicationCategoryType</key>

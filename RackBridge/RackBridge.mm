@@ -2551,8 +2551,9 @@ std::string RackBridge::HandleCommand(const std::string& text)
   }
   else if (cmd == "draftFromMigrated")
   {
-    // M7 Task 18 (v8, F4): the refused studio's one recovery: a fresh migrated studio (config.v2.json's v2 keys, else the
-    // defaults) with the backup's output trims, as a draft the page opens from studio.recovery; nothing is applied.
+    // M7 Task 18 (v8, F4): the refused studio's one recovery: a fresh migrated studio (config.v2.json's v2 keys; Phase G:
+    // else an empty setup) with the backup's output trims, as a draft the page opens from studio.recovery; nothing is
+    // applied.
     if (b.config().studioRefused.empty())
       return "draftFromMigrated: the studio is not refused";
     mRecovery = plugin::studio::recoveryJson(b.migratedDraft());

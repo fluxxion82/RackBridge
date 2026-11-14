@@ -39,6 +39,17 @@ TEST_CASE("input effect: config.json is where the bridge keeps it") {
   CHECK(configPath(nullptr, nullptr).empty());
 }
 
+TEST_CASE("Phase G: before a config.json reads, the effect has the first-run setup: no input port, no rig assumed") {
+  // RackBridgeInput's mConfig starts as firstRunConfig() and LoadConfig keeps it while readConfigText gives nothing: a
+  // broken file without "modules" and an unreadable one (read as "") at the first load.
+  const StudioConfig first = firstRunConfig();
+  CHECK(effectTable(first).inputs().empty());
+  CHECK(effectTable(first).outputs().empty());
+  CHECK_FALSE(readConfigText("{broken").has_value());
+  CHECK_FALSE(readConfigText("").has_value());
+  CHECK(studioRefusal(first) == "");
+}
+
 TEST_CASE("input effect: a studio device's UID is the bridge's: its record's, else the one device its name places") {
   StudioConfig c;   // the migrated studio: dev1 {uid "", name "Clarett"}
   const std::vector<NamedDevice> present = {{"spk", "MacBook Pro Speakers"}, {"cl8", "Clarett 8Pre"}};

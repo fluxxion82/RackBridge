@@ -69,20 +69,16 @@ TEST_CASE("catalogue: every type, its jacks and its rates") {
 }
 
 TEST_CASE("catalogue: default channels") {
-  const DefaultChannels usb = defaultChannels(ModuleType::Es8, Es8Link::Usb, "ES-8");
+  const DefaultChannels usb = defaultChannels(ModuleType::Es8, Es8Link::Usb);
   REQUIRE(usb.found);
   CHECK(usb.outs[0] == 1);
   CHECK(usb.outs[7] == 8);
   CHECK(usb.ins[3] == 4);
-  const DefaultChannels clarett = defaultChannels(ModuleType::Es8, Es8Link::Adat, "Clarett 8Pre");
-  REQUIRE(clarett.found);
-  CHECK(clarett.outs[0] == 11);
-  CHECK(clarett.ins[0] == 13);
-  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat, "MOTU 828").found);
-  const DefaultChannels es9 = defaultChannels(ModuleType::Es9, Es8Link::Usb, "ES-9");
+  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat).found);   // Phase G: no interface's ADAT channels assumed
+  const DefaultChannels es9 = defaultChannels(ModuleType::Es9, Es8Link::Usb);
   CHECK(es9.outs[0] == 9);
   CHECK(es9.ins[13] == 14);
-  CHECK_FALSE(defaultChannels(ModuleType::Es3, Es8Link::Usb, "ES-8").found);
+  CHECK_FALSE(defaultChannels(ModuleType::Es3, Es8Link::Usb).found);
   CHECK(cv12RangeVolts(CvRange::Calibrated) == doctest::Approx(5.3333).epsilon(1e-4));
 }
 
@@ -113,12 +109,12 @@ TEST_CASE("catalogue: the NTX-8CV, generic interfaces, volts at full scale and t
   CHECK(moduleTypeInfo(ModuleType::Es9).voltsFs == 10.0);
   CHECK(moduleTypeInfo(ModuleType::Es5).voltsFs == 0.0);      // gates
   CHECK(moduleTypeInfo(ModuleType::Esx8Cv).voltsFs == 0.0);   // codes by its range (§7.3)
-  const DefaultChannels d = defaultChannels(ModuleType::Ntx8Cv, Es8Link::Usb, "NTX-8CV");
+  const DefaultChannels d = defaultChannels(ModuleType::Ntx8Cv, Es8Link::Usb);
   REQUIRE(d.found);
   CHECK(d.outs[0] == 1);
   CHECK(d.outs[7] == 8);
   CHECK(d.ins[0] == 0);
-  CHECK_FALSE(defaultChannels(ModuleType::Generic, Es8Link::Usb, "UltraLite-mk5").found);
+  CHECK_FALSE(defaultChannels(ModuleType::Generic, Es8Link::Usb).found);
 }
 
 TEST_CASE("studio: a generic interface and an NTX-8CV") {

@@ -254,6 +254,14 @@ std::optional<Studio> studioFromJson(const std::string& text, std::string& error
 // M7 (design §5.2): c with the studio its v2 fields migrate to (origin Migrated, nothing refused, the output trims from
 // the v2 arrays). The refused studio's recovery draft is ConfigStore::migratedDraft (the v2 fields of config.v2.json).
 StudioConfig withMigratedStudio(StudioConfig c);
+// Phase G (setup for anyone's rig): c with an empty explicit studio (no device, no module, Live's device empty), version
+// 3, nothing refused; everything keyed by the old studio's devices or ports dropped (device trims, buffer sizes, output
+// trims); its own settings kept (trimMs, input trims, the inputs switch). The v2 view follows the empty studio (no
+// device name, no ES-5).
+StudioConfig withEmptyStudio(StudioConfig c);
+// Phase G: the config a new install starts with (ConfigStore::load for a missing or replaced file): withEmptyStudio of
+// the defaults. It names no device; the user adds what RackBridge detects (Rack › Edit setup).
+StudioConfig firstRunConfig();
 // M7, phase B: a studio that is not explicit follows its v2 fields (the reader's, and the output trims the Calibrate page
 // edits through setStudioOutputTrim): its studio and output trims re-migrated, its origin kept.
 void syncMigratedStudio(StudioConfig& c);

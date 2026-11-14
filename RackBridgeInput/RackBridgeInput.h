@@ -89,7 +89,9 @@ private:
   // `mutable`: SerializeState is const in iPlug2 and takes it too.
   mutable std::mutex mStateMutex;               // every non-render writer; guards mInputPort
   std::optional<std::string> mInputPort;        // under mStateMutex; nullopt: the parameter decides (v0.1, new)
-  rackbridge::StudioConfig mConfig;             // under mStateMutex: the last config.json read (default: v0.1's studio)
+  // under mStateMutex: the last config.json read; before one reads (missing, broken or unreadable at the first load),
+  // the first-run setup (Phase G: no input port), never v0.1's studio
+  rackbridge::StudioConfig mConfig{rackbridge::firstRunConfig()};
   rackbridge::StudioTable mTable;               // under mStateMutex: effectTable(mConfig) (none when refused)
   std::vector<rackbridge::NamedDevice> mPresent;   // under mStateMutex: main's last device list (writers off main use it)
   uint64_t mSelectionVersion{0};                // under mStateMutex: moves at every publication (the editor refreshes)

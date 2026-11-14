@@ -243,8 +243,9 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
       if (!d.uid.empty() && s.devices[j].uid == d.uid) return "devices " + s.devices[j].id + " and " + d.id + " have the same UID";
     }
   }
-  // 2. Live's device.
-  if (s.liveDevice.uid.empty() && s.liveDevice.name.empty()) return "Live's device has neither a UID nor a name";
+  // 2. Live's device. Phase G: a studio with no device yet (a new install's empty setup) may leave it empty too.
+  if (s.liveDevice.uid.empty() && s.liveDevice.name.empty() && !s.devices.empty())
+    return "Live's device has neither a UID nor a name";
   if (s.liveDevice.channel < 1 || s.liveDevice.channel > kMaxDeviceChannel) return "Live's main output channel is out of range";
   // 3. Modules: count, ids, labels, the fields only some types take.
   if (int(s.modules.size()) > kMaxModules) return "at most " + std::to_string(kMaxModules) + " modules";

@@ -57,16 +57,17 @@ inline constexpr double kMinGenericVolts = 1.0, kMaxGenericVolts = 20.0;
 // stream one word per physical sample). Exact comparisons: CoreAudio reports nominal rates as these exact doubles.
 bool moduleRateAllowed(ModuleType t, Es8Link link, double rate) noexcept;
 
-// Default channels (design §4.3), 1-based device channels. ES-8 on USB: outs 1–8, ins 1–4. ES-8 over ADAT on a
-// device whose name contains "Clarett": outs 11–18, ins 13–16 (the v0.1 default); elsewhere the caller picks the
-// first free ones. ES-9: outs 9–16, ins 1–14. NTX-8CV: outs 1–8. ES-3 and ES-6: the caller picks the device's next
-// free channels; a generic interface has none (the user gives its channels). `found` false: no fixed default.
+// Default channels (design §4.3), 1-based device channels. ES-8 on USB: outs 1–8, ins 1–4. ES-9: outs 9–16, ins
+// 1–14. NTX-8CV: outs 1–8. An ES-8 over ADAT has none (Phase G: which channels an interface gives its ADAT port is the
+// interface's own, so the editor offers the next free ones and the user sets them); ES-3 and ES-6: the caller picks the
+// device's next free channels; a generic interface has none (the user gives its channels). `found` false: no fixed
+// default.
 struct DefaultChannels {
   bool found{false};
   std::array<int, 8> outs{};
   std::array<int, 14> ins{};
 };
-DefaultChannels defaultChannels(ModuleType t, Es8Link link, std::string_view deviceName) noexcept;
+DefaultChannels defaultChannels(ModuleType t, Es8Link link) noexcept;
 
 inline constexpr int kDefaultEs5Pair = 4;                              // an ES-5 on an ES-8 or ES-3: outs 7/8
 inline constexpr std::array<int, 2> kDefaultEs9Es5Channels{{7, 8}};   // an ES-5 on an ES-9: its USB channels 7/8

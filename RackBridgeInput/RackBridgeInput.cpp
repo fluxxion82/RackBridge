@@ -494,7 +494,7 @@ void RackBridgeInput::LoadConfig(bool force)
     if (mConfigStamp != -1)
       changed = true;
     if (changed)
-      read = rackbridge::StudioConfig{};   // gone or never there: no trims, v0.1's studio, every input raw
+      read = rackbridge::firstRunConfig();   // gone or never there (Phase G): no trims, no input port, every input raw
     mConfigStamp = -1;
   }
   else

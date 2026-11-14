@@ -585,6 +585,21 @@ void followStudio(StudioConfig& c) {
 }
 }  // namespace
 
+StudioConfig withEmptyStudio(StudioConfig c) {
+  c.version = std::max(c.version, 3);
+  c.origin = StudioOrigin::Explicit;
+  c.studio = Studio{};
+  c.studioRefused.clear();
+  c.studioAsRead.clear();
+  c.outputTrims.clear();
+  c.deviceTrimMs.clear();
+  c.deviceBufferFrames.clear();
+  followStudio(c);   // the v2 view of no device: no device name, no ES-5
+  return c;
+}
+
+StudioConfig firstRunConfig() { return withEmptyStudio(StudioConfig{}); }
+
 void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset) {
   const OutputTrim t{std::isfinite(scale) ? std::clamp(scale, kMinTrimScale, kMaxTrimScale) : 1.0,
                      std::isfinite(offset) ? std::clamp(offset, -kMaxTrimOffsetFs, kMaxTrimOffsetFs) : 0.0};

@@ -46,7 +46,9 @@ TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioErro
   auto a = parseCheckStudio(json::parse(R"({"cmd":"checkStudio","serial":7,"studio":{"devices":[],"modules":[]}})"), e);
   REQUIRE(a);
   CHECK(a->serial == 7);
-  CHECK(checkStudioError(a->studio, {}) == "Live's device has neither a UID nor a name");   // no device, no module: no Live record
+  CHECK(checkStudioError(a->studio, {}) == "");   // Phase G: no device, no module: the first-run setup, valid
+  CHECK(checkStudioError(R"({"devices":[{"id":"dev1","uid":"u","name":"ES-8"}],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})", {}) ==
+        "Live's device has neither a UID nor a name");   // an explicit empty Live record beside a device: refused, as before
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":-1,"studio":{}})"), e));
   CHECK(e == "checkStudio: \"serial\" must be an integer 0-4294967295");
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":1,"studio":3})"), e));

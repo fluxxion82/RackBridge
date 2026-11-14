@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -83,23 +84,33 @@ StudioConfig ConfigStore::load() {
   try {
     const fs::path file = dir_ / "config.json";
     std::error_code ec;
+    // Phase G: a new install (or a file replaced) starts with an empty setup, never a device of anyone's rig.
     if (!fs::exists(file, ec)) {
-      if (ec) return StudioConfig{};
-      StudioConfig d;
+      if (ec) return unreadableConfig(file, ec.message());   // whether it is there cannot be told: never written over
+      StudioConfig d = firstRunConfig();
       save(d);
       return d;
     }
     std::string text;
-    if (!readConfigText(file, text)) return StudioConfig{};
+    if (!readConfigText(file, text)) return unreadableConfig(file, std::strerror(errno));
+    unreadable_ = false;
     std::string error;
     if (auto c = configFromFileText(text, error)) return *c;
     fs::rename(file, dir_ / "config.json.broken", ec);   // replaces an older .broken
-    StudioConfig d;
+    StudioConfig d = firstRunConfig();
     if (!ec) save(d);
     return d;
   } catch (...) {   // bad_alloc and friends: the contract is "never throws"
-    return StudioConfig{};
+    return firstRunConfig();
   }
+}
+
+StudioConfig ConfigStore::unreadableConfig(const fs::path& file, const std::string& why) {
+  unreadable_ = true;
+  StudioConfig c = firstRunConfig();
+  c.studioRefused = file.string() + " cannot be read (" + why + ")";
+  c.studioAsRead = "{}";   // a refusal no edit recomputes (studioEditRefusal); an applied setup clears it (studio_apply)
+  return c;
 }
 
 StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
@@ -111,10 +122,12 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
   d.es5Enabled = defaults.es5Enabled;
   d.es8OutScale = defaults.es8OutScale;
   d.es8OutOffset = defaults.es8OutOffset;
+  bool fromBackup = false;
   try {
     std::string text, error;
     if (readConfigText(dir_ / "config.v2.json", text))
       if (const auto old = studioConfigFromJson(text, error); old && old->origin == StudioOrigin::Migrated) {
+        fromBackup = true;
         d.deviceName = old->deviceName;
         d.es8OutDeviceChannels = old->es8OutDeviceChannels;
         d.es8InDeviceChannels = old->es8InDeviceChannels;
@@ -132,7 +145,8 @@ StudioConfig ConfigStore::migratedDraft(const StudioConfig& c) const {
   // draft hands out afresh (its dev1 is the migrated device, whatever the refused dev1 was): none carries over.
   d.deviceTrimMs.clear();
   d.deviceBufferFrames.clear();   // Task 15b: keyed by those ids too
-  return withMigratedStudio(d);
+  // Phase G: without the backup, no rig is invented: the recovery is an empty setup the user fills from what is detected.
+  return fromBackup ? withMigratedStudio(d) : withEmptyStudio(d);
 }
 
 bool ConfigStore::writeBackup(const std::string& text) const {
@@ -180,10 +194,33 @@ bool ConfigStore::write(const StudioConfig& c) {
       int fileVersion = 0;
       if (readConfigText(file, old) && studioConfigFromJson(old, error, &fileVersion) && fileVersion < 3 && !writeBackup(old)) return false;
     }
-    const fs::path tmp = writeTemp(file, text);
+    const fs::path tmp = writeTemp(file, text);   // written and synced completely before anything is touched
     if (tmp.empty()) return false;
+    // Phase G review round 1: the file the last load could not read is kept, not replaced. Only now that the replacement
+    // is complete: a hard link (the original stays at config.json until the final rename), else a rename that is undone
+    // when the install fails; on any failure before the install the original is still at config.json.
+    bool moved = false, linked = false;
+    const fs::path aside = dir_ / "config.json.unreadable";
+    if (unreadable_ && (fs::exists(file, ec) || ec)) {
+      std::error_code ignored;
+      fs::remove(aside, ignored);   // replaces an older .unreadable
+      if (::link(file.c_str(), aside.c_str()) == 0) {
+        linked = true;
+      } else {
+        fs::rename(file, aside, ec);
+        if (ec) { fs::remove(tmp, ignored); return false; }
+        moved = true;
+      }
+    }
     fs::rename(tmp, file, ec);
-    if (ec) { std::error_code ignored; fs::remove(tmp, ignored); return false; }
+    if (ec) {
+      std::error_code ignored;
+      fs::remove(tmp, ignored);
+      if (moved) fs::rename(aside, file, ignored);
+      if (linked) fs::remove(aside, ignored);
+      return false;
+    }
+    unreadable_ = false;
     return true;
   } catch (...) {
     return false;

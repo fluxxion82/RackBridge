@@ -191,7 +191,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(es8, s), "running · 44.1 kHz · 128")
     s.studio.devices[0].status = "offline"
     s.bridge.error = "'ES-8' is not connected"
-    XCTAssertEqual(HardwarePage.statusLine(es8, s), "offline: not connected")
+    XCTAssertEqual(HardwarePage.statusLine(es8, s), "not connected: plug it in, or choose another with Change…")
     XCTAssertEqual(HardwarePage.startError(es8, s), "'ES-8' is not connected")
     s.studio.devices[0].status = "error"
     s.studio.devices[0].error = "config: ES-3 needs 44.1 or 48 kHz"
@@ -200,7 +200,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.statusLine(es8, s), "stopped")
     // A device of the draft the studio does not have yet: as the detected devices find it.
     XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "Clarett 8Pre"), s), "connected · not applied yet")
-    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "offline: not connected")
+    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev2", uid: "", name: "ES-9"), s), "not connected: plug it in, or choose another with Change…")
   }
 
   /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state
@@ -351,5 +351,23 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(HardwarePage.volts(" 1,5 "), 1.5)
     XCTAssertEqual(HardwarePage.volts("20"), 20)
     for bad in ["nan", "inf", "-inf", "1e400", "25", "0.5", "", "x"] { XCTAssertNil(HardwarePage.volts(bad), bad) }
+  }
+
+  /// Hardware page 0.2.1 (step 5): Advanced is closed by default and its open state is view state only: it changes
+  /// nothing to apply, and a snapshot (another editor's studio followed) leaves it as the user set it.
+  func testAdvancedIsViewStateOnly() throws {
+    var s = try snapshot()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    XCTAssertFalse(p.advancedOpen, "closed by default")
+    p.advancedOpen = true
+    XCTAssertFalse(p.changed(s), "nothing to apply")
+    XCTAssertEqual(p.state(s), .unchanged)
+    var other = HardwareDraft.decode(s.studio.json)
+    other.remove("es3")
+    s.studio.json = other.json()
+    _ = p.follow(s, busy: false)
+    XCTAssertEqual(p.draft, other, "the untouched page followed the snapshot")
+    XCTAssertTrue(p.advancedOpen, "a snapshot never closes it")
   }
 }

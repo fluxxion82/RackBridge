@@ -282,6 +282,6 @@ final class CommandTests: XCTestCase {
     XCTAssertTrue(text(.setStudio(studio: d.json(), deviceTrimMs: ["dev1": -0.5], deviceBufferFrames: ["dev1": 128], outputTrims: nil, confirm: true))
       .contains(#""confirm":true,"deviceBufferFrames":{"dev1":128},"deviceTrimMs":{"dev1":-0.5}"#))
     XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
-                   "Applying the studio…")
+                   "Applying the setup…")
   }
 }

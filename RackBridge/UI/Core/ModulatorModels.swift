@@ -192,7 +192,7 @@ struct ModulatorsSection: Equatable {
       }
       let to = ModulatorsSection.routedTo(source: "env\(n)", s)
       var inputs = ModSection.inputSources(s).map { (choice: Choice(id: $0.id, title: $0.title), enabled: $0.selectable) }
-      let unresolved = e.inputName.flatMap { s.studio.unresolved[$0] }
+      let unresolved = e.inputName.flatMap { s.studio.unresolved[$0] }.map { StatusText.plain($0) }
       if let p = e.inputName, !inputs.contains(where: { $0.choice.id == p }) {
         inputs.append((Choice(id: p, title: "\(PortTable.displayName(p, in: s.studio.ports)) — \(unresolved ?? "unknown port")"), false))
       }

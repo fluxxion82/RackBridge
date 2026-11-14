@@ -47,6 +47,9 @@ struct NumericFormat {
     return s
   }
 
+  /// Hardware page 0.2.1: a device's timing trim, in ms with two decimals ("-0.45 ms"); typed "-0.45" or "-0.45 ms".
+  static let deviceTrim = NumericFormat(units: [Unit(symbol: "ms", factor: 1)], text: { StatusText.deviceTrim($0) })
+
   /// Envelope times, in ms: "0.50 ms", "0.512 ms", "45.0 ms", "450 ms", "1.20 s", "30.0 s"; typed "450", "450 ms",
   /// "1.2 s".
   static let milliseconds = NumericFormat(units: [Unit(symbol: "ms", factor: 1), Unit(symbol: "s", factor: 1000)],

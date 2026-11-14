@@ -319,6 +319,23 @@ final class RackBridgeState: ObservableObject {
     hardware.edit(trim: device, ms: ms)
     scheduleHardwareCheck()
   }
+  /// The timing trim field's text: committed (Return, focus lost) for the interface it was typed for.
+  func commitDeviceTrimText() {
+    guard let s = snapshot else { return }
+    if hardware.commitTrim(s) { scheduleHardwareCheck() }
+  }
+  /// Text typed into the timing trim field: a valid value counts as a change at once, so its check is due.
+  func typeDeviceTrim(_ device: String, _ text: String) {
+    guard let s = snapshot else { return }
+    hardware.typeTrim(device, text, s)
+    scheduleHardwareCheck()
+  }
+  /// ↑ / ↓ in the timing trim field: from the typed value when it parses, else from the committed trim.
+  func stepDeviceTrim(_ device: String, by n: Int) {
+    guard let s = snapshot else { return }
+    hardware.stepTrim(device, by: n, s)
+    scheduleHardwareCheck()
+  }
   func setDeviceBuffer(_ device: String, frames: Int?) {
     hardware.edit(buffer: device, frames: frames)
     scheduleHardwareCheck()
@@ -339,7 +356,9 @@ final class RackBridgeState: ObservableObject {
   }
   /// Apply: only a changed draft the plug-in's latest check accepted (the button is disabled otherwise).
   func applyHardware() {
-    guard let s = snapshot, hardware.canApply(s), editable else { return }
+    guard let s = snapshot, editable else { return }
+    hardware.commitBeforeApply(s)   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
+    guard hardware.canApply(s) else { return }
     let command = hardware.applyCommand(s)
     hardware.applied()
     send(command)
@@ -350,7 +369,7 @@ final class RackBridgeState: ObservableObject {
     hardwareCheck?.cancel()
     send(hardware.rebase(s))
   }
-  /// "Start from a fresh migrated studio": the recovery draft opens when the snapshot carries it.
+  /// "Start from a working setup": the recovery draft opens when the snapshot carries it.
   func recoverStudio() { send(hardware.askRecovery()) }
 
   private func scheduleHardwareCheck() {

@@ -126,9 +126,9 @@ struct HardwareDraft: Equatable {
     return devices.first { $0.id == es8Device } ?? devices.first
   }
 
-  /// The Live-device picker's label for the empty record (F8): "Same as <the device it stands for>", so a studio
-  /// without an ES-8 never reads "Same as ES-8".
-  var liveDefaultLabel: String { "Same as \(impliedLiveDevice()?.name ?? "the first device")" }
+  /// The Live picker's label for the empty record (Hardware page 0.2.1: "The same interface", the interface RackBridge
+  /// plays on, in every studio).
+  var liveDefaultLabel: String { HardwareTitle.sameInterface }
 
   /// Replaces a device's record (connected or not) with another detected device; its modules stay on it. Live's device
   /// stays where it was: an empty record that stood for this device is written out first.
@@ -347,7 +347,7 @@ struct HardwareDraft: Equatable {
       for k in keys {
         if let i = k.intValue { out += "[\(i)]" } else { out += (out.isEmpty ? "" : ".") + k.stringValue }
       }
-      return out.isEmpty ? "the studio" : out
+      return out.isEmpty ? "the setup" : out
     }
     switch d {
     case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c): return "\(path(c.codingPath)): \(c.debugDescription)"
@@ -490,18 +490,99 @@ extension HardwareDraft {
     }
   }
 
-  /// "outs 1–8 · ins 1–4", "on pair 7/8" (an ES-5 on an ES-8 or ES-3), "on channels 7/8" (on an ES-9), "header 2".
-  static func summary(_ m: DraftModule, in d: HardwareDraft) -> String {
-    if m.host != nil {
-      if let header = m.header { return "header \(header)" }
-      if let data = m.dataChannels, data.count == 2 { return "on channels \(data[0])/\(data[1])" }
-      if let pair = m.pair { return "on pair \(2 * pair - 1)/\(2 * pair)" }
-      return ""
+  /// Hardware page 0.2.1: a module's one plain line, what it gives and what it is connected to. A base module: its jacks
+  /// ("8 outputs, 4 inputs"), then "USB" for an ES-8 on USB, an ES-9 or an NTX-8CV, "ES-8's ADAT out" for an ES-3 on an
+  /// ES-8 over USB, "ADAT" for an ES-8 behind an interface; its channels ("channels 11–18 / 13–16": outputs / inputs)
+  /// behind an interface, for the other types, and wherever they are not the module's ordinary ones
+  /// (`ordinaryChannels`). A hosted module: what it gives and where it sits ("8 gates · on ES-8 (uses its output 7)",
+  /// both outputs of the pair while an expander sits on header 4–6, as the engine's es5RightUsed; "8 CV outputs · on
+  /// ES-5, header 3").
+  static func moduleLine(_ m: DraftModule, in d: HardwareDraft) -> String {
+    if let hostId = m.host {
+      let host = d.modules.first { $0.id == hostId }
+      let gives = m.type == "esx8cv" ? "8 CV outputs" : "8 gates"
+      if let header = m.header { return "\(gives) · on \(host?.label ?? hostId), header \(header)" }
+      let both = d.es5RightUsed(m.id)
+      if let data = m.dataChannels, data.count == 2 {
+        return "\(gives) · on \(host?.label ?? hostId) (uses its " + (both ? "channels \(data[0]) and \(data[1]))" : "channel \(data[0]))")
+      }
+      if let pair = m.pair {
+        return "\(gives) · on \(host?.label ?? hostId) (uses its " + (both ? "outputs \(2 * pair - 1) and \(2 * pair))" : "output \(2 * pair - 1))")
+      }
+      return gives
     }
-    var parts: [String] = []
-    if let o = m.outs, !o.isEmpty { parts.append("outs \(runs(o))") }
-    if let i = m.ins, !i.isEmpty { parts.append("ins \(runs(i))") }
-    return parts.isEmpty ? "no jacks" : parts.joined(separator: " · ")
+    let outs = m.outs ?? [], ins = m.ins ?? []
+    func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+    let jacks = [outs.isEmpty ? nil : count(outs.count, "output"), ins.isEmpty ? nil : count(ins.count, "input")].compactMap { $0 }
+    if jacks.isEmpty { return "no jacks" }
+    let channels = "channels " + [outs.isEmpty ? nil : runs(outs), ins.isEmpty ? nil : runs(ins)].compactMap { $0 }.joined(separator: " / ")
+    let ordinary = d.isOrdinary(m.id)
+    let link: String?
+    switch m.type {
+    case "es8": link = m.link == "adat" ? "ADAT" : "USB"
+    case "es9", "ntx8cv": link = "USB"
+    // Review of 0.2.1, finding 2: only for the ES-8's own USB channels 9–16, right after its outs 1–8 (the interface is
+    // the ES-8 itself); any other map shows its channels.
+    case "es3": link = outs == Array(9...16) && d.modules.contains {
+      $0.type == "es8" && $0.link == "usb" && $0.device == m.device && $0.outs == Array(1...8)
+    } ? "ES-8's ADAT out" : nil
+    default: link = nil
+    }
+    let showChannels = !ordinary || link == nil || link == "ADAT"
+    let place = [link, showChannels ? channels : nil].compactMap { $0 }.joined(separator: ", ")
+    return jacks.joined(separator: ", ") + " · " + place
+  }
+
+  /// Hardware page 0.2.1: Live plays on interface record `id`: the empty record ("The same interface") stands for it
+  /// (`impliedLiveDevice`), or (review of 0.2.1, finding 3) Live's record and this one resolve to the same connected
+  /// device by the engine's UID/name rule (`resolve`: a recovery draft's "Clarett" and Live's "Clarett 8Pre" are one
+  /// device; two devices both named "USB Audio" are not). When either is not connected, only the empty record counts.
+  /// Its timing trim has no effect then (the Device page's Trim applies), so the page greys the field.
+  func livePlaysOn(_ id: String, detected: [DetectedDevice]) -> Bool {
+    guard let d = devices.first(where: { $0.id == id }) else { return false }
+    let live = liveDevice
+    if live.uid.isEmpty && live.name.isEmpty { return impliedLiveDevice()?.id == id }
+    guard let mine = HardwareDraft.resolve(d, in: detected),
+          let lives = HardwareDraft.resolve(DraftDevice(id: "", uid: live.uid, name: live.name), in: detected) else { return false }
+    return mine.uid == lives.uid
+  }
+
+  /// Hardware page 0.2.1: the base modules whose channels are not their ordinary ones (`ordinaryChannels`; a generic
+  /// interface never: it has no default).
+  func customChannels() -> Set<String> {
+    Set(modules.compactMap { m in ordinaryChannels(m.id) == nil || isOrdinary(m.id) ? nil : m.id })
+  }
+
+  /// A base module sits on its ordinary channels: the draft's own default for it (`ordinaryChannels`) and, review of
+  /// 0.2.1 finding 2, each side one ascending run (a next-free map split around another module's channels, [1, 2,
+  /// 11…16], is never ordinary). False for a module without a default.
+  func isOrdinary(_ id: String) -> Bool {
+    guard let m = modules.first(where: { $0.id == id }), let o = ordinaryChannels(id) else { return false }
+    let outs = m.outs ?? [], ins = m.ins ?? []
+    func run(_ c: [Int]) -> Bool { zip(c, c.dropFirst()).allSatisfy { $1 == $0 + 1 } }
+    return o.outs == outs && o.ins == ins && run(outs) && run(ins)
+  }
+
+  /// The engine's es5RightUsed: an expander sits on one of the ES-5's headers 4 to 6, so both its data channels are used.
+  func es5RightUsed(_ es5: String) -> Bool {
+    modules.contains { $0.host == es5 && ($0.header.map { (4...6).contains($0) } ?? false) }
+  }
+
+  /// Hardware page 0.2.1: the channels the draft itself would give a base module on its interface and link (the same
+  /// defaults as on Add and on a change of "Connected by"), computed with that module left out of the occupied channels,
+  /// so a module on its own default run is ordinary: an ES-8 on USB at 1–8 / 1–4, behind a Clarett at 11–18 / 13–16, an
+  /// ES-3 after an ES-8 on USB at 9–16. Nil where there is no default (a generic interface: its form sets its channels)
+  /// and for a hosted module.
+  func ordinaryChannels(_ id: String) -> (outs: [Int], ins: [Int])? {
+    guard let m = modules.first(where: { $0.id == id }), m.host == nil, let device = m.device else { return nil }
+    switch m.type {
+    case "es8": return defaultsOrFree(type: "es8", link: m.link ?? "usb", device: device, except: id)
+    case "es3": return (nextFree(device: device, count: 8, inputs: false, except: id), [])
+    case "es9": return (Array(9...16), Array(1...14))
+    case "es6": return ([], nextFree(device: device, count: m.es7 == true ? 8 : 6, inputs: true, except: id))
+    case "ntx8cv": return (defaultsOrFree(type: "ntx8cv", link: "usb", device: device, except: id).0, [])
+    default: return nil
+    }
   }
 
   /// Channels as ascending runs: [1...8] "1–8", [3, 0, 5...10] "3, 0, 5–10".
@@ -544,11 +625,11 @@ extension HardwareDraft {
     return ("", "ES-8")
   }
 
-  /// The ES-8's Link choices: "USB (its own device)", then "ADAT behind <device>" for each detected device that is not an
-  /// Expert Sleepers USB interface.
+  /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not an Expert
+  /// Sleepers USB interface.
   static func linkChoices(detected: [DetectedDevice]) -> [(link: String, uid: String, name: String, title: String)] {
     let usb = usbTarget(detected: detected)
-    var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB (its own device)")]
+    var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB")]
     for d in detected where !isExpertSleepersUsb(d.name) {
       out.append(("adat", d.uid, d.name, "ADAT behind \(d.name)"))
     }
@@ -653,5 +734,65 @@ extension HardwareDraft {
     }
     for m in modules where m.host == nil && m.device == device { add(m, 0) }
     return out
+  }
+}
+
+// MARK: - Hardware page 0.2.1: the Audio interface section
+
+extension HardwareDraft {
+  /// The empty state's line, above the connected interfaces.
+  static let emptyInterfaceLine = "Choose the interface RackBridge plays on"
+  /// Under the rows of a file with several interface records (the reader allows four; a later version plays them).
+  static let severalInterfacesLine = "This version plays on one interface at a time."
+
+  /// A connected interface offered in the empty state: Add, or the catalogue's suggestion ("add an ES-8 here", for an
+  /// NTX-8CV its own module), and "add an interface here" (the generic form) for one that is not an Expert Sleepers
+  /// USB interface.
+  struct AddRow: Equatable {
+    var device: DetectedDevice
+    var suggestion: (type: String, title: String)?
+    var generic: Bool
+    /// "ES-8 · 16 out / 12 in".
+    var title: String { "\(device.name) · \(device.outputs) out / \(device.inputs) in" }
+
+    static func == (a: AddRow, b: AddRow) -> Bool {
+      a.device == b.device && a.suggestion?.type == b.suggestion?.type && a.suggestion?.title == b.suggestion?.title && a.generic == b.generic
+    }
+  }
+
+  /// One interface's group in the Modules section: "Modules", or with several records "Modules · <its name>".
+  struct ModuleGroup: Equatable {
+    var device: String
+    var title: String
+  }
+
+  struct InterfaceSection: Equatable {
+    /// The interface records' ids, one row each.
+    var records: [String]
+    /// Only without a record: the connected interfaces to choose from.
+    var addRows: [AddRow]
+    /// Only with several records.
+    var severalLine: String?
+    var groups: [ModuleGroup]
+  }
+
+  /// What the Audio interface section shows and which module groups follow: one row per interface record (ordinarily
+  /// one); without a record, the connected interfaces as Add rows (only then: with a record they are in Change…'s menu);
+  /// with several, every record keeps its row and its group, headed by its name, and one line says this version plays
+  /// on one at a time (whether such a draft can be applied stays the plug-in's answer).
+  func interfaceSection(detected: [DetectedDevice]) -> InterfaceSection {
+    let several = devices.count > 1
+    let groups = devices.map { ModuleGroup(device: $0.id, title: several ? "\(HardwareTitle.modules) · \($0.name)" : HardwareTitle.modules) }
+    guard devices.isEmpty else {
+      return InterfaceSection(records: devices.map(\.id), addRows: [], severalLine: several ? HardwareDraft.severalInterfacesLine : nil,
+                              groups: groups)
+    }
+    let suggestions = HardwareSuggestions.suggestions(detected: detected, draft: self)
+    let rows = detected.map { d -> AddRow in
+      let sug = suggestions.first { $0.uid == d.uid }
+      return AddRow(device: d, suggestion: sug.map { ($0.type, $0.text.components(separatedBy: ": ").last ?? "Add") },
+                    generic: sug == nil && !HardwareDraft.isExpertSleepersUsb(d.name))
+    }
+    return InterfaceSection(records: [], addRows: rows, severalLine: nil, groups: [])
   }
 }

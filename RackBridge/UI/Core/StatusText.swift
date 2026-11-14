@@ -22,6 +22,34 @@ enum StatusText {
     }
   }
 
+  /// Review of 0.2.1: the bridge's and the engine's diagnostics in the editor's words ("setup"), at display time only
+  /// (the snapshot, the JSON and the engine keep them raw). Only a message the plug-in builds with a fixed frame is
+  /// translated, recognised by that whole frame, and nothing interpolated into it (a label, a device name, a path, a
+  /// port) is touched. Whether a name can reach each frame's anchor:
+  /// - "config.json: studio refused: " + reason (bridge.mm): yes, a bridge message may start with a device name
+  ///   ("<name> buffer too large…", bridge.mm 1992/2001), so it is translated only as text == prefix + `refused` (the
+  ///   snapshot's own refused reason, a separate field);
+  /// - "config: the studio has no device", "draftFromMigrated: the studio is not refused" (whole texts): no, no producer
+  ///   emits a message that is a bare name;
+  /// - "setOutputTrim: " + port + " is not a level output of this studio" (RackBridge.mm): the suffix follows the port,
+  ///   which is one id without spaces; required so (another message ending that way is left as it is);
+  /// - "not in this studio" (studio_table.cpp, a resolver's reason, delivered as its own field): only as the whole text;
+  ///   the cross-device reason "on B; this instance plays on A" ends with a device name and is never touched. The port
+  ///   claim "<port> — <reason>" (wants.h) is translated by `PortTable.errorLine`, which knows the port.
+  static func plain(_ text: String, refused: String? = nil) -> String {
+    let refusedFrame = "config.json: studio refused: "
+    if let r = refused, !r.isEmpty, text == refusedFrame + r { return "config.json: setup refused: " + r }
+    if text == "config: the studio has no device" { return "config: the setup has no device" }
+    if text == "draftFromMigrated: the studio is not refused" { return "draftFromMigrated: the setup is not refused" }
+    let trimPrefix = "setOutputTrim: ", trimSuffix = " is not a level output of this studio"
+    if text.hasPrefix(trimPrefix), text.hasSuffix(trimSuffix), text.count > trimPrefix.count + trimSuffix.count {
+      let port = text.dropFirst(trimPrefix.count).dropLast(trimSuffix.count)
+      if !port.contains(where: \.isWhitespace) { return trimPrefix + port + " is not a level output of this setup" }
+    }
+    if text == "not in this studio" { return "not in this setup" }
+    return text
+  }
+
   /// "0.0 ms", "+1.5 ms", "-0.3 ms".
   static func trim(_ ms: Double) -> String {
     let r = (ms * 10).rounded() / 10
@@ -29,9 +57,18 @@ enum StatusText {
     return String(format: "%+.1f ms", r)
   }
 
+  /// A device's timing trim (Hardware page 0.2.1, 0.01 ms steps): "0.00 ms", "+1.50 ms", "-0.45 ms".
+  static func deviceTrim(_ ms: Double) -> String {
+    let r = (ms * 100).rounded() / 100
+    if r == 0 { return "0.00 ms" }
+    return String(format: "%+.2f ms", r)
+  }
+
   /// The header's status pill text.
-  static func statusLine(_ b: BridgeStatus) -> String {
+  static func statusLine(_ b: BridgeStatus, refused: String? = nil) -> String {
     let device = b.device.isEmpty ? "no device" : b.device
+    var b = b
+    b.error = plain(b.error, refused: refused)   // `refused`: the snapshot's studio.refused (the refusal's own frame)
     switch b.state {
     case .running:
       return "Running · \(device) · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames"
@@ -51,8 +88,8 @@ enum StatusText {
   /// alone ("Running"), except for a stopped, lost or failed bridge with a reason: that one is only the full line, so
   /// the reason is never hidden. No duplicates, order kept (the view identifies them by text): an error without a
   /// message is just ["Error"].
-  static func pillLines(_ b: BridgeStatus) -> [String] {
-    let full = statusLine(b)
+  static func pillLines(_ b: BridgeStatus, refused: String? = nil) -> [String] {
+    let full = statusLine(b, refused: refused)
     let candidates: [String]
     switch b.state {
     case .running:
@@ -163,7 +200,7 @@ enum StatusText {
   static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {
     b.residuals.map { PanelLine(text: "Latency residual: \($0)", tone: .secondary) }
       + b.deviceNotices.map { PanelLine(text: $0, tone: .warning) }
-      + (b.liveError.isEmpty ? [] : [PanelLine(text: b.liveError, tone: .error)])
+      + (b.liveError.isEmpty ? [] : [PanelLine(text: plain(b.liveError), tone: .error)])
   }
 
   /// v9.12 (T15-1): the note under the inputs' meters while they are read and the device left one out:
@@ -230,7 +267,7 @@ enum Notices {
       out.append(Notice(level: .error, text: "No free instance slot; reload the plug-in.", action: nil, id: "slot"))
     }
     if let e = s.commandError, !e.isEmpty {
-      out.append(Notice(level: .error, text: "Command refused: \(e)", action: nil, id: "command"))
+      out.append(Notice(level: .error, text: "Command refused: \(StatusText.plain(e))", action: nil, id: "command"))
     }
     if b.state == .lost {
       out.append(Notice(level: .error, text: "\(device) was lost. Reconnect it, then press Restart audio.",
@@ -246,14 +283,14 @@ enum Notices {
       // progress, gives the same mismatch on one device (the snapshot carries no offline flag to tell them apart).
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
-                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another device, set Live's device on the "
-                          + "Hardware page.",
+                          + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
+                          + "“Live plays on” on the Hardware page.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
                         text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                          + "audio, or, if Live plays on another device, set Live's device on the Hardware page.",
+                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” on the Hardware page.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {

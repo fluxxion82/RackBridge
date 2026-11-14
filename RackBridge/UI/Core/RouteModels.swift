@@ -241,7 +241,7 @@ enum RouteText {
   /// reason (`studio.unresolved`), else "not mapped".
   static func source(_ name: String, _ s: Snapshot) -> String {
     guard let p = s.inputs.port(named: name) else {
-      return "\(PortTable.displayName(name, in: s.studio.ports)) (\(s.studio.unresolved[name] ?? "not mapped"))"
+      return "\(PortTable.displayName(name, in: s.studio.ports)) (\(StatusText.plain(s.studio.unresolved[name] ?? "not mapped")))"
     }
     if p.channel < 1 { return "\(p.label) (not mapped)" }
     let device = deviceName(s).trimmingCharacters(in: .whitespaces)
@@ -402,13 +402,13 @@ struct RouteRow: Equatable, Identifiable {
     let id = r.source
     let mod = RouteText.modulators(s)
     if !RouteSourceId.isGenerator(id) {
-      if let why = s.studio.unresolved[id] { return "\(RouteText.inputLabel(id, s)): \(why)" }
+      if let why = s.studio.unresolved[id] { return "\(RouteText.inputLabel(id, s)): \(StatusText.plain(why))" }
       if (s.inputs.port(named: id)?.channel ?? 0) < 1 { return "\(RouteText.inputLabel(id, s)) has no device input" }
     } else if let e = RouteSourceId.env(id) {
       let env = mod.env[e - 1]
       if env.trigger == "gate", s.instance.role != "voice" { return "Env \(e) is a Gate envelope: 0 V outside a Voice" }
       if env.trigger == "input", let name = env.inputName {
-        if let why = s.studio.unresolved[name] { return "Env \(e)'s \(RouteText.inputLabel(name, s)): \(why)" }
+        if let why = s.studio.unresolved[name] { return "Env \(e)'s \(RouteText.inputLabel(name, s)): \(StatusText.plain(why))" }
         if let p = s.inputs.port(named: name), p.channel < 1 { return "Env \(e)'s \(p.label) has no device input" }
       }
     }
@@ -524,7 +524,7 @@ struct ModSection: Equatable {
                          _ s: Snapshot? = nil) -> [(choice: Choice, enabled: Bool)] {
     var out = add.map { ($0.choice, $0.enabled || $0.choice.id == current) }
     if !out.contains(where: { $0.0.id == current }) {
-      let why = s?.studio.unresolved[current] ?? "unknown port"
+      let why = StatusText.plain(s?.studio.unresolved[current] ?? "unknown port")
       out.append((Choice(id: current, title: "\(current) — \(why)"), true))
     }
     return out
@@ -865,7 +865,7 @@ struct TrimPanelModel: Equatable {
     let refLabel = PortTable.displayName(ref, in: s.studio.ports)
     // T17a-2: the reference resolves on the instance's device (the resolver's reasons) and carries a level.
     guard let rp = s.studio.ports.first(where: { $0.name == ref && $0.kind != StudioPort.input }) else {
-      return "\(refLabel): not in this studio"
+      return "\(refLabel): not in this setup"
     }
     if rp.device != s.instanceDevice {
       let name: (String) -> String = { id in s.studio.devices.first { $0.id == id }.map { $0.name.isEmpty ? id : $0.name } ?? id }

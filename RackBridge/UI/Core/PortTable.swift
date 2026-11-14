@@ -53,6 +53,14 @@ enum PortTable {
 
   /// One line for a claim error of the chosen `port` (nil: none chosen), saying who holds it.
   static func errorLine(port: String?, reason: String, in ports: [StudioPort]? = nil) -> String {
+    // 0.2.1: the engine's reason in the editor's words before the port's label is put in (a label is never translated):
+    // the claim "<port> — not in this studio" (wants.h) recognised with its own port, any other reason by its frame.
+    var why = StatusText.plain(reason)
+    if let p = port, reason == "\(p) — not in this studio" { why = "\(p) — not in this setup" }
+    return rawErrorLine(port: port, reason: why, in: ports)
+  }
+
+  private static func rawErrorLine(port: String?, reason: String, in ports: [StudioPort]?) -> String {
     let name = port.map { displayName($0, in: ports) } ?? "Port"
     let takenBy = "taken by "
     let samePort = "same port as "
@@ -258,19 +266,25 @@ enum PortTable {
   }
 
   /// Task 17b: the Ports page by device, then module: each studio device (`devices`, in the studio's order; a device the
-  /// list lacks is named by its id) with its outputs' lines in sections by module.
+  /// list lacks is named by its id) with its outputs' lines in sections by module. Owner's review (0.2.1): `heading` is
+  /// nil with one interface record (its name above a module of the same name read as a module), "On <interface>" with
+  /// several records, whether or not each holds outputs (shown in the secondary style, so it cannot be read as a module).
   static func pages(ports: [StudioPort], devices: [StudioDeviceStatus], thisInstance: Int)
-    -> [(device: String, modules: [(module: String, rows: [Listing])])] {
+    -> [(device: String, heading: String?, modules: [(module: String, rows: [Listing])])] {
     let lines = listing(ports: ports, thisInstance: thisInstance)
     var ids = devices.map(\.id)
     for l in lines where !ids.contains(l.device) { ids.append(l.device) }
-    return ids.compactMap { id in
+    let found = ids.compactMap { id -> (device: String, modules: [(module: String, rows: [Listing])])? in
       let mine = lines.filter { $0.device == id }
       guard !mine.isEmpty else { return nil }
       let modules = sections(mine) { l in (l.module, l.group) }
       let name = devices.first { $0.id == id }?.name ?? ""
       return (name.isEmpty ? id : name, modules)
     }
+    // From the setup's interface records (before groups without outputs are dropped): a second record with only inputs
+    // or no module still makes the headings needed.
+    let several = ids.count > 1
+    return found.map { ($0.device, several ? "On \($0.device)" : nil, $0.modules) }
   }
 
   /// The background a Ports row gets, by what holds the port; the view maps each case to a colour.
@@ -313,7 +327,7 @@ enum PortTable {
   static func pickerRows(_ rows: [PortRow], selected: String?, unresolved: [String: String] = [:]) -> [PortRow] {
     var out = rows
     if let sel = selected, !rows.contains(where: { $0.id == sel }) {
-      let note = unresolved[sel] ?? "unknown port"
+      let note = StatusText.plain(unresolved[sel] ?? "unknown port")
       out.append(PortRow(id: sel, kind: rows.first?.kind ?? "level", name: sel, title: "\(sel) — \(note)", note: note,
                          selectable: false))
     }

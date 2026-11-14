@@ -69,6 +69,10 @@ func render<V: View>(_ view: V, _ path: String, size: CGSize) {
 
 let out = CommandLine.arguments[1]
 let fixtures = CommandLine.arguments[2]
+/// Hardware page 0.2.1: `--render-only` runs the PNG renders and the render-only checks (the Hardware page's widths,
+/// the info text's Escape), then stops: no section that orders a panel in (off screen) or sends it events. For a
+/// run while Ableton Live is open and in use.
+let renderOnly = CommandLine.arguments.dropFirst(3).contains("--render-only")
 _ = NSApplication.shared
 NSApp.setActivationPolicy(.prohibited)
 
@@ -95,7 +99,7 @@ func studioAPages() -> [(String, Snapshot, Int)] {
   var motu = calibrate
   motu.instanceDevice = "dev2"
   return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("calibrate-a", calibrate, 2),
-          ("calibrate-motu", motu, 2), ("ports-a", a, 3)]
+          ("calibrate-motu", motu, 2), ("ports-a", a, 3), ("ports-one-interface", load("snapshot-running"), 3)]
 }
 
 /// T17b-1, T17b-4, T18-8: topology A grown to a full chain with the longest labels: a generic interface on the instance's
@@ -264,11 +268,105 @@ func devicePages() -> [(String, Snapshot)] {
   var notice = a
   notice.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Expert Sleepers ES-8 USB Audio Dev' is Live's device, whose buffer Live sets"]
   let replaced: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { $0.replaceDevice("dev1", uid: "CL-UID", name: "Clarett 8Pre") } } }
+  // Hardware page 0.2.1 (step 6): no interface record (the connected interfaces with Add, the suggestions, "add an
+  // interface here"), and the same with the generic form open on a new interface.
+  var empty = a
+  empty.studio.json = HardwareDraft().json()
+  empty.studio.devices = []
+  empty.config.deviceTrimMs = [:]
+  empty.config.deviceBufferFrames = [:]
+  empty.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", outputs: 16, inputs: 12, rate: 48000),
+                   DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000),
+                   DetectedDeviceStatus(uid: "NTX-UID", name: "NTX-8CV", outputs: 8, inputs: 0, rate: 48000),
+                   DetectedDeviceStatus(uid: "MB-UID", name: "MacBook Pro Speakers", outputs: 2, inputs: 0, rate: 48000)]
+  let emptyGeneric: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { $0.openGeneric(device: "dev1", newDevice: DraftDevice(id: "dev1", uid: "CL-UID", name: "Clarett 8Pre")) }
+  }
+  // Two interface records (a file a later version plays): a row and a module group each, the "one at a time" line,
+  // Advanced open with a block per interface (its name, trim, buffer, Remove interface).
+  var two = a
+  var t = HardwareDraft()
+  t.devices = [DraftDevice(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev"),
+               DraftDevice(id: "dev2", uid: "CL-UID", name: "Clarett 8Pre")]
+  t.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 3)
+  t.addBase("es8", device: "dev1")
+  t.addBase("es3", device: "dev1")
+  t.addExpander("es5", host: "es8")
+  _ = t.addGeneric(device: "dev2", outs: 2, ins: 2, outVolts: 10, inVolts: 10, inDc: true)
+  two.studio.json = t.json()
+  two.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", status: "running"),
+                        StudioDeviceStatus(id: "dev2", uid: "CL-UID", name: "Clarett 8Pre", status: "offline")]
+  two.config.deviceTrimMs = ["dev1": -0.45, "dev2": 12.5]
+  two.config.deviceBufferFrames = ["dev1": 128]
+  two.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", outputs: 16, inputs: 12, rate: 48000)]
+  let twoOpen: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.advancedOpen = true; $0.removing = "device:dev2" } }
+  // Advanced closed by the user on a studio with custom fields (topology A: trim -1.25 ms, buffer 128), and open with
+  // Live on "The same interface" (the trim greyed with its line) and an interface's removal awaiting its confirmation.
+  let advancedClosed: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.advancedOpen = false } }
+  let advancedSame: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() }; $0.advancedOpen = true; $0.removing = "device:dev1" }
+  }
+  // A custom-channel studio (the ES-3 off the ES-8's ADAT out, the ES-5 on outs 3/4, its ES-8 with 24-code-point labels),
+  // no trim or buffer: Advanced opens by itself when the page appears.
+  var custom = a
+  var cu = HardwareDraft()
+  cu.devices = [DraftDevice(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev")]
+  cu.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 1)
+  cu.addBase("es8", device: "dev1")
+  cu.addBase("es3", device: "dev1")
+  cu.addExpander("es5", host: "es8")
+  cu.addExpander("esx8cv", host: "es5", header: 4)
+  cu.setFirstChannel("es3", inputs: false, first: 17)
+  cu.setPair("es5", 2)
+  cu.setLabel("es8", "ES-8 Eurorack Case Row X")
+  cu.setLabel("es3", "ES-3 Eurorack Case Row X")
+  custom.studio.json = cu.json()
+  custom.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", status: "running")]
+  custom.config.deviceTrimMs = [:]
+  custom.config.deviceBufferFrames = [:]
+  custom.devices = chain.devices
+  // Review in Live: every info text open inline (the sections' and Advanced's), two interfaces, Advanced open.
+  let helpOpen: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.advancedOpen = true
+      for k in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.advanced, "Channels",
+                "Modules · Expert Sleepers ES-8 USB Audio Dev", "Modules · Clarett 8Pre"] { p.helpOpen.insert(k) }
+      for d in ["dev1", "dev2"] {
+        p.helpOpen.insert(HardwarePage.helpKey("Timing trim", device: d))
+        p.helpOpen.insert(HardwarePage.helpKey("Buffer", device: d))
+      }
+    }
+  }
+  // Owner's review: every mark label at once (topology A's trim and buffer: "custom: timing trim, buffer"; the ES-3's
+  // channels; the ES-5's pair; Live's output channel), with 24-code-point labels, Advanced closed.
+  let customMarks: (RackBridgeState) -> Void = { st in
+    st.setHardwareView {
+      $0.edit { d in
+        d.setFirstChannel("es3", inputs: false, first: 17)
+        d.setPair("es5", 2)
+        d.liveDevice.channel = 3
+        d.setLabel("es3", "ES-3 Eurorack Case Row X")
+      }
+      $0.advancedOpen = false
+    }
+  }
   return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
           ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in }),
           ("hardware-unreadable", unreadable, { _ in }),
-          ("hardware-full-chain", chain, editEsx), ("hardware-moved", a, moved), ("hardware-notice-replaced", notice, replaced)]
+          ("hardware-full-chain", chain, editEsx), ("hardware-moved", a, moved), ("hardware-notice-replaced", notice, replaced),
+          ("hardware-empty", empty, { _ in }), ("hardware-empty-generic", empty, emptyGeneric),
+          ("hardware-two-interfaces", two, twoOpen), ("hardware-advanced-closed", a, advancedClosed),
+          ("hardware-advanced-same-interface", a, advancedSame), ("hardware-custom-channels", custom, { _ in }),
+          ("hardware-custom-marks", a, customMarks), ("hardware-help-open", two, helpOpen)]
 }
+
+/// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
+/// a custom studio, closed on an ordinary one, the user's choice kept).
+let hardwareAdvancedExpected: [String: Bool] = [
+  "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
+  "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": true,
+  "hardware-custom-marks": false, "hardware-help-open": true,
+]
 
 MainActor.assumeIsolated {
   var voice = load("snapshot-running")
@@ -377,6 +475,140 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
 @MainActor func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
 @MainActor func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap { descendants($0) } }
+
+// MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
+
+MainActor.assumeIsolated {
+  // Every Hardware page state at 396 pt (420 pt in Live, whose text is about 6 % wider) with Live's LabeledContent: no
+  // view past the window, and no more than 396 pt asked for with nothing proposed. Render only: each page is laid out in
+  // a window that is never ordered in, nothing is clicked (`menusInert`), so no menu, popover or panel can open; the
+  // guard counts any menu that does. Also Advanced's state once the page has appeared (`hardwareAdvancedExpected`).
+  var menusOpened = 0
+  let menuGuard = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+    menusOpened += 1
+    let menu = n.object as? NSMenu
+    RunLoop.main.perform(inModes: [.eventTracking, .default, .common]) { menu?.cancelTrackingWithoutAnimation() }
+  }
+  let width: CGFloat = 396
+  let ideal = NSHostingView(rootView: AnyView(EmptyView()))
+  var checked = 0
+  for (name, snap, configure) in hardwarePages() {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(st)
+    let view = HardwareView().environmentObject(st).labeledContentStyle(LiveLabeledContent()).environment(\.menusInert, true)
+    let host = NSHostingView(rootView: AnyView(view.frame(width: width, height: 2400)))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 2400)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { fail("\(name) at 420 pt with Live's text (\(Int(width)) pt here): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    if let want = hardwareAdvancedExpected[name], st.hardware.advancedOpen != want {
+      fail("\(name): Advanced \(st.hardware.advancedOpen ? "open" : "closed") once the page appeared, not \(want ? "open" : "closed")")
+    }
+    win.contentView = nil
+    // The ideal width, in a page built afresh (its own state, as configured).
+    let fresh = RackBridgeState()
+    fresh.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(fresh)
+    ideal.rootView = AnyView(HardwareView().environmentObject(fresh).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
+    ideal.layoutSubtreeIfNeeded()
+    let w = ideal.intrinsicContentSize.width
+    ideal.rootView = AnyView(EmptyView())
+    if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width)) (420 pt in Live)") }
+    checked += 1
+  }
+  // 0.2.1 (owner's review): the Ports page with one interface (no interface heading) and two ("On <interface>").
+  for (name, snap) in [("Ports, two interfaces", load("snapshot-studio-a")), ("Ports, one interface", load("snapshot-running"))] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    let host = NSHostingView(rootView: AnyView(PortsView().environmentObject(st).labeledContentStyle(LiveLabeledContent())
+      .environment(\.menusInert, true).frame(width: width, height: 2400)))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 2400)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { fail("\(name) at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    win.contentView = nil
+    ideal.rootView = AnyView(PortsView().environmentObject(st).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
+    ideal.layoutSubtreeIfNeeded()
+    let w = ideal.intrinsicContentSize.width
+    ideal.rootView = AnyView(EmptyView())
+    if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width))") }
+    checked += 1
+  }
+  NotificationCenter.default.removeObserver(menuGuard)
+  if menusOpened > 0 { fail("the Hardware page's width checks opened \(menusOpened) real menus") }
+  print("Hardware and Ports page states checked at 396 pt and for their ideal width: \(checked)")
+
+  // Review in Live: a "custom" mark's press must scroll Advanced's row into view (with Advanced closed, and already
+  // open). Render only: the page in a short window never ordered in; the request goes in as the mark's action sets it;
+  // the page's scroll view must have moved. Without the scroll animation: offscreen it may never advance (it did not
+  // with the displays in another state), while the check is about the row's id being found.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
+  for (name, open) in [("Advanced closed", false), ("Advanced open", true)] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))
+    st.setHardwareView { p in
+      p.edit { $0.setFirstChannel("es3", inputs: false, first: 17) }
+      p.advancedOpen = open
+    }
+    let host = NSHostingView(rootView: AnyView(HardwareView().environmentObject(st).environment(\.menusInert, true)
+      .frame(width: 600, height: 420)))
+    host.frame = NSRect(x: 0, y: 0, width: 600, height: 420)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.4)
+    let scroll = descendants(host).compactMap { $0 as? NSScrollView }.max { $0.frame.height < $1.frame.height }
+    let before = scroll?.contentView.bounds.origin.y ?? 0
+    st.setHardwareView { $0.showInAdvanced(HardwarePage.AdvancedTarget.module("es3")) }
+    spin(1.0)
+    host.layoutSubtreeIfNeeded()
+    let after = scroll?.contentView.bounds.origin.y ?? 0
+    if scroll == nil { fail("custom mark, \(name): no scroll view found in the page") }
+    else if after <= before + 1 { fail("custom mark, \(name): the page did not scroll (\(Int(before)) → \(Int(after)))") }
+    else { print("custom mark, \(name): scrolled \(Int(before)) → \(Int(after))") }
+    if !st.hardware.advancedOpen { fail("custom mark, \(name): Advanced not open") }
+    win.contentView = nil
+  }
+
+  // An info text open (inline, under its title): Escape closes it and is consumed (Live would close the plug-in window
+  // on it), through the editor's key path (`EditorRootView.performEditKey`); a stand-in closer is registered. The window
+  // is never ordered in.
+  let root = EditorRootView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+  let win = OffscreenWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  win.contentView = root
+  let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: win.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                             isARepeat: false, keyCode: 53)!
+  if esc.window !== win {
+    print("info text Escape: skipped (an event cannot name a window that was never ordered in)")
+  } else {
+    var closed = 0
+    var otherClosed = 0
+    let otherEditor = EditorRootView()
+    InfoHelp.shared.opened(HelpToken(), owner: root) { closed += 1 }
+    InfoHelp.shared.opened(HelpToken(), owner: otherEditor) { otherClosed += 1 }
+    if !root.performEditKey(esc) { fail("Escape with an info text open was not consumed: it would reach Live") }
+    if closed != 1 { fail("Escape closed \(closed) info texts, not the one open") }
+    if otherClosed != 0 { fail("Escape in one editor closed another editor's info text") }
+    InfoHelp.shared.closeAll(owner: otherEditor)
+    if root.performEditKey(esc) { fail("Escape with no info text open was consumed: it must stay Live's") }
+    print("info text Escape checked")
+  }
+  win.contentView = nil
+}
+MainActor.assumeIsolated { sectionDone("the Hardware page's widths checked (render only)") }
+if renderOnly {
+  print(failures == 0 ? "render-only run: no failure" : "render-only run: \(failures) failures")
+  exit(failures == 0 ? 0 : 1)
+}
 
 /// The page's scroll view (the Form's) and Out `out`'s V+ field ("Out <out> reading at +5 V" in `CalibrateView`).
 /// SwiftUI builds its accessibility tree only for an accessibility client, so the label is not on the `NSTextField`:

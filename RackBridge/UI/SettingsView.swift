@@ -31,13 +31,13 @@ struct SettingsView: View {
       } header: {
         Text("Audio")
       } footer: {
-        Text("Shared by every RackBridge instance in this process. The devices, the modules and Live's device are on the Hardware page.").sectionFooter()
+        Text("Shared by every RackBridge instance in this process. The audio interface, its modules and the interface Live plays on are on the Hardware page.").sectionFooter()
       }
 
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
 
       Section {
-        StatusRow("Bridge", StatusText.statusLine(s.bridge))
+        StatusRow("Bridge", StatusText.statusLine(s.bridge, refused: s.studio.refused))
         // T16-1: Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
         // engine's buffer; the residuals, the device's notices and the tap's error in any state while the bridge reports them.
         StatusRow("Live", StatusText.liveRow(s))

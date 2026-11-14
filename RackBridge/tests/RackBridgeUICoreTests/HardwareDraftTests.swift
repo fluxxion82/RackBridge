@@ -145,15 +145,15 @@ final class HardwareDraftTests: XCTestCase {
   func testSameAsEs8LeavesLiveDeviceOut() {
     var d = topologyA()
     XCTAssertTrue(d.json().contains("\"liveDevice\""))
-    d.liveDevice = DraftLiveDevice()   // the picker's "Same as <device>"
+    d.liveDevice = DraftLiveDevice()   // the picker's "The same interface"
     XCTAssertFalse(d.json().contains("liveDevice"))
     XCTAssertEqual(HardwareDraft.decode(d.json()).liveDevice, DraftLiveDevice())
-    XCTAssertEqual(d.liveDefaultLabel, "Same as ES-8")
-    // A studio without an ES-8 names the device the empty record stands for (F8).
+    // Hardware page 0.2.1: the empty record reads "The same interface" in every studio (no "Same as ES-8" on an ES-8).
+    XCTAssertEqual(d.liveDefaultLabel, "The same interface")
     var g = HardwareDraft()
     g.devices = [DraftDevice(id: "dev1", uid: "m-uid", name: "UltraLite-mk5")]
-    XCTAssertEqual(g.liveDefaultLabel, "Same as UltraLite-mk5")
-    XCTAssertEqual(HardwareDraft().liveDefaultLabel, "Same as the first device")
+    XCTAssertEqual(g.liveDefaultLabel, "The same interface")
+    XCTAssertEqual(HardwareDraft().liveDefaultLabel, "The same interface")
   }
 
   func testMigratedClarettStudioBecomesTopologyA() {
@@ -246,7 +246,7 @@ extension HardwareDraftTests {
     XCTAssertEqual(HardwareDraft.usbTarget(detected: detected).uid, "es8-uid")
     // The link choices: USB, and ADAT behind each detected device that is not an Expert Sleepers USB interface.
     XCTAssertEqual(HardwareDraft.linkChoices(detected: detected + [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 20, inputs: 20)]).map(\.title),
-                   ["USB (its own device)", "ADAT behind Clarett 8Pre"])
+                   ["USB", "ADAT behind Clarett 8Pre"])
   }
 
   func testUsbChannelsRepairOfTheM6Map() {
@@ -326,11 +326,11 @@ extension HardwareDraftTests {
     XCTAssertEqual(d.modules[0].ins, Array(5...8))
     d.setPair("es5", 3)
     XCTAssertEqual(d.modules[2].pair, 3)
-    XCTAssertEqual(HardwareDraft.summary(d.modules[0], in: d), "outs 1–8 · ins 5–8")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[2], in: d), "on pair 5/6")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[0], in: d), "8 outputs, 4 inputs · USB, channels 1–8 / 5–8")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[2], in: d), "8 gates · on ES-8 (uses its output 5)")
     d.addExpander("esx8gt", host: "es5")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[3], in: d), "header 2")
-    XCTAssertEqual(HardwareDraft.summary(d.modules[1], in: d), "outs 3, 0, 5–10")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[3], in: d), "8 gates · on ES-5, header 2")
+    XCTAssertEqual(HardwareDraft.moduleLine(d.modules[1], in: d), "8 outputs · channels 3, 0, 5–10")
     // A generic interface's counts and volts.
     d.devices.append(DraftDevice(id: "dev2", uid: "m", name: "MOTU"))
     let id = d.addGeneric(device: "dev2", outs: 2, ins: 0, outVolts: nil, inVolts: nil)!

@@ -63,6 +63,118 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
+  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: timing trim, buffer, removal, Live's output channel,
+  /// first and per-jack channels, the ES-5's pair) is open. View state only: closed by default, never sent or saved, and
+  /// a snapshot leaves it as it is. It opens by itself once when the page appears (and after Revert or a completed
+  /// Apply) if a field is custom (`custom`); the user's own open or close stands until the page is left.
+  var advancedOpen = false {
+    didSet { advancedSettled = true }
+  }
+  /// Review of 0.2.1, finding 1: the timing trim's text as typed and not applied yet, for one interface identity (its
+  /// id and UID). It lives here, not in the field, so every reset of the page cancels it (Revert, a completed Apply,
+  /// another editor's studio taken, the recovery draft), a replaced record cancels it, and a commit counts only for the
+  /// identity it was typed for.
+  struct TrimEntry: Equatable {
+    var device: String
+    var uid: String
+    var name: String
+    var text: String
+    /// Confirmation round 4: the committed trim the text was typed over; the entry is an edit only when its value
+    /// differs from this, whatever later snapshots commit.
+    var baseline: Double
+  }
+  var trimEntry: TrimEntry? = nil
+  /// Owner's review: the Advanced row a "custom" mark asked to bring into view (`AdvancedTarget`); the view scrolls to it
+  /// once Advanced has opened, then clears it.
+  var scrollTarget: String? = nil
+
+  /// The ids of Advanced's rows a "custom" mark can take the user to.
+  enum AdvancedTarget {
+    static func device(_ id: String) -> String { "advanced.device.\(id)" }
+    static func module(_ id: String) -> String { "advanced.module.\(id)" }
+    static let live = "advanced.live"
+  }
+
+  /// A "custom" mark was pressed: Advanced opens (the user's choice) and that field is brought into view.
+  mutating func showInAdvanced(_ target: String) {
+    advancedOpen = true
+    scrollTarget = target
+  }
+
+  /// Review in Live: the info texts open inline, under their title (a popover covered the row it explained). The open
+  /// ones by key (a section's title; "<field>.<device id>" for a field of Advanced). View state only.
+  var helpOpen: Set<String> = []
+
+  static func helpKey(_ field: String, device: String) -> String { "\(field).\(device)" }
+
+  /// The info button: opens its text, or closes it.
+  mutating func toggleHelp(_ key: String) {
+    if helpOpen.contains(key) { helpOpen.remove(key) } else { helpOpen.insert(key) }
+  }
+
+  /// Escape: every open info text closes; true when one was open (the key is then the editor's, not Live's).
+  @discardableResult
+  mutating func closeAllHelp() -> Bool {
+    guard !helpOpen.isEmpty else { return false }
+    helpOpen = []
+    return true
+  }
+
+  /// Review in Live: the row Advanced's flash marks after a mark's jump (view state), with the activation it belongs
+  /// to (review: a second press on the same row gets its own token, so the first flash's timer cannot end it).
+  struct Highlight: Equatable {
+    var id: String
+    var token: Int
+  }
+  private(set) var highlight: Highlight? = nil
+  private var highlightTokens = 0
+  var highlighted: String? { highlight?.id }
+
+  /// The view takes the request once (it scrolls once); the row it names is highlighted until `endHighlight` with this
+  /// activation's token.
+  mutating func takeScrollTarget() -> Highlight? {
+    guard let t = scrollTarget else { return nil }
+    scrollTarget = nil
+    highlightTokens += 1
+    highlight = Highlight(id: t, token: highlightTokens)
+    return highlight
+  }
+
+  /// The flash of activation `token` ends; a later activation's flash stays.
+  mutating func endHighlight(_ token: Int) {
+    if highlight?.token == token { highlight = nil }
+  }
+
+  /// No flash (Reduce Motion).
+  mutating func clearHighlight() { highlight = nil }
+
+  /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
+  /// content were never found), with the ids marks scroll to.
+  enum AdvancedRow: Equatable {
+    case interface(String), live, channelsHeading, module(String), removal(String)
+
+    var id: String {
+      switch self {
+      case .interface(let d): return AdvancedTarget.device(d)
+      case .live: return AdvancedTarget.live
+      case .channelsHeading: return "advanced.channels"
+      case .module(let m): return AdvancedTarget.module(m)
+      case .removal(let d): return "advanced.remove.\(d)"
+      }
+    }
+  }
+
+  static func advancedRows(_ draft: HardwareDraft) -> [AdvancedRow] {
+    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
+    var rows = draft.devices.map { AdvancedRow.interface($0.id) } + [.live]
+    if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
+    rows += draft.devices.map { .removal($0.id) }   // review in Live: no heading; "Remove interface" says it
+    return rows
+  }
+  /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
+  private(set) var advancedSettled = false
+  /// The page is on screen (`appeared` / `left`).
+  private(set) var visible = false
 
   /// The IO buffer sizes the page offers (Task 15b: 16-4096 frames); nil = the device's own.
   static let bufferChoices: [Int?] = [nil, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
@@ -72,7 +184,10 @@ struct HardwarePage: Equatable {
   mutating func follow(_ s: Snapshot, busy: Bool) -> Bool {
     if applyPending && !busy {
       applyPending = false
-      if s.commandError == nil { reset(s) }   // applied: the studio is the snapshot's now
+      if s.commandError == nil {   // applied: the studio is the snapshot's now
+        reset(s)
+        decideAdvanced(s)
+      }
       return false
     }
     if awaitingRecovery, let r = s.studio.recovery {
@@ -83,15 +198,50 @@ struct HardwarePage: Equatable {
       recoveredTrims = r.outputTrims
       trims = nil
       buffers = nil
+      trimEntry = nil
       started = true
       return true
     }
-    if !started && s.studio.json != base { reset(s) }
+    if !holdsEdit(s) && s.studio.json != base { reset(s) }
+    // An unchanged entry follows: once the committed trim moved away from the value it was typed over, it is dropped
+    // (the field shows the new value). A changed or still unparsed entry stays.
+    if let e = trimEntry, let p = pendingTrim(), p.ms == e.baseline, (committedTrims(s)[e.device] ?? 0) != e.baseline { trimEntry = nil }
+    if visible && !advancedSettled { decideAdvanced(s) }   // the page appeared before any snapshot: the first decides
     return false
   }
 
+  /// The page appeared (`s`: the snapshot it has, nil before the first): Advanced opens if a field is custom, unless its
+  /// state was decided since the page last appeared.
+  mutating func appeared(_ s: Snapshot?) {
+    visible = true
+    if let s, !advancedSettled { decideAdvanced(s) }
+  }
+
+  /// The page left the screen: the user's open or close of Advanced no longer stands.
+  mutating func left() {
+    visible = false
+    advancedSettled = false
+  }
+
+  /// Advanced opens if any field is custom, closes otherwise (on screen; off screen the next appearance decides).
+  private mutating func decideAdvanced(_ s: Snapshot) {
+    if visible { advancedOpen = custom(s).any } else { advancedSettled = false }
+  }
+
   /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
-  func moved(_ s: Snapshot) -> Bool { started && !applyPending && !awaitingRecovery && s.studio.json != base }
+  func moved(_ s: Snapshot) -> Bool { holdsEdit(s) && !applyPending && !awaitingRecovery && s.studio.json != base }
+
+  /// Confirmation round 3: the page holds an edit: the draft, a trim or a buffer edited (or a recovery opened), or a
+  /// valid typed trim that differs from the committed one. One predicate for `follow` (no snapshot replaces it), `moved`
+  /// (Keep my edits), `changed` and so the Apply gate.
+  func holdsEdit(_ s: Snapshot) -> Bool { started || pendingChanges(s) }
+
+  /// A valid typed trim for its interface that differs from the value it was typed over (confirmation round 4: not from
+  /// what a later snapshot commits).
+  private func pendingChanges(_ s: Snapshot) -> Bool {
+    guard let p = pendingTrim(), let e = trimEntry else { return false }
+    return p.ms != e.baseline
+  }
 
   /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
   mutating func rebase(_ s: Snapshot) -> EditorCommand {
@@ -99,8 +249,11 @@ struct HardwarePage: Equatable {
     return nextCheck()
   }
 
-  /// Drops the draft: the studio as the snapshot has it.
-  mutating func revert(_ s: Snapshot) { reset(s) }
+  /// Drops the draft: the studio as the snapshot has it (Advanced decided again).
+  mutating func revert(_ s: Snapshot) {
+    reset(s)
+    decideAdvanced(s)
+  }
 
   private mutating func reset(_ s: Snapshot) {
     base = s.studio.json
@@ -114,6 +267,7 @@ struct HardwarePage: Equatable {
     editing = nil
     removing = nil
     genericForm = nil
+    trimEntry = nil
   }
 
   /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
@@ -125,7 +279,9 @@ struct HardwarePage: Equatable {
       guard let old = before.first(where: { $0.id == d.id }), old.uid != d.uid || old.name != d.name else { continue }
       trims?[d.id] = nil
       buffers?[d.id] = nil
+      if trimEntry?.device == d.id { trimEntry = nil }   // the text was typed for the record replaced (UID or name)
     }
+    if let e = trimEntry, !matches(e) { trimEntry = nil }
     started = true
   }
 
@@ -147,10 +303,51 @@ struct HardwarePage: Equatable {
 
   mutating func edit(trim device: String, ms: Double) {
     var t = trims ?? [:]
-    t[device] = TrimMs.clamped(ms)
+    t[device] = TrimMs.deviceClamped(ms)   // 0.2.1: 0.01 ms steps (the process-wide trim keeps 0.1)
     trims = t
+    if trimEntry?.device == device { trimEntry = nil }   // a step supersedes the text typed for that interface
     started = true
   }
+
+  /// The timing trim field's text: the text typed for this interface, else its trim ("-0.45 ms").
+  func trimText(_ device: String, _ s: Snapshot) -> String {
+    if let e = trimEntry, e.device == device, matches(e) { return e.text }
+    return StatusText.deviceTrim(deviceTrim(device, s))
+  }
+
+  /// Text typed into interface `device`'s timing trim field (for its current identity).
+  mutating func typeTrim(_ device: String, _ text: String, _ s: Snapshot) {
+    guard let d = draft.devices.first(where: { $0.id == device }) else { return }
+    // The baseline is the committed trim at the first keystroke; later keystrokes for the same interface keep it.
+    let kept = trimEntry.flatMap { $0.device == device && matches($0) ? $0.baseline : nil }
+    trimEntry = TrimEntry(device: device, uid: d.uid, name: d.name, text: text, baseline: kept ?? (committedTrims(s)[device] ?? 0))
+  }
+
+  /// ↑ / ↓ in the field: from the typed value when it parses (for this interface), else from the committed trim.
+  mutating func stepTrim(_ device: String, by n: Int, _ s: Snapshot) {
+    let from = deviceTrim(device, s)
+    trimEntry = nil
+    edit(trim: device, ms: TrimMs.deviceClamped(from + Double(n) * TrimMs.deviceStep))
+  }
+
+  /// Return, or the field losing the keyboard: the typed text becomes the trim when it is a number and the interface is
+  /// still the one it was typed for; it is dropped either way. True when a trim was set.
+  @discardableResult
+  mutating func commitTrim(_ s: Snapshot) -> Bool {
+    guard let e = trimEntry else { return false }
+    trimEntry = nil
+    guard matches(e), let v = NumericFormat.deviceTrim.parse(e.text) else { return false }
+    // Confirmation round 3: an unchanged value (a missing entry is 0) sets nothing and leaves no entry behind.
+    guard TrimMs.deviceClamped(v) != (committedTrims(s)[e.device] ?? 0) else { return false }
+    edit(trim: e.device, ms: v)
+    return true
+  }
+
+  /// Escape: the typed text is dropped.
+  mutating func cancelTrim() { trimEntry = nil }
+
+  /// Apply commits a pending timing trim text first (an invalid one is dropped, as Return drops it).
+  mutating func commitBeforeApply(_ s: Snapshot) { commitTrim(s) }
 
   mutating func edit(buffer device: String, frames: Int?) {
     var b = buffers ?? [:]
@@ -165,13 +362,33 @@ struct HardwarePage: Equatable {
   /// The buffer size the page shows for a device: the edited one, else the config's (nil: the device's own).
   func bufferFrames(_ device: String, _ s: Snapshot) -> Int? { effectiveBuffers(s)[device] }
 
-  private func effectiveTrims(_ s: Snapshot) -> [String: Double] { effective(s.config.deviceTrimMs, trims.map { $0.mapValues { Optional($0) } }) }
+  /// The committed trims: the config's with the edits over it.
+  private func committedTrims(_ s: Snapshot) -> [String: Double] { effective(s.config.deviceTrimMs, trims.map { $0.mapValues { Optional($0) } }) }
+  /// Confirmation review (b): the trims as the page judges them: the committed ones, with a valid typed value for the
+  /// matching interface over them (parsed and clamped) as the prospective trim.
+  private func effectiveTrims(_ s: Snapshot) -> [String: Double] {
+    var t = committedTrims(s)
+    if let p = pendingTrim() { t[p.device] = p.ms }
+    return t
+  }
+
+  /// The typed text's value, when it parses and the interface is still the one it was typed for.
+  private func pendingTrim() -> (device: String, ms: Double)? {
+    guard let e = trimEntry, matches(e), let v = NumericFormat.deviceTrim.parse(e.text) else { return nil }
+    return (e.device, TrimMs.deviceClamped(v))
+  }
+
+  /// The entry's interface is still in the draft with the identity (id, UID and name) it was typed for.
+  private func matches(_ e: TrimEntry) -> Bool {
+    draft.devices.contains { $0.id == e.device && $0.uid == e.uid && $0.name == e.name }
+  }
   private func effectiveBuffers(_ s: Snapshot) -> [String: Int] { effective(s.config.deviceBufferFrames, buffers) }
 
   /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
   private func trimsMoved(_ s: Snapshot) -> Bool {
-    let ids = Set(draft.devices.map(\.id))
-    return effectiveTrims(s) != s.config.deviceTrimMs.filter { ids.contains($0.key) }
+    // Confirmation round 3: numerically, a missing entry as 0 (a typed or stepped 0 where none is set is no change).
+    let eff = effectiveTrims(s), cfg = s.config.deviceTrimMs
+    return draft.devices.contains { (eff[$0.id] ?? 0) != (cfg[$0.id] ?? 0) }
   }
   private func buffersMoved(_ s: Snapshot) -> Bool {
     let ids = Set(draft.devices.map(\.id))
@@ -195,7 +412,7 @@ struct HardwarePage: Equatable {
   /// The draft differs from the studio it started from (its devices, modules, Live's device), or carries edited trims,
   /// buffer sizes or recovered output trims.
   func changed(_ s: Snapshot) -> Bool {
-    guard started else { return false }
+    guard holdsEdit(s) else { return false }   // a typed trim counts before it is committed
     return draft.json() != HardwareDraft.decode(base).json() || trimsMoved(s) || buffersMoved(s) || recoveredTrims != nil ||
       s.studio.refused != nil
   }
@@ -230,16 +447,20 @@ struct HardwarePage: Equatable {
     s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
   }
 
-  /// A device row's status: "running · 48 kHz · 128", "offline: not connected", the error, "stopped"; a device the
-  /// applied studio does not have yet, as the detected devices find it.
+  /// An interface row's status while it is not connected, with what to do (Hardware page 0.2.1; was "offline: not
+  /// connected").
+  static let notConnected = "not connected: plug it in, or choose another with \(HardwareTitle.change)"
+
+  /// A device row's status: "running · 48 kHz · 128", `notConnected`, the error, "stopped"; a device the applied studio
+  /// does not have yet, as the detected devices find it.
   static func statusLine(_ d: DraftDevice, _ s: Snapshot) -> String {
     guard let st = s.studio.devices.first(where: { $0.id == d.id && $0.uid == d.uid && $0.name == d.name }) else {
-      return HardwareDraft.resolve(d, in: detected(s)) == nil ? "offline: not connected" : "connected · not applied yet"
+      return HardwareDraft.resolve(d, in: detected(s)) == nil ? notConnected : "connected · not applied yet"
     }
     switch st.status {
     case "running": return "running · \(StatusText.sampleRate(s.bridge.sampleRate)) · \(s.bridge.bufferFrames)"
-    case "offline": return "offline: not connected"
-    case "error": return st.error.isEmpty ? "error" : st.error
+    case "offline": return notConnected
+    case "error": return st.error.isEmpty ? "error" : StatusText.plain(st.error, refused: s.studio.refused)
     default: return st.status
     }
   }
@@ -256,8 +477,8 @@ struct HardwarePage: Equatable {
 
   /// v9.12: the bridge's start error under an offline device ("'ES-8' is not connected", "device 'ES-8' not found").
   static func startError(_ d: DraftDevice, _ s: Snapshot) -> String? {
-    guard statusLine(d, s).hasPrefix("offline"), !s.bridge.error.isEmpty else { return nil }
-    return s.bridge.error
+    guard statusLine(d, s) == notConnected, !s.bridge.error.isEmpty else { return nil }
+    return StatusText.plain(s.bridge.error, refused: s.studio.refused)
   }
 
   /// The generic form's volts field: a number 1-20 given, else nil (not given: the check says so). T18-6: finite only
@@ -312,5 +533,52 @@ struct HardwarePage: Equatable {
     started = true
     genericForm = nil
     return true
+  }
+}
+
+// MARK: - Hardware page 0.2.1: "ordinary or custom"
+
+extension HardwarePage {
+  /// The fields that are not their ordinary value: a trim ≠ 0, a buffer ≠ Own (per interface record, as the page shows
+  /// them: the config's, the edits and the reset after Change… combined); Live's channel ≠ 1 (for a named interface; the
+  /// empty record's is not written); a module's channels ≠ the draft's own default for it (`HardwareDraft.customChannels`);
+  /// an ES-5's pair ≠ 4. A generic interface's volts, counts and channels are never custom (no default; its form).
+  struct Custom: Equatable {
+    var trims: Set<String> = []
+    var buffers: Set<String> = []
+    var liveChannel = false
+    var channels: Set<String> = []
+    var pairs: Set<String> = []
+
+    var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// Owner's review: the custom fields by name, for the mark ("custom: timing trim, buffer").
+    func deviceFields(_ id: String) -> [String] {
+      (trims.contains(id) ? ["timing trim"] : []) + (buffers.contains(id) ? ["buffer"] : [])
+    }
+    func moduleFields(_ id: String) -> [String] {
+      (channels.contains(id) ? ["channels"] : []) + (pairs.contains(id) ? ["pair"] : [])
+    }
+    var liveFields: [String] { liveChannel ? ["Live's output channel"] : [] }
+    /// The mark's text: "custom: timing trim, buffer".
+    static func label(_ fields: [String]) -> String { "custom: " + fields.joined(separator: ", ") }
+    /// The mark's accessibility label (it is a button that opens Advanced at those fields).
+    static func accessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Advanced" }
+    /// An interface record's row carries the mark.
+    func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
+    /// A module's row carries the mark.
+    func module(_ id: String) -> Bool { channels.contains(id) || pairs.contains(id) }
+  }
+
+  func custom(_ s: Snapshot) -> Custom {
+    var c = Custom()
+    for d in draft.devices {
+      if deviceTrim(d.id, s) != 0 { c.trims.insert(d.id) }
+      if bufferFrames(d.id, s) != nil { c.buffers.insert(d.id) }
+    }
+    let live = draft.liveDevice
+    c.liveChannel = !(live.uid.isEmpty && live.name.isEmpty) && live.channel != 1
+    c.channels = draft.customChannels()
+    c.pairs = Set(draft.modules.filter { $0.type == "es5" && $0.pair != nil && $0.pair != 4 }.map(\.id))
+    return c
   }
 }

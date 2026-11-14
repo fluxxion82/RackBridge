@@ -39,14 +39,15 @@ struct HardwareView: View {
       guard target != nil else { return }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
         var page = state.hardware
-        guard let id = page.takeScrollTarget() else { return }
-        if reduceMotion { page.highlighted = nil }
+        guard let flash = page.takeScrollTarget() else { return }
+        if reduceMotion { page.clearHighlight() }
         // Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen).
-        if reduceMotion { proxy.scrollTo(id, anchor: .top) } else { withAnimation { proxy.scrollTo(id, anchor: .top) } }
+        if reduceMotion { proxy.scrollTo(flash.id, anchor: .top) } else { withAnimation { proxy.scrollTo(flash.id, anchor: .top) } }
         state.setHardwareView { $0 = page }
+        // Only this activation's flash ends (a later press on the same row keeps its own).
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-          if reduceMotion { state.setHardwareView { $0.endHighlight(id) } }
-          else { withAnimation(.easeOut(duration: 0.4)) { state.setHardwareView { $0.endHighlight(id) } } }
+          if reduceMotion { state.setHardwareView { $0.endHighlight(flash.token) } }
+          else { withAnimation(.easeOut(duration: 0.4)) { state.setHardwareView { $0.endHighlight(flash.token) } } }
         }
       }
     }

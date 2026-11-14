@@ -64,12 +64,13 @@ final class CustomMarkTests: XCTestCase {
     var p = page(try snapshot())
     p.advancedOpen = true   // already open: the request is still made
     p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
-    XCTAssertEqual(p.takeScrollTarget(), "advanced.device.dev1")
+    let first = try XCTUnwrap(p.takeScrollTarget())
+    XCTAssertEqual(first.id, "advanced.device.dev1")
     XCTAssertNil(p.takeScrollTarget(), "consumed once")
     XCTAssertEqual(p.highlighted, "advanced.device.dev1")
-    p.endHighlight("advanced.module.es3")
-    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "another row's end leaves it")
-    p.endHighlight("advanced.device.dev1")
+    p.endHighlight(first.token + 99)
+    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "another activation's end leaves it")
+    p.endHighlight(first.token)
     XCTAssertNil(p.highlighted)
   }
 
@@ -86,5 +87,19 @@ final class CustomMarkTests: XCTestCase {
     XCTAssertFalse(rows.contains { if case .channelsHeading = $0 { return false }; return $0.id.hasSuffix("Heading") })
     let custom = p.custom(try snapshot())
     for id in custom.trims.union(custom.buffers) { XCTAssertTrue(rows.map(\.id).contains(HardwarePage.AdvancedTarget.device(id))) }
+  }
+
+  /// Review: a second press on the same row before the first flash ends: the first timer must not clear the second.
+  func testAnEarlierFlashDoesNotEndALaterOne() throws {
+    var p = page(try snapshot())
+    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    let first = try XCTUnwrap(p.takeScrollTarget())
+    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    let second = try XCTUnwrap(p.takeScrollTarget())
+    XCTAssertNotEqual(first.token, second.token)
+    p.endHighlight(first.token)
+    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "the later flash stays")
+    p.endHighlight(second.token)
+    XCTAssertNil(p.highlighted)
   }
 }

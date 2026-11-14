@@ -120,20 +120,33 @@ struct HardwarePage: Equatable {
     return true
   }
 
-  /// Review in Live: the row Advanced's flash marks after a mark's jump (view state).
-  var highlighted: String? = nil
+  /// Review in Live: the row Advanced's flash marks after a mark's jump (view state), with the activation it belongs
+  /// to (review: a second press on the same row gets its own token, so the first flash's timer cannot end it).
+  struct Highlight: Equatable {
+    var id: String
+    var token: Int
+  }
+  private(set) var highlight: Highlight? = nil
+  private var highlightTokens = 0
+  var highlighted: String? { highlight?.id }
 
-  /// The view takes the request once (it scrolls once); the row it names is highlighted until `endHighlight`.
-  mutating func takeScrollTarget() -> String? {
+  /// The view takes the request once (it scrolls once); the row it names is highlighted until `endHighlight` with this
+  /// activation's token.
+  mutating func takeScrollTarget() -> Highlight? {
     guard let t = scrollTarget else { return nil }
     scrollTarget = nil
-    highlighted = t
-    return t
+    highlightTokens += 1
+    highlight = Highlight(id: t, token: highlightTokens)
+    return highlight
   }
 
-  mutating func endHighlight(_ id: String) {
-    if highlighted == id { highlighted = nil }
+  /// The flash of activation `token` ends; a later activation's flash stays.
+  mutating func endHighlight(_ token: Int) {
+    if highlight?.token == token { highlight = nil }
   }
+
+  /// No flash (Reduce Motion).
+  mutating func clearHighlight() { highlight = nil }
 
   /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
   /// content were never found), with the ids marks scroll to.

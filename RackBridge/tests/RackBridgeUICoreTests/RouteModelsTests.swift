@@ -644,7 +644,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel(s).reference, "es8.out2", "Task 17b: by default the first DMM-trimmed output")
     XCTAssertEqual(TrimPanelModel(s).input, "es8.in1")
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out4"),
-                   "ES-8 out 4 has no DMM trim (docs/testing/m2-output-trim.md)")
+                   "ES-8 out 4 has no DMM trim yet. Trim it first on its jack page, under Test level and output trim.")
     t = TrimPanelModel(s, inputPort: "es8.in1", referencePort: "es8.out4")
     XCTAssertFalse(t.startEnabled)
     XCTAssertEqual(t.patchLine, "Patch ES-8 out 4 into ES-8 in 1 (Clarett 13), loaded exactly as when it is trimmed.")

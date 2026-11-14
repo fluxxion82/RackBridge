@@ -874,7 +874,7 @@ struct TrimPanelModel: Equatable {
     if !rp.available { return "\(refLabel): not mapped" }
     if rp.kind == StudioPort.gate { return "\(refLabel) cannot carry a level" }
     if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" { return "\(refLabel) carries the ES-5's data" }
-    if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim (docs/testing/m2-output-trim.md)" }
+    if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim yet. Trim it first on its jack page, under Test level and output trim." }
     if s.calibration.voice != nil { return "close the calibration panel first" }
     if [.waiting, .measuring].contains(s.trim.phase) {
       // A run on another input (another editor of this instance started it): say which, so the disabled Start explains itself.

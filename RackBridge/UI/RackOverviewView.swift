@@ -114,6 +114,8 @@ struct JackButton: View {
   let jack: RackOverview.Jack
   static let size: CGFloat = 26
   static let spacing: CGFloat = 4
+  /// An input a route reads (teal: not the blue of a Voice output; the legend uses the same fill).
+  static let readFill = Color.teal.opacity(0.4)
 
   var body: some View {
     Button { state.go(.jack(port: jack.port)) } label: {
@@ -132,7 +134,7 @@ struct JackButton: View {
   }
 
   private var fill: Color {
-    if jack.kind == .input { return jack.tint == .reserved ? PortTable.Tint.reserved.color : jack.read ? Color.accentColor.opacity(0.3) : .clear }
+    if jack.kind == .input { return jack.tint == .reserved ? PortTable.Tint.reserved.color : jack.read ? JackButton.readFill : .clear }
     return jack.tint.color
   }
 }
@@ -158,7 +160,7 @@ struct JackLegend: View {
           Text("This instance")
         }
         HStack(spacing: 4) {
-          Circle().fill(Color.accentColor.opacity(0.3)).frame(width: 12, height: 12)
+          Circle().fill(JackButton.readFill).frame(width: 12, height: 12)
           Text("Input read by a route")
         }
       }

@@ -41,7 +41,7 @@ struct InstanceHeader: View {
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
         Button("Rack") { state.go(.rack) }
           .fixedSize()
-          .help("The audio interface, its modules, the ports and the output and input trims, shared by every RackBridge in this Live set's process.")
+          .help("The audio interface, its modules and their jacks: who uses each jack, its test level and trims. Shared by every RackBridge in this Live set's process.")
       }
       .disabled(!state.editable)
       InstanceStatus()

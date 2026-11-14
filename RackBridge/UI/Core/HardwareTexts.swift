@@ -56,7 +56,7 @@ enum HardwareInfo {
     + "timing measurement, an ES-5 on another pair."
 
   /// The timing trim's last sentence, also shown beside the field while it has no effect.
-  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Trim in Rack › Device applies then)."
+  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Trim in Rack › Audio and timing applies then)."
 
   static let timingTrim = "When Live plays on another interface: shifts everything RackBridge plays on this one earlier or "
     + "later against Live's audio, to correct delays the interface does not report. Measured once with a scope; leave at 0 "
@@ -68,9 +68,9 @@ enum HardwareInfo {
   static let channels = "Which of the interface's channels feeds each jack. The jacks themselves are fixed; this is for "
     + "interfaces that number their ADAT channels unusually."
 
-  /// The Ports page's line under its title (it is read-only and said so nowhere).
+  /// The rack overview's line under its cards: where jacks and the hardware are changed (it shows them, read-only).
   static let portsLine = "Shows which instance uses which jack. Change jacks on each instance's own page; change the hardware "
-    + "in Rack › Hardware."
+    + "in Rack › Edit setup."
 
   /// Every info text by the title of the section or field it explains.
   static let texts: [String: String] = [

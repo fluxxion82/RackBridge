@@ -76,7 +76,7 @@ enum PortTable {
     if reason.hasPrefix(samePort) {
       return "\(name) is already used for \(signalTitle(String(reason.dropFirst(samePort.count))))"
     }
-    if reason == "ES-5 disabled" { return "\(name) needs the ES-5, which is off (Rack › Hardware)" }
+    if reason == "ES-5 disabled" { return "\(name) needs the ES-5, which is off (Rack › Edit setup)" }
     if reason == "ES-5 data" { return "\(name) carries the ES-5's data" }
     return "\(name): \(reason)"
   }
@@ -230,7 +230,7 @@ enum PortTable {
     }
   }
 
-  /// One line of the Ports page.
+  /// One output and its holder (the rack overview's jacks and In-use lines).
   struct Listing: Equatable, Identifiable {
     let id: String
     /// "ES-8 out 1", with its range on a level port (Task 17b): "ES-8 out 1 · ±10 V".
@@ -252,7 +252,7 @@ enum PortTable {
     var module: String = ""
   }
 
-  /// The output ports of `device` in ordinal order with their holders, for the Ports page (the reservation wins over a
+  /// The output ports of `device` in ordinal order with their holders, for the rack overview (the reservation wins over a
   /// holder, as in `rows`). `thisInstance` 0 (no slot) holds nothing.
   static func listing(ports: [StudioPort], thisInstance: Int, device: String? = nil) -> [Listing] {
     outputs(ports, device: device).map { port in
@@ -265,29 +265,7 @@ enum PortTable {
     }
   }
 
-  /// Task 17b: the Ports page by device, then module: each studio device (`devices`, in the studio's order; a device the
-  /// list lacks is named by its id) with its outputs' lines in sections by module. Owner's review (0.2.1): `heading` is
-  /// nil with one interface record (its name above a module of the same name read as a module), "On <interface>" with
-  /// several records, whether or not each holds outputs (shown in the secondary style, so it cannot be read as a module).
-  static func pages(ports: [StudioPort], devices: [StudioDeviceStatus], thisInstance: Int)
-    -> [(device: String, heading: String?, modules: [(module: String, rows: [Listing])])] {
-    let lines = listing(ports: ports, thisInstance: thisInstance)
-    var ids = devices.map(\.id)
-    for l in lines where !ids.contains(l.device) { ids.append(l.device) }
-    let found = ids.compactMap { id -> (device: String, modules: [(module: String, rows: [Listing])])? in
-      let mine = lines.filter { $0.device == id }
-      guard !mine.isEmpty else { return nil }
-      let modules = sections(mine) { l in (l.module, l.group) }
-      let name = devices.first { $0.id == id }?.name ?? ""
-      return (name.isEmpty ? id : name, modules)
-    }
-    // From the setup's interface records (before groups without outputs are dropped): a second record with only inputs
-    // or no module still makes the headings needed.
-    let several = ids.count > 1
-    return found.map { ($0.device, several ? "On \($0.device)" : nil, $0.modules) }
-  }
-
-  /// The background a Ports row gets, by what holds the port; the view maps each case to a colour.
+  /// A jack button's fill on the rack overview, by what holds the port; the view maps each case to a colour.
   enum Tint: Equatable {
     case none, voice, clock, cv, test, reserved, other
 
@@ -307,7 +285,7 @@ enum PortTable {
     }
   }
 
-  /// A Ports row's tint: reserved when it has a note, else by the holder's role (a role the editor does not
+  /// A jack's tint: reserved when it has a note, else by the holder's role (a role the editor does not
   /// know is `other`), `none` when free. Whether the row is this instance's does not change it.
   static func tint(for row: Listing) -> Tint {
     if row.note != nil { return .reserved }

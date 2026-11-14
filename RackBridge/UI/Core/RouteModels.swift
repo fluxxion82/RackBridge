@@ -773,8 +773,8 @@ enum InputsText {
 
   /// The Mod section's line on the inputs, while a route is on: why its input reads nothing; nil while they are read.
   static func routesLine(_ i: InputsStatus) -> PanelLine? {
-    if let n = i.notice { return PanelLine(text: "\(n): Retry in Rack › Device.", tone: .error) }
-    if !i.allowed { return PanelLine(text: "The inputs are switched off in Rack › Device: routes add nothing.", tone: .warning) }
+    if let n = i.notice { return PanelLine(text: "\(n): Retry in Rack › Audio and timing.", tone: .error) }
+    if !i.allowed { return PanelLine(text: "The inputs are switched off in Rack › Audio and timing: routes add nothing.", tone: .warning) }
     if i.asking { return PanelLine(text: "Waiting for the microphone permission…", tone: .secondary) }
     if !i.enabled { return PanelLine(text: "Turning the inputs on (the audio restarts once)…", tone: .secondary) }
     if !i.on, let e = i.error { return PanelLine(text: "The inputs are not read: \(e)", tone: .error) }

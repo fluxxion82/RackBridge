@@ -23,10 +23,11 @@ enum Place: Hashable {
   enum LegacyPage: String, CaseIterable, Hashable {
     case hardware, device
 
+    /// Phase C: the names the overview's rows give them (design §2.2), until phase D builds those pages.
     var title: String {
       switch self {
-      case .hardware: return "Hardware"
-      case .device: return "Device"
+      case .hardware: return "Edit setup"
+      case .device: return "Audio and timing"
       }
     }
   }

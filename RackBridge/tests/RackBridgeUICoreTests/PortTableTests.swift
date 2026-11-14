@@ -155,7 +155,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(PortTable.errorLine(port: "es8.out2", reason: "same port as run", in: ports),
                    "ES-8 out 2 is already used for Run")
     XCTAssertEqual(PortTable.errorLine(port: "es5.gate3", reason: "ES-5 disabled", in: ports),
-                   "ES-5 gate 3 needs the ES-5, which is off (Rack › Hardware)")
+                   "ES-5 gate 3 needs the ES-5, which is off (Rack › Edit setup)")
     XCTAssertEqual(PortTable.errorLine(port: "es8.out7", reason: "ES-5 data", in: ports),
                    "ES-8 out 7 carries the ES-5's data")
     XCTAssertEqual(PortTable.errorLine(port: nil, reason: "boom"), "Port: boom")
@@ -163,7 +163,7 @@ final class PortTableTests: XCTestCase {
     XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio", in: ports), "es9.out1: not in this setup")
   }
 
-  /// The Ports page: one line per output of the instance's device, whoever holds it, in ordinal order.
+  /// The rack overview's holders: one line per output of the instance's device, whoever holds it, in ordinal order.
   func testListing() throws {
     let ports = try migrated([
       "es8.out1": PortOwner(instanceId: 2, label: "Bass", role: "voice", signal: "pitch1"),
@@ -192,7 +192,7 @@ final class PortTableTests: XCTestCase {
                                                                           signal: "CV 1", note: nil, mine: true, device: "dev1", group: "ES-3", module: "es3"))
   }
 
-  /// The Ports page tints each row by what holds it; "mine" does not change the tint (the row is bold instead).
+  /// The rack overview tints each jack by what holds it; "mine" does not change the tint (the jack is ringed instead).
   func testTintByHolder() throws {
     func row(role: String = "", holder: String = "", note: String? = nil, mine: Bool = false) -> PortTable.Listing {
       PortTable.Listing(id: "es8.out1", name: "ES-8 out 1", holder: holder, role: role, signal: "", note: note, mine: mine)
@@ -300,37 +300,8 @@ final class PortTableTests: XCTestCase {
                    "es8.in2 — not mapped", "a current choice the picker lacks, with the studio's reason")
   }
 
-  /// Task 17b: the Ports page by device, then module, with holders.
-  func testThePortsPageByDeviceThenModule() throws {
-    let a = try Fixture.snapshot(Fixture.studioA)
-    let pages = PortTable.pages(ports: a.studio.ports, devices: a.studio.devices, thisInstance: a.instanceId)
-    XCTAssertEqual(pages.map(\.device), ["ES-8", "UltraLite-mk5"])
-    XCTAssertEqual(pages[0].modules.map(\.module), ["ES-8", "ES-3", "ES-5"])
-    // The owner's review: with several interface records each group is headed "On <interface>", never like a module.
-    XCTAssertEqual(pages.map(\.heading), ["On ES-8", "On UltraLite-mk5"])
-    XCTAssertEqual(pages[1].modules.map(\.module), ["MOTU UltraLite"])
-    XCTAssertEqual(pages[1].modules[0].rows.map(\.name), ["MOTU UltraLite out 1 · ±8.5 V", "MOTU UltraLite out 2 · ±8.5 V"])
-    XCTAssertEqual(pages[0].modules[1].rows.first { $0.id == "es3.out2" }?.holder, "Mod")
-    XCTAssertFalse(pages.flatMap { $0.modules.flatMap(\.rows) }.contains { $0.id.contains(".in") }, "outputs only")
-  }
-
-  /// Review of 0.2.1: whether interface headings show is decided from the setup's interface records, not from the
-  /// groups that hold outputs: a second record with only inputs, or with no module, still makes it "several".
-  func testInterfaceHeadingsFollowTheRecordsNotTheOutputs() {
-    let es8 = StudioPort(name: "es8.out1", label: "ES-8 out 1", kind: "level", module: "es8", device: "dev1", channel: 1, voltsFs: 10)
-    let input = StudioPort(name: "generic.in1", label: "Interface in 1", kind: "input", module: "generic", device: "dev2", channel: 1, voltsFs: 10)
-    let devices = [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "running"),
-                   StudioDeviceStatus(id: "dev2", uid: "", name: "MOTU", status: "offline")]
-    let inputsOnly = PortTable.pages(ports: [es8, input], devices: devices, thisInstance: 1)
-    XCTAssertEqual(inputsOnly.map(\.device), ["ES-8"], "dev2 has no output: no group")
-    XCTAssertEqual(inputsOnly.map(\.heading), ["On ES-8"], "but two records: the heading stays")
-    let empty = PortTable.pages(ports: [es8], devices: devices, thisInstance: 1)
-    XCTAssertEqual(empty.map(\.heading), ["On ES-8"], "dev2 without modules: still two records")
-    XCTAssertEqual(PortTable.pages(ports: [es8], devices: [devices[0]], thisInstance: 1).map(\.heading), [nil])
-  }
-
   /// T17b-3: sections by module id, not by label: two ESX-8CVs with the same label stay two sections, each title made
-  /// unique by its module id; the Ports page and the output trims group the same way.
+  /// unique by its module id; the output trims group the same way.
   func testSectionsByModuleNotByLabel() {
     func port(_ module: String, _ n: Int) -> StudioPort {
       StudioPort(name: "\(module).out\(n)", label: "ESX-8CV out \(n)", kind: "level", module: module, device: "dev1", channel: 0, voltsFs: 10)
@@ -340,11 +311,6 @@ final class PortTableTests: XCTestCase {
     let groups = PortTable.grouped(PortTable.rows(ports: ports, thisInstance: 1))
     XCTAssertEqual(groups.map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
     XCTAssertEqual(groups.map { $0.rows.map(\.id) }, [["esx8cv.out1", "esx8cv.out2"], ["esx8cv-2.out1"], ["es8.out1"]])
-    let page = PortTable.pages(ports: ports, devices: [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "running")], thisInstance: 1)
-    XCTAssertEqual(page.first?.modules.map(\.module), ["ESX-8CV (esx8cv)", "ESX-8CV (esx8cv-2)", "ES-8"])
-    // One interface: no interface heading (it would read "ES-8" right above the module "ES-8").
-    XCTAssertEqual(page.count, 1)
-    XCTAssertNil(page.first?.heading)
     var s = Snapshot()
     s.instanceDevice = "dev1"
     s.studio.ports = ports

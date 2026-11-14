@@ -31,7 +31,7 @@ struct SettingsView: View {
       } header: {
         Text("Audio")
       } footer: {
-        Text("Shared by every RackBridge instance in this process. The audio interface, its modules and the interface Live plays on are in Rack › Hardware.").sectionFooter()
+        Text("Shared by every RackBridge instance in this process. The audio interface, its modules and the interface Live plays on are in Rack › Edit setup.").sectionFooter()
       }
 
       InputsSectionView(snapshot: s)   // M4: the ES-8 inputs

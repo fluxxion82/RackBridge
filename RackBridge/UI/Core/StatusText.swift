@@ -46,9 +46,9 @@ enum StatusText {
   /// label), and RackBridge.mm's requestInputs refusal is one whole text.
   static func pageNames(_ text: String) -> String {
     let usb = ": on the Hardware page, use the ES-8's USB channels"
-    if text.hasSuffix(usb) { return text.dropLast(usb.count) + ": in Rack › Hardware, use the ES-8's USB channels" }
+    if text.hasSuffix(usb) { return text.dropLast(usb.count) + ": in Rack › Edit setup, use the ES-8's USB channels" }
     if text == "requestInputs: the inputs are switched off on the Device page" {
-      return "requestInputs: the inputs are switched off in Rack › Device"
+      return "requestInputs: the inputs are switched off in Rack › Audio and timing"
     }
     return text
   }
@@ -307,13 +307,13 @@ enum Notices {
       out.append(Notice(level: .warning,
                         text: "Live runs at \(StatusText.sampleRate(s.hostSampleRate)), \(device) at "
                           + "\(StatusText.sampleRate(b.sampleRate)). If Live plays on another interface, choose it under "
-                          + "“Live plays on” in Rack › Hardware.",
+                          + "“Live plays on” in Rack › Edit setup.",
                         action: nil, id: "liveElsewhere"))
     } else if b.renderOrder == BridgeStatus.beforeHost {
       // Review #4: the same symptom when Live plays on another device at the same rate, which nothing here can tell.
       out.append(Notice(level: .warning,
                         text: "RackBridge renders before Live in each cycle: loop resets land one buffer late. Press Restart "
-                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” in Rack › Hardware.",
+                          + "audio, or, if Live plays on another interface, choose it under “Live plays on” in Rack › Edit setup.",
                         action: .restartAudio, id: "order"))
     }
     if sampleRateMismatch(s) {

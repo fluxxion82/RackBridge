@@ -40,7 +40,7 @@ final class HardwareTextsTests: XCTestCase {
                    + "remove what you do not.")
     XCTAssertTrue(HardwareInfo.timingTrim.hasSuffix(HardwareInfo.timingTrimNoEffect),
                   "the line beside the greyed field is the info text's last sentence")
-    XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the Trim in Rack › Device applies then).")
+    XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the Trim in Rack › Audio and timing applies then).")
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
 
@@ -57,7 +57,7 @@ final class HardwareTextsTests: XCTestCase {
       XCTAssertNotNil(HardwareInfo.texts[title], "\(title): the info text is filed under the section's own title")
     }
     XCTAssertEqual(HardwareInfo.portsLine, "Shows which instance uses which jack. Change jacks on each instance's own page; "
-                   + "change the hardware in Rack › Hardware.")
+                   + "change the hardware in Rack › Edit setup.")
   }
 
   /// The owner's review: plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
@@ -71,7 +71,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareText.refused("modules[3]: unknown type 'esx8md'"), "config.json: setup refused: modules[3]: unknown type 'esx8md'")
     // Instance and Rack, phase A: the engine's reason as written, but for the page name it ends with.
     XCTAssertEqual(HardwareText.refused("ES-8 over USB … (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"),
-                   "config.json: setup refused: ES-8 over USB … (outs 11–18, ins 13–16): in Rack › Hardware, use the ES-8's USB channels")
+                   "config.json: setup refused: ES-8 over USB … (outs 11–18, ins 13–16): in Rack › Edit setup, use the ES-8's USB channels")
     XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
                    "Applying the setup…")
     let texts = [HardwareText.inUse, HardwareText.moved, HardwareText.refusedTitle, HardwareText.refused("x"),

@@ -51,7 +51,7 @@ final class PlaceTests: XCTestCase {
     XCTAssertNil(Place.role.title)
     XCTAssertEqual(Place.rack.title, "Rack")
     XCTAssertEqual(Place.LegacyPage.allCases, [.hardware, .device], "phase C removed the Ports and Calibrate pages")
-    XCTAssertEqual(rackPages.map(\.title), ["Hardware", "Device"])
+    XCTAssertEqual(rackPages.map(\.title), ["Edit setup", "Audio and timing"])
     XCTAssertEqual(Place.calibrate(voice: 2).title, "Voice 2 calibration")
     XCTAssertEqual(Place.tables.title, "Calibration tables")
     XCTAssertEqual(jack.title, "es8.out3")

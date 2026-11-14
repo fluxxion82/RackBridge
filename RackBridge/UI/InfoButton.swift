@@ -35,8 +35,11 @@ struct InfoButton: View {
       register(state.hardware.helpOpen.contains(key))
     })
     .onChange(of: open) { _, now in register(now) }
-    .onAppear { register(open) }
-    .onDisappear { InfoHelp.shared.closed(id) }
+    .onAppear {
+      InfoHelp.shared.revive(id)
+      register(open)
+    }
+    .onDisappear { InfoHelp.shared.retire(id) }   // a late probe callback cannot register it again
   }
 
   /// Registered under its own id with its editor while open (never under the title: review, two editors).
@@ -64,11 +67,16 @@ private struct OwnerProbe: NSViewRepresentable {
 
   func updateNSView(_ v: ProbeView, context: Context) { v.found = found }
 
+  /// Dismantled: no callback any more.
+  static func dismantleNSView(_ v: ProbeView, coordinator: ()) { v.found = nil }
+
   final class ProbeView: NSView {
     var found: ((AnyObject?) -> Void)?
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      // Detached: no owner (checked before the ancestor walk, which still finds the editor's root while detaching).
+      guard window != nil else { found?(nil); return }
       var up = superview
       while let v = up {
         if v is EditorRootView { found?(v); return }

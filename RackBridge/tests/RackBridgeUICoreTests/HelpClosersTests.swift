@@ -33,4 +33,24 @@ final class HelpClosersTests: XCTestCase {
     XCTAssertEqual(closed, 2, "neither overwrote the other")
     XCTAssertEqual(otherClosed, 0, "another editor's text stays open")
   }
+
+  /// Review: SwiftUI's onDisappear comes before AppKit detaches the subtree; a late probe callback must not register the
+  /// text again. A retired id takes no registration until its view appears again.
+  func testALateRegistrationAfterTheViewWentIsRefused() {
+    let closers = HelpClosers()
+    let a = Editor()
+    let id = UUID()
+    var closed = 0
+    closers.opened(id, owner: a) { closed += 1 }
+    closers.retire(id)                               // onDisappear
+    XCTAssertFalse(closers.mayRegister(id))
+    closers.opened(id, owner: a) { closed += 1 }     // the late probe callback
+    XCTAssertFalse(closers.closeAll(owner: a), "no entry remains")
+    XCTAssertEqual(closed, 0)
+    closers.revive(id)                               // the same view appears again (a row scrolled back in)
+    XCTAssertTrue(closers.mayRegister(id))
+    closers.opened(id, owner: a) { closed += 1 }
+    XCTAssertTrue(closers.closeAll(owner: a))
+    XCTAssertEqual(closed, 1)
+  }
 }

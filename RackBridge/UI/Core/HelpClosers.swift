@@ -6,12 +6,27 @@ import Foundation
 /// Main thread only.
 final class HelpClosers {
   private var entries: [UUID: (owner: ObjectIdentifier, close: () -> Void)] = [:]
+  /// Ids whose view has disappeared or been dismantled: a late callback (AppKit detaches the subtree after SwiftUI's
+  /// onDisappear) may not register them again until the view appears again (`revive`).
+  private var retired: Set<UUID> = []
 
   init() {}
 
+  func mayRegister(_ id: UUID) -> Bool { !retired.contains(id) }
+
   func opened(_ id: UUID, owner: AnyObject, close: @escaping () -> Void) {
+    guard mayRegister(id) else { return }
     entries[id] = (ObjectIdentifier(owner), close)
   }
+
+  /// The view went (onDisappear, dismantled): its registration goes and cannot come back by a late callback.
+  func retire(_ id: UUID) {
+    entries[id] = nil
+    retired.insert(id)
+  }
+
+  /// The same view appeared again: it may register.
+  func revive(_ id: UUID) { retired.remove(id) }
 
   func closed(_ id: UUID) { entries[id] = nil }
 

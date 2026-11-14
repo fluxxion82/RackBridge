@@ -96,6 +96,23 @@ final class FirstRunTests: XCTestCase {
     XCTAssertEqual(p.editing, "es5", "nothing added: the open form stays")
   }
 
+  /// Nothing added on a clean page: the page holds no edit afterwards, so another editor's Apply is followed, not
+  /// reported as a conflict (moved).
+  func testANilAddOnACleanPageHoldsNoEdit() throws {
+    let s = try firstRun()
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    p.add { _ in nil }
+    XCTAssertFalse(p.holdsEdit(s), "nothing added: the page is as clean as before")
+    var applied = s   // another editor applied an ES-8
+    var d = HardwareDraft.decode(s.studio.json)
+    if let id = d.addDevice(uid: "ES8-UID", name: "ES-8") { d.addBase("es8", device: id) }
+    applied.studio.json = d.json()
+    XCTAssertFalse(p.moved(applied), "no edit of this page's: not a conflict")
+    _ = p.follow(applied, busy: false)
+    XCTAssertEqual(p.draft.modules.map(\.id), ["es8"], "the other editor's setup is followed")
+  }
+
   /// Change… under existing modules: one sentence at the interface when the chosen one cannot hold them, until the user
   /// keeps the modules or starts the interface empty; a later Change… asks again.
   func testChangeToAnInterfaceThatCannotHoldTheModules() throws {

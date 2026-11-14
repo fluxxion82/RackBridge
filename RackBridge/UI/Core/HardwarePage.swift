@@ -138,9 +138,13 @@ struct HardwarePage: Equatable {
   /// Phase G: a module added (the Add menu, an Add row's suggestion): `f` adds it and returns its id; its Edit form opens
   /// at once, showing what it assumed (host, pair, channels) to change. Nothing added (nil): the page stays as it was.
   mutating func add(_ f: (inout HardwareDraft) -> String?) {
+    let before = self   // nothing added: not an edit either (a clean page stays clean and follows another editor's Apply)
     var id: String?
     edit { id = f(&$0) }
-    guard let id else { return }
+    guard let id else {
+      self = before
+      return
+    }
     editing = id
     removing = nil
   }

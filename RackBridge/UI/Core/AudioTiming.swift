@@ -60,7 +60,8 @@ struct AudioTiming: Equatable {
   init(_ page: HardwarePage, _ s: Snapshot) {
     let applied = HardwareDraft.decode(s.studio.json)
     let detected = HardwarePage.detected(s)
-    interfaces = applied.devices.map { d in
+    // A readable refused setup can repeat a device id: one record per id (the first), so no two rows share an id.
+    interfaces = AudioTiming.firstPerId(applied.devices).map { d in
       let status = HardwarePage.statusLine(d, s)
       let tone: PanelLine.Tone = status.hasPrefix("running") || status == "stopped" ? .secondary
         : status == HardwarePage.notConnected ? .warning : .error
@@ -71,9 +72,10 @@ struct AudioTiming: Equatable {
     aligned = StatusText.timing(s.bridge, s.timeline)?.aligned
     lines = StatusText.deviceLines(s.bridge)
     let draft = page.draft
-    rows = draft.devices.map { d in
-      SetupRow(id: d.id, name: d.name, named: draft.devices.count > 1,
-               trimInert: draft.livePlaysOn(d.id, detected: detected),
+    let drafted = AudioTiming.firstPerId(draft.devices)
+    rows = drafted.map { d in
+      SetupRow(id: d.id, name: d.name, named: drafted.count > 1,
+               trimInert: AudioTiming.livePlaysOn(d, draft, detected: detected),
                trimChanged: page.deviceTrim(d.id, s) != (s.config.deviceTrimMs[d.id] ?? 0),
                bufferChanged: page.bufferFrames(d.id, s) != s.config.deviceBufferFrames[d.id])
     }
@@ -99,6 +101,23 @@ struct AudioTiming: Equatable {
       }
       liveChange = text
     }
+  }
+
+  /// The records with their first occurrence of each device id only (the draft itself is left as it is).
+  static func firstPerId(_ devices: [DraftDevice]) -> [DraftDevice] {
+    var seen = Set<String>()
+    return devices.filter { seen.insert($0.id).inserted }
+  }
+
+  /// `HardwareDraft.livePlaysOn`, and also a Live record that is the very record of this interface (same UID, or no UIDs
+  /// and the same name) when it is not connected: after Apply setup it is the output interface's own record, so Live
+  /// plays on that interface (e.g. the draft removed the current interface and chose the one that remains, unplugged).
+  static func livePlaysOn(_ d: DraftDevice, _ draft: HardwareDraft, detected: [DetectedDevice]) -> Bool {
+    if draft.livePlaysOn(d.id, detected: detected) { return true }
+    let live = draft.liveDevice
+    if live.uid.isEmpty && live.name.isEmpty { return false }
+    if !live.uid.isEmpty || !d.uid.isEmpty { return live.uid == d.uid }
+    return live.name.lowercased() == d.name.lowercased()
   }
 
   /// "A", "A and B", "A, B and C".

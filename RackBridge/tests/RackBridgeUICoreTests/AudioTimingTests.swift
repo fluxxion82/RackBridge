@@ -131,4 +131,40 @@ final class AudioTimingTests: XCTestCase {
     p.endHighlight(first.token)
     XCTAssertEqual(p.highlighted, "advanced.module.es3", "the earlier flash's end leaves the later one")
   }
+
+  /// A readable refused setup can repeat a device id: both collections keep the first record of each id, so no two rows
+  /// share an `Identifiable` id; the draft itself is left as it was read.
+  func testARefusedSetupWithADuplicateDeviceIdShowsOneRowPerId() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    s.studio.json = s.studio.json.replacingOccurrences(of: "\"dev2\"", with: "\"dev1\"")
+    let p = page(s)
+    XCTAssertEqual(p.draft.devices.map(\.id), ["dev1", "dev1"], "the draft keeps what was read")
+    let m = AudioTiming(p, s)
+    XCTAssertEqual(m.interfaces.map(\.id), ["dev1"])
+    XCTAssertEqual(m.interfaces.map(\.name), ["ES-8"], "the first record wins")
+    XCTAssertEqual(m.rows.map(\.id), ["dev1"])
+    XCTAssertEqual(m.rows.map(\.name), ["ES-8"])
+    XCTAssertEqual(m.rows.map(\.named), [false], "one row: no name above its block")
+  }
+
+  /// The draft removes the current interface and chooses the one that remains (not connected) for Live: after Apply setup
+  /// the output interface is Live's own, so only the process-wide trim applies and the remaining interface's is inert.
+  func testRemovingTheCurrentInterfaceAndChoosingTheRemainingOneForLive() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)
+    var p = page(s)
+    p.edit {
+      $0.removeDevice("dev1")
+      $0.liveDevice = DraftLiveDevice(uid: "MOTU-UID", name: "UltraLite-mk5", channel: 1)
+    }
+    let m = AudioTiming(p, s)
+    XCTAssertEqual(m.rows.map(\.id), ["dev2"])
+    XCTAssertEqual(m.rows.map(\.trimInert), [true])
+    XCTAssertEqual(m.liveChange, "After Apply setup Live plays on UltraLite-mk5: only the timing trim under Playing now "
+                   + "applies; UltraLite-mk5's below has no effect.")
+    p.edit { $0.liveDevice = DraftLiveDevice(uid: "", name: "ultralite-mk5", channel: 1) }
+    p.edit { $0.devices[0].uid = "" }
+    XCTAssertEqual(AudioTiming(p, s).rows.map(\.trimInert), [true], "a record with no UIDs: the same name")
+    p.edit { $0.liveDevice = DraftLiveDevice(uid: "CL-UID", name: "Clarett 8Pre", channel: 1) }
+    XCTAssertEqual(AudioTiming(p, s).rows.map(\.trimInert), [false], "Live on another interface")
+  }
 }

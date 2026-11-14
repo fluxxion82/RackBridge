@@ -22,6 +22,11 @@ struct ContentView: View {
     VStack(spacing: 0) {
       if place.isRack {
         RackHeader(place: place)
+        // Phase D: the setup draft's bar on every rack page while it is not applied (design §2.3), fixed under the header.
+        if let bar = state.rackBar {
+          Divider()
+          RackBarView(bar: bar, place: place)
+        }
       } else {
         InstanceHeader()
         if place != .role { InstanceBackRow(place: place) }

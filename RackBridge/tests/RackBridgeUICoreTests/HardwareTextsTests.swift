@@ -46,7 +46,6 @@ final class HardwareTextsTests: XCTestCase {
 
   /// Step 2: the page's names, as the plan words them.
   func testThePagesNames() {
-    XCTAssertEqual(HardwareTitle.setup, "Setup")
     XCTAssertEqual(HardwareTitle.audioInterface, "Audio interface")
     XCTAssertEqual(HardwareTitle.livePlaysOn, "Live plays on")
     XCTAssertEqual(HardwareTitle.modules, "Modules")
@@ -63,7 +62,8 @@ final class HardwareTextsTests: XCTestCase {
   /// The owner's review: plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
   /// sections, popovers, names) and the busy line of Apply.
   func testThePageSaysSetupNotStudio() {
-    XCTAssertEqual(HardwareText.inUse, "This is the setup in use. Change it below; Apply restarts audio.")
+    XCTAssertEqual(HardwareText.moved, "Another RackBridge applied a setup since you started editing. Keep my edits replaces "
+                   + "the modules and interfaces it applied; Use the applied setup drops your edits.")
     // The recovery is true with and without config.v2.json: a working setup, said under the button in plain sight.
     XCTAssertEqual(HardwareText.recover, "Start from a working setup")
     XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults.")
@@ -74,13 +74,13 @@ final class HardwareTextsTests: XCTestCase {
                    "config.json: setup refused: ES-8 over USB … (outs 11–18, ins 13–16): in Rack › Edit setup, use the ES-8's USB channels")
     XCTAssertEqual(EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false).busyText,
                    "Applying the setup…")
-    let texts = [HardwareText.inUse, HardwareText.moved, HardwareText.refusedTitle, HardwareText.refused("x"),
+    let texts = [RackBar.checking, RackBar.valid, RackBar.revert, RackBar.apply, RackBar.keep, RackBar.useApplied, HardwareText.moved, HardwareText.refusedTitle, HardwareText.refused("x"),
                  HardwareText.refusedReadable, HardwareText.refusedUnreadable, HardwareText.recover, HardwareText.recoverLine,
                  HardwareText.unreadableTitle, HardwareText.unreadable("x"), HardwareText.unreadableHint,
                  HardwareInfo.portsLine, HardwareDraft.emptyInterfaceLine, HardwareDraft.severalInterfacesLine,
                  HardwarePage.notConnected, HardwareDraft.describe(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "x")))]
       + Array(HardwareInfo.texts.values)
-      + [HardwareTitle.setup, HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced]
+      + [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced]
     for t in texts { XCTAssertFalse(t.lowercased().contains("studio"), t) }
   }
 

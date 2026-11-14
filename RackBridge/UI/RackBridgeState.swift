@@ -355,6 +355,9 @@ final class RackBridgeState: ObservableObject {
     hardware.edit(buffer: device, frames: frames)
     scheduleHardwareCheck()
   }
+  /// The Rack bar (instance-and-rack §2.3): the setup draft not applied, or the applied setup changed under it; nil
+  /// otherwise (and before the first snapshot). The instance header's Rack button carries its mark on the same condition.
+  var rackBar: RackBar? { snapshot.flatMap { RackBar(hardware, $0) } }
   /// The page's view state (open fields, the removal awaiting its confirmation, the generic form).
   func setHardwareView(_ f: (inout HardwarePage) -> Void) {
     var h = hardware
@@ -369,7 +372,8 @@ final class RackBridgeState: ObservableObject {
     hardwareCheck?.cancel()
     hardware.revert(s)
   }
-  /// Apply: only a changed draft the plug-in's latest check accepted (the button is disabled otherwise).
+  /// Apply setup (the Rack bar): only a changed draft the plug-in's latest check accepted (the button is disabled
+  /// otherwise). A restarting command: the place's cleanups go first (`EditorCore.send`).
   func applyHardware() {
     guard let s = snapshot, editable else { return }
     hardware.commitBeforeApply(s)   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)

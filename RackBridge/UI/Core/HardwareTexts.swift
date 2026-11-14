@@ -2,7 +2,6 @@ import Foundation
 
 /// Hardware page 0.2.1: the page's names (its sections, its buttons, the Live picker's first entry).
 enum HardwareTitle {
-  static let setup = "Setup"
   static let audioInterface = "Audio interface"
   static let livePlaysOn = "Live plays on"
   static let modules = "Modules"
@@ -15,11 +14,9 @@ enum HardwareTitle {
 /// Hardware page 0.2.1 (owner's review): the page's own lines, in plain words ("setup", never "studio": that stays the
 /// code's and config.json's term).
 enum HardwareText {
-  /// The Setup section's check line while nothing is edited.
-  static let inUse = "This is the setup in use. Change it below; Apply restarts audio."
-  /// T18-1: the setup changed under a started draft.
-  static let moved = "The setup changed since you started editing (another RackBridge applied one). Keep your edits to apply "
-    + "them over it, or Revert to take it."
+  /// T18-1: the setup changed under a started draft; phase D: the Rack bar's line, naming its two buttons (design §2.3).
+  static let moved = "Another RackBridge applied a setup since you started editing. Keep my edits replaces the modules and "
+    + "interfaces it applied; Use the applied setup drops your edits."
   static let refusedTitle = "Setup refused"
   /// The engine's reason as written, but for the page names `StatusText.pageNames` translates.
   static func refused(_ reason: String) -> String { "config.json: setup refused: \(StatusText.pageNames(reason))" }

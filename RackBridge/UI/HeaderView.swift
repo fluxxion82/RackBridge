@@ -39,9 +39,19 @@ struct InstanceHeader: View {
         }
         .fixedSize()
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
+        // Phase D: a dot while the setup draft is not applied (design §2.3); an overlay, so the button never moves.
+        let draft = state.rackBar != nil
         Button("Rack") { state.go(.rack) }
           .fixedSize()
-          .help("The audio interface, its modules and their jacks: who uses each jack, its test level and trims. Shared by every RackBridge in this Live set's process.")
+          .overlay(alignment: .topTrailing) {
+            if draft {
+              Circle().fill(Color.orange).frame(width: 7, height: 7).offset(x: 2, y: -2)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+          }
+          .help("The audio interface, its modules and their jacks: who uses each jack, its test level and trims. Shared by every RackBridge in this Live set's process."
+                + (draft ? " The setup draft is not applied: Rack shows it." : ""))
+          .accessibilityValue(draft ? "setup draft not applied" : "")
       }
       .disabled(!state.editable)
       InstanceStatus()

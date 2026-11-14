@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// M7 Task 18 (design §11.1), simplified in 0.2.1: the Hardware page. Setup (the draft's check, Revert, Apply); the audio
-/// interface RackBridge plays on (status, Change…, its trim, buffer and removal; without one, the connected interfaces to
-/// choose from); the interface Live plays on; the modules per interface (Add, Edit, Remove), the generic interface's form.
-/// Every edit goes to the draft (`HardwarePage`); the plug-in checks it (`checkStudio`) and only a checked, valid draft
-/// can be applied (`setStudio`). A refused config.json is shown as read, with the one recovery offer.
+/// M7 Task 18 (design §11.1), simplified in 0.2.1; instance-and-rack phase D: Rack › Edit setup. The audio interface
+/// RackBridge plays on (status, Change…; without one, the connected interfaces to choose from); the interface Live plays
+/// on; the modules per interface (Add, Edit, Remove), the generic interface's form; Advanced. Every edit goes to the
+/// draft (`HardwarePage`, one for the whole rack); the plug-in checks it (`checkStudio`) and only a checked, valid draft
+/// can be applied (`setStudio`), from the Rack bar (`RackBarView`, which replaced the page's Setup section). A refused
+/// config.json is shown as read, with the one recovery offer.
 struct HardwareView: View {
   /// Test hook (the layout harness only): an animated scroll in a window that is never on screen may never advance, so
   /// the harness checks where a mark's jump lands without the animation. True otherwise.
@@ -20,7 +21,6 @@ struct HardwareView: View {
     Form {
       if let refused = s.studio.refused { RefusedSection(refused: refused, readable: page.unreadable == nil) }
       if let raw = page.unreadable { UnreadableSection(raw: raw) }
-      ApplySection(snapshot: s)
       if let id = page.draft.usbChannelsRepair(detected: detected) { RepairSection(snapshot: s, module: id) }
       InterfaceSection(snapshot: s, detected: detected)
       if let form = page.genericForm, form.newDevice != nil { GenericFormSection(snapshot: s, form: form) }
@@ -170,42 +170,6 @@ private struct UnreadableSection: View {
       Caption(HardwareText.unreadableHint)
     } header: {
       Text(HardwareText.unreadableTitle)
-    }
-  }
-}
-
-/// The draft's check, the instances that lose ports, Apply and Revert.
-private struct ApplySection: View {
-  @EnvironmentObject var state: RackBridgeState
-  let snapshot: Snapshot
-
-  var body: some View {
-    let page = state.hardware
-    let check = page.state(snapshot)
-    let losses = check == .unchanged || check == .moved ? [] : page.draft.losses(ports: snapshot.studio.ports)
-    Section {
-      switch check {
-      case .unchanged: Caption(HardwareText.inUse)
-      case .pending: Caption("Checking the draft…")
-      case .valid: Caption("The draft is valid.", color: .green)
-      case .error(let e): Caption(StatusText.plain(e), color: .red)
-      case .moved:   // T18-1: never applied over another instance's studio unasked
-        Caption(HardwareText.moved,
-                color: .orange)
-        WrappingButton("Keep my edits") { state.rebaseHardware() }
-      }
-      if let e = snapshot.commandError, e.hasPrefix("setStudio:") { Caption(StatusText.plain(e), color: .red) }
-      if !losses.isEmpty { Caption("Apply: \(HardwareDraft.lossLine(losses)).", color: .orange) }
-      HStack(spacing: 8) {
-        Button("Revert") { state.revertHardware() }
-          .disabled(!page.changed(snapshot))
-        Spacer(minLength: 4)
-        Button("Apply") { state.applyHardware() }
-          .disabled(!page.canApply(snapshot))
-          .keyboardShortcut(.defaultAction)
-      }
-    } header: {
-      Text(HardwareTitle.setup)
     }
   }
 }

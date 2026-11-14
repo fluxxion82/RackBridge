@@ -1263,11 +1263,11 @@ MainActor.assumeIsolated {
         }
         let st = RackBridgeState()
         st.applySnapshot(try! JSONEncoder().encode(snap))
-        NoticeStack.lastPlacement = nil
-        inHeaderWindow(AnyView(make().environmentObject(st)), width: width) { host in
+        var placed: NoticeStack.Placement?
+        inHeaderWindow(AnyView(make().environmentObject(st).environment(\.noticePlacementReporter) { placed = $0 }), width: width) { host in
           // "and N more": shown exactly when the layout left a row out, with the count the model gave.
           let want = Notices.hint(for: Notices.list(for: snap, rack: header != "instance header"), maxHeight: Double(NoticeList.maxHeight), spacing: 4)
-          if let p = NoticeStack.lastPlacement {
+          if let p = placed {
             if p.leftOut > 0 { leftOutCases += 1 } else { wholeCases += 1 }
             if p.hintShown != (p.leftOut > 0) || p.leftOut != (want?.count ?? 0) {
               fail("\(header) at \(Int(width)) pt, \(name): \(p.leftOut) of \(p.rows) notices left out, the line \(p.hintShown ? "shown" : "absent"), the model says \(want?.text ?? "no line")")

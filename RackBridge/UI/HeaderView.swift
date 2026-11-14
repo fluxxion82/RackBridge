@@ -184,6 +184,7 @@ struct NoticeList: View {
   static let maxHeight: CGFloat = 72
   /// Phase E: the rack header's list (`Notices.list(for:rack:)`).
   var rack = false
+  @Environment(\.noticePlacementReporter) private var report
 
   var body: some View {
     let notices = state.decodeError == nil ? (state.snapshot.map { Notices.list(for: $0, rack: rack) } ?? []) : []
@@ -198,7 +199,7 @@ struct NoticeList: View {
       // The "and N more" line comes from the model (`Notices.hint`) and is the stack's last subview; the stack places it
       // only when the rows it leaves out are as many as the line says.
       let hint = Notices.hint(for: notices, maxHeight: Double(Self.maxHeight), spacing: 4)
-      NoticeStack(maxHeight: Self.maxHeight, spacing: 4) {
+      NoticeStack(maxHeight: Self.maxHeight, spacing: 4, report: report) {
         ForEach(notices) { n in
           NoticeRow(notice: n).layoutValue(key: NoticeStack.Keeps.self, value: n.action != nil)
         }
@@ -219,16 +220,17 @@ struct NoticeList: View {
 struct NoticeStack: Layout {
   var maxHeight: CGFloat
   var spacing: CGFloat
+  /// Called with every placement; set only by the layout harness (`noticePlacementReporter`), nil in the plug-in.
+  var report: ((Placement) -> Void)?
 
   /// A row that carries a button.
   struct Keeps: LayoutValueKey { static let defaultValue = false }
   /// The "and N more" line: N, the count the model computed (0 for a notice's row).
   struct HintCount: LayoutValueKey { static let defaultValue = 0 }
 
-  /// What the last placement did, for the layout harness (which checks the line against the rows left out): the notices'
+  /// What a placement did, for the layout harness (which checks the line against the rows left out): the notices'
   /// rows, how many were left out, whether the "and N more" line was placed.
   struct Placement: Equatable { var rows: Int, leftOut: Int, hintShown: Bool }
-  nonisolated(unsafe) static var lastPlacement: Placement?
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let rows = subviews.filter { $0[HintCount.self] == 0 }
@@ -245,7 +247,7 @@ struct NoticeStack: Layout {
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     let p = plan(bounds.width, subviews)
-    Self.lastPlacement = Placement(rows: p.heights.count, leftOut: p.heights.filter { $0 == nil }.count, hintShown: p.hint != nil)
+    report?(Placement(rows: p.heights.count, leftOut: p.heights.filter { $0 == nil }.count, hintShown: p.hint != nil))
     var y = bounds.minY
     for (row, h) in zip(subviews.filter { $0[HintCount.self] == 0 }, p.heights) {
       guard let h else {   // left out: placed below the list, which clips it
@@ -279,6 +281,18 @@ struct NoticeStack: Layout {
       p = NoticeFit.plan(full: full, least: least, keeps: keeps, maxHeight: Double(maxHeight), spacing: Double(spacing), hint: nil)
     }
     return (p.heights.map { $0.map { CGFloat($0) } }, p.hintShown ? lineHeight.map { CGFloat($0) } : nil)
+  }
+}
+
+private struct NoticePlacementReporterKey: EnvironmentKey {
+  static let defaultValue: ((NoticeStack.Placement) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+  /// The layout harness's recorder of one header's notice placement; production layouts have none.
+  var noticePlacementReporter: ((NoticeStack.Placement) -> Void)? {
+    get { self[NoticePlacementReporterKey.self] }
+    set { self[NoticePlacementReporterKey.self] = newValue }
   }
 }
 

@@ -163,6 +163,34 @@ func longChainPages() -> [(String, Snapshot, Int, String?)] {
           ("jack-long-in", cal, 2, nil), ("overview-long", a, 3, nil), ("voice-long", voice, 0, nil)]
 }
 
+/// Phase C: topology A with a 16-output interface on the ES-8's device (two rows of eight on the overview).
+func sixteenOutputs() -> Snapshot {
+  var s = load("snapshot-studio-a")
+  for n in 1...16 {
+    s.studio.ports.append(StudioPort(name: "generic-2.out\(n)", label: "Interface 2 out \(n)", kind: "level", module: "generic-2",
+                                     device: s.instanceDevice, channel: 16 + n, voltsFs: 10))
+  }
+  return s
+}
+
+/// Phase C: snapshot-running as a Voice with an input trim measuring ES-8 in 1 against ES-8 out 2 (held as the
+/// reference by this instance, 7 "Clock A"), no test level.
+func trimRunning() -> Snapshot {
+  var s = load("snapshot-running")
+  s.instance.role = "voice"
+  s.test = nil
+  s.trim = TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .measuring, step: 3, of: 7, volts: 2)
+  s.studio.ports[1].owner = PortOwner(instanceId: 7, label: "Clock A", role: "calibrate", signal: "reference")
+  return s
+}
+
+/// Phase C: topology A with the inputs switched off (the Device page switch off).
+func inputsSwitchedOff() -> Snapshot {
+  var s = load("snapshot-studio-a")
+  s.inputs.allowed = false
+  return s
+}
+
 /// Phase C: the port each jack page of the render lists shows (kind 2), by page name.
 let jackPagePorts: [String: String] = [
   "jack": "es8.out3", "jack-refused": "es8.out3", "jack-a": "es3.out2", "jack-motu": "generic.out1",
@@ -535,10 +563,46 @@ MainActor.assumeIsolated {
   var longTable = result   // a 60-byte name (the library allows 64): shortened in the middle, Delete beside it
   longTable.calibrations = ["Cwejman VCO-6 green, left case, after a long warm-up, run 12"]
   let answer: (Snapshot) -> (@MainActor (RackBridgeState) -> Void) = { s in { $0.applySnapshot(try! JSONEncoder().encode(s)) } }
+  // Phase C: the overview empty, with the ES-8 alone, with ES-8, ES-5, ES-3 and a 16-output module, with jacks held by
+  // this and other instances, with a test level; a jack's page free, held by another instance and by this one, with the
+  // test level armed, an input during a trim run, the first and the last jack of a module, the ES-5's data jack, a jack
+  // of another interface.
+  var empty = voice
+  var noModules = HardwareDraft.decode(voice.studio.json)
+  noModules.modules = []
+  empty.studio.json = noModules.json()
+  empty.studio.ports = []
+  empty.inputs.ports = []
+  empty.test = nil
+  var es8Only = voice
+  var noEs5 = HardwareDraft.decode(voice.studio.json)
+  noEs5.remove("es5")
+  es8Only.studio.json = noEs5.json()
+  es8Only.studio.ports = voice.studio.ports.filter { $0.module != "es5" }.map { p in
+    var q = p
+    if q.reserved == "ES-5 data" { q.reserved = nil }
+    return q
+  }
+  es8Only.test = nil
+  var held = studioA   // "Bass" (9) on ES-8 out 1, "Drums é" (2) on ES-3 out 1, this instance (4 "Mod") on ES-3 out 2
+  held.studio.ports[0].owner = PortOwner(instanceId: 9, label: "Bass", role: "voice", signal: "pitch1")
+  var tested = voice   // the fixture's level on ES-8 out 3, held as "Test" by this instance
+  tested.studio.ports[2].owner = PortOwner(instanceId: 7, label: "Clock A", role: "calibrate", signal: "test")
+  var inputsOff = studioA   // the inputs switched off: an input page offers Turn inputs on (the Device switch command)
+  inputsOff.inputs.allowed = false
   // (PNG name, snapshot, place, the plug-in's answer after go, what a calibration page must show)
   let entries: [(String, Snapshot, Place, (@MainActor (RackBridgeState) -> Void)?, String?)] = [
-    ("rack-hub", voice, .rack, nil, nil), ("rack-hub-notice", order, .rack, nil, nil),
-    ("rack-hub-long-label", longLabel, .rack, nil, nil), ("rack-hub-wide-label", wideLabel, .rack, nil, nil),
+    ("rack-overview", voice, .rack, nil, nil), ("rack-overview-notice", order, .rack, nil, nil),
+    ("rack-overview-long-label", longLabel, .rack, nil, nil), ("rack-overview-wide-label", wideLabel, .rack, nil, nil),
+    ("rack-empty", empty, .rack, nil, nil), ("rack-es8-only", es8Only, .rack, nil, nil),
+    ("rack-es8-es5-16", sixteenOutputs(), .rack, nil, nil), ("rack-held", held, .rack, nil, nil),
+    ("rack-test", tested, .rack, nil, nil),
+    ("jack-free", studioA, .jack(port: "es8.out3"), nil, nil), ("jack-held", held, .jack(port: "es8.out1"), nil, nil),
+    ("jack-mine", studioA, .jack(port: "es3.out2"), nil, nil), ("jack-test", tested, .jack(port: "es8.out3"), nil, nil),
+    ("jack-input-trim", trimRunning(), .jack(port: "es8.in1"), nil, nil),
+    ("jack-first", voice, .jack(port: "es5.gate1"), nil, nil), ("jack-last", voice, .jack(port: "es8.in4"), nil, nil),
+    ("jack-reserved", voice, .jack(port: "es8.out7"), nil, nil), ("jack-elsewhere", studioA, .jack(port: "generic.out1"), nil, nil),
+    ("jack-inputs-off", inputsOff, .jack(port: "es8.in1"), nil, nil),
     ("rack-hardware", studioA, .legacy(.hardware, from: .rack), nil, nil),
     ("rack-device", voice, .legacy(.device, from: .rack), nil, nil),
     ("voice-calibrate", voice, .calibrate(voice: 1), answer(voice), "panel"),   // the fixture's aborted panel, its message
@@ -556,7 +620,7 @@ MainActor.assumeIsolated {
     for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420")] {
       let st = RackBridgeState()
       st.applySnapshot(try! JSONEncoder().encode(snap))
-      if case .legacy = place { st.go(.rack) }
+      if place.isRack, place != .rack { st.go(.rack) }
       st.go(place)
       after?(st)
       if st.place != place {
@@ -565,6 +629,10 @@ MainActor.assumeIsolated {
       }
       if let kind, case .calibrate(let v) = place, calibratePageKind(st, voice: v) != kind {
         fail("\(name): the calibration page shows \(calibratePageKind(st, voice: v)), not \(kind)")
+      }
+      if case .jack(let p) = place, let d = JackDetail(st.snapshot ?? Snapshot(), port: p) {   // Previous / Next at the ends
+        if name == "jack-first", d.previous != nil { fail("\(name): Previous is enabled on the module's first jack") }
+        if name == "jack-last", d.next != nil { fail("\(name): Next is enabled on the module's last jack") }
       }
       render(RackBridgeRootView(state: st), "\(out)/\(name)-\(tag).png", size: CGSize(width: w, height: h))
       rendered += 1
@@ -801,6 +869,8 @@ MainActor.assumeIsolated {
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: backOnHub)
     check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
     check("rack header on a page", width: width, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) },
+          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
+    check("rack header on a jack", width: width, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
     check("back row", width: width, { AnyView(InstanceBackRow(place: .calibrate(voice: 1))) },
           [("short", short, nil), ("wrapping", wrapping, nil)], title: { _ in "‹ Voice" })
@@ -1744,7 +1814,7 @@ MainActor.assumeIsolated {
   let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                              windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
                              isARepeat: false, keyCode: 53)!
-  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [.tables]
+  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [.jack(port: "es8.out1"), .tables]
   if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.calibrate(voice: 1)) }
   else { notCheckedOffscreen("Escape and ⌘Z on a voice's calibration page (voice 1 of snapshot-modulators cannot calibrate)") }
   var undos = 0, escapes = 0
@@ -2007,6 +2077,256 @@ MainActor.assumeIsolated {
   panel.orderOut(nil)
 }
 MainActor.assumeIsolated { sectionDone("the panel's Close back to the Voice page checked") }
+
+// MARK: - Instance and Rack, phase C: the overview and a jack's page through the adapter
+
+/// The focus rings of the overview's jack buttons (26 pt circles), the top row first, each row left to right, in window
+/// coordinates (y grows upwards).
+@MainActor func jackButtonFrames(_ host: NSView) -> [NSRect] {
+  descendants(host).filter { String(describing: type(of: $0)) == "_FocusRingView" }
+    .map { $0.convert($0.bounds, to: nil) }
+    .filter { abs($0.width - JackButton.size) <= 1 && abs($0.height - JackButton.size) <= 1 }
+    .sorted { $0.maxY != $1.maxY ? $0.maxY > $1.maxY : $0.minX < $1.minX }
+}
+
+/// The focus rings under `host` as wide as a push button titled `title`, left to right (`focusRingFrame` wants exactly
+/// one; "+5 V" and "−5 V" are as wide as each other, so the test level row has two).
+@MainActor func focusRingFrames(_ host: NSView, title: String, small: Bool = false) -> [NSRect] {
+  let font = NSFont.systemFont(ofSize: small ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
+  let want = Double((title as NSString).size(withAttributes: [.font: font]).width) + (small ? 20.2 : 24.4)
+  return descendants(host).filter { String(describing: type(of: $0)) == "_FocusRingView" }
+    .map { $0.convert($0.bounds, to: nil) }.filter { abs(Double($0.width) - want) <= (small ? 3 : 1) }
+    .sorted { $0.minX < $1.minX }
+}
+
+/// The button titled `title` pressed: a click at its focus ring (`leftmost`: the leftmost of the rings that width), else
+/// `fallback` (the button's action through `RackBridgeState`) with a Live item line.
+@MainActor func press(_ panel: NSPanel, _ host: NSView, _ title: String, small: Bool = false, leftmost: Bool = false,
+                      _ fallback: () -> Void) {
+  if let r = leftmost ? focusRingFrames(host, title: title, small: small).first : focusRingFrame(host, title: title, small: small) {
+    click(panel, r)
+  }
+  else {
+    notCheckedOffscreen("the \(title) button (no focus ring); its action run through RackBridgeState")
+    fallback()
+  }
+  spin(0.2)
+}
+
+/// snapshot-running (instance 7 "Clock A", a Clock) with no test level, no input trim run and no panel: nothing for a
+/// jack's Back to end but what the check arms.
+@MainActor func rackFixture() -> Snapshot {
+  var s = load("snapshot-running")
+  s.test = nil
+  s.trim = TrimRunStatus()
+  s.calibration = CalibrationStatus()
+  s.commandError = nil
+  return s
+}
+
+MainActor.assumeIsolated {
+  // 13. The overview's first jack button (ES-8 out 1), then Back: nothing sent on the way in (a jack opens and arms
+  //     nothing), the two idempotent closes on the way out, nothing more at the page's teardown.
+  let ed = ScriptedEditor(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.rack)
+  spin(0.3)
+  if let first = jackButtonFrames(host).first { click(panel, first) }
+  else {
+    notCheckedOffscreen("the overview's jack buttons (no focus ring); ES-8 out 1's page opened through RackBridgeState.go")
+    ed.st.go(.jack(port: "es8.out1"))
+  }
+  spin(0.3)
+  if ed.st.place != .jack(port: "es8.out1") || !ed.sent.isEmpty { fail("the first jack button went to \(ed.st.place) and sent \(ed.sent)") }
+  press(panel, host, "‹ Rack") { ed.st.go(.rack) }
+  if ed.sent != ["closeCalibration", "closeInputTrim"] || ed.st.place != .rack { fail("Back from the jack sent \(ed.sent), at \(ed.st.place)") }
+  panel.contentView = nil
+  spin(0.2)
+  if ed.sent.count != 2 { fail("the jack page's teardown sent \(ed.sent.dropFirst(2))") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("a jack's button then Back checked") }
+
+MainActor.assumeIsolated {
+  // 14. A fit belongs to its jack, and Next and Previous arm nothing. ES-8 out 2 and out 3 carry the same DMM readings
+  //     at the same level (±5 V), so only the page's identity per place (`ContentView`'s `.id(place)`) can drop a fit when
+  //     the page changes jack: the readings' handlers see no change. On out 2: +5 V arms (the command's port and volts
+  //     asserted; the plug-in's answer built from them); Fit; Apply output trim sends the release and the two closes as
+  //     busy is raised, then the trim after the delay (design §4.1); the plug-in refuses the trim, so the fit stays
+  //     pending, and Apply output trim, pressed again, sends it again: Apply is enabled right before the move. +5 V again;
+  //     Next sends the release and the closes, arrives on out 3 with no level; Apply output trim there sends nothing (no
+  //     fit came along); Previous sends the closes only; Apply output trim on out 2 sends nothing (its fit went with the
+  //     page). Every button is clicked where it is drawn: a missing focus ring fails (no adapter stands in).
+  let defaults = UserDefaults(suiteName: "RackBridgeLayoutHarness")!
+  let ports = ["es8.out2", "es8.out3"]
+  func clearReadings() {
+    for port in ports {
+      for f in [OutputTrimReadings.Field.vPlus, .vMinus] { defaults.removeObject(forKey: OutputTrimReadings.key(port: port, f)) }
+      defaults.removeObject(forKey: OutputTrimReadings.levelKey(port: port))
+    }
+  }
+  clearReadings()
+  let memory = OutputTrimReadings(defaults: defaults)
+  for port in ports {
+    _ = memory.set(port: port, .vPlus, "4.95", level: 5)
+    _ = memory.set(port: port, .vMinus, "-5.05", level: 5)
+  }
+  var current = rackFixture()   // ES-8 out 2 carries a DMM trim already (1.02, −1 mV): the new fit differs from it
+  var sent: [String] = []
+  var levels: [(port: String, volts: Double?)] = []
+  /// Per command sent: busy raised and the restart not yet sent ("raised"), sent ("sent"), or no busy ("idle").
+  var busyWhen: [String] = []
+  let box = StateBox()
+  let st = RackBridgeState(sendCommand: { data in
+    let cmd = commandName(data)
+    let o = commandObject(data)
+    sent.append(cmd)
+    let b = box.st?.core.busy
+    busyWhen.append(b == nil ? "idle" : b?.sentAt == nil ? "raised" : "sent")
+    var answer = current   // the plug-in's answer, inside the send, from the command's own arguments
+    answer.commandError = nil
+    switch cmd {
+    case "testLevel":
+      let port = o["port"] as? String ?? "?"
+      let volts = o["volts"] as? Double
+      levels.append((port, volts))
+      for i in answer.studio.ports.indices where answer.studio.ports[i].owner?.signal == Signal.test { answer.studio.ports[i].owner = nil }
+      if let v = volts, let i = answer.studio.ports.firstIndex(where: { $0.name == port }) {
+        answer.test = TestLevel(port: port, volts: v)
+        answer.studio.ports[i].owner = PortOwner(instanceId: answer.instanceId, label: answer.instance.label, role: "calibrate",
+                                                 signal: Signal.test)
+      } else {
+        answer.test = nil
+      }
+    case "setOutputTrim":
+      answer.commandError = "setOutputTrim: refused by the harness"   // the config keeps its trim: the fit stays pending
+    default:
+      break
+    }
+    current = answer
+    box.st?.applySnapshot(try! JSONEncoder().encode(answer))
+  }, trimReadingsMemory: memory)
+  box.st = st
+  st.applySnapshot(try! JSONEncoder().encode(current))
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+    clearReadings()
+  }
+  /// The button titled `title` clicked at its focus ring; false (and a FAIL) when there is none.
+  @MainActor func tap(_ title: String, small: Bool = false, leftmost: Bool = false) -> Bool {
+    let r = leftmost ? focusRingFrames(host, title: title, small: small).first : focusRingFrame(host, title: title, small: small)
+    guard let r else {
+      fail("check 14: no focus ring for \(title) on \(st.place)")
+      return false
+    }
+    click(panel, r)
+    spin(0.3)   // past the restart's send delay
+    return true
+  }
+  st.go(.rack)
+  st.go(.jack(port: "es8.out2"))
+  spin(0.3)
+  guard tap("+5 V", small: true, leftmost: true) else { return }
+  if levels.map(\.port) != ["es8.out2"] || levels.map(\.volts) != [5] || st.snapshot?.test != TestLevel(port: "es8.out2", volts: 5) {
+    fail("+5 V on out 2 sent \(levels), level \(String(describing: st.snapshot?.test))")
+  }
+  guard tap("Fit") else { return }
+  sent = []
+  busyWhen = []
+  levels = []
+  guard tap("Apply output trim") else { return }
+  if sent != ["testLevel", "closeCalibration", "closeInputTrim", "setOutputTrim"] || busyWhen != ["raised", "raised", "raised", "sent"] {
+    fail("Apply output trim sent \(sent) with busy \(busyWhen), not the cleanups while raised, then the trim")
+  }
+  if levels.count != 1 || levels.first?.port != "es8.out2" || levels.first?.volts != nil { fail("Apply's cleanup released \(levels)") }
+  sent = []
+  guard tap("Apply output trim") else { return }
+  if sent != ["closeCalibration", "closeInputTrim", "setOutputTrim"] {
+    fail("after a refused trim Apply output trim sent \(sent): the pending fit must keep it enabled")
+  }
+  guard tap("+5 V", small: true, leftmost: true) else { return }
+  sent = []
+  levels = []
+  guard tap("Next ›") else { return }
+  if sent != ["testLevel", "closeCalibration", "closeInputTrim"] || levels.count != 1 || levels.first?.volts != nil
+    || levels.first?.port != "es8.out2" {
+    fail("Next with a level armed sent \(sent), levels \(levels)")
+  }
+  if st.place != .jack(port: "es8.out3") || st.snapshot?.test != nil { fail("Next went to \(st.place), level \(String(describing: st.snapshot?.test))") }
+  sent = []
+  guard tap("Apply output trim") else { return }
+  if !sent.isEmpty { fail("a fit came along to ES-8 out 3: Apply output trim sent \(sent)") }
+  sent = []
+  guard tap("‹ Previous") else { return }
+  if sent != ["closeCalibration", "closeInputTrim"] || st.place != .jack(port: "es8.out2") {
+    fail("Previous sent \(sent) and went to \(st.place): it must arm nothing")
+  }
+  sent = []
+  guard tap("Apply output trim") else { return }
+  if !sent.isEmpty { fail("ES-8 out 2's fit survived Next and Previous: Apply output trim sent \(sent)") }
+}
+MainActor.assumeIsolated { sectionDone("Previous and Next with a level and a fit, and Apply output trim, checked") }
+
+MainActor.assumeIsolated {
+  // 15. Another editor applies a setup without the ES-5 while ES-5 gate 3's page is shown: the snapshot without the port
+  //     takes the editor to the overview with the two closes, and applies no typed draft (a forced exit skips the flush).
+  let s = rackFixture()
+  var without = s
+  var d = HardwareDraft.decode(s.studio.json)
+  d.remove("es5")
+  without.studio.json = d.json()
+  without.studio.ports.removeAll { $0.module == "es5" }
+  let ed = ScriptedEditor(s)
+  let (panel, _) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.rack)
+  ed.st.go(.jack(port: "es5.gate3"))
+  spin(0.3)
+  var applied = 0
+  _ = ed.st.pendingDrafts.register { applied += 1 }
+  ed.sent = []
+  ed.push(without)
+  spin(0.3)
+  if ed.st.place != .rack || ed.sent != ["closeCalibration", "closeInputTrim"] {
+    fail("a snapshot without the jack's port left the editor at \(ed.st.place), sent \(ed.sent)")
+  }
+  if applied != 0 { fail("the forced exit from the jack applied a typed draft") }
+  panel.contentView = nil
+  spin(0.2)
+  if ed.sent.count != 2 { fail("the overview's teardown sent \(ed.sent.dropFirst(2))") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("a jack whose port went checked") }
+
+MainActor.assumeIsolated {
+  // 16. A state load that changes the role while ES-8 out 2's page shows a level (the role picker is on the instance
+  //     level only): the plug-in releases the level itself; the editor stays on the jack and sends nothing; Back then
+  //     sends the closes only.
+  var s = rackFixture()
+  s.instance.role = "voice"
+  s.test = TestLevel(port: "es8.out2", volts: 5)
+  var loaded = s
+  loaded.instance.role = "cv"
+  loaded.stateLoads += 1
+  loaded.test = nil
+  let ed = ScriptedEditor(s)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  ed.st.go(.rack)
+  ed.st.go(.jack(port: "es8.out2"))
+  spin(0.3)
+  ed.sent = []
+  ed.push(loaded)
+  spin(0.3)
+  if ed.st.place != .jack(port: "es8.out2") || !ed.sent.isEmpty { fail("a role-changing load on a jack moved to \(ed.st.place), sent \(ed.sent)") }
+  press(panel, host, "‹ Rack") { ed.st.go(.rack) }
+  if ed.sent != ["closeCalibration", "closeInputTrim"] { fail("Back after the load sent \(ed.sent)") }
+  panel.contentView = nil
+  spin(0.2)
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("a role change under a jack checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 
@@ -2790,6 +3110,7 @@ MainActor.assumeIsolated {
     ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),
+    ("Rack header (jack)", voice, { AnyView(RackHeader(place: .jack(port: "es8.out3"))) }),
     ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),
     ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
@@ -2800,6 +3121,17 @@ MainActor.assumeIsolated {
     ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Rack overview (two interfaces)", load("snapshot-studio-a"), { AnyView(RackOverviewView()) }),
+    ("Rack overview (16 outputs)", sixteenOutputs(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (refused)", load("snapshot-studio-refused"), { AnyView(RackOverviewView()) }),
+    ("Jack (free)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Jack (held)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es3.out2")) }),
+    ("Jack (gate)", running, { AnyView(JackDetailView(port: "es5.gate1")) }),
+    ("Jack (reserved)", running, { AnyView(JackDetailView(port: "es8.out7")) }),
+    ("Jack (another interface)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "generic.out1")) }),
+    ("Jack (input, inputs off)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (input, trim running)", trimRunning(), { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (input, inputs switched off)", inputsSwitchedOff(), { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
@@ -2944,6 +3276,17 @@ MainActor.assumeIsolated {
     ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Rack overview (two interfaces)", load("snapshot-studio-a"), { AnyView(RackOverviewView()) }),
+    ("Rack overview (16 outputs)", sixteenOutputs(), { AnyView(RackOverviewView()) }),
+    ("Rack overview (refused)", load("snapshot-studio-refused"), { AnyView(RackOverviewView()) }),
+    ("Jack (free)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Jack (held)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es3.out2")) }),
+    ("Jack (gate)", running, { AnyView(JackDetailView(port: "es5.gate1")) }),
+    ("Jack (reserved)", running, { AnyView(JackDetailView(port: "es8.out7")) }),
+    ("Jack (another interface)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "generic.out1")) }),
+    ("Jack (input, inputs off)", load("snapshot-studio-a"), { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (input, trim running)", trimRunning(), { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (input, inputs switched off)", inputsSwitchedOff(), { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),

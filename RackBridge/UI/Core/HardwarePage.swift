@@ -247,7 +247,7 @@ struct HardwarePage: Equatable {
 
   /// Confirmation round 3: the page holds an edit: the draft, a trim or a buffer edited (or a recovery opened), or a
   /// valid typed trim that differs from the committed one. One predicate for `follow` (no snapshot replaces it), `moved`
-  /// (Keep my edits), `changed` and so the Apply gate.
+  /// (Continue with my changes), `changed` and so the Apply gate.
   func holdsEdit(_ s: Snapshot) -> Bool { started || pendingChanges(s) }
 
   /// A valid typed trim for its interface that differs from the value it was typed over (confirmation round 4: not from
@@ -257,7 +257,7 @@ struct HardwarePage: Equatable {
     return p.ms != e.baseline
   }
 
-  /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
+  /// T18-1, "Continue with my changes": the draft now edits the studio the snapshot has; its check is due again.
   mutating func rebase(_ s: Snapshot) -> EditorCommand {
     base = s.studio.json
     return nextCheck()

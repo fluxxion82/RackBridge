@@ -15,8 +15,8 @@ enum HardwareTitle {
 /// code's and config.json's term).
 enum HardwareText {
   /// T18-1: the setup changed under a started draft; phase D: the Rack bar's line, naming its two buttons (design §2.3).
-  static let moved = "Another RackBridge applied a setup since you started editing. Keep my edits replaces the modules and "
-    + "interfaces it applied; Use the applied setup drops your edits."
+  static let moved = "Another RackBridge applied a setup since you started editing. Applying your unapplied setup changes "
+    + "later replaces the modules and interfaces it applied."
   static let refusedTitle = "Setup refused"
   /// The engine's reason as written, but for the page names `StatusText.pageNames` translates.
   static func refused(_ reason: String) -> String { "config.json: setup refused: \(StatusText.pageNames(reason))" }

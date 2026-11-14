@@ -67,8 +67,10 @@ final class HardwareTextsTests: XCTestCase {
   /// The owner's review: plain wording, "setup" not "studio", in every text the page shows (its own lines, recovery
   /// sections, popovers, names) and the busy line of Apply.
   func testThePageSaysSetupNotStudio() {
-    XCTAssertEqual(HardwareText.moved, "Another RackBridge applied a setup since you started editing. Keep my edits replaces "
-                   + "the modules and interfaces it applied; Use the applied setup drops your edits.")
+    XCTAssertEqual(HardwareText.moved, "Another RackBridge applied a setup since you started editing. Applying your unapplied "
+                   + "setup changes later replaces the modules and interfaces it applied.")
+    XCTAssertEqual(RackBar.keep, "Continue with my changes")
+    XCTAssertEqual(RackBar.useApplied, "Use the applied setup")
     // The recovery is true with and without config.v2.json: a working setup, said under the button in plain sight.
     XCTAssertEqual(HardwareText.recover, "Start from a working setup")
     XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults.")

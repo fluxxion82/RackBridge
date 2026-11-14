@@ -176,7 +176,7 @@ final class TrimEntryTests: XCTestCase {
   }
 
   /// Confirmation round 3 (1): a typed trim alone is an edit: another editor's Apply does not discard it but offers
-  /// "Keep my edits", which keeps it; Revert drops it.
+  /// "Continue with my changes", which keeps it; Revert drops it.
   func testATypedTrimAloneIsKeptAcrossAnotherEditorsApply() throws {
     var s = try snapshot()
     var p = page(s)
@@ -186,10 +186,10 @@ final class TrimEntryTests: XCTestCase {
     s.studio.json = other.json()
     _ = p.follow(s, busy: false)
     XCTAssertNotNil(p.trimEntry, "not discarded")
-    XCTAssertEqual(p.state(s), .moved, "Keep my edits is offered")
+    XCTAssertEqual(p.state(s), .moved, "Continue with my changes is offered")
     XCTAssertFalse(p.canApply(s))
     _ = p.rebase(s)
-    XCTAssertNotNil(p.trimEntry, "kept by Keep my edits")
+    XCTAssertNotNil(p.trimEntry, "kept by Continue with my changes")
     s.studio.check = StudioCheck(serial: p.serial, error: "")
     XCTAssertTrue(p.canApply(s))
     p.commitBeforeApply(s)
@@ -228,7 +228,7 @@ final class TrimEntryTests: XCTestCase {
   }
 
   /// Confirmation round 4: an entry is judged against the committed value it was typed over. Another editor changes the
-  /// studio and the trim: an unchanged entry follows (and is cleared); a changed one offers Keep my edits and stays.
+  /// studio and the trim: an unchanged entry follows (and is cleared); a changed one offers Continue with my changes and stays.
   func testAnEntryIsJudgedAgainstTheValueItWasTypedOver() throws {
     let base = try snapshot()   // -0.10 applied
     var incoming = base
@@ -245,7 +245,7 @@ final class TrimEntryTests: XCTestCase {
     var q = page(base)
     q.typeTrim("dev1", "-0.45", base)
     _ = q.follow(incoming, busy: false)
-    XCTAssertEqual(q.state(incoming), .moved, "a changed entry offers Keep my edits")
+    XCTAssertEqual(q.state(incoming), .moved, "a changed entry offers Continue with my changes")
     XCTAssertEqual(q.trimEntry?.text, "-0.45")
     _ = q.rebase(incoming)
     XCTAssertEqual(q.deviceTrim("dev1", incoming), -0.45, "kept")

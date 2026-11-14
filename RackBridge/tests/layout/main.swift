@@ -302,7 +302,7 @@ func devicePages() -> [(String, Snapshot)] {
   chain.devices = [DetectedDeviceStatus(uid: "ES8-UID", name: "Expert Sleepers ES-8 USB Audio Dev", outputs: 16, inputs: 12, rate: 48000),
                    DetectedDeviceStatus(uid: "CL-UID", name: "Clarett 8Pre", outputs: 26, inputs: 20, rate: 48000)]
   let editEsx: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.editing = "esx8cv-3"; $0.removing = "es5-2" } }
-  // T18-1: a started draft whose studio another instance changed meanwhile (the warning and Keep my edits).
+  // T18-1: a started draft whose studio another instance changed meanwhile (the warning and Continue with my changes).
   let moved: (RackBridgeState) -> Void = { st in
     st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
     var other = a
@@ -2986,7 +2986,7 @@ MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach 
 
 MainActor.assumeIsolated {
   // 21. Another editor applies a setup while this one holds a draft: the bar shows `moved` with its two choices and no
-  //     Apply setup; Keep my edits checks the draft again over the new setup; a second change, then Use the applied
+  //     Apply setup; Continue with my changes checks the draft again over the new setup; a second change, then Use the applied
   //     setup, drops the draft for the setup applied.
   let rig = SetupRig(rackFixture())
   let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
@@ -3014,7 +3014,7 @@ MainActor.assumeIsolated {
   guard tap("check 21", panel, host, RackBar.keep, rig.st) else { return }
   spin(0.3)
   if rig.sent != ["checkStudio"] || rig.st.rackBar?.moved != false || rig.st.rackBar?.canApply != true {
-    fail("check 21: Keep my edits sent \(rig.sent), the bar \(String(describing: rig.st.rackBar))")
+    fail("check 21: Continue with my changes sent \(rig.sent), the bar \(String(describing: rig.st.rackBar))")
   }
   var third = other
   var e = HardwareDraft.decode(third.studio.json)

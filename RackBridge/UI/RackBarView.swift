@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Rack bar (instance-and-rack §2.3): under the rack header on every rack page while the setup draft is not applied
 /// (`RackBar`, UI/Core): the check's line, a refused Apply's text, the instances that lose a port; Revert setup and
-/// Apply setup, or in `moved` Use the applied setup and Keep my edits. Fixed under the header (it does not scroll with
+/// Apply setup, or in `moved` Use the applied setup and Continue with my changes. Fixed under the header (it does not scroll with
 /// the page), plain rows: the lines wrap in the width the buttons leave, at most three lines each (the tooltip has the
 /// whole text). Return presses Apply setup only on Edit setup; elsewhere Return in a field commits that field only.
 struct RackBarView: View {
@@ -24,10 +24,10 @@ struct RackBarView: View {
         if bar.moved {
           Button(RackBar.useApplied) { state.revertHardware() }
             .fixedSize()
-            .help("Drops your edits: the setup the other RackBridge applied is the draft again.")
+            .help("Drops your unapplied setup changes: the setup the other RackBridge applied is what you edit again.")
           Button(RackBar.keep) { state.rebaseHardware() }
             .fixedSize()
-            .help("Keeps your edits over the setup the other RackBridge applied (its modules and interfaces are replaced at Apply setup).")
+            .help("Keeps your unapplied setup changes. Apply setup then replaces the modules and interfaces the other RackBridge applied.")
         } else {
           Button(RackBar.revert) { state.revertHardware() }
             .fixedSize()
@@ -45,7 +45,7 @@ struct RackBarView: View {
     .background(Color.accentColor.opacity(0.08))
     .disabled(!state.editable)
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("Setup draft")
+    .accessibilityLabel("Your unapplied setup changes")
   }
 
   static func color(_ tone: PanelLine.Tone) -> Color {

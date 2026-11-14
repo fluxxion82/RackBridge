@@ -204,7 +204,7 @@ final class HardwarePageTests: XCTestCase {
   }
 
   /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state
-  /// says the studio moved and Apply stays off, even with a valid check; Keep my edits rebases (a new check is due), Revert
+  /// says the studio moved and Apply stays off, even with a valid check; Continue with my changes rebases (a new check is due), Revert
   /// takes the new studio.
   func testAStudioAppliedElsewhereStopsApplyUntilRebasedOrReverted() throws {
     var s = try snapshot()

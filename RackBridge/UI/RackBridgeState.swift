@@ -410,7 +410,7 @@ final class RackBridgeState: ObservableObject {
     hardware.applied()
     send(command)
   }
-  /// T18-1, "Keep my edits": the draft now edits the studio another instance applied; checked again before Apply.
+  /// T18-1, "Continue with my changes": the draft now edits the studio another instance applied; checked again before Apply.
   func rebaseHardware() {
     guard let s = snapshot else { return }
     hardwareCheck?.cancel()

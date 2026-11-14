@@ -10,7 +10,7 @@ import Foundation
 struct RackBar: Equatable {
   /// Top to bottom: the check's line, a refused `setStudio`, the losses.
   let lines: [PanelLine]
-  /// Another editor applied a setup since this draft started: Keep my edits and Use the applied setup stand in for
+  /// Another editor applied a setup since this draft started: Continue with my changes and Use the applied setup stand in for
   /// Revert setup and Apply setup (no merge: design §2.3).
   let moved: Bool
   /// Revert setup (in `moved`: Use the applied setup, always offered).
@@ -21,11 +21,11 @@ struct RackBar: Equatable {
   static let refusedPrefix = "setStudio:"
   static let revert = "Revert setup"
   static let apply = "Apply setup"
-  static let keep = "Keep my edits"
+  static let keep = "Continue with my changes"
   static let useApplied = "Use the applied setup"
-  static let checking = "Setup draft: checking…"
-  static let valid = "Setup draft: valid. Apply setup restarts audio."
-  static func error(_ e: String) -> String { "Setup draft: \(StatusText.plain(e))" }
+  static let checking = "Your unapplied setup changes: checking…"
+  static let valid = "Your unapplied setup changes: valid. Apply setup restarts audio."
+  static func error(_ e: String) -> String { "Your unapplied setup changes: \(StatusText.plain(e))" }
 
   /// "Changes: modules, buffer." on the check's line.
   static func changesClause(_ kinds: [String]) -> String { "Changes: " + kinds.joined(separator: ", ") + "." }

@@ -3,8 +3,8 @@ import XCTest
 
 /// Hardware page 0.2.1 (step 5b): which fields are "custom" (not the ordinary value), from the draft and the effective
 /// trims and buffers; Advanced opens by itself once when the page appears (and after Revert or a completed Apply) if
-/// one of its own fields is (phase D: Live's channel, a module's channels, an ES-5's pair; not a trim or a buffer, which
-/// moved to Audio and timing).
+/// its own field is (Phase G: Live's channel only; a module's channels and an ES-5's pair moved to its Edit form, a trim
+/// and a buffer to Audio and timing in phase D).
 final class HardwareCustomTests: XCTestCase {
   /// Topology A (snapshot-studio-a: the ES-8 on USB, the ES-3, the ES-5, a MOTU with a generic interface), its config's
   /// trim and buffer cleared: nothing custom.
@@ -16,11 +16,11 @@ final class HardwareCustomTests: XCTestCase {
     return s
   }
 
-  /// Topology A with the ES-8's inputs from channel 5: a custom field Advanced holds.
+  /// Topology A with Live's main output on channel 3 of the Clarett: the custom field Advanced holds.
   func customChannels() throws -> Snapshot {
     var s = try plain()
     var d = HardwareDraft.decode(s.studio.json)
-    d.setFirstChannel("es8", inputs: true, first: 5)
+    d.liveDevice.channel = 3
     s.studio.json = d.json()
     return s
   }
@@ -109,12 +109,13 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertTrue(p.custom(s).device("dev1"), "the interface's mark stays")
     p.appeared(s)
     XCTAssertFalse(p.advancedOpen)
-    for edit in [{ (p: inout HardwarePage) in p.edit { $0.liveDevice.channel = 3 } },
-                 { (p: inout HardwarePage) in p.edit { $0.setPair("es5", 2) } }] {
-      var q = page(s)
-      edit(&q)
-      XCTAssertTrue(q.custom(s).advanced)
-    }
+    var q = page(s)
+    q.edit { $0.liveDevice.channel = 3 }
+    XCTAssertTrue(q.custom(s).advanced)
+    var r = page(s)
+    r.edit { $0.setPair("es5", 2); $0.setFirstChannel("es8", inputs: true, first: 5) }
+    XCTAssertFalse(r.custom(s).advanced, "Phase G: a pair or channels are in the module's Edit form")
+    XCTAssertTrue(r.custom(s).module("es5"))
   }
 
   func testAdvancedOpensOnceWhenThePageAppears() throws {

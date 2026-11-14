@@ -23,13 +23,52 @@ enum HardwareText {
   static let refusedReadable = "The file is left as it is, and the draft below shows its setup as read. Nothing is saved until "
     + "a valid Apply."
   static let refusedUnreadable = "The file is left as it is (shown as written below). Nothing is saved until a valid Apply."
-  /// The one recovery (a draft of the settings from before 0.2.0, config.v2.json, else the defaults), and the line
-  /// shown under it (true in both cases).
-  static let recover = "Start from a working setup"
-  static let recoverLine = "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults."
+  /// The one recovery (a draft of the settings from before 0.2.0, config.v2.json, else, Phase G, an empty setup), and the
+  /// line shown under it (true in both cases; review round 1: it no longer promises a working setup).
+  static let recover = "Start a new draft"
+  static let recoverLine = "Uses your settings from before 0.2.0 if they were kept; otherwise the draft starts empty. Nothing is "
+    + "applied until Apply setup."
   static let unreadableTitle = "Setup as written"
   static func unreadable(_ why: String) -> String { "The draft cannot show this setup (\(why)). As written in config.json:" }
-  static let unreadableHint = "Edit config.json, or start from a working setup; the draft below starts empty."
+  static let unreadableHint = "Edit config.json, or start a new draft; the draft below starts empty."
+
+  // Phase G (setup for anyone's rig): the first-run and Add texts, read by someone who has never seen the owner's rig.
+  /// Under the Audio interface section's empty line when nothing is connected: the dead end, stated.
+  static let noneConnected = "No audio interface is connected. Connect one: modules are added to an interface, so none can be "
+    + "added before."
+  /// A connected interface's Add row, for one RackBridge does not recognise by its name, and its second choice (the
+  /// interface's own jacks as a generic interface, design §4.5).
+  static let addAsInterface = "Add as interface"
+  static let addOwnJacks = "Add, using its own jacks (DC-coupled)…"
+  /// The Add a module menu's generic entry: the interface's own jacks.
+  static let ownJacks = "Its own jacks (DC-coupled)…"
+  /// Under a module's channel fields in its Edit form: when to touch them.
+  static let channelsLine = "Change these only if the module is wired to other channels of the interface than shown."
+  /// Under an ES-8's channel fields while it is connected by ADAT: the channels are the interface's own.
+  static func adatLine(_ interface: String) -> String {
+    "Over ADAT the channels are \(interface)'s own: set the first output and input to the channels it gives its ADAT port."
+  }
+  /// Review round 1: under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software
+  /// sees (on an ES-3 its jumper, factory outputs 7/8: docs/plans/2026-11-06-m7-module-chains.md §3), and what the
+  /// host's outputs then carry (the engine's table: the pair's first output, both with an expander on header 4–6).
+  static func pairLine(host: String, hostType: String, pair: Int) -> String {
+    let how = hostType == "es3" ? " (on an ES-3 the ES-5's jumper picks the pair; factory: outputs 7 and 8)" : ""
+    return "Set it as the ES-5 is connected to \(host)\(how). \(host)'s output \(2 * pair - 1) (and \(2 * pair) with an expander on "
+      + "header 4, 5 or 6) then carries the ES-5's data, not CV."
+  }
+  /// Review round 1: under an ES-5's data channels on an ES-9 (the engine's kDefaultEs9Es5Channels, its USB channels 7/8).
+  static let es9DataLine = "The ES-9's channels that carry the ES-5's data: 7 and 8 on an ES-9 alone, moved up with it inside an "
+    + "aggregate device whose first channels are another interface's."
+  /// Under Live's output channel in Advanced.
+  static let liveChannelLine = "The channel of Live's main output on the interface Live plays on. RackBridge reads it only to "
+    + "line its timing up with Live's audio; with Live on the same interface it is not used."
+  /// Advanced's disclosure row: what it holds.
+  static let advancedRow = "Live's output channel"
+  /// Change… under modules the chosen interface cannot hold (`HardwareDraft.misfit`): the two ways on.
+  static let keepModules = "Keep the modules"
+  static let startEmpty = "Start this interface empty"
+  /// The interface row's removal (Phase G: in the Audio interface section, beside Change…).
+  static let removeInterface = "Remove interface"
 }
 
 /// Hardware page 0.2.1: the texts the page's info buttons show inline under their title (`InfoButton`, `InfoHelpText`),
@@ -46,11 +85,11 @@ enum HardwareInfo {
     + "set here. When it is not the interface above, RackBridge reads its clock to keep the CV in time with Live's audio, and "
     + "the instances pause for about a second after Apply."
 
-  static let modules = "The modules connected to this interface, and the interface's channels each one uses. Add what you "
-    + "have; remove what you do not."
+  static let modules = "The modules connected to this interface. A module you add opens with what it sits on and the "
+    + "channels it uses; change them there if yours is wired differently."
 
-  static let advanced = "Only needed when something is unusual: an interface that numbers its ADAT channels differently, "
-    + "Live's main output on another channel, an ES-5 on another pair. Timing trims and buffers are in Rack › Audio and timing."
+  static let advanced = "Rarely needed: the channel of Live's main output when it is not the interface's first. Timing trims "
+    + "and buffers are in Rack › Audio and timing."
 
   /// The timing trim's last sentence, also shown beside the field while it has no effect.
   static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the timing trim under Playing now still applies)."
@@ -62,9 +101,6 @@ enum HardwareInfo {
   static let buffer = "The IO buffer size RackBridge sets on this interface inside Live, in frames; Own leaves the "
     + "interface's own. It is ignored while Live plays on this interface."
 
-  static let channels = "Which of the interface's channels feeds each jack. The jacks themselves are fixed; this is for "
-    + "interfaces that number their ADAT channels unusually."
-
   /// The rack overview's line under its cards: where jacks and the hardware are changed (it shows them, read-only).
   static let portsLine = "Shows which instance uses which jack. Change jacks on each instance's own page; change the hardware "
     + "in Rack › Edit setup."
@@ -73,7 +109,7 @@ enum HardwareInfo {
   static let texts: [String: String] = [
     HardwareTitle.audioInterface: audioInterface, HardwareTitle.livePlaysOn: livePlaysOn, HardwareTitle.modules: modules,
     HardwareTitle.advanced: advanced,
-    "Timing trim": timingTrim, "Buffer": buffer, "Channels": channels,
+    "Timing trim": timingTrim, "Buffer": buffer,
   ]
 }
 
@@ -90,15 +126,22 @@ enum SetupSteps {
     default: return []
     }
     let apply = "3. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."
-    // No interface record in the draft: the lines stand inside the Audio interface section, and Modules is not on the page
-    // until an interface is added, so each line says what is there when it is read.
+    // No interface record in the draft (Phase G: a new install's setup): the lines stand inside the Audio interface
+    // section over the connected interfaces' Add rows; Modules appears once one is added.
     if draft.devices.isEmpty {
-      // With no interface detected (the section then shows no Add row, only "No audio interface is connected."), there
-      // is nothing to press Add on yet.
-      let first = HardwarePage.detected(s).isEmpty ? "1. Connect the interface RackBridge plays on, then add it below."
-        : "1. Press Add next to the interface RackBridge plays on (below)."
+      // With no interface detected (the section then shows no Add row, only `HardwareText.noneConnected`), there is
+      // nothing to add yet.
+      let first = HardwarePage.detected(s).isEmpty ? "1. Connect the audio interface RackBridge plays on. It is listed below once connected."
+        : "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface."
       return [first,
-              "2. \(HardwareTitle.modules) appears then: remove what you do not have and add what you do.", apply]
+              "2. Under \(HardwareTitle.modules), add each module connected to it. Each opens with the channels it will use: "
+                + "change them if yours differ.", apply]
+    }
+    // Phase G: an interface added to a setup that had none (a new install): its modules and Live plays on remain.
+    if case .noInterface? = RackProblem(s), let d = draft.devices.first {
+      return ["1. Under \(HardwareTitle.modules), add each module connected to \(d.name.isEmpty ? d.id : d.name). Each opens with "
+                + "the channels it will use: change them if yours differ.",
+              "2. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."]
     }
     return ["1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",
             "2. Under \(HardwareTitle.modules), remove what you do not have and add what you do.", apply]

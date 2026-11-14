@@ -87,6 +87,7 @@ struct InstanceStatus: View {
     let decodeError = state.decodeError
     let color: Color = switch (decodeError != nil, b?.state) {
     case (true, _): .red
+    case (false, .error) where b.map(StatusText.notSetUp) == true: .gray   // Phase G: a new install, not a fault
     case (false, .running): .green
     case (false, .error), (false, .lost): .red
     default: .gray

@@ -120,7 +120,8 @@ final class NoticesTests: XCTestCase {
     }
     XCTAssertEqual(RackProblem(s), .noInterface)
     let n = try XCTUnwrap(notice(s, "noInterface"))
-    XCTAssertEqual(n.text, "The setup has no audio interface, so nothing plays. Choose the one RackBridge plays on.")
+    XCTAssertEqual(n.text, "No audio interface is chosen yet, so nothing plays. Choose the one RackBridge plays on.")
+    XCTAssertEqual(n.level, .warning, "Phase G: a new install's setup starts empty")
     XCTAssertEqual(n.action, .show(.setup(focus: .audioInterface)))
     XCTAssertEqual(ids(s), ["noInterface"], "not also stopped")
     XCTAssertEqual(RackProblem(playing { stopped(&$0); $0.instanceDevice = "dev2" }), .noInterface, "no record of its own")

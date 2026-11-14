@@ -93,7 +93,7 @@ struct RackOverview: Equatable {
 
   /// Jacks per row: a sixteen-jack module takes two rows, so a row never needs less than a clickable button's width.
   static let rowLength = 8
-  static let emptyText = "No modules in the setup in use. Edit setup adds them."
+  static let emptyText = "No modules yet. Edit setup adds your audio interface and its modules."
 
   init(_ s: Snapshot) {
     // Each device once, the first record winning: a refused setup may repeat one, and the snapshot keeps both records.

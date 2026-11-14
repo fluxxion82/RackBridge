@@ -56,7 +56,7 @@ enum StatusText {
   private static func setupWords(_ text: String, refused: String?) -> String {
     let refusedFrame = "config.json: studio refused: "
     if let r = refused, !r.isEmpty, text == refusedFrame + r { return "config.json: setup refused: " + r }
-    if text == "config: the studio has no device" { return "config: the setup has no device" }
+    if text == noDevice { return "no audio interface chosen yet" }   // Phase G: a new install, not a fault
     if text == "draftFromMigrated: the studio is not refused" { return "draftFromMigrated: the setup is not refused" }
     let trimPrefix = "setOutputTrim: ", trimSuffix = " is not a level output of this studio"
     if text.hasPrefix(trimPrefix), text.hasSuffix(trimSuffix), text.count > trimPrefix.count + trimSuffix.count {
@@ -81,8 +81,16 @@ enum StatusText {
     return String(format: "%+.2f ms", r)
   }
 
+  /// The bridge's start refused for want of an interface in the setup (bridge.mm startLocked), as it reports it.
+  static let noDevice = "config: the studio has no device"
+
+  /// Phase G: the setup has no interface yet (a new install): the bridge's error with that one reason. The header says
+  /// "Not set up" with a grey dot, not "Error" in red.
+  static func notSetUp(_ b: BridgeStatus) -> Bool { b.state == .error && b.error == noDevice }
+
   /// The header's status pill text.
   static func statusLine(_ b: BridgeStatus, refused: String? = nil) -> String {
+    if notSetUp(b) { return "Not set up · \(plain(b.error))" }
     let device = b.device.isEmpty ? "no device" : b.device
     var b = b
     b.error = plain(b.error, refused: refused)   // `refused`: the snapshot's studio.refused (the refusal's own frame)
@@ -460,7 +468,8 @@ enum RackProblem: Equatable {
       return Notice(level: .warning, text: "The saved setup plays on \(name), which is not connected. Plug it in, or choose another interface.",
                     action: show, id: "offline")
     case .noInterface:
-      return Notice(level: .error, text: "The setup has no audio interface, so nothing plays. Choose the one RackBridge plays on.",
+      // Phase G: a new install's first notice (its setup starts empty), so a warning, not an error.
+      return Notice(level: .warning, text: "No audio interface is chosen yet, so nothing plays. Choose the one RackBridge plays on.",
                     action: show, id: "noInterface")
     case .stopped(let failed, let reason):
       return Notice(level: failed ? .error : .warning,

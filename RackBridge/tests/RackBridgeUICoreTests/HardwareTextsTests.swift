@@ -16,7 +16,7 @@ final class HardwareTextsTests: XCTestCase {
   }
 
   func testEverySectionWithAnInfoButtonHasAShortText() {
-    let expected = ["Audio interface", "Live plays on", "Modules", "Advanced", "Timing trim", "Buffer", "Channels"]
+    let expected = ["Audio interface", "Live plays on", "Modules", "Advanced", "Timing trim", "Buffer"]
     XCTAssertEqual(Set(HardwareInfo.texts.keys), Set(expected), "one text per section with an info button")
     for (section, text) in HardwareInfo.texts {
       XCTAssertFalse(text.isEmpty, section)
@@ -36,16 +36,15 @@ final class HardwareTextsTests: XCTestCase {
                    + "here. When it is not the interface above, RackBridge reads its clock to keep the CV in time with "
                    + "Live's audio, and the instances pause for about a second after Apply.")
     XCTAssertEqual(HardwareInfo.modules,
-                   "The modules connected to this interface, and the interface's channels each one uses. Add what you have; "
-                   + "remove what you do not.")
+                   "The modules connected to this interface. A module you add opens with what it sits on and the channels it "
+                   + "uses; change them there if yours is wired differently.")
     XCTAssertTrue(HardwareInfo.timingTrim.hasSuffix(HardwareInfo.timingTrimNoEffect),
                   "the line beside the greyed field is the info text's last sentence")
     XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the timing trim under Playing now still applies).")
     XCTAssertTrue(HardwareInfo.timingTrim.contains("on top of the timing trim under Playing now"),
                   "review round 1: the bridge adds the process-wide trim to an interface's own")
-    XCTAssertEqual(HardwareInfo.advanced, "Only needed when something is unusual: an interface that numbers its ADAT channels "
-                   + "differently, Live's main output on another channel, an ES-5 on another pair. Timing trims and buffers are "
-                   + "in Rack › Audio and timing.")
+    XCTAssertEqual(HardwareInfo.advanced, "Rarely needed: the channel of Live's main output when it is not the interface's "
+                   + "first. Timing trims and buffers are in Rack › Audio and timing.")
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
 
@@ -71,9 +70,10 @@ final class HardwareTextsTests: XCTestCase {
                    + "setup changes later replaces the modules and interfaces it applied.")
     XCTAssertEqual(RackBar.keep, "Continue with my changes")
     XCTAssertEqual(RackBar.useApplied, "Use the applied setup")
-    // The recovery is true with and without config.v2.json: a working setup, said under the button in plain sight.
-    XCTAssertEqual(HardwareText.recover, "Start from a working setup")
-    XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept, otherwise the defaults.")
+    // The recovery is true with and without config.v2.json (Phase G: a new draft, empty without it), said in plain sight.
+    XCTAssertEqual(HardwareText.recover, "Start a new draft")
+    XCTAssertEqual(HardwareText.recoverLine, "Uses your settings from before 0.2.0 if they were kept; otherwise the draft starts "
+                   + "empty. Nothing is applied until Apply setup.")
     XCTAssertFalse(HardwareText.unreadableHint.contains("earlier settings"))
     XCTAssertEqual(HardwareText.refused("modules[3]: unknown type 'esx8md'"), "config.json: setup refused: modules[3]: unknown type 'esx8md'")
     // Instance and Rack, phase A: the engine's reason as written, but for the page name it ends with.
@@ -96,7 +96,7 @@ final class HardwareTextsTests: XCTestCase {
   func testDiagnosticsAreShownInPlainWords() {
     XCTAssertEqual(StatusText.plain("config.json: studio refused: device output 1 is mapped twice", refused: "device output 1 is mapped twice"),
                    "config.json: setup refused: device output 1 is mapped twice")
-    XCTAssertEqual(StatusText.plain("config: the studio has no device"), "config: the setup has no device")
+    XCTAssertEqual(StatusText.plain("config: the studio has no device"), "no audio interface chosen yet", "Phase G: a new install")
     XCTAssertEqual(StatusText.plain("draftFromMigrated: the studio is not refused"), "draftFromMigrated: the setup is not refused")
     XCTAssertEqual(StatusText.plain("setOutputTrim: es9.out1 is not a level output of this studio"),
                    "setOutputTrim: es9.out1 is not a level output of this setup")
@@ -109,7 +109,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(StatusText.statusLine(b, refused: "x"), "Error · config.json: setup refused: x", "the header pill and the Bridge row")
     var s = Snapshot()
     s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "u", name: "ES-8", status: "error", error: "config: the studio has no device")]
-    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: "ES-8"), s), "config: the setup has no device")
+    XCTAssertEqual(HardwarePage.statusLine(DraftDevice(id: "dev1", uid: "u", name: "ES-8"), s), "no audio interface chosen yet")
     XCTAssertEqual(PortTable.errorLine(port: "es9.out1", reason: "not in this studio"), "es9.out1: not in this setup")
     XCTAssertFalse(StatusText.plain("config.json: studio refused: x", refused: "x").contains("studio"))
     for raw in ["config: the studio has no device", "draftFromMigrated: the studio is not refused",

@@ -63,9 +63,9 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
-  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: Live's output channel, first and per-jack channels,
-  /// the ES-5's pair, Remove interface; instance-and-rack phase D moved the timing trims and buffers to Audio and timing)
-  /// is open. View state only: closed by default, never sent or saved, and a snapshot leaves it as it is. It opens by
+  /// Hardware page 0.2.1: the Advanced disclosure (the rare field: Live's output channel; instance-and-rack phase D moved
+  /// the timing trims and buffers to Audio and timing, Phase G a module's channels and pair to its Edit form and Remove
+  /// interface to the interface's row) is open. View state only: closed by default, never sent or saved, and a snapshot leaves it as it is. It opens by
   /// itself once when the page appears (and after Revert or a completed Apply) if one of its fields is custom
   /// (`Custom.advanced`); the user's own open or close stands until the page is left.
   var advancedOpen = false {
@@ -89,10 +89,10 @@ struct HardwarePage: Equatable {
   /// once Advanced has opened, then clears it.
   var scrollTarget: String? = nil
 
-  /// The ids of Advanced's rows a "custom" mark can take the user to (an interface's "custom: timing trim, buffer" mark
-  /// opens Audio and timing at that interface instead: `AudioFocus.interface`).
+  /// The id of Advanced's row a "custom" mark can take the user to: Live's output channel (an interface's "custom: timing
+  /// trim, buffer" mark opens Audio and timing at that interface instead, `AudioFocus.interface`; Phase G: a module's
+  /// "custom: channels, pair" opens its Edit form, `showModule`).
   enum AdvancedTarget {
-    static func module(_ id: String) -> String { "advanced.module.\(id)" }
     static let live = "advanced.live"
   }
 
@@ -100,6 +100,56 @@ struct HardwarePage: Equatable {
   mutating func showInAdvanced(_ target: String) {
     advancedOpen = true
     scrollTarget = target
+  }
+
+  /// Phase G: a module's "custom" mark was pressed: its Edit form opens, where its channels and pair are.
+  mutating func showModule(_ id: String) {
+    editing = id
+    removing = nil
+  }
+
+  /// Phase G: interface records (by id) whose modules the user kept after Change… chose an interface that cannot hold them
+  /// (`misfit`), for the record chosen then: another Change… on that record forgets it (`edit`; review round 1: A → B, keep,
+  /// → C, → B asks again), and so does every reset of the page. View state.
+  private(set) var keptModules: Set<String> = []
+
+  /// Phase G: the one sentence under interface `device`'s row when Change… chose a device that cannot hold its modules as
+  /// mapped (`HardwareDraft.misfit`), until the user keeps them (`keepModules`) or starts the interface empty; nil for
+  /// the record the applied setup has (the plug-in's check speaks for it) and once kept.
+  func misfit(_ device: String, detected: [DetectedDevice]) -> String? {
+    guard replaced(device), !keptModules.contains(device) else { return nil }
+    return draft.misfit(device: device, detected: detected)
+  }
+
+  /// "Keep the modules": today's behaviour (the draft stays as it is; the Rack bar names the check's error).
+  mutating func keepModules(_ device: String) {
+    guard draft.devices.contains(where: { $0.id == device }) else { return }
+    keptModules.insert(device)
+  }
+
+  /// "Start this interface empty" and Remove interface: the instances that would lose a port ("Bass (pitch 1)"), for
+  /// the confirmation that lists them.
+  func emptyLosses(_ device: String, _ s: Snapshot) -> [String] {
+    var d = draft
+    d.emptyDevice(device)
+    return d.losses(ports: s.studio.ports)
+  }
+
+  /// Phase G: a module added (the Add menu, an Add row's suggestion): `f` adds it and returns its id; its Edit form opens
+  /// at once, showing what it assumed (host, pair, channels) to change. Nothing added (nil): the page stays as it was.
+  mutating func add(_ f: (inout HardwareDraft) -> String?) {
+    var id: String?
+    edit { id = f(&$0) }
+    guard let id else { return }
+    editing = id
+    removing = nil
+  }
+
+  /// Phase G: the plug-in's check error, beside the fields of the module it names (`HardwareDraft.mentions`); nil while
+  /// the draft is valid, checking, or the error is about another module.
+  func fieldError(_ m: DraftModule, _ s: Snapshot) -> String? {
+    guard case .error(let e) = state(s), HardwareDraft.mentions(e, label: m.label) else { return nil }
+    return StatusText.plain(e)
   }
 
   /// Review in Live: the info texts open inline, under their title (a popover covered the row it explained). The open
@@ -157,28 +207,6 @@ struct HardwarePage: Equatable {
   /// No flash (Reduce Motion).
   mutating func clearHighlight() { highlight = nil }
 
-  /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
-  /// content were never found), with the ids marks scroll to.
-  enum AdvancedRow: Equatable {
-    case live, channelsHeading, module(String), removal(String)
-
-    var id: String {
-      switch self {
-      case .live: return AdvancedTarget.live
-      case .channelsHeading: return "advanced.channels"
-      case .module(let m): return AdvancedTarget.module(m)
-      case .removal(let d): return "advanced.remove.\(d)"
-      }
-    }
-  }
-
-  static func advancedRows(_ draft: HardwareDraft) -> [AdvancedRow] {
-    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
-    var rows: [AdvancedRow] = [.live]
-    if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
-    rows += draft.devices.map { .removal($0.id) }   // review in Live: no heading; "Remove interface" says it
-    return rows
-  }
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
   private(set) var advancedSettled = false
   /// The page is on screen (`appeared` / `left`).
@@ -282,6 +310,7 @@ struct HardwarePage: Equatable {
     removing = nil
     genericForm = nil
     trimEntry = nil
+    keptModules = []
   }
 
   /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
@@ -294,6 +323,7 @@ struct HardwarePage: Equatable {
       trims?[d.id] = nil
       buffers?[d.id] = nil
       if trimEntry?.device == d.id { trimEntry = nil }   // the text was typed for the record replaced (UID or name)
+      keptModules.remove(d.id)   // Phase G: "Keep the modules" was for the record chosen before
     }
     if let e = trimEntry, !matches(e) { trimEntry = nil }
     started = true
@@ -568,9 +598,10 @@ extension HardwarePage {
     var pairs: Set<String> = []
 
     var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
-    /// Phase D: a field Advanced holds is custom (Live's channel, a module's channels, an ES-5's pair): Advanced opens by
-    /// itself. A trim or a buffer is on Audio and timing now; its mark opens that page.
-    var advanced: Bool { liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// Phase D: a field Advanced holds is custom: Advanced opens by itself. Phase G: that is Live's channel only (a
+    /// module's channels and an ES-5's pair are in its Edit form, whose mark opens it; a trim or a buffer is on Audio and
+    /// timing, whose mark opens that page).
+    var advanced: Bool { liveChannel }
     /// Owner's review: the custom fields by name, for the mark ("custom: timing trim, buffer").
     func deviceFields(_ id: String) -> [String] {
       (trims.contains(id) ? ["timing trim"] : []) + (buffers.contains(id) ? ["buffer"] : [])
@@ -585,6 +616,8 @@ extension HardwarePage {
     static func accessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Advanced" }
     /// Phase D: an interface's mark opens Audio and timing at its timing trim and buffer.
     static func audioAccessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Audio and timing" }
+    /// Phase G: a module's mark opens its Edit form.
+    static func editAccessibility(_ fields: [String], module: String) -> String { "Edit \(module): \(fields.joined(separator: ", "))" }
     /// An interface record's row carries the mark.
     func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
     /// A module's row carries the mark.

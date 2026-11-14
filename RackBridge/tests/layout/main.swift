@@ -376,7 +376,7 @@ func devicePages() -> [(String, Snapshot)] {
   let helpOpen: (RackBridgeState) -> Void = { st in
     st.setHardwareView { p in
       p.advancedOpen = true
-      for k in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.advanced, "Channels",
+      for k in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.advanced,
                 "Modules · Expert Sleepers ES-8 USB Audio Dev", "Modules · Clarett 8Pre"] { p.helpOpen.insert(k) }
       for d in ["dev1", "dev2"] {
         p.helpOpen.insert(HardwarePage.helpKey("Timing trim", device: d))
@@ -409,10 +409,11 @@ func devicePages() -> [(String, Snapshot)] {
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
 /// a custom studio, closed on an ordinary one, the user's choice kept). Phase D: a custom trim or buffer (topology A's)
-/// no longer opens it ("hardware-edit-es8"); Live's channel 3 still does ("hardware-two-interfaces").
+/// no longer opens it ("hardware-edit-es8"); Live's channel 3 still does ("hardware-two-interfaces"). Phase G: custom
+/// channels and a pair are in the module's Edit form, so they no longer open it ("hardware-custom-channels").
 let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
-  "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": false,
+  "hardware-advanced-same-interface": true, "hardware-custom-channels": false, "hardware-edit-es8": false,
   "hardware-custom-marks": false, "hardware-help-open": true,
 ]
 
@@ -972,7 +973,7 @@ MainActor.assumeIsolated {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))
     st.setHardwareView { p in
-      p.edit { $0.setFirstChannel("es3", inputs: false, first: 17) }
+      p.edit { $0.liveDevice.channel = 3 }   // Phase G: Live's channel is the field Advanced holds
       p.advancedOpen = open
     }
     let host = NSHostingView(rootView: AnyView(HardwareView().environmentObject(st).environment(\.menusInert, true)
@@ -984,7 +985,7 @@ MainActor.assumeIsolated {
     spin(0.4)
     let scroll = descendants(host).compactMap { $0 as? NSScrollView }.max { $0.frame.height < $1.frame.height }
     let before = scroll?.contentView.bounds.origin.y ?? 0
-    st.setHardwareView { $0.showInAdvanced(HardwarePage.AdvancedTarget.module("es3")) }
+    st.setHardwareView { $0.showInAdvanced(HardwarePage.AdvancedTarget.live) }
     spin(1.0)
     host.layoutSubtreeIfNeeded()
     let after = scroll?.contentView.bounds.origin.y ?? 0

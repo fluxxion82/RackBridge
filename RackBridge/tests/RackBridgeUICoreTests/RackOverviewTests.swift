@@ -150,7 +150,7 @@ final class RackOverviewTests: XCTestCase {
   func testARefusedSetup() throws {
     let o = RackOverview(try Fixture.snapshot(Fixture.studioRefused))
     XCTAssertEqual(o.recovery, RackOverview.Recovery(text: "config.json: setup refused: modules[1]: unknown type 'esx8md'",
-                                                     level: .error, button: "Start from a working setup",
+                                                     level: .error, button: "Start a new draft",
                                                      action: .show(.setup(focus: .refused)), startsRecovery: true))
     XCTAssertEqual(o.interfaces, ["Clarett · stopped"])
     XCTAssertEqual(o.cards.map(\.module), ["es8", "es5"])
@@ -192,7 +192,7 @@ final class RackOverviewTests: XCTestCase {
     XCTAssertEqual(o.interfaces, [])
     XCTAssertNil(o.live)
     XCTAssertEqual(o.cards, [])
-    XCTAssertEqual(o.empty, "No modules in the setup in use. Edit setup adds them.")
+    XCTAssertEqual(o.empty, "No modules yet. Edit setup adds your audio interface and its modules.")
     var s = Snapshot()
     s.studio.devices = [StudioDeviceStatus(id: "dev1", uid: "", name: "ES-8", status: "error", error: "device 'ES-8' not found"),
                         StudioDeviceStatus(id: "dev2", uid: "", name: "", status: "starting")]

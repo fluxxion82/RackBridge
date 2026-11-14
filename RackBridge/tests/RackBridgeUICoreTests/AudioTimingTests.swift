@@ -125,11 +125,11 @@ final class AudioTimingTests: XCTestCase {
     let first = p.flash("audio.interface.dev1")
     XCTAssertEqual(p.highlighted, "audio.interface.dev1")
     XCTAssertNil(p.scrollTarget, "no request: the page scrolls itself")
-    p.showInAdvanced(HardwarePage.AdvancedTarget.module("es3"))
+    p.showInAdvanced(HardwarePage.AdvancedTarget.live)
     let second = try XCTUnwrap(p.takeScrollTarget())
     XCTAssertNotEqual(first.token, second.token)
     p.endHighlight(first.token)
-    XCTAssertEqual(p.highlighted, "advanced.module.es3", "the earlier flash's end leaves the later one")
+    XCTAssertEqual(p.highlighted, "advanced.live", "the earlier flash's end leaves the later one")
   }
 
   /// A readable refused setup can repeat a device id: both collections keep the first record of each id, so no two rows

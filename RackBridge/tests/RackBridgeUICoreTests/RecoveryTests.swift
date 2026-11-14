@@ -54,16 +54,16 @@ final class RecoveryTests: XCTestCase {
     ])
     var empty = draft
     empty.devices = []
-    let noInterface = [
-      "1. Press Add next to the interface RackBridge plays on (below).",
-      "2. Modules appears then: remove what you do not have and add what you do.",
+    let noInterface = [   // Phase G: a new install's lines
+      "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
+      "2. Under Modules, add each module connected to it. Each opens with the channels it will use: change them if yours differ.",
       "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ]
     XCTAssertFalse(HardwarePage.detected(off).isEmpty)
     var nothingConnected = off
     nothingConnected.devices = []
     XCTAssertEqual(SetupSteps.lines(nothingConnected, draft: empty),
-                   ["1. Connect the interface RackBridge plays on, then add it below."] + noInterface.dropFirst(),
+                   ["1. Connect the audio interface RackBridge plays on. It is listed below once connected."] + noInterface.dropFirst(),
                    "no interface detected: nothing to press Add on yet")
     XCTAssertEqual(SetupSteps.lines(off, draft: empty), noInterface,
                    "no record in the draft: no Change… to press, and no Modules section yet")

@@ -34,10 +34,10 @@ enum HardwareText {
   static let unreadableHint = "Edit config.json, or start from a working setup; the draft below starts empty."
 }
 
-/// Hardware page 0.2.1: the texts of the page's info popovers (`InfoButton`), one per section or field that needs one,
-/// each at most three sentences. The popover holds the explanation; the page itself stays short.
+/// Hardware page 0.2.1: the texts the page's info buttons show inline under their title (`InfoButton`, `InfoHelpText`),
+/// one per section or field that needs one, each at most three sentences; the page itself stays short.
 enum HardwareInfo {
-  /// A popover text's longest length in characters (three sentences of a 240 pt wide popover).
+  /// An info text's longest length in characters (three sentences under a title at 396 pt).
   static let maxLength = 400
 
   static let audioInterface = "The audio interface RackBridge sends CV through. RackBridge opens it itself, so nothing has to be "
@@ -71,7 +71,7 @@ enum HardwareInfo {
   static let portsLine = "Shows which instance uses which jack. Change jacks on each instance's own page; change the hardware "
     + "on the Hardware page."
 
-  /// Every popover text by the title of the section or field it explains.
+  /// Every info text by the title of the section or field it explains.
   static let texts: [String: String] = [
     HardwareTitle.audioInterface: audioInterface, HardwareTitle.livePlaysOn: livePlaysOn, HardwareTitle.modules: modules,
     HardwareTitle.advanced: advanced,

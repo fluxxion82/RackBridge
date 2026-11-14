@@ -1,8 +1,8 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Hardware page 0.2.1 (step 1): the info popovers' texts are constants, one per section that has an info button, each
-/// short enough for a popover (at most three sentences).
+/// Hardware page 0.2.1 (step 1): the info texts are constants, one per section that has an info button, each short (at
+/// most three sentences); since the review in Live they open inline under their title.
 final class HardwareTextsTests: XCTestCase {
   /// Sentences: each ends with ".", "?" or "!" followed by a space or the end ("±5.33" or "Settings › Audio" do not end one).
   func sentences(_ text: String) -> Int {
@@ -157,5 +157,24 @@ final class HardwareTextsTests: XCTestCase {
     // setOutputTrim: only one port id between its prefix and its suffix.
     XCTAssertEqual(StatusText.plain("setOutputTrim: a b is not a level output of this studio"),
                    "setOutputTrim: a b is not a level output of this studio", "not the frame the plug-in builds")
+  }
+
+  /// Review in Live: the info texts open inline under their title (no popover covering the row); pressing again closes
+  /// it, several may be open, Escape closes them all; view state only.
+  func testInlineHelpIsViewState() throws {
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "snapshot-studio-a", withExtension: "json", subdirectory: "Fixtures"))
+    let s = try Snapshot.decode(Data(contentsOf: url))
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    XCTAssertTrue(p.helpOpen.isEmpty, "closed by default")
+    p.toggleHelp(HardwareTitle.audioInterface)
+    p.toggleHelp(HardwarePage.helpKey("Timing trim", device: "dev1"))
+    XCTAssertEqual(p.helpOpen, [HardwareTitle.audioInterface, "Timing trim.dev1"])
+    XCTAssertFalse(p.changed(s), "nothing to apply")
+    p.toggleHelp(HardwareTitle.audioInterface)
+    XCTAssertEqual(p.helpOpen, ["Timing trim.dev1"], "pressing again closes it")
+    XCTAssertTrue(p.closeAllHelp(), "Escape: one was open")
+    XCTAssertTrue(p.helpOpen.isEmpty)
+    XCTAssertFalse(p.closeAllHelp(), "nothing open: Escape is not taken")
   }
 }

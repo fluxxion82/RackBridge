@@ -101,6 +101,25 @@ struct HardwarePage: Equatable {
     scrollTarget = target
   }
 
+  /// Review in Live: the info texts open inline, under their title (a popover covered the row it explained). The open
+  /// ones by key (a section's title; "<field>.<device id>" for a field of Advanced). View state only.
+  var helpOpen: Set<String> = []
+
+  static func helpKey(_ field: String, device: String) -> String { "\(field).\(device)" }
+
+  /// The info button: opens its text, or closes it.
+  mutating func toggleHelp(_ key: String) {
+    if helpOpen.contains(key) { helpOpen.remove(key) } else { helpOpen.insert(key) }
+  }
+
+  /// Escape: every open info text closes; true when one was open (the key is then the editor's, not Live's).
+  @discardableResult
+  mutating func closeAllHelp() -> Bool {
+    guard !helpOpen.isEmpty else { return false }
+    helpOpen = []
+    return true
+  }
+
   /// Review in Live: the row Advanced's flash marks after a mark's jump (view state).
   var highlighted: String? = nil
 

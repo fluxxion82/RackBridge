@@ -70,7 +70,7 @@ func render<V: View>(_ view: V, _ path: String, size: CGSize) {
 let out = CommandLine.arguments[1]
 let fixtures = CommandLine.arguments[2]
 /// Hardware page 0.2.1: `--render-only` runs the PNG renders and the render-only checks (the Hardware page's widths,
-/// the info popover's Escape), then stops: no section that orders a panel in (off screen) or sends it events. For a
+/// the info text's Escape), then stops: no section that orders a panel in (off screen) or sends it events. For a
 /// run while Ableton Live is open and in use.
 let renderOnly = CommandLine.arguments.dropFirst(3).contains("--render-only")
 _ = NSApplication.shared
@@ -325,6 +325,18 @@ func devicePages() -> [(String, Snapshot)] {
   custom.config.deviceTrimMs = [:]
   custom.config.deviceBufferFrames = [:]
   custom.devices = chain.devices
+  // Review in Live: every info text open inline (the sections' and Advanced's), two interfaces, Advanced open.
+  let helpOpen: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.advancedOpen = true
+      for k in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.advanced, "Channels",
+                "Modules · Expert Sleepers ES-8 USB Audio Dev", "Modules · Clarett 8Pre"] { p.helpOpen.insert(k) }
+      for d in ["dev1", "dev2"] {
+        p.helpOpen.insert(HardwarePage.helpKey("Timing trim", device: d))
+        p.helpOpen.insert(HardwarePage.helpKey("Buffer", device: d))
+      }
+    }
+  }
   // Owner's review: every mark label at once (topology A's trim and buffer: "custom: timing trim, buffer"; the ES-3's
   // channels; the ES-5's pair; Live's output channel), with 24-code-point labels, Advanced closed.
   let customMarks: (RackBridgeState) -> Void = { st in
@@ -345,7 +357,7 @@ func devicePages() -> [(String, Snapshot)] {
           ("hardware-empty", empty, { _ in }), ("hardware-empty-generic", empty, emptyGeneric),
           ("hardware-two-interfaces", two, twoOpen), ("hardware-advanced-closed", a, advancedClosed),
           ("hardware-advanced-same-interface", a, advancedSame), ("hardware-custom-channels", custom, { _ in }),
-          ("hardware-custom-marks", a, customMarks)]
+          ("hardware-custom-marks", a, customMarks), ("hardware-help-open", two, helpOpen)]
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
@@ -353,7 +365,7 @@ func devicePages() -> [(String, Snapshot)] {
 let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
   "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": true,
-  "hardware-custom-marks": false,
+  "hardware-custom-marks": false, "hardware-help-open": true,
 ]
 
 MainActor.assumeIsolated {
@@ -563,9 +575,9 @@ MainActor.assumeIsolated {
     win.contentView = nil
   }
 
-  // An info popover open while the plug-in window keeps the keyboard: Escape closes it and is consumed (Live would close
-  // the plug-in window on it), through the editor's key path (`EditorRootView.performEditKey`); no popover is shown here,
-  // a stand-in closer is registered instead. The window is never ordered in.
+  // An info text open (inline, under its title): Escape closes it and is consumed (Live would close the plug-in window
+  // on it), through the editor's key path (`EditorRootView.performEditKey`); a stand-in closer is registered. The window
+  // is never ordered in.
   let root = EditorRootView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
   let win = OffscreenWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
   win.contentView = root
@@ -573,14 +585,14 @@ MainActor.assumeIsolated {
                              windowNumber: win.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
                              isARepeat: false, keyCode: 53)!
   if esc.window !== win {
-    print("info popover Escape: skipped (an event cannot name a window that was never ordered in)")
+    print("info text Escape: skipped (an event cannot name a window that was never ordered in)")
   } else {
     var closed = 0
-    InfoPopovers.opened(UUID()) { closed += 1 }
-    if !root.performEditKey(esc) { fail("Escape with an info popover open was not consumed: it would reach Live") }
-    if closed != 1 { fail("Escape closed \(closed) info popovers, not the one open") }
-    if root.performEditKey(esc) { fail("Escape with no info popover open was consumed: it must stay Live's") }
-    print("info popover Escape checked")
+    InfoHelp.opened("probe") { closed += 1 }
+    if !root.performEditKey(esc) { fail("Escape with an info text open was not consumed: it would reach Live") }
+    if closed != 1 { fail("Escape closed \(closed) info texts, not the one open") }
+    if root.performEditKey(esc) { fail("Escape with no info text open was consumed: it must stay Live's") }
+    print("info text Escape checked")
   }
   win.contentView = nil
 }

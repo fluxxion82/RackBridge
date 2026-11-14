@@ -108,9 +108,13 @@ private struct InfoTitle: View {
   }
 
   var body: some View {
-    HStack(spacing: 4) {
-      Text(title)
-      InfoButton(title, info)
+    // Review in Live: the explanation opens inline under the title, pushing the section down (no popover over its row).
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 4) {
+        Text(title)
+        InfoButton(title)
+      }
+      InfoHelpText(key: title, text: info)
     }
   }
 }
@@ -549,10 +553,13 @@ private struct AdvancedRowView: View {
         if let d = draft.devices.first(where: { $0.id == id }) { InterfaceAdvanced(snapshot: snapshot, device: d, named: named) }
       case .live: LiveChannel()
       case .channelsHeading:
-        HStack(spacing: 4) {
-          Text("Module channels").font(.subheadline)
-          InfoButton("Channels", HardwareInfo.channels)
-          Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 4) {
+            Text("Module channels").font(.subheadline)
+            InfoButton("Channels")
+            Spacer(minLength: 0)
+          }
+          InfoHelpText(key: "Channels", text: HardwareInfo.channels)
         }
       case .module(let id):
         if let m = draft.modules.first(where: { $0.id == id }) { ModuleAdvanced(module: m) }
@@ -582,7 +589,7 @@ private struct InterfaceAdvanced: View {
       let trim = page.deviceTrim(device.id, snapshot)
       HStack(spacing: 8) {
         Text("Timing trim").fixedSize()
-        InfoButton("Timing trim", HardwareInfo.timingTrim)
+        InfoButton("Timing trim", key: HardwarePage.helpKey("Timing trim", device: device.id))
         Spacer(minLength: 4)
         DeviceTrimField(device: device, snapshot: snapshot)
           .disabled(inert)
@@ -592,16 +599,18 @@ private struct InterfaceAdvanced: View {
           .accessibilityLabel("\(device.name) timing trim")
           .disabled(inert)
       }
+      InfoHelpText(key: HardwarePage.helpKey("Timing trim", device: device.id), text: HardwareInfo.timingTrim)
       if inert { Caption(HardwareInfo.timingTrimNoEffect) }
       HStack(spacing: 8) {
         Text("Buffer").fixedSize()
-        InfoButton("Buffer", HardwareInfo.buffer)
+        InfoButton("Buffer", key: HardwarePage.helpKey("Buffer", device: device.id))
         Spacer(minLength: 4)
         ChoiceMenu("\(device.name) buffer", HardwarePage.bufferChoices.map { Choice(id: $0.map(String.init) ?? "", title: $0.map { "\($0)" } ?? "Own") },
                    selected: page.bufferFrames(device.id, snapshot).map(String.init) ?? "") { id in
           state.setDeviceBuffer(device.id, frames: Int(id))
         }
       }
+      InfoHelpText(key: HardwarePage.helpKey("Buffer", device: device.id), text: HardwareInfo.buffer)
     }
   }
 }

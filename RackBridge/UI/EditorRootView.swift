@@ -233,9 +233,9 @@ final class EditorRootView: NSView {
       let where_ = focus()
       if case .foreignText = where_ { return false }
       if case .otherEditor = where_ { return false }
-      // Hardware page 0.2.1: an info popover of ours is open while this window keeps the keyboard (a popover with only
-      // text never takes it): Escape closes the popover, both phases consumed, so Live does not close the plug-in window.
-      if InfoPopovers.closeAll() {
+      // Hardware page 0.2.1: an info text of ours is open (inline, under its title): Escape closes it first, both phases
+      // consumed, so Live does not close the plug-in window.
+      if InfoHelp.closeAll() {
         escapeTaken = true
         return true
       }

@@ -377,6 +377,26 @@ enum Notices {
   }
 }
 
+/// The header's last line when the cut leaves notices out: "and N more", no button, secondary style; the left-out notices'
+/// texts are its tooltip and its accessibility label. Computed by the model from the notices alone (`Notices.hint`).
+struct NoticeHint: Equatable {
+  let leftOut: [Notice]
+  var count: Int { leftOut.count }
+  var text: String { "and \(count) more" }
+  var tooltip: String { leftOut.map(\.text).joined(separator: "\n") }
+  var accessibilityLabel: String { "\(text): " + leftOut.map(\.text).joined(separator: " ") }
+}
+
+extension Notices {
+  /// The "and N more" line for `notices` in a list of at most `maxHeight` pt (`NoticeList`), nil when every notice fits at
+  /// its one-line height. Needs no layout pass: which rows the cut leaves out does not depend on the width
+  /// (`NoticeFit.leftOut`), and `NoticeStack` shows the line only when its own measures leave out as many rows.
+  static func hint(for notices: [Notice], maxHeight: Double, spacing: Double) -> NoticeHint? {
+    let out = NoticeFit.leftOut(keeps: notices.map { $0.action != nil }, maxHeight: maxHeight, spacing: spacing)
+    return out.isEmpty ? nil : NoticeHint(leftOut: out.map { notices[$0] })
+  }
+}
+
 /// Why the rack does not play (instance-and-rack §4.2, phase E), the first that applies of: the setup in config.json
 /// refused (the bridge never starts a refused setup: bridge.mm startLocked), the interface lost while playing, the
 /// instance's interface not connected, the audio stopped or failed; nil while it plays or before its state is known.

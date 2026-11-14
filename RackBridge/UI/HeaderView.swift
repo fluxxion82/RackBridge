@@ -195,9 +195,15 @@ struct NoticeList: View {
       // wrapped correctly in Live; offscreen, all three versions looked right.
       // Phase E: the rows are laid out by `NoticeStack`, a plain layout at the proposed width (its height never above
       // `maxHeight`), which keeps every row with a button in view.
+      // The "and N more" line comes from the model (`Notices.hint`) and is the stack's last subview; the stack places it
+      // only when the rows it leaves out are as many as the line says.
+      let hint = Notices.hint(for: notices, maxHeight: Double(Self.maxHeight), spacing: 4)
       NoticeStack(maxHeight: Self.maxHeight, spacing: 4) {
         ForEach(notices) { n in
           NoticeRow(notice: n).layoutValue(key: NoticeStack.Keeps.self, value: n.action != nil)
+        }
+        if let hint {
+          NoticeHintRow(hint: hint).layoutValue(key: NoticeStack.HintCount.self, value: hint.count)
         }
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
@@ -216,20 +222,32 @@ struct NoticeStack: Layout {
 
   /// A row that carries a button.
   struct Keeps: LayoutValueKey { static let defaultValue = false }
+  /// The "and N more" line: N, the count the model computed (0 for a notice's row).
+  struct HintCount: LayoutValueKey { static let defaultValue = 0 }
+
+  /// What the last placement did, for the layout harness (which checks the line against the rows left out): the notices'
+  /// rows, how many were left out, whether the "and N more" line was placed.
+  struct Placement: Equatable { var rows: Int, leftOut: Int, hintShown: Bool }
+  nonisolated(unsafe) static var lastPlacement: Placement?
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let rows = subviews.filter { $0[HintCount.self] == 0 }
     guard let width = proposal.width else {
-      let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+      let sizes = rows.map { $0.sizeThatFits(.unspecified) }
       let h = sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
       return CGSize(width: sizes.map(\.width).max() ?? 0, height: min(h, maxHeight))
     }
-    let h = heights(width, subviews).compactMap { $0 }
-    return CGSize(width: width, height: h.reduce(0, +) + spacing * CGFloat(max(0, h.count - 1)))
+    let p = plan(width, subviews)
+    let h = p.heights.compactMap { $0 }
+    let hint = p.hint.map { $0 + spacing } ?? 0
+    return CGSize(width: width, height: h.reduce(0, +) + spacing * CGFloat(max(0, h.count - 1)) + hint)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let p = plan(bounds.width, subviews)
+    Self.lastPlacement = Placement(rows: p.heights.count, leftOut: p.heights.filter { $0 == nil }.count, hintShown: p.hint != nil)
     var y = bounds.minY
-    for (row, h) in zip(subviews, heights(bounds.width, subviews)) {
+    for (row, h) in zip(subviews.filter { $0[HintCount.self] == 0 }, p.heights) {
       guard let h else {   // left out: placed below the list, which clips it
         row.place(at: CGPoint(x: bounds.minX, y: bounds.maxY + 10_000), anchor: .topLeading, proposal: .zero)
         continue
@@ -237,13 +255,44 @@ struct NoticeStack: Layout {
       row.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: h))
       y += h + spacing
     }
+    if let line = subviews.first(where: { $0[HintCount.self] > 0 }) {
+      if let h = p.hint {
+        line.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: h))
+      } else {
+        line.place(at: CGPoint(x: bounds.minX, y: bounds.maxY + 10_000), anchor: .topLeading, proposal: .zero)
+      }
+    }
   }
 
-  private func heights(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat?] {
-    let full = subviews.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
-    let least = subviews.map { Double($0.sizeThatFits(.unspecified).height) }   // one line beside the icon and the button
-    return NoticeFit.heights(full: full, least: least, keeps: subviews.map { $0[Keeps.self] }, maxHeight: Double(maxHeight),
-                             spacing: Double(spacing)).map { $0.map { CGFloat($0) } }
+  /// The rows' heights (nil: left out) and the "and N more" line's, nil when it is not shown: when the rows left out by the
+  /// measured heights are not the count the model gave, the line is not shown (a wrong count is worse than none) and the
+  /// rows fit the whole height.
+  private func plan(_ width: CGFloat, _ subviews: Subviews) -> (heights: [CGFloat?], hint: CGFloat?) {
+    let rows = subviews.filter { $0[HintCount.self] == 0 }
+    let line = subviews.first { $0[HintCount.self] > 0 }
+    let full = rows.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
+    let least = rows.map { Double($0.sizeThatFits(.unspecified).height) }   // one line beside the icon and the button
+    let keeps = rows.map { $0[Keeps.self] }
+    let lineHeight = line.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
+    var p = NoticeFit.plan(full: full, least: least, keeps: keeps, maxHeight: Double(maxHeight), spacing: Double(spacing), hint: lineHeight)
+    if p.hintShown, let count = line?[HintCount.self], p.heights.filter({ $0 == nil }).count != count {
+      p = NoticeFit.plan(full: full, least: least, keeps: keeps, maxHeight: Double(maxHeight), spacing: Double(spacing), hint: nil)
+    }
+    return (p.heights.map { $0.map { CGFloat($0) } }, p.hintShown ? lineHeight.map { CGFloat($0) } : nil)
+  }
+}
+
+/// The "and N more" line: secondary, no icon, no button; the left-out notices' texts are its tooltip and its label.
+struct NoticeHintRow: View {
+  let hint: NoticeHint
+
+  var body: some View {
+    Text(hint.text)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .help(hint.tooltip)
+      .accessibilityLabel(hint.accessibilityLabel)
   }
 }
 

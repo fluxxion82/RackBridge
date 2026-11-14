@@ -483,8 +483,8 @@ func goOffline(_ s: inout Snapshot) {
 
 /// Phase E: the rack's problems and the running notices with Show: the interface not connected; failed (an error at its
 /// start); lost; Live on another interface at another rate (44.1 kHz against the Clarett's 48); three notices (the
-/// rewind, Live elsewhere, the bridge's warning); the header crowded (a refused command over four lines at 420 pt, the
-/// offline notice, the rewind, the bridge's warning), and crowded while playing (the long command and the rewind above
+/// rewind, Live elsewhere, the bridge's warning); the header crowded (the offline notice, then a refused command over four lines at 420 pt, the
+/// rewind, the bridge's warning: "and 2 more" at the cap), and crowded while playing (the long command and the rewind above
 /// Live elsewhere's Show: 0.2.1's cut hid that row whole).
 func offlineFixture() -> Snapshot { problemFixture(goOffline) }
 func failedFixture() -> Snapshot {
@@ -1237,12 +1237,13 @@ MainActor.assumeIsolated {
   }
   print("the Rack button's dot checked in \(dots) states")
   // Phase E: a notice's Show stays in view and the list keeps 0.2.1's height (72 pt; past it a text is cut short, its
-  // tooltip whole): one notice, three, the header crowded (a four-line command refusal above the offline notice, two more
-  // under it) and crowded while playing (the command and the rewind above Live elsewhere's Show), at 396, 420 and 600 pt,
+  // tooltip whole): one notice, three, the header crowded (the offline notice above a four-line command refusal, two more
+  // under it: the cut leaves some out, shown as "and N more", counted inside the 72 pt) and crowded while playing (the command and the rewind above Live elsewhere's Show), at 396, 420 and 600 pt,
   // on both headers. The one Show button (a small push button) must lie inside the notice area, above the header's bottom
   // padding: a row cut by the list's clip keeps its focus ring where it was laid out, below that line. The list may add
   // no more than its 72 pt and its 8 pt spacing to the header.
   var shows = 0
+  var leftOutCases = 0, wholeCases = 0
   for width in [396.0, 420.0, 600.0] {
     for (header, make) in [("instance header", { AnyView(InstanceHeader()) }), ("rack header", { AnyView(RackHeader(place: .rack)) }),
                            ("rack header on a page", { AnyView(RackHeader(place: .setup(focus: nil))) })] as [(String, () -> AnyView)] {
@@ -1262,7 +1263,18 @@ MainActor.assumeIsolated {
         }
         let st = RackBridgeState()
         st.applySnapshot(try! JSONEncoder().encode(snap))
+        NoticeStack.lastPlacement = nil
         inHeaderWindow(AnyView(make().environmentObject(st)), width: width) { host in
+          // "and N more": shown exactly when the layout left a row out, with the count the model gave.
+          let want = Notices.hint(for: Notices.list(for: snap, rack: header != "instance header"), maxHeight: Double(NoticeList.maxHeight), spacing: 4)
+          if let p = NoticeStack.lastPlacement {
+            if p.leftOut > 0 { leftOutCases += 1 } else { wholeCases += 1 }
+            if p.hintShown != (p.leftOut > 0) || p.leftOut != (want?.count ?? 0) {
+              fail("\(header) at \(Int(width)) pt, \(name): \(p.leftOut) of \(p.rows) notices left out, the line \(p.hintShown ? "shown" : "absent"), the model says \(want?.text ?? "no line")")
+            }
+          } else {
+            fail("\(header) at \(Int(width)) pt, \(name): the notice stack placed nothing")
+          }
           guard let r = focusRingFrame(host, title: "Show", small: true) else {
             fail("\(header) at \(Int(width)) pt, \(name): no single Show button")
             return
@@ -1277,6 +1289,18 @@ MainActor.assumeIsolated {
     }
   }
   print("notices' Show buttons in view: \(shows)")
+  if leftOutCases == 0 || wholeCases == 0 { fail("the \"and N more\" check saw \(leftOutCases) cut lists and \(wholeCases) whole ones") }
+  // The heights the model assumes for a row, a row with a button and the line (`NoticeFit.lineHeight` ...) are what macOS draws.
+  let measure = RackBridgeState()
+  func rowHeight(_ v: AnyView) -> Double { Double(NSHostingView(rootView: v).fittingSize.height) }
+  let rows: [(String, Double, Double)] = [
+    ("a row", rowHeight(AnyView(NoticeRow(notice: Notice(level: .warning, text: "x", action: nil, id: "x")).environmentObject(measure))), NoticeFit.lineHeight),
+    ("a row with Show", rowHeight(AnyView(NoticeRow(notice: Notice(level: .warning, text: "x", action: .show(.rack), id: "x")).environmentObject(measure))), NoticeFit.buttonRowHeight),
+    ("a row with Restart audio", rowHeight(AnyView(NoticeRow(notice: Notice(level: .warning, text: "x", action: .restartAudio, id: "x")).environmentObject(measure))), NoticeFit.buttonRowHeight),
+    ("the line", rowHeight(AnyView(NoticeHintRow(hint: NoticeHint(leftOut: [Notice(level: .info, text: "x", action: nil, id: "x")])))), NoticeFit.hintHeight),
+  ]
+  for (what, got, assumed) in rows where abs(got - assumed) > 0.5 { fail("\(what) is \(got) pt, the model assumes \(assumed)") }
+  print("the model's row heights match the layout's: \(rows.map { $0.1 })")
 }
 MainActor.assumeIsolated { sectionDone("the Rack button's and Back's place across status lines and notices checked") }
 

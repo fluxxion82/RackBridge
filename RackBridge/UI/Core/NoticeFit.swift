@@ -33,4 +33,32 @@ enum NoticeFit {
     }
     return out
   }
+
+  /// The rows' heights with the "and N more" line: every row whole and no line when all fit; when a row is left out, the
+  /// line (`hint` pt, `spacing` above it) is counted inside `maxHeight` and the rows are fitted in what is left, so the line
+  /// never pushes a row with a button out. `hint` nil: no line (`heights`).
+  struct Plan: Equatable {
+    var heights: [Double?]
+    var hintShown: Bool
+  }
+  static func plan(full: [Double], least: [Double], keeps: [Bool], maxHeight: Double, spacing: Double, hint: Double?) -> Plan {
+    let plain = heights(full: full, least: least, keeps: keeps, maxHeight: maxHeight, spacing: spacing)
+    guard plain.contains(where: { $0 == nil }), let hint else { return Plan(heights: plain, hintShown: false) }
+    return Plan(heights: heights(full: full, least: least, keeps: keeps, maxHeight: maxHeight - hint - spacing, spacing: spacing),
+                hintShown: true)
+  }
+
+  /// The one-line heights the model assumes for a notice's row (its icon, one caption line), a row with a small button and the
+  /// "and N more" line, as macOS draws them (measured 16, 20 and 13 pt; the layout harness checks them against the layout,
+  /// and `NoticeStack` shows the line only when its own measures leave out as many rows).
+  static let lineHeight = 16.0, buttonRowHeight = 20.0, hintHeight = 13.0
+
+  /// The rows the cut leaves out, by index (the layout leaves out the same rows when its measures are these). Whether a row
+  /// is left out does not depend on the width: a row is lengthened beyond its one line only with height to spare, so the
+  /// rows left out are those that do not fit at their one-line heights, and the model needs no layout pass to know them.
+  static func leftOut(keeps: [Bool], maxHeight: Double, spacing: Double) -> [Int] {
+    let one = keeps.map { $0 ? buttonRowHeight : lineHeight }
+    let p = plan(full: one, least: one, keeps: keeps, maxHeight: maxHeight, spacing: spacing, hint: hintHeight)
+    return p.hintShown ? p.heights.indices.filter { p.heights[$0] == nil } : []
+  }
 }

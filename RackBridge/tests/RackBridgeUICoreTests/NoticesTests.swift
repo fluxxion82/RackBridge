@@ -212,4 +212,35 @@ final class NoticesTests: XCTestCase {
     clock.instance.clock.clockPort = "es5.gate1"
     XCTAssertEqual(Notices.list(for: clock).map(\.action), [nil], "clockPending")
   }
+
+  /// The header's "and N more" line (no button, secondary): none while every notice fits at its one-line height; else the
+  /// count of the notices the cut leaves out, their texts in its tooltip and its accessibility label.
+  func testTheAndMoreHint() throws {
+    func hint(_ s: Snapshot) -> NoticeHint? { Notices.hint(for: Notices.list(for: s), maxHeight: 72, spacing: 4) }
+    XCTAssertNil(hint(playing()), "no notice")
+    XCTAssertNil(hint(playing { offline(&$0); $0.bridge.restartRequested = true; $0.bridge.warning = "w" }), "20 + 16 + 16 + 8 = 60 fits")
+    let crowded = playing { s in
+      offline(&s)
+      s.commandError = "unknown command \"x\""
+      s.bridge.restartRequested = true
+      s.bridge.warning = "silence not confirmed before stop"
+      s.bridge.state = .running
+      s.bridge.renderOrder = BridgeStatus.beforeHost
+      s.bridge.foreign = true
+      s.bridge.liveRate = 44100
+    }
+    XCTAssertEqual(ids(crowded), ["offline", "command", "rewind", "order", "rate", "bridgeWarning"])
+    let h = try XCTUnwrap(hint(crowded))
+    XCTAssertEqual(h.count, 4, "the two buttons' rows (20 + 4 + 20) leave 55 - 44 = 11 pt, less than a row and its spacing")
+    XCTAssertEqual(h.text, "and 4 more")
+    XCTAssertEqual(h.leftOut.map(\.id), ["command", "rewind", "rate", "bridgeWarning"])
+    XCTAssertEqual(h.tooltip, h.leftOut.map(\.text).joined(separator: "\n"))
+    XCTAssertTrue(h.accessibilityLabel.hasPrefix("and 4 more: "))
+    XCTAssertTrue(h.accessibilityLabel.contains("silence not confirmed before stop"))
+    let four = (0..<4).map { Notice(level: .info, text: "n\($0)", action: nil, id: "n\($0)") }
+    let two = try XCTUnwrap(Notices.hint(for: four, maxHeight: 72, spacing: 4))
+    XCTAssertEqual(two.text, "and 2 more", "four lines need 76 > 72; two rows beside the line")
+    XCTAssertEqual(two.tooltip, "n2\nn3")
+    XCTAssertNil(Notices.hint(for: Array(four.prefix(3)), maxHeight: 72, spacing: 4), "three lines fit: 3 x 16 + 8 = 56")
+  }
 }

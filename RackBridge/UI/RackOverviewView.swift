@@ -181,7 +181,7 @@ extension PortTable.Tint {
     case .cv: return Color.green.opacity(0.35)
     case .test: return Color.purple.opacity(0.4)
     case .reserved: return Color.gray.opacity(0.3)
-    case .other: return Color.teal.opacity(0.35)
+    case .other: return Color.pink.opacity(0.4)   // not teal: that is an input a route reads (`JackButton.readFill`)
     }
   }
 }

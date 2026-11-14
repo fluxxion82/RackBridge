@@ -153,7 +153,8 @@ struct VoiceView: View {
 }
 
 /// The calibration-table menu of one voice: Linear, the library's names, and a chosen name the library does not
-/// list (marked missing, disabled; the plug-in's table error shows under the row).
+/// list (marked missing, disabled; the plug-in's table error shows under the row); last, Manage tables…, which opens
+/// the tables page (`Place.tables`).
 struct TableMenu: View {
   @EnvironmentObject var state: RackBridgeState
   let voice: Int
@@ -185,6 +186,8 @@ struct TableMenu: View {
         }
         .disabled(!o.found)
       }
+      Divider()
+      Button("Manage tables…") { state.go(.tables) }   // instance-and-rack §2.1: the library as a page with Back
     } label: {
       Text(Self.shortened(current)).lineLimit(1)
     }

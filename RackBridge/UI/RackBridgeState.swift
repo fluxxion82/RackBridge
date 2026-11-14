@@ -106,8 +106,11 @@ final class RackBridgeState: ObservableObject {
   var motion: ModulatorMotion { core.motion }
   /// Where the editor is (`EditorCore.place`); `ContentView` switches on it.
   var place: Place { core.place }
+  /// The calibration page's request (`EditorCore.calibrationRequest`); nil on every other place.
+  var calibrationRequest: CalibrationRequest? { core.calibrationRequest }
 
-  /// A user's navigation (instance-and-rack §4.1): the Rack button, Back, a hub row, Calibrate… on a voice row.
+  /// A user's navigation (instance-and-rack §4.1): the Rack button, Back, a hub row, Calibrate… on a voice row, Manage
+  /// tables… in its table menu.
   /// Refused while the editor takes no input (busy, no snapshot, an unreadable one): no navigation under the busy
   /// overlay. The typed drafts of the place left are applied first, while their fields still exist (T37); then
   /// `EditorCore.go` sends the cleanups of the place left and the opening command of the place entered. `update`

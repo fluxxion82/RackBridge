@@ -13,10 +13,8 @@ struct RackHubView: View {
   }
 
   static let rows = [
-    Row(page: .ports, line: "Which instance holds each output."),
     Row(page: .hardware, line: "The audio interface, its modules and the interface Live plays on."),
     Row(page: .device, line: "Timing trim, the inputs, Restart audio and the bridge's status."),
-    Row(page: .calibrate, line: "A DMM trim per output, and the inputs' trim against a trimmed output."),
   ]
 
   var body: some View {

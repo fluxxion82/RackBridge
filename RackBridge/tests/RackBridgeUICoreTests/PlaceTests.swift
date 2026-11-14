@@ -1,19 +1,20 @@
 import XCTest
 @testable import RackBridgeUICore
 
-/// Instance and Rack, phases A and B: the places, their level, where Back goes and what the headers call them; what the
+/// Instance and Rack, phases A to C: the places, their level, where Back goes and what the headers call them; what the
 /// calibration page shows.
 final class PlaceTests: XCTestCase {
   private let rackPages = Place.LegacyPage.allCases.map { Place.legacy($0, from: .rack) }
+  private let jack = Place.jack(port: "es8.out3")
 
   func testLevelsAndBack() {
     XCTAssertFalse(Place.role.isRack)
     XCTAssertNil(Place.role.back, "the role page has no Back")
     XCTAssertTrue(Place.rack.isRack)
     XCTAssertEqual(Place.rack.back, .role)
-    for p in rackPages {
+    for p in rackPages + [jack] {
       XCTAssertTrue(p.isRack, "\(p)")
-      XCTAssertEqual(p.back, .rack, "\(p): Back returns to the hub")
+      XCTAssertEqual(p.back, .rack, "\(p): Back returns to the overview")
     }
     for p in [Place.calibrate(voice: 2), .tables] {
       XCTAssertFalse(p.isRack, "\(p): the instance level")
@@ -21,7 +22,7 @@ final class PlaceTests: XCTestCase {
     }
   }
 
-  func testACalibrationPageNamesAVoiceInOneToFour() {
+  func testACalibrationPageNamesAVoiceInOneToFourAndAJackAPort() {
     XCTAssertTrue(Place.role.isValid)
     XCTAssertTrue(Place.rack.isValid)
     XCTAssertTrue(Place.tables.isValid)
@@ -29,23 +30,35 @@ final class PlaceTests: XCTestCase {
     for n in 1...4 { XCTAssertTrue(Place.calibrate(voice: n).isValid, "voice \(n)") }
     XCTAssertFalse(Place.calibrate(voice: 0).isValid)
     XCTAssertFalse(Place.calibrate(voice: 5).isValid)
+    XCTAssertTrue(jack.isValid)
+    XCTAssertFalse(Place.jack(port: "").isValid)
   }
 
-  func testCalibrationPlaces() {
-    XCTAssertTrue(Place.legacy(.calibrate, from: .rack).isCalibration)
+  /// Phase C: the jack is a maintenance place (a test level, an input trim run) but not a calibration place, so `go`
+  /// moves from one jack straight to another (Previous, Next).
+  func testCalibrationAndMaintenancePlaces() {
     XCTAssertTrue(Place.calibrate(voice: 3).isCalibration)
-    XCTAssertFalse(Place.tables.isCalibration, "the tables hold no panel, level or run")
-    XCTAssertFalse(Place.role.isCalibration)
-    XCTAssertFalse(Place.rack.isCalibration)
-    for page in [Place.LegacyPage.ports, .hardware, .device] { XCTAssertFalse(Place.legacy(page, from: .rack).isCalibration) }
+    XCTAssertTrue(Place.calibrate(voice: 3).isMaintenance)
+    XCTAssertFalse(jack.isCalibration)
+    XCTAssertTrue(jack.isMaintenance)
+    for p in [Place.role, .rack, .tables] + rackPages {
+      XCTAssertFalse(p.isCalibration, "\(p)")
+      XCTAssertFalse(p.isMaintenance, "\(p): holds no panel, level or run")
+    }
   }
 
   func testTitles() {
     XCTAssertNil(Place.role.title)
     XCTAssertEqual(Place.rack.title, "Rack")
-    XCTAssertEqual(rackPages.map(\.title), ["Ports", "Hardware", "Device", "Output and input trim"])
+    XCTAssertEqual(Place.LegacyPage.allCases, [.hardware, .device], "phase C removed the Ports and Calibrate pages")
+    XCTAssertEqual(rackPages.map(\.title), ["Hardware", "Device"])
     XCTAssertEqual(Place.calibrate(voice: 2).title, "Voice 2 calibration")
     XCTAssertEqual(Place.tables.title, "Calibration tables")
+    XCTAssertEqual(jack.title, "es8.out3")
+    let ports = [StudioPort(name: "es8.out3", label: "ES-8 out 3", kind: "level", module: "es8", device: "dev1", channel: 3)]
+    XCTAssertEqual(jack.title(ports: ports), "ES-8 out 3", "the header shows the jack's label")
+    XCTAssertEqual(Place.jack(port: "es9.out1").title(ports: ports), "es9.out1", "a port the setup lacks: its name")
+    XCTAssertEqual(Place.rack.title(ports: ports), "Rack")
   }
 
   /// A measure like the button font's: 7.5 pt a Latin character, 15 pt a wide (CJK) one; 150 pt is 20 Latin characters.
@@ -64,7 +77,8 @@ final class PlaceTests: XCTestCase {
     let fitted = Place.rack.backTitle(label: cjk, width: width) ?? ""
     XCTAssertEqual(fitted, "Back to \"鍵盤とシン…ラック名\"")
     XCTAssertLessThanOrEqual(width(String(fitted.dropFirst("Back to \"".count).dropLast())), Place.labelWidth)
-    XCTAssertEqual(Place.legacy(.ports, from: .rack).backTitle(label: "Lead", width: width), "Rack")
+    XCTAssertEqual(Place.legacy(.hardware, from: .rack).backTitle(label: "Lead", width: width), "Rack")
+    XCTAssertEqual(jack.backTitle(label: "Lead", width: width), "Rack")
     XCTAssertEqual(Place.calibrate(voice: 1).backTitle(label: "Lead", width: width), "Voice")
     XCTAssertEqual(Place.tables.backTitle(label: "Lead", width: width), "Voice")
   }

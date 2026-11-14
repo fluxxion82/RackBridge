@@ -52,7 +52,8 @@ final class EditorCorePlaceTests: XCTestCase {
   }
 
   private let startTrim = EditorCommand.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2")
-  private let calibrateFromRack = Place.legacy(.calibrate, from: .rack)
+  /// Phase C: the rack's maintenance place (a test level, an input trim run), where phase A had the legacy Calibrate page.
+  private let jackOut2 = Place.jack(port: "es8.out2")
   private let calibrateVoice1 = Place.calibrate(voice: 1)
   /// Leaving a Calibrate place with no level armed: the two closes, sent whatever the snapshot shows (idempotent).
   private let closes: [EditorCore.Effect] = [.send(.closeCalibration), .send(.closeInputTrim)]
@@ -67,13 +68,13 @@ final class EditorCorePlaceTests: XCTestCase {
     var c = core(base())
     XCTAssertEqual(c.go(.rack, now: t0), [])
     XCTAssertEqual(c.place, .rack)
-    for page in [Place.LegacyPage.ports, .hardware, .device] {
+    for page in Place.LegacyPage.allCases {
       XCTAssertEqual(c.go(.legacy(page, from: .rack), now: t0), [], "\(page)")
       XCTAssertEqual(c.place, .legacy(page, from: .rack))
       XCTAssertEqual(c.go(.rack, now: t0), [], "Back from \(page)")
     }
-    XCTAssertEqual(c.go(calibrateFromRack, now: t0), [], "the hub's Calibrate opens no panel")
-    XCTAssertEqual(c.place, calibrateFromRack)
+    XCTAssertEqual(c.go(jackOut2, now: t0), [], "a jack opens nothing")
+    XCTAssertEqual(c.place, jackOut2)
     XCTAssertEqual(c.go(.rack, now: t0), closes, "the closes go out whatever the snapshot shows")
     XCTAssertEqual(c.go(.role, now: t0), [])
     XCTAssertEqual(c.place, .role)
@@ -179,18 +180,17 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertEqual(c.startInputTrim(inputPort: "es8.in1", referencePort: "es8.out2", now: at(1)), [.send(startTrim)])
   }
 
-  /// No view moves from one Calibrate place straight to the other, and a close followed at once by an open would be
-  /// refused by the plug-in while the ports settle: refused, nothing sent, the place kept.
-  func testNoDirectMoveBetweenCalibratePlaces() {
+  /// No view moves from a maintenance place straight into a calibration page, and a close followed at once by an open
+  /// would be refused by the plug-in while the ports settle: refused, nothing sent, the place kept.
+  func testNoDirectMoveIntoACalibrationPage() {
     var c = core(base(panel()))
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     XCTAssertEqual(c.go(calibrateVoice1, now: at(1)), [])
-    XCTAssertEqual(c.place, calibrateFromRack)
+    XCTAssertEqual(c.place, jackOut2)
     c = core(base())
     _ = c.go(calibrateVoice1, now: t0)
     receive(&c, base(panel()), at: 0.1)
-    XCTAssertEqual(c.go(calibrateFromRack, now: at(1)), [])
     XCTAssertEqual(c.go(.calibrate(voice: 2), now: at(1)), [])
     XCTAssertEqual(c.place, calibrateVoice1)
   }
@@ -200,20 +200,20 @@ final class EditorCorePlaceTests: XCTestCase {
   func testALevelArmedButNotYetShownIsReleasedOnLeaving() {
     var c = core(base())
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     XCTAssertEqual(c.setTestLevel(port: "es8.out2", volts: 5, now: at(1)), [.send(.testLevel(port: "es8.out2", volts: 5))])
     XCTAssertEqual(c.go(.rack, now: at(1)), [.send(.testLevel(port: "es8.out2", volts: nil))] + closes)
     receive(&c, base(), at: 1.1)
-    XCTAssertEqual(c.go(calibrateFromRack, now: at(2)), [])
+    XCTAssertEqual(c.go(jackOut2, now: at(2)), [])
     XCTAssertEqual(c.go(.rack, now: at(2)), closes, "no level shown, none armed since the snapshot: no release")
   }
 
-  // MARK: - Leaving the legacy Calibrate page
+  // MARK: - Leaving a jack
 
-  func testLeavingTheCalibratePageEndsAllThreeInOrder() {
+  func testLeavingAJackEndsAllThreeInOrder() {
     var c = core(base())
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     receive(&c, base { s in self.armed(&s); self.panel()(&s); self.trimShown(&s) }, at: 0.5)
     XCTAssertEqual(c.go(.rack, now: at(1)),
                    [.send(.testLevel(port: "es8.out2", volts: nil)), .send(.closeCalibration), .send(.closeInputTrim)])
@@ -223,15 +223,15 @@ final class EditorCorePlaceTests: XCTestCase {
   func testThereAndBackBeforeASnapshotNeverOpensOrArms() {
     var c = core(base(armed))
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     let release = EditorCore.Effect.send(.testLevel(port: "es8.out2", volts: nil))
     XCTAssertEqual(c.go(.rack, now: at(1)), [release] + closes)
-    XCTAssertEqual(c.go(calibrateFromRack, now: at(1)), [], "entering arms nothing and opens nothing")
+    XCTAssertEqual(c.go(jackOut2, now: at(1)), [], "entering arms nothing and opens nothing")
     // The release's snapshot has not come: the stale snapshot still shows the level, so leaving releases it again
     // (the plug-in disarms whatever is armed: a second release is harmless).
     XCTAssertEqual(c.go(.rack, now: at(1)), [release] + closes)
     receive(&c, base(), at: 1.1)
-    XCTAssertEqual(c.go(calibrateFromRack, now: at(2)), [])
+    XCTAssertEqual(c.go(jackOut2, now: at(2)), [])
     XCTAssertEqual(c.go(.rack, now: at(2)), closes, "released: the closes only")
   }
 
@@ -284,7 +284,7 @@ final class EditorCorePlaceTests: XCTestCase {
   }
 
   func testAStateLoadOnEachPlace() {
-    let places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [calibrateVoice1, .tables]
+    let places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [calibrateVoice1, .tables, jackOut2]
     for p in places {
       var c = core(base())
       if p.isRack, p != .rack { _ = c.go(.rack, now: t0) }
@@ -297,10 +297,9 @@ final class EditorCorePlaceTests: XCTestCase {
     }
   }
 
-  /// The rack does not depend on the role: on every rack place a role change, acknowledged, moves nothing (the hub's
-  /// Calibrate shows its panel itself).
+  /// The rack does not depend on the role: on every rack place a role change, acknowledged, moves nothing.
   func testARackPlaceStaysAcrossAnAcknowledgedRoleChange() {
-    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) }
+    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [jackOut2]
     for p in places {
       var c = core(base(panel()))
       _ = c.go(.rack, now: t0)
@@ -316,7 +315,7 @@ final class EditorCorePlaceTests: XCTestCase {
 
   /// ⌘Z and ⇧⌘Z on every rack place: the restores go out, their acknowledgements move no place, the history moves.
   func testUndoAndRedoOnEachRackPlace() {
-    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) }
+    let places: [Place] = [.rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) } + [jackOut2]
     for p in places {
       var c = core(base())
       var s = base()
@@ -349,7 +348,7 @@ final class EditorCorePlaceTests: XCTestCase {
   func testARestartingCommandSendsThePlacesCleanupsBeforeTheDelay() {
     var c = core(base(armed))
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     c.labelDraft = "Bass"
     XCTAssertEqual(c.send(.restart, now: at(1)), [
       .send(.setLabel("Bass")),
@@ -360,7 +359,7 @@ final class EditorCorePlaceTests: XCTestCase {
     ])
     XCTAssertNotNil(c.busy)
     XCTAssertNil(c.busy?.sentAt)
-    XCTAssertEqual(c.place, calibrateFromRack, "a restart moves no place")
+    XCTAssertEqual(c.place, jackOut2, "a restart moves no place")
     // The release's answer re-enters inside the send: busy stays.
     XCTAssertEqual(receive(&c, base { $0.instance.label = "Bass" }, at: 1.01), [])
     XCTAssertNotNil(c.busy, "a cleanup's snapshot is not the restart's answer")
@@ -376,7 +375,7 @@ final class EditorCorePlaceTests: XCTestCase {
   func testAnArmedTestLevelAcrossARefusedApplySetup() {
     var c = core(base(armed))
     _ = c.go(.rack, now: t0)
-    _ = c.go(calibrateFromRack, now: t0)
+    _ = c.go(jackOut2, now: t0)
     let apply = EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false)
     XCTAssertEqual(c.send(apply, now: at(1)),
                    [.send(.testLevel(port: "es8.out2", volts: nil))] + closes + [.schedule(serial: 1, after: EditorCore.sendDelay)])
@@ -388,7 +387,7 @@ final class EditorCorePlaceTests: XCTestCase {
     XCTAssertEqual(receive(&c, base { $0.commandError = "setStudio: ES-9 is not connected" }, at: 1.6), [])
     XCTAssertNil(c.busy, "the refusal is the answer")
     XCTAssertNil(c.snapshot?.test, "the level stays released")
-    XCTAssertEqual(c.place, calibrateFromRack)
+    XCTAssertEqual(c.place, jackOut2)
     XCTAssertEqual(c.go(.rack, now: at(2)), closes, "no level left to release")
   }
 

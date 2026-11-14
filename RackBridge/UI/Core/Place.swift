@@ -2,9 +2,9 @@ import Foundation
 
 /// Where the editor is (docs/plans/2026-11-13-instance-and-rack.md §4.1). Two levels: the instance (its role page, and
 /// for a Voice the calibration page of one voice and the calibration tables) and the rack (shared by every instance in
-/// the process: the hub and the legacy pages opened from it). `EditorCore` owns the place; only `go`, `setRole` and
-/// `settle` change it. Each phase declares the cases it uses (phase C adds `jack`, phase D `setup`, `audio` and
-/// `diagnostics`, and removes `legacy`).
+/// the process: the overview, one jack's detail, and the legacy pages opened from the overview). `EditorCore` owns the
+/// place; only `go`, `setRole` and `settle` change it. Each phase declares the cases it uses (phase D adds `setup`,
+/// `audio` and `diagnostics`, and removes `legacy`).
 enum Place: Hashable {
   /// The instance's role page (Clock, Voice, CV, Mixer). Where the editor opens.
   case role
@@ -12,26 +12,27 @@ enum Place: Hashable {
   case calibrate(voice: Int)
   /// Instance level: the calibration tables, opened by "Manage tables…" in a voice row's table menu.
   case tables
-  /// The rack's first page. Phases A and B: a hub of four rows, one per legacy page.
+  /// The rack's first page: the overview (phase C), one card per module with its jacks.
   case rack
-  /// A 0.2.1 page shown until its phase removes it, opened from the hub; `from` is where Back returns.
+  /// Phase C: one jack of the rack (by port name, "es8.out3"), opened from its button or its In-use line on the overview,
+  /// or by Previous / Next from another jack of its module.
+  case jack(port: String)
+  /// A 0.2.1 page shown until phase D replaces it, opened from the overview; `from` is where Back returns.
   case legacy(LegacyPage, from: Origin)
 
   enum LegacyPage: String, CaseIterable, Hashable {
-    case ports, hardware, device, calibrate
+    case hardware, device
 
     var title: String {
       switch self {
-      case .ports: return "Ports"
       case .hardware: return "Hardware"
       case .device: return "Device"
-      case .calibrate: return "Output and input trim"   // phase B: calibration and tables went to the Voice page
       }
     }
   }
 
   enum Origin: Hashable {
-    /// A row of the rack's hub (phase B: the only origin; Calibrate… on a voice row opens `calibrate(voice:)`).
+    /// A row of the rack's overview (the only origin).
     case rack
   }
 
@@ -39,7 +40,7 @@ enum Place: Hashable {
   var isRack: Bool {
     switch self {
     case .role, .calibrate, .tables: return false
-    case .rack, .legacy: return true
+    case .rack, .jack, .legacy: return true
     }
   }
 
@@ -48,42 +49,59 @@ enum Place: Hashable {
     switch self {
     case .role: return nil
     case .calibrate, .tables, .rack: return .role
-    case .legacy: return .rack
+    case .jack, .legacy: return .rack
     }
   }
 
-  /// A maintenance place: one that shows a calibration panel, a test level or an input trim run (the calibration page,
-  /// and the legacy Calibrate page with its output and input trim). Leaving it ends them (`EditorCore.depart`); `go`
-  /// never moves from one straight to another.
+  /// The calibration page: entering it opens a calibration panel, so `go` never enters it straight from a maintenance
+  /// place (a close followed at once by an open is refused by the plug-in while the ports settle).
   var isCalibration: Bool {
+    if case .calibrate = self { return true }
+    return false
+  }
+
+  /// A maintenance place: one that shows a calibration panel, a test level or an input trim run (the calibration page,
+  /// a jack). Leaving it ends them (`EditorCore.depart`).
+  var isMaintenance: Bool {
     switch self {
-    case .calibrate, .legacy(.calibrate, _): return true
+    case .calibrate, .jack: return true
     default: return false
     }
   }
 
-  /// A place the editor can show: a calibration page names a voice in 1...4.
+  /// A place the editor can show: a calibration page names a voice in 1...4, a jack a port name.
   var isValid: Bool {
-    guard case .calibrate(let n) = self else { return true }
-    return (1...VoiceSettings.maxVoices).contains(n)
+    switch self {
+    case .calibrate(let n): return (1...VoiceSettings.maxVoices).contains(n)
+    case .jack(let p): return !p.isEmpty
+    default: return true
+    }
   }
 
-  /// The title beside Back: "Rack" on the hub, the page's name on a legacy page, "Voice 2 calibration" and
-  /// "Calibration tables" on the instance's pages; nil on the role page (its header shows the label and the role).
+  /// The title beside Back: "Rack" on the overview, the page's name on a legacy page, "Voice 2 calibration" and
+  /// "Calibration tables" on the instance's pages, a jack's port name (the header shows its label: `title(ports:)`); nil
+  /// on the role page (its header shows the label and the role).
   var title: String? {
     switch self {
     case .role: return nil
     case .calibrate(let v): return "Voice \(v) calibration"
     case .tables: return "Calibration tables"
     case .rack: return "Rack"
+    case .jack(let p): return p
     case .legacy(let page, _): return page.title
     }
   }
 
-  /// The Back button's text: `Back to "Lead"` on the hub (the instance's label, shortened in the middle to `labelWidth`
-  /// points as `width` measures it: the view passes its button font's measure, so a wide label, CJK for one, keeps the
-  /// fixed-size button inside 396 pt; "Back" when the label is empty), "Rack" on a page opened from the hub, "Voice" on
-  /// the calibration page and the tables; nil on the role page.
+  /// The header's title: `title`, with a jack's label from `ports` ("ES-8 out 3"; its name when the setup lacks it).
+  func title(ports: [StudioPort]) -> String? {
+    if case .jack(let p) = self { return ports.first { $0.name == p }?.label ?? p }
+    return title
+  }
+
+  /// The Back button's text: `Back to "Lead"` on the overview (the instance's label, shortened in the middle to
+  /// `labelWidth` points as `width` measures it: the view passes its button font's measure, so a wide label, CJK for one,
+  /// keeps the fixed-size button inside 396 pt; "Back" when the label is empty), "Rack" on a jack and on a page opened
+  /// from the overview, "Voice" on the calibration page and the tables; nil on the role page.
   func backTitle(label: String, width: (String) -> Double) -> String? {
     switch self {
     case .role: return nil
@@ -92,12 +110,13 @@ enum Place: Hashable {
       let l = label.trimmingCharacters(in: .whitespacesAndNewlines)
       if l.isEmpty { return "Back" }
       return "Back to \"\(MiddleTruncation.fit(l, maxWidth: Self.labelWidth, width: width))\""
-    case .legacy: return "Rack"
+    case .jack, .legacy: return "Rack"
     }
   }
 
-  /// The most the label takes of the hub's Back button, in points: with "‹ Back to """ (about 80 pt at the system font)
-  /// and the button's insets the button stays under 260 pt, leaving the title room in the 372 pt a 396 pt header gives.
+  /// The most the label takes of the overview's Back button, in points: with "‹ Back to """ (about 80 pt at the system
+  /// font) and the button's insets the button stays under 260 pt, leaving the title room in the 372 pt a 396 pt header
+  /// gives.
   static let labelWidth: Double = 150
 }
 

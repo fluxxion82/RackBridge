@@ -370,7 +370,7 @@ struct EditorCore: Equatable {
     return send(.saveCalibration(use: use, name: name), now: now)
   }
 
-  /// Closes the panel (Discard, Close, leaving the Calibrate page); nothing while it is closed. Cleanup, so it goes
+  /// Closes the panel (Discard, Close, leaving the calibration page); nothing while it is closed. Cleanup, so it goes
   /// out while busy too (`send` refuses everything then): leaving the page during a restart's send delay must still
   /// end the panel. It restarts nothing, and the plug-in runs it before or after the restart, never inside it.
   mutating func closeCalibration(now: Date) -> [Effect] {
@@ -575,7 +575,7 @@ struct EditorCore: Equatable {
     return send(.cancelInputTrim, now: now)
   }
 
-  /// Ends any trim run and clears its lines (leaving the Calibrate page); nothing while none is shown. Cleanup, so it
+  /// Ends any trim run and clears its lines (leaving a jack); nothing while none is shown. Cleanup, so it
   /// goes out while busy too, like closeCalibration.
   mutating func closeInputTrim(now: Date) -> [Effect] {
     guard let s = snapshot, s.trim.inputPort != nil else { return [] }
@@ -585,19 +585,23 @@ struct EditorCore: Equatable {
 
   // MARK: - Navigation (instance-and-rack §4.1)
 
-  /// A user's navigation (the Rack button, Back, a hub row, Calibrate… on a voice row, Manage tables…): the cleanups of
-  /// the place left (`depart`), then the opening command of the place entered. Nothing while the editor takes no input
-  /// (busy, no snapshot, an unreadable one), for the place already shown, for a calibration page of a voice outside
-  /// 1...4, or from one calibration place straight to another (no view offers it, and a close followed at once by an
-  /// open is refused by the plug-in while the ports settle: RackBridge.mm AbortCalibration marks them dirty when it lifts
-  /// a mute, TakeCalibration refuses until they are clean). The calibration page of voice `n` sends `openCalibration(n)`
-  /// and its request is `.requested`; when the panel is open for `n` already nothing is sent and the request is `.open`;
-  /// when `VoiceCalibration.button` declines (the button is disabled: no pitch port, another instance calibrating …)
-  /// nothing is sent and the place does not change. The adapter flushes the typed drafts before calling this.
+  /// A user's navigation (the Rack button, Back, an overview row, a jack's button or In-use line, Previous and Next,
+  /// Calibrate… on a voice row, Manage tables…): the cleanups of the place left (`depart`), then the opening command of
+  /// the place entered. Nothing while the editor takes no input (busy, no snapshot, an unreadable one), for the place
+  /// already shown, for a calibration page of a voice outside 1...4, for a jack the setup does not have, or from a
+  /// maintenance place straight into a calibration page (no view offers it, and a close followed at once by an open is
+  /// refused by the plug-in while the ports settle: RackBridge.mm AbortCalibration and EndTrim mark them dirty,
+  /// TakeCalibration refuses until they are clean). A jack opens nothing: from one jack to the next (Previous, Next) the
+  /// jack left is ended as any maintenance place and nothing is armed or started on the one entered (design §2.2). The
+  /// calibration page of voice `n` sends `openCalibration(n)` and its request is `.requested`; when the panel is open for
+  /// `n` already nothing is sent and the request is `.open`; when `VoiceCalibration.button` declines (the button is
+  /// disabled: no pitch port, another instance calibrating …) nothing is sent and the place does not change. The adapter
+  /// flushes the typed drafts before calling this.
   mutating func go(_ to: Place, now: Date) -> [Effect] {
     guard editable, let s = snapshot, to != place, to.isValid else { return [] }
-    if place.isCalibration && to.isCalibration { return [] }
+    if place.isMaintenance && to.isCalibration { return [] }
     if case .calibrate(let n) = to, !VoiceCalibration.button(s, voice: n).enabled { return [] }
+    if case .jack(let p) = to, !s.studio.ports.contains(where: { $0.name == p }) { return [] }
     var effects = leave(to: to)
     if case .calibrate(let n) = to {
       let open = openCalibration(voice: n, now: now)
@@ -609,14 +613,14 @@ struct EditorCore: Equatable {
 
   /// The commands that end the instance's maintenance `place` showed (a test level, a calibration panel, an input trim
   /// run). Cleanups: they go out while busy too. Used by every change of place (`go`, `setRole`, `settle`) and before a
-  /// restart (`send`). The calibration page and the legacy Calibrate page hold them, all three in the order of 0.2.1's
-  /// `onDisappear`. `closeCalibration` and `closeInputTrim` go out whatever the snapshot shows (a panel or a run opened
-  /// by a command whose snapshot has not come yet is ended too; commands reach the plug-in in order): with nothing open
-  /// the plug-in returns at once (AbortCalibration and EndTrim's first lines), so they are idempotent. The release goes
-  /// out when the snapshot shows a level or this editor armed one since the last snapshot (`testArmSent`): a release
-  /// with nothing armed still makes a ports pass.
+  /// restart (`send`). The calibration page and a jack hold them, all three in the order of 0.2.1's `onDisappear`.
+  /// `closeCalibration` and `closeInputTrim` go out whatever the snapshot shows (a panel or a run opened by a command
+  /// whose snapshot has not come yet is ended too; commands reach the plug-in in order): with nothing open the plug-in
+  /// returns at once (AbortCalibration and EndTrim's first lines), so they are idempotent. The release goes out when the
+  /// snapshot shows a level or this editor armed one since the last snapshot (`testArmSent`): a release with nothing
+  /// armed still makes a ports pass.
   mutating func depart(from place: Place) -> [Effect] {
-    guard let s = snapshot, place.isCalibration else { return [] }
+    guard let s = snapshot, place.isMaintenance else { return [] }
     var effects: [Effect] = []
     if let port = s.test?.port ?? testArmSent { effects.append(.send(.testLevel(port: port, volts: nil))) }
     testArmSent = nil
@@ -640,6 +644,7 @@ struct EditorCore: Equatable {
   /// - A role changed under the editor (a state load; the user's own change left the place in `setRole`, and an undo
   ///   restores modulators and routes, never the role) takes an instance place other than the role page back to it;
   ///   rack places stay.
+  /// - A jack whose port the setup no longer has (another editor applied a setup without it) goes back to the overview.
   /// - On the calibration page of voice `v`: a request still `.requested` becomes `.refused` when the snapshot carries
   ///   the plug-in's `openCalibration` refusal (checked first: a refused re-open leaves an aborted panel showing), else
   ///   `.open` when it shows `v`'s panel. An `.open` page whose snapshot shows no panel, or another voice's, goes back
@@ -649,6 +654,7 @@ struct EditorCore: Equatable {
   private mutating func settle(roleBefore: String?) -> [Effect] {
     guard let s = snapshot else { return [] }
     if let before = roleBefore, before != s.instance.role, !place.isRack, place != .role { return leave(to: .role) }
+    if case .jack(let p) = place, !s.studio.ports.contains(where: { $0.name == p }) { return leave(to: .rack) }
     guard case .calibrate(let v) = place else { return [] }
     let shown = s.calibration.voice == v
     switch calibrationRequest {

@@ -527,10 +527,8 @@ MainActor.assumeIsolated {
   let entries: [(String, Snapshot, Place, (@MainActor (RackBridgeState) -> Void)?, String?)] = [
     ("rack-hub", voice, .rack, nil, nil), ("rack-hub-notice", order, .rack, nil, nil),
     ("rack-hub-long-label", longLabel, .rack, nil, nil), ("rack-hub-wide-label", wideLabel, .rack, nil, nil),
-    ("rack-ports", studioA, .legacy(.ports, from: .rack), nil, nil),
     ("rack-hardware", studioA, .legacy(.hardware, from: .rack), nil, nil),
     ("rack-device", voice, .legacy(.device, from: .rack), nil, nil),
-    ("rack-calibrate", voice, .legacy(.calibrate, from: .rack), nil, nil),   // phase B: output and input trim only
     ("voice-calibrate", voice, .calibrate(voice: 1), answer(voice), "panel"),   // the fixture's aborted panel, its message
     ("voice-calibrate-opening", noPanel, .calibrate(voice: 1), nil, "opening"),   // no answer yet
     ("voice-calibrate-refused", noPanel, .calibrate(voice: 1), answer(refusal), "refused"),
@@ -1465,11 +1463,11 @@ MainActor.assumeIsolated {
   box.st = st
   st.applySnapshot(try! JSONEncoder().encode(s))
   st.go(.rack)
-  st.go(.legacy(.calibrate, from: .rack))
+  st.go(.jack(port: "es8.out2"))   // phase C: the rack's maintenance place
   seen = []
   st.go(.rack)
   let names = seen.map { $0.0 }
-  if names != ["testLevel", "closeCalibration", "closeInputTrim"] { fail("leaving the hub's Calibrate sent \(names)") }
+  if names != ["testLevel", "closeCalibration", "closeInputTrim"] { fail("leaving ES-8 out 2's page sent \(names)") }
   if seen.contains(where: { $0.1 != .rack }) { fail("a cleanup went out before the place changed: \(seen)") }
   if st.place != .rack { fail("after the re-entrant snapshot the editor is at \(st.place), not the hub") }
 }
@@ -1507,7 +1505,7 @@ MainActor.assumeIsolated {
   box.st = st
   st.applySnapshot(try! JSONEncoder().encode(s))
   st.go(.rack)
-  st.go(.legacy(.calibrate, from: .rack))
+  st.go(.jack(port: "es8.out3"))
   st.labelDraft = "Bass"
   st.setHardwareView { $0.applied() }   // an Apply outstanding, as applyHardware leaves it just before its send
   order = []

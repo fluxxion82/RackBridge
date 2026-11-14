@@ -38,10 +38,9 @@ struct ContentView: View {
         case .calibrate(let v): CalibratePageView(voice: v, request: state.calibrationRequest)
         case .tables: TablesView()
         case .rack: RackHubView()
-        case .legacy(.ports, _): PortsView()
+        case .jack: RackHubView()   // phase C Task 3 gives the jack its page; nothing opens it before
         case .legacy(.device, _): SettingsView()
         case .legacy(.hardware, _): HardwareView()
-        case .legacy(.calibrate, _): CalibrateView()
         }
       }
       .id(place)   // §4.1 step 4: no view state carried from one place to the next

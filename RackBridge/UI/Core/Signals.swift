@@ -2,7 +2,7 @@ import Foundation
 
 /// A signal id as the plug-in names it in `setPort`, `portErrors` and the port table's owners (`RackBridge.mm`,
 /// `WantedPorts`): `clock`, `run`, `reset`; `pitch1`–`pitch4`, `gate1`–`gate4`, `aux1`–`aux4` (M5), `velocity`, `mod`; `cv1`–`cv8`;
-/// `test` (the Calibrate page's level). `table1`–`table4` are not ports: they key a voice's calibration-table
+/// `test` (a jack page's test level). `table1`–`table4` are not ports: they key a voice's calibration-table
 /// error in `portErrors`.
 enum Signal {
   static let clock = "clock"

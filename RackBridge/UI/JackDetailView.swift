@@ -62,7 +62,7 @@ struct JackDetailView: View {
               HStack {
                 if d.retry { Button("Retry") { state.requestInputs() } }
                 if d.turnOn { Button("Turn inputs on") { state.requestInputs() } }
-                // The Device page's switch, from here: saves "on" (no restart); the next snapshot offers Turn inputs on.
+                // The inputs switch of Audio and timing, from here: saves "on" (no restart); the next snapshot offers Turn inputs on.
                 if d.allowInputs { Button("Turn inputs on") { state.setInputsAllowed(true) } }
               }
               .controlSize(.small)

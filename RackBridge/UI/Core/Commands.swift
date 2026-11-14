@@ -50,7 +50,7 @@ enum EditorCommand: Equatable {
   case saveCalibration(use: Bool, name: String? = nil)
   /// Closes the panel (Discard, leaving the page); ends any run.
   case closeCalibration
-  /// The library table whose curve the Calibrate page shows; nil shows none.
+  /// The library table whose curve the calibration tables page shows; nil shows none.
   case selectCalibration(String?)
   /// M4: a route on the active role (source, dest and index required; the plug-in fills the rest with its defaults).
   case addRoute(RouteFields)
@@ -61,7 +61,7 @@ enum EditorCommand: Equatable {
   /// Task 17b: Mixer slot `slot` (1...8) claims `port` (a level output by name); nil empties the slot and removes its
   /// routes. Another port in a slot keeps the slot's routes.
   case setMixerOutput(slot: Int, port: String?)
-  /// The Device page's inputs switch (saved in config.json; off restarts the audio when the inputs are being read).
+  /// The inputs switch of Audio and timing and of a jack's page (saved in config.json; off restarts the audio when the inputs are being read).
   case setInputs(Bool)
   /// Retry after the microphone was refused, or turn the inputs on before any route reads one.
   case requestInputs
@@ -70,7 +70,7 @@ enum EditorCommand: Equatable {
   case startInputTrim(inputPort: String, referencePort: String)
   /// Ends a running trim (shown as cancelled).
   case cancelInputTrim
-  /// Ends any trim run and clears what it showed (leaving the Calibrate page).
+  /// Ends any trim run and clears what it showed (leaving the input's jack page).
   case closeInputTrim
   /// M5: one LFO or envelope of the active role (`index` 1...2); only the fields that change.
   case setModulator(kind: ModulatorKind, index: Int, ModulatorFields)
@@ -383,7 +383,7 @@ enum TestVolts {
 /// The trim, in 0.1 ms steps within the plug-in's ±50 ms.
 enum TrimMs {
   static let limit = 50.0
-  /// The process-wide trim's step (the Device page, `setTrimMs`).
+  /// The process-wide trim's step (Audio and timing, `setTrimMs`).
   static let step = 0.1
   /// Hardware page 0.2.1: a device's timing trim moves in 0.01 ms steps (a measured −0.45 ms can be entered).
   static let deviceStep = 0.01

@@ -31,7 +31,7 @@ struct JackDetail: Equatable {
   /// Retry and Turn on (`InputsModel`: `requestInputs`), shown with an input's meter.
   let retry: Bool
   let turnOn: Bool
-  /// The inputs are switched off (`inputs.allowed` false): Turn inputs on sends what the Device page's switch sends
+  /// The inputs are switched off (`inputs.allowed` false): Turn inputs on sends what Audio and timing's switch sends
   /// (`setInputs(true)`, which saves the switch and restarts nothing); then the input shows `turnOn` as above.
   let allowInputs: Bool
   /// The input trim procedure is offered for this input.

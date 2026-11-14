@@ -265,7 +265,7 @@ enum PortTable {
     let name: String
     /// The holder's label; "" when free or reserved.
     let holder: String
-    /// The holder's role ("clock", "voice", "cv"; "calibrate" for a test level held on the Calibrate page); "".
+    /// The holder's role ("clock", "voice", "cv"; "calibrate" for a test level held on a jack's page); "".
     let role: String
     /// The holder's signal, titled ("Pitch 1", "Test"); "".
     let signal: String

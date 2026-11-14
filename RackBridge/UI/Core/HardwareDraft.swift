@@ -537,7 +537,7 @@ extension HardwareDraft {
   /// (`impliedLiveDevice`), or (review of 0.2.1, finding 3) Live's record and this one resolve to the same connected
   /// device by the engine's UID/name rule (`resolve`: a recovery draft's "Clarett" and Live's "Clarett 8Pre" are one
   /// device; two devices both named "USB Audio" are not). When either is not connected, only the empty record counts.
-  /// Its timing trim has no effect then (the Device page's Trim applies), so the page greys the field.
+  /// Its timing trim has no effect then (Audio and timing's Trim applies), so the page greys the field.
   func livePlaysOn(_ id: String, detected: [DetectedDevice]) -> Bool {
     guard let d = devices.first(where: { $0.id == id }) else { return false }
     let live = liveDevice

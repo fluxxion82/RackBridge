@@ -133,7 +133,7 @@ enum StatusText {
     return "\(t) · \(b.bufferFrames) frames at \(sampleRate(b.sampleRate))"
   }
 
-  /// The Device page's block line: "Live block 512 · device buffer 512 · last block 256 · offset 256". Information
+  /// Diagnostics' block line: "Live block 512 · device buffer 512 · last block 256 · offset 256". Information
   /// only: the plug-in stamps each block's offset from the IO cycle identity, so a host block above or below the
   /// device buffer is handled. "–" for a size not known yet (the host has not said, the device is not running, no
   /// block yet).
@@ -143,7 +143,7 @@ enum StatusText {
     return "Live block \(n(s.hostBlockSize)) · device buffer \(buffer) · last block \(n(s.lastBlockFrames)) · offset \(s.lastCycleOffset)"
   }
 
-  /// The Device page's timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
+  /// Diagnostics' timing lines while the engine is foreign (v8, review F9 and F1: Gate D's real-Live part reads
   /// them): `aligned` under the bridge's status, `timeline` and `counters` under the counters. Nil when the engine runs on
   /// Live's device.
   struct Timing: Equatable {
@@ -191,7 +191,7 @@ enum StatusText {
     return Timing(aligned: aligned, timeline: line, counters: counters)
   }
 
-  /// M7 Task 15c (GD-3): the Device page's line under the counters: the newest restart attempt and its cause,
+  /// M7 Task 15c (GD-3): Diagnostics' line under the counters: the newest restart attempt and its cause,
   /// "last restart: buffer, ES-8, 128 -> 256; started" (the detail's "buffer " dropped when it repeats the cause); nil
   /// when none is recorded.
   static func lastRestart(_ b: BridgeStatus) -> String? {
@@ -202,7 +202,7 @@ enum StatusText {
     return "last restart: " + parts.joined(separator: ", ") + (r.result.isEmpty ? "" : "; \(r.result)")
   }
 
-  /// T16-1: the Device page's "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
+  /// T16-1: Diagnostics' "Live" row. While the engine is foreign: Live's device, its rate and buffer from the timing
   /// tap ("Clarett 8Pre · 48 kHz · 256 frames"; "rate unknown" while the tap does not run). Otherwise Live plays on the
   /// engine's device or the engine is stopped: Live's device as configured and the host's rate. "–" when nothing is known.
   static func liveRow(_ s: Snapshot) -> String {
@@ -217,7 +217,7 @@ enum StatusText {
     return parts.isEmpty ? "–" : parts.joined(separator: " · ")
   }
 
-  /// T16-1 (design §8.4, Task 15b): the Device page's lines under the Live row, in any state, each while the bridge
+  /// T16-1 (design §8.4, Task 15b): Diagnostics' lines under the Live row, in any state, each while the bridge
   /// reports it: the modules' stream-latency residuals (shown, not compensated), the engine device's notices (a buffer
   /// size not applied on Live's device, a drift-corrected sub-device) and why Live's timeline is unknown (the tap failed).
   static func deviceLines(_ b: BridgeStatus) -> [PanelLine] {

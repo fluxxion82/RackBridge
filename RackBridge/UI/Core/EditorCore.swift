@@ -544,7 +544,7 @@ struct EditorCore: Equatable {
     return setMixerOutput(slot: slot, port: port, now: now)
   }
 
-  /// The Device page's switch; nothing when it already reads `on`.
+  /// The inputs switch (Audio and timing, a jack's page); nothing when it already reads `on`.
   mutating func setInputsAllowed(_ on: Bool, now: Date) -> [Effect] {
     guard let s = snapshot, s.inputs.allowed != on else { return [] }
     return send(.setInputs(on), now: now)

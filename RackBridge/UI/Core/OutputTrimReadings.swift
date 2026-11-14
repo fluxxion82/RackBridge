@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Calibrate page's DMM readings per output (M4 fixes, studio-todo "keep each output's V+ / V− readings"; Task 17b:
+/// A jack page's DMM readings per output (M4 fixes, studio-todo "keep each output's V+ / V− readings"; Task 17b:
 /// by port name): what was typed into an Output trim row's V+ and V− fields and the level the pair was read at, kept in
 /// the host's `UserDefaults` (per user, like the listen input: the output trims are studio-wide too), so the readings a
 /// trim was fitted from stay in the fields after Apply's restart, across page visits and editor sessions. One key per
@@ -77,7 +77,7 @@ struct OutputTrimReadings {
 struct TrimReadingsView {
   private var last: [OutputTrimReadings.Pair]?
 
-  /// True when the stored readings of `ports` (the Calibrate page's rows) differ from the last call's (the first call
+  /// True when the stored readings of `ports` (a jack page's trim rows) differ from the last call's (the first call
   /// only records them).
   mutating func changed(_ memory: OutputTrimReadings, ports: [String]) -> Bool {
     let now = memory.all(ports: ports)

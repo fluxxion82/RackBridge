@@ -1,7 +1,7 @@
 import Foundation
 
 // M4's editor logic, pure (design §3, §4, §7, §8): the routes' units, labels and destinations, the Mod section of the
-// Voice and CV pages, the Mixer page, the Device page's Inputs section and the Calibrate page's Trim inputs. Every
+// Voice and CV pages, the Mixer page, Audio and timing's Inputs section and a jack's page Trim inputs. Every
 // rule here follows the plug-in's: route_commands.h (the counts, trimRefusal's order), config.cpp (the names),
 // RackBridge.mm (what each command does), snapshot_json.h (what the snapshot says). M5 (its design §1, §5, §8): the
 // generator sources (LFO 1-2, Env 1-2) after the inputs, the Voice aux destination, and their notes.
@@ -659,7 +659,7 @@ enum MixerModel {
   static func canAddOutput(_ s: Snapshot) -> Bool { nextSlot(s) != nil && !addChoices(s).isEmpty }
 }
 
-/// The Device page's Inputs section (design §8).
+/// Audio and timing's Inputs section (design §8).
 struct InputsModel: Equatable {
   struct Row: Equatable, Identifiable {
     let input: Int
@@ -782,7 +782,7 @@ enum InputsText {
   }
 }
 
-/// The Calibrate page's Trim inputs (design §7; Task 17b: by port).
+/// A jack's page Trim inputs (design §7; Task 17b: by port).
 struct TrimPanelModel: Equatable {
   /// The instance device's input ports (`ModSection.inputSources`): AC-coupled and unmapped ones listed, not selectable.
   let inputs: [PortRow]

@@ -52,9 +52,9 @@ struct MixerSettings: Codable, Equatable {
   func port(_ slot: Int) -> String? { outputPorts.indices.contains(slot - 1) ? outputPorts[slot - 1] : nil }
 }
 
-/// The device's inputs (`inputs`): the Device page's switch, the latch, the meters, the stored trims.
+/// The device's inputs (`inputs`): the inputs switch, the latch, the meters, the stored trims.
 struct InputsStatus: Codable, Equatable {
-  /// The Device page's switch (`StudioConfig::inputsAllowed`).
+  /// The inputs switch (`StudioConfig::inputsAllowed`).
   var allowed: Bool = true
   /// The latch (`BridgeStatus::inputsEnabled`): a route asked for the inputs and the microphone was granted.
   var enabled: Bool = false

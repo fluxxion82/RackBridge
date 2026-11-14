@@ -169,4 +169,24 @@ final class EditorCoreJackTests: XCTestCase {
     XCTAssertEqual(c.go(.calibrate(voice: 1), now: at(1)), [])
     XCTAssertEqual(c.place, jack("es8.out2"))
   }
+
+  /// A move from an open calibration page to a jack (the Rack's overview is not in between): the two closes, no
+  /// calibration request left, and the snapshot without the panel that follows changes nothing.
+  func testAMoveFromAnOpenCalibrationPageToAJack() {
+    let panel: (inout Snapshot) -> Void = { s in
+      s.calibration.voice = 1
+      s.calibration.phase = .idle
+      s.calibration.holder = CalibrationHolder(instanceId: s.instanceId, voice: 1, label: s.instance.label)
+    }
+    let withPanel = base { $0.instance.voice.slots[0].pitchPort = "es8.out1"; panel(&$0) }
+    var c = core(withPanel)
+    XCTAssertEqual(c.go(.calibrate(voice: 1), now: t0), [], "the panel is open already: shown, not opened again")
+    XCTAssertEqual(c.place, .calibrate(voice: 1))
+    XCTAssertEqual(c.go(jack("es8.out2"), now: at(1)), closes)
+    XCTAssertNil(c.calibrationRequest)
+    XCTAssertEqual(c.place, jack("es8.out2"))
+    XCTAssertEqual(receive(&c, base { $0.instance.voice.slots[0].pitchPort = "es8.out1" }, at: 1.1), [], "the panel closed: nothing moves")
+    XCTAssertEqual(c.place, jack("es8.out2"))
+    XCTAssertNil(c.calibrationRequest)
+  }
 }

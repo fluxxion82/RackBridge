@@ -416,6 +416,49 @@ let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-custom-marks": false, "hardware-help-open": true,
 ]
 
+/// Phase D: the setup draft's states the Rack bar shows, on topology A: an edit (the ES-3 removed, its two held jacks
+/// lost) checking, valid, with a long check error, refused by the plug-in, and in `moved` (another editor's setup without
+/// the ES-5). (name, snapshot, what the editor did)
+@MainActor func barStates() -> [(String, Snapshot, @MainActor (RackBridgeState) -> Void)] {
+  let a = load("snapshot-studio-a")
+  var valid = a
+  valid.studio.check = StudioCheck(serial: 1, error: "")
+  var longError = a
+  longError.studio.check = StudioCheck(serial: 1, error: "ES-3 2 out 1 is mapped to device output 17, but the device has 16 "
+    + "outputs; ES-5: its data output (ES-8 out 7) is not mapped")
+  var refused = valid
+  refused.commandError = "setStudio: 'MOTU UltraLite-mk5 Rack1 Expert Sleepers' is not connected"
+  let removeEs3: @MainActor (RackBridgeState) -> Void = { st in st.setHardwareView { p in p.edit { $0.remove("es3") }; _ = p.nextCheck() } }
+  let moved: @MainActor (RackBridgeState) -> Void = { st in
+    st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
+    var other = a
+    var d = HardwareDraft.decode(a.studio.json)
+    d.remove("es5")
+    other.studio.json = d.json()
+    st.applySnapshot(try! JSONEncoder().encode(other))
+  }
+  return [("bar-checking", a, { st in st.setHardwareView { $0.edit { $0.remove("es3") } } }), ("bar-valid", valid, removeEs3),
+          ("bar-error", longError, removeEs3), ("bar-refused", refused, removeEs3), ("bar-moved", a, moved)]
+}
+
+/// Phase D: Audio and timing and Diagnostics in their states: topology A (two interfaces, Live elsewhere), its draft
+/// with a trim and a buffer edited and Live moved to the ES-8, the running fixture (Live on RackBridge's interface, a
+/// timing trim not yet applied), two interface records, the foreign tap failed. (name, snapshot, what the editor did, the
+/// page)
+@MainActor func audioPages() -> [(String, Snapshot, @MainActor (RackBridgeState) -> Void, @MainActor () -> AnyView)] {
+  let a = load("snapshot-studio-a")
+  let audio: @MainActor () -> AnyView = { AnyView(AudioTimingView()) }
+  let draft: @MainActor (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in p.edit(trim: "dev1", ms: 0.4); p.edit(buffer: "dev2", frames: 256); p.edit { $0.liveDevice = DraftLiveDevice() } }
+  }
+  let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
+  let failed = devicePages()[1].1
+  return [("Audio and timing, two interfaces", a, { _ in }, audio), ("Audio and timing, draft", a, draft, audio),
+          ("Audio and timing, own interface", load("snapshot-running"), { $0.trimDraft = 0.5 }, audio),
+          ("Audio and timing, two records", two, { _ in }, audio), ("Audio and timing, tap failed", failed, { _ in }, audio),
+          ("Diagnostics, tap failed", failed, { _ in }, { AnyView(DiagnosticsView()) })]
+}
+
 MainActor.assumeIsolated {
   var voice = load("snapshot-running")
   voice.instance.role = "voice"
@@ -538,6 +581,9 @@ func notCheckedOffscreen(_ what: String) { print("NOT CHECKED offscreen (Live it
 }
 
 MainActor.assumeIsolated {
+  // Phase D: a focus's scroll without its animation, which never advances in a window that is never on screen.
+  HardwareView.animatesScroll = false
+  defer { HardwareView.animatesScroll = true }
   // Each place of the two levels in the whole editor at 600 x 560 and 420 x 320, reached through the adapter
   // (`RackBridgeState.go`) as the buttons do: the hub's pages through the hub. snapshot-running: instance 7 "Clock A",
   // an aborted calibration panel on voice 1 with no holder, a test level armed on ES-8 out 3, an input trim shown on
@@ -595,6 +641,20 @@ MainActor.assumeIsolated {
   tested.studio.ports[2].owner = PortOwner(instanceId: 7, label: "Clock A", role: "calibrate", signal: "test")
   var inputsOff = studioA   // the inputs switched off: an input page offers Turn inputs on (the Device switch command)
   inputsOff.inputs.allowed = false
+  // Phase D: Edit setup, Audio and timing, Diagnostics; the Rack bar (barStates) on Edit setup, Audio and timing, the
+  // overview and a jack; a focus on each page; Audio and timing with Live on another interface, on RackBridge's own with
+  // a timing trim not applied, with the draft's rows changed, with the inputs switched off, with the interface stopped.
+  let bar = Dictionary(uniqueKeysWithValues: barStates().map { ($0.0, ($0.1, $0.2)) })
+  let audio = Dictionary(uniqueKeysWithValues: audioPages().map { ($0.0, ($0.1, $0.2)) })
+  let twoInterfaces = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
+  var stopped = studioA
+  stopped.bridge.state = .stopped
+  stopped.studio.devices[0].status = "stopped"
+  stopped.bridge.error = "device 'UltraLite-mk5' not found"
+  let barExpected: [String: Bool] = [   // the bar shows, and whether it is in `moved`
+    "rack-setup-checking": false, "rack-setup-draft": false, "rack-setup-moved": true, "rack-setup-refused-apply": false,
+    "rack-audio-draft": false, "rack-audio-moved": true, "rack-overview-draft": false, "jack-draft": false,
+  ]
   // (PNG name, snapshot, place, the plug-in's answer after go, what a calibration page must show)
   let entries: [(String, Snapshot, Place, (@MainActor (RackBridgeState) -> Void)?, String?)] = [
     ("rack-overview", voice, .rack, nil, nil), ("rack-overview-notice", order, .rack, nil, nil),
@@ -608,8 +668,24 @@ MainActor.assumeIsolated {
     ("jack-first", voice, .jack(port: "es5.gate1"), nil, nil), ("jack-last", voice, .jack(port: "es8.in4"), nil, nil),
     ("jack-reserved", voice, .jack(port: "es8.out7"), nil, nil), ("jack-elsewhere", studioA, .jack(port: "generic.out1"), nil, nil),
     ("jack-inputs-off", inputsOff, .jack(port: "es8.in1"), nil, nil),
-    ("rack-hardware", studioA, .setup(focus: nil), nil, nil),
-    ("rack-device", voice, .audio(focus: nil), nil, nil),
+    ("rack-setup", studioA, .setup(focus: nil), nil, nil),
+    ("rack-setup-checking", bar["bar-checking"]!.0, .setup(focus: nil), bar["bar-checking"]!.1, nil),
+    ("rack-setup-draft", bar["bar-valid"]!.0, .setup(focus: nil), bar["bar-valid"]!.1, nil),
+    ("rack-setup-moved", bar["bar-moved"]!.0, .setup(focus: nil), bar["bar-moved"]!.1, nil),
+    ("rack-setup-refused-apply", bar["bar-refused"]!.0, .setup(focus: nil), bar["bar-refused"]!.1, nil),
+    ("rack-setup-two-interfaces", twoInterfaces, .setup(focus: nil), nil, nil),
+    ("rack-setup-focus-live", twoInterfaces, .setup(focus: .livePlaysOn), nil, nil),
+    ("rack-audio", studioA, .audio(focus: nil), nil, nil),
+    ("rack-audio-own", audio["Audio and timing, own interface"]!.0, .audio(focus: nil), audio["Audio and timing, own interface"]!.1, nil),
+    ("rack-audio-draft", studioA, .audio(focus: nil), audio["Audio and timing, draft"]!.1, nil),
+    ("rack-audio-moved", bar["bar-moved"]!.0, .audio(focus: nil), bar["bar-moved"]!.1, nil),
+    ("rack-audio-inputs-off", inputsOff, .audio(focus: nil), nil, nil),
+    ("rack-audio-not-running", stopped, .audio(focus: nil), nil, nil),
+    ("rack-audio-focus", studioA, .audio(focus: .interface("dev2")), nil, nil),
+    ("rack-diagnostics", voice, .diagnostics, nil, nil),
+    ("rack-diagnostics-foreign", load("snapshot-foreign"), .diagnostics, nil, nil),
+    ("rack-overview-draft", bar["bar-valid"]!.0, .rack, bar["bar-valid"]!.1, nil),
+    ("jack-draft", bar["bar-checking"]!.0, .jack(port: "es8.out3"), bar["bar-checking"]!.1, nil),
     ("voice-calibrate", voice, .calibrate(voice: 1), answer(voice), "panel"),   // the fixture's aborted panel, its message
     ("voice-calibrate-opening", noPanel, .calibrate(voice: 1), nil, "opening"),   // no answer yet
     ("voice-calibrate-refused", noPanel, .calibrate(voice: 1), answer(refusal), "refused"),
@@ -635,6 +711,9 @@ MainActor.assumeIsolated {
       if let kind, case .calibrate(let v) = place, calibratePageKind(st, voice: v) != kind {
         fail("\(name): the calibration page shows \(calibratePageKind(st, voice: v)), not \(kind)")
       }
+      if (st.rackBar != nil) != (barExpected[name] != nil) || st.rackBar.map({ $0.moved }) != barExpected[name] {
+        fail("\(name): the Rack bar is \(st.rackBar.map { $0.moved ? "in moved" : "shown" } ?? "not shown")")
+      }
       if case .jack(let p) = place, let d = JackDetail(st.snapshot ?? Snapshot(), port: p) {   // Previous / Next at the ends
         if name == "jack-first", d.previous != nil { fail("\(name): Previous is enabled on the module's first jack") }
         if name == "jack-last", d.next != nil { fail("\(name): Next is enabled on the module's last jack") }
@@ -649,6 +728,46 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
 // MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
+
+/// Phase D: the top of the band a jump's flash draws (`JumpTarget`: the accent colour behind a row, across most of the
+/// page's width), in points from the top of `host`; nil when no such band is drawn. A pixel row counts when at least 60 %
+/// of its samples between 10 % and 90 % of the width are tinted (blue above red by 0.12: the accent at 25 % over a light
+/// or dark row); a control's accent (a switch, a caption) is far narrower.
+@MainActor func flashBand(_ host: NSView) -> CGFloat? {
+  let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+  host.cacheDisplay(in: host.bounds, to: rep)
+  let w = rep.pixelsWide, h = rep.pixelsHigh
+  for y in stride(from: 0, to: h, by: 2) {
+    var tinted = 0, n = 0
+    for x in stride(from: w / 10, to: w * 9 / 10, by: 4) {
+      n += 1
+      if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.blueComponent - c.redComponent > 0.12 { tinted += 1 }
+    }
+    if tinted * 10 >= n * 6 { return CGFloat(y) * host.bounds.height / CGFloat(h) }
+  }
+  return nil
+}
+
+/// Phase D: the instance header's Rack button with its dot drawn (`InstanceHeader`: an orange disc over the button's top
+/// right corner): orange pixels in a 14 pt square around that corner; nil when the button is not found.
+@MainActor func rackDotShown(_ host: NSView) -> Bool? {
+  guard let ring = focusRingFrame(host, title: "Rack") else { return nil }
+  let r = host.convert(ring, from: nil)
+  let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+  host.cacheDisplay(in: host.bounds, to: rep)
+  let k = CGFloat(rep.pixelsWide) / host.bounds.width
+  let top = host.isFlipped ? r.minY : r.maxY
+  var orange = 0
+  for x in Int((r.maxX - 9) * k)..<Int((r.maxX + 5) * k) {
+    for yy in Int((top - 7) * k)..<Int((top + 7) * k) {
+      let y = host.isFlipped ? yy : rep.pixelsHigh - 1 - yy
+      guard x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh,
+            let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+      if c.redComponent > 0.75 && c.greenComponent > 0.3 && c.greenComponent < 0.8 && c.blueComponent < 0.35 { orange += 1 }
+    }
+  }
+  return orange >= 4
+}
 
 MainActor.assumeIsolated {
   // Every Hardware page state at 396 pt (420 pt in Live, whose text is about 6 % wider) with Live's LabeledContent: no
@@ -713,9 +832,41 @@ MainActor.assumeIsolated {
     if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width))") }
     checked += 1
   }
+  // Phase D: Audio and timing and Diagnostics in their states, and the Rack bar in each of its states, alone as it sits
+  // under the rack header: nothing past 396 pt, and no more than 396 pt asked for.
+  let barPage: @MainActor (RackBridgeState) -> AnyView = { st in AnyView(st.rackBar.map { RackBarView(bar: $0, place: .setup(focus: nil)) }) }
+  let phaseD: [(String, Snapshot, @MainActor (RackBridgeState) -> Void, @MainActor (RackBridgeState) -> AnyView)] =
+    audioPages().map { p in (p.0, p.1, p.2, { _ in p.3() }) } + barStates().map { ($0.0, $0.1, $0.2, barPage) }
+  for (name, snap, configure, make) in phaseD {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    configure(st)
+    if name.hasPrefix("bar-"), st.rackBar == nil { fail("\(name): no Rack bar") }
+    let host = NSHostingView(rootView: AnyView(make(st).environmentObject(st).labeledContentStyle(LiveLabeledContent())
+      .environment(\.menusInert, true).frame(width: width, height: 2400)))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: 2400)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    spin(0.2)
+    let past = pastTheWindow(host, width: width)
+    if !past.isEmpty { fail("\(name) at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+    win.contentView = nil
+    ideal.rootView = AnyView(make(st).environmentObject(st).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
+    ideal.layoutSubtreeIfNeeded()
+    let w = ideal.intrinsicContentSize.width
+    ideal.rootView = AnyView(EmptyView())
+    if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width))") }
+    checked += 1
+    // The whole state, to look at (the editor's renders show only its top).
+    let slug = name.lowercased().replacingOccurrences(of: ", ", with: "-").replacingOccurrences(of: " ", with: "-")
+    render(make(st).environmentObject(st).environment(\.menusInert, true)
+             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(.windowBackground),
+           "\(out)/\(slug)-tall420.png", size: CGSize(width: 420, height: 2400))
+  }
   NotificationCenter.default.removeObserver(menuGuard)
   if menusOpened > 0 { fail("the Hardware page's width checks opened \(menusOpened) real menus") }
-  print("Hardware page and overview states checked at 396 pt and for their ideal width: \(checked)")
+  print("Hardware page, overview, Audio and timing, Diagnostics and Rack bar states checked at 396 pt and for their ideal width: \(checked)")
 
   // Review in Live: a "custom" mark's press must scroll Advanced's row into view (with Advanced closed, and already
   // open). Render only: the page in a short window never ordered in; the request goes in as the mark's action sets it;
@@ -747,6 +898,52 @@ MainActor.assumeIsolated {
     else if after <= before + 1 { fail("custom mark, \(name): the page did not scroll (\(Int(before)) → \(Int(after)))") }
     else { print("custom mark, \(name): scrolled \(Int(before)) → \(Int(after))") }
     if !st.hardware.advancedOpen { fail("custom mark, \(name): Advanced not open") }
+    win.contentView = nil
+  }
+
+  // Phase D: a place's focus brings its row into view and flashes it, as a mark's jump does: Edit setup at Live plays on
+  // (two interface records, a short window: the row is below the fold), Audio and timing at the second interface's block
+  // (where Edit setup's "custom: timing trim, buffer" mark leads), Edit setup at the Audio interface (near the top: the
+  // row comes to the window's top edge, its section title above it), and a focus naming no row (an interface the setup lacks: no scroll, no flash drawn). The page alone in a
+  // window never ordered in; the flash is looked at while it lasts (1.2 s): the requested row is the one tinted
+  // (`JumpTarget`), and the tint must be drawn inside the window (review round 1: a scroll to another row failed nothing).
+  let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
+  let focusCases: [(String, Snapshot, @MainActor () -> AnyView, String, Bool?, Bool)] = [   // (…, row, scrolls, drawn)
+    ("Edit setup at Live plays on", two, { AnyView(HardwareView(focus: .livePlaysOn)) }, SetupFocus.livePlaysOn.row, true, true),
+    ("Audio and timing at an interface", load("snapshot-studio-a"), { AnyView(AudioTimingView(focus: .interface("dev2"))) },
+     AudioFocus.interface("dev2").row, true, true),
+    ("Edit setup at the Audio interface", two, { AnyView(HardwareView(focus: .audioInterface)) }, SetupFocus.audioInterface.row,
+     nil, true),
+    ("Audio and timing at a missing interface", load("snapshot-studio-a"), { AnyView(AudioTimingView(focus: .interface("dev9"))) },
+     AudioFocus.interface("dev9").row, false, false),
+  ]
+  for (name, snap, make, row, scrolls, drawn) in focusCases {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    let host = NSHostingView(rootView: AnyView(make().environmentObject(st).environment(\.menusInert, true).frame(width: 600, height: 260)))
+    host.frame = NSRect(x: 0, y: 0, width: 600, height: 260)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    let scroll = descendants(host).compactMap { $0 as? NSScrollView }.max { $0.frame.height < $1.frame.height }
+    let before = scroll?.contentView.bounds.origin.y ?? 0
+    let band = flashBand(host)
+    spin(0.6)
+    host.layoutSubtreeIfNeeded()
+    let after = scroll?.contentView.bounds.origin.y ?? 0
+    let landed = flashBand(host)
+    if band != nil { fail("focus, \(name): a flash is drawn before the jump") }
+    if st.hardware.highlighted != row { fail("focus, \(name): the flash names \(String(describing: st.hardware.highlighted)), not \(row)") }
+    if drawn && landed == nil { fail("focus, \(name): the requested row's flash is not drawn in the window") }
+    if !drawn && landed != nil { fail("focus, \(name): a flash is drawn for a row the page lacks") }
+    if scrolls == true && after <= before + 1 { fail("focus, \(name): the page did not scroll (\(Int(before)) → \(Int(after)))") }
+    if scrolls == false && abs(after - before) > 1 { fail("focus, \(name): the page scrolled (\(Int(before)) → \(Int(after)))") }
+    spin(1.2)
+    if st.hardware.highlighted != nil { fail("focus, \(name): the flash did not end") }
+    if flashBand(host) != nil { fail("focus, \(name): the flash is still drawn after it ended") }
+    if !st.hardware.helpOpen.isEmpty || st.rackBar != nil { fail("focus, \(name): the jump changed the draft or opened a text") }
+    print("focus, \(name): \(after != before ? "scrolled \(Int(before)) → \(Int(after)), " : "")"
+          + (landed.map { "flash drawn at y \(Int($0))" } ?? "no flash drawn"))
     win.contentView = nil
   }
 
@@ -836,6 +1033,11 @@ MainActor.assumeIsolated {
   var wide = short
   wide.instance.label = "鍵盤とシンセサイザーのリード音色トラック名"   // 20 CJK characters, inside the 64-byte label
   let unreadable: @MainActor (RackBridgeState) -> Void = { $0.applySnapshot(Data("{}".utf8)) }
+  // Phase D: the Rack button's mark while a setup draft is not applied must not move it.
+  let draft: @MainActor (RackBridgeState) -> Void = { st in
+    st.setHardwareView { $0.edit { $0.liveDevice = DraftLiveDevice() } }
+    if st.rackBar == nil { fail("the header's draft fixture shows no Rack bar") }
+  }
   var compared = 0
   var found = 0
   @MainActor func check(_ what: String, width: CGFloat, _ make: () -> AnyView, _ states: [(String, Snapshot, (@MainActor (RackBridgeState) -> Void)?)],
@@ -869,7 +1071,8 @@ MainActor.assumeIsolated {
   }
   for width in [396.0, 420.0, 600.0, 900.0] {
     check("instance header", width: width, { AnyView(InstanceHeader()) },
-          [("short", short, nil), ("long", long, nil), ("wrapping", wrapping, nil)], title: { _ in "Rack" })
+          [("short", short, nil), ("long", long, nil), ("wrapping", wrapping, nil), ("a setup draft", short, draft)],
+          title: { _ in "Rack" })
     check("rack header", width: width, { AnyView(RackHeader(place: .rack)) },
           [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: backOnHub)
     check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
@@ -884,6 +1087,35 @@ MainActor.assumeIsolated {
   }
   if compared == 0 { fail("the header place check compared no frame") }
   print("header places: \(found) buttons found, \(compared) frames compared")
+  // Phase D (review round 1): the Rack button's dot as drawn, at 420 pt: absent with no draft, drawn with a pending draft,
+  // absent again after Revert setup and after a completed Apply setup (the plug-in's answer, as RackBridge.mm sends it).
+  let applied: @MainActor (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in p.edit { $0.liveDevice = DraftLiveDevice() }; _ = p.nextCheck() }
+    var checked = short
+    checked.studio.check = StudioCheck(serial: 1, error: "")
+    st.applySnapshot(try! JSONEncoder().encode(checked))
+    st.applyHardware()
+    spin(0.2)   // the send delay: the setStudio goes out (to no plug-in)
+    var answer = checked
+    answer.studio.json = st.hardware.draft.json()
+    answer.commandError = nil   // the fixture carries another command's refusal; an Apply completes only without one
+    st.applySnapshot(try! JSONEncoder().encode(answer))
+  }
+  var dots = 0
+  for (name, configure, want) in [("no draft", nil, false), ("a setup draft", draft, true),
+                                  ("Revert setup", { (st: RackBridgeState) in draft(st); st.revertHardware() }, false),
+                                  ("Apply setup", applied, false)] as [(String, (@MainActor (RackBridgeState) -> Void)?, Bool)] {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(short))
+    configure?(st)
+    if (st.rackBar != nil) != want { fail("the Rack button's dot, \(name): the draft is \(st.rackBar == nil ? "not held" : "held")") }
+    inHeaderWindow(AnyView(InstanceHeader().environmentObject(st)), width: 420) { host in
+      guard let shown = rackDotShown(host) else { fail("the Rack button's dot, \(name): no Rack button"); return }
+      if shown != want { fail("the Rack button's dot, \(name): \(shown ? "drawn" : "not drawn")") }
+      dots += 1
+    }
+  }
+  print("the Rack button's dot checked in \(dots) states")
 }
 MainActor.assumeIsolated { sectionDone("the Rack button's and Back's place across status lines and notices checked") }
 
@@ -2333,6 +2565,286 @@ MainActor.assumeIsolated {
   panel.orderOut(nil)
 }
 MainActor.assumeIsolated { sectionDone("a role change under a jack checked") }
+
+// MARK: - Instance and Rack, phase D: the Rack bar, Edit setup and Audio and timing through the adapter
+
+/// Phase D: a `RackBridgeState` on a scripted plug-in that answers as RackBridge.mm does, inside the send: checkStudio
+/// with a valid check of its serial; setStudio by taking the draft and its maps (or refusing it: `refuse`); every other
+/// command with the snapshot as it is. Each command's name goes into `sent`, its object into `objects`, and whether busy
+/// was raised ("raised"), sent ("sent") or not ("idle") as it went out into `busyWhen`.
+@MainActor final class SetupRig {
+  var current: Snapshot
+  var sent: [String] = []
+  var objects: [[String: Any]] = []
+  var busyWhen: [String] = []
+  var refuse: String?
+  private(set) var st: RackBridgeState!
+
+  init(_ first: Snapshot) {
+    current = first
+    st = RackBridgeState(sendCommand: { [unowned self] data in
+      let o = commandObject(data)
+      let cmd = o["cmd"] as? String ?? "?"
+      self.sent.append(cmd)
+      self.objects.append(o)
+      let b = self.st.core.busy
+      self.busyWhen.append(b == nil ? "idle" : b?.sentAt == nil ? "raised" : "sent")
+      var a = self.current
+      a.commandError = nil
+      switch cmd {
+      case "checkStudio":
+        a.studio.check = StudioCheck(serial: o["serial"] as? Int ?? 0, error: "")
+      case "setStudio":
+        if let r = self.refuse {
+          a.commandError = "setStudio: \(r)"
+        } else {
+          a.studio.json = self.st.hardware.draft.json()   // the command carries the draft (`HardwarePage.applyCommand`)
+          if let t = o["deviceTrimMs"] as? [String: Double] { a.config.deviceTrimMs = t }
+          if let f = o["deviceBufferFrames"] as? [String: Int] { a.config.deviceBufferFrames = f }
+        }
+      case "setTrimMs":
+        a.config.trimMs = o["value"] as? Double ?? a.config.trimMs
+      default:
+        break
+      }
+      self.current = a
+      self.st.applySnapshot(try! JSONEncoder().encode(a))
+    })
+    push(first)
+  }
+
+  func push(_ s: Snapshot) {
+    current = s
+    st.applySnapshot(try! JSONEncoder().encode(s))
+  }
+
+  func clear() {
+    sent = []
+    objects = []
+    busyWhen = []
+  }
+}
+
+/// The button titled `title` clicked at its focus ring; false (and a FAIL naming `check`) when there is none.
+@MainActor func tap(_ check: String, _ panel: NSPanel, _ host: NSView, _ title: String, _ st: RackBridgeState) -> Bool {
+  guard let r = focusRingFrame(host, title: title) else {
+    fail("\(check): no focus ring for \(title) on \(st.place)")
+    return false
+  }
+  click(panel, r)
+  return true
+}
+
+MainActor.assumeIsolated {
+  // 17. An edit on Edit setup shows the Rack bar (its check went out once, after the debounce); its Revert setup drops
+  //     the draft: the bar goes, nothing is applied. No Revert setup before the edit. Every button clicked where drawn.
+  let rig = SetupRig(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  rig.st.go(.rack)
+  rig.st.go(.setup(focus: nil))
+  spin(0.3)
+  if focusRingFrame(host, title: RackBar.revert) != nil { fail("check 17: a Revert setup button with no draft") }
+  rig.clear()
+  rig.st.editHardware { $0.remove("es5") }   // what the ES-5's Remove, then Remove, does
+  spin(0.5)   // the debounce, the check and its answer
+  if rig.sent != ["checkStudio"] { fail("check 17: the edit sent \(rig.sent), not one checkStudio") }
+  if rig.st.rackBar?.canApply != true { fail("check 17: the checked draft cannot be applied: \(String(describing: rig.st.rackBar))") }
+  guard tap("check 17", panel, host, RackBar.revert, rig.st) else { return }
+  spin(0.3)
+  if rig.st.rackBar != nil || rig.st.hardware.changed(rig.current) { fail("check 17: Revert setup left the draft") }
+  if focusRingFrame(host, title: RackBar.revert) != nil { fail("check 17: the bar stayed after Revert setup") }
+  if rig.sent.contains("setStudio") { fail("check 17: Revert setup applied: \(rig.sent)") }
+  rig.st.go(.rack)
+  rig.st.go(.role)
+  spin(0.3)
+  if rackDotShown(host) != false { fail("check 17: after Revert setup the Rack button's dot is \(String(describing: rackDotShown(host)))") }
+}
+MainActor.assumeIsolated { sectionDone("an edit then Revert setup from the bar checked") }
+
+MainActor.assumeIsolated {
+  // 18. Apply setup from the bar on Audio and timing, a place with no cleanup: Return there commits no setup; the press
+  //     raises busy and sends nothing; the setStudio goes out after the send delay with busy sent, carrying the buffer
+  //     edited on this page; its answer completes the Apply (the bar goes, nothing to apply). Then Return on Edit setup
+  //     applies a valid draft (the bar's default button there only).
+  let rig = SetupRig(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  rig.st.go(.rack)
+  rig.st.go(.audio(focus: nil))
+  spin(0.3)
+  rig.st.setDeviceBuffer("dev1", frames: 256)   // the Buffer menu's choice
+  spin(0.5)
+  if rig.st.rackBar?.canApply != true { fail("check 18: the buffer's draft cannot be applied: \(String(describing: rig.st.rackBar))") }
+  let ret = keyEvent(panel, .keyDown, "\r", keyCode: 36)
+  rig.clear()
+  _ = panel.performKeyEquivalent(with: ret)
+  spin(0.3)
+  if !rig.sent.isEmpty { fail("check 18: Return on Audio and timing sent \(rig.sent)") }
+  guard tap("check 18", panel, host, RackBar.apply, rig.st) else { return }
+  if rig.st.core.busy == nil || rig.st.core.busy?.sentAt != nil { fail("check 18: the press left busy \(String(describing: rig.st.core.busy))") }
+  if !rig.sent.isEmpty { fail("check 18: Apply setup on Audio and timing sent \(rig.sent) as busy was raised: no cleanup belongs there") }
+  spin(0.3)
+  if rig.sent != ["setStudio"] || rig.busyWhen != ["sent"] { fail("check 18: Apply setup sent \(rig.sent) with busy \(rig.busyWhen)") }
+  if (rig.objects.last?["deviceBufferFrames"] as? [String: Int])?["dev1"] != 256 {
+    fail("check 18: the setStudio carries \(String(describing: rig.objects.last?["deviceBufferFrames"])), not dev1's 256")
+  }
+  if rig.st.core.busy != nil || rig.st.rackBar != nil { fail("check 18: after the answer busy is \(String(describing: rig.st.core.busy)), the bar \(String(describing: rig.st.rackBar))") }
+  // Return on Edit setup: the bar's Apply setup is the default button there.
+  rig.st.go(.rack)
+  rig.st.go(.setup(focus: nil))
+  rig.st.editHardware { $0.remove("es5") }
+  spin(0.5)
+  rig.clear()
+  _ = panel.performKeyEquivalent(with: keyEvent(panel, .keyDown, "\r", keyCode: 36))
+  spin(0.3)
+  if rig.sent == ["setStudio"] { print("check 18: Return on Edit setup applied the setup") }
+  else if rig.sent.isEmpty { notCheckedOffscreen("Return on Edit setup presses Apply setup (the key equivalent reached no button offscreen)") }
+  else { fail("check 18: Return on Edit setup sent \(rig.sent)") }
+}
+MainActor.assumeIsolated { sectionDone("Apply setup from the bar on Audio and timing checked") }
+
+MainActor.assumeIsolated {
+  // 19. One draft for the whole rack, kept across Back: an edit on Edit setup; ‹ Rack, the bar on the overview;
+  //     ‹ Back to "Clock A", the draft still held (the Rack button's mark); Rack, Edit setup: the same draft; then a buffer
+  //     edited on Audio and timing joins it, and Apply setup sends one setStudio with both.
+  let rig = SetupRig(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  rig.st.go(.rack)
+  rig.st.go(.setup(focus: nil))
+  spin(0.3)
+  rig.st.editHardware { $0.remove("es5") }
+  spin(0.5)
+  let draft = rig.st.hardware.draft
+  guard tap("check 19", panel, host, "‹ Rack", rig.st) else { return }
+  spin(0.3)
+  if rig.st.place != .rack || focusRingFrame(host, title: RackBar.apply) == nil { fail("check 19: at \(rig.st.place), no Apply setup in the bar") }
+  guard tap("check 19", panel, host, "‹ Back to \"Clock A\"", rig.st) else { return }
+  spin(0.3)
+  if rig.st.place != .role || rig.st.rackBar == nil { fail("check 19: at \(rig.st.place) the draft is \(rig.st.rackBar == nil ? "gone" : "held")") }
+  if rackDotShown(host) != true { fail("check 19: with the draft held the Rack button's dot is \(String(describing: rackDotShown(host)))") }
+  guard tap("check 19", panel, host, "Rack", rig.st) else { return }
+  spin(0.3)
+  rig.st.go(.setup(focus: nil))
+  spin(0.3)
+  if rig.st.hardware.draft != draft || rig.st.rackBar?.canApply != true { fail("check 19: back on Edit setup the draft changed or cannot be applied") }
+  rig.st.go(.rack)
+  rig.st.go(.audio(focus: nil))
+  spin(0.3)
+  rig.st.setDeviceBuffer("dev1", frames: 512)
+  spin(0.5)
+  rig.clear()
+  guard tap("check 19", panel, host, RackBar.apply, rig.st) else { return }
+  spin(0.3)
+  let o = rig.objects.first { $0["cmd"] as? String == "setStudio" }
+  let modules = ((o?["studio"] as? [String: Any])?["modules"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
+  if rig.sent != ["setStudio"] || modules.contains("es5") || modules.isEmpty || (o?["deviceBufferFrames"] as? [String: Int])?["dev1"] != 512 {
+    fail("check 19: Apply setup sent \(rig.sent) with modules \(modules) and buffers \(String(describing: o?["deviceBufferFrames"]))")
+  }
+  if rig.st.rackBar != nil { fail("check 19: the bar stayed after the Apply") }
+  rig.st.go(.rack)
+  rig.st.go(.role)
+  spin(0.3)
+  if rackDotShown(host) != false { fail("check 19: after Apply setup the Rack button's dot is \(String(describing: rackDotShown(host)))") }
+}
+MainActor.assumeIsolated { sectionDone("one draft across Back and two pages, applied once, checked") }
+
+MainActor.assumeIsolated {
+  // 20. Audio and timing's own buttons (the timing trim shows in every configuration; here Live is on the Clarett): Revert
+  //     setup leaves the timing trim's unapplied value; Apply timing trim raises busy and sends setTrimMs after the delay
+  //     with no cleanup; Restart audio the same with restart. Neither touches the setup draft.
+  let rig = SetupRig(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  rig.st.go(.rack)
+  rig.st.go(.audio(focus: nil))
+  spin(0.3)
+  rig.st.editHardware { $0.remove("es5") }
+  spin(0.5)
+  rig.st.trimDraft = 0.5   // the stepper's step
+  spin(0.2)
+  guard tap("check 20", panel, host, RackBar.revert, rig.st) else { return }
+  spin(0.3)
+  if rig.st.rackBar != nil || rig.st.trimDraft != 0.5 { fail("check 20: Revert setup left the bar \(String(describing: rig.st.rackBar)), the timing trim \(String(describing: rig.st.trimDraft))") }
+  rig.clear()
+  guard tap("check 20", panel, host, "Apply timing trim", rig.st) else { return }
+  if rig.st.core.busy == nil || !rig.sent.isEmpty { fail("check 20: Apply timing trim sent \(rig.sent) as busy was raised (busy \(String(describing: rig.st.core.busy)))") }
+  spin(0.3)
+  if rig.sent != ["setTrimMs"] || rig.busyWhen != ["sent"] || rig.objects.first?["value"] as? Double != 0.5 || rig.st.trimDraft != nil {
+    fail("check 20: Apply timing trim sent \(rig.objects) with busy \(rig.busyWhen), draft \(String(describing: rig.st.trimDraft))")
+  }
+  rig.clear()
+  guard tap("check 20", panel, host, "Restart audio", rig.st) else { return }
+  if rig.st.core.busy == nil || !rig.sent.isEmpty { fail("check 20: Restart audio sent \(rig.sent) as busy was raised") }
+  spin(0.3)
+  if rig.sent != ["restart"] || rig.busyWhen != ["sent"] { fail("check 20: Restart audio sent \(rig.sent) with busy \(rig.busyWhen)") }
+  if rig.st.rackBar != nil || rig.st.place != .audio(focus: nil) { fail("check 20: the restarts moved the editor or left a draft") }
+}
+MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach and Restart audio checked") }
+
+MainActor.assumeIsolated {
+  // 21. Another editor applies a setup while this one holds a draft: the bar shows `moved` with its two choices and no
+  //     Apply setup; Keep my edits checks the draft again over the new setup; a second change, then Use the applied
+  //     setup, drops the draft for the setup applied.
+  let rig = SetupRig(rackFixture())
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: rig.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  rig.st.go(.rack)
+  rig.st.go(.setup(focus: nil))
+  spin(0.3)
+  rig.st.editHardware { $0.liveDevice = DraftLiveDevice() }
+  spin(0.5)
+  var other = rig.current
+  var d = HardwareDraft.decode(other.studio.json)
+  d.remove("es5")
+  other.studio.json = d.json()
+  rig.push(other)
+  spin(0.3)
+  if rig.st.rackBar?.moved != true { fail("check 21: another editor's setup did not put the bar in moved") }
+  if focusRingFrame(host, title: RackBar.apply) != nil || focusRingFrame(host, title: RackBar.useApplied) == nil {
+    fail("check 21: in moved the bar shows Apply setup or lacks Use the applied setup")
+  }
+  rig.clear()
+  guard tap("check 21", panel, host, RackBar.keep, rig.st) else { return }
+  spin(0.3)
+  if rig.sent != ["checkStudio"] || rig.st.rackBar?.moved != false || rig.st.rackBar?.canApply != true {
+    fail("check 21: Keep my edits sent \(rig.sent), the bar \(String(describing: rig.st.rackBar))")
+  }
+  var third = other
+  var e = HardwareDraft.decode(third.studio.json)
+  e.remove("es8")
+  third.studio.json = e.json()
+  rig.push(third)
+  spin(0.3)
+  guard tap("check 21", panel, host, RackBar.useApplied, rig.st) else { return }
+  spin(0.3)
+  if rig.st.rackBar != nil || rig.st.hardware.draft != HardwareDraft.decode(third.studio.json) {
+    fail("check 21: Use the applied setup left the bar \(String(describing: rig.st.rackBar)) or another draft")
+  }
+  if rig.sent.contains("setStudio") { fail("check 21: something was applied: \(rig.sent)") }
+}
+MainActor.assumeIsolated { sectionDone("the bar's moved state and its two choices checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 

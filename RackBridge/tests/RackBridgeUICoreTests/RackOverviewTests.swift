@@ -131,7 +131,15 @@ final class RackOverviewTests: XCTestCase {
     XCTAssertEqual(o.cards.map(\.module), ["es8", "es5", "es3", "generic-2", "esx8cv", "esx8cv-2", "generic"])
     XCTAssertEqual(try card(o, "generic-2").title, "MOTU UltraLite-mk5 Rack1")
     XCTAssertNil(try card(o, "generic-2").line)
-    XCTAssertEqual(try card(o, "esx8cv-2").title, "ESX-8CV")
+    XCTAssertEqual(try card(o, "esx8cv").title, "ESX-8CV 1", "same title under one interface: the position among them")
+    XCTAssertEqual(try card(o, "esx8cv-2").title, "ESX-8CV 2")
+    XCTAssertEqual(try card(o, "es8").title, "ES-8", "a title of its own stays as it is")
+    XCTAssertEqual(PortTable.jackTitle(try XCTUnwrap(s.studio.ports.first { $0.name == "esx8cv-2.out3" }), in: s.studio.ports),
+                   "ESX-8CV 2 out 3", "the jack page's title carries the card's name")
+    XCTAssertEqual(PortTable.jackTitle(try XCTUnwrap(s.studio.ports.first { $0.name == "es8.out3" }), in: s.studio.ports),
+                   "ES-8 out 3")
+    XCTAssertEqual(Place.jack(port: "esx8cv.out1").title(ports: s.studio.ports), "ESX-8CV 1 out 1")
+    XCTAssertEqual(try XCTUnwrap(JackDetail(s, port: "esx8cv-2.out3")).label, "ESX-8CV 2 out 3")
     XCTAssertEqual(try card(o, "esx8cv-2").rows.map(\.lead), ["out"])
     XCTAssertEqual(try card(o, "esx8cv-2").free, "8 outputs free")
     XCTAssertEqual(Set(o.cards.map(\.id)).count, o.cards.count, "card ids are unique when titles are not")

@@ -9,10 +9,11 @@ import Foundation
 /// and Next walk the jacks of its module in the setup's order. Nil when the setup in use has no such port.
 struct JackDetail: Equatable {
   let port: String
-  /// "ES-8 out 3".
+  /// "ES-8 out 3" ("ESX-8CV 2 out 3" where the overview's card says so: `PortTable.jackTitle`).
   let label: String
   let kind: RackOverview.Kind
-  /// "Held by Lead · Voice · Pitch 1", "Free: no instance uses it.", "Read by Bass, Lead." …
+  /// "Held by Lead · Voice · Pitch 1" ("Held by Drums · Clock": a signal named as the role is said once), "Free: no
+  /// instance uses it.", "Read by Bass, Lead." …
   let holder: String
   /// "±10 V" for a level output or an input with a range; nil otherwise.
   let range: String?
@@ -21,7 +22,7 @@ struct JackDetail: Equatable {
   let volts: String?
   /// A jack of another interface: why it has no test level, trim or meter here; nil otherwise.
   let elsewhere: String?
-  /// The output's test level and DMM trim (a level or Cv12 output of the instance's interface).
+  /// The output's test level and DMM trim (a level or Cv12 output of the instance's interface that is not reserved).
   let trim: OutputTrimTarget?
   /// The input's meter row (an input of the instance's interface).
   let meter: InputsModel.Row?
@@ -43,13 +44,13 @@ struct JackDetail: Equatable {
   init?(_ s: Snapshot, port: String) {
     guard let p = s.studio.ports.first(where: { $0.name == port }) else { return nil }
     self.port = port
-    label = p.label
+    label = PortTable.jackTitle(p, in: s.studio.ports)
     kind = RackOverview.Kind(p)
     let here = p.device == s.instanceDevice
     let why = PortTable.reserved(port, in: s.studio.ports)
-    let inputs = InputsModel(s)
     switch kind {
     case .input:
+      let inputs = InputsModel(s)
       let readers = s.inputs.port(named: port)?.meter.readers ?? []
       if let why { holder = "Cannot be read: \(why)." }
       else if !readers.isEmpty { holder = "Read by \(readers.joined(separator: ", "))." }
@@ -63,7 +64,7 @@ struct JackDetail: Equatable {
       retry = here && inputs.retry
       turnOn = here && inputs.turnOn
       allowInputs = here && !s.inputs.allowed && s.instanceId != 0
-      trimsInput = here && TrimPanelModel(s, inputPort: port).inputs.contains { $0.id == port }
+      trimsInput = here && ModSection.inputSources(s).contains { $0.id == port }
     case .output, .gate:
       let owner = why == nil ? p.owner : nil
       if why == "ES-5 data" { holder = "Carries the ES-5's data while the ES-5 is on; nothing else can use it." }
@@ -73,8 +74,13 @@ struct JackDetail: Equatable {
       range = kind == .output ? PortTable.detail(p) : nil
       if kind == .output && here {
         let v = s.bridge.state == .running ? s.mod.outputVolts[port] : nil
-        volts = v.map { CvVolts.text($0) } ?? JackDetail.notShown
-        trim = OutputTrimTarget(port: port, title: PortTable.title(p, note: nil),
+        if let t = s.test, t.port == port {
+          volts = "\(OutputTrimFit.levelText(t.volts)) (test level\(t.pending ? ", pending" : ""))"   // what a test sends is no reading
+        } else {
+          volts = v.map { CvVolts.text($0) } ?? JackDetail.notShown
+        }
+        // A reserved output can never be tested or trimmed: its reason is the holder line, said once.
+        trim = why != nil ? nil : OutputTrimTarget(port: port, title: PortTable.title(p, note: nil),
                                 testVolts: OutputTrimFit.testVolts(voltsFs: p.voltsFs), reserved: why)
       } else {
         volts = nil
@@ -108,6 +114,7 @@ struct JackDetail: Equatable {
     if o.role == "calibrate" {
       return o.signal == Signal.test ? "Held by \(who) for a test level." : "Held by \(who) as an input trim's reference."
     }
-    return "Held by \(who) · \(Choices.title(of: o.role, in: Choices.roles)) · \(PortTable.signalTitle(o.signal))"
+    let role = Choices.title(of: o.role, in: Choices.roles), signal = PortTable.signalTitle(o.signal)
+    return signal == role ? "Held by \(who) · \(role)" : "Held by \(who) · \(role) · \(signal)"
   }
 }

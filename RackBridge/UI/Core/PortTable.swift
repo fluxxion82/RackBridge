@@ -98,6 +98,34 @@ enum PortTable {
     return port.module.isEmpty ? port.label : port.module
   }
 
+  /// Modules that would carry the same title under one interface, by module id: the title and the position among its
+  /// same-titled siblings ("ESX-8CV 1", "ESX-8CV 2"), in the table's order. A module whose title is its own is absent.
+  static func moduleTitles(_ ports: [StudioPort]) -> [String: String] {
+    var order: [String: [(module: String, title: String)]] = [:]   // by device
+    var seenModules = Set<String>()
+    for p in ports where !p.module.isEmpty && seenModules.insert(p.module).inserted {
+      order[p.device, default: []].append((p.module, moduleLabel(p)))
+    }
+    var out: [String: String] = [:]
+    for (_, modules) in order {
+      var counts: [String: Int] = [:]
+      for m in modules { counts[m.title, default: 0] += 1 }
+      var next: [String: Int] = [:]
+      for m in modules where counts[m.title, default: 0] > 1 {
+        next[m.title, default: 0] += 1
+        out[m.module] = "\(m.title) \(next[m.title]!)"
+      }
+    }
+    return out
+  }
+
+  /// A jack's title ("ES-8 out 3"), its module part as the overview's card names it ("ESX-8CV 2 out 3").
+  static func jackTitle(_ port: StudioPort, in ports: [StudioPort]) -> String {
+    let base = moduleLabel(port)
+    guard port.label.hasPrefix(base), let title = moduleTitles(ports)[port.module] else { return port.label }
+    return title + port.label.dropFirst(base.count)
+  }
+
   /// Task 17b (design §7.3, review F9): an ESX-8CV output (a multiplexed DAC: it updates every 24 samples).
   static func isSlow(_ port: StudioPort) -> Bool { port.module == "esx8cv" || port.module.hasPrefix("esx8cv-") }
 

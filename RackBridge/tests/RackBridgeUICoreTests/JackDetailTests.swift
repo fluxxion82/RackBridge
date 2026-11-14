@@ -27,7 +27,7 @@ final class JackDetailTests: XCTestCase {
     let mine = try detail(s, "es3.out2")
     XCTAssertEqual(mine.holder, "Held by Mod (this instance) · CV · CV 1")
     XCTAssertEqual(mine.volts, CvVolts.text(-2.5))
-    XCTAssertEqual(try detail(s, "es3.out1").holder, "Held by Drums é · Clock · Clock")
+    XCTAssertEqual(try detail(s, "es3.out1").holder, "Held by Drums é · Clock", "role and signal the same word: said once")
     s.bridge.state = .stopped
     XCTAssertEqual(try detail(s, "es3.out2").volts, "not shown", "a stopped interface: no reading")
   }
@@ -43,7 +43,29 @@ final class JackDetailTests: XCTestCase {
   func testTheEs5DataJack() throws {
     let d = try detail(try Fixture.snapshot(Fixture.studioA), "es8.out7")
     XCTAssertEqual(d.holder, "Carries the ES-5's data while the ES-5 is on; nothing else can use it.")
-    XCTAssertEqual(d.trim?.reserved, "ES-5 data", "the trim block shows greyed")
+    XCTAssertNil(d.trim, "never trimmed or tested: no test level and trim block, the reason once")
+    XCTAssertEqual(d.volts, "not shown")
+  }
+
+  /// A reserved output for another reason ("not mapped"): the same, one line.
+  func testAReservedOutputOffersNoTrim() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    let i = try XCTUnwrap(s.studio.ports.firstIndex { $0.name == "es8.out3" })
+    s.studio.ports[i].available = false
+    let d = try detail(s, "es8.out3")
+    XCTAssertNil(d.trim)
+    XCTAssertEqual(d.holder, "Reserved: not mapped.")
+  }
+
+  /// A test level armed on this jack: "Sending now" reads it (the snapshot has no reading of what a test sends).
+  func testSendingNowWhileATestLevelIsArmed() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    s.test = TestLevel(port: "es8.out3", volts: 5)
+    XCTAssertEqual(try detail(s, "es8.out3").volts, "+5 V (test level)")
+    s.test = TestLevel(port: "es8.out3", volts: -5, pending: true)
+    XCTAssertEqual(try detail(s, "es8.out3").volts, "\u{2212}5 V (test level, pending)", "requested, not at the rack yet")
+    s.test = TestLevel(port: "es8.out2", volts: 5)
+    XCTAssertEqual(try detail(s, "es8.out3").volts, "not shown", "another jack's level is not this one's")
   }
 
   /// A gate: its holder only; Previous and Next stop at the module's ends.
@@ -51,7 +73,7 @@ final class JackDetailTests: XCTestCase {
     let s = try Fixture.snapshot(Fixture.running)
     let first = try detail(s, "es5.gate1")
     XCTAssertEqual(first.kind, .gate)
-    XCTAssertEqual(first.holder, "Held by Clock A (this instance) · Clock · Clock")
+    XCTAssertEqual(first.holder, "Held by Clock A (this instance) · Clock")
     XCTAssertNil(first.range)
     XCTAssertNil(first.volts)
     XCTAssertNil(first.trim)

@@ -95,7 +95,7 @@ enum Place: Hashable {
 
   /// The header's title: `title`, with a jack's label from `ports` ("ES-8 out 3"; its name when the setup lacks it).
   func title(ports: [StudioPort]) -> String? {
-    if case .jack(let p) = self { return ports.first { $0.name == p }?.label ?? p }
+    if case .jack(let p) = self { return ports.first { $0.name == p }.map { PortTable.jackTitle($0, in: ports) } ?? p }
     return title
   }
 

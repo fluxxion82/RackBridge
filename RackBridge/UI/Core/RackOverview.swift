@@ -106,6 +106,7 @@ struct RackOverview: Equatable {
     for p in ports where !ids.contains(p.device) { ids.append(p.device) }
     let several = ids.count > 1
     var cards: [Card] = []
+    let titles = PortTable.moduleTitles(ports)   // modules that would share a title under one interface
     for id in ids {
       let onDevice = ports.filter { $0.device == id }
       guard !onDevice.isEmpty else { continue }
@@ -120,7 +121,7 @@ struct RackOverview: Equatable {
       for (k, module) in order.enumerated() {
         let mine = onDevice.filter { $0.module == module }
         let m = draft.modules.first { $0.id == module }
-        cards.append(RackOverview.card(module: module, ports: mine, draft: draft, title: m?.label, s: s, listing: listing,
+        cards.append(RackOverview.card(module: module, ports: mine, draft: draft, title: titles[module] ?? m?.label, s: s, listing: listing,
                                        heading: several && k == 0 ? "On \(name)" : nil))
       }
     }
@@ -149,9 +150,11 @@ struct RackOverview: Equatable {
     var jacks: [Jack] = []
     var inUse: [Line] = []
     var counts: [(kind: Kind, free: Int)] = []
+    var ordinals: [Kind: Int] = [:]   // the fallback number: the jack's place among the module's jacks of its kind
     for p in ports {
       let kind = Kind(p)
-      let n = number(p.name, fallback: ports.filter { Kind($0) == kind }.firstIndex(of: p).map { $0 + 1 } ?? 1)
+      ordinals[kind, default: 0] += 1
+      let n = number(p.name, fallback: ordinals[kind]!)
       let jackWord = "\(kind.rawValue) \(n)"
       if kind == .input {
         let why = PortTable.reserved(p.name, in: s.studio.ports)

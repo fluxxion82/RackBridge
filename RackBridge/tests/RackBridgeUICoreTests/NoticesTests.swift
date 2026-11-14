@@ -68,10 +68,10 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(RackProblem(s), .lost(device: "Clarett"))
     XCTAssertEqual(ids(s), ["lost"], "not also offline")
     let n = try XCTUnwrap(notice(s, "lost"))
-    XCTAssertEqual(n.text, "Clarett was lost. Reconnect it, then press Restart audio.")
+    XCTAssertEqual(n.text, "Reconnect Clarett, then press Restart audio.")
     XCTAssertEqual(n.action, .restartAudio)
     XCTAssertEqual(notice(playing { lost(&$0); $0.bridge.device = "" }, "lost")?.text,
-                   "the device was lost. Reconnect it, then press Restart audio.")
+                   "Reconnect the device, then press Restart audio.")
   }
 
   /// offline: the instance's interface record has status offline (design §2.4: the first use and an unplugged cable).

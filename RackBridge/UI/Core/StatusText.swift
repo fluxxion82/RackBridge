@@ -453,7 +453,7 @@ enum RackProblem: Equatable {
                       + "is applied.",
                     action: show, id: "refused")
     case .lost(let device):
-      return Notice(level: .error, text: "\(device) was lost. Reconnect it, then press Restart audio.",
+      return Notice(level: .error, text: "Reconnect \(device), then press Restart audio.",
                     action: .restartAudio, id: "lost")
     case .offline(let name):
       // Design §2.4: the first use (the default setup's interface is not here) and an unplugged cable alike.

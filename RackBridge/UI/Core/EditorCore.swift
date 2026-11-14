@@ -173,11 +173,15 @@ struct EditorCore: Equatable {
 
   /// Sends `command`; refused (nothing happens) while busy. A command that restarts the audio raises the busy
   /// state and goes out on the next tick; a label still being typed is committed first (the busy state disables
-  /// the field, and the commit its focus loss triggers would be refused).
+  /// the field, and the commit its focus loss triggers would be refused), then the place's cleanups (`depart`:
+  /// instance-and-rack §4.1). They go out now, while `busy.sentAt` is nil, never from `tick` beside the command: a
+  /// cleanup's answering snapshot after `sentAt` is set would clear busy before the restart's answer (and
+  /// `HardwarePage.follow` would take an Apply as done).
   mutating func send(_ command: EditorCommand, now: Date, restartsAudio: Bool? = nil) -> [Effect] {
     guard busy == nil else { return [] }
     guard restartsAudio ?? command.restartsAudio else { return [.send(command)] }
     var effects = takeLabelDraft()
+    effects += depart(from: place)
     lastSerial += 1
     busy = Busy(serial: lastSerial, command: command, raisedAt: now, sentAt: nil)
     effects.append(.schedule(serial: lastSerial, after: Self.sendDelay))
@@ -256,20 +260,20 @@ struct EditorCore: Equatable {
   /// snapshot already shows that. A level is clamped to the port's ±voltsFs as the plug-in does (`TestVolts.clamped`:
   /// so a request beyond it compares with the level the plug-in holds); a non-finite one sends nothing (the plug-in
   /// refuses it), nor does arming an output the instance's device lacks (a gate, an input, a name the studio does not
-  /// know: the plug-in refuses it).
+  /// know: the plug-in refuses it). The release is cleanup, so it goes out while busy too (instance-and-rack §4.1:
+  /// RackBridge.mm's testLevel with null volts disarms without resolving a port, safe during a restart); arming is
+  /// refused then.
   mutating func setTestLevel(port: String, volts: Double?, now: Date) -> [Effect] {
     guard let s = snapshot else { return [] }
-    var level: Double?
-    if let v = volts {
-      guard let p = s.studio.ports.first(where: { $0.name == port && $0.kind != StudioPort.input && $0.kind != StudioPort.gate }),
-            let c = TestVolts.clamped(v, voltsFs: p.voltsFs) else { return [] }
-      if let t = s.test, t.port == port, t.volts == c { return [] }
-      level = c
-    } else if s.test == nil {
-      return []
+    guard let v = volts else {
+      guard let armed = s.test else { return [] }
+      return [.send(.testLevel(port: armed.port, volts: nil))]
     }
-    let effects = send(.testLevel(port: volts == nil ? (s.test?.port ?? port) : port, volts: level), now: now)
-    if level != nil, !effects.isEmpty { testArmSent = port }
+    guard let p = s.studio.ports.first(where: { $0.name == port && $0.kind != StudioPort.input && $0.kind != StudioPort.gate }),
+          let c = TestVolts.clamped(v, voltsFs: p.voltsFs) else { return [] }
+    if let t = s.test, t.port == port, t.volts == c { return [] }
+    let effects = send(.testLevel(port: port, volts: c), now: now)
+    if !effects.isEmpty { testArmSent = port }
     return effects
   }
 

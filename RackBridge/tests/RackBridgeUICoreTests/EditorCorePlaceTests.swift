@@ -342,6 +342,80 @@ final class EditorCorePlaceTests: XCTestCase {
     }
   }
 
+  // MARK: - Busy
+
+  /// The cleanups go out as busy is raised, while `sentAt` is nil: their answering snapshot leaves busy alone; only the
+  /// first snapshot after the restart's own send clears it.
+  func testARestartingCommandSendsThePlacesCleanupsBeforeTheDelay() {
+    var c = core(base(armed))
+    _ = c.go(.rack, now: t0)
+    _ = c.go(calibrateFromRack, now: t0)
+    c.labelDraft = "Bass"
+    XCTAssertEqual(c.send(.restart, now: at(1)), [
+      .send(.setLabel("Bass")),
+      .send(.testLevel(port: "es8.out2", volts: nil)),
+      .send(.closeCalibration),
+      .send(.closeInputTrim),
+      .schedule(serial: 1, after: EditorCore.sendDelay),
+    ])
+    XCTAssertNotNil(c.busy)
+    XCTAssertNil(c.busy?.sentAt)
+    XCTAssertEqual(c.place, calibrateFromRack, "a restart moves no place")
+    // The release's answer re-enters inside the send: busy stays.
+    XCTAssertEqual(receive(&c, base { $0.instance.label = "Bass" }, at: 1.01), [])
+    XCTAssertNotNil(c.busy, "a cleanup's snapshot is not the restart's answer")
+    XCTAssertNil(c.busy?.sentAt)
+    XCTAssertEqual(c.tick(serial: 1, now: at(1.05)), [.send(.restart), .schedule(serial: 1, after: EditorCore.busyTimeout)])
+    XCTAssertEqual(c.busy?.sentAt, at(1.05))
+    XCTAssertEqual(receive(&c, base { $0.instance.label = "Bass" }, at: 1.5), [])
+    XCTAssertNil(c.busy, "the restart's answer clears it")
+  }
+
+  /// Design §5 Phase F's checklist case, in Core: a test level armed, then an Apply setup the plug-in refuses. The
+  /// level is released as busy is raised and never armed again.
+  func testAnArmedTestLevelAcrossARefusedApplySetup() {
+    var c = core(base(armed))
+    _ = c.go(.rack, now: t0)
+    _ = c.go(calibrateFromRack, now: t0)
+    let apply = EditorCommand.setStudio(studio: "{}", deviceTrimMs: nil, deviceBufferFrames: nil, outputTrims: nil, confirm: false)
+    XCTAssertEqual(c.send(apply, now: at(1)),
+                   [.send(.testLevel(port: "es8.out2", volts: nil))] + closes + [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    XCTAssertNil(c.busy?.sentAt)
+    XCTAssertEqual(receive(&c, base(), at: 1.01), [], "the release's answer")
+    XCTAssertNotNil(c.busy)
+    XCTAssertEqual(c.tick(serial: 1, now: at(1.05)), [.send(apply), .schedule(serial: 1, after: EditorCore.busyTimeout)])
+    XCTAssertNotNil(c.busy?.sentAt)
+    XCTAssertEqual(receive(&c, base { $0.commandError = "setStudio: ES-9 is not connected" }, at: 1.6), [])
+    XCTAssertNil(c.busy, "the refusal is the answer")
+    XCTAssertNil(c.snapshot?.test, "the level stays released")
+    XCTAssertEqual(c.place, calibrateFromRack)
+    XCTAssertEqual(c.go(.rack, now: at(2)), closes, "no level left to release")
+  }
+
+  func testATestLevelReleaseGoesOutWhileBusyAndArmingDoesNot() {
+    var c = core(base(armed))
+    _ = c.send(.restart, now: t0)   // from the role page: no cleanups
+    let busy = c.busy
+    XCTAssertEqual(c.setTestLevel(port: "es8.out5", volts: nil, now: t0), [.send(.testLevel(port: "es8.out2", volts: nil))],
+                   "the release names the armed port")
+    XCTAssertEqual(c.busy, busy, "a release leaves busy alone")
+    XCTAssertEqual(c.setTestLevel(port: "es8.out3", volts: 5, now: t0), [], "arming waits for the restart")
+  }
+
+  func testAForcedExitWhileBusyCleansUpAndLeavesBusyAlone() {
+    var c = core(base())
+    _ = c.go(calibrateVoice1, now: t0)
+    receive(&c, base(panel()), at: 0.1)
+    XCTAssertEqual(c.send(.restart, now: at(1)), closes + [.schedule(serial: 1, after: EditorCore.sendDelay)])
+    // A state load to CV arrives in the send delay, before the close's answer (the panel still shows).
+    let loaded = base { s in self.panel()(&s); s.instance.role = "cv"; s.stateLoads = 1 }
+    XCTAssertEqual(receive(&c, loaded, at: 1.01), closes)
+    XCTAssertEqual(c.place, .role)
+    XCTAssertNotNil(c.busy)
+    XCTAssertNil(c.busy?.sentAt)
+  }
+
+
   // MARK: - Two editors on one rig
 
   /// Two instances' editors on a scripted plug-in pair sharing one calibration hold: while "Lead" has its panel open,

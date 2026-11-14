@@ -593,8 +593,8 @@ MainActor.assumeIsolated {
     var closed = 0
     var otherClosed = 0
     let otherEditor = EditorRootView()
-    InfoHelp.shared.opened(UUID(), owner: root) { closed += 1 }
-    InfoHelp.shared.opened(UUID(), owner: otherEditor) { otherClosed += 1 }
+    InfoHelp.shared.opened(HelpToken(), owner: root) { closed += 1 }
+    InfoHelp.shared.opened(HelpToken(), owner: otherEditor) { otherClosed += 1 }
     if !root.performEditKey(esc) { fail("Escape with an info text open was not consumed: it would reach Live") }
     if closed != 1 { fail("Escape closed \(closed) info texts, not the one open") }
     if otherClosed != 0 { fail("Escape in one editor closed another editor's info text") }

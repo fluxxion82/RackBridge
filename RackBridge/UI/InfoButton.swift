@@ -11,8 +11,9 @@ struct InfoButton: View {
   @EnvironmentObject var state: RackBridgeState
   let title: String
   let key: String
-  /// Review: this button's own identity in the editor's registrations, and the editor that owns it.
-  @State private var id = UUID()
+  /// Review: this button's own token in the editor's registrations (its retired state with it), and the editor that
+  /// owns it.
+  @State private var token = HelpToken()
   @State private var owner = OwnerBox()
 
   /// `key`: the text's key in `HardwarePage.helpOpen` (the section's title when omitted).
@@ -36,17 +37,17 @@ struct InfoButton: View {
     })
     .onChange(of: open) { _, now in register(now) }
     .onAppear {
-      InfoHelp.shared.revive(id)
+      InfoHelp.shared.revive(token)
       register(open)
     }
-    .onDisappear { InfoHelp.shared.retire(id) }   // a late probe callback cannot register it again
+    .onDisappear { InfoHelp.shared.retire(token) }   // a late probe callback cannot register it again
   }
 
   /// Registered under its own id with its editor while open (never under the title: review, two editors).
   private func register(_ open: Bool) {
-    guard open, let o = owner.object else { InfoHelp.shared.closed(id); return }
+    guard open, let o = owner.object else { InfoHelp.shared.closed(token); return }
     let st = state, k = key
-    InfoHelp.shared.opened(id, owner: o) { [weak st] in st?.setHardwareView { $0.helpOpen.remove(k) } }
+    InfoHelp.shared.opened(token, owner: o) { [weak st] in st?.setHardwareView { $0.helpOpen.remove(k) } }
   }
 }
 

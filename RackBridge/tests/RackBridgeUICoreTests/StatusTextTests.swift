@@ -401,4 +401,21 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(n[2].action, .restartAudio)
     XCTAssertEqual(n[4].text, "silence not confirmed before stop")
   }
+
+  /// Instance and Rack §2.1: the instance header says "Playing" beside the green dot while the bridge runs, and today's
+  /// whole line in any other state.
+  func testInstanceLine() {
+    var b = running().bridge
+    XCTAssertEqual(StatusText.instanceLine(b), "Playing")
+    b.state = .stopped
+    b.error = "ES-8 is not connected"
+    XCTAssertEqual(StatusText.instanceLine(b), "Stopped · ES-8 is not connected")
+    b.state = .lost
+    b.error = ""
+    XCTAssertEqual(StatusText.instanceLine(b), "Device lost · Clarett 8Pre")
+    b.state = .error
+    XCTAssertEqual(StatusText.instanceLine(b), "Error")
+    b.state = .unknown
+    XCTAssertEqual(StatusText.instanceLine(b), "Unknown state")
+  }
 }

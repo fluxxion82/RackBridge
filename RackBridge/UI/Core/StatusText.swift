@@ -103,6 +103,12 @@ enum StatusText {
     return candidates.filter { seen.insert($0).inserted }
   }
 
+  /// The instance header's status (instance-and-rack §2.1): "Playing" while the bridge runs (the header draws the green
+  /// dot beside it); in any other state today's whole line (`statusLine`: stopped, lost, error, with its reason).
+  static func instanceLine(_ b: BridgeStatus, refused: String? = nil) -> String {
+    b.state == .running ? "Playing" : statusLine(b, refused: refused)
+  }
+
   /// The clock section's read-only line: "trim 0.0 ms · 512 frames at 44.1 kHz".
   static func timingLine(trimMs: Double, bridge b: BridgeStatus) -> String {
     let t = "trim \(trim(trimMs))"

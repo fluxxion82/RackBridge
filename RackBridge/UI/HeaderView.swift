@@ -1,16 +1,29 @@
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
 
-/// Label (the field shows the effective label: the track name while it follows the track), role (live: sends
-/// `setRole`; the page switch's first entry is the active role's page and carries its name), page switch, the
-/// bridge's status pill and the notices that apply (`Notices.list`). A snapshot that cannot be read replaces the
-/// status with the decode error, hides the (stale) notices and disables the editor until a readable one arrives.
-struct HeaderView: View {
+/// A push button's title width in points at the system font: what `Place.backTitle` fits the label to.
+enum ButtonTitle {
+  static func width(_ s: String) -> Double {
+    #if canImport(AppKit)
+    return Double((s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width)
+    #else
+    return Double(s.count) * 7.5
+    #endif
+  }
+}
+
+/// The instance level's header (instance-and-rack §2.1): label (the field shows the effective label: the track name
+/// while it follows the track), role (live: sends `setRole`), the Rack button; under them the bridge's state and the
+/// notices that apply (`Notices.list`). A snapshot that cannot be read replaces the status with the decode error, hides
+/// the (stale) notices and disables the row until a readable one arrives. Three plain rows: the Rack button sits on
+/// the first, so the status and notices below never move it.
+struct InstanceHeader: View {
   @EnvironmentObject var state: RackBridgeState
-  @Binding var page: EditorPage
   @FocusState private var labelFocused: Bool
 
   var body: some View {
-    let role = state.snapshot?.instance.role ?? "clock"
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         TextField("Label", text: labelText, prompt: Text("Track name"))
@@ -26,32 +39,19 @@ struct HeaderView: View {
         }
         .fixedSize()
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
+        Button("Rack") { state.go(.rack) }
+          .fixedSize()
+          .help("The audio interface, its modules, the ports and the calibration tools, shared by every RackBridge in this Live set's process.")
       }
       .disabled(!state.editable)
-      // Gate F fixes (M1, M2, Note 4): the page picker always on its own row, the same small segments (M7 Task 18: five
-      // pages in the editor's 420 pt) at every width and for every status, and the pill under it (its longest line that
-      // fits; a bridge's error or stop reason wraps onto two lines). It was beside the pill while a pill line fitted
-      // there and above it otherwise, so a status that grew moved the picker under the pointer.
-      VStack(alignment: .leading, spacing: 6) {
-        pagePicker(role: role).controlSize(.small)
-        StatusPill()
-      }
+      InstanceStatus()
       NoticeList()
     }
     .padding(12)
     .onChange(of: labelFocused) { _, focused in
       if !focused { state.commitLabel() }
     }
-  }
-
-  private func pagePicker(role: String) -> some View {
-    Picker("Page", selection: $page) {
-      ForEach(EditorPage.allCases) { Text($0.title(role: role)).tag($0) }
-    }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-    .fixedSize()
-    .layoutPriority(1)
+    .onDisappear { state.commitLabel() }   // the field goes with the level (Rack): a typed label is committed, as a field's commit
   }
 
   /// The field shows the effective label: the track name while the label follows the track, the pinned text
@@ -65,13 +65,15 @@ struct HeaderView: View {
   }
 }
 
-/// The bridge's state on one line (two when no candidate fits): green while running, red for an error or a lost
-/// device, grey otherwise. The candidates are `StatusText.pillLines`; the tooltip is always the full line.
-struct StatusPill: View {
+/// The bridge's state on the instance level (§2.1): a green dot and "Playing" while it runs; otherwise a red (error,
+/// lost) or grey dot and today's whole line (`StatusText.instanceLine`), wrapping onto up to four lines so a reason with
+/// its remedy reads whole at 396 pt. The tooltip is always `statusLine`. A snapshot that cannot be read shows its error.
+struct InstanceStatus: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let b = state.snapshot?.bridge
+    let refused = state.snapshot?.studio.refused
     let decodeError = state.decodeError
     let color: Color = switch (decodeError != nil, b?.state) {
     case (true, _): .red
@@ -79,40 +81,87 @@ struct StatusPill: View {
     case (false, .error), (false, .lost): .red
     default: .gray
     }
-    HStack(spacing: 6) {
-      Circle().fill(color).frame(width: 8, height: 8)
-      Group {
-        if let e = decodeError {
-          Text("Cannot read the plug-in: \(e)")
-            .lineLimit(2)
-            .truncationMode(.middle)
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          // M4 fixes (R21): the longest line that fits on one line; when none does, the last wraps (a stopped, lost or
-          // failed bridge's only line is the full one, with its reason). Gate F fixes (Note 4): up to four lines, so a
-          // refusal with its remedy (M2's, about 210 characters) reads whole at 396 pt. The full line is the tooltip.
-          let refused = state.snapshot?.studio.refused
-          let candidates = b.map { StatusText.pillLines($0, refused: refused) } ?? ["Waiting for the plug-in…"]
-          ViewThatFits(in: .horizontal) {
-            ForEach(candidates, id: \.self) { Text($0).lineLimit(1) }
-            Text(candidates.last ?? "")
-              .lineLimit(4)
-              .truncationMode(.middle)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          .help(candidates.first ?? "")
-        }
-      }
-      .font(.callout)
-      .textSelection(.enabled)
-      // Never wider than offered, even if the text reports its one-line width (seen in Live's AU window: the
-      // header grew past the view and was clipped on both sides); whatever does not fit is cut off.
-      .frame(minWidth: 0, alignment: .leading)
-      .clipped()
+    let text = decodeError.map { "Cannot read the plug-in: \($0)" }
+      ?? b.map { StatusText.instanceLine($0, refused: refused) } ?? "Waiting for the plug-in…"
+    HStack(alignment: .top, spacing: 6) {
+      Circle().fill(color).frame(width: 8, height: 8).padding(.top, 5)
+      Text(text)
+        .font(.callout)
+        .lineLimit(4)
+        .truncationMode(.middle)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .help(b.map { StatusText.statusLine($0, refused: refused) } ?? text)
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 4)
-    .background(color.opacity(0.12), in: Capsule())
+  }
+}
+
+/// Under the instance header on a page opened from a voice row (phase A: the legacy Calibrate page): Back to the role
+/// page and the page's title.
+struct InstanceBackRow: View {
+  @EnvironmentObject var state: RackBridgeState
+  let place: Place
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if let back = place.back, let title = place.backTitle(label: "", width: ButtonTitle.width) {
+        Button("‹ \(title)") { state.go(back) }
+          .fixedSize()
+          .accessibilityLabel("Back to the Voice page")
+      }
+      Text(place.title ?? "")
+        .font(.headline)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .disabled(!state.editable)
+    .padding(.horizontal, 12)
+    .padding(.bottom, 8)
+  }
+}
+
+/// The rack level's header (§2.2): Back (`‹ Back to "Lead"` on the hub, `‹ Rack` on a page opened from it), the
+/// place's title, the line that says the rack is shared, and the notices as on the instance level. A snapshot that
+/// cannot be read shows its error in place of the notices (the rack has no status line of its own).
+struct RackHeader: View {
+  @EnvironmentObject var state: RackBridgeState
+  let place: Place
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      let label = state.snapshot?.instance.label ?? ""
+      HStack(spacing: 8) {
+        if let back = place.back, let title = place.backTitle(label: label, width: ButtonTitle.width) {
+          Button("‹ \(title)") { state.go(back) }
+            .fixedSize()
+            .accessibilityLabel(place.backTitle(label: label, width: { _ in 0 }) ?? title)   // the whole label for VoiceOver
+            .help(back == .role ? "Back to this instance's page" : "Back to the rack")
+        }
+        Text(place.title ?? "Rack")
+          .font(.headline)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .disabled(!state.editable)
+      Text("Shared by every RackBridge in this Live set's process.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if let e = state.decodeError {
+        Text("Cannot read the plug-in: \(e)")
+          .font(.callout)
+          .foregroundStyle(.red)
+          .lineLimit(4)
+          .truncationMode(.middle)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .textSelection(.enabled)
+      }
+      NoticeList()
+    }
+    .padding(12)
   }
 }
 

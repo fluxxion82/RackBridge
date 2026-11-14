@@ -436,7 +436,7 @@ MainActor.assumeIsolated {
       case 3: render(PortsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
       default:
         if tag.hasPrefix("tall") {
-          let v: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
+          let v: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView()) :
             snap.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
           render(v.environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
         } else {
@@ -1554,7 +1554,7 @@ MainActor.assumeIsolated {
     for (width, whole) in [(420.0, true), (420.0, false), (400.0, false), (396.0, false)] where !whole || page == "Voice" {
       let st = RackBridgeState()
       st.applySnapshot(try! JSONEncoder().encode(base))
-      let pageView: AnyView = base.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
+      let pageView: AnyView = base.instance.role == "voice" ? AnyView(VoiceView()) :
         base.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
       let view: AnyView = whole ? AnyView(RackBridgeRootView(state: st)) : AnyView(pageView.environmentObject(st))
       let (panel, host) = offscreenPanel(view, size: CGSize(width: width, height: 2400))
@@ -1647,7 +1647,7 @@ MainActor.assumeIsolated {
       if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { sent.append(o) }
     })
     st.applySnapshot(try! JSONEncoder().encode(snap))
-    let page: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) :
+    let page: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView()) :
       snap.instance.role == "cv" ? AnyView(CvView()) : AnyView(MixerView())
     let (panel, host) = offscreenPanel(page.environmentObject(st).environment(\.menusInert, true), size: CGSize(width: width, height: height))
     defer {
@@ -1973,10 +1973,10 @@ MainActor.assumeIsolated {
   let width: CGFloat = 396
   var found: [String] = []
   let pages: [(String, Snapshot, () -> AnyView)] = [
-    ("Header", voice, { AnyView(HeaderView(page: .constant(.role))) }),
-    ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView(page: .constant(.role))) }),
-    ("Voice (errors)", voiceErrors, { AnyView(VoiceView(page: .constant(.role))) }),
-    ("Voice", voice, { AnyView(VoiceView(page: .constant(.role))) }),
+    ("Header", voice, { AnyView(InstanceHeader()) }),
+    ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),
+    ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
+    ("Voice", voice, { AnyView(VoiceView()) }),
     ("CV", cv, { AnyView(CvView()) }), ("Mixer", mixer, { AnyView(MixerView()) }), ("Clock", running, { AnyView(ClockView()) }),
     ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
@@ -1987,11 +1987,11 @@ MainActor.assumeIsolated {
     ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
   } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
-                 AnyView(VoiceView(page: .constant(.role))) })
+                 AnyView(VoiceView()) })
   }
   for (name, snap, make) in pages {
     let st = RackBridgeState()
@@ -2101,7 +2101,7 @@ MainActor.assumeIsolated {
   voiceRaw.instance.voice.routes[1].mode = "raw"
   voiceRaw.instance.voice.routes[4].mode = "raw"
   let rolePage: (Snapshot) -> AnyView = { s in
-    s.instance.role == "voice" ? AnyView(VoiceView(page: .constant(.role))) : s.instance.role == "cv" ? AnyView(CvView()) :
+    s.instance.role == "voice" ? AnyView(VoiceView()) : s.instance.role == "cv" ? AnyView(CvView()) :
       s.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(ClockView())
   }
   let pages: [(String, Snapshot, () -> AnyView)] = [
@@ -2118,11 +2118,11 @@ MainActor.assumeIsolated {
     ("Calibrate (listen)", load("snapshot-listen"), { AnyView(CalibrateView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView(page: .constant(.role))) })
+                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
   } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
     (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
                  p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
-                 AnyView(VoiceView(page: .constant(.role))) })
+                 AnyView(VoiceView()) })
   }
   var found: [String] = []
   for (name, snap, make) in pages {
@@ -3135,48 +3135,5 @@ func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   t.instance.voice.mod.env[1].releaseMs = 10000
   return t
 }
-
-// MARK: - Gate F fixes (the M7 checklist, Note 4): the page picker does not move with the status line
-
-MainActor.assumeIsolated {
-  // In Live the picker sat beside a short status and above a long one, so a click aimed at one page landed on another
-  // after the status changed. Its frame must be the same for a short, a long and a wrapping status at every width the
-  // checks above use (396 and 420 pt: Live's minimum, 600 pt: the default, 900 pt: a wide editor), and nothing of the
-  // header may reach past the window. Render only: the window is never ordered in.
-  let short = load("snapshot-running")
-  var long = short
-  long.bridge.state = .error
-  long.bridge.error = "ES-8 buffer too large for Live's block (512 frames against 64)"
-  var wrapping = long
-  wrapping.bridge.error = "config: ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
-    + "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
-  var checked = 0
-  for width in [396.0, 420.0, 600.0, 900.0] {
-    var frames: [(String, NSRect)] = []
-    for (name, snap) in [("short", short), ("long", long), ("wrapping", wrapping)] {
-      let st = RackBridgeState()
-      st.applySnapshot(try! JSONEncoder().encode(snap))
-      let host = NSHostingView(rootView: AnyView(HeaderView(page: .constant(.role)).environmentObject(st)
-        .frame(width: width, height: 260, alignment: .top)))
-      host.frame = NSRect(x: 0, y: 0, width: width, height: 260)
-      let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
-      win.contentView = host
-      host.layoutSubtreeIfNeeded()
-      spin(0.1)
-      let pickers = descendants(host).compactMap { $0 as? NSSegmentedControl }
-      if pickers.count != 1 { fail("header at \(Int(width)) pt, \(name) status: \(pickers.count) segmented controls, not the page picker alone") }
-      if let p = pickers.first { frames.append((name, p.convert(p.bounds, to: nil))) }
-      let past = pastTheWindow(host, width: width)
-      if !past.isEmpty { fail("header at \(Int(width)) pt, \(name) status: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
-      win.contentView = nil
-      checked += 1
-    }
-    if let first = frames.first, let moved = frames.first(where: { $0.1 != first.1 }) {
-      fail("header at \(Int(width)) pt: the page picker is at \(first.1) with the \(first.0) status and at \(moved.1) with the \(moved.0) one")
-    }
-  }
-  print("header states checked for the page picker's place: \(checked)")
-}
-MainActor.assumeIsolated { sectionDone("the page picker's place across status lines checked") }
 
 exit(failures == 0 ? 0 : 1)

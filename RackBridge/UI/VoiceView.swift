@@ -7,8 +7,6 @@ import AppKit
 /// table; the velocity and mod outputs; the three pitch parameters; the producer's counters; the modulators and routes.
 struct VoiceView: View {
   @EnvironmentObject var state: RackBridgeState
-  /// ContentView's page: Calibrate… switches it to the Calibrate page.
-  @Binding var page: EditorPage
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
@@ -62,7 +60,7 @@ struct VoiceView: View {
               PortMenu(signal: Signal.aux(n), snapshot: s)
                 .help("The voice's Aux output: the Voice aux route destination, in volts (0 V when no route reaches it)")
               TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
-              CalibrateButton(voice: n, snapshot: s, page: $page)
+              CalibrateButton(voice: n, snapshot: s)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
           }
@@ -201,19 +199,24 @@ struct TableMenu: View {
   }
 }
 
-/// Calibrate… on a Voice row (design §6): opens the calibration panel for the voice and shows the Calibrate page.
-/// Enabled by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
+/// Calibrate… (design §6). On a Voice row (`opensPage`, the default) it opens the legacy Calibrate page for the voice
+/// through `state.go`, which sends `openCalibration`: opening and navigating are one action, and a declined open
+/// changes nothing. On that page's own "Calibrate a voice" list (`opensPage` false) it opens the panel in place, as
+/// today. Enabled by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
 struct CalibrateButton: View {
   @EnvironmentObject var state: RackBridgeState
   let voice: Int
   let snapshot: Snapshot
-  @Binding var page: EditorPage
+  var opensPage = true
 
   var body: some View {
     let b = VoiceCalibration.button(snapshot, voice: voice)
     Button("Calibrate…") {
-      state.openCalibration(voice: voice)   // a no-op when the panel is already open for this voice
-      page = .calibrate
+      if opensPage {
+        state.go(.legacy(.calibrate, from: .voice(voice)))
+      } else {
+        state.openCalibration(voice: voice)   // already on the page; a no-op when the panel is open for this voice
+      }
     }
     .controlSize(.small)
     .fixedSize()

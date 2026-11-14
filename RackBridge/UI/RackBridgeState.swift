@@ -104,6 +104,19 @@ final class RackBridgeState: ObservableObject {
   var trimShown: Double { core.trimShown }
   /// M6 (design §6): the generators' positions as the snapshots brought them; the shape panels move on from there.
   var motion: ModulatorMotion { core.motion }
+  /// Where the editor is (`EditorCore.place`); `ContentView` switches on it.
+  var place: Place { core.place }
+
+  /// A user's navigation (instance-and-rack §4.1): the Rack button, Back, a hub row, Calibrate… on a voice row.
+  /// Refused while the editor takes no input (busy, no snapshot, an unreadable one): no navigation under the busy
+  /// overlay. The typed drafts of the place left are applied first, while their fields still exist (T37); then
+  /// `EditorCore.go` sends the cleanups of the place left and the opening command of the place entered. `update`
+  /// stores the core before the effects run, so a snapshot that re-enters during a cleanup's send sees the new place.
+  func go(_ to: Place) {
+    guard editable, to != core.place else { return }
+    pendingDrafts.flush()
+    update { $0.go(to, now: now()) }
+  }
 
   // MARK: - From the plug-in
 

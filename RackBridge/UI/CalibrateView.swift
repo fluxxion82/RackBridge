@@ -33,11 +33,11 @@ struct CalibrateView: View {
                   HStack(spacing: 8) {
                     Text(e.title).lineLimit(1).fixedSize()
                     Spacer(minLength: 8)
-                    CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
+                    CalibrateButton(voice: e.voice, snapshot: s, opensPage: false)
                   }
                   VStack(alignment: .leading, spacing: 4) {
                     Text(e.title)
-                    CalibrateButton(voice: e.voice, snapshot: s, page: .constant(.calibrate))
+                    CalibrateButton(voice: e.voice, snapshot: s, opensPage: false)
                   }
                 }
                 if let caption = e.button.caption {
@@ -137,15 +137,6 @@ struct CalibrateView: View {
         }
       } message: {
         Text("Voices using it play Linear until another table is chosen.")
-      }
-      .onDisappear {
-        // The current snapshot, not the one this body was built from. `setTestLevel` is refused while busy (an Apply
-        // restart); nothing is lost then: the restart's new generation releases the level plug-in side.
-        if let t = state.snapshot?.test { state.setTestLevel(port: t.port, volts: nil) }
-        // Leaving the page ends the calibration panel and any run (design §6); a no-op while it is closed.
-        state.closeCalibration()
-        // M4: and the input trim run, which nothing would show (a no-op while none is shown).
-        state.closeInputTrim()
       }
     }
   }

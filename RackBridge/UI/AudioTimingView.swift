@@ -79,6 +79,7 @@ struct AudioTimingView: View {
         }
       }
       .formStyle(.grouped)
+      .modifier(JumpRequests(proxy: proxy))   // phase E: a Show pressed on this page
       .onAppear { if let f = focus { RowJump.focus(state, proxy, row: f.row, reduceMotion: reduceMotion) } }
     }
   }

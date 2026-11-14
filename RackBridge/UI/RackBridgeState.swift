@@ -121,6 +121,25 @@ final class RackBridgeState: ObservableObject {
     update { $0.go(to, now: now()) }
   }
 
+  /// Phase E, a notice's Show (design §4.2): on the page it points to (Edit setup or Audio and timing, whatever its focus)
+  /// the row is brought into view and flashed where the user is, through the page's jump requests
+  /// (`HardwarePage.scrollTarget`, `JumpRequests`): no flush, no new page; elsewhere `go`, with its flush and its cleanups
+  /// (from a jack or a calibration page they go out first). Nothing while `EditorCore.canShow` says no: busy, no snapshot,
+  /// a calibration page straight from a maintenance place.
+  func show(_ to: Place) {
+    guard core.canShow(to) else { return }
+    if let row = place.rowInPlace(for: to) { setHardwareView { $0.scrollTarget = row } } else { go(to) }
+  }
+  /// Whether a Show for `to` does something (its button is enabled).
+  func canShow(_ to: Place) -> Bool { core.canShow(to) }
+  /// A notice's button.
+  func perform(_ action: Notice.Action) {
+    switch action {
+    case .restartAudio: send(.restart)
+    case .show(let p): show(p)
+    }
+  }
+
   // MARK: - From the plug-in
 
   func applySnapshot(_ data: Data) {
@@ -408,8 +427,40 @@ final class RackBridgeState: ObservableObject {
   private func update(_ event: (inout EditorCore) -> [EditorCore.Effect]) {
     var next = core
     let effects = event(&next)
-    if next != core { core = next }
+    if next != core {
+      let leaves = next.place != core.place
+      core = next
+      if leaves { pageLeft() }
+    }
     perform(effects)
+  }
+
+  // MARK: - Phase E: whose jump (confirmation of the plan)
+
+  /// A rack page's delayed jump (`RowJump.focus`, `JumpRequests`): the activation it took and the page it was taken for.
+  struct JumpTicket: Equatable {
+    let token: Int
+    let generation: Int
+  }
+  /// This editor's latest jump; per editor, so another instance's editor never cancels or takes this one's.
+  private var jumpActivations = 0
+  /// The shown page's lifetime: advanced at every change of place (`pageLeft`).
+  private var pageGeneration = 0
+
+  /// A new jump on the page shown; every older one of this editor is now stale.
+  func beginJump() -> JumpTicket {
+    jumpActivations += 1
+    return JumpTicket(token: jumpActivations, generation: pageGeneration)
+  }
+  /// The jump may land: still this editor's latest, on the page it was taken for (`ContentView`'s `.id(place)` replaced
+  /// the page at every change of place, even back to the same place).
+  func isCurrent(_ t: JumpTicket) -> Bool { t.token == jumpActivations && t.generation == pageGeneration }
+
+  /// The one point where a new place is stored (`update`: a navigation, a forced exit by `settle`, a role change): the
+  /// page left takes its pending jump request with it.
+  private func pageLeft() {
+    pageGeneration += 1
+    if hardware.scrollTarget != nil { hardware.scrollTarget = nil }
   }
 
   private func perform(_ effects: [EditorCore.Effect]) {

@@ -176,9 +176,9 @@ struct RackHeader: View {
   }
 }
 
-/// One line per notice; a notice that asks for a restart carries the button. At most `maxHeight` tall, so the page
-/// below keeps its room down to the minimum editor size (420 x 320): rows past that are cut off (each row's tooltip
-/// is its full text).
+/// One line per notice; a notice with an action carries its button (Restart audio, or phase E's Show). At most
+/// `maxHeight` tall, so the page below keeps its room down to the minimum editor size (420 x 320): past that a text is
+/// cut short or a row without a button left out (each row's tooltip is its full text), never a button (`NoticeStack`).
 struct NoticeList: View {
   @EnvironmentObject var state: RackBridgeState
   static let maxHeight: CGFloat = 72
@@ -193,14 +193,57 @@ struct NoticeList: View {
       // past the view and was clipped on both sides), and inside a ScrollView the text was drawn about 6 % wider than
       // its laid-out frame, so it ran past the right edge (83fe2a8, c389c55). The same text outside the ScrollView
       // wrapped correctly in Live; offscreen, all three versions looked right.
-      VStack(alignment: .leading, spacing: 4) {
-        ForEach(notices) { NoticeRow(notice: $0) }
+      // Phase E: the rows are laid out by `NoticeStack`, a plain layout at the proposed width (its height never above
+      // `maxHeight`), which keeps every row with a button in view.
+      NoticeStack(maxHeight: Self.maxHeight, spacing: 4) {
+        ForEach(notices) { n in
+          NoticeRow(notice: n).layoutValue(key: NoticeStack.Keeps.self, value: n.action != nil)
+        }
       }
-      .frame(minWidth: 0, maxWidth: .infinity, maxHeight: Self.maxHeight, alignment: .topLeading)
-      .fixedSize(horizontal: false, vertical: true)
-      .frame(maxHeight: Self.maxHeight, alignment: .top)
+      .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
       .clipped()
     }
+  }
+}
+
+/// The notices' rows top to bottom, at most `maxHeight` tall (instance-and-rack phase E; the heights are `NoticeFit`'s,
+/// UI/Core): every row whole when they fit; otherwise each row with a button keeps at least one line beside it, the
+/// others follow while they fit, and the height left lengthens them, so a cut shortens a text or leaves out a row without
+/// a button, never a button. With no width proposed (an ideal size) it measures as a VStack would.
+struct NoticeStack: Layout {
+  var maxHeight: CGFloat
+  var spacing: CGFloat
+
+  /// A row that carries a button.
+  struct Keeps: LayoutValueKey { static let defaultValue = false }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let width = proposal.width else {
+      let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+      let h = sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
+      return CGSize(width: sizes.map(\.width).max() ?? 0, height: min(h, maxHeight))
+    }
+    let h = heights(width, subviews).compactMap { $0 }
+    return CGSize(width: width, height: h.reduce(0, +) + spacing * CGFloat(max(0, h.count - 1)))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var y = bounds.minY
+    for (row, h) in zip(subviews, heights(bounds.width, subviews)) {
+      guard let h else {   // left out: placed below the list, which clips it
+        row.place(at: CGPoint(x: bounds.minX, y: bounds.maxY + 10_000), anchor: .topLeading, proposal: .zero)
+        continue
+      }
+      row.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: h))
+      y += h + spacing
+    }
+  }
+
+  private func heights(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat?] {
+    let full = subviews.map { Double($0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height) }
+    let least = subviews.map { Double($0.sizeThatFits(.unspecified).height) }   // one line beside the icon and the button
+    return NoticeFit.heights(full: full, least: least, keeps: subviews.map { $0[Keeps.self] }, maxHeight: Double(maxHeight),
+                             spacing: Double(spacing)).map { $0.map { CGFloat($0) } }
   }
 }
 
@@ -214,16 +257,29 @@ struct NoticeRow: View {
     // and pushed the button out of view (not offscreen).
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: icon).foregroundStyle(color)
+      // Phase E: no fixed vertical size: `NoticeStack` may give the text fewer lines than it has when the list is cut (the
+      // tooltip keeps it whole).
       Text(notice.text)
         .font(.caption)
-        .fixedSize(horizontal: false, vertical: true)
+        .truncationMode(.tail)
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(notice.text)
-      if notice.action == .restartAudio {
-        Button("Restart audio") { state.send(.restart) }
+      switch notice.action {
+      case .restartAudio?:
+        Button("Restart audio") { state.perform(.restartAudio) }
           .controlSize(.small)
           .disabled(state.busy != nil)
           .fixedSize()
+      case .show(let place)?:
+        // Phase E (design §4.2): the place where the problem is fixed, through `RackBridgeState.show`.
+        Button("Show") { state.show(place) }
+          .controlSize(.small)
+          .disabled(!state.canShow(place))
+          .fixedSize()
+          .help("Opens \(place.path)")
+          .accessibilityLabel("Show \(place.path)")
+      case nil:
+        EmptyView()
       }
     }
   }

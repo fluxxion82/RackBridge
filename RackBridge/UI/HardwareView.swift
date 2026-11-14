@@ -38,16 +38,7 @@ struct HardwareView: View {
       AdvancedSection(snapshot: s)
     }
     .formStyle(.grouped)
-    // Review in Live: a "custom" mark opened Advanced; once its rows exist (they are the form's own rows, so the reader
-    // finds their ids), take the request once, bring the row into view and flash it (Reduce Motion: just the scroll).
-    .onChange(of: state.hardware.scrollTarget) { _, target in
-      guard target != nil else { return }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-        var page = state.hardware
-        guard let flash = page.takeScrollTarget() else { return }
-        RowJump.land(state, proxy, page: page, flash: flash, reduceMotion: reduceMotion)
-      }
-    }
+    .modifier(JumpRequests(proxy: proxy))   // a "custom" mark's jump; phase E: a Show pressed on this page
     .onAppear { if let f = focus { RowJump.focus(state, proxy, row: f.row, reduceMotion: reduceMotion) } }
     }
     // Hardware page 0.2.1: Advanced opens by itself once per appearance when a field is custom (`HardwarePage.appeared`).
@@ -58,14 +49,12 @@ struct HardwareView: View {
 
 /// The rack pages' jump (Hardware page 0.2.1's custom mark; phase D: a place's focus on Edit setup and on Audio and
 /// timing): bring the row into view, then flash it through `HardwarePage`'s highlight for 1.2 s (Reduce Motion: the
-/// scroll only). One jump at a time per editor: only one rack page shows.
+/// scroll only). One jump at a time per editor: only one rack page shows. Which jump is the editor's latest, and for which
+/// page, is the editor's own (`RackBridgeState.beginJump`, `isCurrent`: phase E), never shared between instances.
 enum RowJump {
   /// Where the row lands: a little below the top edge (the row's own point at 30 % of its height meets the window's at
   /// 30 % of its height), so the section title above it stays in view; `.top` hid it.
   static let anchor = UnitPoint(x: 0.5, y: 0.3)
-
-  /// The latest place focus jump asked for (`focus`); an older one still waiting for its delay is dropped.
-  @MainActor private static var activations = 0
 
   /// Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen). Only
   /// this activation's flash ends (a later press on the same row keeps its own).
@@ -83,16 +72,42 @@ enum RowJump {
   }
 
   /// A place's focus: the same jump once the page's rows exist (0.15 s, as for a mark), without a request.
-  /// The jump runs only if it is still the latest one and the editor is still where it was asked (a navigation or a new
-  /// focus within the 0.15 s delay leaves the old callback nothing to update).
+  /// The jump runs only if it is still this editor's latest one and its page is still shown (a navigation or a new focus
+  /// within the 0.15 s delay leaves the old callback nothing to update: `RackBridgeState.isCurrent`).
   @MainActor static func focus(_ state: RackBridgeState, _ proxy: ScrollViewProxy, row: String, reduceMotion: Bool) {
-    activations += 1
-    let token = activations, place = state.place
+    let ticket = state.beginJump()
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-      guard token == activations, state.place == place else { return }
+      guard state.isCurrent(ticket) else { return }
       var page = state.hardware
       let flash = page.flash(row)
       land(state, proxy, page: page, flash: flash, reduceMotion: reduceMotion)
+    }
+  }
+}
+
+/// A jump asked for on the page shown (`HardwarePage.scrollTarget`): a "custom" mark's on Edit setup (review in Live: it
+/// opened Advanced); phase E, a notice's Show pressed on the page it points to (Edit setup, Audio and timing). Once the
+/// rows exist (they are the form's own rows, so the reader finds their ids), the request is taken once and the row
+/// brought into view and flashed (Reduce Motion: just the scroll). Like a place's focus (`RowJump.focus`), the request
+/// belongs to the page and the activation that saw it (review round 1 of phase E and its confirmation): when the editor
+/// left the page within the delay, the request was dropped with the page (`RackBridgeState`, at the change of place) and
+/// the old page's callback does nothing, even when the editor came back to the same place; when a newer jump of this
+/// editor started, that one owns it. Another editor's jumps never touch it.
+struct JumpRequests: ViewModifier {
+  @EnvironmentObject var state: RackBridgeState
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let proxy: ScrollViewProxy
+
+  func body(content: Content) -> some View {
+    content.onChange(of: state.hardware.scrollTarget) { _, target in
+      guard target != nil else { return }
+      let ticket = state.beginJump()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+        guard state.isCurrent(ticket) else { return }
+        var page = state.hardware
+        guard let flash = page.takeScrollTarget() else { return }
+        RowJump.land(state, proxy, page: page, flash: flash, reduceMotion: reduceMotion)
+      }
     }
   }
 }
@@ -204,6 +219,7 @@ private struct RefusedSection: View {
   var body: some View {
     Section {
       Caption(HardwareText.refused(refused), color: .red)   // the reason as the engine wrote it (labels inside)
+        .modifier(JumpTarget(id: SetupFocus.refused.row))   // phase E: the refused notice's Show
       Caption(readable ? HardwareText.refusedReadable : HardwareText.refusedUnreadable)
       WrappingButton(HardwareText.recover) { state.recoverStudio() }
       Caption(HardwareText.recoverLine)

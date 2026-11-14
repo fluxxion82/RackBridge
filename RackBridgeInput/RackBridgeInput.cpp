@@ -502,13 +502,19 @@ void RackBridgeInput::LoadConfig(bool force)
     const long long stamp = (long long) st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
     if (force || stamp != mConfigStamp)
     {
-      mConfigStamp = stamp;
       std::ifstream file(mConfigPath, std::ios::binary);
-      std::stringstream text;
-      text << file.rdbuf();
       // Gate F #3: a refused studio (a fault part way, or a v3 file that does not parse) is taken as refused, never as
-      // the part read. nullopt: another unreadable file (the bridge replaces it): the next change reads it again.
-      read = rackbridge::input::readConfigText(text.str());
+      // the part read. nullopt: a file that cannot be opened or another unreadable text (the bridge replaces it).
+      if (file)
+      {
+        std::stringstream text;
+        text << file.rdbuf();
+        read = rackbridge::input::readConfigText(text.str());
+      }
+      // Phase G review: the stamp advances only with a config taken, so a failed read is retried at every poll (read
+      // permission restored changes neither the bytes nor the modification time).
+      if (read)
+        mConfigStamp = stamp;
     }
   }
   // The devices at every poll, whether or not the file changed (M4 review: an interface swapped for another with the

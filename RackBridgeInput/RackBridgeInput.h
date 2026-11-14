@@ -126,7 +126,7 @@ private:
   std::atomic<int> mIdleTicks{0};
   bool mNoDevice{false};
   std::string mConfigPath;
-  long long mConfigStamp{-1};                      // the file's modification time last read (ns); -1: never read
+  long long mConfigStamp{-1};                      // the modification time of the config last taken (ns); -1: none
   std::chrono::steady_clock::time_point mLastConfigPoll{}, mWarnUntil{}, mPeakUntil{}, mOfflineUntil{}, mStalledUntil{};
   double mPeakShown{0.0};
   std::string mWarning;

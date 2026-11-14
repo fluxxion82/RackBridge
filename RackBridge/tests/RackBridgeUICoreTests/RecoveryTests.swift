@@ -23,7 +23,7 @@ final class RecoveryTests: XCTestCase {
     let off = try running(offline)
     let name = off.studio.devices[0].name
     XCTAssertEqual(RackOverview(off).recovery,
-                   RackOverview.Recovery(text: "\(name) is not connected. Plug it in, or choose the interface RackBridge plays on.",
+                   RackOverview.Recovery(text: "The saved setup plays on \(name), which is not connected. Plug it in, or choose another interface.",
                                          level: .warning, button: "Edit setup", action: .show(.setup(focus: .audioInterface)),
                                          startsRecovery: false))
     let stopped = try running { $0.bridge.state = .error; $0.bridge.error = "could not read the sample rate of 'Clarett'" }

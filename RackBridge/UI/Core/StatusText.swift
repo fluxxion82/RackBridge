@@ -457,7 +457,7 @@ enum RackProblem: Equatable {
                     action: .restartAudio, id: "lost")
     case .offline(let name):
       // Design §2.4: the first use (the default setup's interface is not here) and an unplugged cable alike.
-      return Notice(level: .warning, text: "\(name) is not connected. Plug it in, or choose the interface RackBridge plays on.",
+      return Notice(level: .warning, text: "The saved setup plays on \(name), which is not connected. Plug it in, or choose another interface.",
                     action: show, id: "offline")
     case .noInterface:
       return Notice(level: .error, text: "The setup has no audio interface, so nothing plays. Choose the one RackBridge plays on.",

@@ -82,7 +82,7 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(ids(s), ["offline"], "not also stopped")
     let n = try XCTUnwrap(notice(s, "offline"))
     XCTAssertEqual(n.level, .warning)
-    XCTAssertEqual(n.text, "Clarett is not connected. Plug it in, or choose the interface RackBridge plays on.")
+    XCTAssertEqual(n.text, "The saved setup plays on Clarett, which is not connected. Plug it in, or choose another interface.")
     XCTAssertEqual(n.action, .show(.setup(focus: .audioInterface)))
     XCTAssertEqual(RackProblem(playing { offline(&$0); $0.studio.devices[0].name = "" }), .offline(interface: "dev1"),
                    "a record without a name: its id")

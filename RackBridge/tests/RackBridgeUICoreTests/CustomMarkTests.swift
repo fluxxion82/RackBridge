@@ -2,7 +2,8 @@ import XCTest
 @testable import RackBridgeUICore
 
 /// Owner's review (0.2.1): the "custom" mark names what is custom ("custom: timing trim, buffer"), from the same function
-/// that decides ordinary or custom, and takes the user to it in Advanced.
+/// that decides ordinary or custom, and takes the user to it: in Advanced, or (phase D) an interface's trim and buffer in
+/// Audio and timing.
 final class CustomMarkTests: XCTestCase {
   func snapshot() throws -> Snapshot {
     let url = try XCTUnwrap(Bundle.module.url(forResource: "snapshot-studio-a", withExtension: "json", subdirectory: "Fixtures"))
@@ -28,7 +29,8 @@ final class CustomMarkTests: XCTestCase {
     let both = page(s).custom(s).deviceFields("dev1")
     XCTAssertEqual(both, ["timing trim", "buffer"])
     XCTAssertEqual(HardwarePage.Custom.label(both), "custom: timing trim, buffer")
-    XCTAssertEqual(HardwarePage.Custom.accessibility(both), "Show timing trim, buffer in Advanced")
+    XCTAssertEqual(HardwarePage.Custom.audioAccessibility(both), "Show timing trim, buffer in Audio and timing")
+    XCTAssertEqual(HardwarePage.Custom.accessibility(["channels"]), "Show channels in Advanced")
     s.config.deviceTrimMs = [:]
     XCTAssertEqual(HardwarePage.Custom.label(page(s).custom(s).deviceFields("dev1")), "custom: buffer")
   }
@@ -51,9 +53,9 @@ final class CustomMarkTests: XCTestCase {
   func testTheMarkOpensAdvancedAtItsField() throws {
     var p = page(try snapshot())
     XCTAssertFalse(p.advancedOpen)
-    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    p.showInAdvanced(HardwarePage.AdvancedTarget.module("es3"))
     XCTAssertTrue(p.advancedOpen)
-    XCTAssertEqual(p.scrollTarget, "advanced.device.dev1")
+    XCTAssertEqual(p.scrollTarget, "advanced.module.es3")
     XCTAssertEqual(HardwarePage.AdvancedTarget.module("es3"), "advanced.module.es3")
     XCTAssertEqual(HardwarePage.AdvancedTarget.live, "advanced.live")
   }
@@ -63,42 +65,41 @@ final class CustomMarkTests: XCTestCase {
   func testTheRequestIsConsumedOnceAndHighlightsItsRow() throws {
     var p = page(try snapshot())
     p.advancedOpen = true   // already open: the request is still made
-    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    p.showInAdvanced(HardwarePage.AdvancedTarget.live)
     let first = try XCTUnwrap(p.takeScrollTarget())
-    XCTAssertEqual(first.id, "advanced.device.dev1")
+    XCTAssertEqual(first.id, "advanced.live")
     XCTAssertNil(p.takeScrollTarget(), "consumed once")
-    XCTAssertEqual(p.highlighted, "advanced.device.dev1")
+    XCTAssertEqual(p.highlighted, "advanced.live")
     p.endHighlight(first.token + 99)
-    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "another activation's end leaves it")
+    XCTAssertEqual(p.highlighted, "advanced.live", "another activation's end leaves it")
     p.endHighlight(first.token)
     XCTAssertNil(p.highlighted)
   }
 
-  /// Advanced's rows, each a row of the page's form with the id a mark scrolls to: per interface its trim and buffer,
-  /// Live's channel, the module channels, then the removals.
+  /// Advanced's rows, each a row of the page's form with the id a mark scrolls to: Live's channel, the module channels,
+  /// then the removals (phase D: the interfaces' trims and buffers are on Audio and timing).
   func testAdvancedRowsCarryTheMarksTargets() throws {
     let p = page(try snapshot())
     let rows = HardwarePage.advancedRows(p.draft)
-    XCTAssertEqual(rows.map(\.id), ["advanced.device.dev1", "advanced.device.dev2", "advanced.live", "advanced.channels",
+    XCTAssertEqual(rows.map(\.id), ["advanced.live", "advanced.channels",
                                     "advanced.module.es8", "advanced.module.es3", "advanced.module.es5",
                                     "advanced.remove.dev1", "advanced.remove.dev2"],
                    "review in Live: no stray \"Remove\" heading; the buttons say it")
     // Every row is one of these kinds, each drawn leading-aligned by AdvancedRowView (its frame fills the row).
     XCTAssertFalse(rows.contains { if case .channelsHeading = $0 { return false }; return $0.id.hasSuffix("Heading") })
-    let custom = p.custom(try snapshot())
-    for id in custom.trims.union(custom.buffers) { XCTAssertTrue(rows.map(\.id).contains(HardwarePage.AdvancedTarget.device(id))) }
+    XCTAssertFalse(rows.map(\.id).contains { $0.hasPrefix("advanced.device.") }, "no trim or buffer row left in Advanced")
   }
 
   /// Review: a second press on the same row before the first flash ends: the first timer must not clear the second.
   func testAnEarlierFlashDoesNotEndALaterOne() throws {
     var p = page(try snapshot())
-    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    p.showInAdvanced(HardwarePage.AdvancedTarget.module("es3"))
     let first = try XCTUnwrap(p.takeScrollTarget())
-    p.showInAdvanced(HardwarePage.AdvancedTarget.device("dev1"))
+    p.showInAdvanced(HardwarePage.AdvancedTarget.module("es3"))
     let second = try XCTUnwrap(p.takeScrollTarget())
     XCTAssertNotEqual(first.token, second.token)
     p.endHighlight(first.token)
-    XCTAssertEqual(p.highlighted, "advanced.device.dev1", "the later flash stays")
+    XCTAssertEqual(p.highlighted, "advanced.module.es3", "the later flash stays")
     p.endHighlight(second.token)
     XCTAssertNil(p.highlighted)
   }

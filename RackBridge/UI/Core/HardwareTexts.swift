@@ -49,15 +49,15 @@ enum HardwareInfo {
   static let modules = "The modules connected to this interface, and the interface's channels each one uses. Add what you "
     + "have; remove what you do not."
 
-  static let advanced = "Only needed when something is unusual: an interface that numbers its ADAT channels differently, a "
-    + "timing measurement, an ES-5 on another pair."
+  static let advanced = "Only needed when something is unusual: an interface that numbers its ADAT channels differently, "
+    + "Live's main output on another channel, an ES-5 on another pair. Timing trims and buffers are in Rack › Audio and timing."
 
   /// The timing trim's last sentence, also shown beside the field while it has no effect.
-  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the Trim in Rack › Audio and timing applies then)."
+  static let timingTrimNoEffect = "It has no effect while Live plays on this interface (the timing trim under Playing now still applies)."
 
   static let timingTrim = "When Live plays on another interface: shifts everything RackBridge plays on this one earlier or "
-    + "later against Live's audio, to correct delays the interface does not report. Measured once with a scope; leave at 0 "
-    + "otherwise. " + timingTrimNoEffect
+    + "later against Live's audio, on top of the timing trim under Playing now, to correct delays the interface does not "
+    + "report. Measured once with a scope; leave at 0 otherwise. " + timingTrimNoEffect
 
   static let buffer = "The IO buffer size RackBridge sets on this interface inside Live, in frames; Own leaves the "
     + "interface's own. It is ignored while Live plays on this interface."

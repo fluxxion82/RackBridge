@@ -3,7 +3,8 @@ import XCTest
 
 /// Hardware page 0.2.1 (step 5b): which fields are "custom" (not the ordinary value), from the draft and the effective
 /// trims and buffers; Advanced opens by itself once when the page appears (and after Revert or a completed Apply) if
-/// any is.
+/// one of its own fields is (phase D: Live's channel, a module's channels, an ES-5's pair; not a trim or a buffer, which
+/// moved to Audio and timing).
 final class HardwareCustomTests: XCTestCase {
   /// Topology A (snapshot-studio-a: the ES-8 on USB, the ES-3, the ES-5, a MOTU with a generic interface), its config's
   /// trim and buffer cleared: nothing custom.
@@ -12,6 +13,15 @@ final class HardwareCustomTests: XCTestCase {
     var s = try Snapshot.decode(Data(contentsOf: url))
     s.config.deviceTrimMs = [:]
     s.config.deviceBufferFrames = [:]
+    return s
+  }
+
+  /// Topology A with the ES-8's inputs from channel 5: a custom field Advanced holds.
+  func customChannels() throws -> Snapshot {
+    var s = try plain()
+    var d = HardwareDraft.decode(s.studio.json)
+    d.setFirstChannel("es8", inputs: true, first: 5)
+    s.studio.json = d.json()
     return s
   }
 
@@ -86,9 +96,27 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertEqual(m6.customChannels(), ["es8"])
   }
 
+  /// Phase D: a custom trim or buffer is marked (on its interface's row) but no longer opens Advanced.
+  func testATrimOrABufferNoLongerOpensAdvanced() throws {
+    var s = try plain()
+    s.config.deviceTrimMs = ["dev1": -0.45]
+    s.config.deviceBufferFrames = ["dev2": 64]
+    var p = page(s)
+    XCTAssertTrue(p.custom(s).any)
+    XCTAssertFalse(p.custom(s).advanced)
+    XCTAssertTrue(p.custom(s).device("dev1"), "the interface's mark stays")
+    p.appeared(s)
+    XCTAssertFalse(p.advancedOpen)
+    for edit in [{ (p: inout HardwarePage) in p.edit { $0.liveDevice.channel = 3 } },
+                 { (p: inout HardwarePage) in p.edit { $0.setPair("es5", 2) } }] {
+      var q = page(s)
+      edit(&q)
+      XCTAssertTrue(q.custom(s).advanced)
+    }
+  }
+
   func testAdvancedOpensOnceWhenThePageAppears() throws {
-    var custom = try plain()
-    custom.config.deviceTrimMs = ["dev1": -0.45]
+    let custom = try customChannels()
     var p = page(custom)
     XCTAssertFalse(p.advancedOpen, "not before the page appears")
     p.appeared(custom)
@@ -112,8 +140,7 @@ final class HardwareCustomTests: XCTestCase {
   }
 
   func testTheFirstSnapshotDecidesWhenThePageAppearedWithout() throws {
-    var custom = try plain()
-    custom.config.deviceBufferFrames = ["dev1": 64]
+    let custom = try customChannels()
     var p = HardwarePage()
     p.appeared(nil)
     XCTAssertFalse(p.advancedOpen)
@@ -122,8 +149,7 @@ final class HardwareCustomTests: XCTestCase {
   }
 
   func testRevertAndACompletedApplyDecideAgain() throws {
-    var custom = try plain()
-    custom.config.deviceTrimMs = ["dev1": 0.3]
+    let custom = try customChannels()
     var p = page(custom)
     p.appeared(custom)
     p.advancedOpen = false

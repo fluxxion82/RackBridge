@@ -40,7 +40,12 @@ final class HardwareTextsTests: XCTestCase {
                    + "remove what you do not.")
     XCTAssertTrue(HardwareInfo.timingTrim.hasSuffix(HardwareInfo.timingTrimNoEffect),
                   "the line beside the greyed field is the info text's last sentence")
-    XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the Trim in Rack › Audio and timing applies then).")
+    XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the timing trim under Playing now still applies).")
+    XCTAssertTrue(HardwareInfo.timingTrim.contains("on top of the timing trim under Playing now"),
+                  "review round 1: the bridge adds the process-wide trim to an interface's own")
+    XCTAssertEqual(HardwareInfo.advanced, "Only needed when something is unusual: an interface that numbers its ADAT channels "
+                   + "differently, Live's main output on another channel, an ES-5 on another pair. Timing trims and buffers are "
+                   + "in Rack › Audio and timing.")
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
 

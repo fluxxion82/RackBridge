@@ -287,8 +287,9 @@ struct MixerView: View {
   }
 }
 
-/// The Device page's Inputs section (M4 design §8): the switch, per input its meter, volts, clip light, trim and
-/// readers, the notices with Retry or Turn on, and the hint for Live.
+/// Rack › Audio and timing's Inputs (M4 design §8; instance-and-rack phase D, Playing now): the switch, the inputs' state
+/// lines (the microphone permission among them) with Retry or Turn on, and the hint for Live. Each input's meter, volts,
+/// clip light, trim and readers are on its jack's page (design §3).
 struct InputsSectionView: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -298,23 +299,7 @@ struct InputsSectionView: View {
     Section {
       Toggle("ES-8 inputs", isOn: Binding(get: { m.allowed }, set: { state.setInputsAllowed($0) }))
         .help("Off: no route reads the inputs and the audio device opens without them. On: the first route that reads an input turns them on (the audio restarts once; Live may ask for microphone access).")
-      ForEach(m.rows) { row in
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text(row.label).fitsWidth(ideal: 120, lines: 1)
-            ClipLight(on: row.clip)
-            Text(row.volts)
-              .monospacedDigit()
-              .frame(width: 70, alignment: .trailing)
-          }
-          InputMeterBar(fraction: row.meter, clip: row.clip)
-          Text("\(row.trim) · \(row.readers)")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fitsWidth(lines: 2)
-        }
-        .accessibilityElement(children: .combine)
-      }
+        .modifier(JumpTarget(id: AudioFocus.inputs.row))
       ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
         PanelLineView(line: line).font(.caption)
       }

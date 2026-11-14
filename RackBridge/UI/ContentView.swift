@@ -45,8 +45,9 @@ struct ContentView: View {
         case .tables: TablesView()
         case .rack: RackOverviewView()
         case .jack(let port): JackDetailView(port: port)
-        case .setup: HardwareView()
-        case .audio, .diagnostics: SettingsView()
+        case .setup(let focus): HardwareView(focus: focus)
+        case .audio(let focus): AudioTimingView(focus: focus)
+        case .diagnostics: DiagnosticsView()
         }
       }
       .id(place)   // §4.1 step 4: no view state carried from one place to the next

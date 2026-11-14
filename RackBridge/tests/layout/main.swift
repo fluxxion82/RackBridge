@@ -202,9 +202,10 @@ let jackPagePorts: [String: String] = [
   kind == 2 ? AnyView(JackDetailView(port: jackPagePorts[name] ?? "")) : AnyView(RackOverviewView())
 }
 
-/// T16-1: the Device page's Live lines in every state: foreign and held after a dropout (the fixture: a residual, a
-/// notice, the counters); foreign after the tap failed (Live's error, two residuals, the long buffer notice, a long
-/// CoreAudio name for Live's device); on Live's own device with the buffer notice; a refused studio (stopped).
+/// T16-1: the Live lines in every state (phase D: on Audio and timing and on Diagnostics, kind 1): foreign and held after
+/// a dropout (the fixture: a residual, a notice, the counters); foreign after the tap failed (Live's error, two residuals,
+/// the long buffer notice, a long CoreAudio name for Live's device); on Live's own device with the buffer notice; a
+/// refused studio (stopped).
 func devicePages() -> [(String, Snapshot)] {
   let foreign = load("snapshot-foreign")
   var failed = foreign
@@ -221,8 +222,8 @@ func devicePages() -> [(String, Snapshot)] {
   failed.bridge.cutFenced = 678901
   var same = load("snapshot-running")
   same.bridge.deviceNotices = ["deviceBufferFrames.dev1 is not applied: 'Clarett 8Pre' is Live's device, whose buffer Live sets"]
-  return [("device-foreign", foreign), ("device-foreign-tap-failed", failed), ("device-same-notice", same),
-          ("device-refused", load("snapshot-studio-refused"))]
+  return [("audio-foreign", foreign), ("audio-foreign-tap-failed", failed), ("audio-same-notice", same),
+          ("audio-refused", load("snapshot-studio-refused"))]
 }
 
 /// M7 Task 18: the Hardware page's states (name, snapshot, what the editor did): topology A with the MOTU offline and an
@@ -407,10 +408,11 @@ func devicePages() -> [(String, Snapshot)] {
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
-/// a custom studio, closed on an ordinary one, the user's choice kept).
+/// a custom studio, closed on an ordinary one, the user's choice kept). Phase D: a custom trim or buffer (topology A's)
+/// no longer opens it ("hardware-edit-es8"); Live's channel 3 still does ("hardware-two-interfaces").
 let hardwareAdvancedExpected: [String: Bool] = [
   "hardware-empty": false, "hardware-two-interfaces": true, "hardware-advanced-closed": false,
-  "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": true,
+  "hardware-advanced-same-interface": true, "hardware-custom-channels": true, "hardware-edit-es8": false,
   "hardware-custom-marks": false, "hardware-help-open": true,
 ]
 
@@ -458,9 +460,9 @@ MainActor.assumeIsolated {
   var skipped = voice
   skipped.inputs.skipped = "ES-8 in 2: device input 100 does not exist"
   let pages: [(String, Snapshot, Int, String?)] = [
-    ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
-    ("device-skipped", skipped, 1, nil),
-    ("device-denied", denied, 1, nil), ("jack", voice, 2, nil), ("jack-refused", denied, 2, nil),
+    ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("audio", voice, 1, nil),
+    ("audio-skipped", skipped, 1, nil),
+    ("audio-denied", denied, 1, nil), ("jack", voice, 2, nil), ("jack-refused", denied, 2, nil),
     ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
@@ -473,7 +475,10 @@ MainActor.assumeIsolated {
     for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420"), (600.0, 2400.0, "tall600"), (420.0, 2400.0, "tall420")] {
       let size = CGSize(width: w, height: h)
       switch kind {
-      case 1: render(SettingsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
+      case 1:   // phase D: the 0.2.1 Device page's content, on Audio and timing and on Diagnostics
+        render(AudioTimingView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
+        render(DiagnosticsView().environmentObject(st),
+               "\(out)/\(name.replacingOccurrences(of: "audio", with: "diagnostics"))-\(tag).png", size: size)
       case 2, 3: render(rackPage(kind, name).environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
       default:
         if tag.hasPrefix("tall") {
@@ -3117,8 +3122,12 @@ MainActor.assumeIsolated {
     ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
     ("Voice", voice, { AnyView(VoiceView()) }),
     ("CV", cv, { AnyView(CvView()) }), ("Mixer", mixer, { AnyView(MixerView()) }), ("Clock", running, { AnyView(ClockView()) }),
-    ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
-    ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
+    ("Audio and timing", running, { AnyView(AudioTimingView()) }),
+    ("Audio and timing (denied)", load("snapshot-routes"), { AnyView(AudioTimingView()) }),
+    ("Audio and timing (no device)", load("snapshot-no-device"), { AnyView(AudioTimingView()) }),
+    ("Audio and timing (two interfaces)", load("snapshot-studio-a"), { AnyView(AudioTimingView()) }),
+    ("Diagnostics", running, { AnyView(DiagnosticsView()) }), ("Diagnostics (denied)", load("snapshot-routes"), { AnyView(DiagnosticsView()) }),
+    ("Diagnostics (no device)", load("snapshot-no-device"), { AnyView(DiagnosticsView()) }),
     ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
@@ -3143,7 +3152,8 @@ MainActor.assumeIsolated {
     ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
-  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
+  } + devicePages().flatMap { p in [(p.0, p.1, { AnyView(AudioTimingView()) }), ("Diagnostics, \(p.0)", p.1, { AnyView(DiagnosticsView()) })] }
+    + longChainPages().map { p in
     (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) :
                  p.1.instance.role == "cv" ? AnyView(CvView()) : AnyView(VoiceView()) })
   }
@@ -3272,8 +3282,12 @@ MainActor.assumeIsolated {
     ("Voice (Raw routes)", voiceRaw, { rolePage(voiceRaw) }),
     ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("CV", cv, { rolePage(cv) }), ("Mixer", mixer, { rolePage(mixer) }), ("Clock", running, { AnyView(ClockView()) }),
-    ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
-    ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
+    ("Audio and timing", running, { AnyView(AudioTimingView()) }),
+    ("Audio and timing (denied)", load("snapshot-routes"), { AnyView(AudioTimingView()) }),
+    ("Audio and timing (no device)", load("snapshot-no-device"), { AnyView(AudioTimingView()) }),
+    ("Audio and timing (two interfaces)", load("snapshot-studio-a"), { AnyView(AudioTimingView()) }),
+    ("Diagnostics", running, { AnyView(DiagnosticsView()) }), ("Diagnostics (denied)", load("snapshot-routes"), { AnyView(DiagnosticsView()) }),
+    ("Diagnostics (no device)", load("snapshot-no-device"), { AnyView(DiagnosticsView()) }),
     ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
     ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
@@ -3298,7 +3312,8 @@ MainActor.assumeIsolated {
     ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
     (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
-  } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
+  } + devicePages().flatMap { p in [(p.0, p.1, { AnyView(AudioTimingView()) }), ("Diagnostics, \(p.0)", p.1, { AnyView(DiagnosticsView()) })] }
+    + longChainPages().map { p in
     (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) :
                  p.1.instance.role == "cv" ? AnyView(CvView()) : AnyView(VoiceView()) })
   }

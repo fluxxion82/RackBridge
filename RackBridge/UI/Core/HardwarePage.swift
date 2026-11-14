@@ -63,10 +63,11 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
-  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: timing trim, buffer, removal, Live's output channel,
-  /// first and per-jack channels, the ES-5's pair) is open. View state only: closed by default, never sent or saved, and
-  /// a snapshot leaves it as it is. It opens by itself once when the page appears (and after Revert or a completed
-  /// Apply) if a field is custom (`custom`); the user's own open or close stands until the page is left.
+  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: Live's output channel, first and per-jack channels,
+  /// the ES-5's pair, Remove interface; instance-and-rack phase D moved the timing trims and buffers to Audio and timing)
+  /// is open. View state only: closed by default, never sent or saved, and a snapshot leaves it as it is. It opens by
+  /// itself once when the page appears (and after Revert or a completed Apply) if one of its fields is custom
+  /// (`Custom.advanced`); the user's own open or close stands until the page is left.
   var advancedOpen = false {
     didSet { advancedSettled = true }
   }
@@ -88,9 +89,9 @@ struct HardwarePage: Equatable {
   /// once Advanced has opened, then clears it.
   var scrollTarget: String? = nil
 
-  /// The ids of Advanced's rows a "custom" mark can take the user to.
+  /// The ids of Advanced's rows a "custom" mark can take the user to (an interface's "custom: timing trim, buffer" mark
+  /// opens Audio and timing at that interface instead: `AudioFocus.interface`).
   enum AdvancedTarget {
-    static func device(_ id: String) -> String { "advanced.device.\(id)" }
     static func module(_ id: String) -> String { "advanced.module.\(id)" }
     static let live = "advanced.live"
   }
@@ -159,11 +160,10 @@ struct HardwarePage: Equatable {
   /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
   /// content were never found), with the ids marks scroll to.
   enum AdvancedRow: Equatable {
-    case interface(String), live, channelsHeading, module(String), removal(String)
+    case live, channelsHeading, module(String), removal(String)
 
     var id: String {
       switch self {
-      case .interface(let d): return AdvancedTarget.device(d)
       case .live: return AdvancedTarget.live
       case .channelsHeading: return "advanced.channels"
       case .module(let m): return AdvancedTarget.module(m)
@@ -174,7 +174,7 @@ struct HardwarePage: Equatable {
 
   static func advancedRows(_ draft: HardwareDraft) -> [AdvancedRow] {
     let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
-    var rows = draft.devices.map { AdvancedRow.interface($0.id) } + [.live]
+    var rows: [AdvancedRow] = [.live]
     if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
     rows += draft.devices.map { .removal($0.id) }   // review in Live: no heading; "Remove interface" says it
     return rows
@@ -233,7 +233,7 @@ struct HardwarePage: Equatable {
 
   /// Advanced opens if any field is custom, closes otherwise (on screen; off screen the next appearance decides).
   private mutating func decideAdvanced(_ s: Snapshot) {
-    if visible { advancedOpen = custom(s).any } else { advancedSettled = false }
+    if visible { advancedOpen = custom(s).advanced } else { advancedSettled = false }
   }
 
   /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
@@ -559,6 +559,9 @@ extension HardwarePage {
     var pairs: Set<String> = []
 
     var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// Phase D: a field Advanced holds is custom (Live's channel, a module's channels, an ES-5's pair): Advanced opens by
+    /// itself. A trim or a buffer is on Audio and timing now; its mark opens that page.
+    var advanced: Bool { liveChannel || !channels.isEmpty || !pairs.isEmpty }
     /// Owner's review: the custom fields by name, for the mark ("custom: timing trim, buffer").
     func deviceFields(_ id: String) -> [String] {
       (trims.contains(id) ? ["timing trim"] : []) + (buffers.contains(id) ? ["buffer"] : [])
@@ -571,6 +574,8 @@ extension HardwarePage {
     static func label(_ fields: [String]) -> String { "custom: " + fields.joined(separator: ", ") }
     /// The mark's accessibility label (it is a button that opens Advanced at those fields).
     static func accessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Advanced" }
+    /// Phase D: an interface's mark opens Audio and timing at its timing trim and buffer.
+    static func audioAccessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Audio and timing" }
     /// An interface record's row carries the mark.
     func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
     /// A module's row carries the mark.

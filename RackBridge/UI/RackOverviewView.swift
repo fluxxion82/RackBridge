@@ -54,10 +54,11 @@ struct RackOverviewView: View {
     .formStyle(.grouped)
   }
 
-  /// The rows under the cards (design §2.2): Edit setup and Audio and timing (Diagnostics comes with phase D's Task 4).
+  /// The rows under the cards (design §2.2): Edit setup, Audio and timing, Diagnostics.
   static let rows: [(place: Place, line: String)] = [
     (.setup(focus: nil), "The audio interface, its modules and the interface Live plays on."),
-    (.audio(focus: nil), "Timing trim, the inputs, Restart audio and the bridge's status."),
+    (.audio(focus: nil), "Timing trims, buffers, the inputs and Restart audio."),
+    (.diagnostics, "The bridge's status, counters and timing lines, for a problem report."),
   ]
 }
 

@@ -32,7 +32,8 @@ struct RackHubView: View {
                   .foregroundStyle(.secondary)
                   .fixedSize(horizontal: false, vertical: true)
               }
-              .frame(maxWidth: .infinity, alignment: .leading)
+              // Fix G's rule: asked with nothing proposed, the line wraps rather than reporting its one-line width.
+              .frame(minWidth: 0, idealWidth: 240, maxWidth: .infinity, alignment: .leading)
               Image(systemName: "chevron.right").foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())

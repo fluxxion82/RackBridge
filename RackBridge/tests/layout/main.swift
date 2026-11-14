@@ -467,6 +467,10 @@ print("rendered")
 var failures = 0
 func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
 
+/// An interaction this harness could not drive offscreen: a Live item at the gate, never counted as verified.
+var notChecked = 0
+func notCheckedOffscreen(_ what: String) { print("NOT CHECKED offscreen (Live item): \(what)"); notChecked += 1 }
+
 /// The end of a section: its line, then no focus taken (no key window of this app, the app neither active nor frontmost).
 @MainActor func sectionDone(_ line: String) {
   print(line)
@@ -480,6 +484,55 @@ func fail(_ what: String) { print("FAIL: \(what)"); failures += 1 }
 @MainActor func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
 @MainActor func descendants(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap { descendants($0) } }
+
+// MARK: - Instance and Rack, phase A: the two levels' renders (render only, both modes)
+
+MainActor.assumeIsolated {
+  // Each place of the two levels in the whole editor at 600 x 560 and 420 x 320, reached through the adapter
+  // (`RackBridgeState.go`) as the buttons do: the hub's pages through the hub. snapshot-running: instance 7 "Clock A",
+  // an aborted calibration panel on voice 1 with no holder, a test level armed on ES-8 out 3, an input trim shown on
+  // ES-8 in 1, voice 1's pitch on ES-8 out 3.
+  var voice = load("snapshot-running")
+  voice.instance.role = "voice"
+  voice.instance.voice.voices = 2
+  var order = voice
+  order.bridge.renderOrder = BridgeStatus.beforeHost   // the order notice with Restart audio
+  var longLabel = voice
+  longLabel.instance.label = "Lead synth with a very long track name"
+  var wideLabel = voice
+  wideLabel.instance.label = "鍵盤とシンセサイザーのリード音色トラック名"   // 20 CJK characters, 60 bytes
+  var wrapping = voice
+  wrapping.bridge.state = .error
+  wrapping.bridge.error = "config: ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
+    + "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
+  let studioA = load("snapshot-studio-a")
+  let entries: [(String, Snapshot, Place)] = [
+    ("rack-hub", voice, .rack), ("rack-hub-notice", order, .rack), ("rack-hub-long-label", longLabel, .rack),
+    ("rack-hub-wide-label", wideLabel, .rack),
+    ("rack-ports", studioA, .legacy(.ports, from: .rack)), ("rack-hardware", studioA, .legacy(.hardware, from: .rack)),
+    ("rack-device", voice, .legacy(.device, from: .rack)), ("rack-calibrate", voice, .legacy(.calibrate, from: .rack)),
+    ("voice-calibrate", voice, .legacy(.calibrate, from: .voice(1))),   // the open goes to the default no-op sendCommand
+    ("voice-status-wrapping", wrapping, .role),
+  ]
+  var rendered = 0
+  for (name, snap, place) in entries {
+    for (w, h, tag) in [(600.0, 560.0, "600"), (420.0, 320.0, "420")] {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      if case .legacy(_, .rack) = place { st.go(.rack) }
+      st.go(place)
+      if st.place != place {
+        fail("could not reach \(place) for \(name)")
+        continue
+      }
+      render(RackBridgeRootView(state: st), "\(out)/\(name)-\(tag).png", size: CGSize(width: w, height: h))
+      rendered += 1
+    }
+  }
+  if rendered == 0 { fail("the two levels: no place rendered") }
+  print("the two levels: \(rendered) renders")
+}
+MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
 // MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
 
@@ -610,6 +663,112 @@ MainActor.assumeIsolated {
   win.contentView = nil
 }
 MainActor.assumeIsolated { sectionDone("the Hardware page's widths checked (render only)") }
+// MARK: - Instance and Rack, phase A: the Rack button and Back keep their place (render only, both modes)
+
+/// The one AppKit button titled `title` (or so labelled for accessibility) under `host`, in window coordinates; nil
+/// when there is none or several.
+/// SwiftUI on macOS 15+ draws a push button itself, no NSButton (seen offscreen, 2026-11-13), and puts a focus ring view
+/// (`_FocusRingView`) with the button's frame over it: then the button is the one ring as wide as `title` at the button's
+/// font plus a push button's insets (measured: 24.0–24.4 pt regular, so ±1 pt: a 68.5 pt button of the calibration panel
+/// sits 1.5 pt from "‹ Voice"; 20.2 pt small, measured on one title only, so ±3 pt).
+@MainActor func buttonFrame(_ host: NSView, title: String) -> NSRect? {
+  let hits = descendants(host).compactMap { $0 as? NSButton }.filter { $0.title == title || $0.accessibilityLabel() == title }
+  if hits.count == 1, let b = hits.first { return b.convert(b.bounds, to: nil) }
+  return hits.isEmpty ? focusRingFrame(host, title: title) : nil
+}
+
+/// The one focus ring under `host` as wide as a SwiftUI push button titled `title` (`small`: `.controlSize(.small)`), in
+/// window coordinates; nil when none or several.
+@MainActor func focusRingFrame(_ host: NSView, title: String, small: Bool = false) -> NSRect? {
+  let font = NSFont.systemFont(ofSize: small ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
+  let want = Double((title as NSString).size(withAttributes: [.font: font]).width) + (small ? 20.2 : 24.4)
+  let rings = descendants(host).filter { String(describing: type(of: $0)) == "_FocusRingView" }
+    .map { $0.convert($0.bounds, to: nil) }.filter { abs(Double($0.width) - want) <= (small ? 3 : 1) }
+  return rings.count == 1 ? rings[0] : nil
+}
+
+/// A click (down, up) at the middle of `r` (window coordinates) in an ordered-in offscreen panel: how a SwiftUI-drawn
+/// button is pressed here.
+@MainActor func click(_ panel: NSPanel, _ r: NSRect) {
+  mouse(panel, .leftMouseDown, NSPoint(x: r.midX, y: r.midY))
+  mouse(panel, .leftMouseUp, NSPoint(x: r.midX, y: r.midY))
+}
+
+/// `view` laid out in an OffscreenWindow `width` wide and 260 pt tall; `body` gets the host; then the window goes.
+@MainActor func inHeaderWindow(_ view: AnyView, width: CGFloat, _ body: (NSView) -> Void) {
+  let host = NSHostingView(rootView: view.frame(width: width, height: 260, alignment: .top))
+  host.frame = NSRect(x: 0, y: 0, width: width, height: 260)
+  let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  win.contentView = host
+  host.layoutSubtreeIfNeeded()
+  spin(0.1)
+  body(host)
+  win.contentView = nil
+}
+
+MainActor.assumeIsolated {
+  // In Live the old page picker moved with the status line, so a click landed on another page. The Rack button and
+  // Back sit on their header's first row: their frames must not change with the status or the notices below them, at
+  // 396 and 420 pt (Live's minimum), 600 pt (the default) and 900 pt, and nothing may reach past the window.
+  let short = load("snapshot-running")
+  var long = short
+  long.bridge.state = .error
+  long.bridge.error = "ES-8 buffer too large for Live's block (512 frames against 64)"
+  var wrapping = long
+  wrapping.bridge.error = "config: ES-8 over USB plays on device outputs 1–8 and inputs 1–4, but its saved channels are the Clarett's "
+    + "ADAT ones (outs 11–18, ins 13–16): on the Hardware page, use the ES-8's USB channels"
+  var order = short
+  order.bridge.renderOrder = BridgeStatus.beforeHost
+  var wide = short
+  wide.instance.label = "鍵盤とシンセサイザーのリード音色トラック名"   // 20 CJK characters, inside the 64-byte label
+  let unreadable: @MainActor (RackBridgeState) -> Void = { $0.applySnapshot(Data("{}".utf8)) }
+  var compared = 0
+  var found = 0
+  @MainActor func check(_ what: String, width: CGFloat, _ make: () -> AnyView, _ states: [(String, Snapshot, (@MainActor (RackBridgeState) -> Void)?)],
+                        title: @MainActor (RackBridgeState) -> String) {
+    var frames: [(String, NSRect)] = []
+    for (name, snap, after) in states {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      after?(st)
+      let t = title(st)
+      inHeaderWindow(AnyView(make().environmentObject(st)), width: width) { host in
+        let past = pastTheWindow(host, width: width)
+        if !past.isEmpty { fail("\(what) at \(Int(width)) pt, \(name): \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
+        guard let r = buttonFrame(host, title: t) else {
+          fail("\(what) at \(Int(width)) pt, \(name): no single button titled \(t)")
+          return
+        }
+        found += 1
+        if r.maxX > width { fail("\(what) at \(Int(width)) pt, \(name): \(t) reaches x = \(r.maxX)") }
+        frames.append((name, r))
+      }
+    }
+    guard let first = frames.first else { return }
+    for f in frames.dropFirst() {
+      compared += 1
+      if f.1 != first.1 { fail("\(what) at \(Int(width)) pt: \(first.0) puts the button at \(first.1), \(f.0) at \(f.1)") }
+    }
+  }
+  let backOnHub: @MainActor (RackBridgeState) -> String = { st in
+    "‹ " + (Place.rack.backTitle(label: st.snapshot?.instance.label ?? "", width: ButtonTitle.width) ?? "")
+  }
+  for width in [396.0, 420.0, 600.0, 900.0] {
+    check("instance header", width: width, { AnyView(InstanceHeader()) },
+          [("short", short, nil), ("long", long, nil), ("wrapping", wrapping, nil)], title: { _ in "Rack" })
+    check("rack header", width: width, { AnyView(RackHeader(place: .rack)) },
+          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: backOnHub)
+    check("rack header, wide label", width: width, { AnyView(RackHeader(place: .rack)) }, [("wide", wide, nil)], title: backOnHub)
+    check("rack header on a page", width: width, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) },
+          [("no notice", short, nil), ("a notice", order, nil), ("unreadable", short, unreadable)], title: { _ in "‹ Rack" })
+    check("back row", width: width, { AnyView(InstanceBackRow(place: .legacy(.calibrate, from: .voice(1)))) },
+          [("short", short, nil), ("wrapping", wrapping, nil)], title: { _ in "‹ Voice" })
+  }
+  if compared == 0 { fail("the header place check compared no frame") }
+  print("header places: \(found) buttons found, \(compared) frames compared")
+}
+MainActor.assumeIsolated { sectionDone("the Rack button's and Back's place across status lines and notices checked") }
+
 if renderOnly {
   print(failures == 0 ? "render-only run: no failure" : "render-only run: \(failures) failures")
   exit(failures == 0 ? 0 : 1)
@@ -1209,6 +1368,351 @@ MainActor.assumeIsolated {
   if alive > 0 { fail("\(alive) close-flush callbacks outlived their page") }
 }
 MainActor.assumeIsolated { sectionDone("modulator drafts across a role change checked") }
+
+// MARK: - Instance and Rack, phase A: navigation through the adapter (RackBridgeState.go, design §4.1)
+
+/// Holds the state for a `sendCommand` closure made before it.
+final class StateBox { weak var st: RackBridgeState? }
+
+@MainActor func commandObject(_ data: Data) -> [String: Any] {
+  ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+}
+@MainActor func commandName(_ data: Data) -> String { commandObject(data)["cmd"] as? String ?? "?" }
+
+MainActor.assumeIsolated {
+  // 1. go while busy, or with an unreadable snapshot, does nothing.
+  let running = load("snapshot-running")
+  let busy = RackBridgeState()
+  busy.applySnapshot(try! JSONEncoder().encode(running))
+  busy.send(.restart)
+  busy.go(.rack)
+  if busy.place != .role { fail("go(.rack) while busy moved the editor to \(busy.place)") }
+  let unreadable = RackBridgeState()
+  unreadable.applySnapshot(try! JSONEncoder().encode(running))
+  unreadable.applySnapshot(Data("{}".utf8))
+  unreadable.go(.rack)
+  if unreadable.place != .role { fail("go(.rack) with an unreadable snapshot moved the editor to \(unreadable.place)") }
+
+  // 2. A snapshot re-entering during a cleanup's send finds the new place, and moves nothing back. The fixture shows an
+  //    input trim run on ES-8 in 1; here the level is armed on ES-8 out 2 and the panel is open on voice 1.
+  var s = running
+  s.instance.role = "voice"
+  s.instance.voice.voices = 1
+  s.test = TestLevel(port: "es8.out2", volts: 5)
+  s.calibration.voice = 1
+  s.calibration.phase = .idle
+  s.calibration.holder = CalibrationHolder(instanceId: s.instanceId, voice: 1, label: s.instance.label)
+  var answer = s
+  answer.test = nil   // the release's answer: the panel and the trim run still show
+  let box = StateBox()
+  var seen: [(String, Place?)] = []
+  let st = RackBridgeState(sendCommand: { data in
+    let cmd = commandName(data)
+    seen.append((cmd, box.st?.place))
+    if cmd == "testLevel" { box.st?.applySnapshot(try! JSONEncoder().encode(answer)) }   // pushed inside the send, as the plug-in does
+  })
+  box.st = st
+  st.applySnapshot(try! JSONEncoder().encode(s))
+  st.go(.rack)
+  st.go(.legacy(.calibrate, from: .rack))
+  seen = []
+  st.go(.rack)
+  let names = seen.map { $0.0 }
+  if names != ["testLevel", "closeCalibration", "closeInputTrim"] { fail("leaving the hub's Calibrate sent \(names)") }
+  if seen.contains(where: { $0.1 != .rack }) { fail("a cleanup went out before the place changed: \(seen)") }
+  if st.place != .rack { fail("after the re-entrant snapshot the editor is at \(st.place), not the hub") }
+}
+MainActor.assumeIsolated { sectionDone("go while busy and a re-entrant cleanup snapshot checked") }
+
+MainActor.assumeIsolated {
+  // 3. A restart sent from the hub's Calibrate page, through the adapter: the label and the cleanups go out after busy
+  //    is stored (sentAt nil); each one's answer re-enters and neither clears busy nor completes the outstanding Apply
+  //    (HardwarePage.follow); the restart goes out after the delay with sentAt set, and its answer completes both.
+  let box = StateBox()
+  var s = load("snapshot-running")   // a level on ES-8 out 3, an aborted panel on voice 1, a trim run shown on ES-8 in 1
+  s.instance.label = "Clock A"
+  s.instance.labelFollowsTrack = false
+  var answer = s
+  answer.test = nil
+  answer.calibration = CalibrationStatus()
+  answer.trim = TrimRunStatus()
+  answer.instance.label = "Bass"
+  var order: [String] = []
+  var problems: [String] = []
+  let st = RackBridgeState(sendCommand: { data in
+    let cmd = commandName(data)
+    order.append(cmd)
+    guard let st = box.st else { return }
+    if cmd == "restart" {
+      if st.core.busy?.sentAt == nil { problems.append("the restart went out with busy \(String(describing: st.core.busy))") }
+      st.applySnapshot(try! JSONEncoder().encode(answer))   // its answer, pushed inside the send
+      return
+    }
+    if st.core.busy == nil || st.core.busy?.sentAt != nil { problems.append("\(cmd) went out with busy \(String(describing: st.core.busy))") }
+    st.applySnapshot(try! JSONEncoder().encode(answer))
+    if st.core.busy == nil { problems.append("\(cmd)'s answer cleared busy before the restart went out") }
+    if !st.hardware.applyPending { problems.append("\(cmd)'s answer completed the outstanding Apply") }
+  })
+  box.st = st
+  st.applySnapshot(try! JSONEncoder().encode(s))
+  st.go(.rack)
+  st.go(.legacy(.calibrate, from: .rack))
+  st.labelDraft = "Bass"
+  st.setHardwareView { $0.applied() }   // an Apply outstanding, as applyHardware leaves it just before its send
+  order = []
+  st.send(.restart)
+  if order != ["setLabel", "testLevel", "closeCalibration", "closeInputTrim"] { fail("Restart audio sent \(order) as busy was raised") }
+  spin(0.3)   // the tick: the restart goes out
+  if order.last != "restart" { fail("the restart did not go out after the delay: \(order)") }
+  if st.core.busy != nil { fail("the restart's answer left busy raised") }
+  if st.hardware.applyPending { fail("the restart's answer did not complete the Apply") }
+  for p in problems { fail(p) }
+}
+MainActor.assumeIsolated { sectionDone("a restart's cleanups through the adapter checked") }
+
+/// 4. A threshold typed on the dense Voice page (no Return) is applied by Rack, before the place changes, once, with
+/// its own payload. Returns false when no field editor exists offscreen.
+@MainActor func rackAndBackFlush() -> Bool {
+  let box = StateBox()
+  var sent: [(cmd: String, o: [String: Any], place: Place?)] = []
+  let st = RackBridgeState(sendCommand: { data in
+    let o = commandObject(data)
+    sent.append((o["cmd"] as? String ?? "?", o, box.st?.place))
+  })
+  box.st = st
+  let snap = load("snapshot-modulators")
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  st.revealModulator("env2")
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 520, height: 2400))
+  defer {
+    panel.contentView = nil
+    spin(0.2)
+    panel.orderOut(nil)
+  }
+  guard let field = descendants(host).compactMap({ $0 as? NSTextField })
+    .first(where: { $0.placeholderString == "Threshold" && $0.isEnabled }) else {
+    fail("no enabled Env 2 threshold field on the dense Voice page")
+    return true
+  }
+  panel.makeFirstResponder(field)
+  spin(0.1)
+  guard let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === field else { return false }
+  editor.selectAll(nil)
+  editor.insertText("7", replacementRange: editor.selectedRange())
+  spin(0.1)
+  if !sent.isEmpty { fail("typing the threshold sent \(sent.map { $0.cmd }) before Rack") }
+  st.go(.rack)
+  spin(0.3)
+  let mods = sent.filter { $0.cmd == "setModulator" }
+  if mods.count != 1 { fail("Rack with a typed threshold sent \(sent.map { $0.cmd }), not one setModulator") }
+  if let m = mods.first {
+    if m.place != .role { fail("the draft went out at \(String(describing: m.place)), after the place changed") }
+    if m.o["kind"] as? String != "env" || m.o["index"] as? Int != 2 || m.o["thresholdV"] as? Double != 7 {
+      fail("the flushed draft sent \(m.o), not Env 2's threshold at 7 V")
+    }
+    if m.o["expectRole"] as? String != snap.instance.role || m.o["expectStateLoads"] as? Int != snap.stateLoads {
+      fail("the flushed draft carries the stamp \(String(describing: m.o["expectRole"])) / \(String(describing: m.o["expectStateLoads"]))")
+    }
+  }
+  if st.place != .rack { fail("Rack went to \(st.place)") }
+  st.go(.role)
+  spin(0.3)
+  panel.contentView = nil   // the page's fields go: nothing more may commit
+  spin(0.2)
+  if sent.filter({ $0.cmd == "setModulator" }).count != 1 { fail("Back or the teardown sent the draft again: \(sent.map { $0.cmd })") }
+  return true
+}
+
+MainActor.assumeIsolated {
+  if rackAndBackFlush() { sectionDone("a typed draft applied by Rack checked") }
+  else { notCheckedOffscreen("a typed threshold applied by Rack (no field editor)"); sectionDone("a typed draft applied by Rack") }
+}
+
+/// 5. The label typed without Return is committed when Rack takes the instance header away: one setLabel, the draft
+/// cleared, the hub's Back reading the new label, nothing more after Back and the teardown. `clear`: the field emptied
+/// to follow the track name again. Returns false when no field editor exists offscreen.
+@MainActor func labelAcrossRack(clear: Bool) -> Bool {
+  let box = StateBox()
+  var sent: [[String: Any]] = []
+  let st = RackBridgeState(sendCommand: { data in
+    let o = commandObject(data)
+    sent.append(o)
+    if o["cmd"] as? String == "setLabel", let st = box.st, var a = st.snapshot {   // the plug-in's answer, inside the send
+      let typed = o["label"] as? String ?? ""
+      a.instance.label = typed.isEmpty ? "Track 1" : typed
+      a.instance.labelFollowsTrack = typed.isEmpty
+      st.applySnapshot(try! JSONEncoder().encode(a))
+    }
+  })
+  box.st = st
+  var s = load("snapshot-running")
+  s.instance.label = clear ? "Bass" : "Clock A"
+  s.instance.labelFollowsTrack = false
+  st.applySnapshot(try! JSONEncoder().encode(s))
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.2)
+    panel.orderOut(nil)
+  }
+  guard let field = descendants(host).compactMap({ $0 as? NSTextField }).first(where: { $0.placeholderString == "Track name" }) else {
+    fail("no label field in the instance header")
+    return true
+  }
+  panel.makeFirstResponder(field)
+  spin(0.1)
+  guard let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) === field else { return false }
+  editor.selectAll(nil)
+  if clear { editor.delete(nil) } else { editor.insertText("Bass", replacementRange: editor.selectedRange()) }
+  spin(0.1)
+  if !sent.isEmpty { fail("typing the label sent \(sent) before Rack") }
+  if let rack = descendants(host).compactMap({ $0 as? NSButton }).first(where: { $0.title == "Rack" }) {
+    rack.performClick(nil)
+  } else if let r = focusRingFrame(host, title: "Rack") {
+    click(panel, r)   // the SwiftUI-drawn button, clicked where it is
+  } else {
+    notCheckedOffscreen("the Rack button's own click (no AppKit button); the label commit checked through RackBridgeState.go")
+    st.go(.rack)
+  }
+  spin(0.3)
+  let want = clear ? "" : "Bass"
+  let labels = sent.filter { $0["cmd"] as? String == "setLabel" }
+  if labels.count != 1 || labels.first?["label"] as? String != want { fail("Rack after typing the label sent \(labels), not one setLabel \"\(want)\"") }
+  if let d = st.labelDraft { fail("the label draft \"\(d)\" stayed after Rack") }
+  if st.place != .rack { fail("Rack went to \(st.place)") }
+  let back = "Back to \"\(clear ? "Track 1" : "Bass")\""
+  if Place.rack.backTitle(label: st.snapshot?.instance.label ?? "", width: ButtonTitle.width) != back {
+    fail("the hub's Back would read \(String(describing: Place.rack.backTitle(label: st.snapshot?.instance.label ?? "", width: ButtonTitle.width))), not \(back)")
+  }
+  if buttonFrame(host, title: "‹ " + back) == nil { fail("no button titled ‹ \(back) in the rack header") }
+  st.go(.role)
+  spin(0.3)
+  panel.contentView = nil
+  spin(0.2)
+  if sent.filter({ $0["cmd"] as? String == "setLabel" }).count != 1 { fail("Back or the teardown committed the label again: \(sent)") }
+  return true
+}
+
+MainActor.assumeIsolated {
+  var driven = 0
+  for clear in [false, true] {
+    if labelAcrossRack(clear: clear) { driven += 1 }
+    else { notCheckedOffscreen("a label \(clear ? "cleared" : "typed") without Return, committed by Rack (no field editor)") }
+  }
+  sectionDone(driven == 2 ? "the label committed by Rack checked" : "the label committed by Rack (\(driven) of 2 driven)")
+}
+
+/// 6. Calibrate… on a voice row, the plug-in opens the panel, Back: openCalibration, then closeCalibration and
+/// closeInputTrim, once each; no late close from the page's teardown. The buttons are pressed through accessibility when SwiftUI built the tree
+/// offscreen, else the sequence runs through RackBridgeState.go and the buttons' wiring is a Live item.
+MainActor.assumeIsolated {
+  var s = load("snapshot-running")
+  s.instance.role = "voice"
+  s.instance.voice.voices = 1
+  s.calibration = CalibrationStatus()   // no panel; voice 1 plays on ES-8 out 3
+  s.test = nil                          // nothing else for Back to end
+  s.trim = TrimRunStatus()
+  guard VoiceCalibration.button(s, voice: 1).enabled else {
+    fail("voice 1 of the fixture cannot calibrate: \(VoiceCalibration.button(s, voice: 1))")
+    return
+  }
+  var open = s
+  open.calibration.voice = 1
+  open.calibration.holder = CalibrationHolder(instanceId: s.instanceId, voice: 1, label: s.instance.label)
+  var cmds: [String] = []
+  let st = RackBridgeState(sendCommand: { cmds.append(commandName($0)) })
+  st.applySnapshot(try! JSONEncoder().encode(s))
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 600, height: 560))
+  if let ax = axElement(host, "Calibrate voice 1") { _ = ax.accessibilityPerformPress() }
+  else if let r = focusRingFrame(host, title: "Calibrate…", small: true) { click(panel, r) }
+  else {
+    notCheckedOffscreen("the voice row's Calibrate… button (no accessibility element); its sequence checked through RackBridgeState.go")
+    st.go(.legacy(.calibrate, from: .voice(1)))
+  }
+  spin(0.2)
+  if cmds != ["openCalibration"] || st.place != .legacy(.calibrate, from: .voice(1)) { fail("Calibrate… sent \(cmds) and went to \(st.place)") }
+  st.applySnapshot(try! JSONEncoder().encode(open))   // the plug-in opened the panel
+  spin(0.3)
+  if let b = descendants(host).compactMap({ $0 as? NSButton }).first(where: { $0.title == "‹ Voice" }) { b.performClick(nil) }
+  else if let r = focusRingFrame(host, title: "‹ Voice") { click(panel, r) }
+  else if let ax = axElement(host, "Back to the Voice page") { _ = ax.accessibilityPerformPress() }
+  else {
+    notCheckedOffscreen("the Back row's button (no AppKit button, no accessibility element); Back checked through RackBridgeState.go")
+    st.go(.role)
+  }
+  spin(0.2)
+  st.applySnapshot(try! JSONEncoder().encode(s))      // the panel closed
+  spin(0.3)
+  if cmds != ["openCalibration", "closeCalibration", "closeInputTrim"] {
+    fail("Calibrate… then Back sent \(cmds), not openCalibration then the two closes once")
+  }
+  if st.place != .role { fail("Back went to \(st.place)") }
+  panel.contentView = nil
+  spin(0.2)
+  if cmds.count != 3 { fail("the page's teardown sent \(cmds.dropFirst(3))") }
+  panel.orderOut(nil)
+}
+MainActor.assumeIsolated { sectionDone("Calibrate… then Back checked") }
+
+/// 7. Escape and ⌘Z through the unchanged AppKit root (`EditorRootView.performEditKey`) while each place is mounted: ⌘Z
+/// with an edit in the history is the editor's and sends the restore; Escape with nothing open is Live's (not consumed);
+/// neither moves the place.
+MainActor.assumeIsolated {
+  var sent: [String] = []
+  let st = RackBridgeState(sendCommand: { sent.append(commandName($0)) })
+  let snap = load("snapshot-modulators")
+  st.applySnapshot(try! JSONEncoder().encode(snap))
+  let frame = NSRect(x: 0, y: 0, width: 600, height: 560)
+  let root = EditorRootView(frame: frame)
+  root.onUndo = { redo in redo ? st.redo() : st.undo() }
+  let host = NSHostingView(rootView: RackBridgeRootView(state: st).frame(width: frame.width, height: frame.height))
+  host.frame = root.bounds
+  root.addSubview(host)
+  let panel = OffscreenPanel(contentRect: frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+  panel.contentView = root
+  let screens = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+  panel.setFrameOrigin(NSPoint(x: screens.maxX + 2000, y: screens.maxY + 2000))
+  panel.orderFrontRegardless()
+  root.layoutSubtreeIfNeeded()
+  spin(0.4)
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                             windowNumber: panel.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                             isARepeat: false, keyCode: 53)!
+  var places: [Place] = [.role, .rack] + Place.LegacyPage.allCases.map { .legacy($0, from: .rack) }
+  if VoiceCalibration.button(snap, voice: 1).enabled { places.append(.legacy(.calibrate, from: .voice(1))) }
+  else { notCheckedOffscreen("Escape and ⌘Z on the voice row's Calibrate page (voice 1 of snapshot-modulators cannot calibrate)") }
+  var undos = 0, escapes = 0
+  for (i, p) in places.enumerated() {
+    // Through the role page first: a calibration place is not entered straight from another one (`go` refuses it),
+    // and the list ends with the hub's Calibrate followed by the voice row's.
+    if st.place != .role { st.go(.role); spin(0.2) }
+    st.go(p)
+    spin(0.3)
+    guard st.place == p else { fail("could not reach \(p) for the keys"); continue }
+    panel.makeFirstResponder(nil)
+    sent = []
+    st.setModulator(kind: .lfo, index: 1, ModulatorFields(rateHz: 0.37 + Double(i)))   // an edit for ⌘Z, as a knob sends it
+    if !sent.contains("setModulator") { fail("the edit on \(p) sent \(sent)"); continue }
+    if !root.performEditKey(commandZ(panel)) { fail("⌘Z on \(p) was not the editor's") }
+    if !sent.contains("restoreModulation") { fail("⌘Z on \(p) sent \(sent), no restore") }
+    if st.place != p { fail("⌘Z moved the editor from \(p) to \(st.place)") }
+    undos += 1
+    if esc.window === panel {
+      if root.performEditKey(esc) { fail("Escape with nothing open on \(p) was consumed: it must stay Live's") }
+      if st.place != p { fail("Escape moved the editor from \(p) to \(st.place)") }
+      escapes += 1
+    }
+  }
+  if undos == 0 { fail("⌘Z was checked on no place") }
+  if escapes == 0 { notCheckedOffscreen("Escape on each place (the key event names no window offscreen)") }
+  print("keys on the levels: ⌘Z on \(undos) places, Escape on \(escapes)")
+}
+MainActor.assumeIsolated { sectionDone("Escape and ⌘Z on each place checked") }
 
 // MARK: - M6 Task 14 (fix A carry-forward): the Trigger button takes the click that would activate the window
 
@@ -1977,10 +2481,17 @@ MainActor.assumeIsolated {
   var voiceErrors = load("snapshot-modulators")   // every voice line's error and caption under it
   voiceErrors.portErrors[Signal.pitch(1)] = "taken by Drums"
   voiceErrors.portErrors[Signal.aux(2)] = "ES-5 data"
+  var wideLabel = voice
+  wideLabel.instance.label = "鍵盤とシンセサイザーのリード音色トラック名"   // 20 CJK characters, 60 bytes
   let width: CGFloat = 396
   var found: [String] = []
   let pages: [(String, Snapshot, () -> AnyView)] = [
-    ("Header", voice, { AnyView(InstanceHeader()) }),
+    ("Instance header", voice, { AnyView(InstanceHeader()) }),
+    ("Back row", voice, { AnyView(InstanceBackRow(place: .legacy(.calibrate, from: .voice(1)))) }),
+    ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
+    ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
+    ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),
+    ("Rack hub", running, { AnyView(RackHubView()) }),
     ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),
     ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
     ("Voice", voice, { AnyView(VoiceView()) }),
@@ -2119,6 +2630,7 @@ MainActor.assumeIsolated {
     ("Voice (dense)", load("snapshot-modulators"), { rolePage(load("snapshot-modulators")) }),
     ("Voice (errors)", voiceErrors, { rolePage(voiceErrors) }), ("Voice", voice, { rolePage(voice) }),
     ("Voice (Raw routes)", voiceRaw, { rolePage(voiceRaw) }),
+    ("Rack hub", running, { AnyView(RackHubView()) }),
     ("CV", cv, { rolePage(cv) }), ("Mixer", mixer, { rolePage(mixer) }), ("Clock", running, { AnyView(ClockView()) }),
     ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
@@ -3147,4 +3659,5 @@ func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   return t
 }
 
+print(notChecked == 0 ? "every new interaction driven offscreen" : "\(notChecked) interactions NOT CHECKED offscreen: Live items")
 exit(failures == 0 ? 0 : 1)

@@ -424,6 +424,11 @@ struct CalibrationPanelModel: Equatable {
   let canSave: Bool
   /// "Save and use on voice 1".
   let saveAndUseTitle: String
+  /// A measurement waits for Save: Back, a role change or Restart audio ends the panel and drops it. Shown beside
+  /// Save; nil in every other stage.
+  var unsavedNote: String? {
+    canSave ? "Not saved yet: Back discards this measurement." : nil
+  }
 
   /// - Parameters:
   ///   - lastUsed: `ListenInputMemory.load()`.

@@ -249,6 +249,18 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(result.listenSummary, "nothing listened")
   }
 
+  /// The unsaved-measurement line shows only while a result waits for Save.
+  func testUnsavedNote() {
+    let r = CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2, trackedLo: -3,
+                                    trackedHi: 6, absent: [], warnings: [])
+    let result = CalibrationPanelModel(snapshot: snapshot(phase: .result, result: r), lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(result.unsavedNote, "Not saved yet: Back discards this measurement.")
+    for phase in [CalibrationPhase.listen, .aborted] {
+      let m = CalibrationPanelModel(snapshot: snapshot(phase: phase), lastUsed: nil, silentFor: 0)
+      XCTAssertNil(m.unsavedNote, "\(phase)")
+    }
+  }
+
   func testTheResult() {
     let r = CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2, trackedLo: -3,
                                     trackedHi: 6, absent: [AbsentNoteStatus(note: 116, reason: "octaveJump", volts: 6.92),

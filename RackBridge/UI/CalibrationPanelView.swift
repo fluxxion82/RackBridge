@@ -163,6 +163,9 @@ struct CalibrationPanelView: View {
         Button("Save only") { state.saveCalibration(use: false, name: name) }
           .disabled(!model.canSave || nameProblem != nil)
       }
+      if let note = model.unsavedNote {
+        Text(note).font(.caption).foregroundStyle(.secondary).fitsWidth()
+      }
       Button("Discard", role: .destructive) { state.closeCalibration() }
     }
     // Below the actions, so Save and Discard sit nearer the top of the editor.

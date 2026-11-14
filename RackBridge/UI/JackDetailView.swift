@@ -38,7 +38,7 @@ struct JackDetailView: View {
           } header: {
             Text("Test level and output trim")
           } footer: {
-            Text("Test sends a raw level on this output (held as \"Test\"); leaving this jack, a role change or a restart releases it. Read the output with a DMM at both test levels, type both readings, press Fit, then Apply output trim (restarts the audio). Test bypasses the trim: check the trimmed output through a CV slot or a voice on Linear.")
+            Text("Test sends a raw level on this output (held as \"Test\"); leaving this jack, a role change or a restart releases it. Read the output with a DMM at both test levels, type both readings, press Fit, then Apply output trim (restarts the audio).")
               .sectionFooter()
           }
           .disabled(s.instanceId == 0)
@@ -131,19 +131,11 @@ struct OutputTrimBlock: View {
       }
       .controlSize(.small)
       StatusRow("Trim", "\(OutputTrimFit.scaleText(fit?.scale ?? scale)) · \(OutputTrimFit.offsetText(fit?.offset ?? offset))\(fit == nil ? "" : " · pending")")
-      HStack(spacing: 8) {
-        TextField("V+", text: field(.vPlus, level: t), prompt: Text("V+"))
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .frame(width: 60)
-          .accessibilityLabel("\(label) reading at \(OutputTrimFit.levelText(t))")
-          .focused($focused, equals: .vPlus)
-        TextField("V−", text: field(.vMinus, level: t), prompt: Text("V−"))
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .frame(width: 60)
-          .accessibilityLabel("\(label) reading at \(OutputTrimFit.levelText(-t))")
-          .focused($focused, equals: .vMinus)
+      // Each reading under the test level it belongs to (the level's own text: ±5 V on Expert Sleepers outputs, ±4.25 V on
+      // an 8.5 V port). Apply output trim has its own line, with the reminder that Test bypasses the trim under it.
+      HStack(alignment: .bottom, spacing: 12) {
+        readingField(.vPlus, level: t, label: label, plus: true)
+        readingField(.vMinus, level: t, label: label, plus: false)
         Spacer(minLength: 0)
         Button("Fit") {
           guard let p = plus, let m = minus, stale == nil else { return }
@@ -153,6 +145,8 @@ struct OutputTrimBlock: View {
         }
         .fixedSize()
         .disabled(plus == nil || minus == nil || stale != nil)
+      }
+      VStack(alignment: .leading, spacing: 4) {
         Button("Apply output trim") {
           guard let f = fit, OutputTrimFit.applicable(fitLevel: fitLevel, testVolts: t, readingLevel: reading.level) else { return }
           // A fit equal to the config (exact, as `EditorCore.applyOutputTrim` compares) sends nothing and restarts
@@ -167,6 +161,7 @@ struct OutputTrimBlock: View {
         }
         .fixedSize()
         .disabled(fit == nil || !OutputTrimFit.applicable(fitLevel: fitLevel, testVolts: t, readingLevel: reading.level))
+        Text(OutputTrimFit.bypassNote).font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       if pending {
         Text("\(label): waiting for the rack").font(.caption).foregroundStyle(.secondary).fitsWidth()
@@ -195,6 +190,21 @@ struct OutputTrimBlock: View {
     // The fit stays (pending) until the config shows it; a refused apply leaves it.
     .onChange(of: scale) { _, new in if let f = fit, f.scale == new, f.offset == offset { clearFit() } }
     .onChange(of: offset) { _, new in if let f = fit, f.offset == new, f.scale == scale { clearFit() } }
+  }
+
+  /// One DMM reading under its caption ("Reading at +5 V"): the level it was read at is the caption's, from the model's
+  /// test level, not a sign.
+  private func readingField(_ f: OutputTrimReadings.Field, level t: Double, label: String, plus: Bool) -> some View {
+    let at = OutputTrimFit.levelText(plus ? t : -t)
+    return VStack(alignment: .leading, spacing: 2) {
+      Text("Reading at \(at)").font(.caption2).foregroundStyle(.secondary).fixedSize()
+      TextField(at, text: field(f, level: t), prompt: Text(at))
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .frame(width: 60)
+        .accessibilityLabel("\(label) reading at \(at)")
+        .focused($focused, equals: f)
+    }
   }
 
   /// A reading field bound to the stored text, written as read at `level` (the output's test level).

@@ -1309,12 +1309,12 @@ if renderOnly {
   exit(failures == 0 ? 0 : 1)
 }
 
-/// The page's scroll view (the Form's) and its one V+ field (phase C: a jack's page has one output trim; no other field
+/// The page's scroll view (the Form's) and its one +T reading field (phase C: a jack's page has one output trim; no other field
 /// on the page has that placeholder). SwiftUI builds its accessibility tree only for an accessibility client, so the
 /// field is found by its placeholder, not its label.
 @MainActor func findField(in host: NSView) -> (NSScrollView, NSTextField)? {
   guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).first else { return nil }
-  let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "V+" }
+  let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString?.hasPrefix("+") == true }   // the +T reading's placeholder, "+5 V"
   guard fields.count == 1, let f = fields.first else { print("found \(fields.count) V+ fields, not 1"); return nil }
   return (scroll, f)
 }

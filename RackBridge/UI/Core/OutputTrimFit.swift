@@ -24,6 +24,10 @@ enum OutputTrimFit {
     return min(5, fs / 2)
   }
 
+  /// Under Apply output trim: Test sends the raw level, so it cannot show the trim working.
+  static let bypassNote = "Test bypasses the trim. To check the trimmed output, read it through a CV slot or a voice set to "
+    + "Linear (uncalibrated)."
+
   /// A test level as the Test menu and the fields' accessibility labels say it: "+5 V", "+4.25 V", "0 V", "−4.25 V".
   static func levelText(_ volts: Double) -> String {
     if volts == 0 { return "0 V" }

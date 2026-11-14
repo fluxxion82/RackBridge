@@ -1552,9 +1552,10 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("go while busy and a re-entrant cleanup snapshot checked") }
 
 MainActor.assumeIsolated {
-  // 3. A restart sent from the hub's Calibrate page, through the adapter: the label and the cleanups go out after busy
-  //    is stored (sentAt nil); each one's answer re-enters and neither clears busy nor completes the outstanding Apply
-  //    (HardwarePage.follow); the restart goes out after the delay with sentAt set, and its answer completes both.
+  // 3. A restart sent from a jack's page (phase C; phase A: the hub's Calibrate page), through the adapter: the label
+  //    and the cleanups go out after busy is stored (sentAt nil); each one's answer re-enters and neither clears busy nor
+  //    completes the outstanding Apply (HardwarePage.follow); the restart goes out after the delay with sentAt set, and
+  //    its answer completes both.
   let box = StateBox()
   var s = load("snapshot-running")   // a level on ES-8 out 3, an aborted panel on voice 1, a trim run shown on ES-8 in 1
   s.instance.label = "Clock A"

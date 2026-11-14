@@ -1,0 +1,50 @@
+import Foundation
+
+/// The Rack bar (instance-and-rack §2.3, §4.2): under the rack header on every rack page while this editor's setup draft
+/// differs from the applied setup or the applied setup changed under it (`HardwarePage.moved`). It carries what 0.2.1's
+/// Setup section showed: the check's line (checking, valid, or the plug-in's error), a refused `setStudio`'s text, the
+/// instances that would lose a port; Revert setup and Apply setup, or in `moved` the two choices that replace them. The
+/// draft is one for the whole rack (`RackBridgeState.hardware`), so the bar is the same on every rack page. Derived from
+/// `HardwarePage` and the snapshot each time; nil while there is nothing to apply (the instance header's Rack button
+/// carries its mark on the same condition).
+struct RackBar: Equatable {
+  /// Top to bottom: the check's line, a refused `setStudio`, the losses.
+  let lines: [PanelLine]
+  /// Another editor applied a setup since this draft started: Keep my edits and Use the applied setup stand in for
+  /// Revert setup and Apply setup (no merge: design §2.3).
+  let moved: Bool
+  /// Revert setup (in `moved`: Use the applied setup, always offered).
+  let canRevert: Bool
+  /// Apply setup: the draft changed and the plug-in's latest check of it is valid.
+  let canApply: Bool
+
+  static let revert = "Revert setup"
+  static let apply = "Apply setup"
+  static let keep = "Keep my edits"
+  static let useApplied = "Use the applied setup"
+  static let checking = "Setup draft: checking…"
+  static let valid = "Setup draft: valid. Apply setup restarts audio."
+  static func error(_ e: String) -> String { "Setup draft: \(StatusText.plain(e))" }
+
+  init?(_ page: HardwarePage, _ s: Snapshot) {
+    let check = page.state(s)
+    var lines: [PanelLine] = []
+    switch check {
+    case .unchanged: return nil
+    case .pending: lines.append(PanelLine(text: RackBar.checking, tone: .secondary))
+    case .valid: lines.append(PanelLine(text: RackBar.valid, tone: .normal))
+    case .error(let e): lines.append(PanelLine(text: RackBar.error(e), tone: .error))
+    case .moved: lines.append(PanelLine(text: HardwareText.moved, tone: .warning))
+    }
+    if let e = s.commandError, e.hasPrefix("setStudio:") { lines.append(PanelLine(text: StatusText.plain(e), tone: .error)) }
+    if check != .moved {
+      // HardwarePage.applyCommand confirms the losses because the bar listed them (as 0.2.1's Setup section did).
+      let losses = page.draft.losses(ports: s.studio.ports)
+      if !losses.isEmpty { lines.append(PanelLine(text: "Apply: \(HardwareDraft.lossLine(losses)).", tone: .warning)) }
+    }
+    self.lines = lines
+    moved = check == .moved
+    canRevert = moved || page.changed(s)
+    canApply = page.canApply(s)
+  }
+}

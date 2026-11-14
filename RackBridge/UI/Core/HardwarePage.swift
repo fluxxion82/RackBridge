@@ -135,9 +135,17 @@ struct HardwarePage: Equatable {
   mutating func takeScrollTarget() -> Highlight? {
     guard let t = scrollTarget else { return nil }
     scrollTarget = nil
+    return flash(t)
+  }
+
+  /// Instance and Rack, phase D: a jump that comes with a place (`SetupFocus`, `AudioFocus`) rather than a mark's
+  /// request: row `id` is highlighted until `endHighlight` with this activation's token, as after a mark's jump. The
+  /// view scrolls to it itself (on Edit setup and on Audio and timing alike: one jump at a time per editor).
+  mutating func flash(_ id: String) -> Highlight {
     highlightTokens += 1
-    highlight = Highlight(id: t, token: highlightTokens)
-    return highlight
+    let h = Highlight(id: id, token: highlightTokens)
+    highlight = h
+    return h
   }
 
   /// The flash of activation `token` ends; a later activation's flash stays.

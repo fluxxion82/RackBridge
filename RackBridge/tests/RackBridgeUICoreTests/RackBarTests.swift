@@ -1,0 +1,94 @@
+import XCTest
+@testable import RackBridgeUICore
+
+/// Instance and Rack, phase D (design §2.3, §4.2): the Rack bar from the setup draft (`HardwarePage`) and the snapshot.
+/// Topology A: the ES-8 with the ES-3 and the ES-5, a MOTU; "Drums é" (2) holds ES-3 out 1, this instance (4 "Mod") holds
+/// ES-3 out 2.
+final class RackBarTests: XCTestCase {
+  private func page(_ s: Snapshot) -> HardwarePage {
+    var p = HardwarePage()
+    _ = p.follow(s, busy: false)
+    return p
+  }
+
+  func testNothingEditedShowsNoBar() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)
+    XCTAssertNil(RackBar(page(s), s))
+    var p = page(s)
+    p.toggleHelp(HardwareTitle.audioInterface)   // view state is no edit
+    p.editing = "es8"
+    XCTAssertNil(RackBar(p, s))
+  }
+
+  /// An edit: checking until the plug-in's check of this very draft comes; valid then, with the losses listed (the
+  /// Apply confirms them because the bar listed them, as 0.2.1's Setup section did).
+  func testAnEditIsCheckedThenValidWithItsLosses() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    var p = page(s)
+    p.edit { $0.remove("es3") }
+    let pending = try XCTUnwrap(RackBar(p, s))
+    XCTAssertEqual(pending.lines, [PanelLine(text: "Setup draft: checking…", tone: .secondary),
+                                   PanelLine(text: "Apply: Drums é (clock), Mod (cv1) lose their ports.", tone: .warning)])
+    XCTAssertFalse(pending.moved)
+    XCTAssertTrue(pending.canRevert)
+    XCTAssertFalse(pending.canApply, "no check of this draft yet")
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")
+    let valid = try XCTUnwrap(RackBar(p, s))
+    XCTAssertEqual(valid.lines.first, PanelLine(text: "Setup draft: valid. Apply setup restarts audio.", tone: .normal))
+    XCTAssertTrue(valid.canApply)
+    if case .setStudio(_, _, _, _, let confirm) = p.applyCommand(s) { XCTAssertTrue(confirm) } else { XCTFail("not setStudio") }
+  }
+
+  func testACheckErrorAndARefusedApplyAreShownInPlainWords() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    var p = page(s)
+    p.edit { $0.addBase("es3", device: "dev1") }
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "not in this studio")
+    let bar = try XCTUnwrap(RackBar(p, s))
+    XCTAssertEqual(bar.lines, [PanelLine(text: "Setup draft: not in this setup", tone: .error)])
+    XCTAssertFalse(bar.canApply)
+    XCTAssertTrue(bar.canRevert)
+    s.commandError = "setStudio: ES-9 is not connected"
+    XCTAssertEqual(RackBar(p, s)?.lines.last, PanelLine(text: "setStudio: ES-9 is not connected", tone: .error))
+    s.commandError = "setPort: refused"
+    XCTAssertEqual(RackBar(p, s)?.lines.count, 1, "another command's refusal is the header's notice, not the bar's")
+  }
+
+  /// Another editor applied a setup under the draft: the moved line, the two choices, no loss line, no Apply.
+  func testAnotherEditorsSetupUnderTheDraftIsMoved() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)
+    var p = page(s)
+    p.edit { $0.liveDevice = DraftLiveDevice() }
+    var other = s
+    var d = HardwareDraft.decode(s.studio.json)
+    d.remove("es3")
+    other.studio.json = d.json()
+    _ = p.follow(other, busy: false)
+    let bar = try XCTUnwrap(RackBar(p, other))
+    XCTAssertEqual(bar.lines, [PanelLine(text: HardwareText.moved, tone: .warning)])
+    XCTAssertTrue(bar.moved)
+    XCTAssertTrue(bar.canRevert, "Use the applied setup is always offered")
+    XCTAssertFalse(bar.canApply)
+    _ = p.rebase(other)   // Keep my edits
+    let kept = try XCTUnwrap(RackBar(p, other))
+    XCTAssertFalse(kept.moved)
+    XCTAssertEqual(kept.lines.first?.text, RackBar.checking)
+  }
+
+  /// A typed, valid trim not yet committed is a change (0.2.1 review, finding 1): the bar shows; a trim stepped back to
+  /// the applied value is none.
+  func testATypedTrimOrABufferEditedShowsTheBar() throws {
+    let s = try Fixture.snapshot(Fixture.studioA)   // dev1: trim -1.25 ms, buffer 128
+    var p = page(s)
+    p.typeTrim("dev1", "0.5", s)
+    XCTAssertNotNil(RackBar(p, s))
+    p.cancelTrim()
+    XCTAssertNil(RackBar(p, s))
+    p.edit(buffer: "dev1", frames: 256)
+    XCTAssertNotNil(RackBar(p, s))
+    p.edit(buffer: "dev1", frames: 128)
+    XCTAssertNil(RackBar(p, s), "back at the applied value: nothing to apply, no bar (0.2.1's \"setup in use\")")
+  }
+}

@@ -43,7 +43,7 @@ final class PlaceTests: XCTestCase {
   func testTitles() {
     XCTAssertNil(Place.role.title)
     XCTAssertEqual(Place.rack.title, "Rack")
-    XCTAssertEqual(rackPages.map(\.title), ["Ports", "Hardware", "Device", "Calibrate"])
+    XCTAssertEqual(rackPages.map(\.title), ["Ports", "Hardware", "Device", "Output and input trim"])
     XCTAssertEqual(Place.calibrate(voice: 2).title, "Voice 2 calibration")
     XCTAssertEqual(Place.tables.title, "Calibration tables")
   }

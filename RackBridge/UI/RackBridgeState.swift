@@ -252,7 +252,6 @@ final class RackBridgeState: ObservableObject {
     if trimReadingsMemory.set(port: port, field, text, level: level) { objectWillChange.send() }
   }
 
-  func openCalibration(voice: Int) { update { $0.openCalibration(voice: voice, now: now()) } }
   /// Remembers the input (the next panel starts there), then sends it.
   func setListenInput(_ input: ListenInput) {
     listenMemory.save(input)

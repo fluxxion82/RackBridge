@@ -202,25 +202,17 @@ struct TableMenu: View {
   }
 }
 
-/// Calibrate… (design §6). On a Voice row (`opensPage`, the default) it opens the legacy Calibrate page for the voice
-/// through `state.go`, which sends `openCalibration`: opening and navigating are one action, and a declined open
-/// changes nothing. On that page's own "Calibrate a voice" list (`opensPage` false) it opens the panel in place, as
-/// today. Enabled by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
+/// Calibrate… on a voice row (design §6; instance-and-rack §2.1): opens the voice's calibration page through `state.go`,
+/// which sends `openCalibration`: opening and navigating are one action, and a declined open changes nothing. Enabled
+/// by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
 struct CalibrateButton: View {
   @EnvironmentObject var state: RackBridgeState
   let voice: Int
   let snapshot: Snapshot
-  var opensPage = true
 
   var body: some View {
     let b = VoiceCalibration.button(snapshot, voice: voice)
-    Button("Calibrate…") {
-      if opensPage {
-        state.go(.calibrate(voice: voice))
-      } else {
-        state.openCalibration(voice: voice)   // already on the page; a no-op when the panel is open for this voice
-      }
-    }
+    Button("Calibrate…") { state.go(.calibrate(voice: voice)) }
     .controlSize(.small)
     .fixedSize()
     .disabled(!b.enabled)

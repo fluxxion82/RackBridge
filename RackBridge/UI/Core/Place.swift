@@ -25,7 +25,7 @@ enum Place: Hashable {
       case .ports: return "Ports"
       case .hardware: return "Hardware"
       case .device: return "Device"
-      case .calibrate: return "Calibrate"
+      case .calibrate: return "Output and input trim"   // phase B: calibration and tables went to the Voice page
       }
     }
   }

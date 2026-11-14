@@ -862,7 +862,7 @@ private struct GenericFormSection: View {
       if form.ins > 0 { counter("First input", inFirst, 1...256) { v in set { $0.inFirst = v } } }
       if form.outs > 0 { volts("Outputs' volts at full scale", form.outVolts) { v in set { $0.outVolts = v } } }
       if form.ins > 0 { volts("Inputs' volts at full scale", form.inVolts) { v in set { $0.inVolts = v } } }
-      Caption("Not known? Enter 10, Apply, send +5 V (Rack › Calibrate, Output trim, Test) and enter twice what your meter reads")
+      Caption("Not known? Enter 10, Apply, send +5 V (Rack › Output and input trim, Output trim, Test) and enter twice what your meter reads")
       if form.ins > 0 {
         Toggle("Inputs are DC-coupled", isOn: Binding(get: { form.inDc }, set: { v in set { $0.inDc = v } }))
         Caption("Most interfaces' inputs are AC-coupled: they cannot carry CV")

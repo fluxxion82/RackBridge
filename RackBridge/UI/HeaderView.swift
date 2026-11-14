@@ -41,7 +41,7 @@ struct InstanceHeader: View {
         .help("What this instance sends: Live's clock, MIDI notes as pitch and gate CV, eight automatable CV outputs, or a mix of the inputs onto chosen outputs. The other roles' settings are kept.")
         Button("Rack") { state.go(.rack) }
           .fixedSize()
-          .help("The audio interface, its modules, the ports and the calibration tools, shared by every RackBridge in this Live set's process.")
+          .help("The audio interface, its modules, the ports and the output and input trims, shared by every RackBridge in this Live set's process.")
       }
       .disabled(!state.editable)
       InstanceStatus()
@@ -97,8 +97,8 @@ struct InstanceStatus: View {
   }
 }
 
-/// Under the instance header on a page opened from a voice row (phase A: the legacy Calibrate page): Back to the role
-/// page and the page's title.
+/// Under the instance header on a page opened from a voice row (a voice's calibration page, the calibration tables):
+/// Back to the role page and the page's title.
 struct InstanceBackRow: View {
   @EnvironmentObject var state: RackBridgeState
   let place: Place

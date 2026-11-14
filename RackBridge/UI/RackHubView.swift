@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The rack's first page in phase A (instance-and-rack §5): one row per page the rack holds for now, each opening
+/// The rack's first page in phases A and B (instance-and-rack §5): one row per page the rack holds for now, each opening
 /// today's page unchanged (a legacy place entered from the rack; its Back returns here). Plain rows: the title, one line
 /// under it, a chevron.
 struct RackHubView: View {
@@ -16,7 +16,7 @@ struct RackHubView: View {
     Row(page: .ports, line: "Which instance holds each output."),
     Row(page: .hardware, line: "The audio interface, its modules and the interface Live plays on."),
     Row(page: .device, line: "Timing trim, the inputs, Restart audio and the bridge's status."),
-    Row(page: .calibrate, line: "Calibration tables, a voice's calibration, output trim and input trim."),
+    Row(page: .calibrate, line: "A DMM trim per output, and the inputs' trim against a trimmed output."),
   ]
 
   var body: some View {

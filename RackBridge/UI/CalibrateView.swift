@@ -1,109 +1,19 @@
 import SwiftUI
 
-/// The calibration panel (M3: `CalibrationPanelView`, open while a voice is being calibrated; while none is, a
-/// Calibrate… per active voice, as on the Voice page: `VoiceCalibration.entries`), the calibration library
-/// (import, delete, rescan; a selected table's curve) and the per-output trim (Task 17b: every level and Cv12 output of
-/// the instance's device, in sections by module): a test level per output at its row's level, the two DMM readings,
-/// Fit, and Apply (which restarts the audio, as every config change). Procedure: docs/testing/m2-output-trim.md.
+/// The legacy Calibrate place (Rack › Output and input trim, until phase C moves both to the jack detail): the per-output
+/// trim (Task 17b: every level and Cv12 output of the instance's device, in sections by module): a test level per output
+/// at its row's level, the two DMM readings, Fit, and Apply (which restarts the audio, as every config change); and the
+/// inputs' loopback trim (`TrimInputsSection`). Procedure: docs/testing/m2-output-trim.md. Phase B moved the calibration
+/// panel to the voice's calibration page (`CalibratePageView`) and the tables to `TablesView`.
 struct CalibrateView: View {
   @EnvironmentObject var state: RackBridgeState
-  /// The table whose Delete was pressed, while its confirmation is up.
-  @State private var deleting: String?
-  /// The name shown in the dialog's title; kept after `deleting` clears so the title never empties while it animates out.
-  @State private var deleteName = ""
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
-    let entries = VoiceCalibration.entries(s)
     // M4 fixes: the reader keeps an Output trim row in view when one of its fields gains focus or is submitted
     // (the owner saw the page scroll away from the row; not reproduced offscreen).
     ScrollViewReader { proxy in
       Form {
-        // Once per body (the model reads the remembered input from UserDefaults).
-        if let panel = state.calibrationPanel, panel.stage != .closed {
-          CalibrationPanelView(model: panel, snapshot: s)
-        } else if !entries.isEmpty {
-          // No panel: a way to open one here, so Close (or leaving the page) is not a trip back to the Voice page.
-          Section {
-            ForEach(entries) { e in
-              // M4 fixes (R21): one row per voice (its caption inside it), the button beside the label while both fit,
-              // under it otherwise (at 420 pt the label ran into the button).
-              VStack(alignment: .leading, spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                  HStack(spacing: 8) {
-                    Text(e.title).lineLimit(1).fixedSize()
-                    Spacer(minLength: 8)
-                    CalibrateButton(voice: e.voice, snapshot: s, opensPage: false)
-                  }
-                  VStack(alignment: .leading, spacing: 4) {
-                    Text(e.title)
-                    CalibrateButton(voice: e.voice, snapshot: s, opensPage: false)
-                  }
-                }
-                if let caption = e.button.caption {
-                  Text("Calibrate voice \(e.voice): \(caption)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fitsWidth()
-                }
-                if let note = e.note {   // Task 17b: the table's volts against the port's
-                  Label("Voice \(e.voice): \(note)", systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fitsWidth()
-                }
-              }
-            }
-          } header: {
-            Text("Calibrate a voice")
-          } footer: {
-            Text("Opens the calibration panel here, as Calibrate… on the Voice page does. Leaving this page closes the panel and ends a run.")
-              .sectionFooter()
-          }
-        }
-        Section {
-          if s.calibrations.isEmpty {
-            Text("No tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fitsWidth()
-          }
-          ForEach(s.calibrations, id: \.self) { name in
-            let selected = s.calibration.library?.name == name
-            LabeledContent {
-              Button("Delete") { deleteName = name; deleting = name }
-                .controlSize(.small)
-            } label: {
-              // Selecting shows the table's curve and summary below the list, or "imported" (design §6).
-              Button { state.selectCalibration(selected ? nil : name) } label: {
-                MenuChoiceLabel(title: name, marked: selected)
-              }
-              .buttonStyle(.plain)
-            }
-          }
-          if let table = s.calibration.library {
-            let detail = LibraryTableModel(table, ports: s.studio.ports)
-            if !detail.imported, !detail.curve.isEmpty { CalibrationCurveView(points: detail.curve) }
-            // By offset: two equal lines would repeat an id.
-            ForEach(Array(detail.lines.enumerated()), id: \.offset) {
-              Text($0.element).font(.caption).foregroundStyle(.secondary).fitsWidth()
-            }
-          }
-          HStack {
-            // The prompt runs modally on the main thread: never open it while a restart is running.
-            Button("Import…") {
-              if let file = CalibrationImportPrompt.run() { state.send(.importCalibration(path: file.path, name: file.name)) }
-            }
-            .disabled(!state.editable)
-            Button("Rescan") { state.send(.rescanCalibrations) }
-          }
-        } header: {
-          Text("Calibration tables")
-        } footer: {
-          Text("Silent Way format, one line per MIDI note. Tables are chosen per voice on the Voice page; Calibrate… (above, or on a voice row there) makes one. Select a table to see its curve.")
-            .sectionFooter()
-        }
-
         Section {
           // Task 17b: every level and Cv12 output of the instance's device, by module.
           ForEach(OutputTrimTarget.groups(s), id: \.module) { g in
@@ -128,16 +38,6 @@ struct CalibrateView: View {
         TrimInputsSection(snapshot: s)   // M4: the ES-8 inputs' loopback trim
       }
       .formStyle(.grouped)
-      // On the Form, not the Section: a modifier on a Section inside a Form applies per row, so the dialog sits on the Form.
-      .confirmationDialog("Delete \"\(deleteName)\"?",
-                          isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-        Button("Delete", role: .destructive) {
-          if let n = deleting { state.send(.deleteCalibration(n)) }
-          deleting = nil
-        }
-      } message: {
-        Text("Voices using it play Linear until another table is chosen.")
-      }
     }
   }
 }

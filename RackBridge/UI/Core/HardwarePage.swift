@@ -198,6 +198,12 @@ struct HardwarePage: Equatable {
       }
       return false
     }
+    // Review round 1 of phase E: a recovery asked for and refused by the plug-in ("draftFromMigrated: the studio is not
+    // refused": another editor repaired the setup first), or a setup no longer refused, ends the wait; otherwise it
+    // would hide `moved` for good.
+    if awaitingRecovery, s.studio.refused == nil || s.commandError?.hasPrefix("draftFromMigrated:") == true {
+      awaitingRecovery = false
+    }
     if awaitingRecovery, let r = s.studio.recovery {
       awaitingRecovery = false
       base = s.studio.json
@@ -411,8 +417,11 @@ struct HardwarePage: Equatable {
     return .checkStudio(serial: serial, studio: json)
   }
 
-  /// Asks for the refused studio's recovery draft; it opens when the snapshot carries it.
-  mutating func askRecovery() -> EditorCommand {
+  /// Asks for the refused studio's recovery draft; it opens when the snapshot carries it. Nothing (nil) unless `s`, the
+  /// snapshot the button was drawn from, still shows the setup refused (review round 1 of phase E: a stale press after
+  /// another editor's repair).
+  mutating func askRecovery(_ s: Snapshot) -> EditorCommand? {
+    guard s.studio.refused != nil else { return nil }
     awaitingRecovery = true
     return .draftFromMigrated
   }

@@ -76,3 +76,22 @@ enum HardwareInfo {
     "Timing trim": timingTrim, "Buffer": buffer, "Channels": channels,
   ]
 }
+
+/// Edit setup while the setup's interface is not connected (design §2.4: the first use, whose default setup names an
+/// interface that is not here, and an unplugged cable alike; the offline notice's own predicate, `RackProblem.offline`)
+/// or the setup has none (`RackProblem.noInterface`, review round 1 of phase E): three numbered lines over the Audio
+/// interface section, naming the controls the page has (Change… on the interface's row; the section's Add when the draft
+/// has no interface record). None otherwise: they go as soon as the interface plays, or when another problem takes
+/// precedence (refused, lost). No new state: the draft is the one Edit setup edits.
+enum SetupSteps {
+  static func lines(_ s: Snapshot, draft: HardwareDraft) -> [String] {
+    switch RackProblem(s) {
+    case .offline?, .noInterface?: break
+    default: return []
+    }
+    return [draft.devices.isEmpty ? "1. Under \(HardwareTitle.audioInterface), add the interface RackBridge plays on."
+              : "1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",
+            "2. Under \(HardwareTitle.modules), remove what you do not have and add what you do.",
+            "3. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."]
+  }
+}

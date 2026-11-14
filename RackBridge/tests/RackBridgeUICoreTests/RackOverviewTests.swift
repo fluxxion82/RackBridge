@@ -20,7 +20,7 @@ final class RackOverviewTests: XCTestCase {
     let o = RackOverview(try Fixture.snapshot(Fixture.studioA))
     XCTAssertEqual(o.interfaces, ["ES-8 · playing", "UltraLite-mk5 · not connected"])
     XCTAssertEqual(o.live, "Live plays on Clarett 8Pre")
-    XCTAssertNil(o.problem)
+    XCTAssertNil(o.recovery, "playing: the MOTU offline is not the instance's interface")
     XCTAssertNil(o.empty)
     XCTAssertEqual(o.cards.map(\.module), ["es8", "es5", "es3", "generic"], "the setup's order: a module, then what it hosts")
     XCTAssertEqual(o.cards.map(\.heading), ["On ES-8", nil, nil, "On UltraLite-mk5"], "two interfaces: headed")
@@ -149,7 +149,9 @@ final class RackOverviewTests: XCTestCase {
   /// the refused text does not list the module; a module of the refused text without ports has no card.
   func testARefusedSetup() throws {
     let o = RackOverview(try Fixture.snapshot(Fixture.studioRefused))
-    XCTAssertEqual(o.problem, "config.json: setup refused: modules[1]: unknown type 'esx8md'")
+    XCTAssertEqual(o.recovery, RackOverview.Recovery(text: "config.json: setup refused: modules[1]: unknown type 'esx8md'",
+                                                     level: .error, button: "Start from a working setup",
+                                                     action: .show(.setup(focus: .refused)), startsRecovery: true))
     XCTAssertEqual(o.interfaces, ["Clarett · stopped"])
     XCTAssertEqual(o.cards.map(\.module), ["es8", "es5"])
     XCTAssertEqual(o.cards.map(\.title), ["ES-8", "ES-5"])

@@ -127,7 +127,7 @@ final class HardwarePageTests: XCTestCase {
     s.studio.refused = "modules[1]: unknown type 'esx8md'"
     var p = HardwarePage()
     _ = p.follow(s, busy: false)
-    XCTAssertEqual(p.askRecovery(), .draftFromMigrated)
+    XCTAssertEqual(p.askRecovery(s), .draftFromMigrated)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     rec.addBase("es8", device: "dev1", link: "adat")
@@ -159,7 +159,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.state(s), .unchanged, "nothing to apply from it")
     XCTAssertFalse(p.canApply(s))
     // The recovery's draft is typed: the raw text goes.
-    _ = p.askRecovery()
+    _ = p.askRecovery(s)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     s.studio.recovery = RecoveryDraft(studio: rec.json(), outputTrims: [:])
@@ -249,7 +249,7 @@ final class HardwarePageTests: XCTestCase {
     s.studio.refused = "modules[1]: unknown type 'esx8md'"
     var p = HardwarePage()
     _ = p.follow(s, busy: false)
-    _ = p.askRecovery()
+    _ = p.askRecovery(s)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     rec.addBase("es8", device: "dev1", link: "adat")

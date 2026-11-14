@@ -132,7 +132,16 @@ final class RackBridgeState: ObservableObject {
   }
   /// Whether a Show for `to` does something (its button is enabled).
   func canShow(_ to: Place) -> Bool { core.canShow(to) }
-  /// A notice's button.
+  /// Phase E, the overview's Start from a working setup (design §2.2): Edit setup at the refused setup's reason; the
+  /// recovery draft is asked for (`recoverStudio`) only when this editor holds no draft of its own, so a held draft is
+  /// never replaced by a button outside Edit setup (Edit setup's own button asks whatever the draft).
+  func startRecovery() {
+    guard let s = snapshot, s.studio.refused != nil, core.canShow(.setup(focus: .refused)) else { return }
+    let ask = !hardware.holdsEdit(s)
+    show(.setup(focus: .refused))
+    if ask, place.isSetup { recoverStudio() }
+  }
+  /// A notice's button, and the overview's recovery button but Start from a working setup.
   func perform(_ action: Notice.Action) {
     switch action {
     case .restartAudio: send(.restart)
@@ -407,8 +416,12 @@ final class RackBridgeState: ObservableObject {
     hardwareCheck?.cancel()
     send(hardware.rebase(s))
   }
-  /// "Start from a working setup": the recovery draft opens when the snapshot carries it.
-  func recoverStudio() { send(hardware.askRecovery()) }
+  /// "Start from a working setup": the recovery draft opens when the snapshot carries it; nothing once the setup is no
+  /// longer refused (`HardwarePage.askRecovery`).
+  func recoverStudio() {
+    guard let s = snapshot, let command = hardware.askRecovery(s) else { return }
+    send(command)
+  }
 
   private func scheduleHardwareCheck() {
     hardwareCheck?.cancel()

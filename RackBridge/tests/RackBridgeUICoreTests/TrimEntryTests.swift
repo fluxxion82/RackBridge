@@ -72,9 +72,10 @@ final class TrimEntryTests: XCTestCase {
     p.typeTrim("dev1", "1", s)
     _ = p.follow(s, busy: false)
     XCTAssertNil(p.trimEntry, "a completed Apply")
-    // The recovery draft.
+    // The recovery draft (only a refused setup has one).
     p.typeTrim("dev1", "1", s)
-    _ = p.askRecovery()
+    s.studio.refused = "modules[1]: unknown type 'esx8md'"
+    _ = p.askRecovery(s)
     s.studio.recovery = RecoveryDraft(studio: s.studio.json, outputTrims: [:])
     _ = p.follow(s, busy: false)
     XCTAssertNil(p.trimEntry, "the recovery draft")

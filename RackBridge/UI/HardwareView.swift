@@ -277,12 +277,22 @@ private struct InterfaceSection: View {
   var body: some View {
     let draft = state.hardware.draft
     let layout = draft.interfaceSection(detected: detected)
+    let steps = SetupSteps.lines(snapshot, draft: draft)
     Section {
+      if !steps.isEmpty {
+        // Phase E (design §2.4): while the interface is not connected, the three numbered lines over the section's rows;
+        // the Audio interface focus (the offline notice's Show) lands here, the interface's row and its Change… below.
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(steps, id: \.self) { Text($0).fitsWidth() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(JumpTarget(id: SetupFocus.audioInterface.row))
+      }
       ForEach(Array(layout.records.enumerated()), id: \.element) { k, id in
         if let d = draft.devices.first(where: { $0.id == id }) {
-          // Phase D: the first record is the Audio interface focus (the offline notice's Show, phase E).
+          // Phase D: the first record is the Audio interface focus, unless the numbered lines stand over it (phase E).
           DeviceRow(snapshot: snapshot, device: d, detected: detected)
-            .modifier(JumpTarget(id: k == 0 ? SetupFocus.audioInterface.row : "\(SetupFocus.audioInterface.row).\(id)"))
+            .modifier(JumpTarget(id: k == 0 && steps.isEmpty ? SetupFocus.audioInterface.row : "\(SetupFocus.audioInterface.row).\(id)"))
         }
       }
       if let line = layout.severalLine { Caption(line, color: .orange) }

@@ -69,10 +69,24 @@ struct RackOverview: Equatable {
 
   /// "ES-8 · playing", "UltraLite-mk5 · not connected".
   let interfaces: [String]
+  /// Phase E (design §2.2): while the rack does not play (`RackProblem`, the header's notice's own predicate), the line
+  /// and the button at the top of the overview that lead to the fix, to the same place as the notice's.
+  struct Recovery: Equatable {
+    /// The refused setup's reason in Edit setup's words; otherwise the notice's text.
+    let text: String
+    let level: Notice.Level
+    /// "Start from a working setup", "Restart audio", or the page it opens ("Edit setup", "Audio and timing").
+    let button: String
+    let action: Notice.Action
+    /// Start from a working setup: it also asks for the recovery draft, unless this editor holds a draft of its own
+    /// (`RackBridgeState.startRecovery`).
+    let startsRecovery: Bool
+  }
+
   /// "Live plays on Clarett 8Pre"; nil without an interface record.
   let live: String?
-  /// The refused setup's reason (`studio.refused`), in the Hardware page's words.
-  let problem: String?
+  /// While the rack does not play: what leads to the fix; nil while it plays.
+  let recovery: Recovery?
   let cards: [Card]
   /// Shown instead of the cards when the setup in use has no jack.
   let empty: String?
@@ -94,7 +108,7 @@ struct RackOverview: Equatable {
     } else {
       live = "Live plays on \(s.liveDevice.name.isEmpty ? s.liveDevice.uid : s.liveDevice.name)"
     }
-    problem = s.studio.refused.map(HardwareText.refused)
+    recovery = RackProblem(s).map(RackOverview.recovery)
 
     // The setup in use: every port once, in the table's order.
     var seen = Set<String>()
@@ -127,6 +141,22 @@ struct RackOverview: Equatable {
     }
     self.cards = cards
     empty = cards.isEmpty ? RackOverview.emptyText : nil
+  }
+
+  /// The overview's recovery for `p`: the notice's place and text; for a refused setup its reason and Start from a
+  /// working setup (design §2.2), for a lost interface Restart audio (as the notice).
+  static func recovery(_ p: RackProblem) -> Recovery {
+    let n = p.notice(rack: true)
+    let action = p.place.map(Notice.Action.show) ?? .restartAudio
+    switch p {
+    case .refused(let reason):
+      return Recovery(text: HardwareText.refused(reason), level: .error, button: HardwareText.recover, action: action,
+                      startsRecovery: true)
+    case .lost:
+      return Recovery(text: n.text, level: n.level, button: "Restart audio", action: action, startsRecovery: false)
+    case .offline, .noInterface, .stopped:
+      return Recovery(text: n.text, level: n.level, button: p.place?.title ?? "", action: action, startsRecovery: false)
+    }
   }
 
   /// A studio device's state in plain words.

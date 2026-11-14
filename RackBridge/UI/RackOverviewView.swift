@@ -11,11 +11,19 @@ struct RackOverviewView: View {
     let o = RackOverview(state.snapshot ?? Snapshot())
     Form {
       Section {
+        if let r = o.recovery {
+          // Phase E (design §2.2): while the rack does not play, what leads to the fix, at the top: the header's notice's
+          // place (Start from a working setup also asks for the recovery draft when this editor holds none).
+          VStack(alignment: .leading, spacing: 6) {
+            Label(r.text, systemImage: r.level == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+              .foregroundStyle(r.level == .error ? Color.red : Color.orange)
+              .fitsWidth()
+            Button(r.button) { if r.startsRecovery { state.startRecovery() } else { state.perform(r.action) } }
+              .fixedSize()
+          }
+        }
         ForEach(Array(o.interfaces.enumerated()), id: \.offset) { _, line in Text(line).fitsWidth() }
         if let live = o.live { Text(live).foregroundStyle(.secondary).fitsWidth() }
-        if let p = o.problem {
-          Label(p, systemImage: "exclamationmark.circle").foregroundStyle(.red).fitsWidth()
-        }
         if let e = o.empty { Text(e).foregroundStyle(.secondary).fitsWidth() }
       }
       ForEach(o.cards) { card in

@@ -949,6 +949,26 @@ MainActor.assumeIsolated {
     win.contentView = nil
   }
 
+  // A focus jump waits 0.15 s before it scrolls and flashes: a navigation inside that delay drops it (`RowJump.focus`), so
+  // the old page's callback sets no highlight.
+  do {
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(two))
+    st.go(.rack)
+    st.go(.setup(focus: .livePlaysOn))
+    let host = NSHostingView(rootView: AnyView(HardwareView(focus: .livePlaysOn).environmentObject(st)
+      .environment(\.menusInert, true).frame(width: 600, height: 260)))
+    host.frame = NSRect(x: 0, y: 0, width: 600, height: 260)
+    let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.layoutSubtreeIfNeeded()
+    st.go(.audio(focus: nil))
+    spin(0.6)
+    if st.hardware.highlighted != nil { fail("focus left before its delay: the old jump set the highlight \(String(describing: st.hardware.highlighted))") }
+    print("focus left before its delay: no highlight set")
+    win.contentView = nil
+  }
+
   // An info text open (inline, under its title): Escape closes it and is consumed (Live would close the plug-in window
   // on it), through the editor's key path (`EditorRootView.performEditKey`); a stand-in closer is registered. The window
   // is never ordered in.

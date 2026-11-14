@@ -64,6 +64,9 @@ enum RowJump {
   /// 30 % of its height), so the section title above it stays in view; `.top` hid it.
   static let anchor = UnitPoint(x: 0.5, y: 0.3)
 
+  /// The latest place focus jump asked for (`focus`); an older one still waiting for its delay is dropped.
+  @MainActor private static var activations = 0
+
   /// Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen). Only
   /// this activation's flash ends (a later press on the same row keeps its own).
   @MainActor static func land(_ state: RackBridgeState, _ proxy: ScrollViewProxy, page: HardwarePage,
@@ -80,8 +83,13 @@ enum RowJump {
   }
 
   /// A place's focus: the same jump once the page's rows exist (0.15 s, as for a mark), without a request.
+  /// The jump runs only if it is still the latest one and the editor is still where it was asked (a navigation or a new
+  /// focus within the 0.15 s delay leaves the old callback nothing to update).
   @MainActor static func focus(_ state: RackBridgeState, _ proxy: ScrollViewProxy, row: String, reduceMotion: Bool) {
+    activations += 1
+    let token = activations, place = state.place
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+      guard token == activations, state.place == place else { return }
       var page = state.hardware
       let flash = page.flash(row)
       land(state, proxy, page: page, flash: flash, reduceMotion: reduceMotion)

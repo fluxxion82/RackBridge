@@ -26,7 +26,7 @@ final class RackOverviewTests: XCTestCase {
     XCTAssertEqual(o.cards.map(\.heading), ["On ES-8", nil, nil, "On UltraLite-mk5"], "two interfaces: headed")
     XCTAssertEqual(o.cards.map(\.title), ["ES-8", "ES-5", "ES-3", "MOTU UltraLite"])
     XCTAssertEqual(o.cards.map(\.line), ["8 outputs, 4 inputs · USB", "8 gates · on ES-8 (uses its output 7)",
-                                         "8 outputs · ES-8's ADAT out", "2 outputs, 1 input · channels 1–2 / 1"])
+                                         "8 outputs · channels 9–16", "2 outputs, 1 input · channels 1–2 / 1"])
 
     let es8 = try card(o, "es8")
     XCTAssertEqual(es8.rows.map(\.lead), ["out", "in"])

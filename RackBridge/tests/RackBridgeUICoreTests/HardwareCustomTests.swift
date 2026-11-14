@@ -73,15 +73,17 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertEqual(p.custom(try plain()).pairs, ["es5"])
   }
 
-  /// The Clarett and USB defaults are ordinary, the ES-3 after the ES-8 on USB too: each module is compared with the
-  /// draft's own default computed without it.
-  func testTheClarettAndUsbDefaultsAndTheModuleLeftOut() {
+  /// The USB defaults are ordinary, the ES-3 after the ES-8 on USB too: each module is compared with the draft's own
+  /// default computed without it. Phase G: an ES-8 over ADAT has no default to be custom against, behind any interface.
+  func testTheUsbDefaultsAndTheModuleLeftOut() {
     var clarett = HardwareDraft()
     clarett.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
     clarett.addBase("es8", device: "dev1", link: "adat")
     clarett.addExpander("es5", host: "es8")
+    clarett.setFirstChannel("es8", inputs: false, first: 11)
+    clarett.setFirstChannel("es8", inputs: true, first: 13)
     XCTAssertEqual(clarett.modules[0].outs, Array(11...18))
-    XCTAssertTrue(clarett.customChannels().isEmpty, "an ES-8 behind a Clarett at 11–18 / 13–16")
+    XCTAssertTrue(clarett.customChannels().isEmpty, "an ES-8 over ADAT: never custom, at 11–18 / 13–16 or anywhere")
     var usb = HardwareDraft()
     usb.devices = [DraftDevice(id: "dev1", uid: "es8", name: "ES-8")]
     usb.addBase("es8", device: "dev1")

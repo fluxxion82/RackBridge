@@ -117,19 +117,20 @@ final class HardwareDraftTests: XCTestCase {
     XCTAssertEqual(s.first?.text, "NTX-8CV (2) (USB, 8 out / 0 in): add an NTX-8CV here")
   }
 
-  // Review round 1.
+  // Review round 1; Phase G: over ADAT the first free channels, whatever the interface's name.
   func testCatalogueDefaultsOnAddAndLinkChange() {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
+    d.addGeneric(device: "dev1", outs: 10, ins: 8, outVolts: 10, inVolts: 10, inDc: true)
     d.addBase("es8", device: "dev1", link: "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))   // the catalogue's Clarett ADAT channels, not the first free
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[1].outs, Array(11...18))   // the first free after the interface's own jacks
+    XCTAssertEqual(d.modules[1].ins, Array(9...12))
     d.setLink("es8", "usb")
-    XCTAssertEqual(d.modules[0].outs, Array(1...8))
-    XCTAssertEqual(d.modules[0].ins, Array(1...4))
+    XCTAssertEqual(d.modules[1].outs, Array(1...8))
+    XCTAssertEqual(d.modules[1].ins, Array(1...4))
     d.setLink("es8", "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[1].outs, Array(11...18))
+    XCTAssertEqual(d.modules[1].ins, Array(9...12))
   }
 
   func testDeviceIdsAreNeverHandedOutTwice() {
@@ -203,6 +204,8 @@ extension HardwareDraftTests {
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
     d.liveDevice = DraftLiveDevice(uid: "c-uid", name: "Clarett 8Pre", channel: 1)
     d.addBase("es8", device: "dev1", link: "adat")
+    d.setFirstChannel("es8", inputs: false, first: 11)   // Phase G: v0.1's channels as the engine migrates them, not a default
+    d.setFirstChannel("es8", inputs: true, first: 13)
     d.addExpander("es5", host: "es8")
     return d
   }
@@ -231,8 +234,8 @@ extension HardwareDraftTests {
     d.moveEs8(link: "adat", uid: "c-uid", name: "Clarett 8Pre")
     XCTAssertEqual(d.devices, [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")])
     XCTAssertEqual(d.modules[0].link, "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[0].outs, Array(1...8), "Phase G: the first free channels, shown in the Edit form to change")
+    XCTAssertEqual(d.modules[0].ins, Array(1...4))
     XCTAssertEqual(HardwareDraft.decode(d.json()), d)
     // No ES-8 detected: the USB choice names {uid: "", name: "ES-8"} (the name rule finds it once it is connected).
     let target = HardwareDraft.usbTarget(detected: [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 20, inputs: 20)])
@@ -403,27 +406,27 @@ extension HardwareDraftTests {
     XCTAssertEqual(e.defaultLabel("esx8cv"), "ESX-8CV")
   }
 
-  /// T18-7, T18-8: where the catalogue knows an ES-8's jacks for its link (USB: outs 1-8, ins 1-4; ADAT on a Clarett:
-  /// outs 11-18, ins 13-16) they are assigned exactly, as the M6 repair does, whatever else sits on those channels:
-  /// checkStudio reports the clash (studio_commands_test), never a silent move to other channels. Elsewhere (ADAT behind
-  /// another interface) the device's next free channels.
+  /// T18-7, T18-8: where the catalogue knows an ES-8's jacks for its link (USB: outs 1-8, ins 1-4) they are assigned
+  /// exactly, as the M6 repair does, whatever else sits on those channels: checkStudio reports the clash
+  /// (studio_commands_test), never a silent move to other channels. Over ADAT (Phase G: behind any interface) the
+  /// device's next free channels.
   func testEs8LinksTakeTheirJacksExactly() {
     // USB with a generic interface already on outputs 1-8 and inputs 1-4 of the device.
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
     d.addGeneric(device: "dev1", outs: 8, ins: 4, outVolts: 10, inVolts: 10, inDc: true)
     d.addBase("es8", device: "dev1", link: "adat")
-    XCTAssertEqual(d.modules[1].outs, Array(11...18))
+    XCTAssertEqual(d.modules[1].outs, Array(9...16))
     d.moveEs8(link: "usb", uid: "es8-uid", name: "ES-8")
     XCTAssertEqual(d.modules[1].outs, Array(1...8), "the ES-8's own jacks, not outs 9-16")
     XCTAssertEqual(d.modules[1].ins, Array(1...4))
     XCTAssertEqual(d.modules[0].outs, Array(1...8), "the generic interface keeps its channels: the check names the clash")
-    // Topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) moved behind the Clarett over ADAT: the ES-8 on 11-18, the ES-3
-    // keeps 9-16 (the clash on 11-16 is the check's), the ES-5 follows its host.
+    // Topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) moved behind the Clarett over ADAT: the ES-8 on the free 1-8,
+    // the ES-3 keeps 9-16, the ES-5 follows its host.
     var a = topologyA()
     a.moveEs8(link: "adat", uid: "c-uid", name: "Clarett 8Pre")
-    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.outs, Array(11...18))
-    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.ins, Array(13...16))
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.outs, Array(1...8))
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.ins, Array(1...4))
     XCTAssertEqual(a.modules.first { $0.id == "es3" }?.outs, Array(9...16))
     XCTAssertEqual(a.modules.first { $0.id == "es5" }?.host, "es8")
     XCTAssertEqual(a.modules.first { $0.id == "es5" }?.pair, 4)

@@ -1380,18 +1380,36 @@ final class StateBox { weak var st: RackBridgeState? }
 @MainActor func commandName(_ data: Data) -> String { commandObject(data)["cmd"] as? String ?? "?" }
 
 MainActor.assumeIsolated {
-  // 1. go while busy, or with an unreadable snapshot, does nothing.
+  // 1. go while busy, with an unreadable snapshot, or with none does nothing: no typed draft applied (the adapter's own
+  //    guard comes before its flush, and EditorCore.go refuses too, so only a draft and the commands sent show it), no
+  //    command sent, the place unchanged.
   let running = load("snapshot-running")
-  let busy = RackBridgeState()
-  busy.applySnapshot(try! JSONEncoder().encode(running))
-  busy.send(.restart)
-  busy.go(.rack)
-  if busy.place != .role { fail("go(.rack) while busy moved the editor to \(busy.place)") }
-  let unreadable = RackBridgeState()
-  unreadable.applySnapshot(try! JSONEncoder().encode(running))
-  unreadable.applySnapshot(Data("{}".utf8))
-  unreadable.go(.rack)
-  if unreadable.place != .role { fail("go(.rack) with an unreadable snapshot moved the editor to \(unreadable.place)") }
+  @MainActor func refused(_ what: String, _ setup: @MainActor (RackBridgeState) -> Void) {
+    var sent: [String] = []
+    let st = RackBridgeState(sendCommand: { sent.append(commandName($0)) })
+    setup(st)
+    var applied = 0
+    _ = st.pendingDrafts.register { applied += 1 }
+    let before = st.place
+    sent.removeAll()
+    st.go(.rack)
+    if applied != 0 { fail("go(.rack) \(what) applied the typed drafts (\(applied) runs)") }
+    if !sent.isEmpty { fail("go(.rack) \(what) sent \(sent)") }
+    if st.place != before { fail("go(.rack) \(what) moved the editor to \(st.place)") }
+  }
+  refused("while busy") { st in
+    st.applySnapshot(try! JSONEncoder().encode(running))
+    st.send(.restart)
+    if st.editable { fail("the busy fixture is editable") }
+  }
+  refused("with an unreadable snapshot") { st in
+    st.applySnapshot(try! JSONEncoder().encode(running))
+    st.applySnapshot(Data("{}".utf8))
+    if st.editable { fail("the unreadable fixture is editable") }
+  }
+  refused("with no snapshot") { st in
+    if st.snapshot != nil { fail("the no-snapshot fixture has a snapshot") }
+  }
 
   // 2. A snapshot re-entering during a cleanup's send finds the new place, and moves nothing back. The fixture shows an
   //    input trim run on ES-8 in 1; here the level is armed on ES-8 out 2 and the panel is open on voice 1.

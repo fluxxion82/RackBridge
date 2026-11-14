@@ -729,6 +729,10 @@ MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
 // MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
 
+/// The accent the probe hosts are given (`.accentColor`: `.tint` does not reach `Color.accentColor`), so `flashBand` does not
+/// depend on the machine's accent colour.
+let probeAccent = Color(red: 0.0, green: 0.35, blue: 1.0)
+
 /// Phase D: the top of the band a jump's flash draws (`JumpTarget`: the accent colour behind a row, across most of the
 /// page's width), in points from the top of `host`; nil when no such band is drawn. A pixel row counts when at least 60 %
 /// of its samples between 10 % and 90 % of the width are tinted (blue above red by 0.12: the accent at 25 % over a light
@@ -920,7 +924,8 @@ MainActor.assumeIsolated {
   for (name, snap, make, row, scrolls, drawn) in focusCases {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
-    let host = NSHostingView(rootView: AnyView(make().environmentObject(st).environment(\.menusInert, true).frame(width: 600, height: 260)))
+    let host = NSHostingView(rootView: AnyView(make().environmentObject(st).environment(\.menusInert, true)
+      .accentColor(probeAccent).frame(width: 600, height: 260)))
     host.frame = NSRect(x: 0, y: 0, width: 600, height: 260)
     let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
     win.contentView = host
@@ -957,7 +962,7 @@ MainActor.assumeIsolated {
     st.go(.rack)
     st.go(.setup(focus: .livePlaysOn))
     let host = NSHostingView(rootView: AnyView(HardwareView(focus: .livePlaysOn).environmentObject(st)
-      .environment(\.menusInert, true).frame(width: 600, height: 260)))
+      .environment(\.menusInert, true).accentColor(probeAccent).frame(width: 600, height: 260)))
     host.frame = NSRect(x: 0, y: 0, width: 600, height: 260)
     let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
     win.contentView = host

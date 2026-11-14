@@ -937,6 +937,8 @@ MainActor.assumeIsolated {
     if drawn && landed == nil { fail("focus, \(name): the requested row's flash is not drawn in the window") }
     if !drawn && landed != nil { fail("focus, \(name): a flash is drawn for a row the page lacks") }
     if scrolls == true && after <= before + 1 { fail("focus, \(name): the page did not scroll (\(Int(before)) → \(Int(after)))") }
+    // The row lands a little below the top edge (`RowJump.anchor`), so the section title above it stays in view.
+    if scrolls == true, let y = landed, y < 24 { fail("focus, \(name): the row sits at the window's top edge (y \(Int(y))), its section title is hidden") }
     if scrolls == false && abs(after - before) > 1 { fail("focus, \(name): the page scrolled (\(Int(before)) → \(Int(after)))") }
     spin(1.2)
     if st.hardware.highlighted != nil { fail("focus, \(name): the flash did not end") }

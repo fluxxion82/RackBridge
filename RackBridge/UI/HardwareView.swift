@@ -60,14 +60,18 @@ struct HardwareView: View {
 /// timing): bring the row into view, then flash it through `HardwarePage`'s highlight for 1.2 s (Reduce Motion: the
 /// scroll only). One jump at a time per editor: only one rack page shows.
 enum RowJump {
+  /// Where the row lands: a little below the top edge (the row's own point at 30 % of its height meets the window's at
+  /// 30 % of its height), so the section title above it stays in view; `.top` hid it.
+  static let anchor = UnitPoint(x: 0.5, y: 0.3)
+
   /// Scroll first: a state change published in the same turn, before the scroll, cancelled it (seen offscreen). Only
   /// this activation's flash ends (a later press on the same row keeps its own).
   @MainActor static func land(_ state: RackBridgeState, _ proxy: ScrollViewProxy, page: HardwarePage,
                               flash: HardwarePage.Highlight, reduceMotion: Bool) {
     var page = page
     if reduceMotion { page.clearHighlight() }
-    if reduceMotion || !HardwareView.animatesScroll { proxy.scrollTo(flash.id, anchor: .top) }
-    else { withAnimation { proxy.scrollTo(flash.id, anchor: .top) } }
+    if reduceMotion || !HardwareView.animatesScroll { proxy.scrollTo(flash.id, anchor: RowJump.anchor) }
+    else { withAnimation { proxy.scrollTo(flash.id, anchor: RowJump.anchor) } }
     state.setHardwareView { $0 = page }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
       if reduceMotion { state.setHardwareView { $0.endHighlight(flash.token) } }

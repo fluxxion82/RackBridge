@@ -10,7 +10,8 @@ import SwiftUI
 // …: the page with that row expanded, as a click on its line does). Needs
 // AppKit and a window server: run by hand (tests/layout/run_layout.sh), not by check.sh. Look at every PNG: clipped
 // text, a row wider than the page, a control off the edge. M4 fixes, Task 3: after the pages, an interaction check of
-// the Calibrate page's Output trim rows (`trimInteraction`); it prints `FAIL: <what>` and the harness exits non-zero.
+// a jack's output trim (`trimInteraction`; phase C: on the jack's page); it prints `FAIL: <what>` and the harness exits
+// non-zero.
 // Usage: layout <output dir> <fixtures dir>
 //
 // Fix H round 2 (review M2, Codex gate H1): this harness runs on the owner's machine and must take no focus. Every window
@@ -85,8 +86,8 @@ func load(_ name: String) -> Snapshot { try! Snapshot.decode(Data(contentsOf: UR
 
 /// M7 Task 17b: topology A's pages by module and port (snapshot-studio-a: the ES-8 on USB with the ES-3 and the ES-5, a
 /// MOTU on dev2): a Mixer with slots holding ES-3 and ES-8 outputs, a Voice whose table was measured at other volts than
-/// its port's (the "recalibrate" line), the Calibrate page's trim rows by module, the MOTU's 8.5 V rows, the Ports page by
-/// device and module.
+/// its port's (the "recalibrate" line), a jack's page (ES-3 out 2, held by this instance), the MOTU's 8.5 V output as the
+/// instance's interface, the overview by interface and module (phase C; kinds 2 and 3: `rackPage`).
 func studioAPages() -> [(String, Snapshot, Int)] {
   let a = load("snapshot-studio-a")
   var mixer = a
@@ -103,8 +104,8 @@ func studioAPages() -> [(String, Snapshot, Int)] {
   calibrate.calibration.voice = nil
   var motu = calibrate
   motu.instanceDevice = "dev2"
-  return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("calibrate-a", calibrate, 2),
-          ("calibrate-motu", motu, 2), ("ports-a", a, 3), ("ports-one-interface", load("snapshot-running"), 3)]
+  return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("jack-a", calibrate, 2),
+          ("jack-motu", motu, 2), ("overview-a", a, 3), ("overview-one-interface", load("snapshot-running"), 3)]
 }
 
 /// T17b-1, T17b-4, T18-8: topology A grown to a full chain with the longest labels: a generic interface on the instance's
@@ -134,8 +135,9 @@ func longChain() -> Snapshot {
 }
 
 /// The editor pages on `longChain()`: an Input envelope on the 24-code-point input (and a route from it), a Mixer whose
-/// slots hold the generic's and an ESX-8CV's outputs, the Calibrate page's trim rows and input picker, the Ports page,
-/// a Voice pitch on the generic and a gate on an ESX-8CV (slow). (name, snapshot, kind as the render list's, open row)
+/// slots hold the generic's and an ESX-8CV's outputs, the generic's 24-code-point output and input on their jack pages,
+/// the overview, a Voice pitch on the generic and a gate on an ESX-8CV (slow). (name, snapshot, kind as the render
+/// list's, open row)
 func longChainPages() -> [(String, Snapshot, Int, String?)] {
   let a = longChain()
   var cv = a
@@ -157,8 +159,19 @@ func longChainPages() -> [(String, Snapshot, Int, String?)] {
   voice.instance.voice.voices = 1
   voice.instance.voice.slots[0].pitchPort = "generic-2.out12"
   voice.instance.voice.slots[0].gatePort = "esx8cv-6.out8"
-  return [("cv-long-env1", cv, 0, "env1"), ("mixer-long", mixer, 0, nil), ("calibrate-long", cal, 2, nil),
-          ("ports-long", a, 3, nil), ("voice-long", voice, 0, nil)]
+  return [("cv-long-env1", cv, 0, "env1"), ("mixer-long", mixer, 0, nil), ("jack-long", cal, 2, nil),
+          ("jack-long-in", cal, 2, nil), ("overview-long", a, 3, nil), ("voice-long", voice, 0, nil)]
+}
+
+/// Phase C: the port each jack page of the render lists shows (kind 2), by page name.
+let jackPagePorts: [String: String] = [
+  "jack": "es8.out3", "jack-refused": "es8.out3", "jack-a": "es3.out2", "jack-motu": "generic.out1",
+  "jack-long": "generic-2.out12", "jack-long-in": "generic-2.in12",
+]
+
+/// The render lists' kind 2 (a jack's page, `jackPagePorts`) and kind 3 (the rack overview), alone.
+@MainActor func rackPage(_ kind: Int, _ name: String) -> AnyView {
+  kind == 2 ? AnyView(JackDetailView(port: jackPagePorts[name] ?? "")) : AnyView(RackOverviewView())
 }
 
 /// T16-1: the Device page's Live lines in every state: foreign and held after a dropout (the fixture: a residual, a
@@ -419,7 +432,7 @@ MainActor.assumeIsolated {
   let pages: [(String, Snapshot, Int, String?)] = [
     ("voice", voice, 0, nil), ("cv", cv, 0, nil), ("mixer", mixer, 0, nil), ("device", voice, 1, nil),
     ("device-skipped", skipped, 1, nil),
-    ("device-denied", denied, 1, nil), ("calibrate", voice, 2, nil), ("calibrate-refused", denied, 2, nil),
+    ("device-denied", denied, 1, nil), ("jack", voice, 2, nil), ("jack-refused", denied, 2, nil),
     ("voice-dense", dense, 0, nil), ("cv-mod", cvMod, 0, nil), ("mixer-mod", mixerMod, 0, nil),
     ("voice-dense-lfo1", dense, 0, "lfo1"), ("voice-dense-lfo1-square", squareFree, 0, "lfo1"),
     ("voice-dense-env1", dense, 0, "env1"), ("voice-dense-env2", dense, 0, "env2"),
@@ -433,8 +446,7 @@ MainActor.assumeIsolated {
       let size = CGSize(width: w, height: h)
       switch kind {
       case 1: render(SettingsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
-      case 2: render(CalibrateView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
-      case 3: render(PortsView().environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
+      case 2, 3: render(rackPage(kind, name).environmentObject(st), "\(out)/\(name)-\(tag).png", size: size)
       default:
         if tag.hasPrefix("tall") {
           let v: AnyView = snap.instance.role == "voice" ? AnyView(VoiceView()) :
@@ -607,11 +619,11 @@ MainActor.assumeIsolated {
     if w > width + 0.5 { fail("\(name): asks for \(Int(w.rounded())) pt with nothing proposed, more than \(Int(width)) (420 pt in Live)") }
     checked += 1
   }
-  // 0.2.1 (owner's review): the Ports page with one interface (no interface heading) and two ("On <interface>").
-  for (name, snap) in [("Ports, two interfaces", load("snapshot-studio-a")), ("Ports, one interface", load("snapshot-running"))] {
+  // Phase C: the overview with one interface (no interface heading) and two ("On <interface>").
+  for (name, snap) in [("Overview, two interfaces", load("snapshot-studio-a")), ("Overview, one interface", load("snapshot-running"))] {
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
-    let host = NSHostingView(rootView: AnyView(PortsView().environmentObject(st).labeledContentStyle(LiveLabeledContent())
+    let host = NSHostingView(rootView: AnyView(RackOverviewView().environmentObject(st).labeledContentStyle(LiveLabeledContent())
       .environment(\.menusInert, true).frame(width: width, height: 2400)))
     host.frame = NSRect(x: 0, y: 0, width: width, height: 2400)
     let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -621,7 +633,7 @@ MainActor.assumeIsolated {
     let past = pastTheWindow(host, width: width)
     if !past.isEmpty { fail("\(name) at \(Int(width)) pt: \(past.count) views past the window, \(past.prefix(2).joined(separator: "; "))") }
     win.contentView = nil
-    ideal.rootView = AnyView(PortsView().environmentObject(st).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
+    ideal.rootView = AnyView(RackOverviewView().environmentObject(st).environment(\.menusInert, true).labeledContentStyle(LiveLabeledContent()))
     ideal.layoutSubtreeIfNeeded()
     let w = ideal.intrinsicContentSize.width
     ideal.rootView = AnyView(EmptyView())
@@ -630,7 +642,7 @@ MainActor.assumeIsolated {
   }
   NotificationCenter.default.removeObserver(menuGuard)
   if menusOpened > 0 { fail("the Hardware page's width checks opened \(menusOpened) real menus") }
-  print("Hardware and Ports page states checked at 396 pt and for their ideal width: \(checked)")
+  print("Hardware page and overview states checked at 396 pt and for their ideal width: \(checked)")
 
   // Review in Live: a "custom" mark's press must scroll Advanced's row into view (with Advanced closed, and already
   // open). Render only: the page in a short window never ordered in; the request goes in as the mark's action sets it;
@@ -805,27 +817,20 @@ if renderOnly {
   exit(failures == 0 ? 0 : 1)
 }
 
-/// The page's scroll view (the Form's) and Out `out`'s V+ field ("Out <out> reading at +5 V" in `CalibrateView`).
-/// SwiftUI builds its accessibility tree only for an accessibility client, so the label is not on the `NSTextField`:
-/// the field is the `out`-th of the page's eight "V+" fields from the top (the rows are out 1–8 in order; no other
-/// field on the page has that placeholder).
-@MainActor func findField(out: Int, in host: NSView) -> (NSScrollView, NSTextField)? {
-  guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).first,
-        let doc = scroll.documentView else { return nil }
+/// The page's scroll view (the Form's) and its one V+ field (phase C: a jack's page has one output trim; no other field
+/// on the page has that placeholder). SwiftUI builds its accessibility tree only for an accessibility client, so the
+/// field is found by its placeholder, not its label.
+@MainActor func findField(in host: NSView) -> (NSScrollView, NSTextField)? {
+  guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).first else { return nil }
   let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "V+" }
-  guard fields.count == 8 else { print("found \(fields.count) V+ fields, not 8"); return nil }
-  let top: (NSTextField) -> CGFloat = { f in
-    let r = f.convert(f.bounds, to: doc)
-    return doc.isFlipped ? r.minY : -r.maxY
-  }
-  return (scroll, fields.sorted { top($0) < top($1) }[out - 1])
+  guard fields.count == 1, let f = fields.first else { print("found \(fields.count) V+ fields, not 1"); return nil }
+  return (scroll, f)
 }
 
-
-/// Hosts `CalibrateView` for `st` at 420 x 320 in a non-activating panel off every screen, never made key.
-@MainActor func trimPanel(_ st: RackBridgeState) -> (NSPanel, NSHostingView<AnyView>) {
+/// Hosts the jack page of `port` for `st` at 420 x 320 in a non-activating panel off every screen, never made key.
+@MainActor func trimPanel(_ st: RackBridgeState, port: String) -> (NSPanel, NSHostingView<AnyView>) {
   let size = CGSize(width: 420, height: 320)
-  let page = CalibrateView().environmentObject(st).frame(width: size.width, height: size.height)
+  let page = JackDetailView(port: port).environmentObject(st).frame(width: size.width, height: size.height)
   let host = NSHostingView(rootView: AnyView(page))
   host.frame = NSRect(origin: .zero, size: size)
   let panel = OffscreenPanel(contentRect: host.frame, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -840,6 +845,9 @@ if renderOnly {
   return (panel, host)
 }
 
+/// M4 fixes, Task 3, moved to the jack's page in phase C: the stored reading shows in the V+ field; typing, three
+/// snapshot pushes and Return keep the page where it was and store the typed text; another editor on the same store sees
+/// an edit at its next push, the snapshot identical.
 @MainActor func trimInteraction(_ base: Snapshot) {
   let defaults = UserDefaults(suiteName: "RackBridgeLayoutHarness")!
   for out in [3, 6] {
@@ -851,19 +859,19 @@ if renderOnly {
   }
   let memory = OutputTrimReadings(defaults: defaults)
   let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
-  // 1. The state, out 6's V+ seeded through the memory, the page at the minimum editor size.
+  // 1. The state, out 6's V+ seeded through the memory, out 6's page at the minimum editor size.
   let st = RackBridgeState(trimReadingsMemory: memory)
   let data = try! JSONEncoder().encode(base)
   st.applySnapshot(data)
   memory.set(port: "es8.out6", .vPlus, "4.94")
-  let (panel, host) = trimPanel(st)
+  let (panel, host) = trimPanel(st, port: "es8.out6")
   // 2. The field shows the stored reading (no field editor needed).
-  guard let (scroll, field) = findField(out: 6, in: host) else {
-    fail("no V+ field for out 6")
+  guard let (scroll, field) = findField(in: host) else {
+    fail("no V+ field on out 6's page")
     return
   }
   if field.stringValue != "4.94" { fail("out 6 V+ shows \"\(field.stringValue)\", not the stored \"4.94\"") }
-  // 3. The field mid-page.
+  // 3. The field mid-page (the page scrolls only when it is taller than the window).
   if let doc = scroll.documentView {
     let r = field.convert(field.bounds, to: doc)
     let clip = scroll.contentView.bounds
@@ -907,10 +915,10 @@ if renderOnly {
   } else {
     print("NOT REPRODUCIBLE: no field editor; typing, Return and the scroll are unverified offscreen")
   }
-  // 9. Another editor on the same store sees an edit at its next push, the snapshot identical.
+  // 9. Another editor on the same store, on out 3's page, sees an edit at its next push, the snapshot identical.
   let st2 = RackBridgeState(trimReadingsMemory: OutputTrimReadings(defaults: defaults))
   st2.applySnapshot(data)   // records
-  let (panel2, host2) = trimPanel(st2)
+  let (panel2, host2) = trimPanel(st2, port: "es8.out3")
   var published2 = 0
   let sink2 = st2.objectWillChange.sink { published2 += 1 }
   st.setTrimReading(port: "es8.out3", .vPlus, "4.97", level: 5)
@@ -918,10 +926,10 @@ if renderOnly {
   spin(0.2)
   sink2.cancel()
   if published2 != 1 { fail("the second editor published \(published2) times at an identical push, not once") }
-  if let (_, f3) = findField(out: 3, in: host2) {
+  if let (_, f3) = findField(in: host2) {
     if f3.stringValue != "4.97" { fail("the second editor's out 3 V+ shows \"\(f3.stringValue)\", not \"4.97\"") }
   } else {
-    fail("no V+ field for out 3 in the second editor")
+    fail("no V+ field on out 3's page in the second editor")
   }
   _ = frontBefore   // the owner may switch apps meanwhile: `sectionDone` checks this app never comes to the front
   panel.orderOut(nil)
@@ -933,7 +941,7 @@ if renderOnly {
 }
 
 MainActor.assumeIsolated {
-  // The Calibrate page with no panel open (the trim rows at their usual place).
+  // A Voice on snapshot-running with no panel (the trim on out 6, then out 3).
   var entries = load("snapshot-running")
   entries.instance.role = "voice"
   entries.instance.voice.voices = 2
@@ -2782,16 +2790,16 @@ MainActor.assumeIsolated {
     ("Rack header", voice, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (wide label)", wideLabel, { AnyView(RackHeader(place: .rack)) }),
     ("Rack header (page)", voice, { AnyView(RackHeader(place: .legacy(.hardware, from: .rack))) }),
-    ("Rack hub", running, { AnyView(RackHubView()) }),
+    ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("Voice (dense)", load("snapshot-modulators"), { AnyView(VoiceView()) }),
     ("Voice (errors)", voiceErrors, { AnyView(VoiceView()) }),
     ("Voice", voice, { AnyView(VoiceView()) }),
     ("CV", cv, { AnyView(CvView()) }), ("Mixer", mixer, { AnyView(MixerView()) }), ("Clock", running, { AnyView(ClockView()) }),
-    ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
     ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
-    ("Output and input trim", voice, { AnyView(CalibrateView()) }),
-    ("Output and input trim (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
@@ -2801,12 +2809,10 @@ MainActor.assumeIsolated {
     ("Calibration tables (none)", noTables, { AnyView(TablesView()) }),
     ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
-    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
+    (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
   } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
-    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
-                 AnyView(VoiceView()) })
+    (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) :
+                 p.1.instance.role == "cv" ? AnyView(CvView()) : AnyView(VoiceView()) })
   }
   for (name, snap, make) in pages {
     let st = RackBridgeState()
@@ -2931,13 +2937,13 @@ MainActor.assumeIsolated {
     ("Voice (dense)", load("snapshot-modulators"), { rolePage(load("snapshot-modulators")) }),
     ("Voice (errors)", voiceErrors, { rolePage(voiceErrors) }), ("Voice", voice, { rolePage(voice) }),
     ("Voice (Raw routes)", voiceRaw, { rolePage(voiceRaw) }),
-    ("Rack hub", running, { AnyView(RackHubView()) }),
+    ("Rack overview", running, { AnyView(RackOverviewView()) }),
     ("CV", cv, { rolePage(cv) }), ("Mixer", mixer, { rolePage(mixer) }), ("Clock", running, { AnyView(ClockView()) }),
-    ("Ports", running, { AnyView(PortsView()) }),
     ("Device", running, { AnyView(SettingsView()) }), ("Device (denied)", load("snapshot-routes"), { AnyView(SettingsView()) }),
     ("Device (no device)", load("snapshot-no-device"), { AnyView(SettingsView()) }),
-    ("Output and input trim", voice, { AnyView(CalibrateView()) }),
-    ("Output and input trim (refused)", load("snapshot-routes"), { AnyView(CalibrateView()) }),
+    ("Jack (test level)", voice, { AnyView(JackDetailView(port: "es8.out3")) }),
+    ("Jack (input, trim shown)", voice, { AnyView(JackDetailView(port: "es8.in1")) }),
+    ("Jack (refused)", load("snapshot-routes"), { AnyView(JackDetailView(port: "es8.out3")) }),
     ("Calibration page (aborted)", voice, { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (listen)", load("snapshot-listen"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
     ("Calibration page (result)", load("snapshot-calibration"), { AnyView(CalibratePageView(voice: 1, request: .open)) }),
@@ -2947,12 +2953,10 @@ MainActor.assumeIsolated {
     ("Calibration tables (none)", noTables, { AnyView(TablesView()) }),
     ("Calibration tables (long name)", longTable, { AnyView(TablesView()) }),
   ] + studioAPages().map { p in
-    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
+    (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) : AnyView(VoiceView()) })
   } + devicePages().map { p in (p.0, p.1, { AnyView(SettingsView()) }) } + longChainPages().map { p in
-    (p.0, p.1, { p.2 == 2 ? AnyView(CalibrateView()) : p.2 == 3 ? AnyView(PortsView()) :
-                 p.1.instance.role == "mixer" ? AnyView(MixerView()) : p.1.instance.role == "cv" ? AnyView(CvView()) :
-                 AnyView(VoiceView()) })
+    (p.0, p.1, { p.2 >= 2 ? rackPage(p.2, p.0) : p.1.instance.role == "mixer" ? AnyView(MixerView()) :
+                 p.1.instance.role == "cv" ? AnyView(CvView()) : AnyView(VoiceView()) })
   }
   var found: [String] = []
   for (name, snap, make) in pages {

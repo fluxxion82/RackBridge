@@ -121,9 +121,10 @@ struct InstanceBackRow: View {
   }
 }
 
-/// The rack level's header (§2.2): Back (`‹ Back to "Lead"` on the hub, `‹ Rack` on a page opened from it), the
-/// place's title, the line that says the rack is shared, and the notices as on the instance level. A snapshot that
-/// cannot be read shows its error in place of the notices (the rack has no status line of its own).
+/// The rack level's header (§2.2): Back (`‹ Back to "Lead"` on the overview, `‹ Rack` on a jack and on a page opened
+/// from the overview), the place's title (a jack's label), the line that says the rack is shared, and the notices as on
+/// the instance level. A snapshot that cannot be read shows its error in place of the notices (the rack has no status
+/// line of its own).
 struct RackHeader: View {
   @EnvironmentObject var state: RackBridgeState
   let place: Place
@@ -138,7 +139,7 @@ struct RackHeader: View {
             .accessibilityLabel(place.backTitle(label: label, width: { _ in 0 }) ?? title)   // the whole label for VoiceOver
             .help(back == .role ? "Back to this instance's page" : "Back to the rack")
         }
-        Text(place.title ?? "Rack")
+        Text(place.title(ports: state.snapshot?.studio.ports ?? []) ?? "Rack")
           .font(.headline)
           .lineLimit(1)
           .frame(maxWidth: .infinity, alignment: .leading)

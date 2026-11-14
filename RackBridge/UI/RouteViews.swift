@@ -352,27 +352,23 @@ struct InputMeterBar: View {
   }
 }
 
-/// The Calibrate page's Trim inputs (M4 design §7; Task 17b: by port): pick the input and the trimmed reference output
-/// patched into it, Start (the plug-in sends −4…+4 V at the ports' volts, fits and checks at ±3 V, then stores the
-/// trim), Cancel; the progress and the result or why it stopped. Start's enabled state and caption follow the plug-in's
-/// refusals (`TrimPanelModel`). An AC-coupled or unmapped input is listed greyed with its reason.
+/// A jack's input trim (M4 design §7; Task 17b: by port; instance-and-rack phase C: on the input's own page, the input
+/// fixed): pick the trimmed reference output patched into it, Start (the plug-in sends −4…+4 V at the ports' volts, fits
+/// and checks at ±3 V, then stores the trim), Cancel; the progress and the result or why it stopped. Start's enabled state
+/// and caption follow the plug-in's refusals (`TrimPanelModel`). Turn inputs on is the Input section's (above it).
 struct TrimInputsSection: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
-  /// The user's picks, by name; nil: the model's default (a running run's, else the first usable).
-  @State private var input: String?
+  /// The input's port name ("es8.in1").
+  let input: String
+  /// The user's pick, by name; nil: the model's default (a running run's, else the first DMM-trimmed output).
   @State private var reference: String?
 
   var body: some View {
     let m = TrimPanelModel(snapshot, inputPort: input, referencePort: reference)
+    // What the plug-in shows of a run belongs to its input: another input's ended run says nothing here.
+    let ours = snapshot.trim.inputPort == nil || snapshot.trim.inputPort == input
     Section {
-      // One picker per row: side by side, "ES-8 in 1 (Clarett 13)" and the output widened the page past 420 pt.
-      Picker("Input", selection: Binding(get: { m.input ?? "" }, set: { input = $0 })) {
-        ForEach(m.inputs) { r in
-          Text(r.note == nil ? RouteText.source(r.id, snapshot) : r.title).tag(r.id).selectionDisabled(!r.selectable)
-        }
-      }
-      .disabled(m.running)
       Picker("Reference", selection: Binding(get: { m.reference ?? "" }, set: { reference = $0 })) {
         ForEach(m.references) { r in
           Text(r.title).tag(r.id).selectionDisabled(!r.selectable)
@@ -381,36 +377,35 @@ struct TrimInputsSection: View {
       .disabled(m.running)
       Text(m.patchLine).font(.caption).foregroundStyle(.secondary).fitsWidth()
       HStack(spacing: 8) {
-        if m.running {
+        if m.running && ours {
           Button("Cancel") { state.cancelInputTrim() }
         } else {
           Button("Start") {
-            if let i = m.input, let r = m.reference { state.startInputTrim(inputPort: i, referencePort: r) }
+            if let r = m.reference { state.startInputTrim(inputPort: input, referencePort: r) }
           }
           .disabled(!m.startEnabled)
         }
-        if let p = m.progress { Text(p).monospacedDigit() }
-        if !m.running, m.turnOn { Button("Turn inputs on") { state.requestInputs() } }
+        if ours, let p = m.progress { Text(p).monospacedDigit() }
       }
       .controlSize(.small)
       if !m.running, let c = m.startCaption {
         Text("Start: \(c)").font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
-      ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
-        PanelLineView(line: line).font(.caption)
+      if ours {
+        ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
+          PanelLineView(line: line).font(.caption)
+        }
       }
     } header: {
-      Text("Trim inputs")
+      Text("Input trim")
     } footer: {
-      Text("Patch a DMM-trimmed output into the input; RackBridge holds that output for the run (about 5 s) and the routes reading the input at zero. An untrimmed input reads its full scale (10 V on Expert Sleepers inputs).")
+      Text("Patch a DMM-trimmed output into this input; RackBridge holds that output for the run (about 5 s) and the routes reading the input at zero. An untrimmed input reads its full scale (10 V on Expert Sleepers inputs).")
         .sectionFooter()
     }
     .disabled(snapshot.instanceId == 0)
     .onAppear {
-      // A run started before the page was left and shown again: show its input and output, by name (T16-3: the
-      // input's device-local index is its position in `inputs.ports`, never its ES-8 number).
-      if let i = snapshot.trim.inputPort { input = i }
-      if let r = snapshot.trim.referencePort { reference = r }
+      // A run started before the page was shown again: show its output, by name.
+      if snapshot.trim.inputPort == input, let r = snapshot.trim.referencePort { reference = r }
     }
   }
 }

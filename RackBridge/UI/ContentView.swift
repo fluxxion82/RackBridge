@@ -11,8 +11,9 @@ struct RackBridgeRootView: View {
 }
 
 /// Two levels in one window (instance-and-rack §2): the instance (its header over the role page, or with its Back row
-/// over a voice's calibration page or the calibration tables) and the rack (its header over the hub or a legacy page
-/// opened from it). Sized for PLUG_WIDTH x PLUG_HEIGHT (600 x 560); every page scrolls, so 420 x 320 works.
+/// over a voice's calibration page or the calibration tables) and the rack (its header over the overview, a jack's page
+/// or a legacy page opened from the overview). Sized for PLUG_WIDTH x PLUG_HEIGHT (600 x 560); every page scrolls, so
+/// 420 x 320 works.
 struct ContentView: View {
   @EnvironmentObject var state: RackBridgeState
 
@@ -37,8 +38,8 @@ struct ContentView: View {
           }
         case .calibrate(let v): CalibratePageView(voice: v, request: state.calibrationRequest)
         case .tables: TablesView()
-        case .rack: RackHubView()
-        case .jack: RackHubView()   // phase C Task 3 gives the jack its page; nothing opens it before
+        case .rack: RackOverviewView()
+        case .jack(let port): JackDetailView(port: port)
         case .legacy(.device, _): SettingsView()
         case .legacy(.hardware, _): HardwareView()
         }

@@ -93,7 +93,11 @@ enum SetupSteps {
     // No interface record in the draft: the lines stand inside the Audio interface section, and Modules is not on the page
     // until an interface is added, so each line says what is there when it is read.
     if draft.devices.isEmpty {
-      return ["1. Press Add next to the interface RackBridge plays on (below).",
+      // With no interface detected (the section then shows no Add row, only "No audio interface is connected."), there
+      // is nothing to press Add on yet.
+      let first = HardwarePage.detected(s).isEmpty ? "1. Connect the interface RackBridge plays on, then add it below."
+        : "1. Press Add next to the interface RackBridge plays on (below)."
+      return [first,
               "2. \(HardwareTitle.modules) appears then: remove what you do not have and add what you do.", apply]
     }
     return ["1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",

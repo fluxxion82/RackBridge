@@ -59,6 +59,12 @@ final class RecoveryTests: XCTestCase {
       "2. Modules appears then: remove what you do not have and add what you do.",
       "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ]
+    XCTAssertFalse(HardwarePage.detected(off).isEmpty)
+    var nothingConnected = off
+    nothingConnected.devices = []
+    XCTAssertEqual(SetupSteps.lines(nothingConnected, draft: empty),
+                   ["1. Connect the interface RackBridge plays on, then add it below."] + noInterface.dropFirst(),
+                   "no interface detected: nothing to press Add on yet")
     XCTAssertEqual(SetupSteps.lines(off, draft: empty), noInterface,
                    "no record in the draft: no Change… to press, and no Modules section yet")
     XCTAssertEqual(SetupSteps.lines(try running(), draft: draft), [], "playing")

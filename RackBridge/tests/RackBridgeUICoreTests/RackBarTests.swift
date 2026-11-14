@@ -51,7 +51,11 @@ final class RackBarTests: XCTestCase {
     XCTAssertFalse(bar.canApply)
     XCTAssertTrue(bar.canRevert)
     s.commandError = "setStudio: ES-9 is not connected"
-    XCTAssertEqual(RackBar(p, s)?.lines.last, PanelLine(text: "setStudio: ES-9 is not connected", tone: .error))
+    XCTAssertEqual(RackBar(p, s)?.lines.last, PanelLine(text: "ES-9 is not connected", tone: .error), "the reason, not the command")
+    s.commandError = "setStudio: not in this studio"
+    XCTAssertEqual(RackBar(p, s)?.lines.last, PanelLine(text: "not in this setup", tone: .error), "StatusText.plain")
+    s.commandError = "setStudio: x: on the Hardware page, use the ES-8's USB channels"
+    XCTAssertEqual(RackBar(p, s)?.lines.last?.text, "x: in Rack › Edit setup, use the ES-8's USB channels")
     s.commandError = "setPort: refused"
     XCTAssertEqual(RackBar(p, s)?.lines.count, 1, "another command's refusal is the header's notice, not the bar's")
   }

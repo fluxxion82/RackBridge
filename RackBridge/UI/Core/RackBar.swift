@@ -18,6 +18,7 @@ struct RackBar: Equatable {
   /// Apply setup: the draft changed and the plug-in's latest check of it is valid.
   let canApply: Bool
 
+  static let refusedPrefix = "setStudio:"
   static let revert = "Revert setup"
   static let apply = "Apply setup"
   static let keep = "Keep my edits"
@@ -36,7 +37,11 @@ struct RackBar: Equatable {
     case .error(let e): lines.append(PanelLine(text: RackBar.error(e), tone: .error))
     case .moved: lines.append(PanelLine(text: HardwareText.moved, tone: .warning))
     }
-    if let e = s.commandError, e.hasPrefix("setStudio:") { lines.append(PanelLine(text: StatusText.plain(e), tone: .error)) }
+    if let e = s.commandError, e.hasPrefix(RackBar.refusedPrefix) {
+      // The reason alone, in plain words (the command's name is the header notice's).
+      let reason = e.dropFirst(RackBar.refusedPrefix.count).trimmingCharacters(in: .whitespaces)
+      lines.append(PanelLine(text: StatusText.plain(reason), tone: .error))
+    }
     if check != .moved {
       // HardwarePage.applyCommand confirms the losses because the bar listed them (as 0.2.1's Setup section did).
       let losses = page.draft.losses(ports: s.studio.ports)

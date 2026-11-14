@@ -725,14 +725,17 @@ extension HardwareDraft {
   }
 
   /// The modules on `device` as the page's tree: each base module, then what it hosts (an ES-5, then its expanders),
-  /// with their depth.
+  /// with their depth. Each module is placed once, by its position: a refused setup's text (kept in every snapshot) may
+  /// repeat an id or host a module on itself ("es8" hosted by "es8"), which made the walk recurse without end.
   func tree(device: String) -> [(module: DraftModule, depth: Int)] {
     var out: [(module: DraftModule, depth: Int)] = []
-    func add(_ m: DraftModule, _ depth: Int) {
-      out.append((m, depth))
-      for c in modules where c.host == m.id { add(c, depth + 1) }
+    var placed = Set<Int>()
+    func add(_ i: Int, _ depth: Int) {
+      guard placed.insert(i).inserted else { return }
+      out.append((modules[i], depth))
+      for (k, c) in modules.enumerated() where c.host == modules[i].id && !placed.contains(k) { add(k, depth + 1) }
     }
-    for m in modules where m.host == nil && m.device == device { add(m, 0) }
+    for (i, m) in modules.enumerated() where m.host == nil && m.device == device { add(i, 0) }
     return out
   }
 }

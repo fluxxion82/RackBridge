@@ -286,8 +286,9 @@ struct Notice: Equatable, Identifiable {
 }
 
 enum Notices {
-  /// Every notice that applies to `s`, in a fixed order: no slot, a refused command, the rack's problem (`RackProblem`: at
-  /// most one of refused, lost, offline, no interface, stopped), the rewind, Live elsewhere or the render order, the
+  /// Every notice that applies to `s`, in a fixed order: no slot, the rack's problem (`RackProblem`: at
+  /// most one of refused, lost, offline, no interface, stopped: the reason nothing plays, read before a long command
+  /// refusal), a refused command, the rewind, Live elsewhere or the render order, the
   /// rates, the bridge's warning, the clock pending. A notice has at most one action (design §4.2). `rack`: the rack
   /// header's list, whose problem notice carries its reason (`RackProblem.notice`).
   static func list(for s: Snapshot, rack: Bool = false) -> [Notice] {
@@ -297,10 +298,10 @@ enum Notices {
     if s.instanceId == 0 {
       out.append(Notice(level: .error, text: "No free instance slot; reload the plug-in.", action: nil, id: "slot"))
     }
+    if let p = RackProblem(s) { out.append(p.notice(rack: rack)) }
     if let e = s.commandError, !e.isEmpty {
       out.append(Notice(level: .error, text: "Command refused: \(StatusText.plain(e))", action: nil, id: "command"))
     }
-    if let p = RackProblem(s) { out.append(p.notice(rack: rack)) }
     if b.restartRequested {
       out.append(Notice(level: .warning, text: "The device's sample time went backwards; the audio restarts by itself.",
                         action: nil, id: "rewind"))

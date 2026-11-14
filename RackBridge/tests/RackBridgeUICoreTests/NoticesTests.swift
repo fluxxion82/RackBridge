@@ -146,6 +146,31 @@ final class NoticesTests: XCTestCase {
                    "the same action on both levels")
   }
 
+  /// The whole order: no slot, the rack's problem (the reason nothing plays), a refused command, the rewind, Live elsewhere,
+  /// the rates, the bridge's warning, the clock pending. A first-time user reads the problem before a long refusal.
+  func testTheWholeOrder() {
+    // The interface not connected while the engine runs (the record offline) keeps every running notice possible.
+    let all: (inout Snapshot) -> Void = { s in
+      self.offline(&s)
+      s.bridge.state = .running
+      s.instanceId = 0
+      s.commandError = "unknown command \"x\""
+      s.bridge.restartRequested = true
+      s.bridge.warning = "w"
+    }
+    XCTAssertEqual(ids(playing { all(&$0); $0.hostSampleRate = 44100 }),
+                   ["slot", "offline", "command", "rewind", "liveElsewhere", "bridgeWarning"])
+    XCTAssertEqual(ids(playing {
+      all(&$0)
+      $0.bridge.renderOrder = BridgeStatus.beforeHost
+      $0.bridge.foreign = true
+      $0.bridge.liveRate = 44100
+      $0.instance.role = "clock"
+      $0.instance.clock.clockPort = "es5.gate1"
+    }), ["slot", "offline", "command", "rewind", "order", "rate", "bridgeWarning", "clockPending"])
+    XCTAssertEqual(ids(playing { $0.commandError = "x"; refused(&$0) }), ["refused", "command"], "refused, then its command")
+  }
+
   /// Of refused, lost, offline, no interface and stopped at most one is listed, in that order of precedence.
   func testThePrecedence() {
     XCTAssertEqual(ids(playing { lost(&$0); refused(&$0) }), ["refused"])
@@ -166,8 +191,8 @@ final class NoticesTests: XCTestCase {
       s.bridge.warning = "silence not confirmed before stop"
     }
     let n = Notices.list(for: s)
-    XCTAssertEqual(n.map(\.id), ["slot", "command", "offline", "rewind", "bridgeWarning"])
-    XCTAssertEqual(n.map(\.action), [nil, nil, .show(.setup(focus: .audioInterface)), nil, nil])
+    XCTAssertEqual(n.map(\.id), ["slot", "offline", "command", "rewind", "bridgeWarning"])
+    XCTAssertEqual(n.map(\.action), [nil, .show(.setup(focus: .audioInterface)), nil, nil, nil])
   }
 
   /// liveElsewhere: Show opens Edit setup at Live plays on (Restart audio cannot cure it); order keeps Restart audio and

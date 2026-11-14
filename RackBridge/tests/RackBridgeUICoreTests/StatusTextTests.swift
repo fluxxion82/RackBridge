@@ -395,10 +395,10 @@ final class StatusTextTests: XCTestCase {
     s.bridge.restartRequested = true
     s.bridge.warning = "silence not confirmed before stop"
     let n = Notices.list(for: s)
-    XCTAssertEqual(n.map(\.id), ["slot", "command", "lost", "rewind", "bridgeWarning"])
+    XCTAssertEqual(n.map(\.id), ["slot", "lost", "command", "rewind", "bridgeWarning"])
     XCTAssertEqual(n[0].text, "No free instance slot; reload the plug-in.")
-    XCTAssertEqual(n[1].text, "Command refused: unknown command \"x\"")
-    XCTAssertEqual(n[2].action, .restartAudio)
+    XCTAssertEqual(n[1].action, .restartAudio)
+    XCTAssertEqual(n[2].text, "Command refused: unknown command \"x\"")
     XCTAssertEqual(n[4].text, "silence not confirmed before stop")
   }
 

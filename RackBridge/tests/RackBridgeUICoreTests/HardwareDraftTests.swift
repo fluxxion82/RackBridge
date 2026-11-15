@@ -305,6 +305,7 @@ extension HardwareDraftTests {
     XCTAssertEqual(d.modules[1].ins, Array(1...4))
     XCTAssertEqual(HardwareDraft.linkTitle(d.modules[1], interface: "Studio Rig"), "USB, inside Studio Rig")
     XCTAssertTrue(d.json().contains(#""link":"usb""#))
+    XCTAssertTrue(d.guessed.contains("es8"), "still a guess to check")
     // Plain "USB" is still the ES-8 itself, and back to ADAT works.
     XCTAssertEqual(HardwareDraft.linkTitle(DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "usb"), interface: "ES-8"), "USB")
     d.moveEs8(link: "adat", uid: "agg-uid", name: "Studio Rig")

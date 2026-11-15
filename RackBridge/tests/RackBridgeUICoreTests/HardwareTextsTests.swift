@@ -48,24 +48,44 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
 
-  /// The channel captions of a base module's Edit form: an ES-8 over ADAT, an ES-3 on any interface (both channel maps are
-  /// guesses, and the line says so), the rest unchanged.
+  /// The channel captions of a base module's Edit form: the check line only for channels the editor guessed in this draft
+  /// (added, and not edited since); a saved map, or one the user changed, is stated plainly.
   func testChannelCaptionsSayWhenChannelsAreAGuess() {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "u", name: "Clarett 8Pre")]
     d.addBase("es3", device: "dev1")
     d.addBase("es8", device: "dev1")
     d.addBase("es9", device: "dev1")
-    let es3 = HardwareText.channelCaptions(for: d.modules[0], interface: "Clarett 8Pre")
-    XCTAssertEqual(es3, ["These are the next free outputs of Clarett 8Pre. Check which outputs your interface sends over ADAT "
-                         + "(its manual lists them)."])
-    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[1], interface: "Clarett 8Pre"),
-                   [HardwareText.adatLine("Clarett 8Pre"), "Check these against your interface's ADAT channel numbers."])
-    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[2], interface: "Clarett 8Pre"), [HardwareText.channelsLine])
+    let caps = { (k: Int) in HardwareText.channelCaptions(for: d.modules[k], interface: "Clarett 8Pre", guessed: d.guessed.contains(d.modules[k].id)) }
+    // Newly added: the guess lines.
+    XCTAssertEqual(caps(0), ["These are the next free outputs of Clarett 8Pre. Check which outputs your interface sends over ADAT "
+                             + "(its manual lists them)."])
+    XCTAssertEqual(caps(1), [HardwareText.adatLine("Clarett 8Pre"), "Check these against your interface's ADAT channel numbers."])
+    XCTAssertEqual(caps(2), [HardwareText.channelsLine], "an ES-9: unchanged")
+    // Edited after adding: plain lines.
+    d.setFirstChannel("es3", inputs: false, first: 11)
+    XCTAssertEqual(caps(0), ["Outputs 11–18 of Clarett 8Pre."])
+    d.setChannel("es8", inputs: true, jack: 1, channel: 13)
+    XCTAssertEqual(caps(1), [HardwareText.adatLine("Clarett 8Pre")])
+    // Loaded from the applied setup: plain lines, whatever the channels.
+    let loaded = HardwareDraft.decode(d.json())
+    XCTAssertTrue(loaded.guessed.isEmpty)
+    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[0], interface: "Clarett 8Pre", guessed: loaded.guessed.contains("es3")),
+                   ["Outputs 11–18 of Clarett 8Pre."])
+    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[1], interface: "Clarett 8Pre", guessed: loaded.guessed.contains("es8")),
+                   [HardwareText.adatLine("Clarett 8Pre")])
     var u = HardwareDraft()
     u.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8")]
     u.addBase("es8", device: "dev1")
-    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], interface: "ES-8"), [HardwareText.channelsLine], "USB: unchanged")
+    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], interface: "ES-8", guessed: u.guessed.contains("es8")),
+                   [HardwareText.channelsLine], "USB: unchanged")
+    XCTAssertFalse(u.guessed.contains("es8"), "the catalogue's channels are not a guess")
+    // A removed module's flag goes with it; the draft's equality and JSON ignore the flags.
+    d.remove("es3")
+    XCTAssertFalse(d.guessed.contains("es3"))
+    var a = d, b = d
+    a.guessed = ["es8"]; b.guessed = []
+    XCTAssertEqual(a, b)
   }
 
   /// The empty Audio interface section says what its list of devices is and what it leaves out.

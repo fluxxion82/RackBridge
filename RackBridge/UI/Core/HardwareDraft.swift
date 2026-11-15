@@ -73,6 +73,15 @@ struct HardwareDraft: Equatable {
   var modules: [DraftModule] = []
   /// The device ids' high-water mark as config.json records it (0: not recorded, one past the highest dev<n>).
   var nextDeviceId: Int = 0
+  /// Modules added (or re-linked) in this draft whose channels the editor guessed (the interface's next free ones) and the
+  /// user has not edited since: their Edit form says so (`HardwareText.channelCaptions`). View state, not part of the
+  /// setup: a draft read from the applied setup has none, and it is left out of `==` and of the JSON.
+  var guessed: Set<String> = []
+
+  static func == (a: HardwareDraft, b: HardwareDraft) -> Bool {
+    a.devices == b.devices && a.liveDevice == b.liveDevice && a.modules == b.modules && a.nextDeviceId == b.nextDeviceId
+  }
+
   static let displayNames = ["es8": "ES-8", "es3": "ES-3", "es9": "ES-9", "es6": "ES-6", "es5": "ES-5",
                              "esx8gt": "ESX-8GT", "esx8cv": "ESX-8CV", "ntx8cv": "NTX-8CV", "generic": "Interface"]
   static let baseTypes = ["es8", "es3", "es9", "es6", "ntx8cv", "generic"]
@@ -208,8 +217,10 @@ struct HardwareDraft: Equatable {
       let name = devices.first { $0.id == device }?.name ?? ""
       m.link = given ?? (name.isEmpty || HardwareDraft.isExpertSleepersUsb(name) ? "usb" : "adat")
       (m.outs, m.ins) = defaultsOrFree(type: type, link: m.link ?? "usb", device: device, except: nil)
+      if m.link == "adat" { guessed.insert(id) }
     case "es3":
       m.outs = nextFree(device: device, count: 8, inputs: false)
+      guessed.insert(id)
     case "es9":
       m.outs = Array(9...16)
       m.ins = Array(1...14)
@@ -262,6 +273,7 @@ struct HardwareDraft: Equatable {
     } else {
       (modules[i].outs, modules[i].ins) = defaultsOrFree(type: "es8", link: link, device: device, except: id)
     }
+    if free || HardwareDraft.defaultChannels(type: "es8", link: link) == nil { guessed.insert(id) } else { guessed.remove(id) }
   }
 
   /// Adds an ES-5 on `host` (pair 4, the module's standard outs 7/8, as the engine's kDefaultEs5Pair: the pair is how
@@ -295,6 +307,7 @@ struct HardwareDraft: Equatable {
       for m in modules where !gone.contains(m.id) && m.host.map(gone.contains) == true { gone.insert(m.id); grew = true }
     }
     modules.removeAll { gone.contains($0.id) }
+    guessed.subtract(gone)
   }
 
   /// T18-2: the output ports of this draft an output trim can name (the engine's `trimmable`: a table output that is not a
@@ -427,6 +440,7 @@ extension HardwareDraft {
     let n = (inputs ? modules[i].ins : modules[i].outs)?.count ?? 0
     let chans = n == 0 ? [] : Array(max(1, first)..<(max(1, first) + n))
     if inputs { modules[i].ins = chans } else { modules[i].outs = chans }
+    guessed.remove(id)
   }
 
   /// One jack's channel (1-based jack; channel 0 = not mapped).
@@ -436,6 +450,7 @@ extension HardwareDraft {
     guard jack >= 1, jack <= chans.count else { return }
     chans[jack - 1] = max(0, channel)
     if inputs { modules[i].ins = chans } else { modules[i].outs = chans }
+    guessed.remove(id)
   }
 
   mutating func setPair(_ id: String, _ pair: Int) {
@@ -692,6 +707,7 @@ extension HardwareDraft {
     guard let i = modules.firstIndex(where: { $0.id == id }) else { return }
     modules[i].outs = Array(1...8)
     modules[i].ins = Array(1...4)
+    guessed.remove(id)
   }
 
   /// The instances that hold a port this draft no longer has, or no longer lets them hold ("Bass (pitch 1)", each once, in

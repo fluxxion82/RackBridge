@@ -753,7 +753,8 @@ private struct ModuleChannels: View {
         if let outs = module.outs, !outs.isEmpty { FirstChannel(module: module, inputs: false, channels: outs) }
         if let ins = module.ins, !ins.isEmpty { FirstChannel(module: module, inputs: true, channels: ins) }
         PerJackChannels(module: module)
-        ForEach(HardwareText.channelCaptions(for: module, interface: draft.devices.first { $0.id == module.device }?.name ?? "the interface"),
+        ForEach(HardwareText.channelCaptions(for: module, interface: draft.devices.first { $0.id == module.device }?.name ?? "the interface",
+                                             guessed: draft.guessed.contains(module.id)),
                 id: \.self) { Caption($0) }
       }
       if module.type == "es5", let pair = module.pair {

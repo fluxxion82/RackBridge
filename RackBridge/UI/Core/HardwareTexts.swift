@@ -63,11 +63,14 @@ enum HardwareText {
     }
     return "Check these against your interface's ADAT channel numbers."
   }
-  /// The captions under a base module's channel fields in its Edit form: an ES-8 over ADAT, the interface's own channels
-  /// and the check line; an ES-3, the check line; the others, when to touch the fields.
-  static func channelCaptions(for m: DraftModule, interface: String) -> [String] {
-    if m.type == "es8", m.link == "adat" { return [adatLine(interface), adatCheckLine("es8", interface: interface)] }
-    if m.type == "es3" { return [adatCheckLine("es3", interface: interface)] }
+  /// The captions under a base module's channel fields in its Edit form: an ES-8 over ADAT, the interface's own channels,
+  /// then the check line while the channels are the editor's guess (`guessed`: added in this draft, not edited since); an
+  /// ES-3, the check line for a guess, else which outputs it uses; the others, when to touch the fields.
+  static func channelCaptions(for m: DraftModule, interface: String, guessed: Bool = false) -> [String] {
+    if m.type == "es8", m.link == "adat" { return [adatLine(interface)] + (guessed ? [adatCheckLine("es8", interface: interface)] : []) }
+    if m.type == "es3" {
+      return [guessed ? adatCheckLine("es3", interface: interface) : "Outputs \(HardwareDraft.runs(m.outs ?? [])) of \(interface)."]
+    }
     return [channelsLine]
   }
   /// Review round 1: under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software

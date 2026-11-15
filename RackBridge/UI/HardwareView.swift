@@ -413,6 +413,7 @@ private struct StartEmpty: View {
     VStack(alignment: .leading, spacing: 4) {
       Caption("Removes \(labels.joined(separator: ", ")) from \(device.name)." + (losses.isEmpty ? "" : " \(HardwareDraft.lossLine(losses))."),
               color: .orange)
+        .fixedSize(horizontal: false, vertical: true)   // Gate G: in the row it was cut to one line at 420 pt (the losses lost)
       HStack(spacing: 8) {
         Button(HardwareText.removeModules) {
           state.editHardware { $0.emptyDevice(device.id) }

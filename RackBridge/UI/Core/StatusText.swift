@@ -299,10 +299,9 @@ enum Notices {
   /// refusal), a refused command, the rewind, Live elsewhere or the render order, the
   /// rates, the bridge's warning, the clock pending. A notice has at most one action (design §4.2). `rack`: the rack
   /// header's list, whose problem notice carries its reason (`RackProblem.notice`).
-  static func list(for s: Snapshot, rack: Bool = false, place: Place? = nil) -> [Notice] {
-    // A Show that leads to the page the editor is on does nothing visible (Edit setup and Audio and timing count as one page
-    // whatever their focus), so such a notice keeps its text and loses its button (`dropShowHere`).
-    return dropShowHere(raw(for: s, rack: rack), place: place)
+  static func list(for s: Snapshot, rack: Bool = false, place: Place? = nil, visibleRows: Set<String> = []) -> [Notice] {
+    // A Show that would show nothing new keeps its text and loses its button (`dropShowHere`).
+    return dropShowHere(raw(for: s, rack: rack), place: place, visibleRows: visibleRows)
   }
 
   /// `list` without the filter on the current place.
@@ -355,11 +354,15 @@ enum Notices {
     return out
   }
 
-  /// The notices with the action of each Show that points at `place`'s page removed; the text, level and id stay.
-  static func dropShowHere(_ notices: [Notice], place: Place?) -> [Notice] {
+  /// The notices with the action of each Show that would show nothing new removed (the text, level and id stay): a Show
+  /// to the page the editor is on is useful only to bring its row into view, so it goes when the notice names no row there
+  /// or its row (`Place.rowInPlace`) is on screen now (`visibleRows`, the page's rows as the view reports them); a row
+  /// off screen keeps its Show, which scrolls to the row and flashes it. Any other place: unchanged.
+  static func dropShowHere(_ notices: [Notice], place: Place?, visibleRows: Set<String> = []) -> [Notice] {
     guard let place else { return notices }
     return notices.map { n in
       guard case .show(let target)? = n.action, place.isSamePage(as: target) else { return n }
+      if let row = place.rowInPlace(for: target), !visibleRows.contains(row) { return n }
       return Notice(level: n.level, text: n.text, action: nil, id: n.id)
     }
   }

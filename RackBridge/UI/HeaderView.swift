@@ -185,12 +185,12 @@ struct NoticeList: View {
   static let maxHeight: CGFloat = 72
   /// Phase E: the rack header's list (`Notices.list(for:rack:)`).
   var rack = false
-  /// The page the header is on (rack header): a notice's Show to this page is not drawn.
+  /// The page the header is on (rack header): a notice's Show to this page is not drawn while its row is on screen.
   var place: Place?
   @Environment(\.noticePlacementReporter) private var report
 
   var body: some View {
-    let notices = state.decodeError == nil ? (state.snapshot.map { Notices.list(for: $0, rack: rack, place: place) } ?? []) : []
+    let notices = state.decodeError == nil ? (state.snapshot.map { Notices.list(for: $0, rack: rack, place: place, visibleRows: state.visibleRows) } ?? []) : []
     if !notices.isEmpty {
       // Plain rows, no ScrollView and no ViewThatFits. In Live's plug-in windows (2026-11-04, render-order and
       // sample-rate notices at 520 x 420) a ViewThatFits laid the rows out at their one-line width (the header grew

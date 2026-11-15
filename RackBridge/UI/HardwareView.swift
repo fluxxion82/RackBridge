@@ -128,6 +128,8 @@ struct JumpTarget: ViewModifier {
         }
       }
       .id(id)
+      .onScrollVisibilityChange(threshold: 0.5) { state.rowVisibility(id, $0) }
+      .onDisappear { state.rowVisibility(id, false) }
   }
 }
 

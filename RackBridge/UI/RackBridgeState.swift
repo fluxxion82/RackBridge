@@ -14,6 +14,12 @@ final class RackBridgeState: ObservableObject {
   /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
   /// identical snapshot every 250 ms).
   @Published private(set) var core = EditorCore()
+  /// The rack page's jump-target rows that are on screen now, as `JumpTarget` reports them (view presentation state only:
+  /// a notice's Show is drawn on its own page only while its row is not in this set, `Notices.dropShowHere`).
+  @Published private(set) var visibleRows: Set<String> = []
+  func rowVisibility(_ id: String, _ visible: Bool) {
+    if visible { if !visibleRows.contains(id) { visibleRows.insert(id) } } else if visibleRows.contains(id) { visibleRows.remove(id) }
+  }
   /// The calibration panel's drafts (UI/Core `CalibrationDrafts`): filled once per panel, kept across snapshots and
   /// stage changes, bound by `CalibrationPanelView`.
   @Published var calibrationDrafts = CalibrationDrafts()

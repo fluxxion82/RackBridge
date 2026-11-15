@@ -147,28 +147,35 @@ final class NoticesTests: XCTestCase {
                    "the same action on both levels")
   }
 
-  /// A Show that points at the page the editor is on does nothing visible, so that notice keeps its text and loses its
-  /// button; on another page, or with no place given, it is as before.
-  func testShowIsDroppedOnItsOwnPage() throws {
-    let s = playing { stopped(&$0) }   // the interface stopped: Show leads to Audio and timing
+  /// A Show to the page the editor is on is kept while its row is off screen (pressing it scrolls there and flashes the
+  /// row) and dropped, text kept, once the row is on screen; a notice with no row there never keeps it. Other pages, and no
+  /// place given: as before.
+  func testShowOnItsOwnPageIsDroppedOnlyWhileItsRowIsOnScreen() throws {
+    let s = playing { stopped(&$0) }   // the interface stopped: Show leads to Audio and timing at Playing now
     let plain = try XCTUnwrap(Notices.list(for: s, rack: true).first)
     XCTAssertEqual(plain.action, .show(.audio(focus: .playing)))
+    let row = AudioFocus.playing.row
     for here in [Place.audio(focus: nil), .audio(focus: .playing), .audio(focus: .interface("dev1"))] {
-      let n = try XCTUnwrap(Notices.list(for: s, rack: true, place: here).first)
-      XCTAssertNil(n.action, "on \(here): no button")
+      XCTAssertEqual(Notices.list(for: s, rack: true, place: here).first?.action, plain.action, "on \(here): row off screen, kept")
+      XCTAssertEqual(Notices.list(for: s, rack: true, place: here, visibleRows: ["audio.timingTrim"]).first?.action, plain.action,
+                     "another row on screen: kept")
+      let n = try XCTUnwrap(Notices.list(for: s, rack: true, place: here, visibleRows: [row]).first)
+      XCTAssertNil(n.action, "on \(here): its row is on screen")
       XCTAssertEqual(n.text, plain.text, "the text stays")
       XCTAssertEqual(n.id, plain.id)
       XCTAssertEqual(n.level, plain.level)
     }
     for elsewhere in [Place.rack, .setup(focus: nil), .diagnostics, .role] {
-      XCTAssertEqual(Notices.list(for: s, rack: true, place: elsewhere).first?.action, plain.action, "on \(elsewhere)")
+      XCTAssertEqual(Notices.list(for: s, rack: true, place: elsewhere, visibleRows: [row]).first?.action, plain.action, "on \(elsewhere)")
     }
-    // Restart audio is not a Show: it stays on every page.
+    XCTAssertEqual(Notices.list(for: s, rack: true, visibleRows: [row]).first?.action, plain.action, "no place given")
+    // A Show with no row on its page is dropped there; Restart audio is never touched.
+    XCTAssertNil(Notices.dropShowHere([Notice(level: .info, text: "t", action: .show(.diagnostics), id: "d")], place: .diagnostics).first?.action)
     XCTAssertEqual(Notices.dropShowHere([Notice(level: .error, text: "t", action: .restartAudio, id: "lost")],
-                                        place: .audio(focus: nil)).first?.action, .restartAudio)
-    let setup = Notices.list(for: playing(offline), rack: true, place: .setup(focus: .livePlaysOn))
-    XCTAssertEqual(setup.map(\.id), ["offline"])
-    XCTAssertNil(setup.first?.action, "Edit setup at any focus")
+                                        place: .audio(focus: nil), visibleRows: [row]).first?.action, .restartAudio)
+    let setup = playing(offline)
+    XCTAssertEqual(Notices.list(for: setup, rack: true, place: .setup(focus: nil)).first?.action, .show(.setup(focus: .audioInterface)))
+    XCTAssertNil(Notices.list(for: setup, rack: true, place: .setup(focus: .livePlaysOn), visibleRows: [SetupFocus.audioInterface.row]).first?.action)
   }
 
   /// The whole order: no slot, the rack's problem (the reason nothing plays), a refused command, the rewind, Live elsewhere,

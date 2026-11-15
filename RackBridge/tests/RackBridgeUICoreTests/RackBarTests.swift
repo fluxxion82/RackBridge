@@ -44,7 +44,7 @@ final class RackBarTests: XCTestCase {
   func testACheckErrorAndARefusedApplyAreShownInPlainWords() throws {
     var s = try Fixture.snapshot(Fixture.studioA)
     var p = page(s)
-    p.edit { $0.addBase("es3", device: "dev1") }
+    p.edit { $0.addExpander("esx8cv", host: "es5") }   // review h4: a module the setup can hold (a second ES-3 there has no ADAT out)
     _ = p.nextCheck()
     s.studio.check = StudioCheck(serial: 1, error: "not in this studio")
     let bar = try XCTUnwrap(RackBar(p, s))
@@ -105,6 +105,54 @@ final class RackBarTests: XCTestCase {
     XCTAssertNil(RackBar.removedLine(again), "added again: no longer named")
     p.revert(s)
     XCTAssertNil(RackBar.removedLine(p), "Revert starts a draft without it")
+  }
+
+  /// Review h4: a module kept across Change… whose wiring the new interface cannot have (an ES-3 on the ADAT out of a
+  /// record that is exactly an ES-9) blocks Apply with the reason, in the bar and under its Connected to; connecting it
+  /// elsewhere, or removing it, lets Apply through again. An aggregate whose name merely contains "ES-9" is not blocked.
+  func testAWiringTheInterfaceCannotHaveBlocksApply() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    var base = HardwareDraft()
+    base.devices = [DraftDevice(id: "dev1", uid: "cl-uid", name: "Clarett 8Pre")]
+    s.studio.json = base.json()
+    var p = page(s)
+    p.edit { $0.addBase("es3", device: "dev1") }
+    XCTAssertEqual(p.draft.modules.first?.outs, Array(1...8))
+    p.edit { $0.replaceDevice("dev1", uid: "es9-uid", name: "ES-9") }   // Change… to an ES-9
+    let why = "ES-9 has no ADAT output: choose what this ES-3 is connected to, or remove it."
+    XCTAssertEqual(p.draft.impossibleWiring("es3"), why)
+    _ = p.nextCheck()
+    s.studio.check = StudioCheck(serial: 1, error: "")   // the plug-in's channel and rate checks pass
+    XCTAssertEqual(p.state(s), .error(why))
+    XCTAssertFalse(p.canApply(s))
+    let bar = try XCTUnwrap(RackBar(p, s))
+    XCTAssertEqual(bar.lines.first?.tone, .error)
+    XCTAssertTrue(bar.lines.first?.text.hasPrefix(RackBar.error(why) + " Changes: interfaces") == true, "\(bar.lines)")
+    XCTAssertFalse(bar.canApply)
+    XCTAssertEqual(p.draft.connectionChoices("es3", detected: []).map(\.title), ["ADAT out of ES-9"], "nothing possible offered, its current one shown")
+    var removed = p
+    removed.edit { $0.remove("es3") }
+    _ = removed.nextCheck()
+    s.studio.check = StudioCheck(serial: 2, error: "")
+    XCTAssertTrue(removed.canApply(s), "removed: Apply again")
+    var moved = p
+    moved.edit { d in _ = d.addDevice(uid: "cl2-uid", name: "Clarett 8Pre"); d.connect("es3", to: "dev:dev2", detected: []) }
+    XCTAssertNil(moved.draft.wiringError())
+    _ = moved.nextCheck()
+    XCTAssertTrue(moved.canApply(s), "connected to the Clarett's ADAT out: Apply again")
+    var agg = p
+    agg.edit { $0.replaceDevice("dev1", uid: "agg", name: "ES-9 + Clarett") }
+    XCTAssertNil(agg.draft.impossibleWiring("es3"), "an aggregate may have an ADAT port")
+    // No ES-8 inside an ES-9 or NTX-8CV is offered; an ES-9 on an NTX-8CV record cannot be.
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "es9-uid", name: "ES-9"), DraftDevice(id: "dev2", uid: "ntx", name: "NTX-8CV")]
+    d.modules = [DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "adat", outs: Array(1...8), ins: Array(1...4)),
+                 DraftModule(id: "es9", type: "es9", label: "ES-9", device: "dev2", outs: Array(9...16), ins: Array(1...14))]
+    let titles = d.connectionChoices("es8", detected: []).map(\.title)
+    XCTAssertFalse(titles.contains("USB, inside ES-9"), "\(titles)")
+    XCTAssertFalse(titles.contains("USB, inside NTX-8CV"))
+    XCTAssertEqual(d.impossibleWiring("es8"), "ES-9 has no ADAT output: choose what this ES-8 is connected to, or remove it.")
+    XCTAssertEqual(d.impossibleWiring("es9"), "NTX-8CV is one NTX-8CV, not an aggregate: choose what this ES-9 is connected to, or remove it.")
   }
 
   /// Another editor applied a setup under the draft: the moved line, the two choices, no loss line, no Apply.

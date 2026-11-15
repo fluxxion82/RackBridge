@@ -1194,6 +1194,31 @@ extension HardwareDraft {
   /// Review h3: record name `name` is one Expert Sleepers USB device itself (`names`), not a possible aggregate.
   static func isKnownDevice(_ name: String) -> Bool { ["es8", "es9", "ntx8cv"].contains { names($0, name) } }
 
+  /// Review h4: why module `id`'s recorded connection cannot exist on its interface record, when that record is one known
+  /// Expert Sleepers device (named exactly "ES-8", "ES-9" or "NTX-8CV"): an ES-9 or NTX-8CV has no ADAT port of its own
+  /// (an ES-8's is its module's, `port:`), and none of them holds another USB device inside it. Nil when it can exist (any
+  /// other record may be an aggregate). It arises when the interface is changed under the modules (Change…, another
+  /// editor's setup); the form says it under Connected to, and Apply setup waits (`HardwarePage.state`).
+  func impossibleWiring(_ id: String) -> String? {
+    guard let m = modules.first(where: { $0.id == id }), m.onDevice, let d = devices.first(where: { $0.id == m.device }),
+          let kind = ["es8", "es9", "ntx8cv"].first(where: { HardwareDraft.names($0, d.name) }) else { return nil }
+    let usbDevice = m.type == "es9" || m.type == "ntx8cv" || (m.type == "es8" && m.link != "adat")
+    if usbDevice && m.type != kind {
+      return "\(d.name) is one \(HardwareDraft.displayNames[kind] ?? kind), not an aggregate: choose what this \(m.label) is connected to, or remove it."
+    }
+    let ownPort = m.adatPort == nil && (m.type == "es3" || m.type == "es6" || (m.type == "es8" && m.link == "adat"))
+    guard ownPort else { return nil }
+    if kind == "es8" {
+      return m.type == "es6" ? "\(d.name)'s ADAT input is its module's: choose where this \(m.label)'s lightpipe goes, or remove it."
+        : "\(d.name)'s ADAT out is its module's: choose what this \(m.label) is connected to, or remove it."
+    }
+    return m.type == "es6" ? "\(d.name) has no ADAT input: choose where this \(m.label)'s lightpipe goes, or remove it."
+      : "\(d.name) has no ADAT output: choose what this \(m.label) is connected to, or remove it."
+  }
+
+  /// Review h4: the first module whose wiring cannot exist (`impossibleWiring`), in the setup's order; nil when none.
+  func wiringError() -> String? { modules.lazy.compactMap { impossibleWiring($0.id) }.first }
+
   /// Interface record `id`'s name as the page shows it (its id while it has none).
   func deviceName(_ id: String) -> String {
     devices.first { $0.id == id }.map { $0.name.isEmpty ? $0.id : $0.name } ?? id
@@ -1430,7 +1455,7 @@ extension HardwareDraft {
       return (connection, c.link, c.uid, c.name)
     }
     // Review h3: a record not named exactly "ES-8" may be an aggregate: USB inside it, and standalone on its own ADAT port.
-    if let d, !d.name.isEmpty, !HardwareDraft.names("es8", d.name) {
+    if let d, !d.name.isEmpty, !HardwareDraft.isKnownDevice(d.name) {   // review h4: never inside an ES-9 or NTX-8CV
       if !out.contains(where: { $0.connection.id == "usb:\(d.uid)" }) {
         out.append((Connection(id: "usb:\(d.uid)", title: "USB, inside \(d.name)"), "usb", d.uid, d.name))
       }

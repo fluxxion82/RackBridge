@@ -480,6 +480,7 @@ struct HardwarePage: Equatable {
   func state(_ s: Snapshot) -> CheckState {
     if moved(s) { return .moved }
     guard changed(s) else { return .unchanged }
+    if let e = draft.wiringError() { return .error(e) }   // review h4: a wiring no device can have; Apply waits
     guard serial > 0, checked == draft.json(), let c = s.studio.check, c.serial == serial else { return .pending }
     return c.error.isEmpty ? .valid : .error(c.error)
   }

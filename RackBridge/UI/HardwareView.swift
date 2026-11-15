@@ -598,6 +598,9 @@ private struct ModuleEditor: View {
       // Addition A: a choice refused whole (an ES-6's lightpipe would have nowhere to go), the reason under the field (a
       // line of the form, so it wraps: inside the menu's stack it was cut to one line).
       if let r = state.hardware.refusedConnection, r.module == module.id { Caption(r.text, color: .red) }
+      // Review h4: a connection its interface (one known device) cannot have, kept across Change…: fix it or remove.
+      let impossible = draft.impossibleWiring(module.id)
+      if let w = impossible { Caption(w, color: .red) }
       if module.type == "es6" { LightpipeMenu(module: module, detected: detected) }
       // Phase H: an interface's own ADAT port is an assumption; a wiring the migration chose asks to be confirmed.
       ForEach(HardwareText.connectionCaptions(for: module, in: draft), id: \.self) { Caption($0, color: $0 == HardwareText.wiringToConfirm ? .orange : .secondary) }
@@ -617,7 +620,7 @@ private struct ModuleEditor: View {
         // Phase H: the guessed channels are right as they are (the check line goes, as after an edit).
         Button(HardwareText.channelsChecked) { state.editHardware { $0.guessed.remove(module.id) } }.fixedSize()
       }
-      if let e = state.hardware.fieldError(module, snapshot) { Caption(e, color: .red) }
+      if let e = state.hardware.fieldError(module, snapshot), e != impossible.map({ StatusText.plain($0) }) { Caption(e, color: .red) }
       HStack(spacing: 8) {
         Text("Label").fixedSize()
         TextField("Label", text: $label).labelsHidden()

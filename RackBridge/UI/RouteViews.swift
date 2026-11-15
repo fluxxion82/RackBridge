@@ -297,9 +297,11 @@ struct InputsSectionView: View {
   var body: some View {
     let m = InputsModel(snapshot)
     Section {
-      Toggle("ES-8 inputs", isOn: Binding(get: { m.allowed }, set: { state.setInputsAllowed($0) }))
-        .help("Off: no route reads the inputs and the audio device opens without them. On: the first route that reads an input turns them on (the audio restarts once; Live may ask for microphone access).")
-        .modifier(JumpTarget(id: AudioFocus.inputs.row))
+      if m.hasInputPorts {
+        Toggle("Inputs", isOn: Binding(get: { m.allowed }, set: { state.setInputsAllowed($0) }))
+          .help("Off: no route reads the inputs and the audio device opens without them. On: the first route that reads an input turns them on (the audio restarts once; Live may ask for microphone access).")
+          .modifier(JumpTarget(id: AudioFocus.inputs.row))
+      }
       ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
         PanelLineView(line: line).font(.caption)
       }

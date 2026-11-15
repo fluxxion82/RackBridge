@@ -684,9 +684,14 @@ struct InputsModel: Equatable {
   /// Turn on (before any route reads an input): both send requestInputs.
   let retry: Bool
   let turnOn: Bool
+  /// The setup has an input port at all (a module with inputs). Without one there is nothing to switch on: the section
+  /// is the one grey line `noInputsLine`, with no switch and no button.
+  let hasInputPorts: Bool
+  static let noInputsLine = "No module in the setup has inputs."
 
   init(_ s: Snapshot) {
     let i = s.inputs
+    hasInputPorts = s.studio.ports.contains { $0.kind == StudioPort.input }
     allowed = i.allowed
     // Schema 7: the instance device's input ports, by device-local index.
     rows = i.ports.indices.map { k in
@@ -729,9 +734,10 @@ struct InputsModel: Equatable {
       lines.append(PanelLine(text: "Cycles without the inputs: \(StatusText.count(i.lost)) · samples replaced: \(StatusText.count(i.nonFinite))",
                              tone: .warning))
     }
-    self.lines = lines
-    self.retry = retry
-    self.turnOn = turnOn
+    let none = !hasInputPorts
+    self.lines = none ? [PanelLine(text: InputsModel.noInputsLine, tone: .secondary)] : lines
+    self.retry = none ? false : retry
+    self.turnOn = none ? false : turnOn
   }
 }
 

@@ -786,6 +786,9 @@ MainActor.assumeIsolated {
   tested.studio.ports[2].owner = PortOwner(instanceId: 7, label: "Clock A", role: "calibrate", signal: "test")
   var inputsOff = studioA   // the inputs switched off: an input page offers Turn inputs on (the Device switch command)
   inputsOff.inputs.allowed = false
+  var noInputs = studioA   // no module in the setup has an input: Audio and timing's Inputs is one grey line
+  noInputs.studio.ports.removeAll { $0.kind == StudioPort.input }
+  noInputs.inputs.ports = []
   // Phase D: Edit setup, Audio and timing, Diagnostics; the Rack bar (barStates) on Edit setup, Audio and timing, the
   // overview and a jack; a focus on each page; Audio and timing with Live on another interface, on RackBridge's own with
   // a timing trim not applied, with the draft's rows changed, with the inputs switched off, with the interface stopped.
@@ -830,6 +833,7 @@ MainActor.assumeIsolated {
     ("rack-audio-draft", studioA, .audio(focus: nil), audio["Audio and timing, draft"]!.1, nil),
     ("rack-audio-moved", bar["bar-moved"]!.0, .audio(focus: nil), bar["bar-moved"]!.1, nil),
     ("rack-audio-inputs-off", inputsOff, .audio(focus: nil), nil, nil),
+    ("rack-audio-no-inputs", noInputs, .audio(focus: nil), nil, nil),
     ("rack-audio-not-running", stopped, .audio(focus: nil), nil, nil),
     ("rack-audio-focus", studioA, .audio(focus: .interface("dev2")), nil, nil),
     ("rack-diagnostics", voice, .diagnostics, nil, nil),

@@ -592,6 +592,27 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(InputsModel(failed).retry)
   }
 
+  /// A setup with no input port (no module with inputs): the Inputs section is the one grey line, with no switch state to
+  /// act on and no Turn on or Retry, whatever the latch says; with input ports it is as before.
+  func testInputsModelWithNoInputPorts() throws {
+    var s = try Fixture.snapshot(Fixture.noDevice)
+    XCTAssertTrue(InputsModel(s).hasInputPorts)
+    XCTAssertTrue(InputsModel(s).turnOn, "with input ports: as before")
+    s.studio.ports.removeAll { $0.kind == StudioPort.input }
+    s.inputs.ports = []
+    let m = InputsModel(s)
+    XCTAssertFalse(m.hasInputPorts)
+    XCTAssertEqual(m.lines, [PanelLine(text: "No module in the setup has inputs.", tone: .secondary)])
+    XCTAssertFalse(m.turnOn)
+    XCTAssertFalse(m.retry)
+    s.inputs.notice = "Microphone access is denied"
+    s.inputs.enabled = true
+    s.inputs.on = false
+    s.inputs.error = "no input is mapped"
+    XCTAssertEqual(InputsModel(s).lines.map(\.text), ["No module in the setup has inputs."], "no refusal or error lines either")
+    XCTAssertFalse(InputsModel(s).retry)
+  }
+
   /// Gate F #10: an input's meter and its untrimmed caption follow the port's own volts at full scale (a generic 5 V
   /// input at full scale fills the meter and says 5 V), not the ES-8's 10 V.
   func testInputMetersAndCaptionsUseThePortsVolts() throws {

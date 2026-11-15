@@ -277,6 +277,43 @@ extension HardwareDraftTests {
                    ["USB", "ADAT behind Clarett 8Pre"])
   }
 
+  /// An aggregate device with a name of its own that holds a USB ES-8: a new ES-8 on it defaults to ADAT (a plain Clarett
+  /// does too, nothing in a name says otherwise), and "USB, inside <interface>" keeps the aggregate and its UID, on the
+  /// next free channels, with link usb (the engine's 44.1/48 kHz restriction is ADAT's: its rule keys on the link).
+  func testUsbInsideAnotherInterface() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "agg-uid", name: "Studio Rig")]
+    d.addBase("es3", device: "dev1")
+    d.addBase("es8", device: "dev1")
+    XCTAssertEqual(d.modules[1].link, "adat", "the default on a name that is not an Expert Sleepers one")
+    XCTAssertEqual(d.modules[1].outs, Array(9...16))
+    var plain = HardwareDraft()
+    plain.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
+    plain.addBase("es8", device: "dev1")
+    XCTAssertEqual(plain.modules[0].link, "adat")
+    let detected = [DetectedDevice(uid: "agg-uid", name: "Studio Rig", outputs: 36, inputs: 32),
+                    DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
+    let choices = HardwareDraft.linkChoices(detected: detected, current: ("agg-uid", "Studio Rig"))
+    XCTAssertEqual(choices.map(\.title), ["USB", "ADAT behind Studio Rig", "USB, inside Studio Rig"])
+    XCTAssertEqual(HardwareDraft.linkTitle(d.modules[1], interface: "Studio Rig"), "ADAT behind Studio Rig")
+    let inside = choices[2]
+    XCTAssertEqual(inside.link, "usb")
+    d.moveEs8(link: inside.link, uid: inside.uid, name: inside.name, id: "es8")
+    XCTAssertEqual(d.devices, [DraftDevice(id: "dev1", uid: "agg-uid", name: "Studio Rig")], "the aggregate stays, with its UID")
+    XCTAssertEqual(d.modules[1].link, "usb", "no ADAT: its rate restriction is gone")
+    XCTAssertEqual(d.modules[1].outs, Array(9...16), "the next free ones on that interface")
+    XCTAssertEqual(d.modules[1].ins, Array(1...4))
+    XCTAssertEqual(HardwareDraft.linkTitle(d.modules[1], interface: "Studio Rig"), "USB, inside Studio Rig")
+    XCTAssertTrue(d.json().contains(#""link":"usb""#))
+    // Plain "USB" is still the ES-8 itself, and back to ADAT works.
+    XCTAssertEqual(HardwareDraft.linkTitle(DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "usb"), interface: "ES-8"), "USB")
+    d.moveEs8(link: "adat", uid: "agg-uid", name: "Studio Rig")
+    XCTAssertEqual(d.modules[1].link, "adat")
+    // No "inside" choice when the ES-8 sits on an Expert Sleepers interface, or with no current interface.
+    XCTAssertEqual(HardwareDraft.linkChoices(detected: detected, current: ("es8-uid", "ES-8")).map(\.title), ["USB", "ADAT behind Studio Rig"])
+    XCTAssertEqual(HardwareDraft.linkChoices(detected: detected).map(\.title), ["USB", "ADAT behind Studio Rig"])
+  }
+
   func testUsbChannelsRepairOfTheM6Map() {
     let plain = [DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
     var d = m6Studio()

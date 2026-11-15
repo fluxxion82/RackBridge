@@ -796,9 +796,9 @@ private struct LinkMenu: View {
   let detected: [DetectedDevice]
 
   var body: some View {
-    let choices = HardwareDraft.linkChoices(detected: detected)
     let device = state.hardware.draft.devices.first { $0.id == module.device }
-    let current = module.link == "adat" ? "ADAT behind \(device?.name ?? "?")" : "USB"
+    let choices = HardwareDraft.linkChoices(detected: detected, current: device.map { ($0.uid, $0.name) })
+    let current = HardwareDraft.linkTitle(module, interface: device?.name)
     HStack(spacing: 8) {
       Text(HardwareTitle.connectedBy).fixedSize()
       Menu {
@@ -806,7 +806,7 @@ private struct LinkMenu: View {
           Button {
             state.editHardware { $0.moveEs8(link: c.link, uid: c.uid, name: c.name, id: module.id) }
           } label: {
-            MenuChoiceLabel(title: c.title, marked: c.link == module.link && (c.link == "usb" || c.uid == device?.uid))
+            MenuChoiceLabel(title: c.title, marked: c.title == current)
           }
         }
       } label: { Text(current) }

@@ -73,7 +73,6 @@ struct HardwareDraft: Equatable {
   var modules: [DraftModule] = []
   /// The device ids' high-water mark as config.json records it (0: not recorded, one past the highest dev<n>).
   var nextDeviceId: Int = 0
-
   static let displayNames = ["es8": "ES-8", "es3": "ES-3", "es9": "ES-9", "es6": "ES-6", "es5": "ES-5",
                              "esx8gt": "ESX-8GT", "esx8cv": "ESX-8CV", "ntx8cv": "NTX-8CV", "generic": "Interface"]
   static let baseTypes = ["es8", "es3", "es9", "es6", "ntx8cv", "generic"]
@@ -251,11 +250,18 @@ struct HardwareDraft: Equatable {
             nextFree(device: device, count: 4, inputs: true, except: except))
   }
 
-  /// An ES-8's link changes (USB / ADAT): its channels follow the catalogue's defaults for the new link.
-  mutating func setLink(_ id: String, _ link: String) {
+  /// An ES-8's link changes (USB / ADAT): its channels follow the catalogue's defaults for the new link; `nextFree`: the
+  /// interface's next free ones whatever the link (a USB ES-8 inside another interface, `moveEs8`). Channels not from the
+  /// catalogue are guesses (`guessed`).
+  mutating func setLink(_ id: String, _ link: String, nextFree free: Bool = false) {
     guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es8", let device = modules[i].device else { return }
     modules[i].link = link
-    (modules[i].outs, modules[i].ins) = defaultsOrFree(type: "es8", link: link, device: device, except: id)
+    if free {
+      modules[i].outs = nextFree(device: device, count: 8, inputs: false, except: id)
+      modules[i].ins = nextFree(device: device, count: 4, inputs: true, except: id)
+    } else {
+      (modules[i].outs, modules[i].ins) = defaultsOrFree(type: "es8", link: link, device: device, except: id)
+    }
   }
 
   /// Adds an ES-5 on `host` (pair 4, the module's standard outs 7/8, as the engine's kDefaultEs5Pair: the pair is how
@@ -635,14 +641,27 @@ extension HardwareDraft {
   }
 
   /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not an Expert
-  /// Sleepers USB interface.
-  static func linkChoices(detected: [DetectedDevice]) -> [(link: String, uid: String, name: String, title: String)] {
+  /// Sleepers USB interface, then (`current`: the interface the ES-8 sits on) "USB, inside <interface>" when that is not an
+  /// Expert Sleepers USB interface by name: an aggregate device with a name of its own that holds a USB ES-8. It keeps the
+  /// interface (its UID) and the ES-8 on the next free channels, where plain "USB" would replace it with the ES-8 itself.
+  static func linkChoices(detected: [DetectedDevice], current: (uid: String, name: String)? = nil)
+    -> [(link: String, uid: String, name: String, title: String)] {
     let usb = usbTarget(detected: detected)
     var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB")]
     for d in detected where !isExpertSleepersUsb(d.name) {
       out.append(("adat", d.uid, d.name, "ADAT behind \(d.name)"))
     }
+    if let c = current, !c.name.isEmpty, !isExpertSleepersUsb(c.name) { out.append(("usb", c.uid, c.name, "USB, inside \(c.name)")) }
     return out
+  }
+
+  /// The ES-8's current choice in `linkChoices`' words: ADAT behind its interface, USB inside it (an interface that is not
+  /// an Expert Sleepers USB one by name), else USB.
+  static func linkTitle(_ m: DraftModule, interface name: String?) -> String {
+    let n = name ?? ""
+    if m.link == "adat" { return "ADAT behind \(n.isEmpty ? "?" : n)" }
+    if !n.isEmpty, !isExpertSleepersUsb(n) { return "USB, inside \(n)" }
+    return "USB"
   }
 
   /// v9.12: the ES-8's link in one step. With one device per studio (M7) the link decides the studio's device: the ES-8's
@@ -653,7 +672,7 @@ extension HardwareDraft {
   mutating func moveEs8(link: String, uid: String, name: String, id: String = "es8") {
     guard let m = modules.first(where: { $0.id == id && $0.type == "es8" }), let device = m.device else { return }
     replaceDevice(device, uid: uid, name: name)
-    setLink(id, link)
+    setLink(id, link, nextFree: link == "usb" && !name.isEmpty && !HardwareDraft.isExpertSleepersUsb(name))
   }
 
   /// v9.12 (Step 2b): the ES-8 module on USB with the Clarett's ADAT channels (outs 11-18, ins 13-16, in order) whose

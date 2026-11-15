@@ -470,6 +470,17 @@ func devicePages() -> [(String, Snapshot)] {
       p.removing = "es8"
     }
   }
+  // Addition A: an ES-6 moved onto the header of an ES-3 on the ES-8 record, whose one ADAT input the first ES-6 takes:
+  // refused whole, the reason under Connected to.
+  let connectRefused: (RackBridgeState) -> Void = { st in
+    connectedEs6(st)
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "CL-UID", name: "Clarett 8Pre").map { d.addBase("es3", device: $0) } }
+      p.add { $0.add("es6", device: "dev2") }
+      let why = p.draft.connectRefusal("es6-2", to: "host:es3", detected: [])
+      p.refusedConnection = why.map { HardwarePage.RefusedConnection(module: "es6-2", text: $0) }
+    }
+  }
   var es3Error = a
   es3Error.studio.check = StudioCheck(serial: 1, error: "ES-3 out 1 is mapped to device output 17, but the device has 16 outputs")
   let es3Edit: (RackBridgeState) -> Void = { st in
@@ -490,7 +501,7 @@ func devicePages() -> [(String, Snapshot)] {
           ("hardware-field-error", es3Error, es3Edit), ("hardware-es5-on-es9", firstRun, es5OnEs9),
           ("hardware-connected-es3", firstRun, connectedEs3), ("hardware-connected-es6", firstRun, connectedEs6),
           ("hardware-remove-es6-host", firstRun, removeEs6Host), ("hardware-standalone-es8", firstRun, standaloneEs8),
-          ("hardware-wiring-confirm", firstRun, wiringConfirm)]
+          ("hardware-wiring-confirm", firstRun, wiringConfirm), ("hardware-connect-refused", firstRun, connectRefused)]
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on

@@ -259,6 +259,62 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(d.tree(device: "dev1").map(\.module.id), ["es8", "es6", "es6-2", "es6-3"])
   }
 
+  /// Addition A: a move never invents a port. An ES-6 moved onto the header of an ES-3 on a plain ES-8 record whose one
+  /// ADAT input another ES-6 takes (directly, or carried by its ES-3's move) has nowhere for its lightpipe: the change is
+  /// refused whole, the draft unchanged, with the plug-in check's reason; on an interface that may have ADAT ports of its
+  /// own (not counted) it goes there.
+  func testAMoveNeverInventsAPort() {
+    let taken = "ES-8's ADAT input already takes ES-6: ES-6 2's lightpipe has nowhere to go there."
+    // Directly: ES-6 2 (on a Clarett's ES-3) to the header of the ES-8 record's ES-3.
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8"), DraftDevice(id: "dev2", uid: "cl-uid", name: "Clarett 8Pre")]
+    d.addBase("es8", device: "dev1")
+    d.addBase("es3", device: "dev1")
+    d.addBase("es6", device: "dev1")
+    d.addBase("es3", device: "dev2")
+    d.addBase("es6", device: "dev2")
+    XCTAssertEqual(m(d, "es6").adatPort, "es8")
+    XCTAssertEqual(m(d, "es6-2").host, "es3-2")
+    XCTAssertTrue(titles(d, "es6-2").contains("header of ES-3"), "its header is free: offered")
+    let before = d
+    XCTAssertEqual(d.connectRefusal("es6-2", to: "host:es3", detected: []), taken)
+    XCTAssertEqual(d.connect("es6-2", to: "host:es3", detected: []), taken)
+    XCTAssertEqual(d, before, "refused whole: nothing changed")
+    XCTAssertEqual(d.connectFromMenu("es6-2", to: "host:es3", detected: []), taken)
+    XCTAssertEqual(d, before)
+    // Carried by its host: the Clarett's ES-3 (ES-6 2 on its header) to the ADAT out of the ES-8 (free once the first
+    // ES-3 is gone): ES-6 2 would follow it onto the ES-8 record.
+    var c = before
+    c.remove("es3")
+    let carried = c
+    XCTAssertTrue(titles(c, "es3-2").contains("ADAT out of ES-8"))
+    XCTAssertEqual(c.connect("es3-2", to: "port:es8", detected: []), taken)
+    XCTAssertEqual(c, carried, "the ES-3 stays where it was, and its ES-6")
+    // The ES-8's ADAT input free: both moves are made, the lightpipe on it.
+    var free = carried
+    free.remove("es6")
+    XCTAssertNil(free.connect("es3-2", to: "port:es8", detected: []))
+    XCTAssertEqual(m(free, "es6-2").device, "dev1")
+    XCTAssertEqual(m(free, "es6-2").adatPort, "es8")
+    XCTAssertEqual(m(free, "es6-2").wiringToConfirm, true)
+    // An ES-6 whose header is the ES-8 itself: that ES-8's input taken is refused, never the interface's port instead.
+    var agg = HardwareDraft()
+    agg.devices = [DraftDevice(id: "dev1", uid: "agg", name: "Studio Aggregate"), DraftDevice(id: "dev2", uid: "cl-uid", name: "Clarett 8Pre")]
+    agg.addBase("es8", device: "dev1", link: "usb")
+    agg.addBase("es3", device: "dev1")
+    agg.addBase("es6", device: "dev1")
+    agg.connect("es6", to: "host:es3", detected: [])
+    XCTAssertEqual(m(agg, "es6").adatPort, "es8")
+    agg.addBase("es3", device: "dev1")
+    agg.addBase("es3", device: "dev2")
+    agg.addBase("es6", device: "dev2")
+    XCTAssertEqual(m(agg, "es6-2").host, "es3-3")
+    XCTAssertEqual(agg.connect("es6-2", to: "host:es8", detected: []), taken)
+    XCTAssertNil(agg.connect("es6-2", to: "host:es3-2", detected: []), "an ES-3's header: the aggregate's own ADAT input (not counted)")
+    XCTAssertNil(m(agg, "es6-2").adatPort)
+    XCTAssertEqual(m(agg, "es6-2").device, "dev1")
+  }
+
   /// Review round 2: the removal's advice names every field that keeps a module (tried on a copy).
   func testRemovalAdviceNamesTheFields() {
     var d = HardwareDraft()

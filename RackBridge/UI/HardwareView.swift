@@ -675,6 +675,8 @@ private struct ConnectedToMenu: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(HardwareTitle.connectedTo).fixedSize()
       menu
+      // Addition A: a choice refused whole (an ES-6's lightpipe would have nowhere to go), the reason beside the field.
+      if let r = state.hardware.refusedConnection, r.module == module.id { Caption(r.text, color: .red) }
     }
   }
 
@@ -683,7 +685,9 @@ private struct ConnectedToMenu: View {
     return ChoiceMenu("\(module.label) connected to",
                       draft.connectionChoices(module.id, detected: detected).map { Choice(id: $0.id, title: $0.title) },
                       selected: draft.connection(module.id)?.id ?? "") { id in
-      state.editHardware { $0.connectFromMenu(module.id, to: id, detected: detected) }
+      let why = draft.connectRefusal(module.id, to: id, detected: detected)
+      state.setHardwareView { $0.refusedConnection = why.map { HardwarePage.RefusedConnection(module: module.id, text: $0) } }
+      if why == nil { state.editHardware { $0.connectFromMenu(module.id, to: id, detected: detected) } }
     }
   }
 }

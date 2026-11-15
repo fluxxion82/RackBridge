@@ -738,11 +738,12 @@ extension HardwareDraft {
   /// written out first), then setLink applies the catalogue's channels for the new link on it (USB outs 1-8 / ins 1-4;
   /// ADAT the first free, which the Edit form shows to change: Phase G). The ES-5 and the expanders follow their host;
   /// other modules on that device keep their channels (checkStudio reports a clash).
-  mutating func moveEs8(link: String, uid: String, name: String, id: String = "es8") {
-    guard let m = modules.first(where: { $0.id == id && $0.type == "es8" }), let device = m.device else { return }
+  @discardableResult
+  mutating func moveEs8(link: String, uid: String, name: String, id: String = "es8") -> String? {
+    guard let m = modules.first(where: { $0.id == id && $0.type == "es8" }), let device = m.device else { return nil }
     replaceDevice(device, uid: uid, name: name)
     setLink(id, link, nextFree: link == "usb" && !name.isEmpty && !HardwareDraft.isExpertSleepersUsb(name))
-    rewire(id)   // review round 2: an ES-8 leaving USB lends no ADAT port: what used it moves or goes
+    return rewire(id)   // review round 2: an ES-8 leaving USB lends no ADAT port: what used it moves or goes
   }
 
   /// v9.12 (Step 2b): the ES-8 module on USB with the Clarett's ADAT channels (outs 11-18, ins 13-16, in order) whose
@@ -1028,19 +1029,28 @@ extension HardwareDraft {
   /// Moves hosted module `id` to `host`. An ES-5: on an ES-9 its data channels (`es9DataChannels`), on an ES-8 or ES-3
   /// pair 4 (the standard connection; the Edit form says to match it to the module); its expanders stay on it. An ESX
   /// keeps its header when it is free on the new ES-5, else the first free one.
-  mutating func setHost(_ id: String, _ host: String) {
+  /// Addition A: an ES-6 whose lightpipe has nowhere to go on the new header's interface is not moved; the reason is
+  /// returned (nil: moved).
+  @discardableResult
+  mutating func setHost(_ id: String, _ host: String) -> String? {
     guard let i = modules.firstIndex(where: { $0.id == id }), modules[i].type == "es6" || modules[i].host != nil,
-          modules[i].host != host, let h = modules.first(where: { $0.id == host }) else { return }
-    modules[i].wiringToConfirm = nil
+          modules[i].host != host, let h = modules.first(where: { $0.id == host }) else { return nil }
     if modules[i].type == "es6" {
       // Phase H: on another interface's header its lightpipe goes to that interface too, on a new bank (review round 2:
       // allocated whatever the choice's id, `placeLightpipe`).
-      modules[i].host = host
       if let d = h.device, d != modules[i].device {
+        let target = lightpipeTarget(id, device: d, host: host)
+        if let why = target.why { return why }
+        modules[i].wiringToConfirm = nil
+        modules[i].host = host
         modules[i].device = d
-        placeLightpipe(id, port: freeEs8Ports(device: d, out: false, in: true, except: id).first?.id)
+        placeLightpipe(id, port: target.port)
+        return nil
       }
+      modules[i].wiringToConfirm = nil
+      modules[i].host = host
     } else if modules[i].type == "es5" {
+      modules[i].wiringToConfirm = nil
       modules[i].host = host
       if h.type == "es9" {
         modules[i].pair = nil
@@ -1050,11 +1060,13 @@ extension HardwareDraft {
         modules[i].pair = 4
       }
     } else {
+      modules[i].wiringToConfirm = nil
       let header = modules[i].header ?? 2
       let taken = modules.contains { $0.host == host && $0.header == header && $0.id != id }
       modules[i].host = host
       modules[i].header = taken ? (freeHeader(es5: host) ?? header) : header
     }
+    return nil
   }
 
   /// Phase G: the sentence a module's Edit form opens with, what it uses in the user's words ("ES-3 uses outputs 9–16 of
@@ -1262,18 +1274,50 @@ extension HardwareDraft {
   /// nothing) and records it; what depends on it is set again: an ES-5's pair or data channels, an ESX's header, an
   /// ES-6's interface (`setHost`); an ES-8's interface and channels (`moveEs8`); an ES-3's or standalone ES-8's bank on its
   /// new port (`setAdatPort`); an ES-9's or NTX-8CV's interface (`moveToDevice`). What sits on the module follows it.
-  mutating func connect(_ id: String, to choice: String, detected: [DetectedDevice]) {
+  /// Addition A: the change is made whole or not at all: when an ES-6 it moves (itself, or one on its header) would have no
+  /// ADAT input for its lightpipe there, nothing changes and the reason is returned (the form shows it under Connected
+  /// to); nil when it was made (or there was nothing to change).
+  @discardableResult
+  mutating func connect(_ id: String, to choice: String, detected: [DetectedDevice]) -> String? {
     guard choice != connection(id)?.id, connectionChoices(id, detected: detected).contains(where: { $0.id == choice }),
-          let i = modules.firstIndex(where: { $0.id == id }) else { return }
-    modules[i].wiringToConfirm = nil
+          let i = modules.firstIndex(where: { $0.id == id }) else { return nil }
+    var d = self
+    d.modules[i].wiringToConfirm = nil
     let value = String(choice.drop { $0 != ":" }.dropFirst())
-    if choice.hasPrefix("host:") { setHost(id, value) }
-    else if choice.hasPrefix("device:") { moveToDevice(id, value) }
-    else if choice.hasPrefix("port:") || choice.hasPrefix("dev:") { setAdatPort(id, choice) }
-    else if let c = es8Choices(id, detected: detected).first(where: { $0.connection.id == choice }) {
-      moveEs8(link: c.link, uid: c.uid, name: c.name, id: id)
+    var why: String? = nil
+    if choice.hasPrefix("host:") { why = d.setHost(id, value) }
+    else if choice.hasPrefix("device:") { d.moveToDevice(id, value) }
+    else if choice.hasPrefix("port:") || choice.hasPrefix("dev:") { d.setAdatPort(id, choice) }
+    else if let c = d.es8Choices(id, detected: detected).first(where: { $0.connection.id == choice }) {
+      why = d.moveEs8(link: c.link, uid: c.uid, name: c.name, id: id)
     }
-    rewire(id)
+    if let why = why ?? d.rewire(id) { return why }
+    self = d
+    return nil
+  }
+
+  /// Addition A: why `connect(id, to: choice)` would change nothing (the reason it refuses), tried on a copy; nil when it
+  /// would be made.
+  func connectRefusal(_ id: String, to choice: String, detected: [DetectedDevice]) -> String? {
+    var d = self
+    return d.connect(id, to: choice, detected: detected)
+  }
+
+  /// Addition A: where the lightpipe of ES-6 `id`, moved onto header `host` on record `device`, goes: a free ES-8 ADAT
+  /// input there (its header's ES-8 first); else, unless its header is an ES-8 on USB (the user chose that ES-8, whose
+  /// input is taken), an ADAT input of the interface when it may have one (not counted). Never a port that is not there:
+  /// otherwise `why` says which input is taken, as the plug-in's check does.
+  func lightpipeTarget(_ id: String, device: String, host: String?) -> (port: String?, why: String?) {
+    let free = freeEs8Ports(device: device, out: false, in: true, except: id)
+    if let p = free.first(where: { $0.id == host }) ?? free.first { return (p.id, nil) }
+    let headerEs8 = modules.first { $0.id == host && $0.type == "es8" && $0.link != "adat" }
+    if headerEs8 == nil && ownAdat(device) { return (nil, nil) }
+    let es6 = modules.first { $0.id == id }?.label ?? id
+    let es8 = headerEs8 ?? modules.first { $0.type == "es8" && $0.link != "adat" && $0.device == device }
+    if let e = es8, let user = modules.first(where: { $0.id != id && $0.adatPort == e.id && $0.type != "es3" }) {
+      return (nil, "\(e.label)'s ADAT input already takes \(user.label): \(es6)'s lightpipe has nowhere to go there.")
+    }
+    return (nil, "\(deviceName(device)) has no ADAT input for \(es6)'s lightpipe.")
   }
 
   /// Review round 2: the one step after every change of where a module sits (`connect`, `moveEs8`): what depends on it
@@ -1281,17 +1325,22 @@ extension HardwareDraft {
   /// the ADAT port of a module that is no longer an ES-8 on USB moves to another free port on its interface (an ES-8's,
   /// else the interface's own when it may have one) or, with none left, is removed (the Rack bar lists the instances that
   /// lose ports). Every module moved so is marked wiringToConfirm and its channels channelsToCheck.
-  mutating func rewire(_ id: String) {
-    guard let m = modules.first(where: { $0.id == id }) else { return }
+  /// Addition A: an ES-6 carried along whose lightpipe has nowhere to go returns the reason (`connect` then changes
+  /// nothing); nil otherwise.
+  @discardableResult
+  mutating func rewire(_ id: String) -> String? {
+    guard let m = modules.first(where: { $0.id == id }) else { return nil }
     if let device = m.device {
       for c in modules where c.type == "es6" && c.host == id && c.device != device {
         guard let k = modules.firstIndex(where: { $0.id == c.id }) else { continue }
+        let target = lightpipeTarget(c.id, device: device, host: id)
+        if let why = target.why { return why }
         modules[k].device = device
-        placeLightpipe(c.id, port: freeEs8Ports(device: device, out: false, in: true, except: c.id).first?.id)
+        placeLightpipe(c.id, port: target.port)
         modules[k].wiringToConfirm = true
       }
     }
-    guard !(m.type == "es8" && m.link != "adat") else { return }   // an ES-8 on USB still lends its port
+    guard !(m.type == "es8" && m.link != "adat") else { return nil }   // an ES-8 on USB still lends its port
     for c in modules where c.adatPort == id {
       guard let k = modules.firstIndex(where: { $0.id == c.id }), let device = c.device else { continue }
       let out = c.type != "es6", into = c.type != "es3"
@@ -1300,6 +1349,7 @@ extension HardwareDraft {
       if c.type == "es6" { placeLightpipe(c.id, port: port?.id) } else { placeOnPort(c.id, port: port, device: device) }
       modules[k].wiringToConfirm = true
     }
+    return nil
   }
 
   /// An ES-6's lightpipe to `choice` (an id from `lightpipeChoices`): its inputs at bank positions 1–6 (and 7–8 with an
@@ -1561,11 +1611,14 @@ extension HardwareDraft {
     return id
   }
 
-  /// Connected to's action: `connect`, then, only when the connection changed, the module takes the named banks.
-  mutating func connectFromMenu(_ id: String, to choice: String, detected: [DetectedDevice]) {
+  /// Connected to's action: `connect`, then, only when the connection changed, the module takes the named banks. Addition
+  /// A: a refused change (nothing changed) returns `connect`'s reason.
+  @discardableResult
+  mutating func connectFromMenu(_ id: String, to choice: String, detected: [DetectedDevice]) -> String? {
     let before = connection(id)
-    connect(id, to: choice, detected: detected)
+    if let why = connect(id, to: choice, detected: detected) { return why }
     if connection(id) != before { useNamedAdatChannels(id, detected: detected) }
+    return nil
   }
 
   /// Lightpipe to's action: `setLightpipe`, then, only when it changed, the ES-6 takes the named bank.

@@ -63,6 +63,13 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
+  /// Addition A: a Connected to choice the editor refused (`HardwareDraft.connectRefusal`: nothing changed), with the
+  /// reason the module's form shows under Connected to until the next edit.
+  struct RefusedConnection: Equatable {
+    var module: String
+    var text: String
+  }
+  var refusedConnection: RefusedConnection? = nil
   /// Hardware page 0.2.1: the Advanced disclosure (the rare field: Live's output channel; instance-and-rack phase D moved
   /// the timing trims and buffers to Audio and timing, Phase G a module's channels and pair to its Edit form and Remove
   /// interface to the interface's row) is open. View state only: closed by default, never sent or saved, and a snapshot leaves it as it is. It opens by
@@ -315,6 +322,7 @@ struct HardwarePage: Equatable {
     genericForm = nil
     trimEntry = nil
     keptModules = []
+    refusedConnection = nil
   }
 
   /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
@@ -330,6 +338,7 @@ struct HardwarePage: Equatable {
       keptModules.remove(d.id)   // Phase G: "Keep the modules" was for the record chosen before
     }
     if let e = trimEntry, !matches(e) { trimEntry = nil }
+    refusedConnection = nil   // Addition A: the reason was for the draft before this edit
     started = true
   }
 

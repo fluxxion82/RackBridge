@@ -46,7 +46,9 @@ struct StudioModule {
   bool inDc{false};                     // generic only: its inputs are DC-coupled; false = AC-coupled, unavailable for CV
   // Phase H ("Connected to", config v4): the ADAT port the lightpipe of an ES-3, an ES-8 over ADAT (standalone mode) or
   // an ES-6 goes to: "" an ADAT port of its own device (the interface record), else the id of an ES-8 on USB on that
-  // device whose port it is (its ADAT out for an ES-3, its ADAT in for an ES-6, both for a standalone ES-8).
+  // device whose port it is (its ADAT out for an ES-3, its ADAT in for an ES-6, both for a standalone ES-8). On a record
+  // that is one ES-8 (named exactly "ES-8", one ES-8 on USB) its own port is that ES-8's: studioError counts "" there as
+  // the ES-8's id (one socket).
   std::string adatPort;
   bool wiringToConfirm{false};          // the v4 migration (or the editor's rewiring) chose this wiring: confirm it
   bool channelsToCheck{false};          // review round 2: its channels are a guess (a bank allocated, not measured) until

@@ -469,6 +469,8 @@ TEST_CASE("studio review fixes: the rules run in ordered passes over the whole s
   s.modules.back().es7 = true;
   s.modules.back().host = "es8";
   s.modules.back().adatPort = "es8";   // the ES-8's ADAT input; the second ES-6's absent port is the interface's own
+  // (an aggregate's: on a record that is one ES-8, its own ADAT input is the ES-8's, already the first ES-6's).
+  s.devices[0].name = "ES-8 + Clarett";
   s.modules.push_back(base("es6-2", ModuleType::Es6, "ES-6 2", {}, {17, 18, 19, 20, 21, 22, 23, 24}));
   s.modules.back().es7 = true;
   s.modules.back().host = "es3";

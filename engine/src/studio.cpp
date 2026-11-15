@@ -227,6 +227,37 @@ std::string rateError(const StudioModule& m) {
   return m.label + " needs 44.1 or 48 kHz";
 }
 
+// Phase H: the ES-8 on USB a device record is: a record named exactly "ES-8" (any case, trimmed) holding one ES-8 on USB.
+// Its only ADAT port is that ES-8's, so "an ADAT port of its own interface" there is the ES-8's (a name that merely
+// contains "ES-8", such as "ES-8 + Clarett", may be an aggregate with other ADAT ports). nullptr for any other record.
+const StudioModule* deviceEs8(const Studio& s, const std::string& deviceId) {
+  const StudioDevice* d = findStudioDevice(s, deviceId);
+  if (!d) return nullptr;
+  std::string name = lowered(d->name);
+  name.erase(0, name.find_first_not_of(' '));
+  name.erase(name.find_last_not_of(' ') + 1);
+  if (name != "es-8") return nullptr;
+  const StudioModule* usb = nullptr;
+  for (const StudioModule& o : s.modules) {
+    if (o.type != ModuleType::Es8 || o.link != Es8Link::Usb || o.device != deviceId) continue;
+    if (usb) return nullptr;
+    usb = &o;
+  }
+  return usb;
+}
+
+bool adatModule(const StudioModule& m) {
+  return m.type == ModuleType::Es3 || m.type == ModuleType::Es6 || (m.type == ModuleType::Es8 && m.link == Es8Link::Adat);
+}
+
+// The physical ADAT port module `m` uses: its `adatPort`, or with none the ES-8 its device is (deviceEs8); "" an ADAT
+// port of its own interface (not an ES-8's).
+std::string resolvedAdatPort(const Studio& s, const StudioModule& m) {
+  if (!m.adatPort.empty()) return m.adatPort;
+  const StudioModule* own = deviceEs8(s, m.device);
+  return own ? own->id : std::string();
+}
+
 }  // namespace
 
 std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present) {
@@ -347,31 +378,32 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
         if (s.modules[j].type == ModuleType::Es6 && s.modules[j].host == m.host)
           return h->label + "'s ES-6 header already holds " + s.modules[j].label;
     }
-    if (m.adatPort.empty()) {
-      // An ES-6 whose port is absent takes an ADAT input of its own interface: another ES-6 or standalone ES-8 already on
-      // that device's own port has it taken (how many an interface has is not known, so one is assumed).
-      if (m.type == ModuleType::Es6) {
-        const StudioDevice* d = nullptr;
-        for (const StudioDevice& e : s.devices) if (e.id == m.device) d = &e;
-        for (size_t j = 0; j < i; ++j) {
-          const StudioModule& o = s.modules[j];
-          if (o.device == m.device && o.adatPort.empty() &&
-              (o.type == ModuleType::Es6 || (o.type == ModuleType::Es8 && o.link == Es8Link::Adat)))
-            return "The ADAT input of " + (d ? d->name : m.device) + " already takes " + o.label;
-        }
-      }
-      continue;
+    if (!adatModule(m)) continue;
+    if (!m.adatPort.empty()) {
+      const StudioModule* p = findModule(s, m.adatPort);
+      if (!p || p->type != ModuleType::Es8 || p->link != Es8Link::Usb)
+        return m.label + ": its ADAT port '" + m.adatPort + "' is not an ES-8 on USB";
+      if (p->device != m.device) return m.label + " and " + p->label + ", whose ADAT port it uses, are on different devices";
     }
-    const StudioModule* p = findModule(s, m.adatPort);
-    if (!p || p->type != ModuleType::Es8 || p->link != Es8Link::Usb)
-      return m.label + ": its ADAT port '" + m.adatPort + "' is not an ES-8 on USB";
-    if (p->device != m.device) return m.label + " and " + p->label + ", whose ADAT port it uses, are on different devices";
+    // Counted per physical port (resolvedAdatPort: on a record that is one ES-8, an absent port is that ES-8's) and per
+    // direction: an ES-3 uses the out, an ES-6 the input, a standalone ES-8 both. An interface's own ports ("") are not
+    // counted, except its ADAT input: one is assumed (how many an interface has is not known).
+    const std::string port = resolvedAdatPort(s, m);
+    const StudioModule* p = port.empty() ? nullptr : findModule(s, port);
     const bool out = m.type != ModuleType::Es6, in = m.type != ModuleType::Es3;
     for (size_t j = 0; j < i; ++j) {
       const StudioModule& o = s.modules[j];
-      if (o.adatPort != m.adatPort) continue;
-      if (out && o.type != ModuleType::Es6) return p->label + "'s ADAT out already feeds " + o.label;
-      if (in && o.type != ModuleType::Es3) return p->label + "'s ADAT input already takes " + o.label;
+      if (!adatModule(o) || o.device != m.device || resolvedAdatPort(s, o) != port) continue;
+      const bool oOut = o.type != ModuleType::Es6, oIn = o.type != ModuleType::Es3;
+      if (!p) {
+        if (in && oIn) {
+          const StudioDevice* d = findStudioDevice(s, m.device);
+          return "The ADAT input of " + (d && !d->name.empty() ? d->name : m.device) + " already takes " + o.label;
+        }
+        continue;
+      }
+      if (out && oOut) return p->label + "'s ADAT out already feeds " + o.label;
+      if (in && oIn) return p->label + "'s ADAT input already takes " + o.label;
     }
   }
   // 8. Channel ownership, per device.
@@ -513,15 +545,17 @@ void migrateWiring(Studio& s) {
     for (const StudioModule& o : s.modules)
       if (o.type == ModuleType::Es8 && o.link == Es8Link::Usb && o.device == d.id) usb.push_back(&o);
     if (usb.empty()) continue;   // the interface's own ADAT port: the only kind there is
-    std::string name = lowered(d.name);
-    name.erase(0, name.find_first_not_of(' '));
-    name.erase(name.find_last_not_of(' ') + 1);
-    const bool plainEs8 = name == "es-8" && usb.size() == 1;
+    // A record that is one ES-8 (deviceEs8): its own ADAT port is that ES-8's, so a standalone ES-8 keeping its
+    // interface's own holds the ES-8's out and input, and nothing else is given them (one socket, never booked twice).
+    const StudioModule* own = deviceEs8(s, d.id);
+    const bool plainEs8 = own != nullptr;
     std::vector<StudioModule*> consumers;
-    for (StudioModule& m : s.modules) {
-      const bool adat = m.type == ModuleType::Es3 || m.type == ModuleType::Es6 || (m.type == ModuleType::Es8 && m.link == Es8Link::Adat);
-      if (adat && m.device == d.id && m.adatPort.empty()) consumers.push_back(&m);
-    }
+    for (StudioModule& m : s.modules)
+      if (adatModule(m) && m.device == d.id && m.adatPort.empty()) consumers.push_back(&m);
+    const bool ownHeld = own && std::any_of(consumers.begin(), consumers.end(), [](const StudioModule* m) { return m->type == ModuleType::Es8; });
+    const auto available = [&](const StudioModule* u, bool out, bool in) {
+      return !(u == own && ownHeld) && !(out && taken(u->id, true)) && !(in && taken(u->id, false));
+    };
     bool outShort = false, inShort = false;
     for (StudioModule* m : consumers) {
       if (m->type == ModuleType::Es8) continue;   // a standalone ES-8 beside a USB one: its interface's port, to confirm
@@ -529,10 +563,10 @@ void migrateWiring(Studio& s) {
       const StudioModule* pick = nullptr;
       if (in) {
         const StudioModule* h = findModule(s, m->host);
-        if (h && h->type == ModuleType::Es8 && h->link == Es8Link::Usb && h->device == d.id && !taken(h->id, false)) pick = h;
+        if (h && h->type == ModuleType::Es8 && h->link == Es8Link::Usb && h->device == d.id && available(h, false, true)) pick = h;
       }
       for (const StudioModule* u : usb)
-        if (!pick && !(out && taken(u->id, true)) && !(in && taken(u->id, false))) pick = u;
+        if (!pick && available(u, out, in)) pick = u;
       if (pick) m->adatPort = pick->id;
       else (out ? outShort : inShort) = true;
     }

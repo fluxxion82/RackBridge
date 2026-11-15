@@ -243,3 +243,29 @@ TEST_CASE("wiring: the reader refuses a wiring key on a type that takes none, or
   j["modules"][1]["adatPort"] = 3;
   CHECK(read(j.dump()).studioRefused == "modules[1]: \"adatPort\" is not a string");
 }
+
+// An ES-6 whose ADAT port is absent takes an ADAT input of its own interface: a second one (or a standalone ES-8) on that
+// interface's own port finds it taken. How many ADAT inputs an interface has is not known: one is assumed.
+TEST_CASE("wiring: an ES-6 on its interface's own ADAT input finds it taken by another ES-6 or standalone ES-8") {
+  Studio c;
+  c.devices.push_back({"dev1", "CL-UID", "Clarett 8Pre"});
+  c.liveDevice = {"CL-UID", "Clarett 8Pre", 1};
+  StudioModule a = mod("es8", ModuleType::Es8, "ES-8", {1, 2, 3, 4, 5, 6, 7, 8}, {7, 8, 9, 10});
+  c.modules.push_back(a);
+  StudioModule six = mod("es6", ModuleType::Es6, "ES-6", {}, {1, 2, 3, 4, 5, 6});
+  six.host = "es8";
+  c.modules.push_back(six);
+  CHECK(studioError(c) == "");
+  StudioModule es3 = mod("es3", ModuleType::Es3, "ES-3", {9, 10, 11, 12, 13, 14, 15, 16}, {});
+  c.modules.push_back(es3);
+  StudioModule six2 = mod("es6-2", ModuleType::Es6, "ES-6 2", {}, {9, 10, 11, 12, 13, 14});
+  six2.host = "es3";
+  c.modules.push_back(six2);
+  CHECK(studioError(c) == "The ADAT input of Clarett 8Pre already takes ES-6");
+  // Beside a standalone ES-8 on the interface's own port.
+  c.modules.pop_back();
+  StudioModule sa = mod("es8-2", ModuleType::Es8, "ES-8 2", {17, 18, 19, 20, 21, 22, 23, 24}, {17, 18, 19, 20});
+  sa.link = Es8Link::Adat;
+  c.modules.insert(c.modules.begin() + 1, sa);
+  CHECK(studioError(c) == "The ADAT input of Clarett 8Pre already takes ES-8 2");
+}

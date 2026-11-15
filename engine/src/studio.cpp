@@ -347,7 +347,21 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
         if (s.modules[j].type == ModuleType::Es6 && s.modules[j].host == m.host)
           return h->label + "'s ES-6 header already holds " + s.modules[j].label;
     }
-    if (m.adatPort.empty()) continue;
+    if (m.adatPort.empty()) {
+      // An ES-6 whose port is absent takes an ADAT input of its own interface: another ES-6 or standalone ES-8 already on
+      // that device's own port has it taken (how many an interface has is not known, so one is assumed).
+      if (m.type == ModuleType::Es6) {
+        const StudioDevice* d = nullptr;
+        for (const StudioDevice& e : s.devices) if (e.id == m.device) d = &e;
+        for (size_t j = 0; j < i; ++j) {
+          const StudioModule& o = s.modules[j];
+          if (o.device == m.device && o.adatPort.empty() &&
+              (o.type == ModuleType::Es6 || (o.type == ModuleType::Es8 && o.link == Es8Link::Adat)))
+            return "The ADAT input of " + (d ? d->name : m.device) + " already takes " + o.label;
+        }
+      }
+      continue;
+    }
     const StudioModule* p = findModule(s, m.adatPort);
     if (!p || p->type != ModuleType::Es8 || p->link != Es8Link::Usb)
       return m.label + ": its ADAT port '" + m.adatPort + "' is not an ES-8 on USB";

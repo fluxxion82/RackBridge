@@ -165,7 +165,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(lines(u, "es3"), [], "an ES-8's ADAT out exists")
     u.modules[1].wiringToConfirm = true
     XCTAssertEqual(lines(u, "es3"), [HardwareText.wiringToConfirm])
-    XCTAssertEqual(HardwareText.wiringToConfirm, "This was filled in when your setup was updated to record its wiring: check it.")
+    XCTAssertEqual(HardwareText.wiringToConfirm, "RackBridge chose this wiring automatically: check it.")
   }
 
   /// The empty Audio interface section says what its list of devices is and what it leaves out.

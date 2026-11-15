@@ -55,9 +55,9 @@ enum HardwareText {
   static func adatUnknown(_ interface: String) -> String {
     "RackBridge cannot see whether \(interface) has an ADAT port: keep this only if it has one."
   }
-  /// Phase H: under Connected to when the engine's v4 migration chose the wiring among several (`wiringToConfirm`), and
-  /// its button.
-  static let wiringToConfirm = "This was filled in when your setup was updated to record its wiring: check it."
+  /// Phase H: under Connected to when RackBridge chose the wiring itself (`wiringToConfirm`: the engine's v4 migration
+  /// among several, or `rewire` moving the module with what it hangs on), and its button.
+  static let wiringToConfirm = "RackBridge chose this wiring automatically: check it."
   static let wiredSo = "It is wired so"
   /// Phase H: beside the line of guessed channels: they are right as they are.
   static let channelsChecked = "Channels checked"

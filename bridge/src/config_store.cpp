@@ -267,7 +267,7 @@ bool ConfigStore::keepUnreadable(const fs::path& file) {
   }
   if (!kept)
     failure_ = "could not keep a copy of the unreadable config.json (" + why + "), so nothing was saved. Make the file "
-               "readable again and reopen the plug-in, or move it somewhere safe yourself and apply again.";
+               "readable again and restart Live (or your host), or move it somewhere safe yourself and apply again.";
   return kept;
 }
 

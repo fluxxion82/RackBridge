@@ -401,8 +401,8 @@ TEST_CASE("Phase G review round 2: when no hard link can be made the save fails 
   store.setFileOpsForTesting(ops);
   CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
   CHECK(store.failure() == "could not keep a copy of the unreadable config.json (this disk does not allow a second name "
-                           "for a file), so nothing was saved. Make the file readable again and reopen the plug-in, or "
-                           "move it somewhere safe yourself and apply again.");
+                           "for a file), so nothing was saved. Make the file readable again and restart Live (or your host), "
+                           "or move it somewhere safe yourself and apply again.");
   CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});
   CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
   checkOriginalAtConfigJson(dir);

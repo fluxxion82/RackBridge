@@ -42,6 +42,11 @@ enum HardwareText {
   static let addOwnJacks = "Add, using its own jacks (DC-coupled)…"
   /// Under an Add row's own-jacks button: when it fits.
   static let ownJacksLine = "Only for DC-coupled outputs that can send steady voltages."
+  /// Under the empty Audio interface section's first line, above the connected devices: what the list is, and what it
+  /// leaves out.
+  static let detectedDevicesLine = "These are the audio devices your Mac sees. An ES-8 or ES-9 connected by USB is its own device "
+    + "here. A module wired by ADAT or by a header cable is not listed: choose the interface it is wired to, then add the module "
+    + "under Modules."
   /// The Add a module menu's generic entry: the interface's own jacks.
   static let ownJacks = "Its own jacks (DC-coupled)…"
   /// Under a module's channel fields in its Edit form: when to touch them.

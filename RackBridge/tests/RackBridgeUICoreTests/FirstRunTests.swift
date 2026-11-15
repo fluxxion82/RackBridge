@@ -192,7 +192,7 @@ final class FirstRunTests: XCTestCase {
               HardwareText.addAsInterface, HardwareText.addOwnJacks, HardwareText.recover, HardwareText.recoverLine,
               HardwareText.liveChannelLine, HardwareText.pairLine(host: "ES-3", hostType: "es3", pair: 4),
               HardwareText.pairLine(host: "ES-8", hostType: "es8", pair: 4), HardwareText.es9DataLine,
-              HardwareText.channelsLine, HardwareText.adatLine("UltraLite-mk5"), HardwareText.startEmpty, HardwareText.keepModules,
+              HardwareText.channelsLine, HardwareText.detectedDevicesLine, HardwareText.adatLine("UltraLite-mk5"), HardwareText.startEmpty, HardwareText.keepModules,
               HardwareText.removeInterface, HardwareInfo.modules, HardwareInfo.advanced]
     for t in texts {
       XCTAssertFalse(t.contains("Clarett"), t)

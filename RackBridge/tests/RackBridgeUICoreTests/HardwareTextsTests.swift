@@ -68,6 +68,15 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], interface: "ES-8"), [HardwareText.channelsLine], "USB: unchanged")
   }
 
+  /// The empty Audio interface section says what its list of devices is and what it leaves out.
+  func testTheDetectedDevicesLine() {
+    XCTAssertEqual(HardwareText.detectedDevicesLine,
+                   "These are the audio devices your Mac sees. An ES-8 or ES-9 connected by USB is its own device here. A module "
+                   + "wired by ADAT or by a header cable is not listed: choose the interface it is wired to, then add the module "
+                   + "under Modules.")
+    XCTAssertFalse(HardwareText.detectedDevicesLine.lowercased().contains("studio"))
+  }
+
   /// Step 2: the page's names, as the plan words them.
   func testThePagesNames() {
     XCTAssertEqual(HardwareTitle.audioInterface, "Audio interface")

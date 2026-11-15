@@ -299,7 +299,7 @@ private struct InterfaceSection: View {
       if layout.records.isEmpty {
         Text(HardwareDraft.emptyInterfaceLine).fitsWidth()
         // Phase G: the dead end, stated: no interface connected, nothing can be added.
-        if layout.addRows.isEmpty { Caption(HardwareText.noneConnected, color: .orange) }
+        if layout.addRows.isEmpty { Caption(HardwareText.noneConnected, color: .orange) } else { Caption(HardwareText.detectedDevicesLine) }
       }
       ForEach(layout.addRows, id: \.device.uid) { row in
         let d = row.device

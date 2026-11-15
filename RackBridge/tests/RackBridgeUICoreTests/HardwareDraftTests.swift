@@ -45,6 +45,31 @@ final class HardwareDraftTests: XCTestCase {
     XCTAssertEqual(d.modules.map(\.id), ["es3"])
   }
 
+  /// Removing a host says how to keep what sits on it, only for what another legal host could take: the ES-5 can go to the
+  /// ES-3 (no ES-5 there), its expanders cannot (no other ES-5), a second ES-5 on the ES-3 leaves it nowhere to go.
+  func testRemovingAHostSaysHowToKeepWhatSitsOnIt() {
+    var d = topologyA()
+    d.addExpander("esx8gt", host: "es5")
+    XCTAssertEqual(d.movableOnRemoval("es8").map(\.id), ["es5"], "the ESX has no other ES-5")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(d.movableOnRemoval("es8")), "To keep ES-5, move it first with On in its Edit form.")
+    XCTAssertEqual(d.movableOnRemoval("es5").map(\.id), [], "no other ES-5 for the ESX")
+    XCTAssertNil(HardwareDraft.removalMoveLine(d.movableOnRemoval("es3")), "nothing sits on the ES-3")
+    var onlyEsx = d
+    onlyEsx.addExpander("es5", host: "es3")
+    XCTAssertEqual(onlyEsx.movableOnRemoval("es8").map(\.id), ["esx8gt"], "the ES-3 has an ES-5 now; the ESX can go to it")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(onlyEsx.movableOnRemoval("es8")), "To keep ESX-8GT, move it first with On in its Edit form.")
+    var withSecond = onlyEsx
+    withSecond.addBase("es9", device: "dev1")
+    XCTAssertEqual(withSecond.movableOnRemoval("es8").map(\.id), ["es5", "esx8gt"], "an ES-9 takes the ES-5, the second ES-5 the ESX")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(withSecond.movableOnRemoval("es8")),
+                   "To keep ES-5 or ESX-8GT, move them first with On in their Edit forms.")
+    var full = topologyA()
+    full.addExpander("es5", host: "es3")
+    XCTAssertEqual(full.movableOnRemoval("es8").map(\.id), [], "both hosts taken")
+    XCTAssertEqual(full.movableOnRemoval("es3").map(\.id), [])
+    XCTAssertNil(HardwareDraft.removalMoveLine([]))
+  }
+
   /// Gate F fixes (H3, Note 5): the removal note's example is the first port of the module being removed.
   func testRemovalNoteNamesTheRemovedModulesFirstPort() {
     var d = topologyA()

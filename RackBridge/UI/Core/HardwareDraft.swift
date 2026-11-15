@@ -745,6 +745,27 @@ extension HardwareDraft {
     "Ports of this module are named after its type (\(firstPort(m))); sets that refer to them will show them unresolved, also if you add another module in its place."
   }
 
+  /// The modules `remove(id)` takes with it that could sit on another host instead (an ES-5 on an ES-8, an ESX on an ES-5,
+  /// by `hostChoices` leaving out the modules going): the ones the user could keep by moving them first.
+  func movableOnRemoval(_ id: String) -> [DraftModule] {
+    let going = Set(removal(id))
+    return removal(id).dropFirst().compactMap { cid in
+      guard let m = modules.first(where: { $0.id == cid }),
+            hostChoices(cid).contains(where: { !going.contains($0.id) }) else { return nil }
+      return m
+    }
+  }
+
+  /// Under a removal's "Removes ...": how to keep what sits on the module ("" when nothing can be moved).
+  static func removalMoveLine(_ kept: [DraftModule]) -> String? {
+    let labels = kept.map(\.label)
+    switch labels.count {
+    case 0: return nil
+    case 1: return "To keep \(labels[0]), move it first with On in its Edit form."
+    default: return "To keep \(labels.dropLast().joined(separator: ", ")) or \(labels[labels.count - 1]), move them first with On in their Edit forms."
+    }
+  }
+
   /// The name of a module's first port (the engine catalogue's jack words): a gate module's gate 1, an ESX-8CV's out 1,
   /// an input-only module's in 1 (an ES-6, a generic interface without outputs), every other module's out 1.
   static func firstPort(_ m: DraftModule) -> String {

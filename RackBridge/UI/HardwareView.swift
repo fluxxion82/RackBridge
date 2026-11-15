@@ -570,6 +570,7 @@ private struct RemoveConfirm: View {
     }()
     VStack(alignment: .leading, spacing: 4) {
       Caption("Removes \(labels.joined(separator: ", ")).", color: .orange)
+      if let move = HardwareDraft.removalMoveLine(draft.movableOnRemoval(module.id)) { Caption(move) }
       if !losses.isEmpty { Caption(HardwareDraft.lossLine(losses) + ".", color: .orange) }
       Caption(HardwareDraft.removalNote(module))
       HStack(spacing: 8) {

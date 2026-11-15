@@ -1310,16 +1310,16 @@ extension HardwareDraft {
   }
 
   /// Addition A: where the lightpipe of ES-6 `id`, moved onto header `host` on record `device`, goes: a free ES-8 ADAT
-  /// input there (its header's ES-8 first); else, unless its header is an ES-8 on USB (the user chose that ES-8, whose
-  /// input is taken), an ADAT input of the interface when it may have one (not counted). Never a port that is not there:
+  /// input there (its header's ES-8 first); else an ADAT input of the interface when it may have one (not counted; the
+  /// header gives only the clock, review h3). Never a port that is not there:
   /// otherwise `why` says which input is taken, as the plug-in's check does.
   func lightpipeTarget(_ id: String, device: String, host: String?) -> (port: String?, why: String?) {
     let free = freeEs8Ports(device: device, out: false, in: true, except: id)
     if let p = free.first(where: { $0.id == host }) ?? free.first { return (p.id, nil) }
-    let headerEs8 = modules.first { $0.id == host && $0.type == "es8" && $0.link != "adat" }
-    if headerEs8 == nil && ownAdat(device) { return (nil, nil) }
+    if ownAdat(device) { return (nil, nil) }   // review h3: the header gives the clock; the lightpipe may go elsewhere
     let es6 = modules.first { $0.id == id }?.label ?? id
-    let es8 = headerEs8 ?? modules.first { $0.type == "es8" && $0.link != "adat" && $0.device == device }
+    let es8 = modules.first { $0.id == host && $0.type == "es8" && $0.link != "adat" }
+      ?? modules.first { $0.type == "es8" && $0.link != "adat" && $0.device == device }
     if let e = es8, let user = modules.first(where: { $0.id != id && $0.adatPort == e.id && $0.type != "es3" }) {
       return (nil, "\(e.label)'s ADAT input already takes \(user.label): \(es6)'s lightpipe has nowhere to go there.")
     }

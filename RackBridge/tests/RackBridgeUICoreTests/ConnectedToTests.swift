@@ -321,7 +321,8 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(m(free, "es6-2").device, "dev1")
     XCTAssertEqual(m(free, "es6-2").adatPort, "es8")
     XCTAssertEqual(m(free, "es6-2").wiringToConfirm, true)
-    // An ES-6 whose header is the ES-8 itself: that ES-8's input taken is refused, never the interface's port instead.
+    // Review h3: the header gives only the clock: on the header of an ES-8 whose input is taken, the lightpipe goes to an
+    // ADAT input of an interface that may have one (an aggregate, not counted).
     var agg = HardwareDraft()
     agg.devices = [DraftDevice(id: "dev1", uid: "agg", name: "Studio Aggregate"), DraftDevice(id: "dev2", uid: "cl-uid", name: "Clarett 8Pre")]
     agg.addBase("es8", device: "dev1", link: "usb")
@@ -333,7 +334,11 @@ final class ConnectedToTests: XCTestCase {
     agg.addBase("es3", device: "dev2")
     agg.addBase("es6", device: "dev2")
     XCTAssertEqual(m(agg, "es6-2").host, "es3-3")
-    XCTAssertEqual(agg.connect("es6-2", to: "host:es8", detected: []), taken)
+    var viaEs8 = agg
+    XCTAssertNil(viaEs8.connect("es6-2", to: "host:es8", detected: []), "the ES-8's header, the aggregate's own ADAT input")
+    XCTAssertEqual(m(viaEs8, "es6-2").host, "es8")
+    XCTAssertNil(m(viaEs8, "es6-2").adatPort)
+    XCTAssertEqual(m(viaEs8, "es6-2").device, "dev1")
     XCTAssertNil(agg.connect("es6-2", to: "host:es3-2", detected: []), "an ES-3's header: the aggregate's own ADAT input (not counted)")
     XCTAssertNil(m(agg, "es6-2").adatPort)
     XCTAssertEqual(m(agg, "es6-2").device, "dev1")

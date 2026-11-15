@@ -118,7 +118,7 @@ final class ModuleLineTests: XCTestCase {
   func testASplitRunIsNeverOrdinary() {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "agg", name: "RB Aggregate")]
-    d.addBase("es8", device: "dev1")
+    d.addBase("es8", device: "dev1", link: "usb")   // an ES-8 inside the aggregate, over USB
     d.setFirstChannel("es8", inputs: false, first: 3)
     d.addBase("es3", device: "dev1")
     XCTAssertEqual(d.modules[1].outs, [1, 2, 11, 12, 13, 14, 15, 16])

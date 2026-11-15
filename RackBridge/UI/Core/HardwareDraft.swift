@@ -197,15 +197,18 @@ struct HardwareDraft: Equatable {
     return out
   }
 
-  /// Adds a base module on `device` with the catalogue's default channels; returns its id.
+  /// Adds a base module on `device` with the catalogue's default channels; returns its id. An ES-8 with no `link` given
+  /// is on USB when its interface is an Expert Sleepers USB device (or has no name yet), else behind that interface over
+  /// ADAT (the only way to reach it), on the interface's next free channels.
   @discardableResult
-  mutating func addBase(_ type: String, device: String, link: String = "usb") -> String {
+  mutating func addBase(_ type: String, device: String, link given: String? = nil) -> String {
     let id = freeModuleId(type) ?? type
     var m = DraftModule(id: id, type: type, label: defaultLabel(type), device: device)
     switch type {
     case "es8":
-      m.link = link
-      (m.outs, m.ins) = defaultsOrFree(type: type, link: link, device: device, except: nil)
+      let name = devices.first { $0.id == device }?.name ?? ""
+      m.link = given ?? (name.isEmpty || HardwareDraft.isExpertSleepersUsb(name) ? "usb" : "adat")
+      (m.outs, m.ins) = defaultsOrFree(type: type, link: m.link ?? "usb", device: device, except: nil)
     case "es3":
       m.outs = nextFree(device: device, count: 8, inputs: false)
     case "es9":
@@ -214,7 +217,7 @@ struct HardwareDraft: Equatable {
     case "es6":
       m.ins = nextFree(device: device, count: 6, inputs: true)
     case "ntx8cv":
-      m.outs = defaultsOrFree(type: type, link: link, device: device, except: nil).0
+      m.outs = defaultsOrFree(type: type, link: "usb", device: device, except: nil).0
       m.ins = []
     default:
       break

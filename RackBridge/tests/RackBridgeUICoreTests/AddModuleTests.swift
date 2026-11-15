@@ -31,6 +31,40 @@ final class AddModuleTests: XCTestCase {
     XCTAssertEqual(HardwareDraft.defaultChannels(type: "es8", link: "usb")?.outs, Array(1...8))
   }
 
+  /// An ES-8 added on an interface that is not an Expert Sleepers USB device can only be reached over ADAT: it takes the
+  /// interface's next free channels, so after an ES-3 on outputs 1-8 it sits on 9-16 with no clash; on its own USB device
+  /// it keeps outs 1-8 / ins 1-4.
+  func testEs8OnAnotherInterfaceIsOverAdat() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
+    d.addBase("es3", device: "dev1")
+    XCTAssertEqual(d.modules[0].outs, Array(1...8))
+    d.addBase("es8", device: "dev1")
+    let es8 = d.modules[1]
+    XCTAssertEqual(es8.link, "adat")
+    XCTAssertEqual(es8.outs, Array(9...16))
+    XCTAssertEqual(es8.ins, Array(1...4))
+    XCTAssertTrue(Set(d.modules[0].outs ?? []).isDisjoint(with: es8.outs ?? []), "no output mapped twice")
+    var second = d
+    second.addBase("es8", device: "dev1")
+    XCTAssertEqual(second.modules[2].outs, Array(17...24), "the next free ones again")
+    XCTAssertEqual(second.modules[2].ins, Array(5...8))
+    // Its own USB device (or one with no name yet): unchanged.
+    for name in ["ES-8", "ES-8 (2)", ""] {
+      var u = HardwareDraft()
+      u.devices = [DraftDevice(id: "dev1", uid: "u", name: name)]
+      u.addBase("es8", device: "dev1")
+      XCTAssertEqual(u.modules[0].link, "usb", name)
+      XCTAssertEqual(u.modules[0].outs, Array(1...8), name)
+      XCTAssertEqual(u.modules[0].ins, Array(1...4), name)
+    }
+    // An explicit link still wins.
+    var e = HardwareDraft()
+    e.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
+    e.addBase("es8", device: "dev1", link: "usb")
+    XCTAssertEqual(e.modules[0].link, "usb")
+  }
+
   /// The ES-3's line states its channels only: RackBridge cannot know how it is wired (owner, 2026-11-14: "How does it
   /// know that?").
   func testTheEs3LineStatesOnlyItsChannels() {

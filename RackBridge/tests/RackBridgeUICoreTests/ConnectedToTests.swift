@@ -283,6 +283,35 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(m(e, "es6").adatPort, "es8")
   }
 
+  /// Review h3: only a record named exactly "ES-8", "ES-9" or "NTX-8CV" is that device itself; any other name may be an
+  /// aggregate and is offered every connection the engine allows, with the line that RackBridge cannot see its ports.
+  func testAnAggregateNameIsOfferedEveryConnection() {
+    var a = HardwareDraft()
+    a.devices = [DraftDevice(id: "dev1", uid: "agg", name: "ES-8 + Clarett")]
+    XCTAssertEqual(a.add("es8", device: "dev1"), "es8")
+    XCTAssertEqual(m(a, "es8").link, "usb", "a name with ES-8 in it: most likely its USB ES-8")
+    XCTAssertEqual(a.connection("es8")?.title, "USB, inside ES-8 + Clarett")
+    XCTAssertTrue(titles(a, "es8").contains("ADAT out of ES-8 + Clarett"), "standalone on the aggregate's own ADAT port")
+    XCTAssertEqual(a.add("es3", device: "dev1"), "es3")
+    XCTAssertEqual(titles(a, "es3"), ["ADAT out of ES-8", "ADAT out of ES-8 + Clarett"], "the Clarett's ADAT ports offered")
+    XCTAssertNil(a.addBlocker("es3", device: "dev1"), "a second ES-3 on the Clarett's ADAT ports")
+    a.connect("es3", to: "dev:dev1", detected: [])
+    XCTAssertNil(m(a, "es3").adatPort)
+    XCTAssertTrue(HardwareText.connectionCaptions(for: m(a, "es3"), in: a).contains(HardwareText.adatUnknown("ES-8 + Clarett")))
+    XCTAssertNil(a.addBlocker("generic", device: "dev1"), "its own jacks: the Clarett's")
+    var b = HardwareDraft()
+    b.devices = [DraftDevice(id: "dev1", uid: "agg2", name: "ES-8 + ES-9")]
+    b.add("es8", device: "dev1")
+    XCTAssertNil(b.addBlocker("es9", device: "dev1"), "an aggregate holding an ES-8 and an ES-9")
+    XCTAssertEqual(b.add("es9", device: "dev1"), "es9")
+    XCTAssertEqual(b.connection("es9")?.title, "USB, inside ES-8 + ES-9")
+    var e = HardwareDraft()
+    e.devices = [DraftDevice(id: "dev1", uid: "es9", name: "ES-9")]
+    e.add("es9", device: "dev1")
+    XCTAssertEqual(e.addBlocker("es3", device: "dev1"), "ES-9's optical ports are S/PDIF, not ADAT.", "exactly an ES-9: itself")
+    XCTAssertEqual(e.addBlocker("es8", device: "dev1"), "ES-9's optical ports are S/PDIF, not ADAT.")
+  }
+
   /// Addition A: a move never invents a port. An ES-6 moved onto the header of an ES-3 on a plain ES-8 record whose one
   /// ADAT input another ES-6 takes (directly, or carried by its ES-3's move) has nowhere for its lightpipe: the change is
   /// refused whole, the draft unchanged, with the plug-in check's reason; on an interface that may have ADAT ports of its

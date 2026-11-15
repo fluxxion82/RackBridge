@@ -1169,26 +1169,33 @@ extension HardwareDraft {
     var title: String
   }
 
-  /// A device name names module type `type` itself (case-insensitive "ES-8", "ES-9", "NTX-8CV").
+  /// A device name is module type `type` itself: exactly the product's name ("ES-8", "ES-9", "NTX-8CV", any case,
+  /// spaces around it ignored). Review h3: any other name ("ES-8 + Clarett", "Studio Aggregate") may be an aggregate
+  /// device, so it is offered every connection the engine allows (an interface's ADAT ports with the line that RackBridge
+  /// cannot see them, "USB, inside <name>").
   static func names(_ type: String, _ name: String) -> Bool {
-    let n = name.uppercased()
+    let n = name.trimmingCharacters(in: .whitespaces).uppercased()
     switch type {
-    case "es8": return n.contains("ES-8")
-    case "es9": return n.contains("ES-9")
-    case "ntx8cv": return n.contains("NTX-8CV")
+    case "es8": return n == "ES-8"
+    case "es9": return n == "ES-9"
+    case "ntx8cv": return n == "NTX-8CV"
     default: return false
     }
   }
+
+  /// Review h3: record name `name` is one Expert Sleepers USB device itself (`names`), not a possible aggregate.
+  static func isKnownDevice(_ name: String) -> Bool { ["es8", "es9", "ntx8cv"].contains { names($0, name) } }
 
   /// Interface record `id`'s name as the page shows it (its id while it has none).
   func deviceName(_ id: String) -> String {
     devices.first { $0.id == id }.map { $0.name.isEmpty ? $0.id : $0.name } ?? id
   }
 
-  /// Record `device` may have ADAT ports of its own: not when it is an Expert Sleepers USB device by name (an ES-8's
-  /// port is its module's, `port:`; an ES-9's optical ports are S/PDIF, es9.html; an NTX-8CV has none).
+  /// Record `device` may have ADAT ports of its own: not when it is one Expert Sleepers USB device by its exact name
+  /// (an ES-8's port is its module's, `port:`; an ES-9's optical ports are S/PDIF, es9.html; an NTX-8CV has none). Any
+  /// other name may be an aggregate (review h3).
   func ownAdat(_ device: String) -> Bool {
-    devices.first { $0.id == device }.map { !HardwareDraft.isExpertSleepersUsb($0.name) } ?? false
+    devices.first { $0.id == device }.map { !HardwareDraft.isKnownDevice($0.name) } ?? false
   }
 
   /// The ES-8s and ES-3s on `device` whose ES-6 header is free (`except`: the ES-6 being moved, not counted).
@@ -1211,7 +1218,7 @@ extension HardwareDraft {
     switch m.type {
     case "es8" where m.link != "adat":
       let d = devices.first { $0.id == device }
-      if let d, !d.name.isEmpty, !HardwareDraft.isExpertSleepersUsb(d.name) { return Connection(id: "usb:\(d.uid)", title: "USB, inside \(d.name)") }
+      if let d, !d.name.isEmpty, !HardwareDraft.names("es8", d.name) { return Connection(id: "usb:\(d.uid)", title: "USB, inside \(d.name)") }
       return Connection(id: "usb", title: HardwareText.usbOwn)
     case "es8", "es3":
       if let p = m.adatPort { return Connection(id: "port:\(p)", title: "ADAT out of \(label(p))") }
@@ -1404,11 +1411,22 @@ extension HardwareDraft {
   /// "ADAT out of <interface>" (standalone mode), "USB, inside <interface>" (an aggregate that holds the USB ES-8).
   func es8Choices(_ id: String, detected: [DetectedDevice]) -> [(connection: Connection, link: String, uid: String, name: String)] {
     let d = modules.first { $0.id == id }.flatMap { m in devices.first { $0.id == m.device } }
-    return HardwareDraft.linkChoices(detected: detected, current: d.map { ($0.uid, $0.name) }).map { c in
+    var out: [(connection: Connection, link: String, uid: String, name: String)] =
+      HardwareDraft.linkChoices(detected: detected, current: d.map { ($0.uid, $0.name) }).map { c in
       let connection = c.link == "adat" ? Connection(id: "adat:\(c.uid)", title: "ADAT out of \(c.name)")
         : c.title == "USB" ? Connection(id: "usb", title: HardwareText.usbOwn) : Connection(id: "usb:\(c.uid)", title: c.title)
       return (connection, c.link, c.uid, c.name)
     }
+    // Review h3: a record not named exactly "ES-8" may be an aggregate: USB inside it, and standalone on its own ADAT port.
+    if let d, !d.name.isEmpty, !HardwareDraft.names("es8", d.name) {
+      if !out.contains(where: { $0.connection.id == "usb:\(d.uid)" }) {
+        out.append((Connection(id: "usb:\(d.uid)", title: "USB, inside \(d.name)"), "usb", d.uid, d.name))
+      }
+      if ownAdat(d.id), !out.contains(where: { $0.connection.id == "adat:\(d.uid)" }) {
+        out.append((Connection(id: "adat:\(d.uid)", title: "ADAT out of \(d.name)"), "adat", d.uid, d.name))
+      }
+    }
+    return out
   }
 
   /// An ES-9 or NTX-8CV moves to interface record `device`: an NTX-8CV takes its outputs 1–8 (or the next free); an ES-9
@@ -1471,7 +1489,7 @@ extension HardwareDraft {
     switch type {
     case "es8":
       let usbHere = modules.contains { $0.type == "es8" && $0.device == device && $0.link != "adat" }
-      if (d.name.isEmpty || HardwareDraft.names("es8", d.name)) && !usbHere { return nil }
+      if (d.name.isEmpty || HardwareDraft.namesEs8(d.name)) && !usbHere { return nil }   // likely its USB ES-8
       if ownAdat(device) || !freeEs8Ports(device: device, out: true, in: true).isEmpty { return nil }
       if usbHere { return "The ES-8's ADAT out or input is taken: a standalone ES-8 on it needs both." }
       return noAdat
@@ -1506,7 +1524,7 @@ extension HardwareDraft {
       return modules.contains { $0.type == "es5" && deviceOf($0.id) == device } ? "Every ES-5 header is taken."
         : "An \(label) plugs into a header of an ES-5: add the ES-5 first."
     case "generic":
-      return HardwareDraft.isExpertSleepersUsb(d.name) ? "\(name)'s jacks are its module's: add the module instead." : nil
+      return HardwareDraft.isKnownDevice(d.name) ? "\(name)'s jacks are its module's: add the module instead." : nil
     default:
       return "RackBridge does not know this module."
     }
@@ -1531,7 +1549,7 @@ extension HardwareDraft {
     case "es8":
       let name = devices.first { $0.id == device }?.name ?? ""
       let usbHere = modules.contains { $0.type == "es8" && $0.device == device && $0.link != "adat" }
-      if (name.isEmpty || HardwareDraft.names("es8", name)) && !usbHere { return addBase("es8", device: device, link: "usb") }
+      if (name.isEmpty || HardwareDraft.namesEs8(name)) && !usbHere { return addBase("es8", device: device, link: "usb") }
       if ownAdat(device) { return addBase("es8", device: device, link: "adat") }
       guard let p = freeEs8Ports(device: device, out: true, in: true).first else { return nil }
       let id = addBase("es8", device: device, link: "adat")

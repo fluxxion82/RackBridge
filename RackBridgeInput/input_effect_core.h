@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <istream>
 #include <optional>
 #include <string>
 #include <thread>
@@ -45,6 +46,28 @@ inline std::string configPath(const char* configDirEnv, const char* home)
   if (home && *home)
     return std::string(home) + "/Library/Application Support/RackBridge/config.json";
   return {};
+}
+
+// Phase G review round 3: config.json's whole text from `in`, opened on the file stat found `size` bytes long; nullopt
+// when it cannot be read whole: not open, a stream error, or a byte count other than `size` (a read error part way, or
+// the file replaced between the stat and the open). Partial text is never handed on: it can still name "modules" and
+// be taken as a refused studio. LoadConfig retries at the next poll.
+inline std::optional<std::string> readWholeText(std::istream& in, long long size)
+{
+  if (!in)
+    return std::nullopt;
+  std::string out;
+  char buf[4096];
+  for (;;)
+  {
+    in.read(buf, sizeof buf);
+    out.append(buf, size_t(in.gcount()));
+    if (!in)
+      break;
+  }
+  if (in.bad() || !in.eof() || (long long) out.size() != size)
+    return std::nullopt;
+  return out;
 }
 
 // config.json's text as the effect takes it (the bridge's ConfigStore::load rule, read only): a config that parses

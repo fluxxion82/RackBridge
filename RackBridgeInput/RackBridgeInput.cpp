@@ -504,13 +504,10 @@ void RackBridgeInput::LoadConfig(bool force)
     {
       std::ifstream file(mConfigPath, std::ios::binary);
       // Gate F #3: a refused studio (a fault part way, or a v3 file that does not parse) is taken as refused, never as
-      // the part read. nullopt: a file that cannot be opened or another unreadable text (the bridge replaces it).
-      if (file)
-      {
-        std::stringstream text;
-        text << file.rdbuf();
-        read = rackbridge::input::readConfigText(text.str());
-      }
+      // the part read. Nothing: a file that cannot be read whole (readWholeText) or another unreadable text (the bridge
+      // replaces it).
+      if (std::optional<std::string> text = rackbridge::input::readWholeText(file, (long long) st.st_size))
+        read = rackbridge::input::readConfigText(*text);
       // Phase G review: the stamp advances only with a config taken, so a failed read is retried at every poll (read
       // permission restored changes neither the bytes nor the modification time).
       if (read)

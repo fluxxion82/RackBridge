@@ -42,6 +42,7 @@ final class HardwareDraftTests: XCTestCase {
     XCTAssertEqual(d.modules.first { $0.id == "esx8cv" }?.header, 3)
     XCTAssertEqual(d.modules.first { $0.id == "esx8cv" }?.range, "calibrated")
     XCTAssertEqual(d.removal("es8"), ["es8", "es5", "esx8gt", "esx8cv"])
+    XCTAssertEqual(d.removalLine("es8"), "Removes ES-8, ES-5, ESX-8GT, ESX-8CV.", "Addition B: every module by name")
     d.remove("es8")
     XCTAssertEqual(d.modules.map(\.id), ["es3"])
   }

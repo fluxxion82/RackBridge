@@ -820,6 +820,12 @@ extension HardwareDraft {
     return nil
   }
 
+  /// Addition B: the removal confirmation's first line: every module `remove(id)` takes, by name, `id` first ("Removes
+  /// ES-8, ES-3, ES-5."), also those no instance holds a port of.
+  func removalLine(_ id: String) -> String {
+    "Removes \(removal(id).compactMap { i in modules.first { $0.id == i }?.label }.joined(separator: ", "))."
+  }
+
   static func lossLine(_ holders: [String]) -> String {
     holders.joined(separator: ", ") + (holders.count == 1 ? " loses its port" : " lose their ports")
   }

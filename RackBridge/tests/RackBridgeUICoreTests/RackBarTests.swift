@@ -28,6 +28,7 @@ final class RackBarTests: XCTestCase {
     p.edit { $0.remove("es3") }
     let pending = try XCTUnwrap(RackBar(p, s))
     XCTAssertEqual(pending.lines, [PanelLine(text: "Your unapplied setup changes: checking… Changes: modules.", tone: .secondary),
+                                   PanelLine(text: "Apply setup removes ES-3.", tone: .warning),
                                    PanelLine(text: "Apply: Drums é (clock), Mod (cv1) lose their ports.", tone: .warning)])
     XCTAssertFalse(pending.moved)
     XCTAssertTrue(pending.canRevert)
@@ -58,6 +59,25 @@ final class RackBarTests: XCTestCase {
     XCTAssertEqual(RackBar(p, s)?.lines.last?.text, "x: in Rack › Edit setup, use the ES-8's USB channels")
     s.commandError = "setPort: refused"
     XCTAssertEqual(RackBar(p, s)?.lines.count, 1, "another command's refusal is the header's notice, not the bar's")
+  }
+
+  /// Addition B: every module Apply would remove is named before it, also those no instance holds a port of and those a
+  /// move took out (`rewire`): the ES-3 (its ES-5 with it) loses the ADAT out it was on when the ES-8 goes standalone on
+  /// another ES-8's port.
+  func testEveryRemovedModuleIsNamed() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    var base = HardwareDraft.decode(s.studio.json)
+    base.setHost("es5", "es3")
+    s.studio.json = base.json()
+    var p = page(s)
+    XCTAssertNil(RackBar.removedLine(p))
+    p.edit { d in
+      d.modules.append(DraftModule(id: "es8-2", type: "es8", label: "ES-8 2", device: "dev1", link: "usb", outs: Array(17...24), ins: Array(13...16)))
+      d.connect("es8", to: "port:es8-2", detected: [])
+    }
+    XCTAssertFalse(p.draft.modules.contains { $0.id == "es3" || $0.id == "es5" })
+    XCTAssertEqual(RackBar.removedLine(p), "Apply setup removes ES-3, ES-5.")
+    XCTAssertTrue(try XCTUnwrap(RackBar(p, s)).lines.contains(PanelLine(text: "Apply setup removes ES-3, ES-5.", tone: .warning)))
   }
 
   /// Another editor applied a setup under the draft: the moved line, the two choices, no loss line, no Apply.

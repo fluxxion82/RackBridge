@@ -558,15 +558,13 @@ private struct RemoveConfirm: View {
 
   var body: some View {
     let draft = state.hardware.draft
-    let ids = draft.removal(module.id)
-    let labels = ids.compactMap { id in draft.modules.first { $0.id == id }?.label }
     let losses = { () -> [String] in
       var d = draft
       d.remove(module.id)
       return d.losses(ports: snapshot.studio.ports)
     }()
     VStack(alignment: .leading, spacing: 4) {
-      Caption("Removes \(labels.joined(separator: ", ")).", color: .orange)
+      Caption(draft.removalLine(module.id), color: .orange)
       if let move = HardwareDraft.removalMoveLine(draft.keepableOnRemoval(module.id)) { Caption(move) }
       if !losses.isEmpty { Caption(HardwareDraft.lossLine(losses) + ".", color: .orange) }
       Caption(HardwareDraft.removalNote(module))

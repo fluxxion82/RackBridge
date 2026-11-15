@@ -27,6 +27,15 @@ struct RackBar: Equatable {
   static let valid = "Your unapplied setup changes: valid. Apply setup restarts audio."
   static func error(_ e: String) -> String { "Your unapplied setup changes: \(StatusText.plain(e))" }
 
+  /// Addition B: every module of the applied setup the draft no longer has, by name ("ES-3, ES-5"), so a module a move
+  /// took out (`rewire`) or one going with another (`remove`) is named before Apply, whether or not an instance holds
+  /// one of its ports; nil when none goes.
+  static func removedLine(_ page: HardwarePage) -> String? {
+    let now = Set(page.draft.modules.map(\.id))
+    let gone = HardwareDraft.decode(page.base).modules.filter { !now.contains($0.id) }.map(\.label)
+    return gone.isEmpty ? nil : "Apply setup removes \(gone.joined(separator: ", "))."
+  }
+
   /// "Changes: modules, buffer." on the check's line.
   static func changesClause(_ kinds: [String]) -> String { "Changes: " + kinds.joined(separator: ", ") + "." }
 
@@ -61,6 +70,7 @@ struct RackBar: Equatable {
       lines.append(PanelLine(text: StatusText.plain(reason), tone: .error))
     }
     if check != .moved {
+      if let gone = RackBar.removedLine(page) { lines.append(PanelLine(text: gone, tone: .warning)) }
       // HardwarePage.applyCommand confirms the losses because the bar listed them (as 0.2.1's Setup section did).
       let losses = page.draft.losses(ports: s.studio.ports)
       if !losses.isEmpty { lines.append(PanelLine(text: "Apply: \(HardwareDraft.lossLine(losses)).", tone: .warning)) }

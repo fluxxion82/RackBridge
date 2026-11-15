@@ -48,13 +48,33 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(sentences(HardwareInfo.timingTrimNoEffect), 1)
   }
 
+  /// The channel captions of a base module's Edit form: an ES-8 over ADAT, an ES-3 on any interface (both channel maps are
+  /// guesses, and the line says so), the rest unchanged.
+  func testChannelCaptionsSayWhenChannelsAreAGuess() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "u", name: "Clarett 8Pre")]
+    d.addBase("es3", device: "dev1")
+    d.addBase("es8", device: "dev1")
+    d.addBase("es9", device: "dev1")
+    let es3 = HardwareText.channelCaptions(for: d.modules[0], interface: "Clarett 8Pre")
+    XCTAssertEqual(es3, ["These are the next free outputs of Clarett 8Pre. Check which outputs your interface sends over ADAT "
+                         + "(its manual lists them)."])
+    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[1], interface: "Clarett 8Pre"),
+                   [HardwareText.adatLine("Clarett 8Pre"), "Check these against your interface's ADAT channel numbers."])
+    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[2], interface: "Clarett 8Pre"), [HardwareText.channelsLine])
+    var u = HardwareDraft()
+    u.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8")]
+    u.addBase("es8", device: "dev1")
+    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], interface: "ES-8"), [HardwareText.channelsLine], "USB: unchanged")
+  }
+
   /// Step 2: the page's names, as the plan words them.
   func testThePagesNames() {
     XCTAssertEqual(HardwareTitle.audioInterface, "Audio interface")
     XCTAssertEqual(HardwareTitle.livePlaysOn, "Live plays on")
     XCTAssertEqual(HardwareTitle.modules, "Modules")
     XCTAssertEqual(HardwareTitle.change, "Change…")
-    XCTAssertEqual(HardwareText.adatCheckLine, "Check these against your interface's ADAT channel numbers.")
+    XCTAssertEqual(HardwareText.adatCheckLine("es8", interface: "X"), "Check these against your interface's ADAT channel numbers.")
     XCTAssertEqual(HardwareText.ownJacksLine, "Only for DC-coupled outputs that can send steady voltages.")
     XCTAssertEqual(HardwareTitle.sameInterface, "The same interface")
     XCTAssertEqual(HardwareTitle.connectedBy, "Connected by")

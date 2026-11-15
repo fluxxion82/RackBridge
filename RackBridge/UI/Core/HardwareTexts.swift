@@ -50,8 +50,21 @@ enum HardwareText {
   static func adatLine(_ interface: String) -> String {
     "Over ADAT the channels are \(interface)'s own: set the first output and input to the channels it gives its ADAT port."
   }
-  /// Under the same, one plain line: the defaults are the first free channels, not the interface's ADAT numbers.
-  static let adatCheckLine = "Check these against your interface's ADAT channel numbers."
+  /// Under the same, one plain line: the defaults are the first free channels, not the interface's ADAT numbers. An ES-3
+  /// always sits on an ADAT port, so its channels are a guess too: the line says whose they are and where to check.
+  static func adatCheckLine(_ type: String, interface: String) -> String {
+    if type == "es3" {
+      return "These are the next free outputs of \(interface). Check which outputs your interface sends over ADAT (its manual lists them)."
+    }
+    return "Check these against your interface's ADAT channel numbers."
+  }
+  /// The captions under a base module's channel fields in its Edit form: an ES-8 over ADAT, the interface's own channels
+  /// and the check line; an ES-3, the check line; the others, when to touch the fields.
+  static func channelCaptions(for m: DraftModule, interface: String) -> [String] {
+    if m.type == "es8", m.link == "adat" { return [adatLine(interface), adatCheckLine("es8", interface: interface)] }
+    if m.type == "es3" { return [adatCheckLine("es3", interface: interface)] }
+    return [channelsLine]
+  }
   /// Review round 1: under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software
   /// sees (on an ES-3 its jumper, factory outputs 7/8: docs/plans/2026-11-06-m7-module-chains.md §3), and what the
   /// host's outputs then carry (the engine's table: the pair's first output, both with an expander on header 4–6).

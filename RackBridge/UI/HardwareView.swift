@@ -750,12 +750,8 @@ private struct ModuleChannels: View {
         if let outs = module.outs, !outs.isEmpty { FirstChannel(module: module, inputs: false, channels: outs) }
         if let ins = module.ins, !ins.isEmpty { FirstChannel(module: module, inputs: true, channels: ins) }
         PerJackChannels(module: module)
-        if module.type == "es8", module.link == "adat" {
-          Caption(HardwareText.adatLine(draft.devices.first { $0.id == module.device }?.name ?? "the interface"))
-          Caption(HardwareText.adatCheckLine)
-        } else {
-          Caption(HardwareText.channelsLine)
-        }
+        ForEach(HardwareText.channelCaptions(for: module, interface: draft.devices.first { $0.id == module.device }?.name ?? "the interface"),
+                id: \.self) { Caption($0) }
       }
       if module.type == "es5", let pair = module.pair {
         HStack(spacing: 8) {

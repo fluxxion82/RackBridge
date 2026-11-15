@@ -120,6 +120,9 @@ struct HardwareDraft: Equatable {
     return id
   }
 
+  /// A button title starts with a capital, like the other action buttons.
+  static func capitalised(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
+
   /// The device Live's empty record stands for: module es8's device, else the first.
   func impliedLiveDevice() -> DraftDevice? {
     let es8Device = modules.first { $0.id == "es8" }?.device
@@ -542,6 +545,13 @@ extension HardwareDraft {
     return mine.uid == lives.uid
   }
 
+  /// Live plays on RackBridge's own interface (`impliedLiveDevice`: the empty record, or a record resolving to the same
+  /// connected device): Live's output channel is then not used.
+  func livePlaysOnOwnInterface(detected: [DetectedDevice]) -> Bool {
+    guard let own = impliedLiveDevice() else { return liveDevice.uid.isEmpty && liveDevice.name.isEmpty }
+    return livePlaysOn(own.id, detected: detected)
+  }
+
   /// Hardware page 0.2.1: the base modules whose channels are not their ordinary ones (`ordinaryChannels`; a generic
   /// interface never: it has no default).
   func customChannels() -> Set<String> {
@@ -825,7 +835,7 @@ extension HardwareDraft {
     let suggestions = HardwareSuggestions.suggestions(detected: detected, draft: self)
     let rows = detected.map { d -> AddRow in
       let sug = suggestions.first { $0.uid == d.uid }
-      return AddRow(device: d, suggestion: sug.map { ($0.type, $0.text.components(separatedBy: ": ").last ?? "Add") },
+      return AddRow(device: d, suggestion: sug.map { ($0.type, HardwareDraft.capitalised($0.text.components(separatedBy: ": ").last ?? "Add")) },
                     generic: sug == nil && !HardwareDraft.isExpertSleepersUsb(d.name))
     }
     return InterfaceSection(records: [], addRows: rows, severalLine: nil, groups: [])

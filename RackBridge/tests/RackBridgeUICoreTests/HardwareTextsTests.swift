@@ -54,6 +54,8 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareTitle.livePlaysOn, "Live plays on")
     XCTAssertEqual(HardwareTitle.modules, "Modules")
     XCTAssertEqual(HardwareTitle.change, "Change…")
+    XCTAssertEqual(HardwareText.adatCheckLine, "Check these against your interface's ADAT channel numbers.")
+    XCTAssertEqual(HardwareText.ownJacksLine, "Only for DC-coupled outputs that can send steady voltages.")
     XCTAssertEqual(HardwareTitle.sameInterface, "The same interface")
     XCTAssertEqual(HardwareTitle.connectedBy, "Connected by")
     for title in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced] {

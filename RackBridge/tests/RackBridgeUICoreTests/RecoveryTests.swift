@@ -56,7 +56,7 @@ final class RecoveryTests: XCTestCase {
     empty.devices = []
     let noInterface = [   // Phase G: a new install's lines
       "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
-      "2. Under Modules, add each module connected to it. Each opens with the channels it will use: change them if yours differ.",
+      "2. After adding the interface, add its modules under Modules. Each opens with the channels it will use: change them if yours differ.",
       "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ]
     XCTAssertFalse(HardwarePage.detected(off).isEmpty)

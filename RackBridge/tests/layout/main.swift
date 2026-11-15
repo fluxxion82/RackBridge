@@ -5517,7 +5517,7 @@ MainActor.assumeIsolated {
   //     Edit form opens (what it assumed, to change); another interface's "Add as interface" adds the interface alone.
   //     Each button clicked where drawn, in the whole editor at 600 x 560.
   for (name, detected, title) in [("an ES-8", [DetectedDeviceStatus(uid: "ES8-UID", name: "ES-8", outputs: 16, inputs: 12, rate: 48000)],
-                                   "add an ES-8 here"),
+                                   "Add an ES-8 here"),
                                   ("another interface", [DetectedDeviceStatus(uid: "MOTU-UID", name: "UltraLite-mk5", outputs: 22,
                                                                               inputs: 18, rate: 48000)], HardwareText.addAsInterface)] {
     let ed = ScriptedEditor(firstRunFixture(detected))

@@ -40,6 +40,8 @@ enum HardwareText {
   /// interface's own jacks as a generic interface, design §4.5).
   static let addAsInterface = "Add as interface"
   static let addOwnJacks = "Add, using its own jacks (DC-coupled)…"
+  /// Under an Add row's own-jacks button: when it fits.
+  static let ownJacksLine = "Only for DC-coupled outputs that can send steady voltages."
   /// The Add a module menu's generic entry: the interface's own jacks.
   static let ownJacks = "Its own jacks (DC-coupled)…"
   /// Under a module's channel fields in its Edit form: when to touch them.
@@ -48,6 +50,8 @@ enum HardwareText {
   static func adatLine(_ interface: String) -> String {
     "Over ADAT the channels are \(interface)'s own: set the first output and input to the channels it gives its ADAT port."
   }
+  /// Under the same, one plain line: the defaults are the first free channels, not the interface's ADAT numbers.
+  static let adatCheckLine = "Check these against your interface's ADAT channel numbers."
   /// Review round 1: under an ES-5's Pair in its Edit form: the pair is how the ES-5 is connected, which no software
   /// sees (on an ES-3 its jumper, factory outputs 7/8: docs/plans/2026-11-06-m7-module-chains.md §3), and what the
   /// host's outputs then carry (the engine's table: the pair's first output, both with an expander on header 4–6).
@@ -136,8 +140,8 @@ enum SetupSteps {
       let first = HardwarePage.detected(s).isEmpty ? "1. Connect the audio interface RackBridge plays on. It is listed below once connected."
         : "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface."
       return [first,
-              "2. Under \(HardwareTitle.modules), add each module connected to it. Each opens with the channels it will use: "
-                + "change them if yours differ.", apply]
+              "2. After adding the interface, add its modules under \(HardwareTitle.modules). Each opens with the channels it "
+                + "will use: change them if yours differ.", apply]
     }
     // Phase G: an interface added to a setup that had none (a new install): its modules and Live plays on remain.
     if case .noInterface? = RackProblem(s), let d = draft.devices.first {

@@ -44,7 +44,7 @@ final class FirstRunTests: XCTestCase {
     XCTAssertTrue(draft.devices.isEmpty)
     XCTAssertEqual(SetupSteps.lines(s, draft: draft), [
       "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
-      "2. Under Modules, add each module connected to it. Each opens with the channels it will use: change them if yours differ.",
+      "2. After adding the interface, add its modules under Modules. Each opens with the channels it will use: change them if yours differ.",
       "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ])
     XCTAssertEqual(SetupSteps.lines(try firstRun([]), draft: draft).first,
@@ -70,7 +70,7 @@ final class FirstRunTests: XCTestCase {
                           DetectedDeviceStatus(uid: "MOTU-UID", name: "UltraLite-mk5", outputs: 22, inputs: 18, rate: 48000)])
     let rows = HardwareDraft.decode(s.studio.json).interfaceSection(detected: HardwarePage.detected(s)).addRows
     XCTAssertEqual(rows.map(\.title), ["ES-8 · 16 out / 12 in", "ES-9 · 16 out / 14 in", "UltraLite-mk5 · 22 out / 18 in"])
-    XCTAssertEqual(rows.map { $0.suggestion?.title }, ["add an ES-8 here", "add an ES-9 here", nil])
+    XCTAssertEqual(rows.map { $0.suggestion?.title }, ["Add an ES-8 here", "Add an ES-9 here", nil])
     XCTAssertEqual(rows.map(\.generic), [false, false, true])
     var p = HardwarePage()
     _ = p.follow(s, busy: false)

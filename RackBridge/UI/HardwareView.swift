@@ -323,6 +323,7 @@ private struct InterfaceSection: View {
                 let next = state.hardware.draft.freeDeviceId() ?? "dev?"
                 state.setHardwareView { $0.openGeneric(device: next, newDevice: DraftDevice(id: next, uid: d.uid, name: d.name)) }
               }
+              Caption(HardwareText.ownJacksLine)
             }
           }
         }
@@ -666,7 +667,7 @@ private struct AdvancedSection: View {
       if open {
         // An opaque container: a bare `if` is flattened into the form's rows, which drops the `.id` given outside.
         VStack(alignment: .leading, spacing: 4) {
-          LiveChannel()
+          LiveChannel(detected: HardwarePage.detected(snapshot))
           Caption(HardwareText.liveChannelLine)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -711,13 +712,15 @@ private struct InterfaceRemoval: View {
   }
 }
 
-/// Live's output channel (Live's main output on the interface Live plays on); greyed for "The same interface".
+/// Live's output channel (Live's main output on the interface Live plays on); greyed while Live plays on RackBridge's own interface.
 private struct LiveChannel: View {
   @EnvironmentObject var state: RackBridgeState
+  let detected: [DetectedDevice]
 
   var body: some View {
     let live = state.hardware.draft.liveDevice
     let empty = live.uid.isEmpty && live.name.isEmpty
+    let own = state.hardware.draft.livePlaysOnOwnInterface(detected: detected)
     HStack(spacing: 6) {
       Text("Live's output channel").fitsWidth(ideal: 150)
       Spacer(minLength: 4)
@@ -726,7 +729,7 @@ private struct LiveChannel: View {
                                                       set: { v in state.editHardware { $0.liveDevice.channel = min(max(v, 1), 64) } }),
               in: 1...64)
         .labelsHidden()
-        .disabled(empty)
+        .disabled(own)
     }
     .help("The channel of Live's main output on the interface Live plays on.")
   }
@@ -749,6 +752,7 @@ private struct ModuleChannels: View {
         PerJackChannels(module: module)
         if module.type == "es8", module.link == "adat" {
           Caption(HardwareText.adatLine(draft.devices.first { $0.id == module.device }?.name ?? "the interface"))
+          Caption(HardwareText.adatCheckLine)
         } else {
           Caption(HardwareText.channelsLine)
         }

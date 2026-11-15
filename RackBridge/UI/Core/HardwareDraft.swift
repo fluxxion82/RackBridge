@@ -87,6 +87,14 @@ struct HardwareDraft: Equatable {
   var modules: [DraftModule] = []
   /// The device ids' high-water mark as config.json records it (0: not recorded, one past the highest dev<n>).
   var nextDeviceId: Int = 0
+  /// Review h3: the modules `rewire` took out (a move left them no ADAT port), also ones added in this draft and never
+  /// applied, so the Rack bar names them before Apply. Never written to the JSON: Revert and Apply start a draft without
+  /// them; one whose id is in the draft again (re-added) is no longer named.
+  struct RemovedModule: Equatable {
+    var id: String
+    var label: String
+  }
+  var autoRemoved: [RemovedModule] = []
   /// Modules whose channels the editor guessed (a bank allocated) and the user has not changed or checked since: their
   /// Edit form says so (`HardwareText.channelCaptions`). Review round 2: the modules' `channelsToCheck`, so the guess is
   /// written to config.json and survives Apply (the user measures the applied jacks, then presses Channels checked).
@@ -1358,7 +1366,11 @@ extension HardwareDraft {
       guard let k = modules.firstIndex(where: { $0.id == c.id }), let device = c.device else { continue }
       let out = c.type != "es6", into = c.type != "es3"
       let port = freeEs8Ports(device: device, out: out, in: into, except: c.id).first
-      guard port != nil || ownAdat(device) else { remove(c.id); continue }
+      guard port != nil || ownAdat(device) else {
+        autoRemoved += removal(c.id).compactMap { r in modules.first { $0.id == r }.map { RemovedModule(id: r, label: $0.label) } }
+        remove(c.id)
+        continue
+      }
       if c.type == "es6" { placeLightpipe(c.id, port: port?.id) } else { placeOnPort(c.id, port: port, device: device) }
       modules[k].wiringToConfirm = true
     }

@@ -80,6 +80,33 @@ final class RackBarTests: XCTestCase {
     XCTAssertTrue(try XCTUnwrap(RackBar(p, s)).lines.contains(PanelLine(text: "Apply setup removes ES-3, ES-5.", tone: .warning)))
   }
 
+  /// Review h3: a module added in this draft and taken out by a move (never applied) is named too, until it is added
+  /// again or the draft is reverted: two ES-8 records on USB; an ES-3 added on the first's ADAT out; that ES-8 moved onto
+  /// the second's ADAT port leaves the ES-3 no ADAT out.
+  func testAnUnappliedModuleAMoveTookOutIsNamed() throws {
+    var s = try Fixture.snapshot(Fixture.studioA)
+    var base = HardwareDraft()
+    base.devices = [DraftDevice(id: "dev1", uid: "u1", name: "ES-8"), DraftDevice(id: "dev2", uid: "u2", name: "ES-8")]
+    base.addBase("es8", device: "dev1")
+    base.modules.append(DraftModule(id: "es8-2", type: "es8", label: "ES-8 2", device: "dev2", link: "usb", outs: Array(1...8), ins: Array(1...4)))
+    s.studio.json = base.json()
+    var p = page(s)
+    p.edit { _ = $0.add("es3", device: "dev1") }
+    XCTAssertEqual(p.draft.modules.first { $0.id == "es3" }?.adatPort, "es8")
+    XCTAssertNil(RackBar.removedLine(p), "nothing removed yet")
+    p.edit { $0.connect("es8", to: "port:es8-2", detected: []) }
+    XCTAssertEqual(p.draft.modules.first { $0.id == "es8" }?.adatPort, "es8-2")
+    XCTAssertFalse(p.draft.modules.contains { $0.id == "es3" })
+    XCTAssertEqual(RackBar.removedLine(p), "Apply setup removes ES-3.")
+    XCTAssertTrue(try XCTUnwrap(RackBar(p, s)).lines.contains(PanelLine(text: "Apply setup removes ES-3.", tone: .warning)))
+    XCTAssertFalse(p.draft.json().contains("ES-3"), "never written to the studio JSON")
+    var again = p
+    again.edit { $0.addBase("es3", device: "dev1") }
+    XCTAssertNil(RackBar.removedLine(again), "added again: no longer named")
+    p.revert(s)
+    XCTAssertNil(RackBar.removedLine(p), "Revert starts a draft without it")
+  }
+
   /// Another editor applied a setup under the draft: the moved line, the two choices, no loss line, no Apply.
   func testAnotherEditorsSetupUnderTheDraftIsMoved() throws {
     let s = try Fixture.snapshot(Fixture.studioA)

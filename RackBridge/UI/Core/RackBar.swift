@@ -29,10 +29,15 @@ struct RackBar: Equatable {
 
   /// Addition B: every module of the applied setup the draft no longer has, by name ("ES-3, ES-5"), so a module a move
   /// took out (`rewire`) or one going with another (`remove`) is named before Apply, whether or not an instance holds
-  /// one of its ports; nil when none goes.
+  /// one of its ports; review h3: also one a move took out that was added in this draft (`HardwareDraft.autoRemoved`,
+  /// not re-added since); nil when none goes.
   static func removedLine(_ page: HardwarePage) -> String? {
     let now = Set(page.draft.modules.map(\.id))
-    let gone = HardwareDraft.decode(page.base).modules.filter { !now.contains($0.id) }.map(\.label)
+    let applied = HardwareDraft.decode(page.base).modules
+    var gone = applied.filter { !now.contains($0.id) }.map(\.label)
+    for r in page.draft.autoRemoved where !now.contains(r.id) && !applied.contains(where: { $0.id == r.id }) && !gone.contains(r.label) {
+      gone.append(r.label)
+    }
     return gone.isEmpty ? nil : "Apply setup removes \(gone.joined(separator: ", "))."
   }
 

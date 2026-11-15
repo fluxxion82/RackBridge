@@ -5751,7 +5751,8 @@ MainActor.assumeIsolated {
   //     setups between them enable every entry but the generic one (its own form): an ES-8 on USB with an ES-3, an ES-6
   //     and an ES-5; a MOTU alone; a MOTU with an ES-3. In the whole editor, 600 pt wide and tall enough for the form.
   //     Review h3: the entry runs `addFromMenu` with the editor's detected devices, as the menu does; a fourth setup's MOTU
-  //     names an ADAT bank each way, which a module on its own ADAT port then takes (Task 5).
+  //     names an ADAT bank each way, which a module on its own ADAT port then takes (Task 5); the fields Connected to sets
+  //     (its steppers, an ES-5's Pair, an expander's Header) are each there once, between Connected to and Label.
   var namedMotu = firstRunFixture()
   if let k = namedMotu.devices.firstIndex(where: { $0.uid == "MOTU-UID" }) {
     namedMotu.devices[k].outputNames = (1...10).map { "Out \($0)" } + (1...8).map { "ADAT A \($0)" } + (19...22).map { "Out \($0)" }
@@ -5821,12 +5822,23 @@ MainActor.assumeIsolated {
         fail("check 33, \(name), \(c.title): no Connected to showing \(want) between \(m.label)'s Done and its Label field")
         continue
       }
-      // The fields that depend on it: the steppers (channels, data channels), an ES-5's Pair, an expander's Header.
-      let dependent = [m.pair.map { "outs \(2 * $0 - 1)/\(2 * $0)" }, m.header.map { "header \($0)" }].compactMap { $0 }
-      let fieldsBelow = descendants(host).compactMap { $0 as? NSStepper }.map { $0.convert($0.bounds, to: nil) }
-        + dependent.flatMap { menuRingFrames(host, title: $0) }
-      if let above = fieldsBelow.filter({ $0.maxY <= done.minY && $0.minY >= label.maxY }).first(where: { $0.maxY > menu.minY }) {
-        fail("check 33, \(name), \(c.title): a field it sets (y \(Int(above.minY))) is above Connected to (y \(Int(menu.minY)))")
+      // The fields that depend on it, each there exactly once and between Connected to and Label: the steppers (First
+      // output / First input, an ES-5's two data channels), an ES-5's Pair, an expander's Header. Everything under the
+      // row's Done is counted, so one moved below Label (or missing) fails too.
+      let firstChannels = m.onDevice && m.type != "generic" ? [m.outs, m.ins].filter { !($0 ?? []).isEmpty }.count : 0
+      let wantSteppers = firstChannels + (m.dataChannels?.count == 2 ? 2 : 0)
+      let steppers = descendants(host).compactMap { $0 as? NSStepper }.map { $0.convert($0.bounds, to: nil) }.filter { $0.maxY <= done.minY }
+      if steppers.count != wantSteppers {
+        fail("check 33, \(name), \(c.title): \(steppers.count) steppers under \(m.label)'s Done, \(wantSteppers) expected")
+      }
+      var dependent = steppers.map { ("a stepper", $0) }
+      for t in [m.pair.map { "outs \(2 * $0 - 1)/\(2 * $0)" }, m.header.map { "header \($0)" }].compactMap({ $0 }) {
+        let rings = menuRingFrames(host, title: t).filter { $0.maxY <= done.minY }
+        if rings.count != 1 { fail("check 33, \(name), \(c.title): \(rings.count) menus showing \(t) under \(m.label)'s Done, 1 expected") }
+        dependent += rings.map { (t, $0) }
+      }
+      for (what, f) in dependent where !(f.maxY <= menu.minY && f.minY >= label.maxY) {
+        fail("check 33, \(name), \(c.title): \(what) (y \(Int(f.minY))) is not between Connected to (y \(Int(menu.minY))) and Label (y \(Int(label.maxY)))")
       }
       // Task 5 through the menu's path: on an interface that names an ADAT bank, a module on its own ADAT port takes it.
       if names, ["es3", "es6", "es8"].contains(m.type), m.adatPort == nil, m.type != "es8" || m.link == "adat",

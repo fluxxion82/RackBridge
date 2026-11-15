@@ -259,6 +259,30 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(d.tree(device: "dev1").map(\.module.id), ["es8", "es6", "es6-2", "es6-3"])
   }
 
+  /// Addition D (the engine's rule after review 1c): an interface's own ADAT ports are never counted (it may have several),
+  /// so nothing on an interface is greyed or refused because another module uses its ports; an ES-8's port is always
+  /// recorded by the ES-8's id, also on a record that is that ES-8.
+  func testInterfacePortsAreNotCountedEs8PortsAreNamed() {
+    var c = HardwareDraft()
+    c.devices = [DraftDevice(id: "dev1", uid: "cl-uid", name: "Clarett 8Pre")]
+    c.addBase("es3", device: "dev1")
+    c.addBase("es3", device: "dev1")
+    XCTAssertEqual(c.add("es6", device: "dev1"), "es6")
+    XCTAssertNil(c.addBlocker("es6", device: "dev1"), "another ES-6 on the Clarett's ADAT ports is not refused")
+    XCTAssertEqual(c.add("es6", device: "dev1"), "es6-2")
+    XCTAssertNil(m(c, "es6").adatPort)
+    XCTAssertNil(m(c, "es6-2").adatPort)
+    XCTAssertNil(c.addBlocker("es8", device: "dev1"), "a standalone ES-8 on the Clarett's ADAT ports too")
+    XCTAssertEqual(c.lightpipeChoices("es6-2").map(\.title), ["an ADAT input of Clarett 8Pre"])
+    var e = HardwareDraft()
+    e.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8")]
+    e.add("es8", device: "dev1")
+    e.add("es3", device: "dev1")
+    e.add("es6", device: "dev1")
+    XCTAssertEqual(m(e, "es3").adatPort, "es8", "named, never absent, on the ES-8's own record")
+    XCTAssertEqual(m(e, "es6").adatPort, "es8")
+  }
+
   /// Addition A: a move never invents a port. An ES-6 moved onto the header of an ES-3 on a plain ES-8 record whose one
   /// ADAT input another ES-6 takes (directly, or carried by its ES-3's move) has nowhere for its lightpipe: the change is
   /// refused whole, the draft unchanged, with the plug-in check's reason; on an interface that may have ADAT ports of its

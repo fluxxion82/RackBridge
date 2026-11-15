@@ -5750,36 +5750,49 @@ MainActor.assumeIsolated {
   //     was given, above the fields that depend on it and the label (an ES-6's Lightpipe to under its Connected to). Three
   //     setups between them enable every entry but the generic one (its own form): an ES-8 on USB with an ES-3, an ES-6
   //     and an ES-5; a MOTU alone; a MOTU with an ES-3. In the whole editor, 600 pt wide and tall enough for the form.
-  let setups: [(String, (inout HardwareDraft) -> Void)] = [
-    ("an ES-8 with an ES-3, an ES-6 and an ES-5", { d in
+  //     Review h3: the entry runs `addFromMenu` with the editor's detected devices, as the menu does; a fourth setup's MOTU
+  //     names an ADAT bank each way, which a module on its own ADAT port then takes (Task 5).
+  var namedMotu = firstRunFixture()
+  if let k = namedMotu.devices.firstIndex(where: { $0.uid == "MOTU-UID" }) {
+    namedMotu.devices[k].outputNames = (1...10).map { "Out \($0)" } + (1...8).map { "ADAT A \($0)" } + (19...22).map { "Out \($0)" }
+    namedMotu.devices[k].inputNames = (1...8).map { "In \($0)" } + (1...8).map { "ADAT A \($0)" } + (17...18).map { "In \($0)" }
+  }
+  let setups: [(String, Snapshot, (inout HardwareDraft) -> Void)] = [
+    ("an ES-8 with an ES-3, an ES-6 and an ES-5", firstRunFixture(), { d in
       _ = d.addDevice(uid: "ES8-UID", name: "ES-8")
       d.addBase("es8", device: "dev1")
       d.addBase("es3", device: "dev1")
       d.addBase("es6", device: "dev1")
       d.addExpander("es5", host: "es8")
     }),
-    ("a MOTU alone", { d in _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5") }),
+    ("a MOTU alone", firstRunFixture(), { d in _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5") }),
     // Phase H: the plain ES-8's one ADAT input is the first setup's ES-6's; an ES-6 on a MOTU's ES-3 sends its
     // lightpipe to the MOTU's own ADAT input.
-    ("a MOTU with an ES-3", { d in
+    ("a MOTU with an ES-3", firstRunFixture(), { d in
+      _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5")
+      d.addBase("es3", device: "dev1")
+    }),
+    ("a MOTU naming its ADAT banks, with an ES-3", namedMotu, { d in
       _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5")
       d.addBase("es3", device: "dev1")
     }),
   ]
   var covered = Set<String>()
-  for (name, build) in setups {
+  for (name, snapshot, build) in setups {
+    let detected = HardwarePage.detected(snapshot)
+    let names = !detected.allSatisfy { $0.outputNames.isEmpty && $0.inputNames.isEmpty }
     var probe = HardwareDraft()
     build(&probe)
     var opened: [String] = []
     for c in probe.addChoices(device: "dev1") where c.why == nil && c.type != "generic" {
-      let ed = ScriptedEditor(firstRunFixture())
+      let ed = ScriptedEditor(snapshot)
       let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 1600))
       ed.st.go(.rack)
       ed.st.go(.setup(focus: nil))
       ed.st.editHardware(build)
       spin(0.3)
       let before = ed.st.hardware.draft
-      ed.st.addHardware { $0.add(c.type, device: "dev1") }   // what the entry's button runs
+      ed.st.addHardware { $0.addFromMenu(c.type, device: "dev1", detected: detected) }   // what the entry's button runs
       spin(0.4)
       let d = ed.st.hardware.draft
       defer {
@@ -5815,12 +5828,18 @@ MainActor.assumeIsolated {
       if let above = fieldsBelow.filter({ $0.maxY <= done.minY && $0.minY >= label.maxY }).first(where: { $0.maxY > menu.minY }) {
         fail("check 33, \(name), \(c.title): a field it sets (y \(Int(above.minY))) is above Connected to (y \(Int(menu.minY)))")
       }
+      // Task 5 through the menu's path: on an interface that names an ADAT bank, a module on its own ADAT port takes it.
+      if names, ["es3", "es6", "es8"].contains(m.type), m.adatPort == nil, m.type != "es8" || m.link == "adat",
+         !d.onNamedAdatChannels(id, detected: detected) {
+        fail("check 33, \(name), \(c.title): \(m.label) is not on the banks the interface names ADAT (outs \(m.outs ?? []), ins \(m.ins ?? []))")
+      }
       // An ES-6's Lightpipe to follows its Connected to.
       if m.type == "es6", let lp = ed.st.hardware.draft.lightpipe(id)?.title {
         let rings = menuRingFrames(host, title: lp).filter { $0.maxY <= menu.minY && $0.minY >= label.maxY }
         if rings.isEmpty { fail("check 33, \(name), \(c.title): no Lightpipe to showing \(lp) under Connected to") }
       }
-      opened.append("\(c.title): \(want)")
+      opened.append("\(c.title): \(want)" + (names && d.onNamedAdatChannels(id, detected: detected)
+        ? " (named banks \(HardwareDraft.runs(m.outs ?? []))/\(HardwareDraft.runs(m.ins ?? [])))" : ""))
       covered.insert(c.type)
     }
     print("check 33, \(name): \(opened.joined(separator: "; "))")

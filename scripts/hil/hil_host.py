@@ -216,7 +216,7 @@ def output_trim(cfg, port, scale, offset):
 
 def remove_module(cfg, module_id):
     """Module-aware override (in place of es5Enabled: False): the case's studio without module `module_id`, the modules
-    it hosts and its output trims. Returns cfg (a case config)."""
+    it hosts or whose ADAT port it is (transitively), and their output trims. Returns cfg (a case config)."""
     ids = cfg.setdefault("removeModules", [])
     if module_id not in ids:
         ids.append(module_id)
@@ -248,11 +248,12 @@ def add_generic(cfg, device, outs, volts, ins=(), in_volts=None, in_dc=False, la
 
 
 def _without_modules(cfg, removed):
-    """cfg's modules less `removed` and, transitively, the modules hosted on a removed one; the removed modules' output
-    trims go with them."""
+    """cfg's modules less `removed` and, transitively, the modules hosted on a removed one or using its ADAT port (Phase
+    H, config v4: "host", "adatPort"); the removed modules' output trims go with them."""
     gone = set(removed)
     while True:
-        more = {m.get("id") for m in cfg.get("modules") or [] if m.get("host") in gone} - gone
+        more = {m.get("id") for m in cfg.get("modules") or []
+                if m.get("host") in gone or m.get("adatPort") in gone} - gone
         if not more:
             break
         gone |= more

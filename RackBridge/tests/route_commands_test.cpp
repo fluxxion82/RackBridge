@@ -1773,20 +1773,19 @@ TEST_CASE("route commands review fixes: unresolved inputs and Mixer slots are in
 
 TEST_CASE("route commands batch B: the snapshot's trim of a device input is found by the port that input carries (Codex batch B #3)") {
   StudioConfig c;
-  // Phase H: an interface's own jacks, not an ES-6 (the Clarett's ADAT input is the standalone ES-8's: one assumed).
-  StudioModule lines;
-  lines.id = "generic";
-  lines.type = ModuleType::Generic;
-  lines.label = "Lines";
-  lines.device = "dev1";
-  lines.ins = {1, 2, 3, 4, 5, 6};
-  lines.inVolts = 10.0;
-  c.studio.modules.insert(c.studio.modules.begin(), lines);   // the device's inputs 1-4 are generic.in1..4
+  StudioModule es6;
+  es6.id = "es6";
+  es6.type = ModuleType::Es6;
+  es6.label = "ES-6";
+  es6.device = "dev1";
+  es6.ins = {1, 2, 3, 4, 5, 6};
+  es6.host = "es8";   // Phase H: on the ES-8's header
+  c.studio.modules.insert(c.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   c.origin = StudioOrigin::Explicit;
   REQUIRE(studioError(c.studio) == "");
   InputTrim six;
   six.deviceUid = "U";
-  six.inputPort = "generic.in2";
+  six.inputPort = "es6.in2";
   six.gain = 10.5;
   InputTrim eight = six;
   eight.inputPort = "es8.in2";
@@ -1796,7 +1795,7 @@ TEST_CASE("route commands batch B: the snapshot's trim of a device input is foun
   const StudioPortResolver ports(c.studio, "dev1");
   const InputTrim* t = deviceInputTrim(c, "U", ports, 1);
   REQUIRE(t);
-  CHECK(t->inputPort == "generic.in2");
+  CHECK(t->inputPort == "es6.in2");
   CHECK(deviceInputTrim(c, "", ports, 1) == nullptr);
   CHECK(deviceInputTrim(c, "U", ports, 99) == nullptr);
   // The migrated studio: device input i is es8.in<i+1>, as v0.1's lookup by number.

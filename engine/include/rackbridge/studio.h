@@ -46,9 +46,9 @@ struct StudioModule {
   bool inDc{false};                     // generic only: its inputs are DC-coupled; false = AC-coupled, unavailable for CV
   // Phase H ("Connected to", config v4): the ADAT port the lightpipe of an ES-3, an ES-8 over ADAT (standalone mode) or
   // an ES-6 goes to: "" an ADAT port of its own device (the interface record), else the id of an ES-8 on USB on that
-  // device whose port it is (its ADAT out for an ES-3, its ADAT in for an ES-6, both for a standalone ES-8). On a record
-  // that is one ES-8 (named exactly "ES-8", one ES-8 on USB) its own port is that ES-8's: studioError counts "" there as
-  // the ES-8's id (one socket).
+  // device whose port it is (its ADAT out for an ES-3, its ADAT in for an ES-6, both for a standalone ES-8). "" is an
+  // unspecified ADAT port of the interface and is never counted (any number on one device); an ES-8's port is named and
+  // counted: one user per direction. A device's name never changes what "" means.
   std::string adatPort;
   bool wiringToConfirm{false};          // the v4 migration (or the editor's rewiring) chose this wiring: confirm it
   bool channelsToCheck{false};          // review round 2: its channels are a guess (a bank allocated, not measured) until
@@ -132,7 +132,9 @@ std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present
 // ES-8 over ADAT on its interface's own. wiringToConfirm marks every module of a matching that had more than one answer
 // (review round 2): every ES-6 on a device with two or more possible headers; every ES-3, ES-6 or standalone ES-8 beside
 // an ES-8 on USB unless the device is exactly "ES-8" (one USB ES-8, no other ADAT port; a name that merely contains
-// "ES-8" may be an aggregate) and every module of a direction had a free port.
+// "ES-8" may be an aggregate) and every module of a direction had a free port. The name is only that hint: an ES-8's port
+// is always written as its id, never given twice in one direction, and a module left on its interface's own port ("",
+// not counted) is never a reason to refuse the file.
 void migrateWiring(Studio& s);
 
 // The rates a device allows (design §4.3): the intersection of its modules' (an ES-5 and its expanders count on their

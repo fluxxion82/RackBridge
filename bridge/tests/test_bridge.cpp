@@ -343,16 +343,15 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   Bridge& b = noDeviceBridge();
   const StudioConfig saved = b.config();
   StudioConfig x = saved;
-  // Phase H: an interface's own jacks, not an ES-6 (the Clarett's ADAT input is the standalone ES-8's: one assumed).
-  StudioModule lines;
-  lines.id = "generic";
-  lines.type = ModuleType::Generic;
-  lines.label = "Lines";
-  lines.device = "dev1";
-  lines.ins = {1, 2, 3, 4, 5, 6};
-  lines.inVolts = 10.0;
+  StudioModule es6;
+  es6.id = "es6";
+  es6.type = ModuleType::Es6;
+  es6.label = "ES-6";
+  es6.device = "dev1";
+  es6.ins = {1, 2, 3, 4, 5, 6};
+  es6.host = "es8";   // Phase H: on the ES-8's header
   x.studio = migratedStudio(x.legacyKeys());
-  x.studio.modules.insert(x.studio.modules.begin(), lines);   // the device's inputs 1-4 are generic.in1..4
+  x.studio.modules.insert(x.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   x.origin = StudioOrigin::Explicit;
   REQUIRE(studioError(x.studio) == "");
   b.setConfig(x);
@@ -364,11 +363,11 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   std::string error;
   REQUIRE(b.saveInputTrim(t, error));
   StudioConfig now = b.config();
-  CHECK(findInputTrim(now, "TRIM-UID", std::string("generic.in2")) != nullptr);
+  CHECK(findInputTrim(now, "TRIM-UID", std::string("es6.in2")) != nullptr);
   CHECK(findInputTrim(now, "TRIM-UID", std::string("es8.in2")) == nullptr);
   CHECK(b.removeInputTrim("TRIM-UID", 2, error));
   now = b.config();
-  CHECK(findInputTrim(now, "TRIM-UID", std::string("generic.in2")) == nullptr);
+  CHECK(findInputTrim(now, "TRIM-UID", std::string("es6.in2")) == nullptr);
   b.setConfig(saved);
 }
 

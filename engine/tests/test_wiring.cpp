@@ -98,9 +98,29 @@ TEST_CASE("wiring: the recorded wiring is valid, and each rule refuses with its 
          StudioModule standalone = mod("es8-2", ModuleType::Es8, "ES-8 2", {25, 26, 27, 28, 29, 30, 31, 32}, {17, 18, 19, 20});
          standalone.link = Es8Link::Adat;
          standalone.adatPort = "es8";
-         t.devices[0].name = "ES-8 + Clarett";   // an aggregate: the ES-3 on its own ADAT out, the ES-8's is free
-         t.modules[1].adatPort.clear();          // its ADAT in is the ES-6's
+         t.modules[1].adatPort.clear();   // its ADAT out is free; its ADAT in is the ES-6's
          t.modules.push_back(standalone);
+       }},
+      {"ES-8's ADAT input already takes ES-6", [](Studio& t) {   // two ES-6s naming one ES-8's ADAT input
+         StudioModule other = t.modules[2];
+         other.id = "es6-2";
+         other.label = "ES-6 2";
+         other.host = "es3";
+         other.ins = {17, 18, 19, 20, 21, 22};
+         t.modules.push_back(other);
+       }},
+      {"ES-8's ADAT out already feeds ES-3", [](Studio& t) {   // a standalone ES-8 naming the port the ES-3 names
+         StudioModule standalone = mod("es8-2", ModuleType::Es8, "ES-8 2", {25, 26, 27, 28, 29, 30, 31, 32}, {17, 18, 19, 20});
+         standalone.link = Es8Link::Adat;
+         standalone.adatPort = "es8";
+         t.modules.erase(t.modules.begin() + 2);
+         t.modules.push_back(standalone);
+       }},
+      {"ES-3: its ADAT port 'es8-2' is not an ES-8 on USB", [](Studio& t) {   // an ES-8 over ADAT has no port to lend
+         StudioModule standalone = mod("es8-2", ModuleType::Es8, "ES-8 2", {25, 26, 27, 28, 29, 30, 31, 32}, {17, 18, 19, 20});
+         standalone.link = Es8Link::Adat;
+         t.modules.push_back(standalone);
+         t.modules[1].adatPort = "es8-2";
        }},
       {"ES-3: its ADAT port 'es6' is not an ES-8 on USB", [](Studio& t) { t.modules[1].adatPort = "es6"; }},
       {"ES-3: its ADAT port 'nothing' is not an ES-8 on USB", [](Studio& t) { t.modules[1].adatPort = "nothing"; }},
@@ -113,8 +133,7 @@ TEST_CASE("wiring: the recorded wiring is valid, and each rule refuses with its 
     CHECK_MESSAGE(studioError(t) == c.text, c.text);
   }
   // An ES-6 on the ES-3's header, its lightpipe into the ES-8: valid; a second ES-6 on the ES-8's header, into the
-  // interface's own ADAT input: on a record that is one ES-8 that input is the ES-8's, already the first ES-6's; on an
-  // aggregate ("ES-8 + Clarett") it is another (not counted beside an ES-8's): valid.
+  // interface's own ADAT input (not counted): valid too.
   s.modules[2].host = "es3";
   CHECK(studioError(s) == "");
   StudioModule second = s.modules[2];
@@ -124,8 +143,6 @@ TEST_CASE("wiring: the recorded wiring is valid, and each rule refuses with its 
   second.adatPort.clear();
   second.ins = {17, 18, 19, 20, 21, 22};
   s.modules.push_back(second);
-  CHECK(studioError(s) == "ES-8's ADAT input already takes ES-6");
-  s.devices[0].name = "ES-8 + Clarett";
   CHECK(studioError(s) == "");
   // ADAT ports of an interface are not counted: two ES-3s on a Clarett's.
   Studio c;
@@ -191,13 +208,12 @@ TEST_CASE("wiring: config v4 writes and reads the wiring; a version 3 file has i
   CHECK(module(sc, "es3").adatPort == "");
   CHECK_FALSE(module(sc, "es8").wiringToConfirm);
   CHECK_FALSE(module(sc, "es3").wiringToConfirm);
-  // Version 3, two ES-3s on a plain ES-8: the second finds the ES-8's port taken: the interface's own, to confirm. A
-  // record that is one ES-8 has no other ADAT out (its own is the ES-8's), so the setup is refused until one is moved.
+  // Version 3, two ES-3s on a plain ES-8: the second finds the ES-8's port taken: the interface's own, to confirm.
   json two = json::parse(kTopologyA);
   two["modules"].push_back({{"id", "es3-2"}, {"type", "es3"}, {"label", "ES-3 2"}, {"device", "dev1"},
                             {"outs", {0, 0, 0, 0, 0, 0, 0, 0}}});
   const StudioConfig st = read(two.dump());
-  CHECK(st.studioRefused == "ES-8's ADAT out already feeds ES-3");
+  CHECK(st.studioRefused == "");
   CHECK(module(st, "es3-2").adatPort == "");
   CHECK(module(st, "es3-2").wiringToConfirm);
   CHECK(module(st, "es3").wiringToConfirm);   // review round 2: which ES-3 has the port is a guess too
@@ -205,10 +221,8 @@ TEST_CASE("wiring: config v4 writes and reads the wiring; a version 3 file has i
   json named = json::parse(kTopologyA);
   named["devices"][0]["name"] = "ES-8 + Clarett";
   CHECK(module(read(named.dump()), "es3").wiringToConfirm);
-  // Review round 2: two ES-6s, two headers: both matched, both to confirm. On an aggregate the second's lightpipe goes to
-  // the aggregate's own ADAT input.
+  // Review round 2: two ES-6s, two headers: both matched, both to confirm.
   json pair = six;
-  pair["devices"][0]["name"] = "Studio Aggregate";
   pair["modules"].push_back({{"id", "es6-2"}, {"type", "es6"}, {"label", "ES-6 2"}, {"device", "dev1"}, {"ins", {17, 18, 19, 20, 21, 22}}});
   const StudioConfig sp = read(pair.dump());
   CHECK(sp.studioRefused == "");
@@ -216,25 +230,7 @@ TEST_CASE("wiring: config v4 writes and reads the wiring; a version 3 file has i
   CHECK(module(sp, "es6-2").host == "es3");
   CHECK(module(sp, "es6").wiringToConfirm);
   CHECK(module(sp, "es6-2").wiringToConfirm);
-  CHECK(module(sp, "es6").adatPort == "es8");
   CHECK(module(sp, "es6-2").adatPort == "");   // the ES-8's ADAT input is the first ES-6's
-  // On a record that is one ES-8 its only ADAT input is the first ES-6's: the second is left to confirm, and refused.
-  pair["devices"][0]["name"] = "ES-8";
-  const StudioConfig sp8 = read(pair.dump());
-  CHECK(sp8.studioRefused == "ES-8's ADAT input already takes ES-6");
-  CHECK(module(sp8, "es6-2").adatPort == "");
-  CHECK(module(sp8, "es6-2").wiringToConfirm);
-  // Version 3, a standalone ES-8 on a record that is one ES-8 keeps "" (that ES-8's port, out and input): an ES-3 there
-  // is not given the same port by name, both are to confirm, and the setup is refused until one is moved.
-  json lone = json::parse(kTopologyA);
-  lone["modules"].push_back({{"id", "es8-2"}, {"type", "es8"}, {"label", "ES-8 2"}, {"device", "dev1"}, {"link", "adat"},
-                           {"outs", {17, 18, 19, 20, 21, 22, 23, 24}}, {"ins", {5, 6, 7, 8}}});
-  const StudioConfig ss = read(lone.dump());
-  CHECK(module(ss, "es3").adatPort == "");
-  CHECK(module(ss, "es8-2").adatPort == "");
-  CHECK(module(ss, "es3").wiringToConfirm);
-  CHECK(module(ss, "es8-2").wiringToConfirm);
-  CHECK(ss.studioRefused == "ES-8's ADAT out already feeds ES-3");
 }
 
 TEST_CASE("wiring: channels to check are written, read and never refused (review round 2)") {
@@ -269,107 +265,94 @@ TEST_CASE("wiring: the reader refuses a wiring key on a type that takes none, or
   CHECK(read(j.dump()).studioRefused == "modules[1]: \"adatPort\" is not a string");
 }
 
-// An ES-6 whose ADAT port is absent takes an ADAT input of its own interface: a second one (or a standalone ES-8) on that
-// interface's own port finds it taken. How many ADAT inputs an interface has is not known: one is assumed.
-TEST_CASE("wiring: an ES-6 on its interface's own ADAT input finds it taken by another ES-6 or standalone ES-8") {
-  Studio c;
-  c.devices.push_back({"dev1", "CL-UID", "Clarett 8Pre"});
-  c.liveDevice = {"CL-UID", "Clarett 8Pre", 1};
-  StudioModule a = mod("es8", ModuleType::Es8, "ES-8", {1, 2, 3, 4, 5, 6, 7, 8}, {7, 8, 9, 10});
-  c.modules.push_back(a);
-  StudioModule six = mod("es6", ModuleType::Es6, "ES-6", {}, {1, 2, 3, 4, 5, 6});
-  six.host = "es8";
-  c.modules.push_back(six);
-  CHECK(studioError(c) == "");
-  StudioModule es3 = mod("es3", ModuleType::Es3, "ES-3", {9, 10, 11, 12, 13, 14, 15, 16}, {});
-  c.modules.push_back(es3);
-  StudioModule six2 = mod("es6-2", ModuleType::Es6, "ES-6 2", {}, {9, 10, 11, 12, 13, 14});
-  six2.host = "es3";
-  c.modules.push_back(six2);
-  CHECK(studioError(c) == "The ADAT input of Clarett 8Pre already takes ES-6");
-  // Beside a standalone ES-8 on the interface's own port.
-  c.modules.pop_back();
-  StudioModule sa = mod("es8-2", ModuleType::Es8, "ES-8 2", {17, 18, 19, 20, 21, 22, 23, 24}, {17, 18, 19, 20});
-  sa.link = Es8Link::Adat;
-  c.modules.insert(c.modules.begin() + 1, sa);
-  CHECK(studioError(c) == "The ADAT input of Clarett 8Pre already takes ES-8 2");
-}
-
-// On a record that is one ES-8 (named exactly "ES-8", one ES-8 on USB), "an ADAT port of its own interface" (adatPort
-// absent) is that ES-8's port: one socket, counted once per direction whichever way a module names it.
-TEST_CASE("wiring: on a record that is one ES-8, an absent ADAT port is the ES-8's") {
-  const auto rig = [] {
-    Studio s;
-    s.devices.push_back({"dev1", "ES8-UID", "ES-8"});
-    s.liveDevice = {"CL-UID", "Clarett 8Pre", 1};
-    s.modules.push_back(mod("es8", ModuleType::Es8, "ES-8", {1, 2, 3, 4, 5, 6, 7, 8}, {1, 2, 3, 4}));
-    s.modules.push_back(mod("es3", ModuleType::Es3, "ES-3", {9, 10, 11, 12, 13, 14, 15, 16}, {}));
-    return s;
-  };
-  const auto es3 = [](const char* id, const char* label, const char* port) {
-    StudioModule m = mod(id, ModuleType::Es3, label, {17, 18, 19, 20, 21, 22, 23, 24}, {});
-    m.adatPort = port;
-    return m;
-  };
-  const auto es6 = [](const char* id, const char* label, const char* host, const char* port, std::vector<int> ins) {
-    StudioModule m = mod(id, ModuleType::Es6, label, {}, std::move(ins));
-    m.host = host;
-    m.adatPort = port;
-    return m;
-  };
-  // An ES-3 absent and an ES-6 absent: the ES-8's out and its input, valid.
-  Studio s = rig();
-  s.modules.push_back(es6("es6", "ES-6", "es8", "", {5, 6, 7, 8, 9, 10}));
-  CHECK(studioError(s) == "");
-  // A second ES-3 naming the ES-8: its out already feeds the absent one, whichever comes first.
-  s = rig();
-  s.modules.push_back(es3("es3-2", "ES-3 2", "es8"));
-  CHECK(studioError(s) == "ES-8's ADAT out already feeds ES-3");
-  s.modules[1].adatPort = "es8";
-  s.modules[2].adatPort.clear();
-  CHECK(studioError(s) == "ES-8's ADAT out already feeds ES-3");
-  // An ES-6 naming the ES-8's input and one absent.
-  s = rig();
-  s.modules.push_back(es6("es6", "ES-6", "es8", "es8", {5, 6, 7, 8, 9, 10}));
-  s.modules.push_back(es6("es6-2", "ES-6 2", "es3", "", {13, 14, 15, 16, 17, 18}));
-  CHECK(studioError(s) == "ES-8's ADAT input already takes ES-6");
-  s.modules[2].adatPort.clear();
-  s.modules[3].adatPort = "es8";
-  CHECK(studioError(s) == "ES-8's ADAT input already takes ES-6");
-  // A standalone ES-8 absent takes both: beside the absent ES-3 its out is taken.
-  s = rig();
-  StudioModule standalone = mod("es8-2", ModuleType::Es8, "ES-8 2", {17, 18, 19, 20, 21, 22, 23, 24}, {5, 6, 7, 8});
+// Review 1c (Codex): an absent ADAT port is "an ADAT port of the interface, unspecified": never counted, any number on
+// one device, whatever the device is named; only an ES-8's port, named by its id, is counted (one user per direction).
+TEST_CASE("wiring: an absent ADAT port is never counted and a device's name changes nothing") {
+  // On a record named "ES-8": an absent ES-3, ES-6 and standalone ES-8 beside the ones naming the ES-8: valid.
+  Studio s = es8Rig();
+  StudioModule es3 = mod("es3-2", ModuleType::Es3, "ES-3 2", {17, 18, 19, 20, 21, 22, 23, 24}, {});
+  s.modules.push_back(es3);
+  StudioModule six = mod("es6-2", ModuleType::Es6, "ES-6 2", {}, {17, 18, 19, 20, 21, 22});
+  six.host = "es3";
+  s.modules.push_back(six);
+  StudioModule standalone = mod("es8-2", ModuleType::Es8, "ES-8 2", {25, 26, 27, 28, 29, 30, 31, 32}, {23, 24, 25, 26});
   standalone.link = Es8Link::Adat;
   s.modules.push_back(standalone);
-  CHECK(studioError(s) == "ES-8's ADAT out already feeds ES-3");
-  s.modules.erase(s.modules.begin() + 1);   // without the ES-3, an ES-6 naming the input finds it taken
-  s.modules.push_back(es6("es6", "ES-6", "es8", "es8", {9, 10, 11, 12, 13, 14}));
-  CHECK(studioError(s) == "ES-8's ADAT input already takes ES-8 2");
-  // Not a record that is one ES-8: a name that only contains "ES-8", or two ES-8s on USB: the interface's own port is
-  // another (outputs not counted).
-  for (const char* name : {"ES-8 + Clarett", "Expert Sleepers ES-8"}) {
-    s = rig();
-    s.devices[0].name = name;
-    s.modules.push_back(es3("es3-2", "ES-3 2", "es8"));
-    CHECK_MESSAGE(studioError(s) == "", name);
-  }
-  s = rig();
-  s.modules.push_back(mod("es8-2", ModuleType::Es8, "ES-8 2", {25, 26, 27, 28, 29, 30, 31, 32}, {5, 6, 7, 8}));
-  s.modules.push_back(es3("es3-2", "ES-3 2", "es8"));
   CHECK(studioError(s) == "");
-}
-
-// The interface's own ADAT input (one assumed) is counted whichever comes first: an ES-6, then a standalone ES-8.
-TEST_CASE("wiring: an interface's own ADAT input is taken whichever of an ES-6 or a standalone ES-8 comes first") {
+  // Renamed, the ES-8's named port is still counted once per direction.
+  for (const char* name : {"ES-8", "Expert Sleepers ES-8", "Studio Aggregate"}) {
+    Studio t = es8Rig();
+    t.devices[0].name = name;
+    t.modules.push_back(es3);
+    t.modules.back().adatPort = "es8";
+    CHECK_MESSAGE(studioError(t) == "ES-8's ADAT out already feeds ES-3", name);
+    t.modules.back().adatPort.clear();
+    CHECK_MESSAGE(studioError(t) == "", name);
+  }
+  // Two ES-3s each clocking an ES-6 whose lightpipe goes into a different ADAT input of a Clarett, plus a standalone
+  // ES-8 on a third: none counted, distinct channels: valid.
   Studio c;
   c.devices.push_back({"dev1", "CL-UID", "Clarett 8Pre"});
   c.liveDevice = {"CL-UID", "Clarett 8Pre", 1};
   c.modules.push_back(mod("es3", ModuleType::Es3, "ES-3", {1, 2, 3, 4, 5, 6, 7, 8}, {}));
-  StudioModule six = mod("es6", ModuleType::Es6, "ES-6", {}, {1, 2, 3, 4, 5, 6});
-  six.host = "es3";
-  c.modules.push_back(six);
-  StudioModule sa = mod("es8", ModuleType::Es8, "ES-8", {9, 10, 11, 12, 13, 14, 15, 16}, {9, 10, 11, 12});
-  sa.link = Es8Link::Adat;
-  c.modules.push_back(sa);
-  CHECK(studioError(c) == "The ADAT input of Clarett 8Pre already takes ES-6");
+  c.modules.push_back(mod("es3-2", ModuleType::Es3, "ES-3 2", {9, 10, 11, 12, 13, 14, 15, 16}, {}));
+  StudioModule a = mod("es6", ModuleType::Es6, "ES-6", {}, {1, 2, 3, 4, 5, 6});
+  a.host = "es3";
+  c.modules.push_back(a);
+  StudioModule b = mod("es6-2", ModuleType::Es6, "ES-6 2", {}, {9, 10, 11, 12, 13, 14});
+  b.host = "es3-2";
+  c.modules.push_back(b);
+  StudioModule e = mod("es8", ModuleType::Es8, "ES-8", {17, 18, 19, 20, 21, 22, 23, 24}, {17, 18, 19, 20});
+  e.link = Es8Link::Adat;
+  c.modules.push_back(e);
+  CHECK(studioError(c) == "");
+  // The channels are still checked: the second ES-6 on the first one's inputs is refused by rule 8.
+  c.modules[3].ins = {1, 2, 3, 4, 5, 6};
+  CHECK(studioError(c) == "device input 1 is read twice (ES-6 in 1 and ES-6 2 in 1)");
+}
+
+TEST_CASE("wiring: version 3 files migrate without refusing an interface's ADAT ports (review 1c)") {
+  // Two independent banks of a Clarett's ADAT inputs: two ES-3s, each clocking an ES-6, distinct channels: loads, the
+  // ES-6s on the headers in order (two possible: to confirm), both on their interface's own ADAT inputs.
+  const char* banks = R"({"version":3,"trimMs":0.0,"inputTrims":[],"inputsAllowed":true,
+    "devices":[{"id":"dev1","uid":"","name":"Clarett 8Pre"}],"liveDevice":{"uid":"","name":"Clarett 8Pre","channel":1},
+    "modules":[{"id":"es3","type":"es3","label":"ES-3","device":"dev1","outs":[1,2,3,4,5,6,7,8]},
+               {"id":"es6","type":"es6","label":"ES-6","device":"dev1","ins":[1,2,3,4,5,6]},
+               {"id":"es3-2","type":"es3","label":"ES-3 2","device":"dev1","outs":[9,10,11,12,13,14,15,16]},
+               {"id":"es6-2","type":"es6","label":"ES-6 2","device":"dev1","ins":[9,10,11,12,13,14]}],
+    "outputTrims":{},"deviceTrimMs":{"dev1":0.0}})";
+  const StudioConfig b = read(banks);
+  CHECK(b.studioRefused == "");
+  CHECK(module(b, "es6").host == "es3");
+  CHECK(module(b, "es6-2").host == "es3-2");
+  for (const char* id : {"es3", "es6", "es3-2", "es6-2"}) CHECK_MESSAGE(module(b, id).adatPort == "", id);
+  CHECK(module(b, "es6").wiringToConfirm);
+  CHECK(module(b, "es6-2").wiringToConfirm);
+  CHECK_FALSE(module(b, "es3").wiringToConfirm);
+  // The same beside an ES-8 on USB in an aggregate: the ES-8's out to the first ES-3, its input to the ES-6 on its
+  // header; the others keep their interface's own ports. Loads; everything matched is to confirm (not an ES-8's name).
+  json agg = json::parse(banks);
+  agg["devices"][0]["name"] = "ES-8 + Clarett";
+  const json usb = {{"id", "es8"}, {"type", "es8"}, {"label", "ES-8"}, {"device", "dev1"}, {"link", "usb"},
+                    {"outs", {17, 18, 19, 20, 21, 22, 23, 24}}, {"ins", {17, 18, 19, 20}}};
+  agg["modules"].insert(agg["modules"].begin(), usb);
+  const StudioConfig g = read(agg.dump());
+  CHECK(g.studioRefused == "");
+  CHECK(module(g, "es3").adatPort == "es8");
+  CHECK(module(g, "es3-2").adatPort == "");
+  CHECK(module(g, "es6").host == "es8");
+  CHECK(module(g, "es6").adatPort == "es8");
+  CHECK(module(g, "es6-2").adatPort == "");
+  for (const char* id : {"es3", "es6", "es3-2", "es6-2"}) CHECK_MESSAGE(module(g, id).wiringToConfirm, id);
+  // A standalone ES-8 beside the owner's ES-8 on USB: it keeps its interface's own port, and the ES-3 given the ES-8's
+  // out is a guess too (the standalone one may be on it): both to confirm, loads.
+  json lone = json::parse(kTopologyA);
+  lone["modules"].push_back({{"id", "es8-2"}, {"type", "es8"}, {"label", "ES-8 2"}, {"device", "dev1"}, {"link", "adat"},
+                             {"outs", {17, 18, 19, 20, 21, 22, 23, 24}}, {"ins", {5, 6, 7, 8}}});
+  const StudioConfig l = read(lone.dump());
+  CHECK(l.studioRefused == "");
+  CHECK(module(l, "es3").adatPort == "es8");
+  CHECK(module(l, "es8-2").adatPort == "");
+  CHECK(module(l, "es3").wiringToConfirm);
+  CHECK(module(l, "es8-2").wiringToConfirm);
 }

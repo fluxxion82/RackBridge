@@ -133,6 +133,25 @@ class SeedConfig(unittest.TestCase):
         self.assertEqual([m["id"] for m in cfg["modules"]], ["es3"])
         self.assertEqual(cfg["outputTrims"], {"es3.out1": {"scale": 1.01, "offset": 0.0}})
 
+    def test_remove_module_follows_adat_ports_in_a_v4_topology_a(self):
+        # Phase H: in a version 4 topology A the ES-3 names the ES-8's ADAT port: removing the ES-8 removes it, the ES-5
+        # on the ES-8 and the ESX on the ES-5, and every removed module's output trims; another device's module stays.
+        topo = dict(topology_a(), version=4,
+                    outputTrims={"es8.out1": {"scale": 1.02, "offset": 0.0}, "es3.out2": {"scale": 0.99, "offset": 0.0},
+                                 "esx8gt.gate1": {"scale": 1.0, "offset": 0.01},
+                                 "generic.out1": {"scale": 1.01, "offset": 0.0}})
+        topo["modules"][1]["adatPort"] = "es8"
+        topo["modules"].append({"id": "esx8gt", "type": "esx8gt", "label": "ESX-8GT", "host": "es5", "header": 2})
+        topo["devices"].append({"id": "dev2", "uid": "", "name": "UltraLite-mk5"})
+        topo["modules"].append({"id": "generic", "type": "generic", "label": "Interface", "device": "dev2",
+                                "outs": [1, 2], "ins": [], "outVolts": 10.0, "inVolts": None, "inDc": False})
+        cfg = hil_host.effective_config(topo, hil_host.remove_module({}, "es8"))
+        self.assertEqual([m["id"] for m in cfg["modules"]], ["generic"])
+        self.assertEqual(cfg["outputTrims"], {"generic.out1": {"scale": 1.01, "offset": 0.0}})
+        # Removing only the ES-3 leaves the ES-8 and its ES-5 chain.
+        cfg = hil_host.effective_config(topo, hil_host.remove_module({}, "es3"))
+        self.assertEqual([m["id"] for m in cfg["modules"]], ["es8", "es5", "esx8gt", "generic"])
+
     def test_per_index_v2_keys_are_refused_in_a_case(self):
         for key, val in (("es5Enabled", False), ("es8OutScale", {"0": 1.0}), ("es8OutOffset", {"0": 0.0})):
             with self.assertRaises(ValueError):

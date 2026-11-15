@@ -190,7 +190,7 @@ TEST_CASE("the hardware lock ignores RACKBRIDGE_CONFIG_DIR; only the test-only R
   if (prevLock) setenv("RACKBRIDGE_LOCK_DIR", savedLock.c_str(), 1); else unsetenv("RACKBRIDGE_LOCK_DIR");
 }
 
-TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 3 (M7)") {
+TEST_CASE("a version-1 file loads as version 2 with identity trims and stays untouched; the next save writes version 4 (M7, phase H)") {
   const auto dir = fresh("rb-config-v1");
   const char* v1 = R"({"version":1,"deviceName":"Clarett","es5Enabled":true,"trimMs":0.5})";
   spit(dir / "config.json", v1);
@@ -203,11 +203,38 @@ TEST_CASE("a version-1 file loads as version 2 with identity trims and stays unt
   CHECK(leftovers(dir).empty());
   REQUIRE(store.save(cfg));
   const std::string text = slurp(dir / "config.json");
-  CHECK(text.find("\"version\":3") != std::string::npos);   // M7: the migrated studio, none of v2's device keys
+  CHECK(text.find("\"version\":4") != std::string::npos);   // M7: the migrated studio, none of v2's device keys; phase H: v4
   CHECK(text.find("\"modules\"") != std::string::npos);
   CHECK(slurp(dir / "config.v2.json") == v1);                  // the file as it was, kept once before the first v3 save
   CHECK(text.find("\"es8OutScale\"") == std::string::npos);
   CHECK(text.find("\"name\":\"Clarett\"") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+// Phase H: the owner's topology A as saved before version 4 (scripts/hil/fixtures/config-topology-a.json): it loads with
+// its wiring recorded (the ES-3 on the ES-8's ADAT out, nothing to confirm), the file is left as it is until a save, and
+// the save writes version 4 with the ES-3's "adatPort".
+TEST_CASE("a version-3 file loads with its wiring recorded and stays untouched; the next save writes version 4 (phase H)") {
+  const auto dir = fresh("rb_cfg_v3_wiring");
+  const char* v3 = R"({"version":3,"trimMs":0.0,"inputTrims":[],"inputsAllowed":true,"devices":[{"id":"dev1","uid":"","name":"ES-8"}],)"
+                   R"("liveDevice":{"uid":"","name":"Clarett 8Pre","channel":1},"modules":[)"
+                   R"({"id":"es8","type":"es8","label":"ES-8","device":"dev1","link":"usb","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]},)"
+                   R"({"id":"es3","type":"es3","label":"ES-3","device":"dev1","outs":[9,10,11,12,13,14,15,16]},)"
+                   R"({"id":"es5","type":"es5","label":"ES-5","host":"es8","pair":4}],"outputTrims":{},"deviceTrimMs":{"dev1":0.0}})";
+  spit(dir / "config.json", v3);
+  ConfigStore store(dir);
+  const StudioConfig cfg = store.load();
+  CHECK(cfg.studioRefused == "");
+  const StudioModule* es3 = findModule(cfg.studio, "es3");
+  REQUIRE(es3 != nullptr);
+  CHECK(es3->adatPort == "es8");
+  CHECK_FALSE(es3->wiringToConfirm);
+  CHECK(slurp(dir / "config.json") == v3);
+  REQUIRE(store.save(cfg));
+  const std::string text = slurp(dir / "config.json");
+  CHECK(text.find("\"version\":4") != std::string::npos);
+  CHECK(text.find("\"adatPort\":\"es8\"") != std::string::npos);
+  CHECK(text.find("wiringToConfirm") == std::string::npos);
   std::filesystem::remove_all(dir);
 }
 

@@ -1779,6 +1779,7 @@ TEST_CASE("route commands batch B: the snapshot's trim of a device input is foun
   es6.label = "ES-6";
   es6.device = "dev1";
   es6.ins = {1, 2, 3, 4, 5, 6};
+  es6.host = "es8";   // Phase H: on the ES-8's header
   c.studio.modules.insert(c.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   c.origin = StudioOrigin::Explicit;
   REQUIRE(studioError(c.studio) == "");

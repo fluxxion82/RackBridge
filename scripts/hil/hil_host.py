@@ -163,7 +163,8 @@ def out_trim_values(t):
 
 
 def migrate_v2(cfg):
-    """A v1/v2 config (or a version 3 one without "modules") as the v3 config the engine migrates it to: the Python twin
+    """A v1/v2 config (or a version 3 one without "modules") as the config the engine migrates it to (version 4 since
+    phase H: an ES-8 and an ES-5 record no wiring beyond what v3 had, so the studio is unchanged): the Python twin
     of engine/src/studio.cpp migratedStudio() and migratedOutputTrims() (design §5.2), which test_hil_migration.py checks
     against bridge_cli --print-studio on the frozen v2 fixtures. Device dev1 = deviceName (uid ""), Live's device the
     same; module es8 (link usb when the name holds "es-8", case-insensitive: F7; else adat) on the v2 channels; module
@@ -174,7 +175,7 @@ def migrate_v2(cfg):
     es5 = cfg.get("es5Enabled")
     es5 = es5 if isinstance(es5, bool) else True
     out = {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS and k not in STUDIO_KEYS and k != "outputTrims"}
-    out["version"] = max(_version(cfg), 3)
+    out["version"] = max(_version(cfg), 4)   # phase H: the engine writes version 4 (the wiring recorded)
     out["devices"] = [{"id": "dev1", "uid": "", "name": name}]
     out["nextDeviceId"] = 2
     out["liveDevice"] = {"uid": "", "name": name, "channel": 1}

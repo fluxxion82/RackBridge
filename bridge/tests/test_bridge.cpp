@@ -349,6 +349,7 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   es6.label = "ES-6";
   es6.device = "dev1";
   es6.ins = {1, 2, 3, 4, 5, 6};
+  es6.host = "es8";   // Phase H: on the ES-8's header
   x.studio = migratedStudio(x.legacyKeys());
   x.studio.modules.insert(x.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   x.origin = StudioOrigin::Explicit;

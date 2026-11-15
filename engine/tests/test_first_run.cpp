@@ -39,7 +39,7 @@ TEST_CASE("Phase G: firstRunConfig is an explicit, empty, valid setup that names
   // Written and read back: the same empty setup, explicit, with none of v2's device keys.
   const std::string text = toJson(c);
   const json j = json::parse(text);
-  CHECK(j["version"] == 3);
+  CHECK(j["version"] == kConfigVersion);
   CHECK(j["devices"].empty());
   CHECK(j["modules"].empty());
   CHECK_FALSE(j.contains("deviceName"));

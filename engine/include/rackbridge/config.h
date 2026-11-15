@@ -57,6 +57,10 @@ enum class StudioOrigin : uint8_t { Migrated = 0, Explicit = 1 };
 // join the v2 fields. The v2 fields stay the view the M1-M6 code reads until phase B moves it onto the studio: the
 // reader sets them from the studio (v2View) when the studio is explicit and valid. A v3 file carries none of them (no
 // legacy projection, design §5.3); a migrated studio is written as M6 wrote it until phase B writes every studio as v3.
+// Phase H: the version config.json is written with (4: the wiring recorded, `migrateWiring`); a file before it has its
+// wiring filled in once on reading.
+inline constexpr int kConfigVersion = 4;
+
 struct StudioConfig {
   int version{2};
   std::string deviceName{"Clarett"};                      // CoreAudio device name: exact (case-insensitive) match first, then case-insensitive substring

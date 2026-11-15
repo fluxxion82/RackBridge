@@ -85,7 +85,7 @@ class SeedConfig(unittest.TestCase):
             case = {"config": hil_host.output_trim({}, "es8.out1", 1.05, -0.01), "tables": {"HIL-x": src}}
             self.assertEqual(case["config"], {"outputTrims": {"es8.out1": {"scale": 1.05, "offset": -0.01}}})
             cfg = hil_host.seed_config(case, os.path.join(d, "case"), owner=dict(OWNER_LIKE, trimMs=-3.0))
-            self.assertEqual(cfg["version"], 3)
+            self.assertEqual(cfg["version"], 4)   # phase H: the engine's version
             self.assertEqual(cfg["trimMs"], 0.0)
             self.assertEqual(cfg["outputTrims"], {"es8.out1": {"scale": 1.05, "offset": -0.01}})
             for key in V2_DEVICE_KEYS:
@@ -96,7 +96,7 @@ class SeedConfig(unittest.TestCase):
 
     def test_no_overrides_give_the_rigs_migrated_studio(self):
         cfg = hil_host.effective_config(OWNER_LIKE, {})
-        self.assertEqual(cfg["version"], 3)
+        self.assertEqual(cfg["version"], 4)
         self.assertEqual(cfg["devices"], [{"id": "dev1", "uid": "", "name": "Clarett 8Pre"}])
         self.assertEqual(cfg["liveDevice"], {"uid": "", "name": "Clarett 8Pre", "channel": 1})
         self.assertEqual(cfg["modules"], [

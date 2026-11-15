@@ -98,7 +98,7 @@ class Expected(unittest.TestCase):
     def test_every_expected_is_v3_without_v2_device_keys(self):
         for name in V2 + V3:
             e = expected(name)
-            self.assertEqual(e["version"], 3, name)
+            self.assertEqual(e["version"], 4, name)   # phase H: the engine writes version 4
             self.assertEqual(e["origin"], "migrated" if name in V2 else "explicit", name)
             self.assertNotIn("refused", e, name)
             for key in V2_DEVICE_KEYS:

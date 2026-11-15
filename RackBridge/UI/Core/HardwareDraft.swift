@@ -565,8 +565,7 @@ extension HardwareDraft {
 
   /// Hardware page 0.2.1: the channels the draft itself would give a base module on its interface and link (the same
   /// defaults as on Add and on a change of "Connected by"), computed with that module left out of the occupied channels,
-  /// so a module on its own default run is ordinary: an ES-8 on USB at 1–8 / 1–4, behind a Clarett at 11–18 / 13–16, an
-  /// ES-3 after an ES-8 on USB at 9–16. Nil where there is no default (a generic interface: its form sets its channels;
+  /// so a module on its own default run is ordinary: an ES-8 on USB at 1–8 / 1–4, an ES-3 after an ES-8 on USB at 9–16. Nil where there is no default (a generic interface: its form sets its channels;
   /// Phase G: an ES-8 over ADAT, whose channels are the interface's own) and for a hosted module.
   func ordinaryChannels(_ id: String) -> (outs: [Int], ins: [Int])? {
     guard let m = modules.first(where: { $0.id == id }), m.host == nil, let device = m.device else { return nil }

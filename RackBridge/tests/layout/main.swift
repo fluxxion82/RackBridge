@@ -434,6 +434,42 @@ func devicePages() -> [(String, Snapshot)] {
       p.add { $0.addExpander("es5", host: "es9") }
     }
   }
+  // Phase H: Connected to first in an added module's form: an ES-3 on an ES-8's ADAT out (the ES-8's likely channels), an
+  // ES-6 with an ES-7 on an ES-8 with an ES-3 (the header, the lightpipe line), the ES-8's removal leaving the ES-6 no
+  // header on its interface (the line in the confirmation).
+  let connectedEs3: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "ES8-UID", name: "ES-8").map { d.addBase("es8", device: $0) } }
+      p.add { $0.add("es3", device: "dev1") }
+    }
+  }
+  let connectedEs6: (RackBridgeState) -> Void = { st in
+    connectedEs3(st)
+    st.setHardwareView { p in
+      p.add { $0.add("es6", device: "dev1") }
+      p.add { $0.add("es7", device: "dev1") }
+    }
+  }
+  // Phase H (recorded wiring): a standalone ES-8 on the ES-8's ADAT port; an ES-3 whose wiring the v4 migration chose
+  // among several (the line asking to confirm it, It is wired so).
+  let standaloneEs8: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "ES8-UID", name: "ES-8").map { d.addBase("es8", device: $0) } }
+      p.add { $0.add("es8", device: "dev1") }
+    }
+  }
+  let wiringConfirm: (RackBridgeState) -> Void = { st in
+    connectedEs3(st)
+    st.setHardwareView { p in p.edit { d in if let i = d.modules.firstIndex(where: { $0.id == "es3" }) { d.modules[i].wiringToConfirm = true } } }
+  }
+  let removeEs6Host: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "ES8-UID", name: "ES-8").map { d.addBase("es8", device: $0) } }
+      p.add { $0.add("es6", device: "dev1") }
+      p.editing = nil
+      p.removing = "es8"
+    }
+  }
   var es3Error = a
   es3Error.studio.check = StudioCheck(serial: 1, error: "ES-3 out 1 is mapped to device output 17, but the device has 16 outputs")
   let es3Edit: (RackBridgeState) -> Void = { st in
@@ -451,7 +487,10 @@ func devicePages() -> [(String, Snapshot)] {
           ("hardware-added-es8", firstRun, addedEs8), ("hardware-es5-on-es3", firstRun, es5OnEs3),
           ("hardware-adat-es8", firstRun, adat), ("hardware-interface-only", firstRun, interfaceOnly),
           ("hardware-change-misfit", speakers, changed), ("hardware-change-start-empty", speakers, startEmpty),
-          ("hardware-field-error", es3Error, es3Edit), ("hardware-es5-on-es9", firstRun, es5OnEs9)]
+          ("hardware-field-error", es3Error, es3Edit), ("hardware-es5-on-es9", firstRun, es5OnEs9),
+          ("hardware-connected-es3", firstRun, connectedEs3), ("hardware-connected-es6", firstRun, connectedEs6),
+          ("hardware-remove-es6-host", firstRun, removeEs6Host), ("hardware-standalone-es8", firstRun, standaloneEs8),
+          ("hardware-wiring-confirm", firstRun, wiringConfirm)]
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
@@ -5594,7 +5633,7 @@ MainActor.assumeIsolated {
     spin(0.1)
     panel.orderOut(nil)
   }
-  notCheckedOffscreen("the Add a module menu and an ES-5's On and Pair menus (real menus); their actions are Core's (AddModuleTests, FirstRunTests)")
+  notCheckedOffscreen("the Add a module menu and a form's Connected to and Pair menus (real menus); their actions are Core's (AddListTests, ConnectedToTests) and check 33's")
 }
 MainActor.assumeIsolated { sectionDone("check 30: a new install's Add rows checked") }
 
@@ -5681,6 +5720,104 @@ MainActor.assumeIsolated {
   }
 }
 MainActor.assumeIsolated { sectionDone("check 32: Remove interface on its row checked") }
+
+/// The focus rings under `host` as wide as a SwiftUI menu showing `title` (measured offscreen, 2026-11-14: the title's
+/// width at the system font plus 47.5–48 pt for "Change…", "Add a module", "The same interface"), top to bottom, in window
+/// coordinates.
+@MainActor func menuRingFrames(_ host: NSView, title: String) -> [NSRect] {
+  let want = Double((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width) + 47.8
+  return descendants(host).filter { String(describing: type(of: $0)) == "_FocusRingView" }
+    .map { $0.convert($0.bounds, to: nil) }.filter { abs(Double($0.width) - want) <= 1.5 && abs($0.height - 24) <= 1 }
+    .sorted { $0.minY > $1.minY }
+}
+
+// MARK: - Phase H ("Connected to"): one flat Add a module list; Connected to first in every module's form
+
+MainActor.assumeIsolated {
+  // 33. Each enabled entry of Add a module (its action run as the menu item runs it: real menus are never clicked here)
+  //     adds its module and opens its Edit form with Connected to as the first field, showing the connection the module
+  //     was given, above the fields that depend on it and the label (an ES-6's Lightpipe to under its Connected to). Three
+  //     setups between them enable every entry but the generic one (its own form): an ES-8 on USB with an ES-3, an ES-6
+  //     and an ES-5; a MOTU alone; a MOTU with an ES-3. In the whole editor, 600 pt wide and tall enough for the form.
+  let setups: [(String, (inout HardwareDraft) -> Void)] = [
+    ("an ES-8 with an ES-3, an ES-6 and an ES-5", { d in
+      _ = d.addDevice(uid: "ES8-UID", name: "ES-8")
+      d.addBase("es8", device: "dev1")
+      d.addBase("es3", device: "dev1")
+      d.addBase("es6", device: "dev1")
+      d.addExpander("es5", host: "es8")
+    }),
+    ("a MOTU alone", { d in _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5") }),
+    // Phase H: the plain ES-8's one ADAT input is the first setup's ES-6's; an ES-6 on a MOTU's ES-3 sends its
+    // lightpipe to the MOTU's own ADAT input.
+    ("a MOTU with an ES-3", { d in
+      _ = d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5")
+      d.addBase("es3", device: "dev1")
+    }),
+  ]
+  var covered = Set<String>()
+  for (name, build) in setups {
+    var probe = HardwareDraft()
+    build(&probe)
+    var opened: [String] = []
+    for c in probe.addChoices(device: "dev1") where c.why == nil && c.type != "generic" {
+      let ed = ScriptedEditor(firstRunFixture())
+      let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 1600))
+      ed.st.go(.rack)
+      ed.st.go(.setup(focus: nil))
+      ed.st.editHardware(build)
+      spin(0.3)
+      let before = ed.st.hardware.draft
+      ed.st.addHardware { $0.add(c.type, device: "dev1") }   // what the entry's button runs
+      spin(0.4)
+      let d = ed.st.hardware.draft
+      defer {
+        panel.contentView = nil
+        spin(0.1)
+        panel.orderOut(nil)
+      }
+      guard let id = ed.st.hardware.editing, let m = d.modules.first(where: { $0.id == id }), d != before else {
+        fail("check 33, \(name), \(c.title): added nothing or opened no form (editing \(String(describing: ed.st.hardware.editing)))")
+        continue
+      }
+      // SwiftUI draws the menu itself (no accessibility element offscreen): it is the focus ring as wide as a menu showing
+      // the connection's title, between the row's Done and the form's Label field; the steppers below it.
+      let want = d.connection(id)?.title ?? "?"
+      guard let done = focusRingFrame(host, title: "Done") else {
+        fail("check 33, \(name), \(c.title): no Done button on \(m.label)'s row")
+        continue
+      }
+      let fields = descendants(host).compactMap { $0 as? NSTextField }.filter { $0.isEditable && $0.stringValue == m.label }
+        .map { $0.convert($0.bounds, to: nil) }
+      guard let label = fields.first, fields.count == 1 else {
+        fail("check 33, \(name), \(c.title): \(fields.count) Label fields showing \(m.label)")
+        continue
+      }
+      guard let menu = menuRingFrames(host, title: want).first(where: { $0.maxY <= done.minY && $0.minY >= label.maxY }) else {
+        fail("check 33, \(name), \(c.title): no Connected to showing \(want) between \(m.label)'s Done and its Label field")
+        continue
+      }
+      // The fields that depend on it: the steppers (channels, data channels), an ES-5's Pair, an expander's Header.
+      let dependent = [m.pair.map { "outs \(2 * $0 - 1)/\(2 * $0)" }, m.header.map { "header \($0)" }].compactMap { $0 }
+      let fieldsBelow = descendants(host).compactMap { $0 as? NSStepper }.map { $0.convert($0.bounds, to: nil) }
+        + dependent.flatMap { menuRingFrames(host, title: $0) }
+      if let above = fieldsBelow.filter({ $0.maxY <= done.minY && $0.minY >= label.maxY }).first(where: { $0.maxY > menu.minY }) {
+        fail("check 33, \(name), \(c.title): a field it sets (y \(Int(above.minY))) is above Connected to (y \(Int(menu.minY)))")
+      }
+      // An ES-6's Lightpipe to follows its Connected to.
+      if m.type == "es6", let lp = ed.st.hardware.draft.lightpipe(id)?.title {
+        let rings = menuRingFrames(host, title: lp).filter { $0.maxY <= menu.minY && $0.minY >= label.maxY }
+        if rings.isEmpty { fail("check 33, \(name), \(c.title): no Lightpipe to showing \(lp) under Connected to") }
+      }
+      opened.append("\(c.title): \(want)")
+      covered.insert(c.type)
+    }
+    print("check 33, \(name): \(opened.joined(separator: "; "))")
+  }
+  let all = Set(HardwareDraft.addOrder).subtracting(["generic"])
+  if covered != all { fail("check 33: entries never added: \(all.subtracting(covered).sorted())") }
+}
+MainActor.assumeIsolated { sectionDone("check 33: Add a module's entries open Connected to first") }
 
 print(notChecked == 0 ? "every new interaction driven offscreen" : "\(notChecked) interactions NOT CHECKED offscreen: Live items")
 exit(failures == 0 ? 0 : 1)

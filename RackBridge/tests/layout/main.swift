@@ -397,6 +397,45 @@ func devicePages() -> [(String, Snapshot)] {
       $0.advancedOpen = false
     }
   }
+  // Phase G: a new install (the first-run setup) with an ES-8, an ES-9, a MOTU and the speakers connected, and with
+  // nothing connected; the ES-8 added from its row (its Edit form open, what it assumed); an ES-5 added on an ES-3
+  // (host and pair in its form); an ES-8 over ADAT behind the MOTU (the ADAT line); the MOTU added as an interface
+  // alone; topology A after Change… to the speakers (the sentence and its two buttons), and with Start this interface
+  // empty awaiting its confirmation; the ES-3's form with a check error naming it.
+  let firstRun = firstRunFixture()
+  let addedEs8: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in p.add { d in d.addDevice(uid: "ES8-UID", name: "ES-8").map { d.addBase("es8", device: $0) } } }
+  }
+  let es5OnEs3: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "ES8-UID", name: "ES-8").map { d.addBase("es8", device: $0) } }
+      p.add { $0.addBase("es3", device: "dev1") }
+      p.add { $0.addExpander("es5", host: "es3") }
+    }
+  }
+  let adat: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5").map { d.addBase("es8", device: $0, link: "adat") } }
+    }
+  }
+  let interfaceOnly: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { _ = $0.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5") } } }
+  var speakers = a
+  speakers.devices.append(DetectedDeviceStatus(uid: "MB-UID", name: "MacBook Pro Speakers", outputs: 2, inputs: 0, rate: 48000))
+  let changed: (RackBridgeState) -> Void = { st in st.setHardwareView { $0.edit { $0.replaceDevice("dev1", uid: "MB-UID", name: "MacBook Pro Speakers") } } }
+  let startEmpty: (RackBridgeState) -> Void = { st in changed(st); st.setHardwareView { $0.removing = "empty:dev1" } }
+  // Review round 1: an ES-5 on an ES-9 inside an aggregate (its two data channels in its form, moved up by 8).
+  let es5OnEs9: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in
+      p.add { d in d.addDevice(uid: "MOTU-UID", name: "UltraLite-mk5").map { d.addBase("es9", device: $0) } }
+      p.edit { $0.setFirstChannel("es9", inputs: false, first: 17) }
+      p.add { $0.addExpander("es5", host: "es9") }
+    }
+  }
+  var es3Error = a
+  es3Error.studio.check = StudioCheck(serial: 1, error: "ES-3 out 1 is mapped to device output 17, but the device has 16 outputs")
+  let es3Edit: (RackBridgeState) -> Void = { st in
+    st.setHardwareView { p in p.edit { $0.setFirstChannel("es3", inputs: false, first: 17) }; _ = p.nextCheck(); p.showModule("es3") }
+  }
   return [("hardware-a", checked, addEs3), ("hardware-edit-es8", a, editEs8), ("hardware-ntx-generic", ntx, genericForm),
           ("hardware-usb-offline", usb, { _ in }), ("hardware-m6-repair", m6, { _ in }), ("hardware-refused", refused, { _ in }),
           ("hardware-unreadable", unreadable, { _ in }),
@@ -404,7 +443,12 @@ func devicePages() -> [(String, Snapshot)] {
           ("hardware-empty", empty, { _ in }), ("hardware-empty-generic", empty, emptyGeneric),
           ("hardware-two-interfaces", two, twoOpen), ("hardware-advanced-closed", a, advancedClosed),
           ("hardware-advanced-same-interface", a, advancedSame), ("hardware-custom-channels", custom, { _ in }),
-          ("hardware-custom-marks", a, customMarks), ("hardware-help-open", two, helpOpen)]
+          ("hardware-custom-marks", a, customMarks), ("hardware-help-open", two, helpOpen),
+          ("hardware-first-run", firstRun, { _ in }), ("hardware-first-run-nothing", firstRunFixture([]), { _ in }),
+          ("hardware-added-es8", firstRun, addedEs8), ("hardware-es5-on-es3", firstRun, es5OnEs3),
+          ("hardware-adat-es8", firstRun, adat), ("hardware-interface-only", firstRun, interfaceOnly),
+          ("hardware-change-misfit", speakers, changed), ("hardware-change-start-empty", speakers, startEmpty),
+          ("hardware-field-error", es3Error, es3Edit), ("hardware-es5-on-es9", firstRun, es5OnEs9)]
 }
 
 /// Hardware page 0.2.1: Advanced's state each of these states must end in once the page has appeared (open by itself on
@@ -516,6 +560,31 @@ func crowdedFixture() -> Snapshot {
 }
 /// Review round 1 of phase E: the setup with no record of the instance's interface (the bridge stopped with "config: the
 /// setup has no device"): the draft has no interface either, so Edit setup offers its Add rows.
+/// Phase G: what a new install's plug-in sends (its first-run setup: no interface, no module; the bridge's start refused
+/// for want of a device), from snapshot-no-device, with `detected` connected.
+func firstRunFixture(_ detected: [DetectedDeviceStatus] = [
+  DetectedDeviceStatus(uid: "ES8-UID", name: "ES-8", outputs: 16, inputs: 12, rate: 48000),
+  DetectedDeviceStatus(uid: "ES9-UID", name: "ES-9", outputs: 16, inputs: 14, rate: 48000),
+  DetectedDeviceStatus(uid: "MOTU-UID", name: "UltraLite-mk5", outputs: 22, inputs: 18, rate: 48000),
+  DetectedDeviceStatus(uid: "MB-UID", name: "MacBook Pro Speakers", outputs: 2, inputs: 0, rate: 48000),
+]) -> Snapshot {
+  var s = load("snapshot-no-device")
+  s.studio.json = #"{"devices":[],"liveDevice":{"channel":1,"name":"","uid":""},"modules":[],"nextDeviceId":1}"#
+  s.studio.devices = []
+  s.studio.ports = []
+  s.inputs.ports = []
+  s.instanceDevice = ""
+  s.liveDevice = LiveDeviceRef()
+  s.bridge.state = .error
+  s.bridge.error = "config: the studio has no device"
+  s.bridge.device = ""
+  s.bridge.liveDevice = ""
+  s.config.deviceTrimMs = [:]
+  s.config.deviceBufferFrames = [:]
+  s.devices = detected
+  return s
+}
+
 func noInterfaceFixture() -> Snapshot {
   problemFixture { s in
     s.bridge.state = .stopped
@@ -723,11 +792,16 @@ MainActor.assumeIsolated {
   let bar = Dictionary(uniqueKeysWithValues: barStates().map { ($0.0, ($0.1, $0.2)) })
   let audio = Dictionary(uniqueKeysWithValues: audioPages().map { ($0.0, ($0.1, $0.2)) })
   let twoInterfaces = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
+  var es5TakesJack = studioA   // "Bass" (9) on ES-8 out 3
+  es5TakesJack.studio.ports[2].owner = PortOwner(instanceId: 9, label: "Bass", role: "voice", signal: "pitch 1")
+  var es5Elsewhere = studioA   // "Gates" (11) on ES-5 gate 1
+  es5Elsewhere.studio.ports[16].owner = PortOwner(instanceId: 11, label: "Gates", role: "cv", signal: "gate 1")
   var stopped = studioA
   stopped.bridge.state = .stopped
   stopped.studio.devices[0].status = "stopped"
   stopped.bridge.error = "device 'UltraLite-mk5' not found"
   let barExpected: [String: Bool] = [   // the bar shows, and whether it is in `moved`
+    "rack-setup-es5-takes-jack": false, "rack-setup-es5-elsewhere": false,
     "rack-setup-checking": false, "rack-setup-draft": false, "rack-setup-moved": true, "rack-setup-refused-apply": false,
     "rack-audio-draft": false, "rack-audio-moved": true, "rack-overview-draft": false, "jack-draft": false,
   ]
@@ -786,6 +860,17 @@ MainActor.assumeIsolated {
     ("rack-setup-crowded", crowdedFixture(), .setup(focus: nil), nil, nil),
     ("rack-setup-no-interface", noInterfaceFixture(), .setup(focus: .audioInterface), nil, nil),
     ("jack-failed", failedFixture(), .jack(port: "es8.out3"), nil, nil),   // the rack header says why on a jack too
+    // Phase G: a new install, on the instance, the overview and Edit setup (where the notice's Show leads).
+    ("notice-first-run", firstRunFixture(), .role, nil, nil), ("rack-overview-first-run", firstRunFixture(), .rack, nil, nil),
+    ("rack-setup-first-run", firstRunFixture(), .setup(focus: .audioInterface), nil, nil),
+    ("rack-setup-first-run-nothing", firstRunFixture([]), .setup(focus: .audioInterface), nil, nil),
+    // Review round 1: the ES-5 moved to the pair whose output 3 "Bass" holds: the bar lists the loss before Apply.
+    ("rack-setup-es5-takes-jack", es5TakesJack, .setup(focus: nil),
+     { st in st.setHardwareView { p in p.edit { $0.setPair("es5", 2) }; p.showModule("es5") } }, nil),
+    // Phase G review: the ES-5 moved onto an ES-3 on the other interface (the MOTU): "Gates" on its gate 1 no longer
+    // reaches it from the ES-8 the instance plays on, so the bar lists that loss like the others.
+    ("rack-setup-es5-elsewhere", es5Elsewhere, .setup(focus: nil),
+     { st in st.setHardwareView { p in p.edit { d in let es3 = d.addBase("es3", device: "dev2"); d.setHost("es5", es3) }; p.showModule("es5") } }, nil),
   ]
   var rendered = 0
   for (name, snap, place, after, kind) in entries {
@@ -804,6 +889,12 @@ MainActor.assumeIsolated {
       }
       if (st.rackBar != nil) != (barExpected[name] != nil) || st.rackBar.map({ $0.moved }) != barExpected[name] {
         fail("\(name): the Rack bar is \(st.rackBar.map { $0.moved ? "in moved" : "shown" } ?? "not shown")")
+      }
+      if name == "rack-setup-es5-takes-jack", st.rackBar?.lines.contains(where: { $0.text == "Apply: Bass (pitch 1) loses its port." }) != true {
+        fail("\(name): the bar does not list the jack the ES-5 takes: \(st.rackBar?.lines.map(\.text) ?? [])")
+      }
+      if name == "rack-setup-es5-elsewhere", st.rackBar?.lines.contains(where: { $0.text == "Apply: Gates (gate 1) loses its port." }) != true {
+        fail("\(name): the bar does not list the gate the ES-5 takes to another interface: \(st.rackBar?.lines.map(\.text) ?? [])")
       }
       if case .jack(let p) = place, let d = JackDetail(st.snapshot ?? Snapshot(), port: p) {   // Previous / Next at the ends
         if name == "jack-first", d.previous != nil { fail("\(name): Previous is enabled on the module's first jack") }
@@ -5418,6 +5509,130 @@ func withLongEnvelopes(_ s: Snapshot) -> Snapshot {
   t.instance.voice.mod.env[1].releaseMs = 10000
   return t
 }
+
+// MARK: - Phase G (setup for anyone's rig): the first run's Add rows, Change… under modules, Remove interface on its row
+
+MainActor.assumeIsolated {
+  // 30. A new install's Edit setup: nothing is added by itself; an ES-8's row adds the interface with its module, whose
+  //     Edit form opens (what it assumed, to change); another interface's "Add as interface" adds the interface alone.
+  //     Each button clicked where drawn, in the whole editor at 600 x 560.
+  for (name, detected, title) in [("an ES-8", [DetectedDeviceStatus(uid: "ES8-UID", name: "ES-8", outputs: 16, inputs: 12, rate: 48000)],
+                                   "add an ES-8 here"),
+                                  ("another interface", [DetectedDeviceStatus(uid: "MOTU-UID", name: "UltraLite-mk5", outputs: 22,
+                                                                              inputs: 18, rate: 48000)], HardwareText.addAsInterface)] {
+    let ed = ScriptedEditor(firstRunFixture(detected))
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+    ed.st.go(.rack)
+    ed.st.go(.setup(focus: .audioInterface))
+    spin(0.4)
+    if !ed.st.hardware.draft.devices.isEmpty || ed.sent.contains("checkStudio") {
+      fail("check 30, \(name): the draft changed before any click (\(ed.st.hardware.draft.devices), sent \(ed.sent))")
+    }
+    if tap("check 30, \(name)", panel, host, title, ed.st) {
+      spin(0.4)   // past the check's debounce
+      let d = ed.st.hardware.draft
+      let uid = detected[0].uid
+      if title == HardwareText.addAsInterface {
+        if d.devices.map(\.uid) != [uid] || !d.modules.isEmpty || ed.st.hardware.editing != nil {
+          fail("check 30, \(name): Add as interface gave \(d.devices.map(\.uid)), modules \(d.modules.map(\.id)), editing \(String(describing: ed.st.hardware.editing))")
+        }
+      } else if d.devices.map(\.uid) != [uid] || d.modules.map(\.id) != ["es8"] || ed.st.hardware.editing != "es8" {
+        fail("check 30, \(name): the row gave \(d.devices.map(\.uid)), modules \(d.modules.map(\.id)), editing \(String(describing: ed.st.hardware.editing))")
+      }
+      if !ed.sent.contains("checkStudio") || ed.sent.contains("setStudio") { fail("check 30, \(name): sent \(ed.sent)") }
+      print("check 30, \(name): \(title) gave \(d.modules.map(\.id)), editing \(ed.st.hardware.editing ?? "nothing"), sent \(ed.sent)")
+    }
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  notCheckedOffscreen("the Add a module menu and an ES-5's On and Pair menus (real menus); their actions are Core's (AddModuleTests, FirstRunTests)")
+}
+MainActor.assumeIsolated { sectionDone("check 30: a new install's Add rows checked") }
+
+MainActor.assumeIsolated {
+  // 31. Change… to an interface that cannot hold the modules (the menu's action, run as it runs it: real menus are never
+  //     clicked here): the sentence's Keep the modules leaves the draft and hides it; another such Change… asks again,
+  //     and Start this interface empty, then Remove these modules, empties that interface only. Nothing is applied.
+  var s = load("snapshot-studio-a")
+  s.devices += [DetectedDeviceStatus(uid: "MB-UID", name: "MacBook Pro Speakers", outputs: 2, inputs: 0, rate: 48000),
+                DetectedDeviceStatus(uid: "UA-UID", name: "USB Audio", outputs: 4, inputs: 0, rate: 48000)]
+  let ed = ScriptedEditor(s)
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  ed.st.go(.rack)
+  ed.st.go(.setup(focus: nil))
+  ed.st.editHardware { $0.replaceDevice("dev1", uid: "MB-UID", name: "MacBook Pro Speakers") }
+  spin(0.4)
+  let detected = HardwarePage.detected(ed.st.snapshot ?? s)
+  if ed.st.hardware.misfit("dev1", detected: detected) == nil { fail("check 31: no sentence after Change… to the speakers") }
+  if tap("check 31", panel, host, HardwareText.keepModules, ed.st) {
+    spin(0.2)
+    if ed.st.hardware.misfit("dev1", detected: detected) != nil || ed.st.hardware.draft.modules.count != 4 {
+      fail("check 31: Keep the modules left the sentence, or the modules \(ed.st.hardware.draft.modules.map(\.id))")
+    }
+  }
+  ed.st.editHardware { $0.replaceDevice("dev1", uid: "UA-UID", name: "USB Audio") }
+  spin(0.2)
+  if ed.st.hardware.misfit("dev1", detected: detected) == nil { fail("check 31: another Change… did not ask again") }
+  if tap("check 31", panel, host, HardwareText.startEmpty, ed.st) {
+    spin(0.2)
+    if ed.st.hardware.removing != "empty:dev1" { fail("check 31: Start this interface empty asked nothing (\(String(describing: ed.st.hardware.removing)))") }
+    if tap("check 31", panel, host, HardwareText.removeModules, ed.st) {
+      spin(0.4)
+      let d = ed.st.hardware.draft
+      if d.modules.map(\.id) != ["generic"] || d.devices.map(\.id) != ["dev1", "dev2"] || ed.st.hardware.removing != nil {
+        fail("check 31: Remove these modules left modules \(d.modules.map(\.id)), devices \(d.devices.map(\.id)), removing \(String(describing: ed.st.hardware.removing))")
+      }
+      if ed.st.rackBar == nil { fail("check 31: the emptied interface is not an unapplied change in the Rack bar") }
+      print("check 31: kept, asked again, emptied: modules \(d.modules.map(\.id)), sent \(ed.sent)")
+    }
+  }
+  if ed.sent.contains("setStudio") { fail("check 31: something was applied: \(ed.sent)") }
+}
+MainActor.assumeIsolated { sectionDone("check 31: Change… under modules checked") }
+
+MainActor.assumeIsolated {
+  // 32. Remove interface sits on the interface's row (Audio interface section): its button opens the confirmation there,
+  //     whose own Remove interface removes the interface with its modules (Phase G: it was at the bottom of Advanced).
+  let ed = ScriptedEditor(load("snapshot-running"))
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  ed.st.go(.rack)
+  ed.st.go(.setup(focus: .audioInterface))
+  spin(0.4)
+  if ed.st.hardware.advancedOpen { fail("check 32: Advanced is open, so the button may be Advanced's") }
+  // "Add a module" (a menu further down) is as wide as "Remove interface" to the point: the topmost ring of that width is
+  // the interface row's button, then its confirmation's (both above the Modules section).
+  @MainActor func topmost(_ title: String) -> Bool {
+    guard let r = focusRingFrames(host, title: title).max(by: { $0.minY < $1.minY }) else {
+      fail("check 32: no focus ring for \(title) on \(ed.st.place)")
+      return false
+    }
+    click(panel, r)
+    return true
+  }
+  if topmost(HardwareText.removeInterface) {
+    spin(0.2)
+    if ed.st.hardware.removing != "device:dev1" { fail("check 32: Remove interface asked nothing (\(String(describing: ed.st.hardware.removing)))") }
+    if topmost(HardwareText.removeInterface) {
+      spin(0.4)
+      if !ed.st.hardware.draft.devices.isEmpty || !ed.st.hardware.draft.modules.isEmpty {
+        fail("check 32: the confirmation left \(ed.st.hardware.draft.devices.map(\.id)), \(ed.st.hardware.draft.modules.map(\.id))")
+      }
+      print("check 32: removed from the interface's row: devices \(ed.st.hardware.draft.devices.map(\.id)), sent \(ed.sent)")
+    }
+  }
+}
+MainActor.assumeIsolated { sectionDone("check 32: Remove interface on its row checked") }
 
 print(notChecked == 0 ? "every new interaction driven offscreen" : "\(notChecked) interactions NOT CHECKED offscreen: Live items")
 exit(failures == 0 ? 0 : 1)

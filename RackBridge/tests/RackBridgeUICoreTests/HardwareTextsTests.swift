@@ -36,8 +36,8 @@ final class HardwareTextsTests: XCTestCase {
                    + "here. When it is not the interface above, RackBridge reads its clock to keep the CV in time with "
                    + "Live's audio, and the instances pause for about a second after Apply.")
     XCTAssertEqual(HardwareInfo.modules,
-                   "The modules connected to this interface. A module you add opens with what it sits on and the channels it "
-                   + "uses; change them there if yours is wired differently.")
+                   "The modules connected to this interface. A module you add opens with what it is connected to and the "
+                   + "channels it uses; change them there if yours is wired differently.")
     XCTAssertTrue(HardwareInfo.timingTrim.hasSuffix(HardwareInfo.timingTrimNoEffect),
                   "the line beside the greyed field is the info text's last sentence")
     XCTAssertEqual(HardwareInfo.timingTrimNoEffect, "It has no effect while Live plays on this interface (the timing trim under Playing now still applies).")
@@ -56,7 +56,7 @@ final class HardwareTextsTests: XCTestCase {
     d.addBase("es3", device: "dev1")
     d.addBase("es8", device: "dev1")
     d.addBase("es9", device: "dev1")
-    let caps = { (k: Int) in HardwareText.channelCaptions(for: d.modules[k], interface: "Clarett 8Pre", guessed: d.guessed.contains(d.modules[k].id)) }
+    let caps = { (k: Int) in HardwareText.channelCaptions(for: d.modules[k], in: d) }
     // Newly added: the guess lines.
     XCTAssertEqual(caps(0), ["These are the next free outputs of Clarett 8Pre. Check which outputs your interface sends over ADAT "
                              + "(its manual lists them)."])
@@ -70,22 +70,102 @@ final class HardwareTextsTests: XCTestCase {
     // Loaded from the applied setup: plain lines, whatever the channels.
     let loaded = HardwareDraft.decode(d.json())
     XCTAssertTrue(loaded.guessed.isEmpty)
-    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[0], interface: "Clarett 8Pre", guessed: loaded.guessed.contains("es3")),
+    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[0], in: loaded),
                    ["Outputs 11–18 of Clarett 8Pre."])
-    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[1], interface: "Clarett 8Pre", guessed: loaded.guessed.contains("es8")),
+    XCTAssertEqual(HardwareText.channelCaptions(for: loaded.modules[1], in: loaded),
                    [HardwareText.adatLine("Clarett 8Pre")])
     var u = HardwareDraft()
     u.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8")]
     u.addBase("es8", device: "dev1")
-    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], interface: "ES-8", guessed: u.guessed.contains("es8")),
+    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[0], in: u),
                    [HardwareText.channelsLine], "USB: unchanged")
     XCTAssertFalse(u.guessed.contains("es8"), "the catalogue's channels are not a guess")
     // A removed module's flag goes with it; the draft's equality and JSON ignore the flags.
     d.remove("es3")
     XCTAssertFalse(d.guessed.contains("es3"))
+    // Review round 2: the guess is part of the setup, written to config.json, so it survives Apply.
     var a = d, b = d
     a.guessed = ["es8"]; b.guessed = []
-    XCTAssertEqual(a, b)
+    XCTAssertNotEqual(a, b)
+    XCTAssertEqual(HardwareDraft.decode(a.json()).guessed, ["es8"])
+  }
+
+  /// Phase H: an ES-6's channels are a guess too (its lightpipe output goes into an ADAT input), and an ES-3 or ES-6 on an
+  /// ES-8 on USB gets the ES-8's likely ADAT channels; edited, each is stated plainly.
+  func testEs6AndEs8AdatGuessLines() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "u", name: "Clarett 8Pre")]
+    d.addBase("es8", device: "dev1", link: "adat")
+    d.addBase("es6", device: "dev1")
+    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[1], in: d),
+                   ["Its lightpipe output goes into an ADAT input of Clarett 8Pre: these are its next free inputs. Check which "
+                    + "inputs your interface gives its ADAT input (its manual lists them)."])
+    d.setFirstChannel("es6", inputs: true, first: 13)
+    XCTAssertEqual(HardwareText.channelCaptions(for: d.modules[1], in: d), ["Inputs 13–18 of Clarett 8Pre."])
+    var u = HardwareDraft()
+    u.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8")]
+    u.addBase("es8", device: "dev1")
+    u.addBase("es3", device: "dev1")
+    u.addBase("es6", device: "dev1")
+    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[1], in: u),
+                   ["An ES-8's outputs 9–16 should be its ADAT out (after its own eight jacks). Check with a test level (Rack, "
+                    + "the jack, Test level)."])
+    XCTAssertEqual(HardwareText.channelCaptions(for: u.modules[2], in: u),
+                   ["Its lightpipe output goes into the ES-8's ADAT input, which should be the ES-8's inputs 5–12 (after its "
+                    + "own four). Check: patch a steady voltage into its in 1 and look at RackBridge Input."])
+    var moved = u
+    moved.devices.append(DraftDevice(id: "dev2", uid: "c", name: "Clarett 8Pre"))
+    moved.setFirstChannel("es3", inputs: false, first: 9)
+    XCTAssertEqual(HardwareText.channelCaptions(for: moved.modules[1], in: moved), ["Outputs 9–16 of ES-8."])
+    moved.setAdatPort("es3", "dev:dev2")
+    XCTAssertEqual(HardwareText.channelCaptions(for: moved.modules[1], in: moved),
+                   ["These are the next free outputs of Clarett 8Pre. Check which outputs your interface sends over ADAT (its "
+                    + "manual lists them)."], "moved by Connected to: a guess again")
+  }
+
+  /// Phase H: the lines under a module's fields in its Edit form, after the sentence of what it uses: the channel captions
+  /// of a base module (not a generic interface: its own form), the pair line of an ES-5 on an ES-8 or ES-3, the data line
+  /// of one on an ES-9; nothing for an expander.
+  func testFormCaptions() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8"), DraftDevice(id: "dev2", uid: "n", name: "ES-9")]
+    d.addBase("es8", device: "dev1")
+    d.addBase("es3", device: "dev1")
+    d.addExpander("es5", host: "es3")
+    d.addExpander("esx8gt", host: "es5")
+    d.addBase("es9", device: "dev2")
+    d.addExpander("es5", host: "es9")
+    _ = d.addGeneric(device: "dev1", outs: 1, ins: 0, outVolts: 10, inVolts: nil)
+    func captions(_ id: String) -> [String] { HardwareText.formCaptions(for: d.modules.first { $0.id == id }!, in: d) }
+    XCTAssertEqual(captions("es8"), [HardwareText.channelsLine])
+    XCTAssertEqual(captions("es3"), [HardwareText.es8AdatOutLine])
+    XCTAssertEqual(captions("es5"), [HardwareText.pairLine(host: "ES-3", hostType: "es3", pair: 4)])
+    XCTAssertEqual(captions("es5-2"), [HardwareText.es9DataLine])
+    XCTAssertEqual(captions("esx8gt"), [])
+    XCTAssertEqual(captions("generic"), [])
+  }
+
+  /// Phase H: the lines under Connected to: "if it has one" for an interface's own ADAT port (RackBridge cannot see one),
+  /// the migration's request to confirm; none for an ES-8's port or a header. An ES-6's form also has its channel lines.
+  func testConnectionCaptions() {
+    var c = HardwareDraft()
+    c.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
+    c.addBase("es8", device: "dev1")
+    c.addBase("es3", device: "dev1")
+    c.addBase("es6", device: "dev1")
+    func lines(_ d: HardwareDraft, _ id: String) -> [String] { HardwareText.connectionCaptions(for: d.modules.first { $0.id == id }!, in: d) }
+    XCTAssertEqual(lines(c, "es8"), [HardwareText.adatUnknown("Clarett 8Pre")])
+    XCTAssertEqual(lines(c, "es3"), [HardwareText.adatUnknown("Clarett 8Pre")])
+    XCTAssertEqual(lines(c, "es6"), [HardwareText.adatUnknown("Clarett 8Pre")], "its lightpipe into the Clarett's own ADAT input")
+    XCTAssertEqual(HardwareText.formCaptions(for: c.modules[2], in: c), [HardwareText.es6AdatInLine("Clarett 8Pre")])
+    var u = HardwareDraft()
+    u.devices = [DraftDevice(id: "dev1", uid: "u", name: "ES-8")]
+    u.addBase("es8", device: "dev1")
+    u.addBase("es3", device: "dev1")
+    XCTAssertEqual(lines(u, "es3"), [], "an ES-8's ADAT out exists")
+    u.modules[1].wiringToConfirm = true
+    XCTAssertEqual(lines(u, "es3"), [HardwareText.wiringToConfirm])
+    XCTAssertEqual(HardwareText.wiringToConfirm, "This was filled in when your setup was updated to record its wiring: check it.")
   }
 
   /// The empty Audio interface section says what its list of devices is and what it leaves out.
@@ -106,7 +186,7 @@ final class HardwareTextsTests: XCTestCase {
     XCTAssertEqual(HardwareText.adatCheckLine("es8", interface: "X"), "Check these against your interface's ADAT channel numbers.")
     XCTAssertEqual(HardwareText.ownJacksLine, "Only for DC-coupled outputs that can send steady voltages.")
     XCTAssertEqual(HardwareTitle.sameInterface, "The same interface")
-    XCTAssertEqual(HardwareTitle.connectedBy, "Connected by")
+    XCTAssertEqual(HardwareTitle.connectedTo, "Connected to")
     for title in [HardwareTitle.audioInterface, HardwareTitle.livePlaysOn, HardwareTitle.modules, HardwareTitle.advanced] {
       XCTAssertNotNil(HardwareInfo.texts[title], "\(title): the info text is filed under the section's own title")
     }

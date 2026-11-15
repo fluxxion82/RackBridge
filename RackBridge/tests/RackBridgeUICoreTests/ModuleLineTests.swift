@@ -121,7 +121,8 @@ final class ModuleLineTests: XCTestCase {
     d.addBase("es8", device: "dev1", link: "usb")   // an ES-8 inside the aggregate, over USB
     d.setFirstChannel("es8", inputs: false, first: 3)
     d.addBase("es3", device: "dev1")
-    XCTAssertEqual(d.modules[1].outs, [1, 2, 11, 12, 13, 14, 15, 16])
+    XCTAssertEqual(d.modules[1].outs, Array(11...18), "Phase H: on the ES-8's ADAT bank, after its own outputs 3–10")
+    d.modules[1].outs = [1, 2, 11, 12, 13, 14, 15, 16]   // a hand-made map split around the ES-8
     XCTAssertEqual(line("es3", d), "8 outputs · channels 1–2, 11–16")
     XCTAssertEqual(d.customChannels(), ["es8", "es3"], "a split run is never ordinary")
     // The ES-8 behind an interface: its ADAT out is not 9–16 of that interface.

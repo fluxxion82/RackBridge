@@ -48,7 +48,7 @@ final class AddModuleTests: XCTestCase {
     var second = d
     second.addBase("es8", device: "dev1")
     XCTAssertEqual(second.modules[2].outs, Array(17...24), "the next free ones again")
-    XCTAssertEqual(second.modules[2].ins, Array(5...8))
+    XCTAssertEqual(second.modules[2].ins, Array(9...12), "Phase H: a whole input bank: the first ES-8's lightpipe holds 1–8")
     // Its own USB device (or one with no name yet): unchanged.
     for name in ["ES-8", "ES-8 (2)", ""] {
       var u = HardwareDraft()
@@ -190,13 +190,13 @@ final class AddModuleTests: XCTestCase {
     d.addExpander("esx8cv", host: "es5", header: 3)
     func say(_ id: String) -> String { HardwareDraft.placement(d.modules.first { $0.id == id }!, in: d) }
     XCTAssertEqual(say("es8"), "ES-8 uses outputs 1–8 and inputs 1–4 of ES-8.")
-    XCTAssertEqual(say("es3"), "ES-3 uses outputs 9–16 of ES-8.")
+    XCTAssertEqual(say("es3"), "ES-3 on the ADAT out of ES-8, using its outputs 9–16.")
     XCTAssertEqual(say("es5"), "ES-5 on ES-3, using its output 7 (and 8 once an expander sits on header 4, 5 or 6).")
     d.setHeader("esx8cv", 4)
     XCTAssertEqual(say("es5"), "ES-5 on ES-3, using its outputs 7 and 8.")
     XCTAssertEqual(say("esx8cv"), "ESX-8CV on ES-5, header 4.")
     d.addBase("es6", device: "dev1")
-    XCTAssertEqual(say("es6"), "ES-6 uses inputs 5–10 of ES-8.")
+    XCTAssertEqual(say("es6"), "ES-6 on the header of ES-8, using inputs 5–10 of ES-8.")
     var n = HardwareDraft()
     n.devices = [DraftDevice(id: "dev1", uid: "es9", name: "ES-9")]
     n.addBase("es9", device: "dev1")

@@ -559,7 +559,7 @@ rackbridge::Studio topologyA()
     "liveDevice": {"uid": "CL-UID", "name": "Clarett 8Pre", "channel": 1},
     "modules": [
       {"id": "es8", "type": "es8", "label": "ES-8", "device": "dev1", "link": "usb", "outs": [1,2,3,4,5,6,7,8], "ins": [1,2,3,4]},
-      {"id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16]},
+      {"id": "es3", "type": "es3", "label": "ES-3", "device": "dev1", "outs": [9,10,11,12,13,14,15,16], "adatPort": "es8"},
       {"id": "es5", "type": "es5", "label": "ES-5", "host": "es8", "pair": 4},
       {"id": "generic", "type": "generic", "label": "MOTU UltraLite", "device": "dev2", "outs": [1,2], "ins": [1],
        "outVolts": 8.5, "inVolts": 10, "inDc": false}],

@@ -35,6 +35,7 @@ final class HardwareDraftTests: XCTestCase {
 
   func testRemovingAHostTakesItsExpanders() {
     var d = topologyA()
+    d.modules[1].adatPort = nil   // Phase H: an ES-3 on its interface's own ADAT port does not go with the ES-8
     d.addExpander("esx8gt", host: "es5")
     d.addExpander("esx8cv", host: "es5")
     XCTAssertEqual(d.modules.first { $0.id == "esx8gt" }?.header, 2)
@@ -49,21 +50,23 @@ final class HardwareDraftTests: XCTestCase {
   /// ES-3 (no ES-5 there), its expanders cannot (no other ES-5), a second ES-5 on the ES-3 leaves it nowhere to go.
   func testRemovingAHostSaysHowToKeepWhatSitsOnIt() {
     var d = topologyA()
+    d.modules[1].adatPort = nil   // Phase H: the ES-3 on its interface's own ADAT port stays when the ES-8 goes
     d.addExpander("esx8gt", host: "es5")
     XCTAssertEqual(d.movableOnRemoval("es8").map(\.id), ["es5"], "the ESX has no other ES-5")
-    XCTAssertEqual(HardwareDraft.removalMoveLine(d.movableOnRemoval("es8")), "To keep ES-5, move it first with On in its Edit form.")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(d.keepableOnRemoval("es8")), "To keep ES-5, change its Connected to first (in its Edit form).")
     XCTAssertEqual(d.movableOnRemoval("es5").map(\.id), [], "no other ES-5 for the ESX")
-    XCTAssertNil(HardwareDraft.removalMoveLine(d.movableOnRemoval("es3")), "nothing sits on the ES-3")
+    XCTAssertNil(HardwareDraft.removalMoveLine(d.keepableOnRemoval("es3")), "nothing sits on the ES-3")
     var onlyEsx = d
     onlyEsx.addExpander("es5", host: "es3")
     XCTAssertEqual(onlyEsx.movableOnRemoval("es8").map(\.id), ["esx8gt"], "the ES-3 has an ES-5 now; the ESX can go to it")
-    XCTAssertEqual(HardwareDraft.removalMoveLine(onlyEsx.movableOnRemoval("es8")), "To keep ESX-8GT, move it first with On in its Edit form.")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(onlyEsx.keepableOnRemoval("es8")), "To keep ESX-8GT, change its Connected to first (in its Edit form).")
     var withSecond = onlyEsx
     withSecond.addBase("es9", device: "dev1")
     XCTAssertEqual(withSecond.movableOnRemoval("es8").map(\.id), ["es5", "esx8gt"], "an ES-9 takes the ES-5, the second ES-5 the ESX")
-    XCTAssertEqual(HardwareDraft.removalMoveLine(withSecond.movableOnRemoval("es8")),
-                   "To keep ES-5 or ESX-8GT, move them first with On in their Edit forms.")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(withSecond.keepableOnRemoval("es8")),
+                   "To keep ES-5 or ESX-8GT, change their Connected to first (in their Edit forms).")
     var full = topologyA()
+    full.modules[1].adatPort = nil
     full.addExpander("es5", host: "es3")
     XCTAssertEqual(full.movableOnRemoval("es8").map(\.id), [], "both hosts taken")
     XCTAssertEqual(full.movableOnRemoval("es3").map(\.id), [])
@@ -408,17 +411,18 @@ extension HardwareDraftTests {
     XCTAssertEqual(g.inDc, true)
   }
 
+  /// Phase H: the flat Add a module list on topology A (an ES-8 on USB with an ES-3 and an ES-5): what can still be
+  /// connected is enabled; an ESX is offered once an ES-5 has a free header.
   func testAddChoicesFitTheDeviceAndTheHosts() {
     var d = topologyA()
-    XCTAssertEqual(d.expanderChoices(host: "es8"), [], "es8 already has its ES-5")
-    XCTAssertEqual(d.expanderChoices(host: "es3"), ["es5"])
-    XCTAssertEqual(d.expanderChoices(host: "es5"), ["esx8gt", "esx8cv"])
+    func enabled(_ d: HardwareDraft) -> [String] { d.addChoices(device: "dev1").filter { $0.why == nil }.map(\.type) }
+    XCTAssertEqual(enabled(d), ["es5", "es6", "esx8gt", "esx8cv"], "the ES-3 can take an ES-5; the ES-8's ADAT out has its ES-3")
     for _ in 2...6 { d.addExpander("esx8gt", host: "es5") }
-    XCTAssertEqual(d.expanderChoices(host: "es5"), [], "every header taken")
-    XCTAssertEqual(d.baseChoices(device: "dev1"), ["es8", "es3", "es9", "es6", "ntx8cv"])
+    d.addExpander("es5", host: "es3")
+    XCTAssertEqual(enabled(d), ["es6", "esx8gt", "esx8cv"], "the ES-3's ES-5 has free headers")
     var e = HardwareDraft()
     e.devices = [DraftDevice(id: "dev1", uid: "m", name: "MOTU")]
-    XCTAssertEqual(e.baseChoices(device: "dev1"), ["es8", "es3", "es9", "ntx8cv"], "an ES-6 needs an ES-8 or ES-3 for its clock")
+    XCTAssertEqual(enabled(e), ["es8", "es9", "es3", "ntx8cv", "generic"], "an ES-6 needs an ES-8 or ES-3 for its clock")
   }
 
   func testTheInstancesThatLosePorts() {

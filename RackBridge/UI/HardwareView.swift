@@ -486,26 +486,21 @@ private struct ModulesSection: View {
   var body: some View {
     let draft = state.hardware.draft
     let rows = draft.tree(device: device.id)
-    let hosts = rows.map(\.module).filter { !draft.expanderChoices(host: $0.id).isEmpty }
     Section {
       ForEach(rows, id: \.module.id) { row in
         // Hardware page 0.2.1: no indentation; a hosted module follows its host and its line says where it sits.
         ModuleRow(snapshot: snapshot, module: row.module, detected: detected)
       }
       Menu {
-        // Phase G: a module added opens in its Edit form, showing what it assumed (host, pair, channels) to change.
-        ForEach(draft.baseChoices(device: device.id), id: \.self) { t in
-          Button(HardwareDraft.displayNames[t] ?? t) { state.addHardware { $0.addBase(t, device: device.id) } }
-        }
-        Button(HardwareText.ownJacks) { state.setHardwareView { $0.openGeneric(device: device.id) } }
-        ForEach(hosts, id: \.id) { h in
-          Section("On \(h.label)") {
-            ForEach(draft.expanderChoices(host: h.id), id: \.self) { t in
-              Button(HardwareDraft.displayNames[t] ?? t) {
-                state.addHardware { $0.addExpander(t, host: h.id) }
-              }
-            }
+        // Phase H: one flat list of every module; an entry this setup has nowhere to connect is greyed, its help says why.
+        // A module added opens in its Edit form, Connected to first (Phase G: what it assumed, to change).
+        ForEach(draft.addChoices(device: device.id), id: \.type) { c in
+          Button(c.title) {
+            if c.type == "generic" { state.setHardwareView { $0.openGeneric(device: device.id) } }
+            else { state.addHardware { $0.add(c.type, device: device.id) } }
           }
+          .disabled(c.why != nil)
+          .help(c.why ?? "")
         }
       } label: { Text("Add a module") }
         .fixedSize()
@@ -572,7 +567,7 @@ private struct RemoveConfirm: View {
     }()
     VStack(alignment: .leading, spacing: 4) {
       Caption("Removes \(labels.joined(separator: ", ")).", color: .orange)
-      if let move = HardwareDraft.removalMoveLine(draft.movableOnRemoval(module.id)) { Caption(move) }
+      if let move = HardwareDraft.removalMoveLine(draft.keepableOnRemoval(module.id)) { Caption(move) }
       if !losses.isEmpty { Caption(HardwareDraft.lossLine(losses) + ".", color: .orange) }
       Caption(HardwareDraft.removalNote(module))
       HStack(spacing: 8) {
@@ -586,9 +581,11 @@ private struct RemoveConfirm: View {
   }
 }
 
-/// A module's fields (Hardware page 0.2.1): label; an ES-8's "Connected by" (one step: its device and channels follow);
-/// an expander's header; the ESX-8CV's range; the ES-6's ES-7; a generic interface's form. Phase G: also what Advanced
-/// held, the first output and input with each jack's channel, and the ES-5's pair, with when to touch them.
+/// A module's fields (Hardware page 0.2.1). Phase H: Connected to first (what is physically possible for its type in
+/// this setup; changing it re-defaults what depends on it), then those fields (an expander's header, a base module's first
+/// output and input with each jack's channel, an ES-5's pair or data channels), the sentence of what it uses with the
+/// lines saying where that is a guess, the check's error when it names this module; then its label, the ESX-8CV's range,
+/// the ES-6's ES-7, a generic interface's form.
 private struct ModuleEditor: View {
   @EnvironmentObject var state: RackBridgeState
   let snapshot: Snapshot
@@ -599,31 +596,32 @@ private struct ModuleEditor: View {
   var body: some View {
     let draft = state.hardware.draft
     VStack(alignment: .leading, spacing: 6) {
-      // Phase G: what the module uses, in plain words, then the check's error when it names this module.
-      Caption(HardwareDraft.placement(module, in: draft))
-      if let e = state.hardware.fieldError(module, snapshot) { Caption(e, color: .red) }
-      HStack(spacing: 8) {
-        Text("Label").fixedSize()
-        TextField("Label", text: $label).labelsHidden()
+      ConnectedToMenu(module: module, detected: detected)
+      if module.type == "es6" { LightpipeMenu(module: module) }
+      // Phase H: an interface's own ADAT port is an assumption; a wiring the migration chose asks to be confirmed.
+      ForEach(HardwareText.connectionCaptions(for: module, in: draft), id: \.self) { Caption($0, color: $0 == HardwareText.wiringToConfirm ? .orange : .secondary) }
+      if module.wiringToConfirm == true {
+        Button(HardwareText.wiredSo) { state.editHardware { $0.confirmWiring(module.id) } }.fixedSize()
       }
-      if let e = HardwareDraft.labelError(label) { Caption(e, color: .red) }
-      if let host = module.host {
-        // Phase G: an ES-5 on any ES-8, ES-3 or ES-9 without one; an ESX on any ES-5 with a free header.
-        HStack(spacing: 8) {
-          Text("On").fixedSize()
-          ChoiceMenu("\(module.label) on", draft.hostChoices(module.id).map { Choice(id: $0.id, title: $0.label) }, selected: host) { id in
-            state.editHardware { $0.setHost(module.id, id) }
-          }
-          Spacer(minLength: 0)
-        }
-      }
-      if module.type == "es8" { LinkMenu(module: module, detected: detected) }
       if let header = module.header, let host = module.host {
         let free = (2...6).filter { h in h == header || !draft.modules.contains { $0.host == host && $0.header == h } }
         ChoiceMenu("Header", free.map { Choice(id: "\($0)", title: "header \($0)") }, selected: "\(header)") { id in
           state.editHardware { $0.setHeader(module.id, Int(id) ?? header) }
         }
       }
+      ModuleChannels(module: module)
+      Caption(HardwareDraft.placement(module, in: draft))
+      ForEach(HardwareText.formCaptions(for: module, in: draft), id: \.self) { Caption($0) }
+      if draft.guessed.contains(module.id), module.onDevice {
+        // Phase H: the guessed channels are right as they are (the check line goes, as after an edit).
+        Button(HardwareText.channelsChecked) { state.editHardware { $0.guessed.remove(module.id) } }.fixedSize()
+      }
+      if let e = state.hardware.fieldError(module, snapshot) { Caption(e, color: .red) }
+      HStack(spacing: 8) {
+        Text("Label").fixedSize()
+        TextField("Label", text: $label).labelsHidden()
+      }
+      if let e = HardwareDraft.labelError(label) { Caption(e, color: .red) }
       if module.type == "esx8cv" {
         ChoiceMenu("Range", [Choice(id: "calibrated", title: "Calibrated (±5.33 V)"), Choice(id: "wide", title: "Wide (about ±9.3 V)")],
                    selected: module.range ?? "calibrated") { id in state.editHardware { $0.setRange(module.id, id) } }
@@ -634,12 +632,57 @@ private struct ModuleEditor: View {
       if module.type == "generic", let device = module.device {
         WrappingButton("Edit the interface's jacks and volts…") { state.setHardwareView { $0.openGeneric(device: device, module: module.id) } }
       }
-      ModuleChannels(module: module)
     }
     .padding(.vertical, 4)
     .onAppear { label = module.label }
     .onChange(of: label) { _, new in
       if new != module.label, HardwareDraft.labelError(new) == nil { state.editHardware { $0.setLabel(module.id, new) } }
+    }
+  }
+}
+
+/// Phase H: a module's Connected to, one menu of what this setup offers for its type (`HardwareDraft.connectionChoices`:
+/// USB or an interface's ADAT out for an ES-8, an ADAT out for an ES-3, a header for an ES-5, ES-6 or ESX, its own jacks
+/// for a generic interface); a choice re-defaults what depends on it (`connect`). It replaced the ES-8's "Connected by"
+/// and the hosted modules' "On".
+/// Phase H: an ES-6's second wiring field: where its lightpipe goes (an ES-8's ADAT input, or an ADAT input of its
+/// interface), its inputs set again at that bank's positions (`setLightpipe`).
+private struct LightpipeMenu: View {
+  @EnvironmentObject var state: RackBridgeState
+  let module: DraftModule
+
+  var body: some View {
+    let draft = state.hardware.draft
+    VStack(alignment: .leading, spacing: 4) {
+      Text(HardwareTitle.lightpipeTo).fixedSize()
+      ChoiceMenu("\(module.label) lightpipe to", draft.lightpipeChoices(module.id).map { Choice(id: $0.id, title: $0.title) },
+                 selected: draft.lightpipe(module.id)?.id ?? "") { id in
+        state.editHardware { $0.setLightpipe(module.id, id) }
+      }
+    }
+  }
+}
+
+private struct ConnectedToMenu: View {
+  @EnvironmentObject var state: RackBridgeState
+  let module: DraftModule
+  let detected: [DetectedDevice]
+
+  var body: some View {
+    // The menu under its title: side by side, a long host label ("header of ES-5 Eurorack Case Row") asked for more than
+    // 396 pt (the harness's ideal-width check).
+    VStack(alignment: .leading, spacing: 4) {
+      Text(HardwareTitle.connectedTo).fixedSize()
+      menu
+    }
+  }
+
+  private var menu: some View {
+    let draft = state.hardware.draft
+    return ChoiceMenu("\(module.label) connected to",
+                      draft.connectionChoices(module.id, detected: detected).map { Choice(id: $0.id, title: $0.title) },
+                      selected: draft.connection(module.id)?.id ?? "") { id in
+      state.editHardware { $0.connect(module.id, to: id, detected: detected) }
     }
   }
 }
@@ -739,23 +782,19 @@ private struct LiveChannel: View {
 }
 
 /// Phase G: a module's channels in its Edit form (they were in Advanced): First output / First input and Per-jack
-/// channels for a base module but a generic interface (whose form holds them), with when to touch them (over ADAT: they
-/// are the interface's own); an ES-5's pair on an ES-8 or ES-3, set as the ES-5 is connected (review round 1), and its two
-/// data channels on an ES-9.
+/// channels for a base module but a generic interface (whose form holds them); an ES-5's pair on an ES-8 or ES-3, set as
+/// the ES-5 is connected (review round 1), and its two data channels on an ES-9. Phase H: their lines follow the form's
+/// sentence (`HardwareText.formCaptions`).
 private struct ModuleChannels: View {
   @EnvironmentObject var state: RackBridgeState
   let module: DraftModule
 
   var body: some View {
-    let draft = state.hardware.draft
     VStack(alignment: .leading, spacing: 4) {
-      if module.host == nil, module.type != "generic" {
+      if module.onDevice, module.type != "generic" {
         if let outs = module.outs, !outs.isEmpty { FirstChannel(module: module, inputs: false, channels: outs) }
         if let ins = module.ins, !ins.isEmpty { FirstChannel(module: module, inputs: true, channels: ins) }
         PerJackChannels(module: module)
-        ForEach(HardwareText.channelCaptions(for: module, interface: draft.devices.first { $0.id == module.device }?.name ?? "the interface",
-                                             guessed: draft.guessed.contains(module.id)),
-                id: \.self) { Caption($0) }
       }
       if module.type == "es5", let pair = module.pair {
         HStack(spacing: 8) {
@@ -766,8 +805,6 @@ private struct ModuleChannels: View {
             state.editHardware { $0.setPair(module.id, Int(id) ?? 4) }
           }
         }
-        let host = draft.modules.first { $0.id == module.host }
-        Caption(HardwareText.pairLine(host: host?.label ?? module.host ?? "its host", hostType: host?.type ?? "", pair: pair))
       }
       if module.type == "es5", let data = module.dataChannels, data.count == 2 {
         ForEach([0, 1], id: \.self) { k in
@@ -782,37 +819,7 @@ private struct ModuleChannels: View {
               .accessibilityLabel("\(module.label) \(k == 0 ? "data channel" : "second data channel")")
           }
         }
-        Caption(HardwareText.es9DataLine)
       }
-    }
-  }
-}
-
-/// v9.12: the ES-8's link ("Connected by", Hardware page 0.2.1), in one step (`moveEs8`): USB, or ADAT behind a detected device that is not an Expert Sleepers
-/// USB interface; the studio's device, outputs and inputs change together.
-private struct LinkMenu: View {
-  @EnvironmentObject var state: RackBridgeState
-  @Environment(\.menusInert) private var inert
-  let module: DraftModule
-  let detected: [DetectedDevice]
-
-  var body: some View {
-    let device = state.hardware.draft.devices.first { $0.id == module.device }
-    let choices = HardwareDraft.linkChoices(detected: detected, current: device.map { ($0.uid, $0.name) })
-    let current = HardwareDraft.linkTitle(module, interface: device?.name)
-    HStack(spacing: 8) {
-      Text(HardwareTitle.connectedBy).fixedSize()
-      Menu {
-        ForEach(Array(choices.enumerated()), id: \.offset) { _, c in
-          Button {
-            state.editHardware { $0.moveEs8(link: c.link, uid: c.uid, name: c.name, id: module.id) }
-          } label: {
-            MenuChoiceLabel(title: c.title, marked: c.title == current)
-          }
-        }
-      } label: { Text(current) }
-        .fixedSize()
-        .allowsHitTesting(!inert)
     }
   }
 }

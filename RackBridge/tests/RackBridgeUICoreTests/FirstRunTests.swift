@@ -44,7 +44,7 @@ final class FirstRunTests: XCTestCase {
     XCTAssertTrue(draft.devices.isEmpty)
     XCTAssertEqual(SetupSteps.lines(s, draft: draft), [
       "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
-      "2. After adding the interface, add its modules under Modules. Each opens with the channels it will use: change them if yours differ.",
+      "2. After adding the interface, add its modules under Modules. Each opens with what it is connected to and the channels it uses: change them if yours differ.",
       "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ])
     XCTAssertEqual(SetupSteps.lines(try firstRun([]), draft: draft).first,
@@ -52,7 +52,7 @@ final class FirstRunTests: XCTestCase {
     var added = draft
     _ = added.addDevice(uid: "ES8-UID", name: "ES-8")
     XCTAssertEqual(SetupSteps.lines(s, draft: added), [
-      "1. Under Modules, add each module connected to ES-8. Each opens with the channels it will use: change them if yours differ.",
+      "1. Under Modules, add each module connected to ES-8. Each opens with what it is connected to and the channels it uses: change them if yours differ.",
       "2. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
     ], "an interface added: no Change… to press, the steps that remain")
     let o = RackOverview(s)

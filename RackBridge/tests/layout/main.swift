@@ -100,11 +100,14 @@ func studioAPages() -> [(String, Snapshot, Int)] {
   voice.instance.voice.voices = 1
   voice.instance.voice.slots[0] = VoiceSlot(pitchPort: "es3.out4", gatePort: "es5.gate2", table: "VCO-6", tableOutput: "es3.out4",
                                             tableVoltsFs: 8.5)
+  var voiceElsewhere = voice   // the table made on ES-8 out 1, the voice now on ES-3 out 4: the table-output note
+  voiceElsewhere.instance.voice.slots[0].tableOutput = "es8.out1"
+  voiceElsewhere.instance.voice.slots[0].tableVoltsFs = 0
   var calibrate = voice
   calibrate.calibration.voice = nil
   var motu = calibrate
   motu.instanceDevice = "dev2"
-  return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("jack-a", calibrate, 2),
+  return [("mixer-slots-a", mixer, 0), ("voice-table-volts-a", voice, 0), ("voice-table-output-a", voiceElsewhere, 0), ("jack-a", calibrate, 2),
           ("jack-motu", motu, 2), ("overview-a", a, 3), ("overview-one-interface", load("snapshot-running"), 3)]
 }
 
@@ -498,7 +501,10 @@ let hardwareAdvancedExpected: [String: Bool] = [
   }
   let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!.1
   let failed = devicePages()[1].1
-  return [("Audio and timing, two interfaces", a, { _ in }, audio), ("Audio and timing, draft", a, draft, audio),
+  var noInputs = a   // no module in the setup has an input: Inputs is one grey line
+  noInputs.studio.ports.removeAll { $0.kind == StudioPort.input }
+  noInputs.inputs.ports = []
+  return [("Audio and timing, no inputs", noInputs, { _ in }, audio), ("Audio and timing, two interfaces", a, { _ in }, audio), ("Audio and timing, draft", a, draft, audio),
           ("Audio and timing, own interface", load("snapshot-running"), { $0.trimDraft = 0.5 }, audio),
           ("Audio and timing, two records", two, { _ in }, audio), ("Audio and timing, tap failed", failed, { _ in }, audio),
           ("Diagnostics, tap failed", failed, { _ in }, { AnyView(DiagnosticsView()) })]

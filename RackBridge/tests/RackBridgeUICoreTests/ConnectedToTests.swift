@@ -312,6 +312,23 @@ final class ConnectedToTests: XCTestCase {
     XCTAssertEqual(e.addBlocker("es8", device: "dev1"), "ES-9's optical ports are S/PDIF, not ADAT.")
   }
 
+  /// Review h4: another detected interface whose name merely contains "ES-8" may be an aggregate with ADAT ports: an
+  /// ES-8 can go standalone on it, as on any interface not named exactly after one Expert Sleepers device.
+  func testAnotherDetectedAggregateIsAnAdatSource() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "es8-uid", name: "ES-8")]
+    d.addBase("es8", device: "dev1")
+    let agg = DetectedDevice(uid: "agg-uid", name: "ES-8 + Clarett", outputs: 42, inputs: 32)
+    let es9 = DetectedDevice(uid: "es9-uid", name: "ES-9", outputs: 16, inputs: 14)
+    let t = titles(d, "es8", [es8Usb, agg, es9])
+    XCTAssertTrue(t.contains("ADAT out of ES-8 + Clarett"), "\(t)")
+    XCTAssertFalse(t.contains("ADAT out of ES-9"), "exactly an ES-9: no ADAT")
+    d.connect("es8", to: "adat:agg-uid", detected: [es8Usb, agg, es9])
+    XCTAssertEqual(m(d, "es8").link, "adat")
+    XCTAssertEqual(d.devices[0].name, "ES-8 + Clarett")
+    XCTAssertNil(d.impossibleWiring("es8"))
+  }
+
   /// Addition A: a move never invents a port. An ES-6 moved onto the header of an ES-3 on a plain ES-8 record whose one
   /// ADAT input another ES-6 takes (directly, or carried by its ES-3's move) has nowhere for its lightpipe: the change is
   /// refused whole, the draft unchanged, with the plug-in check's reason; on an interface that may have ADAT ports of its

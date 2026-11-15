@@ -276,9 +276,10 @@ extension HardwareDraftTests {
     let detected = [DetectedDevice(uid: "agg", name: "ES-8 + Clarett", outputs: 36, inputs: 32),
                     DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
     XCTAssertEqual(HardwareDraft.usbTarget(detected: detected).uid, "es8-uid")
-    // The link choices: USB, and ADAT behind each detected device that is not an Expert Sleepers USB interface.
+    // The link choices: USB, and ADAT behind each detected device that is not one Expert Sleepers USB device by its exact
+    // name (review h4: the aggregate "ES-8 + Clarett" may have ADAT ports).
     XCTAssertEqual(HardwareDraft.linkChoices(detected: detected + [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 20, inputs: 20)]).map(\.title),
-                   ["USB", "ADAT behind Clarett 8Pre"])
+                   ["USB", "ADAT behind ES-8 + Clarett", "ADAT behind Clarett 8Pre"])
   }
 
   /// An aggregate device with a name of its own that holds a USB ES-8: a new ES-8 on it defaults to ADAT (a plain Clarett

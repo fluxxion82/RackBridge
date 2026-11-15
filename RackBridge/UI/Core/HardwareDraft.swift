@@ -717,18 +717,19 @@ extension HardwareDraft {
     return ("", "ES-8")
   }
 
-  /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not an Expert
-  /// Sleepers USB interface, then (`current`: the interface the ES-8 sits on) "USB, inside <interface>" when that is not an
-  /// Expert Sleepers USB interface by name: an aggregate device with a name of its own that holds a USB ES-8. It keeps the
+  /// The ES-8's "Connected by" choices: "USB", then "ADAT behind <device>" for each detected device that is not one Expert
+  /// Sleepers USB device (review h4: by its exact name, `isKnownDevice`; "ES-8 + Clarett" may be an aggregate), then
+  /// (`current`: the interface the ES-8 sits on) "USB, inside <interface>" when that is not one either: an aggregate
+  /// device with a name of its own that holds a USB ES-8. It keeps the
   /// interface (its UID) and the ES-8 on the next free channels, where plain "USB" would replace it with the ES-8 itself.
   static func linkChoices(detected: [DetectedDevice], current: (uid: String, name: String)? = nil)
     -> [(link: String, uid: String, name: String, title: String)] {
     let usb = usbTarget(detected: detected)
     var out: [(link: String, uid: String, name: String, title: String)] = [("usb", usb.uid, usb.name, "USB")]
-    for d in detected where !isExpertSleepersUsb(d.name) {
+    for d in detected where !isKnownDevice(d.name) {
       out.append(("adat", d.uid, d.name, "ADAT behind \(d.name)"))
     }
-    if let c = current, !c.name.isEmpty, !isExpertSleepersUsb(c.name) { out.append(("usb", c.uid, c.name, "USB, inside \(c.name)")) }
+    if let c = current, !c.name.isEmpty, !isKnownDevice(c.name) { out.append(("usb", c.uid, c.name, "USB, inside \(c.name)")) }
     return out
   }
 

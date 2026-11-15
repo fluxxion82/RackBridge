@@ -2422,6 +2422,8 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   es3.device = "dev2";
   es3.outs = {11, 12, 13, 14, 15, 16, 17, 18};
   s.modules.push_back(es3);
+  for (StudioModule& m : s.modules)
+    if (m.id == "es6") m.host = "es3";   // Phase H (config v4): an ES-6 records the module whose header it is on
   s.devices.push_back({"dev3", "MOTU-UID", "UltraLite-mk5"});
   StudioModule g;
   g.id = "generic";

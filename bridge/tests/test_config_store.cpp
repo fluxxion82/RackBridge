@@ -360,6 +360,12 @@ void checkOriginalAtConfigJson(const std::filesystem::path& dir) {
 int failIO(int) { errno = EIO; return -1; }
 int failLink(const char*, const char*) { errno = EPERM; return -1; }   // e.g. a file system without hard links
 int failRename(const char*, const char*) { errno = EIO; return -1; }
+// The directory syncs write() makes, counted; the one numbered gFailDirSyncAt (1-based) fails.
+int gDirSyncs = 0, gFailDirSyncAt = 0;
+int countedDirSync(const char*) {
+  if (++gDirSyncs == gFailDirSyncAt) { errno = EIO; return -1; }
+  return 0;
+}
 
 StudioConfig appliedSetup(double trim) {
   StudioConfig c = explicitStudio();
@@ -394,6 +400,9 @@ TEST_CASE("Phase G review round 2: when no hard link can be made the save fails 
   ops.link = failLink;
   store.setFileOpsForTesting(ops);
   CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
+  CHECK(store.failure() == "could not keep a copy of the unreadable config.json (this disk does not allow a second name "
+                           "for a file), so nothing was saved. Make the file readable again and reopen the plug-in, or "
+                           "move it somewhere safe yourself and apply again.");
   CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});
   CHECK(slurp(dir / "config.json.unreadable") == "an older copy");
   checkOriginalAtConfigJson(dir);
@@ -420,6 +429,51 @@ TEST_CASE("Phase G review round 2: a failed install leaves the original at confi
   CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable", "config.json.unreadable.1"});
   CHECK(slurp(dir / "config.json.unreadable.1") == kUnreadableOriginal);
   CHECK(ConfigStore(dir).load().trimMs == 2.0);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 3: the recovery link is synced before the install; a failed sync fails the save") {
+  const auto dir = fresh("rackbridge-test-unreadable-dirsync-link");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  ConfigStore::FileOps ops;
+  ops.dirSync = countedDirSync;
+  store.setFileOpsForTesting(ops);
+  gDirSyncs = 0;
+  gFailDirSyncAt = 1;   // the sync after the link
+  CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Failed);
+  CHECK(gDirSyncs == 1);   // nothing installed after it
+  CHECK(store.failure().rfind("could not keep a copy of the unreadable config.json (the copy could not be written to "
+                              "disk: ", 0) == 0);
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});   // the copy may stay
+  CHECK(slurp(dir / "config.json.unreadable") == kUnreadableOriginal);
+  checkOriginalAtConfigJson(dir);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Phase G review round 3: a failed directory sync after the install still counts as saved") {
+  const auto dir = fresh("rackbridge-test-unreadable-dirsync-install");
+  if (!writeUnreadableOriginal(dir)) { std::filesystem::remove_all(dir); return; }
+  ConfigStore store(dir);
+  REQUIRE(store.load().studioRefused != "");
+  ConfigStore::FileOps ops;
+  ops.dirSync = countedDirSync;
+  store.setFileOpsForTesting(ops);
+  gDirSyncs = 0;
+  gFailDirSyncAt = 2;   // the sync after the rename
+  CHECK(store.saveOutcome(appliedSetup(2.0)) == ConfigStore::SaveOutcome::Saved);
+  CHECK(gDirSyncs == 2);
+  CHECK(store.failure() == "");
+  CHECK(namesReadable(dir) == std::set<std::string>{"config.json", "config.json.unreadable"});
+  CHECK(slurp(dir / "config.json.unreadable") == kUnreadableOriginal);
+  CHECK(ConfigStore(dir).load().trimMs == 2.0);   // installed
+  gDirSyncs = 0;
+  gFailDirSyncAt = 1;   // an ordinary save makes one sync, after its rename
+  CHECK(store.saveOutcome(appliedSetup(4.0)) == ConfigStore::SaveOutcome::Saved);
+  CHECK(gDirSyncs == 1);
+  CHECK(ConfigStore(dir).load().trimMs == 4.0);
+  gFailDirSyncAt = 0;
   std::filesystem::remove_all(dir);
 }
 

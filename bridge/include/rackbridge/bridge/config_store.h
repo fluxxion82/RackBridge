@@ -50,6 +50,9 @@ public:
   // never replacing one), then the temporary is renamed over config.json. That file is never moved, renamed or deleted:
   // a link that cannot be made, or an install that fails, fails the save with config.json as it was (the temporary
   // removed). A different file at config.json by then (another store saved first) is saved over without a copy.
+  // Phase G review round 3: the directory is synced after the recovery link (a failure fails the save before the
+  // install) and after the install (a failure there still counts as saved: the file is in place, only its durability
+  // is uncertain).
   bool save(const StudioConfig& c) { return saveOutcome(c) == SaveOutcome::Saved; }
   // Gate F #4: why save() returned false. Withheld: by design, a refused studio or one studioError() refuses (the file
   // stays as the user left it; callers keep such a config for the session only, as before). Failed: the file system
@@ -73,8 +76,13 @@ public:
     int (*fsync)(int fd) = nullptr;                         // the temporary's sync
     int (*link)(const char* from, const char* to) = nullptr;     // the recovery copy of an unreadable config.json
     int (*rename)(const char* from, const char* to) = nullptr;   // the install over config.json
+    int (*dirSync)(const char* dir) = nullptr;   // the directory's fsync, after the recovery link and after the install
   };
   void setFileOpsForTesting(const FileOps& ops) { ops_ = ops; }
+  // Why the last saveOutcome() failed, in plain words for the editor, when the store knows more than "the file system
+  // refused it": the recovery copy of an unreadable config.json could not be made (its reason, and what to do). Empty
+  // otherwise (callers then report kConfigSaveFailed); cleared by every saveOutcome().
+  const std::string& failure() const { return failure_; }
 private:
   bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename
   StudioConfig unreadableConfig(const std::filesystem::path& file, const std::string& why);
@@ -83,6 +91,7 @@ private:
   bool keepUnreadable(const std::filesystem::path& file);
   std::filesystem::path dir_;
   FileOps ops_;
+  std::string failure_;
   // Phase G review: the last load found config.json but could not read it (that file's device and inode, when stat
   // told them); the next write keeps it, and only a successful install clears this.
   bool unreadable_{false};

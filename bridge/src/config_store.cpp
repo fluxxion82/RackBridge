@@ -62,6 +62,17 @@ fs::path writeTemp(const fs::path& target, const std::string& text, int (*syncFi
   return fs::path(tmpl);
 }
 
+// The directory's entries made durable (a new name, a rename): fsync on the directory itself. 0, else -1 with errno.
+int syncDirectory(const char* dir) {
+  const int fd = ::open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return -1;
+  const int r = ::fsync(fd);
+  const int saved = errno;
+  ::close(fd);
+  errno = saved;
+  return r;
+}
+
 }  // namespace
 
 ConfigStore::ConfigStore(fs::path dir) : dir_(std::move(dir)) {}
@@ -170,6 +181,7 @@ bool ConfigStore::writeBackup(const std::string& text) const {
 }
 
 ConfigStore::SaveOutcome ConfigStore::saveOutcome(const StudioConfig& c) {
+  failure_.clear();
   try {
     if (!c.studioRefused.empty()) return SaveOutcome::Withheld;   // M7: a refused studio's file is left as it is (§5.2)
     // Review fix batch B (Codex #2): nor is a studio studioError() refuses ever written, whoever saves (the input switch,
@@ -215,6 +227,9 @@ bool ConfigStore::write(const StudioConfig& c) {
       fs::remove(tmp, ignored);
       return false;
     }
+    // The rename made durable. Its sync failing still counts as saved: the new file is installed and read back by every
+    // load; only whether it survives a power loss is uncertain, and SaveOutcome has no "saved, but" to say so.
+    (ops_.dirSync ? ops_.dirSync : syncDirectory)(dir_.c_str());
     unreadable_ = false;
     return true;
   } catch (...) {
@@ -230,16 +245,30 @@ bool ConfigStore::keepUnreadable(const fs::path& file) {
     return true;                        // replaced since the load (another store's save): not the file found unreadable
   }
   int (*const linkFile)(const char*, const char*) = ops_.link ? ops_.link : ::link;
-  for (int n = 0; n < 1000; ++n) {
+  std::string why = "1000 recovery copies already exist";
+  bool kept = false;
+  for (int n = 0; n < 1000 && !kept; ++n) {
     const fs::path name = dir_ / ("config.json.unreadable" + (n == 0 ? std::string() : "." + std::to_string(n)));
-    if (linkFile(file.c_str(), name.c_str()) == 0) return true;
-    if (errno != EEXIST) return false;
-    struct stat there;   // a copy already made of this very file (an earlier save whose install failed) is enough
-    if (::stat(name.c_str(), &there) == 0 && ::stat(file.c_str(), &now) == 0 && there.st_dev == now.st_dev &&
-        there.st_ino == now.st_ino)
-      return true;
+    if (linkFile(file.c_str(), name.c_str()) == 0) { kept = true; break; }
+    if (errno != EEXIST) {
+      const int e = errno;
+      why = e == EPERM || e == ENOTSUP || e == EXDEV ? std::string("this disk does not allow a second name for a file")
+                                                     : std::string(std::strerror(e));
+      break;
+    }
+    struct stat there;   // a copy already made of this very file (an earlier save that failed later) is enough
+    kept = ::stat(name.c_str(), &there) == 0 && ::stat(file.c_str(), &now) == 0 && there.st_dev == now.st_dev &&
+           there.st_ino == now.st_ino;
   }
-  return false;
+  // The copy made durable before config.json is replaced: a sync that fails fails the save (the copy may stay: harmless).
+  if (kept && (ops_.dirSync ? ops_.dirSync : syncDirectory)(dir_.c_str()) != 0) {
+    why = std::string("the copy could not be written to disk: ") + std::strerror(errno);
+    kept = false;
+  }
+  if (!kept)
+    failure_ = "could not keep a copy of the unreadable config.json (" + why + "), so nothing was saved. Make the file "
+               "readable again and reopen the plug-in, or move it somewhere safe yourself and apply again.";
+  return kept;
 }
 
 fs::path HardwareLock::defaultDir() {

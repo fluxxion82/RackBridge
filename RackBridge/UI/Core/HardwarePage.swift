@@ -495,7 +495,8 @@ struct HardwarePage: Equatable {
 
   /// The detected devices as the draft's helpers take them.
   static func detected(_ s: Snapshot) -> [DetectedDevice] {
-    s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
+    s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs, outputNames: $0.outputNames,
+                                   inputNames: $0.inputNames) }
   }
 
   /// An interface row's status while it is not connected, with what to do (Hardware page 0.2.1; was "offline: not

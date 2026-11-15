@@ -515,9 +515,13 @@ struct DetectedDeviceStatus: Codable, Equatable {
   var outputs: Int = 0
   var inputs: Int = 0
   var rate: Double = 0
+  /// Phase H: the name CoreAudio gives each output and input channel ("ADAT 3"; the bridge writes "Out 3" / "In 3" when
+  /// the driver gives none).
+  var outputNames: [String] = []
+  var inputNames: [String] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case uid, name, outputs, inputs, rate
+    case uid, name, outputs, inputs, rate, outputNames, inputNames
   }
 }
 
@@ -1194,6 +1198,9 @@ extension DetectedDeviceStatus {
     outputs = c.lenientInt(.outputs)
     inputs = c.lenientInt(.inputs)
     rate = c.lenientDouble(.rate)
+    // Each name keeps its channel's position: an element that is not a string reads "" (review: never shift the rest).
+    outputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .outputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
+    inputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .inputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
   }
 }
 

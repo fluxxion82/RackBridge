@@ -88,7 +88,7 @@ void setOutputVolts(SnapshotData& s, const std::string& name, double volts)
 }
 
 // The Clarett 8Pre Thunderbolt and the Mac's speakers as CoreAudio lists them (snapshot 7's detected devices).
-SnapshotData::Detected clarett() { return {"AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", "Clarett 8Pre", 26, 20, 48000}; }
+SnapshotData::Detected clarett() { return {"AppleUSBAudioEngine:Focusrite:Clarett 8Pre:1:1", "Clarett 8Pre", 26, 20, 48000, {}, {}}; }
 
 // The Clarett 8Pre Thunderbolt's twenty inputs as CoreAudio names them (measured 2026-10-29), one interleaved stream:
 // every channel is metered; input 13, "ADAT 1", is ES-8 in 1 over ADAT. Then the ES-8's own four.
@@ -173,7 +173,7 @@ SnapshotData running()
   port(s, "es8.out1").owner = SnapshotData::Owner{2, "Drums é", "clock", "clock"};
   port(s, "es5.gate1").owner = SnapshotData::Owner{7, "Clock A", "clock", "clock"};
   port(s, "es5.gate2").owner = SnapshotData::Owner{7, "Clock A", "clock", "run"};
-  s.devices = {clarett(), {"BuiltInSpeakerDevice", "MacBook Pro Speakers", 2, 0, 44100}};
+  s.devices = {clarett(), {"BuiltInSpeakerDevice", "MacBook Pro Speakers", 2, 0, 44100, {}, {}}};
   s.producer = {12, 2, 1};
   s.test = SnapshotData::Test{"es8.out3", 5.0, false};
   s.calibrations = {"Linear check", "out2 Cwejman VCO-6 green"};
@@ -614,7 +614,11 @@ SnapshotData studioA()
   s.config.outputTrims = {{"es3.out2", {0.99, 0.0}}, {"es8.out1", {1.005, 0.0005}}};
   s.config.deviceTrimMs = {{"dev1", -1.25}};
   s.config.deviceBufferFrames = {{"dev1", 128}};   // Task 18: the Hardware page's buffer size (Task 15b's key)
-  s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000}};
+  // Phase H: the ES-8's channel names, distinct per direction and channel, so the decoder's positions are checked.
+  std::vector<std::string> outNames, inNames;
+  for (int c = 1; c <= 16; ++c) outNames.push_back("ES-8 out " + std::to_string(c));
+  for (int c = 1; c <= 12; ++c) inNames.push_back("ES-8 in " + std::to_string(c));
+  s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000, outNames, inNames}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000, {}, {}}};
   setOutputVolts(s, "es3.out2", -2.5);
   return s;
 }
@@ -680,7 +684,7 @@ SnapshotData foreign()
   t.liveGaps = 1;
   t.filter = {2, 37, 1, 4, 3, 1, -12.5, "step"};   // Gate D rerun: the tap filter's period (ppm) and its newest line's rule
   s.config.deviceTrimMs = {{"dev1", -1.25}};
-  s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000}};
+  s.devices = {{"ES8-UID", "ES-8", 16, 12, 48000, {}, {}}, {"CL-UID", "Clarett 8Pre", 26, 20, 48000, {}, {}}};
   return s;
 }
 

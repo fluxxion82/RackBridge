@@ -497,7 +497,7 @@ private struct ModulesSection: View {
         ForEach(draft.addChoices(device: device.id), id: \.type) { c in
           Button(c.title) {
             if c.type == "generic" { state.setHardwareView { $0.openGeneric(device: device.id) } }
-            else { state.addHardware { $0.add(c.type, device: device.id) } }
+            else { state.addHardware { $0.addFromMenu(c.type, device: device.id, detected: detected) } }   // Task 5: named banks
           }
           .disabled(c.why != nil)
           .help(c.why ?? "")
@@ -597,7 +597,7 @@ private struct ModuleEditor: View {
     let draft = state.hardware.draft
     VStack(alignment: .leading, spacing: 6) {
       ConnectedToMenu(module: module, detected: detected)
-      if module.type == "es6" { LightpipeMenu(module: module) }
+      if module.type == "es6" { LightpipeMenu(module: module, detected: detected) }
       // Phase H: an interface's own ADAT port is an assumption; a wiring the migration chose asks to be confirmed.
       ForEach(HardwareText.connectionCaptions(for: module, in: draft), id: \.self) { Caption($0, color: $0 == HardwareText.wiringToConfirm ? .orange : .secondary) }
       if module.wiringToConfirm == true {
@@ -611,7 +611,7 @@ private struct ModuleEditor: View {
       }
       ModuleChannels(module: module)
       Caption(HardwareDraft.placement(module, in: draft))
-      ForEach(HardwareText.formCaptions(for: module, in: draft), id: \.self) { Caption($0) }
+      ForEach(HardwareText.formCaptions(for: module, in: draft, detected: detected), id: \.self) { Caption($0) }
       if draft.guessed.contains(module.id), module.onDevice {
         // Phase H: the guessed channels are right as they are (the check line goes, as after an edit).
         Button(HardwareText.channelsChecked) { state.editHardware { $0.guessed.remove(module.id) } }.fixedSize()
@@ -650,6 +650,7 @@ private struct ModuleEditor: View {
 private struct LightpipeMenu: View {
   @EnvironmentObject var state: RackBridgeState
   let module: DraftModule
+  let detected: [DetectedDevice]
 
   var body: some View {
     let draft = state.hardware.draft
@@ -657,7 +658,7 @@ private struct LightpipeMenu: View {
       Text(HardwareTitle.lightpipeTo).fixedSize()
       ChoiceMenu("\(module.label) lightpipe to", draft.lightpipeChoices(module.id).map { Choice(id: $0.id, title: $0.title) },
                  selected: draft.lightpipe(module.id)?.id ?? "") { id in
-        state.editHardware { $0.setLightpipe(module.id, id) }
+        state.editHardware { $0.setLightpipeFromMenu(module.id, id, detected: detected) }
       }
     }
   }
@@ -682,7 +683,7 @@ private struct ConnectedToMenu: View {
     return ChoiceMenu("\(module.label) connected to",
                       draft.connectionChoices(module.id, detected: detected).map { Choice(id: $0.id, title: $0.title) },
                       selected: draft.connection(module.id)?.id ?? "") { id in
-      state.editHardware { $0.connect(module.id, to: id, detected: detected) }
+      state.editHardware { $0.connectFromMenu(module.id, to: id, detected: detected) }
     }
   }
 }

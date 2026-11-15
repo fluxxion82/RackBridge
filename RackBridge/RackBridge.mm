@@ -1705,7 +1705,7 @@ plugin::SnapshotData RackBridge::BuildSnapshot()
     d.studio.devices.push_back(std::move(e));
   }
   for (const bridge::DeviceInfo& dev : detected)
-    d.devices.push_back({dev.uid, dev.name, dev.outputChannels, dev.inputChannels, dev.nominalRate});
+    d.devices.push_back({dev.uid, dev.name, dev.outputChannels, dev.inputChannels, dev.nominalRate, dev.channelNames, dev.inputChannelNames});
   return d;
 }
 

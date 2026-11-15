@@ -85,6 +85,11 @@ enum HardwareText {
   /// own jacks; not numbered by Expert Sleepers either).
   static let es8AdatInLine = "Its lightpipe output goes into the ES-8's ADAT input, which should be the ES-8's inputs 5–12 (after its "
     + "own four). Check: patch a steady voltage into its in 1 and look at RackBridge Input."
+  /// Phase H, Task 5: under a module whose channels are a bank its interface names ADAT.
+  static func namedAdatLine(_ interface: String) -> String {
+    "These are the channels \(interface) names ADAT (from its channel names). Check them: a test level on an output, a steady "
+      + "voltage on an input (RackBridge Input shows it)."
+  }
   /// Phase H: under a standalone ES-8 on another ES-8's ADAT port.
   static let es8StandaloneLine = "On an ES-8's ADAT port: its outputs should be that ES-8's outputs 9–16 and its inputs the first four "
     + "of that ES-8's inputs 5–12. Check with a test level (Rack, the jack, Test level)."
@@ -97,20 +102,23 @@ enum HardwareText {
   /// then the check line while the channels are the editor's guess (`HardwareDraft.guessed`: added or reconnected in this
   /// draft, not edited since); an ES-3 or ES-6 (Phase H), for a guess the check line (on an ES-8 on USB, the ES-8's likely
   /// ADAT channels), else which channels it uses; the others, when to touch the fields.
-  static func channelCaptions(for m: DraftModule, in d: HardwareDraft) -> [String] {
+  static func channelCaptions(for m: DraftModule, in d: HardwareDraft, detected: [DetectedDevice] = []) -> [String] {
     let interface = d.devices.first { $0.id == m.device }?.name ?? "the interface"
     let guessed = d.guessed.contains(m.id)
     let onEs8 = m.adatPort != nil   // Phase H: recorded on an ES-8's ADAT port
+    // Task 5: a guess taken from the banks the interface names ADAT says so.
+    let named = !onEs8 && d.onNamedAdatChannels(m.id, detected: detected)
     switch m.type {
     case "es8" where m.link == "adat" && onEs8:
       return guessed ? [es8StandaloneLine] : ["Outputs \(HardwareDraft.runs(m.outs ?? [])), inputs \(HardwareDraft.runs(m.ins ?? [])) of \(interface)."]
-    case "es8" where m.link == "adat": return [adatLine(interface)] + (guessed ? [adatCheckLine("es8", interface: interface)] : [])
+    case "es8" where m.link == "adat":
+      return [adatLine(interface)] + (guessed ? [named ? namedAdatLine(interface) : adatCheckLine("es8", interface: interface)] : [])
     case "es3":
       if !guessed { return ["Outputs \(HardwareDraft.runs(m.outs ?? [])) of \(interface)."] }
-      return [onEs8 ? es8AdatOutLine : adatCheckLine("es3", interface: interface)]
+      return [onEs8 ? es8AdatOutLine : named ? namedAdatLine(interface) : adatCheckLine("es3", interface: interface)]
     case "es6":
       if !guessed { return ["Inputs \(HardwareDraft.runs(m.ins ?? [])) of \(interface)."] }
-      return [onEs8 ? es8AdatInLine : es6AdatInLine(interface)]
+      return [onEs8 ? es8AdatInLine : named ? namedAdatLine(interface) : es6AdatInLine(interface)]
     default: return [channelsLine]
     }
   }
@@ -128,8 +136,8 @@ enum HardwareText {
   /// Phase H: the lines under a module's fields in its Edit form, after the sentence of what it uses: a base module's
   /// channel captions (a generic interface's are in its own form), an ES-5's pair line on an ES-8 or ES-3 or its data line
   /// on an ES-9; none for an expander.
-  static func formCaptions(for m: DraftModule, in d: HardwareDraft) -> [String] {
-    if m.onDevice { return m.type == "generic" ? [] : channelCaptions(for: m, in: d) }
+  static func formCaptions(for m: DraftModule, in d: HardwareDraft, detected: [DetectedDevice] = []) -> [String] {
+    if m.onDevice { return m.type == "generic" ? [] : channelCaptions(for: m, in: d, detected: detected) }
     guard m.type == "es5" else { return [] }
     if let pair = m.pair {
       let host = d.modules.first { $0.id == m.host }

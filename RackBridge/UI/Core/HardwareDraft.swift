@@ -458,6 +458,9 @@ struct DetectedDevice: Equatable {
   var name: String
   var outputs: Int
   var inputs: Int
+  /// Phase H: CoreAudio's channel names (snapshot `devices[].outputNames` / `inputNames`), one per channel.
+  var outputNames: [String] = []
+  var inputNames: [String] = []
 }
 
 enum HardwareSuggestions {
@@ -1483,5 +1486,92 @@ extension HardwareDraft {
     default:
       return nil
     }
+  }
+}
+
+// MARK: - Phase H, Task 5 (optional): banks an interface names ADAT
+
+extension HardwareDraft {
+  /// A channel name that labels an ADAT channel of a port: a prefix that says ADAT ("ADAT", "ADAT B", "ADAT Out") and the
+  /// channel's number at its end ("ADAT 3" → ("adat", 3)); nil for any other name (many drivers give "Out 9").
+  static func adatLabel(_ name: String) -> (prefix: String, number: Int)? {
+    let digits = String(name.reversed().prefix { $0.isNumber }.reversed())
+    guard !digits.isEmpty, let n = Int(digits) else { return nil }
+    let prefix = String(name.dropLast(digits.count)).trimmingCharacters(in: .whitespaces).lowercased()
+    return prefix.contains("adat") ? (prefix, n) : nil
+  }
+
+  /// The banks interface record `device` names as one ADAT port's (outputs or inputs), as its connected device reports
+  /// them; none when it is not connected. Review round 2: a bank is eight consecutive channels with one prefix and the
+  /// numbers 1–8 (or 9–16, …) in order, so four channels left of one port and four of the next never make one.
+  func namedAdatBanks(device: String, inputs: Bool, detected: [DetectedDevice]) -> [[Int]] {
+    guard let d = devices.first(where: { $0.id == device }), let found = HardwareDraft.resolve(d, in: detected) else { return [] }
+    let labels = (inputs ? found.inputNames : found.outputNames).map(HardwareDraft.adatLabel)
+    var banks: [[Int]] = []
+    var c = 0
+    while c + 8 <= labels.count {
+      if let first = labels[c], (first.number - 1) % 8 == 0,
+         (0..<8).allSatisfy({ k in labels[c + k].map { $0.prefix == first.prefix && $0.number == first.number + k } ?? false }) {
+        banks.append(Array((c + 1)...(c + 8)))
+        c += 8
+      } else {
+        c += 1
+      }
+    }
+    return banks
+  }
+
+  /// A module on its interface's own ADAT port (an ES-3, an ES-6, a standalone ES-8 with no `adatPort`) takes the first
+  /// bank the interface names ADAT whose channels are all free, each jack at its position, when every side it has finds
+  /// one; otherwise nothing changes. True when it moved.
+  @discardableResult
+  mutating func useNamedAdatChannels(_ id: String, detected: [DetectedDevice]) -> Bool {
+    guard let i = modules.firstIndex(where: { $0.id == id }), let device = modules[i].device, modules[i].adatPort == nil else { return false }
+    let m = modules[i]
+    guard m.type == "es3" || m.type == "es6" || (m.type == "es8" && m.link == "adat") else { return false }
+    func bank(_ inputs: Bool) -> [Int]? {
+      let used = usedChannels(device: device, inputs: inputs, except: id)
+      return namedAdatBanks(device: device, inputs: inputs, detected: detected).first { !$0.contains(where: used.contains) }
+    }
+    let nOut = m.outs?.count ?? 0, nIn = m.ins?.count ?? 0
+    guard nOut + nIn > 0, let outs = nOut > 0 ? bank(false) : [], let ins = nIn > 0 ? bank(true) : [] else { return false }
+    let newOuts = Array(outs.prefix(nOut)), newIns = Array(ins.prefix(nIn))
+    if newOuts == (m.outs ?? []) && newIns == (m.ins ?? []) { return false }
+    modules[i].outs = newOuts
+    modules[i].ins = newIns
+    return true
+  }
+
+  /// Every jack of module `id` (on its interface's own ADAT port) sits on a channel its interface names ADAT.
+  func onNamedAdatChannels(_ id: String, detected: [DetectedDevice]) -> Bool {
+    guard let m = modules.first(where: { $0.id == id }), let device = m.device, m.adatPort == nil else { return false }
+    let outs = m.outs ?? [], ins = m.ins ?? []
+    guard !outs.isEmpty || !ins.isEmpty else { return false }
+    return Set(outs).isSubset(of: namedAdatBanks(device: device, inputs: false, detected: detected).joined())
+      && Set(ins).isSubset(of: namedAdatBanks(device: device, inputs: true, detected: detected).joined())
+  }
+
+  /// The Add a module entry's action: `add`, then a module it created (not an ES-6 an ES-7 is fitted on) takes the banks
+  /// its interface names ADAT.
+  @discardableResult
+  mutating func addFromMenu(_ type: String, device: String, detected: [DetectedDevice]) -> String? {
+    let before = Set(modules.map(\.id))
+    guard let id = add(type, device: device) else { return nil }
+    if !before.contains(id) { useNamedAdatChannels(id, detected: detected) }
+    return id
+  }
+
+  /// Connected to's action: `connect`, then, only when the connection changed, the module takes the named banks.
+  mutating func connectFromMenu(_ id: String, to choice: String, detected: [DetectedDevice]) {
+    let before = connection(id)
+    connect(id, to: choice, detected: detected)
+    if connection(id) != before { useNamedAdatChannels(id, detected: detected) }
+  }
+
+  /// Lightpipe to's action: `setLightpipe`, then, only when it changed, the ES-6 takes the named bank.
+  mutating func setLightpipeFromMenu(_ id: String, _ choice: String, detected: [DetectedDevice]) {
+    let before = lightpipe(id)
+    setLightpipe(id, choice)
+    if lightpipe(id) != before { useNamedAdatChannels(id, detected: detected) }
   }
 }

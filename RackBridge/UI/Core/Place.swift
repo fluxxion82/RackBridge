@@ -130,6 +130,15 @@ enum Place: Hashable {
     }
   }
 
+  /// Whether `other` is this place or the same page at another focus (Edit setup, Audio and timing): a Show to it would
+  /// show nothing new.
+  func isSamePage(as other: Place) -> Bool {
+    switch (self, other) {
+    case (.setup, .setup), (.audio, .audio): return true
+    default: return self == other
+    }
+  }
+
   /// Phase E (design §4.2: "Pressing Show on the page it points to scrolls to the row"): the row a Show for `to` brings
   /// into view without leaving this place, when `to` is this same page (Edit setup or Audio and timing, whatever either
   /// focus) with a focus; nil when Show goes through `go`. Scrolling in place keeps the page (no flush, no rebuild).

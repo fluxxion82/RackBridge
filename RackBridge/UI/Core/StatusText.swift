@@ -299,7 +299,14 @@ enum Notices {
   /// refusal), a refused command, the rewind, Live elsewhere or the render order, the
   /// rates, the bridge's warning, the clock pending. A notice has at most one action (design §4.2). `rack`: the rack
   /// header's list, whose problem notice carries its reason (`RackProblem.notice`).
-  static func list(for s: Snapshot, rack: Bool = false) -> [Notice] {
+  static func list(for s: Snapshot, rack: Bool = false, place: Place? = nil) -> [Notice] {
+    // A Show that leads to the page the editor is on does nothing visible (Edit setup and Audio and timing count as one page
+    // whatever their focus), so such a notice keeps its text and loses its button (`dropShowHere`).
+    return dropShowHere(raw(for: s, rack: rack), place: place)
+  }
+
+  /// `list` without the filter on the current place.
+  private static func raw(for s: Snapshot, rack: Bool) -> [Notice] {
     var out: [Notice] = []
     let b = s.bridge
     let device = b.device.isEmpty ? "the device" : b.device
@@ -346,6 +353,15 @@ enum Notices {
                         action: nil, id: "clockPending"))
     }
     return out
+  }
+
+  /// The notices with the action of each Show that points at `place`'s page removed; the text, level and id stay.
+  static func dropShowHere(_ notices: [Notice], place: Place?) -> [Notice] {
+    guard let place else { return notices }
+    return notices.map { n in
+      guard case .show(let target)? = n.action, place.isSamePage(as: target) else { return n }
+      return Notice(level: n.level, text: n.text, action: nil, id: n.id)
+    }
   }
 
   /// The instance's interface as the applied setup records it (`studio.devices`, the record of `instanceDevice`; the first

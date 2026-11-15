@@ -1338,7 +1338,7 @@ MainActor.assumeIsolated {
   var leftOutCases = 0, wholeCases = 0
   for width in [396.0, 420.0, 600.0] {
     for (header, make) in [("instance header", { AnyView(InstanceHeader()) }), ("rack header", { AnyView(RackHeader(place: .rack)) }),
-                           ("rack header on a page", { AnyView(RackHeader(place: .setup(focus: nil))) })] as [(String, () -> AnyView)] {
+                           ("rack header on a page", { AnyView(RackHeader(place: .audio(focus: nil))) })] as [(String, () -> AnyView)] {
       @MainActor func height(_ snap: Snapshot) -> CGFloat {
         let st = RackBridgeState()
         st.applySnapshot(try! JSONEncoder().encode(snap))
@@ -1358,7 +1358,7 @@ MainActor.assumeIsolated {
         var placed: NoticeStack.Placement?
         inHeaderWindow(AnyView(make().environmentObject(st).environment(\.noticePlacementReporter) { placed = $0 }), width: width) { host in
           // "and N more": shown exactly when the layout left a row out, with the count the model gave.
-          let want = Notices.hint(for: Notices.list(for: snap, rack: header != "instance header"), maxHeight: Double(NoticeList.maxHeight), spacing: 4)
+          let want = Notices.hint(for: Notices.list(for: snap, rack: header != "instance header", place: header == "rack header on a page" ? .audio(focus: nil) : nil), maxHeight: Double(NoticeList.maxHeight), spacing: 4)
           if let p = placed {
             if p.leftOut > 0 { leftOutCases += 1 } else { wholeCases += 1 }
             if p.hintShown != (p.leftOut > 0) || p.leftOut != (want?.count ?? 0) {
@@ -3155,6 +3155,18 @@ MainActor.assumeIsolated { sectionDone("the bar's moved state and its two choice
   return true
 }
 
+/// A notice's Show on the page it points to has no button (its text stays); the editor's own `show` still scrolls there,
+/// which these checks drive directly: the same call the button made. False (and a FAIL naming `check`) when the button
+/// is there.
+@MainActor func showOnOwnPage(_ check: String, _ host: NSView, _ st: RackBridgeState, _ to: Place) -> Bool {
+  if focusRingFrame(host, title: "Show", small: true) != nil {
+    fail("\(check): a Show button on \(st.place), the page it points to")
+    return false
+  }
+  st.show(to)
+  return true
+}
+
 MainActor.assumeIsolated {
   // 22. Show from the instance level to each kind of place: Edit setup at the Audio interface (the interface not
   //     connected: the numbered lines), at the refused setup's reason, at Live plays on (Live elsewhere); Audio and timing
@@ -3200,13 +3212,14 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("Show from the instance level to each place checked") }
 
 MainActor.assumeIsolated {
-  // 23. Show on the page it points to scrolls there without leaving (design §4.2): on Edit setup with no focus, the
-  //     offline notice's Show; on Audio and timing at an interface's block, the failed notice's Show (back up to Playing
-  //     now). The place stays, no typed draft is applied (the page is not left), nothing is sent, the row flashes.
+  // 23. A notice's Show on the page it points to draws no button (the text stays); the editor's own `show` scrolls there
+  //     without leaving (design §4.2): on Edit setup with no focus, the offline notice's place; on Audio and timing at an
+  //     interface's block, the failed notice's (back up to Playing now). The place stays, no typed draft is applied (the
+  //     page is not left), nothing is sent, the row flashes.
   HardwareView.animatesScroll = false
   defer { HardwareView.animatesScroll = true }
-  for (name, snap, page, row) in [("Edit setup", offlineFixture(), Place.setup(focus: nil), SetupFocus.audioInterface.row),
-                                  ("Audio and timing", failedFixture(), Place.audio(focus: .interface("dev1")), AudioFocus.playing.row)] {
+  for (name, snap, page, target, row) in [("Edit setup", offlineFixture(), Place.setup(focus: nil), Place.setup(focus: .audioInterface), SetupFocus.audioInterface.row),
+                                          ("Audio and timing", failedFixture(), Place.audio(focus: .interface("dev1")), Place.audio(focus: .playing), AudioFocus.playing.row)] {
     let ed = ScriptedEditor(snap)
     let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
     ed.st.go(.rack)
@@ -3215,7 +3228,7 @@ MainActor.assumeIsolated {
     var applied = 0
     let token = ed.st.pendingDrafts.register { applied += 1 }
     ed.sent = []
-    if pressShow("check 23, \(name)", panel, host, ed.st) {
+    if showOnOwnPage("check 23, \(name)", host, ed.st, target) {
       spin(0.6)
       host.layoutSubtreeIfNeeded()
       if ed.st.place != page || applied != 0 || !ed.sent.isEmpty {
@@ -3251,7 +3264,7 @@ MainActor.assumeIsolated {
     ed.st.go(.rack)
     ed.st.go(.setup(focus: nil))
     spin(0.5)
-    if pressShow("check 29, \(name)", panel, host, ed.st) {
+    if showOnOwnPage("check 29, \(name)", host, ed.st, .setup(focus: .audioInterface)) {
       spin(0.05)   // the page has seen the request (its callback waits for the delay)
       if ed.st.hardware.scrollTarget != SetupFocus.audioInterface.row {
         notCheckedOffscreen("check 29, \(name): the request was taken before the page was left")
@@ -3290,13 +3303,13 @@ MainActor.assumeIsolated {
     spin(0.5)
     var pressed = true
     if showFirst {
-      pressed = pressShow("check 29b, \(name)", pa, ha, a.st)
+      pressed = showOnOwnPage("check 29b, \(name)", ha, a.st, .setup(focus: .audioInterface))
       spin(0.05)
       b.st.go(.setup(focus: .livePlaysOn))
     } else {
       b.st.go(.setup(focus: .livePlaysOn))
       spin(0.05)   // B's page appeared: its focus jump waits for the delay
-      pressed = pressShow("check 29b, \(name)", pa, ha, a.st)
+      pressed = showOnOwnPage("check 29b, \(name)", ha, a.st, .setup(focus: .audioInterface))
     }
     if pressed {
       spin(0.6)

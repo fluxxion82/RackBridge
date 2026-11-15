@@ -1,8 +1,10 @@
 #!/bin/bash
 # RackBridge Input's VST3 smoke test. Pass the path of the built .vst3 bundle, e.g.
 #   RackBridgeInput/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridgeInput.vst3
-# Runs it twice with RACKBRIDGE_NO_DEVICE=1 and a fresh RACKBRIDGE_CONFIG_DIR: without config.json (untrimmed: an input of
-# 0.25 comes out as 0.25), then with a trim for ES-8 in 1 (gain 10.5, offset -0.1 V: (10.5 x 0.25 - 0.1) / 10 = 0.2525)
+# Runs it with RACKBRIDGE_NO_DEVICE=1 and a fresh RACKBRIDGE_CONFIG_DIR: without config.json (phase G: a new install's
+# setup is empty, so there is no input port and the input 0.25 comes out as literal 0); with the v0.1 studio as a fixture
+# (scripts/hil/fixtures/config-v2-default.v3.expected.json: an ES-8 on Live's device, untrimmed: 0.25 comes out as 0.25);
+# then with a trim for ES-8 in 1 (gain 10.5, offset -0.1 V: (10.5 x 0.25 - 0.1) / 10 = 0.2525)
 # and one for ES-8 in 3 (gain 9.5, offset 0.2 V: 0.2575), where the M7 state recall cases run (input_vst3_smoke.cpp);
 # then (M7 Task 19a) with a v3 studio whose Live device is not the ES-8's: es8.in1 is captured directly (by UID), the
 # capture hub is disabled by RACKBRIDGE_NO_DEVICE=1, so the input 0.25 comes out as literal 0; then (gate F #3) with a
@@ -23,9 +25,16 @@ clang++ -std=c++17 -O2 -Wall -I "$SDK" tests/input_vst3_smoke.cpp \
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/rackbridge-input-smoke.XXXXXX")"
 trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p "$SCRATCH/raw" "$SCRATCH/trimmed" "$SCRATCH/direct" "$SCRATCH/refused" "$SCRATCH/lock"
+mkdir -p "$SCRATCH/raw" "$SCRATCH/studio" "$SCRATCH/trimmed" "$SCRATCH/direct" "$SCRATCH/refused" "$SCRATCH/lock"
 RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$SCRATCH/raw" RACKBRIDGE_LOCK_DIR="$SCRATCH/lock" \
+  tests/build/input_vst3_smoke "$BUNDLE" 0
+cp ../scripts/hil/fixtures/config-v2-default.v3.expected.json "$SCRATCH/studio/config.json"
+cp -p "$SCRATCH/studio/config.json" "$SCRATCH/studio.json.orig"
+RACKBRIDGE_NO_DEVICE=1 RACKBRIDGE_CONFIG_DIR="$SCRATCH/studio" RACKBRIDGE_LOCK_DIR="$SCRATCH/lock" \
   tests/build/input_vst3_smoke "$BUNDLE" 0.25
+cmp -s "$SCRATCH/studio/config.json" "$SCRATCH/studio.json.orig" \
+  || { echo "FAIL: the effect rewrote the studio case's config.json" >&2; exit 1; }
+[ "$(ls -A "$SCRATCH/studio")" = "config.json" ] || { echo "FAIL: the effect wrote beside config.json" >&2; exit 1; }
 cat > "$SCRATCH/trimmed/config.json" <<'JSON'
 {"version":2,"deviceName":"Clarett","inputTrims":[{"deviceUid":"smoke:uid","input":1,"gain":10.5,"offset":-0.1,
  "reference":"es8.out2","referenceScale":1.0,"referenceOffset":0.0,"checkMv":[0.5,-0.5],"date":"2026-10-30T09:05:00"},

@@ -79,7 +79,7 @@ struct VoiceView: View {
           }
           // Task 17b: the table measured on this port at other volts than the port's now.
           if let note = VoiceCalibration.tableVoltsNote(v.slots[n - 1], ports: s.studio.ports) {
-            Label("Voice \(n) table: \(note)", systemImage: "exclamationmark.triangle")
+            Label("Voice \(n) calibration table: \(note)", systemImage: "exclamationmark.triangle")
               .font(.caption)
               .foregroundStyle(.orange)
               .fitsWidth()
@@ -88,7 +88,7 @@ struct VoiceView: View {
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
           PortErrorLine(signal: Signal.aux(n), snapshot: s)
           if let e = s.portErrors[Signal.table(n)] {
-            Label("Table \(n): \(StatusText.plain(e)); the voice plays Linear", systemImage: "exclamationmark.circle")
+            Label("Voice \(n) calibration table: \(StatusText.plain(e)); the voice plays Linear", systemImage: "exclamationmark.circle")
               .font(.caption)
               .foregroundStyle(.red)
               .fitsWidth()
@@ -187,7 +187,7 @@ struct TableMenu: View {
         .disabled(!o.found)
       }
       Divider()
-      Button("Manage tables…") { state.go(.tables) }   // instance-and-rack §2.1: the library as a page with Back
+      Button("Manage calibration tables…") { state.go(.tables) }   // instance-and-rack §2.1: the library as a page with Back
     } label: {
       Text(Self.shortened(current)).lineLimit(1)
     }
@@ -218,7 +218,7 @@ struct CalibrateButton: View {
     .controlSize(.small)
     .fixedSize()
     .disabled(!b.enabled)
-    .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a table")
+    .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a calibration table")
     .accessibilityLabel("Calibrate voice \(voice)")
   }
 }

@@ -2457,7 +2457,7 @@ MainActor.assumeIsolated {
 MainActor.assumeIsolated { sectionDone("a refused Calibrate… checked") }
 
 MainActor.assumeIsolated {
-  // 9. Manage tables… then Back: nothing sent either way. The item is in the voice row's table menu, which this harness
+  // 9. Manage calibration tables… then Back: nothing sent either way. The item is in the voice row's table menu, which this harness
   //    never opens (a real menu would pop up on the owner's screen): its wiring is a Live item, the sequence runs
   //    through RackBridgeState.go. Back is the Back row's button.
   var s = load("snapshot-calibration")   // a Voice; the library's table selected
@@ -2466,10 +2466,10 @@ MainActor.assumeIsolated {
   s.calibration.holder = nil
   let ed = ScriptedEditor(s)
   let (panel, host) = offscreenPanel(RackBridgeRootView(state: ed.st), size: CGSize(width: 600, height: 560))
-  notCheckedOffscreen("the table menu's Manage tables… item (the harness opens no menu); the tables page reached through RackBridgeState.go")
+  notCheckedOffscreen("the table menu's Manage calibration tables… item (the harness opens no menu); the tables page reached through RackBridgeState.go")
   ed.st.go(.tables)
   spin(0.3)
-  if ed.st.place != .tables || !ed.sent.isEmpty { fail("Manage tables… went to \(ed.st.place) and sent \(ed.sent)") }
+  if ed.st.place != .tables || !ed.sent.isEmpty { fail("Manage calibration tables… went to \(ed.st.place) and sent \(ed.sent)") }
   if focusRingFrame(host, title: "Rescan") == nil { notCheckedOffscreen("the tables page's Rescan button (no focus ring): the page's content") }
   pressBack(panel, host, ed.st)
   if ed.st.place != .role || !ed.sent.isEmpty { fail("Back from the tables went to \(ed.st.place) and sent \(ed.sent)") }
@@ -2478,7 +2478,7 @@ MainActor.assumeIsolated {
   if !ed.sent.isEmpty { fail("the tables page's teardown sent \(ed.sent)") }
   panel.orderOut(nil)
 }
-MainActor.assumeIsolated { sectionDone("Manage tables… then Back checked") }
+MainActor.assumeIsolated { sectionDone("Manage calibration tables… then Back checked") }
 
 MainActor.assumeIsolated {
   // 10. A role change while the calibration page shows the panel. By the user (the header's role picker calls

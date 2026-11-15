@@ -15,7 +15,7 @@ struct TablesView: View {
     Form {
       Section {
         if s.calibrations.isEmpty {
-          Text("No tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
+          Text("No calibration tables. Import a Silent Way calibration file, or copy files into the folder and press Rescan.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fitsWidth()
@@ -56,7 +56,7 @@ struct TablesView: View {
           Button("Rescan") { state.send(.rescanCalibrations) }
         }
       } footer: {
-        Text("Silent Way format, one line per MIDI note. Each voice plays the table chosen in its row's table menu; Calibrate… on a voice row makes one. Select a table to see its curve.")
+        Text("Silent Way format, one line per MIDI note. Each voice plays the calibration table chosen in its row's menu; Calibrate… on a voice row makes one. Select a table to see its curve.")
           .sectionFooter()
       }
     }
@@ -69,7 +69,7 @@ struct TablesView: View {
         deleting = nil
       }
     } message: {
-      Text("Voices using it play Linear until another table is chosen.")
+      Text("Voices using it play Linear until another calibration table is chosen.")
     }
   }
 }

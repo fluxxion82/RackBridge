@@ -314,7 +314,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertTrue(CalibrationSettings.validName(String(repeating: "x", count: 64)))
     XCTAssertNil(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: []))
     XCTAssertNil(CalibrationSettings.nameProblem("VCO", library: ["Old"]))
-    XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A calibration table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.nameProblem("a/b", library: []),
                    "Name: 1–64 bytes, no \"/\", not starting with a dot")
     // Blanks at either end are trimmed for the checks (C24: a trailing space disabled Save), not refused.
@@ -322,12 +322,12 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(CalibrationSettings.trimmedName("VCO  2"), "VCO  2", "inner blanks stay")
     XCTAssertNil(CalibrationSettings.nameProblem("VCO ", library: ["Old"]))
     XCTAssertNil(CalibrationSettings.nameProblem(" VCO", library: ["Old"]))
-    XCTAssertEqual(CalibrationSettings.nameProblem("VCO ", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO ", library: ["VCO"]), "A calibration table named \"VCO\" exists")
     XCTAssertNotNil(CalibrationSettings.nameProblem("   ", library: []))
     XCTAssertNotNil(CalibrationSettings.nameProblem(" .x", library: []))
     XCTAssertNil(CalibrationSettings.problem(name: "Bass voice 1 2026-10-29 ", a4: 440, lo: -4, hi: 7.5, library: []))
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: ["VCO"]),
-                   "A table named \"VCO\" exists")
+                   "A calibration table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 414.9, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: nil, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: nil, hi: 7.5, library: []), "The range needs two numbers")
@@ -479,7 +479,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: nil)))
     XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3"),
                                                     ports: s.studio.ports),
-                   "This table was measured on ES-8 out 3; on ES-8 out 1 it is off by the difference between the two outputs (up to half a semitone).")
+                   "This calibration table was made on ES-8 out 3. On ES-8 out 1 the pitch can be off by up to half a semitone; calibrate this voice again on ES-8 out 1 for accurate pitch.")
   }
 
   func testTheLibraryDetail() throws {

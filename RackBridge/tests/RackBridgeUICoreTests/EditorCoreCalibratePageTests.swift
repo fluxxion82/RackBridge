@@ -252,7 +252,7 @@ final class EditorCoreCalibratePageTests: XCTestCase {
 
   // MARK: - The tables
 
-  /// Manage tables… and Back: an instance place that holds no session: nothing sent either way, no request.
+  /// Manage calibration tables… and Back: an instance place that holds no session: nothing sent either way, no request.
   func testTheTablesSendNothingOnTheWayInOrOut() {
     var c = core(base())
     XCTAssertEqual(c.go(.tables, now: t0), [])

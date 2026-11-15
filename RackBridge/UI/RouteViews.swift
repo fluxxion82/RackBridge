@@ -147,7 +147,7 @@ struct RouteRowView: View {
           }
           .labelsHidden()
           .fixedSize()
-          .help("Calibrated: semitones before the voice's table. Raw: volts after it.")
+          .help("Calibrated: semitones before the voice's calibration table. Raw: volts after it.")
           Toggle("Quantize", isOn: Binding(get: { r.quantize }, set: { state.editRoute(id: r.id, RouteFields(quantize: $0), origin: origin) }))
             .toggleStyle(.checkbox)
             .disabled(r.mode == "raw")

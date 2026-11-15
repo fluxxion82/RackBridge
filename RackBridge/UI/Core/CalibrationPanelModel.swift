@@ -92,7 +92,7 @@ enum CalibrationSettings {
   static func nameProblem(_ name: String, library: [String]) -> String? {
     let name = trimmedName(name)
     if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot" }
-    if library.contains(name) { return "A table named \"\(name)\" exists" }
+    if library.contains(name) { return "A calibration table named \"\(name)\" exists" }
     return nil
   }
 
@@ -314,7 +314,8 @@ enum VoiceCalibration {
   /// The orange note when the voice's table was measured on another output than its pitch port; nil otherwise.
   static func tableOutputNote(_ slot: VoiceSlot, ports: [StudioPort]? = nil) -> String? {
     guard let measured = slot.tableOutput, let pitch = slot.pitchPort, measured != pitch else { return nil }
-    return "This table was measured on \(PortTable.displayName(measured, in: ports)); on \(PortTable.displayName(pitch, in: ports)) it is off by the difference between the two outputs (up to half a semitone)."
+    let there = PortTable.displayName(pitch, in: ports)
+    return "This calibration table was made on \(PortTable.displayName(measured, in: ports)). On \(there) the pitch can be off by up to half a semitone; calibrate this voice again on \(there) for accurate pitch."
   }
 }
 

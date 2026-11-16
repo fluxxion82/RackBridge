@@ -21,14 +21,17 @@ struct AudioTimingView: View {
     ScrollViewReader { proxy in
       Form {
         Section {
-          ForEach(Array(m.interfaces.enumerated()), id: \.element.id) { k, i in
+          // Keyed by section: Part of the setup's rows carry the same interface ids (`SectionRow`: with equal first ids
+          // the Form drew Restart audio below this box and Part of the setup's footer inside its box).
+          ForEach(m.interfaces.rows(in: "playing")) { row in
+            let i = row.value
             VStack(alignment: .leading, spacing: 2) {
               Text(i.name).fitsWidth()
               Text(i.status).font(.caption).foregroundStyle(RackBarView.color(i.tone)).fitsWidth()
               if let e = i.startError { Caption(e, color: .orange) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(JumpTarget(id: k == 0 ? AudioFocus.playing.row : "\(AudioFocus.playing.row).\(i.id)"))
+            .modifier(JumpTarget(id: i.id == m.interfaces.first?.id ? AudioFocus.playing.row : "\(AudioFocus.playing.row).\(i.id)"))
           }
           if m.interfaces.isEmpty { Caption("No audio interface in the setup in use.") }
           VStack(alignment: .leading, spacing: 4) {
@@ -67,8 +70,8 @@ struct AudioTimingView: View {
         }
         InputsSectionView(snapshot: s)
         Section {
-          ForEach(m.rows) { row in
-            InterfaceSetupRow(snapshot: s, row: row).modifier(JumpTarget(id: AudioFocus.interface(row.id).row))
+          ForEach(m.rows.rows(in: "setup")) { r in
+            InterfaceSetupRow(snapshot: s, row: r.value).modifier(JumpTarget(id: AudioFocus.interface(r.value.id).row))
           }
           if m.rows.isEmpty { Caption("No audio interface in the setup: Rack › Edit setup adds one.") }
           if let line = m.liveChange { Caption(line, color: .orange) }

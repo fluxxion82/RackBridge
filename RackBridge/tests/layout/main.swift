@@ -969,6 +969,48 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
+// MARK: - 0.3.0 Live pass: Audio and timing's button rows inside their sections' boxes, render only
+
+/// Two sections of a grouped Form whose first rows carry the same explicit id get mixed up (`SectionRow`): Playing now's
+/// last row, Restart audio, was drawn below its box. Each button row of the page is checked beside its button, just
+/// inside where the box begins: the box's fill must show there, not the page's background (sampled at the window's
+/// left edge on the same line). At 600 and 420 pt, the page tall enough that nothing scrolls.
+MainActor.assumeIsolated {
+  let snap = load("snapshot-studio-a")
+  var checked = 0
+  for (w, h) in [(600.0, 1000.0), (420.0, 1200.0)] {
+    autoreleasepool {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      st.go(.rack)
+      st.go(.audio(focus: nil))
+      let host = NSHostingView(rootView: RackBridgeRootView(state: st).frame(width: w, height: h))
+      host.frame = NSRect(x: 0, y: 0, width: w, height: h)
+      let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+      win.contentView = host
+      win.appearance = NSAppearance(named: .darkAqua)
+      host.layoutSubtreeIfNeeded()
+      spin(0.4)
+      for (title, small) in [("Restart audio", false), ("Turn on", true)] {
+        guard let r = focusRingFrame(host, title: title, small: small) else {
+          fail("Audio and timing at \(Int(w)) pt: no single \(title) button")
+          continue
+        }
+        let b = host.convert(r, from: nil)
+        let beside = meanColour(host, NSRect(x: b.minX - 7, y: b.midY - 2, width: 3, height: 4))
+        let page = meanColour(host, NSRect(x: 3, y: b.midY - 2, width: 3, height: 4))
+        let d = zip(beside, page).map { abs($0 - $1) }.max() ?? 0
+        if d < 0.012 {
+          fail("Audio and timing at \(Int(w)) pt: the \(title) row is drawn outside its section's box (beside the button the page's background, Δ \(String(format: "%.3f", d)))")
+        }
+        checked += 1
+      }
+    }
+  }
+  print("Audio and timing: \(checked) button rows checked inside their boxes")
+}
+MainActor.assumeIsolated { sectionDone("Audio and timing's button rows checked") }
+
 // MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
 
 /// The accent the probe hosts are given (`.accentColor`: `.tint` does not reach `Color.accentColor`), so `flashBand` does not
@@ -3135,6 +3177,40 @@ MainActor.assumeIsolated {
   if rig.st.rackBar != nil || rig.st.place != .audio(focus: nil) { fail("check 20: the restarts moved the editor or left a draft") }
 }
 MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach and Restart audio checked") }
+
+// 0.3.0 Live pass: a click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
+// and scrolled the page up (Live: about 100 pt; here 270 pt, the field below the window), so a double-click's second
+// click missed it. The Form scrolls a newly focused row into view; the field's row shared its id with Playing now's
+// UltraLite row (`SectionRow`), and the scroll landed elsewhere. The focus must leave the page where it was.
+MainActor.assumeIsolated {
+  let st = RackBridgeState()
+  st.applySnapshot(try! JSONEncoder().encode(load("snapshot-studio-a")))
+  st.go(.rack)
+  st.go(.audio(focus: nil))
+  let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: CGSize(width: 600, height: 560))
+  defer {
+    panel.contentView = nil
+    spin(0.1)
+    panel.orderOut(nil)
+  }
+  guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).max(by: { $0.frame.height < $1.frame.height }),
+        scrollPage(host, toBottom: true) != nil else { return fail("focus scroll: Audio and timing has no scroll view") }
+  spin(0.4)
+  let fields = descendants(host).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+    .sorted { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY }
+  guard fields.count == 2, let last = fields.first else { return fail("focus scroll: \(fields.count) Timing trim fields, not 2") }
+  let before = scroll.contentView.bounds.origin.y
+  let r = last.convert(last.bounds, to: nil)
+  click(panel, r)
+  spin(0.8)
+  let after = scroll.contentView.bounds.origin.y
+  if !(panel.firstResponder is NSTextView) { fail("focus scroll: the click did not focus the UltraLite's Timing trim field") }
+  if abs(after - before) > 0.5 {
+    fail("focus scroll: a click into the last Timing trim field scrolled Audio and timing from y \(Int(before)) to \(Int(after)) (the field now at y \(Int(last.convert(last.bounds, to: nil).minY)))")
+  }
+  print("focus scroll: the click focused the field, the page stayed at y \(Int(after))")
+}
+MainActor.assumeIsolated { sectionDone("a Timing trim field focused without scrolling checked") }
 
 MainActor.assumeIsolated {
   // 21. Another editor applies a setup while this one holds a draft: the bar shows `moved` with its two choices and no

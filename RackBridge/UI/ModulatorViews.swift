@@ -654,6 +654,29 @@ extension View {
   }
 }
 
+/// 0.3.0 Live pass: a `ForEach`'s rows keyed by their section as well as their own id. A grouped Form mixes up two
+/// sections whose first rows carry the same explicit id (seen offscreen and in Live, macOS 15+; Audio and timing's Playing
+/// now and Part of the setup both began with rows keyed by the interface's id, "dev1"): the earlier section's last row is
+/// drawn below its box with the footer beside or under it, and the later section's footer is drawn inside its box as a
+/// row; and focusing a field in such a row scrolls the page (the Form brings a newly focused row into view, and lands
+/// elsewhere: a click into Part of the setup's last Timing trim field moved the page up, the field away from the pointer).
+/// A `.id` on the row or on the Section does not help; ids that differ do. So a section that begins with a `ForEach`
+/// whose ids another section of the same page can also use (a device id, a 1-based number) keys it here.
+struct SectionRow<Value: Identifiable>: Identifiable {
+  struct ID: Hashable {
+    let section: String
+    let value: Value.ID
+  }
+  let section: String
+  let value: Value
+  var id: ID { ID(section: section, value: value.id) }
+}
+
+extension Array where Element: Identifiable {
+  /// The elements as `ForEach` rows of the section named `section` (`SectionRow`).
+  func rows(in section: String) -> [SectionRow<Element>] { map { SectionRow(section: section, value: $0) } }
+}
+
 /// Fix G: the width a page's text asks for when nothing is proposed (`fitsWidth`): a Form row keeps about 60 pt of
 /// margins and insets, so a line of its own within 240 pt leaves room under 396 pt.
 enum TextWidth {

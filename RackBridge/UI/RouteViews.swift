@@ -11,8 +11,9 @@ struct ModSectionView: View {
     let m = ModSection(snapshot)
     let sources = ModSection.addSources(snapshot)
     Section {
-      ForEach(m.rows) { row in
-        RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
+      // Keyed by section (`SectionRow`): route ids start at 1, as the Voice page's voices and the CV page's slots do.
+      ForEach(m.rows.rows(in: "routes")) { r in
+        RouteRowView(row: r.value, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
       }
       HStack(spacing: 8) {
         AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerSlot: nil)

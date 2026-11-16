@@ -18,8 +18,11 @@ The example below uses an ES-8 on USB; other modules are added the same way.
 
 1. Put RackBridge on a MIDI track and open its editor. The status reads "Not set up · no audio interface chosen yet", with the notice "No audio interface is chosen yet, so nothing plays. Choose the one RackBridge plays on." Press **Show**.
 2. Rack › Edit setup lists the audio devices your Mac sees. An ES-8 or ES-9 connected by USB is its own audio device and is listed under its own name; a module fed by ADAT or a header cable is not listed, and is added under Modules instead.
-3. On the ES-8's row, press **Add an ES-8 here**. Its form opens under **Modules**; check it and press **Done**. (For any other interface press **Add as interface**; [studios.md](studios.md#adding-the-interface-and-modules) covers every case.)
-4. For each other module on that interface (an ES-5 on the ES-8's header, an ES-3 on its ADAT out), press **Add a module** and choose it. Its form opens with **Connected to** first, then the channels it uses: change them if yours are wired differently, then press **Done**.
+3. Add the interface, by the row's own button ([studios.md](studios.md#adding-the-interface-and-modules) has the details):
+   - an ES-8, ES-9 or NTX-8CV on USB: **Add an ES-8 here** (or the ES-9's, the NTX-8CV's). Its form opens under **Modules**; check it and press **Done**;
+   - an audio interface with modules on its ADAT ports: **Add as interface**;
+   - an audio interface whose own DC-coupled jacks carry the CV: **Add, using its own jacks (DC-coupled)…**, fill in its form and press **Add**.
+4. For each other module on that interface (an ES-5 on the ES-8's header, an ES-3 on its ADAT out), press **Add a module** and choose it. Its form opens with **Connected to** first, then the channels it uses: change them if yours are wired differently, then press **Done**. For a module on an ordinary interface's ADAT port, check the proposed channels against the channels your interface's manual gives that port: Connected to alone does not set them right.
 5. Under **Live plays on**, choose the interface selected in Live's Settings › Audio ("The same interface" if Live plays on the ES-8 too).
 6. Press **Apply setup** in the bar at the top. The audio restarts. Press **‹ Rack**: the overview shows each module with its jacks.
 
@@ -47,12 +50,12 @@ To tune the voice, RackBridge listens to the oscillator:
 ## Control voltages and modulation
 
 - **Role** CV gives eight slots: choose a jack, a range and a value for each. Each slot is the host parameter "CV n", so Live can automate it.
-- The Voice, CV and Mixer pages have two LFOs and two envelopes under **Modulators**. Under **Routes**, **Add route** sends one (or an input) to a voice's pitch, fine tune or Aux output, or to a CV slot. A route starts switched off: set its **Depth**, then switch it **On**.
-- **Role** Mixer sums routes onto outputs: **Add output**, then add routes to it.
+- The Voice, CV and Mixer pages have two LFOs and two envelopes under **Modulators**. On the Voice and CV pages, **Add route** under **Routes** sends one (or an input) to a voice's pitch, fine tune or Aux output, or to a CV slot. A route starts switched off: set its **Depth**, then tick the checkbox at the left of the route.
+- **Role** Mixer sums routes onto outputs: **Add output** under Outputs, then **Add route** beside that output; its routes sit under it.
 
 ## More tracks
 
-Use as many RackBridge instances as you like; they all share the one rack. A jack another instance holds is greyed in the menus, with its holder named. The Rack overview shows who uses which jack; press a jack for its page, where you can send a test level and trim the output with a DMM ([testing/m2-output-trim.md](testing/m2-output-trim.md)).
+Use up to 16 RackBridge instances in one Live process; they all share the one rack. A jack another instance holds is greyed in the menus, with its holder named. The Rack overview shows who uses which jack; press a jack for its page, where you can send a test level and trim the output with a DMM ([testing/m2-output-trim.md](testing/m2-output-trim.md)).
 
 ## When something is wrong
 

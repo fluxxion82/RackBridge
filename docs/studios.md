@@ -49,7 +49,7 @@ The list shows the audio devices macOS sees, nothing else:
   - an ES-8, ES-3, ES-9, ES-6 (with an ES-7) or NTX-8CV on the device's channels;
   - an ES-5 on an ES-8, ES-3 or ES-9;
   - an ESX-8GT or ESX-8CV on an ES-5 header;
-  - an interface of your own ([below](#hardware-beyond-this-rack)).
+  - an interface of your own ([below](#other-supported-hardware)).
 - Every jack is a **port** named after its module's type: `es8.out1`, `es3.out4`, `es5.gate2`, `esx8cv.out3`, `generic.out1`. The editor shows them by the module's label ("ES-3 out 4"). Because the name follows the type, replacing a module by one of another type (an ES-8 by a generic interface) leaves the sets that use `es8.out1` showing that port as unresolved, in red, until you pick a port again in each of them. Removing a module says so first.
 - A setup plays on **one device**: RackBridge plays on one interface at a time (several at once come in a later version).
 
@@ -76,7 +76,7 @@ The interface chosen in Live's Settings › Audio. A plug-in is not told which o
 ### Modules
 
 - The modules, each hosted module right under its host (an ES-5 under its ES-8, an expander under its ES-5). Each has one line of what it gives and where it sits: "8 outputs, 4 inputs · USB", "8 outputs, 4 inputs · ADAT, channels 11–18 / 13–16", "8 gates · on ES-8 (uses its output 7)". Channels are shown behind an interface and wherever they are not the module's usual ones.
-- A module RackBridge has not been run with on hardware says "not yet tested on hardware". Some show a note on coupling or cabling ([below](#hardware-beyond-this-rack)).
+- A module RackBridge has not been run with on hardware says "not yet tested on hardware". Some show a note on coupling or cabling ([below](#other-supported-hardware)).
 - **Edit** opens the module's form (**Done** closes it). **Remove** first lists what goes with the module (what is wired to it), the instances that would lose a port, and how ports are named; then **Remove** or **Keep**.
 - **Add a module** is one list of every module: ES-8, ES-9, ES-3, ES-5, ES-6, ES-7 (into an ES-6), ESX-8GT, ESX-8CV, NTX-8CV and "Its own jacks (DC-coupled)…". An entry is greyed until the setup has somewhere to connect it; its help says why (an ES-5 waits for an ES-8, ES-3 or ES-9 without one, an ESX for an ES-5 with a free header).
 - A row whose fields are not their usual values shows a small mark naming them ("custom: timing trim, buffer", "custom: channels"). Pressing it opens the place where they are: Audio and timing, the module's Edit form, or Advanced.
@@ -214,7 +214,7 @@ RackBridge Input picks any input port of the setup.
 - When it is not (an ES-8 input while Live plays on the Clarett), it reads the port directly. It shows "direct from ES-8, ~N ms" and the clock correction's counts ("CV only: 0 skips, …": each correction moves an edge by one sample, fine for CV and gates, not for audio).
 - Direct reading needs that interface at Live's sample rate (no resampling; otherwise it plays 0 V and says why), and works in real time only: it plays 0 V in a bounce or freeze.
 
-## Hardware beyond this rack
+## Other supported hardware
 
 RackBridge 0.2.0 was run on an ES-8 (on USB and behind a Clarett's ADAT), an ES-3 and an ES-5. Version 0.3.0 changed the editor and the setup file, not the way the modules are driven. RackBridge also describes:
 

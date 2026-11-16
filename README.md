@@ -20,9 +20,9 @@ A VST3/AU instrument for Ableton Live that drives a Eurorack system through Expe
 - Hardware RackBridge knows, by how it connects:
   - **USB audio device:** ES-8, ES-9, NTX-8CV;
   - **ADAT:** ES-3, or an ES-8 in standalone mode, on an audio interface's or an ES-8's ADAT port;
-  - **header cable:** ES-5 (on an ES-8, ES-3 or ES-9), ES-6 with an optional ES-7 (on an ES-8 or ES-3), ESX-8GT and ESX-8CV (on an ES-5);
+  - **header cable:** ES-5 (on an ES-8, ES-3 or ES-9), ES-6 with an optional ES-7 (on an ES-8 or ES-3, plus a lightpipe into an ADAT input), ESX-8GT and ESX-8CV (on an ES-5);
   - **any audio interface** with DC-coupled outputs, using its own jacks.
-- Tested on real hardware so far: ES-8, ES-3 and ES-5. The others follow Expert Sleepers' manuals ([details](docs/studios.md#hardware-beyond-this-rack)).
+- Tested on real hardware so far: ES-8, ES-3 and ES-5. The others follow Expert Sleepers' manuals ([details](docs/studios.md#other-supported-hardware)).
 
 ## Getting started
 

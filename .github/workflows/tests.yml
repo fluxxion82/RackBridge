@@ -1,0 +1,111 @@
+# The parts of scripts/check.sh that need neither audio hardware nor an installed plug-in.
+#
+# - tests: every push and pull request to main. Engine (section 1), Swift (3), bridge (4) and the plug-in's pure
+#   doctests that compile with plain clang++ (the snapshot golden test, the lease book, calibration and route
+#   commands, RackBridge Input's effect core). The bridge suite opens no device: test_bridge.cpp and
+#   test_capture_hub.cpp set RACKBRIDGE_NO_DEVICE=1 themselves, device enumeration skips when a machine has no output,
+#   and the cases that start the built-in output run only with RACKBRIDGE_HW_TESTS=1.
+# - sanitizers: weekly and on manual dispatch (macOS minutes are scarce while the repository is private).
+# - plugin: manual dispatch only. Clones iPlug2 at the commit the project is built against next to the checkout,
+#   downloads the VST3 SDK, then runs check.sh --plugin (Xcode builds, VST3 smoke test, rb_hil self-test, auval) on
+#   the runner, which installs into the runner's own ~/Library/Audio/Plug-Ins. No signing, no secrets.
+#
+# Runner: xcode-27 (macOS 27 with Xcode 27.1 as its default, the toolchain the project is developed with; the
+# sanitizer sections need Apple clang 21). The image is a public preview; macos-26 tops out at Xcode 26.6.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays 04:17 UTC: the sanitizer job
+  workflow_dispatch:
+    inputs:
+      sanitizers:
+        description: "Also run the UBSan, ASan and TSan sections"
+        type: boolean
+        default: false
+      plugin:
+        description: "Also build the plug-in with iPlug2 and run check.sh --plugin (slow)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  tests:
+    if: github.event_name != 'schedule'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: |
+          brew install coreutils   # check.sh needs timeout
+          xcodebuild -version
+          cmake --version | head -n 1
+      - name: Engine, Swift and bridge tests
+        run: scripts/check.sh --swift --bridge
+      - name: Plug-in doctests (plain clang++, no Xcode project)
+        run: |
+          RackBridge/tests/run_snapshot_golden.sh
+          RackBridge/tests/run_lease_book.sh
+          RackBridge/tests/run_calibration_commands.sh
+          RackBridge/tests/run_route_commands.sh
+          RackBridgeInput/tests/run_input_effect.sh
+
+  sanitizers:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sanitizers)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: brew install coreutils
+      - name: Engine and bridge under UBSan, ASan and TSan
+        run: scripts/check.sh --ubsan --asan --tsan
+
+  plugin:
+    if: github.event_name == 'workflow_dispatch' && inputs.plugin
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      IPLUG2_COMMIT: 61c042e936d832b6c7d93c5dd8b7e09cf2518bb9
+      VST3_SDK_TAG: v3.7.14_build_55   # the SDK version of the local checkout (VST 3.7.14)
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: |
+          brew install coreutils
+          echo "TMPDIR=$RUNNER_TEMP/" >>"$GITHUB_ENV"   # check.sh writes its xcodebuild and auval logs there
+      - name: iPlug2 next to the checkout, with the VST3 SDK
+        run: |
+          git init -q ../iPlug2
+          git -C ../iPlug2 remote add origin https://github.com/iPlug2/iPlug2.git
+          git -C ../iPlug2 fetch -q --depth 1 origin "$IPLUG2_COMMIT"
+          git -C ../iPlug2 checkout -q FETCH_HEAD
+          cd ../iPlug2/Dependencies/IPlug
+          ./download-vst3-sdk.sh "$VST3_SDK_TAG"
+          test -d VST3_SDK/pluginterfaces
+      - name: check.sh --plugin
+        run: scripts/check.sh --plugin
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugin-logs
+          path: ${{ runner.temp }}/*.log
+          if-no-files-found: ignore

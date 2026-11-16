@@ -35,6 +35,10 @@ The VST3 smoke test loads the built bundle without a host or UI, checks the para
 RackBridge/tests/run_vst3_smoke.sh ~/Library/Audio/Plug-Ins/VST3/RackBridge.vst3
 ```
 
+### CI
+
+`.github/workflows/tests.yml` runs on GitHub's `xcode-27` runner (Xcode 27.1): on every push and pull request to `main`, `scripts/check.sh --swift --bridge` (engine, Swift and bridge tests) and the plug-in's plain-clang++ doctests (snapshot golden, lease book, calibration and route commands, RackBridge Input's effect core); the sanitizer sections weekly and on manual dispatch; `check.sh --plugin`, with iPlug2 cloned next to the checkout at the commit the project is built against and the VST3 SDK downloaded, only on manual dispatch. Nothing in CI needs audio hardware, signs anything or uses secrets.
+
 ### Environment variables
 
 The bridge reads the first three once, when the first instance in a process starts (the first `Bridge::shared()`):
@@ -44,6 +48,46 @@ The bridge reads the first three once, when the first instance in a process star
 - `RACKBRIDGE_LOCK_DIR=<dir>`: **test only.** Where the process-wide hardware lock (`bridge.lock`) lives instead of `~/Library/Application Support/RackBridge`. Never set it outside tests: two bridges could then drive one device. The smoke test points it at a temporary directory so it never collides with a running Live.
 - Snapshot log: with `RACKBRIDGE_LOG=1` in the environment, or with a file `log-snapshots` in the config directory (`touch ~/Library/Application\ Support/RackBridge/log-snapshots`), every plug-in instance created afterwards (the switch is read in the constructor, not by instances already loaded) logs its status snapshot (JSON) once a second: with `NSLog`, and appended as `<time> <json>` to `~/Library/Logs/RackBridge/snapshots.log` (`tail -f` it; no rotation, about one line a second per instance, so delete the flag file when done). The flag file is the way for Live: `launchctl setenv RACKBRIDGE_LOG 1` never reached its plug-ins in Live 12.4.7.
 
+
+## Releases
+
+A release is four zips, one per bundle (`RackBridge.vst3`, `RackBridge.component`, `RackBridgeInput.vst3`, `RackBridgeInput.component`), and a `SHA256SUMS` file, built on this Mac (the signing certificate never leaves its keychain) and uploaded to the repository's GitHub Releases page by hand.
+
+### Cutting one
+
+With `PLUG_VERSION_STR` set to the new version in both `RackBridge/config.h` and `RackBridgeInput/config.h`, everything committed and the release commit tagged `v<version>`:
+
+```bash
+scripts/release.sh 0.3.0
+```
+
+The script refuses a dirty tree, a version that differs from either `config.h`, and an existing `releases/v<version>/`. It then:
+
+1. builds both projects' `macOS-VST3` and `macOS-AUv2` schemes in the Release configuration into `build/release-<version>/`. The projects normally install into `~/Library/Audio/Plug-Ins` (`DEPLOYMENT_LOCATION` with `DSTROOT` set to iPlug2's `VST3_PATH` and `AU_PATH`); the script redirects all three, skips iPlug2's AU-cache reset, and fails if the installed RackBridge bundles changed (it compares every file's size and modification time before and after);
+2. signs every bundle with the keychain's Developer ID Application identity, hardened runtime and a secure timestamp, nested code first, and checks it with `codesign --verify --deep --strict` and `spctl --assess --type install`;
+3. notarizes the four bundles in one submission (`xcrun notarytool submit --wait`), staples the ticket to each bundle and validates it (Apple's notarization guide: tickets can be stapled to an app, bundle, disk image or flat installer package, never to a zip, so the bundles are stapled and zipped afterwards);
+4. writes `releases/v<version>/` (git-ignored): the four zips (`ditto -c -k --keepParent`, extended attributes left out), `SHA256SUMS`, and the debug symbols in `local/` (kept for crash reports, not uploaded);
+5. prints the `gh release create … --draft --verify-tag` command that would upload them. Nothing is uploaded by the script.
+
+Exit status 0 means signed, notarized and stapled; 3 means signed but not notarized (see below); the zips then exist but are not for upload.
+
+A Release build gives universal binaries (arm64 and x86_64): the projects' `ARCHS` is `$(ARCHS_STANDARD_64_BIT)` and only the Debug configuration sets `ONLY_ACTIVE_ARCH`. The Intel slice is built but untested.
+
+### Notarization prerequisite
+
+Notarization uses a notarytool keychain profile, `rackbridge-notary` by default (`RACKBRIDGE_NOTARY_PROFILE` names another). Without it the script stops after signing and says so. Create it once, in a terminal, with an app-specific password made at account.apple.com (notarytool prompts for it):
+
+```bash
+xcrun notarytool store-credentials rackbridge-notary --apple-id <apple-id> --team-id <team-id>
+```
+
+or with an App Store Connect API key (`--key <path to .p8> --key-id <id> --issuer <issuer>`). The credentials stay in the login keychain; the script only passes the profile's name. When the keychain holds more than one Developer ID Application identity, set `RACKBRIDGE_SIGN_IDENTITY` to the SHA-1 of the one to use (`security find-identity -v -p codesigning`).
+
+### Installing a release
+
+RackBridge needs macOS 15 or later. Download the zips you want and `SHA256SUMS` into one folder, check them with `shasum -a 256 -c SHA256SUMS` (it reports a missing file for any zip you skipped), and double-click each zip. Move the `.vst3` bundles to `~/Library/Audio/Plug-Ins/VST3` and the `.component` bundles to `~/Library/Audio/Plug-Ins/Components` (or the same folders under `/Library` for every user on the Mac), then restart or rescan the host. If a host does not list a new Audio Unit, log out and in, or run `killall -9 AudioComponentRegistrar`.
+
+A notarized bundle with its ticket stapled loads without a warning, also offline: macOS checks the quarantined download against the stapled ticket. A bundle that is signed but not notarized (a build stopped at exit status 3) is blocked after a download: the host fails to load it or macOS reports that it cannot check it for malicious software, until the user removes the quarantine (`xattr -dr com.apple.quarantine <bundle>`); only hand such a build to people who know that.
 
 ## config.json files
 

@@ -11,7 +11,7 @@ xcodebuild -project RackBridge/projects/RackBridge-macOS.xcodeproj -scheme macOS
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGN_ENTITLEMENTS= build
 ```
 
-The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. Both formats accept MIDI (Live needs an event input bus on an instrument VST3, and an AU music device must) and ignore it; the VST3 wrapper therefore lists 130 MIDI CC parameters besides the plug-in's 13 own parameters. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
+The AU (Audio Unit v2, an instrument: type `aumu`, subtype `ERJC`, manufacturer `Ster`) builds the same way with `-scheme macOS-AUv2` and installs to `~/Library/Audio/Plug-Ins/Components/RackBridge.component`. Both formats accept MIDI (Live needs an event input bus on an instrument VST3, and an AU music device must): it drives the Voice role and the envelopes that follow its gates, while the instrument's own audio output stays silent; the VST3 wrapper therefore lists 130 MIDI CC parameters besides the plug-in's 13 own parameters. Validate it with `auval`, always with the bridge kept off the hardware and out of the user's config folder (auval loads the AU into its own process, so the variables reach the bridge):
 
 ```bash
 S="$(mktemp -d)"; mkdir -p "$S/config" "$S/lock" "$S/tmp"
@@ -44,6 +44,18 @@ The bridge reads the first three once, when the first instance in a process star
 - `RACKBRIDGE_LOCK_DIR=<dir>`: **test only.** Where the process-wide hardware lock (`bridge.lock`) lives instead of `~/Library/Application Support/RackBridge`. Never set it outside tests: two bridges could then drive one device. The smoke test points it at a temporary directory so it never collides with a running Live.
 - Snapshot log: with `RACKBRIDGE_LOG=1` in the environment, or with a file `log-snapshots` in the config directory (`touch ~/Library/Application\ Support/RackBridge/log-snapshots`), every plug-in instance created afterwards (the switch is read in the constructor, not by instances already loaded) logs its status snapshot (JSON) once a second: with `NSLog`, and appended as `<time> <json>` to `~/Library/Logs/RackBridge/snapshots.log` (`tail -f` it; no rotation, about one line a second per instance, so delete the flag file when done). The flag file is the way for Live: `launchctl setenv RACKBRIDGE_LOG 1` never reached its plug-ins in Live 12.4.7.
 
+
+## config.json files
+
+What the bridge keeps of `~/Library/Application Support/RackBridge/config.json` (`bridge/src/config_store.cpp`, `engine/src/config.cpp`). The musician's side is in [studios.md](studios.md#when-configjson-cannot-be-used).
+
+- **No file** (a new install): a file with an empty setup is written.
+- **A setup that is refused** (a studio error, or a text that mentions `"modules"` but does not parse: "config.json does not parse: …"): the file is left as it is and Edit setup shows **Setup refused**. **Start a new draft** builds a draft from `config.v2.json` when it exists, else an empty one; nothing is saved until **Apply setup**.
+- **Not a JSON file at all** (and no `"modules"` in it): renamed `config.json.broken` (replacing an older one) and replaced by an empty setup, which is saved.
+- **A file that exists but cannot be read** (its permissions): the bridge runs on an empty setup and saves nothing over it. At the next save (an applied setup), the original stays in place and is first kept by a hard link as `config.json.unreadable` (or `.unreadable.1`, `.2`… if that exists) before the new file is renamed over `config.json`. If no link can be made, nothing is saved and the editor says why.
+- **Settings from before 0.2.0** (file version 1 or 2): the first save by 0.2.0 or later keeps the old file once as `config.v2.json` (never replacing one); if that backup fails, the save fails and the next save tries again. A version 1 or 2 file at `config.json` is always read as first-version settings.
+- **Config version 4** (0.3.0): a file before version 4 has its wiring filled in once when it is read (an ES-3 on an ES-8's ADAT out when the device is an ES-8, an ES-6 on the first free header; where there was more than one possibility the module is marked `wiringToConfirm`), and the next save writes version 4. No copy of a version 3 file is kept.
+- **Older builds are not supported on a newer file.** For the record: 0.2.x reads a version 4 file without the recorded wiring (it ignores `adatPort`), refuses a setup with an ES-6 (its `host` is recorded), and a save by it writes version 4 without the wiring, which 0.3.0 then does not fill in again. A first-version build reading a later file finds none of its own device settings in it and uses its defaults (the Clarett, outputs 11–18, inputs 13–16, the ES-5 on), keeping the timing trim, the ES-8 input trims and the inputs switch; a save by it writes a file with no setup, which a later build reads as first-version settings.
 
 ## Editor internals
 

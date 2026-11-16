@@ -99,14 +99,14 @@ The header names the jack ("ES-8 out 3"). **‹ Previous** and **Next ›** walk
 
 - **Any jack:** who holds or reads it ("Held by Lead · Voice · Pitch 1", "Free: no instance uses it.", "Read by Bass, Lead."), or why it is reserved. An output that carries an ES-5's data says "Carries the ES-5's data while the ES-5 is on; nothing else can use it."
 - **Output:** its **Range**, and **Sending now**: the volts it sends ("not shown" where RackBridge has no value, never "0 V"). Then **Test level and output trim**:
-  - **Test level**: a positive level, **0 V**, a negative level and **Off**. The levels are half the output's full scale, at most 5 V: **+5 V** and **−5 V** on a 10 V output (every Expert Sleepers output), "+4.25 V" and "−4.25 V" on an 8.5 V one. The test sends a raw level, held as "Test".
+  - **Test level**: a positive level, **0 V**, a negative level and **Off**. The levels are half the output's full scale, at most 5 V: **+5 V** and **−5 V** on a 10 V output (for example an ES-8 or ES-3 output), "+4.25 V" and "−4.25 V" on an 8.5 V one. The test sends a raw level, held as "Test".
   - **Trim**: the output's scale and offset.
   - Read the output with a DMM at both test levels and type the readings into the two fields under them (**Reading at +5 V** and **Reading at −5 V** on a 10 V output; each field names its level). Press **Fit**: the trim line shows the new values as pending. Press **Apply output trim** (restarts the audio).
   - A test bypasses the trim; check a trimmed output through a CV slot or a voice on Linear (uncalibrated).
   - Leaving the jack (Back, Previous, Next, a notice's Show), a role change or an audio restart releases the test level; leaving also drops a pending fit. Arriving at a jack never starts a test.
   - The procedure, with its record table: [testing/m2-output-trim.md](testing/m2-output-trim.md).
 - **Input:** **Meter** with the volts, a clip light and the input's trim, and the inputs' state ("The inputs are switched off: no route reads them.", the microphone permission). **Turn inputs on** or **Retry** shows where it helps. Then **Input trim**:
-  - Only the first four inputs of the interface this instance plays on can be trimmed; for any other, **Start** says so.
+  - Only the first four input ports of the setup on the interface this instance plays on can be trimmed (in the setup's order, whatever channels they are mapped to); for any other, **Start** says so.
   - Patch an output trimmed with the DMM into this input and choose it as **Reference**. Its DMM trim must have been measured with the output loaded as now: patched into this input, with any probe that stays on it ("… loaded exactly as when it was trimmed."). Press **Start**.
   - RackBridge holds that output for about 5 s, sends five levels from −4 V to +4 V, fits the trim, checks it at ±3 V and saves it to `config.json`. Those are the levels for two 10 V ports; when the input or the reference has a smaller range, the levels shrink in proportion. The routes reading the input are held at zero meanwhile. **Cancel** stops it.
   - When it cannot start, the line under **Start** says why.

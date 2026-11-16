@@ -10,7 +10,7 @@ A VST3/AU instrument for Ableton Live that drives a Eurorack system through Expe
 - **Mixer:** sums up to four routes onto each of up to eight outputs.
 - **Modulation:** two LFOs (free or synced to Live) and two ADSR envelopes per instance, plus routes from the inputs onto pitch, fine tune or CV levels.
 - **Pitch calibration:** listens to an oscillator through an input, sweeps it and builds a per-voice tuning table. It can also import Silent Way tables.
-- **Trim:** per-output voltage trim, and per-input trim for the first four inputs of the interface, for accurate volts.
+- **Trim:** per-output voltage trim, and per-input trim for the setup's first four input ports, for accurate volts.
 - **RackBridge Input:** a companion audio effect that turns a trimmed input into a signal Live can use.
 - **Rack:** one page for the setup every instance shares: each module's jacks and who uses them, a page per jack for its test level and trims, the setup itself (the audio interface, the modules and how each is connected), audio and timing, and diagnostics. An ES-8 or ES-9 can sit on USB while Live plays on another interface; RackBridge keeps the two in time.
 

@@ -15,13 +15,13 @@ A new install starts with an **empty setup**: no interface and no module, nothin
 2. The section lists the audio devices your Mac sees ("ES-8 · 16 out / 12 in"; see [Which interfaces are listed](#which-interfaces-are-listed)). Add the one RackBridge plays on. Nothing is added until you press one of these:
    - an ES-8, ES-9 or NTX-8CV on USB: **Add an ES-8 here** (or **Add an ES-9 here**, **Add an NTX-8CV here**). This adds the interface and its module in one step; the module's form opens under Modules. Check it and press **Done**.
    - any other interface: **Add as interface**. Then add its modules in step 3.
-   - an interface whose own outputs are DC-coupled and should carry CV: **Add, using its own jacks (DC-coupled)…**. Its form opens: fill in **Outputs** (and **Inputs**), **First output**, and **Outputs' volts at full scale**, then press **Add**. Nothing is added before you press it.
+   - an interface whose own outputs are DC-coupled and should carry CV: **Add, using its own jacks (DC-coupled)…**. Its form is unlike the module forms: it starts with **Label**, has no Connected to, and creates the interface only when you press **Add** (**Cancel** drops it). Fill in **Outputs**, **First output** and **Outputs' volts at full scale**. If you set **Inputs** above 0, also fill in **First input** and **Inputs' volts at full scale**, and switch on **Inputs are DC-coupled** only if they are. Then press **Add**.
 
    With no interface connected the section says so: modules are added to an interface, so connect it first.
-3. Under **Modules**, press **Add a module** for each module wired to that interface. Each opens in its form with **Connected to** first, then the channels it uses. Change them if yours are wired differently, then press **Done**.
+3. Under **Modules**, press **Add a module** for each remaining module wired to that interface (not the one step 2 added). Each opens in its form with **Connected to** first, then the channels it uses. Change them if yours are wired differently, then press **Done**.
 4. Under **Live plays on**, choose the interface selected in Live's Settings › Audio ("The same interface" when it is RackBridge's own).
-5. The Rack bar at the top reads "Your unapplied setup changes: valid. Apply setup restarts audio." Press **Apply setup**. The audio restarts, and the Rack overview shows each module with its jacks.
-6. Press **‹ Rack**, then **‹ Back to "…"** (your track's name), to return to the instance. Set **Role** to Clock. In the **Clock** menu under Outputs, choose an output (for example ES-8 out 1), and set **Rate** to 1/4.
+5. The Rack bar at the top reads "Your unapplied setup changes: valid. Apply setup restarts audio." Press **Apply setup**. The audio restarts and the page stays on Edit setup; press **‹ Rack** to see each module with its jacks on the overview.
+6. On the overview, press **‹ Back to "…"** (your track's name) to return to the instance. Set **Role** to Clock. In the **Clock** menu under Outputs, choose an output (for example ES-8 out 1), and set **Rate** to 1/4.
 7. Patch that jack to a module that shows a clock (an LED, a sequencer's clock input). Start Live's transport: the jack pulses once per beat.
 
 For the other roles, pick each instance's outputs the same way. For accurate volts, trim each output on its jack page ([testing/m2-output-trim.md](testing/m2-output-trim.md)).
@@ -141,7 +141,7 @@ Timing trims and buffers are in Rack › Audio and timing ([below](#live-on-anot
 
 - **Setup refused** in Rack › Edit setup ("config.json: setup refused: …"): RackBridge cannot use the setup in the file, and leaves the file as it is. Press **Start a new draft** (also on the overview): it starts from your settings from before 0.2.0 if they were kept, otherwise empty. Edit it and press **Apply setup**.
 - "… cannot be read (Permission denied)": the file exists but RackBridge may not read it. It runs on an empty setup and does not write over the file. Fix the file's permissions and reopen Live, or build a new setup and apply it; the unreadable file is kept beside it.
-- A `config.json` that is not a JSON file at all is set aside as `config.json.broken`, and RackBridge starts with an empty setup: do the [first setup](#first-setup) again.
+- A `config.json` that is not a JSON file at all is set aside as `config.json.broken`, and RackBridge starts with an empty setup: do the [first setup](#first-setup) again. A broken file that mentions modules is not moved: it is kept and shown as **Setup refused**, as above.
 - Settings saved by a first version that pointed at the ES-8 on USB with the Clarett's channels (11–18) do not start. Edit setup explains it and offers **Use the ES-8's USB channels (outs 1–8, ins 1–4)**.
 
 What RackBridge keeps of each file, and under which names, is in [development.md](development.md#configjson-files).

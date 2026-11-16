@@ -244,7 +244,7 @@ TXT
     echo
     echo "releases/v$VERSION:"
     (cd "$OUT" && ls -l "$zip" SHA256SUMS && cat SHA256SUMS)
-    [ -d "$OUT/local" ] && echo "(debug symbols, not for upload: releases/v$VERSION/local/)"
+    if [ -d "$OUT/local" ]; then echo "(debug symbols, not for upload: releases/v$VERSION/local/)"; fi
 }
 
 say "Notarize"

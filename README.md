@@ -26,7 +26,7 @@ A VST3/AU instrument for Ableton Live that drives a Eurorack system through Expe
 
 ## Getting started
 
-Signed downloads will be on the [Releases](../../releases) page once a release is published; until then, build and install the plug-in (below), then follow the [getting-started guide](docs/getting-started.md): describe your rack once, send a clock, play and tune a voice.
+Download the signed plug-ins from the [Releases](../../releases) page, or build them (below), then follow the [getting-started guide](docs/getting-started.md): describe your rack once, send a clock, play and tune a voice.
 
 ## Build
 

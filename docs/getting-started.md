@@ -10,7 +10,7 @@ From a new install to a clock, a voice and a few control voltages on your rack. 
 
 ## Install
 
-There is no installer yet: build RackBridge from source as the README's [Build](../README.md#build) section says. The build installs the plug-in into `~/Library/Audio/Plug-Ins`. Open Live and let it rescan its plug-ins (Settings › Plug-Ins); RackBridge appears as an instrument.
+Download the zips from the [Releases](../../../releases) page and unzip them. Move `RackBridge.vst3` into `~/Library/Audio/Plug-Ins/VST3`, or `RackBridge.component` into `~/Library/Audio/Plug-Ins/Components`; one format is enough. RackBridge Input, the companion effect that reads the rack's inputs, goes in the same way. Or build RackBridge from source as the README's [Build](../README.md#build) section says; the build installs the plug-in itself. Open Live and let it rescan its plug-ins (Settings › Plug-Ins); RackBridge appears as an instrument.
 
 ## Describe your rack once
 

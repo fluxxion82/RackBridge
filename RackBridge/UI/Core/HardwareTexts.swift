@@ -224,7 +224,9 @@ enum SetupSteps {
     case .offline?, .noInterface?: break
     default: return []
     }
-    let apply = "3. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."
+    let live = "Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on."
+    let apply = " Then press Apply setup."
+    // The lines follow the page's sections: Audio interface, Live plays on, Modules; Apply setup last.
     // No interface record in the draft (Phase G: a new install's setup): the lines stand inside the Audio interface
     // section over the connected interfaces' Add rows; Modules appears once one is added.
     if draft.devices.isEmpty {
@@ -232,17 +234,17 @@ enum SetupSteps {
       // nothing to add yet.
       let first = HardwarePage.detected(s).isEmpty ? "1. Connect the audio interface RackBridge plays on. It is listed below once connected."
         : "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface."
-      return [first,
-              "2. After adding the interface, add its modules under \(HardwareTitle.modules). Each opens with what it is "
-                + "connected to and the channels it uses: change them if yours differ.", apply]
+      return [first, "2. " + live,
+              "3. After adding the interface, add its modules under \(HardwareTitle.modules). Each opens with what it is "
+                + "connected to and the channels it uses: change them if yours differ." + apply]
     }
-    // Phase G: an interface added to a setup that had none (a new install): its modules and Live plays on remain.
+    // Phase G: an interface added to a setup that had none (a new install): Live plays on and its modules remain.
     if case .noInterface? = RackProblem(s), let d = draft.devices.first {
-      return ["1. Under \(HardwareTitle.modules), add each module connected to \(d.name.isEmpty ? d.id : d.name). Each opens with "
-                + "what it is connected to and the channels it uses: change them if yours differ.",
-              "2. Under \(HardwareTitle.livePlaysOn), choose the interface Live plays on. Then press Apply setup."]
+      return ["1. " + live,
+              "2. Under \(HardwareTitle.modules), add each module connected to \(d.name.isEmpty ? d.id : d.name). Each opens with "
+                + "what it is connected to and the channels it uses: change them if yours differ." + apply]
     }
-    return ["1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.",
-            "2. Under \(HardwareTitle.modules), remove what you do not have and add what you do.", apply]
+    return ["1. Press \(HardwareTitle.change) and choose the interface RackBridge plays on.", "2. " + live,
+            "3. Under \(HardwareTitle.modules), remove what you do not have and add what you do." + apply]
   }
 }

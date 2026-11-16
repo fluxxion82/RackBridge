@@ -969,6 +969,121 @@ MainActor.assumeIsolated {
 }
 MainActor.assumeIsolated { sectionDone("the two levels rendered") }
 
+// MARK: - 0.3.0 Live pass: rows inside their sections' boxes, render only
+
+/// Two sections of a grouped Form whose first rows carry the same explicit id get mixed up (`SectionRow`): Audio and
+/// timing's Playing now drew its last row, Restart audio, below its box. Here a page's controls (buttons by title, menus
+/// by title, every editable text field) are each checked on their own line just inside where a section's box begins
+/// (x 23–26 pt; the boxes start at 20 pt at both widths): the box's fill must show there, not the page's background
+/// (sampled at the window's left edge on the same line).
+enum BoxedControl {
+  case button(String, small: Bool)   // every push button titled so
+  case menu(String)                  // every regular-size menu titled so
+  case fields                        // every editable text field
+}
+
+/// The window frames of `control` under `host`, with what each is.
+@MainActor func boxedFrames(_ host: NSView, _ control: BoxedControl) -> [(String, NSRect)] {
+  switch control {
+  case .button(let title, let small):
+    let font = NSFont.systemFont(ofSize: small ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
+    let want = Double((title as NSString).size(withAttributes: [.font: font]).width) + (small ? 20.2 : 24.4)
+    return descendants(host).filter { String(describing: type(of: $0)) == "_FocusRingView" }
+      .map { $0.convert($0.bounds, to: nil) }.filter { abs(Double($0.width) - want) <= (small ? 3 : 1) }
+      .map { (title, $0) }
+  case .menu(let title):
+    return menuRingFrames(host, title: title).map { (title, $0) }
+  case .fields:   // the page's own, in its scroll view (not the instance header's label)
+    guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).max(by: { $0.frame.height < $1.frame.height }) else { return [] }
+    return descendants(scroll).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+      .map { ("a text field", $0.convert($0.bounds, to: nil)) }
+  }
+}
+
+/// `snap` at `place` (after `after`) laid out at 600 and 420 pt, tall enough that nothing scrolls: each control in
+/// `controls` must be found (`want` of them at least) and sit inside its section's box. The number checked.
+@MainActor func boxedRows(_ name: String, _ snap: Snapshot, _ place: Place?, after: (@MainActor (RackBridgeState) -> Void)? = nil,
+                          _ controls: [(BoxedControl, Int)]) -> Int {
+  var checked = 0
+  for (w, h) in [(600.0, 1400.0), (420.0, 1700.0)] {
+    autoreleasepool {
+      let st = RackBridgeState()
+      st.applySnapshot(try! JSONEncoder().encode(snap))
+      if let place {
+        if place.isRack, place != .rack { st.go(.rack) }
+        st.go(place)
+      }
+      after?(st)
+      let host = NSHostingView(rootView: RackBridgeRootView(state: st).frame(width: w, height: h))
+      host.frame = NSRect(x: 0, y: 0, width: w, height: h)
+      let win = OffscreenWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+      win.contentView = host
+      win.appearance = NSAppearance(named: .darkAqua)
+      host.layoutSubtreeIfNeeded()
+      spin(0.4)
+      for (control, want) in controls {
+        let frames = boxedFrames(host, control)
+        if frames.count < want { fail("\(name) at \(Int(w)) pt: \(frames.count) of \(control), not \(want)") }
+        for (what, r) in frames {
+          let b = host.convert(r, from: nil)
+          let edge = meanColour(host, NSRect(x: 23, y: b.midY - 2, width: 3, height: 4))
+          let page = meanColour(host, NSRect(x: 3, y: b.midY - 2, width: 3, height: 4))
+          let d = zip(edge, page).map { abs($0 - $1) }.max() ?? 0
+          if d < 0.012 {
+            fail("\(name) at \(Int(w)) pt: the row of \(what) at y \(Int(r.minY)) is drawn outside its section's box (the page's background beside it, Δ \(String(format: "%.3f", d)))")
+          }
+          checked += 1
+        }
+      }
+    }
+  }
+  return checked
+}
+
+/// Audio and timing with messages in Playing now and in Inputs at once (a latency residual; the inputs off), also with
+/// no input ports (Inputs then begins with its message); a jack's input with messages in Input and in Input trim at once
+/// (the inputs off, a cancelled run); a Mixer whose route ids equal its slot numbers; Edit setup with two interfaces (each
+/// one's record in Audio interface and its own Modules section, both keyed by its device id) and a module's form open.
+@MainActor func withResidual(_ s: Snapshot) -> Snapshot {
+  var s = s
+  s.bridge.residuals = ["ES-8 +0.1 ms"]
+  return s
+}
+
+MainActor.assumeIsolated {
+  let a = load("snapshot-studio-a")
+  var noInputs = withResidual(a)
+  noInputs.studio.ports.removeAll { $0.kind == StudioPort.input }
+  noInputs.inputs.ports = []
+  var jack = trimRunning()
+  jack.inputs.enabled = false
+  jack.trim = TrimRunStatus(inputPort: "es8.in1", referencePort: "es8.out2", phase: .aborted, error: "cancelled")
+  var mixer = load("snapshot-running")
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputs = [1, 2]
+  mixer.instance.mixer.outputPorts = ["es8.out4", "es8.out5", nil, nil, nil, nil, nil, nil]
+  mixer.instance.mixer.routes = [RouteSettings(id: 1, source: "es8.in2", dest: "mixer", index: 1, on: true, amount: 1),
+                                 RouteSettings(id: 2, source: "lfo1", dest: "mixer", index: 2, on: true, amount: 0.5)]
+  let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!
+  let jackModel = JackDetail(jack, port: "es8.in1")
+  let trimModel = TrimPanelModel(jack, inputPort: "es8.in1", referencePort: nil)
+  if jackModel?.inputLines.isEmpty != false || trimModel.lines.isEmpty { fail("rows in boxes: the jack case lacks a message in Input or in Input trim") }
+  if MixerModel.outputs(mixer).map(\.slot) != [1, 2] { fail("rows in boxes: the Mixer case has slots \(MixerModel.outputs(mixer).map(\.slot))") }
+  var checked = 0
+  checked += boxedRows("Audio and timing", a, .audio(focus: nil), [(.button("Restart audio", small: false), 1), (.button("Turn on", small: true), 1), (.fields, 2)])
+  checked += boxedRows("Audio and timing, messages in Playing now and Inputs", withResidual(a), .audio(focus: nil),
+                       [(.button("Restart audio", small: false), 1), (.button("Turn on", small: true), 1), (.fields, 2)])
+  checked += boxedRows("Audio and timing, no input ports", noInputs, .audio(focus: nil), [(.button("Restart audio", small: false), 1), (.fields, 2)])
+  checked += boxedRows("an input jack, messages in Input and Input trim", jack, .jack(port: "es8.in1"),
+                       [(.button("Turn inputs on", small: true), 1), (.button("Start", small: true), 1)])
+  checked += boxedRows("Mixer, route ids equal to slots", mixer, nil, [(.fields, 2)])
+  checked += boxedRows("Edit setup, two interfaces", two.1, .setup(focus: nil), after: { st in two.2(st); st.setHardwareView { $0.editing = "es8" } },
+                       [(.menu(HardwareTitle.change), 2), (.button(HardwareText.removeInterface, small: false), 2),
+                        (.menu("Add a module"), 2), (.fields, 1)])
+  print("rows in boxes: \(checked) controls checked inside their sections' boxes")
+}
+MainActor.assumeIsolated { sectionDone("rows inside their sections' boxes checked") }
+
 // MARK: - Hardware page 0.2.1 (step 6): every Hardware page state's widths, render only
 
 /// The accent the probe hosts are given (`.accentColor`: `.tint` does not reach `Color.accentColor`), so `flashBand` does not
@@ -3135,6 +3250,100 @@ MainActor.assumeIsolated {
   if rig.st.rackBar != nil || rig.st.place != .audio(focus: nil) { fail("check 20: the restarts moved the editor or left a draft") }
 }
 MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach and Restart audio checked") }
+
+// 0.3.0 Live pass: a click into Part of the setup's last Timing trim field, the page scrolled to its bottom, focused it
+// and scrolled the page up (Live: about 100 pt; here 270 pt, the field below the window), so a double-click's second
+// click missed it. The Form scrolls a newly focused row into view; the field's row shared its id with Playing now's
+// UltraLite row (`SectionRow`), and the scroll landed elsewhere. Each page below at 600 x 560 and 420 x 320, each of its
+// own text fields (in the page's scroll view, enabled) clicked with nothing focused before, twice: with the page at its
+// bottom (only a field wholly in view there is clicked: that mode promises nothing) and with the field moved to 40 pt
+// above the window's bottom edge (that mode promises the field in view: one that is not fails). Its own field editor must
+// take the keyboard, the page must stay where it was and the field in view. At each width at least `want` clicks.
+@MainActor func focusStays(_ name: String, _ snap: Snapshot, _ place: Place?, after: (@MainActor (RackBridgeState) -> Void)? = nil,
+                           want: Int) -> [String] {
+  var counts: [String] = []
+  for size in [CGSize(width: 600, height: 560), CGSize(width: 420, height: 320)] {
+    var clicked = 0
+    let st = RackBridgeState()
+    st.applySnapshot(try! JSONEncoder().encode(snap))
+    if let place {
+      if place.isRack, place != .rack { st.go(.rack) }
+      st.go(place)
+    }
+    after?(st)
+    let (panel, host) = offscreenPanel(RackBridgeRootView(state: st), size: size)
+    defer {
+      panel.contentView = nil
+      spin(0.1)
+      panel.orderOut(nil)
+    }
+    let at = "\(name) at \(Int(size.width)) pt"
+    defer {
+      if clicked < want { fail("focus scroll, \(at): \(clicked) clicks into text fields, not \(want) or more") }
+      counts.append("\(name) \(Int(size.width)) pt: \(clicked)")
+    }
+    guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).max(by: { $0.frame.height < $1.frame.height }),
+          let doc = scroll.documentView else {
+      fail("focus scroll, \(at): no scroll view")
+      continue
+    }
+    let view = scroll.convert(scroll.bounds, to: nil)
+    let count = descendants(scroll).compactMap { $0 as? NSTextField }.filter { $0.isEditable && $0.isEnabled }.count
+    for k in 0..<count {
+      for atBottom in [true, false] {
+        // The fields again each time: a click may rebuild rows.
+        let fields = descendants(scroll).compactMap { $0 as? NSTextField }.filter { $0.isEditable && $0.isEnabled }
+          .sorted { doc.convert($0.bounds, from: $0).minY < doc.convert($1.bounds, from: $1).minY }
+        guard fields.count == count else { fail("focus scroll, \(at): \(fields.count) text fields, then \(count)"); break }
+        let f = fields[k]
+        panel.makeFirstResponder(nil)
+        spin(0.1)
+        let top = max(0, doc.frame.height - scroll.contentView.bounds.height)
+        let y = atBottom ? top : min(top, max(0, doc.convert(f.bounds, from: f).maxY + 40 - scroll.contentView.bounds.height))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        spin(0.3)
+        let r = f.convert(f.bounds, to: nil)
+        if !view.contains(r) {
+          // At the page's bottom a field higher up is out of view: not clicked, not counted. Moved into view, it must be.
+          if !atBottom { fail("focus scroll, \(at): the text field at y \(Int(r.minY)) in the window is not wholly in view after scrolling it to 40 pt above the bottom edge") }
+          continue
+        }
+        let before = scroll.contentView.bounds.origin.y
+        click(panel, r)
+        spin(0.6)
+        let after = scroll.contentView.bounds.origin.y
+        let now = f.convert(f.bounds, to: nil)
+        let how = atBottom ? "the page at its bottom" : "the field near the bottom edge"
+        if f.currentEditor() == nil || panel.firstResponder !== f.currentEditor() {
+          fail("focus scroll, \(at), \(how): the click at y \(Int(r.minY)) did not give that field the keyboard (first responder: \(panel.firstResponder.map { String(describing: type(of: $0)) } ?? "none"))")
+        }
+        if abs(after - before) > 0.5 || !view.contains(now) {
+          fail("focus scroll, \(at), \(how): a click into the field at y \(Int(r.minY)) scrolled the page from y \(Int(before)) to \(Int(after)) (the field now at y \(Int(now.minY)))")
+        }
+        clicked += 1
+      }
+    }
+    panel.makeFirstResponder(nil)
+    spin(0.1)
+  }
+  return counts
+}
+
+MainActor.assumeIsolated {
+  let a = load("snapshot-studio-a")
+  var mixer = load("snapshot-running")
+  mixer.instance.role = "mixer"
+  mixer.instance.mixer.outputPorts = ["es8.out4", "es8.out5", nil, nil, nil, nil, nil, nil]
+  mixer.instance.mixer.routes = [RouteSettings(id: 1, source: "es8.in2", dest: "mixer", index: 1, on: true, amount: 1),
+                                 RouteSettings(id: 2, source: "lfo1", dest: "mixer", index: 2, on: true, amount: 0.5)]
+  let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!
+  let counts = focusStays("Audio and timing", a, .audio(focus: nil), want: 2)
+    + focusStays("Mixer, route ids equal to slots", mixer, nil, want: 2)
+    + focusStays("Edit setup, two interfaces", two.1, .setup(focus: nil), after: { st in two.2(st); st.setHardwareView { $0.editing = "es8" } }, want: 1)
+  print("focus scroll: clicks into text fields checked: \(counts.joined(separator: "; "))")
+}
+MainActor.assumeIsolated { sectionDone("text fields focused without scrolling checked") }
 
 MainActor.assumeIsolated {
   // 21. Another editor applies a setup while this one holds a draft: the bar shows `moved` with its two choices and no

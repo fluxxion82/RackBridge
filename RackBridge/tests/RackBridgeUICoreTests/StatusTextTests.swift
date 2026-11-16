@@ -63,6 +63,21 @@ final class StatusTextTests: XCTestCase {
     XCTAssertEqual(StatusText.pillLines(b), ["Device lost · another RackBridge bridge owns the hardware"])
   }
 
+  /// The bridge's generic "device lost" reason repeats the label: the device is shown instead.
+  func testLostWithTheGenericReasonNamesTheDevice() {
+    var b = BridgeStatus()
+    b.state = .lost
+    b.device = "ES-8"
+    for reason in ["device lost", "Device Lost", " device lost "] {
+      b.error = reason
+      XCTAssertEqual(StatusText.statusLine(b), "Device lost · ES-8", reason)
+      XCTAssertEqual(StatusText.pillLines(b), ["Device lost · ES-8", "Device lost"], reason)
+    }
+    b.error = "device disappeared"
+    XCTAssertEqual(StatusText.statusLine(b), "Device lost · device disappeared")
+    XCTAssertEqual(StatusText.pillLines(b), ["Device lost · device disappeared"])
+  }
+
   func testStatusLines() {
     var b = BridgeStatus()
     b.state = .running

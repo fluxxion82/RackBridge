@@ -49,15 +49,15 @@ final class RecoveryTests: XCTestCase {
     let draft = HardwareDraft.decode(off.studio.json)
     XCTAssertEqual(SetupSteps.lines(off, draft: draft), [
       "1. Press Change… and choose the interface RackBridge plays on.",
-      "2. Under Modules, remove what you do not have and add what you do.",
-      "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
+      "2. Under Live plays on, choose the interface Live plays on.",
+      "3. Under Modules, remove what you do not have and add what you do. Then press Apply setup.",
     ])
     var empty = draft
     empty.devices = []
     let noInterface = [   // Phase G: a new install's lines
       "1. Below, add the interface RackBridge plays on: an ES-8 or ES-9 with its module in one step, any other as an interface.",
-      "2. After adding the interface, add its modules under Modules. Each opens with what it is connected to and the channels it uses: change them if yours differ.",
-      "3. Under Live plays on, choose the interface Live plays on. Then press Apply setup.",
+      "2. Under Live plays on, choose the interface Live plays on.",
+      "3. After adding the interface, add its modules under Modules. Each opens with what it is connected to and the channels it uses: change them if yours differ. Then press Apply setup.",
     ]
     XCTAssertFalse(HardwarePage.detected(off).isEmpty)
     var nothingConnected = off

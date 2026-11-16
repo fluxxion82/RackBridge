@@ -162,6 +162,7 @@ Notices show under the header on both levels. One that has a place to fix it car
 | "The setup in config.json was refused …" | **Show**: Rack › Edit setup › Setup refused |
 | "The audio interface is not running …" | **Show**: Rack › Audio and timing › Playing now |
 | "Reconnect …, then press Restart audio." | **Restart audio** |
+| "… is connected again. Press Restart audio." (the last start failed for want of the interface, which is back) | **Restart audio** |
 | "Live runs at …, … at …. If Live plays on another interface, choose it under “Live plays on”." | **Show**: Rack › Edit setup › Live plays on |
 | "RackBridge renders before Live in each cycle: loop resets land one buffer late. …" | **Restart audio** |
 

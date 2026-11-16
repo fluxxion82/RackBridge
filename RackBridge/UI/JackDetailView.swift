@@ -57,7 +57,7 @@ struct JackDetailView: View {
               }
               .accessibilityElement(children: .combine)
             }
-            ForEach(Array(d.inputLines.enumerated()), id: \.offset) { _, line in PanelLineView(line: line).font(.caption) }
+            ForEach(d.inputLines.lines(in: "input")) { PanelLineView(line: $0.value).font(.caption) }
             if d.retry || d.turnOn || d.allowInputs {
               HStack {
                 if d.retry { Button("Retry") { state.requestInputs() } }

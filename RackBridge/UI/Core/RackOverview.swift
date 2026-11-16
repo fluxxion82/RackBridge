@@ -152,7 +152,7 @@ struct RackOverview: Equatable {
     case .refused(let reason):
       return Recovery(text: HardwareText.refused(reason), level: .error, button: HardwareText.recover, action: action,
                       startsRecovery: true)
-    case .lost:
+    case .lost, .reconnected:
       return Recovery(text: n.text, level: n.level, button: "Restart audio", action: action, startsRecovery: false)
     case .offline, .noInterface, .stopped:
       return Recovery(text: n.text, level: n.level, button: p.place?.title ?? "", action: action, startsRecovery: false)

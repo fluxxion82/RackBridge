@@ -100,12 +100,18 @@ enum StatusText {
     case .stopped:
       return b.error.isEmpty ? "Stopped · \(device)" : "Stopped · \(b.error)"
     case .lost:
-      return b.error.isEmpty ? "Device lost · \(device)" : "Device lost · \(b.error)"
+      return genericLostReason(b.error) ? "Device lost · \(device)" : "Device lost · \(b.error)"
     case .error:
       return b.error.isEmpty ? "Error" : "Error · \(b.error)"
     case .unknown:
       return "Unknown state"
     }
+  }
+
+  /// A lost bridge's reason that says nothing beyond the label: empty, or the bridge's generic "device lost" (any case).
+  private static func genericLostReason(_ reason: String) -> Bool {
+    let r = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return r.isEmpty || r == "device lost"
   }
 
   /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line
@@ -120,7 +126,7 @@ enum StatusText {
     case .running:
       candidates = [full, "Running · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames", "Running · \(b.bufferFrames) frames", "Running"]
     case .stopped: candidates = b.error.isEmpty ? [full, "Stopped"] : [full]
-    case .lost: candidates = b.error.isEmpty ? [full, "Device lost"] : [full]
+    case .lost: candidates = genericLostReason(plain(b.error, refused: refused)) ? [full, "Device lost"] : [full]
     case .error: candidates = b.error.isEmpty ? [full, "Error"] : [full]
     case .unknown: candidates = [full]
     }
@@ -439,6 +445,10 @@ enum RackProblem: Equatable {
   /// The bridge stopped and the applied setup has no record of the instance's interface (`instanceDevice`): nothing to
   /// start (the bridge's "config: the setup has no device", bridge.mm startLocked).
   case noInterface
+  /// The bridge stopped or failed on its start error for a missing interface ("'X' is not connected", "device 'X' not
+  /// found": `missingInterfaceError`), though the instance's interface is connected now (the cable went back in after the
+  /// failed Restart audio): only Restart audio is left to do. Its name as the other notices show it.
+  case reconnected(interface: String)
   /// `bridge.state` stopped or error, none of the above; `failed`: error; `reason`: the bridge's error in the editor's
   /// words (`StatusText.plain`), "" when it gives none.
   case stopped(failed: Bool, reason: String)
@@ -449,10 +459,19 @@ enum RackProblem: Equatable {
     else if b.state == .lost { self = .lost(device: b.device.isEmpty ? "the device" : b.device) }
     else if let name = Notices.offlineInterface(s) { self = .offline(interface: name) }
     else if b.state == .stopped || b.state == .error {
-      if !s.studio.devices.contains(where: { $0.id == s.instanceDevice }) { self = .noInterface }
-      else { self = .stopped(failed: b.state == .error, reason: StatusText.plain(b.error, refused: s.studio.refused)) }
+      if let d = s.studio.devices.first(where: { $0.id == s.instanceDevice }) {
+        if RackProblem.missingInterfaceError(b.error) { self = .reconnected(interface: d.name.isEmpty ? d.id : d.name) }
+        else { self = .stopped(failed: b.state == .error, reason: StatusText.plain(b.error, refused: s.studio.refused)) }
+      } else { self = .noInterface }
     }
     else { return nil }
+  }
+
+  /// The bridge's start error for a missing interface, as it says it (bridge.mm): "'<name>' is not connected" or
+  /// "device '<name>' not found". Matched on the raw error; Live's own "Live's device '…' is not connected" is not it.
+  static func missingInterfaceError(_ error: String) -> Bool {
+    (error.hasPrefix("'") && error.hasSuffix("' is not connected") && error.count >= "'' is not connected".count)   // the empty-name frame included
+      || (error.hasPrefix("device '") && error.hasSuffix("' not found"))
   }
 
   /// The place a Show leads to: Edit setup at the refused setup's reason (its Start from a working setup under it), at
@@ -461,7 +480,7 @@ enum RackProblem: Equatable {
   var place: Place? {
     switch self {
     case .refused: return .setup(focus: .refused)
-    case .lost: return nil
+    case .lost, .reconnected: return nil
     case .offline, .noInterface: return .setup(focus: .audioInterface)
     case .stopped: return .audio(focus: .playing)
     }
@@ -482,6 +501,8 @@ enum RackProblem: Equatable {
     case .lost(let device):
       return Notice(level: .error, text: "Reconnect \(device), then press Restart audio.",
                     action: .restartAudio, id: "lost")
+    case .reconnected(let name):
+      return Notice(level: .warning, text: "\(name) is connected again. Press Restart audio.", action: .restartAudio, id: "reconnected")
     case .offline(let name):
       // Design §2.4: the first use (the default setup's interface is not here) and an unplugged cable alike.
       return Notice(level: .warning, text: "The saved setup plays on \(name), which is not connected. Plug it in, or choose another interface.",

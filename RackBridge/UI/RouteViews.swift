@@ -11,8 +11,9 @@ struct ModSectionView: View {
     let m = ModSection(snapshot)
     let sources = ModSection.addSources(snapshot)
     Section {
-      ForEach(m.rows) { row in
-        RouteRowView(row: row, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
+      // Keyed by section (`SectionRow`): route ids start at 1, as the Voice page's voices and the CV page's slots do.
+      ForEach(m.rows.rows(in: "routes")) { r in
+        RouteRowView(row: r.value, origin: ModulatorOrigin(snapshot), destinations: m.destinations, sources: sources)
       }
       HStack(spacing: 8) {
         AddRouteMenu(snapshot: snapshot, enabled: m.canAdd, mixerSlot: nil)
@@ -302,9 +303,7 @@ struct InputsSectionView: View {
           .help("Off: no route reads the inputs and the audio device opens without them. On: the first route that reads an input turns them on (the audio restarts once; Live may ask for microphone access).")
           .modifier(JumpTarget(id: AudioFocus.inputs.row))
       }
-      ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
-        PanelLineView(line: line).font(.caption)
-      }
+      ForEach(m.lines.lines(in: "inputs")) { PanelLineView(line: $0.value).font(.caption) }
       if m.retry || m.turnOn {
         HStack {
           if m.retry { Button("Retry") { state.requestInputs() } }
@@ -379,9 +378,7 @@ struct TrimInputsSection: View {
         Text("Start: \(c)").font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       if ours {
-        ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
-          PanelLineView(line: line).font(.caption)
-        }
+        ForEach(m.lines.lines(in: "inputTrim")) { PanelLineView(line: $0.value).font(.caption) }
       }
     } header: {
       Text("Input trim")

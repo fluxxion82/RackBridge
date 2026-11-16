@@ -109,6 +109,32 @@ final class NoticesTests: XCTestCase {
     XCTAssertEqual(ids(try Fixture.snapshot(Fixture.noDevice)), ["stopped"], "the plug-in's snapshot with no device")
   }
 
+  /// reconnected: the last start failed for want of the interface, which is connected again: Restart audio, no Show.
+  func testReconnected() throws {
+    for error in ["'Clarett' is not connected", "device 'Clarett' not found"] {
+      for state in [BridgeState.stopped, .error] {
+        let s = playing { stopped(&$0); $0.bridge.state = state; $0.bridge.error = error }
+        XCTAssertEqual(RackProblem(s), .reconnected(interface: "Clarett"), error)
+        for rack in [false, true] {
+          let n = try XCTUnwrap(Notices.list(for: s, rack: rack).first)
+          XCTAssertEqual(n.text, "Clarett is connected again. Press Restart audio.")
+          XCTAssertEqual(n.action, .restartAudio)
+          XCTAssertEqual(n.level, .warning)
+          XCTAssertEqual(n.id, "reconnected")
+        }
+        XCTAssertEqual(RackOverview(s).recovery?.button, "Restart audio")
+        XCTAssertEqual(RackOverview(s).recovery?.action, .restartAudio)
+        XCTAssertEqual(RackOverview(s).recovery?.text, "Clarett is connected again. Press Restart audio.")
+      }
+    }
+    XCTAssertEqual(RackProblem(playing(offline)), .offline(interface: "Clarett"), "still unplugged")
+    let other = playing { stopped(&$0); $0.bridge.state = .error; $0.bridge.error = "could not read the sample rate of 'Clarett'" }
+    XCTAssertEqual(RackProblem(other), .stopped(failed: true, reason: "could not read the sample rate of 'Clarett'"))
+    let live = playing { stopped(&$0); $0.bridge.state = .error; $0.bridge.error = "Live's device 'Clarett' is not connected" }
+    XCTAssertEqual(RackProblem(live), .stopped(failed: true, reason: "Live's device 'Clarett' is not connected"))
+    XCTAssertEqual(notice(live, "stopped")?.action, .show(.audio(focus: .playing)))
+  }
+
   /// noInterface: stopped, and the applied setup has no record of the instance's interface (the bridge's "config: the
   /// setup has no device"). Show: Edit setup at the Audio interface, where its Add rows are (Audio and timing has no row
   /// for it and cannot add one).

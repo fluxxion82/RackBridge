@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds a RackBridge release: Release-configuration builds of RackBridge and RackBridge Input (VST3 and AUv2),
 # signed with the Developer ID Application identity in the login keychain (hardened runtime, secure timestamp),
-# notarized and stapled when a notarytool keychain profile exists, then one zip per bundle and SHA256SUMS in
-# releases/v<version>/ (git-ignored). Uploads nothing: it prints the `gh release create` command instead.
+# notarized and stapled when a notarytool keychain profile exists, then ONE zip, RackBridge-<version>-macOS.zip (a
+# folder RackBridge-<version>/ with the four bundles and an Install.txt), and SHA256SUMS in releases/v<version>/
+# (git-ignored). The zip is unzipped again and every bundle in it re-verified. Uploads nothing: it prints the `gh release create` command instead.
 #
 #   scripts/release.sh <version>      e.g. scripts/release.sh 0.3.0
 #
@@ -21,8 +22,8 @@
 #   RACKBRIDGE_SIGN_IDENTITY    SHA-1 of the signing identity, only needed when the keychain holds more than one
 #                               "Developer ID Application" identity.
 #
-# Exit status: 0 signed, notarized and stapled; 3 signed but not notarized (no keychain profile): the zips exist but
-# are not for upload; 1 any failure; 2 usage or a refused precondition.
+# Exit status: 0 signed, notarized and stapled; 3 signed but not notarized (no keychain profile): the zip exists but
+# is not for upload; 1 any failure; 2 usage or a refused precondition.
 
 set -euo pipefail
 
@@ -193,13 +194,46 @@ gatekeeper() {  # bundle
 
 # --- notarize -----------------------------------------------------------------------------------------------------
 
-zip_all() {
+zip_all() {  # notarized|unnotarized: what the bundles in the zip must pass when unzipped
+    local mode="$1" b
+    local name="RackBridge-$VERSION" zip="RackBridge-$VERSION-macOS.zip"
+    local stage="$BUILD/package/$name"
     mkdir -p "$OUT"
-    local b
+    rm -rf "$BUILD/package"
+    mkdir -p "$stage"
+    for b in "${BUNDLES[@]}"; do ditto "$DST/$b" "$stage/$b"; done
+    cat >"$stage/Install.txt" <<TXT
+RackBridge $VERSION
+
+Requires macOS 15 or later and Ableton Live 12.
+
+Move the plug-ins into your home folder's Library:
+  RackBridge.vst3 and RackBridgeInput.vst3            to  ~/Library/Audio/Plug-Ins/VST3
+  RackBridge.component and RackBridgeInput.component  to  ~/Library/Audio/Plug-Ins/Components
+
+One format is enough: VST3 or Audio Unit.
+RackBridge is the instrument. RackBridge Input is the companion effect that reads the rack's inputs.
+
+Then let Live rescan its plug-ins (Settings > Plug-Ins) and follow the getting-started guide:
+docs/getting-started.md in the RackBridge repository.
+TXT
+    ditto -c -k --keepParent --norsrc --noextattr "$stage" "$OUT/$zip"
+    # The zip as a downloader gets it: unzipped elsewhere, every bundle checked as before zipping.
+    local check="$BUILD/unzipped"
+    rm -rf "$check"
+    mkdir -p "$check"
+    ditto -x -k "$OUT/$zip" "$check"
+    [ -f "$check/$name/Install.txt" ] || die "$zip has no $name/Install.txt"
     for b in "${BUNDLES[@]}"; do
-        ditto -c -k --keepParent --norsrc --noextattr "$DST/$b" "$OUT/$b.zip"
+        [ -d "$check/$name/$b" ] || die "$zip has no $name/$b"
+        codesign --verify --deep --strict "$check/$name/$b" || die "$b's signature is broken in $zip"
+        if [ "$mode" = notarized ]; then
+            xcrun stapler validate "$check/$name/$b" >/dev/null || die "stapler validate failed for $b in $zip"
+            spctl --assess --type install "$check/$name/$b" 2>/dev/null || die "Gatekeeper rejects $b in $zip"
+        fi
+        echo "$b: verified in $zip"
     done
-    (cd "$OUT" && shasum -a 256 "${BUNDLES[@]/%/.zip}" >SHA256SUMS)
+    (cd "$OUT" && shasum -a 256 "$zip" >SHA256SUMS)
     local dsyms
     dsyms="$(find "$BUILD/sym" -name '*.dSYM' -maxdepth 3 -type d | sort -u)"
     if [ -n "$dsyms" ]; then   # kept for symbolicating crash reports; not part of the release
@@ -209,7 +243,7 @@ zip_all() {
     fi
     echo
     echo "releases/v$VERSION:"
-    (cd "$OUT" && ls -l "${BUNDLES[@]/%/.zip}" SHA256SUMS && cat SHA256SUMS)
+    (cd "$OUT" && ls -l "$zip" SHA256SUMS && cat SHA256SUMS)
     [ -d "$OUT/local" ] && echo "(debug symbols, not for upload: releases/v$VERSION/local/)"
 }
 
@@ -223,12 +257,12 @@ if [ "$have_profile" -eq 0 ]; then
         echo "$profile_err" | head -n 5
     fi
     for b in "${BUNDLES[@]}"; do gatekeeper "$b"; done
-    zip_all
+    zip_all unnotarized
     check_installed_untouched
     cat <<EOF
 
-Stopped after signing: these zips are signed but NOT notarized, so macOS blocks them on other Macs after a
-download. Do not upload them. To notarize, create the keychain profile once, yourself, in a terminal (it asks
+Stopped after signing: this zip is signed but NOT notarized, so macOS blocks it on other Macs after a
+download. Do not upload it. To notarize, create the keychain profile once, yourself, in a terminal (it asks
 for an app-specific password made at account.apple.com; an App Store Connect API key works too, see
 docs/development.md, Releases):
 
@@ -273,7 +307,7 @@ for b in "${BUNDLES[@]}"; do
     spctl --assess --type install "$DST/$b" 2>/dev/null || die "Gatekeeper rejects $b after notarization"
 done
 
-zip_all
+zip_all notarized
 check_installed_untouched
 echo "installed plug-ins untouched"
 
@@ -282,7 +316,5 @@ cat <<EOF
 Release v$VERSION is ready (commit $COMMIT). Nothing was uploaded. To publish it as a draft on GitHub:
 
     gh release create v$VERSION --draft --verify-tag --title "RackBridge $VERSION" --generate-notes \\
-      releases/v$VERSION/RackBridge.vst3.zip releases/v$VERSION/RackBridge.component.zip \\
-      releases/v$VERSION/RackBridgeInput.vst3.zip releases/v$VERSION/RackBridgeInput.component.zip \\
-      releases/v$VERSION/SHA256SUMS
+      releases/v$VERSION/RackBridge-$VERSION-macOS.zip releases/v$VERSION/SHA256SUMS
 EOF

@@ -51,7 +51,7 @@ The bridge reads the first three once, when the first instance in a process star
 
 ## Releases
 
-A release is four zips, one per bundle (`RackBridge.vst3`, `RackBridge.component`, `RackBridgeInput.vst3`, `RackBridgeInput.component`), and a `SHA256SUMS` file, built on this Mac (the signing certificate never leaves its keychain) and uploaded to the repository's GitHub Releases page by hand.
+A release is one zip, `RackBridge-<version>-macOS.zip`, and a `SHA256SUMS` file, built on this Mac (the signing certificate never leaves its keychain) and uploaded to the repository's GitHub Releases page by hand. The zip unzips to one folder, `RackBridge-<version>/`, holding the four bundles (`RackBridge.vst3`, `RackBridge.component`, `RackBridgeInput.vst3`, `RackBridgeInput.component`) and an `Install.txt`.
 
 ### Cutting one
 
@@ -65,11 +65,11 @@ The script refuses a dirty tree, a version that differs from either `config.h`, 
 
 1. builds both projects' `macOS-VST3` and `macOS-AUv2` schemes in the Release configuration into `build/release-<version>/`. The projects normally install into `~/Library/Audio/Plug-Ins` (`DEPLOYMENT_LOCATION` with `DSTROOT` set to iPlug2's `VST3_PATH` and `AU_PATH`); the script redirects all three, skips iPlug2's AU-cache reset, and fails if the installed RackBridge bundles changed (it compares every file's size and modification time before and after);
 2. signs every bundle with the keychain's Developer ID Application identity, hardened runtime and a secure timestamp, nested code first, and checks it with `codesign --verify --deep --strict` and `spctl --assess --type install`;
-3. notarizes the four bundles in one submission (`xcrun notarytool submit --wait`), staples the ticket to each bundle and validates it (Apple's notarization guide: tickets can be stapled to an app, bundle, disk image or flat installer package, never to a zip, so the bundles are stapled and zipped afterwards);
-4. writes `releases/v<version>/` (git-ignored): the four zips (`ditto -c -k --keepParent`, extended attributes left out), `SHA256SUMS`, and the debug symbols in `local/` (kept for crash reports, not uploaded);
-5. prints the `gh release create … --draft --verify-tag` command that would upload them. Nothing is uploaded by the script.
+3. notarizes the four bundles in one submission (`xcrun notarytool submit --wait`), staples the ticket to each bundle and validates it (Apple's notarization guide: tickets can be stapled to an app, bundle, disk image or flat installer package, never to a zip, so the bundles are stapled first and zipped afterwards);
+4. writes `releases/v<version>/` (git-ignored): the one zip (the stapled bundles and `Install.txt` copied with `ditto` into a staging folder `RackBridge-<version>/`, then `ditto -c -k --keepParent`, extended attributes left out), `SHA256SUMS` (one line), and the debug symbols in `local/` (kept for crash reports, not uploaded). The script then unzips the zip into a temporary folder and checks each bundle again with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl --assess --type install`;
+5. prints the `gh release create … --draft --verify-tag` command that would upload the zip and `SHA256SUMS`. Nothing is uploaded by the script.
 
-Exit status 0 means signed, notarized and stapled; 3 means signed but not notarized (see below); the zips then exist but are not for upload.
+Exit status 0 means signed, notarized and stapled; 3 means signed but not notarized (see below); the zip then exists but is not for upload (only the signature is re-checked in it).
 
 A Release build gives universal binaries (arm64 and x86_64): the projects' `ARCHS` is `$(ARCHS_STANDARD_64_BIT)` and only the Debug configuration sets `ONLY_ACTIVE_ARCH`. The Intel slice is built but untested.
 
@@ -85,7 +85,7 @@ or with an App Store Connect API key (`--key <path to .p8> --key-id <id> --issue
 
 ### Installing a release
 
-RackBridge needs macOS 15 or later. Download the zips you want and `SHA256SUMS` into one folder, check them with `shasum -a 256 -c SHA256SUMS` (it reports a missing file for any zip you skipped), and double-click each zip. Move the `.vst3` bundles to `~/Library/Audio/Plug-Ins/VST3` and the `.component` bundles to `~/Library/Audio/Plug-Ins/Components` (or the same folders under `/Library` for every user on the Mac), then restart or rescan the host. If a host does not list a new Audio Unit, log out and in, or run `killall -9 AudioComponentRegistrar`.
+RackBridge needs macOS 15 or later. Download the zip and `SHA256SUMS` into one folder, check the zip with `shasum -a 256 -c SHA256SUMS`, and double-click it. Move the `.vst3` bundles from the unzipped folder to `~/Library/Audio/Plug-Ins/VST3` and the `.component` bundles to `~/Library/Audio/Plug-Ins/Components` (or the same folders under `/Library` for every user on the Mac), then restart or rescan the host. If a host does not list a new Audio Unit, log out and in, or run `killall -9 AudioComponentRegistrar`.
 
 A notarized bundle with its ticket stapled loads without a warning, also offline: macOS checks the quarantined download against the stapled ticket. A bundle that is signed but not notarized (a build stopped at exit status 3) is blocked after a download: the host fails to load it or macOS reports that it cannot check it for malicious software, until the user removes the quarantine (`xattr -dr com.apple.quarantine <bundle>`); only hand such a build to people who know that.
 

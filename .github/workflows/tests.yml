@@ -10,8 +10,10 @@
 #   downloads the VST3 SDK, then runs check.sh --plugin (Xcode builds, VST3 smoke test, rb_hil self-test, auval) on
 #   the runner, which installs into the runner's own ~/Library/Audio/Plug-Ins. No signing, no secrets.
 #
-# Runner: xcode-27 (macOS 27 with Xcode 27.1 as its default, the toolchain the project is developed with; the
-# sanitizer sections need Apple clang 21). The image is a public preview; macos-26 tops out at Xcode 26.6.
+# Runners: the tests job runs on macos-26 with Xcode 26.6, a generally available image (a push to main once waited
+# 15 minutes for a preview runner and was cancelled before any step ran). The sanitizer and plug-in jobs stay on
+# xcode-27 (macOS 27 with Xcode 27.1, the toolchain the project is developed with; the sanitizer sections need Apple
+# clang 21), a public preview image with little capacity.
 
 name: tests
 
@@ -48,12 +50,15 @@ env:
 jobs:
   tests:
     if: github.event_name != 'schedule'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - name: Tools
         run: |
+          ls -d /Applications/Xcode*.app
           brew install coreutils   # check.sh needs timeout
           xcodebuild -version
           cmake --version | head -n 1

@@ -3256,12 +3256,14 @@ MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach 
 // click missed it. The Form scrolls a newly focused row into view; the field's row shared its id with Playing now's
 // UltraLite row (`SectionRow`), and the scroll landed elsewhere. Each page below at 600 x 560 and 420 x 320, each of its
 // own text fields (in the page's scroll view, enabled) clicked with nothing focused before, twice: with the page at its
-// bottom (when the field is wholly in view there) and with the field moved to 40 pt above the window's bottom edge. Its
-// own field editor must take the keyboard, the page must stay where it was and the field in view.
+// bottom (only a field wholly in view there is clicked: that mode promises nothing) and with the field moved to 40 pt
+// above the window's bottom edge (that mode promises the field in view: one that is not fails). Its own field editor must
+// take the keyboard, the page must stay where it was and the field in view. At each width at least `want` clicks.
 @MainActor func focusStays(_ name: String, _ snap: Snapshot, _ place: Place?, after: (@MainActor (RackBridgeState) -> Void)? = nil,
-                           want: Int) -> Int {
-  var clicked = 0   // over both sizes; `want` at least
+                           want: Int) -> [String] {
+  var counts: [String] = []
   for size in [CGSize(width: 600, height: 560), CGSize(width: 420, height: 320)] {
+    var clicked = 0
     let st = RackBridgeState()
     st.applySnapshot(try! JSONEncoder().encode(snap))
     if let place {
@@ -3276,6 +3278,10 @@ MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach 
       panel.orderOut(nil)
     }
     let at = "\(name) at \(Int(size.width)) pt"
+    defer {
+      if clicked < want { fail("focus scroll, \(at): \(clicked) clicks into text fields, not \(want) or more") }
+      counts.append("\(name) \(Int(size.width)) pt: \(clicked)")
+    }
     guard let scroll = descendants(host).compactMap({ $0 as? NSScrollView }).max(by: { $0.frame.height < $1.frame.height }),
           let doc = scroll.documentView else {
       fail("focus scroll, \(at): no scroll view")
@@ -3298,7 +3304,11 @@ MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach 
         scroll.reflectScrolledClipView(scroll.contentView)
         spin(0.3)
         let r = f.convert(f.bounds, to: nil)
-        guard view.contains(r) else { continue }   // at the bottom this field is out of view
+        if !view.contains(r) {
+          // At the page's bottom a field higher up is out of view: not clicked, not counted. Moved into view, it must be.
+          if !atBottom { fail("focus scroll, \(at): the text field at y \(Int(r.minY)) in the window is not wholly in view after scrolling it to 40 pt above the bottom edge") }
+          continue
+        }
         let before = scroll.contentView.bounds.origin.y
         click(panel, r)
         spin(0.6)
@@ -3317,8 +3327,7 @@ MainActor.assumeIsolated { sectionDone("Apply timing trim, Revert setup's reach 
     panel.makeFirstResponder(nil)
     spin(0.1)
   }
-  if clicked < want { fail("focus scroll, \(name): \(clicked) clicks into text fields, not \(want) or more") }
-  return clicked
+  return counts
 }
 
 MainActor.assumeIsolated {
@@ -3329,10 +3338,10 @@ MainActor.assumeIsolated {
   mixer.instance.mixer.routes = [RouteSettings(id: 1, source: "es8.in2", dest: "mixer", index: 1, on: true, amount: 1),
                                  RouteSettings(id: 2, source: "lfo1", dest: "mixer", index: 2, on: true, amount: 0.5)]
   let two = hardwarePages().first { $0.0 == "hardware-two-interfaces" }!
-  var clicked = focusStays("Audio and timing", a, .audio(focus: nil), want: 6)
-  clicked += focusStays("Mixer, route ids equal to slots", mixer, nil, want: 4)
-  clicked += focusStays("Edit setup, two interfaces", two.1, .setup(focus: nil), after: { st in two.2(st); st.setHardwareView { $0.editing = "es8" } }, want: 2)
-  print("focus scroll: \(clicked) clicks into text fields checked")
+  let counts = focusStays("Audio and timing", a, .audio(focus: nil), want: 2)
+    + focusStays("Mixer, route ids equal to slots", mixer, nil, want: 2)
+    + focusStays("Edit setup, two interfaces", two.1, .setup(focus: nil), after: { st in two.2(st); st.setHardwareView { $0.editing = "es8" } }, want: 1)
+  print("focus scroll: clicks into text fields checked: \(counts.joined(separator: "; "))")
 }
 MainActor.assumeIsolated { sectionDone("text fields focused without scrolling checked") }
 

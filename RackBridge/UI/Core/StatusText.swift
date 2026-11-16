@@ -470,7 +470,7 @@ enum RackProblem: Equatable {
   /// The bridge's start error for a missing interface, as it says it (bridge.mm): "'<name>' is not connected" or
   /// "device '<name>' not found". Matched on the raw error; Live's own "Live's device '…' is not connected" is not it.
   static func missingInterfaceError(_ error: String) -> Bool {
-    (error.hasPrefix("'") && error.hasSuffix("' is not connected") && error.count > "' is not connected".count + 1)
+    (error.hasPrefix("'") && error.hasSuffix("' is not connected") && error.count >= "'' is not connected".count)   // the empty-name frame included
       || (error.hasPrefix("device '") && error.hasSuffix("' not found"))
   }
 

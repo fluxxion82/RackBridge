@@ -127,6 +127,17 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(RackOverview(s).recovery?.text, "Clarett is connected again. Press Restart audio.")
       }
     }
+    // A UID-only record (no name): the id, as the offline notice names it.
+    let unnamed = playing { stopped(&$0); $0.studio.devices[0].name = ""; $0.bridge.error = "'' is not connected" }
+    XCTAssertEqual(RackProblem(unnamed), .reconnected(interface: "dev1"))
+    for rack in [false, true] {
+      let n = try XCTUnwrap(Notices.list(for: unnamed, rack: rack).first)
+      XCTAssertEqual(n.text, "dev1 is connected again. Press Restart audio.")
+      XCTAssertEqual(n.action, .restartAudio)
+    }
+    XCTAssertEqual(RackProblem(playing { stopped(&$0); $0.bridge.error = "Live's device '' is not connected" }),
+                   .stopped(failed: false, reason: "Live's device '' is not connected"))
+    XCTAssertFalse(RackProblem.missingInterfaceError("' is not connected"))
     XCTAssertEqual(RackProblem(playing(offline)), .offline(interface: "Clarett"), "still unplugged")
     let other = playing { stopped(&$0); $0.bridge.state = .error; $0.bridge.error = "could not read the sample rate of 'Clarett'" }
     XCTAssertEqual(RackProblem(other), .stopped(failed: true, reason: "could not read the sample rate of 'Clarett'"))

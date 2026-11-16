@@ -92,7 +92,7 @@ enum CalibrationSettings {
   static func nameProblem(_ name: String, library: [String]) -> String? {
     let name = trimmedName(name)
     if !validName(name) { return "Name: 1–64 bytes, no \"/\", not starting with a dot" }
-    if library.contains(name) { return "A table named \"\(name)\" exists" }
+    if library.contains(name) { return "A calibration table named \"\(name)\" exists" }
     return nil
   }
 
@@ -301,30 +301,6 @@ enum VoiceCalibration {
     return Button(enabled: true, caption: nil)
   }
 
-  /// One voice in the Calibrate page's list, shown while no panel is open: "Voice 1 (ES-8 out 1)" and the state of its
-  /// Calibrate… button (`button`).
-  struct Entry: Equatable, Identifiable {
-    let voice: Int
-    let title: String
-    let button: Button
-    /// Task 17b: the table's volts against the port's (`tableVoltsNote`); nil when they agree.
-    var note: String? = nil
-    var id: Int { voice }
-  }
-
-  /// The Calibrate page's way to open a panel (C24: Close, or leaving the page, used to leave only the Voice page's
-  /// Calibrate…): every active voice of a Voice instance, enabled exactly as its Voice row's button. Empty for
-  /// another role or without an instance slot.
-  static func entries(_ s: Snapshot) -> [Entry] {
-    guard s.instanceId != 0, s.instance.role == "voice" else { return [] }
-    let v = s.instance.voice
-    return (0..<max(0, min(v.voices, v.slots.count))).map { i in
-      let port = v.slots[i].pitchPort.map { PortTable.displayName($0, in: s.studio.ports) } ?? "no pitch port"
-      return Entry(voice: i + 1, title: "Voice \(i + 1) (\(port))", button: button(s, voice: i + 1),
-                   note: tableVoltsNote(v.slots[i], ports: s.studio.ports))
-    }
-  }
-
   /// Task 17b (Task 17a's sidecar): "calibrated at ±8.5 V; the port is now ±8 V: recalibrate" when the voice's table was
   /// measured on its pitch port (a table moved to another port is the user's choice, as `tableOutputNote` says) at
   /// volts other than the port's `voltsFs` now; nil otherwise (Linear, an imported table, a port without volts).
@@ -338,7 +314,8 @@ enum VoiceCalibration {
   /// The orange note when the voice's table was measured on another output than its pitch port; nil otherwise.
   static func tableOutputNote(_ slot: VoiceSlot, ports: [StudioPort]? = nil) -> String? {
     guard let measured = slot.tableOutput, let pitch = slot.pitchPort, measured != pitch else { return nil }
-    return "This table was measured on \(PortTable.displayName(measured, in: ports)); on \(PortTable.displayName(pitch, in: ports)) it is off by the difference between the two outputs (up to half a semitone)."
+    let there = PortTable.displayName(pitch, in: ports)
+    return "This calibration table was made on \(PortTable.displayName(measured, in: ports)). On \(there) the pitch can be off by up to half a semitone; calibrate this voice again on \(there) for accurate pitch."
   }
 }
 
@@ -424,6 +401,11 @@ struct CalibrationPanelModel: Equatable {
   let canSave: Bool
   /// "Save and use on voice 1".
   let saveAndUseTitle: String
+  /// A measurement waits for Save: Back, a role change or Restart audio ends the panel and drops it. Shown beside
+  /// Save; nil in every other stage.
+  var unsavedNote: String? {
+    canSave ? "Not saved yet: Back discards this measurement." : nil
+  }
 
   /// - Parameters:
   ///   - lastUsed: `ListenInputMemory.load()`.

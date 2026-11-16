@@ -69,20 +69,16 @@ TEST_CASE("catalogue: every type, its jacks and its rates") {
 }
 
 TEST_CASE("catalogue: default channels") {
-  const DefaultChannels usb = defaultChannels(ModuleType::Es8, Es8Link::Usb, "ES-8");
+  const DefaultChannels usb = defaultChannels(ModuleType::Es8, Es8Link::Usb);
   REQUIRE(usb.found);
   CHECK(usb.outs[0] == 1);
   CHECK(usb.outs[7] == 8);
   CHECK(usb.ins[3] == 4);
-  const DefaultChannels clarett = defaultChannels(ModuleType::Es8, Es8Link::Adat, "Clarett 8Pre");
-  REQUIRE(clarett.found);
-  CHECK(clarett.outs[0] == 11);
-  CHECK(clarett.ins[0] == 13);
-  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat, "MOTU 828").found);
-  const DefaultChannels es9 = defaultChannels(ModuleType::Es9, Es8Link::Usb, "ES-9");
+  CHECK_FALSE(defaultChannels(ModuleType::Es8, Es8Link::Adat).found);   // Phase G: no interface's ADAT channels assumed
+  const DefaultChannels es9 = defaultChannels(ModuleType::Es9, Es8Link::Usb);
   CHECK(es9.outs[0] == 9);
   CHECK(es9.ins[13] == 14);
-  CHECK_FALSE(defaultChannels(ModuleType::Es3, Es8Link::Usb, "ES-8").found);
+  CHECK_FALSE(defaultChannels(ModuleType::Es3, Es8Link::Usb).found);
   CHECK(cv12RangeVolts(CvRange::Calibrated) == doctest::Approx(5.3333).epsilon(1e-4));
 }
 
@@ -113,12 +109,12 @@ TEST_CASE("catalogue: the NTX-8CV, generic interfaces, volts at full scale and t
   CHECK(moduleTypeInfo(ModuleType::Es9).voltsFs == 10.0);
   CHECK(moduleTypeInfo(ModuleType::Es5).voltsFs == 0.0);      // gates
   CHECK(moduleTypeInfo(ModuleType::Esx8Cv).voltsFs == 0.0);   // codes by its range (§7.3)
-  const DefaultChannels d = defaultChannels(ModuleType::Ntx8Cv, Es8Link::Usb, "NTX-8CV");
+  const DefaultChannels d = defaultChannels(ModuleType::Ntx8Cv, Es8Link::Usb);
   REQUIRE(d.found);
   CHECK(d.outs[0] == 1);
   CHECK(d.outs[7] == 8);
   CHECK(d.ins[0] == 0);
-  CHECK_FALSE(defaultChannels(ModuleType::Generic, Es8Link::Usb, "UltraLite-mk5").found);
+  CHECK_FALSE(defaultChannels(ModuleType::Generic, Es8Link::Usb).found);
 }
 
 TEST_CASE("studio: a generic interface and an NTX-8CV") {
@@ -191,7 +187,9 @@ TEST_CASE("studio: a generic interface and an NTX-8CV") {
   c.modules.push_back(g);
   c.modules[0].device = "dev1";
   c.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {11, 12, 13, 14, 15, 16}));
-  CHECK(studioError(c) == "ES-6 needs an ES-8 or ES-3 on its device for its clock");
+  CHECK(studioError(c) == "ES-6 needs the ES-8 or ES-3 whose header it is on");   // Phase H: the header recorded
+  c.modules.back().host = c.modules[0].id;
+  CHECK(studioError(c) == "ES-6 connects to the header of an ES-8 or ES-3, not " + c.modules[0].label);
   // Ids stop at generic-9 (a port name stays within 15 characters: generic-9.out32).
   CHECK(validModuleId("generic-9", ModuleType::Generic));
   CHECK_FALSE(validModuleId("generic-10", ModuleType::Generic));
@@ -309,6 +307,7 @@ TEST_CASE("studio: channel ownership, the ES-5 alias and inputs") {
   // Inputs: one module per channel; at most 24 per device.
   s = topologyA();
   StudioModule es6 = base("es6", ModuleType::Es6, "ES-6", {}, {1, 5, 6, 7, 8, 9});
+  es6.host = "es8";   // Phase H: on the ES-8's header
   s.modules.push_back(es6);
   CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 in 1)");
   s.modules.back().ins = {5, 6, 7, 8, 9, 10};
@@ -320,10 +319,13 @@ TEST_CASE("studio: channel ownership, the ES-5 alias and inputs") {
   n.modules.pop_back();
   n.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {15, 16, 17, 18, 19, 20, 21, 22}));
   n.modules.back().es7 = true;
-  CHECK(studioError(n) == "ES-6 needs an ES-8 or ES-3 on its device for its clock");
+  CHECK(studioError(n) == "ES-6 needs the ES-8 or ES-3 whose header it is on");
+  n.modules.back().host = "es3";
+  CHECK(studioError(n) == "ES-6: no host module 'es3'");
   n.modules.push_back(base("es3", ModuleType::Es3, "ES-3", {1, 2, 3, 4, 5, 6, 0, 0}, {}));
   CHECK(studioError(n) == "");   // 14 + 8 inputs
   n.modules.back() = base("es8", ModuleType::Es8, "ES-8", {1, 2, 3, 4, 5, 6, 0, 0}, {23, 24, 25, 26});
+  n.modules[n.modules.size() - 2].host = "es8";
   CHECK(studioError(n) == "at most 24 inputs on one device");   // 14 + 8 + 4
 }
 
@@ -462,13 +464,17 @@ TEST_CASE("studio review fixes: the rules run in ordered passes over the whole s
   CHECK(studioError(s) == "ESX-8CV sits on a host, not on a device's channels");
   // A limit (inputs per device) after channel ownership, whichever module comes first.
   s = topologyA();
+  // Phase H: one ES-6 per ES-8 or ES-3 header, so the third input module is an interface of its own.
   s.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {9, 10, 11, 12, 13, 14, 15, 16}));
   s.modules.back().es7 = true;
+  s.modules.back().host = "es8";
   s.modules.push_back(base("es6-2", ModuleType::Es6, "ES-6 2", {}, {17, 18, 19, 20, 21, 22, 23, 24}));
   s.modules.back().es7 = true;
-  s.modules.push_back(base("es6-3", ModuleType::Es6, "ES-6 3", {}, {25, 26, 27, 28, 29, 30, 31, 1}));
-  s.modules.back().es7 = true;   // 4 + 3 x 8 = 28 inputs; es6-3 in 8 reads ES-8 in 1's channel
-  CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 3 in 8)");
+  s.modules.back().host = "es3";
+  StudioModule lines = base("generic", ModuleType::Generic, "Lines", {}, {25, 26, 27, 28, 29, 30, 31, 1});
+  lines.inVolts = 10.0;
+  s.modules.push_back(lines);   // 4 + 2 x 8 + 8 = 28 inputs; Lines in 8 reads ES-8 in 1's channel
+  CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and Lines in 8)");
   s.modules.back().ins.back() = 32;
   CHECK(studioError(s) == "at most 24 inputs on one device");
   // The present devices: ranges, then rates, then identity (the ES-8 over ADAT at 96 kHz comes before the ES-3).
@@ -521,6 +527,7 @@ TEST_CASE("studio review fixes: two jacks of one module may read one input chann
   s.modules[0].ins = {1, 1, 3, 4};
   CHECK(studioError(s) == "");
   s.modules.push_back(base("es6", ModuleType::Es6, "ES-6", {}, {5, 6, 7, 8, 9, 1}));
+  s.modules.back().host = "es8";
   CHECK(studioError(s) == "device input 1 is read twice (ES-8 in 1 and ES-6 in 6)");
 }
 

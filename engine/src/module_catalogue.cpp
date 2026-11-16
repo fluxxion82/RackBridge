@@ -1,5 +1,4 @@
 #include "rackbridge/module_catalogue.h"
-#include <cctype>
 
 namespace rackbridge {
 
@@ -19,18 +18,6 @@ constexpr ModuleTypeInfo kTypes[kModuleTypes] = {
     {ModuleType::Generic, "generic", "Interface", Placement::Device, kMaxGenericOuts, kMaxGenericIns, JackKind::Level, "out",
      true, 0.0, false},
 };
-
-bool containsClarett(std::string_view name) noexcept {
-  constexpr std::string_view kWord = "clarett";
-  if (name.size() < kWord.size()) return false;
-  for (size_t i = 0; i + kWord.size() <= name.size(); ++i) {
-    bool same = true;
-    for (size_t k = 0; k < kWord.size() && same; ++k)
-      same = char(std::tolower(static_cast<unsigned char>(name[i + k]))) == kWord[k];
-    if (same) return true;
-  }
-  return false;
-}
 
 }  // namespace
 
@@ -52,7 +39,7 @@ bool moduleRateAllowed(ModuleType t, Es8Link link, double rate) noexcept {
   return moduleTypeInfo(t).highRates;
 }
 
-DefaultChannels defaultChannels(ModuleType t, Es8Link link, std::string_view deviceName) noexcept {
+DefaultChannels defaultChannels(ModuleType t, Es8Link link) noexcept {
   DefaultChannels d;
   const auto fill = [&d](int firstOut, int nOuts, int firstIn, int nIns) {
     for (int i = 0; i < nOuts; ++i) d.outs[size_t(i)] = firstOut + i;
@@ -62,7 +49,6 @@ DefaultChannels defaultChannels(ModuleType t, Es8Link link, std::string_view dev
   switch (t) {
     case ModuleType::Es8:
       if (link == Es8Link::Usb) fill(1, 8, 1, 4);
-      else if (containsClarett(deviceName)) fill(11, 8, 13, 4);
       break;
     case ModuleType::Es9: fill(9, 8, 1, 14); break;
     case ModuleType::Ntx8Cv: fill(1, 8, 1, 0); break;

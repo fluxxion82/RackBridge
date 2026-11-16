@@ -37,6 +37,12 @@ constexpr const char* kLockHeld =
     "another RackBridge bridge owns the hardware (AU and VST3 in one set, or bridge_cli running?)";
 constexpr const char* kRateChanged = "sample rate changed";   // CoreAudioClient's lastError() for a rate change
 
+// A failed save's error: the store's own reason when it has one (Phase G: no copy of an unreadable config.json could be
+// kept), else kConfigSaveFailed. Either way nothing changed.
+std::string saveFailedText(const ConfigStore& store) {
+  return store.failure().empty() ? std::string(kConfigSaveFailed) : store.failure();
+}
+
 bool envFlag(const char* name) {
   const char* v = std::getenv(name);
   return v && *v && std::strcmp(v, "0") != 0;
@@ -389,7 +395,7 @@ bool Bridge::setInputsAllowed(bool allowed, std::string& error) {
     case ConfigStore::SaveOutcome::Withheld: error = kConfigWithheld; break;   // a refused studio: this session only
     case ConfigStore::SaveOutcome::Failed:   // gate F #4: the disk refused it: nothing changes
       config_.inputsAllowed = was;
-      error = kConfigSaveFailed;
+      error = saveFailedText(store_);
       return false;
   }
   if (allowed || !inputsEnabled_) return false;
@@ -922,7 +928,7 @@ bool Bridge::saveInputTrim(const InputTrim& in, std::string& error) {
   StudioConfig next = config_;
   if (!putInputTrim(next, t)) { error = "trim out of bounds"; return false; }
   const ConfigStore::SaveOutcome saved = store_.saveOutcome(next);
-  if (saved == ConfigStore::SaveOutcome::Failed) { error = kConfigSaveFailed; return false; }   // gate F #4: not stored
+  if (saved == ConfigStore::SaveOutcome::Failed) { error = saveFailedText(store_); return false; }   // gate F #4: not stored
   config_ = std::move(next);
   if (t.deviceUid == deviceUid_) applyInputTrimsLocked();   // M7: by the port's device-local index
   if (saved == ConfigStore::SaveOutcome::Withheld) { error = kConfigWithheld; return false; }   // this session only
@@ -938,7 +944,7 @@ bool Bridge::removeInputTrim(const std::string& deviceUid, int input, std::strin
     return false;
   }
   const ConfigStore::SaveOutcome saved = store_.saveOutcome(next);
-  if (saved == ConfigStore::SaveOutcome::Failed) { error = kConfigSaveFailed; return false; }   // gate F #4: kept
+  if (saved == ConfigStore::SaveOutcome::Failed) { error = saveFailedText(store_); return false; }   // gate F #4: kept
   config_ = std::move(next);
   if (deviceUid == deviceUid_) applyInputTrimsLocked();
   if (saved == ConfigStore::SaveOutcome::Withheld) { error = kConfigWithheld; return false; }   // removed for this session
@@ -985,7 +991,7 @@ std::string Bridge::setConfig(const StudioConfig& c, bool withInputTrims) {
   next.studioRefused = studioEditRefusal(next);
   // Gate F #4: a save the file system refuses changes nothing (no stop, no new epoch): the caller reports it and keeps
   // its edit for a retry. A withheld one (a refused studio, or one studioError() refuses) is this session's only.
-  if (store_.saveOutcome(next) == ConfigStore::SaveOutcome::Failed) return kConfigSaveFailed;
+  if (store_.saveOutcome(next) == ConfigStore::SaveOutcome::Failed) return saveFailedText(store_);
   // Task 15c (GD-3): a new studio epoch restarts a running (or wanted) engine: recorded before it acts.
   const bool acts = runningLocked() || wantHardware_ > 0;
   const uint32_t epochWas = studioEpoch();

@@ -156,9 +156,9 @@ TEST_CASE("studio config: non-default fields round-trip") {
   std::string err;
   auto back = studioConfigFromJson(toJson(c), err);
   REQUIRE(back.has_value());
-  CHECK(back->version == 3);
+  CHECK(back->version == kConfigVersion);   // Phase H: written as version 4
   int fv = 0;
-  REQUIRE(studioConfigFromJson(toJson(c), err, &fv)); CHECK(fv == 3);
+  REQUIRE(studioConfigFromJson(toJson(c), err, &fv)); CHECK(fv == kConfigVersion);
   CHECK(back->es8OutDeviceChannels == c.es8OutDeviceChannels);
 }
 

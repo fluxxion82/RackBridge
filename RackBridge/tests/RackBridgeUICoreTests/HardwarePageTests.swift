@@ -127,7 +127,7 @@ final class HardwarePageTests: XCTestCase {
     s.studio.refused = "modules[1]: unknown type 'esx8md'"
     var p = HardwarePage()
     _ = p.follow(s, busy: false)
-    XCTAssertEqual(p.askRecovery(), .draftFromMigrated)
+    XCTAssertEqual(p.askRecovery(s), .draftFromMigrated)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     rec.addBase("es8", device: "dev1", link: "adat")
@@ -159,7 +159,7 @@ final class HardwarePageTests: XCTestCase {
     XCTAssertEqual(p.state(s), .unchanged, "nothing to apply from it")
     XCTAssertFalse(p.canApply(s))
     // The recovery's draft is typed: the raw text goes.
-    _ = p.askRecovery()
+    _ = p.askRecovery(s)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     s.studio.recovery = RecoveryDraft(studio: rec.json(), outputTrims: [:])
@@ -204,7 +204,7 @@ final class HardwarePageTests: XCTestCase {
   }
 
   /// T18-1: a started draft whose studio another instance changed meanwhile never applies over it silently: the state
-  /// says the studio moved and Apply stays off, even with a valid check; Keep my edits rebases (a new check is due), Revert
+  /// says the studio moved and Apply stays off, even with a valid check; Continue with my changes rebases (a new check is due), Revert
   /// takes the new studio.
   func testAStudioAppliedElsewhereStopsApplyUntilRebasedOrReverted() throws {
     var s = try snapshot()
@@ -249,7 +249,7 @@ final class HardwarePageTests: XCTestCase {
     s.studio.refused = "modules[1]: unknown type 'esx8md'"
     var p = HardwarePage()
     _ = p.follow(s, busy: false)
-    _ = p.askRecovery()
+    _ = p.askRecovery(s)
     var rec = HardwareDraft()
     rec.devices = [DraftDevice(id: "dev1", uid: "", name: "Clarett")]
     rec.addBase("es8", device: "dev1", link: "adat")

@@ -50,7 +50,7 @@ struct Snapshot: Codable, Equatable {
   /// Schema 7: the CoreAudio devices present (were their names).
   var devices: [DetectedDeviceStatus] = []
   var producer = ProducerStatus()
-  /// The Calibrate page's test level; nil when off.
+  /// A jack page's test level; nil when off.
   var test: TestLevel? = nil
   /// The calibration library's table names, sorted.
   var calibrations: [String] = []
@@ -307,7 +307,7 @@ struct BridgeStatus: Codable, Equatable {
   var cuts: Int = 0
   var cutFenced: Int = 0
   /// M7 Task 15c: the io thread's cut record (every cut by cause, every drop, the undecided gauges) and the commands
-  /// counted unanchored. `cutRecord.events` are the destination breaks (eligible events) the Device page shows.
+  /// counted unanchored. `cutRecord.events` are the destination breaks (eligible events) Diagnostics shows.
   var cutRecord = CutRecord()
   var unanchored: Int = 0
   /// M7 Task 15c (GD-3): the newest engine restart attempts with their causes, newest last.
@@ -515,9 +515,13 @@ struct DetectedDeviceStatus: Codable, Equatable {
   var outputs: Int = 0
   var inputs: Int = 0
   var rate: Double = 0
+  /// Phase H: the name CoreAudio gives each output and input channel ("ADAT 3"; the bridge writes "Out 3" / "In 3" when
+  /// the driver gives none).
+  var outputNames: [String] = []
+  var inputNames: [String] = []
 
   enum CodingKeys: String, CodingKey, CaseIterable {
-    case uid, name, outputs, inputs, rate
+    case uid, name, outputs, inputs, rate, outputNames, inputNames
   }
 }
 
@@ -581,7 +585,7 @@ struct ProducerStatus: Codable, Equatable {
   }
 }
 
-/// The Calibrate page's test level: one output held at a voltage.
+/// A jack page's test level: one output held at a voltage.
 struct TestLevel: Codable, Equatable {
   /// Schema 7: the port by name ("es8.out3").
   var port: String = ""
@@ -1194,6 +1198,9 @@ extension DetectedDeviceStatus {
     outputs = c.lenientInt(.outputs)
     inputs = c.lenientInt(.inputs)
     rate = c.lenientDouble(.rate)
+    // Each name keeps its channel's position: an element that is not a string reads "" (review: never shift the rest).
+    outputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .outputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
+    inputNames = ((try? c.decodeIfPresent(LenientSlots<String>.self, forKey: .inputNames)) ?? nil)?.values.map { $0 ?? "" } ?? []
   }
 }
 
@@ -1390,7 +1397,7 @@ struct CalibrationHolder: Codable, Equatable {
   }
 }
 
-/// The table selected in the Calibrate page's library list (`selectCalibration`).
+/// The table selected in the calibration tables page's list (`selectCalibration`).
 struct LibraryTableStatus: Codable, Equatable {
   var name: String = ""
   /// No sidecar: the curve and summary fields keep their defaults.

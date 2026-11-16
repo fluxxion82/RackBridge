@@ -1,4 +1,5 @@
 #pragma once
+#include <sys/types.h>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -25,10 +26,14 @@ public:
   static std::filesystem::path defaultDir();
   // ~/Library/Application Support/RackBridge, whatever the environment says ($HOME, else the passwd entry).
   static std::filesystem::path userDir();
-  // Creates the directory and writes defaults when config.json is missing; a file that is not a JSON object
-  // is renamed to config.json.broken (replacing an older one) and defaults are written in its place; one that names
-  // "modules" (a hand-edited v3 studio) is refused instead and left as it is (studioRefused, studioAsRead its text). An
-  // unreadable file or an unwritable directory yields the defaults without touching anything. A file whose
+  // Creates the directory and writes the first-run setup (firstRunConfig: Phase G, an empty setup that names no device)
+  // when config.json is missing; a file that is not a JSON object is renamed to config.json.broken (replacing an older
+  // one) and the first-run setup is written in its place; one that names "modules" (a hand-edited v3 studio) is refused
+  // instead and left as it is (studioRefused, studioAsRead its text). A file that exists but cannot be read
+  // (permissions, an I/O error; Phase G review round 1) yields the first-run setup refused with why and the path
+  // ("<path> cannot be read (…)", studioAsRead "{}" so no edit clears it): nothing is saved over it (saveOutcome
+  // withholds a refused studio), and a setup applied later (which clears the refusal) first keeps it as
+  // config.json.unreadable (write). An unwritable directory yields the first-run setup without touching anything. A file whose
   // "version" is below 2 (M1's) loads as the normalised version 2 (identity trims, version 2) and the file is left
   // untouched: a save-back would be a read-modify-write that can overwrite another process's newer save (save()
   // holds no interprocess lock). The next save() writes version 2.
@@ -40,6 +45,14 @@ public:
   // file stays as the user left it. The one backup, config.v2.json: a copy of config.json made once (temporary, rename),
   // before the first save that writes the studio over a file of version 1 or 2, never replaced afterwards (writeBackup).
   // A backup that is due and fails fails the save: nothing is written, config.json stays the v1/v2 file.
+  // Phase G review round 2: over the file the last load found unreadable, the complete temporary is written and synced,
+  // then that file is hard-linked to the first free recovery name (config.json.unreadable, then .unreadable.1, .2, …;
+  // never replacing one), then the temporary is renamed over config.json. That file is never moved, renamed or deleted:
+  // a link that cannot be made, or an install that fails, fails the save with config.json as it was (the temporary
+  // removed). A different file at config.json by then (another store saved first) is saved over without a copy.
+  // Phase G review round 3: the directory is synced after the recovery link (a failure fails the save before the
+  // install) and after the install (a failure there still counts as saved: the file is in place, only its durability
+  // is uncertain).
   bool save(const StudioConfig& c) { return saveOutcome(c) == SaveOutcome::Saved; }
   // Gate F #4: why save() returned false. Withheld: by design, a refused studio or one studioError() refuses (the file
   // stays as the user left it; callers keep such a config for the session only, as before). Failed: the file system
@@ -52,15 +65,39 @@ public:
   bool writeBackup(const std::string& text) const;
   const std::filesystem::path& dir() const { return dir_; }
   // M7 (design §5.2): the refused studio's recovery draft, "start from a fresh migrated studio": c (its trims, inputs
-  // switch) with the studio config.v2.json's v2 keys migrate to when that backup reads, else
-  // the v2 defaults' (withMigratedStudio); no per-device correction (deviceTrimMs) carries over, its ids named the
-  // refused studio's devices. Gate F fixes (H6, Note 6): the backup's input trims (by input port and device UID, as its
+  // switch) with the studio config.v2.json's v2 keys migrate to when that backup reads (withMigratedStudio), else
+  // (Phase G) an empty setup (withEmptyStudio: no rig is invented); no per-device correction (deviceTrimMs) carries
+  // over, its ids named the refused studio's devices. Gate F fixes (H6, Note 6): the backup's input trims (by input port and device UID, as its
   // migration keeps them) over c's of the same identity; the defaults-only draft keeps c's alone. Nothing is saved: the
   // user applies the draft.
   StudioConfig migratedDraft(const StudioConfig& c) const;
+  // TEST-ONLY seam: the file operations write() makes on the way to config.json; nullptr is the real call.
+  struct FileOps {
+    int (*fsync)(int fd) = nullptr;                         // the temporary's sync
+    int (*link)(const char* from, const char* to) = nullptr;     // the recovery copy of an unreadable config.json
+    int (*rename)(const char* from, const char* to) = nullptr;   // the install over config.json
+    int (*dirSync)(const char* dir) = nullptr;   // the directory's fsync, after the recovery link and after the install
+  };
+  void setFileOpsForTesting(const FileOps& ops) { ops_ = ops; }
+  // Why the last saveOutcome() failed, in plain words for the editor, when the store knows more than "the file system
+  // refused it": the recovery copy of an unreadable config.json could not be made (its reason, and what to do). Empty
+  // otherwise (callers then report kConfigSaveFailed); cleared by every saveOutcome().
+  const std::string& failure() const { return failure_; }
 private:
   bool write(const StudioConfig& c);   // saveOutcome's file system part: the backup when due, the temporary, the rename
+  StudioConfig unreadableConfig(const std::filesystem::path& file, const std::string& why);
+  // write()'s recovery copy: true when the file found unreadable is linked to a recovery name (or one already is), is
+  // gone, or was replaced by another file since the load; false when it is there and no link could be made.
+  bool keepUnreadable(const std::filesystem::path& file);
   std::filesystem::path dir_;
+  FileOps ops_;
+  std::string failure_;
+  // Phase G review: the last load found config.json but could not read it (that file's device and inode, when stat
+  // told them); the next write keeps it, and only a successful install clears this.
+  bool unreadable_{false};
+  bool unreadableKnown_{false};
+  dev_t unreadableDev_{0};
+  ino_t unreadableIno_{0};
 };
 
 // flock(LOCK_EX | LOCK_NB) on <dir>/bridge.lock. flock locks belong to the open file description, so two

@@ -136,17 +136,23 @@ struct Held {
   Claim claim;
 };
 
-// The ports `held` that `after` no longer has: "" when none; else the confirmation setStudio needs, "removes es3: Bass
-// (pitch 1), Lead (cv 2) lose their ports" (a dropped module by its id; a port gone from a module that stays, a generic
-// interface with fewer jacks, by its name).
+// The ports `held` that `after` no longer has, or no longer lets them hold: "" when none; else the confirmation setStudio
+// needs, "removes es3: Bass (pitch 1), Lead (cv 2) lose their ports" (a dropped module by its id; a port gone from a module
+// that stays, a generic interface with fewer jacks, by its name; Phase G review round 1: a port `after` reserves, an
+// ES-5's data on its host's output or an output on channel 0, by its name and why: "removes es8.out7 (ES-5 data): …").
 inline std::string lossText(const Studio& after, const std::vector<Held>& held) {
   const StudioTable table(after);
   std::vector<std::string> gone, holders;
   for (const Held& h : held) {
-    if (table.outputOrdinal(h.port) >= 0) continue;
+    const TableOutput* kept = table.output(table.outputOrdinal(h.port));
+    // A port on another interface than the one the instance plays on after the change is dropped by the bridge too (an
+    // ES-5 and its expanders moved to a host on another interface record).
+    const bool elsewhere = kept && kept->device != defaultInstanceDevice(after);
+    if (kept && kept->reserved.empty() && kept->available && !elsewhere) continue;
     std::string module, word;
     int jack = 0;
-    const std::string what = splitPortName(h.port, module, word, jack) && !findModule(after, module) ? module : h.port;
+    const std::string what = kept ? h.port + " (" + (!kept->reserved.empty() ? kept->reserved : !kept->available ? std::string(kNotMappedReason) : std::string("on another interface")) + ")"
+                             : splitPortName(h.port, module, word, jack) && !findModule(after, module) ? module : h.port;
     if (std::find(gone.begin(), gone.end(), what) == gone.end()) gone.push_back(what);
     const std::string who = h.claim.label + " (" + h.claim.signal + ")";
     if (std::find(holders.begin(), holders.end(), who) == holders.end()) holders.push_back(who);

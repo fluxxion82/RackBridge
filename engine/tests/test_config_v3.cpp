@@ -85,7 +85,7 @@ TEST_CASE("config v3: a v2 file migrates to es8 and es5 (design §5.2)") {
   CHECK(off.outputTrims.empty());
   // Phase B: a v2 file is written as v3, its studio the migrated one, none of v2's device keys (design §5.3).
   const json back = json::parse(toJson(off));
-  CHECK(back["version"] == 3);
+  CHECK(back["version"] == kConfigVersion);   // Phase H: every save writes version 4
   REQUIRE(back["modules"].size() == 1);
   CHECK(back["devices"][0]["name"] == "MOTU");
   CHECK(back["modules"][0]["outs"] == json::array({3, 4, 5, 6, 7, 8, 9, 10}));
@@ -173,7 +173,7 @@ TEST_CASE("config v3: round trip of an explicit studio") {
   CHECK(c.inputTrims[1].input == 0);
   const std::string text = toJson(c);
   const json j = json::parse(text);
-  CHECK(j["version"] == 3);
+  CHECK(j["version"] == kConfigVersion);
   CHECK(j["modules"].size() == 5);
   for (const char* k : {"deviceName", "es8OutDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset", "es8InDeviceChannels"})
     CHECK_FALSE(j.contains(k));   // no legacy projection (design §5.3)
@@ -421,7 +421,7 @@ TEST_CASE("config v3 review fixes: a refused studio keeps its keys as read (Code
   CHECK(kept["modules"][1]["type"] == "esx8md");
   CHECK(kept["liveDevice"]["name"] == "Clarett 8Pre");
   CHECK(kept["devices"][0]["uid"] == "ES8-UID");
-  CHECK(json::parse(toJson(c)).value("version", 0) == 3);   // never written (save refuses it), but serialisable
+  CHECK(json::parse(toJson(c)).value("version", 0) == kConfigVersion);   // never written (save refuses it), but serialisable
   // A studioError refusal: the typed studio is complete, nothing more to keep.
   j = json::parse(kTopologyA);
   j["modules"][1]["outs"][0] = 3;

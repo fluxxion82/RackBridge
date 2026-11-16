@@ -249,6 +249,18 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(result.listenSummary, "nothing listened")
   }
 
+  /// The unsaved-measurement line shows only while a result waits for Save.
+  func testUnsavedNote() {
+    let r = CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2, trackedLo: -3,
+                                    trackedHi: 6, absent: [], warnings: [])
+    let result = CalibrationPanelModel(snapshot: snapshot(phase: .result, result: r), lastUsed: nil, silentFor: 0)
+    XCTAssertEqual(result.unsavedNote, "Not saved yet: Back discards this measurement.")
+    for phase in [CalibrationPhase.listen, .aborted] {
+      let m = CalibrationPanelModel(snapshot: snapshot(phase: phase), lastUsed: nil, silentFor: 0)
+      XCTAssertNil(m.unsavedNote, "\(phase)")
+    }
+  }
+
   func testTheResult() {
     let r = CalibrationResultStatus(firstNote: 12, lastNote: 120, worstCents: 1.75, driftCents: 2, trackedLo: -3,
                                     trackedHi: 6, absent: [AbsentNoteStatus(note: 116, reason: "octaveJump", volts: 6.92),
@@ -302,7 +314,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertTrue(CalibrationSettings.validName(String(repeating: "x", count: 64)))
     XCTAssertNil(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: []))
     XCTAssertNil(CalibrationSettings.nameProblem("VCO", library: ["Old"]))
-    XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO", library: ["VCO"]), "A calibration table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.nameProblem("a/b", library: []),
                    "Name: 1–64 bytes, no \"/\", not starting with a dot")
     // Blanks at either end are trimmed for the checks (C24: a trailing space disabled Save), not refused.
@@ -310,12 +322,12 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertEqual(CalibrationSettings.trimmedName("VCO  2"), "VCO  2", "inner blanks stay")
     XCTAssertNil(CalibrationSettings.nameProblem("VCO ", library: ["Old"]))
     XCTAssertNil(CalibrationSettings.nameProblem(" VCO", library: ["Old"]))
-    XCTAssertEqual(CalibrationSettings.nameProblem("VCO ", library: ["VCO"]), "A table named \"VCO\" exists")
+    XCTAssertEqual(CalibrationSettings.nameProblem("VCO ", library: ["VCO"]), "A calibration table named \"VCO\" exists")
     XCTAssertNotNil(CalibrationSettings.nameProblem("   ", library: []))
     XCTAssertNotNil(CalibrationSettings.nameProblem(" .x", library: []))
     XCTAssertNil(CalibrationSettings.problem(name: "Bass voice 1 2026-10-29 ", a4: 440, lo: -4, hi: 7.5, library: []))
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: -4, hi: 7.5, library: ["VCO"]),
-                   "A table named \"VCO\" exists")
+                   "A calibration table named \"VCO\" exists")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 414.9, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: nil, lo: -4, hi: 7.5, library: []), "A4 must be 415–466 Hz")
     XCTAssertEqual(CalibrationSettings.problem(name: "VCO", a4: 440, lo: nil, hi: 7.5, library: []), "The range needs two numbers")
@@ -407,7 +419,7 @@ final class CalibrationPanelModelTests: XCTestCase {
   }
 
   /// Gate F #11: a voice whose pitch is on an ESX-8CV output (12-bit, Cv12) cannot be calibrated: the button is off with
-  /// the engine's own reason (openRefusal), before the user clicks; the Calibrate page's entry says the same.
+  /// the engine's own reason (openRefusal), before the user clicks.
   func testCalibrateIsOffWithTheReasonForATwelveBitPitchPort() {
     var s = snapshot()
     s.calibration = CalibrationStatus()
@@ -420,7 +432,6 @@ final class CalibrationPanelModelTests: XCTestCase {
     s.instance.voice.slots[0].pitchPort = "esx8cv.out3"
     let off = VoiceCalibration.Button(enabled: false, caption: "esx8cv.out3 is a 12-bit output: it cannot be calibrated")
     XCTAssertEqual(VoiceCalibration.button(s, voice: 1), off)
-    XCTAssertEqual(VoiceCalibration.entries(s).first?.button, off)
     // openRefusal's order: an unclaimed pitch port says so first; another voice's sweep comes after the Cv12 refusal.
     s.portErrors["pitch1"] = "taken by CV (cv1)"
     XCTAssertEqual(VoiceCalibration.button(s, voice: 1).caption, "set a pitch port first")
@@ -468,28 +479,7 @@ final class CalibrationPanelModelTests: XCTestCase {
     XCTAssertNil(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: nil)))
     XCTAssertEqual(VoiceCalibration.tableOutputNote(VoiceSlot(pitchPort: "es8.out1", gatePort: nil, table: "T", tableOutput: "es8.out3"),
                                                     ports: s.studio.ports),
-                   "This table was measured on ES-8 out 3; on ES-8 out 1 it is off by the difference between the two outputs (up to half a semitone).")
-  }
-
-  /// The Calibrate page lists the active voices with the Voice row's Calibrate… rules while no panel is open.
-  func testTheCalibratePageEntries() {
-    var s = snapshot()
-    s.calibration = CalibrationStatus()
-    XCTAssertEqual(VoiceCalibration.entries(s), [
-      VoiceCalibration.Entry(voice: 1, title: "Voice 1 (ES-8 out 1)", button: VoiceCalibration.Button(enabled: true, caption: nil)),
-      VoiceCalibration.Entry(voice: 2, title: "Voice 2 (no pitch port)",
-                             button: VoiceCalibration.Button(enabled: false, caption: "set a pitch port first")),
-    ])
-    s.calibration.holder = CalibrationHolder(instanceId: 9, voice: 2, label: "Lead")
-    XCTAssertEqual(VoiceCalibration.entries(s).map(\.button.caption), ["voice 2 of 'Lead' is calibrating", "set a pitch port first"])
-    s.calibration.holder = nil
-    s.instance.voice.voices = 1
-    XCTAssertEqual(VoiceCalibration.entries(s).map(\.voice), [1])
-    s.instance.role = "cv"
-    XCTAssertEqual(VoiceCalibration.entries(s), [], "only a Voice instance calibrates")
-    s.instance.role = "voice"
-    s.instanceId = 0
-    XCTAssertEqual(VoiceCalibration.entries(s), [])
+                   "This calibration table was made on ES-8 out 3. On ES-8 out 1 the pitch can be off by up to half a semitone; calibrate this voice again on ES-8 out 1 for accurate pitch.")
   }
 
   func testTheLibraryDetail() throws {
@@ -601,7 +591,6 @@ final class CalibrationPanelModelTests: XCTestCase {
     s.instance.voice.slots[0] = VoiceSlot(pitchPort: "generic.out1", table: "VCO", tableOutput: "generic.out1", tableVoltsFs: 8.5)
     XCTAssertEqual(VoiceCalibration.tableVoltsNote(s.instance.voice.slots[0], ports: s.studio.ports),
                    "calibrated at ±8.5 V; the port is now ±8 V: recalibrate")
-    XCTAssertEqual(VoiceCalibration.entries(s).first?.note, "calibrated at ±8.5 V; the port is now ±8 V: recalibrate")
     var same = s.instance.voice.slots[0]
     same.tableVoltsFs = 8
     XCTAssertNil(VoiceCalibration.tableVoltsNote(same, ports: s.studio.ports), "the same volts")

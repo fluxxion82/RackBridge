@@ -47,8 +47,8 @@ inline int runConfigFromText(const std::string& text, const std::string& label, 
 }
 
 // <dir>/config.json as the bridge would load it, without writing anything (Task 22/23 fixes: read once by readConfigText
-// and parsed by runConfigFromText; nothing here can create, rename or write a file): no config.json reads the defaults (the
-// bridge would write those at its first start); a file that is not a config is refused (1, `err`) rather than renamed to
+// and parsed by runConfigFromText; nothing here can create, rename or write a file): no config.json reads the first-run
+// setup (Phase G: empty; the bridge would write it at its first start); a file that is not a config is refused (1, `err`) rather than renamed to
 // config.json.broken as ConfigStore::load() would.
 inline int loadForRun(const std::filesystem::path& dir, StudioConfig& out, std::string& err) {
   const std::filesystem::path file = dir / "config.json";
@@ -56,7 +56,7 @@ inline int loadForRun(const std::filesystem::path& dir, StudioConfig& out, std::
   if (!readConfigText(file, text)) {
     std::error_code ec;
     if (!std::filesystem::exists(file, ec) && !ec) {
-      out = StudioConfig{};
+      out = firstRunConfig();
       return 0;
     }
     err = "cannot read " + file.string();

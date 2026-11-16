@@ -1,7 +1,7 @@
 import Foundation
 
 // M4's editor logic, pure (design §3, §4, §7, §8): the routes' units, labels and destinations, the Mod section of the
-// Voice and CV pages, the Mixer page, the Device page's Inputs section and the Calibrate page's Trim inputs. Every
+// Voice and CV pages, the Mixer page, Audio and timing's Inputs section and a jack's page Trim inputs. Every
 // rule here follows the plug-in's: route_commands.h (the counts, trimRefusal's order), config.cpp (the names),
 // RackBridge.mm (what each command does), snapshot_json.h (what the snapshot says). M5 (its design §1, §5, §8): the
 // generator sources (LFO 1-2, Env 1-2) after the inputs, the Voice aux destination, and their notes.
@@ -659,7 +659,7 @@ enum MixerModel {
   static func canAddOutput(_ s: Snapshot) -> Bool { nextSlot(s) != nil && !addChoices(s).isEmpty }
 }
 
-/// The Device page's Inputs section (design §8).
+/// Audio and timing's Inputs section (design §8).
 struct InputsModel: Equatable {
   struct Row: Equatable, Identifiable {
     let input: Int
@@ -684,9 +684,14 @@ struct InputsModel: Equatable {
   /// Turn on (before any route reads an input): both send requestInputs.
   let retry: Bool
   let turnOn: Bool
+  /// The setup has an input port at all (a module with inputs). Without one there is nothing to switch on: the section
+  /// is the one grey line `noInputsLine`, with no switch and no button.
+  let hasInputPorts: Bool
+  static let noInputsLine = "No module in the setup has inputs."
 
   init(_ s: Snapshot) {
     let i = s.inputs
+    hasInputPorts = s.studio.ports.contains { $0.kind == StudioPort.input }
     allowed = i.allowed
     // Schema 7: the instance device's input ports, by device-local index.
     rows = i.ports.indices.map { k in
@@ -729,9 +734,10 @@ struct InputsModel: Equatable {
       lines.append(PanelLine(text: "Cycles without the inputs: \(StatusText.count(i.lost)) · samples replaced: \(StatusText.count(i.nonFinite))",
                              tone: .warning))
     }
-    self.lines = lines
-    self.retry = retry
-    self.turnOn = turnOn
+    let none = !hasInputPorts
+    self.lines = none ? [PanelLine(text: InputsModel.noInputsLine, tone: .secondary)] : lines
+    self.retry = none ? false : retry
+    self.turnOn = none ? false : turnOn
   }
 }
 
@@ -773,8 +779,8 @@ enum InputsText {
 
   /// The Mod section's line on the inputs, while a route is on: why its input reads nothing; nil while they are read.
   static func routesLine(_ i: InputsStatus) -> PanelLine? {
-    if let n = i.notice { return PanelLine(text: "\(n): Retry on the Device page.", tone: .error) }
-    if !i.allowed { return PanelLine(text: "The inputs are switched off on the Device page: routes add nothing.", tone: .warning) }
+    if let n = i.notice { return PanelLine(text: "\(n): Retry in Rack › Audio and timing.", tone: .error) }
+    if !i.allowed { return PanelLine(text: "The inputs are switched off in Rack › Audio and timing: routes add nothing.", tone: .warning) }
     if i.asking { return PanelLine(text: "Waiting for the microphone permission…", tone: .secondary) }
     if !i.enabled { return PanelLine(text: "Turning the inputs on (the audio restarts once)…", tone: .secondary) }
     if !i.on, let e = i.error { return PanelLine(text: "The inputs are not read: \(e)", tone: .error) }
@@ -782,7 +788,7 @@ enum InputsText {
   }
 }
 
-/// The Calibrate page's Trim inputs (design §7; Task 17b: by port).
+/// A jack's page Trim inputs (design §7; Task 17b: by port).
 struct TrimPanelModel: Equatable {
   /// The instance device's input ports (`ModSection.inputSources`): AC-coupled and unmapped ones listed, not selectable.
   let inputs: [PortRow]
@@ -874,9 +880,15 @@ struct TrimPanelModel: Equatable {
     if !rp.available { return "\(refLabel): not mapped" }
     if rp.kind == StudioPort.gate { return "\(refLabel) cannot carry a level" }
     if PortTable.reserved(ref, in: s.studio.ports) == "ES-5 data" { return "\(refLabel) carries the ES-5's data" }
-    if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim (docs/testing/m2-output-trim.md)" }
+    if !referenceTrimmed(s, ref) { return "\(refLabel) has no DMM trim yet. Trim it first on its jack page, under Test level and output trim." }
     if s.calibration.voice != nil { return "close the calibration panel first" }
-    if [.waiting, .measuring].contains(s.trim.phase) { return "an input trim is running" }
+    if [.waiting, .measuring].contains(s.trim.phase) {
+      // A run on another input (another editor of this instance started it): say which, so the disabled Start explains itself.
+      if let running = s.trim.inputPort, running != input {
+        return "an input trim is running on \(PortTable.displayName(running, in: s.studio.ports))"
+      }
+      return "an input trim is running"
+    }
     if let h = s.calibration.holder { return CalibrationText.holder(h) }
     return nil
   }

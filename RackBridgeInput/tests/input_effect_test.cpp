@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <sstream>
+#include <streambuf>
 #include <vector>
 #include <atomic>
 #include <chrono>
@@ -37,6 +39,53 @@ TEST_CASE("input effect: config.json is where the bridge keeps it") {
   CHECK(configPath("/tmp/rb", "/Users/x") == "/tmp/rb/config.json");
   CHECK(configPath("", "/Users/x") == "/Users/x/Library/Application Support/RackBridge/config.json");
   CHECK(configPath(nullptr, nullptr).empty());
+}
+
+TEST_CASE("Phase G: before a config.json reads, the effect has the first-run setup: no input port, no rig assumed") {
+  // RackBridgeInput's mConfig starts as firstRunConfig() and LoadConfig keeps it while readConfigText gives nothing: a
+  // broken file without "modules" and an unreadable one (read as "") at the first load.
+  const StudioConfig first = firstRunConfig();
+  CHECK(effectTable(first).inputs().empty());
+  CHECK(effectTable(first).outputs().empty());
+  CHECK_FALSE(readConfigText("{broken").has_value());
+  CHECK_FALSE(readConfigText("").has_value());
+  CHECK(studioRefusal(first) == "");
+}
+
+namespace {
+// A file whose read fails part way: its first bytes, then an I/O error (the stream sets badbit).
+struct FailingBuf : std::streambuf
+{
+  std::string head;
+  bool given = false;
+  explicit FailingBuf(std::string h) : head(std::move(h)) {}
+  int_type underflow() override
+  {
+    if (given)
+      throw std::ios_base::failure("read error");
+    given = true;
+    setg(head.data(), head.data(), head.data() + head.size());
+    return traits_type::to_int_type(head[0]);
+  }
+};
+}  // namespace
+
+TEST_CASE("Phase G review round 3: config.json is taken only when read whole; partial text is a failed read") {
+  const std::string whole = R"({"version":3,"devices":[],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})";
+  const std::string head = whole.substr(0, whole.find("[]}") + 1);   // names "modules", does not parse
+  REQUIRE(readConfigText(head).has_value());                          // the hazard: taken as a refused studio
+  FailingBuf buf(head);
+  std::istream failing(&buf);
+  CHECK_FALSE(readWholeText(failing, (long long) whole.size()).has_value());
+  CHECK(failing.bad());
+  std::istringstream shorter(head);   // fewer bytes than stat said (the file replaced in between)
+  CHECK_FALSE(readWholeText(shorter, (long long) whole.size()).has_value());
+  std::istringstream full(whole);
+  REQUIRE(readWholeText(full, (long long) whole.size()).has_value());
+  std::istringstream again(whole);
+  CHECK(*readWholeText(again, (long long) whole.size()) == whole);
+  std::istringstream empty("");
+  CHECK(readWholeText(empty, 0) == std::optional<std::string>(""));
 }
 
 TEST_CASE("input effect: a studio device's UID is the bridge's: its record's, else the one device its name places") {
@@ -2373,6 +2422,8 @@ TEST_CASE("M7: direct capture: an AC-coupled input never reaches the hub (Decisi
   es3.device = "dev2";
   es3.outs = {11, 12, 13, 14, 15, 16, 17, 18};
   s.modules.push_back(es3);
+  for (StudioModule& m : s.modules)
+    if (m.id == "es6") m.host = "es3";   // Phase H (config v4): an ES-6 records the module whose header it is on
   s.devices.push_back({"dev3", "MOTU-UID", "UltraLite-mk5"});
   StudioModule g;
   g.id = "generic";

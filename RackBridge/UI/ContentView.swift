@@ -10,53 +10,47 @@ struct RackBridgeRootView: View {
   }
 }
 
-/// The pages under the header: the active role's page (titled with the role), the port table, the device, the studio's
-/// hardware (M7 Task 18), the calibration.
-enum EditorPage: String, CaseIterable, Identifiable {
-  case role, ports = "Ports", device = "Device", hardware = "Hardware", calibrate = "Calibrate"
-  var id: String { rawValue }
-  func title(role: String) -> String { self == .role ? Choices.title(of: role, in: Choices.roles) : rawValue }
-}
-
-/// Header (label, role, status, notices) over one of five pages: the active role's (Clock: ports, rate, pulse
-/// width; Voice: voices, ports, tables, pitch parameters, routes; CV: the eight slots, routes; Mixer: its outputs and
-/// their routes), Ports (who holds what), Device (trim, restart, the inputs, statistics), Hardware (M7 Task 18: the
-/// studio's devices, modules and Live's device) and Calibrate (tables, output trim, test level, input trim). Sized for
-/// PLUG_WIDTH x PLUG_HEIGHT (600 x 560, config.h; M6); the pages scroll, so PLUG_MIN_WIDTH x PLUG_MIN_HEIGHT
-/// (420 x 320) still works.
+/// Two levels in one window (instance-and-rack §2): the instance (its header over the role page, or with its Back row
+/// over a voice's calibration page or the calibration tables) and the rack (its header over the overview, a jack's page,
+/// Edit setup, Audio and timing or Diagnostics). Sized for PLUG_WIDTH x PLUG_HEIGHT (600 x 560); every page scrolls, so
+/// 420 x 320 works.
 struct ContentView: View {
   @EnvironmentObject var state: RackBridgeState
-  @State private var page: EditorPage = .role
-
-  /// The page, switched with the typed drafts applied first.
-  private var pageSwitch: Binding<EditorPage> {
-    Binding(get: { page }, set: { p in
-      if p != page { state.pendingDrafts.flush() }
-      page = p
-    })
-  }
 
   var body: some View {
+    let place = state.place
     VStack(spacing: 0) {
-      // Typed drafts are applied before the page changes, while their fields still exist (T37: a slew typed and
-      // left by switching to Ports was lost).
-      HeaderView(page: pageSwitch)
+      if place.isRack {
+        RackHeader(place: place)
+        // Phase D: the setup draft's bar on every rack page while it is not applied (design §2.3), fixed under the header.
+        if let bar = state.rackBar {
+          Divider()
+          RackBarView(bar: bar, place: place)
+        }
+      } else {
+        InstanceHeader()
+        if place != .role { InstanceBackRow(place: place) }
+      }
       Divider()
       Group {
-        switch page {
+        switch place {
         case .role:
           switch state.snapshot?.instance.role {
-          case "voice": VoiceView(page: pageSwitch)
+          case "voice": VoiceView()
           case "cv": CvView()
           case "mixer": MixerView()
           default: ClockView()
           }
-        case .ports: PortsView()
-        case .device: SettingsView()
-        case .hardware: HardwareView()
-        case .calibrate: CalibrateView()
+        case .calibrate(let v): CalibratePageView(voice: v, request: state.calibrationRequest)
+        case .tables: TablesView()
+        case .rack: RackOverviewView()
+        case .jack(let port): JackDetailView(port: port)
+        case .setup(let focus): HardwareView(focus: focus)
+        case .audio(let focus): AudioTimingView(focus: focus)
+        case .diagnostics: DiagnosticsView()
         }
       }
+      .id(place)   // §4.1 step 4: no view state carried from one place to the next
       .disabled(!state.editable)
       .environment(\.editEpoch, state.snapshot?.stateLoads ?? 0)   // M6: a state load drops the knobs' and fields' drafts
       .environment(\.restoreEpoch, state.snapshot?.restoreSerial ?? 0)   // fix E: an applied undo drops the knobs' held values
@@ -64,7 +58,7 @@ struct ContentView: View {
     .frame(minWidth: 420, idealWidth: 600, maxWidth: .infinity, minHeight: 320, idealHeight: 560, maxHeight: .infinity)
     .background(.windowBackground)   // the plug-in view is transparent; hosts differ in what shows through
     .overlay {
-      if let text = state.busy { BusyOverlay(text: text) }
+      if let text = state.busy { BusyOverlay(text: text) }   // over both levels, headers included
     }
   }
 }

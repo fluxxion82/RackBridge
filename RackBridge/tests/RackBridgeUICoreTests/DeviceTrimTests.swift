@@ -77,8 +77,12 @@ final class DeviceTrimTests: XCTestCase {
     XCTAssertTrue(d.livePlaysOn("dev1", detected: detected), "the empty record stands for module es8's device")
     XCTAssertFalse(d.livePlaysOn("dev2", detected: detected))
     XCTAssertTrue(d.livePlaysOn("dev1", detected: []), "the empty record needs no connected device")
+    XCTAssertTrue(d.livePlaysOnOwnInterface(detected: detected))
+    d.liveDevice = DraftLiveDevice(uid: "es8-uid", name: "ES-8", channel: 3)
+    XCTAssertTrue(d.livePlaysOnOwnInterface(detected: detected), "naming the same interface explicitly counts too")
     d.liveDevice = DraftLiveDevice(uid: "cl-uid", name: "Clarett 8Pre", channel: 1)
     XCTAssertFalse(d.livePlaysOn("dev1", detected: detected), "Live on another interface: the trim applies")
+    XCTAssertFalse(d.livePlaysOnOwnInterface(detected: detected))
     d.liveDevice = DraftLiveDevice(uid: "m-uid", name: "MOTU", channel: 1)
     XCTAssertTrue(d.livePlaysOn("dev2", detected: detected), "Live's record names this interface")
     // The recovery draft's "Clarett" (no UID) and Live on the detected "Clarett 8Pre": the same device.

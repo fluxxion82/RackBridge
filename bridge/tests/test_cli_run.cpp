@@ -204,7 +204,7 @@ TEST_CASE("bridge_cli run (Task 23): the scratch config.json is v3 without v2 ke
   const auto dir = cli::writeRunConfig(c, err);
   REQUIRE_MESSAGE(dir.has_value(), err);
   const json written = json::parse(readAll(*dir / "config.json"));
-  CHECK(written["version"] == 3);
+  CHECK(written["version"] == 4);   // Phase H: the wiring recorded
   for (const char* key : {"deviceName", "es8OutDeviceChannels", "es8InDeviceChannels", "es5Enabled", "es8OutScale", "es8OutOffset"}) {
     CAPTURE(key);
     CHECK_FALSE(written.contains(key));
@@ -224,14 +224,15 @@ TEST_CASE("bridge_cli run (Task 23): the scratch config.json is v3 without v2 ke
   std::filesystem::remove_all(user);
 }
 
-TEST_CASE("bridge_cli run (Task 23): loadForRun writes nothing: no file reads the defaults, a broken one is refused") {
+TEST_CASE("bridge_cli run (Task 23): loadForRun writes nothing: no file reads the first-run setup, a broken one is refused") {
   const auto empty = runDir();
   StudioConfig c;
   c.trimMs = 3.0;
   std::string err;
   CHECK(cli::loadForRun(empty, c, err) == 0);
   CHECK(c.trimMs == 0.0);
-  CHECK(c.studio.devices.size() == StudioConfig{}.studio.devices.size());
+  CHECK(c.studio.devices.empty());   // Phase G: as the bridge would write it at its first start, empty
+  CHECK(c.origin == StudioOrigin::Explicit);
   CHECK(std::filesystem::is_empty(empty));
   const auto broken = runDir();
   {

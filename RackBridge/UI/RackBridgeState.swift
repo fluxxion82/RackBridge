@@ -14,6 +14,12 @@ final class RackBridgeState: ObservableObject {
   /// Snapshot, decode error, busy state and drafts. Republished only when it changes (the plug-in pushes an
   /// identical snapshot every 250 ms).
   @Published private(set) var core = EditorCore()
+  /// The rack page's jump-target rows that are on screen now, as `JumpTarget` reports them (view presentation state only:
+  /// a notice's Show is drawn on its own page only while its row is not in this set, `Notices.dropShowHere`).
+  @Published private(set) var visibleRows: Set<String> = []
+  func rowVisibility(_ id: String, _ visible: Bool) {
+    if visible { if !visibleRows.contains(id) { visibleRows.insert(id) } } else if visibleRows.contains(id) { visibleRows.remove(id) }
+  }
   /// The calibration panel's drafts (UI/Core `CalibrationDrafts`): filled once per panel, kept across snapshots and
   /// stage changes, bound by `CalibrationPanelView`.
   @Published var calibrationDrafts = CalibrationDrafts()
@@ -104,6 +110,50 @@ final class RackBridgeState: ObservableObject {
   var trimShown: Double { core.trimShown }
   /// M6 (design §6): the generators' positions as the snapshots brought them; the shape panels move on from there.
   var motion: ModulatorMotion { core.motion }
+  /// Where the editor is (`EditorCore.place`); `ContentView` switches on it.
+  var place: Place { core.place }
+  /// The calibration page's request (`EditorCore.calibrationRequest`); nil on every other place.
+  var calibrationRequest: CalibrationRequest? { core.calibrationRequest }
+
+  /// A user's navigation (instance-and-rack §4.1): the Rack button, Back, a hub row, Calibrate… on a voice row, Manage
+  /// tables… in its table menu.
+  /// Refused while the editor takes no input (busy, no snapshot, an unreadable one): no navigation under the busy
+  /// overlay. The typed drafts of the place left are applied first, while their fields still exist (T37); then
+  /// `EditorCore.go` sends the cleanups of the place left and the opening command of the place entered. `update`
+  /// stores the core before the effects run, so a snapshot that re-enters during a cleanup's send sees the new place.
+  func go(_ to: Place) {
+    guard editable, to != core.place else { return }
+    pendingDrafts.flush()
+    update { $0.go(to, now: now()) }
+  }
+
+  /// Phase E, a notice's Show (design §4.2): on the page it points to (Edit setup or Audio and timing, whatever its focus)
+  /// the row is brought into view and flashed where the user is, through the page's jump requests
+  /// (`HardwarePage.scrollTarget`, `JumpRequests`): no flush, no new page; elsewhere `go`, with its flush and its cleanups
+  /// (from a jack or a calibration page they go out first). Nothing while `EditorCore.canShow` says no: busy, no snapshot,
+  /// a calibration page straight from a maintenance place.
+  func show(_ to: Place) {
+    guard core.canShow(to) else { return }
+    if let row = place.rowInPlace(for: to) { setHardwareView { $0.scrollTarget = row } } else { go(to) }
+  }
+  /// Whether a Show for `to` does something (its button is enabled).
+  func canShow(_ to: Place) -> Bool { core.canShow(to) }
+  /// Phase E, the overview's Start from a working setup (design §2.2): Edit setup at the refused setup's reason; the
+  /// recovery draft is asked for (`recoverStudio`) only when this editor holds no draft of its own, so a held draft is
+  /// never replaced by a button outside Edit setup (Edit setup's own button asks whatever the draft).
+  func startRecovery() {
+    guard let s = snapshot, s.studio.refused != nil, core.canShow(.setup(focus: .refused)) else { return }
+    let ask = !hardware.holdsEdit(s)
+    show(.setup(focus: .refused))
+    if ask, place.isSetup { recoverStudio() }
+  }
+  /// A notice's button, and the overview's recovery button but Start from a working setup.
+  func perform(_ action: Notice.Action) {
+    switch action {
+    case .restartAudio: send(.restart)
+    case .show(let p): show(p)
+    }
+  }
 
   // MARK: - From the plug-in
 
@@ -236,7 +286,6 @@ final class RackBridgeState: ObservableObject {
     if trimReadingsMemory.set(port: port, field, text, level: level) { objectWillChange.send() }
   }
 
-  func openCalibration(voice: Int) { update { $0.openCalibration(voice: voice, now: now()) } }
   /// Remembers the input (the next panel starts there), then sends it.
   func setListenInput(_ input: ListenInput) {
     listenMemory.save(input)
@@ -315,6 +364,11 @@ final class RackBridgeState: ObservableObject {
     hardware.edit(f)
     scheduleHardwareCheck()
   }
+  /// Phase G: a module added (`f` returns its id): its Edit form opens at once (`HardwarePage.add`), and the check is due.
+  func addHardware(_ f: (inout HardwareDraft) -> String?) {
+    hardware.add(f)
+    scheduleHardwareCheck()
+  }
   func setDeviceTrim(_ device: String, ms: Double) {
     hardware.edit(trim: device, ms: ms)
     scheduleHardwareCheck()
@@ -340,6 +394,9 @@ final class RackBridgeState: ObservableObject {
     hardware.edit(buffer: device, frames: frames)
     scheduleHardwareCheck()
   }
+  /// The Rack bar (instance-and-rack §2.3): the setup draft not applied, or the applied setup changed under it; nil
+  /// otherwise (and before the first snapshot). The instance header's Rack button carries its mark on the same condition.
+  var rackBar: RackBar? { snapshot.flatMap { RackBar(hardware, $0) } }
   /// The page's view state (open fields, the removal awaiting its confirmation, the generic form).
   func setHardwareView(_ f: (inout HardwarePage) -> Void) {
     var h = hardware
@@ -354,7 +411,8 @@ final class RackBridgeState: ObservableObject {
     hardwareCheck?.cancel()
     hardware.revert(s)
   }
-  /// Apply: only a changed draft the plug-in's latest check accepted (the button is disabled otherwise).
+  /// Apply setup (the Rack bar): only a changed draft the plug-in's latest check accepted (the button is disabled
+  /// otherwise). A restarting command: the place's cleanups go first (`EditorCore.send`).
   func applyHardware() {
     guard let s = snapshot, editable else { return }
     hardware.commitBeforeApply(s)   // review of 0.2.1, finding 1: a pending trim text first (an invalid one dropped)
@@ -363,14 +421,18 @@ final class RackBridgeState: ObservableObject {
     hardware.applied()
     send(command)
   }
-  /// T18-1, "Keep my edits": the draft now edits the studio another instance applied; checked again before Apply.
+  /// T18-1, "Continue with my changes": the draft now edits the studio another instance applied; checked again before Apply.
   func rebaseHardware() {
     guard let s = snapshot else { return }
     hardwareCheck?.cancel()
     send(hardware.rebase(s))
   }
-  /// "Start from a working setup": the recovery draft opens when the snapshot carries it.
-  func recoverStudio() { send(hardware.askRecovery()) }
+  /// "Start from a working setup": the recovery draft opens when the snapshot carries it; nothing once the setup is no
+  /// longer refused (`HardwarePage.askRecovery`).
+  func recoverStudio() {
+    guard let s = snapshot, let command = hardware.askRecovery(s) else { return }
+    send(command)
+  }
 
   private func scheduleHardwareCheck() {
     hardwareCheck?.cancel()
@@ -389,8 +451,40 @@ final class RackBridgeState: ObservableObject {
   private func update(_ event: (inout EditorCore) -> [EditorCore.Effect]) {
     var next = core
     let effects = event(&next)
-    if next != core { core = next }
+    if next != core {
+      let leaves = next.place != core.place
+      core = next
+      if leaves { pageLeft() }
+    }
     perform(effects)
+  }
+
+  // MARK: - Phase E: whose jump (confirmation of the plan)
+
+  /// A rack page's delayed jump (`RowJump.focus`, `JumpRequests`): the activation it took and the page it was taken for.
+  struct JumpTicket: Equatable {
+    let token: Int
+    let generation: Int
+  }
+  /// This editor's latest jump; per editor, so another instance's editor never cancels or takes this one's.
+  private var jumpActivations = 0
+  /// The shown page's lifetime: advanced at every change of place (`pageLeft`).
+  private var pageGeneration = 0
+
+  /// A new jump on the page shown; every older one of this editor is now stale.
+  func beginJump() -> JumpTicket {
+    jumpActivations += 1
+    return JumpTicket(token: jumpActivations, generation: pageGeneration)
+  }
+  /// The jump may land: still this editor's latest, on the page it was taken for (`ContentView`'s `.id(place)` replaced
+  /// the page at every change of place, even back to the same place).
+  func isCurrent(_ t: JumpTicket) -> Bool { t.token == jumpActivations && t.generation == pageGeneration }
+
+  /// The one point where a new place is stored (`update`: a navigation, a forced exit by `settle`, a role change): the
+  /// page left takes its pending jump request with it.
+  private func pageLeft() {
+    pageGeneration += 1
+    if hardware.scrollTarget != nil { hardware.scrollTarget = nil }
   }
 
   private func perform(_ effects: [EditorCore.Effect]) {

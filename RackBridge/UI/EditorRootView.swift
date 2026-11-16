@@ -256,7 +256,7 @@ final class EditorRootView: NSView {
       text.copy(nil)
       return true
     }
-    // Read-only text (status lines, notices, the Ports page): everything but Copy is the host's.
+    // Read-only text (status lines, notices, a jack's page): everything but Copy is the host's.
     guard text.isEditable else { return false }
     switch action {
     case .cut: text.cut(nil)

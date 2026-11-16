@@ -63,10 +63,18 @@ struct HardwarePage: Equatable {
   var editing: String? = nil
   var removing: String? = nil
   var genericForm: GenericForm? = nil
-  /// Hardware page 0.2.1: the Advanced disclosure (the rare fields: timing trim, buffer, removal, Live's output channel,
-  /// first and per-jack channels, the ES-5's pair) is open. View state only: closed by default, never sent or saved, and
-  /// a snapshot leaves it as it is. It opens by itself once when the page appears (and after Revert or a completed
-  /// Apply) if a field is custom (`custom`); the user's own open or close stands until the page is left.
+  /// Addition A: a Connected to choice the editor refused (`HardwareDraft.connectRefusal`: nothing changed), with the
+  /// reason the module's form shows under Connected to until the next edit.
+  struct RefusedConnection: Equatable {
+    var module: String
+    var text: String
+  }
+  var refusedConnection: RefusedConnection? = nil
+  /// Hardware page 0.2.1: the Advanced disclosure (the rare field: Live's output channel; instance-and-rack phase D moved
+  /// the timing trims and buffers to Audio and timing, Phase G a module's channels and pair to its Edit form and Remove
+  /// interface to the interface's row) is open. View state only: closed by default, never sent or saved, and a snapshot leaves it as it is. It opens by
+  /// itself once when the page appears (and after Revert or a completed Apply) if one of its fields is custom
+  /// (`Custom.advanced`); the user's own open or close stands until the page is left.
   var advancedOpen = false {
     didSet { advancedSettled = true }
   }
@@ -88,10 +96,10 @@ struct HardwarePage: Equatable {
   /// once Advanced has opened, then clears it.
   var scrollTarget: String? = nil
 
-  /// The ids of Advanced's rows a "custom" mark can take the user to.
+  /// The id of Advanced's row a "custom" mark can take the user to: Live's output channel (an interface's "custom: timing
+  /// trim, buffer" mark opens Audio and timing at that interface instead, `AudioFocus.interface`; Phase G: a module's
+  /// "custom: channels, pair" opens its Edit form, `showModule`).
   enum AdvancedTarget {
-    static func device(_ id: String) -> String { "advanced.device.\(id)" }
-    static func module(_ id: String) -> String { "advanced.module.\(id)" }
     static let live = "advanced.live"
   }
 
@@ -99,6 +107,60 @@ struct HardwarePage: Equatable {
   mutating func showInAdvanced(_ target: String) {
     advancedOpen = true
     scrollTarget = target
+  }
+
+  /// Phase G: a module's "custom" mark was pressed: its Edit form opens, where its channels and pair are.
+  mutating func showModule(_ id: String) {
+    editing = id
+    removing = nil
+  }
+
+  /// Phase G: interface records (by id) whose modules the user kept after Change… chose an interface that cannot hold them
+  /// (`misfit`), for the record chosen then: another Change… on that record forgets it (`edit`; review round 1: A → B, keep,
+  /// → C, → B asks again), and so does every reset of the page. View state.
+  private(set) var keptModules: Set<String> = []
+
+  /// Phase G: the one sentence under interface `device`'s row when Change… chose a device that cannot hold its modules as
+  /// mapped (`HardwareDraft.misfit`), until the user keeps them (`keepModules`) or starts the interface empty; nil for
+  /// the record the applied setup has (the plug-in's check speaks for it) and once kept.
+  func misfit(_ device: String, detected: [DetectedDevice]) -> String? {
+    guard replaced(device), !keptModules.contains(device) else { return nil }
+    return draft.misfit(device: device, detected: detected)
+  }
+
+  /// "Keep the modules": today's behaviour (the draft stays as it is; the Rack bar names the check's error).
+  mutating func keepModules(_ device: String) {
+    guard draft.devices.contains(where: { $0.id == device }) else { return }
+    keptModules.insert(device)
+  }
+
+  /// "Start this interface empty" and Remove interface: the instances that would lose a port ("Bass (pitch 1)"), for
+  /// the confirmation that lists them.
+  func emptyLosses(_ device: String, _ s: Snapshot) -> [String] {
+    var d = draft
+    d.emptyDevice(device)
+    return d.losses(ports: s.studio.ports)
+  }
+
+  /// Phase G: a module added (the Add menu, an Add row's suggestion): `f` adds it and returns its id; its Edit form opens
+  /// at once, showing what it assumed (host, pair, channels) to change. Nothing added (nil): the page stays as it was.
+  mutating func add(_ f: (inout HardwareDraft) -> String?) {
+    let before = self   // nothing added: not an edit either (a clean page stays clean and follows another editor's Apply)
+    var id: String?
+    edit { id = f(&$0) }
+    guard let id else {
+      self = before
+      return
+    }
+    editing = id
+    removing = nil
+  }
+
+  /// Phase G: the plug-in's check error, beside the fields of the module it names (`HardwareDraft.mentions`); nil while
+  /// the draft is valid, checking, or the error is about another module.
+  func fieldError(_ m: DraftModule, _ s: Snapshot) -> String? {
+    guard case .error(let e) = state(s), HardwareDraft.mentions(e, label: m.label) else { return nil }
+    return StatusText.plain(e)
   }
 
   /// Review in Live: the info texts open inline, under their title (a popover covered the row it explained). The open
@@ -135,9 +197,17 @@ struct HardwarePage: Equatable {
   mutating func takeScrollTarget() -> Highlight? {
     guard let t = scrollTarget else { return nil }
     scrollTarget = nil
+    return flash(t)
+  }
+
+  /// Instance and Rack, phase D: a jump that comes with a place (`SetupFocus`, `AudioFocus`) rather than a mark's
+  /// request: row `id` is highlighted until `endHighlight` with this activation's token, as after a mark's jump. The
+  /// view scrolls to it itself (on Edit setup and on Audio and timing alike: one jump at a time per editor).
+  mutating func flash(_ id: String) -> Highlight {
     highlightTokens += 1
-    highlight = Highlight(id: t, token: highlightTokens)
-    return highlight
+    let h = Highlight(id: id, token: highlightTokens)
+    highlight = h
+    return h
   }
 
   /// The flash of activation `token` ends; a later activation's flash stays.
@@ -148,29 +218,6 @@ struct HardwarePage: Equatable {
   /// No flash (Reduce Motion).
   mutating func clearHighlight() { highlight = nil }
 
-  /// Advanced's rows, each its own row of the page's form (so a mark's `scrollTo` finds it: ids inside a disclosure's
-  /// content were never found), with the ids marks scroll to.
-  enum AdvancedRow: Equatable {
-    case interface(String), live, channelsHeading, module(String), removal(String)
-
-    var id: String {
-      switch self {
-      case .interface(let d): return AdvancedTarget.device(d)
-      case .live: return AdvancedTarget.live
-      case .channelsHeading: return "advanced.channels"
-      case .module(let m): return AdvancedTarget.module(m)
-      case .removal(let d): return "advanced.remove.\(d)"
-      }
-    }
-  }
-
-  static func advancedRows(_ draft: HardwareDraft) -> [AdvancedRow] {
-    let channelled = draft.modules.filter { ($0.host == nil && $0.type != "generic") || ($0.type == "es5" && $0.pair != nil) }
-    var rows = draft.devices.map { AdvancedRow.interface($0.id) } + [.live]
-    if !channelled.isEmpty { rows += [.channelsHeading] + channelled.map { .module($0.id) } }
-    rows += draft.devices.map { .removal($0.id) }   // review in Live: no heading; "Remove interface" says it
-    return rows
-  }
   /// Whether Advanced's state was decided (by itself or by the user) since the page appeared.
   private(set) var advancedSettled = false
   /// The page is on screen (`appeared` / `left`).
@@ -189,6 +236,12 @@ struct HardwarePage: Equatable {
         decideAdvanced(s)
       }
       return false
+    }
+    // Review round 1 of phase E: a recovery asked for and refused by the plug-in ("draftFromMigrated: the studio is not
+    // refused": another editor repaired the setup first), or a setup no longer refused, ends the wait; otherwise it
+    // would hide `moved` for good.
+    if awaitingRecovery, s.studio.refused == nil || s.commandError?.hasPrefix("draftFromMigrated:") == true {
+      awaitingRecovery = false
     }
     if awaitingRecovery, let r = s.studio.recovery {
       awaitingRecovery = false
@@ -225,7 +278,7 @@ struct HardwarePage: Equatable {
 
   /// Advanced opens if any field is custom, closes otherwise (on screen; off screen the next appearance decides).
   private mutating func decideAdvanced(_ s: Snapshot) {
-    if visible { advancedOpen = custom(s).any } else { advancedSettled = false }
+    if visible { advancedOpen = custom(s).advanced } else { advancedSettled = false }
   }
 
   /// T18-1: the studio is no longer the one the started draft began from (and no Apply of ours is awaiting its answer).
@@ -233,7 +286,7 @@ struct HardwarePage: Equatable {
 
   /// Confirmation round 3: the page holds an edit: the draft, a trim or a buffer edited (or a recovery opened), or a
   /// valid typed trim that differs from the committed one. One predicate for `follow` (no snapshot replaces it), `moved`
-  /// (Keep my edits), `changed` and so the Apply gate.
+  /// (Continue with my changes), `changed` and so the Apply gate.
   func holdsEdit(_ s: Snapshot) -> Bool { started || pendingChanges(s) }
 
   /// A valid typed trim for its interface that differs from the value it was typed over (confirmation round 4: not from
@@ -243,7 +296,7 @@ struct HardwarePage: Equatable {
     return p.ms != e.baseline
   }
 
-  /// T18-1, "Keep my edits": the draft now edits the studio the snapshot has; its check is due again.
+  /// T18-1, "Continue with my changes": the draft now edits the studio the snapshot has; its check is due again.
   mutating func rebase(_ s: Snapshot) -> EditorCommand {
     base = s.studio.json
     return nextCheck()
@@ -268,6 +321,8 @@ struct HardwarePage: Equatable {
     removing = nil
     genericForm = nil
     trimEntry = nil
+    keptModules = []
+    refusedConnection = nil
   }
 
   /// One edit of the draft; a check is due afterwards. T18-4: a device whose record the edit replaced (same id, another
@@ -280,8 +335,10 @@ struct HardwarePage: Equatable {
       trims?[d.id] = nil
       buffers?[d.id] = nil
       if trimEntry?.device == d.id { trimEntry = nil }   // the text was typed for the record replaced (UID or name)
+      keptModules.remove(d.id)   // Phase G: "Keep the modules" was for the record chosen before
     }
     if let e = trimEntry, !matches(e) { trimEntry = nil }
+    refusedConnection = nil   // Addition A: the reason was for the draft before this edit
     started = true
   }
 
@@ -385,12 +442,12 @@ struct HardwarePage: Equatable {
   private func effectiveBuffers(_ s: Snapshot) -> [String: Int] { effective(s.config.deviceBufferFrames, buffers) }
 
   /// The maps differ from the config's for the draft's devices (an edit, or a replaced device).
-  private func trimsMoved(_ s: Snapshot) -> Bool {
+  func trimsMoved(_ s: Snapshot) -> Bool {
     // Confirmation round 3: numerically, a missing entry as 0 (a typed or stepped 0 where none is set is no change).
     let eff = effectiveTrims(s), cfg = s.config.deviceTrimMs
     return draft.devices.contains { (eff[$0.id] ?? 0) != (cfg[$0.id] ?? 0) }
   }
-  private func buffersMoved(_ s: Snapshot) -> Bool {
+  func buffersMoved(_ s: Snapshot) -> Bool {
     let ids = Set(draft.devices.map(\.id))
     return effectiveBuffers(s) != s.config.deviceBufferFrames.filter { ids.contains($0.key) }
   }
@@ -403,8 +460,11 @@ struct HardwarePage: Equatable {
     return .checkStudio(serial: serial, studio: json)
   }
 
-  /// Asks for the refused studio's recovery draft; it opens when the snapshot carries it.
-  mutating func askRecovery() -> EditorCommand {
+  /// Asks for the refused studio's recovery draft; it opens when the snapshot carries it. Nothing (nil) unless `s`, the
+  /// snapshot the button was drawn from, still shows the setup refused (review round 1 of phase E: a stale press after
+  /// another editor's repair).
+  mutating func askRecovery(_ s: Snapshot) -> EditorCommand? {
+    guard s.studio.refused != nil else { return nil }
     awaitingRecovery = true
     return .draftFromMigrated
   }
@@ -420,6 +480,7 @@ struct HardwarePage: Equatable {
   func state(_ s: Snapshot) -> CheckState {
     if moved(s) { return .moved }
     guard changed(s) else { return .unchanged }
+    if let e = draft.wiringError() { return .error(e) }   // review h4: a wiring no device can have; Apply waits
     guard serial > 0, checked == draft.json(), let c = s.studio.check, c.serial == serial else { return .pending }
     return c.error.isEmpty ? .valid : .error(c.error)
   }
@@ -444,7 +505,8 @@ struct HardwarePage: Equatable {
 
   /// The detected devices as the draft's helpers take them.
   static func detected(_ s: Snapshot) -> [DetectedDevice] {
-    s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs) }
+    s.devices.map { DetectedDevice(uid: $0.uid, name: $0.name, outputs: $0.outputs, inputs: $0.inputs, outputNames: $0.outputNames,
+                                   inputNames: $0.inputNames) }
   }
 
   /// An interface row's status while it is not connected, with what to do (Hardware page 0.2.1; was "offline: not
@@ -551,6 +613,10 @@ extension HardwarePage {
     var pairs: Set<String> = []
 
     var any: Bool { !trims.isEmpty || !buffers.isEmpty || liveChannel || !channels.isEmpty || !pairs.isEmpty }
+    /// Phase D: a field Advanced holds is custom: Advanced opens by itself. Phase G: that is Live's channel only (a
+    /// module's channels and an ES-5's pair are in its Edit form, whose mark opens it; a trim or a buffer is on Audio and
+    /// timing, whose mark opens that page).
+    var advanced: Bool { liveChannel }
     /// Owner's review: the custom fields by name, for the mark ("custom: timing trim, buffer").
     func deviceFields(_ id: String) -> [String] {
       (trims.contains(id) ? ["timing trim"] : []) + (buffers.contains(id) ? ["buffer"] : [])
@@ -563,6 +629,10 @@ extension HardwarePage {
     static func label(_ fields: [String]) -> String { "custom: " + fields.joined(separator: ", ") }
     /// The mark's accessibility label (it is a button that opens Advanced at those fields).
     static func accessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Advanced" }
+    /// Phase D: an interface's mark opens Audio and timing at its timing trim and buffer.
+    static func audioAccessibility(_ fields: [String]) -> String { "Show \(fields.joined(separator: ", ")) in Audio and timing" }
+    /// Phase G: a module's mark opens its Edit form.
+    static func editAccessibility(_ fields: [String], module: String) -> String { "Edit \(module): \(fields.joined(separator: ", "))" }
     /// An interface record's row carries the mark.
     func device(_ id: String) -> Bool { trims.contains(id) || buffers.contains(id) }
     /// A module's row carries the mark.

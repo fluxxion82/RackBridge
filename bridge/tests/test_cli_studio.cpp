@@ -58,7 +58,7 @@ TEST_CASE("print-studio (Task 22): a migrated v2 file as its v3: studioJson's ke
   const json out = json::parse(cli::printStudioText(c));
   CHECK(out["origin"] == "migrated");
   CHECK_FALSE(out.contains("refused"));
-  CHECK(out["version"] == 3);
+  CHECK(out["version"] == 4);   // Phase H: as a save writes it
   // The studio exactly as studioJson writes it.
   const json studio = json::parse(studioJson(c.studio));
   for (const char* key : {"devices", "nextDeviceId", "liveDevice", "modules"}) {

@@ -45,7 +45,13 @@ static Bridge& noDeviceBridge() {
   setenv("RACKBRIDGE_NO_DEVICE", "1", 1);
   setenv("RACKBRIDGE_CONFIG_DIR", dir.c_str(), 1);
   setenv("RACKBRIDGE_LOCK_DIR", dir.c_str(), 1);
-  return Bridge::shared();
+  Bridge& b = Bridge::shared();
+  // Phase G: a new config directory starts with an empty setup (firstRunConfig). These tests were written against v0.1's
+  // studio (an ES-8 behind the Clarett with an ES-5), which the v2 defaults still migrate to: it is put in place once,
+  // and saved, as the first load used to write it.
+  static const bool seeded = b.setConfig(StudioConfig{}).empty();
+  REQUIRE(seeded);
+  return b;
 }
 
 TEST_SUITE_BEGIN("bridge singleton (shared state, order-dependent)");
@@ -343,6 +349,7 @@ TEST_CASE("M7 review fixes: an input trim given by number is stored by the port 
   es6.label = "ES-6";
   es6.device = "dev1";
   es6.ins = {1, 2, 3, 4, 5, 6};
+  es6.host = "es8";   // Phase H: on the ES-8's header
   x.studio = migratedStudio(x.legacyKeys());
   x.studio.modules.insert(x.studio.modules.begin(), es6);   // the device's inputs 1-4 are es6.in1..4
   x.origin = StudioOrigin::Explicit;
@@ -1528,6 +1535,27 @@ TEST_CASE("live device at a start: same device, another device (foreign), missin
   REQUIRE(b.liveCycle(lc));
   CHECK(lc.generation == 0);   // the stop invalidated Live's timeline
 
+  b.detach(id);
+  b.fakeStop();
+  b.fakeDevices({});
+  b.setConfig(saved);
+}
+
+TEST_CASE("Phase G: the first-run setup (no interface) opens nothing: attach works, a start says the setup has no device") {
+  Bridge& b = noDeviceBridge();
+  const StudioConfig saved = b.config();
+  b.fakeDevices({fakeDevice("es8-uid", "ES-8", 48000.0)});   // an interface is connected, but the setup names none
+  REQUIRE(b.setConfig(firstRunConfig()) == "");
+  CHECK(b.config().studio.devices.empty());
+  CHECK(b.withRegistry([](PortRegistry& r) { return r.size(); }) == 0);
+  REQUIRE(b.fakeStart(48000.0, 128));
+  const uint32_t id = b.attach();
+  REQUIRE(id != 0);
+  b.requestHardware(id);
+  CHECK(b.generation() == 0);
+  CHECK(b.status().error == "config: the studio has no device");
+  CHECK(b.status().deviceName == "");   // nothing named: no device of anyone's rig in the status
+  CHECK(ConfigStore(ConfigStore::defaultDir()).load().studio.devices.empty());   // saved as it is
   b.detach(id);
   b.fakeStop();
   b.fakeDevices({});

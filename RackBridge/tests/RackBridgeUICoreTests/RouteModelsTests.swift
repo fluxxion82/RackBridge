@@ -338,7 +338,7 @@ final class RouteModelsTests: XCTestCase {
     s.inputs.allowed = false
     XCTAssertEqual(ModSection(s).inputsLine?.tone, .warning)
     s.inputs.notice = "Inputs need microphone access"
-    XCTAssertEqual(ModSection(s).inputsLine?.text, "Inputs need microphone access: Retry on the Device page.")
+    XCTAssertEqual(ModSection(s).inputsLine?.text, "Inputs need microphone access: Retry in Rack › Audio and timing.")
     s.instance.voice.routes[0].on = false
     XCTAssertNil(ModSection(s).inputsLine, "no route on: nothing to say")
   }
@@ -592,6 +592,27 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertFalse(InputsModel(failed).retry)
   }
 
+  /// A setup with no input port (no module with inputs): the Inputs section is the one grey line, with no switch state to
+  /// act on and no Turn on or Retry, whatever the latch says; with input ports it is as before.
+  func testInputsModelWithNoInputPorts() throws {
+    var s = try Fixture.snapshot(Fixture.noDevice)
+    XCTAssertTrue(InputsModel(s).hasInputPorts)
+    XCTAssertTrue(InputsModel(s).turnOn, "with input ports: as before")
+    s.studio.ports.removeAll { $0.kind == StudioPort.input }
+    s.inputs.ports = []
+    let m = InputsModel(s)
+    XCTAssertFalse(m.hasInputPorts)
+    XCTAssertEqual(m.lines, [PanelLine(text: "No module in the setup has inputs.", tone: .secondary)])
+    XCTAssertFalse(m.turnOn)
+    XCTAssertFalse(m.retry)
+    s.inputs.notice = "Microphone access is denied"
+    s.inputs.enabled = true
+    s.inputs.on = false
+    s.inputs.error = "no input is mapped"
+    XCTAssertEqual(InputsModel(s).lines.map(\.text), ["No module in the setup has inputs."], "no refusal or error lines either")
+    XCTAssertFalse(InputsModel(s).retry)
+  }
+
   /// Gate F #10: an input's meter and its untrimmed caption follow the port's own volts at full scale (a generic 5 V
   /// input at full scale fills the meter and says 5 V), not the ES-8's 10 V.
   func testInputMetersAndCaptionsUseThePortsVolts() throws {
@@ -644,7 +665,7 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel(s).reference, "es8.out2", "Task 17b: by default the first DMM-trimmed output")
     XCTAssertEqual(TrimPanelModel(s).input, "es8.in1")
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out4"),
-                   "ES-8 out 4 has no DMM trim (docs/testing/m2-output-trim.md)")
+                   "ES-8 out 4 has no DMM trim yet. Trim it first on its jack page, under Test level and output trim.")
     t = TrimPanelModel(s, inputPort: "es8.in1", referencePort: "es8.out4")
     XCTAssertFalse(t.startEnabled)
     XCTAssertEqual(t.patchLine, "Patch ES-8 out 4 into ES-8 in 1 (Clarett 13), loaded exactly as when it is trimmed.")
@@ -659,6 +680,12 @@ final class RouteModelsTests: XCTestCase {
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "voice 2 of 'Bass' is calibrating")
     s.trim.phase = .measuring
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "an input trim is running")
+    s.trim.inputPort = "es8.in1"
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "an input trim is running",
+                   "this input's own run")
+    XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in2", referencePort: "es8.out2"), "an input trim is running on ES-8 in 1",
+                   "another input's run: which one")
+    s.trim.inputPort = nil
     s.calibration.voice = 1
     XCTAssertEqual(TrimPanelModel.refusal(s, inputPort: "es8.in1", referencePort: "es8.out2"), "close the calibration panel first")
     s.useMigratedStudio(channels: [0, 14, 15, 16])

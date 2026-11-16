@@ -470,7 +470,8 @@ std::string snapshotJson(const SnapshotData& s)
 
   json devices = json::array();
   for (const SnapshotData::Detected& d : s.devices)
-    devices.push_back({{"uid", d.uid}, {"name", d.name}, {"outputs", d.outputs}, {"inputs", d.inputs}, {"rate", d.rate}});
+    devices.push_back({{"uid", d.uid}, {"name", d.name}, {"outputs", d.outputs}, {"inputs", d.inputs}, {"rate", d.rate},
+                       {"outputNames", d.outputNames}, {"inputNames", d.inputNames}});
   j["devices"] = std::move(devices);
   return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }

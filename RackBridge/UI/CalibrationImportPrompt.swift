@@ -1,7 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// The Calibrate page's Import…: an open panel for one Silent Way calibration file, then an alert asking for its
+/// The calibration tables page's Import…: an open panel for one Silent Way calibration file, then an alert asking for its
 /// name in the library (pre-filled with the file name without extension). Both run modally on the main thread
 /// (`runModal`): a plug-in window may run a modal panel inside the host, while a sheet would need the host's own
 /// window. The name rules are the plug-in's (`CalibrationLibrary::validName`); a refused import comes back as the

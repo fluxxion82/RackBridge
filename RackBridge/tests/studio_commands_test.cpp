@@ -46,7 +46,9 @@ TEST_CASE("studio commands: checkStudio's answer: the reader's error, studioErro
   auto a = parseCheckStudio(json::parse(R"({"cmd":"checkStudio","serial":7,"studio":{"devices":[],"modules":[]}})"), e);
   REQUIRE(a);
   CHECK(a->serial == 7);
-  CHECK(checkStudioError(a->studio, {}) == "Live's device has neither a UID nor a name");   // no device, no module: no Live record
+  CHECK(checkStudioError(a->studio, {}) == "");   // Phase G: no device, no module: the first-run setup, valid
+  CHECK(checkStudioError(R"({"devices":[{"id":"dev1","uid":"u","name":"ES-8"}],"liveDevice":{"uid":"","name":"","channel":1},"modules":[]})", {}) ==
+        "Live's device has neither a UID nor a name");   // an explicit empty Live record beside a device: refused, as before
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":-1,"studio":{}})"), e));
   CHECK(e == "checkStudio: \"serial\" must be an integer 0-4294967295");
   CHECK_FALSE(parseCheckStudio(json::parse(R"({"serial":1,"studio":3})"), e));
@@ -114,6 +116,31 @@ TEST_CASE("studio commands: the confirmation when instances hold ports of a modu
                           Held{"es8.out2", Claim{2, "Lead", "cv", "cv 1"}}}) ==
         "removes es3: Bass (pitch 1), Lead (cv 2) lose their ports");
   CHECK(lossText(*after, {Held{"generic.out2", Claim{3, "Pad", "cv", "cv 3"}}}) == "removes generic.out2: Pad (cv 3) loses its port");
+  // Phase G review round 1: an ES-5 added on the ES-8 reserves its output 7; an output set to channel 0 is not mapped.
+  const std::optional<Studio> withEs5 = studioFromJson(R"({"devices":[{"id":"dev1","uid":"U","name":"ES-8"}],
+    "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[0,2,3,4,5,6,7,8],"ins":[1,2,3,4]},
+               {"id":"es5","type":"es5","label":"ES-5","host":"es8","pair":4}]})", e);
+  REQUIRE_MESSAGE(withEs5, e);
+  CHECK(lossText(*withEs5, {Held{"es8.out7", Claim{1, "Bass", "voice", "pitch 1"}}, Held{"es8.out8", Claim{2, "Lead", "cv", "cv 1"}}}) ==
+        "removes es8.out7 (ES-5 data): Bass (pitch 1) loses its port");
+  CHECK(lossText(*withEs5, {Held{"es8.out1", Claim{3, "Pad", "cv", "cv 3"}}}) == "removes es8.out1 (not mapped): Pad (cv 3) loses its port");
+}
+
+TEST_CASE("studio commands: the confirmation counts ports that sit on another interface than the instance plays on") {
+  // An ES-5 (and its expander) moved from the active ES-8 to an ES-9 on another interface record: the ports exist, but the
+  // bridge drops their claims (the resolver plays on the ES-8's record).
+  std::string e;
+  const std::optional<Studio> after = studioFromJson(R"({"devices":[{"id":"dev1","uid":"U1","name":"ES-8"},{"id":"dev2","uid":"U2","name":"ES-9"}],
+    "liveDevice":{"uid":"U1","name":"ES-8","channel":1},
+    "modules":[{"id":"es8","type":"es8","label":"ES-8","device":"dev1","outs":[1,2,3,4,5,6,7,8],"ins":[1,2,3,4]},
+               {"id":"es9","type":"es9","label":"ES-9","device":"dev2","outs":[9,10,11,12,13,14,15,16],"ins":[1,2,3,4,5,6,7,8,9,10,11,12,13,14]},
+               {"id":"es5","type":"es5","label":"ES-5","host":"es9","dataChannels":[7,8]},
+               {"id":"esx8cv","type":"esx8cv","label":"ESX-8CV","host":"es5","header":3}]})", e);
+  REQUIRE_MESSAGE(after, e);
+  CHECK(lossText(*after, {Held{"es8.out1", Claim{1, "Bass", "voice", "pitch 1"}}}) == "");
+  CHECK(lossText(*after, {Held{"es5.gate1", Claim{1, "Gates", "gate", "gate 1"}}, Held{"esx8cv.out1", Claim{2, "Mod", "cv", "cv 1"}},
+                          Held{"es8.out2", Claim{3, "Pad", "cv", "cv 3"}}}) ==
+        "removes es5.gate1 (on another interface), esx8cv.out1 (on another interface): Gates (gate 1), Mod (cv 1) lose their ports");
 }
 
 TEST_CASE("studio commands: the recovery draft's snapshot value, and the studio shown for a refused file") {

@@ -311,6 +311,10 @@ json studioModuleJson(const StudioModule& m) {
       o["device"] = m.device;
       if (m.type == ModuleType::Es8) o["link"] = m.link == Es8Link::Adat ? "adat" : "usb";
       if (m.type == ModuleType::Es6 && m.es7) o["es7"] = true;
+      if (m.type == ModuleType::Es6) o["host"] = m.host;   // Phase H: the header it is on
+      if (!m.adatPort.empty()) o["adatPort"] = m.adatPort;
+      if (m.wiringToConfirm) o["wiringToConfirm"] = true;
+      if (m.channelsToCheck) o["channelsToCheck"] = true;
       o["outs"] = intsJson(m.outs);
       o["ins"] = intsJson(m.ins);
       if (m.type == ModuleType::Generic) {   // design §4.5: volts not given are null
@@ -430,7 +434,8 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
     m.label = moduleTypeInfo(m.type).displayName;
     if (!readStrictString(o, "label", m.label, error, where) || !readStrictString(o, "device", m.device, error, where) ||
         !readStrictString(o, "host", m.host, error, where) || !readStrictString(o, "link", link, error, where) ||
-        !readStrictString(o, "range", range, error, where) || !readInts(o, "outs", m.outs, error, where) ||
+        !readStrictString(o, "range", range, error, where) || !readStrictString(o, "adatPort", m.adatPort, error, where) ||
+        !readInts(o, "outs", m.outs, error, where) ||
         !readInts(o, "ins", m.ins, error, where) || !readInts(o, "dataChannels", m.dataChannels, error, where) ||
         !readStrictInt(o, "pair", 0, 4, m.pair, error, where) || !readStrictInt(o, "header", 0, 6, m.header, error, where))
       return false;
@@ -445,6 +450,16 @@ bool readStudio(const json& j, Studio& s, std::string& error) {
         !only("es7", m.type == ModuleType::Es6, "an ES-6's") || !only("outVolts", m.type == ModuleType::Generic, "an interface's") ||
         !only("inVolts", m.type == ModuleType::Generic, "an interface's") || !only("inDc", m.type == ModuleType::Generic, "an interface's"))
       return false;
+    const bool wired = m.type == ModuleType::Es3 || m.type == ModuleType::Es6 || m.type == ModuleType::Es8;
+    if (!only("adatPort", wired, "an ES-3's, an ES-6's or an ES-8's") || !only("wiringToConfirm", wired, "an ES-3's, an ES-6's or an ES-8's") ||
+        !only("channelsToCheck", wired, "an ES-3's, an ES-6's or an ES-8's"))
+      return false;
+    for (const auto& [key, flag] : {std::pair<const char*, bool*>{"wiringToConfirm", &m.wiringToConfirm}, {"channelsToCheck", &m.channelsToCheck}}) {
+      auto w = o.find(key);
+      if (w == o.end()) continue;
+      if (!w->is_boolean()) { error = where + ": \"" + key + "\" is not a boolean"; return false; }
+      *flag = w->get<bool>();
+    }
     if (o.contains("link")) {
       if (link != "usb" && link != "adat") { error = where + ": \"link\" must be \"usb\" or \"adat\""; return false; }
       m.link = link == "adat" ? Es8Link::Adat : Es8Link::Usb;
@@ -585,6 +600,21 @@ void followStudio(StudioConfig& c) {
 }
 }  // namespace
 
+StudioConfig withEmptyStudio(StudioConfig c) {
+  c.version = std::max(c.version, 3);
+  c.origin = StudioOrigin::Explicit;
+  c.studio = Studio{};
+  c.studioRefused.clear();
+  c.studioAsRead.clear();
+  c.outputTrims.clear();
+  c.deviceTrimMs.clear();
+  c.deviceBufferFrames.clear();
+  followStudio(c);   // the v2 view of no device: no device name, no ES-5
+  return c;
+}
+
+StudioConfig firstRunConfig() { return withEmptyStudio(StudioConfig{}); }
+
 void setStudioOutputTrim(StudioConfig& c, const std::string& port, double scale, double offset) {
   const OutputTrim t{std::isfinite(scale) ? std::clamp(scale, kMinTrimScale, kMaxTrimScale) : 1.0,
                      std::isfinite(offset) ? std::clamp(offset, -kMaxTrimOffsetFs, kMaxTrimOffsetFs) : 0.0};
@@ -631,7 +661,7 @@ std::string toJson(const StudioConfig& in) {
   StudioConfig c = in;
   syncMigratedStudio(c);
   json j;
-  j["version"] = std::max(c.version, 3);
+  j["version"] = std::max(c.version, kConfigVersion);   // Phase H: the wiring is recorded
   j["trimMs"] = clampTrim(c.trimMs);
   json trims = json::array();
   for (InputTrim t : c.inputTrims) {
@@ -686,6 +716,8 @@ std::optional<StudioConfig> studioConfigFromJson(const std::string& text, std::s
       std::string why;
       const bool read = readStudio(j, c.studio, why);
       if (fv < 3 && !versionAboveCap(j)) why = "\"modules\" needs \"version\" 3 or later";
+      // Phase H: a file before version 4 records no wiring: filled in once from what the editor used to infer.
+      if (why.empty() && read && fv < kConfigVersion && !versionAboveCap(j)) migrateWiring(c.studio);
       if (!why.empty()) {
         c.studioRefused = why;
         c.studioAsRead = studioKeysJson(j);

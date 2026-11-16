@@ -7,8 +7,6 @@ import AppKit
 /// table; the velocity and mod outputs; the three pitch parameters; the producer's counters; the modulators and routes.
 struct VoiceView: View {
   @EnvironmentObject var state: RackBridgeState
-  /// ContentView's page: Calibrate… switches it to the Calibrate page.
-  @Binding var page: EditorPage
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
@@ -62,7 +60,7 @@ struct VoiceView: View {
               PortMenu(signal: Signal.aux(n), snapshot: s)
                 .help("The voice's Aux output: the Voice aux route destination, in volts (0 V when no route reaches it)")
               TableMenu(voice: n, chosen: v.slots[n - 1].table, names: s.calibrations)
-              CalibrateButton(voice: n, snapshot: s, page: $page)
+              CalibrateButton(voice: n, snapshot: s)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
           }
@@ -81,7 +79,7 @@ struct VoiceView: View {
           }
           // Task 17b: the table measured on this port at other volts than the port's now.
           if let note = VoiceCalibration.tableVoltsNote(v.slots[n - 1], ports: s.studio.ports) {
-            Label("Voice \(n) table: \(note)", systemImage: "exclamationmark.triangle")
+            Label("Voice \(n) calibration table: \(note)", systemImage: "exclamationmark.triangle")
               .font(.caption)
               .foregroundStyle(.orange)
               .fitsWidth()
@@ -90,7 +88,7 @@ struct VoiceView: View {
           PortErrorLine(signal: Signal.gate(n), snapshot: s)
           PortErrorLine(signal: Signal.aux(n), snapshot: s)
           if let e = s.portErrors[Signal.table(n)] {
-            Label("Table \(n): \(StatusText.plain(e)); the voice plays Linear", systemImage: "exclamationmark.circle")
+            Label("Voice \(n) calibration table: \(StatusText.plain(e)); the voice plays Linear", systemImage: "exclamationmark.circle")
               .font(.caption)
               .foregroundStyle(.red)
               .fitsWidth()
@@ -155,7 +153,8 @@ struct VoiceView: View {
 }
 
 /// The calibration-table menu of one voice: Linear, the library's names, and a chosen name the library does not
-/// list (marked missing, disabled; the plug-in's table error shows under the row).
+/// list (marked missing, disabled; the plug-in's table error shows under the row); last, Manage tables…, which opens
+/// the tables page (`Place.tables`).
 struct TableMenu: View {
   @EnvironmentObject var state: RackBridgeState
   let voice: Int
@@ -179,7 +178,7 @@ struct TableMenu: View {
 
   var body: some View {
     let choice = TableChoice.options(names: names, chosen: chosen)
-    let current = choice.options.first { $0.id == choice.selected }?.title ?? "Linear"
+    let current = choice.options.first { $0.id == choice.selected }?.title ?? TableChoice.linearTitle
     Menu {
       ForEach(choice.options) { o in
         Button { state.setTable(voice: voice, name: o.id) } label: {
@@ -187,6 +186,8 @@ struct TableMenu: View {
         }
         .disabled(!o.found)
       }
+      Divider()
+      Button("Manage calibration tables…") { state.go(.tables) }   // instance-and-rack §2.1: the library as a page with Back
     } label: {
       Text(Self.shortened(current)).lineLimit(1)
     }
@@ -195,30 +196,29 @@ struct TableMenu: View {
     // the tooltip.
     // Fix G: with no width proposed it asks for 80 pt, not its title's width (Live laid the line out at that width).
     .frame(minWidth: 0, idealWidth: 80, maxWidth: Self.maxWidth, alignment: .trailing)
-    .help(current)
-    .accessibilityLabel("Table \(voice)")
+    // No visible label: beside the pitch and gate menus a "Calibration" caption left the menu room for "Lin…" only. The
+    // accessibility label and the tooltip name it.
+    .help("Calibration: \(current)")
+    .accessibilityLabel("Calibration \(voice)")
     .accessibilityValue(current)
   }
 }
 
-/// Calibrate… on a Voice row (design §6): opens the calibration panel for the voice and shows the Calibrate page.
-/// Enabled by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
+/// Calibrate… on a voice row (design §6; instance-and-rack §2.1): opens the voice's calibration page through `state.go`,
+/// which sends `openCalibration`: opening and navigating are one action, and a declined open changes nothing. Enabled
+/// by `VoiceCalibration.button` (UI/Core), which follows the plug-in's own refusals.
 struct CalibrateButton: View {
   @EnvironmentObject var state: RackBridgeState
   let voice: Int
   let snapshot: Snapshot
-  @Binding var page: EditorPage
 
   var body: some View {
     let b = VoiceCalibration.button(snapshot, voice: voice)
-    Button("Calibrate…") {
-      state.openCalibration(voice: voice)   // a no-op when the panel is already open for this voice
-      page = .calibrate
-    }
+    Button("Calibrate…") { state.go(.calibrate(voice: voice)) }
     .controlSize(.small)
     .fixedSize()
     .disabled(!b.enabled)
-    .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a table")
+    .help(b.caption ?? "Sweep this voice's pitch output, listen to the oscillator and make a calibration table")
     .accessibilityLabel("Calibrate voice \(voice)")
   }
 }

@@ -51,7 +51,13 @@ struct SnapshotData {
     std::optional<std::pair<uint32_t, std::string>> check;   // checkStudio's {serial, error ("" = valid)}; null until Task 18
   };
   struct Live { std::string uid, name; int channel{1}; };   // "liveDevice": config.studio.liveDevice
-  struct Detected { std::string uid, name; uint32_t outputs{0}, inputs{0}; double rate{0}; };   // a CoreAudio device
+  // A CoreAudio device; Phase H: its channels' names (bridge::DeviceInfo::channelNames, inputChannelNames).
+  struct Detected {
+    std::string uid, name;
+    uint32_t outputs{0}, inputs{0};
+    double rate{0};
+    std::vector<std::string> outputNames, inputNames;
+  };
   struct Eviction {   // bridge.lastEviction (bridge::Eviction)
     std::string port;
     uint32_t instanceId{0};

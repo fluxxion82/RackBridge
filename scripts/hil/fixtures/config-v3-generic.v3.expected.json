@@ -51,6 +51,7 @@
       "type": "es8"
     },
     {
+      "adatPort": "es8",
       "device": "dev1",
       "id": "es3",
       "ins": [],
@@ -112,5 +113,5 @@
   "origin": "explicit",
   "outputTrims": {},
   "trimMs": 0.0,
-  "version": 3
+  "version": 4
 }

@@ -38,11 +38,12 @@ final class ChoicesTests: XCTestCase {
   func testTableChoice() {
     let (opts, sel) = TableChoice.options(names: ["out2 Cwejman VCO-6 green", "Linear check"], chosen: "")
     XCTAssertEqual(opts.map(\.id), ["", "out2 Cwejman VCO-6 green", "Linear check"])
-    XCTAssertEqual(opts.first?.title, "Linear")
+    XCTAssertEqual(opts.first?.title, "Linear (uncalibrated)")
+    XCTAssertEqual(opts.first?.id, "", "the stored value stays empty")
     XCTAssertEqual(sel, "")
     let (missing, msel) = TableChoice.options(names: ["A"], chosen: "B")
     XCTAssertEqual(msel, "B")
-    XCTAssertEqual(missing.map(\.title), ["Linear", "A", "B (missing)"])
+    XCTAssertEqual(missing.map(\.title), ["Linear (uncalibrated)", "A", "B (missing)"])
     XCTAssertEqual(missing.last?.found, false)
   }
 }

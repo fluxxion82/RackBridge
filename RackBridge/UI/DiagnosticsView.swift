@@ -1,41 +1,15 @@
 import SwiftUI
 
-/// The process-wide bridge: trim, Restart audio, the inputs (M4), and the statistics. Every change here stops and restarts
-/// the audio device on the plug-in's main thread (about half a second; the editor shows it busy). M7 Task 18: the device
-/// picker and the ES-5 switch moved to the Hardware page (the studio's devices and modules).
-struct SettingsView: View {
+/// Rack › Diagnostics (instance-and-rack §2.2): the 0.2.1 Device page's Status, read-only and selectable (what a user
+/// copies into a report): the bridge's line, Live's line, the alignment, the device lines, the blocks, the rewinds and the
+/// last eviction, the counters, the timeline lines, the last restart.
+struct DiagnosticsView: View {
   @EnvironmentObject var state: RackBridgeState
 
   var body: some View {
     let s = state.snapshot ?? Snapshot()
     let timing = StatusText.timing(s.bridge, s.timeline)
     Form {
-      Section {
-        LabeledContent("Trim") {
-          HStack(spacing: 8) {
-            Text(StatusText.trim(state.trimShown))
-              .monospacedDigit()
-              .padding(.horizontal, 3)
-              // M6 (review B3): a trim not yet applied is tinted, as a typed draft; orange is for warnings.
-              .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(state.trimDraft == nil ? 0 : 0.18)))
-            Stepper("Trim", value: Binding(get: { state.trimShown }, set: { state.trimDraft = TrimMs.clamped($0) }),
-                    in: -TrimMs.limit...TrimMs.limit, step: TrimMs.step)
-              .labelsHidden()
-            Button("Apply") { state.applyTrim() }
-              .disabled(state.trimDraft == nil)
-          }
-        }
-        LabeledContent("Audio") {
-          Button("Restart audio") { state.send(.restart) }
-        }
-      } header: {
-        Text("Audio")
-      } footer: {
-        Text("Shared by every RackBridge instance in this process. The audio interface, its modules and the interface Live plays on are on the Hardware page.").sectionFooter()
-      }
-
-      InputsSectionView(snapshot: s)   // M4: the ES-8 inputs
-
       Section {
         StatusRow("Bridge", StatusText.statusLine(s.bridge, refused: s.studio.refused))
         // T16-1: Live's device (its rate and buffer while foreign), then, while foreign, Δ, the Live blocks held and the
@@ -88,11 +62,12 @@ struct SettingsView: View {
       } header: {
         Text("Status")
       } footer: {
-        Text("Counts since the last device start; Restart audio clears them. Rewinds and evictions count since the plug-in loaded.")
+        Text("Counts since the last device start; Restart audio (Rack › Audio and timing) clears them. Rewinds and evictions count since the plug-in loaded.")
           .sectionFooter()
       }
     }
     .formStyle(.grouped)
+    .textSelection(.enabled)
   }
 }
 

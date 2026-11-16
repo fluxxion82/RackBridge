@@ -201,6 +201,8 @@ int startTrimFrames(double trimMs, double sampleRate);
 // The errors of the calls that save config.json (setConfig, setInputsAllowed, saveInputTrim, removeInputTrim). Gate F #4:
 // Failed, the file system refused the save and nothing changed (the caller keeps its edit for a retry); Withheld, the
 // file of a refused studio (or one studioError() refuses) is never written and the change holds for this session only.
+// Phase G review round 3: a Failed save whose store knows why (ConfigStore::failure(): no copy of an unreadable
+// config.json could be kept) reports that text instead of kConfigSaveFailed; nothing changed either way.
 inline constexpr const char* kConfigSaveFailed = "could not save config.json: nothing changed";
 inline constexpr const char* kConfigWithheld = "could not save config.json";
 

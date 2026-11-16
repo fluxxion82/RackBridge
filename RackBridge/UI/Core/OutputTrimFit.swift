@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Calibrate page's fit: two DMM readings of one output (at the +T and −T test levels, sent raw, so the current
+/// A jack page's output trim fit: two DMM readings of one output (at the +T and −T test levels, sent raw, so the current
 /// trim is not in them) give the per-output scale and offset the plug-in applies as `level × scale + offset`
 /// (fractions of 10 V nominal). Design §6 (Task 17b, Codex item 77: per port): `scale = 2T / (V+ − V−)`,
 /// `offset = −(V+ + V−) / 2 × scale / 10`: the offset stays in nominal fractions of 10 V (the renderer applies the trim
@@ -23,6 +23,10 @@ enum OutputTrimFit {
     let fs = voltsFs.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 10
     return min(5, fs / 2)
   }
+
+  /// Under Apply output trim: Test sends the raw level, so it cannot show the trim working.
+  static let bypassNote = "Test bypasses the trim. To check the trimmed output, read it through a CV slot or a voice set to "
+    + "Linear (uncalibrated)."
 
   /// A test level as the Test menu and the fields' accessibility labels say it: "+5 V", "+4.25 V", "0 V", "−4.25 V".
   static func levelText(_ volts: Double) -> String {
@@ -79,7 +83,7 @@ enum OutputTrimFit {
   }
 }
 
-/// Task 17b: the Calibrate page's Output trim rows: every level and Cv12 output of the instance's device (table order),
+/// Task 17b: the output trim rows (a jack's page, one at a time): every level and Cv12 output of the instance's device (table order),
 /// in sections by module.
 struct OutputTrimTarget: Equatable, Identifiable {
   /// The port by name ("es3.out2").

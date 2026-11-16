@@ -207,7 +207,7 @@ class CheckTrim(unittest.TestCase):
                     self.assertEqual(json.load(f)['outputs'][0]['verdict'], row['verdict'])
                 with open(os.path.join(tmp, 'check-trim', 'config', 'config.json')) as f:
                     cfg = json.load(f)
-                self.assertEqual(cfg['version'], 3)
+                self.assertEqual(cfg['version'], 4)
                 self.assertEqual(cfg['outputTrims'], OWNER_TRIMS)
                 self.assertEqual([m['id'] for m in cfg['modules']], ['es8'])
 

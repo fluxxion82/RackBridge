@@ -34,7 +34,8 @@ struct StudioModule {
   std::string device;                   // Placement::Device: the studio device id
   Es8Link link{Es8Link::Usb};           // ES-8 only
   std::vector<int> outs, ins;           // Placement::Device: 1-based device channels, one per jack, 0 = not mapped
-  std::string host;                     // ES-5: an ES-8, ES-3 or ES-9 module id; ESX: an ES-5 module id
+  std::string host;                     // ES-5: an ES-8, ES-3 or ES-9 module id; ESX: an ES-5 module id; Phase H: an ES-6's
+                                        // ES-8 or ES-3, whose header it is on (its clock)
   int pair{0};                          // ES-5 on an ES-8 or ES-3: 1–4 (the host's outs 1/2 … 7/8)
   std::vector<int> dataChannels;        // ES-5 on an ES-9: its two device channels (default 7, 8)
   int header{0};                        // ESX: the ES-5 header, 2–6
@@ -43,6 +44,15 @@ struct StudioModule {
   double outVolts{0.0};                 // generic only (design §4.5): volts at full scale +1.0 of its outputs, 1–20; 0 = not given
   double inVolts{0.0};                  // generic only: the same for its inputs
   bool inDc{false};                     // generic only: its inputs are DC-coupled; false = AC-coupled, unavailable for CV
+  // Phase H ("Connected to", config v4): the ADAT port the lightpipe of an ES-3, an ES-8 over ADAT (standalone mode) or
+  // an ES-6 goes to: "" an ADAT port of its own device (the interface record), else the id of an ES-8 on USB on that
+  // device whose port it is (its ADAT out for an ES-3, its ADAT in for an ES-6, both for a standalone ES-8). "" is an
+  // unspecified ADAT port of the interface and is never counted (any number on one device); an ES-8's port is named and
+  // counted: one user per direction. A device's name never changes what "" means.
+  std::string adatPort;
+  bool wiringToConfirm{false};          // the v4 migration (or the editor's rewiring) chose this wiring: confirm it
+  bool channelsToCheck{false};          // review round 2: its channels are a guess (a bank allocated, not measured) until
+                                        // the user changes them or presses Channels checked; never refused
 };
 
 struct Studio {
@@ -106,6 +116,7 @@ struct DeviceFacts {
 };
 
 // "" when the studio is valid, else the first rule it breaks, in words (design §4.2): device ids, UIDs and names;
+// Live's device named (Phase G: not while the studio has no device, a new install's empty setup);
 // module count, ids, labels, types' placements, device and host references; channel ranges (1..kMaxDeviceChannel,
 // and outputs against `present` counts: an input beyond the device is not delivered, never refused); channel ownership (one writer per output channel, the ES-5 alias, one module per
 // input channel); hosts (an ES-5 only on an ES-8, ES-3 or ES-9, one per host, its data channels mapped; an ESX only on
@@ -114,6 +125,17 @@ struct DeviceFacts {
 // kMaxPorts outputs, kMaxDeviceInputs inputs per device); Live's device; rates and one CoreAudio device per studio
 // device for the devices in `present`.
 std::string studioError(const Studio& s, const std::vector<DeviceFacts>& present = {});
+
+// Phase H: the wiring a config.json before version 4 leaves unrecorded, filled in once (the rules the editor used to infer
+// it): an ES-6 on the header of the first ES-8 or ES-3 on its device without an ES-6; an ES-3 or ES-6 on the ADAT port of
+// an ES-8 on USB on its device whose port is free (an ES-6 its own header's ES-8 first), else on its interface's own; an
+// ES-8 over ADAT on its interface's own. wiringToConfirm marks every module of a matching that had more than one answer
+// (review round 2): every ES-6 on a device with two or more possible headers; every ES-3, ES-6 or standalone ES-8 beside
+// an ES-8 on USB unless the device is exactly "ES-8" (one USB ES-8, no other ADAT port; a name that merely contains
+// "ES-8" may be an aggregate) and every module of a direction had a free port. The name is only that hint: an ES-8's port
+// is always written as its id, never given twice in one direction, and a module left on its interface's own port ("",
+// not counted) is never a reason to refuse the file.
+void migrateWiring(Studio& s);
 
 // The rates a device allows (design §4.3): the intersection of its modules' (an ES-5 and its expanders count on their
 // host's device), in ascending order, from 44100, 48000, 88200, 96000. A device without modules allows all four.

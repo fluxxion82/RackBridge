@@ -3,7 +3,8 @@ import XCTest
 
 /// Hardware page 0.2.1 (step 5b): which fields are "custom" (not the ordinary value), from the draft and the effective
 /// trims and buffers; Advanced opens by itself once when the page appears (and after Revert or a completed Apply) if
-/// any is.
+/// its own field is (Phase G: Live's channel only; a module's channels and an ES-5's pair moved to its Edit form, a trim
+/// and a buffer to Audio and timing in phase D).
 final class HardwareCustomTests: XCTestCase {
   /// Topology A (snapshot-studio-a: the ES-8 on USB, the ES-3, the ES-5, a MOTU with a generic interface), its config's
   /// trim and buffer cleared: nothing custom.
@@ -12,6 +13,15 @@ final class HardwareCustomTests: XCTestCase {
     var s = try Snapshot.decode(Data(contentsOf: url))
     s.config.deviceTrimMs = [:]
     s.config.deviceBufferFrames = [:]
+    return s
+  }
+
+  /// Topology A with Live's main output on channel 3 of the Clarett: the custom field Advanced holds.
+  func customChannels() throws -> Snapshot {
+    var s = try plain()
+    var d = HardwareDraft.decode(s.studio.json)
+    d.liveDevice.channel = 3
+    s.studio.json = d.json()
     return s
   }
 
@@ -63,15 +73,17 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertEqual(p.custom(try plain()).pairs, ["es5"])
   }
 
-  /// The Clarett and USB defaults are ordinary, the ES-3 after the ES-8 on USB too: each module is compared with the
-  /// draft's own default computed without it.
-  func testTheClarettAndUsbDefaultsAndTheModuleLeftOut() {
+  /// The USB defaults are ordinary, the ES-3 after the ES-8 on USB too: each module is compared with the draft's own
+  /// default computed without it. Phase G: an ES-8 over ADAT has no default to be custom against, behind any interface.
+  func testTheUsbDefaultsAndTheModuleLeftOut() {
     var clarett = HardwareDraft()
     clarett.devices = [DraftDevice(id: "dev1", uid: "cl", name: "Clarett 8Pre")]
     clarett.addBase("es8", device: "dev1", link: "adat")
     clarett.addExpander("es5", host: "es8")
+    clarett.setFirstChannel("es8", inputs: false, first: 11)
+    clarett.setFirstChannel("es8", inputs: true, first: 13)
     XCTAssertEqual(clarett.modules[0].outs, Array(11...18))
-    XCTAssertTrue(clarett.customChannels().isEmpty, "an ES-8 behind a Clarett at 11–18 / 13–16")
+    XCTAssertTrue(clarett.customChannels().isEmpty, "an ES-8 over ADAT: never custom, at 11–18 / 13–16 or anywhere")
     var usb = HardwareDraft()
     usb.devices = [DraftDevice(id: "dev1", uid: "es8", name: "ES-8")]
     usb.addBase("es8", device: "dev1")
@@ -86,9 +98,28 @@ final class HardwareCustomTests: XCTestCase {
     XCTAssertEqual(m6.customChannels(), ["es8"])
   }
 
+  /// Phase D: a custom trim or buffer is marked (on its interface's row) but no longer opens Advanced.
+  func testATrimOrABufferNoLongerOpensAdvanced() throws {
+    var s = try plain()
+    s.config.deviceTrimMs = ["dev1": -0.45]
+    s.config.deviceBufferFrames = ["dev2": 64]
+    var p = page(s)
+    XCTAssertTrue(p.custom(s).any)
+    XCTAssertFalse(p.custom(s).advanced)
+    XCTAssertTrue(p.custom(s).device("dev1"), "the interface's mark stays")
+    p.appeared(s)
+    XCTAssertFalse(p.advancedOpen)
+    var q = page(s)
+    q.edit { $0.liveDevice.channel = 3 }
+    XCTAssertTrue(q.custom(s).advanced)
+    var r = page(s)
+    r.edit { $0.setPair("es5", 2); $0.setFirstChannel("es8", inputs: true, first: 5) }
+    XCTAssertFalse(r.custom(s).advanced, "Phase G: a pair or channels are in the module's Edit form")
+    XCTAssertTrue(r.custom(s).module("es5"))
+  }
+
   func testAdvancedOpensOnceWhenThePageAppears() throws {
-    var custom = try plain()
-    custom.config.deviceTrimMs = ["dev1": -0.45]
+    let custom = try customChannels()
     var p = page(custom)
     XCTAssertFalse(p.advancedOpen, "not before the page appears")
     p.appeared(custom)
@@ -112,8 +143,7 @@ final class HardwareCustomTests: XCTestCase {
   }
 
   func testTheFirstSnapshotDecidesWhenThePageAppearedWithout() throws {
-    var custom = try plain()
-    custom.config.deviceBufferFrames = ["dev1": 64]
+    let custom = try customChannels()
     var p = HardwarePage()
     p.appeared(nil)
     XCTAssertFalse(p.advancedOpen)
@@ -122,8 +152,7 @@ final class HardwareCustomTests: XCTestCase {
   }
 
   func testRevertAndACompletedApplyDecideAgain() throws {
-    var custom = try plain()
-    custom.config.deviceTrimMs = ["dev1": 0.3]
+    let custom = try customChannels()
     var p = page(custom)
     p.appeared(custom)
     p.advancedOpen = false

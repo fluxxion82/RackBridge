@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The calibration panel on the Calibrate page (design §6): Listen, Settings, Sweep and Result, or the reason a run
+/// The calibration panel on a voice's calibration page (design §6): Listen, Settings, Sweep and Result, or the reason a run
 /// was aborted. Everything it shows and enables comes from `CalibrationPanelModel` (UI/Core); the drafts (the
 /// picker's selection, the name, A4 and the range) are `RackBridgeState.calibrationDrafts` (UI/Core
 /// `CalibrationDrafts`), filled once per panel: never from this view's onAppear, which a Form runs again whenever a
@@ -162,6 +162,9 @@ struct CalibrationPanelView: View {
           .disabled(!model.canSave || nameProblem != nil)
         Button("Save only") { state.saveCalibration(use: false, name: name) }
           .disabled(!model.canSave || nameProblem != nil)
+      }
+      if let note = model.unsavedNote {
+        Text(note).font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       Button("Discard", role: .destructive) { state.closeCalibration() }
     }

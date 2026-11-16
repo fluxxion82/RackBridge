@@ -638,6 +638,7 @@ extension View {
   func sectionFooter() -> some View {
     font(.caption)
       .foregroundStyle(.secondary)
+      .multilineTextAlignment(.leading)   // Live drew wrapped footer lines flush right without it
       .fitsWidth()
   }
 

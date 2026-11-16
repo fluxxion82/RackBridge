@@ -35,14 +35,43 @@ final class HardwareDraftTests: XCTestCase {
 
   func testRemovingAHostTakesItsExpanders() {
     var d = topologyA()
+    d.modules[1].adatPort = nil   // Phase H: an ES-3 on its interface's own ADAT port does not go with the ES-8
     d.addExpander("esx8gt", host: "es5")
     d.addExpander("esx8cv", host: "es5")
     XCTAssertEqual(d.modules.first { $0.id == "esx8gt" }?.header, 2)
     XCTAssertEqual(d.modules.first { $0.id == "esx8cv" }?.header, 3)
     XCTAssertEqual(d.modules.first { $0.id == "esx8cv" }?.range, "calibrated")
     XCTAssertEqual(d.removal("es8"), ["es8", "es5", "esx8gt", "esx8cv"])
+    XCTAssertEqual(d.removalLine("es8"), "Removes ES-8, ES-5, ESX-8GT, ESX-8CV.", "Addition B: every module by name")
     d.remove("es8")
     XCTAssertEqual(d.modules.map(\.id), ["es3"])
+  }
+
+  /// Removing a host says how to keep what sits on it, only for what another legal host could take: the ES-5 can go to the
+  /// ES-3 (no ES-5 there), its expanders cannot (no other ES-5), a second ES-5 on the ES-3 leaves it nowhere to go.
+  func testRemovingAHostSaysHowToKeepWhatSitsOnIt() {
+    var d = topologyA()
+    d.modules[1].adatPort = nil   // Phase H: the ES-3 on its interface's own ADAT port stays when the ES-8 goes
+    d.addExpander("esx8gt", host: "es5")
+    XCTAssertEqual(d.movableOnRemoval("es8").map(\.id), ["es5"], "the ESX has no other ES-5")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(d.keepableOnRemoval("es8")), "To keep ES-5, change its Connected to first (in its Edit form).")
+    XCTAssertEqual(d.movableOnRemoval("es5").map(\.id), [], "no other ES-5 for the ESX")
+    XCTAssertNil(HardwareDraft.removalMoveLine(d.keepableOnRemoval("es3")), "nothing sits on the ES-3")
+    var onlyEsx = d
+    onlyEsx.addExpander("es5", host: "es3")
+    XCTAssertEqual(onlyEsx.movableOnRemoval("es8").map(\.id), ["esx8gt"], "the ES-3 has an ES-5 now; the ESX can go to it")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(onlyEsx.keepableOnRemoval("es8")), "To keep ESX-8GT, change its Connected to first (in its Edit form).")
+    var withSecond = onlyEsx
+    withSecond.addBase("es9", device: "dev1")
+    XCTAssertEqual(withSecond.movableOnRemoval("es8").map(\.id), ["es5", "esx8gt"], "an ES-9 takes the ES-5, the second ES-5 the ESX")
+    XCTAssertEqual(HardwareDraft.removalMoveLine(withSecond.keepableOnRemoval("es8")),
+                   "To keep ES-5 or ESX-8GT, change their Connected to first (in their Edit forms).")
+    var full = topologyA()
+    full.modules[1].adatPort = nil
+    full.addExpander("es5", host: "es3")
+    XCTAssertEqual(full.movableOnRemoval("es8").map(\.id), [], "both hosts taken")
+    XCTAssertEqual(full.movableOnRemoval("es3").map(\.id), [])
+    XCTAssertNil(HardwareDraft.removalMoveLine([]))
   }
 
   /// Gate F fixes (H3, Note 5): the removal note's example is the first port of the module being removed.
@@ -117,19 +146,20 @@ final class HardwareDraftTests: XCTestCase {
     XCTAssertEqual(s.first?.text, "NTX-8CV (2) (USB, 8 out / 0 in): add an NTX-8CV here")
   }
 
-  // Review round 1.
+  // Review round 1; Phase G: over ADAT the first free channels, whatever the interface's name.
   func testCatalogueDefaultsOnAddAndLinkChange() {
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
+    d.addGeneric(device: "dev1", outs: 10, ins: 8, outVolts: 10, inVolts: 10, inDc: true)
     d.addBase("es8", device: "dev1", link: "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))   // the catalogue's Clarett ADAT channels, not the first free
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[1].outs, Array(11...18))   // the first free after the interface's own jacks
+    XCTAssertEqual(d.modules[1].ins, Array(9...12))
     d.setLink("es8", "usb")
-    XCTAssertEqual(d.modules[0].outs, Array(1...8))
-    XCTAssertEqual(d.modules[0].ins, Array(1...4))
+    XCTAssertEqual(d.modules[1].outs, Array(1...8))
+    XCTAssertEqual(d.modules[1].ins, Array(1...4))
     d.setLink("es8", "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[1].outs, Array(11...18))
+    XCTAssertEqual(d.modules[1].ins, Array(9...12))
   }
 
   func testDeviceIdsAreNeverHandedOutTwice() {
@@ -203,6 +233,8 @@ extension HardwareDraftTests {
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
     d.liveDevice = DraftLiveDevice(uid: "c-uid", name: "Clarett 8Pre", channel: 1)
     d.addBase("es8", device: "dev1", link: "adat")
+    d.setFirstChannel("es8", inputs: false, first: 11)   // Phase G: v0.1's channels as the engine migrates them, not a default
+    d.setFirstChannel("es8", inputs: true, first: 13)
     d.addExpander("es5", host: "es8")
     return d
   }
@@ -231,8 +263,8 @@ extension HardwareDraftTests {
     d.moveEs8(link: "adat", uid: "c-uid", name: "Clarett 8Pre")
     XCTAssertEqual(d.devices, [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")])
     XCTAssertEqual(d.modules[0].link, "adat")
-    XCTAssertEqual(d.modules[0].outs, Array(11...18))
-    XCTAssertEqual(d.modules[0].ins, Array(13...16))
+    XCTAssertEqual(d.modules[0].outs, Array(1...8), "Phase G: the first free channels, shown in the Edit form to change")
+    XCTAssertEqual(d.modules[0].ins, Array(1...4))
     XCTAssertEqual(HardwareDraft.decode(d.json()), d)
     // No ES-8 detected: the USB choice names {uid: "", name: "ES-8"} (the name rule finds it once it is connected).
     let target = HardwareDraft.usbTarget(detected: [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 20, inputs: 20)])
@@ -244,9 +276,48 @@ extension HardwareDraftTests {
     let detected = [DetectedDevice(uid: "agg", name: "ES-8 + Clarett", outputs: 36, inputs: 32),
                     DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
     XCTAssertEqual(HardwareDraft.usbTarget(detected: detected).uid, "es8-uid")
-    // The link choices: USB, and ADAT behind each detected device that is not an Expert Sleepers USB interface.
+    // The link choices: USB, and ADAT behind each detected device that is not one Expert Sleepers USB device by its exact
+    // name (review h4: the aggregate "ES-8 + Clarett" may have ADAT ports).
     XCTAssertEqual(HardwareDraft.linkChoices(detected: detected + [DetectedDevice(uid: "c-uid", name: "Clarett 8Pre", outputs: 20, inputs: 20)]).map(\.title),
-                   ["USB", "ADAT behind Clarett 8Pre"])
+                   ["USB", "ADAT behind ES-8 + Clarett", "ADAT behind Clarett 8Pre"])
+  }
+
+  /// An aggregate device with a name of its own that holds a USB ES-8: a new ES-8 on it defaults to ADAT (a plain Clarett
+  /// does too, nothing in a name says otherwise), and "USB, inside <interface>" keeps the aggregate and its UID, on the
+  /// next free channels, with link usb (the engine's 44.1/48 kHz restriction is ADAT's: its rule keys on the link).
+  func testUsbInsideAnotherInterface() {
+    var d = HardwareDraft()
+    d.devices = [DraftDevice(id: "dev1", uid: "agg-uid", name: "Studio Rig")]
+    d.addBase("es3", device: "dev1")
+    d.addBase("es8", device: "dev1")
+    XCTAssertEqual(d.modules[1].link, "adat", "the default on a name that is not an Expert Sleepers one")
+    XCTAssertEqual(d.modules[1].outs, Array(9...16))
+    var plain = HardwareDraft()
+    plain.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
+    plain.addBase("es8", device: "dev1")
+    XCTAssertEqual(plain.modules[0].link, "adat")
+    let detected = [DetectedDevice(uid: "agg-uid", name: "Studio Rig", outputs: 36, inputs: 32),
+                    DetectedDevice(uid: "es8-uid", name: "ES-8", outputs: 16, inputs: 12)]
+    let choices = HardwareDraft.linkChoices(detected: detected, current: ("agg-uid", "Studio Rig"))
+    XCTAssertEqual(choices.map(\.title), ["USB", "ADAT behind Studio Rig", "USB, inside Studio Rig"])
+    XCTAssertEqual(HardwareDraft.linkTitle(d.modules[1], interface: "Studio Rig"), "ADAT behind Studio Rig")
+    let inside = choices[2]
+    XCTAssertEqual(inside.link, "usb")
+    d.moveEs8(link: inside.link, uid: inside.uid, name: inside.name, id: "es8")
+    XCTAssertEqual(d.devices, [DraftDevice(id: "dev1", uid: "agg-uid", name: "Studio Rig")], "the aggregate stays, with its UID")
+    XCTAssertEqual(d.modules[1].link, "usb", "no ADAT: its rate restriction is gone")
+    XCTAssertEqual(d.modules[1].outs, Array(9...16), "the next free ones on that interface")
+    XCTAssertEqual(d.modules[1].ins, Array(1...4))
+    XCTAssertEqual(HardwareDraft.linkTitle(d.modules[1], interface: "Studio Rig"), "USB, inside Studio Rig")
+    XCTAssertTrue(d.json().contains(#""link":"usb""#))
+    XCTAssertTrue(d.guessed.contains("es8"), "still a guess to check")
+    // Plain "USB" is still the ES-8 itself, and back to ADAT works.
+    XCTAssertEqual(HardwareDraft.linkTitle(DraftModule(id: "es8", type: "es8", label: "ES-8", device: "dev1", link: "usb"), interface: "ES-8"), "USB")
+    d.moveEs8(link: "adat", uid: "agg-uid", name: "Studio Rig")
+    XCTAssertEqual(d.modules[1].link, "adat")
+    // No "inside" choice when the ES-8 sits on an Expert Sleepers interface, or with no current interface.
+    XCTAssertEqual(HardwareDraft.linkChoices(detected: detected, current: ("es8-uid", "ES-8")).map(\.title), ["USB", "ADAT behind Studio Rig"])
+    XCTAssertEqual(HardwareDraft.linkChoices(detected: detected).map(\.title), ["USB", "ADAT behind Studio Rig"])
   }
 
   func testUsbChannelsRepairOfTheM6Map() {
@@ -342,17 +413,18 @@ extension HardwareDraftTests {
     XCTAssertEqual(g.inDc, true)
   }
 
+  /// Phase H: the flat Add a module list on topology A (an ES-8 on USB with an ES-3 and an ES-5): what can still be
+  /// connected is enabled; an ESX is offered once an ES-5 has a free header.
   func testAddChoicesFitTheDeviceAndTheHosts() {
     var d = topologyA()
-    XCTAssertEqual(d.expanderChoices(host: "es8"), [], "es8 already has its ES-5")
-    XCTAssertEqual(d.expanderChoices(host: "es3"), ["es5"])
-    XCTAssertEqual(d.expanderChoices(host: "es5"), ["esx8gt", "esx8cv"])
+    func enabled(_ d: HardwareDraft) -> [String] { d.addChoices(device: "dev1").filter { $0.why == nil }.map(\.type) }
+    XCTAssertEqual(enabled(d), ["es5", "es6", "esx8gt", "esx8cv"], "the ES-3 can take an ES-5; the ES-8's ADAT out has its ES-3")
     for _ in 2...6 { d.addExpander("esx8gt", host: "es5") }
-    XCTAssertEqual(d.expanderChoices(host: "es5"), [], "every header taken")
-    XCTAssertEqual(d.baseChoices(device: "dev1"), ["es8", "es3", "es9", "es6", "ntx8cv"])
+    d.addExpander("es5", host: "es3")
+    XCTAssertEqual(enabled(d), ["es6", "esx8gt", "esx8cv"], "the ES-3's ES-5 has free headers")
     var e = HardwareDraft()
     e.devices = [DraftDevice(id: "dev1", uid: "m", name: "MOTU")]
-    XCTAssertEqual(e.baseChoices(device: "dev1"), ["es8", "es3", "es9", "ntx8cv"], "an ES-6 needs an ES-8 or ES-3 for its clock")
+    XCTAssertEqual(enabled(e), ["es8", "es9", "es3", "ntx8cv", "generic"], "an ES-6 needs an ES-8 or ES-3 for its clock")
   }
 
   func testTheInstancesThatLosePorts() {
@@ -403,27 +475,27 @@ extension HardwareDraftTests {
     XCTAssertEqual(e.defaultLabel("esx8cv"), "ESX-8CV")
   }
 
-  /// T18-7, T18-8: where the catalogue knows an ES-8's jacks for its link (USB: outs 1-8, ins 1-4; ADAT on a Clarett:
-  /// outs 11-18, ins 13-16) they are assigned exactly, as the M6 repair does, whatever else sits on those channels:
-  /// checkStudio reports the clash (studio_commands_test), never a silent move to other channels. Elsewhere (ADAT behind
-  /// another interface) the device's next free channels.
+  /// T18-7, T18-8: where the catalogue knows an ES-8's jacks for its link (USB: outs 1-8, ins 1-4) they are assigned
+  /// exactly, as the M6 repair does, whatever else sits on those channels: checkStudio reports the clash
+  /// (studio_commands_test), never a silent move to other channels. Over ADAT (Phase G: behind any interface) the
+  /// device's next free channels.
   func testEs8LinksTakeTheirJacksExactly() {
     // USB with a generic interface already on outputs 1-8 and inputs 1-4 of the device.
     var d = HardwareDraft()
     d.devices = [DraftDevice(id: "dev1", uid: "c-uid", name: "Clarett 8Pre")]
     d.addGeneric(device: "dev1", outs: 8, ins: 4, outVolts: 10, inVolts: 10, inDc: true)
     d.addBase("es8", device: "dev1", link: "adat")
-    XCTAssertEqual(d.modules[1].outs, Array(11...18))
+    XCTAssertEqual(d.modules[1].outs, Array(9...16))
     d.moveEs8(link: "usb", uid: "es8-uid", name: "ES-8")
     XCTAssertEqual(d.modules[1].outs, Array(1...8), "the ES-8's own jacks, not outs 9-16")
     XCTAssertEqual(d.modules[1].ins, Array(1...4))
     XCTAssertEqual(d.modules[0].outs, Array(1...8), "the generic interface keeps its channels: the check names the clash")
-    // Topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) moved behind the Clarett over ADAT: the ES-8 on 11-18, the ES-3
-    // keeps 9-16 (the clash on 11-16 is the check's), the ES-5 follows its host.
+    // Topology A (ES-8 on USB, ES-3 on 9-16, the ES-5) moved behind the Clarett over ADAT: the ES-8 on the free 1-8,
+    // the ES-3 keeps 9-16, the ES-5 follows its host.
     var a = topologyA()
     a.moveEs8(link: "adat", uid: "c-uid", name: "Clarett 8Pre")
-    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.outs, Array(11...18))
-    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.ins, Array(13...16))
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.outs, Array(1...8))
+    XCTAssertEqual(a.modules.first { $0.id == "es8" }?.ins, Array(1...4))
     XCTAssertEqual(a.modules.first { $0.id == "es3" }?.outs, Array(9...16))
     XCTAssertEqual(a.modules.first { $0.id == "es5" }?.host, "es8")
     XCTAssertEqual(a.modules.first { $0.id == "es5" }?.pair, 4)

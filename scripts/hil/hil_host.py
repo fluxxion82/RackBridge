@@ -163,7 +163,8 @@ def out_trim_values(t):
 
 
 def migrate_v2(cfg):
-    """A v1/v2 config (or a version 3 one without "modules") as the v3 config the engine migrates it to: the Python twin
+    """A v1/v2 config (or a version 3 one without "modules") as the config the engine migrates it to (version 4 since
+    phase H: an ES-8 and an ES-5 record no wiring beyond what v3 had, so the studio is unchanged): the Python twin
     of engine/src/studio.cpp migratedStudio() and migratedOutputTrims() (design §5.2), which test_hil_migration.py checks
     against bridge_cli --print-studio on the frozen v2 fixtures. Device dev1 = deviceName (uid ""), Live's device the
     same; module es8 (link usb when the name holds "es-8", case-insensitive: F7; else adat) on the v2 channels; module
@@ -174,7 +175,7 @@ def migrate_v2(cfg):
     es5 = cfg.get("es5Enabled")
     es5 = es5 if isinstance(es5, bool) else True
     out = {k: copy.deepcopy(v) for k, v in cfg.items() if k not in V2_DEVICE_KEYS and k not in STUDIO_KEYS and k != "outputTrims"}
-    out["version"] = max(_version(cfg), 3)
+    out["version"] = max(_version(cfg), 4)   # phase H: the engine writes version 4 (the wiring recorded)
     out["devices"] = [{"id": "dev1", "uid": "", "name": name}]
     out["nextDeviceId"] = 2
     out["liveDevice"] = {"uid": "", "name": name, "channel": 1}
@@ -215,7 +216,7 @@ def output_trim(cfg, port, scale, offset):
 
 def remove_module(cfg, module_id):
     """Module-aware override (in place of es5Enabled: False): the case's studio without module `module_id`, the modules
-    it hosts and its output trims. Returns cfg (a case config)."""
+    it hosts or whose ADAT port it is (transitively), and their output trims. Returns cfg (a case config)."""
     ids = cfg.setdefault("removeModules", [])
     if module_id not in ids:
         ids.append(module_id)
@@ -247,11 +248,12 @@ def add_generic(cfg, device, outs, volts, ins=(), in_volts=None, in_dc=False, la
 
 
 def _without_modules(cfg, removed):
-    """cfg's modules less `removed` and, transitively, the modules hosted on a removed one; the removed modules' output
-    trims go with them."""
+    """cfg's modules less `removed` and, transitively, the modules hosted on a removed one or using its ADAT port (Phase
+    H, config v4: "host", "adatPort"); the removed modules' output trims go with them."""
     gone = set(removed)
     while True:
-        more = {m.get("id") for m in cfg.get("modules") or [] if m.get("host") in gone} - gone
+        more = {m.get("id") for m in cfg.get("modules") or []
+                if m.get("host") in gone or m.get("adatPort") in gone} - gone
         if not more:
             break
         gone |= more

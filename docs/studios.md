@@ -77,7 +77,7 @@ The interface chosen in Live's Settings › Audio. A plug-in is not told which o
 
 - The modules, each hosted module right under its host (an ES-5 under its ES-8, an expander under its ES-5). Each has one line of what it gives and where it sits: "8 outputs, 4 inputs · USB", "8 outputs, 4 inputs · ADAT, channels 11–18 / 13–16", "8 gates · on ES-8 (uses its output 7)". Channels are shown behind an interface and wherever they are not the module's usual ones.
 - A module RackBridge has not been run with on hardware says "not yet tested on hardware". Some show a note on coupling or cabling ([below](#other-supported-hardware)).
-- **Edit** opens the module's form (**Done** closes it). **Remove** first lists what goes with the module (what is wired to it), the instances that would lose a port, and how ports are named; then **Remove** or **Keep**.
+- **Edit** opens the module's form (**Done** closes it). **Remove** first lists what goes with the module (what is wired to it), the instances that would lose a port, and how ports are named, under its row; nothing changes until you press the **Remove** there (**Keep** leaves the module). Only then does the module leave your draft and the Rack bar appear.
 - **Add a module** is one list of every module: ES-8, ES-9, ES-3, ES-5, ES-6, ES-7 (into an ES-6), ESX-8GT, ESX-8CV, NTX-8CV and "Its own jacks (DC-coupled)…". An entry is greyed until the setup has somewhere to connect it; its help says why (an ES-5 waits for an ES-8, ES-3 or ES-9 without one, an ESX for an ES-5 with a free header).
 - A row whose fields are not their usual values shows a small mark naming them ("custom: timing trim, buffer", "custom: channels"). Pressing it opens the place where they are: Audio and timing, the module's Edit form, or Advanced.
 

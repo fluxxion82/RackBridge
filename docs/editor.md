@@ -1,6 +1,6 @@
 # Editor
 
-What each part of the RackBridge editor shows and does, as of version 0.3.0. Back to the [README](../README.md).
+What each part of the RackBridge editor shows and does, as of version 0.3.0. Back to the [README](../README.md); for a first walk-through, see [getting-started.md](getting-started.md).
 
 The editor has two levels in one window:
 
@@ -117,7 +117,7 @@ The header names the jack ("ES-8 out 3"). **‹ Previous** and **Next ›** walk
 
 The setup: the audio interface RackBridge plays on, its modules and how each is connected, and the interface Live plays on. Sections **Audio interface**, **Live plays on**, **Modules** and **Advanced**. Every change is a draft until **Apply setup** in the Rack bar. An **i** button beside a title shows a short explanation under it.
 
-[studios.md](studios.md) explains the setup, a first setup on a new install, and every field.
+[getting-started.md](getting-started.md) walks through a first setup; [studios.md](studios.md) explains the setup and every field.
 
 ### The Rack bar
 

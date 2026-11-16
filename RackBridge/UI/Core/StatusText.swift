@@ -100,12 +100,18 @@ enum StatusText {
     case .stopped:
       return b.error.isEmpty ? "Stopped · \(device)" : "Stopped · \(b.error)"
     case .lost:
-      return b.error.isEmpty ? "Device lost · \(device)" : "Device lost · \(b.error)"
+      return genericLostReason(b.error) ? "Device lost · \(device)" : "Device lost · \(b.error)"
     case .error:
       return b.error.isEmpty ? "Error" : "Error · \(b.error)"
     case .unknown:
       return "Unknown state"
     }
+  }
+
+  /// A lost bridge's reason that says nothing beyond the label: empty, or the bridge's generic "device lost" (any case).
+  private static func genericLostReason(_ reason: String) -> Bool {
+    let r = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return r.isEmpty || r == "device lost"
   }
 
   /// The header pill's candidates, longest first (M4 fixes, R21): the pill shows the first that fits on one line
@@ -120,7 +126,7 @@ enum StatusText {
     case .running:
       candidates = [full, "Running · \(sampleRate(b.sampleRate)) · \(b.bufferFrames) frames", "Running · \(b.bufferFrames) frames", "Running"]
     case .stopped: candidates = b.error.isEmpty ? [full, "Stopped"] : [full]
-    case .lost: candidates = b.error.isEmpty ? [full, "Device lost"] : [full]
+    case .lost: candidates = genericLostReason(plain(b.error, refused: refused)) ? [full, "Device lost"] : [full]
     case .error: candidates = b.error.isEmpty ? [full, "Error"] : [full]
     case .unknown: candidates = [full]
     }

@@ -677,6 +677,24 @@ extension Array where Element: Identifiable {
   func rows(in section: String) -> [SectionRow<Element>] { map { SectionRow(section: section, value: $0) } }
 }
 
+/// A line with no id of its own (a status or result line), keyed by its section and its place in the list rather than
+/// by the bare offset, which every other list of lines on the page also starts at 0 with (`SectionRow`).
+struct SectionLine<Value>: Identifiable {
+  struct ID: Hashable {
+    let section: String
+    let offset: Int
+  }
+  let id: ID
+  let value: Value
+}
+
+extension Array {
+  /// The elements as `ForEach` rows of the section named `section`, keyed by position (`SectionLine`).
+  func lines(in section: String) -> [SectionLine<Element>] {
+    enumerated().map { SectionLine(id: SectionLine.ID(section: section, offset: $0.offset), value: $0.element) }
+  }
+}
+
 /// Fix G: the width a page's text asks for when nothing is proposed (`fitsWidth`): a Form row keeps about 60 pt of
 /// margins and insets, so a line of its own within 240 pt leaves room under 396 pt.
 enum TextWidth {

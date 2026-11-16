@@ -303,9 +303,7 @@ struct InputsSectionView: View {
           .help("Off: no route reads the inputs and the audio device opens without them. On: the first route that reads an input turns them on (the audio restarts once; Live may ask for microphone access).")
           .modifier(JumpTarget(id: AudioFocus.inputs.row))
       }
-      ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
-        PanelLineView(line: line).font(.caption)
-      }
+      ForEach(m.lines.lines(in: "inputs")) { PanelLineView(line: $0.value).font(.caption) }
       if m.retry || m.turnOn {
         HStack {
           if m.retry { Button("Retry") { state.requestInputs() } }
@@ -380,9 +378,7 @@ struct TrimInputsSection: View {
         Text("Start: \(c)").font(.caption).foregroundStyle(.secondary).fitsWidth()
       }
       if ours {
-        ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in
-          PanelLineView(line: line).font(.caption)
-        }
+        ForEach(m.lines.lines(in: "inputTrim")) { PanelLineView(line: $0.value).font(.caption) }
       }
     } header: {
       Text("Input trim")

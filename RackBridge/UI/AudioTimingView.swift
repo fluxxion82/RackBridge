@@ -56,7 +56,7 @@ struct AudioTimingView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .modifier(JumpTarget(id: AudioFocus.timingTrim.row))
           if let a = m.aligned { Caption(a) }
-          ForEach(Array(m.lines.enumerated()), id: \.offset) { _, line in PanelLineView(line: line).font(.caption) }
+          ForEach(m.lines.lines(in: "playing")) { PanelLineView(line: $0.value).font(.caption) }
           VStack(alignment: .leading, spacing: 4) {
             Button("Restart audio") { state.send(.restart) }
               .fixedSize()

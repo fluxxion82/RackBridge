@@ -25,7 +25,7 @@ Then:
 2. Under **Live plays on**, choose the interface selected in Live's Settings › Audio ("The same interface" when it is RackBridge's own).
 3. The Rack bar at the top reads "Your unapplied setup changes: valid. Apply setup restarts audio." Press **Apply setup**. The audio restarts and the page stays on Edit setup; press **‹ Rack** to see each module with its jacks on the overview.
 
-For accurate volts, trim each output on its jack page ([testing/m2-output-trim.md](testing/m2-output-trim.md)).
+For accurate volts, trim each output on its jack page ([output-trim.md](output-trim.md)).
 
 Two examples:
 
@@ -174,7 +174,7 @@ To measure it:
 2. Measure the average time from the click's rising edge to the clock's.
 3. Set the trim to: the trim in force − (measured − the delay Audio and timing shows), and press **Apply setup**.
 
-The rig in this repository does it with `scripts/hil/run.py --timing-live --measure-trim` (Live closed; see [docs/testing/hil-rig.md](testing/hil-rig.md)). On the machine measured in the [appendix](#appendix-timing-measured-on-one-machine) the ES-8 needed −0.45 ms at 48 kHz. The trim moves in 0.01 ms steps: type −0.45 or step to it. It is saved as `"deviceTrimMs": {"dev1": -0.45}`.
+The rig in this repository does it with `scripts/hil/run.py --timing-live --measure-trim` (Live closed). On the machine measured in the [appendix](#appendix-timing-measured-on-one-machine) the ES-8 needed −0.45 ms at 48 kHz. The trim moves in 0.01 ms steps: type −0.45 or step to it. It is saved as `"deviceTrimMs": {"dev1": -0.45}`.
 
 ### Which buffer sizes start
 

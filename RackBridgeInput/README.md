@@ -14,8 +14,7 @@ Live in System Settings > Privacy & Security > Microphone" (a running capture is
 determined, it asks macOS once (macOS's prompt, attributed to Live) and plays 0 V with "asking for microphone access for
 Live" without starting anything until Live is allowed. A device that stops delivering holds its last value at most
 250 ms, then plays 0 V ("no input from ES-8") and is reopened. Live's buffer above 4096 frames: 0 V with
-"0 V: Live's buffer is N frames; direct capture takes up to 4096". The design and the plans live in `docs/plans/` at the
-repo root.
+"0 V: Live's buffer is N frames; direct capture takes up to 4096".
 Build it with `scripts/check.sh --plugin` from the repo root, or with the macOS Xcode project
 `projects/RackBridgeInput-macOS.xcodeproj` (schemes `macOS-VST3`, `macOS-AUv2`).
 `input_effect_core.h` holds the effect's pure parts; `tests/run_input_effect.sh` tests them (with a TSan run of the

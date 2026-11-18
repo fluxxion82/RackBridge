@@ -55,7 +55,7 @@ To tune the voice, RackBridge listens to the oscillator:
 
 ## More tracks
 
-Use up to 16 RackBridge instances in one Live process; they all share the one rack. Use one plug-in format per Live set, all VST3 or all AU: each format carries its own bridge to the hardware and only one bridge can hold it, so an instance of the other format shows "Error · another RackBridge bridge owns the hardware …" and plays nothing. A jack another instance holds is greyed in the menus, with its holder named. The Rack overview shows who uses which jack; press a jack for its page, where you can send a test level and trim the output with a DMM ([testing/m2-output-trim.md](testing/m2-output-trim.md)).
+Use up to 16 RackBridge instances in one Live process; they all share the one rack. Use one plug-in format per Live set, all VST3 or all AU: each format carries its own bridge to the hardware and only one bridge can hold it, so an instance of the other format shows "Error · another RackBridge bridge owns the hardware …" and plays nothing. A jack another instance holds is greyed in the menus, with its holder named. The Rack overview shows who uses which jack; press a jack for its page, where you can send a test level and trim the output with a DMM ([output-trim.md](output-trim.md)).
 
 ## When something is wrong
 

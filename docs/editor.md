@@ -104,7 +104,7 @@ The header names the jack ("ES-8 out 3"). **‹ Previous** and **Next ›** walk
   - Read the output with a DMM at both test levels and type the readings into the two fields under them (**Reading at +5 V** and **Reading at −5 V** on a 10 V output; each field names its level). Press **Fit**: the trim line shows the new values as pending. Press **Apply output trim** (restarts the audio).
   - A test bypasses the trim; check a trimmed output through a CV slot or a voice on Linear (uncalibrated).
   - Leaving the jack (Back, Previous, Next, a notice's Show), a role change or an audio restart releases the test level; leaving also drops a pending fit. Arriving at a jack never starts a test.
-  - The procedure, with its record table: [testing/m2-output-trim.md](testing/m2-output-trim.md).
+  - The procedure: [output-trim.md](output-trim.md).
 - **Input:** **Meter** with the volts, a clip light and the input's trim, and the inputs' state ("The inputs are switched off: no route reads them.", the microphone permission). **Turn inputs on** or **Retry** shows where it helps. Then **Input trim**:
   - Only the first four input ports of the setup on the interface this instance plays on can be trimmed (in the setup's order, whatever channels they are mapped to); for any other, **Start** says so.
   - Patch an output trimmed with the DMM into this input and choose it as **Reference**. Its DMM trim must have been measured with the output loaded as now: patched into this input, with any probe that stays on it ("… loaded exactly as when it was trimmed."). Press **Start**.

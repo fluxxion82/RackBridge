@@ -44,8 +44,8 @@ Use `-scheme macOS-AUv2` for the Audio Unit. Both install into `~/Library/Audio/
 - [docs/getting-started.md](docs/getting-started.md): a short tutorial, from installing to a clock, a tuned voice and modulation.
 - [docs/editor.md](docs/editor.md): the editor, page by page.
 - [docs/studios.md](docs/studios.md): the setup in detail: every module and how it connects, Live on another interface, aggregates, config files.
-- [docs/development.md](docs/development.md): building, tests, logging and the hardware checklists.
-- [docs/plans/2026-10-26-rackbridge-design.md](docs/plans/2026-10-26-rackbridge-design.md): the original design.
+- [docs/output-trim.md](docs/output-trim.md): trimming each output with a multimeter.
+- [docs/development.md](docs/development.md): building, tests, logging and the hardware test rig.
 
 ## License
 

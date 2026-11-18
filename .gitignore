@@ -2,6 +2,8 @@
 SilentWay_calibration/
 spikes/
 screenshots/
+docs/plans/
+docs/testing/
 
 # build products
 *.log

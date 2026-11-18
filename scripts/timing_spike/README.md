@@ -1,14 +1,8 @@
 # M7 timing spike
 
-Two audio devices, one pulse each at the same host time, one scope. This tests the premise of M7's Phase D (Tasks 10-13): the HAL's output timestamps of two devices (`inOutputTime`'s sample time, host time and rate scalar) place a host time at the same instant on both jacks, to within the converters' constant latency. Design section 13 ("timing spike first"), Decision 59, review F1. Task 10 waits for the result.
+Two audio devices, one pulse each at the same host time, one scope. This tests the premise of M7's Phase D (Tasks 10-13): the HAL's output timestamps of two devices (`inOutputTime`'s sample time, host time and rate scalar) place a host time at the same instant on both jacks, to within the converters' constant latency. Task 10 waits for the result.
 
 The tool (`timing_spike`) opens two devices, installs one plain IOProc on each, and writes a 1 ms full-scale pulse at host times `T_k = T_0 + k * P` on one output channel per device, each at the frame its own `inOutputTime` says `T_k` plays (the convention of `bridge/src/timing.cpp`: the rate scalar is actual host ticks per frame over nominal). It logs one CSV line per cycle and device. The scope sees both jacks; `analyse.py` reads the scope's edges and the log and prints a decision.
-
-Related documents:
-
-- [docs/plans/2026-11-06-m7-module-chains.md](../../docs/plans/2026-11-06-m7-module-chains.md): Task 9b (this tool), the decision rule and the fallback design.
-- [docs/testing/hil-rig.md](../../docs/testing/hil-rig.md): the rig and its scope layer (`scripts/hil/hil_scope.py`).
-- [docs/testing/studio-todo.md](../../docs/testing/studio-todo.md): where the result is recorded.
 
 ## How to use this procedure
 
@@ -74,7 +68,7 @@ Record: the run's name; the unusable-capture count; anything odd on the scope.
    `DECISION: KEEP Tasks 10-13 as written (largest peak-to-peak ... ms <= 0.50 ms; spread of mean(d) - L ... ms <= 0.50 ms over 8 runs)`
    or `DECISION: FALL BACK to the fallback design: ...`, or `DECISION: INCONCLUSIVE, repeat the affected runs (...)` (a run named there has a `PROBLEM:` line saying what: an unusable capture, a pulse frame that disagrees with the analysis, a short or late pulse, an invalid cycle, dropped records, missing cycle rows for either device, no completion summary), and
    `DIAGNOSTIC: met (...)` or `DIAGNOSTIC: missed (...)`.
-2. Copy the printout and the two lines into `docs/testing/studio-todo.md` under an M7 entry (Task 23 completes that entry), and tell the orchestrator.
+2. Keep the printout and the two lines, and tell the orchestrator.
 
 ## The decision
 
@@ -114,7 +108,7 @@ Before you start: `bash scripts/timing_spike/build.sh` run once; `~/timing_spike
 4. `python3 scripts/timing_spike/analyse.py timeline ~/timing_spike_runs/innow-48k-1.log ~/timing_spike_runs/innow-48k-2.log`
    You should see: per log, a line per device "INNOW A: entry jitter rms ... us, p-p ... us (standalone proxy); now residual rms ...; T_now ... us, T_q ... us; episodes N (Q qualified, S shifted, F of them followed); entry - now min ... us, negative in C cycles; end steps of inNow: max ... us, median ... us against buffer 5333.3 us (K above, U not measured)", a line under each saying the entry jitter is a standalone proxy (neither an upper nor a lower bound on Live's ProcessBlock jitter; the real number needs a measurement inside Live), the detail lines under it (residual percentiles outside and inside episodes; the lag of the now steps behind the output stamp's; the end and onset steps of inNow and of the entry as max, p90, median, min; the largest step back of inNow and of the entry anywhere in the run; one line per late period with its end steps; a "FrameLock risk" line per Live buffer size the largest end step exceeds), then the log's `INNOW OUTCOME` or `INNOW: NO EVIDENCE (...)`, and last the combined `INNOW OUTCOME: ...` line. Exit status 0 for outcomes 1 and 2, 1 for outcome 3, 3 for NO EVIDENCE.
 
-Afterwards: nothing to put back but the rate and buffer (Audio MIDI Setup, Live's audio settings). Copy the printout into `docs/testing/studio-todo.md` under the M7 entry, beside Task 9b's, and tell the orchestrator.
+Afterwards: nothing to put back but the rate and buffer (Audio MIDI Setup, Live's audio settings). Keep the printout beside Task 9b's, and tell the orchestrator.
 
 Record: the outcome line, any `NO EVIDENCE` reason, any "FrameLock risk" line, the sample-time breaks the printout lists.
 
@@ -147,7 +141,7 @@ Before you start: `bash scripts/timing_spike/build.sh` run once; `~/timing_spike
 3. `python3 scripts/timing_spike/analyse.py overrun ~/timing_spike_runs/overrun-48k-b64.log`, then the same for `overrun-48k-b256.log`.
    You should see: a line with P, the spin target and the overrun count, how many overrun cycles were excluded (inside or within 2 cycles of a late anchor episode of the output stamp, the `timeline` detection; how many of those start an episode themselves; how many for an invalid K, K+1 or K+2); one line per class with its count and medians (spin end - now_K, entry_{K+1} - now_K, now_{K+1} - now_K, entry_{K+1} - now_{K+1}, now_{K+2} - now_{K+1}, the sample-time steps K->K+1 and K+1->K+2); up to 10 SKIPPED or OTHER cycles; and last `INNOW IS: SCHEDULED (...)`, `ACTUAL (...)`, `SKIPS CYCLES (...)` or `MIXED/UNCLEAR (...)`. Exit 0 for the first three, 3 for MIXED/UNCLEAR or a log that is no evidence, 2 bad input.
 
-Afterwards: the rate and buffer as after Task 9d. Copy both printouts into `docs/testing/studio-todo.md` under the M7 entry and tell the orchestrator.
+Afterwards: the rate and buffer as after Task 9d. Keep both printouts and tell the orchestrator.
 
 ### Classes and verdicts
 

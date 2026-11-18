@@ -1574,7 +1574,7 @@ inline std::string trimRefusal(const TrimFacts& f)
   // Design §7: the reference is a DMM-trimmed output; its accuracy is the trim's limit (fable review, v7). An untrimmed
   // one would pass its own checks (measured through the same output) and store its error in every route.
   if (f.referenceUntrimmed)
-    return f.referenceLabel + " has no DMM trim (docs/testing/m2-output-trim.md)";
+    return f.referenceLabel + " has no DMM trim (docs/output-trim.md)";
   if (!f.active)
     return "the instance is deactivated, bypassed or rendering offline";
   if (f.panelOpen)

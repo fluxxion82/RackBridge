@@ -1222,7 +1222,7 @@ TEST_CASE("route commands: the trim run's refusals in order, and its record") {
       {[](TrimFacts& g) { g.inputMapped = false; }, "the input has no device channel"},
       {[](TrimFacts& g) { g.inputLabel = "ES-9 in 9"; g.inputDelivered = false; }, "ES-9 in 9: the input trim measures inputs 1-4 only"},
       {[](TrimFacts& g) { g.referenceLabel = "ES-8 out 7"; g.referenceIsEs5Data = true; }, "ES-8 out 7 carries the ES-5's data"},
-      {[](TrimFacts& g) { g.referenceLabel = "ES-3 out 4"; g.referenceUntrimmed = true; }, "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)"},
+      {[](TrimFacts& g) { g.referenceLabel = "ES-3 out 4"; g.referenceUntrimmed = true; }, "ES-3 out 4 has no DMM trim (docs/output-trim.md)"},
       {[](TrimFacts& g) { g.active = false; }, "the instance is deactivated, bypassed or rendering offline"},
       {[](TrimFacts& g) { g.panelOpen = true; }, "close the calibration panel first"},
       {[](TrimFacts& g) { g.trimming = true; }, "an input trim is running"},
@@ -1977,7 +1977,7 @@ TEST_CASE("route commands (M7 Task 17a): the trim's refusals by port, with the p
   CHECK(refusal("generic.in1", "es8.out7") == "MOTU in 1 is AC-coupled: it cannot carry CV");
   CHECK(refusal("es9.in3", "es8.out7") == "the input has no device channel");   // not in this studio
   CHECK(refusal("es8.in2", "es8.out7") == "ES-8 out 7 carries the ES-5's data");
-  CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/testing/m2-output-trim.md)");
+  CHECK(refusal("es8.in2", "es3.out4") == "ES-3 out 4 has no DMM trim (docs/output-trim.md)");
   trims["es3.out4"] = OutputTrim{0.99, 0.001};
   CHECK(refusal("es8.in2", "es3.out4") == "");
   // T17a-2: the reference resolves on the instance's device and carries a level before anything is taken, whatever

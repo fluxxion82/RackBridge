@@ -5,7 +5,7 @@
 // RackBridge is 'ERJC': a unique id of its own (AU subtype, VST3 class id), the same manufacturer.
 #define PLUG_UNIQUE_ID 'RBIn'
 #define PLUG_MFR_ID 'Ster'
-#define PLUG_URL_STR "https://github.com/fluxxion82"
+#define PLUG_URL_STR "https://github.com/fluxxion82/RackBridge"
 #define PLUG_EMAIL_STR "2243087+fluxxion82@users.noreply.github.com"
 #define PLUG_COPYRIGHT_STR "Copyright 2026 Sterling Albury"
 #define PLUG_CLASS_NAME RackBridgeInput
@@ -50,8 +50,8 @@
 
 #define VST3_SUBCATEGORY "Fx|Tools"
 
-#define CLAP_MANUAL_URL "https://github.com/fluxxion82"
-#define CLAP_SUPPORT_URL "https://github.com/fluxxion82"
+#define CLAP_MANUAL_URL "https://github.com/fluxxion82/RackBridge"
+#define CLAP_SUPPORT_URL "https://github.com/fluxxion82/RackBridge"
 #define CLAP_DESCRIPTION "Calibrated volts from an ES-8 input"
 #define CLAP_FEATURES "audio-effect"
 

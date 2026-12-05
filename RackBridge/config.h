@@ -4,7 +4,7 @@
 #define PLUG_VERSION_STR "0.3.0"
 #define PLUG_UNIQUE_ID 'ERJC'
 #define PLUG_MFR_ID 'Ster'
-#define PLUG_URL_STR "https://github.com/fluxxion82"
+#define PLUG_URL_STR "https://github.com/fluxxion82/RackBridge"
 #define PLUG_EMAIL_STR "2243087+fluxxion82@users.noreply.github.com"
 #define PLUG_COPYRIGHT_STR "Copyright 2026 Sterling Albury"
 #define PLUG_CLASS_NAME RackBridge
